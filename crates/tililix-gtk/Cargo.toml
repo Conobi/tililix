@@ -1,0 +1,41 @@
+[package]
+name = "tililix-gtk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "GTK4/libadwaita terminal emulator application"
+build = "build.rs"
+
+[[bin]]
+name = "tililix"
+path = "src/main.rs"
+
+[dependencies]
+tililix-vt = { path = "../tililix-vt" }
+tililix-core = { path = "../tililix-core" }
+tililix-pty = { path = "../tililix-pty" }
+tililix-session = { path = "../tililix-session" }
+gtk4 = { workspace = true }
+libadwaita = { workspace = true }
+pangocairo = { workspace = true }
+pango = { workspace = true }
+cairo-rs = { workspace = true }
+gio = { workspace = true }
+glib = { workspace = true }
+gdk4 = { workspace = true }
+tokio = { workspace = true }
+clap = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+notify = { workspace = true }
+log = { workspace = true }
+env_logger = { workspace = true }
+uuid = { workspace = true }
+regex = { workspace = true }
+dirs = { workspace = true }
+thiserror = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

@@ -1,0 +1,29 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Zig
+zig-cache/
+zig-out/
+.zig-cache/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Internal planning docs
+docs/project-context.md
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Build artifacts
+*.o
+*.a
+*.so
+*.so.*
+*.dylib

@@ -1,0 +1,37 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/tililix-vt",
+    "crates/tililix-core",
+    "crates/tililix-pty",
+    "crates/tililix-session",
+    "crates/tililix-gtk",
+]
+
+[workspace.package]
+version = "0.1.0-dev"
+edition = "2021"
+license = "MIT"
+rust-version = "1.95.0"
+
+[workspace.dependencies]
+gtk4 = { version = "0.9", features = ["v4_14"] }
+libadwaita = { version = "0.7", features = ["v1_6"] }
+pangocairo = "0.20"
+pango = "0.20"
+cairo-rs = "0.20"
+gio = "0.20"
+glib = "0.20"
+gdk4 = "0.9"
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+clap = { version = "4", features = ["derive"] }
+notify = "7"
+log = "0.4"
+env_logger = "0.11"
+uuid = { version = "1", features = ["v4", "serde"] }
+regex = "1"
+dirs = "6"
+thiserror = "2"

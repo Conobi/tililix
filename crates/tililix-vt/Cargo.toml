@@ -1,0 +1,12 @@
+[package]
+name = "tililix-vt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Safe Rust wrapper over libghostty-vt (Ghostty's VT engine)"
+build = "build.rs"
+links = "ghostty_vt"
+
+[dependencies]
+thiserror = { workspace = true }
