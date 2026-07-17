@@ -1,0 +1,957 @@
+//! Raw FFI bindings for libghostty-vt.
+//!
+//! Hand-written `extern "C"` declarations for the subset of the libghostty-vt
+//! C API that tililix-vt needs. All handles are represented as opaque
+//! pointers and must only be used through the safe wrappers in other modules.
+//!
+//! # Safety
+//!
+//! This module is the **only** place where `unsafe` code is allowed in the
+//! crate. Every other module must use safe wrappers around these declarations.
+
+#![allow(non_camel_case_types, dead_code)]
+
+use std::os::raw::c_void;
+
+// ---------------------------------------------------------------------------
+// Result type
+// ---------------------------------------------------------------------------
+
+/// Result code returned by libghostty-vt functions.
+pub type GhosttyResult = i32;
+
+/// Operation completed successfully.
+pub const GHOSTTY_SUCCESS: GhosttyResult = 0;
+/// Operation failed due to allocation failure.
+pub const GHOSTTY_OUT_OF_MEMORY: GhosttyResult = -1;
+/// Operation failed due to invalid value.
+pub const GHOSTTY_INVALID_VALUE: GhosttyResult = -2;
+/// Operation failed because the provided buffer was too small.
+pub const GHOSTTY_OUT_OF_SPACE: GhosttyResult = -3;
+
+// ---------------------------------------------------------------------------
+// Opaque handles
+// ---------------------------------------------------------------------------
+
+/// Opaque terminal handle.
+#[repr(C)]
+pub struct GhosttyTerminalOpaque {
+    _private: [u8; 0],
+}
+/// Terminal handle pointer.
+pub type GhosttyTerminal = *mut GhosttyTerminalOpaque;
+
+/// Opaque render state handle.
+#[repr(C)]
+pub struct GhosttyRenderStateOpaque {
+    _private: [u8; 0],
+}
+/// Render state handle pointer.
+pub type GhosttyRenderState = *mut GhosttyRenderStateOpaque;
+
+/// Opaque row iterator handle.
+#[repr(C)]
+pub struct GhosttyRenderStateRowIteratorOpaque {
+    _private: [u8; 0],
+}
+/// Row iterator handle pointer.
+pub type GhosttyRenderStateRowIterator = *mut GhosttyRenderStateRowIteratorOpaque;
+
+/// Opaque row cells handle.
+#[repr(C)]
+pub struct GhosttyRenderStateRowCellsOpaque {
+    _private: [u8; 0],
+}
+/// Row cells handle pointer.
+pub type GhosttyRenderStateRowCells = *mut GhosttyRenderStateRowCellsOpaque;
+
+// ---------------------------------------------------------------------------
+// String
+// ---------------------------------------------------------------------------
+
+/// Borrowed byte string (pointer + length).
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GhosttyString {
+    /// Pointer to the string bytes.
+    pub ptr: *const u8,
+    /// Length of the string in bytes.
+    pub len: usize,
+}
+
+// ---------------------------------------------------------------------------
+// Color types
+// ---------------------------------------------------------------------------
+
+/// RGB color value (8 bits per channel).
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct GhosttyColorRgb {
+    /// Red component (0-255).
+    pub r: u8,
+    /// Green component (0-255).
+    pub g: u8,
+    /// Blue component (0-255).
+    pub b: u8,
+}
+
+/// Palette color index (0-255).
+pub type GhosttyColorPaletteIndex = u8;
+
+// ---------------------------------------------------------------------------
+// Style types
+// ---------------------------------------------------------------------------
+
+/// Style color tag indicating which union variant is active.
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum GhosttyStyleColorTag {
+    /// No color set (use default).
+    None = 0,
+    /// Palette index color.
+    Palette = 1,
+    /// Direct RGB color.
+    Rgb = 2,
+}
+
+/// Style color value union.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub union GhosttyStyleColorValue {
+    /// Palette index (valid when tag is Palette).
+    pub palette: GhosttyColorPaletteIndex,
+    /// Direct RGB color (valid when tag is Rgb).
+    pub rgb: GhosttyColorRgb,
+    /// Padding for ABI compatibility.
+    pub _padding: u64,
+}
+
+/// Tagged union for a style color.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct GhosttyStyleColor {
+    /// Tag indicating which union variant is active.
+    pub tag: GhosttyStyleColorTag,
+    /// Color value.
+    pub value: GhosttyStyleColorValue,
+}
+
+/// Terminal cell style attributes.
+///
+/// Sized struct: the `size` field must be set to `size_of::<Self>()`.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct GhosttyStyle {
+    /// Size of this struct in bytes.
+    pub size: usize,
+    /// Foreground color.
+    pub fg_color: GhosttyStyleColor,
+    /// Background color.
+    pub bg_color: GhosttyStyleColor,
+    /// Underline color.
+    pub underline_color: GhosttyStyleColor,
+    /// Bold flag.
+    pub bold: bool,
+    /// Italic flag.
+    pub italic: bool,
+    /// Faint/dim flag.
+    pub faint: bool,
+    /// Blink flag.
+    pub blink: bool,
+    /// Inverse/reverse video flag.
+    pub inverse: bool,
+    /// Invisible flag.
+    pub invisible: bool,
+    /// Strikethrough flag.
+    pub strikethrough: bool,
+    /// Overline flag.
+    pub overline: bool,
+    /// Underline style (0 = none, nonzero = underline).
+    pub underline: i32,
+}
+
+impl GhosttyStyle {
+    /// Create a zeroed style with the `size` field set.
+    pub fn init_sized() -> Self {
+        let mut s: Self = unsafe { std::mem::zeroed() };
+        s.size = std::mem::size_of::<Self>();
+        s
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Terminal types
+// ---------------------------------------------------------------------------
+
+/// Terminal initialization options.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GhosttyTerminalOptions {
+    /// Terminal width in cells.
+    pub cols: u16,
+    /// Terminal height in cells.
+    pub rows: u16,
+    /// Maximum number of lines to keep in scrollback history.
+    pub max_scrollback: usize,
+}
+
+/// Scrollbar state for the terminal viewport.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GhosttyTerminalScrollbar {
+    /// Total size of the scrollable area in rows.
+    pub total: u64,
+    /// Offset into the total area that the viewport is at.
+    pub offset: u64,
+    /// Length of the visible area in rows.
+    pub len: u64,
+}
+
+// Terminal data types for ghostty_terminal_get().
+pub const GHOSTTY_TERMINAL_DATA_COLS: i32 = 1;
+pub const GHOSTTY_TERMINAL_DATA_ROWS: i32 = 2;
+pub const GHOSTTY_TERMINAL_DATA_CURSOR_X: i32 = 3;
+pub const GHOSTTY_TERMINAL_DATA_CURSOR_Y: i32 = 4;
+pub const GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN: i32 = 6;
+pub const GHOSTTY_TERMINAL_DATA_CURSOR_VISIBLE: i32 = 7;
+pub const GHOSTTY_TERMINAL_DATA_SCROLLBAR: i32 = 9;
+pub const GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING: i32 = 11;
+pub const GHOSTTY_TERMINAL_DATA_TITLE: i32 = 12;
+pub const GHOSTTY_TERMINAL_DATA_TOTAL_ROWS: i32 = 14;
+pub const GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS: i32 = 15;
+
+// Terminal option types for ghostty_terminal_set().
+pub const GHOSTTY_TERMINAL_OPT_USERDATA: i32 = 0;
+pub const GHOSTTY_TERMINAL_OPT_WRITE_PTY: i32 = 1;
+pub const GHOSTTY_TERMINAL_OPT_BELL: i32 = 2;
+pub const GHOSTTY_TERMINAL_OPT_XTVERSION: i32 = 4;
+pub const GHOSTTY_TERMINAL_OPT_TITLE_CHANGED: i32 = 5;
+pub const GHOSTTY_TERMINAL_OPT_SIZE: i32 = 6;
+pub const GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES: i32 = 8;
+
+// Cell/row types.
+/// Opaque cell value (packed u64).
+pub type GhosttyCell = u64;
+/// Opaque row value (packed u64).
+pub type GhosttyRow = u64;
+
+// Cell data types for ghostty_cell_get().
+pub const GHOSTTY_CELL_DATA_CODEPOINT: i32 = 1;
+pub const GHOSTTY_CELL_DATA_CONTENT_TAG: i32 = 2;
+pub const GHOSTTY_CELL_DATA_WIDE: i32 = 3;
+pub const GHOSTTY_CELL_DATA_HAS_TEXT: i32 = 4;
+
+// Cell content tags.
+pub const GHOSTTY_CELL_CONTENT_CODEPOINT: i32 = 0;
+pub const GHOSTTY_CELL_CONTENT_CODEPOINT_GRAPHEME: i32 = 1;
+
+// Cell wide values.
+pub const GHOSTTY_CELL_WIDE_NARROW: i32 = 0;
+pub const GHOSTTY_CELL_WIDE_SPACER_TAIL: i32 = 2;
+pub const GHOSTTY_CELL_WIDE_SPACER_HEAD: i32 = 3;
+
+// Render state data types.
+pub const GHOSTTY_RENDER_STATE_DATA_COLS: i32 = 1;
+pub const GHOSTTY_RENDER_STATE_DATA_ROWS: i32 = 2;
+pub const GHOSTTY_RENDER_STATE_DATA_DIRTY: i32 = 3;
+pub const GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR: i32 = 4;
+pub const GHOSTTY_RENDER_STATE_DATA_CURSOR_VISIBLE: i32 = 11;
+pub const GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_HAS_VALUE: i32 = 14;
+pub const GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_X: i32 = 15;
+pub const GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_Y: i32 = 16;
+pub const GHOSTTY_RENDER_STATE_DATA_COLOR_CURSOR: i32 = 7;
+pub const GHOSTTY_RENDER_STATE_DATA_COLOR_CURSOR_HAS_VALUE: i32 = 8;
+pub const GHOSTTY_RENDER_STATE_DATA_CURSOR_VISUAL_STYLE: i32 = 10;
+pub const GHOSTTY_RENDER_STATE_DATA_CURSOR_BLINKING: i32 = 12;
+
+// Render state dirty values.
+pub const GHOSTTY_RENDER_STATE_DIRTY_FALSE: i32 = 0;
+
+// Render state options.
+pub const GHOSTTY_RENDER_STATE_OPTION_DIRTY: i32 = 0;
+
+// Row data types for ghostty_render_state_row_get().
+pub const GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY: i32 = 1;
+pub const GHOSTTY_RENDER_STATE_ROW_DATA_RAW: i32 = 2;
+pub const GHOSTTY_RENDER_STATE_ROW_DATA_CELLS: i32 = 3;
+
+// Row options.
+pub const GHOSTTY_RENDER_STATE_ROW_OPTION_DIRTY: i32 = 0;
+
+// Row cells data types.
+pub const GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW: i32 = 1;
+pub const GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE: i32 = 2;
+pub const GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_LEN: i32 = 3;
+pub const GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_BUF: i32 = 4;
+pub const GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR: i32 = 5;
+pub const GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR: i32 = 6;
+
+// ---------------------------------------------------------------------------
+// Point types
+// ---------------------------------------------------------------------------
+
+/// A coordinate in the terminal grid.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GhosttyPointCoordinate {
+    /// Column (0-indexed).
+    pub x: u16,
+    /// Row (0-indexed).
+    pub y: u32,
+}
+
+/// Point value union.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub union GhosttyPointValue {
+    /// Coordinate value.
+    pub coordinate: GhosttyPointCoordinate,
+    /// Padding for ABI compatibility.
+    pub _padding: [u64; 2],
+}
+
+/// Tagged union for a point in the terminal grid.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct GhosttyPoint {
+    /// Tag indicating coordinate system.
+    pub tag: i32,
+    /// Point value.
+    pub value: GhosttyPointValue,
+}
+
+/// Active area coordinate system.
+pub const GHOSTTY_POINT_TAG_ACTIVE: i32 = 0;
+/// Viewport coordinate system.
+pub const GHOSTTY_POINT_TAG_VIEWPORT: i32 = 1;
+
+// ---------------------------------------------------------------------------
+// Grid reference
+// ---------------------------------------------------------------------------
+
+/// A resolved reference to a terminal cell position.
+///
+/// Sized struct: `size` must be set to `size_of::<Self>()`.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct GhosttyGridRef {
+    /// Size of this struct in bytes.
+    pub size: usize,
+    /// Internal node pointer.
+    pub node: *mut c_void,
+    /// Column position.
+    pub x: u16,
+    /// Row position.
+    pub y: u16,
+}
+
+impl GhosttyGridRef {
+    /// Create a zeroed grid ref with the `size` field set.
+    pub fn init_sized() -> Self {
+        let mut s: Self = unsafe { std::mem::zeroed() };
+        s.size = std::mem::size_of::<Self>();
+        s
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Render state colors (sized-struct pattern)
+// ---------------------------------------------------------------------------
+
+/// Render-state color information.
+///
+/// Sized struct: `size` must be set to `size_of::<Self>()`.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct GhosttyRenderStateColors {
+    /// Size of this struct in bytes.
+    pub size: usize,
+    /// Default background color.
+    pub background: GhosttyColorRgb,
+    /// Default foreground color.
+    pub foreground: GhosttyColorRgb,
+    /// Cursor color (only valid if cursor_has_value is true).
+    pub cursor: GhosttyColorRgb,
+    /// Whether cursor color is explicitly set.
+    pub cursor_has_value: bool,
+    /// Active 256-color palette.
+    pub palette: [GhosttyColorRgb; 256],
+}
+
+impl GhosttyRenderStateColors {
+    /// Create a zeroed colors struct with the `size` field set.
+    pub fn init_sized() -> Self {
+        let mut s: Self = unsafe { std::mem::zeroed() };
+        s.size = std::mem::size_of::<Self>();
+        s
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Device attributes types
+// ---------------------------------------------------------------------------
+
+/// Primary device attributes (DA1).
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GhosttyDeviceAttributesPrimary {
+    /// Conformance level.
+    pub conformance_level: u16,
+    /// Feature codes.
+    pub features: [u16; 64],
+    /// Number of valid feature entries.
+    pub num_features: usize,
+}
+
+/// Secondary device attributes (DA2).
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GhosttyDeviceAttributesSecondary {
+    /// Device type identifier.
+    pub device_type: u16,
+    /// Firmware version.
+    pub firmware_version: u16,
+    /// ROM cartridge number.
+    pub rom_cartridge: u16,
+}
+
+/// Tertiary device attributes (DA3).
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GhosttyDeviceAttributesTertiary {
+    /// Unit ID.
+    pub unit_id: u32,
+}
+
+/// Combined device attributes for all three DA levels.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GhosttyDeviceAttributes {
+    /// Primary (DA1).
+    pub primary: GhosttyDeviceAttributesPrimary,
+    /// Secondary (DA2).
+    pub secondary: GhosttyDeviceAttributesSecondary,
+    /// Tertiary (DA3).
+    pub tertiary: GhosttyDeviceAttributesTertiary,
+}
+
+/// Size report response structure.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GhosttySizeReportSize {
+    /// Terminal row count.
+    pub rows: u16,
+    /// Terminal column count.
+    pub columns: u16,
+    /// Cell width in pixels.
+    pub cell_width: u32,
+    /// Cell height in pixels.
+    pub cell_height: u32,
+}
+
+// DA conformance levels.
+pub const GHOSTTY_DA_CONFORMANCE_VT220: u16 = 62;
+
+// DA feature codes.
+pub const GHOSTTY_DA_FEATURE_COLUMNS_132: u16 = 1;
+pub const GHOSTTY_DA_FEATURE_SELECTIVE_ERASE: u16 = 6;
+pub const GHOSTTY_DA_FEATURE_ANSI_COLOR: u16 = 22;
+
+// DA2 device types.
+pub const GHOSTTY_DA_DEVICE_TYPE_VT220: u16 = 1;
+
+// ---------------------------------------------------------------------------
+// Scroll viewport types
+// ---------------------------------------------------------------------------
+
+/// Scroll to the top of scrollback.
+pub const GHOSTTY_SCROLL_VIEWPORT_TOP: i32 = 0;
+/// Scroll to the bottom (active area).
+pub const GHOSTTY_SCROLL_VIEWPORT_BOTTOM: i32 = 1;
+/// Scroll by a delta amount.
+pub const GHOSTTY_SCROLL_VIEWPORT_DELTA: i32 = 2;
+
+/// Scroll viewport value union.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub union GhosttyTerminalScrollViewportValue {
+    /// Scroll delta (negative = up, positive = down).
+    pub delta: isize,
+    /// Padding for ABI compatibility.
+    pub _padding: [u64; 2],
+}
+
+/// Tagged union for scroll viewport behavior.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct GhosttyTerminalScrollViewport {
+    /// Scroll behavior tag.
+    pub tag: i32,
+    /// Scroll value.
+    pub value: GhosttyTerminalScrollViewportValue,
+}
+
+// ---------------------------------------------------------------------------
+// Mode types
+// ---------------------------------------------------------------------------
+
+/// Packed 16-bit terminal mode.
+pub type GhosttyMode = u16;
+
+/// Construct a GhosttyMode from a mode value and ANSI flag.
+pub const fn ghostty_mode_new(value: u16, ansi: bool) -> GhosttyMode {
+    (value & 0x7FFF) | ((ansi as u16) << 15)
+}
+
+/// Focus reporting mode (DECSET 1004).
+pub const GHOSTTY_MODE_FOCUS_EVENT: GhosttyMode = ghostty_mode_new(1004, false);
+
+// ---------------------------------------------------------------------------
+// Focus types
+// ---------------------------------------------------------------------------
+
+/// Focus gained event.
+pub const GHOSTTY_FOCUS_GAINED: i32 = 0;
+/// Focus lost event.
+pub const GHOSTTY_FOCUS_LOST: i32 = 1;
+
+// ---------------------------------------------------------------------------
+// Key encoder types
+// ---------------------------------------------------------------------------
+
+/// Opaque key encoder handle.
+#[repr(C)]
+pub struct GhosttyKeyEncoderOpaque {
+    _private: [u8; 0],
+}
+/// Key encoder handle pointer.
+pub type GhosttyKeyEncoder = *mut GhosttyKeyEncoderOpaque;
+
+/// Opaque key event handle.
+#[repr(C)]
+pub struct GhosttyKeyEventOpaque {
+    _private: [u8; 0],
+}
+/// Key event handle pointer.
+pub type GhosttyKeyEvent = *mut GhosttyKeyEventOpaque;
+
+/// Modifier bitmask type.
+pub type GhosttyMods = u16;
+
+pub const GHOSTTY_MODS_SHIFT: GhosttyMods = 1 << 0;
+pub const GHOSTTY_MODS_CTRL: GhosttyMods = 1 << 1;
+pub const GHOSTTY_MODS_ALT: GhosttyMods = 1 << 2;
+pub const GHOSTTY_MODS_SUPER: GhosttyMods = 1 << 3;
+
+/// Key action: release.
+pub const GHOSTTY_KEY_ACTION_RELEASE: i32 = 0;
+/// Key action: press.
+pub const GHOSTTY_KEY_ACTION_PRESS: i32 = 1;
+/// Key action: repeat.
+pub const GHOSTTY_KEY_ACTION_REPEAT: i32 = 2;
+
+// Key codes (W3C UI Events).
+pub const GHOSTTY_KEY_UNIDENTIFIED: i32 = 0;
+pub const GHOSTTY_KEY_A: i32 = 20;
+pub const GHOSTTY_KEY_B: i32 = 21;
+pub const GHOSTTY_KEY_C: i32 = 22;
+pub const GHOSTTY_KEY_D: i32 = 23;
+pub const GHOSTTY_KEY_E: i32 = 24;
+pub const GHOSTTY_KEY_F: i32 = 25;
+pub const GHOSTTY_KEY_G: i32 = 26;
+pub const GHOSTTY_KEY_H: i32 = 27;
+pub const GHOSTTY_KEY_I: i32 = 28;
+pub const GHOSTTY_KEY_J: i32 = 29;
+pub const GHOSTTY_KEY_K: i32 = 30;
+pub const GHOSTTY_KEY_L: i32 = 31;
+pub const GHOSTTY_KEY_M: i32 = 32;
+pub const GHOSTTY_KEY_N: i32 = 33;
+pub const GHOSTTY_KEY_O: i32 = 34;
+pub const GHOSTTY_KEY_P: i32 = 35;
+pub const GHOSTTY_KEY_Q: i32 = 36;
+pub const GHOSTTY_KEY_R: i32 = 37;
+pub const GHOSTTY_KEY_S: i32 = 38;
+pub const GHOSTTY_KEY_T: i32 = 39;
+pub const GHOSTTY_KEY_U: i32 = 40;
+pub const GHOSTTY_KEY_V: i32 = 41;
+pub const GHOSTTY_KEY_W: i32 = 42;
+pub const GHOSTTY_KEY_X: i32 = 43;
+pub const GHOSTTY_KEY_Y: i32 = 44;
+pub const GHOSTTY_KEY_Z: i32 = 45;
+pub const GHOSTTY_KEY_SPACE: i32 = 63;
+pub const GHOSTTY_KEY_ENTER: i32 = 58;
+pub const GHOSTTY_KEY_BACKSPACE: i32 = 53;
+pub const GHOSTTY_KEY_TAB: i32 = 64;
+pub const GHOSTTY_KEY_ESCAPE: i32 = 120;
+pub const GHOSTTY_KEY_ARROW_UP: i32 = 78;
+pub const GHOSTTY_KEY_ARROW_DOWN: i32 = 75;
+pub const GHOSTTY_KEY_ARROW_LEFT: i32 = 76;
+pub const GHOSTTY_KEY_ARROW_RIGHT: i32 = 77;
+
+// ---------------------------------------------------------------------------
+// Mouse encoder types
+// ---------------------------------------------------------------------------
+
+/// Opaque mouse encoder handle.
+#[repr(C)]
+pub struct GhosttyMouseEncoderOpaque {
+    _private: [u8; 0],
+}
+/// Mouse encoder handle pointer.
+pub type GhosttyMouseEncoder = *mut GhosttyMouseEncoderOpaque;
+
+/// Opaque mouse event handle.
+#[repr(C)]
+pub struct GhosttyMouseEventOpaque {
+    _private: [u8; 0],
+}
+/// Mouse event handle pointer.
+pub type GhosttyMouseEvent = *mut GhosttyMouseEventOpaque;
+
+/// Mouse action: press.
+pub const GHOSTTY_MOUSE_ACTION_PRESS: i32 = 0;
+/// Mouse action: release.
+pub const GHOSTTY_MOUSE_ACTION_RELEASE: i32 = 1;
+/// Mouse action: motion.
+pub const GHOSTTY_MOUSE_ACTION_MOTION: i32 = 2;
+
+/// Mouse button: left.
+pub const GHOSTTY_MOUSE_BUTTON_LEFT: i32 = 1;
+/// Mouse button: right.
+pub const GHOSTTY_MOUSE_BUTTON_RIGHT: i32 = 2;
+/// Mouse button: middle.
+pub const GHOSTTY_MOUSE_BUTTON_MIDDLE: i32 = 3;
+
+/// Mouse position in surface-space pixels.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GhosttyMousePosition {
+    /// X position in pixels.
+    pub x: f32,
+    /// Y position in pixels.
+    pub y: f32,
+}
+
+/// Mouse encoder size/geometry context.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GhosttyMouseEncoderSize {
+    /// Size of this struct in bytes.
+    pub size: usize,
+    /// Full screen width in pixels.
+    pub screen_width: u32,
+    /// Full screen height in pixels.
+    pub screen_height: u32,
+    /// Cell width in pixels.
+    pub cell_width: u32,
+    /// Cell height in pixels.
+    pub cell_height: u32,
+    /// Top padding in pixels.
+    pub padding_top: u32,
+    /// Bottom padding in pixels.
+    pub padding_bottom: u32,
+    /// Right padding in pixels.
+    pub padding_right: u32,
+    /// Left padding in pixels.
+    pub padding_left: u32,
+}
+
+impl GhosttyMouseEncoderSize {
+    /// Create a zeroed size struct with the `size` field set.
+    pub fn init_sized() -> Self {
+        let mut s: Self = unsafe { std::mem::zeroed() };
+        s.size = std::mem::size_of::<Self>();
+        s
+    }
+}
+
+// Mouse encoder options.
+pub const GHOSTTY_MOUSE_ENCODER_OPT_SIZE: i32 = 2;
+
+// ---------------------------------------------------------------------------
+// Callback types for terminal effects
+// ---------------------------------------------------------------------------
+
+/// Write-PTY callback: response data from the terminal.
+pub type GhosttyTerminalWritePtyFn = unsafe extern "C" fn(
+    terminal: GhosttyTerminal,
+    userdata: *mut c_void,
+    data: *const u8,
+    len: usize,
+);
+
+/// Size callback: responds to XTWINOPS queries.
+pub type GhosttyTerminalSizeFn = unsafe extern "C" fn(
+    terminal: GhosttyTerminal,
+    userdata: *mut c_void,
+    out_size: *mut GhosttySizeReportSize,
+) -> bool;
+
+/// Device attributes callback: responds to DA queries.
+pub type GhosttyTerminalDeviceAttributesFn = unsafe extern "C" fn(
+    terminal: GhosttyTerminal,
+    userdata: *mut c_void,
+    out_attrs: *mut GhosttyDeviceAttributes,
+) -> bool;
+
+/// XTVERSION callback: returns terminal version string.
+pub type GhosttyTerminalXtversionFn =
+    unsafe extern "C" fn(terminal: GhosttyTerminal, userdata: *mut c_void) -> GhosttyString;
+
+/// Bell callback: triggered on BEL character.
+pub type GhosttyTerminalBellFn =
+    Option<unsafe extern "C" fn(terminal: GhosttyTerminal, userdata: *mut c_void)>;
+
+/// Title-changed callback: triggered on OSC 0/2.
+pub type GhosttyTerminalTitleChangedFn =
+    Option<unsafe extern "C" fn(terminal: GhosttyTerminal, userdata: *mut c_void)>;
+
+// ---------------------------------------------------------------------------
+// Extern declarations
+// ---------------------------------------------------------------------------
+
+extern "C" {
+    // Terminal lifecycle
+    pub fn ghostty_terminal_new(
+        allocator: *const c_void,
+        terminal: *mut GhosttyTerminal,
+        options: GhosttyTerminalOptions,
+    ) -> GhosttyResult;
+
+    pub fn ghostty_terminal_free(terminal: GhosttyTerminal);
+
+    pub fn ghostty_terminal_reset(terminal: GhosttyTerminal);
+
+    pub fn ghostty_terminal_vt_write(terminal: GhosttyTerminal, data: *const u8, len: usize);
+
+    pub fn ghostty_terminal_resize(
+        terminal: GhosttyTerminal,
+        cols: u16,
+        rows: u16,
+        cell_width_px: u32,
+        cell_height_px: u32,
+    ) -> GhosttyResult;
+
+    pub fn ghostty_terminal_get(
+        terminal: GhosttyTerminal,
+        data: i32,
+        out: *mut c_void,
+    ) -> GhosttyResult;
+
+    pub fn ghostty_terminal_set(
+        terminal: GhosttyTerminal,
+        option: i32,
+        value: *const c_void,
+    ) -> GhosttyResult;
+
+    pub fn ghostty_terminal_grid_ref(
+        terminal: GhosttyTerminal,
+        point: GhosttyPoint,
+        out_ref: *mut GhosttyGridRef,
+    ) -> GhosttyResult;
+
+    pub fn ghostty_terminal_scroll_viewport(
+        terminal: GhosttyTerminal,
+        behavior: GhosttyTerminalScrollViewport,
+    );
+
+    pub fn ghostty_terminal_mode_get(
+        terminal: GhosttyTerminal,
+        mode: GhosttyMode,
+        out_value: *mut bool,
+    ) -> GhosttyResult;
+
+    pub fn ghostty_terminal_mode_set(
+        terminal: GhosttyTerminal,
+        mode: GhosttyMode,
+        value: bool,
+    ) -> GhosttyResult;
+
+    // Grid reference
+    pub fn ghostty_grid_ref_cell(
+        grid_ref: *const GhosttyGridRef,
+        out_cell: *mut GhosttyCell,
+    ) -> GhosttyResult;
+
+    pub fn ghostty_grid_ref_style(
+        grid_ref: *const GhosttyGridRef,
+        out_style: *mut GhosttyStyle,
+    ) -> GhosttyResult;
+
+    pub fn ghostty_grid_ref_graphemes(
+        grid_ref: *const GhosttyGridRef,
+        buf: *mut u32,
+        buf_len: usize,
+        out_len: *mut usize,
+    ) -> GhosttyResult;
+
+    // Cell/row data
+    pub fn ghostty_cell_get(cell: GhosttyCell, data: i32, out: *mut c_void) -> GhosttyResult;
+
+    pub fn ghostty_row_get(row: GhosttyRow, data: i32, out: *mut c_void) -> GhosttyResult;
+
+    // Render state
+    pub fn ghostty_render_state_new(
+        allocator: *const c_void,
+        state: *mut GhosttyRenderState,
+    ) -> GhosttyResult;
+
+    pub fn ghostty_render_state_free(state: GhosttyRenderState);
+
+    pub fn ghostty_render_state_update(
+        state: GhosttyRenderState,
+        terminal: GhosttyTerminal,
+    ) -> GhosttyResult;
+
+    pub fn ghostty_render_state_get(
+        state: GhosttyRenderState,
+        data: i32,
+        out: *mut c_void,
+    ) -> GhosttyResult;
+
+    pub fn ghostty_render_state_set(
+        state: GhosttyRenderState,
+        option: i32,
+        value: *const c_void,
+    ) -> GhosttyResult;
+
+    pub fn ghostty_render_state_colors_get(
+        state: GhosttyRenderState,
+        out_colors: *mut GhosttyRenderStateColors,
+    ) -> GhosttyResult;
+
+    // Row iterator
+    pub fn ghostty_render_state_row_iterator_new(
+        allocator: *const c_void,
+        out_iterator: *mut GhosttyRenderStateRowIterator,
+    ) -> GhosttyResult;
+
+    pub fn ghostty_render_state_row_iterator_free(iterator: GhosttyRenderStateRowIterator);
+
+    pub fn ghostty_render_state_row_iterator_next(iterator: GhosttyRenderStateRowIterator) -> bool;
+
+    pub fn ghostty_render_state_row_get(
+        iterator: GhosttyRenderStateRowIterator,
+        data: i32,
+        out: *mut c_void,
+    ) -> GhosttyResult;
+
+    pub fn ghostty_render_state_row_set(
+        iterator: GhosttyRenderStateRowIterator,
+        option: i32,
+        value: *const c_void,
+    ) -> GhosttyResult;
+
+    // Row cells
+    pub fn ghostty_render_state_row_cells_new(
+        allocator: *const c_void,
+        out_cells: *mut GhosttyRenderStateRowCells,
+    ) -> GhosttyResult;
+
+    pub fn ghostty_render_state_row_cells_next(cells: GhosttyRenderStateRowCells) -> bool;
+
+    pub fn ghostty_render_state_row_cells_get(
+        cells: GhosttyRenderStateRowCells,
+        data: i32,
+        out: *mut c_void,
+    ) -> GhosttyResult;
+
+    pub fn ghostty_render_state_row_cells_free(cells: GhosttyRenderStateRowCells);
+
+    // Key encoder
+    pub fn ghostty_key_encoder_new(
+        allocator: *const c_void,
+        encoder: *mut GhosttyKeyEncoder,
+    ) -> GhosttyResult;
+
+    pub fn ghostty_key_encoder_free(encoder: GhosttyKeyEncoder);
+
+    pub fn ghostty_key_encoder_setopt_from_terminal(
+        encoder: GhosttyKeyEncoder,
+        terminal: GhosttyTerminal,
+    );
+
+    pub fn ghostty_key_encoder_encode(
+        encoder: GhosttyKeyEncoder,
+        event: GhosttyKeyEvent,
+        out_buf: *mut u8,
+        out_buf_size: usize,
+        out_len: *mut usize,
+    ) -> GhosttyResult;
+
+    // Key event
+    pub fn ghostty_key_event_new(
+        allocator: *const c_void,
+        event: *mut GhosttyKeyEvent,
+    ) -> GhosttyResult;
+
+    pub fn ghostty_key_event_free(event: GhosttyKeyEvent);
+
+    pub fn ghostty_key_event_set_action(event: GhosttyKeyEvent, action: i32);
+
+    pub fn ghostty_key_event_set_key(event: GhosttyKeyEvent, key: i32);
+
+    pub fn ghostty_key_event_set_mods(event: GhosttyKeyEvent, mods: GhosttyMods);
+
+    pub fn ghostty_key_event_set_utf8(event: GhosttyKeyEvent, utf8: *const u8, len: usize);
+
+    pub fn ghostty_key_event_set_unshifted_codepoint(event: GhosttyKeyEvent, codepoint: u32);
+
+    // Mouse encoder
+    pub fn ghostty_mouse_encoder_new(
+        allocator: *const c_void,
+        encoder: *mut GhosttyMouseEncoder,
+    ) -> GhosttyResult;
+
+    pub fn ghostty_mouse_encoder_free(encoder: GhosttyMouseEncoder);
+
+    pub fn ghostty_mouse_encoder_setopt(
+        encoder: GhosttyMouseEncoder,
+        option: i32,
+        value: *const c_void,
+    );
+
+    pub fn ghostty_mouse_encoder_setopt_from_terminal(
+        encoder: GhosttyMouseEncoder,
+        terminal: GhosttyTerminal,
+    );
+
+    pub fn ghostty_mouse_encoder_encode(
+        encoder: GhosttyMouseEncoder,
+        event: GhosttyMouseEvent,
+        out_buf: *mut u8,
+        out_buf_size: usize,
+        out_len: *mut usize,
+    ) -> GhosttyResult;
+
+    pub fn ghostty_mouse_encoder_reset(encoder: GhosttyMouseEncoder);
+
+    // Mouse event
+    pub fn ghostty_mouse_event_new(
+        allocator: *const c_void,
+        event: *mut GhosttyMouseEvent,
+    ) -> GhosttyResult;
+
+    pub fn ghostty_mouse_event_free(event: GhosttyMouseEvent);
+
+    pub fn ghostty_mouse_event_set_action(event: GhosttyMouseEvent, action: i32);
+
+    pub fn ghostty_mouse_event_set_button(event: GhosttyMouseEvent, button: i32);
+
+    pub fn ghostty_mouse_event_clear_button(event: GhosttyMouseEvent);
+
+    pub fn ghostty_mouse_event_set_mods(event: GhosttyMouseEvent, mods: GhosttyMods);
+
+    pub fn ghostty_mouse_event_set_position(
+        event: GhosttyMouseEvent,
+        position: GhosttyMousePosition,
+    );
+
+    // Focus encoding
+    pub fn ghostty_focus_encode(
+        event: i32,
+        buf: *mut u8,
+        buf_len: usize,
+        out_written: *mut usize,
+    ) -> GhosttyResult;
+}
