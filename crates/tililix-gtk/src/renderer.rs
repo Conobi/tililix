@@ -1,0 +1,380 @@
+//! Terminal cell grid renderer using Pango/Cairo.
+//!
+//! Iterates the [`Screen`] cell grid and renders each cell using
+//! `pango::Layout` for text shaping and `cairo::Context` for drawing.
+//! A single `Layout` object is reused across all cells in a frame.
+
+use tililix_vt::cell::Color;
+use tililix_vt::Screen;
+
+/// Default terminal foreground color (Catppuccin Mocha "Text").
+const DEFAULT_FG: (f64, f64, f64) = (205.0 / 255.0, 214.0 / 255.0, 244.0 / 255.0);
+/// Default terminal background color (Catppuccin Mocha "Base").
+const DEFAULT_BG: (f64, f64, f64) = (30.0 / 255.0, 30.0 / 255.0, 46.0 / 255.0);
+/// Cursor color (Catppuccin Mocha "Rosewater").
+const CURSOR_COLOR: (f64, f64, f64) = (245.0 / 255.0, 224.0 / 255.0, 220.0 / 255.0);
+
+/// Cursor visual style.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CursorStyle {
+    /// Filled block cursor.
+    Block,
+    /// Vertical bar to the left of the cell.
+    Bar,
+    /// Horizontal underline at the bottom of the cell.
+    Underline,
+    /// Hollow block cursor (outline only).
+    BlockHollow,
+}
+
+/// Parameters for a single render call.
+///
+/// Bundles cursor state and viewport dimensions to avoid
+/// long argument lists on the render method.
+pub struct RenderParams {
+    /// Cursor row in the visible grid.
+    pub cursor_row: usize,
+    /// Cursor column in the visible grid.
+    pub cursor_col: usize,
+    /// Whether the cursor should be drawn.
+    pub cursor_visible: bool,
+    /// Cursor visual style.
+    pub cursor_style: CursorStyle,
+    /// Viewport width in pixels.
+    pub width: f64,
+    /// Viewport height in pixels.
+    pub height: f64,
+}
+
+/// Cached rendering state reused across frames.
+///
+/// Pre-builds four font description variants (regular, bold, italic,
+/// bold-italic) and caches cell pixel dimensions to avoid remeasuring
+/// every frame.
+pub struct TerminalRenderer {
+    font_regular: pango::FontDescription,
+    font_bold: pango::FontDescription,
+    font_italic: pango::FontDescription,
+    font_bold_italic: pango::FontDescription,
+    cell_width: f64,
+    cell_height: f64,
+}
+
+impl TerminalRenderer {
+    /// Create a new renderer with the given font family and size.
+    ///
+    /// Measures a reference character ("M") to determine cell dimensions,
+    /// and pre-builds font variants for bold/italic combinations.
+    pub fn new(pango_ctx: &pango::Context, family: &str, size_pt: f64) -> Self {
+        let mut font_regular = pango::FontDescription::new();
+        font_regular.set_family(family);
+        font_regular.set_size((size_pt as i32) * pango::SCALE);
+
+        let mut font_bold = font_regular.clone();
+        font_bold.set_weight(pango::Weight::Bold);
+
+        let mut font_italic = font_regular.clone();
+        font_italic.set_style(pango::Style::Italic);
+
+        let mut font_bold_italic = font_regular.clone();
+        font_bold_italic.set_weight(pango::Weight::Bold);
+        font_bold_italic.set_style(pango::Style::Italic);
+
+        let (cell_width, cell_height) = measure_cell(pango_ctx, &font_regular);
+
+        Self {
+            font_regular,
+            font_bold,
+            font_italic,
+            font_bold_italic,
+            cell_width,
+            cell_height,
+        }
+    }
+
+    /// Remeasure cell dimensions after a font change.
+    pub fn update_font(&mut self, pango_ctx: &pango::Context, family: &str, size_pt: f64) {
+        self.font_regular.set_family(family);
+        self.font_regular.set_size((size_pt as i32) * pango::SCALE);
+
+        self.font_bold = self.font_regular.clone();
+        self.font_bold.set_weight(pango::Weight::Bold);
+
+        self.font_italic = self.font_regular.clone();
+        self.font_italic.set_style(pango::Style::Italic);
+
+        self.font_bold_italic = self.font_regular.clone();
+        self.font_bold_italic.set_weight(pango::Weight::Bold);
+        self.font_bold_italic.set_style(pango::Style::Italic);
+
+        let (w, h) = measure_cell(pango_ctx, &self.font_regular);
+        self.cell_width = w;
+        self.cell_height = h;
+    }
+
+    /// Cell width in pixels.
+    pub fn cell_width(&self) -> f64 {
+        self.cell_width
+    }
+
+    /// Cell height in pixels.
+    pub fn cell_height(&self) -> f64 {
+        self.cell_height
+    }
+
+    /// Compute the grid size that fits the given pixel dimensions.
+    pub fn grid_size(&self, width_px: f64, height_px: f64) -> (usize, usize) {
+        let cols = (width_px / self.cell_width).max(1.0) as usize;
+        let rows = (height_px / self.cell_height).max(1.0) as usize;
+        (rows, cols)
+    }
+
+    /// Render the terminal screen to a Cairo context.
+    ///
+    /// Draws the full cell grid: background fills (run-length merged),
+    /// foreground text via Pango, underline/strikethrough decorations,
+    /// and the cursor.
+    pub fn render(
+        &self,
+        ctx: &cairo::Context,
+        pango_ctx: &pango::Context,
+        screen: &Screen,
+        params: &RenderParams,
+    ) {
+        // Fill entire area with default background.
+        let (bg_r, bg_g, bg_b) = DEFAULT_BG;
+        ctx.set_source_rgb(bg_r, bg_g, bg_b);
+        ctx.rectangle(0.0, 0.0, params.width, params.height);
+        if let Err(e) = ctx.fill() {
+            log::warn!("background fill failed: {e}");
+            return;
+        }
+
+        let layout = pango::Layout::new(pango_ctx);
+        let cw = self.cell_width;
+        let ch = self.cell_height;
+
+        for row in 0..screen.rows() {
+            let y = row as f64 * ch;
+            if y > params.height {
+                break;
+            }
+            let cells = screen.row(row);
+
+            // Pass 1: backgrounds (run-length merged).
+            self.render_row_backgrounds(ctx, cells, y, cw, ch, params.width);
+
+            // Pass 2: foreground text + decorations.
+            self.render_row_text(ctx, &layout, cells, y, cw, ch, params.width);
+        }
+
+        // Draw cursor.
+        if params.cursor_visible
+            && params.cursor_row < screen.rows()
+            && params.cursor_col < screen.cols()
+        {
+            self.render_cursor(ctx, &layout, screen, params, cw, ch);
+        }
+    }
+
+    /// Render background colors for a row with run-length merging.
+    fn render_row_backgrounds(
+        &self,
+        ctx: &cairo::Context,
+        cells: &[tililix_vt::Cell],
+        y: f64,
+        cw: f64,
+        ch: f64,
+        max_width: f64,
+    ) {
+        let mut col = 0;
+        while col < cells.len() {
+            let x = col as f64 * cw;
+            if x > max_width {
+                break;
+            }
+
+            let bg = &cells[col].attrs.bg;
+            if let Color::Rgb(r, g, b) = bg {
+                let (cr, cg, cb) = rgb_to_f64(*r, *g, *b);
+                let run_start = col;
+                col += 1;
+
+                // Extend the run while adjacent cells have the same bg.
+                while col < cells.len() {
+                    if let Color::Rgb(r2, g2, b2) = &cells[col].attrs.bg {
+                        if *r2 == *r && *g2 == *g && *b2 == *b {
+                            col += 1;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+
+                let run_len = col - run_start;
+                ctx.set_source_rgb(cr, cg, cb);
+                ctx.rectangle(run_start as f64 * cw, y, run_len as f64 * cw, ch);
+                if let Err(e) = ctx.fill() {
+                    log::warn!("bg fill failed: {e}");
+                }
+            } else {
+                col += 1;
+            }
+        }
+    }
+
+    /// Render foreground text and decorations for a row.
+    #[allow(clippy::too_many_arguments)]
+    fn render_row_text(
+        &self,
+        ctx: &cairo::Context,
+        layout: &pango::Layout,
+        cells: &[tililix_vt::Cell],
+        y: f64,
+        cw: f64,
+        ch: f64,
+        max_width: f64,
+    ) {
+        for (col, cell) in cells.iter().enumerate() {
+            let x = col as f64 * cw;
+            if x > max_width {
+                break;
+            }
+
+            let grapheme = &cell.grapheme;
+            if grapheme == " " && !cell.attrs.underline && !cell.attrs.strikethrough {
+                continue;
+            }
+
+            // Select font variant.
+            let font = match (cell.attrs.bold, cell.attrs.italic) {
+                (false, false) => &self.font_regular,
+                (true, false) => &self.font_bold,
+                (false, true) => &self.font_italic,
+                (true, true) => &self.font_bold_italic,
+            };
+
+            // Set foreground color.
+            let (fr, fg, fb) = color_to_f64(&cell.attrs.fg, DEFAULT_FG);
+            let alpha = if cell.attrs.dim { 0.5 } else { 1.0 };
+
+            // Draw text.
+            if grapheme != " " {
+                layout.set_font_description(Some(font));
+                layout.set_text(grapheme);
+
+                ctx.set_source_rgba(fr, fg, fb, alpha);
+                ctx.move_to(x, y);
+                pangocairo::functions::show_layout(ctx, layout);
+            }
+
+            // Draw underline.
+            if cell.attrs.underline {
+                ctx.set_source_rgba(fr, fg, fb, alpha);
+                ctx.set_line_width(1.0);
+                ctx.move_to(x, y + ch - 1.0);
+                ctx.line_to(x + cw, y + ch - 1.0);
+                if let Err(e) = ctx.stroke() {
+                    log::warn!("underline stroke failed: {e}");
+                }
+            }
+
+            // Draw strikethrough.
+            if cell.attrs.strikethrough {
+                ctx.set_source_rgba(fr, fg, fb, alpha);
+                ctx.set_line_width(1.0);
+                ctx.move_to(x, y + ch / 2.0);
+                ctx.line_to(x + cw, y + ch / 2.0);
+                if let Err(e) = ctx.stroke() {
+                    log::warn!("strikethrough stroke failed: {e}");
+                }
+            }
+        }
+    }
+
+    /// Draw the cursor at the given cell position.
+    fn render_cursor(
+        &self,
+        ctx: &cairo::Context,
+        layout: &pango::Layout,
+        screen: &Screen,
+        params: &RenderParams,
+        cw: f64,
+        ch: f64,
+    ) {
+        let row = params.cursor_row;
+        let col = params.cursor_col;
+        let style = params.cursor_style;
+        let cx = col as f64 * cw;
+        let cy = row as f64 * ch;
+        let (cr, cg, cb) = CURSOR_COLOR;
+
+        ctx.set_source_rgb(cr, cg, cb);
+
+        match style {
+            CursorStyle::Block => {
+                ctx.rectangle(cx, cy, cw, ch);
+                if let Err(e) = ctx.fill() {
+                    log::warn!("cursor fill failed: {e}");
+                    return;
+                }
+
+                // Redraw the character under the cursor in the background color.
+                let cell = screen.cell(row, col);
+                if cell.grapheme != " " {
+                    let (bg_r, bg_g, bg_b) = color_to_f64(&cell.attrs.bg, DEFAULT_BG);
+                    ctx.set_source_rgb(bg_r, bg_g, bg_b);
+                    layout.set_font_description(Some(&self.font_regular));
+                    layout.set_text(&cell.grapheme);
+                    ctx.move_to(cx, cy);
+                    pangocairo::functions::show_layout(ctx, layout);
+                }
+            }
+            CursorStyle::Bar => {
+                ctx.set_line_width(2.0);
+                ctx.move_to(cx, cy);
+                ctx.line_to(cx, cy + ch);
+                if let Err(e) = ctx.stroke() {
+                    log::warn!("cursor bar stroke failed: {e}");
+                }
+            }
+            CursorStyle::Underline => {
+                ctx.set_line_width(2.0);
+                ctx.move_to(cx, cy + ch - 1.0);
+                ctx.line_to(cx + cw, cy + ch - 1.0);
+                if let Err(e) = ctx.stroke() {
+                    log::warn!("cursor underline stroke failed: {e}");
+                }
+            }
+            CursorStyle::BlockHollow => {
+                ctx.set_line_width(1.0);
+                ctx.rectangle(cx + 0.5, cy + 0.5, cw - 1.0, ch - 1.0);
+                if let Err(e) = ctx.stroke() {
+                    log::warn!("cursor hollow stroke failed: {e}");
+                }
+            }
+        }
+    }
+}
+
+/// Measure cell dimensions using a reference character.
+fn measure_cell(pango_ctx: &pango::Context, font_desc: &pango::FontDescription) -> (f64, f64) {
+    let layout = pango::Layout::new(pango_ctx);
+    layout.set_font_description(Some(font_desc));
+    layout.set_text("M");
+    let (w, h) = layout.pixel_size();
+    (w as f64, h as f64)
+}
+
+/// Convert a `Color` to f64 RGB tuple, using the given default for `Color::Default`.
+fn color_to_f64(color: &Color, default: (f64, f64, f64)) -> (f64, f64, f64) {
+    match color {
+        Color::Default => default,
+        Color::Rgb(r, g, b) => rgb_to_f64(*r, *g, *b),
+    }
+}
+
+/// Convert u8 RGB to f64 RGB (0.0–1.0).
+fn rgb_to_f64(r: u8, g: u8, b: u8) -> (f64, f64, f64) {
+    (r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0)
+}
