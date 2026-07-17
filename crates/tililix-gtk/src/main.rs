@@ -1,8 +1,23 @@
 //! Tililix — a tiling terminal emulator for Linux.
 //!
-//! GTK4/libadwaita application entry point. Sets up GApplication,
-//! processes CLI arguments, and launches the main window.
+//! GTK4/libadwaita application entry point. Initialises logging,
+//! creates the [`Application`], and hands control to the GLib main loop.
 
-fn main() {
-    println!("tililix: not yet implemented");
+mod application;
+mod terminal_widget;
+mod window;
+
+use gio::prelude::*;
+
+/// Entry point for the Tililix terminal emulator.
+///
+/// Initialises `env_logger`, constructs the application, and runs
+/// the GLib main loop. CLI arguments are forwarded to GApplication
+/// for standard handling (e.g. `--help`, remote activation).
+fn main() -> glib::ExitCode {
+    env_logger::init();
+    log::info!("starting Tililix");
+
+    let app = application::Application::new();
+    app.run()
 }
