@@ -1,0 +1,256 @@
+//! Shell process spawning via `forkpty`.
+//!
+//! Creates a PTY pair using `libc::forkpty`, forks the process, and execs
+//! the user's shell in the child. The parent receives ownership of the
+//! master file descriptor and the child PID through [`PtyProcess`].
+
+use std::ffi::CString;
+use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+
+use crate::PtyError;
+
+/// Owns the master side of a PTY pair and the child process ID.
+///
+/// When dropped, the master fd is closed automatically via [`OwnedFd`].
+/// The child process is **not** killed on drop — the caller is responsible
+/// for managing the child's lifecycle.
+pub struct PtyProcess {
+    /// Master file descriptor (owning).
+    master_fd: OwnedFd,
+    /// PID of the child (shell) process.
+    child_pid: libc::pid_t,
+}
+
+impl PtyProcess {
+    /// Returns the raw file descriptor for the master side of the PTY.
+    ///
+    /// The fd remains valid as long as this `PtyProcess` is alive.
+    pub fn master_raw_fd(&self) -> RawFd {
+        self.master_fd.as_raw_fd()
+    }
+
+    /// Returns the child (shell) process ID.
+    pub fn child_pid(&self) -> libc::pid_t {
+        self.child_pid
+    }
+
+    /// Resizes the PTY to the given dimensions.
+    ///
+    /// Sends a `TIOCSWINSZ` ioctl on the master fd to inform the child
+    /// process of the new terminal size.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PtyError::Ioctl`] if the ioctl call fails.
+    pub fn resize(&self, cols: u16, rows: u16) -> Result<(), PtyError> {
+        set_window_size(self.master_fd.as_raw_fd(), cols, rows)
+    }
+
+    /// Waits for the child process to exit, returning its exit status.
+    ///
+    /// This is a blocking call. Returns the raw status from `waitpid`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PtyError::WaitPid`] if `waitpid` fails.
+    pub fn wait(&self) -> Result<i32, PtyError> {
+        let mut status: libc::c_int = 0;
+        // SAFETY: We pass a valid pid and a valid pointer to status.
+        let result = unsafe { libc::waitpid(self.child_pid, &mut status, 0) };
+        if result == -1 {
+            return Err(PtyError::WaitPid(std::io::Error::last_os_error()));
+        }
+        Ok(status)
+    }
+
+    /// Sends a signal to the child process.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PtyError::Ioctl`] if the `kill` syscall fails.
+    pub fn kill(&self, signal: libc::c_int) -> Result<(), PtyError> {
+        // SAFETY: We pass a valid pid and signal number.
+        let ret = unsafe { libc::kill(self.child_pid, signal) };
+        if ret == -1 {
+            return Err(PtyError::Ioctl(std::io::Error::last_os_error()));
+        }
+        Ok(())
+    }
+}
+
+/// Sets the terminal window size on the given file descriptor.
+///
+/// # Errors
+///
+/// Returns [`PtyError::Ioctl`] if the `TIOCSWINSZ` ioctl fails.
+fn set_window_size(fd: RawFd, cols: u16, rows: u16) -> Result<(), PtyError> {
+    let ws = libc::winsize {
+        ws_row: rows,
+        ws_col: cols,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: We pass a valid fd and a properly initialized winsize struct.
+    let ret = unsafe { libc::ioctl(fd, libc::TIOCSWINSZ, &ws) };
+    if ret == -1 {
+        return Err(PtyError::Ioctl(std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+/// Sets the `FD_CLOEXEC` flag on a file descriptor.
+///
+/// This ensures the fd is automatically closed in child processes after exec.
+///
+/// # Errors
+///
+/// Returns [`PtyError::Fcntl`] if the `fcntl` call fails.
+fn set_cloexec(fd: RawFd) -> Result<(), PtyError> {
+    // SAFETY: F_GETFD and F_SETFD are safe flag operations on a valid fd.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if flags == -1 {
+        return Err(PtyError::Fcntl(std::io::Error::last_os_error()));
+    }
+    let ret = unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) };
+    if ret == -1 {
+        return Err(PtyError::Fcntl(std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+/// Determines the user's shell from the `SHELL` environment variable.
+///
+/// Falls back to `/bin/sh` if `SHELL` is not set or is not valid UTF-8.
+fn user_shell() -> CString {
+    std::env::var("SHELL")
+        .ok()
+        .and_then(|s| CString::new(s).ok())
+        .unwrap_or_else(|| CString::new("/bin/sh").expect("static string is valid CString"))
+}
+
+/// Core forkpty + exec logic, shared by [`spawn_shell`] and [`spawn_command`].
+///
+/// Forks via `forkpty`, sets the initial window size, and execs `program`
+/// with the given `argv` in the child. Returns the [`PtyProcess`] in the parent.
+///
+/// # Errors
+///
+/// Returns [`PtyError::ForkPty`] if `forkpty` fails.
+fn forkpty_exec(
+    program: &CString,
+    argv: &[*const libc::c_char],
+    cols: u16,
+    rows: u16,
+) -> Result<PtyProcess, PtyError> {
+    let mut master_fd: RawFd = -1;
+
+    let ws = libc::winsize {
+        ws_row: rows,
+        ws_col: cols,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+
+    // SAFETY: forkpty allocates a PTY pair, sets the slave's window size,
+    // and forks. We pass a valid pointer for master_fd and a properly
+    // initialized winsize struct.
+    let child_pid =
+        unsafe { libc::forkpty(&mut master_fd, std::ptr::null_mut(), std::ptr::null(), &ws) };
+
+    if child_pid < 0 {
+        return Err(PtyError::ForkPty(std::io::Error::last_os_error()));
+    }
+
+    if child_pid == 0 {
+        // === Child process ===
+        // SAFETY: program and argv are valid CStrings/pointers. execvp
+        // replaces the process image; if it returns, it failed.
+        unsafe {
+            libc::execvp(program.as_ptr(), argv.as_ptr());
+            // If we get here, exec failed. Use _exit to avoid double
+            // cleanup (this is a forked child).
+            libc::_exit(127);
+        }
+    }
+
+    // === Parent process ===
+    set_cloexec(master_fd)?;
+
+    // SAFETY: forkpty returned a valid, open file descriptor in master_fd.
+    let owned_fd = unsafe { OwnedFd::from_raw_fd(master_fd) };
+
+    Ok(PtyProcess {
+        master_fd: owned_fd,
+        child_pid,
+    })
+}
+
+/// Spawns a new shell process in a freshly allocated PTY.
+///
+/// Uses `libc::forkpty` to create a pseudoterminal pair and fork. The child
+/// process execs the user's shell (from `$SHELL`, falling back to `/bin/sh`).
+/// The parent process receives a [`PtyProcess`] owning the master fd.
+///
+/// The initial terminal size is set to `cols` x `rows` before the child execs.
+///
+/// # Errors
+///
+/// Returns [`PtyError::ForkPty`] if `forkpty` fails, or [`PtyError::Fcntl`]
+/// if setting CLOEXEC fails.
+///
+/// # Safety note
+///
+/// This function calls `fork` internally. Between `fork` and `exec` in the
+/// child, only async-signal-safe functions are used.
+pub fn spawn_shell(cols: u16, rows: u16) -> Result<PtyProcess, PtyError> {
+    let shell = user_shell();
+    let shell_basename = shell
+        .to_bytes()
+        .rsplit(|&b| b == b'/')
+        .next()
+        .map(|b| {
+            // Login shell: prefix with '-'
+            let mut name = vec![b'-'];
+            name.extend_from_slice(b);
+            CString::new(name).expect("basename derived from valid CString")
+        })
+        .unwrap_or_else(|| shell.clone());
+
+    let argv: [*const libc::c_char; 2] = [shell_basename.as_ptr(), std::ptr::null()];
+    forkpty_exec(&shell, &argv, cols, rows)
+}
+
+/// Spawns a command with arguments in a freshly allocated PTY.
+///
+/// Unlike [`spawn_shell`], this runs an arbitrary program instead of the
+/// user's shell. Useful for running specific commands (e.g., `/bin/sh --norc`)
+/// or for testing.
+///
+/// The initial terminal size is set to `cols` x `rows` before the child execs.
+///
+/// # Errors
+///
+/// Returns [`PtyError::ForkPty`] if `forkpty` fails, or [`PtyError::Fcntl`]
+/// if setting CLOEXEC fails.
+pub fn spawn_command(
+    program: &str,
+    args: &[&str],
+    cols: u16,
+    rows: u16,
+) -> Result<PtyProcess, PtyError> {
+    let c_program = CString::new(program)
+        .map_err(|_| PtyError::ForkPty(std::io::Error::other("program path contains NUL byte")))?;
+
+    let c_args: Vec<CString> = std::iter::once(program)
+        .chain(args.iter().copied())
+        .map(|a| {
+            CString::new(a)
+                .map_err(|_| PtyError::ForkPty(std::io::Error::other("argument contains NUL byte")))
+        })
+        .collect::<Result<_, _>>()?;
+
+    let mut argv_ptrs: Vec<*const libc::c_char> = c_args.iter().map(|a| a.as_ptr()).collect();
+    argv_ptrs.push(std::ptr::null());
+
+    forkpty_exec(&c_program, &argv_ptrs, cols, rows)
+}

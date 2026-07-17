@@ -1,5 +1,310 @@
 //! PTY spawn and async I/O for Tililix.
 //!
-//! Handles shell process spawning via forkpty, asynchronous read/write
-//! loops using tokio, and terminal resize via TIOCSWINSZ ioctl. No
+//! Handles shell process spawning via `forkpty`, asynchronous read/write
+//! loops using tokio, and terminal resize via `TIOCSWINSZ` ioctl. No
 //! terminal emulation or GTK code lives here.
+//!
+//! # Quick start
+//!
+//! ```no_run
+//! use tililix_pty::spawn_pty;
+//!
+//! # async fn example() -> Result<(), tililix_pty::PtyError> {
+//! let (process, reader, writer) = spawn_pty(80, 24)?;
+//!
+//! // Read output from the shell
+//! let mut buf = [0u8; 4096];
+//! let n = reader.read(&mut buf).await?;
+//!
+//! // Write input to the shell
+//! writer.write_all(b"echo hello\n").await?;
+//!
+//! // Resize the terminal
+//! process.resize(120, 40)?;
+//! # Ok(())
+//! # }
+//! ```
+
+mod io;
+mod spawn;
+
+pub use io::{AsyncPtyReader, AsyncPtyWriter};
+pub use spawn::PtyProcess;
+
+use std::os::unix::io::BorrowedFd;
+
+/// Errors that can occur during PTY operations.
+#[derive(Debug, thiserror::Error)]
+pub enum PtyError {
+    /// `forkpty` system call failed.
+    #[error("forkpty failed: {0}")]
+    ForkPty(std::io::Error),
+
+    /// `ioctl` system call (e.g. `TIOCSWINSZ`) failed.
+    #[error("ioctl failed: {0}")]
+    Ioctl(std::io::Error),
+
+    /// `fcntl` system call failed.
+    #[error("fcntl failed: {0}")]
+    Fcntl(std::io::Error),
+
+    /// `waitpid` system call failed.
+    #[error("waitpid failed: {0}")]
+    WaitPid(std::io::Error),
+
+    /// Failed to register fd with tokio's async reactor.
+    #[error("async fd registration failed: {0}")]
+    AsyncFd(std::io::Error),
+
+    /// Read from PTY failed.
+    #[error("PTY read failed: {0}")]
+    Read(std::io::Error),
+
+    /// Write to PTY failed.
+    #[error("PTY write failed: {0}")]
+    Write(std::io::Error),
+}
+
+/// Spawns a shell in a new PTY and returns async I/O handles.
+///
+/// This is the primary entry point for the crate. It:
+/// 1. Calls `forkpty` to create a PTY pair and fork a child process
+/// 2. Execs the user's shell (from `$SHELL`, falling back to `/bin/sh`)
+/// 3. Sets the initial terminal size to `cols` x `rows`
+/// 4. Wraps the master fd in async reader/writer handles for tokio
+///
+/// Returns a tuple of `(PtyProcess, AsyncPtyReader, AsyncPtyWriter)`.
+///
+/// # Errors
+///
+/// Returns [`PtyError`] if spawning fails or if async fd registration fails.
+///
+/// # Example
+///
+/// ```no_run
+/// # async fn run() -> Result<(), tililix_pty::PtyError> {
+/// let (pty, reader, writer) = tililix_pty::spawn_pty(80, 24)?;
+/// println!("Shell PID: {}", pty.child_pid());
+/// # Ok(())
+/// # }
+/// ```
+pub fn spawn_pty(
+    cols: u16,
+    rows: u16,
+) -> Result<(PtyProcess, AsyncPtyReader, AsyncPtyWriter), PtyError> {
+    let process = spawn::spawn_shell(cols, rows)?;
+    wrap_process_with_async_io(process)
+}
+
+/// Spawns a specific command in a new PTY and returns async I/O handles.
+///
+/// Unlike [`spawn_pty`], this runs an arbitrary program instead of the
+/// user's shell. Useful for running specific commands or for testing.
+///
+/// # Errors
+///
+/// Returns [`PtyError`] if spawning fails or if async fd registration fails.
+///
+/// # Example
+///
+/// ```no_run
+/// # async fn run() -> Result<(), tililix_pty::PtyError> {
+/// let (pty, reader, writer) = tililix_pty::spawn_command_pty(
+///     "/bin/sh", &["--norc"], 80, 24,
+/// )?;
+/// # Ok(())
+/// # }
+/// ```
+pub fn spawn_command_pty(
+    program: &str,
+    args: &[&str],
+    cols: u16,
+    rows: u16,
+) -> Result<(PtyProcess, AsyncPtyReader, AsyncPtyWriter), PtyError> {
+    let process = spawn::spawn_command(program, args, cols, rows)?;
+    wrap_process_with_async_io(process)
+}
+
+/// Wraps a [`PtyProcess`] with async reader/writer handles.
+///
+/// Creates a shared [`AsyncFd`](tokio::io::unix::AsyncFd) registration and
+/// returns reader + writer handles that share it.
+///
+/// # Errors
+///
+/// Returns [`PtyError::AsyncFd`] if tokio registration fails.
+fn wrap_process_with_async_io(
+    process: PtyProcess,
+) -> Result<(PtyProcess, AsyncPtyReader, AsyncPtyWriter), PtyError> {
+    // SAFETY: The raw fd is valid because `process` owns it and will not
+    // be dropped before the reader/writer. The caller receives all three
+    // in a tuple, so lifetime management is straightforward.
+    let fd = unsafe { BorrowedFd::borrow_raw(process.master_raw_fd()) };
+
+    // A single AsyncFd registration is shared between reader and writer,
+    // because tokio only permits one registration per fd.
+    let shared = io::create_shared_async_fd(fd)?;
+    let reader = AsyncPtyReader::from_shared(shared.clone());
+    let writer = AsyncPtyWriter::from_shared(shared);
+
+    Ok((process, reader, writer))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    /// Spawns `/bin/sh --norc` in a PTY with the given dimensions.
+    ///
+    /// Uses a minimal POSIX shell to avoid loading user RC files (zsh/bash
+    /// startup), which makes tests fast and deterministic.
+    fn spawn_test_shell(
+        cols: u16,
+        rows: u16,
+    ) -> Result<(PtyProcess, AsyncPtyReader, AsyncPtyWriter), PtyError> {
+        spawn_command_pty("/bin/sh", &[], cols, rows)
+    }
+
+    /// Reads from the PTY until `needle` is found in the accumulated output,
+    /// or until `dur` elapses. Returns the full output on success.
+    async fn read_until_contains(
+        reader: &AsyncPtyReader,
+        needle: &str,
+        dur: Duration,
+    ) -> Result<String, String> {
+        let mut accumulated = Vec::new();
+        let mut buf = [0u8; 4096];
+
+        let result = timeout(dur, async {
+            loop {
+                match reader.read(&mut buf).await {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        accumulated.extend_from_slice(&buf[..n]);
+                        let text = String::from_utf8_lossy(&accumulated);
+                        if text.contains(needle) {
+                            return text.into_owned();
+                        }
+                    }
+                    Err(e) => {
+                        return format!("read error: {e}");
+                    }
+                }
+            }
+            String::from_utf8_lossy(&accumulated).into_owned()
+        })
+        .await;
+
+        match result {
+            Ok(text) if text.contains(needle) => Ok(text),
+            Ok(text) => Err(format!(
+                "needle {needle:?} not found in output (got {text:?})"
+            )),
+            Err(_) => {
+                let text = String::from_utf8_lossy(&accumulated);
+                Err(format!("timed out after {dur:?}, output so far: {text:?}"))
+            }
+        }
+    }
+
+    /// Drains any pending output from the PTY (prompts, etc.).
+    async fn drain_output(reader: &AsyncPtyReader) {
+        let mut buf = [0u8; 4096];
+        // Keep reading until nothing arrives for 200ms.
+        while timeout(Duration::from_millis(200), reader.read(&mut buf))
+            .await
+            .is_ok()
+        {}
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn spawn_echo_hello() {
+        let (_process, reader, writer) = spawn_test_shell(80, 24).expect("spawn should succeed");
+
+        // Let the shell start and drain its initial output.
+        drain_output(&reader).await;
+
+        writer
+            .write_all(b"echo hello\n")
+            .await
+            .expect("write should succeed");
+
+        let result = read_until_contains(&reader, "hello", Duration::from_secs(5)).await;
+
+        // Clean up: send exit so the child terminates.
+        let _ = writer.write_all(b"exit\n").await;
+
+        assert!(result.is_ok(), "Expected 'hello' in output: {result:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn spawn_with_specific_dimensions() {
+        let (_process, reader, writer) = spawn_test_shell(132, 43).expect("spawn should succeed");
+
+        drain_output(&reader).await;
+
+        writer
+            .write_all(b"stty size\n")
+            .await
+            .expect("write should succeed");
+
+        let result = read_until_contains(&reader, "43 132", Duration::from_secs(5)).await;
+
+        let _ = writer.write_all(b"exit\n").await;
+
+        assert!(
+            result.is_ok(),
+            "Expected '43 132' in stty output: {result:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resize_after_spawn() {
+        let (process, reader, writer) = spawn_test_shell(80, 24).expect("spawn should succeed");
+
+        drain_output(&reader).await;
+
+        process.resize(200, 50).expect("resize should succeed");
+
+        // Small delay to let the terminal process the SIGWINCH.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        writer
+            .write_all(b"stty size\n")
+            .await
+            .expect("write should succeed");
+
+        let result = read_until_contains(&reader, "50 200", Duration::from_secs(5)).await;
+
+        let _ = writer.write_all(b"exit\n").await;
+
+        assert!(
+            result.is_ok(),
+            "Expected '50 200' in stty output after resize: {result:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn write_input_received_by_process() {
+        let (_process, reader, writer) = spawn_test_shell(80, 24).expect("spawn should succeed");
+
+        drain_output(&reader).await;
+
+        // Use a heredoc to feed a unique marker through the shell.
+        writer
+            .write_all(b"cat <<'ENDMARKER'\nUNIQUE_TEST_42\nENDMARKER\n")
+            .await
+            .expect("write should succeed");
+
+        let result = read_until_contains(&reader, "UNIQUE_TEST_42", Duration::from_secs(5)).await;
+
+        let _ = writer.write_all(b"exit\n").await;
+
+        assert!(
+            result.is_ok(),
+            "Expected 'UNIQUE_TEST_42' in output: {result:?}"
+        );
+    }
+}
