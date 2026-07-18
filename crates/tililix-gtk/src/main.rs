@@ -6,6 +6,7 @@
 mod application;
 pub mod renderer;
 mod terminal_widget;
+pub mod url_detector;
 mod window;
 
 use gio::prelude::*;
