@@ -50,6 +50,10 @@ pub struct PlacementKey {
 /// scrollback buffer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Placement {
+    /// The image this placement refers to.
+    pub image_id: u32,
+    /// The placement identifier within that image.
+    pub placement_id: u32,
     /// Scrollback row where the placement starts (top-left corner).
     pub scrollback_row: i64,
     /// Column where the placement starts.
@@ -58,10 +62,14 @@ pub struct Placement {
     pub columns: u32,
     /// Number of terminal rows the placement spans.
     pub rows: u32,
-    /// Z-layer index; higher values render on top.
-    pub z_index: i32,
     /// Optional source crop rectangle within the image.
     pub source_rect: Option<SourceRect>,
+    /// Z-layer index; higher values render on top.
+    pub z_index: i32,
+    /// Sub-cell pixel x-offset for fine positioning.
+    pub cell_x_offset: u32,
+    /// Sub-cell pixel y-offset for fine positioning.
+    pub cell_y_offset: u32,
 }
 
 /// Source crop rectangle for a placement.
@@ -231,6 +239,165 @@ impl ImageStorage {
     pub fn image_count(&self) -> usize {
         self.images.len()
     }
+
+    /// Changes the storage byte limit.
+    ///
+    /// Does not immediately trigger eviction; call [`Self::evict_if_needed`]
+    /// afterward if you want to enforce the new limit right away.
+    pub fn set_limit(&mut self, limit: usize) {
+        self.storage_limit = limit;
+    }
+
+    /// Inserts a placement into storage.
+    ///
+    /// The placement is keyed by its `(image_id, placement_id)` pair.
+    /// Replaces any existing placement with the same key.
+    pub fn add_placement(&mut self, placement: Placement) {
+        let key = PlacementKey {
+            image_id: placement.image_id,
+            placement_id: placement.placement_id,
+        };
+        self.placements.insert(key, placement);
+        self.dirty = true;
+    }
+
+    /// Returns placements that overlap the given viewport range.
+    ///
+    /// A placement is visible if its top row is above the viewport bottom
+    /// (`scrollback_row < viewport_top + visible_rows`) and its bottom row
+    /// is below the viewport top (`scrollback_row + rows > viewport_top`).
+    pub fn visible_placements(&self, viewport_top: u64, visible_rows: usize) -> Vec<&Placement> {
+        let vp_top = viewport_top as i64;
+        let vp_bottom = vp_top.saturating_add(visible_rows as i64);
+
+        self.placements
+            .values()
+            .filter(|p| {
+                let p_bottom = p.scrollback_row.saturating_add(p.rows as i64);
+                p.scrollback_row < vp_bottom && p_bottom > vp_top
+            })
+            .collect()
+    }
+
+    /// Returns an iterator over all placements in storage.
+    pub fn all_placements(&self) -> impl Iterator<Item = &Placement> {
+        self.placements.values()
+    }
+
+    /// Evicts the oldest images (FIFO order) until total bytes is at or below
+    /// the storage limit.
+    ///
+    /// Also removes all placements that reference evicted images.
+    pub fn evict_if_needed(&mut self) {
+        while self.total_bytes > self.storage_limit && !self.images.is_empty() {
+            // Remove the oldest (first inserted) image.
+            let (evicted_id, evicted_image) = self
+                .images
+                .shift_remove_index(0)
+                .expect("images is non-empty");
+            self.total_bytes -= evicted_image.byte_size();
+
+            // Remove placements that reference the evicted image.
+            self.placements.retain(|key, _| key.image_id != evicted_id);
+        }
+        self.dirty = true;
+    }
+
+    /// Removes all placements for the given image.
+    ///
+    /// If `free_data` is true, also removes the image itself from storage
+    /// and subtracts its bytes from the total.
+    pub fn delete_placements_by_image(&mut self, image_id: u32, free_data: bool) {
+        self.placements.retain(|key, _| key.image_id != image_id);
+
+        if free_data {
+            if let Some(removed) = self.images.swap_remove(&image_id) {
+                self.total_bytes -= removed.byte_size();
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Removes a specific placement identified by image ID and placement ID.
+    ///
+    /// If `free_data` is true, also removes the image from storage and
+    /// subtracts its bytes from the total.
+    pub fn delete_placement(&mut self, image_id: u32, placement_id: u32, free_data: bool) {
+        let key = PlacementKey {
+            image_id,
+            placement_id,
+        };
+        self.placements.remove(&key);
+
+        if free_data {
+            if let Some(removed) = self.images.swap_remove(&image_id) {
+                self.total_bytes -= removed.byte_size();
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Clears all placements.
+    ///
+    /// If `free_data` is true, also clears all images and resets the total
+    /// byte count to zero.
+    pub fn delete_all(&mut self, free_data: bool) {
+        self.placements.clear();
+
+        if free_data {
+            self.images.clear();
+            self.total_bytes = 0;
+        }
+        self.dirty = true;
+    }
+
+    /// Clears all placements but keeps image data intact.
+    pub fn delete_all_visible(&mut self) {
+        self.placements.clear();
+        self.dirty = true;
+    }
+
+    /// Removes all placements at the given z-index.
+    ///
+    /// If `free_data` is true, also removes images that no longer have any
+    /// placements referencing them.
+    pub fn delete_by_z_index(&mut self, z_index: i32, free_data: bool) {
+        self.placements.retain(|_, p| p.z_index != z_index);
+
+        if free_data {
+            self.free_unreferenced_images();
+        }
+        self.dirty = true;
+    }
+
+    /// Removes placements whose bottom edge is at or below the scrollback floor.
+    ///
+    /// A placement is pruned if `scrollback_row + rows <= scrollback_floor`.
+    /// After pruning, any images with no remaining placements are freed.
+    pub fn prune_scrollback(&mut self, scrollback_floor: u64) {
+        let floor = scrollback_floor as i64;
+        self.placements
+            .retain(|_, p| p.scrollback_row.saturating_add(p.rows as i64) > floor);
+        self.free_unreferenced_images();
+        self.dirty = true;
+    }
+
+    /// Removes images that have no placements referencing them.
+    fn free_unreferenced_images(&mut self) {
+        let referenced_ids: std::collections::HashSet<u32> =
+            self.placements.keys().map(|k| k.image_id).collect();
+
+        let mut freed_bytes = 0usize;
+        self.images.retain(|id, img| {
+            if referenced_ids.contains(id) {
+                true
+            } else {
+                freed_bytes += img.byte_size();
+                false
+            }
+        });
+        self.total_bytes -= freed_bytes;
+    }
 }
 
 impl Default for ImageStorage {
@@ -306,5 +473,211 @@ mod tests {
     fn get_nonexistent_returns_none() {
         let storage = ImageStorage::new();
         assert!(storage.get_image(999).is_none());
+    }
+
+    #[test]
+    fn add_and_list_placements() {
+        let mut storage = ImageStorage::new();
+        storage.store_image(StoredImage {
+            id: 1,
+            width: 2,
+            height: 2,
+            data: vec![0; 16],
+        });
+        storage.add_placement(Placement {
+            image_id: 1,
+            placement_id: 1,
+            scrollback_row: 10,
+            col: 5,
+            columns: 4,
+            rows: 3,
+            source_rect: None,
+            z_index: 0,
+            cell_x_offset: 0,
+            cell_y_offset: 0,
+        });
+        let placements = storage.visible_placements(8, 30);
+        assert_eq!(placements.len(), 1);
+        assert_eq!(placements[0].scrollback_row, 10);
+    }
+
+    #[test]
+    fn placement_outside_viewport_not_visible() {
+        let mut storage = ImageStorage::new();
+        storage.store_image(StoredImage {
+            id: 1,
+            width: 2,
+            height: 2,
+            data: vec![0; 16],
+        });
+        storage.add_placement(Placement {
+            image_id: 1,
+            placement_id: 1,
+            scrollback_row: 5,
+            col: 0,
+            columns: 4,
+            rows: 3,
+            source_rect: None,
+            z_index: 0,
+            cell_x_offset: 0,
+            cell_y_offset: 0,
+        });
+        let placements = storage.visible_placements(100, 24);
+        assert!(placements.is_empty());
+    }
+
+    #[test]
+    fn eviction_removes_oldest_first() {
+        let mut storage = ImageStorage::new();
+        storage.set_limit(100);
+        storage.store_image(StoredImage {
+            id: 1,
+            width: 1,
+            height: 1,
+            data: vec![0; 40],
+        });
+        storage.store_image(StoredImage {
+            id: 2,
+            width: 1,
+            height: 1,
+            data: vec![0; 40],
+        });
+        storage.store_image(StoredImage {
+            id: 3,
+            width: 1,
+            height: 1,
+            data: vec![0; 40],
+        });
+        storage.evict_if_needed();
+        assert!(storage.get_image(1).is_none());
+        assert!(storage.get_image(2).is_some());
+        assert!(storage.get_image(3).is_some());
+        assert!(storage.total_bytes() <= 100);
+    }
+
+    #[test]
+    fn delete_by_id() {
+        let mut storage = ImageStorage::new();
+        storage.store_image(StoredImage {
+            id: 1,
+            width: 2,
+            height: 2,
+            data: vec![0; 16],
+        });
+        storage.add_placement(Placement {
+            image_id: 1,
+            placement_id: 1,
+            scrollback_row: 0,
+            col: 0,
+            columns: 2,
+            rows: 2,
+            source_rect: None,
+            z_index: 0,
+            cell_x_offset: 0,
+            cell_y_offset: 0,
+        });
+        storage.delete_placements_by_image(1, false);
+        assert!(storage.visible_placements(0, 100).is_empty());
+        assert!(storage.get_image(1).is_some());
+        storage.delete_placements_by_image(1, true);
+        assert!(storage.get_image(1).is_none());
+    }
+
+    #[test]
+    fn delete_all() {
+        let mut storage = ImageStorage::new();
+        storage.store_image(StoredImage {
+            id: 1,
+            width: 1,
+            height: 1,
+            data: vec![0; 4],
+        });
+        storage.store_image(StoredImage {
+            id: 2,
+            width: 1,
+            height: 1,
+            data: vec![0; 4],
+        });
+        storage.add_placement(Placement {
+            image_id: 1,
+            placement_id: 1,
+            scrollback_row: 0,
+            col: 0,
+            columns: 1,
+            rows: 1,
+            source_rect: None,
+            z_index: 0,
+            cell_x_offset: 0,
+            cell_y_offset: 0,
+        });
+        storage.delete_all(true);
+        assert_eq!(storage.total_bytes(), 0);
+        assert!(storage.visible_placements(0, 100).is_empty());
+    }
+
+    #[test]
+    fn prune_scrollback() {
+        let mut storage = ImageStorage::new();
+        storage.store_image(StoredImage {
+            id: 1,
+            width: 1,
+            height: 1,
+            data: vec![0; 4],
+        });
+        storage.add_placement(Placement {
+            image_id: 1,
+            placement_id: 1,
+            scrollback_row: 5,
+            col: 0,
+            columns: 1,
+            rows: 1,
+            source_rect: None,
+            z_index: 0,
+            cell_x_offset: 0,
+            cell_y_offset: 0,
+        });
+        storage.prune_scrollback(10);
+        assert!(storage.visible_placements(0, 100).is_empty());
+        // Image freed since no placements reference it
+        assert!(storage.get_image(1).is_none());
+    }
+
+    #[test]
+    fn delete_by_z_index() {
+        let mut storage = ImageStorage::new();
+        storage.store_image(StoredImage {
+            id: 1,
+            width: 1,
+            height: 1,
+            data: vec![0; 4],
+        });
+        storage.add_placement(Placement {
+            image_id: 1,
+            placement_id: 1,
+            scrollback_row: 0,
+            col: 0,
+            columns: 1,
+            rows: 1,
+            source_rect: None,
+            z_index: -1,
+            cell_x_offset: 0,
+            cell_y_offset: 0,
+        });
+        storage.add_placement(Placement {
+            image_id: 1,
+            placement_id: 2,
+            scrollback_row: 0,
+            col: 5,
+            columns: 1,
+            rows: 1,
+            source_rect: None,
+            z_index: 0,
+            cell_x_offset: 0,
+            cell_y_offset: 0,
+        });
+        storage.delete_by_z_index(-1, false);
+        let remaining = storage.visible_placements(0, 100);
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].placement_id, 2);
     }
 }
