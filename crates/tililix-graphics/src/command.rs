@@ -9,7 +9,7 @@
 /// Determines what the terminal should do with the accompanying data:
 /// transmit image data, display a previously transmitted image, or delete
 /// placements.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     /// Transmit image data without displaying it.
     Transmit,
@@ -27,7 +27,7 @@ pub enum Action {
 ///
 /// The Kitty graphics protocol allows clients to suppress OK or all
 /// responses, reducing round-trip overhead for bulk operations.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Quiet {
     /// Send all responses.
     No,
@@ -40,7 +40,7 @@ pub enum Quiet {
 /// Image pixel format.
 ///
 /// Specifies how pixel data in the payload should be interpreted.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageFormat {
     /// 32-bit RGBA (4 bytes per pixel).
     Rgba32,
@@ -53,14 +53,14 @@ pub enum ImageFormat {
 /// Transmission medium.
 ///
 /// Specifies how the image data is delivered to the terminal.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Medium {
     /// Payload data is base64-encoded directly in the APC sequence.
     Direct,
 }
 
 /// Compression scheme applied to the payload before base64 encoding.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Compression {
     /// No compression.
     None,
@@ -72,7 +72,7 @@ pub enum Compression {
 ///
 /// Controls whether the text cursor advances past the image or stays
 /// at its current position after a display operation.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CursorMovement {
     /// Move cursor past the image (default).
     Move,
@@ -84,7 +84,7 @@ pub enum CursorMovement {
 ///
 /// Determines which image placements or image data should be removed
 /// when a delete command is processed.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeleteTarget {
     /// Delete all visible placements.
     AllVisible,
@@ -112,7 +112,7 @@ pub enum DeleteTarget {
 ///
 /// Contains format, compression, dimensions, and chunking information
 /// needed to reassemble and decode image data from one or more APC sequences.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Transmission {
     /// Pixel format of the image data.
     pub format: ImageFormat,
@@ -137,7 +137,7 @@ pub struct Transmission {
 ///
 /// Specifies how and where an image should be rendered within the
 /// terminal grid, including source-region cropping and cell-level offsets.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Display {
     /// Number of terminal columns the image should span.
     pub columns: u32,
@@ -165,7 +165,7 @@ pub struct Display {
 ///
 /// Identifies which placements or images to remove, filtered by
 /// image ID, placement ID, or z-index depending on the [`DeleteTarget`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Delete {
     /// Specifies which class of placements to delete.
     pub target: DeleteTarget,
@@ -182,7 +182,7 @@ pub struct Delete {
 /// Represents one complete APC graphics sequence after parsing. The
 /// optional `transmission`, `display`, and `delete` fields are populated
 /// depending on the [`Action`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {
     /// The action this command requests.
     pub action: Action,

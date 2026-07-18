@@ -49,6 +49,10 @@ enum InterceptState {
     NonKittyApc,
     /// Inside a non-Kitty APC and an ESC was seen; waiting for ST final byte.
     NonKittyApcEsc,
+    /// Buffer overflow — discarding remaining APC bytes until ST or BEL.
+    Discarding,
+    /// Discarding state saw ESC — waiting for ST final byte.
+    DiscardingEsc,
 }
 
 /// State-machine interceptor that scans a byte stream for Kitty graphics APC
@@ -61,6 +65,8 @@ pub struct ApcInterceptor {
     state: InterceptState,
     /// Buffer for the in-flight Kitty graphics command payload.
     buffer: Vec<u8>,
+    /// Maximum buffer size before discarding (default: 50 MB).
+    max_buffer_size: usize,
 }
 
 impl ApcInterceptor {
@@ -69,6 +75,17 @@ impl ApcInterceptor {
         Self {
             state: InterceptState::Passthrough,
             buffer: Vec::new(),
+            max_buffer_size: MAX_BUFFER_SIZE,
+        }
+    }
+
+    /// Creates an interceptor with a custom buffer limit (for testing).
+    #[cfg(test)]
+    fn with_max_buffer(max: usize) -> Self {
+        Self {
+            state: InterceptState::Passthrough,
+            buffer: Vec::new(),
+            max_buffer_size: max,
         }
     }
 
@@ -121,13 +138,13 @@ impl ApcInterceptor {
                         // BEL terminates the APC — complete the command
                         result.commands.push(std::mem::take(&mut self.buffer));
                         self.state = InterceptState::Passthrough;
-                    } else if self.buffer.len() >= MAX_BUFFER_SIZE {
+                    } else if self.buffer.len() >= self.max_buffer_size {
                         log::warn!(
                             "Kitty APC sequence exceeded {} byte limit, discarding",
                             MAX_BUFFER_SIZE
                         );
                         self.buffer.clear();
-                        self.state = InterceptState::Passthrough;
+                        self.state = InterceptState::Discarding;
                     } else {
                         self.buffer.push(byte);
                     }
@@ -164,6 +181,23 @@ impl ApcInterceptor {
                         self.state = InterceptState::Passthrough;
                     } else {
                         self.state = InterceptState::NonKittyApc;
+                    }
+                }
+
+                InterceptState::Discarding => {
+                    if byte == ESC {
+                        self.state = InterceptState::DiscardingEsc;
+                    } else if byte == BEL {
+                        self.state = InterceptState::Passthrough;
+                    }
+                    // All other bytes silently discarded
+                }
+
+                InterceptState::DiscardingEsc => {
+                    if byte == ST_FINAL {
+                        self.state = InterceptState::Passthrough;
+                    } else {
+                        self.state = InterceptState::Discarding;
                     }
                 }
             }
@@ -282,6 +316,27 @@ mod tests {
         let input = b"\x1b[31mhello\x1b[0m";
         let result = interceptor.feed(input);
         assert_eq!(result.passthrough, b"\x1b[31mhello\x1b[0m");
+        assert!(result.commands.is_empty());
+    }
+
+    #[test]
+    fn buffer_overflow_discards_without_leaking() {
+        // Use a tiny 10-byte limit to test overflow behavior
+        let mut interceptor = ApcInterceptor::with_max_buffer(10);
+        // Start a Kitty APC, exceed the limit, then terminate and continue
+        let input = b"\x1b_G0123456789OVERFLOW\x1b\\after";
+        let result = interceptor.feed(input);
+        // "after" should pass through; the overflow bytes must NOT leak
+        assert_eq!(result.passthrough, b"after");
+        assert!(result.commands.is_empty());
+    }
+
+    #[test]
+    fn buffer_overflow_discards_with_bel_terminator() {
+        let mut interceptor = ApcInterceptor::with_max_buffer(5);
+        let input = b"\x1b_G12345OVERFLOW\x07next";
+        let result = interceptor.feed(input);
+        assert_eq!(result.passthrough, b"next");
         assert!(result.commands.is_empty());
     }
 }
