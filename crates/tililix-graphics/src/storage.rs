@@ -163,6 +163,9 @@ impl ImageStorage {
     /// Default storage limit: 320 MiB.
     pub const DEFAULT_STORAGE_LIMIT: usize = 320 * 1024 * 1024;
 
+    /// Maximum number of placements before rejecting new ones.
+    const MAX_PLACEMENTS: usize = 10_000;
+
     /// Creates a new empty image storage with the default storage limit.
     pub fn new() -> Self {
         Self {
@@ -285,13 +288,18 @@ impl ImageStorage {
     ///
     /// The placement is keyed by its `(image_id, placement_id)` pair.
     /// Replaces any existing placement with the same key.
-    pub fn add_placement(&mut self, placement: Placement) {
+    pub fn add_placement(&mut self, placement: Placement) -> bool {
+        if self.placements.len() >= Self::MAX_PLACEMENTS {
+            log::warn!("placement limit reached ({}), rejecting", Self::MAX_PLACEMENTS);
+            return false;
+        }
         let key = PlacementKey {
             image_id: placement.image_id,
             placement_id: placement.placement_id,
         };
         self.placements.insert(key, placement);
         self.dirty = true;
+        true
     }
 
     /// Returns placements that overlap the given viewport range.
