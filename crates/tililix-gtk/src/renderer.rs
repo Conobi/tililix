@@ -4,6 +4,9 @@
 //! `pango::Layout` for text shaping and `cairo::Context` for drawing.
 //! A single `Layout` object is reused across all cells in a frame.
 
+use std::collections::HashMap;
+
+use tililix_graphics::{ImageStorage, Placement};
 use tililix_vt::cell::Color;
 use tililix_vt::Screen;
 
@@ -54,6 +57,8 @@ pub struct RenderParams {
     pub selection: Option<((usize, usize), (usize, usize))>,
     /// Hovered URL cell range for underline decoration: (row, start_col, end_col).
     pub hovered_url: Option<(usize, usize, usize)>,
+    /// Absolute scrollback row at the top of the visible viewport.
+    pub viewport_top: u64,
 }
 
 /// Cached rendering state reused across frames.
@@ -68,6 +73,8 @@ pub struct TerminalRenderer {
     font_bold_italic: pango::FontDescription,
     cell_width: f64,
     cell_height: f64,
+    /// Cached Cairo surfaces keyed by image ID to avoid re-creating them each frame.
+    image_cache: HashMap<u32, cairo::ImageSurface>,
 }
 
 impl TerminalRenderer {
@@ -100,6 +107,7 @@ impl TerminalRenderer {
             font_bold_italic,
             cell_width,
             cell_height,
+            image_cache: HashMap::new(),
         }
     }
 
@@ -144,13 +152,14 @@ impl TerminalRenderer {
     ///
     /// Draws the full cell grid: background fills (run-length merged),
     /// foreground text via Pango, underline/strikethrough decorations,
-    /// and the cursor.
+    /// Kitty graphics image placements, and the cursor.
     pub fn render(
-        &self,
+        &mut self,
         ctx: &cairo::Context,
         pango_ctx: &pango::Context,
         screen: &Screen,
         params: &RenderParams,
+        graphics_storage: Option<&mut ImageStorage>,
     ) {
         // Fill entire area with default background.
         let (bg_r, bg_g, bg_b) = DEFAULT_BG;
@@ -177,6 +186,11 @@ impl TerminalRenderer {
 
             // Pass 2: foreground text + decorations.
             self.render_row_text(ctx, &layout, cells, y, cw, ch, params.width);
+        }
+
+        // Render Kitty graphics image placements.
+        if let Some(storage) = graphics_storage {
+            self.render_images(ctx, storage, params.viewport_top, screen.rows(), cw, ch);
         }
 
         // Draw selection overlay (between text and cursor).
@@ -470,6 +484,106 @@ impl TerminalRenderer {
             log::warn!("URL underline stroke failed: {e}");
         }
     }
+
+    /// Renders Kitty graphics image placements onto the Cairo context.
+    ///
+    /// Draws each visible placement scaled to its cell region. Manages a
+    /// parallel ImageSurface cache — surfaces are created on first render
+    /// from StoredImage pixel data and invalidated when the storage dirty
+    /// flag is set.
+    pub fn render_images(
+        &mut self,
+        ctx: &cairo::Context,
+        storage: &mut ImageStorage,
+        viewport_top: u64,
+        visible_rows: usize,
+        cw: f64,
+        ch: f64,
+    ) {
+        if storage.is_dirty() {
+            self.image_cache.clear();
+            storage.clear_dirty();
+        }
+
+        storage.prune_scrollback(viewport_top.saturating_sub(10000));
+
+        let placements = storage.visible_placements(viewport_top, visible_rows);
+        if placements.is_empty() {
+            return;
+        }
+
+        let mut sorted: Vec<&Placement> = placements;
+        sorted.sort_by_key(|p| p.z_index);
+
+        for placement in sorted {
+            let Some(image) = storage.get_image(placement.image_id) else {
+                continue;
+            };
+
+            // Create or get cached surface.
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                self.image_cache.entry(placement.image_id)
+            {
+                let Ok(stride) = cairo::Format::ARgb32.stride_for_width(image.width) else {
+                    continue;
+                };
+                let data = image.data.clone();
+                let Ok(surface) = cairo::ImageSurface::create_for_data(
+                    data,
+                    cairo::Format::ARgb32,
+                    image.width as i32,
+                    image.height as i32,
+                    stride,
+                ) else {
+                    continue;
+                };
+                entry.insert(surface);
+            }
+            let Some(surface) = self.image_cache.get(&placement.image_id) else {
+                continue;
+            };
+
+            // Compute screen position.
+            let viewport_row = placement.scrollback_row - viewport_top as i64;
+            if viewport_row + placement.rows as i64 <= 0 {
+                continue;
+            }
+
+            let dest_x = placement.col as f64 * cw;
+            let dest_y = viewport_row as f64 * ch;
+            let dest_w = if placement.columns > 0 {
+                placement.columns as f64 * cw
+            } else {
+                image.width as f64
+            };
+            let dest_h = if placement.rows > 0 {
+                placement.rows as f64 * ch
+            } else {
+                image.height as f64
+            };
+
+            let img_w = surface.width() as f64;
+            let img_h = surface.height() as f64;
+            if img_w <= 0.0 || img_h <= 0.0 {
+                continue;
+            }
+
+            let scale_x = dest_w / img_w;
+            let scale_y = dest_h / img_h;
+
+            if ctx.save().is_err() {
+                continue;
+            }
+            ctx.translate(dest_x, dest_y);
+            ctx.scale(scale_x, scale_y);
+            if ctx.set_source_surface(surface, 0.0, 0.0).is_err() {
+                let _ = ctx.restore();
+                continue;
+            }
+            let _ = ctx.paint();
+            let _ = ctx.restore();
+        }
+    }
 }
 
 /// Measure cell dimensions using Pango font metrics.
@@ -522,14 +636,14 @@ fn block_element_rect(
 ) -> Option<(f64, f64, f64, f64)> {
     let c = grapheme.chars().next()?;
     match c {
-        '█' => Some((x, y, cw, ch)),             // FULL BLOCK
-        '▀' => Some((x, y, cw, ch / 2.0)),       // UPPER HALF BLOCK
-        '▄' => Some((x, y + ch / 2.0, cw, ch / 2.0)), // LOWER HALF BLOCK
-        '▌' => Some((x, y, cw / 2.0, ch)),       // LEFT HALF BLOCK
-        '▐' => Some((x + cw / 2.0, y, cw / 2.0, ch)), // RIGHT HALF BLOCK
+        '█' => Some((x, y, cw, ch)),                        // FULL BLOCK
+        '▀' => Some((x, y, cw, ch / 2.0)),                  // UPPER HALF BLOCK
+        '▄' => Some((x, y + ch / 2.0, cw, ch / 2.0)),       // LOWER HALF BLOCK
+        '▌' => Some((x, y, cw / 2.0, ch)),                  // LEFT HALF BLOCK
+        '▐' => Some((x + cw / 2.0, y, cw / 2.0, ch)),       // RIGHT HALF BLOCK
         '▖' => Some((x, y + ch / 2.0, cw / 2.0, ch / 2.0)), // LOWER LEFT QUADRANT
         '▗' => Some((x + cw / 2.0, y + ch / 2.0, cw / 2.0, ch / 2.0)), // LOWER RIGHT
-        '▘' => Some((x, y, cw / 2.0, ch / 2.0)), // UPPER LEFT QUADRANT
+        '▘' => Some((x, y, cw / 2.0, ch / 2.0)),            // UPPER LEFT QUADRANT
         '▝' => Some((x + cw / 2.0, y, cw / 2.0, ch / 2.0)), // UPPER RIGHT
         // Eighth blocks (vertical)
         '▁' => Some((x, y + ch * 7.0 / 8.0, cw, ch / 8.0)),

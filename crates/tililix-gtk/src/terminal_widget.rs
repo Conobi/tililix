@@ -330,7 +330,7 @@ mod imp {
                     ));
                     log::debug!("renderer created lazily on first draw");
                 }
-                let Some(renderer) = renderer_ref.as_ref() else {
+                let Some(renderer) = renderer_ref.as_mut() else {
                     return;
                 };
 
@@ -358,6 +358,7 @@ mod imp {
                     }
                     _ => CursorStyle::Block,
                 };
+                let (_total, viewport_top, _len) = terminal.scrollbar_state();
                 let screen = terminal.screen();
 
                 // Build selection range from the widget's selection state.
@@ -385,9 +386,17 @@ mod imp {
                     height: f64::from(height),
                     selection,
                     hovered_url,
+                    viewport_top,
                 };
 
-                renderer.render(cr, &da.pango_context(), screen, &params);
+                let mut graphics_ref = imp.graphics_storage.borrow_mut();
+                renderer.render(
+                    cr,
+                    &da.pango_context(),
+                    screen,
+                    &params,
+                    Some(&mut graphics_ref),
+                );
             });
 
             *self.drawing_area.borrow_mut() = Some(da);

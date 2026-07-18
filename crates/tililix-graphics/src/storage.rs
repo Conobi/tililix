@@ -290,7 +290,10 @@ impl ImageStorage {
     /// Replaces any existing placement with the same key.
     pub fn add_placement(&mut self, placement: Placement) -> bool {
         if self.placements.len() >= Self::MAX_PLACEMENTS {
-            log::warn!("placement limit reached ({}), rejecting", Self::MAX_PLACEMENTS);
+            log::warn!(
+                "placement limit reached ({}), rejecting",
+                Self::MAX_PLACEMENTS
+            );
             return false;
         }
         let key = PlacementKey {
