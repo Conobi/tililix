@@ -23,13 +23,13 @@ mod imp {
     use std::cell::RefCell;
 
     use glib::subclass::prelude::*;
-    use glib::translate::IntoGlib;
     use gtk4::prelude::*;
     use gtk4::subclass::prelude::*;
 
     use tililix_pty::PtyProcess;
-    use tililix_vt::{Key, KeyAction, KeyEncoder, Modifiers, Screen, Terminal};
+    use tililix_vt::{Screen, Terminal};
 
+    use crate::input::GhosttyInput;
     use crate::renderer::{CursorStyle, RenderParams, TerminalRenderer};
     use crate::url_detector;
 
@@ -72,8 +72,8 @@ mod imp {
         pty_process: RefCell<Option<PtyProcess>>,
         /// Sender for keyboard bytes destined for the PTY.
         pty_write_tx: RefCell<Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>>,
-        /// The key encoder for translating GDK events to VT sequences.
-        key_encoder: RefCell<Option<KeyEncoder>>,
+        /// Input encoder for translating GDK key/mouse events to VT sequences.
+        input: RefCell<Option<GhosttyInput>>,
         /// The tokio runtime for async PTY I/O tasks.
         runtime: RefCell<Option<tokio::runtime::Runtime>>,
         /// Grid position `(row, col)` where the current drag selection began.
@@ -92,7 +92,7 @@ mod imp {
                 renderer: RefCell::new(None),
                 pty_process: RefCell::new(None),
                 pty_write_tx: RefCell::new(None),
-                key_encoder: RefCell::new(None),
+                input: RefCell::new(None),
                 runtime: RefCell::new(None),
                 selection_start: RefCell::new(None),
                 selection_end: RefCell::new(None),
@@ -129,9 +129,8 @@ mod imp {
             let terminal = Terminal::new(INITIAL_ROWS, INITIAL_COLS)
                 .expect("libghostty-vt terminal creation should succeed");
 
-            // --- Create the key encoder ---
-            let key_encoder =
-                KeyEncoder::new().expect("libghostty-vt key encoder creation should succeed");
+            // --- Create the input encoder ---
+            let input = GhosttyInput::new();
 
             // --- Spawn the PTY ---
             // Enter the tokio runtime context so AsyncFd registration works.
@@ -293,7 +292,7 @@ mod imp {
             *self.terminal.borrow_mut() = Some(terminal);
             *self.pty_process.borrow_mut() = Some(pty_process);
             *self.pty_write_tx.borrow_mut() = Some(pty_write_tx);
-            *self.key_encoder.borrow_mut() = Some(key_encoder);
+            *self.input.borrow_mut() = Some(input);
             *self.runtime.borrow_mut() = Some(runtime);
 
             // Make this widget focusable so it can receive keyboard events.
@@ -313,7 +312,7 @@ mod imp {
             self.runtime.borrow_mut().take();
 
             // Drop VT state.
-            self.key_encoder.borrow_mut().take();
+            self.input.borrow_mut().take();
             self.terminal.borrow_mut().take();
             self.renderer.borrow_mut().take();
 
@@ -483,7 +482,7 @@ mod imp {
             // --- Keyboard input ---
             let key_controller = gtk4::EventControllerKey::new();
             let weak_widget = widget.downgrade();
-            key_controller.connect_key_pressed(move |_ctrl, keyval, _keycode, state| {
+            key_controller.connect_key_pressed(move |_ctrl, keyval, keycode, state| {
                 let Some(widget) = weak_widget.upgrade() else {
                     return glib::Propagation::Proceed;
                 };
@@ -507,48 +506,69 @@ mod imp {
                 // Any other keypress clears the active selection.
                 imp.clear_selection();
 
-                // Map GDK keyval to tililix_vt Key.
-                let (key, text) = map_gdk_key(keyval);
-
-                // Map GDK modifiers.
-                let modifiers = map_gdk_modifiers(state);
-
-                let mut terminal_ref = imp.terminal.borrow_mut();
-                let mut encoder_ref = imp.key_encoder.borrow_mut();
-
-                let Some(terminal) = terminal_ref.as_mut() else {
-                    return glib::Propagation::Proceed;
-                };
-                let Some(encoder) = encoder_ref.as_mut() else {
-                    return glib::Propagation::Proceed;
+                // Get the raw terminal handle and snap viewport to bottom.
+                let raw_handle = {
+                    let mut terminal_ref = imp.terminal.borrow_mut();
+                    let Some(terminal) = terminal_ref.as_mut() else {
+                        return glib::Propagation::Proceed;
+                    };
+                    terminal.scroll_viewport_bottom();
+                    terminal.raw_handle()
                 };
 
-                // Sync encoder from terminal state (cursor key mode, kitty, etc.).
-                encoder.sync_from_terminal(terminal);
+                // Encode via the GhosttyInput pipeline.
+                let bytes = {
+                    let mut input_ref = imp.input.borrow_mut();
+                    let Some(input) = input_ref.as_mut() else {
+                        return glib::Propagation::Proceed;
+                    };
+                    input.encode_key_press(keyval, keycode, state, raw_handle)
+                };
 
-                // Snap viewport to bottom on any keypress so the user sees
-                // the live output while typing.
-                terminal.scroll_viewport_bottom();
-
-                match encoder.encode(key, KeyAction::Press, modifiers, text.as_deref()) {
-                    Ok(bytes) if !bytes.is_empty() => {
-                        if let Some(tx) = imp.pty_write_tx.borrow().as_ref() {
-                            if let Err(e) = tx.send(bytes) {
-                                log::warn!("failed to send key bytes to PTY: {e}");
-                            }
+                if let Some(bytes) = bytes {
+                    if let Some(tx) = imp.pty_write_tx.borrow().as_ref() {
+                        if let Err(e) = tx.send(bytes) {
+                            log::warn!("failed to send key bytes to PTY: {e}");
                         }
-                    }
-                    Ok(_) => {
-                        // Key produced no output (e.g. bare modifier).
-                        log::trace!("key produced no output: {keyval:?}");
-                    }
-                    Err(e) => {
-                        log::warn!("key encoding failed: {e}");
                     }
                 }
 
                 glib::Propagation::Stop
             });
+
+            // --- Key release (needed for Kitty keyboard protocol) ---
+            let weak_widget = widget.downgrade();
+            key_controller.connect_key_released(move |_ctrl, keyval, keycode, state| {
+                let Some(widget) = weak_widget.upgrade() else {
+                    return;
+                };
+                let imp = widget.imp();
+
+                let raw_handle = {
+                    let terminal_ref = imp.terminal.borrow();
+                    let Some(terminal) = terminal_ref.as_ref() else {
+                        return;
+                    };
+                    terminal.raw_handle()
+                };
+
+                let bytes = {
+                    let mut input_ref = imp.input.borrow_mut();
+                    let Some(input) = input_ref.as_mut() else {
+                        return;
+                    };
+                    input.encode_key_release(keyval, keycode, state, raw_handle)
+                };
+
+                if let Some(bytes) = bytes {
+                    if let Some(tx) = imp.pty_write_tx.borrow().as_ref() {
+                        if let Err(e) = tx.send(bytes) {
+                            log::warn!("failed to send key release bytes to PTY: {e}");
+                        }
+                    }
+                }
+            });
+
             widget.add_controller(key_controller);
 
             // --- Resize signal ---
@@ -851,53 +871,6 @@ mod imp {
             bytes += cell.grapheme.len();
         }
         cells.len()
-    }
-
-    /// Maps a GDK keyval to a `tililix_vt::Key` and optional text for encoding.
-    ///
-    /// Returns `(Key, Option<String>)` where the text is the UTF-8 representation
-    /// of the key for printable characters.
-    fn map_gdk_key(keyval: gdk4::Key) -> (Key, Option<String>) {
-        match keyval {
-            gdk4::Key::Return => (Key::Enter, None),
-            gdk4::Key::BackSpace => (Key::Backspace, None),
-            gdk4::Key::Tab => (Key::Tab, None),
-            gdk4::Key::Escape => (Key::Escape, None),
-            gdk4::Key::Up => (Key::ArrowUp, None),
-            gdk4::Key::Down => (Key::ArrowDown, None),
-            gdk4::Key::Left => (Key::ArrowLeft, None),
-            gdk4::Key::Right => (Key::ArrowRight, None),
-            gdk4::Key::space => (Key::Space, Some(" ".to_string())),
-            other => {
-                // Try to get the unicode character for this keyval.
-                if let Some(ch) = other.to_unicode() {
-                    if ch.is_ascii_alphabetic() {
-                        let text = ch.to_string();
-                        (Key::Letter(ch), Some(text))
-                    } else if !ch.is_control() {
-                        // Printable non-letter character: use Raw with its codepoint.
-                        let text = ch.to_string();
-                        (Key::Raw(ch as i32), Some(text))
-                    } else {
-                        // Control character without a specific mapping.
-                        (Key::Raw(other.into_glib() as i32), None)
-                    }
-                } else {
-                    // Non-printable key with no unicode (function keys, modifiers, etc.).
-                    (Key::Raw(other.into_glib() as i32), None)
-                }
-            }
-        }
-    }
-
-    /// Maps GDK modifier flags to `tililix_vt::Modifiers`.
-    fn map_gdk_modifiers(state: gdk4::ModifierType) -> Modifiers {
-        Modifiers {
-            shift: state.contains(gdk4::ModifierType::SHIFT_MASK),
-            ctrl: state.contains(gdk4::ModifierType::CONTROL_MASK),
-            alt: state.contains(gdk4::ModifierType::ALT_MASK),
-            super_key: state.contains(gdk4::ModifierType::SUPER_MASK),
-        }
     }
 }
 

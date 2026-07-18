@@ -23,7 +23,7 @@
 //! assert_eq!(screen.cell(0, 0).grapheme, "H");
 //! ```
 
-mod ffi;
+pub mod ffi;
 
 pub mod cell;
 pub mod input;
@@ -142,6 +142,24 @@ mod tests {
     fn key_encoder_basic() {
         let encoder = KeyEncoder::new();
         assert!(encoder.is_ok(), "key encoder creation should succeed");
+    }
+
+    /// Verify Enter and Backspace produce correct byte sequences.
+    #[test]
+    fn key_encoder_enter_backspace() {
+        let mut encoder = KeyEncoder::new().expect("encoder");
+        let terminal = Terminal::new(24, 80).expect("terminal");
+        encoder.sync_from_terminal(&terminal);
+
+        let enter = encoder
+            .encode(Key::Enter, KeyAction::Press, Modifiers::default(), None)
+            .expect("enter encode");
+        assert_eq!(enter, vec![13], "Enter should produce CR (0x0D)");
+
+        let backspace = encoder
+            .encode(Key::Backspace, KeyAction::Press, Modifiers::default(), None)
+            .expect("backspace encode");
+        assert_eq!(backspace, vec![127], "Backspace should produce DEL (0x7F)");
     }
 
     /// Verify focus encoding produces bytes.

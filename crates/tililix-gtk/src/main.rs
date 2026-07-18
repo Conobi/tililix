@@ -4,6 +4,7 @@
 //! creates the [`Application`], and hands control to the GLib main loop.
 
 mod application;
+pub mod input;
 pub mod renderer;
 mod terminal_widget;
 pub mod url_detector;
