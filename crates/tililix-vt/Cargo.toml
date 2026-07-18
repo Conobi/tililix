@@ -13,6 +13,7 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }
+libc = "0.2"
 
 [[bench]]
 name = "vt_parse"
