@@ -23,6 +23,21 @@ mod imp {
     impl ObjectImpl for Application {}
 
     impl ApplicationImpl for Application {
+        fn startup(&self) {
+            self.parent_startup();
+
+            // Set CSS so the window background matches the terminal's
+            // Catppuccin Mocha base color, eliminating visible padding
+            // gaps when the cell grid doesn't perfectly fill the window.
+            let css = gtk4::CssProvider::new();
+            css.load_from_string("window { background-color: #1e1e2e; }");
+            gtk4::style_context_add_provider_for_display(
+                &gdk4::Display::default().expect("display should exist"),
+                &css,
+                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+        }
+
         fn activate(&self) {
             self.parent_activate();
 

@@ -30,10 +30,8 @@ mod imp {
             window.set_default_size(800, 600);
             window.set_title(Some("Tililix"));
 
-            let container = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
             let terminal = crate::terminal_widget::TerminalWidget::new();
-            container.append(&terminal);
-            window.set_content(Some(&container));
+            window.set_content(Some(&terminal));
         }
     }
 

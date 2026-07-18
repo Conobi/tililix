@@ -161,6 +161,8 @@ mod imp {
             let weak_for_reader: glib::SendWeakRef<super::TerminalWidget> =
                 glib::SendWeakRef::from(widget.downgrade());
             let pty_write_tx_for_reader = pty_write_tx.clone();
+            let weak_for_eof: glib::SendWeakRef<super::TerminalWidget> =
+                glib::SendWeakRef::from(widget.downgrade());
             runtime.spawn(async move {
                 let mut buf = [0u8; 8192];
                 loop {
@@ -219,6 +221,20 @@ mod imp {
                     }
                 }
                 log::debug!("PTY read task exiting");
+
+                // Close the window when the shell exits.
+                let weak = weak_for_eof.clone();
+                glib::idle_add_once(move || {
+                    let Some(widget) = weak.upgrade() else {
+                        return;
+                    };
+                    if let Some(root) = widget.root() {
+                        if let Some(window) = root.downcast_ref::<gtk4::Window>() {
+                            log::info!("shell exited, closing window");
+                            window.close();
+                        }
+                    }
+                });
             });
 
             // --- Create the inner DrawingArea ---
@@ -242,15 +258,32 @@ mod imp {
                 };
 
                 // Lazily create the renderer on first draw (needs PangoContext).
+                // On first creation, synchronize the terminal grid size with
+                // the actual window dimensions — connect_resize fires before
+                // the renderer exists and silently skips.
                 let mut renderer_ref = imp.renderer.borrow_mut();
-                if renderer_ref.is_none() {
+                let first_draw = renderer_ref.is_none();
+                if first_draw {
                     let pango_ctx = da.pango_context();
-                    *renderer_ref = Some(TerminalRenderer::new(&pango_ctx, "Monospace", 11.0));
+                    *renderer_ref =
+                        Some(TerminalRenderer::new(&pango_ctx, "CaskaydiaCove Nerd Font", 12.0));
                     log::debug!("renderer created lazily on first draw");
                 }
                 let Some(renderer) = renderer_ref.as_ref() else {
                     return;
                 };
+
+                if first_draw {
+                    let (rows, cols) = renderer.grid_size(f64::from(width), f64::from(height));
+                    if rows > 0 && cols > 0 {
+                        terminal.resize(rows, cols);
+                        let pty_ref = imp.pty_process.borrow();
+                        if let Some(pty) = pty_ref.as_ref() {
+                            let _ = pty.resize(cols as u16, rows as u16);
+                        }
+                        log::debug!("initial resize on first draw: {}x{} cells", cols, rows);
+                    }
+                }
 
                 // Read cursor BEFORE screen to avoid aliasing issues with
                 // the internal UnsafeCell cache.
@@ -465,10 +498,18 @@ mod imp {
                     return;
                 };
                 let imp = widget.imp();
-                let bytes = text.as_bytes().to_vec();
+
+                // Wrap pasted text in bracketed paste sequences so the
+                // shell treats the entire input as a single paste rather
+                // than executing each line individually.
+                let mut paste_bytes = Vec::with_capacity(text.len() + 12);
+                paste_bytes.extend_from_slice(b"\x1b[200~");
+                paste_bytes.extend_from_slice(text.as_bytes());
+                paste_bytes.extend_from_slice(b"\x1b[201~");
+
                 let tx_ref = imp.pty_write_tx.borrow();
                 if let Some(tx) = tx_ref.as_ref() {
-                    if let Err(e) = tx.send(bytes) {
+                    if let Err(e) = tx.send(paste_bytes) {
                         log::warn!("failed to send paste data to PTY: {e}");
                     }
                 }
@@ -503,8 +544,27 @@ mod imp {
                     return glib::Propagation::Stop;
                 }
 
-                // Any other keypress clears the active selection.
-                imp.clear_selection();
+                // Clear selection on non-modifier keypresses. Bare modifier
+                // keys (Ctrl, Shift, Alt, Super) must not clear because the
+                // user may be pressing Ctrl before Shift+C to copy.
+                let is_modifier = matches!(
+                    keyval,
+                    gdk4::Key::Shift_L
+                        | gdk4::Key::Shift_R
+                        | gdk4::Key::Control_L
+                        | gdk4::Key::Control_R
+                        | gdk4::Key::Alt_L
+                        | gdk4::Key::Alt_R
+                        | gdk4::Key::Super_L
+                        | gdk4::Key::Super_R
+                        | gdk4::Key::Meta_L
+                        | gdk4::Key::Meta_R
+                        | gdk4::Key::Caps_Lock
+                        | gdk4::Key::Num_Lock
+                );
+                if !is_modifier {
+                    imp.clear_selection();
+                }
 
                 // Get the raw terminal handle and snap viewport to bottom.
                 let raw_handle = {
@@ -614,9 +674,13 @@ mod imp {
                 });
             }
 
-            // --- Scroll (vertical only) ---
-            let scroll_controller =
-                gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
+            // --- Scroll (vertical, discrete only) ---
+            // DISCRETE ensures one event per wheel click (dy = ±1) instead
+            // of a stream of smooth-scroll fractions.
+            let scroll_controller = gtk4::EventControllerScroll::new(
+                gtk4::EventControllerScrollFlags::VERTICAL
+                    | gtk4::EventControllerScrollFlags::DISCRETE,
+            );
             let weak_widget = widget.downgrade();
             scroll_controller.connect_scroll(move |_ctrl, _dx, dy| {
                 let Some(widget) = weak_widget.upgrade() else {
@@ -624,9 +688,6 @@ mod imp {
                 };
                 let imp = widget.imp();
 
-                // Compute scroll delta: negative dy (scroll up) yields
-                // negative delta (back into history); positive dy (scroll
-                // down) yields positive delta (toward bottom).
                 let delta = (dy * SCROLL_LINES) as isize;
 
                 {
