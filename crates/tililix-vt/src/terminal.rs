@@ -262,6 +262,22 @@ impl Terminal {
         visible
     }
 
+    /// Get the cursor visual style (set via DECSCUSR).
+    ///
+    /// Returns the raw style integer from libghostty-vt:
+    /// 0 = bar, 1 = block, 2 = underline, 3 = block hollow.
+    pub fn cursor_style_raw(&self) -> i32 {
+        let mut style: i32 = ffi::GHOSTTY_CURSOR_STYLE_BLOCK;
+        unsafe {
+            ffi::ghostty_render_state_get(
+                self.render_state,
+                ffi::GHOSTTY_RENDER_STATE_DATA_CURSOR_VISUAL_STYLE,
+                &mut style as *mut i32 as *mut c_void,
+            );
+        }
+        style
+    }
+
     /// Resize the terminal to new dimensions.
     pub fn resize(&mut self, rows: usize, cols: usize) {
         self.rows = rows;

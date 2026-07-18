@@ -73,8 +73,9 @@ pub struct TerminalRenderer {
 impl TerminalRenderer {
     /// Create a new renderer with the given font family and size.
     ///
-    /// Measures a reference character ("M") to determine cell dimensions,
-    /// and pre-builds font variants for bold/italic combinations.
+    /// Uses Pango font metrics (`approximate_char_width`, `ascent + descent`)
+    /// to determine cell dimensions, and pre-builds font variants for
+    /// bold/italic combinations.
     pub fn new(pango_ctx: &pango::Context, family: &str, size_pt: f64) -> Self {
         let mut font_regular = pango::FontDescription::new();
         font_regular.set_family(family);
@@ -278,14 +279,22 @@ impl TerminalRenderer {
             let (fr, fg, fb) = color_to_f64(&cell.attrs.fg, DEFAULT_FG);
             let alpha = if cell.attrs.dim { 0.5 } else { 1.0 };
 
-            // Draw text.
+            // Draw text or block element.
             if grapheme != " " {
-                layout.set_font_description(Some(font));
-                layout.set_text(grapheme);
+                if let Some(block_rect) = block_element_rect(grapheme, x, y, cw, ch) {
+                    ctx.set_source_rgba(fr, fg, fb, alpha);
+                    ctx.rectangle(block_rect.0, block_rect.1, block_rect.2, block_rect.3);
+                    if let Err(e) = ctx.fill() {
+                        log::warn!("block element fill failed: {e}");
+                    }
+                } else {
+                    layout.set_font_description(Some(font));
+                    layout.set_text(grapheme);
 
-                ctx.set_source_rgba(fr, fg, fb, alpha);
-                ctx.move_to(x, y);
-                pangocairo::functions::show_layout(ctx, layout);
+                    ctx.set_source_rgba(fr, fg, fb, alpha);
+                    ctx.move_to(x, y);
+                    pangocairo::functions::show_layout(ctx, layout);
+                }
             }
 
             // Draw underline.
@@ -463,13 +472,26 @@ impl TerminalRenderer {
     }
 }
 
-/// Measure cell dimensions using a reference character.
+/// Measure cell dimensions using Pango font metrics.
+///
+/// Uses `approximate_char_width` for width and `ascent + descent` for
+/// height, then rounds to integers. Ghostty uses the same approach:
+/// `@round()` limits the difference from the true glyph advance to at
+/// most 0.5px, preventing visible gaps between adjacent block characters.
 fn measure_cell(pango_ctx: &pango::Context, font_desc: &pango::FontDescription) -> (f64, f64) {
-    let layout = pango::Layout::new(pango_ctx);
-    layout.set_font_description(Some(font_desc));
-    layout.set_text("M");
-    let (w, h) = layout.pixel_size();
-    (w as f64, h as f64)
+    let metrics = pango_ctx.metrics(Some(font_desc), None);
+    let w = metrics.approximate_char_width() as f64 / pango::SCALE as f64;
+    let h = (metrics.ascent() + metrics.descent()) as f64 / pango::SCALE as f64;
+
+    if w > 0.0 && h > 0.0 {
+        (w.round(), h.round())
+    } else {
+        let layout = pango::Layout::new(pango_ctx);
+        layout.set_font_description(Some(font_desc));
+        layout.set_text("M");
+        let (lw, lh) = layout.pixel_size();
+        (lw as f64, lh as f64)
+    }
 }
 
 /// Convert a `Color` to f64 RGB tuple, using the given default for `Color::Default`.
@@ -483,4 +505,47 @@ fn color_to_f64(color: &Color, default: (f64, f64, f64)) -> (f64, f64, f64) {
 /// Convert u8 RGB to f64 RGB (0.0–1.0).
 fn rgb_to_f64(r: u8, g: u8, b: u8) -> (f64, f64, f64) {
     (r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0)
+}
+
+/// Return a filled rectangle (x, y, w, h) for Unicode block elements.
+///
+/// Block elements (U+2580–U+2588) are drawn as filled rectangles instead
+/// of text glyphs to ensure they fill the entire cell with no gaps. This
+/// prevents the striped appearance that occurs when the font's block glyph
+/// is narrower than the cell width.
+fn block_element_rect(
+    grapheme: &str,
+    x: f64,
+    y: f64,
+    cw: f64,
+    ch: f64,
+) -> Option<(f64, f64, f64, f64)> {
+    let c = grapheme.chars().next()?;
+    match c {
+        '█' => Some((x, y, cw, ch)),             // FULL BLOCK
+        '▀' => Some((x, y, cw, ch / 2.0)),       // UPPER HALF BLOCK
+        '▄' => Some((x, y + ch / 2.0, cw, ch / 2.0)), // LOWER HALF BLOCK
+        '▌' => Some((x, y, cw / 2.0, ch)),       // LEFT HALF BLOCK
+        '▐' => Some((x + cw / 2.0, y, cw / 2.0, ch)), // RIGHT HALF BLOCK
+        '▖' => Some((x, y + ch / 2.0, cw / 2.0, ch / 2.0)), // LOWER LEFT QUADRANT
+        '▗' => Some((x + cw / 2.0, y + ch / 2.0, cw / 2.0, ch / 2.0)), // LOWER RIGHT
+        '▘' => Some((x, y, cw / 2.0, ch / 2.0)), // UPPER LEFT QUADRANT
+        '▝' => Some((x + cw / 2.0, y, cw / 2.0, ch / 2.0)), // UPPER RIGHT
+        // Eighth blocks (vertical)
+        '▁' => Some((x, y + ch * 7.0 / 8.0, cw, ch / 8.0)),
+        '▂' => Some((x, y + ch * 3.0 / 4.0, cw, ch / 4.0)),
+        '▃' => Some((x, y + ch * 5.0 / 8.0, cw, ch * 3.0 / 8.0)),
+        '▅' => Some((x, y + ch * 3.0 / 8.0, cw, ch * 5.0 / 8.0)),
+        '▆' => Some((x, y + ch / 4.0, cw, ch * 3.0 / 4.0)),
+        '▇' => Some((x, y + ch / 8.0, cw, ch * 7.0 / 8.0)),
+        // Eighth blocks (horizontal)
+        '▉' => Some((x, y, cw * 7.0 / 8.0, ch)),
+        '▊' => Some((x, y, cw * 3.0 / 4.0, ch)),
+        '▋' => Some((x, y, cw * 5.0 / 8.0, ch)),
+        '▍' => Some((x, y, cw * 3.0 / 8.0, ch)),
+        '▎' => Some((x, y, cw / 4.0, ch)),
+        '▏' => Some((x, y, cw / 8.0, ch)),
+        '▕' => Some((x + cw * 7.0 / 8.0, y, cw / 8.0, ch)),
+        _ => None,
+    }
 }

@@ -126,8 +126,13 @@ mod imp {
                 .expect("tokio runtime creation should succeed");
 
             // --- Create the VT terminal ---
-            let terminal = Terminal::new(INITIAL_ROWS, INITIAL_COLS)
+            let mut terminal = Terminal::new(INITIAL_ROWS, INITIAL_COLS)
                 .expect("libghostty-vt terminal creation should succeed");
+
+            // Default to bar cursor (DECSCUSR 5 = blinking bar).
+            // Applications that need a block cursor will send their own
+            // DECSCUSR sequence to override.
+            terminal.feed(b"\x1b[5 q");
 
             // --- Create the input encoder ---
             let input = GhosttyInput::new();
@@ -239,6 +244,7 @@ mod imp {
 
             // --- Create the inner DrawingArea ---
             let da = gtk4::DrawingArea::new();
+            da.set_cursor_from_name(Some("text"));
             da.set_hexpand(true);
             da.set_vexpand(true);
             da.set_parent(&*widget);
@@ -265,8 +271,11 @@ mod imp {
                 let first_draw = renderer_ref.is_none();
                 if first_draw {
                     let pango_ctx = da.pango_context();
-                    *renderer_ref =
-                        Some(TerminalRenderer::new(&pango_ctx, "CaskaydiaCove Nerd Font", 12.0));
+                    *renderer_ref = Some(TerminalRenderer::new(
+                        &pango_ctx,
+                        "CaskaydiaCove Nerd Font",
+                        12.0,
+                    ));
                     log::debug!("renderer created lazily on first draw");
                 }
                 let Some(renderer) = renderer_ref.as_ref() else {
@@ -289,6 +298,14 @@ mod imp {
                 // the internal UnsafeCell cache.
                 let (cursor_row, cursor_col) = terminal.cursor();
                 let cursor_visible = terminal.cursor_visible();
+                let cursor_style = match terminal.cursor_style_raw() {
+                    tililix_vt::ffi::GHOSTTY_CURSOR_STYLE_BAR => CursorStyle::Bar,
+                    tililix_vt::ffi::GHOSTTY_CURSOR_STYLE_UNDERLINE => CursorStyle::Underline,
+                    tililix_vt::ffi::GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW => {
+                        CursorStyle::BlockHollow
+                    }
+                    _ => CursorStyle::Block,
+                };
                 let screen = terminal.screen();
 
                 // Build selection range from the widget's selection state.
@@ -311,7 +328,7 @@ mod imp {
                     cursor_row,
                     cursor_col,
                     cursor_visible,
-                    cursor_style: CursorStyle::Block,
+                    cursor_style,
                     width: f64::from(width),
                     height: f64::from(height),
                     selection,

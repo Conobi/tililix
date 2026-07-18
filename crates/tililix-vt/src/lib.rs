@@ -162,6 +162,38 @@ mod tests {
         assert_eq!(backspace, vec![127], "Backspace should produce DEL (0x7F)");
     }
 
+    /// Verify DECSCUSR cursor style changes are reflected.
+    #[test]
+    fn cursor_style_changes_via_decscusr() {
+        let mut term = Terminal::new(24, 80).expect("terminal");
+
+        let default = term.cursor_style_raw();
+        eprintln!("default cursor style: {default}");
+
+        // DECSCUSR 5 = blinking bar
+        term.feed(b"\x1b[5 q");
+        let _ = term.screen();
+        let bar = term.cursor_style_raw();
+        eprintln!("after DECSCUSR 5 (bar): {bar}");
+
+        // DECSCUSR 1 = blinking block
+        term.feed(b"\x1b[1 q");
+        let _ = term.screen();
+        let block = term.cursor_style_raw();
+        eprintln!("after DECSCUSR 1 (block): {block}");
+
+        // DECSCUSR 3 = blinking underline
+        term.feed(b"\x1b[3 q");
+        let _ = term.screen();
+        let underline = term.cursor_style_raw();
+        eprintln!("after DECSCUSR 3 (underline): {underline}");
+
+        // Bar, block, and underline should all be different values.
+        assert_ne!(bar, block, "bar and block should differ");
+        assert_ne!(bar, underline, "bar and underline should differ");
+        assert_ne!(block, underline, "block and underline should differ");
+    }
+
     /// Verify focus encoding produces bytes.
     #[test]
     fn focus_encode() {
