@@ -9,6 +9,9 @@
 use indexmap::IndexMap;
 use std::collections::HashMap;
 
+use crate::command::{Compression, Display, ImageFormat};
+use crate::image::LoadingImage;
+
 /// A decoded image held in storage.
 ///
 /// Contains the raw pixel data (RGBA, 4 bytes per pixel) along with
@@ -88,6 +91,33 @@ pub struct SourceRect {
     pub height: u32,
 }
 
+/// State for an in-progress chunked image transfer.
+///
+/// Tracks the partially-received image along with display context needed
+/// when the final chunk arrives and the image can be placed.
+struct LoadingState {
+    image_id: u32,
+    loading: LoadingImage,
+    and_display: bool,
+    display: Option<Display>,
+    placement_id: u32,
+    scrollback_row: u64,
+    col: usize,
+}
+
+impl std::fmt::Debug for LoadingState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoadingState")
+            .field("image_id", &self.image_id)
+            .field("accumulated_bytes", &self.loading.accumulated_bytes())
+            .field("and_display", &self.and_display)
+            .field("placement_id", &self.placement_id)
+            .field("scrollback_row", &self.scrollback_row)
+            .field("col", &self.col)
+            .finish()
+    }
+}
+
 /// In-memory store for decoded images and their placements.
 ///
 /// Uses [`IndexMap`] for images to preserve insertion order (enabling FIFO
@@ -121,6 +151,8 @@ pub struct ImageStorage {
     storage_limit: usize,
     /// Whether the storage has been modified since the last render.
     dirty: bool,
+    /// In-progress chunked image transfer, if any.
+    loading: Option<LoadingState>,
 }
 
 impl ImageStorage {
@@ -142,6 +174,7 @@ impl ImageStorage {
             total_bytes: 0,
             storage_limit: Self::DEFAULT_STORAGE_LIMIT,
             dirty: false,
+            loading: None,
         }
     }
 
@@ -301,6 +334,76 @@ impl ImageStorage {
             self.placements.retain(|key, _| key.image_id != evicted_id);
         }
         self.dirty = true;
+    }
+
+    /// Returns whether a chunked image transfer is currently in progress.
+    pub fn is_loading(&self) -> bool {
+        self.loading.is_some()
+    }
+
+    /// Starts a new chunked image transfer.
+    ///
+    /// Initializes a `LoadingImage` and stores the display context needed
+    /// for when the final chunk arrives. Any previously in-progress loading
+    /// state is discarded.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_loading(
+        &mut self,
+        image_id: u32,
+        format: ImageFormat,
+        width: u32,
+        height: u32,
+        compression: Compression,
+        and_display: bool,
+        display: Option<Display>,
+        placement_id: u32,
+        scrollback_row: u64,
+        col: usize,
+    ) {
+        self.loading = Some(LoadingState {
+            image_id,
+            loading: LoadingImage::new(format, width, height, compression),
+            and_display,
+            display,
+            placement_id,
+            scrollback_row,
+            col,
+        });
+    }
+
+    /// Appends a chunk of data to the in-progress chunked transfer.
+    ///
+    /// Does nothing if no loading is in progress.
+    pub fn append_loading_chunk(&mut self, data: &[u8]) {
+        if let Some(state) = &mut self.loading {
+            state.loading.add_chunk(data);
+        }
+    }
+
+    /// Finishes the in-progress chunked transfer and returns its state.
+    ///
+    /// Returns a tuple of `(image_id, loading_image, and_display, display,
+    /// placement_id, scrollback_row, col)` for the executor to finalize.
+    ///
+    /// # Panics
+    ///
+    /// Panics if no loading is in progress.
+    pub fn finish_loading(
+        &mut self,
+    ) -> (u32, LoadingImage, bool, Option<Display>, u32, u64, usize) {
+        let state = self
+            .loading
+            .take()
+            .expect("finish_loading called with no loading in progress");
+        (
+            state.image_id,
+            state.loading,
+            state.and_display,
+            state.display,
+            state.placement_id,
+            state.scrollback_row,
+            state.col,
+        )
     }
 
     /// Removes all placements for the given image.
