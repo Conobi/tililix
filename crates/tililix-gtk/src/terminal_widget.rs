@@ -26,6 +26,7 @@ mod imp {
     use gtk4::prelude::*;
     use gtk4::subclass::prelude::*;
 
+    use tililix_graphics::{ApcInterceptor, ImageStorage};
     use tililix_pty::PtyProcess;
     use tililix_vt::{Screen, Terminal};
 
@@ -82,6 +83,10 @@ mod imp {
         selection_end: RefCell<Option<(usize, usize)>>,
         /// URL currently under the mouse cursor, if any.
         hovered_url: RefCell<Option<HoveredUrl>>,
+        /// APC interceptor for Kitty graphics protocol sequences.
+        interceptor: RefCell<ApcInterceptor>,
+        /// Image storage for decoded Kitty graphics images and placements.
+        graphics_storage: RefCell<ImageStorage>,
     }
 
     impl Default for TerminalWidget {
@@ -97,6 +102,8 @@ mod imp {
                 selection_start: RefCell::new(None),
                 selection_end: RefCell::new(None),
                 hovered_url: RefCell::new(None),
+                interceptor: RefCell::new(ApcInterceptor::new()),
+                graphics_storage: RefCell::new(ImageStorage::new()),
             }
         }
     }
@@ -186,24 +193,69 @@ mod imp {
                                 };
                                 let imp = widget.imp();
 
-                                // Feed PTY output into the VT parser and
-                                // drain write-PTY responses. The borrow_mut
-                                // must be scoped so it is dropped before we
-                                // borrow drawing_area.
+                                // Feed PTY output through the APC interceptor,
+                                // execute any Kitty graphics commands, then pass
+                                // remaining bytes to the VT parser.
                                 {
-                                    let mut terminal_ref = imp.terminal.borrow_mut();
-                                    if let Some(terminal) = terminal_ref.as_mut() {
-                                        terminal.feed(&data);
-                                        // Snap viewport to bottom so new output is
-                                        // always visible.
-                                        terminal.scroll_viewport_bottom();
-                                        let responses = terminal.drain_write_pty();
-                                        for response in responses {
-                                            if !response.is_empty() {
-                                                if let Err(e) = tx.send(response) {
-                                                    log::warn!(
-                                                        "failed to send write-PTY response: {e}"
+                                    // 1. Intercept Kitty graphics APC sequences from PTY output.
+                                    let intercept_result = {
+                                        let mut interceptor = imp.interceptor.borrow_mut();
+                                        interceptor.feed(&data)
+                                    };
+
+                                    // 2. Execute extracted graphics commands BEFORE feeding
+                                    //    passthrough to the VT parser (ensures correct response
+                                    //    ordering).
+                                    if !intercept_result.commands.is_empty() {
+                                        let mut storage = imp.graphics_storage.borrow_mut();
+                                        let terminal_ref = imp.terminal.borrow();
+                                        if let Some(terminal) = terminal_ref.as_ref() {
+                                            for raw_cmd in &intercept_result.commands {
+                                                if let Ok(cmd) =
+                                                    tililix_graphics::parse_command(raw_cmd)
+                                                {
+                                                    let (cursor_row, cursor_col) =
+                                                        terminal.cursor();
+                                                    let (_total, offset, _len) =
+                                                        terminal.scrollbar_state();
+                                                    let scrollback_row =
+                                                        offset + cursor_row as u64;
+
+                                                    let response = tililix_graphics::execute(
+                                                        &mut storage,
+                                                        &cmd,
+                                                        scrollback_row,
+                                                        cursor_col,
                                                     );
+                                                    if let Some(resp) = response {
+                                                        let encoded = resp.encode();
+                                                        if let Err(e) = tx.send(encoded) {
+                                                            log::warn!("failed to send graphics response: {e}");
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // 3. Feed remaining (non-image) bytes to the VT parser.
+                                    {
+                                        let mut terminal_ref = imp.terminal.borrow_mut();
+                                        if let Some(terminal) = terminal_ref.as_mut() {
+                                            if !intercept_result.passthrough.is_empty() {
+                                                terminal.feed(&intercept_result.passthrough);
+                                            }
+                                            // Snap viewport to bottom so new output is
+                                            // always visible.
+                                            terminal.scroll_viewport_bottom();
+                                            let responses = terminal.drain_write_pty();
+                                            for response in responses {
+                                                if !response.is_empty() {
+                                                    if let Err(e) = tx.send(response) {
+                                                        log::warn!(
+                                                            "failed to send write-PTY response: {e}"
+                                                        );
+                                                    }
                                                 }
                                             }
                                         }
