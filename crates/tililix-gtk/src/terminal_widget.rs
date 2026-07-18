@@ -28,14 +28,31 @@ mod imp {
     use gtk4::subclass::prelude::*;
 
     use tililix_pty::PtyProcess;
-    use tililix_vt::{Key, KeyAction, KeyEncoder, Modifiers, Terminal};
+    use tililix_vt::{Key, KeyAction, KeyEncoder, Modifiers, Screen, Terminal};
 
     use crate::renderer::{CursorStyle, RenderParams, TerminalRenderer};
+    use crate::url_detector;
 
     /// Initial terminal rows.
     const INITIAL_ROWS: usize = 24;
     /// Initial terminal columns.
     const INITIAL_COLS: usize = 80;
+
+    /// URL schemes that are safe to open via `xdg-open`.
+    const SAFE_SCHEMES: &[&str] = &["http://", "https://", "ftp://", "file://"];
+
+    /// State for a URL currently under the mouse cursor.
+    #[derive(Debug, Clone)]
+    struct HoveredUrl {
+        /// Row in the visible grid.
+        row: usize,
+        /// First column of the URL (inclusive).
+        start_col: usize,
+        /// Last column of the URL (exclusive).
+        end_col: usize,
+        /// The URL string.
+        url: String,
+    }
 
     /// Inner implementation for [`super::TerminalWidget`].
     pub struct TerminalWidget {
@@ -54,6 +71,8 @@ mod imp {
         key_encoder: RefCell<Option<KeyEncoder>>,
         /// The tokio runtime for async PTY I/O tasks.
         runtime: RefCell<Option<tokio::runtime::Runtime>>,
+        /// URL currently under the mouse cursor, if any.
+        hovered_url: RefCell<Option<HoveredUrl>>,
     }
 
     impl Default for TerminalWidget {
@@ -66,6 +85,7 @@ mod imp {
                 pty_write_tx: RefCell::new(None),
                 key_encoder: RefCell::new(None),
                 runtime: RefCell::new(None),
+                hovered_url: RefCell::new(None),
             }
         }
     }
@@ -225,6 +245,12 @@ mod imp {
                 let cursor_visible = terminal.cursor_visible();
                 let screen = terminal.screen();
 
+                // Read hovered URL state for underline rendering.
+                let hovered_url = {
+                    let hovered = imp.hovered_url.borrow();
+                    hovered.as_ref().map(|h| (h.row, h.start_col, h.end_col))
+                };
+
                 let params = RenderParams {
                     cursor_row,
                     cursor_col,
@@ -232,6 +258,7 @@ mod imp {
                     cursor_style: CursorStyle::Block,
                     width: f64::from(width),
                     height: f64::from(height),
+                    hovered_url,
                 };
 
                 renderer.render(cr, &da.pango_context(), screen, &params);
@@ -380,22 +407,179 @@ mod imp {
             });
             widget.add_controller(scroll_controller);
 
-            // --- Mouse click (grab focus on press) ---
+            // --- Mouse click (grab focus + Ctrl+Click URL open) ---
             let click_gesture = gtk4::GestureClick::new();
-            let widget_ref = widget.clone();
-            click_gesture.connect_pressed(move |_gesture, _n_press, _x, _y| {
-                log::trace!("click event -- grabbing focus");
-                widget_ref.grab_focus();
+            let weak_widget = widget.downgrade();
+            click_gesture.connect_pressed(move |gesture, _n_press, _x, _y| {
+                let Some(widget) = weak_widget.upgrade() else {
+                    return;
+                };
+
+                // Always grab focus on click.
+                widget.grab_focus();
+
+                // Check for Ctrl modifier via the current event.
+                let ctrl_held = gesture
+                    .current_event()
+                    .map(|ev| {
+                        ev.modifier_state()
+                            .contains(gdk4::ModifierType::CONTROL_MASK)
+                    })
+                    .unwrap_or(false);
+
+                if ctrl_held {
+                    let imp = widget.imp();
+                    let hovered = imp.hovered_url.borrow();
+                    if let Some(hovered) = hovered.as_ref() {
+                        let url = &hovered.url;
+
+                        // SECURITY: only open URLs with whitelisted schemes.
+                        let scheme_ok = SAFE_SCHEMES
+                            .iter()
+                            .any(|s| url.to_lowercase().starts_with(s));
+
+                        if scheme_ok {
+                            log::info!("opening URL: {url}");
+                            match std::process::Command::new("xdg-open").arg(url).spawn() {
+                                Ok(_) => {}
+                                Err(e) => log::warn!("failed to open URL with xdg-open: {e}"),
+                            }
+                        } else {
+                            log::warn!("refusing to open URL with disallowed scheme: {url}");
+                        }
+                    }
+                }
             });
             widget.add_controller(click_gesture);
 
-            // --- Mouse motion (hover tracking) ---
+            // --- Mouse motion (URL hover tracking) ---
             let motion_controller = gtk4::EventControllerMotion::new();
-            motion_controller.connect_motion(|_ctrl, _x, _y| {
-                log::trace!("motion event");
+            let weak_widget = widget.downgrade();
+            motion_controller.connect_motion(move |_ctrl, x, y| {
+                let Some(widget) = weak_widget.upgrade() else {
+                    return;
+                };
+                let imp = widget.imp();
+                imp.update_hovered_url(x, y);
             });
             widget.add_controller(motion_controller);
         }
+    }
+
+    /// Extract the text content of a single screen row.
+    ///
+    /// Concatenates each cell's grapheme across all columns and trims trailing
+    /// whitespace. Each cell contributes exactly one character position, so the
+    /// byte offset of column `c` equals the sum of grapheme byte lengths for
+    /// columns `0..c`.
+    fn extract_row_text(screen: &Screen, row: usize) -> String {
+        let cells = screen.row(row);
+        let mut text = String::with_capacity(cells.len());
+        for cell in cells {
+            text.push_str(&cell.grapheme);
+        }
+        text.trim_end().to_string()
+    }
+
+    impl TerminalWidget {
+        /// Update the hovered URL state based on the current mouse position.
+        ///
+        /// Converts pixel coordinates to grid coordinates, extracts the row
+        /// text, runs URL detection, and checks whether the cursor column
+        /// falls within any detected URL. Updates the `hovered_url` field
+        /// and the mouse cursor accordingly.
+        fn update_hovered_url(&self, x: f64, y: f64) {
+            let widget = self.obj();
+
+            // Read cell dimensions from the renderer.
+            let cell_dims = {
+                let renderer_ref = self.renderer.borrow();
+                renderer_ref
+                    .as_ref()
+                    .map(|r| (r.cell_width(), r.cell_height()))
+            };
+            let Some((cw, ch)) = cell_dims else {
+                return;
+            };
+            if cw <= 0.0 || ch <= 0.0 {
+                return;
+            }
+
+            let grid_row = (y / ch) as usize;
+            let grid_col = (x / cw) as usize;
+
+            // Extract the row text and detect URLs.
+            let found_url = {
+                let terminal_ref = self.terminal.borrow();
+                let Some(terminal) = terminal_ref.as_ref() else {
+                    return;
+                };
+                let screen = terminal.screen();
+                if grid_row >= screen.rows() {
+                    None
+                } else {
+                    let row_text = extract_row_text(screen, grid_row);
+                    let urls = url_detector::detect_urls(&row_text);
+
+                    // Find the URL whose byte range covers the cursor column.
+                    // Each cell's grapheme contributes its byte length, so we
+                    // convert byte offsets to column indices.
+                    let cells = screen.row(grid_row);
+                    urls.into_iter().find_map(|url_match| {
+                        let start_col = byte_offset_to_col(cells, url_match.start);
+                        let end_col = byte_offset_to_col(cells, url_match.end);
+                        if grid_col >= start_col && grid_col < end_col {
+                            Some(HoveredUrl {
+                                row: grid_row,
+                                start_col,
+                                end_col,
+                                url: url_match.url,
+                            })
+                        } else {
+                            None
+                        }
+                    })
+                }
+            };
+
+            // Update state and cursor, requesting a redraw only when changed.
+            let changed = {
+                let mut hovered = self.hovered_url.borrow_mut();
+                let previously_hovered = hovered.is_some();
+                let now_hovered = found_url.is_some();
+                *hovered = found_url;
+                previously_hovered || now_hovered
+            };
+
+            // Always set cursor appropriately.
+            if self.hovered_url.borrow().is_some() {
+                widget.set_cursor_from_name(Some("pointer"));
+            } else {
+                widget.set_cursor_from_name(None::<&str>);
+            }
+
+            if changed {
+                let da_ref = self.drawing_area.borrow();
+                if let Some(da) = da_ref.as_ref() {
+                    da.queue_draw();
+                }
+            }
+        }
+    }
+
+    /// Convert a byte offset in a row's text to a column index.
+    ///
+    /// Walks the cells' graphemes, summing byte lengths until the target
+    /// byte offset is reached. Returns the column index.
+    fn byte_offset_to_col(cells: &[tililix_vt::Cell], byte_offset: usize) -> usize {
+        let mut bytes = 0;
+        for (col, cell) in cells.iter().enumerate() {
+            if bytes >= byte_offset {
+                return col;
+            }
+            bytes += cell.grapheme.len();
+        }
+        cells.len()
     }
 
     /// Maps a GDK keyval to a `tililix_vt::Key` and optional text for encoding.

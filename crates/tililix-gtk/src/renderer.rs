@@ -44,6 +44,8 @@ pub struct RenderParams {
     pub width: f64,
     /// Viewport height in pixels.
     pub height: f64,
+    /// Hovered URL cell range for underline decoration: (row, start_col, end_col).
+    pub hovered_url: Option<(usize, usize, usize)>,
 }
 
 /// Cached rendering state reused across frames.
@@ -166,6 +168,11 @@ impl TerminalRenderer {
 
             // Pass 2: foreground text + decorations.
             self.render_row_text(ctx, &layout, cells, y, cw, ch, params.width);
+        }
+
+        // Pass 3: URL hover underline.
+        if let Some((url_row, url_start, url_end)) = params.hovered_url {
+            self.render_url_underline(ctx, url_row, url_start, url_end, cw, ch);
         }
 
         // Draw cursor.
@@ -353,6 +360,33 @@ impl TerminalRenderer {
                     log::warn!("cursor hollow stroke failed: {e}");
                 }
             }
+        }
+    }
+
+    /// Draw an underline across the hovered URL cells.
+    ///
+    /// Uses the default foreground color so the underline is visible
+    /// regardless of the cell's own color.
+    fn render_url_underline(
+        &self,
+        ctx: &cairo::Context,
+        row: usize,
+        start_col: usize,
+        end_col: usize,
+        cw: f64,
+        ch: f64,
+    ) {
+        let (fg_r, fg_g, fg_b) = DEFAULT_FG;
+        ctx.set_source_rgb(fg_r, fg_g, fg_b);
+        ctx.set_line_width(1.0);
+
+        let y = row as f64 * ch + ch - 1.0;
+        let x_start = start_col as f64 * cw;
+        let x_end = end_col as f64 * cw;
+        ctx.move_to(x_start, y);
+        ctx.line_to(x_end, y);
+        if let Err(e) = ctx.stroke() {
+            log::warn!("URL underline stroke failed: {e}");
         }
     }
 }
