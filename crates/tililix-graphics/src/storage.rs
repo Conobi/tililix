@@ -24,7 +24,7 @@ pub struct StoredImage {
     pub width: u32,
     /// Image height in pixels.
     pub height: u32,
-    /// Raw RGBA pixel data (4 bytes per pixel, row-major).
+    /// Cairo ARGB32 pixel data (pre-multiplied, 4 bytes per pixel, native byte order).
     pub data: Vec<u8>,
 }
 
@@ -422,7 +422,7 @@ impl ImageStorage {
         self.placements.retain(|key, _| key.image_id != image_id);
 
         if free_data {
-            if let Some(removed) = self.images.swap_remove(&image_id) {
+            if let Some(removed) = self.images.shift_remove(&image_id) {
                 self.total_bytes -= removed.byte_size();
             }
         }
@@ -441,7 +441,7 @@ impl ImageStorage {
         self.placements.remove(&key);
 
         if free_data {
-            if let Some(removed) = self.images.swap_remove(&image_id) {
+            if let Some(removed) = self.images.shift_remove(&image_id) {
                 self.total_bytes -= removed.byte_size();
             }
         }

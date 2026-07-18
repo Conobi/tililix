@@ -315,11 +315,7 @@ pub fn parse_command(raw: &[u8]) -> Result<Command, ParseError> {
                     quiet = match value {
                         "1" => Quiet::SuppressOk,
                         "2" => Quiet::SuppressAll,
-                        _ => {
-                            return Err(ParseError::InvalidValue(format!(
-                                "unknown quiet mode: {value}"
-                            )))
-                        }
+                        _ => Quiet::No,
                     };
                 }
                 "i" => {

@@ -139,13 +139,9 @@ fn execute_transmit(
             )
         };
 
-    // For single-shot, add the data now.
-    if loading.accumulated_bytes() == 0 || !cmd.data.is_empty() {
-        // Only add if we haven't already via append_loading_chunk above.
-        if !storage.is_loading() {
-            // We came from the single-shot branch, so data wasn't added yet.
-            loading.add_chunk(&cmd.data);
-        }
+    // Add data for single-shot transfers (chunked already added above).
+    if loading.accumulated_bytes() == 0 {
+        loading.add_chunk(&cmd.data);
     }
 
     loading.mark_complete();
