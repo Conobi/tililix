@@ -4,6 +4,9 @@
 //! These types are produced by the parser (see [`crate::intercept`]) and
 //! consumed by the executor (see [`crate::exec`]).
 
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+
 /// Action type for the graphics command.
 ///
 /// Determines what the terminal should do with the accompanying data:
@@ -202,4 +205,420 @@ pub struct Command {
     pub delete: Option<Delete>,
     /// Decoded payload data (raw bytes, after base64 decoding).
     pub data: Vec<u8>,
+}
+
+/// Errors during command parsing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParseError {
+    /// The payload contained invalid base64 data.
+    InvalidBase64,
+    /// A key-value pair contained an invalid or unrecognized value.
+    InvalidValue(String),
+}
+
+impl std::fmt::Display for ParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ParseError::InvalidBase64 => write!(f, "invalid base64 payload"),
+            ParseError::InvalidValue(msg) => write!(f, "invalid value: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+/// Parses a raw APC graphics payload into a [`Command`].
+///
+/// The input `raw` is everything between the APC introducer and the string
+/// terminator (ST). The format is:
+///
+/// ```text
+/// key=value,key=value,...;base64_payload
+/// ```
+///
+/// Control data (before the semicolon) consists of comma-separated `key=value`
+/// pairs where keys are single ASCII characters. The payload (after the
+/// semicolon) is base64-encoded binary data.
+///
+/// # Errors
+///
+/// Returns [`ParseError::InvalidBase64`] if the payload portion is not valid
+/// base64. Returns [`ParseError::InvalidValue`] if a key-value pair contains
+/// an unrecognized or unparseable value.
+pub fn parse_command(raw: &[u8]) -> Result<Command, ParseError> {
+    let raw_str = std::str::from_utf8(raw)
+        .map_err(|_| ParseError::InvalidValue("non-UTF8 input".to_string()))?;
+
+    // Split at the first semicolon: control_data ; payload
+    let (control_str, payload_str) = match raw_str.find(';') {
+        Some(idx) => (&raw_str[..idx], &raw_str[idx + 1..]),
+        None => (raw_str, ""),
+    };
+
+    // Decode base64 payload
+    let data = if payload_str.is_empty() {
+        Vec::new()
+    } else {
+        BASE64
+            .decode(payload_str)
+            .map_err(|_| ParseError::InvalidBase64)?
+    };
+
+    // Parse control data into key-value pairs
+    let mut action = Action::TransmitAndDisplay;
+    let mut quiet = Quiet::No;
+    let mut image_id: u32 = 0;
+    let mut image_number: u32 = 0;
+    let mut placement_id: u32 = 0;
+    let mut format = ImageFormat::Rgba32;
+    let mut medium = Medium::Direct;
+    let mut compression = Compression::None;
+    let mut width: u32 = 0;
+    let mut height: u32 = 0;
+    let mut size: u32 = 0;
+    let mut offset: u32 = 0;
+    let mut more = false;
+    let mut columns: u32 = 0;
+    let mut rows: u32 = 0;
+    let mut x_offset: u32 = 0;
+    let mut y_offset: u32 = 0;
+    let mut display_width: u32 = 0;
+    let mut display_height: u32 = 0;
+    let mut cell_x_offset: u32 = 0;
+    let mut cell_y_offset: u32 = 0;
+    let mut z_index: i32 = 0;
+    let mut cursor_movement = CursorMovement::Move;
+    let mut delete_target = DeleteTarget::AllVisible;
+
+    if !control_str.is_empty() {
+        for pair in control_str.split(',') {
+            let (key, value) = pair
+                .split_once('=')
+                .ok_or_else(|| ParseError::InvalidValue(format!("missing '=' in: {pair}")))?;
+
+            match key {
+                "a" => {
+                    action = match value {
+                        "T" => Action::TransmitAndDisplay,
+                        "t" => Action::Transmit,
+                        "p" => Action::Display,
+                        "d" => Action::Delete,
+                        "q" => Action::Query,
+                        _ => {
+                            return Err(ParseError::InvalidValue(format!(
+                                "unknown action: {value}"
+                            )))
+                        }
+                    };
+                }
+                "q" => {
+                    quiet = match value {
+                        "1" => Quiet::SuppressOk,
+                        "2" => Quiet::SuppressAll,
+                        _ => {
+                            return Err(ParseError::InvalidValue(format!(
+                                "unknown quiet mode: {value}"
+                            )))
+                        }
+                    };
+                }
+                "i" => {
+                    image_id = value.parse().map_err(|_| {
+                        ParseError::InvalidValue(format!("invalid image_id: {value}"))
+                    })?;
+                }
+                "I" => {
+                    image_number = value.parse().map_err(|_| {
+                        ParseError::InvalidValue(format!("invalid image_number: {value}"))
+                    })?;
+                }
+                "p" => {
+                    placement_id = value.parse().map_err(|_| {
+                        ParseError::InvalidValue(format!("invalid placement_id: {value}"))
+                    })?;
+                }
+                "f" => {
+                    format = match value {
+                        "24" => ImageFormat::Rgb24,
+                        "32" => ImageFormat::Rgba32,
+                        "100" => ImageFormat::Png,
+                        _ => {
+                            return Err(ParseError::InvalidValue(format!(
+                                "unknown format: {value}"
+                            )))
+                        }
+                    };
+                }
+                "t" => {
+                    medium = match value {
+                        "d" => Medium::Direct,
+                        _ => {
+                            return Err(ParseError::InvalidValue(format!(
+                                "unknown medium: {value}"
+                            )))
+                        }
+                    };
+                }
+                "o" => {
+                    compression = match value {
+                        "z" => Compression::Zlib,
+                        _ => {
+                            return Err(ParseError::InvalidValue(format!(
+                                "unknown compression: {value}"
+                            )))
+                        }
+                    };
+                }
+                "s" => {
+                    width = value
+                        .parse()
+                        .map_err(|_| ParseError::InvalidValue(format!("invalid width: {value}")))?;
+                }
+                "v" => {
+                    height = value.parse().map_err(|_| {
+                        ParseError::InvalidValue(format!("invalid height: {value}"))
+                    })?;
+                }
+                "S" => {
+                    size = value
+                        .parse()
+                        .map_err(|_| ParseError::InvalidValue(format!("invalid size: {value}")))?;
+                }
+                "O" => {
+                    offset = value.parse().map_err(|_| {
+                        ParseError::InvalidValue(format!("invalid offset: {value}"))
+                    })?;
+                }
+                "m" => {
+                    more = match value {
+                        "1" => true,
+                        "0" => false,
+                        _ => {
+                            return Err(ParseError::InvalidValue(format!(
+                                "invalid more flag: {value}"
+                            )))
+                        }
+                    };
+                }
+                "c" => {
+                    columns = value.parse().map_err(|_| {
+                        ParseError::InvalidValue(format!("invalid columns: {value}"))
+                    })?;
+                }
+                "r" => {
+                    rows = value
+                        .parse()
+                        .map_err(|_| ParseError::InvalidValue(format!("invalid rows: {value}")))?;
+                }
+                "x" => {
+                    x_offset = value.parse().map_err(|_| {
+                        ParseError::InvalidValue(format!("invalid x_offset: {value}"))
+                    })?;
+                }
+                "y" => {
+                    y_offset = value.parse().map_err(|_| {
+                        ParseError::InvalidValue(format!("invalid y_offset: {value}"))
+                    })?;
+                }
+                "w" => {
+                    display_width = value.parse().map_err(|_| {
+                        ParseError::InvalidValue(format!("invalid display width: {value}"))
+                    })?;
+                }
+                "h" => {
+                    display_height = value.parse().map_err(|_| {
+                        ParseError::InvalidValue(format!("invalid display height: {value}"))
+                    })?;
+                }
+                "X" => {
+                    cell_x_offset = value.parse().map_err(|_| {
+                        ParseError::InvalidValue(format!("invalid cell_x_offset: {value}"))
+                    })?;
+                }
+                "Y" => {
+                    cell_y_offset = value.parse().map_err(|_| {
+                        ParseError::InvalidValue(format!("invalid cell_y_offset: {value}"))
+                    })?;
+                }
+                "z" => {
+                    z_index = value.parse().map_err(|_| {
+                        ParseError::InvalidValue(format!("invalid z_index: {value}"))
+                    })?;
+                }
+                "C" => {
+                    cursor_movement = match value {
+                        "1" => CursorMovement::DoNotMove,
+                        "0" => CursorMovement::Move,
+                        _ => {
+                            return Err(ParseError::InvalidValue(format!(
+                                "unknown cursor_movement: {value}"
+                            )))
+                        }
+                    };
+                }
+                "d" => {
+                    delete_target = match value {
+                        "a" => DeleteTarget::AllVisible,
+                        "A" => DeleteTarget::All,
+                        "i" => DeleteTarget::ById,
+                        "I" => DeleteTarget::ByIdFreeData,
+                        "c" => DeleteTarget::AtCursor,
+                        "C" => DeleteTarget::AtCursorFreeData,
+                        "p" => DeleteTarget::ByPosition,
+                        "P" => DeleteTarget::ByPositionFreeData,
+                        "z" => DeleteTarget::ByZIndex,
+                        "Z" => DeleteTarget::ByZIndexFreeData,
+                        _ => {
+                            return Err(ParseError::InvalidValue(format!(
+                                "unknown delete target: {value}"
+                            )))
+                        }
+                    };
+                }
+                // Unknown keys are silently ignored per the Kitty protocol spec
+                _ => {}
+            }
+        }
+    }
+
+    // Build optional sub-structs based on the action
+    let transmission = match action {
+        Action::Transmit | Action::TransmitAndDisplay | Action::Query => Some(Transmission {
+            format,
+            medium,
+            compression,
+            width,
+            height,
+            size,
+            offset,
+            more,
+        }),
+        _ => None,
+    };
+
+    let display = match action {
+        Action::TransmitAndDisplay | Action::Display => Some(Display {
+            columns,
+            rows,
+            x_offset,
+            y_offset,
+            width: display_width,
+            height: display_height,
+            cell_x_offset,
+            cell_y_offset,
+            z_index,
+            cursor_movement,
+        }),
+        _ => None,
+    };
+
+    let delete = match action {
+        Action::Delete => Some(Delete {
+            target: delete_target,
+            image_id,
+            placement_id,
+            z_index,
+        }),
+        _ => None,
+    };
+
+    Ok(Command {
+        action,
+        quiet,
+        image_id,
+        image_number,
+        placement_id,
+        transmission,
+        display,
+        delete,
+        data,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_transmit_and_display_png() {
+        let raw = b"a=T,f=100,s=800,v=600,i=1,q=2;iVBORw0KGgo=";
+        let cmd = parse_command(raw).unwrap();
+        assert_eq!(cmd.action, Action::TransmitAndDisplay);
+        assert_eq!(cmd.quiet, Quiet::SuppressAll);
+        assert_eq!(cmd.image_id, 1);
+        let t = cmd.transmission.unwrap();
+        assert_eq!(t.format, ImageFormat::Png);
+        assert_eq!(t.width, 800);
+        assert_eq!(t.height, 600);
+        assert!(!t.more);
+        assert_eq!(
+            cmd.data,
+            vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        );
+    }
+
+    #[test]
+    fn parse_display_only() {
+        let raw = b"a=p,i=5,p=2,c=40,r=20,z=-1";
+        let cmd = parse_command(raw).unwrap();
+        assert_eq!(cmd.action, Action::Display);
+        assert_eq!(cmd.image_id, 5);
+        assert_eq!(cmd.placement_id, 2);
+        let d = cmd.display.unwrap();
+        assert_eq!(d.columns, 40);
+        assert_eq!(d.rows, 20);
+        assert_eq!(d.z_index, -1);
+    }
+
+    #[test]
+    fn parse_delete_all() {
+        let raw = b"a=d,d=A";
+        let cmd = parse_command(raw).unwrap();
+        assert_eq!(cmd.action, Action::Delete);
+        let del = cmd.delete.unwrap();
+        assert_eq!(del.target, DeleteTarget::All);
+    }
+
+    #[test]
+    fn parse_query() {
+        let raw = b"a=q,i=99;AAAA";
+        let cmd = parse_command(raw).unwrap();
+        assert_eq!(cmd.action, Action::Query);
+        assert_eq!(cmd.image_id, 99);
+    }
+
+    #[test]
+    fn parse_chunked_continuation() {
+        let raw = b"m=1;bW9yZQ==";
+        let cmd = parse_command(raw).unwrap();
+        assert_eq!(cmd.action, Action::TransmitAndDisplay);
+        assert!(cmd.transmission.as_ref().unwrap().more);
+        assert_eq!(cmd.data, b"more");
+    }
+
+    #[test]
+    fn parse_transmit_only() {
+        let raw = b"a=t,f=32,s=2,v=2,i=10;AQIDBAECBAE=";
+        let cmd = parse_command(raw).unwrap();
+        assert_eq!(cmd.action, Action::Transmit);
+        let t = cmd.transmission.unwrap();
+        assert_eq!(t.format, ImageFormat::Rgba32);
+        assert_eq!(t.width, 2);
+        assert_eq!(t.height, 2);
+    }
+
+    #[test]
+    fn parse_invalid_base64() {
+        let raw = b"a=T,f=100,i=1;!!!invalid!!!";
+        let result = parse_command(raw);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn parse_no_payload() {
+        let raw = b"a=d,d=a,i=5";
+        let cmd = parse_command(raw).unwrap();
+        assert_eq!(cmd.action, Action::Delete);
+        assert!(cmd.data.is_empty());
+    }
 }
