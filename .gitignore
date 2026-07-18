@@ -27,3 +27,4 @@ Thumbs.db
 *.so
 *.so.*
 *.dylib
+.claude/worktrees/
