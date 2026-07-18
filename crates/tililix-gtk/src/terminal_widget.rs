@@ -26,6 +26,7 @@ mod imp {
     use gtk4::prelude::*;
     use gtk4::subclass::prelude::*;
 
+    use tililix_graphics::command::{Action, CursorMovement};
     use tililix_graphics::{ApcInterceptor, ImageStorage};
     use tililix_pty::PtyProcess;
     use tililix_vt::{Screen, Terminal};
@@ -205,7 +206,8 @@ mod imp {
 
                                     // 2. Execute extracted graphics commands BEFORE feeding
                                     //    passthrough to the VT parser (ensures correct response
-                                    //    ordering).
+                                    //    ordering). Track cursor advancement for display ops.
+                                    let mut pending_newlines: usize = 0;
                                     if !intercept_result.commands.is_empty() {
                                         let mut storage = imp.graphics_storage.borrow_mut();
                                         let terminal_ref = imp.terminal.borrow();
@@ -227,6 +229,25 @@ mod imp {
                                                         scrollback_row,
                                                         cursor_col,
                                                     );
+                                                    if let Some(ref resp) = response {
+                                                        if resp.is_ok()
+                                                            && matches!(
+                                                                cmd.action,
+                                                                Action::TransmitAndDisplay
+                                                                    | Action::Display
+                                                            )
+                                                        {
+                                                            if let Some(ref display) = cmd.display {
+                                                                if display.cursor_movement
+                                                                    == CursorMovement::Move
+                                                                    && display.rows > 0
+                                                                {
+                                                                    pending_newlines +=
+                                                                        display.rows as usize;
+                                                                }
+                                                            }
+                                                        }
+                                                    }
                                                     if let Some(resp) = response {
                                                         let encoded = resp.encode();
                                                         if let Err(e) = tx.send(encoded) {
@@ -238,12 +259,21 @@ mod imp {
                                         }
                                     }
 
-                                    // 3. Feed remaining (non-image) bytes to the VT parser.
+                                    // 3. Feed remaining (non-image) bytes to the VT parser,
+                                    //    then advance the cursor past displayed images.
                                     {
                                         let mut terminal_ref = imp.terminal.borrow_mut();
                                         if let Some(terminal) = terminal_ref.as_mut() {
                                             if !intercept_result.passthrough.is_empty() {
                                                 terminal.feed(&intercept_result.passthrough);
+                                            }
+                                            // Advance cursor past images that requested
+                                            // cursor movement. Newlines are fed AFTER
+                                            // passthrough so text preceding the image
+                                            // position is correctly placed.
+                                            if pending_newlines > 0 {
+                                                let newlines = "\n".repeat(pending_newlines);
+                                                terminal.feed(newlines.as_bytes());
                                             }
                                             // Snap viewport to bottom so new output is
                                             // always visible.
