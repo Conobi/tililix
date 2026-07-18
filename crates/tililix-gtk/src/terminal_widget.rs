@@ -36,6 +36,8 @@ mod imp {
     const INITIAL_ROWS: usize = 24;
     /// Initial terminal columns.
     const INITIAL_COLS: usize = 80;
+    /// Number of lines to scroll per mouse wheel tick.
+    const SCROLL_LINES: f64 = 3.0;
 
     /// Inner implementation for [`super::TerminalWidget`].
     pub struct TerminalWidget {
@@ -157,6 +159,9 @@ mod imp {
                                     let mut terminal_ref = imp.terminal.borrow_mut();
                                     if let Some(terminal) = terminal_ref.as_mut() {
                                         terminal.feed(&data);
+                                        // Snap viewport to bottom so new output is
+                                        // always visible.
+                                        terminal.scroll_viewport_bottom();
                                         let responses = terminal.drain_write_pty();
                                         for response in responses {
                                             if !response.is_empty() {
@@ -307,6 +312,10 @@ mod imp {
                 // Sync encoder from terminal state (cursor key mode, kitty, etc.).
                 encoder.sync_from_terminal(terminal);
 
+                // Snap viewport to bottom on any keypress so the user sees
+                // the live output while typing.
+                terminal.scroll_viewport_bottom();
+
                 match encoder.encode(key, KeyAction::Press, modifiers, text.as_deref()) {
                     Ok(bytes) if !bytes.is_empty() => {
                         if let Some(tx) = imp.pty_write_tx.borrow().as_ref() {
@@ -374,9 +383,33 @@ mod imp {
             // --- Scroll (vertical only) ---
             let scroll_controller =
                 gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
-            scroll_controller.connect_scroll(|_ctrl, _dx, _dy| {
-                log::trace!("scroll event");
-                glib::Propagation::Proceed
+            let weak_widget = widget.downgrade();
+            scroll_controller.connect_scroll(move |_ctrl, _dx, dy| {
+                let Some(widget) = weak_widget.upgrade() else {
+                    return glib::Propagation::Proceed;
+                };
+                let imp = widget.imp();
+
+                // Compute scroll delta: negative dy (scroll up) yields
+                // negative delta (back into history); positive dy (scroll
+                // down) yields positive delta (toward bottom).
+                let delta = (dy * SCROLL_LINES) as isize;
+
+                {
+                    let mut terminal_ref = imp.terminal.borrow_mut();
+                    if let Some(terminal) = terminal_ref.as_mut() {
+                        terminal.scroll_viewport_delta(delta);
+                    }
+                }
+
+                {
+                    let da_ref = imp.drawing_area.borrow();
+                    if let Some(da) = da_ref.as_ref() {
+                        da.queue_draw();
+                    }
+                }
+
+                glib::Propagation::Stop
             });
             widget.add_controller(scroll_controller);
 
