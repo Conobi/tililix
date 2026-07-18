@@ -27,9 +27,12 @@ pub enum CursorStyle {
     BlockHollow,
 }
 
+/// Selection highlight color (semi-transparent blue).
+const SELECTION_COLOR: (f64, f64, f64, f64) = (0.4, 0.6, 1.0, 0.3);
+
 /// Parameters for a single render call.
 ///
-/// Bundles cursor state and viewport dimensions to avoid
+/// Bundles cursor state, viewport dimensions, and selection range to avoid
 /// long argument lists on the render method.
 pub struct RenderParams {
     /// Cursor row in the visible grid.
@@ -44,6 +47,11 @@ pub struct RenderParams {
     pub width: f64,
     /// Viewport height in pixels.
     pub height: f64,
+    /// Active selection range as `((start_row, start_col), (end_row, end_col))`.
+    ///
+    /// `None` when no selection is active. The renderer normalizes the
+    /// coordinates so that `start <= end` regardless of drag direction.
+    pub selection: Option<((usize, usize), (usize, usize))>,
 }
 
 /// Cached rendering state reused across frames.
@@ -168,6 +176,11 @@ impl TerminalRenderer {
             self.render_row_text(ctx, &layout, cells, y, cw, ch, params.width);
         }
 
+        // Draw selection overlay (between text and cursor).
+        if let Some(selection) = &params.selection {
+            self.render_selection(ctx, selection, screen.rows(), screen.cols(), cw, ch);
+        }
+
         // Draw cursor.
         if params.cursor_visible
             && params.cursor_row < screen.rows()
@@ -288,6 +301,65 @@ impl TerminalRenderer {
                 if let Err(e) = ctx.stroke() {
                     log::warn!("strikethrough stroke failed: {e}");
                 }
+            }
+        }
+    }
+
+    /// Draw the selection highlight overlay.
+    ///
+    /// Normalizes the selection endpoints so that `start <= end`, then
+    /// fills each selected cell with a semi-transparent rectangle.
+    /// The first row is highlighted from `start_col` to the end,
+    /// intermediate rows are fully highlighted, and the last row is
+    /// highlighted from the beginning to `end_col`.
+    fn render_selection(
+        &self,
+        ctx: &cairo::Context,
+        selection: &((usize, usize), (usize, usize)),
+        num_rows: usize,
+        num_cols: usize,
+        cw: f64,
+        ch: f64,
+    ) {
+        let ((r1, c1), (r2, c2)) = *selection;
+
+        // Normalize so start <= end (reading order).
+        let (start_row, start_col, end_row, end_col) = if (r1, c1) <= (r2, c2) {
+            (r1, c1, r2, c2)
+        } else {
+            (r2, c2, r1, c1)
+        };
+
+        // Clamp to grid bounds.
+        let start_row = start_row.min(num_rows.saturating_sub(1));
+        let end_row = end_row.min(num_rows.saturating_sub(1));
+        let start_col = start_col.min(num_cols.saturating_sub(1));
+        let end_col = end_col.min(num_cols.saturating_sub(1));
+
+        let (sr, sg, sb, sa) = SELECTION_COLOR;
+        ctx.set_source_rgba(sr, sg, sb, sa);
+
+        for row in start_row..=end_row {
+            let y = row as f64 * ch;
+            let (col_start, col_end) = if start_row == end_row {
+                // Single-row selection.
+                (start_col, end_col)
+            } else if row == start_row {
+                // First row: from start_col to end of row.
+                (start_col, num_cols.saturating_sub(1))
+            } else if row == end_row {
+                // Last row: from beginning to end_col.
+                (0, end_col)
+            } else {
+                // Middle rows: full row.
+                (0, num_cols.saturating_sub(1))
+            };
+
+            let x = col_start as f64 * cw;
+            let width = (col_end - col_start + 1) as f64 * cw;
+            ctx.rectangle(x, y, width, ch);
+            if let Err(e) = ctx.fill() {
+                log::warn!("selection fill failed: {e}");
             }
         }
     }
