@@ -635,6 +635,7 @@ dependencies = [
  "env_logger",
  "gdk4",
  "tililix-core",
+ "tililix-graphics",
  "tililix-pty",
  "tililix-session",
  "tililix-vt",
