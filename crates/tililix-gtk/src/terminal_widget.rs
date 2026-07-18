@@ -41,7 +41,10 @@ mod imp {
     const SCROLL_LINES: f64 = 3.0;
 
     /// URL schemes that are safe to open via `xdg-open`.
-    const SAFE_SCHEMES: &[&str] = &["http://", "https://", "ftp://", "file://"];
+    ///
+    /// Only web URLs are allowed — `file://` is excluded because `xdg-open`
+    /// can execute `.desktop` files and scripts, and `ftp://` is deprecated.
+    const SAFE_SCHEMES: &[&str] = &["http://", "https://"];
 
     /// State for a URL currently under the mouse cursor.
     #[derive(Debug, Clone)]
