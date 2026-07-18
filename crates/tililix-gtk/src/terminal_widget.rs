@@ -56,6 +56,10 @@ mod imp {
         key_encoder: RefCell<Option<KeyEncoder>>,
         /// The tokio runtime for async PTY I/O tasks.
         runtime: RefCell<Option<tokio::runtime::Runtime>>,
+        /// Grid position `(row, col)` where the current drag selection began.
+        selection_start: RefCell<Option<(usize, usize)>>,
+        /// Grid position `(row, col)` where the current drag selection ends.
+        selection_end: RefCell<Option<(usize, usize)>>,
     }
 
     impl Default for TerminalWidget {
@@ -68,6 +72,8 @@ mod imp {
                 pty_write_tx: RefCell::new(None),
                 key_encoder: RefCell::new(None),
                 runtime: RefCell::new(None),
+                selection_start: RefCell::new(None),
+                selection_end: RefCell::new(None),
             }
         }
     }
@@ -230,6 +236,16 @@ mod imp {
                 let cursor_visible = terminal.cursor_visible();
                 let screen = terminal.screen();
 
+                // Build selection range from the widget's selection state.
+                let selection = {
+                    let start = imp.selection_start.borrow();
+                    let end = imp.selection_end.borrow();
+                    match (*start, *end) {
+                        (Some(s), Some(e)) => Some((s, e)),
+                        _ => None,
+                    }
+                };
+
                 let params = RenderParams {
                     cursor_row,
                     cursor_col,
@@ -237,6 +253,7 @@ mod imp {
                     cursor_style: CursorStyle::Block,
                     width: f64::from(width),
                     height: f64::from(height),
+                    selection,
                 };
 
                 renderer.render(cr, &da.pango_context(), screen, &params);
@@ -280,7 +297,156 @@ mod imp {
     impl WidgetImpl for TerminalWidget {}
 
     impl TerminalWidget {
-        /// Attaches event controllers for keyboard, scroll, click, and motion.
+        /// Convert pixel coordinates to a grid `(row, col)` position.
+        ///
+        /// Returns `None` if the renderer has not yet been created.
+        /// The result is clamped to the terminal grid bounds.
+        fn pixel_to_grid(&self, x: f64, y: f64) -> Option<(usize, usize)> {
+            let renderer_ref = self.renderer.borrow();
+            let renderer = renderer_ref.as_ref()?;
+            let terminal_ref = self.terminal.borrow();
+            let terminal = terminal_ref.as_ref()?;
+
+            let cw = renderer.cell_width();
+            let ch = renderer.cell_height();
+            if cw <= 0.0 || ch <= 0.0 {
+                return None;
+            }
+
+            let max_row = terminal.rows().saturating_sub(1);
+            let max_col = terminal.cols().saturating_sub(1);
+
+            let col = (x / cw).max(0.0) as usize;
+            let row = (y / ch).max(0.0) as usize;
+
+            Some((row.min(max_row), col.min(max_col)))
+        }
+
+        /// Clear the active selection and request a redraw.
+        fn clear_selection(&self) {
+            let had_selection = self.selection_start.borrow().is_some();
+            *self.selection_start.borrow_mut() = None;
+            *self.selection_end.borrow_mut() = None;
+            if had_selection {
+                self.queue_draw();
+            }
+        }
+
+        /// Request a redraw of the inner drawing area.
+        fn queue_draw(&self) {
+            let da_ref = self.drawing_area.borrow();
+            if let Some(da) = da_ref.as_ref() {
+                da.queue_draw();
+            }
+        }
+
+        /// Copy the currently selected text to the system clipboard.
+        ///
+        /// Extracts text from the terminal screen across the selection range,
+        /// using `is_row_wrapped` to decide whether to insert newlines between
+        /// rows. Clears the selection after copying.
+        fn copy_selection_to_clipboard(&self, widget: &super::TerminalWidget) {
+            let text = {
+                let start = self.selection_start.borrow();
+                let end = self.selection_end.borrow();
+                let (Some(s), Some(e)) = (*start, *end) else {
+                    return;
+                };
+
+                // Normalize so start <= end (reading order).
+                let (start_row, start_col, end_row, end_col) = if (s.0, s.1) <= (e.0, e.1) {
+                    (s.0, s.1, e.0, e.1)
+                } else {
+                    (e.0, e.1, s.0, s.1)
+                };
+
+                let terminal_ref = self.terminal.borrow();
+                let Some(terminal) = terminal_ref.as_ref() else {
+                    return;
+                };
+                let screen = terminal.screen();
+
+                let num_rows = screen.rows();
+                let num_cols = screen.cols();
+                let start_row = start_row.min(num_rows.saturating_sub(1));
+                let end_row = end_row.min(num_rows.saturating_sub(1));
+                let start_col = start_col.min(num_cols.saturating_sub(1));
+                let end_col = end_col.min(num_cols.saturating_sub(1));
+
+                let mut result = String::new();
+                for row in start_row..=end_row {
+                    let (col_begin, col_end) = if start_row == end_row {
+                        (start_col, end_col)
+                    } else if row == start_row {
+                        (start_col, num_cols.saturating_sub(1))
+                    } else if row == end_row {
+                        (0, end_col)
+                    } else {
+                        (0, num_cols.saturating_sub(1))
+                    };
+
+                    for col in col_begin..=col_end {
+                        result.push_str(&screen.cell(row, col).grapheme);
+                    }
+
+                    // Trim trailing whitespace from the row.
+                    let trimmed = result.trim_end().len();
+                    result.truncate(trimmed);
+
+                    // Insert newline between rows unless the row is soft-wrapped.
+                    if row < end_row && !screen.is_row_wrapped(row) {
+                        result.push('\n');
+                    }
+                }
+
+                result
+            };
+
+            if !text.is_empty() {
+                widget.clipboard().set_text(&text);
+                log::debug!("copied {} bytes to clipboard", text.len());
+            }
+
+            self.clear_selection();
+        }
+
+        /// Paste text from the system clipboard into the PTY.
+        ///
+        /// Reads clipboard text asynchronously and sends it to the PTY
+        /// write channel. Uses `SendWeakRef` to safely cross the async
+        /// boundary.
+        fn paste_from_clipboard(&self, widget: &super::TerminalWidget) {
+            let clipboard = widget.clipboard();
+            let weak: glib::SendWeakRef<super::TerminalWidget> =
+                glib::SendWeakRef::from(widget.downgrade());
+            clipboard.read_text_async(gio::Cancellable::NONE, move |result| {
+                let text = match result {
+                    Ok(Some(text)) => text,
+                    Ok(None) => {
+                        log::trace!("clipboard is empty");
+                        return;
+                    }
+                    Err(e) => {
+                        log::warn!("clipboard read failed: {e}");
+                        return;
+                    }
+                };
+
+                let Some(widget) = weak.upgrade() else {
+                    return;
+                };
+                let imp = widget.imp();
+                let bytes = text.as_bytes().to_vec();
+                let tx_ref = imp.pty_write_tx.borrow();
+                if let Some(tx) = tx_ref.as_ref() {
+                    if let Err(e) = tx.send(bytes) {
+                        log::warn!("failed to send paste data to PTY: {e}");
+                    }
+                }
+            });
+        }
+
+        /// Attaches event controllers for keyboard, scroll, drag, and motion.
         fn setup_event_controllers(&self) {
             let widget = self.obj();
 
@@ -292,6 +458,24 @@ mod imp {
                     return glib::Propagation::Proceed;
                 };
                 let imp = widget.imp();
+
+                let ctrl_shift = state.contains(gdk4::ModifierType::CONTROL_MASK)
+                    && state.contains(gdk4::ModifierType::SHIFT_MASK);
+
+                // --- Ctrl+Shift+C: copy selection to clipboard ---
+                if ctrl_shift && keyval == gdk4::Key::C {
+                    imp.copy_selection_to_clipboard(&widget);
+                    return glib::Propagation::Stop;
+                }
+
+                // --- Ctrl+Shift+V: paste from clipboard ---
+                if ctrl_shift && keyval == gdk4::Key::V {
+                    imp.paste_from_clipboard(&widget);
+                    return glib::Propagation::Stop;
+                }
+
+                // Any other keypress clears the active selection.
+                imp.clear_selection();
 
                 // Map GDK keyval to tililix_vt Key.
                 let (key, text) = map_gdk_key(keyval);
@@ -413,14 +597,59 @@ mod imp {
             });
             widget.add_controller(scroll_controller);
 
-            // --- Mouse click (grab focus on press) ---
-            let click_gesture = gtk4::GestureClick::new();
-            let widget_ref = widget.clone();
-            click_gesture.connect_pressed(move |_gesture, _n_press, _x, _y| {
-                log::trace!("click event -- grabbing focus");
-                widget_ref.grab_focus();
+            // --- Mouse drag (text selection) ---
+            let drag_gesture = gtk4::GestureDrag::new();
+            drag_gesture.set_button(gdk4::BUTTON_PRIMARY);
+
+            let weak_drag_begin = widget.downgrade();
+            drag_gesture.connect_drag_begin(move |_gesture, x, y| {
+                let Some(widget) = weak_drag_begin.upgrade() else {
+                    return;
+                };
+                widget.grab_focus();
+                let imp = widget.imp();
+                if let Some(pos) = imp.pixel_to_grid(x, y) {
+                    *imp.selection_start.borrow_mut() = Some(pos);
+                    *imp.selection_end.borrow_mut() = None;
+                    imp.queue_draw();
+                }
             });
-            widget.add_controller(click_gesture);
+
+            let weak_drag_update = widget.downgrade();
+            drag_gesture.connect_drag_update(move |gesture, offset_x, offset_y| {
+                let Some(widget) = weak_drag_update.upgrade() else {
+                    return;
+                };
+                let imp = widget.imp();
+                let Some((start_x, start_y)) = gesture.start_point() else {
+                    return;
+                };
+                let new_x = start_x + offset_x;
+                let new_y = start_y + offset_y;
+                if let Some(pos) = imp.pixel_to_grid(new_x, new_y) {
+                    *imp.selection_end.borrow_mut() = Some(pos);
+                    imp.queue_draw();
+                }
+            });
+
+            let weak_drag_end = widget.downgrade();
+            drag_gesture.connect_drag_end(move |gesture, offset_x, offset_y| {
+                let Some(widget) = weak_drag_end.upgrade() else {
+                    return;
+                };
+                let imp = widget.imp();
+                let Some((start_x, start_y)) = gesture.start_point() else {
+                    return;
+                };
+                let new_x = start_x + offset_x;
+                let new_y = start_y + offset_y;
+                if let Some(pos) = imp.pixel_to_grid(new_x, new_y) {
+                    *imp.selection_end.borrow_mut() = Some(pos);
+                    imp.queue_draw();
+                }
+            });
+
+            widget.add_controller(drag_gesture);
 
             // --- Mouse motion (hover tracking) ---
             let motion_controller = gtk4::EventControllerMotion::new();
