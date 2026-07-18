@@ -3,7 +3,9 @@
 //! Provides functions to convert source pixel data (RGBA, RGB) into Cairo's
 //! pre-multiplied ARGB32 format suitable for rendering with Cairo surfaces.
 
+use flate2::read::ZlibDecoder;
 use std::fmt;
+use std::io::Read;
 
 /// Maximum dimension (width or height) allowed for a decoded image.
 pub const MAX_DIMENSION: u32 = 10_000;
@@ -176,6 +178,79 @@ pub fn rgb24_to_cairo_argb32(data: &[u8], width: u32, height: u32) -> Result<Vec
     Ok(output)
 }
 
+/// Decodes PNG image data and returns the dimensions and Cairo ARGB32 pixel data.
+///
+/// Uses the `image` crate to decode the PNG, converts the resulting RGBA pixels
+/// into Cairo's pre-multiplied ARGB32 format via [`rgba_to_cairo_argb32`].
+///
+/// # Arguments
+///
+/// * `data` - Raw PNG file bytes.
+///
+/// # Errors
+///
+/// Returns [`ImageError::PngDecode`] if the data is not valid PNG, or
+/// [`ImageError::DimensionsTooLarge`] if the decoded image exceeds size limits.
+pub fn decode_png(data: &[u8]) -> Result<(u32, u32, Vec<u8>), ImageError> {
+    use image::ImageReader;
+    use std::io::Cursor;
+
+    let reader = ImageReader::with_format(Cursor::new(data), image::ImageFormat::Png);
+    let img = reader
+        .decode()
+        .map_err(|e| ImageError::PngDecode(e.to_string()))?;
+
+    let rgba_img = img.to_rgba8();
+    let width = rgba_img.width();
+    let height = rgba_img.height();
+    let raw_pixels = rgba_img.into_raw();
+
+    let argb_data = rgba_to_cairo_argb32(&raw_pixels, width, height)?;
+    Ok((width, height, argb_data))
+}
+
+/// Decompresses zlib-compressed data with bomb protection.
+///
+/// Reads from the zlib stream incrementally, aborting if the output exceeds
+/// the safety limit of `max(expected_size * 2, 1024)` bytes. This prevents
+/// decompression bombs from consuming unbounded memory.
+///
+/// # Arguments
+///
+/// * `data` - Zlib-compressed bytes.
+/// * `expected_size` - The expected decompressed size in bytes (used for bomb detection).
+///
+/// # Errors
+///
+/// Returns [`ImageError::DecompressionBomb`] if the decompressed output exceeds
+/// the safety limit, or [`ImageError::DecompressFailed`] if decompression fails.
+pub fn decompress_zlib(data: &[u8], expected_size: usize) -> Result<Vec<u8>, ImageError> {
+    let limit = (expected_size.saturating_mul(2)).max(1024);
+
+    let mut decoder = ZlibDecoder::new(data);
+    let mut output = Vec::with_capacity(expected_size.min(limit));
+
+    // Read in chunks to detect bombs early without allocating the full limit up front.
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = decoder
+            .read(&mut buf)
+            .map_err(|e| ImageError::DecompressFailed(e.to_string()))?;
+        if n == 0 {
+            break;
+        }
+        output.extend_from_slice(&buf[..n]);
+        if output.len() > limit {
+            return Err(ImageError::DecompressionBomb {
+                expected: limit,
+                actual: output.len(),
+            });
+        }
+    }
+
+    Ok(output)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,5 +303,76 @@ mod tests {
     fn zero_dimensions_rejected() {
         let result = validate_dimensions(0, 100);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn decode_png_1x1_red() {
+        let png_data = create_test_png(1, 1, &[255, 0, 0, 255]);
+        let (width, height, argb) = decode_png(&png_data).unwrap();
+        assert_eq!(width, 1);
+        assert_eq!(height, 1);
+        assert_eq!(argb[0], 0); // B
+        assert_eq!(argb[1], 0); // G
+        assert_eq!(argb[2], 255); // R
+        assert_eq!(argb[3], 255); // A
+    }
+
+    #[test]
+    fn decode_png_2x2() {
+        let pixels = vec![
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+        ];
+        let png_data = create_test_png(2, 2, &pixels);
+        let (width, height, argb) = decode_png(&png_data).unwrap();
+        assert_eq!(width, 2);
+        assert_eq!(height, 2);
+        assert_eq!(argb.len(), 16); // 2*2*4
+    }
+
+    #[test]
+    fn decode_png_invalid_data() {
+        let result = decode_png(b"not a png");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn decompress_zlib_roundtrip() {
+        use flate2::write::ZlibEncoder;
+        use std::io::Write;
+
+        let original = b"hello world hello world";
+        let mut encoder = ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(original).unwrap();
+        let compressed = encoder.finish().unwrap();
+
+        let decompressed = decompress_zlib(&compressed, original.len()).unwrap();
+        assert_eq!(decompressed, original);
+    }
+
+    #[test]
+    fn decompress_zlib_bomb_rejected() {
+        use flate2::write::ZlibEncoder;
+        use std::io::Write;
+
+        // Decompresses to 2000 bytes, exceeding the limit of max(10*2, 1024) = 1024.
+        let original = vec![0u8; 2000];
+        let mut encoder = ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&original).unwrap();
+        let compressed = encoder.finish().unwrap();
+
+        // Claim expected size is only 10 bytes — decompression produces 2000 > 1024
+        let result = decompress_zlib(&compressed, 10);
+        assert!(result.is_err());
+    }
+
+    /// Helper: create a minimal RGBA PNG for testing.
+    fn create_test_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+        use image::{ImageBuffer, RgbaImage};
+        let img: RgbaImage =
+            ImageBuffer::from_raw(width, height, rgba.to_vec()).expect("test image creation");
+        let mut buf = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+            .unwrap();
+        buf
     }
 }
