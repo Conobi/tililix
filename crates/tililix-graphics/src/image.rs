@@ -7,6 +7,8 @@ use flate2::read::ZlibDecoder;
 use std::fmt;
 use std::io::Read;
 
+use crate::command::{Compression, ImageFormat};
+
 /// Maximum dimension (width or height) allowed for a decoded image.
 pub const MAX_DIMENSION: u32 = 10_000;
 
@@ -251,6 +253,102 @@ pub fn decompress_zlib(data: &[u8], expected_size: usize) -> Result<Vec<u8>, Ima
     Ok(output)
 }
 
+/// An image being assembled from chunked APC transmissions.
+///
+/// Accumulates decoded chunk data from multiple APC sequences and finalizes
+/// the image once all chunks have arrived. Handles decompression (if zlib)
+/// and pixel format conversion to Cairo ARGB32.
+pub struct LoadingImage {
+    format: ImageFormat,
+    width: u32,
+    height: u32,
+    compression: Compression,
+    /// Accumulated raw bytes from all received chunks.
+    pub(crate) data: Vec<u8>,
+    complete: bool,
+}
+
+impl LoadingImage {
+    /// Creates a new `LoadingImage` from the first chunk's metadata.
+    ///
+    /// # Arguments
+    ///
+    /// * `format` - The pixel format of the image data.
+    /// * `width` - Image width in pixels.
+    /// * `height` - Image height in pixels.
+    /// * `compression` - Compression scheme applied to the payload.
+    pub fn new(format: ImageFormat, width: u32, height: u32, compression: Compression) -> Self {
+        Self {
+            format,
+            width,
+            height,
+            compression,
+            data: Vec::new(),
+            complete: false,
+        }
+    }
+
+    /// Appends decoded chunk data to the accumulation buffer.
+    ///
+    /// # Arguments
+    ///
+    /// * `chunk` - A slice of decoded bytes from one APC sequence payload.
+    pub fn add_chunk(&mut self, chunk: &[u8]) {
+        self.data.extend_from_slice(chunk);
+    }
+
+    /// Marks the image as fully received (all chunks have arrived).
+    pub fn mark_complete(&mut self) {
+        self.complete = true;
+    }
+
+    /// Returns whether all chunks have been received.
+    pub fn is_complete(&self) -> bool {
+        self.complete
+    }
+
+    /// Returns the total number of bytes accumulated so far.
+    pub fn accumulated_bytes(&self) -> usize {
+        self.data.len()
+    }
+
+    /// Finalizes the image: decompresses if needed, then decodes based on format.
+    ///
+    /// Consumes `self` and returns `(width, height, argb32_data)` on success.
+    /// For PNG format, width and height come from the PNG metadata rather than
+    /// the values supplied at construction time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ImageError`] if decompression fails, the data is malformed,
+    /// or dimensions are invalid.
+    pub fn finalize(self) -> Result<(u32, u32, Vec<u8>), ImageError> {
+        let raw_data = match self.compression {
+            Compression::None => self.data,
+            Compression::Zlib => {
+                let expected_size = match self.format {
+                    ImageFormat::Rgba32 => (self.width as usize) * (self.height as usize) * 4,
+                    ImageFormat::Rgb24 => (self.width as usize) * (self.height as usize) * 3,
+                    ImageFormat::Png => self.data.len() * 10,
+                };
+                decompress_zlib(&self.data, expected_size)?
+            }
+        };
+
+        match self.format {
+            ImageFormat::Png => decode_png(&raw_data),
+            ImageFormat::Rgba32 => {
+                let argb = rgba_to_cairo_argb32(&raw_data, self.width, self.height)?;
+                Ok((self.width, self.height, argb))
+            }
+            ImageFormat::Rgb24 => {
+                let argb = rgb24_to_cairo_argb32(&raw_data, self.width, self.height)?;
+                Ok((self.width, self.height, argb))
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,5 +472,94 @@ mod tests {
         img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
             .unwrap();
         buf
+    }
+
+    #[test]
+    fn chunked_assembly_png() {
+        use crate::command::{Compression, ImageFormat};
+
+        let png_data = create_test_png(
+            2,
+            2,
+            &[
+                255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
+            ],
+        );
+        let mid = png_data.len() / 2;
+
+        let mut loading = LoadingImage::new(ImageFormat::Png, 2, 2, Compression::None);
+        loading.add_chunk(&png_data[..mid]);
+        assert!(!loading.is_complete());
+        assert_eq!(loading.accumulated_bytes(), mid);
+        loading.add_chunk(&png_data[mid..]);
+        loading.mark_complete();
+        assert!(loading.is_complete());
+
+        let (width, height, argb) = loading.finalize().unwrap();
+        assert_eq!(width, 2);
+        assert_eq!(height, 2);
+        assert_eq!(argb.len(), 16);
+    }
+
+    #[test]
+    fn chunked_assembly_rgba32() {
+        use crate::command::{Compression, ImageFormat};
+
+        let rgba = vec![
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 128, 128, 128, 255,
+        ];
+        let mut loading = LoadingImage::new(ImageFormat::Rgba32, 2, 2, Compression::None);
+        loading.add_chunk(&rgba);
+        loading.mark_complete();
+
+        let (width, height, argb) = loading.finalize().unwrap();
+        assert_eq!(width, 2);
+        assert_eq!(height, 2);
+        assert_eq!(argb.len(), 16);
+        // First pixel: red opaque -> ARGB32 LE: [B=0, G=0, R=255, A=255]
+        assert_eq!(argb[0], 0);
+        assert_eq!(argb[2], 255);
+    }
+
+    #[test]
+    fn chunked_assembly_with_zlib() {
+        use crate::command::{Compression, ImageFormat};
+        use flate2::write::ZlibEncoder;
+        use std::io::Write;
+
+        let rgba = vec![
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 128, 128, 128, 255,
+        ];
+        let mut encoder = ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&rgba).unwrap();
+        let compressed = encoder.finish().unwrap();
+
+        let mut loading = LoadingImage::new(ImageFormat::Rgba32, 2, 2, Compression::Zlib);
+        loading.add_chunk(&compressed);
+        loading.mark_complete();
+
+        let (width, height, argb) = loading.finalize().unwrap();
+        assert_eq!(width, 2);
+        assert_eq!(height, 2);
+        assert_eq!(argb.len(), 16);
+    }
+
+    #[test]
+    fn chunked_assembly_rgb24() {
+        use crate::command::{Compression, ImageFormat};
+
+        let rgb = vec![255, 0, 0, 0, 255, 0, 0, 0, 255, 128, 128, 128];
+        let mut loading = LoadingImage::new(ImageFormat::Rgb24, 2, 2, Compression::None);
+        loading.add_chunk(&rgb);
+        loading.mark_complete();
+
+        let (width, height, argb) = loading.finalize().unwrap();
+        assert_eq!(width, 2);
+        assert_eq!(height, 2);
+        assert_eq!(argb.len(), 16);
+        // First pixel: red -> [B=0, G=0, R=255, A=255]
+        assert_eq!(argb[0], 0);
+        assert_eq!(argb[2], 255);
+        assert_eq!(argb[3], 255);
     }
 }
