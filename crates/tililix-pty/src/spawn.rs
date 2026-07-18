@@ -184,9 +184,20 @@ fn forkpty_exec(
 
     if child_pid == 0 {
         // === Child process ===
-        // SAFETY: program and argv are valid CStrings/pointers. execvp
-        // replaces the process image; if it returns, it failed.
+        // Set terminal environment variables for the child process.
+        // SAFETY: setenv is async-signal-safe on Linux (glibc), so it
+        // is safe to call between fork and exec.
         unsafe {
+            let colorterm = CString::new("COLORTERM").unwrap();
+            let truecolor = CString::new("truecolor").unwrap();
+            libc::setenv(colorterm.as_ptr(), truecolor.as_ptr(), 1);
+
+            let term_program = CString::new("TERM_PROGRAM").unwrap();
+            let tililix_val = CString::new("tililix").unwrap();
+            libc::setenv(term_program.as_ptr(), tililix_val.as_ptr(), 1);
+
+            // SAFETY: program and argv are valid CStrings/pointers. execvp
+            // replaces the process image; if it returns, it failed.
             libc::execvp(program.as_ptr(), argv.as_ptr());
             // If we get here, exec failed. Use _exit to avoid double
             // cleanup (this is a forked child).
