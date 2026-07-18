@@ -344,6 +344,10 @@ mod imp {
                         }
                         log::debug!("initial resize on first draw: {}x{} cells", cols, rows);
                     }
+                    terminal.set_cell_size(
+                        renderer.cell_width() as u32,
+                        renderer.cell_height() as u32,
+                    );
                 }
 
                 // Read cursor BEFORE screen to avoid aliasing issues with
@@ -734,9 +738,16 @@ mod imp {
 
                     log::debug!("resize: {}x{} px -> {}x{} cells", width, height, cols, rows);
 
-                    // Resize the VT terminal.
+                    // Resize the VT terminal and update cell pixel dimensions.
                     if let Some(terminal) = imp.terminal.borrow_mut().as_mut() {
                         terminal.resize(rows, cols);
+                        let renderer_ref = imp.renderer.borrow();
+                        if let Some(renderer) = renderer_ref.as_ref() {
+                            terminal.set_cell_size(
+                                renderer.cell_width() as u32,
+                                renderer.cell_height() as u32,
+                            );
+                        }
                     }
 
                     // Resize the PTY (sends SIGWINCH to child).

@@ -355,6 +355,12 @@ impl Terminal {
         self.cols
     }
 
+    /// Updates the cell pixel dimensions used for size report responses (CSI 14t/16t).
+    pub fn set_cell_size(&mut self, width: u32, height: u32) {
+        self.callback_state.cell_width = width;
+        self.callback_state.cell_height = height;
+    }
+
     /// Scroll the viewport by a delta (negative = up/into history, positive = down).
     pub fn scroll_viewport_delta(&mut self, delta: isize) {
         let sv = ffi::GhosttyTerminalScrollViewport {
