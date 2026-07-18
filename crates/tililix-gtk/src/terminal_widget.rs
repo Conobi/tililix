@@ -148,7 +148,7 @@ mod imp {
             // Enter the tokio runtime context so AsyncFd registration works.
             let _guard = runtime.enter();
             let (pty_process, pty_reader, pty_writer) =
-                tililix_pty::spawn_pty(INITIAL_COLS as u16, INITIAL_ROWS as u16)
+                tililix_pty::spawn_pty(INITIAL_COLS as u16, INITIAL_ROWS as u16, 0, 0)
                     .expect("PTY spawn should succeed");
             log::info!("PTY spawned, child PID = {}", pty_process.child_pid());
 
@@ -340,14 +340,13 @@ mod imp {
                         terminal.resize(rows, cols);
                         let pty_ref = imp.pty_process.borrow();
                         if let Some(pty) = pty_ref.as_ref() {
-                            let _ = pty.resize(cols as u16, rows as u16);
+                            let _ =
+                                pty.resize(cols as u16, rows as u16, width as u16, height as u16);
                         }
                         log::debug!("initial resize on first draw: {}x{} cells", cols, rows);
                     }
-                    terminal.set_cell_size(
-                        renderer.cell_width() as u32,
-                        renderer.cell_height() as u32,
-                    );
+                    terminal
+                        .set_cell_size(renderer.cell_width() as u32, renderer.cell_height() as u32);
                 }
 
                 // Read cursor BEFORE screen to avoid aliasing issues with
@@ -753,9 +752,9 @@ mod imp {
                     // Resize the PTY (sends SIGWINCH to child).
                     let resize_result = {
                         let pty_ref = imp.pty_process.borrow();
-                        pty_ref
-                            .as_ref()
-                            .map(|pty| pty.resize(cols as u16, rows as u16))
+                        pty_ref.as_ref().map(|pty| {
+                            pty.resize(cols as u16, rows as u16, width as u16, height as u16)
+                        })
                     };
                     if let Some(Err(e)) = resize_result {
                         log::warn!("PTY resize failed: {e}");

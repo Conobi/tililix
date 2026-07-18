@@ -10,7 +10,7 @@
 //! use tililix_pty::spawn_pty;
 //!
 //! # async fn example() -> Result<(), tililix_pty::PtyError> {
-//! let (process, reader, writer) = spawn_pty(80, 24)?;
+//! let (process, reader, writer) = spawn_pty(80, 24, 0, 0)?;
 //!
 //! // Read output from the shell
 //! let mut buf = [0u8; 4096];
@@ -19,8 +19,8 @@
 //! // Write input to the shell
 //! writer.write_all(b"echo hello\n").await?;
 //!
-//! // Resize the terminal
-//! process.resize(120, 40)?;
+//! // Resize the terminal (with pixel dimensions)
+//! process.resize(120, 40, 960, 600)?;
 //! # Ok(())
 //! # }
 //! ```
@@ -70,7 +70,7 @@ pub enum PtyError {
 /// This is the primary entry point for the crate. It:
 /// 1. Calls `forkpty` to create a PTY pair and fork a child process
 /// 2. Execs the user's shell (from `$SHELL`, falling back to `/bin/sh`)
-/// 3. Sets the initial terminal size to `cols` x `rows`
+/// 3. Sets the initial terminal size to `cols` x `rows` with pixel dimensions
 /// 4. Wraps the master fd in async reader/writer handles for tokio
 ///
 /// Returns a tuple of `(PtyProcess, AsyncPtyReader, AsyncPtyWriter)`.
@@ -83,7 +83,7 @@ pub enum PtyError {
 ///
 /// ```no_run
 /// # async fn run() -> Result<(), tililix_pty::PtyError> {
-/// let (pty, reader, writer) = tililix_pty::spawn_pty(80, 24)?;
+/// let (pty, reader, writer) = tililix_pty::spawn_pty(80, 24, 0, 0)?;
 /// println!("Shell PID: {}", pty.child_pid());
 /// # Ok(())
 /// # }
@@ -91,8 +91,10 @@ pub enum PtyError {
 pub fn spawn_pty(
     cols: u16,
     rows: u16,
+    x_pixels: u16,
+    y_pixels: u16,
 ) -> Result<(PtyProcess, AsyncPtyReader, AsyncPtyWriter), PtyError> {
-    let process = spawn::spawn_shell(cols, rows)?;
+    let process = spawn::spawn_shell(cols, rows, x_pixels, y_pixels)?;
     wrap_process_with_async_io(process)
 }
 
@@ -110,7 +112,7 @@ pub fn spawn_pty(
 /// ```no_run
 /// # async fn run() -> Result<(), tililix_pty::PtyError> {
 /// let (pty, reader, writer) = tililix_pty::spawn_command_pty(
-///     "/bin/sh", &["--norc"], 80, 24,
+///     "/bin/sh", &["--norc"], 80, 24, 0, 0,
 /// )?;
 /// # Ok(())
 /// # }
@@ -120,8 +122,10 @@ pub fn spawn_command_pty(
     args: &[&str],
     cols: u16,
     rows: u16,
+    x_pixels: u16,
+    y_pixels: u16,
 ) -> Result<(PtyProcess, AsyncPtyReader, AsyncPtyWriter), PtyError> {
-    let process = spawn::spawn_command(program, args, cols, rows)?;
+    let process = spawn::spawn_command(program, args, cols, rows, x_pixels, y_pixels)?;
     wrap_process_with_async_io(process)
 }
 
@@ -159,12 +163,13 @@ mod tests {
     /// Spawns `/bin/sh --norc` in a PTY with the given dimensions.
     ///
     /// Uses a minimal POSIX shell to avoid loading user RC files (zsh/bash
-    /// startup), which makes tests fast and deterministic.
+    /// startup), which makes tests fast and deterministic. Pixel dimensions
+    /// are set to zero for tests.
     fn spawn_test_shell(
         cols: u16,
         rows: u16,
     ) -> Result<(PtyProcess, AsyncPtyReader, AsyncPtyWriter), PtyError> {
-        spawn_command_pty("/bin/sh", &[], cols, rows)
+        spawn_command_pty("/bin/sh", &[], cols, rows, 0, 0)
     }
 
     /// Reads from the PTY until `needle` is found in the accumulated output,
@@ -266,7 +271,9 @@ mod tests {
 
         drain_output(&reader).await;
 
-        process.resize(200, 50).expect("resize should succeed");
+        process
+            .resize(200, 50, 0, 0)
+            .expect("resize should succeed");
 
         // Small delay to let the terminal process the SIGWINCH.
         tokio::time::sleep(Duration::from_millis(50)).await;

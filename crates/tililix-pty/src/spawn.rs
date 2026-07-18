@@ -37,13 +37,21 @@ impl PtyProcess {
     /// Resizes the PTY to the given dimensions.
     ///
     /// Sends a `TIOCSWINSZ` ioctl on the master fd to inform the child
-    /// process of the new terminal size.
+    /// process of the new terminal size. Includes pixel dimensions so that
+    /// applications querying `TIOCGWINSZ` (e.g. `kitten icat`) receive
+    /// non-zero `ws_xpixel` / `ws_ypixel` values.
     ///
     /// # Errors
     ///
     /// Returns [`PtyError::Ioctl`] if the ioctl call fails.
-    pub fn resize(&self, cols: u16, rows: u16) -> Result<(), PtyError> {
-        set_window_size(self.master_fd.as_raw_fd(), cols, rows)
+    pub fn resize(
+        &self,
+        cols: u16,
+        rows: u16,
+        x_pixels: u16,
+        y_pixels: u16,
+    ) -> Result<(), PtyError> {
+        set_window_size(self.master_fd.as_raw_fd(), cols, rows, x_pixels, y_pixels)
     }
 
     /// Waits for the child process to exit, returning its exit status.
@@ -80,15 +88,25 @@ impl PtyProcess {
 
 /// Sets the terminal window size on the given file descriptor.
 ///
+/// Includes pixel dimensions (`ws_xpixel`, `ws_ypixel`) so that applications
+/// querying `TIOCGWINSZ` (e.g. `kitten icat`) can determine the physical
+/// size of the terminal in pixels.
+///
 /// # Errors
 ///
 /// Returns [`PtyError::Ioctl`] if the `TIOCSWINSZ` ioctl fails.
-fn set_window_size(fd: RawFd, cols: u16, rows: u16) -> Result<(), PtyError> {
+fn set_window_size(
+    fd: RawFd,
+    cols: u16,
+    rows: u16,
+    x_pixels: u16,
+    y_pixels: u16,
+) -> Result<(), PtyError> {
     let ws = libc::winsize {
         ws_row: rows,
         ws_col: cols,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
+        ws_xpixel: x_pixels,
+        ws_ypixel: y_pixels,
     };
     // SAFETY: We pass a valid fd and a properly initialized winsize struct.
     let ret = unsafe { libc::ioctl(fd, libc::TIOCSWINSZ, &ws) };
@@ -130,8 +148,9 @@ fn user_shell() -> CString {
 
 /// Core forkpty + exec logic, shared by [`spawn_shell`] and [`spawn_command`].
 ///
-/// Forks via `forkpty`, sets the initial window size, and execs `program`
-/// with the given `argv` in the child. Returns the [`PtyProcess`] in the parent.
+/// Forks via `forkpty`, sets the initial window size (including pixel
+/// dimensions), and execs `program` with the given `argv` in the child.
+/// Returns the [`PtyProcess`] in the parent.
 ///
 /// # Errors
 ///
@@ -141,14 +160,16 @@ fn forkpty_exec(
     argv: &[*const libc::c_char],
     cols: u16,
     rows: u16,
+    x_pixels: u16,
+    y_pixels: u16,
 ) -> Result<PtyProcess, PtyError> {
     let mut master_fd: RawFd = -1;
 
     let ws = libc::winsize {
         ws_row: rows,
         ws_col: cols,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
+        ws_xpixel: x_pixels,
+        ws_ypixel: y_pixels,
     };
 
     // SAFETY: forkpty allocates a PTY pair, sets the slave's window size,
@@ -191,7 +212,8 @@ fn forkpty_exec(
 /// process execs the user's shell (from `$SHELL`, falling back to `/bin/sh`).
 /// The parent process receives a [`PtyProcess`] owning the master fd.
 ///
-/// The initial terminal size is set to `cols` x `rows` before the child execs.
+/// The initial terminal size is set to `cols` x `rows` with pixel dimensions
+/// `x_pixels` x `y_pixels` before the child execs.
 ///
 /// # Errors
 ///
@@ -202,7 +224,12 @@ fn forkpty_exec(
 ///
 /// This function calls `fork` internally. Between `fork` and `exec` in the
 /// child, only async-signal-safe functions are used.
-pub fn spawn_shell(cols: u16, rows: u16) -> Result<PtyProcess, PtyError> {
+pub fn spawn_shell(
+    cols: u16,
+    rows: u16,
+    x_pixels: u16,
+    y_pixels: u16,
+) -> Result<PtyProcess, PtyError> {
     let shell = user_shell();
     let shell_basename = shell
         .to_bytes()
@@ -217,7 +244,7 @@ pub fn spawn_shell(cols: u16, rows: u16) -> Result<PtyProcess, PtyError> {
         .unwrap_or_else(|| shell.clone());
 
     let argv: [*const libc::c_char; 2] = [shell_basename.as_ptr(), std::ptr::null()];
-    forkpty_exec(&shell, &argv, cols, rows)
+    forkpty_exec(&shell, &argv, cols, rows, x_pixels, y_pixels)
 }
 
 /// Spawns a command with arguments in a freshly allocated PTY.
@@ -226,7 +253,8 @@ pub fn spawn_shell(cols: u16, rows: u16) -> Result<PtyProcess, PtyError> {
 /// user's shell. Useful for running specific commands (e.g., `/bin/sh --norc`)
 /// or for testing.
 ///
-/// The initial terminal size is set to `cols` x `rows` before the child execs.
+/// The initial terminal size is set to `cols` x `rows` with pixel dimensions
+/// `x_pixels` x `y_pixels` before the child execs.
 ///
 /// # Errors
 ///
@@ -237,6 +265,8 @@ pub fn spawn_command(
     args: &[&str],
     cols: u16,
     rows: u16,
+    x_pixels: u16,
+    y_pixels: u16,
 ) -> Result<PtyProcess, PtyError> {
     let c_program = CString::new(program)
         .map_err(|_| PtyError::ForkPty(std::io::Error::other("program path contains NUL byte")))?;
@@ -252,5 +282,5 @@ pub fn spawn_command(
     let mut argv_ptrs: Vec<*const libc::c_char> = c_args.iter().map(|a| a.as_ptr()).collect();
     argv_ptrs.push(std::ptr::null());
 
-    forkpty_exec(&c_program, &argv_ptrs, cols, rows)
+    forkpty_exec(&c_program, &argv_ptrs, cols, rows, x_pixels, y_pixels)
 }
