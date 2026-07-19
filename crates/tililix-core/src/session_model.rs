@@ -98,6 +98,26 @@ impl PanedModel {
             None
         }
     }
+
+    /// Closes the target pane, promoting its sibling to replace the parent split.
+    ///
+    /// If the target was focused, focus moves to the first leaf of the promoted
+    /// sibling. Returns the focused PaneId after the operation, or None if the
+    /// target is the last pane or was not found.
+    pub fn close(&mut self, target: PaneId) -> Option<PaneId> {
+        if matches!(self.root, PaneNode::Terminal { .. }) {
+            return None;
+        }
+
+        if let Some(promoted_first_leaf) = close_node(&mut self.root, target) {
+            if self.focused == target {
+                self.focused = promoted_first_leaf;
+            }
+            Some(self.focused)
+        } else {
+            None
+        }
+    }
 }
 
 impl Default for PanedModel {
@@ -167,6 +187,50 @@ fn split_node(
                 || split_node(second, target, direction, new_id)
         }
         _ => false,
+    }
+}
+
+/// Recursively finds and removes the target terminal, promoting its sibling.
+///
+/// Returns the first leaf ID of the promoted sibling on success.
+fn close_node(node: &mut PaneNode, target: PaneId) -> Option<PaneId> {
+    let child_match = match node {
+        PaneNode::Terminal { .. } => return None,
+        PaneNode::Split { first, second, .. } => {
+            let first_is =
+                matches!(first.as_ref(), PaneNode::Terminal { id } if *id == target);
+            let second_is =
+                matches!(second.as_ref(), PaneNode::Terminal { id } if *id == target);
+            if first_is {
+                Some(true)
+            } else if second_is {
+                Some(false)
+            } else {
+                None
+            }
+        }
+    };
+
+    match child_match {
+        Some(first_is_target) => {
+            let placeholder = PaneNode::Terminal { id: Uuid::nil() };
+            let old = std::mem::replace(node, placeholder);
+            if let PaneNode::Split { first, second, .. } = old {
+                let promoted = if first_is_target { *second } else { *first };
+                let focus_id = first_leaf(&promoted);
+                *node = promoted;
+                Some(focus_id)
+            } else {
+                unreachable!("node was verified as Split")
+            }
+        }
+        None => {
+            if let PaneNode::Split { first, second, .. } = node {
+                close_node(first, target).or_else(|| close_node(second, target))
+            } else {
+                None
+            }
+        }
     }
 }
 
@@ -241,5 +305,65 @@ mod tests {
 
         assert!(model.split(fake, SplitDirection::Horizontal).is_none());
         assert_eq!(model.pane_count(), 1);
+    }
+
+    #[test]
+    fn close_promotes_sibling() {
+        let id1 = Uuid::new_v4();
+        let mut model = PanedModel::with_root(id1);
+        let id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
+
+        assert_eq!(model.focused(), id2);
+
+        let result = model.close(id1);
+        assert!(result.is_some());
+        assert_eq!(model.pane_count(), 1);
+        assert!(model.find(id2).is_some());
+        assert!(model.find(id1).is_none());
+        assert_eq!(model.focused(), id2);
+    }
+
+    #[test]
+    fn close_auto_focuses_sibling() {
+        let id1 = Uuid::new_v4();
+        let mut model = PanedModel::with_root(id1);
+        let id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
+
+        assert_eq!(model.focused(), id2);
+
+        let result = model.close(id2);
+        assert!(result.is_some());
+        assert_eq!(model.focused(), id1);
+    }
+
+    #[test]
+    fn close_last_pane_returns_none() {
+        let id1 = Uuid::new_v4();
+        let mut model = PanedModel::with_root(id1);
+        assert!(model.close(id1).is_none());
+        assert_eq!(model.pane_count(), 1);
+        assert_eq!(model.focused(), id1);
+    }
+
+    #[test]
+    fn close_deep_pane() {
+        let id1 = Uuid::new_v4();
+        let mut model = PanedModel::with_root(id1);
+        let id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
+        let id3 = model.split(id2, SplitDirection::Vertical).unwrap();
+
+        assert_eq!(model.pane_count(), 3);
+
+        model.set_focus(id2);
+        let result = model.close(id2);
+        assert!(result.is_some());
+        assert_eq!(model.pane_count(), 2);
+
+        assert_eq!(model.focused(), id3);
+
+        let leaves = model.leaves();
+        assert!(leaves.contains(&id1));
+        assert!(leaves.contains(&id3));
+        assert!(!leaves.contains(&id2));
     }
 }
