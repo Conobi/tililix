@@ -278,6 +278,19 @@ impl Terminal {
         style
     }
 
+    /// Whether the cursor should blink (set via DECSCUSR).
+    pub fn cursor_blinking(&self) -> bool {
+        let mut blinking: bool = false;
+        unsafe {
+            ffi::ghostty_render_state_get(
+                self.render_state,
+                ffi::GHOSTTY_RENDER_STATE_DATA_CURSOR_BLINKING,
+                &mut blinking as *mut bool as *mut c_void,
+            );
+        }
+        blinking
+    }
+
     /// Resize the terminal to new dimensions.
     pub fn resize(&mut self, rows: usize, cols: usize) {
         self.rows = rows;

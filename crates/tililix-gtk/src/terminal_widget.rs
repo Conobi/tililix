@@ -20,7 +20,7 @@
 //! ```
 
 mod imp {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     use glib::subclass::prelude::*;
     use gtk4::prelude::*;
@@ -47,6 +47,16 @@ mod imp {
     /// Only web URLs are allowed — `file://` is excluded because `xdg-open`
     /// can execute `.desktop` files and scripts, and `ftp://` is deprecated.
     const SAFE_SCHEMES: &[&str] = &["http://", "https://"];
+
+    /// Test whether a character is a "word" character for double-click selection.
+    ///
+    /// Matches VTE/Tilix behavior: alphanumeric characters plus the default
+    /// `word_char_exceptions` set (`-#%&+,./=?@\_~·`) are word characters.
+    /// Everything else (whitespace, brackets, quotes, pipe, etc.) is a
+    /// word boundary.
+    fn is_word_char(c: char) -> bool {
+        c.is_alphanumeric() || "-#%&+,./=?@\\_~·".contains(c)
+    }
 
     /// State for a URL currently under the mouse cursor.
     #[derive(Debug, Clone)]
@@ -86,6 +96,17 @@ mod imp {
         hovered_url: RefCell<Option<HoveredUrl>>,
         /// Reusable placement iterator for Kitty graphics rendering.
         placement_iter: RefCell<Option<PlacementIterator>>,
+        /// Whether the cursor is currently in the visible phase of its blink cycle.
+        cursor_blink_visible: Cell<bool>,
+        /// Source ID for the cursor blink timer, if active.
+        cursor_blink_source: RefCell<Option<glib::SourceId>>,
+        /// Click count from the most recent `GestureClick::pressed` event.
+        ///
+        /// Used to prevent `GestureDrag` from overwriting multi-click
+        /// selections (word on double-click, line on triple-click).
+        click_count: Cell<i32>,
+        /// Whether the terminal widget currently has keyboard focus.
+        has_focus: Cell<bool>,
     }
 
     impl Default for TerminalWidget {
@@ -102,6 +123,10 @@ mod imp {
                 selection_end: RefCell::new(None),
                 hovered_url: RefCell::new(None),
                 placement_iter: RefCell::new(None),
+                cursor_blink_visible: Cell::new(true),
+                cursor_blink_source: RefCell::new(None),
+                click_count: Cell::new(0i32),
+                has_focus: Cell::new(false),
             }
         }
     }
@@ -314,14 +339,21 @@ mod imp {
                 // Read cursor BEFORE screen to avoid aliasing issues with
                 // the internal UnsafeCell cache.
                 let (cursor_row, cursor_col) = terminal.cursor();
+                let focused = imp.has_focus.get();
+                let cursor_blinking = terminal.cursor_blinking();
                 let cursor_visible = terminal.cursor_visible();
-                let cursor_style = match terminal.cursor_style_raw() {
-                    tililix_vt::ffi::GHOSTTY_CURSOR_STYLE_BAR => CursorStyle::Bar,
-                    tililix_vt::ffi::GHOSTTY_CURSOR_STYLE_UNDERLINE => CursorStyle::Underline,
-                    tililix_vt::ffi::GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW => {
-                        CursorStyle::BlockHollow
+                let cursor_style = if !focused {
+                    // Unfocused: always show a hollow block cursor.
+                    CursorStyle::BlockHollow
+                } else {
+                    match terminal.cursor_style_raw() {
+                        tililix_vt::ffi::GHOSTTY_CURSOR_STYLE_BAR => CursorStyle::Bar,
+                        tililix_vt::ffi::GHOSTTY_CURSOR_STYLE_UNDERLINE => CursorStyle::Underline,
+                        tililix_vt::ffi::GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW => {
+                            CursorStyle::BlockHollow
+                        }
+                        _ => CursorStyle::Block,
                     }
-                    _ => CursorStyle::Block,
                 };
                 let (_total, viewport_top, _len) = terminal.scrollbar_state();
                 let screen = terminal.screen();
@@ -345,7 +377,9 @@ mod imp {
                 let params = RenderParams {
                     cursor_row,
                     cursor_col,
-                    cursor_visible,
+                    cursor_visible: cursor_visible && (
+                        !focused || !cursor_blinking || imp.cursor_blink_visible.get()
+                    ),
                     cursor_style,
                     width: f64::from(width),
                     height: f64::from(height),
@@ -379,9 +413,15 @@ mod imp {
             widget.set_vexpand(true);
 
             self.setup_event_controllers();
+
+            // Start cursor blink timer (default cursor is blinking bar).
+            self.start_cursor_blink();
         }
 
         fn dispose(&self) {
+            // Stop blink timer.
+            self.stop_cursor_blink();
+
             // Drop PTY process first (kills child).
             self.pty_write_tx.borrow_mut().take();
             self.pty_process.borrow_mut().take();
@@ -427,6 +467,99 @@ mod imp {
             let row = (y / ch).max(0.0) as usize;
 
             Some((row.min(max_row), col.min(max_col)))
+        }
+
+        /// Start or restart the cursor blink timer.
+        ///
+        /// Removes any existing timer, resets the visible phase to `true`,
+        /// and installs a 530ms repeating timer that toggles visibility.
+        fn start_cursor_blink(&self) {
+            self.stop_cursor_blink();
+            self.cursor_blink_visible.set(true);
+
+            let weak = self.obj().downgrade();
+            let source_id = glib::timeout_add_local(
+                std::time::Duration::from_millis(750),
+                move || {
+                    let Some(widget) = weak.upgrade() else {
+                        return glib::ControlFlow::Break;
+                    };
+                    let imp = widget.imp();
+                    imp.cursor_blink_visible.set(!imp.cursor_blink_visible.get());
+                    imp.queue_draw();
+                    glib::ControlFlow::Continue
+                },
+            );
+            *self.cursor_blink_source.borrow_mut() = Some(source_id);
+        }
+
+        /// Stop the cursor blink timer and make the cursor permanently visible.
+        fn stop_cursor_blink(&self) {
+            if let Some(source_id) = self.cursor_blink_source.borrow_mut().take() {
+                source_id.remove();
+            }
+            self.cursor_blink_visible.set(true);
+        }
+
+        /// Select the word at the given grid position.
+        ///
+        /// Scans left and right from `(row, col)` using [`is_word_char`] to
+        /// find word boundaries, then sets the selection range and redraws.
+        fn select_word(&self, row: usize, col: usize) {
+            let terminal_ref = self.terminal.borrow();
+            let Some(terminal) = terminal_ref.as_ref() else {
+                return;
+            };
+            let screen = terminal.screen();
+            if row >= screen.rows() {
+                return;
+            }
+            let cells = screen.row(row);
+            let num_cols = cells.len();
+
+            let char_at = |c: usize| -> char {
+                cells[c].grapheme.chars().next().unwrap_or(' ')
+            };
+
+            // If the clicked cell is not a word char, select just that cell.
+            if !is_word_char(char_at(col)) {
+                *self.selection_start.borrow_mut() = Some((row, col));
+                *self.selection_end.borrow_mut() = Some((row, col));
+                self.queue_draw();
+                return;
+            }
+
+            // Scan left.
+            let mut start_col = col;
+            while start_col > 0 && is_word_char(char_at(start_col - 1)) {
+                start_col -= 1;
+            }
+
+            // Scan right.
+            let mut end_col = col;
+            while end_col + 1 < num_cols && is_word_char(char_at(end_col + 1)) {
+                end_col += 1;
+            }
+
+            *self.selection_start.borrow_mut() = Some((row, start_col));
+            *self.selection_end.borrow_mut() = Some((row, end_col));
+            self.queue_draw();
+        }
+
+        /// Select the entire line at the given row.
+        fn select_line(&self, row: usize) {
+            let terminal_ref = self.terminal.borrow();
+            let Some(terminal) = terminal_ref.as_ref() else {
+                return;
+            };
+            let screen = terminal.screen();
+            if row >= screen.rows() {
+                return;
+            }
+            let last_col = screen.cols().saturating_sub(1);
+            *self.selection_start.borrow_mut() = Some((row, 0));
+            *self.selection_end.borrow_mut() = Some((row, last_col));
+            self.queue_draw();
         }
 
         /// Clear the active selection and request a redraw.
@@ -618,6 +751,12 @@ mod imp {
                         return glib::Propagation::Proceed;
                     };
                     terminal.scroll_viewport_bottom();
+
+                    // Reset blink cycle so cursor is visible during typing.
+                    if terminal.cursor_blinking() {
+                        imp.start_cursor_blink();
+                    }
+
                     terminal.raw_handle()
                 };
 
@@ -760,15 +899,33 @@ mod imp {
             });
             widget.add_controller(scroll_controller);
 
-            // --- Mouse click (Ctrl+Click URL open) ---
+            // --- Mouse click (double/triple-click selection, Ctrl+Click URL open) ---
             let click_gesture = gtk4::GestureClick::new();
             let weak_widget = widget.downgrade();
-            click_gesture.connect_pressed(move |gesture, _n_press, _x, _y| {
+            click_gesture.connect_pressed(move |gesture, n_press, x, y| {
                 let Some(widget) = weak_widget.upgrade() else {
                     return;
                 };
+                let imp = widget.imp();
+                imp.click_count.set(n_press);
 
-                // Check for Ctrl modifier via the current event.
+                // Double-click: select the word under the cursor.
+                if n_press == 2 {
+                    if let Some((row, col)) = imp.pixel_to_grid(x, y) {
+                        imp.select_word(row, col);
+                    }
+                    return;
+                }
+
+                // Triple-click: select the entire line.
+                if n_press >= 3 {
+                    if let Some((row, _col)) = imp.pixel_to_grid(x, y) {
+                        imp.select_line(row);
+                    }
+                    return;
+                }
+
+                // Single click: Ctrl+Click opens URL.
                 let ctrl_held = gesture
                     .current_event()
                     .map(|ev| {
@@ -778,7 +935,6 @@ mod imp {
                     .unwrap_or(false);
 
                 if ctrl_held {
-                    let imp = widget.imp();
                     let hovered = imp.hovered_url.borrow();
                     if let Some(hovered) = hovered.as_ref() {
                         let url = &hovered.url;
@@ -813,6 +969,13 @@ mod imp {
                 };
                 widget.grab_focus();
                 let imp = widget.imp();
+
+                // Multi-click selections (word/line) are handled by
+                // GestureClick — don't let drag_begin overwrite them.
+                if imp.click_count.get() > 1 {
+                    return;
+                }
+
                 if let Some(pos) = imp.pixel_to_grid(x, y) {
                     *imp.selection_start.borrow_mut() = Some(pos);
                     *imp.selection_end.borrow_mut() = None;
@@ -826,6 +989,9 @@ mod imp {
                     return;
                 };
                 let imp = widget.imp();
+                if imp.click_count.get() > 1 {
+                    return;
+                }
                 let Some((start_x, start_y)) = gesture.start_point() else {
                     return;
                 };
@@ -843,14 +1009,23 @@ mod imp {
                     return;
                 };
                 let imp = widget.imp();
+                if imp.click_count.get() > 1 {
+                    return;
+                }
                 let Some((start_x, start_y)) = gesture.start_point() else {
                     return;
                 };
                 let new_x = start_x + offset_x;
                 let new_y = start_y + offset_y;
                 if let Some(pos) = imp.pixel_to_grid(new_x, new_y) {
-                    *imp.selection_end.borrow_mut() = Some(pos);
-                    imp.queue_draw();
+                    let start = *imp.selection_start.borrow();
+                    // Plain click with no movement — clear selection.
+                    if start == Some(pos) {
+                        imp.clear_selection();
+                    } else {
+                        *imp.selection_end.borrow_mut() = Some(pos);
+                        imp.queue_draw();
+                    }
                 }
             });
 
@@ -867,6 +1042,29 @@ mod imp {
                 imp.update_hovered_url(x, y);
             });
             widget.add_controller(motion_controller);
+
+            // --- Focus tracking ---
+            let focus_controller = gtk4::EventControllerFocus::new();
+            let weak_widget = widget.downgrade();
+            focus_controller.connect_enter(move |_ctrl| {
+                let Some(widget) = weak_widget.upgrade() else {
+                    return;
+                };
+                let imp = widget.imp();
+                imp.has_focus.set(true);
+                imp.start_cursor_blink();
+            });
+            let weak_widget = widget.downgrade();
+            focus_controller.connect_leave(move |_ctrl| {
+                let Some(widget) = weak_widget.upgrade() else {
+                    return;
+                };
+                let imp = widget.imp();
+                imp.has_focus.set(false);
+                imp.stop_cursor_blink();
+                imp.queue_draw();
+            });
+            widget.add_controller(focus_controller);
         }
     }
 
