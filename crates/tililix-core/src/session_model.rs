@@ -99,6 +99,20 @@ impl PanedModel {
         }
     }
 
+    /// Returns the next pane in tree order (wraps from last to first).
+    pub fn next_pane(&self, from: PaneId) -> Option<PaneId> {
+        let leaves = self.leaves();
+        let idx = leaves.iter().position(|&id| id == from)?;
+        Some(leaves[(idx + 1) % leaves.len()])
+    }
+
+    /// Returns the previous pane in tree order (wraps from first to last).
+    pub fn prev_pane(&self, from: PaneId) -> Option<PaneId> {
+        let leaves = self.leaves();
+        let idx = leaves.iter().position(|&id| id == from)?;
+        Some(leaves[(idx + leaves.len() - 1) % leaves.len()])
+    }
+
     /// Adjusts the ratio of the immediate parent split containing the target pane.
     ///
     /// The ratio is always relative to `first` (proportion allocated to the first
@@ -504,5 +518,25 @@ mod tests {
 
         let fake = Uuid::new_v4();
         assert!(!model.resize(fake, 0.5));
+    }
+
+    #[test]
+    fn next_prev_wrap_around() {
+        let id1 = Uuid::new_v4();
+        let mut model = PanedModel::with_root(id1);
+        let id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
+        let id3 = model.split(id2, SplitDirection::Vertical).unwrap();
+
+        assert_eq!(model.next_pane(id1), Some(id2));
+        assert_eq!(model.next_pane(id2), Some(id3));
+        assert_eq!(model.next_pane(id3), Some(id1));
+
+        assert_eq!(model.prev_pane(id1), Some(id3));
+        assert_eq!(model.prev_pane(id3), Some(id2));
+        assert_eq!(model.prev_pane(id2), Some(id1));
+
+        let fake = Uuid::new_v4();
+        assert_eq!(model.next_pane(fake), None);
+        assert_eq!(model.prev_pane(fake), None);
     }
 }
