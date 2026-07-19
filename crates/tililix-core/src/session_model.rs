@@ -466,7 +466,7 @@ mod tests {
     fn swap_self_is_noop() {
         let id1 = Uuid::new_v4();
         let mut model = PanedModel::with_root(id1);
-        let id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
+        let _id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
 
         let before = model.leaves();
         assert!(model.swap(id1, id1));
