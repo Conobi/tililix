@@ -3,3 +3,9 @@
 //! This crate contains shared types and logic used across the application:
 //! config parsing, profile management, color schemes, the PanedModel binary
 //! tree, action constants, and common type definitions. No GTK dependency.
+
+pub mod session_model;
+pub mod types;
+
+pub use session_model::{PaneNode, PanedModel};
+pub use types::{PaneId, SplitDirection};
