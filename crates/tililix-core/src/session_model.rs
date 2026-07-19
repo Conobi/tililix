@@ -99,6 +99,21 @@ impl PanedModel {
         }
     }
 
+    /// Swaps two pane positions by exchanging their IDs in the tree.
+    ///
+    /// Returns false if either ID is not found. `swap(a, a)` is a no-op
+    /// and returns true.
+    pub fn swap(&mut self, a: PaneId, b: PaneId) -> bool {
+        if a == b {
+            return self.find(a).is_some();
+        }
+        if self.find(a).is_none() || self.find(b).is_none() {
+            return false;
+        }
+        swap_ids(&mut self.root, a, b);
+        true
+    }
+
     /// Closes the target pane, promoting its sibling to replace the parent split.
     ///
     /// If the target was focused, focus moves to the first leaf of the promoted
@@ -187,6 +202,23 @@ fn split_node(
                 || split_node(second, target, direction, new_id)
         }
         _ => false,
+    }
+}
+
+/// Recursively swaps all occurrences of `a` and `b` IDs in the tree.
+fn swap_ids(node: &mut PaneNode, a: PaneId, b: PaneId) {
+    match node {
+        PaneNode::Terminal { id } => {
+            if *id == a {
+                *id = b;
+            } else if *id == b {
+                *id = a;
+            }
+        }
+        PaneNode::Split { first, second, .. } => {
+            swap_ids(first, a, b);
+            swap_ids(second, a, b);
+        }
     }
 }
 
@@ -365,5 +397,37 @@ mod tests {
         assert!(leaves.contains(&id1));
         assert!(leaves.contains(&id3));
         assert!(!leaves.contains(&id2));
+    }
+
+    #[test]
+    fn swap_exchanges_positions() {
+        let id1 = Uuid::new_v4();
+        let mut model = PanedModel::with_root(id1);
+        let id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
+
+        assert_eq!(model.leaves(), vec![id1, id2]);
+        assert!(model.swap(id1, id2));
+        assert_eq!(model.leaves(), vec![id2, id1]);
+    }
+
+    #[test]
+    fn swap_nonexistent_returns_false() {
+        let id1 = Uuid::new_v4();
+        let mut model = PanedModel::with_root(id1);
+        let fake = Uuid::new_v4();
+
+        assert!(!model.swap(id1, fake));
+        assert_eq!(model.leaves(), vec![id1]);
+    }
+
+    #[test]
+    fn swap_self_is_noop() {
+        let id1 = Uuid::new_v4();
+        let mut model = PanedModel::with_root(id1);
+        let id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
+
+        let before = model.leaves();
+        assert!(model.swap(id1, id1));
+        assert_eq!(model.leaves(), before);
     }
 }
