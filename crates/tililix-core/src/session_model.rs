@@ -83,6 +83,21 @@ impl PanedModel {
     pub fn root(&self) -> &PaneNode {
         &self.root
     }
+
+    /// Splits the target pane, creating a new terminal in the given direction.
+    ///
+    /// The original terminal becomes the `first` child, the new terminal becomes
+    /// the `second` child. Ratio defaults to 0.5. Focus moves to the new pane.
+    /// Returns the new pane's ID, or None if the target was not found.
+    pub fn split(&mut self, target: PaneId, direction: SplitDirection) -> Option<PaneId> {
+        let new_id = Uuid::new_v4();
+        if split_node(&mut self.root, target, direction, new_id) {
+            self.focused = new_id;
+            Some(new_id)
+        } else {
+            None
+        }
+    }
 }
 
 impl Default for PanedModel {
@@ -122,11 +137,36 @@ fn count_leaves(node: &PaneNode) -> usize {
 }
 
 /// Returns the first leaf ID in depth-first left-to-right order.
-#[allow(dead_code)]
 fn first_leaf(node: &PaneNode) -> PaneId {
     match node {
         PaneNode::Terminal { id } => *id,
         PaneNode::Split { first, .. } => first_leaf(first),
+    }
+}
+
+/// Recursively finds the target terminal and replaces it with a split.
+fn split_node(
+    node: &mut PaneNode,
+    target: PaneId,
+    direction: SplitDirection,
+    new_id: PaneId,
+) -> bool {
+    match node {
+        PaneNode::Terminal { id } if *id == target => {
+            let old = std::mem::replace(node, PaneNode::Terminal { id: Uuid::nil() });
+            *node = PaneNode::Split {
+                direction,
+                ratio: 0.5,
+                first: Box::new(old),
+                second: Box::new(PaneNode::Terminal { id: new_id }),
+            };
+            true
+        }
+        PaneNode::Split { first, second, .. } => {
+            split_node(first, target, direction, new_id)
+                || split_node(second, target, direction, new_id)
+        }
+        _ => false,
     }
 }
 
@@ -163,5 +203,43 @@ mod tests {
 
         assert!(model.set_focus(id));
         assert_eq!(model.focused(), id);
+    }
+
+    #[test]
+    fn split_creates_two_panes() {
+        let id1 = Uuid::new_v4();
+        let mut model = PanedModel::with_root(id1);
+
+        let id2 = model
+            .split(id1, SplitDirection::Horizontal)
+            .expect("split should succeed");
+
+        assert_eq!(model.pane_count(), 2);
+        assert_eq!(model.focused(), id2);
+
+        match model.root() {
+            PaneNode::Split {
+                direction,
+                ratio,
+                first,
+                second,
+            } => {
+                assert_eq!(*direction, SplitDirection::Horizontal);
+                assert!((ratio - 0.5).abs() < f64::EPSILON);
+                assert!(matches!(first.as_ref(), PaneNode::Terminal { id } if *id == id1));
+                assert!(matches!(second.as_ref(), PaneNode::Terminal { id } if *id == id2));
+            }
+            _ => panic!("root should be a Split after split()"),
+        }
+    }
+
+    #[test]
+    fn split_nonexistent_returns_none() {
+        let id1 = Uuid::new_v4();
+        let mut model = PanedModel::with_root(id1);
+        let fake = Uuid::new_v4();
+
+        assert!(model.split(fake, SplitDirection::Horizontal).is_none());
+        assert_eq!(model.pane_count(), 1);
     }
 }
