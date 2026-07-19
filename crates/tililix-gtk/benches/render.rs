@@ -66,7 +66,7 @@ fn render_benchmarks(c: &mut Criterion) {
 
     for &(cols, rows, label) in configs {
         let pango_ctx = headless_pango_context();
-        let renderer = TerminalRenderer::new(&pango_ctx, "Monospace", 11.0);
+        let mut renderer = TerminalRenderer::new(&pango_ctx, "Monospace", 11.0);
 
         let cw = renderer.cell_width();
         let ch = renderer.cell_height();
@@ -95,9 +95,17 @@ fn render_benchmarks(c: &mut Criterion) {
                     height: height as f64,
                     selection: None,
                     hovered_url: None,
+                    viewport_top: 0,
                 };
 
-                renderer.render(&ctx, &pango_ctx, screen, &params);
+                renderer.render(
+                    &ctx,
+                    &pango_ctx,
+                    screen,
+                    &params,
+                    std::ptr::null_mut(),
+                    None,
+                );
             });
         });
     }

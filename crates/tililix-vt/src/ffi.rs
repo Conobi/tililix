@@ -716,6 +716,181 @@ pub const GHOSTTY_KEY_SCROLL_LOCK: i32 = 149;
 pub const GHOSTTY_KEY_PAUSE: i32 = 150;
 
 // ---------------------------------------------------------------------------
+// Kitty graphics types
+// ---------------------------------------------------------------------------
+
+/// Opaque handle to Kitty graphics image storage.
+#[repr(C)]
+pub struct GhosttyKittyGraphicsOpaque {
+    _private: [u8; 0],
+}
+/// Kitty graphics storage handle pointer.
+pub type GhosttyKittyGraphics = *mut GhosttyKittyGraphicsOpaque;
+
+/// Opaque handle to a Kitty graphics image.
+#[repr(C)]
+pub struct GhosttyKittyGraphicsImageOpaque {
+    _private: [u8; 0],
+}
+/// Kitty graphics image handle pointer (const — borrowed from storage).
+pub type GhosttyKittyGraphicsImage = *const GhosttyKittyGraphicsImageOpaque;
+
+/// Opaque handle to a Kitty graphics placement iterator.
+#[repr(C)]
+pub struct GhosttyKittyGraphicsPlacementIteratorOpaque {
+    _private: [u8; 0],
+}
+/// Placement iterator handle pointer.
+pub type GhosttyKittyGraphicsPlacementIterator = *mut GhosttyKittyGraphicsPlacementIteratorOpaque;
+
+// Kitty graphics storage data kinds.
+pub const GHOSTTY_KITTY_GRAPHICS_DATA_PLACEMENT_ITERATOR: i32 = 1;
+
+// Kitty graphics placement data kinds.
+pub const GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_IMAGE_ID: i32 = 1;
+pub const GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_X_OFFSET: i32 = 4;
+pub const GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_Y_OFFSET: i32 = 5;
+pub const GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_Z: i32 = 12;
+
+// Kitty placement layer filter values.
+pub const GHOSTTY_KITTY_PLACEMENT_LAYER_ALL: i32 = 0;
+pub const GHOSTTY_KITTY_PLACEMENT_LAYER_BELOW_BG: i32 = 1;
+pub const GHOSTTY_KITTY_PLACEMENT_LAYER_BELOW_TEXT: i32 = 2;
+pub const GHOSTTY_KITTY_PLACEMENT_LAYER_ABOVE_TEXT: i32 = 3;
+
+// Placement iterator options.
+pub const GHOSTTY_KITTY_GRAPHICS_PLACEMENT_ITERATOR_OPTION_LAYER: i32 = 0;
+
+// Image data kinds.
+pub const GHOSTTY_KITTY_IMAGE_DATA_WIDTH: i32 = 3;
+pub const GHOSTTY_KITTY_IMAGE_DATA_HEIGHT: i32 = 4;
+pub const GHOSTTY_KITTY_IMAGE_DATA_FORMAT: i32 = 5;
+pub const GHOSTTY_KITTY_IMAGE_DATA_DATA_PTR: i32 = 7;
+pub const GHOSTTY_KITTY_IMAGE_DATA_DATA_LEN: i32 = 8;
+
+// Image format values.
+pub const GHOSTTY_KITTY_IMAGE_FORMAT_RGB: i32 = 0;
+pub const GHOSTTY_KITTY_IMAGE_FORMAT_RGBA: i32 = 1;
+
+// Terminal data for kitty graphics.
+pub const GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS: i32 = 30;
+
+// Terminal options for kitty graphics.
+pub const GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT: i32 = 15;
+pub const GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_FILE: i32 = 16;
+pub const GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_TEMP_FILE: i32 = 17;
+pub const GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_SHARED_MEM: i32 = 18;
+
+// Sys option for PNG decoder.
+pub const GHOSTTY_SYS_OPT_DECODE_PNG: i32 = 1;
+
+/// Combined rendering geometry for a Kitty graphics placement.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GhosttyKittyGraphicsPlacementRenderInfo {
+    /// Size of this struct in bytes.
+    pub size: usize,
+    /// Rendered width in pixels.
+    pub pixel_width: u32,
+    /// Rendered height in pixels.
+    pub pixel_height: u32,
+    /// Number of grid columns the placement occupies.
+    pub grid_cols: u32,
+    /// Number of grid rows the placement occupies.
+    pub grid_rows: u32,
+    /// Viewport-relative column (may be negative).
+    pub viewport_col: i32,
+    /// Viewport-relative row (may be negative).
+    pub viewport_row: i32,
+    /// False when the placement is fully off-screen or virtual.
+    pub viewport_visible: bool,
+    /// Resolved source rectangle x origin in pixels.
+    pub source_x: u32,
+    /// Resolved source rectangle y origin in pixels.
+    pub source_y: u32,
+    /// Resolved source rectangle width in pixels.
+    pub source_width: u32,
+    /// Resolved source rectangle height in pixels.
+    pub source_height: u32,
+}
+
+impl GhosttyKittyGraphicsPlacementRenderInfo {
+    /// Create a zeroed render info with the `size` field set.
+    pub fn init_sized() -> Self {
+        let mut s: Self = unsafe { std::mem::zeroed() };
+        s.size = std::mem::size_of::<Self>();
+        s
+    }
+}
+
+/// Allocator vtable for libghostty-vt.
+#[repr(C)]
+pub struct GhosttyAllocatorVtable {
+    pub alloc: Option<
+        unsafe extern "C" fn(
+            ctx: *mut c_void,
+            len: usize,
+            alignment: u8,
+            ret_addr: usize,
+        ) -> *mut c_void,
+    >,
+    pub resize: Option<
+        unsafe extern "C" fn(
+            ctx: *mut c_void,
+            memory: *mut c_void,
+            memory_len: usize,
+            alignment: u8,
+            new_len: usize,
+            ret_addr: usize,
+        ) -> bool,
+    >,
+    pub remap: Option<
+        unsafe extern "C" fn(
+            ctx: *mut c_void,
+            memory: *mut c_void,
+            memory_len: usize,
+            alignment: u8,
+            new_len: usize,
+            ret_addr: usize,
+        ) -> *mut c_void,
+    >,
+    pub free: Option<
+        unsafe extern "C" fn(
+            ctx: *mut c_void,
+            memory: *mut c_void,
+            memory_len: usize,
+            alignment: u8,
+            ret_addr: usize,
+        ),
+    >,
+}
+
+/// Custom memory allocator.
+#[repr(C)]
+pub struct GhosttyAllocator {
+    pub ctx: *mut c_void,
+    pub vtable: *const GhosttyAllocatorVtable,
+}
+
+/// Decoded image output from the PNG decoder callback.
+#[repr(C)]
+pub struct GhosttySysImage {
+    pub width: u32,
+    pub height: u32,
+    pub data: *mut u8,
+    pub data_len: usize,
+}
+
+/// PNG decoder callback signature.
+pub type GhosttySysDecodePngFn = unsafe extern "C" fn(
+    userdata: *mut c_void,
+    allocator: *const GhosttyAllocator,
+    data: *const u8,
+    data_len: usize,
+    out: *mut GhosttySysImage,
+) -> bool;
+
+// ---------------------------------------------------------------------------
 // Mouse encoder types
 // ---------------------------------------------------------------------------
 
@@ -1096,5 +1271,89 @@ extern "C" {
         buf: *mut u8,
         buf_len: usize,
         out_written: *mut usize,
+    ) -> GhosttyResult;
+
+    // System-level configuration
+    pub fn ghostty_sys_set(option: i32, value: *const c_void) -> GhosttyResult;
+
+    // Allocator helpers
+    pub fn ghostty_alloc(allocator: *const GhosttyAllocator, len: usize) -> *mut u8;
+    pub fn ghostty_free(allocator: *const GhosttyAllocator, ptr: *mut u8, len: usize);
+
+    // Kitty graphics placement iterator
+    pub fn ghostty_kitty_graphics_placement_iterator_new(
+        allocator: *const c_void,
+        out_iterator: *mut GhosttyKittyGraphicsPlacementIterator,
+    ) -> GhosttyResult;
+
+    pub fn ghostty_kitty_graphics_placement_iterator_free(
+        iterator: GhosttyKittyGraphicsPlacementIterator,
+    );
+
+    pub fn ghostty_kitty_graphics_placement_iterator_set(
+        iterator: GhosttyKittyGraphicsPlacementIterator,
+        option: i32,
+        value: *const c_void,
+    ) -> GhosttyResult;
+
+    pub fn ghostty_kitty_graphics_placement_next(
+        iterator: GhosttyKittyGraphicsPlacementIterator,
+    ) -> bool;
+
+    pub fn ghostty_kitty_graphics_placement_get(
+        iterator: GhosttyKittyGraphicsPlacementIterator,
+        data: i32,
+        out: *mut c_void,
+    ) -> GhosttyResult;
+
+    // Kitty graphics storage
+    pub fn ghostty_kitty_graphics_get(
+        graphics: GhosttyKittyGraphics,
+        data: i32,
+        out: *mut c_void,
+    ) -> GhosttyResult;
+
+    pub fn ghostty_kitty_graphics_image(
+        graphics: GhosttyKittyGraphics,
+        image_id: u32,
+    ) -> GhosttyKittyGraphicsImage;
+
+    pub fn ghostty_kitty_graphics_image_get(
+        image: GhosttyKittyGraphicsImage,
+        data: i32,
+        out: *mut c_void,
+    ) -> GhosttyResult;
+
+    // Kitty graphics placement rendering helpers
+    pub fn ghostty_kitty_graphics_placement_viewport_pos(
+        iterator: GhosttyKittyGraphicsPlacementIterator,
+        image: GhosttyKittyGraphicsImage,
+        terminal: GhosttyTerminal,
+        out_col: *mut i32,
+        out_row: *mut i32,
+    ) -> GhosttyResult;
+
+    pub fn ghostty_kitty_graphics_placement_grid_size(
+        iterator: GhosttyKittyGraphicsPlacementIterator,
+        image: GhosttyKittyGraphicsImage,
+        terminal: GhosttyTerminal,
+        out_cols: *mut u32,
+        out_rows: *mut u32,
+    ) -> GhosttyResult;
+
+    pub fn ghostty_kitty_graphics_placement_source_rect(
+        iterator: GhosttyKittyGraphicsPlacementIterator,
+        image: GhosttyKittyGraphicsImage,
+        out_x: *mut u32,
+        out_y: *mut u32,
+        out_width: *mut u32,
+        out_height: *mut u32,
+    ) -> GhosttyResult;
+
+    pub fn ghostty_kitty_graphics_placement_render_info(
+        iterator: GhosttyKittyGraphicsPlacementIterator,
+        image: GhosttyKittyGraphicsImage,
+        terminal: GhosttyTerminal,
+        out_info: *mut GhosttyKittyGraphicsPlacementRenderInfo,
     ) -> GhosttyResult;
 }

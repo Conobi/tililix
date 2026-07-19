@@ -16,7 +16,6 @@ tililix-vt = { path = "../tililix-vt" }
 tililix-core = { path = "../tililix-core" }
 tililix-pty = { path = "../tililix-pty" }
 tililix-session = { path = "../tililix-session" }
-tililix-graphics = { path = "../tililix-graphics" }
 gtk4 = { workspace = true }
 libadwaita = { workspace = true }
 pangocairo = { workspace = true }

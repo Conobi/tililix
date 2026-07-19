@@ -635,7 +635,6 @@ dependencies = [
  "env_logger",
  "gdk4",
  "tililix-core",
- "tililix-graphics",
  "tililix-pty",
  "tililix-session",
  "tililix-vt",
@@ -686,6 +685,7 @@ version = "0.1.0-dev"
 dependencies = [
  "criterion",
  "libc",
+ "png 0.17.16",
  "thiserror",
 ]
 
@@ -919,7 +919,7 @@ dependencies = [
  "byteorder-lite",
  "moxcms",
  "num-traits",
- "png",
+ "png 0.18.1",
 ]
 
 [[package]]
@@ -1329,6 +1329,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "51bae2ac328883f7acdfea3d66a7c35751187f870bc81f94563733a154d7a670"
 dependencies = [
  "plotters-backend",
+]
+
+[[package]]
+name = "png"
+version = "0.17.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "82151a2fc869e011c153adc57cf2789ccb8d9906ce52c0b39a6b5697749d7526"
+dependencies = [
+ "bitflags 1.3.2",
+ "crc32fast",
+ "fdeflate",
+ "flate2",
+ "miniz_oxide",
 ]
 
 [[package]]

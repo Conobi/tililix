@@ -40,3 +40,4 @@ criterion = { version = "0.5", features = ["html_reports"] }
 base64 = "0.22"
 flate2 = "1"
 indexmap = "2"
+png = "0.17"

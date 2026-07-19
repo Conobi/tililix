@@ -27,12 +27,17 @@ pub mod ffi;
 
 pub mod cell;
 pub mod input;
+pub mod kitty_graphics;
 pub mod screen;
 pub mod terminal;
 
 pub use cell::{Cell, CellAttributes, Color};
 pub use input::{
     encode_focus, Key, KeyAction, KeyEncoder, Modifiers, MouseAction, MouseButton, MouseEncoder,
+};
+pub use kitty_graphics::{
+    enable_kitty_graphics, install_png_decoder, register_png_decoder, ImageData, KittyGraphics,
+    PlacementIterator, PlacementLayer, PlacementRenderInfo,
 };
 pub use screen::Screen;
 pub use terminal::{Terminal, TerminalEvent};

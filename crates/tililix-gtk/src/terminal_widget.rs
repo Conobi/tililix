@@ -26,10 +26,10 @@ mod imp {
     use gtk4::prelude::*;
     use gtk4::subclass::prelude::*;
 
-    use tililix_graphics::command::{Action, CursorMovement};
-    use tililix_graphics::{ApcInterceptor, ImageStorage};
     use tililix_pty::PtyProcess;
-    use tililix_vt::{Screen, Terminal};
+    use tililix_vt::{
+        enable_kitty_graphics, install_png_decoder, PlacementIterator, Screen, Terminal,
+    };
 
     use crate::input::GhosttyInput;
     use crate::renderer::{CursorStyle, RenderParams, TerminalRenderer};
@@ -84,10 +84,8 @@ mod imp {
         selection_end: RefCell<Option<(usize, usize)>>,
         /// URL currently under the mouse cursor, if any.
         hovered_url: RefCell<Option<HoveredUrl>>,
-        /// APC interceptor for Kitty graphics protocol sequences.
-        interceptor: RefCell<ApcInterceptor>,
-        /// Image storage for decoded Kitty graphics images and placements.
-        graphics_storage: RefCell<ImageStorage>,
+        /// Reusable placement iterator for Kitty graphics rendering.
+        placement_iter: RefCell<Option<PlacementIterator>>,
     }
 
     impl Default for TerminalWidget {
@@ -103,8 +101,7 @@ mod imp {
                 selection_start: RefCell::new(None),
                 selection_end: RefCell::new(None),
                 hovered_url: RefCell::new(None),
-                interceptor: RefCell::new(ApcInterceptor::new()),
-                graphics_storage: RefCell::new(ImageStorage::new()),
+                placement_iter: RefCell::new(None),
             }
         }
     }
@@ -133,14 +130,27 @@ mod imp {
                 .build()
                 .expect("tokio runtime creation should succeed");
 
+            // --- Install the PNG decoder (process-global, once) ---
+            use std::sync::Once;
+            static PNG_DECODER_INIT: Once = Once::new();
+            PNG_DECODER_INIT.call_once(|| {
+                install_png_decoder();
+            });
+
             // --- Create the VT terminal ---
             let mut terminal = Terminal::new(INITIAL_ROWS, INITIAL_COLS)
                 .expect("libghostty-vt terminal creation should succeed");
+
+            // Enable Kitty graphics: 64 MiB storage, all transmission mediums.
+            enable_kitty_graphics(terminal.raw_handle(), 64 * 1024 * 1024);
 
             // Default to bar cursor (DECSCUSR 5 = blinking bar).
             // Applications that need a block cursor will send their own
             // DECSCUSR sequence to override.
             terminal.feed(b"\x1b[5 q");
+
+            // --- Create the placement iterator for Kitty graphics rendering ---
+            *self.placement_iter.borrow_mut() = PlacementIterator::new().ok();
 
             // --- Create the input encoder ---
             let input = GhosttyInput::new();
@@ -194,98 +204,20 @@ mod imp {
                                 };
                                 let imp = widget.imp();
 
-                                // Feed PTY output through the APC interceptor,
-                                // execute any Kitty graphics commands, then pass
-                                // remaining bytes to the VT parser.
+                                // Feed PTY output directly to the VT parser —
+                                // libghostty handles Kitty graphics protocol internally.
                                 {
-                                    // 1. Intercept Kitty graphics APC sequences from PTY output.
-                                    let intercept_result = {
-                                        let mut interceptor = imp.interceptor.borrow_mut();
-                                        interceptor.feed(&data)
-                                    };
-
-                                    // 2. Execute extracted graphics commands BEFORE feeding
-                                    //    passthrough to the VT parser (ensures correct response
-                                    //    ordering). Track cursor advancement for display ops.
-                                    let mut pending_newlines: usize = 0;
-                                    if !intercept_result.commands.is_empty() {
-                                        let mut storage = imp.graphics_storage.borrow_mut();
-                                        let terminal_ref = imp.terminal.borrow();
-                                        if let Some(terminal) = terminal_ref.as_ref() {
-                                            for raw_cmd in &intercept_result.commands {
-                                                if let Ok(cmd) =
-                                                    tililix_graphics::parse_command(raw_cmd)
-                                                {
-                                                    let (cursor_row, cursor_col) =
-                                                        terminal.cursor();
-                                                    let (_total, offset, _len) =
-                                                        terminal.scrollbar_state();
-                                                    let scrollback_row =
-                                                        offset + cursor_row as u64;
-
-                                                    let response = tililix_graphics::execute(
-                                                        &mut storage,
-                                                        &cmd,
-                                                        scrollback_row,
-                                                        cursor_col,
+                                    let mut terminal_ref = imp.terminal.borrow_mut();
+                                    if let Some(terminal) = terminal_ref.as_mut() {
+                                        terminal.feed(&data);
+                                        terminal.scroll_viewport_bottom();
+                                        let responses = terminal.drain_write_pty();
+                                        for response in responses {
+                                            if !response.is_empty() {
+                                                if let Err(e) = tx.send(response) {
+                                                    log::warn!(
+                                                        "failed to send write-PTY response: {e}"
                                                     );
-                                                    if let Some(ref resp) = response {
-                                                        if resp.is_ok()
-                                                            && matches!(
-                                                                cmd.action,
-                                                                Action::TransmitAndDisplay
-                                                                    | Action::Display
-                                                            )
-                                                        {
-                                                            if let Some(ref display) = cmd.display {
-                                                                if display.cursor_movement
-                                                                    == CursorMovement::Move
-                                                                    && display.rows > 0
-                                                                {
-                                                                    pending_newlines +=
-                                                                        display.rows as usize;
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                    if let Some(resp) = response {
-                                                        let encoded = resp.encode();
-                                                        if let Err(e) = tx.send(encoded) {
-                                                            log::warn!("failed to send graphics response: {e}");
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // 3. Feed remaining (non-image) bytes to the VT parser,
-                                    //    then advance the cursor past displayed images.
-                                    {
-                                        let mut terminal_ref = imp.terminal.borrow_mut();
-                                        if let Some(terminal) = terminal_ref.as_mut() {
-                                            if !intercept_result.passthrough.is_empty() {
-                                                terminal.feed(&intercept_result.passthrough);
-                                            }
-                                            // Advance cursor past images that requested
-                                            // cursor movement. Newlines are fed AFTER
-                                            // passthrough so text preceding the image
-                                            // position is correctly placed.
-                                            if pending_newlines > 0 {
-                                                let newlines = "\n".repeat(pending_newlines);
-                                                terminal.feed(newlines.as_bytes());
-                                            }
-                                            // Snap viewport to bottom so new output is
-                                            // always visible.
-                                            terminal.scroll_viewport_bottom();
-                                            let responses = terminal.drain_write_pty();
-                                            for response in responses {
-                                                if !response.is_empty() {
-                                                    if let Err(e) = tx.send(response) {
-                                                        log::warn!(
-                                                            "failed to send write-PTY response: {e}"
-                                                        );
-                                                    }
                                                 }
                                             }
                                         }
@@ -422,13 +354,15 @@ mod imp {
                     viewport_top,
                 };
 
-                let mut graphics_ref = imp.graphics_storage.borrow_mut();
+                let raw_handle = terminal.raw_handle();
+                let placement_iter_ref = imp.placement_iter.borrow();
                 renderer.render(
                     cr,
                     &da.pango_context(),
                     screen,
                     &params,
-                    Some(&mut graphics_ref),
+                    raw_handle,
+                    placement_iter_ref.as_ref(),
                 );
             });
 

@@ -6,9 +6,9 @@
 
 use std::collections::HashMap;
 
-use tililix_graphics::{ImageStorage, Placement};
 use tililix_vt::cell::Color;
-use tililix_vt::Screen;
+use tililix_vt::ffi::GhosttyTerminal;
+use tililix_vt::{KittyGraphics, PlacementIterator, PlacementLayer, Screen};
 
 /// Default terminal foreground color (Catppuccin Mocha "Text").
 const DEFAULT_FG: (f64, f64, f64) = (205.0 / 255.0, 214.0 / 255.0, 244.0 / 255.0);
@@ -73,7 +73,6 @@ pub struct TerminalRenderer {
     font_bold_italic: pango::FontDescription,
     cell_width: f64,
     cell_height: f64,
-    /// Cached Cairo surfaces keyed by image ID to avoid re-creating them each frame.
     image_cache: HashMap<u32, cairo::ImageSurface>,
 }
 
@@ -159,7 +158,8 @@ impl TerminalRenderer {
         pango_ctx: &pango::Context,
         screen: &Screen,
         params: &RenderParams,
-        graphics_storage: Option<&mut ImageStorage>,
+        terminal_handle: GhosttyTerminal,
+        placement_iter: Option<&PlacementIterator>,
     ) {
         // Fill entire area with default background.
         let (bg_r, bg_g, bg_b) = DEFAULT_BG;
@@ -188,9 +188,11 @@ impl TerminalRenderer {
             self.render_row_text(ctx, &layout, cells, y, cw, ch, params.width);
         }
 
-        // Render Kitty graphics image placements.
-        if let Some(storage) = graphics_storage {
-            self.render_images(ctx, storage, params.viewport_top, screen.rows(), cw, ch);
+        // Render Kitty graphics image placements via libghostty.
+        if let Some(iter) = placement_iter {
+            if let Some(gfx) = KittyGraphics::from_terminal(terminal_handle) {
+                self.render_kitty_placements(ctx, &gfx, iter, cw, ch);
+            }
         }
 
         // Draw selection overlay (between text and cursor).
@@ -485,104 +487,56 @@ impl TerminalRenderer {
         }
     }
 
-    /// Renders Kitty graphics image placements onto the Cairo context.
-    ///
-    /// Draws each visible placement scaled to its cell region. Manages a
-    /// parallel ImageSurface cache — surfaces are created on first render
-    /// from StoredImage pixel data and invalidated when the storage dirty
-    /// flag is set.
-    pub fn render_images(
+    /// Render Kitty graphics placements from libghostty.
+    fn render_kitty_placements(
         &mut self,
         ctx: &cairo::Context,
-        storage: &mut ImageStorage,
-        viewport_top: u64,
-        visible_rows: usize,
+        gfx: &KittyGraphics,
+        iter: &PlacementIterator,
         cw: f64,
         ch: f64,
     ) {
-        if storage.is_dirty() {
-            self.image_cache.clear();
-            storage.clear_dirty();
-        }
+        let cache = &mut self.image_cache;
+        gfx.for_each_placement(iter, PlacementLayer::All, |info, image| {
+            let dest_x = info.viewport_col as f64 * cw + info.x_offset as f64;
+            let dest_y = info.viewport_row as f64 * ch + info.y_offset as f64;
+            let dest_w = info.grid_cols as f64 * cw;
+            let dest_h = info.grid_rows as f64 * ch;
 
-        storage.prune_scrollback(viewport_top.saturating_sub(10000));
+            let src_w = info.source_width as usize;
+            let src_h = info.source_height as usize;
 
-        let placements = storage.visible_placements(viewport_top, visible_rows);
-        if placements.is_empty() {
-            return;
-        }
-
-        let mut sorted: Vec<&Placement> = placements;
-        sorted.sort_by_key(|p| p.z_index);
-
-        for placement in sorted {
-            let Some(image) = storage.get_image(placement.image_id) else {
-                continue;
-            };
-
-            // Create or get cached surface.
-            if let std::collections::hash_map::Entry::Vacant(entry) =
-                self.image_cache.entry(placement.image_id)
-            {
-                let Ok(stride) = cairo::Format::ARgb32.stride_for_width(image.width) else {
-                    continue;
-                };
-                let data = image.data.clone();
-                let Ok(surface) = cairo::ImageSurface::create_for_data(
-                    data,
-                    cairo::Format::ARgb32,
-                    image.width as i32,
-                    image.height as i32,
-                    stride,
-                ) else {
-                    continue;
-                };
-                entry.insert(surface);
-            }
-            let Some(surface) = self.image_cache.get(&placement.image_id) else {
-                continue;
-            };
-
-            // Compute screen position.
-            let viewport_row = placement.scrollback_row - viewport_top as i64;
-            if viewport_row + placement.rows as i64 <= 0 {
-                continue;
+            if src_w == 0 || src_h == 0 {
+                return;
             }
 
-            let dest_x = placement.col as f64 * cw;
-            let dest_y = viewport_row as f64 * ch;
-            let dest_w = if placement.columns > 0 {
-                placement.columns as f64 * cw
-            } else {
-                image.width as f64
-            };
-            let dest_h = if placement.rows > 0 {
-                placement.rows as f64 * ch
-            } else {
-                image.height as f64
-            };
+            let surface = cache.entry(info.image_id).or_insert_with(|| {
+                rgba_to_cairo_surface(image.pixels, image.width as usize, image.height as usize)
+            });
 
-            let img_w = surface.width() as f64;
-            let img_h = surface.height() as f64;
-            if img_w <= 0.0 || img_h <= 0.0 {
-                continue;
-            }
-
-            let scale_x = dest_w / img_w;
-            let scale_y = dest_h / img_h;
+            let scale_x = dest_w / src_w as f64;
+            let scale_y = dest_h / src_h as f64;
 
             if ctx.save().is_err() {
-                continue;
+                return;
             }
             ctx.translate(dest_x, dest_y);
             ctx.scale(scale_x, scale_y);
-            if ctx.set_source_surface(surface, 0.0, 0.0).is_err() {
+            // Offset into the source image for sub-image placements.
+            let src_offset_x = -(info.source_x as f64);
+            let src_offset_y = -(info.source_y as f64);
+            if ctx
+                .set_source_surface(surface, src_offset_x, src_offset_y)
+                .is_err()
+            {
                 let _ = ctx.restore();
-                continue;
+                return;
             }
-            let _ = ctx.paint();
+            // Clip to the source rectangle so only the requested region paints.
+            ctx.rectangle(0.0, 0.0, src_w as f64, src_h as f64);
+            let _ = ctx.fill();
             let _ = ctx.restore();
-        }
+        });
     }
 }
 
@@ -619,6 +573,55 @@ fn color_to_f64(color: &Color, default: (f64, f64, f64)) -> (f64, f64, f64) {
 /// Convert u8 RGB to f64 RGB (0.0–1.0).
 fn rgb_to_f64(r: u8, g: u8, b: u8) -> (f64, f64, f64) {
     (r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0)
+}
+
+/// Convert RGBA pixel data to a Cairo ARGB32 ImageSurface.
+///
+/// Performs alpha premultiplication and byte-order swap (RGBA → BGRA on LE)
+/// required by Cairo's ARGB32 format.
+fn rgba_to_cairo_surface(pixels: &[u8], width: usize, height: usize) -> cairo::ImageSurface {
+    let Ok(stride) = cairo::Format::ARgb32.stride_for_width(width as u32) else {
+        return cairo::ImageSurface::create(cairo::Format::ARgb32, 0, 0)
+            .expect("zero-size surface");
+    };
+    let mut argb_data = vec![0u8; (stride as usize) * height];
+
+    for row in 0..height {
+        for col in 0..width {
+            let src = (row * width + col) * 4;
+            if src + 3 >= pixels.len() {
+                continue;
+            }
+            let r = pixels[src];
+            let g = pixels[src + 1];
+            let b = pixels[src + 2];
+            let a = pixels[src + 3];
+
+            let ra = (r as u32 * a as u32 / 255) as u8;
+            let ga = (g as u32 * a as u32 / 255) as u8;
+            let ba = (b as u32 * a as u32 / 255) as u8;
+
+            let dst = row * stride as usize + col * 4;
+            if dst + 3 >= argb_data.len() {
+                continue;
+            }
+            argb_data[dst] = ba;
+            argb_data[dst + 1] = ga;
+            argb_data[dst + 2] = ra;
+            argb_data[dst + 3] = a;
+        }
+    }
+
+    cairo::ImageSurface::create_for_data(
+        argb_data,
+        cairo::Format::ARgb32,
+        width as i32,
+        height as i32,
+        stride,
+    )
+    .unwrap_or_else(|_| {
+        cairo::ImageSurface::create(cairo::Format::ARgb32, 0, 0).expect("zero-size surface")
+    })
 }
 
 /// Return a filled rectangle (x, y, w, h) for Unicode block elements.

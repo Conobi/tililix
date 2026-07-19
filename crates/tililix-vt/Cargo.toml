@@ -10,6 +10,7 @@ links = "ghostty_vt"
 
 [dependencies]
 thiserror = { workspace = true }
+png = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }
