@@ -168,9 +168,7 @@ impl Default for PanedModel {
 fn find_in(node: &PaneNode, id: PaneId) -> Option<&PaneNode> {
     match node {
         PaneNode::Terminal { id: nid } if *nid == id => Some(node),
-        PaneNode::Split { first, second, .. } => {
-            find_in(first, id).or_else(|| find_in(second, id))
-        }
+        PaneNode::Split { first, second, .. } => find_in(first, id).or_else(|| find_in(second, id)),
         _ => None,
     }
 }
@@ -238,8 +236,7 @@ fn resize_parent(node: &mut PaneNode, target: PaneId, ratio: f64) -> bool {
             ratio: r,
             ..
         } => {
-            let first_match =
-                matches!(first.as_ref(), PaneNode::Terminal { id } if *id == target);
+            let first_match = matches!(first.as_ref(), PaneNode::Terminal { id } if *id == target);
             let second_match =
                 matches!(second.as_ref(), PaneNode::Terminal { id } if *id == target);
             if first_match || second_match {
@@ -276,10 +273,8 @@ fn close_node(node: &mut PaneNode, target: PaneId) -> Option<PaneId> {
     let child_match = match node {
         PaneNode::Terminal { .. } => return None,
         PaneNode::Split { first, second, .. } => {
-            let first_is =
-                matches!(first.as_ref(), PaneNode::Terminal { id } if *id == target);
-            let second_is =
-                matches!(second.as_ref(), PaneNode::Terminal { id } if *id == target);
+            let first_is = matches!(first.as_ref(), PaneNode::Terminal { id } if *id == target);
+            let second_is = matches!(second.as_ref(), PaneNode::Terminal { id } if *id == target);
             if first_is {
                 Some(true)
             } else if second_is {
@@ -538,5 +533,57 @@ mod tests {
         let fake = Uuid::new_v4();
         assert_eq!(model.next_pane(fake), None);
         assert_eq!(model.prev_pane(fake), None);
+    }
+
+    #[test]
+    fn serde_roundtrip() {
+        let id1 = Uuid::new_v4();
+        let mut model = PanedModel::with_root(id1);
+        let _id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
+
+        let json = serde_json::to_string(&model).expect("serialize should succeed");
+        let restored: PanedModel = serde_json::from_str(&json).expect("deserialize should succeed");
+
+        assert_eq!(model, restored);
+    }
+
+    #[test]
+    fn serde_json_format() {
+        let id1 = Uuid::new_v4();
+        let model = PanedModel::with_root(id1);
+
+        let json: serde_json::Value =
+            serde_json::to_value(&model).expect("serialize should succeed");
+
+        assert_eq!(json["root"]["type"], "terminal");
+        assert_eq!(json["root"]["id"], id1.to_string());
+        assert_eq!(json["focused"], id1.to_string());
+    }
+
+    #[test]
+    fn complex_tree_operations() {
+        let id1 = Uuid::new_v4();
+        let mut model = PanedModel::with_root(id1);
+        let id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
+        let id3 = model.split(id1, SplitDirection::Vertical).unwrap();
+        let id4 = model.split(id2, SplitDirection::Vertical).unwrap();
+
+        assert_eq!(model.pane_count(), 4);
+
+        model.set_focus(id3);
+        model.close(id3).expect("close should succeed");
+
+        assert_eq!(model.pane_count(), 3);
+        assert_eq!(model.focused(), id1);
+
+        let leaves = model.leaves();
+        assert!(leaves.contains(&id1));
+        assert!(leaves.contains(&id2));
+        assert!(leaves.contains(&id4));
+        assert!(!leaves.contains(&id3));
+
+        let json = serde_json::to_string(&model).unwrap();
+        let restored: PanedModel = serde_json::from_str(&json).unwrap();
+        assert_eq!(model, restored);
     }
 }
