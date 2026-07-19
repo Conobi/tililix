@@ -99,6 +99,15 @@ impl PanedModel {
         }
     }
 
+    /// Adjusts the ratio of the immediate parent split containing the target pane.
+    ///
+    /// The ratio is always relative to `first` (proportion allocated to the first
+    /// child), clamped to [0.1, 0.9]. Returns false if the target is not found
+    /// or has no parent split.
+    pub fn resize(&mut self, target: PaneId, ratio: f64) -> bool {
+        resize_parent(&mut self.root, target, ratio)
+    }
+
     /// Swaps two pane positions by exchanging their IDs in the tree.
     ///
     /// Returns false if either ID is not found. `swap(a, a)` is a no-op
@@ -202,6 +211,30 @@ fn split_node(
                 || split_node(second, target, direction, new_id)
         }
         _ => false,
+    }
+}
+
+/// Finds the parent split of the target pane and sets its ratio (clamped).
+fn resize_parent(node: &mut PaneNode, target: PaneId, ratio: f64) -> bool {
+    match node {
+        PaneNode::Terminal { .. } => false,
+        PaneNode::Split {
+            first,
+            second,
+            ratio: r,
+            ..
+        } => {
+            let first_match =
+                matches!(first.as_ref(), PaneNode::Terminal { id } if *id == target);
+            let second_match =
+                matches!(second.as_ref(), PaneNode::Terminal { id } if *id == target);
+            if first_match || second_match {
+                *r = ratio.clamp(0.1, 0.9);
+                true
+            } else {
+                resize_parent(first, target, ratio) || resize_parent(second, target, ratio)
+            }
+        }
     }
 }
 
@@ -429,5 +462,47 @@ mod tests {
         let before = model.leaves();
         assert!(model.swap(id1, id1));
         assert_eq!(model.leaves(), before);
+    }
+
+    #[test]
+    fn resize_clamps_ratio() {
+        let id1 = Uuid::new_v4();
+        let mut model = PanedModel::with_root(id1);
+        let _id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
+
+        assert!(model.resize(id1, 0.7));
+        match model.root() {
+            PaneNode::Split { ratio, .. } => {
+                assert!((ratio - 0.7).abs() < f64::EPSILON);
+            }
+            _ => panic!("expected split"),
+        }
+
+        assert!(model.resize(id1, 0.0));
+        match model.root() {
+            PaneNode::Split { ratio, .. } => {
+                assert!((ratio - 0.1).abs() < f64::EPSILON);
+            }
+            _ => panic!("expected split"),
+        }
+
+        assert!(model.resize(id1, 1.0));
+        match model.root() {
+            PaneNode::Split { ratio, .. } => {
+                assert!((ratio - 0.9).abs() < f64::EPSILON);
+            }
+            _ => panic!("expected split"),
+        }
+    }
+
+    #[test]
+    fn resize_nonexistent_returns_false() {
+        let id1 = Uuid::new_v4();
+        let mut model = PanedModel::with_root(id1);
+
+        assert!(!model.resize(id1, 0.5));
+
+        let fake = Uuid::new_v4();
+        assert!(!model.resize(fake, 0.5));
     }
 }
