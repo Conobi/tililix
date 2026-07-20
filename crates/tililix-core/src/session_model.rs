@@ -131,6 +131,15 @@ impl PanedModel {
         resize_parent(&mut self.root, target, ratio)
     }
 
+    /// Resizes toward the given direction by adjusting the nearest matching
+    /// ancestor split's ratio by `delta`.
+    ///
+    /// Returns false if no matching ancestor split exists or if the ratio
+    /// is already at the clamp boundary.
+    pub fn resize_toward(&mut self, target: PaneId, dir: Direction, delta: f64) -> bool {
+        resize_toward_in(&mut self.root, target, dir, delta)
+    }
+
     /// Swaps two pane positions by exchanging their IDs in the tree.
     ///
     /// Returns false if either ID is not found. `swap(a, a)` is a no-op
@@ -369,6 +378,66 @@ fn neighbor_in(node: &PaneNode, target: PaneId, dir: Direction) -> Option<PaneId
                     _ => None,
                 }
             }
+        }
+    }
+}
+
+/// Recursively finds the deepest ancestor split matching the resize direction
+/// and adjusts its ratio.
+fn resize_toward_in(
+    node: &mut PaneNode,
+    target: PaneId,
+    dir: Direction,
+    delta: f64,
+) -> bool {
+    match node {
+        PaneNode::Terminal { .. } => false,
+        PaneNode::Split {
+            direction,
+            ratio,
+            first,
+            second,
+        } => {
+            let in_first = find_in(first, target).is_some();
+            let in_second = !in_first && find_in(second, target).is_some();
+
+            if !in_first && !in_second {
+                return false;
+            }
+
+            // Try deeper splits first
+            if in_first {
+                if resize_toward_in(first, target, dir, delta) {
+                    return true;
+                }
+            } else if resize_toward_in(second, target, dir, delta) {
+                return true;
+            }
+
+            // Check if this split matches the direction
+            let matches = match dir {
+                Direction::Right | Direction::Left => *direction == SplitDirection::Horizontal,
+                Direction::Down | Direction::Up => *direction == SplitDirection::Vertical,
+            };
+
+            if !matches {
+                return false;
+            }
+
+            // Calculate the new ratio
+            let adjustment = match (in_first, dir) {
+                (true, Direction::Right | Direction::Down) => delta,
+                (true, Direction::Left | Direction::Up) => -delta,
+                (false, Direction::Right | Direction::Down) => -delta,
+                (false, Direction::Left | Direction::Up) => delta,
+            };
+
+            let new_ratio = (*ratio + adjustment).clamp(0.1, 0.9);
+            if (new_ratio - *ratio).abs() < f64::EPSILON {
+                return false; // already at boundary
+            }
+            *ratio = new_ratio;
+            true
         }
     }
 }
@@ -742,5 +811,115 @@ mod tests {
         let json = serde_json::to_string(&model).unwrap();
         let restored: PanedModel = serde_json::from_str(&json).unwrap();
         assert_eq!(model, restored);
+    }
+
+    #[test]
+    fn resize_toward_horizontal() {
+        let id1 = Uuid::new_v4();
+        let mut model = PanedModel::with_root(id1);
+        let id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
+
+        // Right on first child increases ratio
+        assert!(model.resize_toward(id1, Direction::Right, 0.05));
+        match model.root() {
+            PaneNode::Split { ratio, .. } => assert!((ratio - 0.55).abs() < f64::EPSILON),
+            _ => panic!("expected split"),
+        }
+
+        // Left on first child decreases ratio
+        assert!(model.resize_toward(id1, Direction::Left, 0.05));
+        match model.root() {
+            PaneNode::Split { ratio, .. } => assert!((ratio - 0.50).abs() < f64::EPSILON),
+            _ => panic!("expected split"),
+        }
+
+        // Right on second child decreases ratio (gives second more space)
+        assert!(model.resize_toward(id2, Direction::Right, 0.05));
+        match model.root() {
+            PaneNode::Split { ratio, .. } => assert!((ratio - 0.45).abs() < f64::EPSILON),
+            _ => panic!("expected split"),
+        }
+    }
+
+    #[test]
+    fn resize_toward_vertical() {
+        let id1 = Uuid::new_v4();
+        let mut model = PanedModel::with_root(id1);
+        let id2 = model.split(id1, SplitDirection::Vertical).unwrap();
+
+        assert!(model.resize_toward(id1, Direction::Down, 0.05));
+        match model.root() {
+            PaneNode::Split { ratio, .. } => assert!((ratio - 0.55).abs() < f64::EPSILON),
+            _ => panic!("expected split"),
+        }
+
+        assert!(model.resize_toward(id2, Direction::Up, 0.05));
+        match model.root() {
+            PaneNode::Split { ratio, .. } => assert!((ratio - 0.60).abs() < f64::EPSILON),
+            _ => panic!("expected split"),
+        }
+    }
+
+    #[test]
+    fn resize_toward_clamps() {
+        let id1 = Uuid::new_v4();
+        let mut model = PanedModel::with_root(id1);
+        let _id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
+
+        // Push ratio to maximum
+        for _ in 0..20 {
+            model.resize_toward(id1, Direction::Right, 0.05);
+        }
+        match model.root() {
+            PaneNode::Split { ratio, .. } => assert!((ratio - 0.9).abs() < f64::EPSILON),
+            _ => panic!("expected split"),
+        }
+
+        // Returns false when already at boundary
+        assert!(!model.resize_toward(id1, Direction::Right, 0.05));
+    }
+
+    #[test]
+    fn resize_toward_nested() {
+        // H-split(V-split(A, B), C)
+        let a = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+        let _c = model.split(a, SplitDirection::Horizontal).unwrap();
+        let _b = model.split(a, SplitDirection::Vertical).unwrap();
+
+        // Resize A toward Right — should find the H-split (not the V-split parent)
+        assert!(model.resize_toward(a, Direction::Right, 0.1));
+
+        // The H-split ratio should have increased
+        match model.root() {
+            PaneNode::Split {
+                ratio, direction, ..
+            } => {
+                assert_eq!(*direction, SplitDirection::Horizontal);
+                assert!((ratio - 0.6).abs() < f64::EPSILON);
+            }
+            _ => panic!("expected split"),
+        }
+
+        // Resize A toward Down — should find the V-split (inner)
+        assert!(model.resize_toward(a, Direction::Down, 0.1));
+    }
+
+    #[test]
+    fn resize_toward_no_match() {
+        let id1 = Uuid::new_v4();
+        let mut model = PanedModel::with_root(id1);
+        let _id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
+
+        // No vertical split exists
+        assert!(!model.resize_toward(id1, Direction::Down, 0.05));
+        assert!(!model.resize_toward(id1, Direction::Up, 0.05));
+    }
+
+    #[test]
+    fn resize_toward_single_pane() {
+        let id1 = Uuid::new_v4();
+        let mut model = PanedModel::with_root(id1);
+        assert!(!model.resize_toward(id1, Direction::Right, 0.05));
     }
 }
