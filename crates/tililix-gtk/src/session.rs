@@ -8,11 +8,12 @@ mod imp {
     use std::cell::RefCell;
     use std::collections::HashMap;
 
+    use gio::prelude::*;
     use glib::subclass::prelude::*;
     use gtk4::prelude::*;
     use gtk4::subclass::prelude::*;
 
-    use tililix_core::{PaneId, PanedModel};
+    use tililix_core::{Direction, PaneId, PanedModel, SplitDirection};
 
     use crate::terminal_widget::TerminalWidget;
 
@@ -60,6 +61,97 @@ mod imp {
             let terminal = widget.create_terminal(initial_id);
             terminal.set_parent(&*widget);
             terminal.grab_focus();
+
+            // --- Session action group ---
+            let session_group = gio::SimpleActionGroup::new();
+
+            let action_add_right = gio::SimpleAction::new("add-right", None);
+            let w = widget.downgrade();
+            action_add_right.connect_activate(move |_, _| {
+                if let Some(s) = w.upgrade() {
+                    s.split_focused(SplitDirection::Horizontal);
+                }
+            });
+            session_group.add_action(&action_add_right);
+
+            let action_add_down = gio::SimpleAction::new("add-down", None);
+            let w = widget.downgrade();
+            action_add_down.connect_activate(move |_, _| {
+                if let Some(s) = w.upgrade() {
+                    s.split_focused(SplitDirection::Vertical);
+                }
+            });
+            session_group.add_action(&action_add_down);
+
+            let action_focus_up = gio::SimpleAction::new("focus-up", None);
+            let w = widget.downgrade();
+            action_focus_up.connect_activate(move |_, _| {
+                if let Some(s) = w.upgrade() {
+                    s.focus_direction(Direction::Up);
+                }
+            });
+            session_group.add_action(&action_focus_up);
+
+            let action_focus_down = gio::SimpleAction::new("focus-down", None);
+            let w = widget.downgrade();
+            action_focus_down.connect_activate(move |_, _| {
+                if let Some(s) = w.upgrade() {
+                    s.focus_direction(Direction::Down);
+                }
+            });
+            session_group.add_action(&action_focus_down);
+
+            let action_focus_left = gio::SimpleAction::new("focus-left", None);
+            let w = widget.downgrade();
+            action_focus_left.connect_activate(move |_, _| {
+                if let Some(s) = w.upgrade() {
+                    s.focus_direction(Direction::Left);
+                }
+            });
+            session_group.add_action(&action_focus_left);
+
+            let action_focus_right = gio::SimpleAction::new("focus-right", None);
+            let w = widget.downgrade();
+            action_focus_right.connect_activate(move |_, _| {
+                if let Some(s) = w.upgrade() {
+                    s.focus_direction(Direction::Right);
+                }
+            });
+            session_group.add_action(&action_focus_right);
+
+            let action_focus_next = gio::SimpleAction::new("focus-next", None);
+            let w = widget.downgrade();
+            action_focus_next.connect_activate(move |_, _| {
+                if let Some(s) = w.upgrade() {
+                    s.focus_next();
+                }
+            });
+            session_group.add_action(&action_focus_next);
+
+            let action_focus_prev = gio::SimpleAction::new("focus-prev", None);
+            let w = widget.downgrade();
+            action_focus_prev.connect_activate(move |_, _| {
+                if let Some(s) = w.upgrade() {
+                    s.focus_prev();
+                }
+            });
+            session_group.add_action(&action_focus_prev);
+
+            widget.insert_action_group("session", Some(&session_group));
+
+            // --- Terminal action group ---
+            let terminal_group = gio::SimpleActionGroup::new();
+
+            let action_close = gio::SimpleAction::new("close", None);
+            let w = widget.downgrade();
+            action_close.connect_activate(move |_, _| {
+                if let Some(s) = w.upgrade() {
+                    s.close_focused();
+                }
+            });
+            terminal_group.add_action(&action_close);
+
+            widget.insert_action_group("terminal", Some(&terminal_group));
         }
 
         fn dispose(&self) {

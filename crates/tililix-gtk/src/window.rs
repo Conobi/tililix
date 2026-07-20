@@ -1,8 +1,7 @@
 //! Main application window for Tililix.
 //!
-//! Subclasses [`libadwaita::ApplicationWindow`] to hold the terminal
-//! widget tree. For now contains a single [`TerminalWidget`] in a
-//! vertical `GtkBox`.
+//! Subclasses [`libadwaita::ApplicationWindow`] to hold the session
+//! widget tree that manages all terminal panes.
 
 mod imp {
     use glib::subclass::prelude::*;
@@ -30,8 +29,8 @@ mod imp {
             window.set_default_size(800, 600);
             window.set_title(Some("Tililix"));
 
-            let terminal = crate::terminal_widget::TerminalWidget::new();
-            window.set_content(Some(&terminal));
+            let session = crate::session::SessionWidget::new();
+            window.set_content(Some(&session));
         }
     }
 

@@ -26,16 +26,41 @@ mod imp {
         fn startup(&self) {
             self.parent_startup();
 
+            let display = gdk4::Display::default().expect("display should exist");
+
             // Set CSS so the window background matches the terminal's
             // Catppuccin Mocha base color, eliminating visible padding
             // gaps when the cell grid doesn't perfectly fill the window.
             let css = gtk4::CssProvider::new();
             css.load_from_string("window { background-color: #1e1e2e; }");
             gtk4::style_context_add_provider_for_display(
-                &gdk4::Display::default().expect("display should exist"),
+                &display,
                 &css,
                 gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
             );
+
+            // Focused-pane outline CSS.
+            let pane_css = gtk4::CssProvider::new();
+            pane_css.load_from_string(
+                ".focused-pane { outline: 2px solid alpha(@accent_color, 0.7); outline-offset: -2px; }"
+            );
+            gtk4::style_context_add_provider_for_display(
+                &display,
+                &pane_css,
+                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+
+            // Keyboard accelerators for split and navigation actions.
+            let app = self.obj();
+            app.set_accels_for_action("session.add-right", &["<Ctrl><Alt>r"]);
+            app.set_accels_for_action("session.add-down", &["<Ctrl><Alt>d"]);
+            app.set_accels_for_action("terminal.close", &["<Ctrl><Shift>w"]);
+            app.set_accels_for_action("session.focus-up", &["<Alt>Up"]);
+            app.set_accels_for_action("session.focus-down", &["<Alt>Down"]);
+            app.set_accels_for_action("session.focus-left", &["<Alt>Left"]);
+            app.set_accels_for_action("session.focus-right", &["<Alt>Right"]);
+            app.set_accels_for_action("session.focus-next", &["<Ctrl>Tab"]);
+            app.set_accels_for_action("session.focus-prev", &["<Ctrl><Shift>Tab"]);
         }
 
         fn activate(&self) {
