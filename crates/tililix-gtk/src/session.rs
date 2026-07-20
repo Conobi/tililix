@@ -297,12 +297,13 @@ impl SessionWidget {
     /// Closes the pane with the given ID.
     ///
     /// If this is the last pane, closes the window. Otherwise removes the
-    /// target terminal and promotes its sibling in the GTK widget tree.
+    /// target terminal from the widget tree, promotes its sibling to replace
+    /// the parent `Paned`, and updates focus.
     pub fn close_pane(&self, pane_id: PaneId) {
         let imp = self.imp();
-        let model = imp.model.borrow();
-        if model.pane_count() == 1 {
-            drop(model);
+
+        // 1. Last-pane case: close the entire window.
+        if imp.model.borrow().pane_count() == 1 {
             if let Some(root) = self.root() {
                 if let Some(window) = root.downcast_ref::<gtk4::Window>() {
                     log::info!("last pane closed, closing window");
@@ -311,8 +312,111 @@ impl SessionWidget {
             }
             return;
         }
-        // Full close implementation in Task 7.
-        log::debug!("close_pane: stub for non-last pane {pane_id}");
+
+        // 2. Update the model — returns the new focused pane ID.
+        let new_focused = {
+            let mut model = imp.model.borrow_mut();
+            match model.close(pane_id) {
+                Some(id) => id,
+                None => {
+                    log::warn!("close_pane: pane {pane_id} not found in model");
+                    return;
+                }
+            }
+        };
+
+        // 3. Get the target terminal from the registry.
+        let target = {
+            let terminals = imp.terminals.borrow();
+            match terminals.get(&pane_id) {
+                Some(t) => t.clone(),
+                None => {
+                    log::warn!("close_pane: terminal {pane_id} not in registry");
+                    return;
+                }
+            }
+        };
+
+        // 4. The target's parent must be a Paned (we handled single-pane above).
+        let parent = match target.parent() {
+            Some(p) => p,
+            None => {
+                log::warn!("close_pane: target terminal has no parent");
+                return;
+            }
+        };
+        let parent_paned = match parent.downcast_ref::<gtk4::Paned>() {
+            Some(p) => p.clone(),
+            None => {
+                log::warn!("close_pane: target parent is not a Paned");
+                return;
+            }
+        };
+
+        // 5. Identify the sibling (the other child of the parent Paned).
+        let sibling = {
+            let start = parent_paned.start_child();
+            let end = parent_paned.end_child();
+            let is_start = start
+                .as_ref()
+                .map_or(false, |c| c.eq(target.upcast_ref::<gtk4::Widget>()));
+            if is_start {
+                end
+            } else {
+                start
+            }
+        };
+        let sibling = match sibling {
+            Some(s) => s,
+            None => {
+                log::warn!("close_pane: no sibling found in parent Paned");
+                return;
+            }
+        };
+
+        // 6. Get the grandparent (parent of the Paned).
+        let grandparent = parent_paned.parent();
+
+        // 7. Detach both children from the parent Paned.
+        parent_paned.set_start_child(None::<&gtk4::Widget>);
+        parent_paned.set_end_child(None::<&gtk4::Widget>);
+
+        // 8. Replace the Paned with the sibling in the grandparent.
+        match grandparent {
+            Some(ref gp) if gp.downcast_ref::<gtk4::Paned>().is_some() => {
+                let gp_paned = gp.downcast_ref::<gtk4::Paned>().expect("checked above");
+                let is_start = gp_paned
+                    .start_child()
+                    .map_or(false, |c| c.eq(parent_paned.upcast_ref::<gtk4::Widget>()));
+                if is_start {
+                    gp_paned.set_start_child(None::<&gtk4::Widget>);
+                    gp_paned.set_start_child(Some(&sibling));
+                } else {
+                    gp_paned.set_end_child(None::<&gtk4::Widget>);
+                    gp_paned.set_end_child(Some(&sibling));
+                }
+            }
+            _ => {
+                // Grandparent is SessionWidget — going back to single pane.
+                parent_paned.unparent();
+                sibling.set_parent(self.upcast_ref::<gtk4::Widget>());
+            }
+        }
+
+        // 9. Remove target from registry and unparent it.
+        imp.terminals.borrow_mut().remove(&pane_id);
+        target.unparent();
+
+        // 10. Focus the new target.
+        {
+            let terminals = imp.terminals.borrow();
+            if let Some(focused_terminal) = terminals.get(&new_focused) {
+                focused_terminal.grab_focus();
+            }
+        }
+        self.update_focus_css();
+
+        log::info!("closed pane {pane_id}, focus moved to {new_focused}");
     }
 
     /// Closes the currently focused pane.
