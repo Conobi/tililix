@@ -380,9 +380,8 @@ mod imp {
                 let params = RenderParams {
                     cursor_row,
                     cursor_col,
-                    cursor_visible: cursor_visible && (
-                        !focused || !cursor_blinking || imp.cursor_blink_visible.get()
-                    ),
+                    cursor_visible: cursor_visible
+                        && (!focused || !cursor_blinking || imp.cursor_blink_visible.get()),
                     cursor_style,
                     width: f64::from(width),
                     height: f64::from(height),
@@ -491,18 +490,17 @@ mod imp {
             self.cursor_blink_visible.set(true);
 
             let weak = self.obj().downgrade();
-            let source_id = glib::timeout_add_local(
-                std::time::Duration::from_millis(750),
-                move || {
+            let source_id =
+                glib::timeout_add_local(std::time::Duration::from_millis(750), move || {
                     let Some(widget) = weak.upgrade() else {
                         return glib::ControlFlow::Break;
                     };
                     let imp = widget.imp();
-                    imp.cursor_blink_visible.set(!imp.cursor_blink_visible.get());
+                    imp.cursor_blink_visible
+                        .set(!imp.cursor_blink_visible.get());
                     imp.queue_draw();
                     glib::ControlFlow::Continue
-                },
-            );
+                });
             *self.cursor_blink_source.borrow_mut() = Some(source_id);
         }
 
@@ -530,9 +528,7 @@ mod imp {
             let cells = screen.row(row);
             let num_cols = cells.len();
 
-            let char_at = |c: usize| -> char {
-                cells[c].grapheme.chars().next().unwrap_or(' ')
-            };
+            let char_at = |c: usize| -> char { cells[c].grapheme.chars().next().unwrap_or(' ') };
 
             // If the clicked cell is not a word char, select just that cell.
             if !is_word_char(char_at(col)) {

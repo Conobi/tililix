@@ -247,7 +247,7 @@ impl SessionWidget {
                 let parent_paned = p.downcast_ref::<gtk4::Paned>().expect("checked above");
                 let is_start = parent_paned
                     .start_child()
-                    .map_or(false, |c| c.eq(existing.upcast_ref::<gtk4::Widget>()));
+                    .is_some_and(|c| c.eq(existing.upcast_ref::<gtk4::Widget>()));
                 if is_start {
                     parent_paned.set_start_child(None::<&gtk4::Widget>);
                     parent_paned.set_start_child(Some(new_paned.upcast_ref::<gtk4::Widget>()));
@@ -359,7 +359,7 @@ impl SessionWidget {
             let end = parent_paned.end_child();
             let is_start = start
                 .as_ref()
-                .map_or(false, |c| c.eq(target.upcast_ref::<gtk4::Widget>()));
+                .is_some_and(|c| c.eq(target.upcast_ref::<gtk4::Widget>()));
             if is_start {
                 end
             } else {
@@ -387,7 +387,7 @@ impl SessionWidget {
                 let gp_paned = gp.downcast_ref::<gtk4::Paned>().expect("checked above");
                 let is_start = gp_paned
                     .start_child()
-                    .map_or(false, |c| c.eq(parent_paned.upcast_ref::<gtk4::Widget>()));
+                    .is_some_and(|c| c.eq(parent_paned.upcast_ref::<gtk4::Widget>()));
                 if is_start {
                     gp_paned.set_start_child(None::<&gtk4::Widget>);
                     gp_paned.set_start_child(Some(&sibling));
@@ -426,28 +426,63 @@ impl SessionWidget {
     }
 
     /// Moves focus to the nearest pane in the given spatial direction.
-    pub fn focus_direction(&self, _dir: Direction) {
-        // Stub — full implementation in Task 8.
-        log::debug!("focus_direction: stub");
+    ///
+    /// Uses the tree model's `neighbor()` to find the adjacent pane,
+    /// then updates model focus, grabs GTK focus, and refreshes CSS.
+    pub fn focus_direction(&self, dir: Direction) {
+        let imp = self.imp();
+        let focused = imp.model.borrow().focused();
+        let target = imp.model.borrow().neighbor(focused, dir);
+        if let Some(target_id) = target {
+            imp.model.borrow_mut().set_focus(target_id);
+            let terminals = imp.terminals.borrow();
+            if let Some(terminal) = terminals.get(&target_id) {
+                terminal.grab_focus();
+            }
+            drop(terminals);
+            self.update_focus_css();
+            log::debug!("focus moved {dir:?} from {focused} to {target_id}");
+        }
     }
 
-    /// Moves focus to the next pane in tree order.
+    /// Moves focus to the next pane in tree order (wraps around).
     pub fn focus_next(&self) {
-        // Stub — full implementation in Task 8.
-        log::debug!("focus_next: stub");
+        let imp = self.imp();
+        let focused = imp.model.borrow().focused();
+        if let Some(target_id) = imp.model.borrow().next_pane(focused) {
+            imp.model.borrow_mut().set_focus(target_id);
+            let terminals = imp.terminals.borrow();
+            if let Some(terminal) = terminals.get(&target_id) {
+                terminal.grab_focus();
+            }
+            drop(terminals);
+            self.update_focus_css();
+            log::debug!("focus-next from {focused} to {target_id}");
+        }
     }
 
-    /// Moves focus to the previous pane in tree order.
+    /// Moves focus to the previous pane in tree order (wraps around).
     pub fn focus_prev(&self) {
-        // Stub — full implementation in Task 8.
-        log::debug!("focus_prev: stub");
+        let imp = self.imp();
+        let focused = imp.model.borrow().focused();
+        if let Some(target_id) = imp.model.borrow().prev_pane(focused) {
+            imp.model.borrow_mut().set_focus(target_id);
+            let terminals = imp.terminals.borrow();
+            if let Some(terminal) = terminals.get(&target_id) {
+                terminal.grab_focus();
+            }
+            drop(terminals);
+            self.update_focus_css();
+            log::debug!("focus-prev from {focused} to {target_id}");
+        }
     }
 
-    /// Creates a new [`TerminalWidget`], connects its shell-exited signal,
-    /// and registers it in the terminal registry.
+    /// Creates a new [`TerminalWidget`], connects its shell-exited signal
+    /// and click-to-focus controller, and registers it in the terminal registry.
     pub(crate) fn create_terminal(&self, pane_id: PaneId) -> TerminalWidget {
         let terminal = TerminalWidget::new();
         self.connect_shell_exit(&terminal, pane_id);
+        self.connect_focus_sync(&terminal, pane_id);
         self.imp()
             .terminals
             .borrow_mut()
@@ -465,6 +500,20 @@ impl SessionWidget {
             }
             None
         });
+    }
+
+    /// Connects an `EventControllerFocus` that syncs clicks/keyboard focus
+    /// on a terminal back to the model, keeping the CSS outline in sync.
+    fn connect_focus_sync(&self, terminal: &TerminalWidget, pane_id: PaneId) {
+        let focus_ctrl = gtk4::EventControllerFocus::new();
+        let weak = self.downgrade();
+        focus_ctrl.connect_enter(move |_| {
+            if let Some(session) = weak.upgrade() {
+                session.imp().model.borrow_mut().set_focus(pane_id);
+                session.update_focus_css();
+            }
+        });
+        terminal.add_controller(focus_ctrl);
     }
 
     /// Updates the `focused-pane` CSS class so only the focused terminal
