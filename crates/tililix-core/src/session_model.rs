@@ -1,6 +1,6 @@
 //! Binary tree model for tiling terminal session layouts.
 
-use crate::types::{PaneId, SplitDirection};
+use crate::types::{Direction, PaneId, SplitDirection};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -106,6 +106,15 @@ impl PanedModel {
         Some(leaves[(idx + 1) % leaves.len()])
     }
 
+    /// Finds the nearest pane in the given spatial direction.
+    ///
+    /// Uses the tree structure: walks up from the target until finding a split
+    /// whose orientation matches the direction, then enters the sibling subtree
+    /// from the appropriate edge. Returns None if the pane is at the edge.
+    pub fn neighbor(&self, from: PaneId, dir: Direction) -> Option<PaneId> {
+        neighbor_in(&self.root, from, dir)
+    }
+
     /// Returns the previous pane in tree order (wraps from first to last).
     pub fn prev_pane(&self, from: PaneId) -> Option<PaneId> {
         let leaves = self.leaves();
@@ -201,7 +210,6 @@ fn first_leaf(node: &PaneNode) -> PaneId {
 }
 
 /// Returns the last leaf ID in depth-first right-to-left order.
-#[allow(dead_code)]
 fn last_leaf(node: &PaneNode) -> PaneId {
     match node {
         PaneNode::Terminal { id } => *id,
@@ -312,6 +320,54 @@ fn close_node(node: &mut PaneNode, target: PaneId) -> Option<PaneId> {
                 close_node(first, target).or_else(|| close_node(second, target))
             } else {
                 None
+            }
+        }
+    }
+}
+
+/// Recursively finds the spatial neighbor of a pane in the given direction.
+fn neighbor_in(node: &PaneNode, target: PaneId, dir: Direction) -> Option<PaneId> {
+    match node {
+        PaneNode::Terminal { .. } => None,
+        PaneNode::Split {
+            direction,
+            first,
+            second,
+            ..
+        } => {
+            let in_first = find_in(first, target).is_some();
+            let in_second = !in_first && find_in(second, target).is_some();
+
+            if !in_first && !in_second {
+                return None;
+            }
+
+            if in_first {
+                if let Some(result) = neighbor_in(first, target, dir) {
+                    return Some(result);
+                }
+                match dir {
+                    Direction::Right if *direction == SplitDirection::Horizontal => {
+                        Some(first_leaf(second))
+                    }
+                    Direction::Down if *direction == SplitDirection::Vertical => {
+                        Some(first_leaf(second))
+                    }
+                    _ => None,
+                }
+            } else {
+                if let Some(result) = neighbor_in(second, target, dir) {
+                    return Some(result);
+                }
+                match dir {
+                    Direction::Left if *direction == SplitDirection::Horizontal => {
+                        Some(last_leaf(first))
+                    }
+                    Direction::Up if *direction == SplitDirection::Vertical => {
+                        Some(last_leaf(first))
+                    }
+                    _ => None,
+                }
             }
         }
     }
@@ -581,6 +637,84 @@ mod tests {
         let leaves = model.leaves();
         assert_eq!(*leaves.first().unwrap(), id1);
         assert_eq!(*leaves.last().unwrap(), id3);
+    }
+
+    #[test]
+    fn neighbor_simple_horizontal() {
+        let id1 = Uuid::new_v4();
+        let mut model = PanedModel::with_root(id1);
+        let id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
+
+        assert_eq!(model.neighbor(id1, Direction::Right), Some(id2));
+        assert_eq!(model.neighbor(id2, Direction::Left), Some(id1));
+        assert_eq!(model.neighbor(id1, Direction::Left), None);
+        assert_eq!(model.neighbor(id2, Direction::Right), None);
+        assert_eq!(model.neighbor(id1, Direction::Up), None);
+        assert_eq!(model.neighbor(id1, Direction::Down), None);
+    }
+
+    #[test]
+    fn neighbor_simple_vertical() {
+        let id1 = Uuid::new_v4();
+        let mut model = PanedModel::with_root(id1);
+        let id2 = model.split(id1, SplitDirection::Vertical).unwrap();
+
+        assert_eq!(model.neighbor(id1, Direction::Down), Some(id2));
+        assert_eq!(model.neighbor(id2, Direction::Up), Some(id1));
+        assert_eq!(model.neighbor(id1, Direction::Up), None);
+        assert_eq!(model.neighbor(id2, Direction::Down), None);
+    }
+
+    #[test]
+    fn neighbor_nested_tree() {
+        let id1 = Uuid::new_v4();
+        let mut model = PanedModel::with_root(id1);
+        let id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
+        let id3 = model.split(id2, SplitDirection::Vertical).unwrap();
+
+        // Tree: H-split(id1, V-split(id2, id3))
+        assert_eq!(model.neighbor(id1, Direction::Right), Some(id2));
+        assert_eq!(model.neighbor(id2, Direction::Left), Some(id1));
+        assert_eq!(model.neighbor(id3, Direction::Left), Some(id1));
+        assert_eq!(model.neighbor(id2, Direction::Down), Some(id3));
+        assert_eq!(model.neighbor(id3, Direction::Up), Some(id2));
+    }
+
+    #[test]
+    fn neighbor_complex_grid() {
+        // Build a 2x2 grid:
+        //   H-split
+        //   ├── V-split(A, B)
+        //   └── V-split(C, D)
+        let a = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+        let c = model.split(a, SplitDirection::Horizontal).unwrap();
+        let b = model.split(a, SplitDirection::Vertical).unwrap();
+        let d = model.split(c, SplitDirection::Vertical).unwrap();
+
+        assert_eq!(model.neighbor(a, Direction::Right), Some(c));
+        assert_eq!(model.neighbor(b, Direction::Right), Some(c));
+        assert_eq!(model.neighbor(c, Direction::Left), Some(b));
+        assert_eq!(model.neighbor(a, Direction::Down), Some(b));
+        assert_eq!(model.neighbor(d, Direction::Up), Some(c));
+    }
+
+    #[test]
+    fn neighbor_nonexistent_returns_none() {
+        let id1 = Uuid::new_v4();
+        let model = PanedModel::with_root(id1);
+        let fake = Uuid::new_v4();
+        assert_eq!(model.neighbor(fake, Direction::Right), None);
+    }
+
+    #[test]
+    fn neighbor_single_pane_returns_none() {
+        let id1 = Uuid::new_v4();
+        let model = PanedModel::with_root(id1);
+        assert_eq!(model.neighbor(id1, Direction::Right), None);
+        assert_eq!(model.neighbor(id1, Direction::Left), None);
+        assert_eq!(model.neighbor(id1, Direction::Up), None);
+        assert_eq!(model.neighbor(id1, Direction::Down), None);
     }
 
     #[test]
