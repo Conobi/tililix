@@ -21,8 +21,10 @@
 
 mod imp {
     use std::cell::{Cell, RefCell};
+    use std::sync::OnceLock;
 
     use glib::subclass::prelude::*;
+    use glib::subclass::Signal;
     use gtk4::prelude::*;
     use gtk4::subclass::prelude::*;
 
@@ -143,6 +145,11 @@ mod imp {
     }
 
     impl ObjectImpl for TerminalWidget {
+        fn signals() -> &'static [Signal] {
+            static SIGNALS: OnceLock<Vec<Signal>> = OnceLock::new();
+            SIGNALS.get_or_init(|| vec![Signal::builder("shell-exited").build()])
+        }
+
         fn constructed(&self) {
             self.parent_constructed();
 
@@ -266,18 +273,14 @@ mod imp {
                 }
                 log::debug!("PTY read task exiting");
 
-                // Close the window when the shell exits.
+                // Notify parent that this terminal's shell has exited.
                 let weak = weak_for_eof.clone();
                 glib::idle_add_once(move || {
                     let Some(widget) = weak.upgrade() else {
                         return;
                     };
-                    if let Some(root) = widget.root() {
-                        if let Some(window) = root.downcast_ref::<gtk4::Window>() {
-                            log::info!("shell exited, closing window");
-                            window.close();
-                        }
-                    }
+                    log::info!("shell exited, emitting shell-exited signal");
+                    widget.emit_by_name::<()>("shell-exited", &[]);
                 });
             });
 
@@ -441,7 +444,17 @@ mod imp {
         }
     }
 
-    impl WidgetImpl for TerminalWidget {}
+    impl WidgetImpl for TerminalWidget {
+        fn measure(&self, orientation: gtk4::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
+            let min = 80;
+            let nat = match orientation {
+                gtk4::Orientation::Horizontal => 800,
+                gtk4::Orientation::Vertical => 600,
+                _ => 400,
+            };
+            (min, nat, -1, -1)
+        }
+    }
 
     impl TerminalWidget {
         /// Convert pixel coordinates to a grid `(row, col)` position.
