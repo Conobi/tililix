@@ -193,10 +193,105 @@ impl SessionWidget {
     /// Splits the currently focused pane in the given direction.
     ///
     /// Creates a new terminal and inserts a GTK `Paned` widget to hold
-    /// both the existing and new terminals.
-    pub fn split_focused(&self, _direction: SplitDirection) {
-        // Stub — full implementation in Task 6.
-        log::debug!("split_focused: stub");
+    /// both the existing and new terminals. The existing terminal becomes
+    /// the start child, the new one the end child.
+    pub fn split_focused(&self, direction: SplitDirection) {
+        let imp = self.imp();
+
+        // 1. Get focused pane from the model.
+        let focused_id = imp.model.borrow().focused();
+
+        // 2. Update the model — creates a new pane ID.
+        let new_id = {
+            let mut model = imp.model.borrow_mut();
+            match model.split(focused_id, direction) {
+                Some(id) => id,
+                None => {
+                    log::warn!("split_focused: focused pane {focused_id} not found in model");
+                    return;
+                }
+            }
+        };
+
+        // 3. Create the new terminal widget.
+        let new_terminal = self.create_terminal(new_id);
+
+        // 4. Create a GTK Paned with matching orientation.
+        let gtk_orientation = match direction {
+            SplitDirection::Horizontal => gtk4::Orientation::Horizontal,
+            SplitDirection::Vertical => gtk4::Orientation::Vertical,
+        };
+        let new_paned = gtk4::Paned::new(gtk_orientation);
+        new_paned.set_shrink_start_child(false);
+        new_paned.set_shrink_end_child(false);
+        new_paned.set_wide_handle(true);
+        new_paned.set_hexpand(true);
+        new_paned.set_vexpand(true);
+
+        // 5. Get the existing terminal from the registry.
+        let existing = {
+            let terminals = imp.terminals.borrow();
+            match terminals.get(&focused_id) {
+                Some(t) => t.clone(),
+                None => {
+                    log::warn!("split_focused: terminal {focused_id} not in registry");
+                    return;
+                }
+            }
+        };
+
+        // 6. Reparent: remove existing from its current parent, insert new Paned.
+        let parent = existing.parent();
+        match parent {
+            Some(ref p) if p.downcast_ref::<gtk4::Paned>().is_some() => {
+                let parent_paned = p.downcast_ref::<gtk4::Paned>().expect("checked above");
+                let is_start = parent_paned
+                    .start_child()
+                    .map_or(false, |c| c.eq(existing.upcast_ref::<gtk4::Widget>()));
+                if is_start {
+                    parent_paned.set_start_child(None::<&gtk4::Widget>);
+                    parent_paned.set_start_child(Some(new_paned.upcast_ref::<gtk4::Widget>()));
+                } else {
+                    parent_paned.set_end_child(None::<&gtk4::Widget>);
+                    parent_paned.set_end_child(Some(new_paned.upcast_ref::<gtk4::Widget>()));
+                }
+            }
+            _ => {
+                // Parent is SessionWidget itself (single pane → first split).
+                existing.unparent();
+                new_paned.set_parent(self.upcast_ref::<gtk4::Widget>());
+            }
+        }
+
+        // 7. Set children of the new Paned.
+        new_paned.set_start_child(Some(existing.upcast_ref::<gtk4::Widget>()));
+        new_paned.set_end_child(Some(new_terminal.upcast_ref::<gtk4::Widget>()));
+
+        // 8. Set position to 50% after first allocation.
+        //    Use an idle callback so GTK has allocated sizes first.
+        let weak_paned = new_paned.downgrade();
+        glib::idle_add_local_once(move || {
+            let Some(paned) = weak_paned.upgrade() else {
+                return;
+            };
+            let size = if paned.orientation() == gtk4::Orientation::Horizontal {
+                paned.width()
+            } else {
+                paned.height()
+            };
+            if size > 0 {
+                paned.set_position(size / 2);
+            }
+        });
+
+        // 9. Focus the new terminal.
+        new_terminal.grab_focus();
+        self.update_focus_css();
+
+        log::info!(
+            "split pane {focused_id} {:?} → new pane {new_id}",
+            direction
+        );
     }
 
     /// Closes the pane with the given ID.
