@@ -137,6 +137,53 @@ mod imp {
             });
             session_group.add_action(&action_focus_prev);
 
+            // Resize actions
+            let w = widget.downgrade();
+            let action_resize_up = gio::SimpleAction::new("resize-terminal-up", None);
+            action_resize_up.connect_activate(move |_, _| {
+                if let Some(s) = w.upgrade() {
+                    s.resize_direction(Direction::Up);
+                }
+            });
+            session_group.add_action(&action_resize_up);
+
+            let w = widget.downgrade();
+            let action_resize_down = gio::SimpleAction::new("resize-terminal-down", None);
+            action_resize_down.connect_activate(move |_, _| {
+                if let Some(s) = w.upgrade() {
+                    s.resize_direction(Direction::Down);
+                }
+            });
+            session_group.add_action(&action_resize_down);
+
+            let w = widget.downgrade();
+            let action_resize_left = gio::SimpleAction::new("resize-terminal-left", None);
+            action_resize_left.connect_activate(move |_, _| {
+                if let Some(s) = w.upgrade() {
+                    s.resize_direction(Direction::Left);
+                }
+            });
+            session_group.add_action(&action_resize_left);
+
+            let w = widget.downgrade();
+            let action_resize_right = gio::SimpleAction::new("resize-terminal-right", None);
+            action_resize_right.connect_activate(move |_, _| {
+                if let Some(s) = w.upgrade() {
+                    s.resize_direction(Direction::Right);
+                }
+            });
+            session_group.add_action(&action_resize_right);
+
+            // Auto-split action
+            let w = widget.downgrade();
+            let action_add_auto = gio::SimpleAction::new("add-auto", None);
+            action_add_auto.connect_activate(move |_, _| {
+                if let Some(s) = w.upgrade() {
+                    s.split_auto();
+                }
+            });
+            session_group.add_action(&action_add_auto);
+
             widget.insert_action_group("session", Some(&session_group));
 
             // --- Terminal action group ---
@@ -173,6 +220,9 @@ use gtk4::prelude::*;
 use tililix_core::{Direction, PaneId, SplitDirection};
 
 use crate::terminal_widget::TerminalWidget;
+
+/// Ratio adjustment per resize keypress.
+const RESIZE_STEP: f64 = 0.05;
 
 glib::wrapper! {
     /// A widget managing a tree of terminal panes with split/close/focus operations.
@@ -486,6 +536,68 @@ impl SessionWidget {
             self.update_focus_css();
             log::debug!("focus-prev from {focused} to {target_id}");
         }
+    }
+
+    /// Resizes the focused pane in the given direction by one step.
+    pub fn resize_direction(&self, dir: Direction) {
+        let imp = self.imp();
+        let focused = imp.model.borrow().focused();
+
+        if !imp.model.borrow_mut().resize_toward(focused, dir, RESIZE_STEP) {
+            return;
+        }
+
+        // Find the GtkPaned to update: walk up from the focused terminal
+        let orientation = match dir {
+            Direction::Left | Direction::Right => gtk4::Orientation::Horizontal,
+            Direction::Up | Direction::Down => gtk4::Orientation::Vertical,
+        };
+
+        if let Some(terminal) = imp.terminals.borrow().get(&focused) {
+            let mut widget: Option<gtk4::Widget> = terminal.parent();
+            while let Some(w) = widget {
+                if let Some(paned) = w.downcast_ref::<gtk4::Paned>() {
+                    if paned.orientation() == orientation {
+                        let size = if orientation == gtk4::Orientation::Horizontal {
+                            paned.width()
+                        } else {
+                            paned.height()
+                        };
+                        if size > 0 {
+                            let current_ratio = paned.position() as f64 / size as f64;
+                            let new_ratio = match dir {
+                                Direction::Right | Direction::Down => current_ratio + RESIZE_STEP,
+                                Direction::Left | Direction::Up => current_ratio - RESIZE_STEP,
+                            };
+                            paned.set_position((size as f64 * new_ratio.clamp(0.1, 0.9)) as i32);
+                        }
+                        break;
+                    }
+                }
+                widget = w.parent();
+            }
+        }
+    }
+
+    /// Splits the focused pane using an aspect-ratio heuristic.
+    ///
+    /// Wider-than-tall panes split horizontally, taller-than-wide split
+    /// vertically. Square panes split horizontally.
+    pub fn split_auto(&self) {
+        let imp = self.imp();
+        let focused = imp.model.borrow().focused();
+        let terminals = imp.terminals.borrow();
+        let direction = if let Some(terminal) = terminals.get(&focused) {
+            if terminal.width() >= terminal.height() {
+                SplitDirection::Horizontal
+            } else {
+                SplitDirection::Vertical
+            }
+        } else {
+            SplitDirection::Horizontal
+        };
+        drop(terminals);
+        self.split_focused(direction);
     }
 
     /// Creates a new [`TerminalWidget`], connects its shell-exited signal

@@ -61,6 +61,11 @@ mod imp {
             app.set_accels_for_action("session.focus-right", &["<Alt>Right"]);
             app.set_accels_for_action("session.focus-next", &["<Ctrl>Tab"]);
             app.set_accels_for_action("session.focus-prev", &["<Ctrl><Shift>Tab"]);
+            app.set_accels_for_action("session.resize-terminal-up", &["<Shift><Alt>Up"]);
+            app.set_accels_for_action("session.resize-terminal-down", &["<Shift><Alt>Down"]);
+            app.set_accels_for_action("session.resize-terminal-left", &["<Shift><Alt>Left"]);
+            app.set_accels_for_action("session.resize-terminal-right", &["<Shift><Alt>Right"]);
+            app.set_accels_for_action("session.add-auto", &["<Ctrl><Alt>a"]);
         }
 
         fn activate(&self) {
