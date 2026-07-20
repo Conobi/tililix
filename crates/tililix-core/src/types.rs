@@ -24,3 +24,16 @@ impl SplitDirection {
         }
     }
 }
+
+/// Direction for spatial pane navigation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    /// Navigate upward.
+    Up,
+    /// Navigate downward.
+    Down,
+    /// Navigate left.
+    Left,
+    /// Navigate right.
+    Right,
+}

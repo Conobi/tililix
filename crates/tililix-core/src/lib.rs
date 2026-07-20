@@ -8,4 +8,4 @@ pub mod session_model;
 pub mod types;
 
 pub use session_model::{PaneNode, PanedModel};
-pub use types::{PaneId, SplitDirection};
+pub use types::{Direction, PaneId, SplitDirection};

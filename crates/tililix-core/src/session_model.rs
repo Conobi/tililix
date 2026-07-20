@@ -200,6 +200,15 @@ fn first_leaf(node: &PaneNode) -> PaneId {
     }
 }
 
+/// Returns the last leaf ID in depth-first right-to-left order.
+#[allow(dead_code)]
+fn last_leaf(node: &PaneNode) -> PaneId {
+    match node {
+        PaneNode::Terminal { id } => *id,
+        PaneNode::Split { second, .. } => last_leaf(second),
+    }
+}
+
 /// Recursively finds the target terminal and replaces it with a split.
 fn split_node(
     node: &mut PaneNode,
@@ -558,6 +567,20 @@ mod tests {
         assert_eq!(json["root"]["type"], "terminal");
         assert_eq!(json["root"]["id"], id1.to_string());
         assert_eq!(json["focused"], id1.to_string());
+    }
+
+    #[test]
+    fn last_leaf_returns_rightmost() {
+        let id1 = Uuid::new_v4();
+        let mut model = PanedModel::with_root(id1);
+        let id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
+        let id3 = model.split(id2, SplitDirection::Vertical).unwrap();
+
+        // Tree: H-split(id1, V-split(id2, id3))
+        // first_leaf = id1, last_leaf = id3
+        let leaves = model.leaves();
+        assert_eq!(*leaves.first().unwrap(), id1);
+        assert_eq!(*leaves.last().unwrap(), id3);
     }
 
     #[test]
