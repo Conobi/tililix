@@ -267,13 +267,11 @@ impl SessionWidget {
         new_paned.set_start_child(Some(existing.upcast_ref::<gtk4::Widget>()));
         new_paned.set_end_child(Some(new_terminal.upcast_ref::<gtk4::Widget>()));
 
-        // 8. Set position to 50% after first allocation.
-        //    Use an idle callback so GTK has allocated sizes first.
+        // 8. Set position to 50% after first non-zero allocation.
+        //    We try once after the widget is mapped (visible → allocated),
+        //    then retry on idle if the allocation wasn't ready yet.
         let weak_paned = new_paned.downgrade();
-        glib::idle_add_local_once(move || {
-            let Some(paned) = weak_paned.upgrade() else {
-                return;
-            };
+        new_paned.connect_map(move |paned| {
             let size = if paned.orientation() == gtk4::Orientation::Horizontal {
                 paned.width()
             } else {
@@ -281,6 +279,19 @@ impl SessionWidget {
             };
             if size > 0 {
                 paned.set_position(size / 2);
+            } else {
+                let w = weak_paned.clone();
+                glib::idle_add_local_once(move || {
+                    let Some(p) = w.upgrade() else { return };
+                    let s = if p.orientation() == gtk4::Orientation::Horizontal {
+                        p.width()
+                    } else {
+                        p.height()
+                    };
+                    if s > 0 {
+                        p.set_position(s / 2);
+                    }
+                });
             }
         });
 
@@ -520,8 +531,17 @@ impl SessionWidget {
     /// has the visual outline.
     fn update_focus_css(&self) {
         let imp = self.imp();
-        let focused_id = imp.model.borrow().focused();
+        let model = imp.model.borrow();
+        let focused_id = model.focused();
         let terminals = imp.terminals.borrow();
+
+        if model.pane_count() < 2 {
+            for terminal in terminals.values() {
+                terminal.remove_css_class("focused-pane");
+            }
+            return;
+        }
+
         for (&id, terminal) in terminals.iter() {
             if id == focused_id {
                 terminal.add_css_class("focused-pane");
