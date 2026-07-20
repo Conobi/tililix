@@ -6,6 +6,7 @@
 mod application;
 pub mod input;
 pub mod renderer;
+mod session;
 mod terminal_widget;
 pub mod url_detector;
 mod window;
