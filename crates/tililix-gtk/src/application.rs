@@ -26,6 +26,10 @@ mod imp {
         fn startup(&self) {
             self.parent_startup();
 
+            // Force dark color scheme — terminal emulators are dark by default.
+            libadwaita::StyleManager::default()
+                .set_color_scheme(libadwaita::ColorScheme::ForceDark);
+
             let display = gdk4::Display::default().expect("display should exist");
 
             // Set CSS so the window background matches the terminal's

@@ -769,6 +769,88 @@ mod imp {
                     terminal.raw_handle()
                 };
 
+                // Reserve modifier combos for application shortcuts.
+                // These are never sent to the terminal — they propagate to
+                // the GTK action system for split, resize, focus navigation,
+                // and session management.
+                let ctrl = state.contains(gdk4::ModifierType::CONTROL_MASK);
+                let alt = state.contains(gdk4::ModifierType::ALT_MASK);
+                let shift = state.contains(gdk4::ModifierType::SHIFT_MASK);
+
+                // Ctrl+Alt+key: split (R/D/A)
+                // Shift+Alt+key: resize (Arrow keys)
+                // Ctrl+Shift+key: close/copy/paste — handled above for C/V,
+                //   remaining ones (T, Q, W, Tab, PageUp/Down) propagate
+                if alt && (ctrl || shift) {
+                    return glib::Propagation::Proceed;
+                }
+
+                // Alt+Arrow: directional focus navigation
+                if alt && !ctrl && !shift {
+                    let is_arrow = matches!(
+                        keyval,
+                        gdk4::Key::Up | gdk4::Key::Down | gdk4::Key::Left | gdk4::Key::Right
+                    );
+                    if is_arrow {
+                        return glib::Propagation::Proceed;
+                    }
+                }
+
+                // F12: overview toggle
+                if keyval == gdk4::Key::F12 {
+                    return glib::Propagation::Proceed;
+                }
+
+                // Ctrl+Shift (without Alt): session/terminal shortcuts
+                if ctrl_shift {
+                    let is_shortcut = matches!(
+                        keyval,
+                        gdk4::Key::T | gdk4::Key::t
+                            | gdk4::Key::Q | gdk4::Key::q
+                            | gdk4::Key::W | gdk4::Key::w
+                            | gdk4::Key::Tab
+                            | gdk4::Key::ISO_Left_Tab
+                    );
+                    if is_shortcut {
+                        return glib::Propagation::Proceed;
+                    }
+                }
+
+                // Ctrl+Tab / Ctrl+PageUp/Down: session switching (AdwTabView)
+                if ctrl && !shift && !alt {
+                    let is_tab_shortcut = matches!(
+                        keyval,
+                        gdk4::Key::Tab
+                            | gdk4::Key::ISO_Left_Tab
+                            | gdk4::Key::Page_Up
+                            | gdk4::Key::Page_Down
+                            | gdk4::Key::Home
+                            | gdk4::Key::End
+                    );
+                    if is_tab_shortcut {
+                        return glib::Propagation::Proceed;
+                    }
+                }
+
+                // Alt+1-9: session switching (AdwTabView built-in)
+                if alt && !ctrl && !shift {
+                    let is_digit = matches!(
+                        keyval,
+                        gdk4::Key::_1
+                            | gdk4::Key::_2
+                            | gdk4::Key::_3
+                            | gdk4::Key::_4
+                            | gdk4::Key::_5
+                            | gdk4::Key::_6
+                            | gdk4::Key::_7
+                            | gdk4::Key::_8
+                            | gdk4::Key::_9
+                    );
+                    if is_digit {
+                        return glib::Propagation::Proceed;
+                    }
+                }
+
                 // Encode via the GhosttyInput pipeline.
                 let bytes = {
                     let mut input_ref = imp.input.borrow_mut();
