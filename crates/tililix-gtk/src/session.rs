@@ -1042,18 +1042,25 @@ impl SessionWidget {
                 terminal.disconnect(handler_id);
             }
         }
-        // Remove EventControllerFocus from the terminal.
+        // Remove EventControllerFocus and DropTarget from the terminal.
+        // Both must be stripped before reinsertion into another session,
+        // otherwise stale handlers would fire on the wrong session.
         let controllers = terminal.observe_controllers();
+        let mut to_remove = Vec::new();
         for i in 0..controllers.n_items() {
             if let Some(ctrl) = controllers.item(i) {
-                if ctrl.downcast_ref::<gtk4::EventControllerFocus>().is_some() {
-                    let ctrl = ctrl
-                        .downcast::<gtk4::EventController>()
-                        .expect("downcast to EventController");
-                    terminal.remove_controller(&ctrl);
-                    break;
+                if ctrl.downcast_ref::<gtk4::EventControllerFocus>().is_some()
+                    || ctrl.downcast_ref::<gtk4::DropTarget>().is_some()
+                {
+                    to_remove.push(
+                        ctrl.downcast::<gtk4::EventController>()
+                            .expect("downcast to EventController"),
+                    );
                 }
             }
+        }
+        for ctrl in to_remove {
+            terminal.remove_controller(&ctrl);
         }
 
         // Unparent terminal from its wrapper.
@@ -1066,7 +1073,10 @@ impl SessionWidget {
             wrapper.unparent();
         } else {
             // Multi-pane: close in model and promote sibling in widget tree.
-            imp.model.borrow_mut().close(pane_id);
+            if imp.model.borrow_mut().close(pane_id).is_none() {
+                log::warn!("detach_pane: model.close({pane_id}) returned None — model/registry desync");
+                return Some(terminal);
+            }
 
             // Widget-tree cleanup: same pattern as close_pane steps 4-8.
             if let Some(parent) = wrapper.parent() {
