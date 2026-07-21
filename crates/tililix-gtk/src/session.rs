@@ -1024,8 +1024,9 @@ impl SessionWidget {
                 Self::set_revealer_state(wrapper, false);
                 Self::set_header_focused(wrapper, false);
             }
+            // All panes reserve header space so focus switches never resize.
             if let Some(terminal) = terminals.get(&id) {
-                terminal.set_margin_top(if is_focused { HEADER_HEIGHT } else { 0 });
+                terminal.set_margin_top(HEADER_HEIGHT);
             }
         }
     }
