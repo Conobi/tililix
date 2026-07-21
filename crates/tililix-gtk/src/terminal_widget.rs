@@ -414,6 +414,7 @@ mod imp {
                     selection,
                     hovered_url,
                     viewport_top,
+                    bg_dim: if focused { 0.0 } else { 0.15 },
                 };
 
                 let raw_handle = terminal.raw_handle();

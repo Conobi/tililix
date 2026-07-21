@@ -86,6 +86,9 @@ pub struct RenderParams {
     pub hovered_url: Option<(usize, usize, usize)>,
     /// Absolute scrollback row at the top of the visible viewport.
     pub viewport_top: u64,
+    /// Background dimming factor for unfocused panes (0.0 = no dim, 1.0 = black).
+    /// Only affects background colors, not foreground text.
+    pub bg_dim: f64,
 }
 
 /// Cached rendering state reused across frames.
@@ -189,8 +192,9 @@ impl TerminalRenderer {
         placement_iter: Option<&PlacementIterator>,
     ) {
         // Fill entire area with default background.
+        let dim = 1.0 - params.bg_dim;
         let (bg_r, bg_g, bg_b) = DEFAULT_BG;
-        ctx.set_source_rgb(bg_r, bg_g, bg_b);
+        ctx.set_source_rgb(bg_r * dim, bg_g * dim, bg_b * dim);
         ctx.rectangle(0.0, 0.0, params.width, params.height);
         if let Err(e) = ctx.fill() {
             log::warn!("background fill failed: {e}");
@@ -209,7 +213,7 @@ impl TerminalRenderer {
             let cells = screen.row(row);
 
             // Pass 1: backgrounds (run-length merged).
-            self.render_row_backgrounds(ctx, cells, y, cw, ch, params.width);
+            self.render_row_backgrounds(ctx, cells, y, cw, ch, params.width, dim);
 
             // Pass 2: foreground text + decorations.
             self.render_row_text(ctx, &layout, cells, y, cw, ch, params.width);
@@ -250,6 +254,7 @@ impl TerminalRenderer {
         cw: f64,
         ch: f64,
         max_width: f64,
+        dim: f64,
     ) {
         let mut col = 0;
         while col < cells.len() {
@@ -276,7 +281,7 @@ impl TerminalRenderer {
                 }
 
                 let run_len = col - run_start;
-                ctx.set_source_rgb(cr, cg, cb);
+                ctx.set_source_rgb(cr * dim, cg * dim, cb * dim);
                 ctx.rectangle(run_start as f64 * cw, y, run_len as f64 * cw, ch);
                 if let Err(e) = ctx.fill() {
                     log::warn!("bg fill failed: {e}");

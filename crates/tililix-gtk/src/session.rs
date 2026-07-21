@@ -1027,8 +1027,6 @@ impl SessionWidget {
             if let Some(terminal) = terminals.get(&id) {
                 // All panes reserve header space so focus switches never resize.
                 terminal.set_margin_top(HEADER_HEIGHT);
-                // Dim unfocused panes for visual distinction.
-                terminal.set_opacity(if is_focused { 1.0 } else { 0.6 });
             }
         }
     }
