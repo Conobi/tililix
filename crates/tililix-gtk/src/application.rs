@@ -40,16 +40,22 @@ mod imp {
             log::info!("color scheme: dark={dark} (luminance={:.4})",
                 crate::renderer::relative_luminance(bg_r, bg_g, bg_b));
 
-            // Set CSS so the terminal content area matches the terminal's
-            // background color, eliminating visible padding gaps.
-            // Target the tabview content only — NOT the window or header bar,
-            // so Adwaita's native header styling (proper text contrast) is preserved.
+            // Style the window and header bar to match the terminal's
+            // background color, with proper foreground contrast derived
+            // from WCAG luminance.
             let css = gtk4::CssProvider::new();
-            let bg_css = format!(
-                "tabview {{ background-color: rgb({},{},{}); }}",
+            let bg = format!(
+                "rgb({},{},{})",
                 (bg_r * 255.0) as u8,
                 (bg_g * 255.0) as u8,
                 (bg_b * 255.0) as u8,
+            );
+            let fg = if dark { "white" } else { "black" };
+            let bg_css = format!(
+                "window {{ background-color: {bg}; }} \
+                 headerbar {{ background-color: {bg}; color: {fg}; }} \
+                 headerbar button {{ color: {fg}; }} \
+                 headerbar .title {{ color: {fg}; }}",
             );
             css.load_from_string(&bg_css);
             gtk4::style_context_add_provider_for_display(
