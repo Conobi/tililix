@@ -1,6 +1,6 @@
 //! Binary tree model for tiling terminal session layouts.
 
-use crate::types::{Direction, PaneId, SplitDirection};
+use crate::types::{Direction, DragQuadrant, PaneId, SplitDirection};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -174,6 +174,39 @@ impl PanedModel {
             None
         }
     }
+
+    /// Moves a pane from one position to another in the tree.
+    ///
+    /// Detaches source from its current position (promoting its sibling),
+    /// then inserts source adjacent to target in the direction specified
+    /// by the quadrant. Focus follows the moved pane.
+    ///
+    /// Returns false if source == target, either ID is missing, or
+    /// the model has fewer than 2 panes.
+    pub fn move_pane(&mut self, source: PaneId, target: PaneId, quadrant: DragQuadrant) -> bool {
+        if source == target {
+            return false;
+        }
+        if self.find(source).is_none() || self.find(target).is_none() {
+            return false;
+        }
+        if self.pane_count() < 2 {
+            return false;
+        }
+
+        // Step 1: Detach source (reuse close_node — promotes sibling).
+        close_node(&mut self.root, source);
+
+        // Step 2: Insert source next to target.
+        let direction = quadrant.split_direction();
+        let source_first = quadrant.is_first();
+        insert_at_node(&mut self.root, target, direction, source, source_first);
+
+        // Step 3: Focus follows the moved pane.
+        self.focused = source;
+
+        true
+    }
 }
 
 impl Default for PanedModel {
@@ -334,6 +367,42 @@ fn close_node(node: &mut PaneNode, target: PaneId) -> Option<PaneId> {
     }
 }
 
+/// Finds the target terminal and wraps it in a split with the inserted pane.
+///
+/// If `insert_first` is true, the inserted pane becomes the first child
+/// and the target becomes the second child. Otherwise, reversed.
+fn insert_at_node(
+    node: &mut PaneNode,
+    target: PaneId,
+    direction: SplitDirection,
+    insert_id: PaneId,
+    insert_first: bool,
+) -> bool {
+    match node {
+        PaneNode::Terminal { id } if *id == target => {
+            let target_node = std::mem::replace(node, PaneNode::Terminal { id: Uuid::nil() });
+            let insert_node = PaneNode::Terminal { id: insert_id };
+            let (first, second) = if insert_first {
+                (insert_node, target_node)
+            } else {
+                (target_node, insert_node)
+            };
+            *node = PaneNode::Split {
+                direction,
+                ratio: 0.5,
+                first: Box::new(first),
+                second: Box::new(second),
+            };
+            true
+        }
+        PaneNode::Split { first, second, .. } => {
+            insert_at_node(first, target, direction, insert_id, insert_first)
+                || insert_at_node(second, target, direction, insert_id, insert_first)
+        }
+        _ => false,
+    }
+}
+
 /// Recursively finds the spatial neighbor of a pane in the given direction.
 fn neighbor_in(node: &PaneNode, target: PaneId, dir: Direction) -> Option<PaneId> {
     match node {
@@ -384,12 +453,7 @@ fn neighbor_in(node: &PaneNode, target: PaneId, dir: Direction) -> Option<PaneId
 
 /// Recursively finds the deepest ancestor split matching the resize direction
 /// and adjusts its ratio.
-fn resize_toward_in(
-    node: &mut PaneNode,
-    target: PaneId,
-    dir: Direction,
-    delta: f64,
-) -> bool {
+fn resize_toward_in(node: &mut PaneNode, target: PaneId, dir: Direction, delta: f64) -> bool {
     match node {
         PaneNode::Terminal { .. } => false,
         PaneNode::Split {
@@ -921,5 +985,154 @@ mod tests {
         let id1 = Uuid::new_v4();
         let mut model = PanedModel::with_root(id1);
         assert!(!model.resize_toward(id1, Direction::Right, 0.05));
+    }
+
+    #[test]
+    fn move_pane_basic_right() {
+        let a = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+        let b = model.split(a, SplitDirection::Horizontal).unwrap();
+
+        assert!(model.move_pane(a, b, DragQuadrant::Right));
+        assert_eq!(model.pane_count(), 2);
+        assert_eq!(model.focused(), a);
+        match model.root() {
+            PaneNode::Split {
+                direction,
+                first,
+                second,
+                ..
+            } => {
+                assert_eq!(*direction, SplitDirection::Horizontal);
+                assert!(matches!(first.as_ref(), PaneNode::Terminal { id } if *id == b));
+                assert!(matches!(second.as_ref(), PaneNode::Terminal { id } if *id == a));
+            }
+            _ => panic!("expected split"),
+        }
+    }
+
+    #[test]
+    fn move_pane_basic_left() {
+        let a = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+        let b = model.split(a, SplitDirection::Horizontal).unwrap();
+
+        assert!(model.move_pane(b, a, DragQuadrant::Left));
+        assert_eq!(model.pane_count(), 2);
+        assert_eq!(model.focused(), b);
+        match model.root() {
+            PaneNode::Split {
+                direction,
+                first,
+                second,
+                ..
+            } => {
+                assert_eq!(*direction, SplitDirection::Horizontal);
+                assert!(matches!(first.as_ref(), PaneNode::Terminal { id } if *id == b));
+                assert!(matches!(second.as_ref(), PaneNode::Terminal { id } if *id == a));
+            }
+            _ => panic!("expected split"),
+        }
+    }
+
+    #[test]
+    fn move_pane_changes_direction() {
+        let a = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+        let b = model.split(a, SplitDirection::Horizontal).unwrap();
+
+        assert!(model.move_pane(a, b, DragQuadrant::Bottom));
+        match model.root() {
+            PaneNode::Split {
+                direction,
+                first,
+                second,
+                ..
+            } => {
+                assert_eq!(*direction, SplitDirection::Vertical);
+                assert!(matches!(first.as_ref(), PaneNode::Terminal { id } if *id == b));
+                assert!(matches!(second.as_ref(), PaneNode::Terminal { id } if *id == a));
+            }
+            _ => panic!("expected split"),
+        }
+    }
+
+    #[test]
+    fn move_pane_self_returns_false() {
+        let a = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+        let _b = model.split(a, SplitDirection::Horizontal).unwrap();
+
+        let before = model.clone();
+        assert!(!model.move_pane(a, a, DragQuadrant::Right));
+        assert_eq!(model, before);
+    }
+
+    #[test]
+    fn move_pane_single_pane_returns_false() {
+        let a = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+        let fake = Uuid::new_v4();
+        assert!(!model.move_pane(a, fake, DragQuadrant::Right));
+    }
+
+    #[test]
+    fn move_pane_nonexistent_returns_false() {
+        let a = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+        let _b = model.split(a, SplitDirection::Horizontal).unwrap();
+        let fake = Uuid::new_v4();
+
+        assert!(!model.move_pane(fake, a, DragQuadrant::Right));
+        assert!(!model.move_pane(a, fake, DragQuadrant::Right));
+    }
+
+    #[test]
+    fn move_pane_complex_tree() {
+        let a = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+        let b = model.split(a, SplitDirection::Horizontal).unwrap();
+        let _c = model.split(b, SplitDirection::Vertical).unwrap();
+
+        let leaves_before: std::collections::HashSet<_> = model.leaves().into_iter().collect();
+
+        assert!(model.move_pane(b, a, DragQuadrant::Left));
+
+        let leaves_after: std::collections::HashSet<_> = model.leaves().into_iter().collect();
+        assert_eq!(leaves_before, leaves_after);
+        assert_eq!(model.pane_count(), 3);
+        assert_eq!(model.focused(), b);
+    }
+
+    #[test]
+    fn move_pane_leaf_preservation_all_quadrants() {
+        for quadrant in [
+            DragQuadrant::Left,
+            DragQuadrant::Right,
+            DragQuadrant::Top,
+            DragQuadrant::Bottom,
+        ] {
+            let a = Uuid::new_v4();
+            let mut model = PanedModel::with_root(a);
+            let b = model.split(a, SplitDirection::Horizontal).unwrap();
+            let c = model.split(b, SplitDirection::Vertical).unwrap();
+            let d = model.split(a, SplitDirection::Vertical).unwrap();
+
+            let leaves_before: std::collections::HashSet<_> = model.leaves().into_iter().collect();
+
+            assert!(model.move_pane(d, c, quadrant));
+
+            let leaves_after: std::collections::HashSet<_> = model.leaves().into_iter().collect();
+            assert_eq!(
+                leaves_before, leaves_after,
+                "leaf preservation failed for {quadrant:?}"
+            );
+            assert_eq!(model.pane_count(), 4);
+            assert_eq!(
+                model.focused(),
+                d,
+                "focus should follow source for {quadrant:?}"
+            );
+        }
     }
 }
