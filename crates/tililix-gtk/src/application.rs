@@ -80,8 +80,28 @@ mod imp {
                 ((bg_g * 255.0) as u8).saturating_add(20),
                 ((bg_b * 255.0) as u8).saturating_add(20),
             );
+            let separator_color = if dark {
+                format!(
+                    "rgb({},{},{})",
+                    ((bg_r * 255.0) as u8).saturating_add(30),
+                    ((bg_g * 255.0) as u8).saturating_add(30),
+                    ((bg_b * 255.0) as u8).saturating_add(30),
+                )
+            } else {
+                format!(
+                    "rgb({},{},{})",
+                    ((bg_r * 255.0) as u8).saturating_sub(40),
+                    ((bg_g * 255.0) as u8).saturating_sub(40),
+                    ((bg_b * 255.0) as u8).saturating_sub(40),
+                )
+            };
             pane_css.load_from_string(&format!(
-                ".pane-header {{ \
+                "paned > separator {{ \
+                     background-color: {separator_color}; \
+                     min-width: 2px; \
+                     min-height: 2px; \
+                 }} \
+                 .pane-header {{ \
                      background-color: {header_bg}; \
                      color: {fg}; \
                      padding: 4px 8px; \
