@@ -249,6 +249,53 @@ const RESIZE_STEP: f64 = 0.05;
 /// Pane header height in pixels (min-height + padding from CSS).
 const HEADER_HEIGHT: i32 = 34;
 
+/// Finds the window and session that own a given pane ID.
+///
+/// Walks all windows in the GApplication, iterating each window's tab
+/// view pages to find the session containing the pane.
+#[allow(dead_code)] // Used by cross-window DnD controllers (upcoming task).
+pub(crate) fn find_pane_source(pane_id: PaneId) -> Option<(crate::window::Window, SessionWidget)> {
+    let app = gio::Application::default()?;
+    let gtk_app = app.downcast::<gtk4::Application>().ok()?;
+    for window in gtk_app.windows() {
+        let Some(window) = window.downcast_ref::<crate::window::Window>() else {
+            continue;
+        };
+        let tab_view = window.tab_view();
+        for i in 0..tab_view.n_pages() {
+            let page = tab_view.nth_page(i);
+            let child = page.child();
+            let Some(session) = child.downcast_ref::<SessionWidget>() else {
+                continue;
+            };
+            if session.has_pane(pane_id) {
+                return Some((window.clone(), session.clone()));
+            }
+        }
+    }
+    None
+}
+
+/// Cleans up a source session after a pane has been detached.
+///
+/// If the session is empty, closes its tab page (which may cascade
+/// to closing the window).
+#[allow(dead_code)] // Used by cross-window DnD controllers (upcoming task).
+pub(crate) fn cleanup_after_detach(session: &SessionWidget, window: &crate::window::Window) {
+    if session.pane_count() == 0 {
+        let tab_view = window.tab_view();
+        for i in 0..tab_view.n_pages() {
+            let page = tab_view.nth_page(i);
+            let child = page.child();
+            if child.eq(session.upcast_ref::<gtk4::Widget>()) {
+                log::info!("source session empty after detach, closing tab");
+                tab_view.close_page(&page);
+                return;
+            }
+        }
+    }
+}
+
 glib::wrapper! {
     /// A widget managing a tree of terminal panes with split/close/focus operations.
     ///
@@ -1001,13 +1048,13 @@ impl SessionWidget {
     }
 
     /// Returns true if this session contains the given pane ID.
-    #[allow(dead_code)] // Used by cross-session pane transfer (upcoming tasks).
+    #[allow(dead_code)] // Used by cross-window DnD controllers (upcoming task).
     pub(crate) fn has_pane(&self, pane_id: PaneId) -> bool {
         self.imp().model.borrow().find(pane_id).is_some()
     }
 
     /// Returns the number of terminal panes in this session.
-    #[allow(dead_code)] // Used by cross-session pane transfer (upcoming tasks).
+    #[allow(dead_code)] // Used by cross-window DnD controllers (upcoming task).
     pub(crate) fn pane_count(&self) -> usize {
         self.imp().model.borrow().pane_count()
     }
@@ -1019,7 +1066,7 @@ impl SessionWidget {
     /// re-connected to a different session. The overlay wrapper is destroyed.
     ///
     /// Returns `None` if the pane doesn't exist in this session.
-    #[allow(dead_code)] // Used by cross-session pane transfer (upcoming tasks).
+    #[allow(dead_code)] // Used by cross-window DnD controllers (upcoming task).
     pub(crate) fn detach_pane(&self, pane_id: PaneId) -> Option<TerminalWidget> {
         let imp = self.imp();
 
@@ -1133,6 +1180,179 @@ impl SessionWidget {
 
         log::info!("detached pane {pane_id} from session");
         Some(terminal)
+    }
+
+    /// Inserts an externally-owned terminal pane into this session.
+    ///
+    /// Creates a fresh wrapper via `create_pane_wrapper` to connect all
+    /// DnD controllers, header, and signals to this session.
+    #[allow(dead_code)] // Used by cross-window DnD controllers (upcoming task).
+    pub(crate) fn accept_pane(
+        &self,
+        pane_id: PaneId,
+        terminal: TerminalWidget,
+        target_id: PaneId,
+        quadrant: DragQuadrant,
+    ) {
+        let imp = self.imp();
+
+        // Un-maximize if needed.
+        if imp.maximized_pane.get().is_some() {
+            imp.maximized_pane.set(None);
+            self.restore_all_visible();
+        }
+
+        // 1. Update the model.
+        let direction = quadrant.split_direction();
+        let pane_first = quadrant.is_first();
+        if !imp
+            .model
+            .borrow_mut()
+            .insert_pane(pane_id, target_id, direction, pane_first)
+        {
+            log::warn!("accept_pane: model rejected insert({pane_id},{target_id})");
+            return;
+        }
+
+        // 2. Connect signals and register in maps.
+        let exit_id = self.connect_shell_exit(&terminal, pane_id);
+        self.connect_focus_sync(&terminal, pane_id);
+        imp.terminals
+            .borrow_mut()
+            .insert(pane_id, terminal.clone());
+        imp.signal_ids
+            .borrow_mut()
+            .insert(pane_id, vec![exit_id]);
+
+        // 3. Create a fresh wrapper (connects title-changed, DnD, header, etc.).
+        let new_wrapper = self.create_pane_wrapper(pane_id, &terminal);
+
+        // 4. Insert into widget tree next to target.
+        let target_wrapper = match self.wrapper_for(target_id) {
+            Some(w) => w,
+            None => {
+                log::warn!("accept_pane: target wrapper not found for {target_id}");
+                return;
+            }
+        };
+
+        let gtk_orientation = match direction {
+            SplitDirection::Horizontal => gtk4::Orientation::Horizontal,
+            SplitDirection::Vertical => gtk4::Orientation::Vertical,
+        };
+        let new_paned = gtk4::Paned::new(gtk_orientation);
+        new_paned.set_shrink_start_child(false);
+        new_paned.set_shrink_end_child(false);
+        new_paned.set_wide_handle(true);
+        new_paned.set_hexpand(true);
+        new_paned.set_vexpand(true);
+
+        let target_parent = target_wrapper.parent();
+        match target_parent {
+            Some(ref p) if p.downcast_ref::<gtk4::Paned>().is_some() => {
+                let tp = p.downcast_ref::<gtk4::Paned>().expect("checked");
+                let is_start = tp
+                    .start_child()
+                    .is_some_and(|c| c.eq(target_wrapper.upcast_ref::<gtk4::Widget>()));
+                if is_start {
+                    tp.set_start_child(None::<&gtk4::Widget>);
+                    tp.set_start_child(Some(new_paned.upcast_ref::<gtk4::Widget>()));
+                } else {
+                    tp.set_end_child(None::<&gtk4::Widget>);
+                    tp.set_end_child(Some(new_paned.upcast_ref::<gtk4::Widget>()));
+                }
+            }
+            _ => {
+                target_wrapper.unparent();
+                new_paned.set_parent(self.upcast_ref::<gtk4::Widget>());
+            }
+        }
+
+        if pane_first {
+            new_paned.set_start_child(Some(new_wrapper.upcast_ref::<gtk4::Widget>()));
+            new_paned.set_end_child(Some(target_wrapper.upcast_ref::<gtk4::Widget>()));
+        } else {
+            new_paned.set_start_child(Some(target_wrapper.upcast_ref::<gtk4::Widget>()));
+            new_paned.set_end_child(Some(new_wrapper.upcast_ref::<gtk4::Widget>()));
+        }
+
+        // 5. Set 50% position once allocated.
+        let weak_paned = new_paned.downgrade();
+        glib::idle_add_local(move || {
+            let Some(paned) = weak_paned.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let size = if paned.orientation() == gtk4::Orientation::Horizontal {
+                paned.width()
+            } else {
+                paned.height()
+            };
+            if size > 0 {
+                paned.set_position(size / 2);
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
+
+        // 6. Focus the inserted pane.
+        terminal.grab_focus();
+        self.update_focus_css();
+        self.update_header_visibility();
+
+        log::info!("accepted pane {pane_id} next to {target_id} ({quadrant:?})");
+    }
+
+    /// Replaces this session's contents with an externally-owned terminal.
+    ///
+    /// Used for detach-to-new-window: the session was freshly created with a
+    /// default pane, which is destroyed and replaced by the transferred one.
+    #[allow(dead_code)] // Used by cross-window DnD controllers (upcoming task).
+    pub(crate) fn accept_pane_as_root(&self, pane_id: PaneId, terminal: TerminalWidget) {
+        let imp = self.imp();
+
+        // 1. Destroy the initial pane (bypass close_pane to avoid tab-close cascade).
+        let initial_ids: Vec<PaneId> = imp.terminals.borrow().keys().copied().collect();
+        for id in &initial_ids {
+            // Disconnect signals from old terminal.
+            if let Some(handler_ids) = imp.signal_ids.borrow_mut().remove(id) {
+                if let Some(old_terminal) = imp.terminals.borrow().get(id) {
+                    for handler_id in handler_ids {
+                        old_terminal.disconnect(handler_id);
+                    }
+                }
+            }
+            // Unparent old wrapper.
+            if let Some(old_wrapper) = imp.wrappers.borrow_mut().remove(id) {
+                old_wrapper.set_child(None::<&gtk4::Widget>);
+                old_wrapper.unparent();
+            }
+        }
+        imp.terminals.borrow_mut().clear();
+
+        // 2. Replace model with new root.
+        *imp.model.borrow_mut() = tililix_core::PanedModel::with_root(pane_id);
+
+        // 3. Connect signals and register the transferred terminal.
+        let exit_id = self.connect_shell_exit(&terminal, pane_id);
+        self.connect_focus_sync(&terminal, pane_id);
+        imp.terminals
+            .borrow_mut()
+            .insert(pane_id, terminal.clone());
+        imp.signal_ids
+            .borrow_mut()
+            .insert(pane_id, vec![exit_id]);
+
+        // 4. Create fresh wrapper and set as root child.
+        let wrapper = self.create_pane_wrapper(pane_id, &terminal);
+        wrapper.set_parent(self.upcast_ref::<gtk4::Widget>());
+
+        // 5. Update CSS (single pane — headers hidden).
+        terminal.grab_focus();
+        self.update_focus_css();
+        self.update_header_visibility();
+
+        log::info!("accepted pane {pane_id} as session root");
     }
 
     /// Connects the `shell-exited` signal on a terminal to close its pane.
