@@ -37,8 +37,10 @@ mod imp {
             } else {
                 libadwaita::ColorScheme::ForceLight
             });
-            log::info!("color scheme: dark={dark} (luminance={:.4})",
-                crate::renderer::relative_luminance(bg_r, bg_g, bg_b));
+            log::info!(
+                "color scheme: dark={dark} (luminance={:.4})",
+                crate::renderer::relative_luminance(bg_r, bg_g, bg_b)
+            );
 
             // Style the window and header bar to match the terminal's
             // background color, with proper foreground contrast derived
@@ -67,7 +69,14 @@ mod imp {
             // Focused-pane outline CSS.
             let pane_css = gtk4::CssProvider::new();
             pane_css.load_from_string(
-                ".focused-pane { outline: 2px solid alpha(@accent_color, 0.7); outline-offset: -2px; }"
+                ".focused-pane { outline: 2px solid alpha(@accent_color, 0.7); outline-offset: -2px; } \
+                 .pane-header { \
+                     background-color: alpha(@window_bg_color, 0.6); \
+                     color: @window_fg_color; \
+                     padding: 2px 4px; \
+                     font-size: 0.85em; \
+                     min-height: 20px; \
+                 }"
             );
             gtk4::style_context_add_provider_for_display(
                 &display,

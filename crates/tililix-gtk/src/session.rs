@@ -26,10 +26,8 @@ mod imp {
         /// Registry mapping each pane ID to its GtkOverlay wrapper.
         pub(super) wrappers: RefCell<HashMap<PaneId, gtk4::Overlay>>,
         /// Counter for assigning pane numbers (used by DnD labels).
-        #[allow(dead_code)] // Used by upcoming DnD controller (Task 5).
         pub(super) next_pane_number: Cell<u32>,
         /// The pane ID currently being dragged, if any.
-        #[allow(dead_code)] // Used by upcoming DnD controller (Task 5).
         pub(super) dragging_pane: Cell<Option<PaneId>>,
     }
 
@@ -227,6 +225,8 @@ mod imp {
     impl WidgetImpl for SessionWidget {}
 }
 
+use std::rc::Rc;
+
 use glib::subclass::types::ObjectSubclassIsExt;
 use glib::Object;
 use gtk4::prelude::*;
@@ -364,6 +364,7 @@ impl SessionWidget {
         // 9. Focus the new terminal.
         new_terminal.grab_focus();
         self.update_focus_css();
+        self.update_header_visibility();
 
         log::info!(
             "split pane {focused_id} {:?} → new pane {new_id}",
@@ -502,6 +503,7 @@ impl SessionWidget {
             }
         }
         self.update_focus_css();
+        self.update_header_visibility();
 
         log::info!("closed pane {pane_id}, focus moved to {new_focused}");
     }
@@ -648,18 +650,98 @@ impl SessionWidget {
 
     /// Creates a GtkOverlay wrapper for a terminal pane.
     ///
-    /// The overlay contains the TerminalWidget as its main child.
+    /// The overlay contains the TerminalWidget as its main child and a
+    /// floating header (inside a [`gtk4::Revealer`]) that appears on hover
+    /// when 2+ panes exist. The header serves as a drag handle for pane
+    /// rearrangement.
+    ///
     /// The wrapper is stored in the pane_wrappers registry and is the widget
     /// that gets parented to Paned containers (not the terminal directly).
     fn create_pane_wrapper(&self, pane_id: PaneId, terminal: &TerminalWidget) -> gtk4::Overlay {
+        let imp = self.imp();
         let overlay = gtk4::Overlay::new();
         overlay.set_child(Some(terminal));
         overlay.set_hexpand(true);
         overlay.set_vexpand(true);
-        self.imp()
-            .wrappers
-            .borrow_mut()
-            .insert(pane_id, overlay.clone());
+
+        // -- Pane header (hover-reveal drag handle) --
+        let pane_number = imp.next_pane_number.get();
+        imp.next_pane_number.set(pane_number + 1);
+
+        let header_label = gtk4::Label::new(Some(&format!("Terminal {pane_number}")));
+        header_label.set_halign(gtk4::Align::Start);
+        header_label.set_margin_start(8);
+        header_label.set_margin_end(8);
+
+        let header_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        header_box.append(&header_label);
+        header_box.add_css_class("pane-header");
+        header_box.set_halign(gtk4::Align::Fill);
+
+        let revealer = gtk4::Revealer::new();
+        revealer.set_child(Some(&header_box));
+        revealer.set_transition_type(gtk4::RevealerTransitionType::Crossfade);
+        revealer.set_transition_duration(200);
+        revealer.set_reveal_child(false);
+        revealer.set_halign(gtk4::Align::Fill);
+        revealer.set_valign(gtk4::Align::Start);
+        revealer.set_can_target(false);
+
+        overlay.add_overlay(&revealer);
+
+        // -- Hover detection for header reveal --
+        let motion = gtk4::EventControllerMotion::new();
+        let revealer_weak = revealer.downgrade();
+        let model_ref = imp.model.clone();
+        let hide_timeout: Rc<std::cell::Cell<Option<glib::SourceId>>> =
+            Rc::new(std::cell::Cell::new(None));
+
+        // On motion: if cursor is in top 30px zone and 2+ panes, reveal header.
+        let ht = hide_timeout.clone();
+        let rw = revealer_weak.clone();
+        let mr = model_ref.clone();
+        motion.connect_motion(move |_ctrl, _x, y| {
+            let Some(revealer) = rw.upgrade() else {
+                return;
+            };
+            if mr.borrow().pane_count() < 2 {
+                revealer.set_reveal_child(false);
+                return;
+            }
+            if y < 30.0 || revealer.reveals_child() {
+                if let Some(id) = ht.take() {
+                    id.remove();
+                }
+                revealer.set_reveal_child(true);
+                revealer.set_can_target(true);
+            }
+        });
+
+        // On leave: start 300ms hide timer (unless dragging).
+        let ht = hide_timeout.clone();
+        let rw = revealer_weak.clone();
+        let dragging = imp.dragging_pane.clone();
+        motion.connect_leave(move |_ctrl| {
+            let Some(revealer) = rw.upgrade() else {
+                return;
+            };
+            if dragging.get().is_some() {
+                return;
+            }
+            let rw2 = revealer.downgrade();
+            let id =
+                glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+                    if let Some(r) = rw2.upgrade() {
+                        r.set_reveal_child(false);
+                        r.set_can_target(false);
+                    }
+                });
+            ht.set(Some(id));
+        });
+
+        overlay.add_controller(motion);
+
+        imp.wrappers.borrow_mut().insert(pane_id, overlay.clone());
         overlay
     }
 
@@ -714,6 +796,28 @@ impl SessionWidget {
                 terminal.add_css_class("focused-pane");
             } else {
                 terminal.remove_css_class("focused-pane");
+            }
+        }
+    }
+
+    /// Hides all pane headers when only one pane exists.
+    ///
+    /// Iterates over every overlay wrapper and dismisses any visible
+    /// [`gtk4::Revealer`] overlay, ensuring the floating header is only
+    /// shown when there are multiple panes to drag between.
+    fn update_header_visibility(&self) {
+        let imp = self.imp();
+        let count = imp.model.borrow().pane_count();
+        if count < 2 {
+            for wrapper in imp.wrappers.borrow().values() {
+                let mut child = wrapper.first_child();
+                while let Some(c) = child {
+                    if let Some(revealer) = c.downcast_ref::<gtk4::Revealer>() {
+                        revealer.set_reveal_child(false);
+                        revealer.set_can_target(false);
+                    }
+                    child = c.next_sibling();
+                }
             }
         }
     }
