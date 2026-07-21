@@ -277,14 +277,23 @@ pub(crate) fn find_pane_source(pane_id: PaneId) -> Option<(crate::window::Window
 
 /// Cleans up a source session after a pane has been detached.
 ///
-/// If the session is empty, closes its tab page (which may cascade
-/// to closing the window).
+/// If the session's terminal registry is empty (no live panes), closes its
+/// tab page (which cascades to closing the window if it was the last tab).
+/// Uses the registry rather than `pane_count()` because the model may still
+/// report a root node after single-pane detach.
 pub(crate) fn cleanup_after_detach(session: &SessionWidget, window: &crate::window::Window) {
-    if session.pane_count() == 0 {
+    if session.imp().terminals.borrow().is_empty() {
         let tab_view = window.tab_view();
-        let page = tab_view.page(session.upcast_ref::<gtk4::Widget>());
-        log::info!("source session empty after detach, closing tab");
-        tab_view.close_page(&page);
+        // Safe lookup: iterate pages to find the session's tab instead of
+        // tab_view.page() which panics if the widget isn't a child.
+        for i in 0..tab_view.n_pages() {
+            let page = tab_view.nth_page(i);
+            if page.child().eq(session.upcast_ref::<gtk4::Widget>()) {
+                log::info!("source session empty after detach, closing tab");
+                tab_view.close_page(&page);
+                return;
+            }
+        }
     }
 }
 
@@ -971,8 +980,7 @@ impl SessionWidget {
                         }
 
                         if let Some(src_window) = session
-                            .root()
-                            .map(|r| r.upcast::<gtk4::Widget>())
+                            .ancestor(crate::window::Window::static_type())
                             .and_then(|w| w.downcast::<crate::window::Window>().ok())
                         {
                             cleanup_after_detach(&session, &src_window);
@@ -1243,6 +1251,15 @@ impl SessionWidget {
     ) {
         let imp = self.imp();
 
+        // Validate target wrapper exists before mutating any state.
+        let target_wrapper = match self.wrapper_for(target_id) {
+            Some(w) => w,
+            None => {
+                log::warn!("accept_pane: target wrapper not found for {target_id}");
+                return;
+            }
+        };
+
         // Un-maximize if needed.
         if imp.maximized_pane.get().is_some() {
             imp.maximized_pane.set(None);
@@ -1275,13 +1292,6 @@ impl SessionWidget {
         let new_wrapper = self.create_pane_wrapper(pane_id, &terminal);
 
         // 4. Insert into widget tree next to target.
-        let target_wrapper = match self.wrapper_for(target_id) {
-            Some(w) => w,
-            None => {
-                log::warn!("accept_pane: target wrapper not found for {target_id}");
-                return;
-            }
-        };
 
         let gtk_orientation = match direction {
             SplitDirection::Horizontal => gtk4::Orientation::Horizontal,
