@@ -253,7 +253,6 @@ const HEADER_HEIGHT: i32 = 34;
 ///
 /// Walks all windows in the GApplication, iterating each window's tab
 /// view pages to find the session containing the pane.
-#[allow(dead_code)] // Used by cross-window DnD controllers (upcoming task).
 pub(crate) fn find_pane_source(pane_id: PaneId) -> Option<(crate::window::Window, SessionWidget)> {
     let app = gio::Application::default()?;
     let gtk_app = app.downcast::<gtk4::Application>().ok()?;
@@ -280,7 +279,6 @@ pub(crate) fn find_pane_source(pane_id: PaneId) -> Option<(crate::window::Window
 ///
 /// If the session is empty, closes its tab page (which may cascade
 /// to closing the window).
-#[allow(dead_code)] // Used by cross-window DnD controllers (upcoming task).
 pub(crate) fn cleanup_after_detach(session: &SessionWidget, window: &crate::window::Window) {
     if session.pane_count() == 0 {
         let tab_view = window.tab_view();
@@ -917,7 +915,6 @@ impl SessionWidget {
 
         let pane_id_str = pane_id.to_string();
         drag_source.connect_prepare(move |_src, _x, _y| {
-            eprintln!("[DnD] DragSource prepare: pane_id={pane_id_str}");
             Some(gdk4::ContentProvider::for_value(&pane_id_str.to_value()))
         });
 
@@ -937,6 +934,53 @@ impl SessionWidget {
         drag_source.connect_drag_end(move |_src, _drag, _delete| {
             if let Some(session) = weak_session.upgrade() {
                 session.imp().dragging_pane.set(None);
+            }
+        });
+
+        let weak_session = self.downgrade();
+        drag_source.connect_drag_cancel(move |_src, _drag, reason| {
+            match reason {
+                gdk4::DragCancelReason::NoTarget => {
+                    let weak = weak_session.clone();
+                    glib::idle_add_local_once(move || {
+                        let Some(session) = weak.upgrade() else {
+                            return;
+                        };
+                        if session.pane_count() <= 1 {
+                            return;
+                        }
+                        let Some(terminal) = session.detach_pane(pane_id) else {
+                            return;
+                        };
+                        let Some(app) = gio::Application::default()
+                            .and_then(|a| a.downcast::<crate::application::Application>().ok())
+                        else {
+                            return;
+                        };
+                        let new_window = crate::window::Window::new(&app);
+                        new_window.present();
+
+                        let tab_view = new_window.tab_view();
+                        if let Some(page) = tab_view.selected_page() {
+                            let child = page.child();
+                            if let Some(target_session) =
+                                child.downcast_ref::<SessionWidget>()
+                            {
+                                target_session.accept_pane_as_root(pane_id, terminal);
+                            }
+                        }
+
+                        if let Some(src_window) = session
+                            .root()
+                            .map(|r| r.upcast::<gtk4::Widget>())
+                            .and_then(|w| w.downcast::<crate::window::Window>().ok())
+                        {
+                            cleanup_after_detach(&session, &src_window);
+                        }
+                    });
+                    true
+                }
+                _ => false,
             }
         });
 
@@ -994,10 +1038,6 @@ impl SessionWidget {
         let dz = drop_zone.downgrade();
         let weak_session = self.downgrade();
         drop_target.connect_drop(move |_target, value, x, y| {
-            eprintln!(
-                "[DnD] connect_drop fired! value type={:?} x={x:.0} y={y:.0}",
-                value.type_()
-            );
             ds.active.set(false);
             if let Some(dz_widget) = dz.upgrade() {
                 dz_widget.set_visible(false);
@@ -1025,8 +1065,25 @@ impl SessionWidget {
                 return false;
             }
             let quadrant = DragQuadrant::from_position(x, y, w, h);
-            log::info!("drop accepted: {source_id} → {pane_id} ({quadrant:?})");
-            session.move_pane_gtk(source_id, pane_id, quadrant);
+
+            if session.has_pane(source_id) {
+                // Same-session move (existing path).
+                log::info!("same-session drop: {source_id} → {pane_id} ({quadrant:?})");
+                session.move_pane_gtk(source_id, pane_id, quadrant);
+            } else {
+                // Cross-session transfer.
+                if let Some((src_window, src_session)) = find_pane_source(source_id) {
+                    if let Some(terminal) = src_session.detach_pane(source_id) {
+                        log::info!(
+                            "cross-session drop: {source_id} → {pane_id} ({quadrant:?})"
+                        );
+                        session.accept_pane(source_id, terminal, pane_id, quadrant);
+                        cleanup_after_detach(&src_session, &src_window);
+                    }
+                } else {
+                    log::warn!("drop: source pane {source_id} not found in any session");
+                }
+            }
             true
         });
 
@@ -1042,13 +1099,11 @@ impl SessionWidget {
     }
 
     /// Returns true if this session contains the given pane ID.
-    #[allow(dead_code)] // Used by cross-window DnD controllers (upcoming task).
     pub(crate) fn has_pane(&self, pane_id: PaneId) -> bool {
         self.imp().model.borrow().find(pane_id).is_some()
     }
 
     /// Returns the number of terminal panes in this session.
-    #[allow(dead_code)] // Used by cross-window DnD controllers (upcoming task).
     pub(crate) fn pane_count(&self) -> usize {
         self.imp().model.borrow().pane_count()
     }
@@ -1060,7 +1115,6 @@ impl SessionWidget {
     /// re-connected to a different session. The overlay wrapper is destroyed.
     ///
     /// Returns `None` if the pane doesn't exist in this session.
-    #[allow(dead_code)] // Used by cross-window DnD controllers (upcoming task).
     pub(crate) fn detach_pane(&self, pane_id: PaneId) -> Option<TerminalWidget> {
         let imp = self.imp();
 
@@ -1180,7 +1234,6 @@ impl SessionWidget {
     ///
     /// Creates a fresh wrapper via `create_pane_wrapper` to connect all
     /// DnD controllers, header, and signals to this session.
-    #[allow(dead_code)] // Used by cross-window DnD controllers (upcoming task).
     pub(crate) fn accept_pane(
         &self,
         pane_id: PaneId,
@@ -1301,7 +1354,6 @@ impl SessionWidget {
     ///
     /// Used for detach-to-new-window: the session was freshly created with a
     /// default pane, which is destroyed and replaced by the transferred one.
-    #[allow(dead_code)] // Used by cross-window DnD controllers (upcoming task).
     pub(crate) fn accept_pane_as_root(&self, pane_id: PaneId, terminal: TerminalWidget) {
         let imp = self.imp();
 
