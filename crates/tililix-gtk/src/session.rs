@@ -284,15 +284,9 @@ pub(crate) fn find_pane_source(pane_id: PaneId) -> Option<(crate::window::Window
 pub(crate) fn cleanup_after_detach(session: &SessionWidget, window: &crate::window::Window) {
     if session.pane_count() == 0 {
         let tab_view = window.tab_view();
-        for i in 0..tab_view.n_pages() {
-            let page = tab_view.nth_page(i);
-            let child = page.child();
-            if child.eq(session.upcast_ref::<gtk4::Widget>()) {
-                log::info!("source session empty after detach, closing tab");
-                tab_view.close_page(&page);
-                return;
-            }
-        }
+        let page = tab_view.page(session.upcast_ref::<gtk4::Widget>());
+        log::info!("source session empty after detach, closing tab");
+        tab_view.close_page(&page);
     }
 }
 
@@ -1313,6 +1307,11 @@ impl SessionWidget {
 
         // 1. Destroy the initial pane (bypass close_pane to avoid tab-close cascade).
         let initial_ids: Vec<PaneId> = imp.terminals.borrow().keys().copied().collect();
+        debug_assert_eq!(
+            initial_ids.len(),
+            1,
+            "accept_pane_as_root expects a fresh single-pane session"
+        );
         for id in &initial_ids {
             // Disconnect signals from old terminal.
             if let Some(handler_ids) = imp.signal_ids.borrow_mut().remove(id) {
