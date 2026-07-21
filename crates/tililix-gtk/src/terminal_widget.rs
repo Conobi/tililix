@@ -716,8 +716,17 @@ mod imp {
                 };
                 let imp = widget.imp();
 
-                let ctrl_shift = state.contains(gdk4::ModifierType::CONTROL_MASK)
-                    && state.contains(gdk4::ModifierType::SHIFT_MASK);
+                // Debug: log all modifier key combos to diagnose shortcut issues
+                let ctrl = state.contains(gdk4::ModifierType::CONTROL_MASK);
+                let alt = state.contains(gdk4::ModifierType::ALT_MASK);
+                let shift = state.contains(gdk4::ModifierType::SHIFT_MASK);
+                if ctrl || alt {
+                    log::debug!(
+                        "key_pressed: keyval={keyval:?} keycode={keycode} ctrl={ctrl} alt={alt} shift={shift}"
+                    );
+                }
+
+                let ctrl_shift = ctrl && shift;
 
                 // --- Ctrl+Shift+C: copy selection to clipboard ---
                 if ctrl_shift && keyval == gdk4::Key::C {
@@ -770,28 +779,67 @@ mod imp {
                 };
 
                 // Reserve modifier combos for application shortcuts.
-                // These are never sent to the terminal — they propagate to
-                // the GTK action system for split, resize, focus navigation,
-                // and session management.
-                let ctrl = state.contains(gdk4::ModifierType::CONTROL_MASK);
-                let alt = state.contains(gdk4::ModifierType::ALT_MASK);
-                let shift = state.contains(gdk4::ModifierType::SHIFT_MASK);
+                //
+                // GTK4's managed shortcuts (set_accels_for_action) resolve
+                // "session.*" actions from the window, which can't find the
+                // "session" action group on the descendant SessionWidget.
+                // We use activate_action() from THIS widget, which walks up
+                // and finds the group correctly.
 
-                // Ctrl+Alt+key: split (R/D/A)
-                // Shift+Alt+key: resize (Arrow keys)
-                // Ctrl+Shift+key: close/copy/paste — handled above for C/V,
-                //   remaining ones (T, Q, W, Tab, PageUp/Down) propagate
-                if alt && (ctrl || shift) {
-                    return glib::Propagation::Proceed;
+                // Ctrl+Alt+key: split / auto-split
+                if ctrl && alt && !shift {
+                    let action = match keyval {
+                        gdk4::Key::r | gdk4::Key::R => Some("session.add-right"),
+                        gdk4::Key::d | gdk4::Key::D => Some("session.add-down"),
+                        gdk4::Key::a | gdk4::Key::A => Some("session.add-auto"),
+                        _ => None,
+                    };
+                    if let Some(name) = action {
+                        log::debug!("activating {name} from key handler");
+                        let _ = widget.activate_action(name, None);
+                        return glib::Propagation::Stop;
+                    }
+                }
+
+                // Shift+Alt+Arrow: resize pane
+                if shift && alt && !ctrl {
+                    let action = match keyval {
+                        gdk4::Key::Up => Some("session.resize-terminal-up"),
+                        gdk4::Key::Down => Some("session.resize-terminal-down"),
+                        gdk4::Key::Left => Some("session.resize-terminal-left"),
+                        gdk4::Key::Right => Some("session.resize-terminal-right"),
+                        _ => None,
+                    };
+                    if let Some(name) = action {
+                        let _ = widget.activate_action(name, None);
+                        return glib::Propagation::Stop;
+                    }
                 }
 
                 // Alt+Arrow: directional focus navigation
                 if alt && !ctrl && !shift {
-                    let is_arrow = matches!(
+                    let action = match keyval {
+                        gdk4::Key::Up => Some("session.focus-up"),
+                        gdk4::Key::Down => Some("session.focus-down"),
+                        gdk4::Key::Left => Some("session.focus-left"),
+                        gdk4::Key::Right => Some("session.focus-right"),
+                        _ => None,
+                    };
+                    if let Some(name) = action {
+                        let _ = widget.activate_action(name, None);
+                        return glib::Propagation::Stop;
+                    }
+                }
+
+                // Alt+1-9: session switching (let AdwTabView handle)
+                if alt && !ctrl && !shift {
+                    let is_digit = matches!(
                         keyval,
-                        gdk4::Key::Up | gdk4::Key::Down | gdk4::Key::Left | gdk4::Key::Right
+                        gdk4::Key::_1 | gdk4::Key::_2 | gdk4::Key::_3
+                            | gdk4::Key::_4 | gdk4::Key::_5 | gdk4::Key::_6
+                            | gdk4::Key::_7 | gdk4::Key::_8 | gdk4::Key::_9
                     );
-                    if is_arrow {
+                    if is_digit {
                         return glib::Propagation::Proceed;
                     }
                 }
@@ -801,13 +849,19 @@ mod imp {
                     return glib::Propagation::Proceed;
                 }
 
-                // Ctrl+Shift (without Alt): session/terminal shortcuts
+                // Ctrl+Shift+W: close pane (terminal.close)
+                if ctrl_shift && (keyval == gdk4::Key::W || keyval == gdk4::Key::w) {
+                    let _ = widget.activate_action("terminal.close", None);
+                    return glib::Propagation::Stop;
+                }
+
+                // Ctrl+Shift (without Alt): session management (win.* actions)
+                // These work via managed shortcuts because "win" is on the window
                 if ctrl_shift {
                     let is_shortcut = matches!(
                         keyval,
                         gdk4::Key::T | gdk4::Key::t
                             | gdk4::Key::Q | gdk4::Key::q
-                            | gdk4::Key::W | gdk4::Key::w
                             | gdk4::Key::Tab
                             | gdk4::Key::ISO_Left_Tab
                     );

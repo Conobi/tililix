@@ -26,11 +26,15 @@ mod imp {
         fn startup(&self) {
             self.parent_startup();
 
-            // Force dark color scheme — terminal emulators are dark by default.
-            libadwaita::StyleManager::default()
-                .set_color_scheme(libadwaita::ColorScheme::ForceDark);
-
             let display = gdk4::Display::default().expect("display should exist");
+
+            // Force dark color scheme — terminal emulators are dark by default.
+            let style_manager = libadwaita::StyleManager::for_display(&display);
+            style_manager.set_color_scheme(libadwaita::ColorScheme::ForceDark);
+            log::info!(
+                "dark mode forced: dark={}",
+                style_manager.is_dark()
+            );
 
             // Set CSS so the window background matches the terminal's
             // Catppuccin Mocha base color, eliminating visible padding
