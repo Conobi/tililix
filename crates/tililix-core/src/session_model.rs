@@ -175,6 +175,30 @@ impl PanedModel {
         }
     }
 
+    /// Inserts an existing pane ID next to a target, creating a split.
+    ///
+    /// Unlike `split()` which generates a new UUID, this accepts an
+    /// externally-owned pane ID. Used for cross-session pane transfer.
+    /// The GTK layer decomposes DragQuadrant into direction + pane_first
+    /// before calling.
+    pub fn insert_pane(
+        &mut self,
+        pane_id: PaneId,
+        target: PaneId,
+        direction: SplitDirection,
+        pane_first: bool,
+    ) -> bool {
+        if self.find(target).is_none() {
+            return false;
+        }
+        if self.find(pane_id).is_some() {
+            return false;
+        }
+        insert_at_node(&mut self.root, target, direction, pane_id, pane_first);
+        self.focused = pane_id;
+        true
+    }
+
     /// Moves a pane from one position to another in the tree.
     ///
     /// Detaches source from its current position (promoting its sibling),
@@ -1164,10 +1188,12 @@ mod tests {
                 }
                 for &q in &quadrants {
                     let mut model = base.clone();
-                    assert!(model.move_pane(src, tgt, q), "move({src},{tgt},{q:?}) failed");
+                    assert!(
+                        model.move_pane(src, tgt, q),
+                        "move({src},{tgt},{q:?}) failed"
+                    );
 
-                    let after: std::collections::HashSet<_> =
-                        model.leaves().into_iter().collect();
+                    let after: std::collections::HashSet<_> = model.leaves().into_iter().collect();
                     assert_eq!(
                         base_leaves, after,
                         "leaf preservation failed for move({src},{tgt},{q:?})"
@@ -1201,14 +1227,125 @@ mod tests {
                     let mut model = grid.clone();
                     assert!(model.move_pane(src, tgt, q));
 
-                    let after: std::collections::HashSet<_> =
-                        model.leaves().into_iter().collect();
+                    let after: std::collections::HashSet<_> = model.leaves().into_iter().collect();
                     assert_eq!(grid_leaves, after);
                     assert_eq!(model.pane_count(), 4);
                     assert_eq!(model.focused(), src);
                 }
             }
         }
+    }
+
+    #[test]
+    fn insert_pane_basic() {
+        let a = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+
+        let b = Uuid::new_v4();
+        assert!(model.insert_pane(b, a, SplitDirection::Horizontal, false));
+
+        assert_eq!(model.pane_count(), 2);
+        assert_eq!(model.focused(), b);
+        match model.root() {
+            PaneNode::Split {
+                direction, first, second, ..
+            } => {
+                assert_eq!(*direction, SplitDirection::Horizontal);
+                assert!(matches!(first.as_ref(), PaneNode::Terminal { id } if *id == a));
+                assert!(matches!(second.as_ref(), PaneNode::Terminal { id } if *id == b));
+            }
+            _ => panic!("expected split"),
+        }
+    }
+
+    #[test]
+    fn insert_pane_first() {
+        let a = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+
+        let b = Uuid::new_v4();
+        assert!(model.insert_pane(b, a, SplitDirection::Vertical, true));
+
+        assert_eq!(model.pane_count(), 2);
+        assert_eq!(model.focused(), b);
+        match model.root() {
+            PaneNode::Split {
+                direction, first, second, ..
+            } => {
+                assert_eq!(*direction, SplitDirection::Vertical);
+                assert!(matches!(first.as_ref(), PaneNode::Terminal { id } if *id == b));
+                assert!(matches!(second.as_ref(), PaneNode::Terminal { id } if *id == a));
+            }
+            _ => panic!("expected split"),
+        }
+    }
+
+    #[test]
+    fn insert_pane_rejects_duplicate() {
+        let a = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+        let b = Uuid::new_v4();
+        model.insert_pane(b, a, SplitDirection::Horizontal, false);
+
+        let before = model.clone();
+        assert!(!model.insert_pane(a, b, SplitDirection::Horizontal, false));
+        assert_eq!(model, before);
+    }
+
+    #[test]
+    fn insert_pane_rejects_missing_target() {
+        let a = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+        let b = Uuid::new_v4();
+        let fake = Uuid::new_v4();
+
+        let before = model.clone();
+        assert!(!model.insert_pane(b, fake, SplitDirection::Horizontal, false));
+        assert_eq!(model, before);
+    }
+
+    #[test]
+    fn insert_pane_cross_model_transfer() {
+        let a = Uuid::new_v4();
+        let mut model_a = PanedModel::with_root(a);
+        let b = model_a.split(a, SplitDirection::Horizontal).unwrap();
+        let _c = model_a.split(b, SplitDirection::Vertical).unwrap();
+
+        let x = Uuid::new_v4();
+        let mut model_b = PanedModel::with_root(x);
+
+        let all_before: std::collections::HashSet<_> =
+            model_a.leaves().into_iter().chain(model_b.leaves()).collect();
+
+        // Simulate cross-model transfer: detach b from A, insert into B.
+        model_a.close(b);
+        model_b.insert_pane(b, x, SplitDirection::Horizontal, false);
+
+        let all_after: std::collections::HashSet<_> =
+            model_a.leaves().into_iter().chain(model_b.leaves()).collect();
+
+        assert_eq!(all_before, all_after, "no pane lost or duplicated");
+        assert_eq!(model_a.pane_count(), 2);
+        assert_eq!(model_b.pane_count(), 2);
+        assert_eq!(model_b.focused(), b);
+    }
+
+    #[test]
+    fn insert_pane_preserves_existing_leaves() {
+        let a = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+        let b = model.split(a, SplitDirection::Horizontal).unwrap();
+        let c = model.split(b, SplitDirection::Vertical).unwrap();
+
+        let existing: std::collections::HashSet<_> = model.leaves().into_iter().collect();
+
+        let d = Uuid::new_v4();
+        model.insert_pane(d, c, SplitDirection::Horizontal, true);
+
+        let after: std::collections::HashSet<_> = model.leaves().into_iter().collect();
+        assert!(existing.is_subset(&after), "no existing leaf lost");
+        assert!(after.contains(&d), "new pane present");
+        assert_eq!(model.pane_count(), 4);
     }
 
     #[test]
