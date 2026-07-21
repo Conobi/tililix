@@ -1000,6 +1000,131 @@ impl SessionWidget {
         self.imp().wrappers.borrow().get(&pane_id).cloned()
     }
 
+    /// Returns true if this session contains the given pane ID.
+    #[allow(dead_code)] // Used by cross-session pane transfer (upcoming tasks).
+    pub(crate) fn has_pane(&self, pane_id: PaneId) -> bool {
+        self.imp().model.borrow().find(pane_id).is_some()
+    }
+
+    /// Returns the number of terminal panes in this session.
+    #[allow(dead_code)] // Used by cross-session pane transfer (upcoming tasks).
+    pub(crate) fn pane_count(&self) -> usize {
+        self.imp().model.borrow().pane_count()
+    }
+
+    /// Detaches a pane from this session, returning the terminal widget.
+    ///
+    /// Removes the pane from the model and widget tree. Disconnects all
+    /// session-bound signals from the terminal so it can be safely
+    /// re-connected to a different session. The overlay wrapper is destroyed.
+    ///
+    /// Returns `None` if the pane doesn't exist in this session.
+    #[allow(dead_code)] // Used by cross-session pane transfer (upcoming tasks).
+    pub(crate) fn detach_pane(&self, pane_id: PaneId) -> Option<TerminalWidget> {
+        let imp = self.imp();
+
+        // Clear dragging_pane (belt-and-suspenders for drag-end timing).
+        imp.dragging_pane.set(None);
+
+        // Un-maximize if any pane is maximized.
+        if imp.maximized_pane.get().is_some() {
+            imp.maximized_pane.set(None);
+            self.restore_all_visible();
+        }
+
+        // Take terminal and wrapper from the registries.
+        let terminal = imp.terminals.borrow_mut().remove(&pane_id)?;
+        let wrapper = imp.wrappers.borrow_mut().remove(&pane_id)?;
+
+        // Disconnect all signal handlers from the terminal.
+        if let Some(handler_ids) = imp.signal_ids.borrow_mut().remove(&pane_id) {
+            for handler_id in handler_ids {
+                terminal.disconnect(handler_id);
+            }
+        }
+        // Remove EventControllerFocus from the terminal.
+        let controllers = terminal.observe_controllers();
+        for i in 0..controllers.n_items() {
+            if let Some(ctrl) = controllers.item(i) {
+                if ctrl.downcast_ref::<gtk4::EventControllerFocus>().is_some() {
+                    let ctrl = ctrl
+                        .downcast::<gtk4::EventController>()
+                        .expect("downcast to EventController");
+                    terminal.remove_controller(&ctrl);
+                    break;
+                }
+            }
+        }
+
+        // Unparent terminal from its wrapper.
+        wrapper.set_child(None::<&gtk4::Widget>);
+
+        let is_single_pane = imp.model.borrow().pane_count() == 1;
+
+        if is_single_pane {
+            // Single-pane: can't call model.close(), just unparent the wrapper.
+            wrapper.unparent();
+        } else {
+            // Multi-pane: close in model and promote sibling in widget tree.
+            imp.model.borrow_mut().close(pane_id);
+
+            // Widget-tree cleanup: same pattern as close_pane steps 4-8.
+            if let Some(parent) = wrapper.parent() {
+                if let Some(parent_paned) = parent.downcast_ref::<gtk4::Paned>() {
+                    let is_start = parent_paned
+                        .start_child()
+                        .is_some_and(|c| c.eq(wrapper.upcast_ref::<gtk4::Widget>()));
+                    let sibling = if is_start {
+                        parent_paned.end_child()
+                    } else {
+                        parent_paned.start_child()
+                    };
+
+                    parent_paned.set_start_child(None::<&gtk4::Widget>);
+                    parent_paned.set_end_child(None::<&gtk4::Widget>);
+
+                    if let Some(sibling) = sibling {
+                        let grandparent = parent_paned.parent();
+                        match grandparent {
+                            Some(ref gp) if gp.downcast_ref::<gtk4::Paned>().is_some() => {
+                                let gp_paned =
+                                    gp.downcast_ref::<gtk4::Paned>().expect("checked");
+                                let gp_is_start =
+                                    gp_paned.start_child().is_some_and(|c| {
+                                        c.eq(parent_paned.upcast_ref::<gtk4::Widget>())
+                                    });
+                                if gp_is_start {
+                                    gp_paned.set_start_child(None::<&gtk4::Widget>);
+                                    gp_paned.set_start_child(Some(&sibling));
+                                } else {
+                                    gp_paned.set_end_child(None::<&gtk4::Widget>);
+                                    gp_paned.set_end_child(Some(&sibling));
+                                }
+                            }
+                            _ => {
+                                parent_paned.unparent();
+                                sibling.set_parent(self.upcast_ref::<gtk4::Widget>());
+                            }
+                        }
+                    }
+                } else {
+                    wrapper.unparent();
+                }
+            }
+
+            // Update focus and headers for remaining panes.
+            let new_focused = imp.model.borrow().focused();
+            if let Some(focused_terminal) = imp.terminals.borrow().get(&new_focused) {
+                focused_terminal.grab_focus();
+            }
+            self.update_focus_css();
+            self.update_header_visibility();
+        }
+
+        log::info!("detached pane {pane_id} from session");
+        Some(terminal)
+    }
+
     /// Connects the `shell-exited` signal on a terminal to close its pane.
     ///
     /// Returns the [`glib::SignalHandlerId`] so it can be stored for later
@@ -1024,7 +1149,7 @@ impl SessionWidget {
     ///
     /// The controller is removed during pane detach via `observe_controllers()`
     /// + `remove_controller()`, not via SignalHandlerId (the handler lives on
-    /// the controller, not on the terminal).
+    ///   the controller, not on the terminal).
     fn connect_focus_sync(&self, terminal: &TerminalWidget, pane_id: PaneId) {
         let focus_ctrl = gtk4::EventControllerFocus::new();
         let weak = self.downgrade();
