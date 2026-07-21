@@ -242,6 +242,9 @@ use crate::terminal_widget::TerminalWidget;
 /// Ratio adjustment per resize keypress.
 const RESIZE_STEP: f64 = 0.05;
 
+/// Pane header height in pixels (min-height + padding from CSS).
+const HEADER_HEIGHT: i32 = 34;
+
 glib::wrapper! {
     /// A widget managing a tree of terminal panes with split/close/focus operations.
     ///
@@ -991,29 +994,38 @@ impl SessionWidget {
 
     /// Updates focus indication by keeping the focused pane's header
     /// always visible and hiding unfocused pane headers.
+    ///
+    /// The focused terminal gets a top margin equal to the header height
+    /// so the header doesn't obscure the first row of content.
     fn update_focus_css(&self) {
         let imp = self.imp();
         let model = imp.model.borrow();
         let focused_id = model.focused();
         let wrappers = imp.wrappers.borrow();
+        let terminals = imp.terminals.borrow();
 
         if model.pane_count() < 2 {
-            // Single pane: hide all headers.
+            // Single pane: hide all headers, remove margins.
             for wrapper in wrappers.values() {
                 Self::set_revealer_state(wrapper, false);
+            }
+            for terminal in terminals.values() {
+                terminal.set_margin_top(0);
             }
             return;
         }
 
         for (&id, wrapper) in wrappers.iter() {
-            if id == focused_id {
-                // Focused pane: header always visible with accent tint.
+            let is_focused = id == focused_id;
+            if is_focused {
                 Self::set_revealer_state(wrapper, true);
                 Self::set_header_focused(wrapper, true);
             } else {
-                // Unfocused: hide header (hover will re-reveal it).
                 Self::set_revealer_state(wrapper, false);
                 Self::set_header_focused(wrapper, false);
+            }
+            if let Some(terminal) = terminals.get(&id) {
+                terminal.set_margin_top(if is_focused { HEADER_HEIGHT } else { 0 });
             }
         }
     }
