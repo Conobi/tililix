@@ -29,6 +29,8 @@ mod imp {
         pub(super) next_pane_number: Cell<u32>,
         /// The pane ID currently being dragged, if any.
         pub(super) dragging_pane: Cell<Option<PaneId>>,
+        /// The pane currently in maximized mode, if any.
+        pub(super) maximized_pane: Cell<Option<PaneId>>,
     }
 
     impl Default for SessionWidget {
@@ -39,6 +41,7 @@ mod imp {
                 wrappers: RefCell::new(HashMap::new()),
                 next_pane_number: Cell::new(1),
                 dragging_pane: Cell::new(None),
+                maximized_pane: Cell::new(None),
             }
         }
     }
@@ -263,6 +266,12 @@ impl SessionWidget {
     pub fn split_focused(&self, direction: SplitDirection) {
         let imp = self.imp();
 
+        // Block splits while a pane is maximized.
+        if imp.maximized_pane.get().is_some() {
+            log::info!("split blocked: a pane is maximized");
+            return;
+        }
+
         // 1. Get focused pane from the model.
         let focused_id = imp.model.borrow().focused();
 
@@ -380,6 +389,13 @@ impl SessionWidget {
     /// the parent `Paned`, and updates focus.
     pub fn close_pane(&self, pane_id: PaneId) {
         let imp = self.imp();
+
+        // If the maximized pane is being closed, un-maximize first to
+        // restore the widget tree before removing the pane.
+        if imp.maximized_pane.get().is_some() {
+            imp.maximized_pane.set(None);
+            self.restore_all_visible();
+        }
 
         // 1. Last-pane case: close the tab page (or window as fallback).
         if imp.model.borrow().pane_count() == 1 {
@@ -621,6 +637,13 @@ impl SessionWidget {
     /// vertically. Square panes split horizontally.
     pub fn split_auto(&self) {
         let imp = self.imp();
+
+        // Block splits while a pane is maximized.
+        if imp.maximized_pane.get().is_some() {
+            log::info!("split blocked: a pane is maximized");
+            return;
+        }
+
         let focused = imp.model.borrow().focused();
         let terminals = imp.terminals.borrow();
         let direction = if let Some(terminal) = terminals.get(&focused) {
@@ -672,13 +695,32 @@ impl SessionWidget {
         let pane_number = imp.next_pane_number.get();
         imp.next_pane_number.set(pane_number + 1);
 
-        let header_label = gtk4::Label::new(Some(&format!("Terminal {pane_number}")));
+        let default_title = format!("Terminal {pane_number}");
+        let header_label = gtk4::Label::new(Some(&default_title));
         header_label.set_halign(gtk4::Align::Start);
         header_label.set_margin_start(8);
-        header_label.set_margin_end(8);
+        header_label.set_ellipsize(pango::EllipsizeMode::End);
+        header_label.set_hexpand(true);
 
-        let header_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        // -- Right-side buttons (maximize + close) --
+        let btn_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 2);
+
+        let maximize_btn = gtk4::Button::from_icon_name("view-fullscreen-symbolic");
+        maximize_btn.add_css_class("flat");
+        maximize_btn.add_css_class("circular");
+        maximize_btn.set_tooltip_text(Some("Maximize"));
+
+        let close_btn = gtk4::Button::from_icon_name("window-close-symbolic");
+        close_btn.add_css_class("flat");
+        close_btn.add_css_class("circular");
+        close_btn.set_tooltip_text(Some("Close"));
+
+        btn_box.append(&maximize_btn);
+        btn_box.append(&close_btn);
+
+        let header_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         header_box.append(&header_label);
+        header_box.append(&btn_box);
         header_box.add_css_class("pane-header");
         header_box.set_halign(gtk4::Align::Fill);
 
@@ -692,6 +734,48 @@ impl SessionWidget {
         revealer.set_can_target(false);
 
         overlay.add_overlay(&revealer);
+
+        // -- Connect title-changed signal to update header label --
+        let label_weak = header_label.downgrade();
+        let fallback_title = default_title.clone();
+        terminal.connect_local("title-changed", false, move |values| {
+            let title = values[1].get::<String>().unwrap_or_default();
+            if let Some(label) = label_weak.upgrade() {
+                if title.is_empty() {
+                    label.set_text(&fallback_title);
+                } else {
+                    label.set_text(&title);
+                }
+            }
+            None
+        });
+
+        // -- Connect close button --
+        let weak_session = self.downgrade();
+        close_btn.connect_clicked(move |_| {
+            if let Some(session) = weak_session.upgrade() {
+                session.close_pane(pane_id);
+            }
+        });
+
+        // -- Connect maximize button --
+        let weak_session = self.downgrade();
+        let maximize_btn_weak = maximize_btn.downgrade();
+        maximize_btn.connect_clicked(move |_| {
+            if let Some(session) = weak_session.upgrade() {
+                session.toggle_maximize(pane_id);
+                // Update the icon based on new maximize state.
+                if let Some(btn) = maximize_btn_weak.upgrade() {
+                    if session.imp().maximized_pane.get() == Some(pane_id) {
+                        btn.set_icon_name("view-restore-symbolic");
+                        btn.set_tooltip_text(Some("Restore"));
+                    } else {
+                        btn.set_icon_name("view-fullscreen-symbolic");
+                        btn.set_tooltip_text(Some("Maximize"));
+                    }
+                }
+            }
+        });
 
         // -- Hover detection for header reveal --
         let motion = gtk4::EventControllerMotion::new();
@@ -836,7 +920,10 @@ impl SessionWidget {
         let dz = drop_zone.downgrade();
         let weak_session = self.downgrade();
         drop_target.connect_drop(move |_target, value, x, y| {
-            eprintln!("[DnD] connect_drop fired! value type={:?} x={x:.0} y={y:.0}", value.type_());
+            eprintln!(
+                "[DnD] connect_drop fired! value type={:?} x={x:.0} y={y:.0}",
+                value.type_()
+            );
             ds.active.set(false);
             if let Some(dz_widget) = dz.upgrade() {
                 dz_widget.set_visible(false);
@@ -953,6 +1040,69 @@ impl SessionWidget {
         }
     }
 
+    /// Toggles maximize mode for the given pane.
+    ///
+    /// When maximized, all sibling widgets at every ancestor level are
+    /// hidden so the target pane fills the full session area. When
+    /// un-maximized, all widgets are restored to visible.
+    fn toggle_maximize(&self, pane_id: PaneId) {
+        let imp = self.imp();
+        let current = imp.maximized_pane.get();
+
+        if current == Some(pane_id) {
+            // Un-maximize: restore visibility of all widgets.
+            imp.maximized_pane.set(None);
+            self.restore_all_visible();
+            log::info!("un-maximized pane {pane_id}");
+        } else {
+            // Maximize: hide all siblings at every ancestor level.
+            imp.maximized_pane.set(Some(pane_id));
+            let Some(wrapper) = self.wrapper_for(pane_id) else {
+                return;
+            };
+            // Ensure everything is visible first, then selectively hide.
+            self.restore_all_visible();
+
+            let mut current_widget: gtk4::Widget = wrapper.upcast_ref::<gtk4::Widget>().clone();
+            loop {
+                let Some(parent) = current_widget.parent() else {
+                    break;
+                };
+                if let Some(paned) = parent.downcast_ref::<gtk4::Paned>() {
+                    // Hide the sibling of the current widget in this Paned.
+                    let start = paned.start_child();
+                    let end = paned.end_child();
+                    let is_start = start.as_ref().is_some_and(|c| c.eq(&current_widget));
+                    if is_start {
+                        if let Some(ref sibling) = end {
+                            sibling.set_visible(false);
+                        }
+                    } else if let Some(ref sibling) = start {
+                        sibling.set_visible(false);
+                    }
+                }
+                current_widget = parent;
+            }
+            log::info!("maximized pane {pane_id}");
+        }
+    }
+
+    /// Restores visibility of all widgets in the session tree.
+    ///
+    /// Walks the entire widget hierarchy recursively, setting every
+    /// widget to visible. Used when exiting maximize mode.
+    fn restore_all_visible(&self) {
+        fn make_visible(widget: &gtk4::Widget) {
+            widget.set_visible(true);
+            let mut child = widget.first_child();
+            while let Some(c) = child {
+                make_visible(&c);
+                child = c.next_sibling();
+            }
+        }
+        make_visible(self.upcast_ref::<gtk4::Widget>());
+    }
+
     /// Briefly shows the header on a pane to confirm focus switch.
     ///
     /// Reveals the header for 800ms, then hides it. Only triggers when
@@ -971,15 +1121,12 @@ impl SessionWidget {
                 revealer.set_reveal_child(true);
                 revealer.set_can_target(true);
                 let rw = revealer.downgrade();
-                glib::timeout_add_local_once(
-                    std::time::Duration::from_millis(800),
-                    move || {
-                        if let Some(r) = rw.upgrade() {
-                            r.set_reveal_child(false);
-                            r.set_can_target(false);
-                        }
-                    },
-                );
+                glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || {
+                    if let Some(r) = rw.upgrade() {
+                        r.set_reveal_child(false);
+                        r.set_can_target(false);
+                    }
+                });
                 break;
             }
             child = c.next_sibling();
@@ -1165,12 +1312,9 @@ mod tests {
         let fired = Rc::new(Cell::new(false));
         let fired_clone = fired.clone();
 
-        let id = glib::timeout_add_local_once(
-            std::time::Duration::from_millis(1),
-            move || {
-                fired_clone.set(true);
-            },
-        );
+        let id = glib::timeout_add_local_once(std::time::Duration::from_millis(1), move || {
+            fired_clone.set(true);
+        });
 
         std::thread::sleep(std::time::Duration::from_millis(50));
         while ctx.iteration(false) {}
@@ -1188,12 +1332,9 @@ mod tests {
         let timeout_cell: Rc<Cell<Option<glib::SourceId>>> = Rc::new(Cell::new(None));
 
         let cell_clone = timeout_cell.clone();
-        let id = glib::timeout_add_local_once(
-            std::time::Duration::from_millis(1),
-            move || {
-                cell_clone.set(None);
-            },
-        );
+        let id = glib::timeout_add_local_once(std::time::Duration::from_millis(1), move || {
+            cell_clone.set(None);
+        });
         timeout_cell.set(Some(id));
 
         std::thread::sleep(std::time::Duration::from_millis(50));

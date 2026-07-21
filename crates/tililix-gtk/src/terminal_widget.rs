@@ -31,6 +31,7 @@ mod imp {
     use tililix_pty::PtyProcess;
     use tililix_vt::{
         enable_kitty_graphics, install_png_decoder, PlacementIterator, Screen, Terminal,
+        TerminalEvent,
     };
 
     use crate::input::GhosttyInput;
@@ -147,7 +148,14 @@ mod imp {
     impl ObjectImpl for TerminalWidget {
         fn signals() -> &'static [Signal] {
             static SIGNALS: OnceLock<Vec<Signal>> = OnceLock::new();
-            SIGNALS.get_or_init(|| vec![Signal::builder("shell-exited").build()])
+            SIGNALS.get_or_init(|| {
+                vec![
+                    Signal::builder("shell-exited").build(),
+                    Signal::builder("title-changed")
+                        .param_types([String::static_type()])
+                        .build(),
+                ]
+            })
         }
 
         fn constructed(&self) {
@@ -252,6 +260,22 @@ mod imp {
                                                     log::warn!(
                                                         "failed to send write-PTY response: {e}"
                                                     );
+                                                }
+                                            }
+                                        }
+
+                                        // Check for terminal events (title changes, bell, etc.).
+                                        let events = terminal.drain_events();
+                                        for event in events {
+                                            match event {
+                                                TerminalEvent::TitleChanged(title) => {
+                                                    widget.emit_by_name::<()>(
+                                                        "title-changed",
+                                                        &[&title],
+                                                    );
+                                                }
+                                                TerminalEvent::Bell => {
+                                                    // Bell handling can be added later.
                                                 }
                                             }
                                         }
@@ -830,9 +854,15 @@ mod imp {
                 if alt && !ctrl && !shift {
                     let is_digit = matches!(
                         keyval,
-                        gdk4::Key::_1 | gdk4::Key::_2 | gdk4::Key::_3
-                            | gdk4::Key::_4 | gdk4::Key::_5 | gdk4::Key::_6
-                            | gdk4::Key::_7 | gdk4::Key::_8 | gdk4::Key::_9
+                        gdk4::Key::_1
+                            | gdk4::Key::_2
+                            | gdk4::Key::_3
+                            | gdk4::Key::_4
+                            | gdk4::Key::_5
+                            | gdk4::Key::_6
+                            | gdk4::Key::_7
+                            | gdk4::Key::_8
+                            | gdk4::Key::_9
                     );
                     if is_digit {
                         return glib::Propagation::Proceed;
@@ -855,8 +885,10 @@ mod imp {
                 if ctrl_shift {
                     let is_shortcut = matches!(
                         keyval,
-                        gdk4::Key::T | gdk4::Key::t
-                            | gdk4::Key::Q | gdk4::Key::q
+                        gdk4::Key::T
+                            | gdk4::Key::t
+                            | gdk4::Key::Q
+                            | gdk4::Key::q
                             | gdk4::Key::Tab
                             | gdk4::Key::ISO_Left_Tab
                     );

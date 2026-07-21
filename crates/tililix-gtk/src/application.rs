@@ -82,6 +82,12 @@ mod imp {
                      padding: 4px 8px; \
                      font-size: 0.9em; \
                      min-height: 26px; \
+                 }} \
+                 .pane-header button {{ \
+                     min-width: 20px; \
+                     min-height: 20px; \
+                     padding: 2px; \
+                     color: {fg}; \
                  }}"
             ));
             gtk4::style_context_add_provider_for_display(
