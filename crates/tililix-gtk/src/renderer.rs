@@ -17,6 +17,33 @@ const DEFAULT_BG: (f64, f64, f64) = (30.0 / 255.0, 30.0 / 255.0, 46.0 / 255.0);
 /// Cursor color (Catppuccin Mocha "Rosewater").
 const CURSOR_COLOR: (f64, f64, f64) = (245.0 / 255.0, 224.0 / 255.0, 220.0 / 255.0);
 
+/// Returns the current default background color as (r, g, b) in [0.0, 1.0].
+pub fn default_background() -> (f64, f64, f64) {
+    DEFAULT_BG
+}
+
+/// Computes WCAG 2.0 relative luminance from linear sRGB components in [0.0, 1.0].
+///
+/// Returns a value between 0.0 (black) and 1.0 (white). A threshold of 0.179
+/// separates "dark" backgrounds (below) from "light" backgrounds (above),
+/// matching the WCAG AA contrast boundary against white text.
+pub fn relative_luminance(r: f64, g: f64, b: f64) -> f64 {
+    fn linearize(c: f64) -> f64 {
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
+}
+
+/// Returns true if the given color is perceptually dark (luminance below
+/// the WCAG threshold).
+pub fn is_dark_background(r: f64, g: f64, b: f64) -> bool {
+    relative_luminance(r, g, b) < 0.179
+}
+
 /// Cursor visual style.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CursorStyle {

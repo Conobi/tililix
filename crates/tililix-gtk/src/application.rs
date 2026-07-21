@@ -28,19 +28,29 @@ mod imp {
 
             let display = gdk4::Display::default().expect("display should exist");
 
-            // Force dark color scheme — terminal emulators are dark by default.
+            // Set color scheme based on the terminal background's luminance.
+            let (bg_r, bg_g, bg_b) = crate::renderer::default_background();
+            let dark = crate::renderer::is_dark_background(bg_r, bg_g, bg_b);
             let style_manager = libadwaita::StyleManager::for_display(&display);
-            style_manager.set_color_scheme(libadwaita::ColorScheme::ForceDark);
-            log::info!(
-                "dark mode forced: dark={}",
-                style_manager.is_dark()
-            );
+            style_manager.set_color_scheme(if dark {
+                libadwaita::ColorScheme::ForceDark
+            } else {
+                libadwaita::ColorScheme::ForceLight
+            });
+            log::info!("color scheme: dark={dark} (luminance={:.4})",
+                crate::renderer::relative_luminance(bg_r, bg_g, bg_b));
 
             // Set CSS so the window background matches the terminal's
-            // Catppuccin Mocha base color, eliminating visible padding
-            // gaps when the cell grid doesn't perfectly fill the window.
+            // background color, eliminating visible padding gaps when
+            // the cell grid doesn't perfectly fill the window.
             let css = gtk4::CssProvider::new();
-            css.load_from_string("window { background-color: #1e1e2e; }");
+            let bg_css = format!(
+                "window {{ background-color: rgb({},{},{}); }}",
+                (bg_r * 255.0) as u8,
+                (bg_g * 255.0) as u8,
+                (bg_b * 255.0) as u8,
+            );
+            css.load_from_string(&bg_css);
             gtk4::style_context_add_provider_for_display(
                 &display,
                 &css,
