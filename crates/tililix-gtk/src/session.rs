@@ -227,11 +227,12 @@ mod imp {
 
 use std::rc::Rc;
 
+use glib::prelude::*;
 use glib::subclass::types::ObjectSubclassIsExt;
 use glib::Object;
 use gtk4::prelude::*;
 
-use tililix_core::{Direction, PaneId, SplitDirection};
+use tililix_core::{Direction, DragQuadrant, PaneId, SplitDirection};
 
 use crate::terminal_widget::TerminalWidget;
 
@@ -741,6 +742,112 @@ impl SessionWidget {
 
         overlay.add_controller(motion);
 
+        // -- Drop zone overlay for DnD visual feedback --
+        let (drop_zone, drop_state) = crate::dnd::create_drop_zone_overlay();
+        overlay.add_overlay(&drop_zone);
+
+        // -- DragSource on the header box (drag handle) --
+        let drag_source = gtk4::DragSource::new();
+        drag_source.set_actions(gdk4::DragAction::MOVE);
+
+        let pane_id_str = pane_id.to_string();
+        drag_source.connect_prepare(move |_src, _x, _y| {
+            Some(gdk4::ContentProvider::for_value(&pane_id_str.to_value()))
+        });
+
+        let weak_session = self.downgrade();
+        drag_source.connect_drag_begin(move |_src, _drag| {
+            if let Some(session) = weak_session.upgrade() {
+                session.imp().dragging_pane.set(Some(pane_id));
+            }
+        });
+
+        let weak_session = self.downgrade();
+        drag_source.connect_drag_end(move |_src, _drag, _delete| {
+            if let Some(session) = weak_session.upgrade() {
+                session.imp().dragging_pane.set(None);
+            }
+        });
+
+        header_box.add_controller(drag_source);
+
+        // -- DropTarget on the overlay wrapper --
+        let drop_target = gtk4::DropTarget::new(glib::Type::STRING, gdk4::DragAction::MOVE);
+
+        let ds = drop_state.clone();
+        let dz = drop_zone.downgrade();
+        let weak_session = self.downgrade();
+        drop_target.connect_motion(move |_target, x, y| {
+            let Some(session) = weak_session.upgrade() else {
+                return gdk4::DragAction::empty();
+            };
+            if session.imp().dragging_pane.get() == Some(pane_id) {
+                return gdk4::DragAction::empty();
+            }
+            let Some(dz_widget) = dz.upgrade() else {
+                return gdk4::DragAction::empty();
+            };
+            let w = dz_widget.width() as f64;
+            let h = dz_widget.height() as f64;
+            if w <= 0.0 || h <= 0.0 {
+                return gdk4::DragAction::empty();
+            }
+            let quadrant = DragQuadrant::from_position(x, y, w, h);
+            ds.active.set(true);
+            ds.quadrant.set(quadrant);
+            dz_widget.set_visible(true);
+            dz_widget.queue_draw();
+            gdk4::DragAction::MOVE
+        });
+
+        let ds = drop_state.clone();
+        let dz = drop_zone.downgrade();
+        drop_target.connect_leave(move |_target| {
+            ds.active.set(false);
+            if let Some(dz_widget) = dz.upgrade() {
+                dz_widget.set_visible(false);
+                dz_widget.queue_draw();
+            }
+        });
+
+        let ds = drop_state;
+        let dz = drop_zone.downgrade();
+        let weak_session = self.downgrade();
+        drop_target.connect_drop(move |_target, value, x, y| {
+            ds.active.set(false);
+            if let Some(dz_widget) = dz.upgrade() {
+                dz_widget.set_visible(false);
+            }
+            let Ok(source_str) = value.get::<String>() else {
+                return false;
+            };
+            let Ok(source_id) = source_str.parse::<uuid::Uuid>() else {
+                return false;
+            };
+            if source_id == pane_id {
+                return false;
+            }
+            let Some(session) = weak_session.upgrade() else {
+                return false;
+            };
+            let w = session
+                .wrapper_for(pane_id)
+                .map(|w| w.width() as f64)
+                .unwrap_or(0.0);
+            let h = session
+                .wrapper_for(pane_id)
+                .map(|w| w.height() as f64)
+                .unwrap_or(0.0);
+            if w <= 0.0 || h <= 0.0 {
+                return false;
+            }
+            let quadrant = DragQuadrant::from_position(x, y, w, h);
+            session.move_pane_gtk(source_id, pane_id, quadrant);
+            true
+        });
+
+        overlay.add_controller(drop_target);
+
         imp.wrappers.borrow_mut().insert(pane_id, overlay.clone());
         overlay
     }
@@ -820,6 +927,154 @@ impl SessionWidget {
                 }
             }
         }
+    }
+
+    /// Orchestrates a pane move in both the model and GTK widget tree.
+    ///
+    /// Detaches the source wrapper from its current position, then inserts
+    /// it adjacent to the target wrapper, mirroring split/close patterns.
+    pub(crate) fn move_pane_gtk(
+        &self,
+        source_id: PaneId,
+        target_id: PaneId,
+        quadrant: DragQuadrant,
+    ) {
+        let imp = self.imp();
+
+        // 1. Update the model.
+        if !imp
+            .model
+            .borrow_mut()
+            .move_pane(source_id, target_id, quadrant)
+        {
+            log::warn!("move_pane_gtk: model rejected move({source_id},{target_id},{quadrant:?})");
+            return;
+        }
+
+        // 2. Get wrappers.
+        let source_wrapper = match self.wrapper_for(source_id) {
+            Some(w) => w,
+            None => return,
+        };
+        let target_wrapper = match self.wrapper_for(target_id) {
+            Some(w) => w,
+            None => return,
+        };
+
+        // 3. Detach source wrapper (promote sibling, same as close_pane widget logic).
+        if let Some(parent) = source_wrapper.parent() {
+            if let Some(parent_paned) = parent.downcast_ref::<gtk4::Paned>() {
+                let is_start = parent_paned
+                    .start_child()
+                    .is_some_and(|c| c.eq(source_wrapper.upcast_ref::<gtk4::Widget>()));
+                let sibling = if is_start {
+                    parent_paned.end_child()
+                } else {
+                    parent_paned.start_child()
+                };
+
+                parent_paned.set_start_child(None::<&gtk4::Widget>);
+                parent_paned.set_end_child(None::<&gtk4::Widget>);
+
+                if let Some(sibling) = sibling {
+                    if let Some(grandparent) = parent_paned.parent() {
+                        if let Some(gp_paned) = grandparent.downcast_ref::<gtk4::Paned>() {
+                            let gp_is_start = gp_paned
+                                .start_child()
+                                .is_some_and(|c| c.eq(parent_paned.upcast_ref::<gtk4::Widget>()));
+                            if gp_is_start {
+                                gp_paned.set_start_child(None::<&gtk4::Widget>);
+                                gp_paned.set_start_child(Some(&sibling));
+                            } else {
+                                gp_paned.set_end_child(None::<&gtk4::Widget>);
+                                gp_paned.set_end_child(Some(&sibling));
+                            }
+                        } else {
+                            // Grandparent is SessionWidget.
+                            parent_paned.unparent();
+                            sibling.set_parent(self.upcast_ref::<gtk4::Widget>());
+                        }
+                    } else {
+                        // No grandparent — parent_paned is root of SessionWidget.
+                        parent_paned.unparent();
+                        sibling.set_parent(self.upcast_ref::<gtk4::Widget>());
+                    }
+                }
+            } else {
+                // Source parent is SessionWidget (shouldn't happen with 2+ panes).
+                source_wrapper.unparent();
+            }
+        }
+
+        // 4. Insert source wrapper next to target wrapper (same as split widget logic).
+        let direction = quadrant.split_direction();
+        let gtk_orientation = match direction {
+            SplitDirection::Horizontal => gtk4::Orientation::Horizontal,
+            SplitDirection::Vertical => gtk4::Orientation::Vertical,
+        };
+        let new_paned = gtk4::Paned::new(gtk_orientation);
+        new_paned.set_shrink_start_child(false);
+        new_paned.set_shrink_end_child(false);
+        new_paned.set_wide_handle(true);
+        new_paned.set_hexpand(true);
+        new_paned.set_vexpand(true);
+
+        let target_parent = target_wrapper.parent();
+        match target_parent {
+            Some(ref p) if p.downcast_ref::<gtk4::Paned>().is_some() => {
+                let tp = p.downcast_ref::<gtk4::Paned>().expect("checked");
+                let is_start = tp
+                    .start_child()
+                    .is_some_and(|c| c.eq(target_wrapper.upcast_ref::<gtk4::Widget>()));
+                if is_start {
+                    tp.set_start_child(None::<&gtk4::Widget>);
+                    tp.set_start_child(Some(new_paned.upcast_ref::<gtk4::Widget>()));
+                } else {
+                    tp.set_end_child(None::<&gtk4::Widget>);
+                    tp.set_end_child(Some(new_paned.upcast_ref::<gtk4::Widget>()));
+                }
+            }
+            _ => {
+                target_wrapper.unparent();
+                new_paned.set_parent(self.upcast_ref::<gtk4::Widget>());
+            }
+        }
+
+        if quadrant.is_first() {
+            new_paned.set_start_child(Some(source_wrapper.upcast_ref::<gtk4::Widget>()));
+            new_paned.set_end_child(Some(target_wrapper.upcast_ref::<gtk4::Widget>()));
+        } else {
+            new_paned.set_start_child(Some(target_wrapper.upcast_ref::<gtk4::Widget>()));
+            new_paned.set_end_child(Some(source_wrapper.upcast_ref::<gtk4::Widget>()));
+        }
+
+        // 5. Set 50% position once allocated.
+        let weak_paned = new_paned.downgrade();
+        glib::idle_add_local(move || {
+            let Some(paned) = weak_paned.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let size = if paned.orientation() == gtk4::Orientation::Horizontal {
+                paned.width()
+            } else {
+                paned.height()
+            };
+            if size > 0 {
+                paned.set_position(size / 2);
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
+
+        // 6. Focus the moved pane.
+        if let Some(terminal) = imp.terminals.borrow().get(&source_id) {
+            terminal.grab_focus();
+        }
+        self.update_focus_css();
+        self.update_header_visibility();
+
+        log::info!("moved pane {source_id} to {target_id}'s {quadrant:?}");
     }
 }
 

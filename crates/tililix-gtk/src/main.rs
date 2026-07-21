@@ -4,6 +4,7 @@
 //! creates the [`Application`], and hands control to the GLib main loop.
 
 mod application;
+mod dnd;
 pub mod input;
 pub mod renderer;
 mod session;
