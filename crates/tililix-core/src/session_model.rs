@@ -1135,4 +1135,125 @@ mod tests {
             );
         }
     }
+
+    /// Builds various tree shapes, moves every pair in every quadrant,
+    /// and asserts structural invariants hold for each.
+    #[test]
+    fn move_pane_exhaustive_invariants() {
+        let quadrants = [
+            DragQuadrant::Left,
+            DragQuadrant::Right,
+            DragQuadrant::Top,
+            DragQuadrant::Bottom,
+        ];
+
+        // Shape 1: linear chain — H(A, H(B, H(C, D)))
+        let a = Uuid::new_v4();
+        let mut base = PanedModel::with_root(a);
+        let b = base.split(a, SplitDirection::Horizontal).unwrap();
+        let c = base.split(b, SplitDirection::Horizontal).unwrap();
+        let _d = base.split(c, SplitDirection::Horizontal).unwrap();
+
+        let base_leaves: std::collections::HashSet<_> = base.leaves().into_iter().collect();
+        let all_ids: Vec<PaneId> = base.leaves();
+
+        for &src in &all_ids {
+            for &tgt in &all_ids {
+                if src == tgt {
+                    continue;
+                }
+                for &q in &quadrants {
+                    let mut model = base.clone();
+                    assert!(model.move_pane(src, tgt, q), "move({src},{tgt},{q:?}) failed");
+
+                    let after: std::collections::HashSet<_> =
+                        model.leaves().into_iter().collect();
+                    assert_eq!(
+                        base_leaves, after,
+                        "leaf preservation failed for move({src},{tgt},{q:?})"
+                    );
+                    assert_eq!(model.pane_count(), 4);
+                    assert_eq!(
+                        model.focused(),
+                        src,
+                        "focus should follow source for move({src},{tgt},{q:?})"
+                    );
+                }
+            }
+        }
+
+        // Shape 2: 2x2 grid — H(V(A,B), V(C,D))
+        let a2 = Uuid::new_v4();
+        let mut grid = PanedModel::with_root(a2);
+        let c2 = grid.split(a2, SplitDirection::Horizontal).unwrap();
+        let _b2 = grid.split(a2, SplitDirection::Vertical).unwrap();
+        let _d2 = grid.split(c2, SplitDirection::Vertical).unwrap();
+
+        let grid_leaves: std::collections::HashSet<_> = grid.leaves().into_iter().collect();
+        let grid_ids: Vec<PaneId> = grid.leaves();
+
+        for &src in &grid_ids {
+            for &tgt in &grid_ids {
+                if src == tgt {
+                    continue;
+                }
+                for &q in &quadrants {
+                    let mut model = grid.clone();
+                    assert!(model.move_pane(src, tgt, q));
+
+                    let after: std::collections::HashSet<_> =
+                        model.leaves().into_iter().collect();
+                    assert_eq!(grid_leaves, after);
+                    assert_eq!(model.pane_count(), 4);
+                    assert_eq!(model.focused(), src);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn move_pane_adjacency_correctness() {
+        // After moving source to target's Left, source must be the first child
+        // and target the second child of a horizontal split.
+        let a = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+        let b = model.split(a, SplitDirection::Horizontal).unwrap();
+        let c = model.split(b, SplitDirection::Vertical).unwrap();
+
+        model.move_pane(a, c, DragQuadrant::Left);
+
+        // Find the split that contains both a and c.
+        fn find_pair(
+            node: &PaneNode,
+            x: PaneId,
+            y: PaneId,
+        ) -> Option<(SplitDirection, PaneId, PaneId)> {
+            match node {
+                PaneNode::Split {
+                    direction,
+                    first,
+                    second,
+                    ..
+                } => {
+                    if let (PaneNode::Terminal { id: fid }, PaneNode::Terminal { id: sid }) =
+                        (first.as_ref(), second.as_ref())
+                    {
+                        if (*fid == x && *sid == y) || (*fid == y && *sid == x) {
+                            return Some((*direction, *fid, *sid));
+                        }
+                    }
+                    find_pair(first, x, y).or_else(|| find_pair(second, x, y))
+                }
+                _ => None,
+            }
+        }
+
+        let (dir, first_id, _second_id) =
+            find_pair(model.root(), a, c).expect("a and c should be siblings after move");
+        assert_eq!(dir, SplitDirection::Horizontal);
+        assert_eq!(
+            first_id, a,
+            "source (a) should be first child for Left quadrant"
+        );
+    }
 }
