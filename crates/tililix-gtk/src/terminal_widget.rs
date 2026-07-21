@@ -1228,6 +1228,7 @@ mod imp {
                 let imp = widget.imp();
                 imp.has_focus.set(true);
                 imp.start_cursor_blink();
+                imp.queue_draw();
             });
             let weak_widget = widget.downgrade();
             focus_controller.connect_leave(move |_ctrl| {

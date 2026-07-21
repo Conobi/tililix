@@ -1004,7 +1004,20 @@ impl SessionWidget {
         let wrappers = imp.wrappers.borrow();
         let terminals = imp.terminals.borrow();
 
-        if model.pane_count() < 2 {
+        let multi_pane = model.pane_count() >= 2;
+
+        // Toggle window CSS class for header bar dimming.
+        if let Some(root) = self.root() {
+            if let Some(window) = root.downcast_ref::<gtk4::Window>() {
+                if multi_pane {
+                    window.add_css_class("multi-pane");
+                } else {
+                    window.remove_css_class("multi-pane");
+                }
+            }
+        }
+
+        if !multi_pane {
             // Single pane: hide all headers, remove margins.
             for wrapper in wrappers.values() {
                 Self::set_revealer_state(wrapper, false);

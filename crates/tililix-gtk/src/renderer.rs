@@ -246,6 +246,7 @@ impl TerminalRenderer {
     }
 
     /// Render background colors for a row with run-length merging.
+    #[allow(clippy::too_many_arguments)]
     fn render_row_backgrounds(
         &self,
         ctx: &cairo::Context,

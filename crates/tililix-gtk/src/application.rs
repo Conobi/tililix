@@ -53,11 +53,19 @@ mod imp {
                 (bg_b * 255.0) as u8,
             );
             let fg = if dark { "white" } else { "black" };
+            let dimmed_bg = format!(
+                "rgb({},{},{})",
+                ((bg_r * 0.85) * 255.0) as u8,
+                ((bg_g * 0.85) * 255.0) as u8,
+                ((bg_b * 0.85) * 255.0) as u8,
+            );
             let bg_css = format!(
                 "window {{ background-color: {bg}; }} \
                  headerbar {{ background-color: {bg}; color: {fg}; }} \
                  headerbar button {{ color: {fg}; }} \
-                 headerbar .title {{ color: {fg}; }}",
+                 headerbar .title {{ color: {fg}; }} \
+                 window.multi-pane {{ background-color: {dimmed_bg}; }} \
+                 window.multi-pane headerbar {{ background-color: {dimmed_bg}; }}",
             );
             css.load_from_string(&bg_css);
             gtk4::style_context_add_provider_for_display(
