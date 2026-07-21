@@ -363,11 +363,23 @@ impl SessionWidget {
     pub fn close_pane(&self, pane_id: PaneId) {
         let imp = self.imp();
 
-        // 1. Last-pane case: close the entire window.
+        // 1. Last-pane case: close the tab page (or window as fallback).
         if imp.model.borrow().pane_count() == 1 {
+            // Try to close the tab page first (multi-session mode).
+            // Use ancestor() for a dynamic lookup that survives tab tear-off.
+            if let Some(ancestor) = self.ancestor(libadwaita::TabView::static_type()) {
+                let tab_view = ancestor
+                    .downcast_ref::<libadwaita::TabView>()
+                    .expect("ancestor type should match TabView");
+                let page = tab_view.page(self);
+                log::info!("last pane closed, closing tab page");
+                tab_view.close_page(&page);
+                return;
+            }
+            // Fallback: no TabView ancestor (e.g., tests), close the window.
             if let Some(root) = self.root() {
                 if let Some(window) = root.downcast_ref::<gtk4::Window>() {
-                    log::info!("last pane closed, closing window");
+                    log::info!("last pane closed (no TabView), closing window");
                     window.close();
                 }
             }
@@ -543,7 +555,11 @@ impl SessionWidget {
         let imp = self.imp();
         let focused = imp.model.borrow().focused();
 
-        if !imp.model.borrow_mut().resize_toward(focused, dir, RESIZE_STEP) {
+        if !imp
+            .model
+            .borrow_mut()
+            .resize_toward(focused, dir, RESIZE_STEP)
+        {
             return;
         }
 
