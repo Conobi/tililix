@@ -730,8 +730,10 @@ impl SessionWidget {
                 return;
             }
             let rw2 = revealer.downgrade();
+            let ht_inner = ht.clone();
             let id =
                 glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+                    ht_inner.set(None);
                     if let Some(r) = rw2.upgrade() {
                         r.set_reveal_child(false);
                         r.set_can_target(false);
@@ -1084,5 +1086,71 @@ impl SessionWidget {
 impl Default for SessionWidget {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// Regression test for crash: SourceId::remove() panics when called on an
+    /// already-consumed one-shot timer.
+    ///
+    /// The hide_timeout Cell in create_pane_wrapper stored a SourceId from
+    /// timeout_add_local_once. After the 300ms timer fired, the source was
+    /// consumed by GLib — but the Cell still held the stale ID. When
+    /// connect_motion tried to cancel the timer, id.remove() panicked.
+    ///
+    /// Fix: the timeout callback clears the Cell when it fires, so
+    /// subsequent take() returns None and remove() is never called.
+    #[test]
+    fn hide_timeout_stale_source_id() {
+        let ctx = glib::MainContext::default();
+        let _guard = ctx.acquire().expect("acquire main context");
+
+        // Part 1: Demonstrate the bug — remove() on a consumed source panics.
+        let fired = Rc::new(Cell::new(false));
+        let fired_clone = fired.clone();
+
+        let id = glib::timeout_add_local_once(
+            std::time::Duration::from_millis(1),
+            move || {
+                fired_clone.set(true);
+            },
+        );
+
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        while ctx.iteration(false) {}
+        assert!(fired.get(), "timer should have fired");
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            id.remove();
+        }));
+        assert!(
+            result.is_err(),
+            "remove() on a consumed one-shot source must panic"
+        );
+
+        // Part 2: Verify the fix — callback clears the Cell, take() returns None.
+        let timeout_cell: Rc<Cell<Option<glib::SourceId>>> = Rc::new(Cell::new(None));
+
+        let cell_clone = timeout_cell.clone();
+        let id = glib::timeout_add_local_once(
+            std::time::Duration::from_millis(1),
+            move || {
+                cell_clone.set(None);
+            },
+        );
+        timeout_cell.set(Some(id));
+
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        while ctx.iteration(false) {}
+
+        // After firing, take() must return None — no stale SourceId to remove.
+        assert!(
+            timeout_cell.take().is_none(),
+            "timeout Cell must be None after callback fires"
+        );
     }
 }
