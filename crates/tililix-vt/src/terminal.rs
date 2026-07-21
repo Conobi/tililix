@@ -400,6 +400,19 @@ impl Terminal {
         cache.screen_dirty = true;
     }
 
+    /// Returns the number of scrollback rows currently stored.
+    pub fn scrollback_rows(&self) -> usize {
+        let mut rows: usize = 0;
+        unsafe {
+            ffi::ghostty_terminal_get(
+                self.handle,
+                ffi::GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS,
+                &mut rows as *mut usize as *mut c_void,
+            );
+        }
+        rows
+    }
+
     /// Check if focus reporting mode (DECSET 1004) is active.
     pub fn is_focus_reporting(&self) -> bool {
         let mut enabled: bool = false;

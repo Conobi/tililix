@@ -238,11 +238,13 @@ mod imp {
 
                                 // Feed PTY output directly to the VT parser —
                                 // libghostty handles Kitty graphics protocol internally.
+                                // Do NOT call scroll_viewport_bottom() here — libghostty
+                                // auto-scrolls when at the bottom and preserves the
+                                // viewport position when the user has scrolled up.
                                 {
                                     let mut terminal_ref = imp.terminal.borrow_mut();
                                     if let Some(terminal) = terminal_ref.as_mut() {
                                         terminal.feed(&data);
-                                        terminal.scroll_viewport_bottom();
                                         let responses = terminal.drain_write_pty();
                                         for response in responses {
                                             if !response.is_empty() {
@@ -983,11 +985,15 @@ mod imp {
                         return;
                     }
 
-                    log::debug!("resize: {}x{} px -> {}x{} cells", width, height, cols, rows);
-
                     // Resize the VT terminal and update cell pixel dimensions.
                     if let Some(terminal) = imp.terminal.borrow_mut().as_mut() {
+                        let sb_before = terminal.scrollback_rows();
                         terminal.resize(rows, cols);
+                        let sb_after = terminal.scrollback_rows();
+                        log::debug!(
+                            "resize: {}x{} px -> {}x{} cells, scrollback: {} -> {}",
+                            width, height, cols, rows, sb_before, sb_after
+                        );
                         let renderer_ref = imp.renderer.borrow();
                         if let Some(renderer) = renderer_ref.as_ref() {
                             terminal.set_cell_size(
@@ -1029,6 +1035,8 @@ mod imp {
                 {
                     let mut terminal_ref = imp.terminal.borrow_mut();
                     if let Some(terminal) = terminal_ref.as_mut() {
+                        let sb = terminal.scrollback_rows();
+                        log::debug!("scroll: delta={delta}, scrollback_rows={sb}");
                         terminal.scroll_viewport_delta(delta);
                     }
                 }
