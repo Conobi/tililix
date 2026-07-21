@@ -5,7 +5,7 @@
 //! and focus-navigation operations that keep the model and widget tree in sync.
 
 mod imp {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
 
     use gio::prelude::*;
@@ -23,6 +23,14 @@ mod imp {
         pub(super) model: RefCell<PanedModel>,
         /// Registry mapping each pane ID to its live GTK widget.
         pub(super) terminals: RefCell<HashMap<PaneId, TerminalWidget>>,
+        /// Registry mapping each pane ID to its GtkOverlay wrapper.
+        pub(super) wrappers: RefCell<HashMap<PaneId, gtk4::Overlay>>,
+        /// Counter for assigning pane numbers (used by DnD labels).
+        #[allow(dead_code)] // Used by upcoming DnD controller (Task 5).
+        pub(super) next_pane_number: Cell<u32>,
+        /// The pane ID currently being dragged, if any.
+        #[allow(dead_code)] // Used by upcoming DnD controller (Task 5).
+        pub(super) dragging_pane: Cell<Option<PaneId>>,
     }
 
     impl Default for SessionWidget {
@@ -30,6 +38,9 @@ mod imp {
             Self {
                 model: RefCell::new(PanedModel::new()),
                 terminals: RefCell::new(HashMap::new()),
+                wrappers: RefCell::new(HashMap::new()),
+                next_pane_number: Cell::new(1),
+                dragging_pane: Cell::new(None),
             }
         }
     }
@@ -59,7 +70,10 @@ mod imp {
             *self.model.borrow_mut() = model;
 
             let terminal = widget.create_terminal(initial_id);
-            terminal.set_parent(&*widget);
+            let wrapper = widget
+                .wrapper_for(initial_id)
+                .expect("wrapper created by create_terminal");
+            wrapper.set_parent(&*widget);
             terminal.grab_focus();
 
             // --- Session action group ---
@@ -278,20 +292,20 @@ impl SessionWidget {
         new_paned.set_hexpand(true);
         new_paned.set_vexpand(true);
 
-        // 5. Get the existing terminal from the registry.
-        let existing = {
-            let terminals = imp.terminals.borrow();
-            match terminals.get(&focused_id) {
-                Some(t) => t.clone(),
-                None => {
-                    log::warn!("split_focused: terminal {focused_id} not in registry");
-                    return;
-                }
+        // 5. Get the wrappers for both the existing and new panes.
+        let existing_wrapper = match self.wrapper_for(focused_id) {
+            Some(w) => w,
+            None => {
+                log::warn!("split_focused: wrapper not found for pane {focused_id}");
+                return;
             }
         };
+        let new_wrapper = self
+            .wrapper_for(new_id)
+            .expect("wrapper created by create_terminal");
 
-        // 6. Reparent: remove existing from its current parent, insert new Paned.
-        let parent = existing.parent();
+        // 6. Reparent: remove existing wrapper from its current parent, insert new Paned.
+        let parent = existing_wrapper.parent();
         log::debug!(
             "split reparent: parent type = {:?}",
             parent.as_ref().map(|p| p.type_().name())
@@ -301,8 +315,11 @@ impl SessionWidget {
                 let parent_paned = p.downcast_ref::<gtk4::Paned>().expect("checked above");
                 let is_start = parent_paned
                     .start_child()
-                    .is_some_and(|c| c.eq(existing.upcast_ref::<gtk4::Widget>()));
-                log::debug!("split: existing is {} child of parent Paned", if is_start { "start" } else { "end" });
+                    .is_some_and(|c| c.eq(existing_wrapper.upcast_ref::<gtk4::Widget>()));
+                log::debug!(
+                    "split: existing is {} child of parent Paned",
+                    if is_start { "start" } else { "end" }
+                );
                 if is_start {
                     parent_paned.set_start_child(None::<&gtk4::Widget>);
                     parent_paned.set_start_child(Some(new_paned.upcast_ref::<gtk4::Widget>()));
@@ -314,14 +331,14 @@ impl SessionWidget {
             _ => {
                 // Parent is SessionWidget itself (single pane → first split).
                 log::debug!("split: first split, reparenting from SessionWidget");
-                existing.unparent();
+                existing_wrapper.unparent();
                 new_paned.set_parent(self.upcast_ref::<gtk4::Widget>());
             }
         }
 
         // 7. Set children of the new Paned.
-        new_paned.set_start_child(Some(existing.upcast_ref::<gtk4::Widget>()));
-        new_paned.set_end_child(Some(new_terminal.upcast_ref::<gtk4::Widget>()));
+        new_paned.set_start_child(Some(existing_wrapper.upcast_ref::<gtk4::Widget>()));
+        new_paned.set_end_child(Some(new_wrapper.upcast_ref::<gtk4::Widget>()));
 
         // 8. Set position to 50% once the Paned has a non-zero allocation.
         //    For nested paneds, connect_map fires before layout is done.
@@ -397,30 +414,27 @@ impl SessionWidget {
             }
         };
 
-        // 3. Get the target terminal from the registry.
-        let target = {
-            let terminals = imp.terminals.borrow();
-            match terminals.get(&pane_id) {
-                Some(t) => t.clone(),
-                None => {
-                    log::warn!("close_pane: terminal {pane_id} not in registry");
-                    return;
-                }
+        // 3. Get the target wrapper from the registry.
+        let target_wrapper = match self.wrapper_for(pane_id) {
+            Some(w) => w,
+            None => {
+                log::warn!("close_pane: wrapper not found for pane {pane_id}");
+                return;
             }
         };
 
-        // 4. The target's parent must be a Paned (we handled single-pane above).
-        let parent = match target.parent() {
+        // 4. The target wrapper's parent must be a Paned (we handled single-pane above).
+        let parent = match target_wrapper.parent() {
             Some(p) => p,
             None => {
-                log::warn!("close_pane: target terminal has no parent");
+                log::warn!("close_pane: target wrapper has no parent");
                 return;
             }
         };
         let parent_paned = match parent.downcast_ref::<gtk4::Paned>() {
             Some(p) => p.clone(),
             None => {
-                log::warn!("close_pane: target parent is not a Paned");
+                log::warn!("close_pane: target wrapper parent is not a Paned");
                 return;
             }
         };
@@ -431,7 +445,7 @@ impl SessionWidget {
             let end = parent_paned.end_child();
             let is_start = start
                 .as_ref()
-                .is_some_and(|c| c.eq(target.upcast_ref::<gtk4::Widget>()));
+                .is_some_and(|c| c.eq(target_wrapper.upcast_ref::<gtk4::Widget>()));
             if is_start {
                 end
             } else {
@@ -475,9 +489,10 @@ impl SessionWidget {
             }
         }
 
-        // 9. Remove target from registry and unparent it.
+        // 9. Remove target from both registries and detach terminal from wrapper.
         imp.terminals.borrow_mut().remove(&pane_id);
-        target.unparent();
+        imp.wrappers.borrow_mut().remove(&pane_id);
+        target_wrapper.set_child(None::<&gtk4::Widget>);
 
         // 10. Focus the new target.
         {
@@ -568,8 +583,8 @@ impl SessionWidget {
             Direction::Up | Direction::Down => gtk4::Orientation::Vertical,
         };
 
-        if let Some(terminal) = imp.terminals.borrow().get(&focused) {
-            let mut widget: Option<gtk4::Widget> = terminal.parent();
+        if let Some(wrapper) = imp.wrappers.borrow().get(&focused) {
+            let mut widget: Option<gtk4::Widget> = wrapper.parent();
             while let Some(w) = widget {
                 if let Some(paned) = w.downcast_ref::<gtk4::Paned>() {
                     if paned.orientation() == orientation {
@@ -617,6 +632,8 @@ impl SessionWidget {
 
     /// Creates a new [`TerminalWidget`], connects its shell-exited signal
     /// and click-to-focus controller, and registers it in the terminal registry.
+    ///
+    /// Also creates a [`gtk4::Overlay`] wrapper via [`create_pane_wrapper`].
     pub(crate) fn create_terminal(&self, pane_id: PaneId) -> TerminalWidget {
         let terminal = TerminalWidget::new();
         self.connect_shell_exit(&terminal, pane_id);
@@ -625,7 +642,30 @@ impl SessionWidget {
             .terminals
             .borrow_mut()
             .insert(pane_id, terminal.clone());
+        self.create_pane_wrapper(pane_id, &terminal);
         terminal
+    }
+
+    /// Creates a GtkOverlay wrapper for a terminal pane.
+    ///
+    /// The overlay contains the TerminalWidget as its main child.
+    /// The wrapper is stored in the pane_wrappers registry and is the widget
+    /// that gets parented to Paned containers (not the terminal directly).
+    fn create_pane_wrapper(&self, pane_id: PaneId, terminal: &TerminalWidget) -> gtk4::Overlay {
+        let overlay = gtk4::Overlay::new();
+        overlay.set_child(Some(terminal));
+        overlay.set_hexpand(true);
+        overlay.set_vexpand(true);
+        self.imp()
+            .wrappers
+            .borrow_mut()
+            .insert(pane_id, overlay.clone());
+        overlay
+    }
+
+    /// Returns the GtkOverlay wrapper for a pane, if it exists.
+    fn wrapper_for(&self, pane_id: PaneId) -> Option<gtk4::Overlay> {
+        self.imp().wrappers.borrow().get(&pane_id).cloned()
     }
 
     /// Connects the `shell-exited` signal on a terminal to close its pane.
