@@ -756,9 +756,14 @@ impl SessionWidget {
         });
 
         let weak_session = self.downgrade();
-        drag_source.connect_drag_begin(move |_src, _drag| {
+        let terminal_weak = terminal.downgrade();
+        drag_source.connect_drag_begin(move |src, _drag| {
             if let Some(session) = weak_session.upgrade() {
                 session.imp().dragging_pane.set(Some(pane_id));
+            }
+            if let Some(term) = terminal_weak.upgrade() {
+                let paintable = gtk4::WidgetPaintable::new(Some(&term));
+                src.set_icon(Some(&paintable), 0, 0);
             }
         });
 
@@ -773,6 +778,7 @@ impl SessionWidget {
 
         // -- DropTarget on the overlay wrapper --
         let drop_target = gtk4::DropTarget::new(glib::Type::STRING, gdk4::DragAction::MOVE);
+        drop_target.set_propagation_phase(gtk4::PropagationPhase::Capture);
 
         let ds = drop_state.clone();
         let dz = drop_zone.downgrade();
@@ -830,14 +836,11 @@ impl SessionWidget {
             let Some(session) = weak_session.upgrade() else {
                 return false;
             };
-            let w = session
-                .wrapper_for(pane_id)
-                .map(|w| w.width() as f64)
-                .unwrap_or(0.0);
-            let h = session
-                .wrapper_for(pane_id)
-                .map(|w| w.height() as f64)
-                .unwrap_or(0.0);
+            let Some(target_wrapper) = session.wrapper_for(pane_id) else {
+                return false;
+            };
+            let w = target_wrapper.width() as f64;
+            let h = target_wrapper.height() as f64;
             if w <= 0.0 || h <= 0.0 {
                 return false;
             }
@@ -941,17 +944,7 @@ impl SessionWidget {
     ) {
         let imp = self.imp();
 
-        // 1. Update the model.
-        if !imp
-            .model
-            .borrow_mut()
-            .move_pane(source_id, target_id, quadrant)
-        {
-            log::warn!("move_pane_gtk: model rejected move({source_id},{target_id},{quadrant:?})");
-            return;
-        }
-
-        // 2. Get wrappers.
+        // 1. Get wrappers before mutating the model to prevent desync.
         let source_wrapper = match self.wrapper_for(source_id) {
             Some(w) => w,
             None => return,
@@ -960,6 +953,16 @@ impl SessionWidget {
             Some(w) => w,
             None => return,
         };
+
+        // 2. Update the model.
+        if !imp
+            .model
+            .borrow_mut()
+            .move_pane(source_id, target_id, quadrant)
+        {
+            log::warn!("move_pane_gtk: model rejected move({source_id},{target_id},{quadrant:?})");
+            return;
+        }
 
         // 3. Detach source wrapper (promote sibling, same as close_pane widget logic).
         if let Some(parent) = source_wrapper.parent() {
