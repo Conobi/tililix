@@ -66,18 +66,24 @@ mod imp {
                 gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
             );
 
-            // Focused-pane outline CSS.
+            // Focused-pane outline + pane header CSS.
             let pane_css = gtk4::CssProvider::new();
-            pane_css.load_from_string(
-                ".focused-pane { outline: 2px solid alpha(@accent_color, 0.7); outline-offset: -2px; } \
-                 .pane-header { \
-                     background-color: alpha(@window_bg_color, 0.6); \
-                     color: @window_fg_color; \
-                     padding: 2px 4px; \
-                     font-size: 0.85em; \
-                     min-height: 20px; \
-                 }"
+            let header_bg = format!(
+                "rgba({},{},{},0.85)",
+                (bg_r * 255.0) as u8,
+                (bg_g * 255.0) as u8,
+                (bg_b * 255.0) as u8,
             );
+            pane_css.load_from_string(&format!(
+                ".focused-pane {{ outline: 2px solid alpha(@accent_color, 0.7); outline-offset: -2px; }} \
+                 .pane-header {{ \
+                     background-color: {header_bg}; \
+                     color: {fg}; \
+                     padding: 4px 8px; \
+                     font-size: 0.9em; \
+                     min-height: 26px; \
+                 }}"
+            ));
             gtk4::style_context_add_provider_for_display(
                 &display,
                 &pane_css,

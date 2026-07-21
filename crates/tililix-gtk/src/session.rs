@@ -531,6 +531,7 @@ impl SessionWidget {
             }
             drop(terminals);
             self.update_focus_css();
+            self.flash_header(target_id);
             log::debug!("focus moved {dir:?} from {focused} to {target_id}");
         }
     }
@@ -547,6 +548,7 @@ impl SessionWidget {
             }
             drop(terminals);
             self.update_focus_css();
+            self.flash_header(target_id);
             log::debug!("focus-next from {focused} to {target_id}");
         }
     }
@@ -563,6 +565,7 @@ impl SessionWidget {
             }
             drop(terminals);
             self.update_focus_css();
+            self.flash_header(target_id);
             log::debug!("focus-prev from {focused} to {target_id}");
         }
     }
@@ -693,19 +696,21 @@ impl SessionWidget {
         // -- Hover detection for header reveal --
         let motion = gtk4::EventControllerMotion::new();
         let revealer_weak = revealer.downgrade();
-        let model_ref = imp.model.clone();
         let hide_timeout: Rc<std::cell::Cell<Option<glib::SourceId>>> =
             Rc::new(std::cell::Cell::new(None));
 
         // On motion: if cursor is in top 30px zone and 2+ panes, reveal header.
         let ht = hide_timeout.clone();
         let rw = revealer_weak.clone();
-        let mr = model_ref.clone();
+        let weak_session_motion = self.downgrade();
         motion.connect_motion(move |_ctrl, _x, y| {
             let Some(revealer) = rw.upgrade() else {
                 return;
             };
-            if mr.borrow().pane_count() < 2 {
+            let Some(session) = weak_session_motion.upgrade() else {
+                return;
+            };
+            if session.imp().model.borrow().pane_count() < 2 {
                 revealer.set_reveal_child(false);
                 return;
             }
@@ -754,6 +759,7 @@ impl SessionWidget {
 
         let pane_id_str = pane_id.to_string();
         drag_source.connect_prepare(move |_src, _x, _y| {
+            eprintln!("[DnD] DragSource prepare: pane_id={pane_id_str}");
             Some(gdk4::ContentProvider::for_value(&pane_id_str.to_value()))
         });
 
@@ -778,9 +784,12 @@ impl SessionWidget {
 
         header_box.add_controller(drag_source);
 
-        // -- DropTarget on the overlay wrapper --
+        // -- DropTarget on the terminal widget --
+        // Attached to the terminal (not the overlay) because GtkOverlay's
+        // children fill its space, so DnD events hit children first and
+        // don't bubble to the overlay's own controllers.
         let drop_target = gtk4::DropTarget::new(glib::Type::STRING, gdk4::DragAction::MOVE);
-        drop_target.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        drop_target.set_preload(true);
 
         let ds = drop_state.clone();
         let dz = drop_zone.downgrade();
@@ -795,8 +804,13 @@ impl SessionWidget {
             let Some(dz_widget) = dz.upgrade() else {
                 return gdk4::DragAction::empty();
             };
-            let w = dz_widget.width() as f64;
-            let h = dz_widget.height() as f64;
+            // Use the DropTarget's widget (terminal) for dimensions since
+            // the drop zone overlay may be 0x0 when first made visible.
+            let Some(target_widget) = _target.widget() else {
+                return gdk4::DragAction::empty();
+            };
+            let w = target_widget.width() as f64;
+            let h = target_widget.height() as f64;
             if w <= 0.0 || h <= 0.0 {
                 return gdk4::DragAction::empty();
             }
@@ -822,14 +836,17 @@ impl SessionWidget {
         let dz = drop_zone.downgrade();
         let weak_session = self.downgrade();
         drop_target.connect_drop(move |_target, value, x, y| {
+            eprintln!("[DnD] connect_drop fired! value type={:?} x={x:.0} y={y:.0}", value.type_());
             ds.active.set(false);
             if let Some(dz_widget) = dz.upgrade() {
                 dz_widget.set_visible(false);
             }
             let Ok(source_str) = value.get::<String>() else {
+                log::warn!("drop: failed to get string value");
                 return false;
             };
             let Ok(source_id) = source_str.parse::<uuid::Uuid>() else {
+                log::warn!("drop: failed to parse UUID from '{source_str}'");
                 return false;
             };
             if source_id == pane_id {
@@ -847,11 +864,12 @@ impl SessionWidget {
                 return false;
             }
             let quadrant = DragQuadrant::from_position(x, y, w, h);
+            log::info!("drop accepted: {source_id} → {pane_id} ({quadrant:?})");
             session.move_pane_gtk(source_id, pane_id, quadrant);
             true
         });
 
-        overlay.add_controller(drop_target);
+        terminal.add_controller(drop_target);
 
         imp.wrappers.borrow_mut().insert(pane_id, overlay.clone());
         overlay
@@ -883,6 +901,7 @@ impl SessionWidget {
             if let Some(session) = weak.upgrade() {
                 session.imp().model.borrow_mut().set_focus(pane_id);
                 session.update_focus_css();
+                session.flash_header(pane_id);
             }
         });
         terminal.add_controller(focus_ctrl);
@@ -931,6 +950,39 @@ impl SessionWidget {
                     child = c.next_sibling();
                 }
             }
+        }
+    }
+
+    /// Briefly shows the header on a pane to confirm focus switch.
+    ///
+    /// Reveals the header for 800ms, then hides it. Only triggers when
+    /// 2+ panes exist.
+    fn flash_header(&self, pane_id: PaneId) {
+        let imp = self.imp();
+        if imp.model.borrow().pane_count() < 2 {
+            return;
+        }
+        let Some(wrapper) = self.wrapper_for(pane_id) else {
+            return;
+        };
+        let mut child = wrapper.first_child();
+        while let Some(c) = child {
+            if let Some(revealer) = c.downcast_ref::<gtk4::Revealer>() {
+                revealer.set_reveal_child(true);
+                revealer.set_can_target(true);
+                let rw = revealer.downgrade();
+                glib::timeout_add_local_once(
+                    std::time::Duration::from_millis(800),
+                    move || {
+                        if let Some(r) = rw.upgrade() {
+                            r.set_reveal_child(false);
+                            r.set_can_target(false);
+                        }
+                    },
+                );
+                break;
+            }
+            child = c.next_sibling();
         }
     }
 
