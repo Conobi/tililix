@@ -292,12 +292,17 @@ impl SessionWidget {
 
         // 6. Reparent: remove existing from its current parent, insert new Paned.
         let parent = existing.parent();
+        log::debug!(
+            "split reparent: parent type = {:?}",
+            parent.as_ref().map(|p| p.type_().name())
+        );
         match parent {
             Some(ref p) if p.downcast_ref::<gtk4::Paned>().is_some() => {
                 let parent_paned = p.downcast_ref::<gtk4::Paned>().expect("checked above");
                 let is_start = parent_paned
                     .start_child()
                     .is_some_and(|c| c.eq(existing.upcast_ref::<gtk4::Widget>()));
+                log::debug!("split: existing is {} child of parent Paned", if is_start { "start" } else { "end" });
                 if is_start {
                     parent_paned.set_start_child(None::<&gtk4::Widget>);
                     parent_paned.set_start_child(Some(new_paned.upcast_ref::<gtk4::Widget>()));
@@ -308,6 +313,7 @@ impl SessionWidget {
             }
             _ => {
                 // Parent is SessionWidget itself (single pane → first split).
+                log::debug!("split: first split, reparenting from SessionWidget");
                 existing.unparent();
                 new_paned.set_parent(self.upcast_ref::<gtk4::Widget>());
             }
@@ -317,11 +323,14 @@ impl SessionWidget {
         new_paned.set_start_child(Some(existing.upcast_ref::<gtk4::Widget>()));
         new_paned.set_end_child(Some(new_terminal.upcast_ref::<gtk4::Widget>()));
 
-        // 8. Set position to 50% after first non-zero allocation.
-        //    We try once after the widget is mapped (visible → allocated),
-        //    then retry on idle if the allocation wasn't ready yet.
+        // 8. Set position to 50% once the Paned has a non-zero allocation.
+        //    For nested paneds, connect_map fires before layout is done.
+        //    A retrying idle callback is the reliable approach.
         let weak_paned = new_paned.downgrade();
-        new_paned.connect_map(move |paned| {
+        glib::idle_add_local(move || {
+            let Some(paned) = weak_paned.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
             let size = if paned.orientation() == gtk4::Orientation::Horizontal {
                 paned.width()
             } else {
@@ -329,19 +338,9 @@ impl SessionWidget {
             };
             if size > 0 {
                 paned.set_position(size / 2);
+                glib::ControlFlow::Break
             } else {
-                let w = weak_paned.clone();
-                glib::idle_add_local_once(move || {
-                    let Some(p) = w.upgrade() else { return };
-                    let s = if p.orientation() == gtk4::Orientation::Horizontal {
-                        p.width()
-                    } else {
-                        p.height()
-                    };
-                    if s > 0 {
-                        p.set_position(s / 2);
-                    }
-                });
+                glib::ControlFlow::Continue
             }
         });
 
