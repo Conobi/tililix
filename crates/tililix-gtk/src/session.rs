@@ -547,7 +547,6 @@ impl SessionWidget {
             }
             drop(terminals);
             self.update_focus_css();
-            self.flash_header(target_id);
             log::debug!("focus moved {dir:?} from {focused} to {target_id}");
         }
     }
@@ -564,7 +563,6 @@ impl SessionWidget {
             }
             drop(terminals);
             self.update_focus_css();
-            self.flash_header(target_id);
             log::debug!("focus-next from {focused} to {target_id}");
         }
     }
@@ -581,7 +579,6 @@ impl SessionWidget {
             }
             drop(terminals);
             self.update_focus_css();
-            self.flash_header(target_id);
             log::debug!("focus-prev from {focused} to {target_id}");
         }
     }
@@ -783,11 +780,13 @@ impl SessionWidget {
         let hide_timeout: Rc<std::cell::Cell<Option<glib::SourceId>>> =
             Rc::new(std::cell::Cell::new(None));
 
-        // On motion: if cursor is in top 30px zone and 2+ panes, reveal header.
+        // On motion: reveal header when hovering anywhere in the pane (2+ panes).
+        // The focused pane's header is always visible via update_focus_css,
+        // so this only matters for unfocused panes.
         let ht = hide_timeout.clone();
         let rw = revealer_weak.clone();
         let weak_session_motion = self.downgrade();
-        motion.connect_motion(move |_ctrl, _x, y| {
+        motion.connect_motion(move |_ctrl, _x, _y| {
             let Some(revealer) = rw.upgrade() else {
                 return;
             };
@@ -795,16 +794,13 @@ impl SessionWidget {
                 return;
             };
             if session.imp().model.borrow().pane_count() < 2 {
-                revealer.set_reveal_child(false);
                 return;
             }
-            if y < 30.0 || revealer.reveals_child() {
-                if let Some(id) = ht.take() {
-                    id.remove();
-                }
-                revealer.set_reveal_child(true);
-                revealer.set_can_target(true);
+            if let Some(id) = ht.take() {
+                id.remove();
             }
+            revealer.set_reveal_child(true);
+            revealer.set_can_target(true);
         });
 
         // On leave: start 300ms hide timer (unless dragging).
@@ -988,33 +984,68 @@ impl SessionWidget {
             if let Some(session) = weak.upgrade() {
                 session.imp().model.borrow_mut().set_focus(pane_id);
                 session.update_focus_css();
-                session.flash_header(pane_id);
             }
         });
         terminal.add_controller(focus_ctrl);
     }
 
-    /// Updates the `focused-pane` CSS class so only the focused terminal
-    /// has the visual outline.
+    /// Updates focus indication by keeping the focused pane's header
+    /// always visible and hiding unfocused pane headers.
     fn update_focus_css(&self) {
         let imp = self.imp();
         let model = imp.model.borrow();
         let focused_id = model.focused();
-        let terminals = imp.terminals.borrow();
+        let wrappers = imp.wrappers.borrow();
 
         if model.pane_count() < 2 {
-            for terminal in terminals.values() {
-                terminal.remove_css_class("focused-pane");
+            // Single pane: hide all headers.
+            for wrapper in wrappers.values() {
+                Self::set_revealer_state(wrapper, false);
             }
             return;
         }
 
-        for (&id, terminal) in terminals.iter() {
+        for (&id, wrapper) in wrappers.iter() {
             if id == focused_id {
-                terminal.add_css_class("focused-pane");
+                // Focused pane: header always visible with accent tint.
+                Self::set_revealer_state(wrapper, true);
+                Self::set_header_focused(wrapper, true);
             } else {
-                terminal.remove_css_class("focused-pane");
+                // Unfocused: hide header (hover will re-reveal it).
+                Self::set_revealer_state(wrapper, false);
+                Self::set_header_focused(wrapper, false);
             }
+        }
+    }
+
+    /// Sets the revealer inside a pane wrapper to shown or hidden.
+    fn set_revealer_state(wrapper: &gtk4::Overlay, revealed: bool) {
+        let mut child = wrapper.first_child();
+        while let Some(c) = child {
+            if let Some(revealer) = c.downcast_ref::<gtk4::Revealer>() {
+                revealer.set_reveal_child(revealed);
+                revealer.set_can_target(revealed);
+                return;
+            }
+            child = c.next_sibling();
+        }
+    }
+
+    /// Toggles the `focused-header` CSS class on the header box inside a wrapper.
+    fn set_header_focused(wrapper: &gtk4::Overlay, focused: bool) {
+        let mut child = wrapper.first_child();
+        while let Some(c) = child {
+            if let Some(revealer) = c.downcast_ref::<gtk4::Revealer>() {
+                if let Some(header_box) = revealer.child() {
+                    if focused {
+                        header_box.add_css_class("focused-header");
+                    } else {
+                        header_box.remove_css_class("focused-header");
+                    }
+                }
+                return;
+            }
+            child = c.next_sibling();
         }
     }
 
@@ -1101,36 +1132,6 @@ impl SessionWidget {
             }
         }
         make_visible(self.upcast_ref::<gtk4::Widget>());
-    }
-
-    /// Briefly shows the header on a pane to confirm focus switch.
-    ///
-    /// Reveals the header for 800ms, then hides it. Only triggers when
-    /// 2+ panes exist.
-    fn flash_header(&self, pane_id: PaneId) {
-        let imp = self.imp();
-        if imp.model.borrow().pane_count() < 2 {
-            return;
-        }
-        let Some(wrapper) = self.wrapper_for(pane_id) else {
-            return;
-        };
-        let mut child = wrapper.first_child();
-        while let Some(c) = child {
-            if let Some(revealer) = c.downcast_ref::<gtk4::Revealer>() {
-                revealer.set_reveal_child(true);
-                revealer.set_can_target(true);
-                let rw = revealer.downgrade();
-                glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || {
-                    if let Some(r) = rw.upgrade() {
-                        r.set_reveal_child(false);
-                        r.set_can_target(false);
-                    }
-                });
-                break;
-            }
-            child = c.next_sibling();
-        }
     }
 
     /// Orchestrates a pane move in both the model and GTK widget tree.

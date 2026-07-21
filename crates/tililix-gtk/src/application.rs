@@ -74,14 +74,22 @@ mod imp {
                 (bg_g * 255.0) as u8,
                 (bg_b * 255.0) as u8,
             );
+            let focused_bg = format!(
+                "rgba({},{},{},0.95)",
+                ((bg_r * 255.0) as u8).saturating_add(20),
+                ((bg_g * 255.0) as u8).saturating_add(20),
+                ((bg_b * 255.0) as u8).saturating_add(20),
+            );
             pane_css.load_from_string(&format!(
-                ".focused-pane {{ outline: 2px solid alpha(@accent_color, 0.7); outline-offset: -2px; }} \
-                 .pane-header {{ \
+                ".pane-header {{ \
                      background-color: {header_bg}; \
                      color: {fg}; \
                      padding: 4px 8px; \
                      font-size: 0.9em; \
                      min-height: 26px; \
+                 }} \
+                 .pane-header.focused-header {{ \
+                     background-color: {focused_bg}; \
                  }} \
                  .pane-header button {{ \
                      min-width: 20px; \
