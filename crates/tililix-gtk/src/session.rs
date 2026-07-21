@@ -31,6 +31,9 @@ mod imp {
         pub(super) dragging_pane: Cell<Option<PaneId>>,
         /// The pane currently in maximized mode, if any.
         pub(super) maximized_pane: Cell<Option<PaneId>>,
+        /// Signal handler IDs for each pane's terminal signals.
+        /// Stored so they can be disconnected during cross-session transfer.
+        pub(super) signal_ids: RefCell<HashMap<PaneId, Vec<glib::SignalHandlerId>>>,
     }
 
     impl Default for SessionWidget {
@@ -42,6 +45,7 @@ mod imp {
                 next_pane_number: Cell::new(1),
                 dragging_pane: Cell::new(None),
                 maximized_pane: Cell::new(None),
+                signal_ids: RefCell::new(HashMap::new()),
             }
         }
     }
@@ -510,12 +514,36 @@ impl SessionWidget {
             }
         }
 
-        // 9. Remove target from both registries and detach terminal from wrapper.
+        // 9. Disconnect signal handlers from the terminal before removing.
+        if let Some(handler_ids) = imp.signal_ids.borrow_mut().remove(&pane_id) {
+            if let Some(terminal) = imp.terminals.borrow().get(&pane_id) {
+                for handler_id in handler_ids {
+                    terminal.disconnect(handler_id);
+                }
+            }
+        }
+        // Remove EventControllerFocus from the terminal.
+        if let Some(terminal) = imp.terminals.borrow().get(&pane_id) {
+            let controllers = terminal.observe_controllers();
+            for i in 0..controllers.n_items() {
+                if let Some(ctrl) = controllers.item(i) {
+                    if ctrl.downcast_ref::<gtk4::EventControllerFocus>().is_some() {
+                        let ctrl = ctrl
+                            .downcast::<gtk4::EventController>()
+                            .expect("checked above");
+                        terminal.remove_controller(&ctrl);
+                        break;
+                    }
+                }
+            }
+        }
+
+        // 10. Remove target from both registries and detach terminal from wrapper.
         imp.terminals.borrow_mut().remove(&pane_id);
         imp.wrappers.borrow_mut().remove(&pane_id);
         target_wrapper.set_child(None::<&gtk4::Widget>);
 
-        // 10. Focus the new target.
+        // 11. Focus the new target.
         {
             let terminals = imp.terminals.borrow();
             if let Some(focused_terminal) = terminals.get(&new_focused) {
@@ -665,8 +693,12 @@ impl SessionWidget {
     /// Also creates a [`gtk4::Overlay`] wrapper via [`create_pane_wrapper`].
     pub(crate) fn create_terminal(&self, pane_id: PaneId) -> TerminalWidget {
         let terminal = TerminalWidget::new();
-        self.connect_shell_exit(&terminal, pane_id);
-        self.connect_focus_sync(&terminal, pane_id);
+        let exit_id = self.connect_shell_exit(&terminal, pane_id);
+        let focus_id = self.connect_focus_sync(&terminal, pane_id);
+        self.imp()
+            .signal_ids
+            .borrow_mut()
+            .insert(pane_id, vec![exit_id, focus_id]);
         self.imp()
             .terminals
             .borrow_mut()
@@ -738,7 +770,7 @@ impl SessionWidget {
         // -- Connect title-changed signal to update header label --
         let label_weak = header_label.downgrade();
         let fallback_title = default_title.clone();
-        terminal.connect_local("title-changed", false, move |values| {
+        let title_id = terminal.connect_local("title-changed", false, move |values| {
             let title = values[1].get::<String>().unwrap_or_default();
             if let Some(label) = label_weak.upgrade() {
                 if title.is_empty() {
@@ -749,6 +781,11 @@ impl SessionWidget {
             }
             None
         });
+
+        // Store title-changed handler ID alongside shell-exited and focus-sync IDs.
+        if let Some(ids) = imp.signal_ids.borrow_mut().get_mut(&pane_id) {
+            ids.push(title_id);
+        }
 
         // -- Connect close button --
         let weak_session = self.downgrade();
@@ -967,7 +1004,14 @@ impl SessionWidget {
     }
 
     /// Connects the `shell-exited` signal on a terminal to close its pane.
-    fn connect_shell_exit(&self, terminal: &TerminalWidget, pane_id: PaneId) {
+    ///
+    /// Returns the [`glib::SignalHandlerId`] so it can be stored for later
+    /// disconnection during cross-session pane transfer.
+    fn connect_shell_exit(
+        &self,
+        terminal: &TerminalWidget,
+        pane_id: PaneId,
+    ) -> glib::SignalHandlerId {
         let weak = self.downgrade();
         terminal.connect_local("shell-exited", false, move |_values| {
             if let Some(session) = weak.upgrade() {
@@ -975,21 +1019,29 @@ impl SessionWidget {
                 session.close_pane(pane_id);
             }
             None
-        });
+        })
     }
 
     /// Connects an `EventControllerFocus` that syncs clicks/keyboard focus
     /// on a terminal back to the model, keeping the CSS outline in sync.
-    fn connect_focus_sync(&self, terminal: &TerminalWidget, pane_id: PaneId) {
+    ///
+    /// Returns the [`glib::SignalHandlerId`] from `connect_enter` so it can
+    /// be stored for later disconnection during cross-session pane transfer.
+    fn connect_focus_sync(
+        &self,
+        terminal: &TerminalWidget,
+        pane_id: PaneId,
+    ) -> glib::SignalHandlerId {
         let focus_ctrl = gtk4::EventControllerFocus::new();
         let weak = self.downgrade();
-        focus_ctrl.connect_enter(move |_| {
+        let handler_id = focus_ctrl.connect_enter(move |_| {
             if let Some(session) = weak.upgrade() {
                 session.imp().model.borrow_mut().set_focus(pane_id);
                 session.update_focus_css();
             }
         });
         terminal.add_controller(focus_ctrl);
+        handler_id
     }
 
     /// Updates focus indication by keeping the focused pane's header
