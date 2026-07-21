@@ -292,20 +292,58 @@ impl Terminal {
     }
 
     /// Resize the terminal to new dimensions.
+    ///
+    /// When both rows and columns change simultaneously and the new row count
+    /// is smaller, the resize is split into two steps (rows first, then cols)
+    /// to work around a libghostty-vt bug where the cursor Y position used
+    /// during reflow refers to the pre-resize active area, causing an integer
+    /// underflow in the cursor-preservation logic.
     pub fn resize(&mut self, rows: usize, cols: usize) {
+        let rows_shrink = rows < self.rows;
+        let cols_change = cols != self.cols;
+
+        if rows_shrink && cols_change {
+            // Step 1: change rows first (keeps old cols, so no reflow).
+            // This adjusts the cursor Y to fit the new row count.
+            unsafe {
+                ffi::ghostty_terminal_resize(
+                    self.handle,
+                    self.cols as u16,
+                    rows as u16,
+                    self.callback_state.cell_width,
+                    self.callback_state.cell_height,
+                );
+            }
+            self.callback_state.rows = rows as u16;
+            self.rows = rows;
+
+            // Step 2: change cols (rows already correct, cursor Y is valid).
+            unsafe {
+                ffi::ghostty_terminal_resize(
+                    self.handle,
+                    cols as u16,
+                    rows as u16,
+                    self.callback_state.cell_width,
+                    self.callback_state.cell_height,
+                );
+            }
+        } else {
+            unsafe {
+                ffi::ghostty_terminal_resize(
+                    self.handle,
+                    cols as u16,
+                    rows as u16,
+                    self.callback_state.cell_width,
+                    self.callback_state.cell_height,
+                );
+            }
+        }
+
         self.rows = rows;
         self.cols = cols;
         self.callback_state.cols = cols as u16;
         self.callback_state.rows = rows as u16;
-        unsafe {
-            ffi::ghostty_terminal_resize(
-                self.handle,
-                cols as u16,
-                rows as u16,
-                self.callback_state.cell_width,
-                self.callback_state.cell_height,
-            );
-        }
+
         let cache = self.cache.get_mut();
         cache.screen.resize(rows, cols);
         cache.screen_dirty = true;

@@ -208,4 +208,50 @@ mod tests {
         let lost = encode_focus(false).expect("focus encode lost");
         assert!(!lost.is_empty(), "focus lost should produce bytes");
     }
+
+    /// Verify content remains visible after a resize that changes both rows
+    /// and columns. Regression test for a libghostty-vt cursor-preservation
+    /// underflow that created thousands of blank rows when the pre-resize
+    /// cursor Y exceeded the post-resize row count.
+    #[test]
+    fn content_visible_after_column_resize() {
+        let test_cases = [
+            (40, 100, 24, 80, 100, "shrink rows and cols"),
+            (52, 213, 29, 88, 50, "fullscreen to windowed"),
+            (24, 80, 24, 120, 50, "widen cols same rows"),
+            (40, 100, 24, 80, 10, "small content"),
+        ];
+
+        for (start_rows, start_cols, end_rows, end_cols, num_lines, label) in test_cases {
+            let mut term = Terminal::new(start_rows, start_cols).expect("terminal creation");
+            let _ = term.screen();
+
+            for i in 0..num_lines {
+                let content = format!("L{:03}", i);
+                let padding = "x".repeat(start_cols.saturating_sub(content.len() + 2));
+                let line = format!("{}{}\r\n", content, padding);
+                term.feed(line.as_bytes());
+            }
+            let _ = term.screen();
+
+            term.resize(end_rows, end_cols);
+            let screen = term.screen();
+
+            let mut non_empty = 0;
+            for row in 0..screen.rows() {
+                for col in 0..screen.cols() {
+                    if screen.cell(row, col).grapheme.trim() != "" {
+                        non_empty += 1;
+                        break;
+                    }
+                }
+            }
+
+            assert!(
+                non_empty > 0,
+                "{}: viewport should show content after {}x{}→{}x{} resize ({} lines fed, got 0/{} non-empty rows)",
+                label, start_cols, start_rows, end_cols, end_rows, num_lines, screen.rows()
+            );
+        }
+    }
 }

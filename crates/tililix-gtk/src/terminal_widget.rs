@@ -718,16 +718,9 @@ mod imp {
                 };
                 let imp = widget.imp();
 
-                // Debug: log all modifier key combos to diagnose shortcut issues
                 let ctrl = state.contains(gdk4::ModifierType::CONTROL_MASK);
                 let alt = state.contains(gdk4::ModifierType::ALT_MASK);
                 let shift = state.contains(gdk4::ModifierType::SHIFT_MASK);
-                if ctrl || alt {
-                    log::debug!(
-                        "key_pressed: keyval={keyval:?} keycode={keycode} ctrl={ctrl} alt={alt} shift={shift}"
-                    );
-                }
-
                 let ctrl_shift = ctrl && shift;
 
                 // --- Ctrl+Shift+C: copy selection to clipboard ---
@@ -987,13 +980,8 @@ mod imp {
 
                     // Resize the VT terminal and update cell pixel dimensions.
                     if let Some(terminal) = imp.terminal.borrow_mut().as_mut() {
-                        let sb_before = terminal.scrollback_rows();
                         terminal.resize(rows, cols);
-                        let sb_after = terminal.scrollback_rows();
-                        log::debug!(
-                            "resize: {}x{} px -> {}x{} cells, scrollback: {} -> {}",
-                            width, height, cols, rows, sb_before, sb_after
-                        );
+                        log::debug!("resize: {}x{} px -> {}x{} cells", width, height, cols, rows);
                         let renderer_ref = imp.renderer.borrow();
                         if let Some(renderer) = renderer_ref.as_ref() {
                             terminal.set_cell_size(
@@ -1013,6 +1001,9 @@ mod imp {
                     if let Some(Err(e)) = resize_result {
                         log::warn!("PTY resize failed: {e}");
                     }
+
+                    // Explicitly request a redraw after resize.
+                    imp.queue_draw();
                 });
             }
 
@@ -1035,8 +1026,6 @@ mod imp {
                 {
                     let mut terminal_ref = imp.terminal.borrow_mut();
                     if let Some(terminal) = terminal_ref.as_mut() {
-                        let sb = terminal.scrollback_rows();
-                        log::debug!("scroll: delta={delta}, scrollback_rows={sb}");
                         terminal.scroll_viewport_delta(delta);
                     }
                 }
