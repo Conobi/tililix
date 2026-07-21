@@ -514,23 +514,20 @@ impl SessionWidget {
             }
         }
 
-        // 9. Disconnect signal handlers from the terminal before removing.
-        if let Some(handler_ids) = imp.signal_ids.borrow_mut().remove(&pane_id) {
-            if let Some(terminal) = imp.terminals.borrow().get(&pane_id) {
+        // 9. Disconnect signal handlers and remove focus controller.
+        if let Some(terminal) = imp.terminals.borrow().get(&pane_id) {
+            if let Some(handler_ids) = imp.signal_ids.borrow_mut().remove(&pane_id) {
                 for handler_id in handler_ids {
                     terminal.disconnect(handler_id);
                 }
             }
-        }
-        // Remove EventControllerFocus from the terminal.
-        if let Some(terminal) = imp.terminals.borrow().get(&pane_id) {
             let controllers = terminal.observe_controllers();
             for i in 0..controllers.n_items() {
                 if let Some(ctrl) = controllers.item(i) {
                     if ctrl.downcast_ref::<gtk4::EventControllerFocus>().is_some() {
                         let ctrl = ctrl
                             .downcast::<gtk4::EventController>()
-                            .expect("checked above");
+                            .expect("downcast to EventController");
                         terminal.remove_controller(&ctrl);
                         break;
                     }
@@ -694,11 +691,11 @@ impl SessionWidget {
     pub(crate) fn create_terminal(&self, pane_id: PaneId) -> TerminalWidget {
         let terminal = TerminalWidget::new();
         let exit_id = self.connect_shell_exit(&terminal, pane_id);
-        let focus_id = self.connect_focus_sync(&terminal, pane_id);
+        self.connect_focus_sync(&terminal, pane_id);
         self.imp()
             .signal_ids
             .borrow_mut()
-            .insert(pane_id, vec![exit_id, focus_id]);
+            .insert(pane_id, vec![exit_id]);
         self.imp()
             .terminals
             .borrow_mut()
@@ -1025,23 +1022,19 @@ impl SessionWidget {
     /// Connects an `EventControllerFocus` that syncs clicks/keyboard focus
     /// on a terminal back to the model, keeping the CSS outline in sync.
     ///
-    /// Returns the [`glib::SignalHandlerId`] from `connect_enter` so it can
-    /// be stored for later disconnection during cross-session pane transfer.
-    fn connect_focus_sync(
-        &self,
-        terminal: &TerminalWidget,
-        pane_id: PaneId,
-    ) -> glib::SignalHandlerId {
+    /// The controller is removed during pane detach via `observe_controllers()`
+    /// + `remove_controller()`, not via SignalHandlerId (the handler lives on
+    /// the controller, not on the terminal).
+    fn connect_focus_sync(&self, terminal: &TerminalWidget, pane_id: PaneId) {
         let focus_ctrl = gtk4::EventControllerFocus::new();
         let weak = self.downgrade();
-        let handler_id = focus_ctrl.connect_enter(move |_| {
+        focus_ctrl.connect_enter(move |_| {
             if let Some(session) = weak.upgrade() {
                 session.imp().model.borrow_mut().set_focus(pane_id);
                 session.update_focus_css();
             }
         });
         terminal.add_controller(focus_ctrl);
-        handler_id
     }
 
     /// Updates focus indication by keeping the focused pane's header
