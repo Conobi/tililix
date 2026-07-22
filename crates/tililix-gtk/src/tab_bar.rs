@@ -131,6 +131,9 @@ struct TabEntry {
     session_number: u32,
     tab_box: gtk4::Box,
     signals: Vec<(glib::Object, glib::SignalHandlerId)>,
+    /// Active margin animation, if any — skipped before starting a new one
+    /// to prevent racing TimedAnimations on the same widget.
+    margin_anim: std::cell::RefCell<Option<libadwaita::TimedAnimation>>,
 }
 
 glib::wrapper! {
@@ -348,6 +351,7 @@ impl TililixTabBar {
                 session_number,
                 tab_box,
                 signals,
+                margin_anim: std::cell::RefCell::new(None),
             });
         }
 
@@ -402,6 +406,7 @@ impl TililixTabBar {
             session_number,
             tab_box: tab_box.clone(),
             signals,
+            margin_anim: std::cell::RefCell::new(None),
         };
         imp.tab_widgets
             .borrow_mut()
@@ -497,7 +502,7 @@ impl TililixTabBar {
         // Reset any DnD glide margins with animation.
         imp.drag_insert_idx.set(-1);
         for entry in imp.tab_widgets.borrow().iter() {
-            Self::animate_margin(&entry.tab_box, 0);
+            Self::animate_margin(entry, 0);
         }
 
         let session_number = page
@@ -1056,7 +1061,7 @@ impl TililixTabBar {
             } else {
                 0
             };
-            Self::animate_margin(&entry.tab_box, target_margin);
+            Self::animate_margin(entry, target_margin);
         }
     }
 
@@ -1065,16 +1070,26 @@ impl TililixTabBar {
         let imp = self.imp();
         imp.drag_insert_idx.set(-1);
         for entry in imp.tab_widgets.borrow().iter() {
-            Self::animate_margin(&entry.tab_box, 0);
+            Self::animate_margin(entry, 0);
         }
     }
 
     /// Animates a tab's margin-start to the given value using `adw::TimedAnimation`.
-    fn animate_margin(tab_box: &gtk4::Box, target_px: i32) {
+    ///
+    /// Skips any in-flight animation on the same tab before starting a new
+    /// one, preventing racing `TimedAnimation`s from jittering the margin.
+    fn animate_margin(entry: &TabEntry, target_px: i32) {
+        let tab_box = &entry.tab_box;
         let current = tab_box.margin_start();
         if current == target_px {
             return;
         }
+
+        // Cancel any in-flight animation on this tab.
+        if let Some(old) = entry.margin_anim.borrow_mut().take() {
+            old.skip();
+        }
+
         let weak = tab_box.downgrade();
         let target = libadwaita::CallbackAnimationTarget::new(move |value| {
             if let Some(tb) = weak.upgrade() {
@@ -1085,6 +1100,7 @@ impl TililixTabBar {
             libadwaita::TimedAnimation::new(tab_box, current as f64, target_px as f64, 150, target);
         animation.set_easing(libadwaita::Easing::EaseOutCubic);
         animation.play();
+        *entry.margin_anim.borrow_mut() = Some(animation);
     }
 }
 
