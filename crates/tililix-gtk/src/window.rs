@@ -5,8 +5,20 @@
 //! session switcher. A single [`adw::HeaderBar`] holds split buttons,
 //! an inline [`adw::TabBar`], overview and menu buttons, and CSD controls.
 
+use std::cell::Cell;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// Globally unique session counter for cross-window DnD identification.
+pub(crate) static NEXT_SESSION_NUMBER: AtomicU32 = AtomicU32::new(1);
+
+thread_local! {
+    /// When true, Window::constructed() skips create_session().
+    /// Set by new_empty(), cleared immediately after construction.
+    static SKIP_INITIAL_SESSION: Cell<bool> = const { Cell::new(false) };
+}
+
 mod imp {
-    use std::cell::{Cell, RefCell};
+    use std::cell::RefCell;
 
     use glib::subclass::prelude::*;
     use gtk4::prelude::*;
@@ -19,8 +31,6 @@ mod imp {
     pub struct Window {
         /// The tab view holding session pages.
         pub(super) tab_view: adw::TabView,
-        /// Monotonically increasing session counter for unique titles.
-        pub(super) next_session_number: Cell<u32>,
         /// Signal handler tracking the active session's focused-title-changed.
         pub(super) title_signal: RefCell<Option<(glib::Object, glib::SignalHandlerId)>>,
         /// Split-horizontal toolbar button (sensitivity tracks maximize state).
@@ -39,7 +49,6 @@ mod imp {
         fn default() -> Self {
             Self {
                 tab_view: adw::TabView::new(),
-                next_session_number: Cell::new(0),
                 title_signal: RefCell::new(None),
                 split_h_btn: RefCell::new(None),
                 split_v_btn: RefCell::new(None),
@@ -298,8 +307,10 @@ mod imp {
 
             window.insert_action_group("win", Some(&win_actions));
 
-            // --- Create the initial session ---
-            window.create_session();
+            // --- Create the initial session (skipped for new_empty) ---
+            if !super::SKIP_INITIAL_SESSION.get() {
+                window.create_session();
+            }
         }
     }
 
@@ -332,6 +343,17 @@ impl Window {
         Object::builder().property("application", app).build()
     }
 
+    /// Creates a new window without an initial session.
+    ///
+    /// Used by tab DnD detach-to-new-window to avoid spawning and
+    /// immediately killing a shell process.
+    pub fn new_empty(app: &crate::application::Application) -> Self {
+        SKIP_INITIAL_SESSION.set(true);
+        let window: Self = Object::builder().property("application", app).build();
+        SKIP_INITIAL_SESSION.set(false);
+        window
+    }
+
     /// Returns a reference to the window's tab view.
     pub fn tab_view(&self) -> &adw::TabView {
         &self.imp().tab_view
@@ -342,8 +364,7 @@ impl Window {
     /// Returns the new [`adw::TabPage`]. The session is selected and focused.
     pub fn create_session(&self) -> adw::TabPage {
         let imp = self.imp();
-        let n = imp.next_session_number.get() + 1;
-        imp.next_session_number.set(n);
+        let n = NEXT_SESSION_NUMBER.fetch_add(1, Ordering::Relaxed);
 
         let session = crate::session::SessionWidget::new();
         session.set_session_number(n);
