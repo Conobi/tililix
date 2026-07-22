@@ -250,6 +250,90 @@ impl TililixTabBar {
         let obj: glib::Object = page.clone().upcast();
         imp.page_signals.borrow_mut().push((obj, id));
 
+        // Close button (visible on active, hover-reveal on inactive).
+        let close_btn = gtk4::Button::from_icon_name("window-close-symbolic");
+        close_btn.add_css_class("flat");
+        close_btn.add_css_class("circular");
+        close_btn.add_css_class("close");
+        close_btn.set_tooltip_text(Some("Close Tab"));
+        tab_box.append(&close_btn);
+
+        // Close button click.
+        let tv_weak = tab_view.downgrade();
+        let page_weak = page.downgrade();
+        close_btn.connect_clicked(move |_| {
+            if let Some(tv) = tv_weak.upgrade() {
+                if let Some(p) = page_weak.upgrade() {
+                    tv.close_page(&p);
+                }
+            }
+        });
+
+        // Initial visibility: hidden unless this is the active tab.
+        let selected = tab_view.selected_page();
+        let is_active = selected.as_ref() == Some(page);
+        close_btn.set_visible(is_active);
+
+        // Hover-reveal for close button on inactive tabs.
+        let motion = gtk4::EventControllerMotion::new();
+        let close_weak = close_btn.downgrade();
+        let hide_timeout: std::rc::Rc<std::cell::Cell<Option<glib::SourceId>>> =
+            std::rc::Rc::new(std::cell::Cell::new(None));
+
+        let ht = hide_timeout.clone();
+        let cw = close_weak.clone();
+        motion.connect_enter(move |_, _, _| {
+            if let Some(id) = ht.take() {
+                id.remove();
+            }
+            if let Some(btn) = cw.upgrade() {
+                btn.set_visible(true);
+            }
+        });
+
+        let ht = hide_timeout.clone();
+        let cw = close_weak.clone();
+        let tv_weak_hover = tab_view.downgrade();
+        let page_weak_hover = page.downgrade();
+        motion.connect_leave(move |_| {
+            let cw2 = cw.clone();
+            let tv_w = tv_weak_hover.clone();
+            let pw = page_weak_hover.clone();
+            let ht_inner = ht.clone();
+            let id =
+                glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+                    ht_inner.set(None);
+                    // Don't hide if this is the active tab.
+                    if let Some(tv) = tv_w.upgrade() {
+                        if let Some(p) = pw.upgrade() {
+                            if tv.selected_page().as_ref() == Some(&p) {
+                                return;
+                            }
+                        }
+                    }
+                    if let Some(btn) = cw2.upgrade() {
+                        btn.set_visible(false);
+                    }
+                });
+            ht.set(Some(id));
+        });
+
+        tab_box.add_controller(motion);
+
+        // Middle-click closes the tab.
+        let middle_click = gtk4::GestureClick::new();
+        middle_click.set_button(2);
+        let tv_weak_mid = tab_view.downgrade();
+        let page_weak_mid = page.downgrade();
+        middle_click.connect_released(move |_, _, _, _| {
+            if let Some(tv) = tv_weak_mid.upgrade() {
+                if let Some(p) = page_weak_mid.upgrade() {
+                    tv.close_page(&p);
+                }
+            }
+        });
+        tab_box.add_controller(middle_click);
+
         tab_box
     }
 
@@ -286,15 +370,34 @@ impl TililixTabBar {
             }
             if c.has_css_class("tililix-tab") {
                 let page = tab_view.nth_page(page_idx);
-                if selected.as_ref() == Some(&page) {
+                let is_active = selected.as_ref() == Some(&page);
+                if is_active {
                     c.add_css_class("active");
                 } else {
                     c.remove_css_class("active");
+                }
+                // Toggle close button visibility.
+                if let Some(close_btn) = Self::find_close_button(&c) {
+                    close_btn.set_visible(is_active);
                 }
                 page_idx += 1;
             }
             child = next;
         }
+    }
+
+    /// Finds the close button inside a tab Box.
+    fn find_close_button(tab_box: &gtk4::Widget) -> Option<gtk4::Button> {
+        let mut child = tab_box.first_child();
+        while let Some(c) = child {
+            if let Some(btn) = c.downcast_ref::<gtk4::Button>() {
+                if btn.has_css_class("close") {
+                    return Some(btn.clone());
+                }
+            }
+            child = c.next_sibling();
+        }
+        None
     }
 }
 
