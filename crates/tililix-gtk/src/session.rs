@@ -942,7 +942,6 @@ impl SessionWidget {
 
         let pane_id_str = pane_id.to_string();
         drag_source.connect_prepare(move |_src, _x, _y| {
-            log::info!("DnD prepare: pane {pane_id_str}");
             let bytes = glib::Bytes::from(pane_id_str.as_bytes());
             Some(gdk4::ContentProvider::for_bytes(PANE_DND_MIME, &bytes))
         });
@@ -950,7 +949,6 @@ impl SessionWidget {
         let weak_session = self.downgrade();
         let terminal_weak = terminal.downgrade();
         drag_source.connect_drag_begin(move |src, _drag| {
-            log::info!("DnD drag-begin: pane {pane_id}");
             DRAGGING_PANE_GLOBAL.set(Some(pane_id));
             if let Some(session) = weak_session.upgrade() {
                 session.imp().dragging_pane.set(Some(pane_id));
@@ -963,7 +961,6 @@ impl SessionWidget {
 
         let weak_session = self.downgrade();
         drag_source.connect_drag_end(move |_src, _drag, _delete| {
-            log::info!("DnD drag-end: pane {pane_id}, delete={_delete}");
             DRAGGING_PANE_GLOBAL.set(None);
             if let Some(session) = weak_session.upgrade() {
                 session.imp().dragging_pane.set(None);
@@ -972,7 +969,6 @@ impl SessionWidget {
 
         let weak_session = self.downgrade();
         drag_source.connect_drag_cancel(move |_src, _drag, reason| {
-            log::info!("DnD drag-cancel: pane {pane_id}, reason={reason:?}, pane_count will be checked");
             match reason {
                 gdk4::DragCancelReason::NoTarget | gdk4::DragCancelReason::Error => {
                     let weak = weak_session.clone();
@@ -1071,7 +1067,6 @@ impl SessionWidget {
         let dz = drop_zone.downgrade();
         let weak_session = self.downgrade();
         drop_target.connect_drop(move |_target, drop, x, y| {
-            log::info!("DnD drop on pane {pane_id} at ({x:.0}, {y:.0})");
             ds.active.set(false);
             if let Some(dz_widget) = dz.upgrade() {
                 dz_widget.set_visible(false);
