@@ -151,12 +151,12 @@ impl TililixTabBar {
 
     /// Rebuilds all tab buttons from the TabView's current pages.
     fn rebuild(&self) {
-        // Placeholder — filled in Task 3.
+        // Placeholder — implemented in a follow-up change.
     }
 
     /// Updates the `.active` CSS class on tab buttons.
     fn update_selection(&self) {
-        // Placeholder — filled in Task 3.
+        // Placeholder — implemented in a follow-up change.
     }
 }
 
