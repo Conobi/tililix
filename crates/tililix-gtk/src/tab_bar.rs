@@ -122,9 +122,8 @@ fn find_tab_source(
 
 /// Tracks a single tab widget and its signal connections.
 struct TabEntry {
-    /// The session this tab represents (unused until incremental sync
-    /// operations need to look up entries by session number).
-    #[allow(dead_code)]
+    /// The session this tab represents — used to look up entries by
+    /// session number during incremental sync operations.
     session_number: u32,
     tab_box: gtk4::Box,
     signals: Vec<(glib::Object, glib::SignalHandlerId)>,
@@ -167,15 +166,30 @@ impl TililixTabBar {
         *imp.tab_view.borrow_mut() = view.cloned();
 
         let Some(tab_view) = view else {
-            self.clear_tabs();
+            for entry in imp.tab_widgets.borrow_mut().drain(..) {
+                for (obj, id) in entry.signals {
+                    obj.disconnect(id);
+                }
+                self.remove(&entry.tab_box);
+            }
             return;
         };
 
-        // Connect n-pages notify → rebuild.
+        // Connect page-attached → incremental add.
         let weak = self.downgrade();
-        let id = tab_view.connect_notify_local(Some("n-pages"), move |_tv, _| {
+        let id = tab_view.connect_page_attached(move |_tv, page, position| {
             if let Some(bar) = weak.upgrade() {
-                bar.rebuild();
+                bar.on_page_attached(page, position);
+            }
+        });
+        let obj: glib::Object = tab_view.clone().upcast();
+        imp.view_signals.borrow_mut().push((obj, id));
+
+        // Connect page-detached → incremental remove.
+        let weak = self.downgrade();
+        let id = tab_view.connect_page_detached(move |_tv, page, _position| {
+            if let Some(bar) = weak.upgrade() {
+                bar.on_page_detached(page);
             }
         });
         let obj: glib::Object = tab_view.clone().upcast();
@@ -191,20 +205,12 @@ impl TililixTabBar {
         let obj: glib::Object = tab_view.clone().upcast();
         imp.view_signals.borrow_mut().push((obj, id));
 
-        // Connect page-reordered → rebuild (reorder changes child order).
-        //
-        // Deferred via idle_add_local_once: rebuilding synchronously here
-        // would unparent the drop target's widget mid-gesture (the reorder
-        // happens inside a DropTargetAsync::connect_drop callback), which
-        // GTK doesn't tolerate.
+        // Connect page-reordered → incremental move.
         let weak = self.downgrade();
-        let id = tab_view.connect_page_reordered(move |_tv, _page, _position| {
-            let weak = weak.clone();
-            glib::idle_add_local_once(move || {
-                if let Some(bar) = weak.upgrade() {
-                    bar.rebuild();
-                }
-            });
+        let id = tab_view.connect_page_reordered(move |_tv, page, new_position| {
+            if let Some(bar) = weak.upgrade() {
+                bar.on_page_reordered(page, new_position);
+            }
         });
         let obj: glib::Object = tab_view.clone().upcast();
         imp.view_signals.borrow_mut().push((obj, id));
@@ -280,19 +286,6 @@ impl TililixTabBar {
             .map_or(0, |tv| tv.n_pages())
     }
 
-    /// Removes all tab button children, leaving only the "+" button.
-    fn clear_tabs(&self) {
-        let imp = self.imp();
-        let mut child = self.first_child();
-        while let Some(c) = child {
-            let next = c.next_sibling();
-            if c != *imp.plus_button.upcast_ref::<gtk4::Widget>() {
-                c.unparent();
-            }
-            child = next;
-        }
-    }
-
     /// Rebuilds all tab buttons from the TabView's current pages.
     ///
     /// Disconnects stale per-page signal handlers, clears existing tab
@@ -352,6 +345,175 @@ impl TililixTabBar {
         } else {
             self.append(&imp.plus_button);
         }
+    }
+
+    /// Handles a single page being added to the TabView.
+    ///
+    /// Creates the tab button, inserts it at `position` in both the
+    /// widget registry and the GTK `Box`, keeps the "+" button last,
+    /// applies autohide/active-state, and plays an entrance fade-in
+    /// (skipped for the very first tab, which starts hidden).
+    fn on_page_attached(&self, page: &libadwaita::TabPage, position: i32) {
+        let imp = self.imp();
+        let tab_view = match *imp.tab_view.borrow() {
+            Some(ref tv) => tv.clone(),
+            None => return,
+        };
+
+        let (tab_box, signals) = self.create_tab_button(&tab_view, page);
+
+        let session_number = page
+            .child()
+            .downcast_ref::<crate::session::SessionWidget>()
+            .map(|s| s.session_number())
+            .unwrap_or(0);
+
+        // Compute insertion sibling.
+        let sibling = if position == 0 {
+            None
+        } else {
+            imp.tab_widgets
+                .borrow()
+                .get((position - 1) as usize)
+                .map(|e| e.tab_box.clone().upcast::<gtk4::Widget>())
+        };
+        self.insert_child_after(&tab_box, sibling.as_ref());
+
+        // Ensure "+" stays last. `last_non_plus_child()` (rather than
+        // `tab_box` itself) is required here: for a mid-list insertion
+        // (e.g. a cross-window tab drop landing before existing tabs),
+        // pinning "+" right after the newly inserted tab would shove it
+        // ahead of the tabs that already followed it.
+        self.reorder_child_after(&imp.plus_button, self.last_non_plus_child().as_ref());
+
+        let entry = TabEntry {
+            session_number,
+            tab_box: tab_box.clone(),
+            signals,
+        };
+        imp.tab_widgets
+            .borrow_mut()
+            .insert(position as usize, entry);
+
+        // Autohide logic.
+        let count = imp.tab_widgets.borrow().len();
+        if count == 1 {
+            tab_box.set_visible(false);
+        } else if count == 2 {
+            if let Some(first) = imp.tab_widgets.borrow().first() {
+                first.tab_box.set_visible(true);
+            }
+        }
+
+        // Mark active if selected.
+        if tab_view.selected_page().as_ref() == Some(page) {
+            tab_box.add_css_class("active");
+        }
+
+        // Entrance animation: start invisible, fade in (only for 2+ tabs).
+        if count > 1 {
+            tab_box.add_css_class("tab-entering");
+            let weak = tab_box.downgrade();
+            glib::idle_add_local_once(move || {
+                if let Some(tb) = weak.upgrade() {
+                    tb.remove_css_class("tab-entering");
+                }
+            });
+        }
+    }
+
+    /// Handles a single page being removed from the TabView.
+    ///
+    /// Looks the tab up by session number, disconnects its signals,
+    /// plays a fade-out exit animation, and removes the widget from
+    /// the `Box` once the animation completes. Re-hides the remaining
+    /// tab if the bar drops back down to a single session.
+    fn on_page_detached(&self, page: &libadwaita::TabPage) {
+        let imp = self.imp();
+
+        let session_number = page
+            .child()
+            .downcast_ref::<crate::session::SessionWidget>()
+            .map(|s| s.session_number())
+            .unwrap_or(0);
+
+        // Find and remove from registry.
+        let mut tab_widgets = imp.tab_widgets.borrow_mut();
+        let Some(idx) = tab_widgets
+            .iter()
+            .position(|e| e.session_number == session_number)
+        else {
+            return;
+        };
+        let entry = tab_widgets.remove(idx);
+        let remaining = tab_widgets.len();
+        drop(tab_widgets);
+
+        // Disconnect signals.
+        for (obj, id) in entry.signals {
+            obj.disconnect(id);
+        }
+
+        // Exit animation: fade out, then remove.
+        entry.tab_box.add_css_class("tab-leaving");
+        let bar_weak = self.downgrade();
+        let tab_box = entry.tab_box.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
+            if let Some(bar) = bar_weak.upgrade() {
+                if tab_box.parent().is_some() {
+                    bar.remove(&tab_box);
+                }
+            }
+        });
+
+        // Autohide: if one tab remains, hide it.
+        if remaining == 1 {
+            if let Some(last) = imp.tab_widgets.borrow().first() {
+                last.tab_box.set_visible(false);
+            }
+        }
+    }
+
+    /// Handles a page being reordered within the TabView.
+    ///
+    /// Moves the corresponding registry entry to `new_position` and
+    /// reorders the underlying `Box` child to match, keeping the "+"
+    /// button last.
+    fn on_page_reordered(&self, page: &libadwaita::TabPage, new_position: i32) {
+        let imp = self.imp();
+
+        let session_number = page
+            .child()
+            .downcast_ref::<crate::session::SessionWidget>()
+            .map(|s| s.session_number())
+            .unwrap_or(0);
+
+        let mut tab_widgets = imp.tab_widgets.borrow_mut();
+        let Some(old_idx) = tab_widgets
+            .iter()
+            .position(|e| e.session_number == session_number)
+        else {
+            return;
+        };
+
+        // Move entry in registry.
+        let entry = tab_widgets.remove(old_idx);
+        let new_idx = (new_position as usize).min(tab_widgets.len());
+        tab_widgets.insert(new_idx, entry);
+
+        // Compute new sibling for Box reorder.
+        let sibling = if new_idx == 0 {
+            None
+        } else {
+            tab_widgets
+                .get(new_idx - 1)
+                .map(|e| e.tab_box.clone().upcast::<gtk4::Widget>())
+        };
+        let tab_box = tab_widgets[new_idx].tab_box.clone();
+        drop(tab_widgets);
+
+        self.reorder_child_after(&tab_box, sibling.as_ref());
+        self.reorder_child_after(&imp.plus_button, self.last_non_plus_child().as_ref());
     }
 
     /// Creates a single tab button `Box` for a `TabPage`.
