@@ -2,8 +2,9 @@
 //!
 //! Hosts an [`adw::TabView`] for multi-session support, wrapped in an
 //! [`adw::TabOverview`] that provides a full-screen thumbnail grid as the
-//! session switcher. A single [`adw::HeaderBar`] holds split buttons,
-//! an inline [`adw::TabBar`], overview and menu buttons, and CSD controls.
+//! session switcher. A single custom header bar holds split buttons,
+//! a [`crate::tab_bar::TililixTabBar`], overview and menu buttons, and
+//! CSD controls.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -37,12 +38,10 @@ mod imp {
         pub(super) split_h_btn: RefCell<Option<gtk4::Button>>,
         /// Split-vertical toolbar button (sensitivity tracks maximize state).
         pub(super) split_v_btn: RefCell<Option<gtk4::Button>>,
-        /// The TabBar widget (visible with 2+ sessions).
-        pub(super) tab_bar: RefCell<Option<adw::TabBar>>,
         /// The title label (visible with 1 session).
         pub(super) title_label: RefCell<Option<gtk4::Label>>,
-        /// Standalone new-session button (visible only with 1 session).
-        pub(super) new_tab_solo: RefCell<Option<gtk4::Button>>,
+        /// The custom tab bar widget.
+        pub(super) custom_tab_bar: RefCell<Option<crate::tab_bar::TililixTabBar>>,
     }
 
     impl Default for Window {
@@ -52,9 +51,8 @@ mod imp {
                 title_signal: RefCell::new(None),
                 split_h_btn: RefCell::new(None),
                 split_v_btn: RefCell::new(None),
-                tab_bar: RefCell::new(None),
                 title_label: RefCell::new(None),
-                new_tab_solo: RefCell::new(None),
+                custom_tab_bar: RefCell::new(None),
             }
         }
     }
@@ -117,49 +115,19 @@ mod imp {
                 }
             });
 
-            // "+" for single-session mode (hidden when tabs appear).
-            let new_tab_solo = gtk4::Button::with_label("+");
-            new_tab_solo.set_tooltip_text(Some("New Session"));
-            new_tab_solo.add_css_class("flat");
-
-            let w = window.downgrade();
-            new_tab_solo.connect_clicked(move |_| {
-                if let Some(window) = w.upgrade() {
-                    window.create_session();
-                }
-            });
-
             bar.append(&split_v_btn);
             bar.append(&split_h_btn);
-            bar.append(&new_tab_solo);
 
-            // -- Center: TabBar (with inline "+") OR title label --
-            let tab_bar = adw::TabBar::new();
-            tab_bar.set_view(Some(tab_view));
-            tab_bar.set_autohide(false);
-            tab_bar.set_expand_tabs(false);
-
-            let new_tab_inline = gtk4::Button::with_label("+");
-            new_tab_inline.set_tooltip_text(Some("New Session"));
-            new_tab_inline.add_css_class("flat");
-
-            let w = window.downgrade();
-            new_tab_inline.connect_clicked(move |_| {
-                if let Some(window) = w.upgrade() {
-                    window.create_session();
-                }
-            });
-            tab_bar.set_end_action_widget(Some(&new_tab_inline));
+            // -- Center: custom tab bar + title label --
+            let custom_tab_bar = crate::tab_bar::TililixTabBar::new();
+            custom_tab_bar.set_view(Some(tab_view));
 
             let title_label = gtk4::Label::new(Some("Tililix"));
             title_label.set_ellipsize(pango::EllipsizeMode::End);
             title_label.add_css_class("title");
             title_label.set_margin_start(6);
 
-            // Tabs hidden initially (1 session).
-            tab_bar.set_visible(false);
-
-            bar.append(&tab_bar);
+            bar.append(&custom_tab_bar);
             bar.append(&title_label);
 
             // -- Spacer pushes right-side buttons to the end --
@@ -202,9 +170,8 @@ mod imp {
             handle.set_child(Some(&bar));
 
             // Store references.
-            *self.tab_bar.borrow_mut() = Some(tab_bar);
+            *self.custom_tab_bar.borrow_mut() = Some(custom_tab_bar);
             *self.title_label.borrow_mut() = Some(title_label);
-            *self.new_tab_solo.borrow_mut() = Some(new_tab_solo);
             *self.split_h_btn.borrow_mut() = Some(split_h_btn);
             *self.split_v_btn.borrow_mut() = Some(split_v_btn);
 
@@ -379,19 +346,13 @@ impl Window {
         page
     }
 
-    /// Toggles between title label (1 session) and TabBar (2+ sessions).
+    /// Toggles the title label visibility based on session count.
     fn update_header_content(&self) {
         let imp = self.imp();
         let multi = imp.tab_view.n_pages() >= 2;
 
-        if let Some(ref tab_bar) = *imp.tab_bar.borrow() {
-            tab_bar.set_visible(multi);
-        }
         if let Some(ref label) = *imp.title_label.borrow() {
             label.set_visible(!multi);
-        }
-        if let Some(ref btn) = *imp.new_tab_solo.borrow() {
-            btn.set_visible(!multi);
         }
     }
 

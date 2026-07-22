@@ -65,8 +65,7 @@ mod imp {
                  }} \
                  headerbar, headerbar:backdrop {{ background: none; color: {fg}; }} \
                  headerbar button {{ color: {fg}; }} \
-                 headerbar .title {{ color: {fg}; }} \
-                 tabbar, tabbar:backdrop {{ background: none; }}",
+                 headerbar .title {{ color: {fg}; }}",
             );
             css.load_from_string(&bg_css);
             gtk4::style_context_add_provider_for_display(
@@ -115,6 +114,29 @@ mod imp {
             gtk4::style_context_add_provider_for_display(
                 &display,
                 &pane_css,
+                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+
+            // Tab bar CSS.
+            let tab_css = gtk4::CssProvider::new();
+            let (hover_bg, active_bg) = if dark {
+                ("rgba(255,255,255,0.06)", "rgba(255,255,255,0.10)")
+            } else {
+                ("rgba(0,0,0,0.06)", "rgba(0,0,0,0.10)")
+            };
+            tab_css.load_from_string(&format!(
+                ".tililix-tab {{ padding: 2px 4px; border-radius: 6px; margin: 2px; }} \
+                 .tililix-tab:hover {{ background: {hover_bg}; }} \
+                 .tililix-tab.active {{ background: {active_bg}; }} \
+                 .tililix-tab label {{ margin-end: 4px; color: {fg}; }} \
+                 .tililix-tab .close {{ min-width: 18px; min-height: 18px; padding: 1px; color: {fg}; }} \
+                 .tililix-tab.drop-before {{ border-left: 2px solid @accent_color; }} \
+                 .tililix-tab.drop-after {{ border-right: 2px solid @accent_color; }} \
+                 .tililix-tab.dragging {{ opacity: 0.5; }}"
+            ));
+            gtk4::style_context_add_provider_for_display(
+                &display,
+                &tab_css,
                 gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
             );
 
