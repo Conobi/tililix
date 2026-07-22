@@ -780,3 +780,62 @@ impl Default for TililixTabBar {
         Self::new()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    /// The DnD MIME type must NOT be a standard text type to prevent the
+    /// terminal from auto-accepting the payload as text input.
+    #[test]
+    fn tab_dnd_mime_type_is_not_standard_text() {
+        assert_ne!(TAB_DND_MIME, "text/plain");
+        assert_ne!(TAB_DND_MIME, "text/plain;charset=utf-8");
+        assert_ne!(TAB_DND_MIME, "UTF8_STRING");
+        assert_ne!(TAB_DND_MIME, "STRING");
+        assert!(
+            TAB_DND_MIME.starts_with("application/"),
+            "MIME type should use application/ prefix"
+        );
+    }
+
+    /// The DRAGGING_TAB thread-local must follow the set → get → clear
+    /// lifecycle exactly.
+    #[test]
+    fn dragging_tab_global_lifecycle() {
+        DRAGGING_TAB.set(None);
+        assert_eq!(DRAGGING_TAB.get(), None);
+
+        DRAGGING_TAB.set(Some(42));
+        assert_eq!(DRAGGING_TAB.get(), Some(42));
+
+        DRAGGING_TAB.set(None);
+        assert_eq!(DRAGGING_TAB.get(), None);
+    }
+
+    /// Two consecutive drags must not leak state between them.
+    #[test]
+    fn dragging_tab_global_no_stale_leak() {
+        let a: u32 = 100;
+        let b: u32 = 200;
+
+        DRAGGING_TAB.set(Some(a));
+        assert_eq!(DRAGGING_TAB.get(), Some(a));
+        DRAGGING_TAB.set(None);
+
+        DRAGGING_TAB.set(Some(b));
+        assert_eq!(DRAGGING_TAB.get(), Some(b));
+        assert_ne!(DRAGGING_TAB.get(), Some(a));
+        DRAGGING_TAB.set(None);
+    }
+
+    /// Global session counter must produce unique values.
+    #[test]
+    fn global_session_counter_is_unique() {
+        let a = crate::window::NEXT_SESSION_NUMBER.fetch_add(1, Ordering::Relaxed);
+        let b = crate::window::NEXT_SESSION_NUMBER.fetch_add(1, Ordering::Relaxed);
+        assert_ne!(a, b);
+        assert_eq!(b, a + 1);
+    }
+}
