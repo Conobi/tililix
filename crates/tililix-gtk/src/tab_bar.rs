@@ -144,6 +144,16 @@ impl TililixTabBar {
         let obj: glib::Object = tab_view.clone().upcast();
         imp.view_signals.borrow_mut().push((obj, id));
 
+        // Connect page-reordered → rebuild (reorder changes child order).
+        let weak = self.downgrade();
+        let id = tab_view.connect_page_reordered(move |_tv, _page, _position| {
+            if let Some(bar) = weak.upgrade() {
+                bar.rebuild();
+            }
+        });
+        let obj: glib::Object = tab_view.clone().upcast();
+        imp.view_signals.borrow_mut().push((obj, id));
+
         self.rebuild();
     }
 
@@ -393,10 +403,12 @@ impl TililixTabBar {
         });
 
         let tab_box_weak = tab_box.downgrade();
-        drag_source.connect_drag_begin(move |_src, _drag| {
+        drag_source.connect_drag_begin(move |src, _drag| {
             DRAGGING_TAB.set(Some(session_number));
             if let Some(tb) = tab_box_weak.upgrade() {
                 tb.add_css_class("dragging");
+                let paintable = gtk4::WidgetPaintable::new(Some(&tb));
+                src.set_icon(Some(&paintable), 0, 0);
             }
         });
 
@@ -480,8 +492,8 @@ impl TililixTabBar {
                     return false;
                 }
 
-                let insert_before =
-                    x < (tv.page(&target_page.child()).child().width() as f64 / 2.0);
+                let target_w = _target.widget().map(|w| w.width() as f64).unwrap_or(0.0);
+                let insert_before = target_w > 0.0 && x < target_w / 2.0;
                 let insert_pos = if insert_before {
                     target_pos
                 } else {
