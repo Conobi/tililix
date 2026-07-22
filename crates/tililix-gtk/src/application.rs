@@ -146,21 +146,30 @@ mod imp {
                      margin: 2px 1px; \
                      min-height: 28px; \
                      background: {default_bg}; \
-                     transition: background-color 150ms ease-in-out, opacity 150ms ease-in-out; \
+                     transition: background-color 150ms ease-in-out, \
+                                 opacity 150ms ease-in-out; \
                  }} \
                  .tililix-tab:hover {{ background: {hover_bg}; }} \
                  .tililix-tab.active {{ background: {active_bg}; }} \
+                 .tililix-tab.tab-entering {{ opacity: 0; }} \
+                 .tililix-tab.tab-leaving {{ opacity: 0; pointer-events: none; }} \
+                 .tililix-tab.dragging {{ opacity: 0.3; }} \
                  .tililix-tab label {{ margin-end: 4px; color: {fg}; }} \
                  .tililix-tab .close {{ \
-                     min-width: 18px; \
-                     min-height: 18px; \
-                     padding: 1px; \
+                     min-width: 24px; \
+                     min-height: 24px; \
+                     border-radius: 99px; \
+                     padding: 2px; \
                      color: {fg}; \
+                     opacity: 1; \
                      transition: opacity 150ms ease-in-out; \
                  }} \
+                 .tililix-tab .close.close-hidden {{ \
+                     opacity: 0; \
+                     pointer-events: none; \
+                 }} \
                  .tililix-tab.drop-before {{ border-left: 2px solid @accent_color; }} \
-                 .tililix-tab.drop-after {{ border-right: 2px solid @accent_color; }} \
-                 .tililix-tab.dragging {{ opacity: 0.5; }}"
+                 .tililix-tab.drop-after {{ border-right: 2px solid @accent_color; }}"
             ));
             gtk4::style_context_add_provider_for_display(
                 &display,

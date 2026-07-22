@@ -595,12 +595,13 @@ impl TililixTabBar {
             }
         });
 
-        // Initial visibility: hidden (via opacity, layout space reserved)
+        // Initial visibility: hidden (via CSS class, layout space reserved)
         // unless this is the active tab.
         let selected = tab_view.selected_page();
         let is_active = selected.as_ref() == Some(page);
-        close_btn.set_opacity(if is_active { 1.0 } else { 0.0 });
-        close_btn.set_can_target(is_active);
+        if !is_active {
+            close_btn.add_css_class("close-hidden");
+        }
 
         // Hover-reveal for close button on inactive tabs.
         let motion = gtk4::EventControllerMotion::new();
@@ -615,8 +616,7 @@ impl TililixTabBar {
                 id.remove();
             }
             if let Some(btn) = cw.upgrade() {
-                btn.set_opacity(1.0);
-                btn.set_can_target(true);
+                btn.remove_css_class("close-hidden");
             }
         });
 
@@ -641,8 +641,7 @@ impl TililixTabBar {
                         }
                     }
                     if let Some(btn) = cw2.upgrade() {
-                        btn.set_opacity(0.0);
-                        btn.set_can_target(false);
+                        btn.add_css_class("close-hidden");
                     }
                 });
             ht.set(Some(id));
@@ -963,8 +962,11 @@ impl TililixTabBar {
                 entry.tab_box.remove_css_class("active");
             }
             if let Some(close_btn) = Self::find_close_button(entry.tab_box.upcast_ref()) {
-                close_btn.set_opacity(if is_active { 1.0 } else { 0.0 });
-                close_btn.set_can_target(is_active);
+                if is_active {
+                    close_btn.remove_css_class("close-hidden");
+                } else {
+                    close_btn.add_css_class("close-hidden");
+                }
             }
         }
     }
