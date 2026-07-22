@@ -16,8 +16,8 @@ mod imp {
         pub(super) tab_view: RefCell<Option<libadwaita::TabView>>,
         /// The "+" button (always last child).
         pub(super) plus_button: gtk4::Button,
-        /// Per-page signal handlers (disconnected on rebuild).
-        pub(super) page_signals: RefCell<Vec<(glib::Object, glib::SignalHandlerId)>>,
+        /// Per-tab widget registry — persistent across incremental mutations.
+        pub(super) tab_widgets: RefCell<Vec<super::TabEntry>>,
         /// TabView-level signal handlers (disconnected on set_view(None)).
         pub(super) view_signals: RefCell<Vec<(glib::Object, glib::SignalHandlerId)>>,
         /// Bar-level drop controller (removed on set_view(None) to avoid accumulation).
@@ -29,7 +29,7 @@ mod imp {
             Self {
                 tab_view: RefCell::new(None),
                 plus_button: gtk4::Button::with_label("+"),
-                page_signals: RefCell::new(Vec::new()),
+                tab_widgets: RefCell::new(Vec::new()),
                 view_signals: RefCell::new(Vec::new()),
                 bar_drop_controller: RefCell::new(None),
             }
@@ -60,9 +60,11 @@ mod imp {
         }
 
         fn dispose(&self) {
-            // Disconnect all per-page signals.
-            for (obj, id) in self.page_signals.borrow_mut().drain(..) {
-                obj.disconnect(id);
+            // Disconnect all per-tab signals.
+            for entry in self.tab_widgets.borrow_mut().drain(..) {
+                for (obj, id) in entry.signals {
+                    obj.disconnect(id);
+                }
             }
             // Disconnect all TabView-level signals.
             for (obj, id) in self.view_signals.borrow_mut().drain(..) {
@@ -118,6 +120,16 @@ fn find_tab_source(
     None
 }
 
+/// Tracks a single tab widget and its signal connections.
+struct TabEntry {
+    /// The session this tab represents (unused until incremental sync
+    /// operations need to look up entries by session number).
+    #[allow(dead_code)]
+    session_number: u32,
+    tab_box: gtk4::Box,
+    signals: Vec<(glib::Object, glib::SignalHandlerId)>,
+}
+
 glib::wrapper! {
     /// A custom tab bar that syncs with an `adw::TabView`.
     ///
@@ -143,8 +155,10 @@ impl TililixTabBar {
         for (obj, id) in imp.view_signals.borrow_mut().drain(..) {
             obj.disconnect(id);
         }
-        for (obj, id) in imp.page_signals.borrow_mut().drain(..) {
-            obj.disconnect(id);
+        for entry in imp.tab_widgets.borrow_mut().drain(..) {
+            for (obj, id) in entry.signals {
+                obj.disconnect(id);
+            }
         }
         if let Some(old_drop) = imp.bar_drop_controller.borrow_mut().take() {
             self.remove_controller(&old_drop);
@@ -288,15 +302,14 @@ impl TililixTabBar {
     fn rebuild(&self) {
         let imp = self.imp();
 
-        // Disconnect old per-page signals.
-        for (obj, id) in imp.page_signals.borrow_mut().drain(..) {
-            obj.disconnect(id);
+        // Disconnect and clear all existing tab entries.
+        for entry in imp.tab_widgets.borrow_mut().drain(..) {
+            for (obj, id) in entry.signals {
+                obj.disconnect(id);
+            }
+            self.remove(&entry.tab_box);
         }
 
-        // Remove all tab children (keep "+").
-        self.clear_tabs();
-
-        // Get the TabView.
         let tab_view = match *imp.tab_view.borrow() {
             Some(ref tv) => tv.clone(),
             None => return,
@@ -305,23 +318,32 @@ impl TililixTabBar {
         let n = tab_view.n_pages();
         let selected = tab_view.selected_page();
 
-        // Create a tab Box for each page.
         for i in 0..n {
             let page = tab_view.nth_page(i);
-            let tab_box = self.create_tab_button(&tab_view, &page);
+            let (tab_box, signals) = self.create_tab_button(&tab_view, &page);
 
-            // Single-session autohide.
+            let session_number = page
+                .child()
+                .downcast_ref::<crate::session::SessionWidget>()
+                .map(|s| s.session_number())
+                .unwrap_or(0);
+
             if n == 1 {
                 tab_box.set_visible(false);
             }
 
-            // Active tab.
             if selected.as_ref() == Some(&page) {
                 tab_box.add_css_class("active");
             }
 
             // Insert before the "+" button.
             self.insert_child_after(&tab_box, self.last_non_plus_child().as_ref());
+
+            imp.tab_widgets.borrow_mut().push(TabEntry {
+                session_number,
+                tab_box,
+                signals,
+            });
         }
 
         // Ensure "+" is last.
@@ -334,15 +356,16 @@ impl TililixTabBar {
 
     /// Creates a single tab button `Box` for a `TabPage`.
     ///
-    /// Wires click-to-switch and title synchronization; the title signal
-    /// handler is tracked in `page_signals` so `rebuild()` can disconnect
-    /// it later.
+    /// Wires click-to-switch and title synchronization, returning the tab
+    /// `Box` alongside the signal handlers registered on it (title sync,
+    /// etc.) so the caller can track them in a [`TabEntry`] and disconnect
+    /// them later.
     fn create_tab_button(
         &self,
         tab_view: &libadwaita::TabView,
         page: &libadwaita::TabPage,
-    ) -> gtk4::Box {
-        let imp = self.imp();
+    ) -> (gtk4::Box, Vec<(glib::Object, glib::SignalHandlerId)>) {
+        let mut signals: Vec<(glib::Object, glib::SignalHandlerId)> = Vec::new();
         let tab_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         tab_box.add_css_class("tililix-tab");
         tab_box.set_focusable(true);
@@ -389,7 +412,7 @@ impl TililixTabBar {
             }
         });
         let obj: glib::Object = page.clone().upcast();
-        imp.page_signals.borrow_mut().push((obj, id));
+        signals.push((obj, id));
 
         // Close button (visible on active, hover-reveal on inactive).
         let close_btn = gtk4::Button::from_icon_name("window-close-symbolic");
@@ -742,7 +765,7 @@ impl TililixTabBar {
 
         tab_box.add_controller(drop_target);
 
-        tab_box
+        (tab_box, signals)
     }
 
     /// Returns the last child that is not the "+" button, or `None`.
@@ -767,31 +790,20 @@ impl TililixTabBar {
             None => return,
         };
         let selected = tab_view.selected_page();
+        let tab_widgets = imp.tab_widgets.borrow();
 
-        let mut child = self.first_child();
-        let mut page_idx: i32 = 0;
-        while let Some(c) = child {
-            let next = c.next_sibling();
-            if c == *imp.plus_button.upcast_ref::<gtk4::Widget>() {
-                child = next;
-                continue;
+        for (idx, entry) in tab_widgets.iter().enumerate() {
+            let page = tab_view.nth_page(idx as i32);
+            let is_active = selected.as_ref() == Some(&page);
+            if is_active {
+                entry.tab_box.add_css_class("active");
+            } else {
+                entry.tab_box.remove_css_class("active");
             }
-            if c.has_css_class("tililix-tab") {
-                let page = tab_view.nth_page(page_idx);
-                let is_active = selected.as_ref() == Some(&page);
-                if is_active {
-                    c.add_css_class("active");
-                } else {
-                    c.remove_css_class("active");
-                }
-                // Toggle close button visibility (opacity, layout preserved).
-                if let Some(close_btn) = Self::find_close_button(&c) {
-                    close_btn.set_opacity(if is_active { 1.0 } else { 0.0 });
-                    close_btn.set_can_target(is_active);
-                }
-                page_idx += 1;
+            if let Some(close_btn) = Self::find_close_button(entry.tab_box.upcast_ref()) {
+                close_btn.set_opacity(if is_active { 1.0 } else { 0.0 });
+                close_btn.set_can_target(is_active);
             }
-            child = next;
         }
     }
 
