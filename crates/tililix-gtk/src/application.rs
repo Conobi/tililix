@@ -45,62 +45,49 @@ mod imp {
             // Style the window and header bar to match the terminal's
             // background color, with proper foreground contrast derived
             // from WCAG luminance.
+            // Single window background with alpha — the only source of the
+            // terminal background color. All chrome (headerbar, pane headers)
+            // inherits it by having no background of their own.
             let css = gtk4::CssProvider::new();
-            let bg = format!(
-                "rgb({},{},{})",
+            let alpha = crate::renderer::default_background_alpha();
+            let window_bg = format!(
+                "rgba({},{},{},{alpha})",
                 (bg_r * 255.0) as u8,
                 (bg_g * 255.0) as u8,
                 (bg_b * 255.0) as u8,
             );
             let fg = if dark { "white" } else { "black" };
-            let dimmed_bg = format!(
-                "rgb({},{},{})",
-                ((bg_r * 0.85) * 255.0) as u8,
-                ((bg_g * 0.85) * 255.0) as u8,
-                ((bg_b * 0.85) * 255.0) as u8,
-            );
             let bg_css = format!(
-                "window {{ background-color: {bg}; }} \
-                 headerbar {{ background-color: {bg}; color: {fg}; }} \
+                "window, window:backdrop {{ \
+                     background-color: {window_bg}; \
+                     --headerbar-backdrop-color: transparent; \
+                 }} \
+                 headerbar, headerbar:backdrop {{ background: none; color: {fg}; }} \
                  headerbar button {{ color: {fg}; }} \
-                 headerbar .title {{ color: {fg}; }} \
-                 window.multi-pane {{ background-color: {dimmed_bg}; }} \
-                 window.multi-pane headerbar {{ background-color: {dimmed_bg}; }}",
+                 headerbar .title {{ color: {fg}; }}",
             );
             css.load_from_string(&bg_css);
             gtk4::style_context_add_provider_for_display(
                 &display,
                 &css,
-                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+                gtk4::STYLE_PROVIDER_PRIORITY_USER,
             );
 
-            // Focused-pane outline + pane header CSS.
+            // Pane chrome CSS — no backgrounds, inherit from window.
             let pane_css = gtk4::CssProvider::new();
-            let header_bg = format!(
-                "rgba({},{},{},0.85)",
-                (bg_r * 255.0) as u8,
-                (bg_g * 255.0) as u8,
-                (bg_b * 255.0) as u8,
-            );
-            let focused_bg = format!(
-                "rgba({},{},{},0.95)",
-                ((bg_r * 255.0) as u8).saturating_add(20),
-                ((bg_g * 255.0) as u8).saturating_add(20),
-                ((bg_b * 255.0) as u8).saturating_add(20),
-            );
             let separator_color = if dark {
                 format!(
-                    "rgb({},{},{})",
-                    ((bg_r * 255.0) as u8).saturating_add(30),
-                    ((bg_g * 255.0) as u8).saturating_add(30),
-                    ((bg_b * 255.0) as u8).saturating_add(30),
+                    "rgba({},{},{},0.3)",
+                    ((bg_r * 255.0) as u8).saturating_add(80),
+                    ((bg_g * 255.0) as u8).saturating_add(80),
+                    ((bg_b * 255.0) as u8).saturating_add(80),
                 )
             } else {
                 format!(
-                    "rgb({},{},{})",
-                    ((bg_r * 255.0) as u8).saturating_sub(40),
-                    ((bg_g * 255.0) as u8).saturating_sub(40),
-                    ((bg_b * 255.0) as u8).saturating_sub(40),
+                    "rgba({},{},{},0.3)",
+                    ((bg_r * 255.0) as u8).saturating_sub(80),
+                    ((bg_g * 255.0) as u8).saturating_sub(80),
+                    ((bg_b * 255.0) as u8).saturating_sub(80),
                 )
             };
             pane_css.load_from_string(&format!(
@@ -110,14 +97,11 @@ mod imp {
                      min-height: 2px; \
                  }} \
                  .pane-header {{ \
-                     background-color: {header_bg}; \
+                     background-color: rgba(255,255,255,0.06); \
                      color: {fg}; \
                      padding: 4px 8px; \
                      font-size: 0.9em; \
                      min-height: 26px; \
-                 }} \
-                 .pane-header.focused-header {{ \
-                     background-color: {focused_bg}; \
                  }} \
                  .pane-header button {{ \
                      min-width: 20px; \

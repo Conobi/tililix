@@ -52,6 +52,12 @@ mod imp {
     /// can execute `.desktop` files and scripts, and `ftp://` is deprecated.
     const SAFE_SCHEMES: &[&str] = &["http://", "https://"];
 
+    /// A grid position as `(row, col)`.
+    type GridPos = (usize, usize);
+
+    /// A selection range as `(start, end)` grid positions.
+    type SelectionRange = (GridPos, GridPos);
+
     /// Test whether a character is a "word" character for double-click selection.
     ///
     /// Matches VTE/Tilix behavior: alphanumeric characters plus the default
@@ -119,7 +125,7 @@ mod imp {
         /// initial selection range is stored here as `(start, end)`. During
         /// subsequent drag, the selection extends from this anchor to the
         /// word/line under the current pointer position.
-        selection_anchor: RefCell<Option<((usize, usize), (usize, usize))>>,
+        selection_anchor: RefCell<Option<SelectionRange>>,
         /// Shared buffer for coalescing PTY reads before feeding the terminal.
         ///
         /// The tokio PTY reader appends data here; a single idle callback
@@ -580,7 +586,7 @@ mod imp {
         ///
         /// If the cell is not a word character, returns the single cell.
         /// Returns `None` if the terminal or screen is unavailable.
-        fn word_bounds_at(&self, row: usize, col: usize) -> Option<((usize, usize), (usize, usize))> {
+        fn word_bounds_at(&self, row: usize, col: usize) -> Option<SelectionRange> {
             let terminal_ref = self.terminal.borrow();
             let terminal = terminal_ref.as_ref()?;
             let screen = terminal.screen();

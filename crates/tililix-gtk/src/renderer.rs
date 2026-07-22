@@ -14,12 +14,19 @@ use tililix_vt::{KittyGraphics, PlacementIterator, PlacementLayer, Screen};
 const DEFAULT_FG: (f64, f64, f64) = (205.0 / 255.0, 214.0 / 255.0, 244.0 / 255.0);
 /// Default terminal background color (Catppuccin Mocha "Base").
 const DEFAULT_BG: (f64, f64, f64) = (30.0 / 255.0, 30.0 / 255.0, 46.0 / 255.0);
+/// Default window background opacity (0.0 = fully transparent, 1.0 = opaque).
+const DEFAULT_BACKGROUND_ALPHA: f64 = 0.92;
 /// Cursor color (Catppuccin Mocha "Rosewater").
 const CURSOR_COLOR: (f64, f64, f64) = (245.0 / 255.0, 224.0 / 255.0, 220.0 / 255.0);
 
 /// Returns the current default background color as (r, g, b) in [0.0, 1.0].
 pub fn default_background() -> (f64, f64, f64) {
     DEFAULT_BG
+}
+
+/// Returns the current background opacity in [0.0, 1.0].
+pub fn default_background_alpha() -> f64 {
+    DEFAULT_BACKGROUND_ALPHA
 }
 
 /// Computes WCAG 2.0 relative luminance from linear sRGB components in [0.0, 1.0].
@@ -191,15 +198,28 @@ impl TerminalRenderer {
         terminal_handle: GhosttyTerminal,
         placement_iter: Option<&PlacementIterator>,
     ) {
-        // Fill entire area with default background.
-        let dim = 1.0 - params.bg_dim;
-        let (bg_r, bg_g, bg_b) = DEFAULT_BG;
-        ctx.set_source_rgb(bg_r * dim, bg_g * dim, bg_b * dim);
-        ctx.rectangle(0.0, 0.0, params.width, params.height);
-        if let Err(e) = ctx.fill() {
-            log::warn!("background fill failed: {e}");
+        // Clear the drawing surface to fully transparent so the window's
+        // own background (with alpha) shows through. Operator::Source
+        // replaces the surface contents rather than blending.
+        ctx.set_operator(cairo::Operator::Source);
+        ctx.set_source_rgba(0.0, 0.0, 0.0, 0.0);
+        if let Err(e) = ctx.paint() {
+            log::warn!("surface clear failed: {e}");
             return;
         }
+        ctx.set_operator(cairo::Operator::Over);
+
+        // Unfocused panes get a dark overlay to dim the window background
+        // visible through this transparent surface.
+        if params.bg_dim > 0.0 {
+            ctx.set_source_rgba(0.0, 0.0, 0.0, params.bg_dim);
+            ctx.rectangle(0.0, 0.0, params.width, params.height);
+            if let Err(e) = ctx.fill() {
+                log::warn!("dim overlay failed: {e}");
+            }
+        }
+
+        let dim = 1.0 - params.bg_dim;
 
         let layout = pango::Layout::new(pango_ctx);
         let cw = self.cell_width;
