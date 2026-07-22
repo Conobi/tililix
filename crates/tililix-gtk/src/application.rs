@@ -118,18 +118,46 @@ mod imp {
             );
 
             // Tab bar CSS.
+            //
+            // Sizing/radius and hover/active intensities are chosen to track
+            // native AdwTabBar (`tabbar tab`) as closely as our plain-Box
+            // layout allows: min-height 26-28px, border-radius 9px, and
+            // background tints scaled off currentColor at roughly the same
+            // 7%/10-16% ratios Adwaita uses for hover/selected. Unlike
+            // AdwTabBar, our bar has no header-level background of its own
+            // (see the `.toolbar` box above), so unselected tabs keep a
+            // faint default tint to stay visually distinct — a deliberate
+            // deviation from native (where unselected tabs are fully
+            // transparent) to avoid the "no tab decorations" look.
             let tab_css = gtk4::CssProvider::new();
-            let (hover_bg, active_bg) = if dark {
-                ("rgba(255,255,255,0.06)", "rgba(255,255,255,0.10)")
+            let (default_bg, hover_bg, active_bg) = if dark {
+                (
+                    "rgba(255,255,255,0.03)",
+                    "rgba(255,255,255,0.07)",
+                    "rgba(255,255,255,0.12)",
+                )
             } else {
-                ("rgba(0,0,0,0.06)", "rgba(0,0,0,0.10)")
+                ("rgba(0,0,0,0.03)", "rgba(0,0,0,0.07)", "rgba(0,0,0,0.12)")
             };
             tab_css.load_from_string(&format!(
-                ".tililix-tab {{ padding: 2px 4px; border-radius: 6px; margin: 2px; }} \
+                ".tililix-tab {{ \
+                     padding: 4px 10px; \
+                     border-radius: 9px; \
+                     margin: 2px 1px; \
+                     min-height: 28px; \
+                     background: {default_bg}; \
+                     transition: background-color 150ms ease-in-out, opacity 150ms ease-in-out; \
+                 }} \
                  .tililix-tab:hover {{ background: {hover_bg}; }} \
                  .tililix-tab.active {{ background: {active_bg}; }} \
                  .tililix-tab label {{ margin-end: 4px; color: {fg}; }} \
-                 .tililix-tab .close {{ min-width: 18px; min-height: 18px; padding: 1px; color: {fg}; }} \
+                 .tililix-tab .close {{ \
+                     min-width: 18px; \
+                     min-height: 18px; \
+                     padding: 1px; \
+                     color: {fg}; \
+                     transition: opacity 150ms ease-in-out; \
+                 }} \
                  .tililix-tab.drop-before {{ border-left: 2px solid @accent_color; }} \
                  .tililix-tab.drop-after {{ border-right: 2px solid @accent_color; }} \
                  .tililix-tab.dragging {{ opacity: 0.5; }}"

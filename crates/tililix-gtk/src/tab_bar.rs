@@ -28,7 +28,7 @@ mod imp {
         fn default() -> Self {
             Self {
                 tab_view: RefCell::new(None),
-                plus_button: gtk4::Button::from_icon_name("tab-new-symbolic"),
+                plus_button: gtk4::Button::with_label("+"),
                 page_signals: RefCell::new(Vec::new()),
                 view_signals: RefCell::new(Vec::new()),
                 bar_drop_controller: RefCell::new(None),
@@ -346,6 +346,7 @@ impl TililixTabBar {
         let tab_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         tab_box.add_css_class("tililix-tab");
         tab_box.set_focusable(true);
+        tab_box.set_tooltip_text(Some(&page.title()));
 
         // Label.
         let label = gtk4::Label::new(Some(&page.title()));
@@ -376,11 +377,15 @@ impl TililixTabBar {
         });
         label.add_controller(click);
 
-        // Title sync: page notify::title → update label.
+        // Title sync: page notify::title → update label and tooltip.
         let label_weak = label.downgrade();
+        let tab_box_weak_title = tab_box.downgrade();
         let id = page.connect_notify_local(Some("title"), move |page, _| {
             if let Some(label) = label_weak.upgrade() {
                 label.set_text(&page.title());
+            }
+            if let Some(tb) = tab_box_weak_title.upgrade() {
+                tb.set_tooltip_text(Some(&page.title()));
             }
         });
         let obj: glib::Object = page.clone().upcast();
@@ -405,10 +410,12 @@ impl TililixTabBar {
             }
         });
 
-        // Initial visibility: hidden unless this is the active tab.
+        // Initial visibility: hidden (via opacity, layout space reserved)
+        // unless this is the active tab.
         let selected = tab_view.selected_page();
         let is_active = selected.as_ref() == Some(page);
-        close_btn.set_visible(is_active);
+        close_btn.set_opacity(if is_active { 1.0 } else { 0.0 });
+        close_btn.set_can_target(is_active);
 
         // Hover-reveal for close button on inactive tabs.
         let motion = gtk4::EventControllerMotion::new();
@@ -423,7 +430,8 @@ impl TililixTabBar {
                 id.remove();
             }
             if let Some(btn) = cw.upgrade() {
-                btn.set_visible(true);
+                btn.set_opacity(1.0);
+                btn.set_can_target(true);
             }
         });
 
@@ -448,7 +456,8 @@ impl TililixTabBar {
                         }
                     }
                     if let Some(btn) = cw2.upgrade() {
-                        btn.set_visible(false);
+                        btn.set_opacity(0.0);
+                        btn.set_can_target(false);
                     }
                 });
             ht.set(Some(id));
@@ -532,48 +541,57 @@ impl TililixTabBar {
         // Drag cancelled with no drop target (or an error): detach the tab
         // into a brand-new window. This is how a tab dragged outside any
         // existing window's tab bar gets "torn off".
-        drag_source.connect_drag_cancel(move |_src, _drag, reason| match reason {
-            gdk4::DragCancelReason::NoTarget | gdk4::DragCancelReason::Error => {
-                let sn = session_number;
-                glib::idle_add_local_once(move || {
-                    let Some((_src_window, src_view, src_page)) = find_tab_source(sn) else {
-                        return;
-                    };
-
-                    let app = match gio::Application::default()
-                        .and_then(|a| a.downcast::<gtk4::Application>().ok())
-                    {
-                        Some(a) => a,
-                        None => return,
-                    };
-
-                    let child = src_page.child();
-                    let session = match child.downcast_ref::<crate::session::SessionWidget>() {
-                        Some(s) => s.clone(),
-                        None => return,
-                    };
-
-                    // Close from source — if last tab, source window closes.
-                    src_view.close_page(&src_page);
-
-                    // Create empty window (no wasteful shell spawn).
-                    let app_ref = app
-                        .downcast_ref::<crate::application::Application>()
-                        .expect("app is Application");
-                    let new_window = crate::window::Window::new_empty(app_ref);
-                    new_window.present();
-
-                    let target_view = new_window.tab_view();
-                    let new_page = target_view.append(&session);
-                    target_view.set_selected_page(&new_page);
-                    new_window.wire_active_session_title();
-                    new_window.update_split_sensitivity();
-
-                    log::info!("tab detach-to-new-window: session {sn}");
-                });
-                true
+        let tab_box_weak_cancel = tab_box.downgrade();
+        drag_source.connect_drag_cancel(move |_src, _drag, reason| {
+            // Always clear dragging state on cancel, regardless of reason.
+            DRAGGING_TAB.set(None);
+            if let Some(tb) = tab_box_weak_cancel.upgrade() {
+                tb.remove_css_class("dragging");
             }
-            _ => false,
+
+            match reason {
+                gdk4::DragCancelReason::NoTarget | gdk4::DragCancelReason::Error => {
+                    let sn = session_number;
+                    glib::idle_add_local_once(move || {
+                        let Some((_src_window, src_view, src_page)) = find_tab_source(sn) else {
+                            return;
+                        };
+
+                        let app = match gio::Application::default()
+                            .and_then(|a| a.downcast::<gtk4::Application>().ok())
+                        {
+                            Some(a) => a,
+                            None => return,
+                        };
+
+                        let child = src_page.child();
+                        let session = match child.downcast_ref::<crate::session::SessionWidget>() {
+                            Some(s) => s.clone(),
+                            None => return,
+                        };
+
+                        // Close from source — if last tab, source window closes.
+                        src_view.close_page(&src_page);
+
+                        // Create empty window (no wasteful shell spawn).
+                        let app_ref = app
+                            .downcast_ref::<crate::application::Application>()
+                            .expect("app is Application");
+                        let new_window = crate::window::Window::new_empty(app_ref);
+                        new_window.present();
+
+                        let target_view = new_window.tab_view();
+                        let new_page = target_view.append(&session);
+                        target_view.set_selected_page(&new_page);
+                        new_window.wire_active_session_title();
+                        new_window.update_split_sensitivity();
+
+                        log::info!("tab detach-to-new-window: session {sn}");
+                    });
+                    true
+                }
+                _ => false,
+            }
         });
 
         tab_box.add_controller(drag_source);
@@ -766,9 +784,10 @@ impl TililixTabBar {
                 } else {
                     c.remove_css_class("active");
                 }
-                // Toggle close button visibility.
+                // Toggle close button visibility (opacity, layout preserved).
                 if let Some(close_btn) = Self::find_close_button(&c) {
-                    close_btn.set_visible(is_active);
+                    close_btn.set_opacity(if is_active { 1.0 } else { 0.0 });
+                    close_btn.set_can_target(is_active);
                 }
                 page_idx += 1;
             }
