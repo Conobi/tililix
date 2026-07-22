@@ -88,6 +88,33 @@ thread_local! {
     static DRAGGING_TAB: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
+/// Finds the window, tab view, and page that own a session with the given number.
+fn find_tab_source(
+    session_number: u32,
+) -> Option<(
+    crate::window::Window,
+    libadwaita::TabView,
+    libadwaita::TabPage,
+)> {
+    let app = gio::Application::default()?;
+    let gtk_app = app.downcast::<gtk4::Application>().ok()?;
+    for window in gtk_app.windows() {
+        let Some(window) = window.downcast_ref::<crate::window::Window>() else {
+            continue;
+        };
+        let tab_view = window.tab_view();
+        for i in 0..tab_view.n_pages() {
+            let page = tab_view.nth_page(i);
+            if let Some(session) = page.child().downcast_ref::<crate::session::SessionWidget>() {
+                if session.session_number() == session_number {
+                    return Some((window.clone(), tab_view.clone(), page));
+                }
+            }
+        }
+    }
+    None
+}
+
 glib::wrapper! {
     /// A custom tab bar that syncs with an `adw::TabView`.
     ///
@@ -145,16 +172,79 @@ impl TililixTabBar {
         imp.view_signals.borrow_mut().push((obj, id));
 
         // Connect page-reordered → rebuild (reorder changes child order).
+        //
+        // Deferred via idle_add_local_once: rebuilding synchronously here
+        // would unparent the drop target's widget mid-gesture (the reorder
+        // happens inside a DropTargetAsync::connect_drop callback), which
+        // GTK doesn't tolerate.
         let weak = self.downgrade();
         let id = tab_view.connect_page_reordered(move |_tv, _page, _position| {
-            if let Some(bar) = weak.upgrade() {
-                bar.rebuild();
-            }
+            let weak = weak.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(bar) = weak.upgrade() {
+                    bar.rebuild();
+                }
+            });
         });
         let obj: glib::Object = tab_view.clone().upcast();
         imp.view_signals.borrow_mut().push((obj, id));
 
         self.rebuild();
+
+        // DropTargetAsync on the bar for drops on empty space / "+" button.
+        let formats = gdk4::ContentFormats::new(&[TAB_DND_MIME]);
+        let bar_drop = gtk4::DropTargetAsync::new(Some(formats), gdk4::DragAction::MOVE);
+        let tv_weak = tab_view.downgrade();
+        let weak = self.downgrade();
+        bar_drop.connect_drop(move |_target, drop, _x, _y| {
+            let Some(source_sn) = DRAGGING_TAB.get() else {
+                return false;
+            };
+            let Some(tv) = tv_weak.upgrade() else {
+                return false;
+            };
+
+            // Check if source is in this TabView (same-window → append to end).
+            let mut source_page = None;
+            for i in 0..tv.n_pages() {
+                let p = tv.nth_page(i);
+                if let Some(session) = p.child().downcast_ref::<crate::session::SessionWidget>() {
+                    if session.session_number() == source_sn {
+                        source_page = Some(p);
+                        break;
+                    }
+                }
+            }
+
+            if let Some(source_page) = source_page {
+                tv.reorder_page(&source_page, tv.n_pages() - 1);
+                drop.finish(gdk4::DragAction::MOVE);
+                true
+            } else if let Some((_, src_view, source_page)) = find_tab_source(source_sn) {
+                let child = source_page.child();
+                let Some(session) = child.downcast_ref::<crate::session::SessionWidget>() else {
+                    return false;
+                };
+                let session = session.clone();
+                src_view.close_page(&source_page);
+                let new_page = tv.append(&session);
+                tv.set_selected_page(&new_page);
+                if let Some(bar) = weak.upgrade() {
+                    if let Some(root) = bar.root() {
+                        let widget: gtk4::Widget = root.upcast();
+                        if let Some(window) = widget.downcast_ref::<crate::window::Window>() {
+                            window.wire_active_session_title();
+                            window.update_split_sensitivity();
+                        }
+                    }
+                }
+                drop.finish(gdk4::DragAction::MOVE);
+                true
+            } else {
+                false
+            }
+        });
+        self.add_controller(bar_drop);
     }
 
     /// Removes all tab button children, leaving only the "+" button.
@@ -420,6 +510,53 @@ impl TililixTabBar {
             }
         });
 
+        // Drag cancelled with no drop target (or an error): detach the tab
+        // into a brand-new window. This is how a tab dragged outside any
+        // existing window's tab bar gets "torn off".
+        drag_source.connect_drag_cancel(move |_src, _drag, reason| match reason {
+            gdk4::DragCancelReason::NoTarget | gdk4::DragCancelReason::Error => {
+                let sn = session_number;
+                glib::idle_add_local_once(move || {
+                    let Some((_src_window, src_view, src_page)) = find_tab_source(sn) else {
+                        return;
+                    };
+
+                    let app = match gio::Application::default()
+                        .and_then(|a| a.downcast::<gtk4::Application>().ok())
+                    {
+                        Some(a) => a,
+                        None => return,
+                    };
+
+                    let child = src_page.child();
+                    let session = match child.downcast_ref::<crate::session::SessionWidget>() {
+                        Some(s) => s.clone(),
+                        None => return,
+                    };
+
+                    // Close from source — if last tab, source window closes.
+                    src_view.close_page(&src_page);
+
+                    // Create empty window (no wasteful shell spawn).
+                    let app_ref = app
+                        .downcast_ref::<crate::application::Application>()
+                        .expect("app is Application");
+                    let new_window = crate::window::Window::new_empty(app_ref);
+                    new_window.present();
+
+                    let target_view = new_window.tab_view();
+                    let new_page = target_view.append(&session);
+                    target_view.set_selected_page(&new_page);
+                    new_window.wire_active_session_title();
+                    new_window.update_split_sensitivity();
+
+                    log::info!("tab detach-to-new-window: session {sn}");
+                });
+                true
+            }
+            _ => false,
+        });
+
         tab_box.add_controller(drag_source);
 
         // --- DropTargetAsync for tab reorder ---
@@ -509,8 +646,56 @@ impl TililixTabBar {
                 log::info!("tab reorder: session {source_sn} to position {adjusted}");
                 true
             } else {
-                // Cross-window — handled in Task 7, return false for now.
-                false
+                // Cross-window drop: source is in a different window.
+                let Some((_src_window, src_view, source_page)) = find_tab_source(source_sn) else {
+                    log::warn!("cross-window tab drop: source session {source_sn} not found");
+                    return false;
+                };
+
+                let child = source_page.child();
+                let Some(session) = child.downcast_ref::<crate::session::SessionWidget>() else {
+                    return false;
+                };
+                let session = session.clone();
+
+                // Compute target position.
+                let target_w = _target.widget().map(|w| w.width() as f64).unwrap_or(0.0);
+                let insert_before = target_w > 0.0 && x < target_w / 2.0;
+
+                let mut target_pos = 0i32;
+                for i in 0..tv.n_pages() {
+                    if tv.nth_page(i) == target_page {
+                        target_pos = i;
+                        break;
+                    }
+                }
+                let insert_pos = if insert_before {
+                    target_pos
+                } else {
+                    target_pos + 1
+                };
+
+                // Remove from source.
+                src_view.close_page(&source_page);
+
+                // Insert into target at position.
+                let new_page = tv.insert(&session, insert_pos);
+                tv.set_selected_page(&new_page);
+
+                // Wire title on target window.
+                if let Some(root) = tv.root() {
+                    let widget: gtk4::Widget = root.upcast();
+                    if let Some(window) = widget.downcast_ref::<crate::window::Window>() {
+                        window.wire_active_session_title();
+                        window.update_split_sensitivity();
+                    }
+                }
+
+                drop.finish(gdk4::DragAction::MOVE);
+                log::info!(
+                    "cross-window tab transfer: session {source_sn} to position {insert_pos}"
+                );
+                true
             }
         });
 

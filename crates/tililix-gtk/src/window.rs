@@ -360,7 +360,7 @@ impl Window {
     ///
     /// Disconnects from the previously active session, connects to the newly
     /// selected one, and immediately sets the current title on the tab page.
-    fn wire_active_session_title(&self) {
+    pub(crate) fn wire_active_session_title(&self) {
         let imp = self.imp();
 
         // Disconnect old handler.
