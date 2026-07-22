@@ -8,6 +8,7 @@ mod dnd;
 pub mod input;
 pub mod renderer;
 mod session;
+mod tab_bar;
 mod terminal_widget;
 pub mod url_detector;
 mod window;
