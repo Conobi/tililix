@@ -1248,7 +1248,10 @@ mod tests {
         assert_eq!(model.focused(), b);
         match model.root() {
             PaneNode::Split {
-                direction, first, second, ..
+                direction,
+                first,
+                second,
+                ..
             } => {
                 assert_eq!(*direction, SplitDirection::Horizontal);
                 assert!(matches!(first.as_ref(), PaneNode::Terminal { id } if *id == a));
@@ -1270,7 +1273,10 @@ mod tests {
         assert_eq!(model.focused(), b);
         match model.root() {
             PaneNode::Split {
-                direction, first, second, ..
+                direction,
+                first,
+                second,
+                ..
             } => {
                 assert_eq!(*direction, SplitDirection::Vertical);
                 assert!(matches!(first.as_ref(), PaneNode::Terminal { id } if *id == b));
@@ -1314,15 +1320,21 @@ mod tests {
         let x = Uuid::new_v4();
         let mut model_b = PanedModel::with_root(x);
 
-        let all_before: std::collections::HashSet<_> =
-            model_a.leaves().into_iter().chain(model_b.leaves()).collect();
+        let all_before: std::collections::HashSet<_> = model_a
+            .leaves()
+            .into_iter()
+            .chain(model_b.leaves())
+            .collect();
 
         // Simulate cross-model transfer: detach b from A, insert into B.
         model_a.close(b);
         model_b.insert_pane(b, x, SplitDirection::Horizontal, false);
 
-        let all_after: std::collections::HashSet<_> =
-            model_a.leaves().into_iter().chain(model_b.leaves()).collect();
+        let all_after: std::collections::HashSet<_> = model_a
+            .leaves()
+            .into_iter()
+            .chain(model_b.leaves())
+            .collect();
 
         assert_eq!(all_before, all_after, "no pane lost or duplicated");
         assert_eq!(model_a.pane_count(), 2);

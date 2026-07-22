@@ -34,6 +34,12 @@ mod imp {
         /// Signal handler IDs for each pane's terminal signals.
         /// Stored so they can be disconnected during cross-session transfer.
         pub(super) signal_ids: RefCell<HashMap<PaneId, Vec<glib::SignalHandlerId>>>,
+        /// Signal handler tracking the focused terminal's title-changed signal.
+        /// Stores (source GObject, handler ID) for disconnect on focus change.
+        pub(super) focused_title_signal: RefCell<Option<(glib::Object, glib::SignalHandlerId)>>,
+        /// The session's ordinal number (set by Window::create_session).
+        #[allow(dead_code)]
+        pub(super) session_number: Cell<u32>,
     }
 
     impl Default for SessionWidget {
@@ -46,6 +52,8 @@ mod imp {
                 dragging_pane: Cell::new(None),
                 maximized_pane: Cell::new(None),
                 signal_ids: RefCell::new(HashMap::new()),
+                focused_title_signal: RefCell::new(None),
+                session_number: Cell::new(0),
             }
         }
     }
@@ -62,6 +70,16 @@ mod imp {
     }
 
     impl ObjectImpl for SessionWidget {
+        fn signals() -> &'static [glib::subclass::Signal] {
+            static SIGNALS: std::sync::OnceLock<Vec<glib::subclass::Signal>> =
+                std::sync::OnceLock::new();
+            SIGNALS.get_or_init(|| {
+                vec![glib::subclass::Signal::builder("focused-title-changed")
+                    .param_types([String::static_type()])
+                    .build()]
+            })
+        }
+
         fn constructed(&self) {
             self.parent_constructed();
 
@@ -80,6 +98,7 @@ mod imp {
                 .expect("wrapper created by create_terminal");
             wrapper.set_parent(&*widget);
             terminal.grab_focus();
+            widget.rewire_title_signal(initial_id);
 
             // --- Session action group ---
             let session_group = gio::SimpleActionGroup::new();
@@ -968,49 +987,45 @@ impl SessionWidget {
         });
 
         let weak_session = self.downgrade();
-        drag_source.connect_drag_cancel(move |_src, _drag, reason| {
-            match reason {
-                gdk4::DragCancelReason::NoTarget | gdk4::DragCancelReason::Error => {
-                    let weak = weak_session.clone();
-                    glib::idle_add_local_once(move || {
-                        let Some(session) = weak.upgrade() else {
-                            return;
-                        };
-                        if session.pane_count() <= 1 {
-                            return;
-                        }
-                        let Some(terminal) = session.detach_pane(pane_id) else {
-                            return;
-                        };
-                        let Some(app) = gio::Application::default()
-                            .and_then(|a| a.downcast::<crate::application::Application>().ok())
-                        else {
-                            return;
-                        };
-                        let new_window = crate::window::Window::new(&app);
-                        new_window.present();
+        drag_source.connect_drag_cancel(move |_src, _drag, reason| match reason {
+            gdk4::DragCancelReason::NoTarget | gdk4::DragCancelReason::Error => {
+                let weak = weak_session.clone();
+                glib::idle_add_local_once(move || {
+                    let Some(session) = weak.upgrade() else {
+                        return;
+                    };
+                    if session.pane_count() <= 1 {
+                        return;
+                    }
+                    let Some(terminal) = session.detach_pane(pane_id) else {
+                        return;
+                    };
+                    let Some(app) = gio::Application::default()
+                        .and_then(|a| a.downcast::<crate::application::Application>().ok())
+                    else {
+                        return;
+                    };
+                    let new_window = crate::window::Window::new(&app);
+                    new_window.present();
 
-                        let tab_view = new_window.tab_view();
-                        if let Some(page) = tab_view.selected_page() {
-                            let child = page.child();
-                            if let Some(target_session) =
-                                child.downcast_ref::<SessionWidget>()
-                            {
-                                target_session.accept_pane_as_root(pane_id, terminal);
-                            }
+                    let tab_view = new_window.tab_view();
+                    if let Some(page) = tab_view.selected_page() {
+                        let child = page.child();
+                        if let Some(target_session) = child.downcast_ref::<SessionWidget>() {
+                            target_session.accept_pane_as_root(pane_id, terminal);
                         }
+                    }
 
-                        if let Some(src_window) = session
-                            .ancestor(crate::window::Window::static_type())
-                            .and_then(|w| w.downcast::<crate::window::Window>().ok())
-                        {
-                            cleanup_after_detach(&session, &src_window);
-                        }
-                    });
-                    true
-                }
-                _ => false,
+                    if let Some(src_window) = session
+                        .ancestor(crate::window::Window::static_type())
+                        .and_then(|w| w.downcast::<crate::window::Window>().ok())
+                    {
+                        cleanup_after_detach(&session, &src_window);
+                    }
+                });
+                true
             }
+            _ => false,
         });
 
         header_box.add_controller(drag_source);
@@ -1097,9 +1112,7 @@ impl SessionWidget {
             } else {
                 if let Some((src_window, src_session)) = find_pane_source(source_id) {
                     if let Some(terminal) = src_session.detach_pane(source_id) {
-                        log::info!(
-                            "cross-session drop: {source_id} → {pane_id} ({quadrant:?})"
-                        );
+                        log::info!("cross-session drop: {source_id} → {pane_id} ({quadrant:?})");
                         session.accept_pane(source_id, terminal, pane_id, quadrant);
                         cleanup_after_detach(&src_session, &src_window);
                     }
@@ -1155,6 +1168,17 @@ impl SessionWidget {
         let terminal = imp.terminals.borrow_mut().remove(&pane_id)?;
         let wrapper = imp.wrappers.borrow_mut().remove(&pane_id)?;
 
+        // Disconnect focused-title handler if it points to the detaching terminal.
+        let terminal_obj: glib::Object = terminal.clone().upcast();
+        if let Some((ref obj, _)) = *imp.focused_title_signal.borrow() {
+            if obj == &terminal_obj {
+                drop(terminal_obj);
+                if let Some((old_obj, old_id)) = imp.focused_title_signal.borrow_mut().take() {
+                    old_obj.disconnect(old_id);
+                }
+            }
+        }
+
         // Disconnect all signal handlers from the terminal.
         if let Some(handler_ids) = imp.signal_ids.borrow_mut().remove(&pane_id) {
             for handler_id in handler_ids {
@@ -1192,7 +1216,9 @@ impl SessionWidget {
         } else {
             // Multi-pane: close in model and promote sibling in widget tree.
             if imp.model.borrow_mut().close(pane_id).is_none() {
-                log::warn!("detach_pane: model.close({pane_id}) returned None — model/registry desync");
+                log::warn!(
+                    "detach_pane: model.close({pane_id}) returned None — model/registry desync"
+                );
                 return Some(terminal);
             }
 
@@ -1215,12 +1241,10 @@ impl SessionWidget {
                         let grandparent = parent_paned.parent();
                         match grandparent {
                             Some(ref gp) if gp.downcast_ref::<gtk4::Paned>().is_some() => {
-                                let gp_paned =
-                                    gp.downcast_ref::<gtk4::Paned>().expect("checked");
-                                let gp_is_start =
-                                    gp_paned.start_child().is_some_and(|c| {
-                                        c.eq(parent_paned.upcast_ref::<gtk4::Widget>())
-                                    });
+                                let gp_paned = gp.downcast_ref::<gtk4::Paned>().expect("checked");
+                                let gp_is_start = gp_paned.start_child().is_some_and(|c| {
+                                    c.eq(parent_paned.upcast_ref::<gtk4::Widget>())
+                                });
                                 if gp_is_start {
                                     gp_paned.set_start_child(None::<&gtk4::Widget>);
                                     gp_paned.set_start_child(Some(&sibling));
@@ -1296,12 +1320,8 @@ impl SessionWidget {
         // 2. Connect signals and register in maps.
         let exit_id = self.connect_shell_exit(&terminal, pane_id);
         self.connect_focus_sync(&terminal, pane_id);
-        imp.terminals
-            .borrow_mut()
-            .insert(pane_id, terminal.clone());
-        imp.signal_ids
-            .borrow_mut()
-            .insert(pane_id, vec![exit_id]);
+        imp.terminals.borrow_mut().insert(pane_id, terminal.clone());
+        imp.signal_ids.borrow_mut().insert(pane_id, vec![exit_id]);
 
         // 3. Create a fresh wrapper (connects title-changed, DnD, header, etc.).
         let new_wrapper = self.create_pane_wrapper(pane_id, &terminal);
@@ -1395,6 +1415,11 @@ impl SessionWidget {
             1,
             "accept_pane_as_root expects a fresh single-pane session"
         );
+        // Disconnect focused-title handler before destroying old terminals.
+        if let Some((old_obj, old_id)) = imp.focused_title_signal.borrow_mut().take() {
+            old_obj.disconnect(old_id);
+        }
+
         for id in &initial_ids {
             // Disconnect signals from old terminal.
             if let Some(handler_ids) = imp.signal_ids.borrow_mut().remove(id) {
@@ -1418,12 +1443,8 @@ impl SessionWidget {
         // 3. Connect signals and register the transferred terminal.
         let exit_id = self.connect_shell_exit(&terminal, pane_id);
         self.connect_focus_sync(&terminal, pane_id);
-        imp.terminals
-            .borrow_mut()
-            .insert(pane_id, terminal.clone());
-        imp.signal_ids
-            .borrow_mut()
-            .insert(pane_id, vec![exit_id]);
+        imp.terminals.borrow_mut().insert(pane_id, terminal.clone());
+        imp.signal_ids.borrow_mut().insert(pane_id, vec![exit_id]);
 
         // 4. Create fresh wrapper and set as root child.
         let wrapper = self.create_pane_wrapper(pane_id, &terminal);
@@ -1475,9 +1496,77 @@ impl SessionWidget {
             if let Some(session) = weak.upgrade() {
                 session.imp().model.borrow_mut().set_focus(pane_id);
                 session.update_focus_css();
+                session.rewire_title_signal(pane_id);
             }
         });
         terminal.add_controller(focus_ctrl);
+    }
+
+    /// Rewires the title propagation signal to the newly focused terminal.
+    ///
+    /// Disconnects from the previously focused terminal's `title-changed`
+    /// signal, connects to the new one, and immediately emits
+    /// `focused-title-changed` with the current title.
+    fn rewire_title_signal(&self, pane_id: PaneId) {
+        let imp = self.imp();
+
+        // Disconnect from previously focused terminal.
+        if let Some((old_obj, old_id)) = imp.focused_title_signal.borrow_mut().take() {
+            old_obj.disconnect(old_id);
+        }
+
+        // Connect to newly focused terminal's title-changed.
+        let terminals = imp.terminals.borrow();
+        let Some(terminal) = terminals.get(&pane_id) else {
+            return;
+        };
+
+        let weak = self.downgrade();
+        let handler_id = terminal.connect_local("title-changed", false, move |values| {
+            let title = values[1].get::<String>().unwrap_or_default();
+            if let Some(session) = weak.upgrade() {
+                session.emit_by_name::<()>("focused-title-changed", &[&title]);
+            }
+            None
+        });
+
+        let obj: glib::Object = terminal.clone().upcast();
+        *imp.focused_title_signal.borrow_mut() = Some((obj, handler_id));
+
+        // Emit current title immediately.
+        let title = terminal.current_title();
+        drop(terminals);
+        self.emit_by_name::<()>("focused-title-changed", &[&title]);
+    }
+
+    /// Returns the focused terminal's current title, or empty string.
+    #[allow(dead_code)]
+    pub(crate) fn focused_title(&self) -> String {
+        let imp = self.imp();
+        let focused = imp.model.borrow().focused();
+        imp.terminals
+            .borrow()
+            .get(&focused)
+            .map(|t| t.current_title())
+            .unwrap_or_default()
+    }
+
+    /// Returns whether a pane is currently maximized.
+    #[allow(dead_code)]
+    pub(crate) fn is_maximized(&self) -> bool {
+        self.imp().maximized_pane.get().is_some()
+    }
+
+    /// Sets the session's ordinal number (used for tab title fallback).
+    #[allow(dead_code)]
+    pub(crate) fn set_session_number(&self, n: u32) {
+        self.imp().session_number.set(n);
+    }
+
+    /// Returns the session's ordinal number.
+    #[allow(dead_code)]
+    pub(crate) fn session_number(&self) -> u32 {
+        self.imp().session_number.get()
     }
 
     /// Updates focus indication by keeping the focused pane's header
