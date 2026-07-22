@@ -227,6 +227,12 @@ impl TililixTabBar {
         // its child widget) to avoid TabView::page()'s reverse lookup,
         // which returns a null pointer (and unsound behavior) if the
         // widget is ever no longer a child of the view.
+        //
+        // The gesture is attached to the label (not tab_box) so it doesn't
+        // overlap with the close button's own click handler: GTK4 gesture
+        // propagation doesn't stop an independent parent GestureClick from
+        // firing when a child button is clicked, which previously caused
+        // a background tab to switch-then-close on a single × click.
         let tv_weak = tab_view.downgrade();
         let page_weak = page.downgrade();
         let click = gtk4::GestureClick::new();
@@ -238,7 +244,7 @@ impl TililixTabBar {
                 }
             }
         });
-        tab_box.add_controller(click);
+        label.add_controller(click);
 
         // Title sync: page notify::title → update label.
         let label_weak = label.downgrade();
@@ -333,6 +339,31 @@ impl TililixTabBar {
             }
         });
         tab_box.add_controller(middle_click);
+
+        // Keyboard activation: Enter/Space switches, Delete closes.
+        let key_ctrl = gtk4::EventControllerKey::new();
+        let tv_weak_key = tab_view.downgrade();
+        let page_weak_key = page.downgrade();
+        key_ctrl.connect_key_pressed(move |_, keyval, _, _| match keyval {
+            gdk4::Key::Return | gdk4::Key::KP_Enter | gdk4::Key::space => {
+                if let Some(tv) = tv_weak_key.upgrade() {
+                    if let Some(p) = page_weak_key.upgrade() {
+                        tv.set_selected_page(&p);
+                    }
+                }
+                glib::Propagation::Stop
+            }
+            gdk4::Key::Delete => {
+                if let Some(tv) = tv_weak_key.upgrade() {
+                    if let Some(p) = page_weak_key.upgrade() {
+                        tv.close_page(&p);
+                    }
+                }
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
+        });
+        tab_box.add_controller(key_ctrl);
 
         tab_box
     }
