@@ -21,7 +21,8 @@
 
 mod imp {
     use std::cell::{Cell, RefCell};
-    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
 
     use glib::subclass::prelude::*;
     use glib::subclass::Signal;
@@ -112,6 +113,23 @@ mod imp {
         has_focus: Cell<bool>,
         /// The most recent OSC title, if any.
         pub(super) current_title: RefCell<String>,
+        /// Anchor range for multi-click drag selection.
+        ///
+        /// When the user double-clicks (word) or triple-clicks (line), the
+        /// initial selection range is stored here as `(start, end)`. During
+        /// subsequent drag, the selection extends from this anchor to the
+        /// word/line under the current pointer position.
+        selection_anchor: RefCell<Option<((usize, usize), (usize, usize))>>,
+        /// Shared buffer for coalescing PTY reads before feeding the terminal.
+        ///
+        /// The tokio PTY reader appends data here; a single idle callback
+        /// drains the buffer, feeds all data in one `terminal.feed()` call,
+        /// and queues one redraw. This prevents fast producers (e.g. cmatrix)
+        /// from flooding the GTK main loop with hundreds of idle callbacks
+        /// per frame.
+        pty_buffer: Arc<Mutex<Vec<u8>>>,
+        /// Whether an idle callback is already scheduled to drain `pty_buffer`.
+        pty_callback_pending: Arc<AtomicBool>,
     }
 
     impl Default for TerminalWidget {
@@ -133,6 +151,9 @@ mod imp {
                 click_count: Cell::new(0i32),
                 has_focus: Cell::new(false),
                 current_title: RefCell::new(String::new()),
+                selection_anchor: RefCell::new(None),
+                pty_buffer: Arc::new(Mutex::new(Vec::new())),
+                pty_callback_pending: Arc::new(AtomicBool::new(false)),
             }
         }
     }
@@ -222,11 +243,13 @@ mod imp {
             });
 
             // --- PTY reader task: reads output and dispatches to GTK main thread ---
-            // Use a SendWeakRef (Send+Sync) so the tokio task can schedule
-            // idle callbacks on the GTK main thread.
+            // Uses a shared buffer so that multiple PTY reads are coalesced
+            // into a single idle callback. Fast producers (cmatrix, cat bigfile)
+            // no longer flood the main loop with hundreds of callbacks per frame.
             let weak_for_reader: glib::SendWeakRef<super::TerminalWidget> =
                 glib::SendWeakRef::from(widget.downgrade());
-            let pty_write_tx_for_reader = pty_write_tx.clone();
+            let pty_buffer = self.pty_buffer.clone();
+            let pty_pending = self.pty_callback_pending.clone();
             let weak_for_eof: glib::SendWeakRef<super::TerminalWidget> =
                 glib::SendWeakRef::from(widget.downgrade());
             runtime.spawn(async move {
@@ -238,62 +261,72 @@ mod imp {
                             break;
                         }
                         Ok(n) => {
-                            let data = buf[..n].to_vec();
-                            let weak = weak_for_reader.clone();
-                            let tx = pty_write_tx_for_reader.clone();
-                            glib::idle_add_once(move || {
-                                let Some(widget) = weak.upgrade() else {
-                                    return;
-                                };
-                                let imp = widget.imp();
+                            // Append data to the shared buffer.
+                            {
+                                let mut locked = pty_buffer.lock().unwrap_or_else(|e| e.into_inner());
+                                locked.extend_from_slice(&buf[..n]);
+                            }
 
-                                // Feed PTY output directly to the VT parser —
-                                // libghostty handles Kitty graphics protocol internally.
-                                // Do NOT call scroll_viewport_bottom() here — libghostty
-                                // auto-scrolls when at the bottom and preserves the
-                                // viewport position when the user has scrolled up.
-                                {
-                                    let mut terminal_ref = imp.terminal.borrow_mut();
-                                    if let Some(terminal) = terminal_ref.as_mut() {
-                                        terminal.feed(&data);
-                                        let responses = terminal.drain_write_pty();
-                                        for response in responses {
-                                            if !response.is_empty() {
-                                                if let Err(e) = tx.send(response) {
-                                                    log::warn!(
-                                                        "failed to send write-PTY response: {e}"
-                                                    );
+                            // Schedule exactly one idle callback to drain the buffer.
+                            if !pty_pending.swap(true, Ordering::AcqRel) {
+                                let weak = weak_for_reader.clone();
+                                glib::idle_add_once(move || {
+                                    let Some(widget) = weak.upgrade() else {
+                                        return;
+                                    };
+                                    let imp = widget.imp();
+
+                                    // Drain all accumulated PTY data in one shot.
+                                    let data = {
+                                        let mut locked = imp.pty_buffer.lock().unwrap_or_else(|e| e.into_inner());
+                                        std::mem::take(&mut *locked)
+                                    };
+                                    imp.pty_callback_pending.store(false, Ordering::Release);
+
+                                    if data.is_empty() {
+                                        return;
+                                    }
+
+                                    {
+                                        let mut terminal_ref = imp.terminal.borrow_mut();
+                                        if let Some(terminal) = terminal_ref.as_mut() {
+                                            terminal.feed(&data);
+                                            let responses = terminal.drain_write_pty();
+                                            let pty_tx = imp.pty_write_tx.borrow();
+                                            if let Some(tx) = pty_tx.as_ref() {
+                                                for response in responses {
+                                                    if !response.is_empty() {
+                                                        if let Err(e) = tx.send(response) {
+                                                            log::warn!(
+                                                                "failed to send write-PTY response: {e}"
+                                                            );
+                                                        }
+                                                    }
                                                 }
                                             }
-                                        }
 
-                                        // Check for terminal events (title changes, bell, etc.).
-                                        let events = terminal.drain_events();
-                                        for event in events {
-                                            match event {
-                                                TerminalEvent::TitleChanged(title) => {
-                                                    *widget.imp().current_title.borrow_mut() = title.clone();
-                                                    widget.emit_by_name::<()>(
-                                                        "title-changed",
-                                                        &[&title],
-                                                    );
-                                                }
-                                                TerminalEvent::Bell => {
-                                                    // Bell handling can be added later.
+                                            let events = terminal.drain_events();
+                                            for event in events {
+                                                match event {
+                                                    TerminalEvent::TitleChanged(title) => {
+                                                        *widget.imp().current_title.borrow_mut() = title.clone();
+                                                        widget.emit_by_name::<()>(
+                                                            "title-changed",
+                                                            &[&title],
+                                                        );
+                                                    }
+                                                    TerminalEvent::Bell => {}
                                                 }
                                             }
                                         }
                                     }
-                                }
 
-                                // Request a redraw.
-                                {
                                     let da_ref = imp.drawing_area.borrow();
                                     if let Some(da) = da_ref.as_ref() {
                                         da.queue_draw();
                                     }
-                                }
-                            });
+                                });
+                            }
                         }
                         Err(e) => {
                             log::warn!("PTY read error: {e}");
@@ -543,50 +576,58 @@ mod imp {
             self.cursor_blink_visible.set(true);
         }
 
-        /// Select the word at the given grid position.
+        /// Return the word boundaries at `(row, col)` as `(start, end)` grid positions.
         ///
-        /// Scans left and right from `(row, col)` using [`is_word_char`] to
-        /// find word boundaries, then sets the selection range and redraws.
-        fn select_word(&self, row: usize, col: usize) {
+        /// If the cell is not a word character, returns the single cell.
+        /// Returns `None` if the terminal or screen is unavailable.
+        fn word_bounds_at(&self, row: usize, col: usize) -> Option<((usize, usize), (usize, usize))> {
             let terminal_ref = self.terminal.borrow();
-            let Some(terminal) = terminal_ref.as_ref() else {
-                return;
-            };
+            let terminal = terminal_ref.as_ref()?;
             let screen = terminal.screen();
             if row >= screen.rows() {
-                return;
+                return None;
             }
             let cells = screen.row(row);
             let num_cols = cells.len();
+            let col = col.min(num_cols.saturating_sub(1));
 
             let char_at = |c: usize| -> char { cells[c].grapheme.chars().next().unwrap_or(' ') };
 
-            // If the clicked cell is not a word char, select just that cell.
             if !is_word_char(char_at(col)) {
-                *self.selection_start.borrow_mut() = Some((row, col));
-                *self.selection_end.borrow_mut() = Some((row, col));
-                self.queue_draw();
-                return;
+                return Some(((row, col), (row, col)));
             }
 
-            // Scan left.
             let mut start_col = col;
             while start_col > 0 && is_word_char(char_at(start_col - 1)) {
                 start_col -= 1;
             }
-
-            // Scan right.
             let mut end_col = col;
             while end_col + 1 < num_cols && is_word_char(char_at(end_col + 1)) {
                 end_col += 1;
             }
 
-            *self.selection_start.borrow_mut() = Some((row, start_col));
-            *self.selection_end.borrow_mut() = Some((row, end_col));
+            Some(((row, start_col), (row, end_col)))
+        }
+
+        /// Select the word at the given grid position.
+        ///
+        /// Scans left and right from `(row, col)` using [`is_word_char`] to
+        /// find word boundaries, then sets the selection range, stores the
+        /// anchor for drag extension, and redraws.
+        fn select_word(&self, row: usize, col: usize) {
+            let Some((start, end)) = self.word_bounds_at(row, col) else {
+                return;
+            };
+            *self.selection_start.borrow_mut() = Some(start);
+            *self.selection_end.borrow_mut() = Some(end);
+            *self.selection_anchor.borrow_mut() = Some((start, end));
             self.queue_draw();
         }
 
         /// Select the entire line at the given row.
+        ///
+        /// Stores the anchor for drag extension (triple-click-drag selects
+        /// line-by-line).
         fn select_line(&self, row: usize) {
             let terminal_ref = self.terminal.borrow();
             let Some(terminal) = terminal_ref.as_ref() else {
@@ -597,8 +638,53 @@ mod imp {
                 return;
             }
             let last_col = screen.cols().saturating_sub(1);
-            *self.selection_start.borrow_mut() = Some((row, 0));
-            *self.selection_end.borrow_mut() = Some((row, last_col));
+            let start = (row, 0);
+            let end = (row, last_col);
+            *self.selection_start.borrow_mut() = Some(start);
+            *self.selection_end.borrow_mut() = Some(end);
+            *self.selection_anchor.borrow_mut() = Some((start, end));
+            self.queue_draw();
+        }
+
+        /// Extend multi-click selection to the pointer position.
+        ///
+        /// For double-click-drag, extends word-by-word from the anchor.
+        /// For triple-click-drag, extends line-by-line from the anchor.
+        fn extend_multiclick_selection(&self, row: usize, col: usize, click_count: i32) {
+            let Some((anchor_start, anchor_end)) = *self.selection_anchor.borrow() else {
+                return;
+            };
+
+            let (cur_start, cur_end) = if click_count >= 3 {
+                // Line-wise: full line at the current row.
+                let terminal_ref = self.terminal.borrow();
+                let Some(terminal) = terminal_ref.as_ref() else {
+                    return;
+                };
+                let last_col = terminal.screen().cols().saturating_sub(1);
+                ((row, 0), (row, last_col))
+            } else {
+                // Word-wise: word boundaries at the current position.
+                let Some(bounds) = self.word_bounds_at(row, col) else {
+                    return;
+                };
+                bounds
+            };
+
+            // Union the anchor range with the current range.
+            let sel_start = if anchor_start <= cur_start {
+                anchor_start
+            } else {
+                cur_start
+            };
+            let sel_end = if anchor_end >= cur_end {
+                anchor_end
+            } else {
+                cur_end
+            };
+
+            *self.selection_start.borrow_mut() = Some(sel_start);
+            *self.selection_end.borrow_mut() = Some(sel_end);
             self.queue_draw();
         }
 
@@ -607,6 +693,7 @@ mod imp {
             let had_selection = self.selection_start.borrow().is_some();
             *self.selection_start.borrow_mut() = None;
             *self.selection_end.borrow_mut() = None;
+            *self.selection_anchor.borrow_mut() = None;
             if had_selection {
                 self.queue_draw();
             }
@@ -1135,11 +1222,16 @@ mod imp {
                     }
                 }
             });
-            widget.add_controller(click_gesture);
-
             // --- Mouse drag (text selection) ---
             let drag_gesture = gtk4::GestureDrag::new();
             drag_gesture.set_button(gdk4::BUTTON_PRIMARY);
+
+            // Group the click and drag gestures so they cooperate on the
+            // same event sequence. Without this, GestureDrag claims the
+            // sequence on press and denies GestureClick, which breaks
+            // double-click word selection and triple-click line selection.
+            click_gesture.group_with(&drag_gesture);
+            widget.add_controller(click_gesture);
 
             let weak_drag_begin = widget.downgrade();
             drag_gesture.connect_drag_begin(move |_gesture, x, y| {
@@ -1168,16 +1260,20 @@ mod imp {
                     return;
                 };
                 let imp = widget.imp();
-                if imp.click_count.get() > 1 {
-                    return;
-                }
                 let Some((start_x, start_y)) = gesture.start_point() else {
                     return;
                 };
                 let new_x = start_x + offset_x;
                 let new_y = start_y + offset_y;
-                if let Some(pos) = imp.pixel_to_grid(new_x, new_y) {
-                    *imp.selection_end.borrow_mut() = Some(pos);
+                let Some((row, col)) = imp.pixel_to_grid(new_x, new_y) else {
+                    return;
+                };
+
+                let cc = imp.click_count.get();
+                if cc > 1 {
+                    imp.extend_multiclick_selection(row, col, cc);
+                } else {
+                    *imp.selection_end.borrow_mut() = Some((row, col));
                     imp.queue_draw();
                 }
             });
@@ -1188,21 +1284,24 @@ mod imp {
                     return;
                 };
                 let imp = widget.imp();
-                if imp.click_count.get() > 1 {
-                    return;
-                }
                 let Some((start_x, start_y)) = gesture.start_point() else {
                     return;
                 };
                 let new_x = start_x + offset_x;
                 let new_y = start_y + offset_y;
-                if let Some(pos) = imp.pixel_to_grid(new_x, new_y) {
+                let Some((row, col)) = imp.pixel_to_grid(new_x, new_y) else {
+                    return;
+                };
+
+                let cc = imp.click_count.get();
+                if cc > 1 {
+                    imp.extend_multiclick_selection(row, col, cc);
+                } else {
                     let start = *imp.selection_start.borrow();
-                    // Plain click with no movement — clear selection.
-                    if start == Some(pos) {
+                    if start == Some((row, col)) {
                         imp.clear_selection();
                     } else {
-                        *imp.selection_end.borrow_mut() = Some(pos);
+                        *imp.selection_end.borrow_mut() = Some((row, col));
                         imp.queue_draw();
                     }
                 }
@@ -1271,8 +1370,6 @@ mod imp {
         /// falls within any detected URL. Updates the `hovered_url` field
         /// and the mouse cursor accordingly.
         fn update_hovered_url(&self, x: f64, y: f64) {
-            let widget = self.obj();
-
             // Read cell dimensions from the renderer.
             let cell_dims = {
                 let renderer_ref = self.renderer.borrow();
@@ -1333,11 +1430,16 @@ mod imp {
                 previously_hovered || now_hovered
             };
 
-            // Always set cursor appropriately.
-            if self.hovered_url.borrow().is_some() {
-                widget.set_cursor_from_name(Some("pointer"));
-            } else {
-                widget.set_cursor_from_name(None::<&str>);
+            // Set cursor on the DrawingArea (not the parent widget) because
+            // GTK4 uses the deepest widget's cursor when the pointer is
+            // over it — a cursor set on the parent would be shadowed.
+            let da_ref = self.drawing_area.borrow();
+            if let Some(da) = da_ref.as_ref() {
+                if self.hovered_url.borrow().is_some() {
+                    da.set_cursor_from_name(Some("pointer"));
+                } else {
+                    da.set_cursor_from_name(Some("text"));
+                }
             }
 
             if changed {
