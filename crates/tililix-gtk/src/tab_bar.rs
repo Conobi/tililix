@@ -22,6 +22,8 @@ mod imp {
         pub(super) view_signals: RefCell<Vec<(glib::Object, glib::SignalHandlerId)>>,
         /// Bar-level drop controller (removed on set_view(None) to avoid accumulation).
         pub(super) bar_drop_controller: RefCell<Option<gtk4::DropTargetAsync>>,
+        /// Current drag insertion index for glide animation (-1 = none).
+        pub(super) drag_insert_idx: std::cell::Cell<i32>,
     }
 
     impl Default for TililixTabBar {
@@ -32,6 +34,7 @@ mod imp {
                 tab_widgets: RefCell::new(Vec::new()),
                 view_signals: RefCell::new(Vec::new()),
                 bar_drop_controller: RefCell::new(None),
+                drag_insert_idx: std::cell::Cell::new(-1),
             }
         }
     }
@@ -83,6 +86,7 @@ use glib::prelude::*;
 use glib::subclass::types::ObjectSubclassIsExt;
 use glib::Object;
 use gtk4::prelude::*;
+use libadwaita::prelude::AnimationExt;
 
 /// Custom MIME type for tab DnD payloads.
 const TAB_DND_MIME: &str = "application/x-tililix-tab";
@@ -220,6 +224,14 @@ impl TililixTabBar {
         // DropTargetAsync on the bar for drops on empty space / "+" button.
         let formats = gdk4::ContentFormats::new(&[TAB_DND_MIME]);
         let bar_drop = gtk4::DropTargetAsync::new(Some(formats), gdk4::DragAction::MOVE);
+
+        let weak_bar_glide = self.downgrade();
+        bar_drop.connect_drag_leave(move |_target, _drop| {
+            if let Some(bar) = weak_bar_glide.upgrade() {
+                bar.reset_glide();
+            }
+        });
+
         let tv_weak = tab_view.downgrade();
         bar_drop.connect_drop(move |_target, drop, _x, _y| {
             let Some(source_sn) = DRAGGING_TAB.get() else {
@@ -481,6 +493,12 @@ impl TililixTabBar {
     /// button last.
     fn on_page_reordered(&self, page: &libadwaita::TabPage, new_position: i32) {
         let imp = self.imp();
+
+        // Reset any DnD glide margins.
+        imp.drag_insert_idx.set(-1);
+        for entry in imp.tab_widgets.borrow().iter() {
+            entry.tab_box.set_margin_start(0);
+        }
 
         let session_number = page
             .child()
@@ -785,6 +803,14 @@ impl TililixTabBar {
         let drop_target = gtk4::DropTargetAsync::new(Some(formats), gdk4::DragAction::MOVE);
 
         let tab_box_weak = tab_box.downgrade();
+        let weak_bar_motion = self.downgrade();
+        let tab_idx_for_motion = {
+            let widgets = self.imp().tab_widgets.borrow();
+            widgets
+                .iter()
+                .position(|e| e.session_number == session_number)
+                .unwrap_or(0) as i32
+        };
         drop_target.connect_drag_motion(move |_target, _drop, x, _y| {
             let Some(tb) = tab_box_weak.upgrade() else {
                 return gdk4::DragAction::empty();
@@ -800,14 +826,33 @@ impl TililixTabBar {
             } else {
                 tb.add_css_class("drop-after");
             }
+
+            if let Some(bar) = weak_bar_motion.upgrade() {
+                let idx = if x < w / 2.0 {
+                    tab_idx_for_motion
+                } else {
+                    tab_idx_for_motion + 1
+                };
+                let old_idx = bar.imp().drag_insert_idx.get();
+                if idx != old_idx {
+                    bar.imp().drag_insert_idx.set(idx);
+                    let source_sn = DRAGGING_TAB.get().unwrap_or(0);
+                    bar.animate_glide(idx, source_sn);
+                }
+            }
+
             gdk4::DragAction::MOVE
         });
 
         let tab_box_weak = tab_box.downgrade();
+        let weak_bar_leave = self.downgrade();
         drop_target.connect_drag_leave(move |_target, _drop| {
             if let Some(tb) = tab_box_weak.upgrade() {
                 tb.remove_css_class("drop-before");
                 tb.remove_css_class("drop-after");
+            }
+            if let Some(bar) = weak_bar_leave.upgrade() {
+                bar.reset_glide();
             }
         });
 
@@ -983,6 +1028,62 @@ impl TililixTabBar {
             child = c.next_sibling();
         }
         None
+    }
+
+    /// Animates tabs apart at the insertion point during DnD.
+    ///
+    /// Every tab other than the one being dragged (`source_sn`) slides by
+    /// the dragged tab's width to make room at `insert_idx`: tabs at or
+    /// after the insertion point gain a leading margin, tabs before it
+    /// keep none.
+    fn animate_glide(&self, insert_idx: i32, source_sn: u32) {
+        let imp = self.imp();
+        let tab_widgets = imp.tab_widgets.borrow();
+
+        let source_width = tab_widgets
+            .iter()
+            .find(|e| e.session_number == source_sn)
+            .map(|e| e.tab_box.width())
+            .unwrap_or(80);
+
+        for (i, entry) in tab_widgets.iter().enumerate() {
+            if entry.session_number == source_sn {
+                continue;
+            }
+            let target_margin = if (i as i32) >= insert_idx {
+                source_width
+            } else {
+                0
+            };
+            Self::animate_margin(&entry.tab_box, target_margin);
+        }
+    }
+
+    /// Resets all tab margins to 0 (end of drag).
+    fn reset_glide(&self) {
+        let imp = self.imp();
+        imp.drag_insert_idx.set(-1);
+        for entry in imp.tab_widgets.borrow().iter() {
+            Self::animate_margin(&entry.tab_box, 0);
+        }
+    }
+
+    /// Animates a tab's margin-start to the given value using `adw::TimedAnimation`.
+    fn animate_margin(tab_box: &gtk4::Box, target_px: i32) {
+        let current = tab_box.margin_start();
+        if current == target_px {
+            return;
+        }
+        let weak = tab_box.downgrade();
+        let target = libadwaita::CallbackAnimationTarget::new(move |value| {
+            if let Some(tb) = weak.upgrade() {
+                tb.set_margin_start(value as i32);
+            }
+        });
+        let animation =
+            libadwaita::TimedAnimation::new(tab_box, current as f64, target_px as f64, 150, target);
+        animation.set_easing(libadwaita::Easing::EaseOutCubic);
+        animation.play();
     }
 }
 
