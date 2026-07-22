@@ -150,13 +150,151 @@ impl TililixTabBar {
     }
 
     /// Rebuilds all tab buttons from the TabView's current pages.
+    ///
+    /// Disconnects stale per-page signal handlers, clears existing tab
+    /// buttons, then recreates one tab `Box` per page in order, marking
+    /// the active page and auto-hiding the sole tab when there is only
+    /// one session. The "+" button is kept last.
     fn rebuild(&self) {
-        // Placeholder — implemented in a follow-up change.
+        let imp = self.imp();
+
+        // Disconnect old per-page signals.
+        for (obj, id) in imp.page_signals.borrow_mut().drain(..) {
+            obj.disconnect(id);
+        }
+
+        // Remove all tab children (keep "+").
+        self.clear_tabs();
+
+        // Get the TabView.
+        let tab_view = match *imp.tab_view.borrow() {
+            Some(ref tv) => tv.clone(),
+            None => return,
+        };
+
+        let n = tab_view.n_pages();
+        let selected = tab_view.selected_page();
+
+        // Create a tab Box for each page.
+        for i in 0..n {
+            let page = tab_view.nth_page(i);
+            let tab_box = self.create_tab_button(&tab_view, &page);
+
+            // Single-session autohide.
+            if n == 1 {
+                tab_box.set_visible(false);
+            }
+
+            // Active tab.
+            if selected.as_ref() == Some(&page) {
+                tab_box.add_css_class("active");
+            }
+
+            // Insert before the "+" button.
+            self.insert_child_after(&tab_box, self.last_non_plus_child().as_ref());
+        }
+
+        // Ensure "+" is last.
+        if imp.plus_button.parent().is_some() {
+            self.reorder_child_after(&imp.plus_button, self.last_non_plus_child().as_ref());
+        } else {
+            self.append(&imp.plus_button);
+        }
     }
 
-    /// Updates the `.active` CSS class on tab buttons.
+    /// Creates a single tab button `Box` for a `TabPage`.
+    ///
+    /// Wires click-to-switch and title synchronization; the title signal
+    /// handler is tracked in `page_signals` so `rebuild()` can disconnect
+    /// it later.
+    fn create_tab_button(
+        &self,
+        tab_view: &libadwaita::TabView,
+        page: &libadwaita::TabPage,
+    ) -> gtk4::Box {
+        let imp = self.imp();
+        let tab_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+        tab_box.add_css_class("tililix-tab");
+        tab_box.set_focusable(true);
+
+        // Label.
+        let label = gtk4::Label::new(Some(&page.title()));
+        label.set_ellipsize(pango::EllipsizeMode::End);
+        label.set_max_width_chars(20);
+        tab_box.append(&label);
+
+        // Click to switch tab. The page is captured directly (rather than
+        // its child widget) to avoid TabView::page()'s reverse lookup,
+        // which returns a null pointer (and unsound behavior) if the
+        // widget is ever no longer a child of the view.
+        let tv_weak = tab_view.downgrade();
+        let page_weak = page.downgrade();
+        let click = gtk4::GestureClick::new();
+        click.set_button(1);
+        click.connect_released(move |_, _, _, _| {
+            if let Some(tv) = tv_weak.upgrade() {
+                if let Some(p) = page_weak.upgrade() {
+                    tv.set_selected_page(&p);
+                }
+            }
+        });
+        tab_box.add_controller(click);
+
+        // Title sync: page notify::title → update label.
+        let label_weak = label.downgrade();
+        let id = page.connect_notify_local(Some("title"), move |page, _| {
+            if let Some(label) = label_weak.upgrade() {
+                label.set_text(&page.title());
+            }
+        });
+        let obj: glib::Object = page.clone().upcast();
+        imp.page_signals.borrow_mut().push((obj, id));
+
+        tab_box
+    }
+
+    /// Returns the last child that is not the "+" button, or `None`.
+    fn last_non_plus_child(&self) -> Option<gtk4::Widget> {
+        let imp = self.imp();
+        let mut last = None;
+        let mut child = self.first_child();
+        while let Some(c) = child {
+            if c != *imp.plus_button.upcast_ref::<gtk4::Widget>() {
+                last = Some(c.clone());
+            }
+            child = c.next_sibling();
+        }
+        last
+    }
+
+    /// Updates the `.active` CSS class on tab buttons without rebuilding.
     fn update_selection(&self) {
-        // Placeholder — implemented in a follow-up change.
+        let imp = self.imp();
+        let tab_view = match *imp.tab_view.borrow() {
+            Some(ref tv) => tv.clone(),
+            None => return,
+        };
+        let selected = tab_view.selected_page();
+
+        let mut child = self.first_child();
+        let mut page_idx: i32 = 0;
+        while let Some(c) = child {
+            let next = c.next_sibling();
+            if c == *imp.plus_button.upcast_ref::<gtk4::Widget>() {
+                child = next;
+                continue;
+            }
+            if c.has_css_class("tililix-tab") {
+                let page = tab_view.nth_page(page_idx);
+                if selected.as_ref() == Some(&page) {
+                    c.add_css_class("active");
+                } else {
+                    c.remove_css_class("active");
+                }
+                page_idx += 1;
+            }
+            child = next;
+        }
     }
 }
 
