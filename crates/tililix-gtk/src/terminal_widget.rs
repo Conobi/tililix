@@ -110,6 +110,8 @@ mod imp {
         click_count: Cell<i32>,
         /// Whether the terminal widget currently has keyboard focus.
         has_focus: Cell<bool>,
+        /// The most recent OSC title, if any.
+        pub(super) current_title: RefCell<String>,
     }
 
     impl Default for TerminalWidget {
@@ -130,6 +132,7 @@ mod imp {
                 cursor_blink_source: RefCell::new(None),
                 click_count: Cell::new(0i32),
                 has_focus: Cell::new(false),
+                current_title: RefCell::new(String::new()),
             }
         }
     }
@@ -269,6 +272,7 @@ mod imp {
                                         for event in events {
                                             match event {
                                                 TerminalEvent::TitleChanged(title) => {
+                                                    *widget.imp().current_title.borrow_mut() = title.clone();
                                                     widget.emit_by_name::<()>(
                                                         "title-changed",
                                                         &[&title],
@@ -1361,6 +1365,7 @@ mod imp {
     }
 }
 
+use glib::subclass::types::ObjectSubclassIsExt;
 use glib::Object;
 
 glib::wrapper! {
@@ -1379,6 +1384,11 @@ impl TerminalWidget {
     /// Creates a new terminal widget with a PTY-backed terminal surface.
     pub fn new() -> Self {
         Object::builder().build()
+    }
+
+    /// Returns the most recent OSC window title, or empty if none was set.
+    pub fn current_title(&self) -> String {
+        self.imp().current_title.borrow().clone()
     }
 }
 

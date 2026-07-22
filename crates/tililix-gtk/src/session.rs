@@ -232,6 +232,7 @@ mod imp {
     impl WidgetImpl for SessionWidget {}
 }
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use glib::prelude::*;
@@ -240,6 +241,23 @@ use glib::Object;
 use gtk4::prelude::*;
 
 use tililix_core::{Direction, DragQuadrant, PaneId, SplitDirection};
+
+/// Custom MIME type for pane DnD payloads.
+///
+/// Prevents the terminal from auto-accepting the drop as text input,
+/// which happens with `text/plain` (glib::Type::STRING) payloads.
+const PANE_DND_MIME: &str = "application/x-tililix-pane-id";
+
+thread_local! {
+    /// Pane ID currently being dragged, if any.
+    ///
+    /// Set by [`DragSource::connect_drag_begin`], read by
+    /// [`DropTargetAsync::connect_drop`], cleared by
+    /// [`DragSource::connect_drag_end`]. Thread-local because all DnD
+    /// happens on the main GTK thread and cross-session drops need a
+    /// shared location visible to all sessions.
+    static DRAGGING_PANE_GLOBAL: Cell<Option<PaneId>> = const { Cell::new(None) };
+}
 
 use crate::terminal_widget::TerminalWidget;
 
@@ -924,12 +942,16 @@ impl SessionWidget {
 
         let pane_id_str = pane_id.to_string();
         drag_source.connect_prepare(move |_src, _x, _y| {
-            Some(gdk4::ContentProvider::for_value(&pane_id_str.to_value()))
+            log::info!("DnD prepare: pane {pane_id_str}");
+            let bytes = glib::Bytes::from(pane_id_str.as_bytes());
+            Some(gdk4::ContentProvider::for_bytes(PANE_DND_MIME, &bytes))
         });
 
         let weak_session = self.downgrade();
         let terminal_weak = terminal.downgrade();
         drag_source.connect_drag_begin(move |src, _drag| {
+            log::info!("DnD drag-begin: pane {pane_id}");
+            DRAGGING_PANE_GLOBAL.set(Some(pane_id));
             if let Some(session) = weak_session.upgrade() {
                 session.imp().dragging_pane.set(Some(pane_id));
             }
@@ -941,6 +963,8 @@ impl SessionWidget {
 
         let weak_session = self.downgrade();
         drag_source.connect_drag_end(move |_src, _drag, _delete| {
+            log::info!("DnD drag-end: pane {pane_id}, delete={_delete}");
+            DRAGGING_PANE_GLOBAL.set(None);
             if let Some(session) = weak_session.upgrade() {
                 session.imp().dragging_pane.set(None);
             }
@@ -948,8 +972,9 @@ impl SessionWidget {
 
         let weak_session = self.downgrade();
         drag_source.connect_drag_cancel(move |_src, _drag, reason| {
+            log::info!("DnD drag-cancel: pane {pane_id}, reason={reason:?}, pane_count will be checked");
             match reason {
-                gdk4::DragCancelReason::NoTarget => {
+                gdk4::DragCancelReason::NoTarget | gdk4::DragCancelReason::Error => {
                     let weak = weak_session.clone();
                     glib::idle_add_local_once(move || {
                         let Some(session) = weak.upgrade() else {
@@ -994,17 +1019,19 @@ impl SessionWidget {
 
         header_box.add_controller(drag_source);
 
-        // -- DropTarget on the terminal widget --
-        // Attached to the terminal (not the overlay) because GtkOverlay's
-        // children fill its space, so DnD events hit children first and
-        // don't bubble to the overlay's own controllers.
-        let drop_target = gtk4::DropTarget::new(glib::Type::STRING, gdk4::DragAction::MOVE);
-        drop_target.set_preload(true);
+        // -- DropTargetAsync on the overlay --
+        // Uses a custom MIME type so the terminal widget does not
+        // auto-accept the payload as text input (which happens with
+        // text/plain / glib::Type::STRING payloads). Source pane ID
+        // is read from DRAGGING_PANE_GLOBAL rather than from the
+        // async DnD payload.
+        let formats = gdk4::ContentFormats::new(&[PANE_DND_MIME]);
+        let drop_target = gtk4::DropTargetAsync::new(Some(formats), gdk4::DragAction::MOVE);
 
         let ds = drop_state.clone();
         let dz = drop_zone.downgrade();
         let weak_session = self.downgrade();
-        drop_target.connect_motion(move |_target, x, y| {
+        drop_target.connect_drag_motion(move |_target, _drop, x, y| {
             let Some(session) = weak_session.upgrade() else {
                 return gdk4::DragAction::empty();
             };
@@ -1014,8 +1041,6 @@ impl SessionWidget {
             let Some(dz_widget) = dz.upgrade() else {
                 return gdk4::DragAction::empty();
             };
-            // Use the DropTarget's widget (terminal) for dimensions since
-            // the drop zone overlay may be 0x0 when first made visible.
             let Some(target_widget) = _target.widget() else {
                 return gdk4::DragAction::empty();
             };
@@ -1034,7 +1059,7 @@ impl SessionWidget {
 
         let ds = drop_state.clone();
         let dz = drop_zone.downgrade();
-        drop_target.connect_leave(move |_target| {
+        drop_target.connect_drag_leave(move |_target, _drop| {
             ds.active.set(false);
             if let Some(dz_widget) = dz.upgrade() {
                 dz_widget.set_visible(false);
@@ -1045,17 +1070,14 @@ impl SessionWidget {
         let ds = drop_state;
         let dz = drop_zone.downgrade();
         let weak_session = self.downgrade();
-        drop_target.connect_drop(move |_target, value, x, y| {
+        drop_target.connect_drop(move |_target, drop, x, y| {
+            log::info!("DnD drop on pane {pane_id} at ({x:.0}, {y:.0})");
             ds.active.set(false);
             if let Some(dz_widget) = dz.upgrade() {
                 dz_widget.set_visible(false);
             }
-            let Ok(source_str) = value.get::<String>() else {
-                log::warn!("drop: failed to get string value");
-                return false;
-            };
-            let Ok(source_id) = source_str.parse::<uuid::Uuid>() else {
-                log::warn!("drop: failed to parse UUID from '{source_str}'");
+            let Some(source_id) = DRAGGING_PANE_GLOBAL.get() else {
+                log::warn!("drop: no dragging pane in thread-local");
                 return false;
             };
             if source_id == pane_id {
@@ -1075,11 +1097,9 @@ impl SessionWidget {
             let quadrant = DragQuadrant::from_position(x, y, w, h);
 
             if session.has_pane(source_id) {
-                // Same-session move (existing path).
                 log::info!("same-session drop: {source_id} → {pane_id} ({quadrant:?})");
                 session.move_pane_gtk(source_id, pane_id, quadrant);
             } else {
-                // Cross-session transfer.
                 if let Some((src_window, src_session)) = find_pane_source(source_id) {
                     if let Some(terminal) = src_session.detach_pane(source_id) {
                         log::info!(
@@ -1092,10 +1112,11 @@ impl SessionWidget {
                     log::warn!("drop: source pane {source_id} not found in any session");
                 }
             }
+            drop.finish(gdk4::DragAction::MOVE);
             true
         });
 
-        terminal.add_controller(drop_target);
+        overlay.add_controller(drop_target);
 
         imp.wrappers.borrow_mut().insert(pane_id, overlay.clone());
         overlay
@@ -1145,16 +1166,15 @@ impl SessionWidget {
                 terminal.disconnect(handler_id);
             }
         }
-        // Remove EventControllerFocus and DropTarget from the terminal.
-        // Both must be stripped before reinsertion into another session,
+        // Remove EventControllerFocus from the terminal.
+        // Must be stripped before reinsertion into another session,
         // otherwise stale handlers would fire on the wrong session.
+        // DropTarget lives on the overlay (wrapper), which is destroyed below.
         let controllers = terminal.observe_controllers();
         let mut to_remove = Vec::new();
         for i in 0..controllers.n_items() {
             if let Some(ctrl) = controllers.item(i) {
-                if ctrl.downcast_ref::<gtk4::EventControllerFocus>().is_some()
-                    || ctrl.downcast_ref::<gtk4::DropTarget>().is_some()
-                {
+                if ctrl.downcast_ref::<gtk4::EventControllerFocus>().is_some() {
                     to_remove.push(
                         ctrl.downcast::<gtk4::EventController>()
                             .expect("downcast to EventController"),
@@ -1352,7 +1372,13 @@ impl SessionWidget {
             }
         });
 
-        // 6. Focus the inserted pane.
+        // 6. Propagate the terminal's current title to the new header.
+        let title = terminal.current_title();
+        if !title.is_empty() {
+            terminal.emit_by_name::<()>("title-changed", &[&title]);
+        }
+
+        // 7. Focus the inserted pane.
         terminal.grab_focus();
         self.update_focus_css();
         self.update_header_visibility();
@@ -1408,7 +1434,13 @@ impl SessionWidget {
         let wrapper = self.create_pane_wrapper(pane_id, &terminal);
         wrapper.set_parent(self.upcast_ref::<gtk4::Widget>());
 
-        // 5. Update CSS (single pane — headers hidden).
+        // 5. Propagate the terminal's current title to the new header.
+        let title = terminal.current_title();
+        if !title.is_empty() {
+            terminal.emit_by_name::<()>("title-changed", &[&title]);
+        }
+
+        // 6. Update CSS (single pane — headers hidden).
         terminal.grab_focus();
         self.update_focus_css();
         self.update_header_visibility();
@@ -1780,6 +1812,57 @@ impl Default for SessionWidget {
 mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
+
+    use super::*;
+
+    /// The DnD MIME type must NOT be a standard text type to prevent the
+    /// terminal widget from auto-accepting the payload as text input.
+    #[test]
+    fn dnd_mime_type_is_not_standard_text() {
+        assert_ne!(PANE_DND_MIME, "text/plain");
+        assert_ne!(PANE_DND_MIME, "text/plain;charset=utf-8");
+        assert_ne!(PANE_DND_MIME, "UTF8_STRING");
+        assert_ne!(PANE_DND_MIME, "STRING");
+        assert!(
+            PANE_DND_MIME.starts_with("application/"),
+            "MIME type should use application/ prefix"
+        );
+    }
+
+    /// The global thread-local that carries the dragged pane ID must follow
+    /// the set → get → clear lifecycle exactly.
+    #[test]
+    fn dragging_pane_global_lifecycle() {
+        let id = uuid::Uuid::new_v4();
+
+        DRAGGING_PANE_GLOBAL.set(None);
+        assert_eq!(DRAGGING_PANE_GLOBAL.get(), None);
+
+        DRAGGING_PANE_GLOBAL.set(Some(id));
+        assert_eq!(DRAGGING_PANE_GLOBAL.get(), Some(id));
+
+        // Simulates drag-end clearing the global.
+        DRAGGING_PANE_GLOBAL.set(None);
+        assert_eq!(DRAGGING_PANE_GLOBAL.get(), None);
+    }
+
+    /// Two consecutive drags must not leak state between them.
+    #[test]
+    fn dragging_pane_global_no_stale_leak() {
+        let a = uuid::Uuid::new_v4();
+        let b = uuid::Uuid::new_v4();
+
+        // First drag cycle.
+        DRAGGING_PANE_GLOBAL.set(Some(a));
+        assert_eq!(DRAGGING_PANE_GLOBAL.get(), Some(a));
+        DRAGGING_PANE_GLOBAL.set(None);
+
+        // Second drag cycle must not see `a`.
+        DRAGGING_PANE_GLOBAL.set(Some(b));
+        assert_eq!(DRAGGING_PANE_GLOBAL.get(), Some(b));
+        assert_ne!(DRAGGING_PANE_GLOBAL.get(), Some(a));
+        DRAGGING_PANE_GLOBAL.set(None);
+    }
 
     /// Regression test for crash: SourceId::remove() panics when called on an
     /// already-consumed one-shot timer.

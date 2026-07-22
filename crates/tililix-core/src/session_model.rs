@@ -1348,6 +1348,40 @@ mod tests {
         assert_eq!(model.pane_count(), 4);
     }
 
+    /// Simulates detach-to-new-window: close pane from source model,
+    /// create a fresh model with `with_root(pane_id)` as the new session.
+    #[test]
+    fn detach_to_new_window_model_round_trip() {
+        let a = Uuid::new_v4();
+        let mut src = PanedModel::with_root(a);
+        let b = src.split(a, SplitDirection::Horizontal).unwrap();
+
+        // Detach b from source.
+        src.close(b);
+        assert_eq!(src.pane_count(), 1);
+        assert!(!src.leaves().contains(&b));
+
+        // Create new session with b as root (simulates accept_pane_as_root).
+        let dst = PanedModel::with_root(b);
+        assert_eq!(dst.pane_count(), 1);
+        assert_eq!(dst.focused(), b);
+        assert!(dst.leaves().contains(&b));
+    }
+
+    /// Simulates detach-to-new-window for the last pane: the source model
+    /// retains its root (model always has a root), but the widget registry
+    /// becomes empty.
+    #[test]
+    fn detach_last_pane_model_still_has_root() {
+        let a = Uuid::new_v4();
+        let model = PanedModel::with_root(a);
+
+        // Can't close the last pane via model — model always has a root.
+        // The session layer checks terminals.borrow().is_empty() instead.
+        assert_eq!(model.pane_count(), 1);
+        assert!(model.find(a).is_some());
+    }
+
     #[test]
     fn move_pane_adjacency_correctness() {
         // After moving source to target's Left, source must be the first child
