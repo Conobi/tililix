@@ -7,6 +7,7 @@ mod imp {
     use glib::subclass::prelude::*;
     use gtk4::prelude::*;
     use gtk4::subclass::prelude::*;
+    use libadwaita::prelude::AdwDialogExt;
     use libadwaita::subclass::prelude::*;
 
     /// Inner implementation for [`super::Application`].
@@ -64,7 +65,8 @@ mod imp {
                  }} \
                  headerbar, headerbar:backdrop {{ background: none; color: {fg}; }} \
                  headerbar button {{ color: {fg}; }} \
-                 headerbar .title {{ color: {fg}; }}",
+                 headerbar .title {{ color: {fg}; }} \
+                 tabbar, tabbar:backdrop {{ background: none; }}",
             );
             css.load_from_string(&bg_css);
             gtk4::style_context_add_provider_for_display(
@@ -141,6 +143,47 @@ mod imp {
             app.set_accels_for_action("win.new-session", &["<Ctrl><Shift>t"]);
             app.set_accels_for_action("win.close-session", &["<Ctrl><Shift>q"]);
             app.set_accels_for_action("win.toggle-overview", &["F12"]);
+
+            // App-level menu actions
+            let action_new_window = gio::SimpleAction::new("new-window", None);
+            let app_weak = app.downgrade();
+            action_new_window.connect_activate(move |_, _| {
+                if let Some(app) = app_weak.upgrade() {
+                    let window = crate::window::Window::new(
+                        app.downcast_ref::<crate::application::Application>()
+                            .expect("app is Application"),
+                    );
+                    window.present();
+                }
+            });
+            app.add_action(&action_new_window);
+
+            let action_prefs = gio::SimpleAction::new("preferences", None);
+            action_prefs.set_enabled(false);
+            app.add_action(&action_prefs);
+
+            let action_shortcuts = gio::SimpleAction::new("shortcuts", None);
+            action_shortcuts.connect_activate(move |_, _| {
+                log::info!("keyboard shortcuts action (not yet implemented)");
+            });
+            app.add_action(&action_shortcuts);
+
+            let action_about = gio::SimpleAction::new("about", None);
+            let app_weak = app.downgrade();
+            action_about.connect_activate(move |_, _| {
+                let Some(app) = app_weak.upgrade() else {
+                    return;
+                };
+                let about = libadwaita::AboutDialog::builder()
+                    .application_name("Tililix")
+                    .developer_name("Tililix Contributors")
+                    .version("0.1.0")
+                    .comments("A tiling terminal emulator for Linux")
+                    .license_type(gtk4::License::MitX11)
+                    .build();
+                about.present(app.active_window().as_ref());
+            });
+            app.add_action(&action_about);
         }
 
         fn activate(&self) {

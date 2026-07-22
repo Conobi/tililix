@@ -1719,6 +1719,14 @@ impl SessionWidget {
             }
             log::info!("maximized pane {pane_id}");
         }
+
+        // Notify window to update split button sensitivity.
+        if let Some(window) = self
+            .ancestor(crate::window::Window::static_type())
+            .and_then(|w| w.downcast::<crate::window::Window>().ok())
+        {
+            window.update_split_sensitivity();
+        }
     }
 
     /// Restores visibility of all widgets in the session tree.
