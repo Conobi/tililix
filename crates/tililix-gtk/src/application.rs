@@ -152,7 +152,7 @@ mod imp {
                  .tililix-tab:hover {{ background: {hover_bg}; }} \
                  .tililix-tab.active {{ background: {active_bg}; }} \
                  .tililix-tab.tab-entering {{ opacity: 0; }} \
-                 .tililix-tab.tab-leaving {{ opacity: 0; pointer-events: none; }} \
+                 .tililix-tab.tab-leaving {{ opacity: 0; }} \
                  .tililix-tab.dragging {{ opacity: 0.3; }} \
                  .tililix-tab label {{ margin-end: 4px; color: {fg}; }} \
                  .tililix-tab .close {{ \
@@ -166,7 +166,6 @@ mod imp {
                  }} \
                  .tililix-tab .close.close-hidden {{ \
                      opacity: 0; \
-                     pointer-events: none; \
                  }} \
                  .tililix-tab.drop-before {{ border-left: 2px solid @accent_color; }} \
                  .tililix-tab.drop-after {{ border-right: 2px solid @accent_color; }}"

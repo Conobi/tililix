@@ -494,10 +494,10 @@ impl TililixTabBar {
     fn on_page_reordered(&self, page: &libadwaita::TabPage, new_position: i32) {
         let imp = self.imp();
 
-        // Reset any DnD glide margins.
+        // Reset any DnD glide margins with animation.
         imp.drag_insert_idx.set(-1);
         for entry in imp.tab_widgets.borrow().iter() {
-            entry.tab_box.set_margin_start(0);
+            Self::animate_margin(&entry.tab_box, 0);
         }
 
         let session_number = page
@@ -620,6 +620,7 @@ impl TililixTabBar {
         if !is_active {
             close_btn.add_css_class("close-hidden");
         }
+        close_btn.set_can_target(is_active);
 
         // Hover-reveal for close button on inactive tabs.
         let motion = gtk4::EventControllerMotion::new();
@@ -635,6 +636,7 @@ impl TililixTabBar {
             }
             if let Some(btn) = cw.upgrade() {
                 btn.remove_css_class("close-hidden");
+                btn.set_can_target(true);
             }
         });
 
@@ -660,6 +662,7 @@ impl TililixTabBar {
                     }
                     if let Some(btn) = cw2.upgrade() {
                         btn.add_css_class("close-hidden");
+                        btn.set_can_target(false);
                     }
                 });
             ht.set(Some(id));
@@ -804,13 +807,6 @@ impl TililixTabBar {
 
         let tab_box_weak = tab_box.downgrade();
         let weak_bar_motion = self.downgrade();
-        let tab_idx_for_motion = {
-            let widgets = self.imp().tab_widgets.borrow();
-            widgets
-                .iter()
-                .position(|e| e.session_number == session_number)
-                .unwrap_or(0) as i32
-        };
         drop_target.connect_drag_motion(move |_target, _drop, x, _y| {
             let Some(tb) = tab_box_weak.upgrade() else {
                 return gdk4::DragAction::empty();
@@ -828,11 +824,14 @@ impl TililixTabBar {
             }
 
             if let Some(bar) = weak_bar_motion.upgrade() {
-                let idx = if x < w / 2.0 {
-                    tab_idx_for_motion
-                } else {
-                    tab_idx_for_motion + 1
-                };
+                let tab_idx = bar
+                    .imp()
+                    .tab_widgets
+                    .borrow()
+                    .iter()
+                    .position(|e| e.session_number == session_number)
+                    .unwrap_or(0) as i32;
+                let idx = if x < w / 2.0 { tab_idx } else { tab_idx + 1 };
                 let old_idx = bar.imp().drag_insert_idx.get();
                 if idx != old_idx {
                     bar.imp().drag_insert_idx.set(idx);
@@ -1009,8 +1008,10 @@ impl TililixTabBar {
             if let Some(close_btn) = Self::find_close_button(entry.tab_box.upcast_ref()) {
                 if is_active {
                     close_btn.remove_css_class("close-hidden");
+                    close_btn.set_can_target(true);
                 } else {
                     close_btn.add_css_class("close-hidden");
+                    close_btn.set_can_target(false);
                 }
             }
         }
