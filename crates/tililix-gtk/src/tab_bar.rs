@@ -195,7 +195,6 @@ impl TililixTabBar {
         let formats = gdk4::ContentFormats::new(&[TAB_DND_MIME]);
         let bar_drop = gtk4::DropTargetAsync::new(Some(formats), gdk4::DragAction::MOVE);
         let tv_weak = tab_view.downgrade();
-        let weak = self.downgrade();
         bar_drop.connect_drop(move |_target, drop, _x, _y| {
             let Some(source_sn) = DRAGGING_TAB.get() else {
                 return false;
@@ -221,24 +220,28 @@ impl TililixTabBar {
                 drop.finish(gdk4::DragAction::MOVE);
                 true
             } else if let Some((_, src_view, source_page)) = find_tab_source(source_sn) {
+                let tv_weak_idle = tv.downgrade();
                 let child = source_page.child();
                 let Some(session) = child.downcast_ref::<crate::session::SessionWidget>() else {
                     return false;
                 };
                 let session = session.clone();
-                src_view.close_page(&source_page);
-                let new_page = tv.append(&session);
-                tv.set_selected_page(&new_page);
-                if let Some(bar) = weak.upgrade() {
-                    if let Some(root) = bar.root() {
+                drop.finish(gdk4::DragAction::MOVE);
+                glib::idle_add_local_once(move || {
+                    src_view.close_page(&source_page);
+                    let Some(tv) = tv_weak_idle.upgrade() else {
+                        return;
+                    };
+                    let new_page = tv.append(&session);
+                    tv.set_selected_page(&new_page);
+                    if let Some(root) = tv.root() {
                         let widget: gtk4::Widget = root.upcast();
                         if let Some(window) = widget.downcast_ref::<crate::window::Window>() {
                             window.wire_active_session_title();
                             window.update_split_sensitivity();
                         }
                     }
-                }
-                drop.finish(gdk4::DragAction::MOVE);
+                });
                 true
             } else {
                 false
@@ -675,26 +678,30 @@ impl TililixTabBar {
                     target_pos + 1
                 };
 
-                // Remove from source.
-                src_view.close_page(&source_page);
-
-                // Insert into target at position.
-                let new_page = tv.insert(&session, insert_pos);
-                tv.set_selected_page(&new_page);
-
-                // Wire title on target window.
-                if let Some(root) = tv.root() {
-                    let widget: gtk4::Widget = root.upcast();
-                    if let Some(window) = widget.downcast_ref::<crate::window::Window>() {
-                        window.wire_active_session_title();
-                        window.update_split_sensitivity();
-                    }
-                }
-
+                // Defer close_page + insert to idle: rebuilding synchronously
+                // here (triggered by close_page's notify::n-pages on the
+                // source window) would unparent the drop target's widget
+                // mid-gesture, which GTK doesn't tolerate.
+                let tv_weak_idle = tv.downgrade();
                 drop.finish(gdk4::DragAction::MOVE);
-                log::info!(
-                    "cross-window tab transfer: session {source_sn} to position {insert_pos}"
-                );
+                glib::idle_add_local_once(move || {
+                    src_view.close_page(&source_page);
+                    let Some(tv) = tv_weak_idle.upgrade() else {
+                        return;
+                    };
+                    let new_page = tv.insert(&session, insert_pos);
+                    tv.set_selected_page(&new_page);
+                    if let Some(root) = tv.root() {
+                        let widget: gtk4::Widget = root.upcast();
+                        if let Some(window) = widget.downcast_ref::<crate::window::Window>() {
+                            window.wire_active_session_title();
+                            window.update_split_sensitivity();
+                        }
+                    }
+                    log::info!(
+                        "cross-window tab transfer: session {source_sn} to position {insert_pos}"
+                    );
+                });
                 true
             }
         });
