@@ -72,10 +72,21 @@ mod imp {
     impl BoxImpl for TililixTabBar {}
 }
 
+use std::cell::Cell;
+
 use glib::prelude::*;
 use glib::subclass::types::ObjectSubclassIsExt;
 use glib::Object;
 use gtk4::prelude::*;
+
+/// Custom MIME type for tab DnD payloads.
+const TAB_DND_MIME: &str = "application/x-tililix-tab";
+
+thread_local! {
+    /// Session number of the tab currently being dragged.
+    /// Set on drag-begin, cleared on drag-end.
+    static DRAGGING_TAB: Cell<Option<u32>> = const { Cell::new(None) };
+}
 
 glib::wrapper! {
     /// A custom tab bar that syncs with an `adw::TabView`.
@@ -364,6 +375,134 @@ impl TililixTabBar {
             _ => glib::Propagation::Proceed,
         });
         tab_box.add_controller(key_ctrl);
+
+        // --- DragSource for tab reorder ---
+        let drag_source = gtk4::DragSource::new();
+        drag_source.set_actions(gdk4::DragAction::MOVE);
+
+        let session_number = page
+            .child()
+            .downcast_ref::<crate::session::SessionWidget>()
+            .map(|s| s.session_number())
+            .unwrap_or(0);
+        let sn_str = session_number.to_string();
+
+        drag_source.connect_prepare(move |_src, _x, _y| {
+            let bytes = glib::Bytes::from(sn_str.as_bytes());
+            Some(gdk4::ContentProvider::for_bytes(TAB_DND_MIME, &bytes))
+        });
+
+        let tab_box_weak = tab_box.downgrade();
+        drag_source.connect_drag_begin(move |_src, _drag| {
+            DRAGGING_TAB.set(Some(session_number));
+            if let Some(tb) = tab_box_weak.upgrade() {
+                tb.add_css_class("dragging");
+            }
+        });
+
+        let tab_box_weak = tab_box.downgrade();
+        drag_source.connect_drag_end(move |_src, _drag, _delete| {
+            DRAGGING_TAB.set(None);
+            if let Some(tb) = tab_box_weak.upgrade() {
+                tb.remove_css_class("dragging");
+            }
+        });
+
+        tab_box.add_controller(drag_source);
+
+        // --- DropTargetAsync for tab reorder ---
+        let formats = gdk4::ContentFormats::new(&[TAB_DND_MIME]);
+        let drop_target = gtk4::DropTargetAsync::new(Some(formats), gdk4::DragAction::MOVE);
+
+        let tab_box_weak = tab_box.downgrade();
+        drop_target.connect_drag_motion(move |_target, _drop, x, _y| {
+            let Some(tb) = tab_box_weak.upgrade() else {
+                return gdk4::DragAction::empty();
+            };
+            let w = tb.width() as f64;
+            if w <= 0.0 {
+                return gdk4::DragAction::empty();
+            }
+            tb.remove_css_class("drop-before");
+            tb.remove_css_class("drop-after");
+            if x < w / 2.0 {
+                tb.add_css_class("drop-before");
+            } else {
+                tb.add_css_class("drop-after");
+            }
+            gdk4::DragAction::MOVE
+        });
+
+        let tab_box_weak = tab_box.downgrade();
+        drop_target.connect_drag_leave(move |_target, _drop| {
+            if let Some(tb) = tab_box_weak.upgrade() {
+                tb.remove_css_class("drop-before");
+                tb.remove_css_class("drop-after");
+            }
+        });
+
+        let tv_weak_drop = tab_view.downgrade();
+        let page_weak_drop = page.downgrade();
+        drop_target.connect_drop(move |_target, drop, x, _y| {
+            let Some(source_sn) = DRAGGING_TAB.get() else {
+                return false;
+            };
+            let Some(tv) = tv_weak_drop.upgrade() else {
+                return false;
+            };
+            let Some(target_page) = page_weak_drop.upgrade() else {
+                return false;
+            };
+
+            // Find source page in this TabView.
+            let mut source_page = None;
+            for i in 0..tv.n_pages() {
+                let p = tv.nth_page(i);
+                if let Some(session) = p.child().downcast_ref::<crate::session::SessionWidget>() {
+                    if session.session_number() == source_sn {
+                        source_page = Some((p, i));
+                        break;
+                    }
+                }
+            }
+
+            if let Some((source_page, source_pos)) = source_page {
+                // Same-window reorder.
+                let mut target_pos = 0i32;
+                for i in 0..tv.n_pages() {
+                    if tv.nth_page(i) == target_page {
+                        target_pos = i;
+                        break;
+                    }
+                }
+
+                if source_pos == target_pos {
+                    return false;
+                }
+
+                let insert_before =
+                    x < (tv.page(&target_page.child()).child().width() as f64 / 2.0);
+                let insert_pos = if insert_before {
+                    target_pos
+                } else {
+                    target_pos + 1
+                };
+                let adjusted = if source_pos < insert_pos {
+                    insert_pos - 1
+                } else {
+                    insert_pos
+                };
+                tv.reorder_page(&source_page, adjusted);
+                drop.finish(gdk4::DragAction::MOVE);
+                log::info!("tab reorder: session {source_sn} to position {adjusted}");
+                true
+            } else {
+                // Cross-window — handled in Task 7, return false for now.
+                false
+            }
+        });
+
+        tab_box.add_controller(drop_target);
 
         tab_box
     }
