@@ -20,6 +20,8 @@ mod imp {
         pub(super) page_signals: RefCell<Vec<(glib::Object, glib::SignalHandlerId)>>,
         /// TabView-level signal handlers (disconnected on set_view(None)).
         pub(super) view_signals: RefCell<Vec<(glib::Object, glib::SignalHandlerId)>>,
+        /// Bar-level drop controller (removed on set_view(None) to avoid accumulation).
+        pub(super) bar_drop_controller: RefCell<Option<gtk4::DropTargetAsync>>,
     }
 
     impl Default for TililixTabBar {
@@ -29,6 +31,7 @@ mod imp {
                 plus_button: gtk4::Button::from_icon_name("tab-new-symbolic"),
                 page_signals: RefCell::new(Vec::new()),
                 view_signals: RefCell::new(Vec::new()),
+                bar_drop_controller: RefCell::new(None),
             }
         }
     }
@@ -136,12 +139,15 @@ impl TililixTabBar {
     pub fn set_view(&self, view: Option<&libadwaita::TabView>) {
         let imp = self.imp();
 
-        // Disconnect old signals.
+        // Disconnect old signals and remove old bar-level drop controller.
         for (obj, id) in imp.view_signals.borrow_mut().drain(..) {
             obj.disconnect(id);
         }
         for (obj, id) in imp.page_signals.borrow_mut().drain(..) {
             obj.disconnect(id);
+        }
+        if let Some(old_drop) = imp.bar_drop_controller.borrow_mut().take() {
+            self.remove_controller(&old_drop);
         }
 
         *imp.tab_view.borrow_mut() = view.cloned();
@@ -247,7 +253,17 @@ impl TililixTabBar {
                 false
             }
         });
-        self.add_controller(bar_drop);
+        self.add_controller(bar_drop.clone());
+        *imp.bar_drop_controller.borrow_mut() = Some(bar_drop);
+    }
+
+    /// Returns the number of tab buttons (excludes the "+" button).
+    pub fn tab_count(&self) -> i32 {
+        self.imp()
+            .tab_view
+            .borrow()
+            .as_ref()
+            .map_or(0, |tv| tv.n_pages())
     }
 
     /// Removes all tab button children, leaving only the "+" button.

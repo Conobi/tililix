@@ -80,7 +80,7 @@ mod imp {
             bar.set_margin_start(6);
             bar.set_margin_end(6);
 
-            // -- Left: split buttons + new-session button --
+            // -- Left: split buttons --
             let split_v_btn = gtk4::Button::from_icon_name("object-flip-vertical-symbolic");
             split_v_btn.set_tooltip_text(Some("Split Vertically"));
             split_v_btn.add_css_class("flat");
@@ -232,7 +232,7 @@ mod imp {
                 }
             });
 
-            // --- Signal: page count changes → swap title/TabBar ---
+            // --- Signal: page count changes → toggle title label ---
             let w = window.downgrade();
             tab_view.connect_notify_local(Some("n-pages"), move |_tv, _| {
                 if let Some(window) = w.upgrade() {
