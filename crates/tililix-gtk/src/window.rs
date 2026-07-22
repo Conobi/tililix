@@ -2,9 +2,8 @@
 //!
 //! Hosts an [`adw::TabView`] for multi-session support, wrapped in an
 //! [`adw::TabOverview`] that provides a full-screen thumbnail grid as the
-//! session switcher. An [`adw::TabBar`] (Row 1) auto-hides with a single tab,
-//! while an [`adw::HeaderBar`] (Row 2) holds CSD controls, split buttons,
-//! the dynamic title label, and a hamburger menu.
+//! session switcher. A single [`adw::HeaderBar`] holds split buttons,
+//! an inline [`adw::TabBar`], overview and menu buttons, and CSD controls.
 
 mod imp {
     use std::cell::{Cell, RefCell};
@@ -22,14 +21,18 @@ mod imp {
         pub(super) tab_view: adw::TabView,
         /// Monotonically increasing session counter for unique titles.
         pub(super) next_session_number: Cell<u32>,
-        /// The toolbar title label (Row 2 center).
-        pub(super) title_label: RefCell<Option<gtk4::Label>>,
         /// Signal handler tracking the active session's focused-title-changed.
         pub(super) title_signal: RefCell<Option<(glib::Object, glib::SignalHandlerId)>>,
         /// Split-horizontal toolbar button (sensitivity tracks maximize state).
         pub(super) split_h_btn: RefCell<Option<gtk4::Button>>,
         /// Split-vertical toolbar button (sensitivity tracks maximize state).
         pub(super) split_v_btn: RefCell<Option<gtk4::Button>>,
+        /// The TabBar widget (visible with 2+ sessions).
+        pub(super) tab_bar: RefCell<Option<adw::TabBar>>,
+        /// The title label (visible with 1 session).
+        pub(super) title_label: RefCell<Option<gtk4::Label>>,
+        /// Standalone new-session button (visible only with 1 session).
+        pub(super) new_tab_solo: RefCell<Option<gtk4::Button>>,
     }
 
     impl Default for Window {
@@ -37,10 +40,12 @@ mod imp {
             Self {
                 tab_view: adw::TabView::new(),
                 next_session_number: Cell::new(0),
-                title_label: RefCell::new(None),
                 title_signal: RefCell::new(None),
                 split_h_btn: RefCell::new(None),
                 split_v_btn: RefCell::new(None),
+                tab_bar: RefCell::new(None),
+                title_label: RefCell::new(None),
+                new_tab_solo: RefCell::new(None),
             }
         }
     }
@@ -62,33 +67,13 @@ mod imp {
 
             let tab_view = &self.tab_view;
 
-            // === Row 1: TabBar (auto-hides with 1 tab) ===
-            let tab_bar = adw::TabBar::new();
-            tab_bar.set_view(Some(tab_view));
-            tab_bar.set_autohide(true);
+            // === Custom header bar: Box inside WindowHandle for full layout control ===
+            let bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+            bar.add_css_class("toolbar");
+            bar.set_margin_start(6);
+            bar.set_margin_end(6);
 
-            // Start action widget: [+] button + vertical separator
-            let new_tab_btn = gtk4::Button::from_icon_name("tab-new-symbolic");
-            new_tab_btn.set_tooltip_text(Some("New Session"));
-            new_tab_btn.add_css_class("flat");
-
-            let w = window.downgrade();
-            new_tab_btn.connect_clicked(move |_| {
-                if let Some(window) = w.upgrade() {
-                    window.create_session();
-                }
-            });
-
-            let tab_bar_start_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-            tab_bar_start_box.append(&new_tab_btn);
-            tab_bar_start_box.append(&gtk4::Separator::new(gtk4::Orientation::Vertical));
-            tab_bar.set_start_action_widget(Some(&tab_bar_start_box));
-
-            // === Row 2: HeaderBar (CSD controls) ===
-            let header_bar = adw::HeaderBar::new();
-            header_bar.set_show_title(true);
-
-            // -- Start: split buttons --
+            // -- Left: split buttons + new-session button --
             let split_v_btn = gtk4::Button::from_icon_name("object-flip-vertical-symbolic");
             split_v_btn.set_tooltip_text(Some("Split Vertically"));
             split_v_btn.add_css_class("flat");
@@ -123,23 +108,67 @@ mod imp {
                 }
             });
 
-            header_bar.pack_start(&split_v_btn);
-            header_bar.pack_start(&split_h_btn);
+            // "+" for single-session mode (hidden when tabs appear).
+            let new_tab_solo = gtk4::Button::with_label("+");
+            new_tab_solo.set_tooltip_text(Some("New Session"));
+            new_tab_solo.add_css_class("flat");
 
-            // -- Center: dynamic title label --
+            let w = window.downgrade();
+            new_tab_solo.connect_clicked(move |_| {
+                if let Some(window) = w.upgrade() {
+                    window.create_session();
+                }
+            });
+
+            bar.append(&split_v_btn);
+            bar.append(&split_h_btn);
+            bar.append(&new_tab_solo);
+
+            // -- Center: TabBar (with inline "+") OR title label --
+            let tab_bar = adw::TabBar::new();
+            tab_bar.set_view(Some(tab_view));
+            tab_bar.set_autohide(false);
+            tab_bar.set_expand_tabs(false);
+
+            let new_tab_inline = gtk4::Button::with_label("+");
+            new_tab_inline.set_tooltip_text(Some("New Session"));
+            new_tab_inline.add_css_class("flat");
+
+            let w = window.downgrade();
+            new_tab_inline.connect_clicked(move |_| {
+                if let Some(window) = w.upgrade() {
+                    window.create_session();
+                }
+            });
+            tab_bar.set_end_action_widget(Some(&new_tab_inline));
+
             let title_label = gtk4::Label::new(Some("Tililix"));
             title_label.set_ellipsize(pango::EllipsizeMode::End);
             title_label.add_css_class("title");
-            header_bar.set_title_widget(Some(&title_label));
+            title_label.set_margin_start(6);
 
-            // -- End: hamburger menu --
+            // Tabs hidden initially (1 session).
+            tab_bar.set_visible(false);
+
+            bar.append(&tab_bar);
+            bar.append(&title_label);
+
+            // -- Spacer pushes right-side buttons to the end --
+            let spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+            spacer.set_hexpand(true);
+            bar.append(&spacer);
+
+            // -- Right: overview, menu, CSD --
+            let overview_btn = gtk4::Button::from_icon_name("view-grid-symbolic");
+            overview_btn.set_tooltip_text(Some("Session Overview"));
+            overview_btn.add_css_class("flat");
+            overview_btn.set_action_name(Some("win.toggle-overview"));
+
             let menu = gio::Menu::new();
-
             let section1 = gio::Menu::new();
             section1.append(Some("New Session"), Some("win.new-session"));
             section1.append(Some("New Window"), Some("app.new-window"));
             menu.append_section(None, &section1);
-
             let section2 = gio::Menu::new();
             let prefs_item = gio::MenuItem::new(Some("Preferences"), Some("app.preferences"));
             section2.append_item(&prefs_item);
@@ -153,17 +182,26 @@ mod imp {
             menu_button.set_tooltip_text(Some("Main Menu"));
             menu_button.add_css_class("flat");
 
-            header_bar.pack_end(&menu_button);
+            let window_controls = gtk4::WindowControls::new(gtk4::PackType::End);
 
-            // Store references for later updates.
+            bar.append(&overview_btn);
+            bar.append(&menu_button);
+            bar.append(&window_controls);
+
+            // Wrap in WindowHandle for window dragging.
+            let handle = gtk4::WindowHandle::new();
+            handle.set_child(Some(&bar));
+
+            // Store references.
+            *self.tab_bar.borrow_mut() = Some(tab_bar);
             *self.title_label.borrow_mut() = Some(title_label);
+            *self.new_tab_solo.borrow_mut() = Some(new_tab_solo);
             *self.split_h_btn.borrow_mut() = Some(split_h_btn);
             *self.split_v_btn.borrow_mut() = Some(split_v_btn);
 
-            // === Toolbar view: TabBar + HeaderBar + TabView content ===
+            // === Toolbar view: custom header + content ===
             let toolbar_view = adw::ToolbarView::new();
-            toolbar_view.add_top_bar(&tab_bar);
-            toolbar_view.add_top_bar(&header_bar);
+            toolbar_view.add_top_bar(&handle);
             toolbar_view.set_content(Some(tab_view));
 
             // === Tab overview: wraps everything, provides thumbnail grid ===
@@ -215,6 +253,14 @@ mod imp {
                 if let Some(window) = w.upgrade() {
                     window.wire_active_session_title();
                     window.update_split_sensitivity();
+                }
+            });
+
+            // --- Signal: page count changes → swap title/TabBar ---
+            let w = window.downgrade();
+            tab_view.connect_notify_local(Some("n-pages"), move |_tv, _| {
+                if let Some(window) = w.upgrade() {
+                    window.update_header_content();
                 }
             });
 
@@ -273,7 +319,7 @@ glib::wrapper! {
     /// The main Tililix application window.
     ///
     /// Hosts an [`adw::TabView`] for multi-session support with a thumbnail
-    /// overview accessible via the header bar badge or F12.
+    /// overview accessible via the header bar or F12.
     pub struct Window(ObjectSubclass<imp::Window>)
         @extends adw::ApplicationWindow, gtk4::ApplicationWindow,
                  gtk4::Window, gtk4::Widget,
@@ -312,11 +358,26 @@ impl Window {
         page
     }
 
-    /// Wires the active session's `focused-title-changed` signal to the title label.
+    /// Toggles between title label (1 session) and TabBar (2+ sessions).
+    fn update_header_content(&self) {
+        let imp = self.imp();
+        let multi = imp.tab_view.n_pages() >= 2;
+
+        if let Some(ref tab_bar) = *imp.tab_bar.borrow() {
+            tab_bar.set_visible(multi);
+        }
+        if let Some(ref label) = *imp.title_label.borrow() {
+            label.set_visible(!multi);
+        }
+        if let Some(ref btn) = *imp.new_tab_solo.borrow() {
+            btn.set_visible(!multi);
+        }
+    }
+
+    /// Wires the active session's `focused-title-changed` signal to the tab page title.
     ///
     /// Disconnects from the previously active session, connects to the newly
-    /// selected one, and immediately sets the current title on both the label
-    /// and the tab page.
+    /// selected one, and immediately sets the current title on the tab page.
     fn wire_active_session_title(&self) {
         let imp = self.imp();
 
@@ -338,24 +399,24 @@ impl Window {
 
         let fallback = format!("Session {}", session.session_number());
 
-        // Connect to focused-title-changed.
-        let label_weak = imp.title_label.borrow().as_ref().map(|l| l.downgrade());
+        // Connect to focused-title-changed → update tab page title + title label.
         let page_weak = page.downgrade();
         let fallback_clone = fallback.clone();
+        let label_weak = imp.title_label.borrow().as_ref().map(|l| l.downgrade());
         let handler_id = session.connect_local("focused-title-changed", false, move |values| {
             let title = values[1].get::<String>().unwrap_or_default();
-            if let Some(Some(label)) = label_weak.as_ref().map(|w| w.upgrade()) {
-                if title.is_empty() {
-                    label.set_text("Tililix");
-                } else {
-                    label.set_text(&format!("Tililix: {title}"));
-                }
-            }
             if let Some(page) = page_weak.upgrade() {
                 if title.is_empty() {
                     page.set_title(&fallback_clone);
                 } else {
                     page.set_title(&title);
+                }
+            }
+            if let Some(Some(label)) = label_weak.as_ref().map(|w| w.upgrade()) {
+                if title.is_empty() {
+                    label.set_text("Tililix");
+                } else {
+                    label.set_text(&format!("Tililix: {title}"));
                 }
             }
             None
@@ -366,17 +427,17 @@ impl Window {
 
         // Immediately set the current title.
         let title = session.focused_title();
+        if title.is_empty() {
+            page.set_title(&fallback);
+        } else {
+            page.set_title(&title);
+        }
         if let Some(ref label) = *imp.title_label.borrow() {
             if title.is_empty() {
                 label.set_text("Tililix");
             } else {
                 label.set_text(&format!("Tililix: {title}"));
             }
-        }
-        if title.is_empty() {
-            page.set_title(&fallback);
-        } else {
-            page.set_title(&title);
         }
     }
 
