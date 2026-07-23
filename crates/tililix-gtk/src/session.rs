@@ -280,6 +280,27 @@ thread_local! {
 
 use crate::terminal_widget::TerminalWidget;
 
+/// Disconnects and clears the focused-title handler if it belongs to `owner`.
+///
+/// The ownership test and the take are deliberately separate statements: the
+/// shared borrow taken to identify the owner must be released before
+/// [`RefCell::borrow_mut`] is asked for. Holding it across both — as an
+/// `if let Some(..) = *cell.borrow()` around the take does — aborts the
+/// process whenever the pane being detached is the focused one.
+fn disconnect_title_signal_of(
+    cell: &std::cell::RefCell<Option<(glib::Object, glib::SignalHandlerId)>>,
+    owner: &glib::Object,
+) {
+    let owns_signal = cell.borrow().as_ref().is_some_and(|(obj, _)| obj == owner);
+    if !owns_signal {
+        return;
+    }
+
+    if let Some((obj, id)) = cell.borrow_mut().take() {
+        obj.disconnect(id);
+    }
+}
+
 /// Ratio adjustment per resize keypress.
 const RESIZE_STEP: f64 = 0.05;
 
@@ -1170,14 +1191,7 @@ impl SessionWidget {
 
         // Disconnect focused-title handler if it points to the detaching terminal.
         let terminal_obj: glib::Object = terminal.clone().upcast();
-        if let Some((ref obj, _)) = *imp.focused_title_signal.borrow() {
-            if obj == &terminal_obj {
-                drop(terminal_obj);
-                if let Some((old_obj, old_id)) = imp.focused_title_signal.borrow_mut().take() {
-                    old_obj.disconnect(old_id);
-                }
-            }
-        }
+        disconnect_title_signal_of(&imp.focused_title_signal, &terminal_obj);
 
         // Disconnect all signal handlers from the terminal.
         if let Some(handler_ids) = imp.signal_ids.borrow_mut().remove(&pane_id) {
@@ -1906,6 +1920,43 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
+
+    /// Detaching the pane that owns the focused-title handler must clear it
+    /// rather than abort.
+    ///
+    /// Regression: the owner test used to hold a shared borrow of the cell
+    /// across the `borrow_mut().take()` inside it, so dropping a pane onto
+    /// the tab bar — which falls through to a detach — killed the process
+    /// with "RefCell already borrowed" in a non-unwinding glib callback.
+    #[test]
+    fn detaching_focused_pane_clears_its_title_signal() {
+        let owner: glib::Object = glib::Object::new();
+        let handler = owner.connect_notify_local(None, |_, _| {});
+        let cell = std::cell::RefCell::new(Some((owner.clone(), handler)));
+
+        disconnect_title_signal_of(&cell, &owner);
+
+        assert!(
+            cell.borrow().is_none(),
+            "the owning pane's handler should have been taken out of the cell"
+        );
+    }
+
+    /// Detaching a pane that does not own the handler must leave it alone.
+    #[test]
+    fn detaching_other_pane_keeps_title_signal() {
+        let owner: glib::Object = glib::Object::new();
+        let other: glib::Object = glib::Object::new();
+        let handler = owner.connect_notify_local(None, |_, _| {});
+        let cell = std::cell::RefCell::new(Some((owner, handler)));
+
+        disconnect_title_signal_of(&cell, &other);
+
+        assert!(
+            cell.borrow().is_some(),
+            "an unrelated pane detaching must not clear the focused-title handler"
+        );
+    }
 
     /// The DnD MIME type must NOT be a standard text type to prevent the
     /// terminal widget from auto-accepting the payload as text input.
