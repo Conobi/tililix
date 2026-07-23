@@ -1490,15 +1490,27 @@ impl SessionWidget {
 
         for id in &initial_ids {
             // Disconnect signals from old terminal.
-            if let Some(handler_ids) = imp.signal_ids.borrow_mut().remove(id) {
-                if let Some(old_terminal) = imp.terminals.borrow().get(id) {
-                    for handler_id in handler_ids {
-                        old_terminal.disconnect(handler_id);
-                    }
+            //
+            // Each registry is emptied in a statement of its own, as
+            // `disconnect_title_signal_of` does: an `if let` keeps its
+            // scrutinee — here the `RefCell` guard — alive for the whole
+            // body, so the GObject calls below would run with `signal_ids`
+            // and `terminals` still borrowed.
+            let handler_ids = imp.signal_ids.borrow_mut().remove(id);
+            let old_terminal = imp.terminals.borrow().get(id).cloned();
+            if let (Some(handler_ids), Some(old_terminal)) = (handler_ids, old_terminal) {
+                for handler_id in handler_ids {
+                    old_terminal.disconnect(handler_id);
                 }
             }
+
             // Unparent old wrapper.
-            if let Some(old_wrapper) = imp.wrappers.borrow_mut().remove(id) {
+            //
+            // Same reason, and it bites harder here: `unparent` can move GTK
+            // focus, and the focus-enter handler reads `wrappers`. A panic in
+            // that non-unwinding callback aborts the process outright.
+            let old_wrapper = imp.wrappers.borrow_mut().remove(id);
+            if let Some(old_wrapper) = old_wrapper {
                 old_wrapper.set_child(None::<&gtk4::Widget>);
                 old_wrapper.unparent();
             }
