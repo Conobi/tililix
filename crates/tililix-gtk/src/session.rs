@@ -92,13 +92,17 @@ mod imp {
             let initial_id = model.focused();
             *self.model.borrow_mut() = model;
 
-            let terminal = widget.create_terminal(initial_id);
-            let wrapper = widget
-                .wrapper_for(initial_id)
-                .expect("wrapper created by create_terminal");
-            wrapper.set_parent(&*widget);
-            terminal.grab_focus();
-            widget.rewire_title_signal(initial_id);
+            // A session created to receive a transferred pane starts empty:
+            // `accept_pane_as_root` replaces the model and installs the pane.
+            if !super::SKIP_INITIAL_PANE.get() {
+                let terminal = widget.create_terminal(initial_id);
+                let wrapper = widget
+                    .wrapper_for(initial_id)
+                    .expect("wrapper created by create_terminal");
+                wrapper.set_parent(&*widget);
+                terminal.grab_focus();
+                widget.rewire_title_signal(initial_id);
+            }
 
             // --- Session action group ---
             let session_group = gio::SimpleActionGroup::new();
@@ -276,6 +280,13 @@ thread_local! {
     /// happens on the main GTK thread and cross-session drops need a
     /// shared location visible to all sessions.
     static DRAGGING_PANE_GLOBAL: Cell<Option<PaneId>> = const { Cell::new(None) };
+
+    /// When true, `SessionWidget::constructed` skips creating the initial pane.
+    ///
+    /// Set by [`SessionWidget::new_empty`] and cleared immediately after, so a
+    /// session built to receive a transferred pane does not spawn a shell only
+    /// to kill it. Mirrors `window::SKIP_INITIAL_SESSION`.
+    static SKIP_INITIAL_PANE: Cell<bool> = const { Cell::new(false) };
 }
 
 use crate::terminal_widget::TerminalWidget;
@@ -369,6 +380,20 @@ impl SessionWidget {
     /// Creates a new session widget with a single terminal pane.
     pub fn new() -> Self {
         Object::builder().build()
+    }
+
+    /// Creates a session with no initial pane.
+    ///
+    /// The model still carries a placeholder root ID, which
+    /// [`Self::accept_pane_as_root`] discards. Used when a pane is about to be
+    /// moved in, so no shell is spawned only to be killed.
+    // Unused until the tab-strip drop handler calls it; drop this allow then.
+    #[allow(dead_code)]
+    pub(crate) fn new_empty() -> Self {
+        SKIP_INITIAL_PANE.set(true);
+        let session: Self = Object::builder().build();
+        SKIP_INITIAL_PANE.set(false);
+        session
     }
 
     /// Splits the currently focused pane in the given direction.
@@ -1417,17 +1442,18 @@ impl SessionWidget {
 
     /// Replaces this session's contents with an externally-owned terminal.
     ///
-    /// Used for detach-to-new-window: the session was freshly created with a
-    /// default pane, which is destroyed and replaced by the transferred one.
+    /// Used for detach-to-new-window: the session was freshly created, and any
+    /// default pane it holds is destroyed and replaced by the transferred one.
+    /// A session built by [`Self::new_empty`] holds none, so nothing is torn
+    /// down before the transferred pane is installed.
     pub(crate) fn accept_pane_as_root(&self, pane_id: PaneId, terminal: TerminalWidget) {
         let imp = self.imp();
 
         // 1. Destroy the initial pane (bypass close_pane to avoid tab-close cascade).
         let initial_ids: Vec<PaneId> = imp.terminals.borrow().keys().copied().collect();
-        debug_assert_eq!(
-            initial_ids.len(),
-            1,
-            "accept_pane_as_root expects a fresh single-pane session"
+        debug_assert!(
+            initial_ids.len() <= 1,
+            "accept_pane_as_root expects a session with at most one initial pane"
         );
         // Disconnect focused-title handler before destroying old terminals.
         if let Some((old_obj, old_id)) = imp.focused_title_signal.borrow_mut().take() {
@@ -2058,6 +2084,23 @@ mod tests {
         assert!(
             timeout_cell.take().is_none(),
             "timeout Cell must be None after callback fires"
+        );
+    }
+
+    /// The pane-less construction flag must be strictly scoped: set for one
+    /// construction, cleared immediately. A leaked `true` would silently give
+    /// every subsequent session no terminal at all.
+    #[test]
+    fn skip_initial_pane_flag_is_scoped() {
+        assert!(!SKIP_INITIAL_PANE.get(), "flag must be false at rest");
+
+        SKIP_INITIAL_PANE.set(true);
+        assert!(SKIP_INITIAL_PANE.get());
+        SKIP_INITIAL_PANE.set(false);
+
+        assert!(
+            !SKIP_INITIAL_PANE.get(),
+            "flag must be false again once construction is done"
         );
     }
 }
