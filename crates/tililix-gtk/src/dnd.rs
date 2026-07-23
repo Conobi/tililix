@@ -46,17 +46,19 @@ fn find_session_page(session_number: u32) -> Option<(adw::TabView, adw::TabPage)
     None
 }
 
-/// Forces other windows' tab bars visible, or restores automatic hiding.
+/// Forces every other window's tab bar visible, or restores automatic hiding.
 ///
-/// A window showing a single session normally hides its tab bar, which
-/// would leave it with no drop target at all. libadwaita reveals the bar
-/// by itself during *its own* tab transfers, but cannot know about ours,
-/// so the reveal is driven manually for the duration of the drag.
+/// A window showing a single session normally hides its tab bar, which would
+/// leave it with no drop target at all. libadwaita reveals the bar by itself
+/// during *its own* tab transfers, but cannot know about ours, so the reveal
+/// is driven manually for the duration of the drag.
 ///
-/// The dragged-from window is skipped: revealing its bar would hide the
-/// title the drag started on, yanking the grab point out from under the
-/// pointer and blanking the drag icon painted from it.
-fn force_tab_bars_visible(visible: bool, source: &crate::window::Window) {
+/// `skip` omits one window. A session drag passes its source window: revealing
+/// that bar would hide the title the drag started on, yanking the grab point
+/// out from under the pointer and blanking the drag icon painted from it. A
+/// pane drag passes `None` — its icon comes from the terminal, and skipping
+/// would leave a single-session window unable to receive its own panes.
+pub(crate) fn force_tab_bars_visible(visible: bool, skip: Option<&crate::window::Window>) {
     let Some(app) =
         gio::Application::default().and_then(|a| a.downcast::<gtk4::Application>().ok())
     else {
@@ -67,7 +69,7 @@ fn force_tab_bars_visible(visible: bool, source: &crate::window::Window) {
         let Ok(window) = window.downcast::<crate::window::Window>() else {
             continue;
         };
-        if window == *source {
+        if skip.is_some_and(|s| *s == window) {
             continue;
         }
         if let Some(bar) = window.tab_bar() {
@@ -113,14 +115,14 @@ pub(crate) fn install_session_drag_handle(
             src.set_icon(Some(&paintable), 0, 0);
         }
         if let Some(window) = win_weak.upgrade() {
-            force_tab_bars_visible(true, &window);
+            force_tab_bars_visible(true, Some(&window));
         }
     });
 
     let win_weak = window.downgrade();
     drag_source.connect_drag_end(move |_src, _drag, _delete| {
         if let Some(window) = win_weak.upgrade() {
-            force_tab_bars_visible(false, &window);
+            force_tab_bars_visible(false, Some(&window));
         }
     });
 
@@ -130,7 +132,7 @@ pub(crate) fn install_session_drag_handle(
     let win_weak = window.downgrade();
     drag_source.connect_drag_cancel(move |_src, _drag, _reason| {
         if let Some(window) = win_weak.upgrade() {
-            force_tab_bars_visible(false, &window);
+            force_tab_bars_visible(false, Some(&window));
         }
         false
     });
