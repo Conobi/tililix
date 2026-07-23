@@ -92,6 +92,40 @@ impl DragQuadrant {
     }
 }
 
+/// What dropping a pane onto a tab bar should do.
+///
+/// The only interesting case is the inert one: a session's sole pane dropped
+/// on its own window's tab bar would be detached and immediately rebuilt as a
+/// session in the same window, changing nothing the user can see except the
+/// session's ordinal and therefore its tab colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneDropOutcome {
+    /// Detach the pane and give it a session of its own.
+    NewSession,
+    /// Do nothing, but report the drop as handled so it does not read as a
+    /// failed drag.
+    Inert,
+}
+
+impl PaneDropOutcome {
+    /// Decides the outcome from the two facts that matter.
+    ///
+    /// `same_window` is whether the pane's current window is the one whose tab
+    /// bar received the drop. `source_pane_count` is how many panes the pane's
+    /// session holds, including itself. A count of zero is degenerate — the
+    /// registry and model disagree — and is refused rather than acted on.
+    pub fn resolve(same_window: bool, source_pane_count: usize) -> Self {
+        if source_pane_count == 0 {
+            return Self::Inert;
+        }
+        if same_window && source_pane_count <= 1 {
+            Self::Inert
+        } else {
+            Self::NewSession
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,5 +215,49 @@ mod tests {
         assert!(DragQuadrant::Top.is_first());
         assert!(!DragQuadrant::Right.is_first());
         assert!(!DragQuadrant::Bottom.is_first());
+    }
+
+    #[test]
+    fn pane_drop_same_window_lone_pane_is_inert() {
+        assert_eq!(
+            PaneDropOutcome::resolve(true, 1),
+            PaneDropOutcome::Inert,
+            "rebuilding a session's only pane in its own window changes nothing"
+        );
+    }
+
+    #[test]
+    fn pane_drop_same_window_multi_pane_creates_session() {
+        assert_eq!(
+            PaneDropOutcome::resolve(true, 2),
+            PaneDropOutcome::NewSession
+        );
+        assert_eq!(
+            PaneDropOutcome::resolve(true, 5),
+            PaneDropOutcome::NewSession
+        );
+    }
+
+    #[test]
+    fn pane_drop_other_window_always_creates_session() {
+        assert_eq!(
+            PaneDropOutcome::resolve(false, 1),
+            PaneDropOutcome::NewSession,
+            "the lone-pane guard is lifted across windows: this is a real move"
+        );
+        assert_eq!(
+            PaneDropOutcome::resolve(false, 4),
+            PaneDropOutcome::NewSession
+        );
+    }
+
+    #[test]
+    fn pane_drop_zero_count_is_inert_not_a_panic() {
+        assert_eq!(
+            PaneDropOutcome::resolve(true, 0),
+            PaneDropOutcome::Inert,
+            "a session reporting no panes is degenerate; refuse rather than act"
+        );
+        assert_eq!(PaneDropOutcome::resolve(false, 0), PaneDropOutcome::Inert);
     }
 }
