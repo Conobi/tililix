@@ -348,10 +348,10 @@ pub(crate) fn find_pane_source(pane_id: PaneId) -> Option<(crate::window::Window
 ///
 /// If the session's terminal registry is empty (no live panes), closes its
 /// tab page (which cascades to closing the window if it was the last tab).
-/// Uses the registry rather than `pane_count()` because the model may still
-/// report a root node after single-pane detach.
+/// Uses [`SessionWidget::has_live_panes`] rather than `pane_count()` because
+/// the model may still report a root node after single-pane detach.
 pub(crate) fn cleanup_after_detach(session: &SessionWidget, window: &crate::window::Window) {
-    if session.imp().terminals.borrow().is_empty() {
+    if !session.has_live_panes() {
         let tab_view = window.tab_view();
         // Safe lookup: iterate pages to find the session's tab instead of
         // tab_view.page() which panics if the widget isn't a child.
@@ -1191,6 +1191,15 @@ impl SessionWidget {
         self.imp().model.borrow().pane_count()
     }
 
+    /// Returns true if this session still holds at least one live terminal.
+    ///
+    /// Reads the terminal registry, not [`Self::pane_count`]: the model always
+    /// has a root node, so `pane_count()` returns 1 even for a session whose
+    /// last pane has been detached.
+    pub(crate) fn has_live_panes(&self) -> bool {
+        !self.imp().terminals.borrow().is_empty()
+    }
+
     /// Detaches a pane from this session, returning the terminal widget.
     ///
     /// Removes the pane from the model and widget tree. Disconnects all
@@ -1495,6 +1504,15 @@ impl SessionWidget {
         if !title.is_empty() {
             terminal.emit_by_name::<()>("title-changed", &[&title]);
         }
+
+        // 5b. Re-wire the session title to the transferred pane.
+        //
+        // Step 1 disconnected `focused_title_signal` along with the discarded
+        // initial pane. Relying on `grab_focus()` below to restore it via
+        // `EventControllerFocus::enter` is not safe: the destination may be a
+        // background window whose terminal never takes focus, leaving the tab
+        // stuck on its `Session {n}` fallback.
+        self.rewire_title_signal(pane_id);
 
         // 6. Update CSS (single pane — headers hidden).
         terminal.grab_focus();

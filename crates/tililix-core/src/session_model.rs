@@ -1394,6 +1394,27 @@ mod tests {
         assert!(model.find(a).is_some());
     }
 
+    /// `pane_count()` cannot answer "does this session still hold panes?" —
+    /// the model always has a root. Anything asking that must consult the
+    /// GTK-layer terminal registry instead. This pins the trap.
+    #[test]
+    fn pane_count_still_reports_one_for_an_emptied_model() {
+        let a = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+        let b = model.split(a, SplitDirection::Horizontal).unwrap();
+
+        model.close(b);
+        assert_eq!(model.pane_count(), 1);
+
+        // Closing the last one is refused, so the count can never reach zero.
+        assert!(model.close(a).is_none());
+        assert_eq!(
+            model.pane_count(),
+            1,
+            "pane_count never reaches 0; emptiness lives in the registry"
+        );
+    }
+
     #[test]
     fn move_pane_adjacency_correctness() {
         // After moving source to target's Left, source must be the first child
