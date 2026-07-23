@@ -87,7 +87,8 @@ mod imp {
             widget.set_hexpand(true);
             widget.set_vexpand(true);
 
-            // Create the initial single-pane terminal.
+            // Seed the pane tree with its root. Whether that root gets a
+            // terminal is decided just below.
             let model = PanedModel::new();
             let initial_id = model.focused();
             *self.model.borrow_mut() = model;
