@@ -418,9 +418,6 @@ impl Window {
     /// a pane-less session has no title to read until a pane lands.
     ///
     /// [`create_session`]: Self::create_session
-    // Unused until the tab-strip drop handler in dnd.rs calls it; drop the
-    // allow then.
-    #[allow(dead_code)]
     pub(crate) fn create_empty_session(&self) -> adw::TabPage {
         let imp = self.imp();
         let n = NEXT_SESSION_NUMBER.fetch_add(1, Ordering::Relaxed);
