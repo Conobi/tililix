@@ -401,6 +401,9 @@ impl SessionWidget {
     /// Creates a new terminal and inserts a GTK `Paned` widget to hold
     /// both the existing and new terminals. The existing terminal becomes
     /// the start child, the new one the end child.
+    ///
+    /// Does nothing — spawning no shell — if the focused pane has no live
+    /// widget, which is the case for a session awaiting a transferred pane.
     pub fn split_focused(&self, direction: SplitDirection) {
         let imp = self.imp();
 
@@ -413,7 +416,23 @@ impl SessionWidget {
         // 1. Get focused pane from the model.
         let focused_id = imp.model.borrow().focused();
 
-        // 2. Update the model — creates a new pane ID.
+        // 2. Resolve the pane being split before anything is mutated.
+        //
+        // A session created to receive a transferred pane keeps a placeholder
+        // root in the model but holds no widgets, so `focused_id` names a pane
+        // that has no wrapper. Checking after `create_terminal` — as this used
+        // to — spawns a PTY and a shell, registers them, and only then bails
+        // out, leaking the process behind a log line. Nothing below this point
+        // may run before the pane is known to exist.
+        let existing_wrapper = match self.wrapper_for(focused_id) {
+            Some(w) => w,
+            None => {
+                log::warn!("split_focused: wrapper not found for pane {focused_id}");
+                return;
+            }
+        };
+
+        // 3. Update the model — creates a new pane ID.
         let new_id = {
             let mut model = imp.model.borrow_mut();
             match model.split(focused_id, direction) {
@@ -425,10 +444,10 @@ impl SessionWidget {
             }
         };
 
-        // 3. Create the new terminal widget.
+        // 4. Create the new terminal widget.
         let new_terminal = self.create_terminal(new_id);
 
-        // 4. Create a GTK Paned with matching orientation.
+        // 5. Create a GTK Paned with matching orientation.
         let gtk_orientation = match direction {
             SplitDirection::Horizontal => gtk4::Orientation::Horizontal,
             SplitDirection::Vertical => gtk4::Orientation::Vertical,
@@ -440,19 +459,12 @@ impl SessionWidget {
         new_paned.set_hexpand(true);
         new_paned.set_vexpand(true);
 
-        // 5. Get the wrappers for both the existing and new panes.
-        let existing_wrapper = match self.wrapper_for(focused_id) {
-            Some(w) => w,
-            None => {
-                log::warn!("split_focused: wrapper not found for pane {focused_id}");
-                return;
-            }
-        };
+        // 6. Get the wrapper for the new pane.
         let new_wrapper = self
             .wrapper_for(new_id)
             .expect("wrapper created by create_terminal");
 
-        // 6. Reparent: remove existing wrapper from its current parent, insert new Paned.
+        // 7. Reparent: remove existing wrapper from its current parent, insert new Paned.
         let parent = existing_wrapper.parent();
         log::debug!(
             "split reparent: parent type = {:?}",
@@ -484,11 +496,11 @@ impl SessionWidget {
             }
         }
 
-        // 7. Set children of the new Paned.
+        // 8. Set children of the new Paned.
         new_paned.set_start_child(Some(existing_wrapper.upcast_ref::<gtk4::Widget>()));
         new_paned.set_end_child(Some(new_wrapper.upcast_ref::<gtk4::Widget>()));
 
-        // 8. Set position to 50% once the Paned has a non-zero allocation.
+        // 9. Set position to 50% once the Paned has a non-zero allocation.
         //    For nested paneds, connect_map fires before layout is done.
         //    A retrying idle callback is the reliable approach.
         let weak_paned = new_paned.downgrade();
@@ -509,7 +521,7 @@ impl SessionWidget {
             }
         });
 
-        // 9. Focus the new terminal.
+        // 10. Focus the new terminal.
         new_terminal.grab_focus();
         self.update_focus_css();
         self.update_header_visibility();
