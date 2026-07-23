@@ -29,6 +29,12 @@ mod imp {
 
             let display = gdk4::Display::default().expect("display should exist");
 
+            // Make bundled symbolic icons discoverable by name. GTK looks
+            // for `<path>/scalable/actions/<name>.svg`, and recolors any
+            // `-symbolic` icon to the current foreground color.
+            gtk4::IconTheme::for_display(&display)
+                .add_resource_path("/dev/tililix/Tililix/icons");
+
             // Set color scheme based on the terminal background's luminance.
             let (bg_r, bg_g, bg_b) = crate::renderer::default_background();
             let dark = crate::renderer::is_dark_background(bg_r, bg_g, bg_b);
@@ -109,6 +115,7 @@ mod imp {
                      min-height: 20px; \
                      padding: 2px; \
                      color: {fg}; \
+                     -gtk-icon-size: 14px; \
                  }}"
             ));
             gtk4::style_context_add_provider_for_display(
@@ -117,59 +124,49 @@ mod imp {
                 gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
             );
 
-            // Tab bar CSS.
+            // Per-tab color CSS — subtle background tints applied via
+            // runtime widget tree walking (see tab_bar module). Each
+            // `tab-color-N` class maps to a palette color.
             //
-            // Sizing/radius and hover/active intensities are chosen to track
-            // native AdwTabBar (`tabbar tab`) as closely as our plain-Box
-            // layout allows: min-height 26-28px, border-radius 9px, and
-            // background tints scaled off currentColor at roughly the same
-            // 7%/10-16% ratios Adwaita uses for hover/selected. Unlike
-            // AdwTabBar, our bar has no header-level background of its own
-            // (see the `.toolbar` box above), so unselected tabs keep a
-            // faint default tint to stay visually distinct — a deliberate
-            // deviation from native (where unselected tabs are fully
-            // transparent) to avoid the "no tab decorations" look.
+            // The tint is painted as a `background-image` rather than a
+            // `background-color`: libadwaita expresses tab selection and
+            // hover as `background-color` on `tabbar tab`, and this provider
+            // outranks the theme. A background-image composites *over* that
+            // color, so the translucent tint layers on top of Adwaita's
+            // state feedback instead of erasing it.
             let tab_css = gtk4::CssProvider::new();
-            let (default_bg, hover_bg, active_bg) = if dark {
-                (
-                    "rgba(255,255,255,0.03)",
-                    "rgba(255,255,255,0.07)",
-                    "rgba(255,255,255,0.12)",
-                )
+            let colors: &[&str] = if dark {
+                &[
+                    "rgba(255,120,120,0.12)", // 0: red
+                    "rgba(120,180,255,0.12)", // 1: blue
+                    "rgba(120,230,160,0.12)", // 2: green
+                    "rgba(255,200,100,0.12)", // 3: orange
+                    "rgba(200,150,255,0.12)", // 4: purple
+                    "rgba(255,160,200,0.12)", // 5: pink
+                    "rgba(100,220,220,0.12)", // 6: cyan
+                    "rgba(220,220,100,0.12)", // 7: yellow
+                ]
             } else {
-                ("rgba(0,0,0,0.03)", "rgba(0,0,0,0.07)", "rgba(0,0,0,0.12)")
+                &[
+                    "rgba(220,60,60,0.10)",   // 0: red
+                    "rgba(60,120,220,0.10)",  // 1: blue
+                    "rgba(40,160,80,0.10)",   // 2: green
+                    "rgba(200,140,40,0.10)",  // 3: orange
+                    "rgba(140,80,220,0.10)",  // 4: purple
+                    "rgba(220,100,160,0.10)", // 5: pink
+                    "rgba(40,170,170,0.10)",  // 6: cyan
+                    "rgba(170,170,40,0.10)",  // 7: yellow
+                ]
             };
-            tab_css.load_from_string(&format!(
-                ".tililix-tab {{ \
-                     padding: 4px 10px; \
-                     border-radius: 9px; \
-                     margin: 2px 1px; \
-                     min-height: 28px; \
-                     background: {default_bg}; \
-                     transition: background-color 150ms ease-in-out, \
-                                 opacity 150ms ease-in-out; \
-                 }} \
-                 .tililix-tab:hover {{ background: {hover_bg}; }} \
-                 .tililix-tab.active {{ background: {active_bg}; }} \
-                 .tililix-tab.tab-entering {{ opacity: 0; }} \
-                 .tililix-tab.tab-leaving {{ opacity: 0; }} \
-                 .tililix-tab.dragging {{ opacity: 0.3; }} \
-                 .tililix-tab label {{ margin-end: 4px; color: {fg}; }} \
-                 .tililix-tab .close {{ \
-                     min-width: 24px; \
-                     min-height: 24px; \
-                     border-radius: 99px; \
-                     padding: 2px; \
-                     color: {fg}; \
-                     opacity: 1; \
-                     transition: opacity 150ms ease-in-out; \
-                 }} \
-                 .tililix-tab .close.close-hidden {{ \
-                     opacity: 0; \
-                 }} \
-                 .tililix-tab.drop-before {{ border-left: 2px solid @accent_color; }} \
-                 .tililix-tab.drop-after {{ border-right: 2px solid @accent_color; }}"
-            ));
+            let mut rules = String::new();
+            for (i, color) in colors.iter().enumerate() {
+                rules.push_str(&format!(
+                    "tabbar tab.tab-color-{i} {{ \
+                         background-image: linear-gradient({color}, {color}); \
+                     }} "
+                ));
+            }
+            tab_css.load_from_string(&rules);
             gtk4::style_context_add_provider_for_display(
                 &display,
                 &tab_css,

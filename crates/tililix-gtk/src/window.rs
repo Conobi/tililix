@@ -2,14 +2,13 @@
 //!
 //! Hosts an [`adw::TabView`] for multi-session support, wrapped in an
 //! [`adw::TabOverview`] that provides a full-screen thumbnail grid as the
-//! session switcher. A single custom header bar holds split buttons,
-//! a [`crate::tab_bar::TililixTabBar`], overview and menu buttons, and
-//! CSD controls.
+//! session switcher. A single header bar holds split buttons, a native
+//! [`adw::TabBar`] with per-tab color injection, and CSD controls.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-/// Globally unique session counter for cross-window DnD identification.
+/// Globally unique session counter for cross-window identification.
 pub(crate) static NEXT_SESSION_NUMBER: AtomicU32 = AtomicU32::new(1);
 
 thread_local! {
@@ -32,27 +31,27 @@ mod imp {
     pub struct Window {
         /// The tab view holding session pages.
         pub(super) tab_view: adw::TabView,
+        /// The native Adwaita tab bar.
+        pub(super) tab_bar: RefCell<Option<adw::TabBar>>,
+        /// The window title widget (visible only with a single session).
+        pub(super) title_widget: RefCell<Option<adw::WindowTitle>>,
         /// Signal handler tracking the active session's focused-title-changed.
         pub(super) title_signal: RefCell<Option<(glib::Object, glib::SignalHandlerId)>>,
         /// Split-horizontal toolbar button (sensitivity tracks maximize state).
         pub(super) split_h_btn: RefCell<Option<gtk4::Button>>,
         /// Split-vertical toolbar button (sensitivity tracks maximize state).
         pub(super) split_v_btn: RefCell<Option<gtk4::Button>>,
-        /// The title label (visible with 1 session).
-        pub(super) title_label: RefCell<Option<gtk4::Label>>,
-        /// The custom tab bar widget.
-        pub(super) custom_tab_bar: RefCell<Option<crate::tab_bar::TililixTabBar>>,
     }
 
     impl Default for Window {
         fn default() -> Self {
             Self {
                 tab_view: adw::TabView::new(),
+                tab_bar: RefCell::new(None),
+                title_widget: RefCell::new(None),
                 title_signal: RefCell::new(None),
                 split_h_btn: RefCell::new(None),
                 split_v_btn: RefCell::new(None),
-                title_label: RefCell::new(None),
-                custom_tab_bar: RefCell::new(None),
             }
         }
     }
@@ -81,11 +80,11 @@ mod imp {
             bar.set_margin_end(6);
 
             // -- Left: split buttons --
-            let split_v_btn = gtk4::Button::from_icon_name("object-flip-vertical-symbolic");
+            let split_v_btn = gtk4::Button::from_icon_name("tililix-dock-to-bottom-symbolic");
             split_v_btn.set_tooltip_text(Some("Split Vertically"));
             split_v_btn.add_css_class("flat");
 
-            let split_h_btn = gtk4::Button::from_icon_name("object-flip-horizontal-symbolic");
+            let split_h_btn = gtk4::Button::from_icon_name("tililix-dock-to-left-symbolic");
             split_h_btn.set_tooltip_text(Some("Split Horizontally"));
             split_h_btn.add_css_class("flat");
 
@@ -115,28 +114,55 @@ mod imp {
                 }
             });
 
+            // "+" button first, before the split buttons.
+            let plus_btn = gtk4::Button::from_icon_name("tililix-new-window-symbolic");
+            plus_btn.set_tooltip_text(Some("New Session"));
+            plus_btn.add_css_class("flat");
+            plus_btn.set_action_name(Some("win.new-session"));
+
+            bar.append(&plus_btn);
             bar.append(&split_v_btn);
             bar.append(&split_h_btn);
 
-            // -- Center: custom tab bar + title label --
-            let custom_tab_bar = crate::tab_bar::TililixTabBar::new();
-            custom_tab_bar.set_view(Some(tab_view));
+            // Separator between the split buttons and the tab bar.
+            let separator = gtk4::Separator::new(gtk4::Orientation::Vertical);
+            separator.set_margin_start(4);
+            separator.set_margin_end(4);
+            separator.set_margin_top(6);
+            separator.set_margin_bottom(6);
+            bar.append(&separator);
 
-            let title_label = gtk4::Label::new(Some("Tililix"));
-            title_label.set_ellipsize(pango::EllipsizeMode::End);
-            title_label.add_css_class("title");
-            title_label.set_margin_start(6);
+            // -- Center: native adw::TabBar (2+ sessions) OR window title
+            //    (single session). Only one of the two is visible at a time;
+            //    both expand to fill the middle of the header. --
+            //
+            // `autohide` is what makes a single-session window a valid drop
+            // target: libadwaita reveals the bar when the view has 2+ tabs,
+            // has pinned tabs, *or a tab is being transferred*. Hiding the
+            // bar by hand instead would remove the drop target entirely.
+            let tab_bar = adw::TabBar::new();
+            tab_bar.set_view(Some(tab_view));
+            tab_bar.set_expand_tabs(false);
+            tab_bar.set_autohide(true);
+            tab_bar.set_hexpand(true);
 
-            bar.append(&custom_tab_bar);
-            bar.append(&title_label);
+            let title_widget = adw::WindowTitle::new("Tililix", "");
+            // Expands to hold the centre of the header, but is aligned rather
+            // than filled: the title doubles as the drag handle for a lone
+            // session, and only its own extent should stop the surrounding
+            // header from moving the window.
+            title_widget.set_hexpand(true);
+            title_widget.set_halign(gtk4::Align::Center);
 
-            // -- Spacer pushes right-side buttons to the end --
-            let spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-            spacer.set_hexpand(true);
-            bar.append(&spacer);
+            bar.append(&tab_bar);
+            bar.append(&title_widget);
+
+            // A session dropped here from another window arrives through
+            // libadwaita's extra-drop-target channel.
+            crate::dnd::setup_session_drop_target(&tab_bar);
 
             // -- Right: overview, menu, CSD --
-            let overview_btn = gtk4::Button::from_icon_name("view-grid-symbolic");
+            let overview_btn = gtk4::Button::from_icon_name("tililix-grid-view-symbolic");
             overview_btn.set_tooltip_text(Some("Session Overview"));
             overview_btn.add_css_class("flat");
             overview_btn.set_action_name(Some("win.toggle-overview"));
@@ -154,7 +180,7 @@ mod imp {
             menu.append_section(None, &section2);
 
             let menu_button = gtk4::MenuButton::new();
-            menu_button.set_icon_name("open-menu-symbolic");
+            menu_button.set_icon_name("tililix-more-vert-symbolic");
             menu_button.set_menu_model(Some(&menu));
             menu_button.set_tooltip_text(Some("Main Menu"));
             menu_button.add_css_class("flat");
@@ -169,11 +195,20 @@ mod imp {
             let handle = gtk4::WindowHandle::new();
             handle.set_child(Some(&bar));
 
+            // The title is the grab point for a lone session, which has no
+            // tab to drag.
+            crate::dnd::install_session_drag_handle(&title_widget, &window);
+
             // Store references.
-            *self.custom_tab_bar.borrow_mut() = Some(custom_tab_bar);
-            *self.title_label.borrow_mut() = Some(title_label);
+            *self.tab_bar.borrow_mut() = Some(tab_bar.clone());
+            *self.title_widget.borrow_mut() = Some(title_widget);
             *self.split_h_btn.borrow_mut() = Some(split_h_btn);
             *self.split_v_btn.borrow_mut() = Some(split_v_btn);
+
+            // Settle the header for the starting state. `tabs-revealed` is
+            // already false and stays false for the first session, so its
+            // notify never fires and cannot do this first pass.
+            window.update_header_content();
 
             // === Toolbar view: custom header + content ===
             let toolbar_view = adw::ToolbarView::new();
@@ -196,18 +231,32 @@ mod imp {
                 window.create_session()
             });
 
-            // --- Signal: close-page (confirm closure, handle last tab) ---
-            let w = window.downgrade();
+            // --- Signal: close-page (confirm closure) ---
             tab_view.connect_close_page(move |tab_view, page| {
                 tab_view.close_page_finish(page, true);
-
-                if tab_view.n_pages() == 0 {
-                    if let Some(window) = w.upgrade() {
-                        window.close();
-                    }
-                }
-
                 glib::Propagation::Stop
+            });
+
+            // --- Signals: window outlives its last session? ---
+            //
+            // Both are needed. Closing a tab drops `n-pages` directly, but a
+            // session leaving for another window does not: the page detaches
+            // (taking `n-pages` to zero mid-transfer, when closing is unsafe)
+            // and the transfer only ends once the *other* view has taken it.
+            // `is-transferring-page` is notified group-wide, so this window
+            // still hears when that happens.
+            let w = window.downgrade();
+            tab_view.connect_notify_local(Some("n-pages"), move |_tv, _| {
+                if let Some(window) = w.upgrade() {
+                    window.close_if_empty();
+                }
+            });
+
+            let w = window.downgrade();
+            tab_view.connect_is_transferring_page_notify(move |_tv| {
+                if let Some(window) = w.upgrade() {
+                    window.close_if_empty();
+                }
             });
 
             // --- Signal: create-window (tab tear-off to new window) ---
@@ -218,7 +267,7 @@ mod imp {
                     Some(a) => a,
                     None => return None,
                 };
-                let new_window = super::Window::new(&app);
+                let new_window = super::Window::new_empty(&app);
                 new_window.present();
                 Some(new_window.tab_view().clone())
             });
@@ -232,13 +281,20 @@ mod imp {
                 }
             });
 
-            // --- Signal: page count changes → toggle title label ---
+            // --- Signal: tab bar reveal changes → toggle tab bar vs. title ---
+            //
+            // Keyed off the bar's own reveal state rather than the page count,
+            // because autohide also reveals during a tab transfer — the title
+            // must yield the header then too, or the two would overlap.
             let w = window.downgrade();
-            tab_view.connect_notify_local(Some("n-pages"), move |_tv, _| {
+            tab_bar.connect_notify_local(Some("tabs-revealed"), move |_bar, _| {
                 if let Some(window) = w.upgrade() {
                     window.update_header_content();
                 }
             });
+
+            // --- Per-tab color injection ---
+            crate::tab_bar::connect_color_signals(&tab_bar, tab_view);
 
             // --- Window action group ---
             let win_actions = gio::SimpleActionGroup::new();
@@ -312,8 +368,8 @@ impl Window {
 
     /// Creates a new window without an initial session.
     ///
-    /// Used by tab DnD detach-to-new-window to avoid spawning and
-    /// immediately killing a shell process.
+    /// Used by tab tear-off (`connect_create_window`) to avoid spawning
+    /// and immediately killing a shell process.
     pub fn new_empty(app: &crate::application::Application) -> Self {
         SKIP_INITIAL_SESSION.set(true);
         let window: Self = Object::builder().property("application", app).build();
@@ -324,6 +380,11 @@ impl Window {
     /// Returns a reference to the window's tab view.
     pub fn tab_view(&self) -> &adw::TabView {
         &self.imp().tab_view
+    }
+
+    /// Returns the window's tab bar, once the header has been built.
+    pub(crate) fn tab_bar(&self) -> Option<adw::TabBar> {
+        self.imp().tab_bar.borrow().clone()
     }
 
     /// Creates a new session (tab page with a SessionWidget).
@@ -344,16 +405,6 @@ impl Window {
         self.update_split_sensitivity();
 
         page
-    }
-
-    /// Toggles the title label visibility based on session count.
-    fn update_header_content(&self) {
-        let imp = self.imp();
-        let multi = imp.tab_view.n_pages() >= 2;
-
-        if let Some(ref label) = *imp.title_label.borrow() {
-            label.set_visible(!multi);
-        }
     }
 
     /// Wires the active session's `focused-title-changed` signal to the tab page title.
@@ -381,10 +432,11 @@ impl Window {
 
         let fallback = format!("Session {}", session.session_number());
 
-        // Connect to focused-title-changed → update tab page title + title label.
+        // Connect to focused-title-changed → update tab page title + the
+        // single-session header title.
         let page_weak = page.downgrade();
         let fallback_clone = fallback.clone();
-        let label_weak = imp.title_label.borrow().as_ref().map(|l| l.downgrade());
+        let title_weak = imp.title_widget.borrow().as_ref().map(|w| w.downgrade());
         let handler_id = session.connect_local("focused-title-changed", false, move |values| {
             let title = values[1].get::<String>().unwrap_or_default();
             if let Some(page) = page_weak.upgrade() {
@@ -394,12 +446,8 @@ impl Window {
                     page.set_title(&title);
                 }
             }
-            if let Some(Some(label)) = label_weak.as_ref().map(|w| w.upgrade()) {
-                if title.is_empty() {
-                    label.set_text("Tililix");
-                } else {
-                    label.set_text(&format!("Tililix: {title}"));
-                }
+            if let Some(Some(tw)) = title_weak.as_ref().map(|w| w.upgrade()) {
+                tw.set_subtitle(&title);
             }
             None
         });
@@ -414,12 +462,68 @@ impl Window {
         } else {
             page.set_title(&title);
         }
-        if let Some(ref label) = *imp.title_label.borrow() {
-            if title.is_empty() {
-                label.set_text("Tililix");
-            } else {
-                label.set_text(&format!("Tililix: {title}"));
+        if let Some(ref tw) = *imp.title_widget.borrow() {
+            tw.set_subtitle(&title);
+        }
+    }
+
+    /// Closes the window once its last session has left.
+    ///
+    /// Guarded on `is-transferring-page`, which is not paranoia: libadwaita
+    /// detaches a page from its view for the *entire* duration of a native
+    /// tab drag, so a window showing a single session reports zero pages the
+    /// moment its tab is picked up. Closing on the page count alone would
+    /// destroy the window — and the page in flight — as the drag began.
+    ///
+    /// A window created empty to receive a torn-off tab is covered too:
+    /// `adw_tab_view_create_window` copies the in-progress transfer count
+    /// into the new view, so it reads as transferring until the page lands.
+    pub(crate) fn close_if_empty(&self) {
+        let view = &self.imp().tab_view;
+        if view.n_pages() != 0 || view.is_transferring_page() {
+            return;
+        }
+
+        // Deferred, and re-checked: this runs inside a TabView signal
+        // emission, and closing now would tear down the very view being
+        // emitted from. The delay also lets a page still in flight arrive.
+        let weak = self.downgrade();
+        glib::idle_add_local_once(move || {
+            let Some(window) = weak.upgrade() else {
+                return;
+            };
+            let view = &window.imp().tab_view;
+            if view.n_pages() == 0 && !view.is_transferring_page() {
+                log::info!("window has no sessions left, closing");
+                window.close();
             }
+        });
+    }
+
+    /// Shows the window title only while the tab bar is hidden.
+    ///
+    /// With one session, tabs add no value, so a centered window title takes
+    /// the header instead — matching the standard single-tab header. Which of
+    /// the two applies is decided by the tab bar itself: `autohide` reveals it
+    /// for 2+ sessions and, crucially, for the duration of a tab transfer, so
+    /// a single-session window can still be dropped onto. The title simply
+    /// yields whenever the bar is revealed.
+    pub(crate) fn update_header_content(&self) {
+        let imp = self.imp();
+
+        let Some(tab_bar) = imp.tab_bar.borrow().clone() else {
+            return;
+        };
+        let revealed = tab_bar.is_tabs_revealed();
+
+        // A collapsed tab bar is still a *visible* widget — autohide only
+        // collapses its revealer. Left expanding, it goes on claiming its
+        // share of the header's free space, opening a gap beside the title
+        // that fills with tabs the moment the bar reveals.
+        tab_bar.set_hexpand(revealed);
+
+        if let Some(ref tw) = *imp.title_widget.borrow() {
+            tw.set_visible(!revealed);
         }
     }
 

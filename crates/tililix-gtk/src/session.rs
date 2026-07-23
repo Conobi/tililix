@@ -840,12 +840,12 @@ impl SessionWidget {
         // -- Right-side buttons (maximize + close) --
         let btn_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 2);
 
-        let maximize_btn = gtk4::Button::from_icon_name("view-fullscreen-symbolic");
+        let maximize_btn = gtk4::Button::from_icon_name("tililix-fullscreen-symbolic");
         maximize_btn.add_css_class("flat");
         maximize_btn.add_css_class("circular");
         maximize_btn.set_tooltip_text(Some("Maximize"));
 
-        let close_btn = gtk4::Button::from_icon_name("window-close-symbolic");
+        let close_btn = gtk4::Button::from_icon_name("tililix-close-symbolic");
         close_btn.add_css_class("flat");
         close_btn.add_css_class("circular");
         close_btn.set_tooltip_text(Some("Close"));
@@ -907,10 +907,10 @@ impl SessionWidget {
                 // Update the icon based on new maximize state.
                 if let Some(btn) = maximize_btn_weak.upgrade() {
                     if session.imp().maximized_pane.get() == Some(pane_id) {
-                        btn.set_icon_name("view-restore-symbolic");
+                        btn.set_icon_name("tililix-fullscreen-exit-symbolic");
                         btn.set_tooltip_text(Some("Restore"));
                     } else {
-                        btn.set_icon_name("view-fullscreen-symbolic");
+                        btn.set_icon_name("tililix-fullscreen-symbolic");
                         btn.set_tooltip_text(Some("Maximize"));
                     }
                 }
