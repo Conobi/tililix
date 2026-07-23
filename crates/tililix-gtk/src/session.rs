@@ -1063,16 +1063,23 @@ impl SessionWidget {
                     else {
                         return;
                     };
-                    let new_window = crate::window::Window::new(&app);
-                    new_window.present();
-
-                    let tab_view = new_window.tab_view();
-                    if let Some(page) = tab_view.selected_page() {
-                        let child = page.child();
-                        if let Some(target_session) = child.downcast_ref::<SessionWidget>() {
-                            target_session.accept_pane_as_root(pane_id, terminal);
-                        }
+                    // Build the destination pane-less: `Window::new` would
+                    // spawn a shell and a PTY that `accept_pane_as_root`
+                    // destroys again microseconds later. `new_empty` skips
+                    // the initial session altogether, so the tab page has to
+                    // be created explicitly.
+                    let new_window = crate::window::Window::new_empty(&app);
+                    let page = new_window.create_empty_session();
+                    let child = page.child();
+                    if let Some(target_session) = child.downcast_ref::<SessionWidget>() {
+                        target_session.accept_pane_as_root(pane_id, terminal);
                     }
+                    // `create_empty_session` leaves the tab title unbound —
+                    // there was no pane to read one from. Bind it now that
+                    // the moved pane is in place, and only then show the
+                    // window, so an empty one is never on screen.
+                    new_window.wire_active_session_title();
+                    new_window.present();
 
                     if let Some(src_window) = session
                         .ancestor(crate::window::Window::static_type())
