@@ -4,6 +4,13 @@
 //! at runtime without ldconfig or LD_LIBRARY_PATH.
 
 fn main() {
+    // Compile bundled SVG icons into a GResource embedded in the binary.
+    glib_build_tools::compile_resources(
+        &["resources"],
+        "resources/icons.gresource.xml",
+        "tililix.gresource",
+    );
+
     println!("cargo:rustc-link-arg=-Wl,--enable-new-dtags");
 
     // $ORIGIN/lib — cargo run: binary at target/release/, .so at target/release/lib/

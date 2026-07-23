@@ -24,6 +24,10 @@ fn main() -> glib::ExitCode {
     env_logger::init();
     log::info!("starting Tililix");
 
+    // Register bundled SVG icons (compiled into the binary by build.rs).
+    gio::resources_register_include!("tililix.gresource")
+        .expect("failed to register bundled resources");
+
     let app = application::Application::new();
     app.run()
 }

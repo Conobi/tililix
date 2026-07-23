@@ -40,6 +40,9 @@ thiserror = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[build-dependencies]
+glib-build-tools = "0.20"
+
 [dev-dependencies]
 criterion = { workspace = true }
 

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/dev/tililix/Tililix/icons">
+    <file preprocess="xml-stripblanks">scalable/actions/tililix-new-window-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">scalable/actions/tililix-dock-to-left-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">scalable/actions/tililix-dock-to-bottom-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">scalable/actions/tililix-grid-view-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">scalable/actions/tililix-more-vert-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">scalable/actions/tililix-close-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">scalable/actions/tililix-fullscreen-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">scalable/actions/tililix-fullscreen-exit-symbolic.svg</file>
+  </gresource>
+</gresources>
