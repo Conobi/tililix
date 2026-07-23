@@ -16,6 +16,8 @@ zig-out/
 
 # Internal planning docs
 docs/project-context.md
+specs/
+plans/
 
 # OS
 .DS_Store
