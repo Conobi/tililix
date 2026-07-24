@@ -295,9 +295,6 @@ thread_local! {
 /// The thread-local itself stays private: all drag-and-drop runs on the main
 /// GTK thread, and exposing a reader rather than the cell keeps the write side
 /// confined to the drag source that owns the lifecycle.
-// Unused until the tab-strip drop handler in `dnd.rs` calls it; drop this
-// allow then.
-#[allow(dead_code)]
 pub(crate) fn dragging_pane_global() -> Option<PaneId> {
     DRAGGING_PANE_GLOBAL.get()
 }
