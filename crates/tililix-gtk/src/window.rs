@@ -161,6 +161,10 @@ mod imp {
             // libadwaita's extra-drop-target channel.
             crate::dnd::setup_session_drop_target(&tab_bar);
 
+            // Added last so it runs first: GTK runs drop controllers
+            // last-added-first, and this one is the broader matcher.
+            crate::dnd::setup_pane_drop_target(&tab_bar);
+
             // -- Right: overview, menu, CSD --
             let overview_btn = gtk4::Button::from_icon_name("tililix-grid-view-symbolic");
             overview_btn.set_tooltip_text(Some("Session Overview"));

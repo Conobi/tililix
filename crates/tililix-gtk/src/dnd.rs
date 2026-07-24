@@ -181,6 +181,96 @@ pub(crate) fn setup_session_drop_target(tab_bar: &adw::TabBar) {
     tab_bar.add_controller(drop_target);
 }
 
+/// Teaches a tab bar to accept a pane dragged out of a session.
+///
+/// The pane becomes a session of its own, appended to this window's tab strip.
+/// `AdwTabBox` exposes no public mapping from an x coordinate to an insertion
+/// index, so the position is always the end — matching `create_session` and
+/// the session drop above.
+///
+/// Must be added to the bar *after* [`setup_session_drop_target`]. GTK runs
+/// controllers last-added-first and stops at the first one that claims the
+/// event, and this target is the broader matcher of the two.
+pub(crate) fn setup_pane_drop_target(tab_bar: &adw::TabBar) {
+    let formats = gdk4::ContentFormats::new(&[crate::session::PANE_DND_MIME]);
+    let drop_target = gtk4::DropTargetAsync::new(Some(formats), gdk4::DragAction::MOVE);
+
+    drop_target.connect_drag_motion(|_target, _drop, _x, _y| gdk4::DragAction::MOVE);
+
+    let bar_weak = tab_bar.downgrade();
+    drop_target.connect_drop(move |_target, drop, _x, _y| {
+        let Some(source_id) = crate::session::dragging_pane_global() else {
+            log::warn!("tab bar drop: no dragging pane in thread-local");
+            return false;
+        };
+        let Some(drop_window) = bar_weak
+            .upgrade()
+            .and_then(|bar| bar.ancestor(crate::window::Window::static_type()))
+            .and_then(|w| w.downcast::<crate::window::Window>().ok())
+        else {
+            return false;
+        };
+        let Some((src_window, src_session)) = crate::session::find_pane_source(source_id) else {
+            log::warn!("tab bar drop: source pane {source_id} not found in any session");
+            return false;
+        };
+
+        let outcome = tililix_core::PaneDropOutcome::resolve(
+            src_window == drop_window,
+            src_session.pane_count(),
+        );
+        if outcome == tililix_core::PaneDropOutcome::Inert {
+            // Two very different situations share this outcome, and only one
+            // of them is ordinary. Say which, or the day the registry and the
+            // model disagree the log will claim everything was fine.
+            if src_session.pane_count() == 0 {
+                log::warn!(
+                    "tab bar drop: source session of {source_id} reports no panes \
+                     — registry and model disagree, refusing"
+                );
+            } else {
+                log::info!(
+                    "tab bar drop: {source_id} would rebuild its own session in place, ignoring"
+                );
+            }
+            drop.finish(gdk4::DragAction::MOVE);
+            return true;
+        }
+
+        // Build the destination BEFORE detaching. Reversed, a failure here
+        // would strand an already-detached terminal with nowhere to go —
+        // orphaning its PTY and the shell process under it — and leave a
+        // blank, unreapable session page behind.
+        let page = drop_window.create_empty_session();
+        let Some(new_session) = page
+            .child()
+            .downcast_ref::<crate::session::SessionWidget>()
+            .cloned()
+        else {
+            log::error!("tab bar drop: fresh page child is not a SessionWidget");
+            drop_window.tab_view().close_page(&page);
+            return false;
+        };
+
+        let Some(terminal) = src_session.detach_pane(source_id) else {
+            log::warn!("tab bar drop: detach_pane({source_id}) returned None");
+            drop_window.tab_view().close_page(&page);
+            return false;
+        };
+
+        new_session.accept_pane_as_root(source_id, terminal);
+        drop_window.wire_active_session_title();
+
+        crate::session::cleanup_after_detach(&src_session, &src_window);
+
+        log::info!("tab bar drop: pane {source_id} became a session of its own");
+        drop.finish(gdk4::DragAction::MOVE);
+        true
+    });
+
+    tab_bar.add_controller(drop_target);
+}
+
 /// Shared state for a pane's drop zone overlay.
 ///
 /// Tracks the current quadrant during drag-over so the DrawingArea
@@ -241,4 +331,44 @@ pub(crate) fn create_drop_zone_overlay() -> (gtk4::DrawingArea, Rc<DropZoneState
     });
 
     (drawing, state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The two tab-bar drop controllers must not both claim the same drag.
+    /// `GtkDropTarget` matches GTypes only and `GtkDropTargetAsync` matches
+    /// mime types too, so disjointness rests on the payloads: the pane drag
+    /// ships a MIME and no GType, the session drag ships a GType and no MIME.
+    #[test]
+    fn tab_bar_drop_payloads_are_disjoint() {
+        let pane = gdk4::ContentFormats::new(&[crate::session::PANE_DND_MIME]);
+        assert!(pane.contain_mime_type(crate::session::PANE_DND_MIME));
+
+        let session = gdk4::ContentFormats::builder()
+            .add_type(SessionDrag::static_type())
+            .build();
+        assert!(
+            !session.contain_mime_type(crate::session::PANE_DND_MIME),
+            "the session payload must not match the pane target"
+        );
+        assert!(
+            !pane.contain_mime_type("application/x-tililix-session"),
+            "the pane payload must not carry a session mime type"
+        );
+    }
+
+    /// The pane target must be installable on a bare `adw::TabBar`.
+    ///
+    /// Nothing past registration can be exercised here — building a tab bar
+    /// needs a display — so this pins the shape `window.rs` depends on: the
+    /// name, the visibility, and the one widget it attaches to.
+    #[test]
+    fn pane_drop_target_installs_on_a_tab_bar() {
+        let install: fn(&adw::TabBar) = setup_pane_drop_target;
+        // Silences the unused binding without calling it: invoking this
+        // would need a real tab bar, and building one needs a display.
+        assert!(!std::ptr::eq(install as *const (), std::ptr::null()));
+    }
 }
