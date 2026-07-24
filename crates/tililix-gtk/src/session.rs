@@ -263,7 +263,7 @@ use glib::subclass::types::ObjectSubclassIsExt;
 use glib::Object;
 use gtk4::prelude::*;
 
-use tililix_core::{Direction, DragQuadrant, PaneId, SplitDirection};
+use tililix_core::{Direction, DragQuadrant, PaneId, PaneNode, SplitDirection};
 
 /// Custom MIME type for pane DnD payloads.
 ///
@@ -370,6 +370,62 @@ pub(crate) fn find_pane_source(pane_id: PaneId) -> Option<(crate::window::Window
     None
 }
 
+/// Walks a widget tree and its model in lockstep, producing a measured tree.
+///
+/// Returns `None` the moment the two disagree, rather than guessing.
+#[allow(dead_code)]
+fn capture_node(
+    widget: &gtk4::Widget,
+    model: &PaneNode,
+    by_widget: &[(gtk4::Overlay, PaneId)],
+) -> Option<PaneNode> {
+    match model {
+        PaneNode::Terminal { id } => {
+            let overlay = widget.downcast_ref::<gtk4::Overlay>()?;
+            let found = by_widget.iter().find(|(w, _)| w == overlay)?.1;
+            if found != *id {
+                return None;
+            }
+            Some(PaneNode::Terminal { id: *id })
+        }
+        PaneNode::Split {
+            direction,
+            ratio,
+            first,
+            second,
+        } => {
+            let paned = widget.downcast_ref::<gtk4::Paned>()?;
+            let size = if paned.orientation() == gtk4::Orientation::Horizontal {
+                paned.width()
+            } else {
+                paned.height()
+            };
+            let measured = if size > 0 {
+                paned.position() as f64 / size as f64
+            } else {
+                *ratio
+            };
+            // The model's own ratio is always clamped, and a positive size
+            // makes the division finite, so this only ever guards a desync.
+            let measured = if measured.is_finite() {
+                measured.clamp(0.1, 0.9)
+            } else {
+                0.5
+            };
+
+            let captured_first = capture_node(&paned.start_child()?, first, by_widget)?;
+            let captured_second = capture_node(&paned.end_child()?, second, by_widget)?;
+
+            Some(PaneNode::Split {
+                direction: *direction,
+                ratio: measured,
+                first: Box::new(captured_first),
+                second: Box::new(captured_second),
+            })
+        }
+    }
+}
+
 /// Cleans up a source session after a pane has been detached.
 ///
 /// If the session's terminal registry is empty (no live panes), closes its
@@ -406,6 +462,30 @@ impl SessionWidget {
     /// Creates a new session widget with a single terminal pane.
     pub fn new() -> Self {
         Object::builder().build()
+    }
+
+    /// Captures this session's pane tree without modifying it.
+    ///
+    /// Ratios are measured from each `GtkPaned`'s live position, because the
+    /// model's stored ratio goes stale: nothing writes a mouse-dragged
+    /// separator back into it. When a `GtkPaned` is unallocated — a detached
+    /// or background page — the model's ratio is used instead, since
+    /// `position / 0` would be infinite or `NaN`.
+    ///
+    /// Returns `None` if the model and the widget tree disagree in shape,
+    /// which would mean the two registries have desynchronised.
+    #[allow(dead_code)]
+    pub(crate) fn capture_tree(&self) -> Option<PaneNode> {
+        let imp = self.imp();
+        let by_widget: Vec<(gtk4::Overlay, PaneId)> = imp
+            .wrappers
+            .borrow()
+            .iter()
+            .map(|(id, w)| (w.clone(), *id))
+            .collect();
+        let model = imp.model.borrow().clone();
+        let root_widget = self.first_child()?;
+        capture_node(&root_widget, model.root(), &by_widget)
     }
 
     /// Creates a session with no initial pane.
