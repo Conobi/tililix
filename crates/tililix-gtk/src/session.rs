@@ -1028,6 +1028,10 @@ impl SessionWidget {
         let terminal_weak = terminal.downgrade();
         drag_source.connect_drag_begin(move |src, _drag| {
             DRAGGING_PANE_GLOBAL.set(Some(pane_id));
+            // Single-session windows hide their tab bar and would otherwise
+            // offer no drop target. `None`: the source window is included,
+            // because a pane may legitimately be dropped on its own bar.
+            crate::dnd::force_tab_bars_visible(true, None);
             if let Some(session) = weak_session.upgrade() {
                 session.imp().dragging_pane.set(Some(pane_id));
             }
@@ -1039,6 +1043,7 @@ impl SessionWidget {
 
         let weak_session = self.downgrade();
         drag_source.connect_drag_end(move |_src, _drag, _delete| {
+            crate::dnd::force_tab_bars_visible(false, None);
             DRAGGING_PANE_GLOBAL.set(None);
             if let Some(session) = weak_session.upgrade() {
                 session.imp().dragging_pane.set(None);
@@ -1046,52 +1051,60 @@ impl SessionWidget {
         });
 
         let weak_session = self.downgrade();
-        drag_source.connect_drag_cancel(move |_src, _drag, reason| match reason {
-            gdk4::DragCancelReason::NoTarget | gdk4::DragCancelReason::Error => {
-                let weak = weak_session.clone();
-                glib::idle_add_local_once(move || {
-                    let Some(session) = weak.upgrade() else {
-                        return;
-                    };
-                    if session.pane_count() <= 1 {
-                        return;
-                    }
-                    let Some(terminal) = session.detach_pane(pane_id) else {
-                        return;
-                    };
-                    let Some(app) = gio::Application::default()
-                        .and_then(|a| a.downcast::<crate::application::Application>().ok())
-                    else {
-                        return;
-                    };
-                    // Build the destination pane-less: `Window::new` would
-                    // spawn a shell and a PTY that `accept_pane_as_root`
-                    // destroys again microseconds later. `new_empty` skips
-                    // the initial session altogether, so the tab page has to
-                    // be created explicitly.
-                    let new_window = crate::window::Window::new_empty(&app);
-                    let page = new_window.create_empty_session();
-                    let child = page.child();
-                    if let Some(target_session) = child.downcast_ref::<SessionWidget>() {
-                        target_session.accept_pane_as_root(pane_id, terminal);
-                    }
-                    // `create_empty_session` leaves the tab title unbound —
-                    // there was no pane to read one from. Bind it now that
-                    // the moved pane is in place, and only then show the
-                    // window, so an empty one is never on screen.
-                    new_window.wire_active_session_title();
-                    new_window.present();
+        drag_source.connect_drag_cancel(move |_src, _drag, reason| {
+            // Restored ahead of the match, not inside the tear-off arm: that
+            // arm defers to an idle callback riddled with early returns, so a
+            // restore carried along with it could leave every bar pinned open
+            // for good. Nothing there needs the bars still forced either — the
+            // window it builds is born after this runs, with its own autohide.
+            crate::dnd::force_tab_bars_visible(false, None);
+            match reason {
+                gdk4::DragCancelReason::NoTarget | gdk4::DragCancelReason::Error => {
+                    let weak = weak_session.clone();
+                    glib::idle_add_local_once(move || {
+                        let Some(session) = weak.upgrade() else {
+                            return;
+                        };
+                        if session.pane_count() <= 1 {
+                            return;
+                        }
+                        let Some(terminal) = session.detach_pane(pane_id) else {
+                            return;
+                        };
+                        let Some(app) = gio::Application::default()
+                            .and_then(|a| a.downcast::<crate::application::Application>().ok())
+                        else {
+                            return;
+                        };
+                        // Build the destination pane-less: `Window::new` would
+                        // spawn a shell and a PTY that `accept_pane_as_root`
+                        // destroys again microseconds later. `new_empty` skips
+                        // the initial session altogether, so the tab page has to
+                        // be created explicitly.
+                        let new_window = crate::window::Window::new_empty(&app);
+                        let page = new_window.create_empty_session();
+                        let child = page.child();
+                        if let Some(target_session) = child.downcast_ref::<SessionWidget>() {
+                            target_session.accept_pane_as_root(pane_id, terminal);
+                        }
+                        // `create_empty_session` leaves the tab title unbound —
+                        // there was no pane to read one from. Bind it now that
+                        // the moved pane is in place, and only then show the
+                        // window, so an empty one is never on screen.
+                        new_window.wire_active_session_title();
+                        new_window.present();
 
-                    if let Some(src_window) = session
-                        .ancestor(crate::window::Window::static_type())
-                        .and_then(|w| w.downcast::<crate::window::Window>().ok())
-                    {
-                        cleanup_after_detach(&session, &src_window);
-                    }
-                });
-                true
+                        if let Some(src_window) = session
+                            .ancestor(crate::window::Window::static_type())
+                            .and_then(|w| w.downcast::<crate::window::Window>().ok())
+                        {
+                            cleanup_after_detach(&session, &src_window);
+                        }
+                    });
+                    true
+                }
+                _ => false,
             }
-            _ => false,
         });
 
         header_box.add_controller(drag_source);
