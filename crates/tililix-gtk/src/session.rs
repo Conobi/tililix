@@ -301,6 +301,20 @@ pub(crate) fn dragging_pane_global() -> Option<PaneId> {
 
 use crate::terminal_widget::TerminalWidget;
 
+thread_local! {
+    /// Terminals no session could be persuaded to take back.
+    ///
+    /// Holding the last reference to a [`TerminalWidget`] is holding a live
+    /// shell: `dispose` takes its `PtyProcess`, which closes the master fd
+    /// without a `kill` or a `waitpid`, so a drop orphans the child to init.
+    /// [`SessionWidget::reclaim_pane`] parks a terminal here when every pane it
+    /// could graft onto refused — a corrupt session it cannot repair — so that
+    /// the shell survives a bug in the layer above it. Nothing drains this: it
+    /// is a deliberate leak, and one entry means something went wrong.
+    static ORPHANED_TERMINALS: std::cell::RefCell<Vec<TerminalWidget>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Disconnects and clears the focused-title handler if it belongs to `owner`.
 ///
 /// Three statements, each ending before the next begins, because a `RefCell`
@@ -1607,32 +1621,73 @@ impl SessionWidget {
     /// no `waitpid`.
     ///
     /// Where the pane lands depends on what the detach left behind. A session
-    /// that still holds panes takes it back beside the one it focused; a
-    /// session the detach emptied has no wrapper left to grow from, so the
-    /// pane becomes its root again — the shape [`Self::accept_pane_as_root`]
-    /// exists for, and the shape the session had a moment earlier.
+    /// the detach emptied has no wrapper left to grow from, so the pane becomes
+    /// its root again — the shape [`Self::accept_pane_as_root`] exists for, and
+    /// the shape the session had a moment earlier. A session that still holds
+    /// panes takes it back beside one that can genuinely host it, in the order
+    /// [`Self::reclaim_targets`] ranks them.
     ///
-    /// Consumes the terminal either way. Only the first branch can fail, and
-    /// only on a model/registry desync: `accept_pane` refuses a pane the model
-    /// still believes it owns, which is what a failed `model.close` during the
-    /// detach leaves behind. Nothing in reach can host the shell then, so it
-    /// is logged rather than lost in silence.
-    fn reclaim_pane(&self, pane_id: PaneId, terminal: TerminalWidget) {
+    /// The focused pane is never trusted on its own. A detach whose
+    /// `model.close` failed returns the terminal with the focus still naming
+    /// the pane now in hand, whose wrapper is already gone: `accept_pane` would
+    /// refuse that target, and the terminal would have nowhere to go.
+    ///
+    /// Consumes the terminal on every path and drops it on none. A refusal
+    /// hands the terminal straight back, so it only costs the next candidate;
+    /// a session where every candidate refuses is corrupt past anything this
+    /// can repair, and the terminal is parked in [`ORPHANED_TERMINALS`] rather
+    /// than released — the shell keeps running, which is what dropping the last
+    /// reference would not do.
+    fn reclaim_pane(&self, pane_id: PaneId, mut terminal: TerminalWidget) {
         if !self.has_live_panes() {
             self.accept_pane_as_root(pane_id, terminal);
             return;
         }
 
-        let home = self.imp().model.borrow().focused();
-        if self
-            .accept_pane(pane_id, terminal, home, DragQuadrant::Right)
-            .is_err()
-        {
-            log::error!(
-                "reclaim_pane: pane {pane_id} refused by its own session, \
-                 its shell is left running"
-            );
+        for home in self.reclaim_targets(pane_id) {
+            match self.accept_pane(pane_id, terminal, home, DragQuadrant::Right) {
+                Ok(()) => return,
+                Err(refused) => {
+                    log::warn!(
+                        "reclaim_pane: pane {home} refused pane {pane_id}, \
+                         trying the next candidate"
+                    );
+                    terminal = refused;
+                }
+            }
         }
+
+        log::error!(
+            "reclaim_pane: no pane in this session can host {pane_id}, \
+             parking its terminal so the shell keeps running"
+        );
+        ORPHANED_TERMINALS.with_borrow_mut(|orphans| orphans.push(terminal));
+    }
+
+    /// Panes of this session that could host a returning pane, best first.
+    ///
+    /// A pane qualifies on two counts, because [`Self::accept_pane`] needs
+    /// both: the model must still list it, or `insert_pane` finds no target,
+    /// and the registry must still hold its wrapper, or there is no widget to
+    /// split. The focused pane leads when it qualifies — it is where the user
+    /// was looking — and the rest follow in tree order. `pane_id` is excluded:
+    /// it is the pane in hand, and a session that still believes it owns it
+    /// would refuse it as a duplicate.
+    fn reclaim_targets(&self, pane_id: PaneId) -> Vec<PaneId> {
+        let imp = self.imp();
+        let model = imp.model.borrow();
+        let wrappers = imp.wrappers.borrow();
+
+        let focused = model.focused();
+        let mut targets: Vec<PaneId> = model
+            .leaves()
+            .into_iter()
+            .filter(|id| *id != pane_id && wrappers.contains_key(id))
+            .collect();
+        // Stable, so the focused pane moves to the front and everything else
+        // keeps the depth-first order `leaves` produced.
+        targets.sort_by_key(|id| *id != focused);
+        targets
     }
 
     /// Replaces this session's contents with an externally-owned terminal.
