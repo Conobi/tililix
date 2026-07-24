@@ -1610,6 +1610,57 @@ impl SessionWidget {
         Some(terminal)
     }
 
+    /// Detaches every pane, returning the terminals and the focused pane ID.
+    ///
+    /// Delegates to [`Self::detach_pane`] per pane rather than reimplementing
+    /// its teardown: a terminal that keeps any session-bound handler would go
+    /// on calling `close_pane` and `set_focus` on a session that no longer
+    /// holds it, from inside a non-unwinding glib callback.
+    ///
+    /// Panes whose shell has already exited are dropped rather than carried
+    /// over — on a detached page `close_pane` cannot clean them up, so they
+    /// would otherwise arrive in the destination as dead terminals.
+    ///
+    /// Returns `None` if nothing could be exported.
+    #[allow(dead_code)]
+    pub(crate) fn export_all_panes(&self) -> Option<(Vec<(PaneId, TerminalWidget)>, PaneId)> {
+        let imp = self.imp();
+
+        if imp.maximized_pane.get().is_some() {
+            imp.maximized_pane.set(None);
+            self.restore_all_visible();
+        }
+
+        let focused = imp.model.borrow().focused();
+        let ids: Vec<PaneId> = imp.model.borrow().leaves();
+
+        let mut exported = Vec::with_capacity(ids.len());
+        for id in ids {
+            let Some(terminal) = self.detach_pane(id) else {
+                log::warn!("export_all_panes: detach_pane({id}) returned None");
+                continue;
+            };
+            if terminal.has_exited() {
+                log::info!("export_all_panes: dropping pane {id}, its shell has exited");
+                continue;
+            }
+            exported.push((id, terminal));
+        }
+
+        if exported.is_empty() {
+            return None;
+        }
+
+        // Focus may have pointed at a pane that was dropped.
+        let focus = if exported.iter().any(|(id, _)| *id == focused) {
+            focused
+        } else {
+            exported[0].0
+        };
+
+        Some((exported, focus))
+    }
+
     /// Inserts an externally-owned terminal pane into this session.
     ///
     /// Creates a fresh wrapper via `create_pane_wrapper` to connect all

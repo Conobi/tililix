@@ -1509,7 +1509,6 @@ impl TerminalWidget {
     /// The `shell-exited` signal fires once and is not replayed, so a pane
     /// whose shell died while its session was mid-drag would otherwise be
     /// carried into the destination as a dead terminal nothing will clean up.
-    #[allow(dead_code)]
     pub(crate) fn has_exited(&self) -> bool {
         self.imp().shell_exited.get()
     }
