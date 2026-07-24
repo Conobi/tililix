@@ -373,7 +373,6 @@ pub(crate) fn find_pane_source(pane_id: PaneId) -> Option<(crate::window::Window
 /// Walks a widget tree and its model in lockstep, producing a measured tree.
 ///
 /// Returns `None` the moment the two disagree, rather than guessing.
-#[allow(dead_code)]
 fn capture_node(
     widget: &gtk4::Widget,
     model: &PaneNode,
@@ -427,7 +426,6 @@ fn capture_node(
 }
 
 /// Finds the node whose leaf set is exactly `leaves`.
-#[allow(dead_code)]
 fn find_subtree_containing<'a>(
     node: &'a PaneNode,
     leaves: &std::collections::HashSet<PaneId>,
@@ -447,7 +445,6 @@ fn find_subtree_containing<'a>(
 ///
 /// A freshly built `GtkPaned` has no allocation, so the position has to wait
 /// for one; the same idle-until-sized pattern the split paths already use.
-#[allow(dead_code)]
 fn set_paned_position_when_allocated(paned: &gtk4::Paned, ratio: f64) {
     let weak = paned.downgrade();
     let ratio = if ratio.is_finite() {
@@ -521,7 +518,6 @@ impl SessionWidget {
     ///
     /// Returns `None` if the model and the widget tree disagree in shape,
     /// which would mean the two registries have desynchronised.
-    #[allow(dead_code)]
     pub(crate) fn capture_tree(&self) -> Option<PaneNode> {
         let imp = self.imp();
         let by_widget: Vec<(gtk4::Overlay, PaneId)> = imp
@@ -1443,6 +1439,36 @@ impl SessionWidget {
         !self.imp().terminals.borrow().is_empty()
     }
 
+    /// Returns every pane's rectangle in `origin`'s coordinate space.
+    ///
+    /// Panes that cannot be located — unmapped, or mid-reparent — are omitted
+    /// rather than reported at the origin, where they would swallow drops.
+    pub(crate) fn pane_rects(&self, origin: &gtk4::Widget) -> Vec<tililix_core::PaneRect> {
+        self.imp()
+            .wrappers
+            .borrow()
+            .iter()
+            .filter_map(|(id, wrapper)| {
+                let bounds = wrapper.compute_bounds(origin)?;
+                Some(tililix_core::PaneRect {
+                    id: *id,
+                    x: bounds.x() as f64,
+                    y: bounds.y() as f64,
+                    width: bounds.width() as f64,
+                    height: bounds.height() as f64,
+                })
+            })
+            .collect()
+    }
+
+    /// Returns whether a graft would be accepted, without performing it.
+    pub(crate) fn can_accept_subtree(&self, subtree: &PaneNode, target: PaneId) -> bool {
+        self.imp()
+            .model
+            .borrow()
+            .can_insert_subtree(subtree, target)
+    }
+
     /// Detaches a pane from this session, returning the terminal widget.
     ///
     /// Removes the pane from the model and widget tree, and strips every
@@ -1669,7 +1695,6 @@ impl SessionWidget {
     /// would otherwise arrive in the destination as dead terminals.
     ///
     /// Returns `None` if nothing could be exported.
-    #[allow(dead_code)]
     pub(crate) fn export_all_panes(&self) -> Option<(Vec<(PaneId, TerminalWidget)>, PaneId)> {
         let imp = self.imp();
 
@@ -1869,7 +1894,6 @@ impl SessionWidget {
     /// caller can put it somewhere — dropping it would orphan a PTY and its
     /// child process for every pane.
     #[allow(clippy::type_complexity)]
-    #[allow(dead_code)]
     pub(crate) fn accept_subtree(
         &self,
         subtree: PaneNode,
@@ -2003,7 +2027,6 @@ impl SessionWidget {
     /// Each terminal is re-registered and given a fresh wrapper bound to this
     /// session — wrappers cannot be re-parented, because every one closes over
     /// the session that built it.
-    #[allow(dead_code)]
     fn build_subtree_widget(
         &self,
         node: &PaneNode,

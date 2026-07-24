@@ -19,6 +19,7 @@ thread_local! {
 
 mod imp {
     use std::cell::RefCell;
+    use std::rc::Rc;
 
     use glib::subclass::prelude::*;
     use gtk4::prelude::*;
@@ -41,6 +42,11 @@ mod imp {
         pub(super) split_h_btn: RefCell<Option<gtk4::Button>>,
         /// Split-vertical toolbar button (sensitivity tracks maximize state).
         pub(super) split_v_btn: RefCell<Option<gtk4::Button>>,
+        /// Transparent surface over the content area that receives session
+        /// drops. Inert unless a session drag is in flight.
+        pub(super) drop_surface: RefCell<Option<gtk4::DrawingArea>>,
+        /// Highlight state shared with the drop surface's draw/motion closures.
+        pub(super) drop_surface_state: RefCell<Option<Rc<crate::dnd::SurfaceState>>>,
     }
 
     impl Default for Window {
@@ -52,6 +58,8 @@ mod imp {
                 title_signal: RefCell::new(None),
                 split_h_btn: RefCell::new(None),
                 split_v_btn: RefCell::new(None),
+                drop_surface: RefCell::new(None),
+                drop_surface_state: RefCell::new(None),
             }
         }
     }
@@ -217,7 +225,21 @@ mod imp {
             // === Toolbar view: custom header + content ===
             let toolbar_view = adw::ToolbarView::new();
             toolbar_view.add_top_bar(&handle);
-            toolbar_view.set_content(Some(tab_view));
+
+            // The session drop surface sits *outside* any page, deliberately.
+            // libadwaita makes every page's content untargetable for the whole
+            // duration of a tab drag, so a drop target inside a pane is pruned
+            // from hit-testing and never sees the drag at all.
+            let (drop_surface, drop_target, surface_state) =
+                crate::dnd::create_session_drop_surface(&window);
+            let content_overlay = gtk4::Overlay::new();
+            content_overlay.set_child(Some(tab_view));
+            content_overlay.add_overlay(&drop_surface);
+            drop_surface.add_controller(drop_target);
+            *self.drop_surface.borrow_mut() = Some(drop_surface);
+            *self.drop_surface_state.borrow_mut() = Some(surface_state);
+
+            toolbar_view.set_content(Some(&content_overlay));
 
             // === Tab overview: wraps everything, provides thumbnail grid ===
             let tab_overview = adw::TabOverview::new();
@@ -267,6 +289,15 @@ mod imp {
             tab_view.connect_is_transferring_page_notify(move |_tv| {
                 if let Some(window) = w.upgrade() {
                     window.close_if_empty();
+                }
+            });
+
+            // A tab drag anywhere in the process arms every window's drop
+            // surface: the drag may well end over a different window.
+            let w = window.downgrade();
+            tab_view.connect_is_transferring_page_notify(move |tv| {
+                if let Some(window) = w.upgrade() {
+                    window.set_drop_surface_active(tv.is_transferring_page());
                 }
             });
 
@@ -704,5 +735,30 @@ impl Window {
         if let Some(btn) = split_v_btn {
             btn.set_sensitive(sensitive);
         }
+    }
+
+    /// Arms or disarms this window's session drop surface.
+    ///
+    /// Inert at rest so it cannot swallow pane drags, clicks or scrolling.
+    pub(crate) fn set_drop_surface_active(&self, active: bool) {
+        if let Some(ref surface) = *self.imp().drop_surface.borrow() {
+            surface.set_can_target(active);
+            if !active {
+                if let Some(ref state) = *self.imp().drop_surface_state.borrow() {
+                    state.active.set(false);
+                }
+                surface.queue_draw();
+            }
+        }
+    }
+
+    /// Returns the session shown by the selected page, if any.
+    pub(crate) fn selected_session(&self) -> Option<crate::session::SessionWidget> {
+        self.imp()
+            .tab_view
+            .selected_page()?
+            .child()
+            .downcast::<crate::session::SessionWidget>()
+            .ok()
     }
 }

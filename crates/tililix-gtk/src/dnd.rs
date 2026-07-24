@@ -20,6 +20,39 @@ use libadwaita as adw;
 #[boxed_type(name = "TililixSessionDrag")]
 pub(crate) struct SessionDrag(pub(crate) u32);
 
+thread_local! {
+    /// The session number currently being dragged from a window title.
+    ///
+    /// A tab drag identifies its source through the `AdwTabPage` it carries,
+    /// but a `DropTarget`'s motion callback is handed no value — so the one
+    /// refusal rule that needs the source's identity during motion (a session
+    /// dropped onto one of its own panes) reads it from here instead. Mirrors
+    /// `session::DRAGGING_PANE_GLOBAL`.
+    static DRAGGING_SESSION_GLOBAL: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+/// Returns the session number currently being dragged by its window title.
+pub(crate) fn dragging_session_global() -> Option<u32> {
+    DRAGGING_SESSION_GLOBAL.get()
+}
+
+/// Switches every window's session drop surface on or off.
+///
+/// The surface is inert at rest so it cannot swallow pane drags or clicks.
+pub(crate) fn set_session_drop_surfaces_active(active: bool) {
+    let Some(app) =
+        gio::Application::default().and_then(|a| a.downcast::<gtk4::Application>().ok())
+    else {
+        return;
+    };
+    for window in app.windows() {
+        let Ok(window) = window.downcast::<crate::window::Window>() else {
+            continue;
+        };
+        window.set_drop_surface_active(active);
+    }
+}
+
 /// Locates the tab view and page hosting a given session number.
 ///
 /// Searches every window of the running application, so it resolves a
@@ -116,11 +149,20 @@ pub(crate) fn install_session_drag_handle(
         }
         if let Some(window) = win_weak.upgrade() {
             force_tab_bars_visible(true, Some(&window));
+            if let Some(page) = window.tab_view().selected_page() {
+                if let Some(session) = page.child().downcast_ref::<crate::session::SessionWidget>()
+                {
+                    DRAGGING_SESSION_GLOBAL.set(Some(session.session_number()));
+                }
+            }
+            set_session_drop_surfaces_active(true);
         }
     });
 
     let win_weak = window.downgrade();
     drag_source.connect_drag_end(move |_src, _drag, _delete| {
+        DRAGGING_SESSION_GLOBAL.set(None);
+        set_session_drop_surfaces_active(false);
         if let Some(window) = win_weak.upgrade() {
             force_tab_bars_visible(false, Some(&window));
         }
@@ -131,6 +173,8 @@ pub(crate) fn install_session_drag_handle(
     // has to itself, so there is nothing useful to do here.
     let win_weak = window.downgrade();
     drag_source.connect_drag_cancel(move |_src, _drag, _reason| {
+        DRAGGING_SESSION_GLOBAL.set(None);
+        set_session_drop_surfaces_active(false);
         if let Some(window) = win_weak.upgrade() {
             force_tab_bars_visible(false, Some(&window));
         }
@@ -373,6 +417,242 @@ pub(crate) fn setup_pane_drop_target(tab_bar: &adw::TabBar) {
     tab_bar.add_controller(drop_target);
 }
 
+/// Highlight state for a window's session drop surface.
+///
+/// Held by the surface's draw/motion closures and by the owning `Window`
+/// (which clears it when a drag ends), so it is RETURNED from
+/// [`create_session_drop_surface`] and stored on the window — mirroring
+/// [`DropZoneState`], never attached to the widget via qdata.
+pub(crate) struct SurfaceState {
+    pub active: Cell<bool>,
+    pub rect: Cell<(f64, f64, f64, f64)>,
+    pub quadrant: Cell<DragQuadrant>,
+}
+
+impl Default for SurfaceState {
+    fn default() -> Self {
+        Self {
+            active: Cell::new(false),
+            rect: Cell::new((0.0, 0.0, 0.0, 0.0)),
+            quadrant: Cell::new(DragQuadrant::Right),
+        }
+    }
+}
+
+/// Builds the transparent surface that receives session drops, its drop
+/// target, and the shared highlight state (returned so the window can clear
+/// it — no widget qdata, no `unsafe`).
+///
+/// The surface spans the window's content area only — the header and tab bar
+/// are outside it, so tab-bar drops are untouched. It resolves the pane under
+/// the cursor by scanning wrapper rectangles rather than by GTK hit-testing,
+/// because hit-testing is exactly what libadwaita disables for page content
+/// during a transfer.
+pub(crate) fn create_session_drop_surface(
+    window: &crate::window::Window,
+) -> (gtk4::DrawingArea, gtk4::DropTarget, Rc<SurfaceState>) {
+    let surface = gtk4::DrawingArea::new();
+    surface.set_can_target(false);
+    surface.set_hexpand(true);
+    surface.set_vexpand(true);
+
+    let state = Rc::new(SurfaceState::default());
+
+    let draw_state = state.clone();
+    surface.set_draw_func(move |_area, cr, _w, _h| {
+        if !draw_state.active.get() {
+            return;
+        }
+        let (x, y, w, h) = draw_state.rect.get();
+        let (qx, qy, qw, qh) = match draw_state.quadrant.get() {
+            DragQuadrant::Left => (x, y, w / 2.0, h),
+            DragQuadrant::Right => (x + w / 2.0, y, w / 2.0, h),
+            DragQuadrant::Top => (x, y, w, h / 2.0),
+            DragQuadrant::Bottom => (x, y + h / 2.0, w, h / 2.0),
+        };
+        cr.set_source_rgba(0.21, 0.52, 0.89, 0.3);
+        cr.rectangle(qx, qy, qw, qh);
+        let _ = cr.fill();
+    });
+
+    let target = gtk4::DropTarget::new(glib::Type::INVALID, gdk4::DragAction::MOVE);
+    target.set_types(&[adw::TabPage::static_type(), SessionDrag::static_type()]);
+
+    let motion_state = state.clone();
+    let motion_surface = surface.downgrade();
+    let motion_window = window.downgrade();
+    target.connect_motion(move |_t, x, y| {
+        let (Some(surface), Some(window)) = (motion_surface.upgrade(), motion_window.upgrade())
+        else {
+            return gdk4::DragAction::empty();
+        };
+        match resolve_drop(&window, &surface, x, y) {
+            Some((_session, _pane, rect, quadrant)) => {
+                motion_state.active.set(true);
+                motion_state.rect.set(rect);
+                motion_state.quadrant.set(quadrant);
+                surface.queue_draw();
+                gdk4::DragAction::MOVE
+            }
+            None => {
+                motion_state.active.set(false);
+                surface.queue_draw();
+                gdk4::DragAction::empty()
+            }
+        }
+    });
+
+    let leave_state = state.clone();
+    let leave_surface = surface.downgrade();
+    target.connect_leave(move |_t| {
+        leave_state.active.set(false);
+        if let Some(s) = leave_surface.upgrade() {
+            s.queue_draw();
+        }
+    });
+
+    let drop_state = state.clone();
+    let drop_surface = surface.downgrade();
+    let drop_window = window.downgrade();
+    target.connect_drop(move |_t, value, x, y| {
+        let (Some(surface), Some(window)) = (drop_surface.upgrade(), drop_window.upgrade()) else {
+            return false;
+        };
+        // Clear the highlight regardless of outcome.
+        drop_state.active.set(false);
+        surface.queue_draw();
+
+        let Some((target_session, target_pane, _rect, quadrant)) =
+            resolve_drop(&window, &surface, x, y)
+        else {
+            return false;
+        };
+        let Some(source_session) = source_session_from(value) else {
+            return false;
+        };
+        if source_session == target_session {
+            return false;
+        }
+
+        // Validate before anything is torn down: an emptied source whose graft
+        // is then refused would leave every one of its terminals — and their
+        // shell processes — with nowhere to go.
+        let Some(subtree) = source_session.capture_tree() else {
+            log::warn!("session drop: could not capture the source tree");
+            return false;
+        };
+        if !target_session.can_accept_subtree(&subtree, target_pane) {
+            log::warn!("session drop: target would refuse the graft");
+            return false;
+        }
+
+        let Some((terminals, focus)) = source_session.export_all_panes() else {
+            log::warn!("session drop: nothing to export");
+            return false;
+        };
+        // Re-capture: panes with dead shells may have been dropped.
+        let kept: std::collections::HashSet<_> = terminals.iter().map(|(id, _)| *id).collect();
+        let Some(pruned) = prune_subtree(&subtree, &kept) else {
+            log::warn!("session drop: every source pane had exited");
+            return false;
+        };
+
+        if let Err((_tree, orphaned)) =
+            target_session.accept_subtree(pruned, terminals, target_pane, quadrant, focus)
+        {
+            log::error!(
+                "session drop: graft refused after export, {} panes returned",
+                orphaned.len()
+            );
+            return false;
+        }
+
+        // A window-title drag leaves its page attached, so close it here. A
+        // tab drag's page is already detached and is re-homed by libadwaita
+        // into the unpresented window from `create-window`.
+        if let Some((view, page)) = find_session_page(source_session.session_number()) {
+            glib::idle_add_local_once(move || {
+                view.close_page(&page);
+            });
+        }
+
+        true
+    });
+
+    (surface, target, state)
+}
+
+/// Resolves the pane under a point on the drop surface.
+#[allow(clippy::type_complexity)]
+fn resolve_drop(
+    window: &crate::window::Window,
+    surface: &gtk4::DrawingArea,
+    x: f64,
+    y: f64,
+) -> Option<(
+    crate::session::SessionWidget,
+    tililix_core::PaneId,
+    (f64, f64, f64, f64),
+    DragQuadrant,
+)> {
+    let session = window.selected_session()?;
+
+    // A session dropped onto one of its own panes has no meaning: the target
+    // sits inside the tree being grafted.
+    if dragging_session_global() == Some(session.session_number()) {
+        return None;
+    }
+
+    let rects = session.pane_rects(surface.upcast_ref::<gtk4::Widget>());
+    let (pane, quadrant) = tililix_core::hit_test_panes(&rects, x, y)?;
+    let r = rects.iter().find(|r| r.id == pane)?;
+    Some((session, pane, (r.x, r.y, r.width, r.height), quadrant))
+}
+
+/// Extracts the source session from either session drag payload.
+fn source_session_from(value: &glib::Value) -> Option<crate::session::SessionWidget> {
+    if let Ok(page) = value.get::<adw::TabPage>() {
+        return page
+            .child()
+            .downcast::<crate::session::SessionWidget>()
+            .ok();
+    }
+    if let Ok(SessionDrag(number)) = value.get::<SessionDrag>() {
+        let (_view, page) = find_session_page(number)?;
+        return page
+            .child()
+            .downcast::<crate::session::SessionWidget>()
+            .ok();
+    }
+    None
+}
+
+/// Removes leaves outside `keep`, collapsing the splits they leave behind.
+fn prune_subtree(
+    node: &tililix_core::PaneNode,
+    keep: &std::collections::HashSet<tililix_core::PaneId>,
+) -> Option<tililix_core::PaneNode> {
+    use tililix_core::PaneNode;
+    match node {
+        PaneNode::Terminal { id } => keep.contains(id).then(|| node.clone()),
+        PaneNode::Split {
+            direction,
+            ratio,
+            first,
+            second,
+        } => match (prune_subtree(first, keep), prune_subtree(second, keep)) {
+            (Some(f), Some(s)) => Some(PaneNode::Split {
+                direction: *direction,
+                ratio: *ratio,
+                first: Box::new(f),
+                second: Box::new(s),
+            }),
+            (Some(only), None) | (None, Some(only)) => Some(only),
+            (None, None) => None,
+        },
+    }
+}
+
 /// Shared state for a pane's drop zone overlay.
 ///
 /// Tracks the current quadrant during drag-over so the DrawingArea
@@ -438,6 +718,24 @@ pub(crate) fn create_drop_zone_overlay() -> (gtk4::DrawingArea, Rc<DropZoneState
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The dragged-session thread-local must follow set → get → clear, so a
+    /// pane can tell whether the session being dragged is its own.
+    #[test]
+    fn dragging_session_global_lifecycle() {
+        DRAGGING_SESSION_GLOBAL.set(None);
+        assert_eq!(dragging_session_global(), None);
+
+        DRAGGING_SESSION_GLOBAL.set(Some(7));
+        assert_eq!(dragging_session_global(), Some(7));
+
+        DRAGGING_SESSION_GLOBAL.set(None);
+        assert_eq!(
+            dragging_session_global(),
+            None,
+            "a stale value would refuse every later drop onto that session"
+        );
+    }
 
     /// The two tab-bar drop controllers must not both claim the same drag.
     ///
