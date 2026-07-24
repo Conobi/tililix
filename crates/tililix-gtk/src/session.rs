@@ -1914,7 +1914,6 @@ impl SessionWidget {
     }
 
     /// Returns the focused terminal's current title, or empty string.
-    #[allow(dead_code)]
     pub(crate) fn focused_title(&self) -> String {
         let imp = self.imp();
         let focused = imp.model.borrow().focused();
@@ -1926,19 +1925,16 @@ impl SessionWidget {
     }
 
     /// Returns whether a pane is currently maximized.
-    #[allow(dead_code)]
     pub(crate) fn is_maximized(&self) -> bool {
         self.imp().maximized_pane.get().is_some()
     }
 
     /// Sets the session's ordinal number (used for tab title fallback).
-    #[allow(dead_code)]
     pub(crate) fn set_session_number(&self, n: u32) {
         self.imp().session_number.set(n);
     }
 
     /// Returns the session's ordinal number.
-    #[allow(dead_code)]
     pub(crate) fn session_number(&self) -> u32 {
         self.imp().session_number.get()
     }
