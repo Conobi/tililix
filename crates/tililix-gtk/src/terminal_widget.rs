@@ -117,6 +117,9 @@ mod imp {
         click_count: Cell<i32>,
         /// Whether the terminal widget currently has keyboard focus.
         has_focus: Cell<bool>,
+        /// Set once the PTY reader reaches EOF, so a pane with a dead shell
+        /// can be excluded from a cross-session transfer.
+        pub(super) shell_exited: Cell<bool>,
         /// The most recent OSC title, if any.
         pub(super) current_title: RefCell<String>,
         /// Anchor range for multi-click drag selection.
@@ -156,6 +159,7 @@ mod imp {
                 cursor_blink_source: RefCell::new(None),
                 click_count: Cell::new(0i32),
                 has_focus: Cell::new(false),
+                shell_exited: Cell::new(false),
                 current_title: RefCell::new(String::new()),
                 selection_anchor: RefCell::new(None),
                 pty_buffer: Arc::new(Mutex::new(Vec::new())),
@@ -348,6 +352,7 @@ mod imp {
                     let Some(widget) = weak.upgrade() else {
                         return;
                     };
+                    widget.imp().shell_exited.set(true);
                     log::info!("shell exited, emitting shell-exited signal");
                     widget.emit_by_name::<()>("shell-exited", &[]);
                 });
@@ -1497,6 +1502,16 @@ impl TerminalWidget {
     /// Returns the most recent OSC window title, or empty if none was set.
     pub fn current_title(&self) -> String {
         self.imp().current_title.borrow().clone()
+    }
+
+    /// Returns whether this terminal's shell has exited.
+    ///
+    /// The `shell-exited` signal fires once and is not replayed, so a pane
+    /// whose shell died while its session was mid-drag would otherwise be
+    /// carried into the destination as a dead terminal nothing will clean up.
+    #[allow(dead_code)]
+    pub(crate) fn has_exited(&self) -> bool {
+        self.imp().shell_exited.get()
     }
 }
 

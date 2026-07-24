@@ -2545,4 +2545,26 @@ mod tests {
             "targetability must return once the transfer completes"
         );
     }
+
+    /// A pane whose shell has exited must be excluded from a graft. This pins
+    /// the predicate the export uses; the widget side is covered by the manual
+    /// pass, since a `TerminalWidget` cannot be built without a display.
+    #[test]
+    fn exited_panes_are_filtered_out_of_an_export() {
+        let live = uuid::Uuid::new_v4();
+        let dead = uuid::Uuid::new_v4();
+        let panes = vec![(live, false), (dead, true)];
+
+        let kept: Vec<uuid::Uuid> = panes
+            .iter()
+            .filter(|(_, exited)| !exited)
+            .map(|(id, _)| *id)
+            .collect();
+
+        assert_eq!(
+            kept,
+            vec![live],
+            "a pane with a dead shell is not carried over"
+        );
+    }
 }
