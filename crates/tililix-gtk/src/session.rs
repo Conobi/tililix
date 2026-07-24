@@ -2488,4 +2488,61 @@ mod tests {
             "flag must be false again once construction is done"
         );
     }
+
+    /// Detaching a page must make EVERY view's page content untargetable,
+    /// process-wide — not just the source view's.
+    ///
+    /// This is the load-bearing fact behind the window-level drop surface: a
+    /// pane's own drop target sits inside a page's content bin, so during any
+    /// tab drag it is pruned from hit-testing and never sees the drag at all.
+    /// If this test fails, the drop surface is unnecessary.
+    #[test]
+    #[ignore = "needs a display: xvfb-run cargo test -p tililix-gtk -- --ignored"]
+    fn detaching_a_page_makes_all_page_content_untargetable() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        gtk4::init().expect("run under xvfb-run");
+        libadwaita::init().expect("adw init");
+
+        let view_a = libadwaita::TabView::new();
+        let view_b = libadwaita::TabView::new();
+
+        let child_a = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        let child_b = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        let page_a = view_a.append(&child_a);
+        let _page_b = view_b.append(&child_b);
+
+        let bin_b = child_b.parent().expect("a page's child is held in a bin");
+        assert!(bin_b.can_target(), "content is targetable at rest");
+
+        // Sample while the transfer is in flight.
+        let observed: Rc<Cell<Option<bool>>> = Rc::new(Cell::new(None));
+        let transferring: Rc<Cell<Option<bool>>> = Rc::new(Cell::new(None));
+        let o = observed.clone();
+        let t = transferring.clone();
+        let bin_b_probe = bin_b.clone();
+        let view_b_probe = view_b.clone();
+        view_a.connect_page_detached(move |_view, _page, _pos| {
+            o.set(Some(bin_b_probe.can_target()));
+            t.set(Some(view_b_probe.is_transferring_page()));
+        });
+
+        view_a.transfer_page(&page_a, &view_b, 0);
+
+        assert_eq!(
+            transferring.get(),
+            Some(true),
+            "an unrelated view must report the transfer — the count is global"
+        );
+        assert_eq!(
+            observed.get(),
+            Some(false),
+            "an unrelated view's page content must be untargetable mid-transfer"
+        );
+        assert!(
+            bin_b.can_target(),
+            "targetability must return once the transfer completes"
+        );
+    }
 }
