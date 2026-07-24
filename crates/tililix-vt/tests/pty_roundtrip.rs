@@ -19,7 +19,7 @@ struct PtyPair {
 impl PtyPair {
     fn spawn() -> Self {
         let mut master_fd: libc::c_int = 0;
-        let mut ws = libc::winsize {
+        let ws = libc::winsize {
             ws_row: 24,
             ws_col: 80,
             ws_xpixel: 0,
@@ -30,7 +30,7 @@ impl PtyPair {
                 &mut master_fd,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
-                &mut ws,
+                &ws,
             )
         };
         assert!(pid >= 0, "forkpty failed");
