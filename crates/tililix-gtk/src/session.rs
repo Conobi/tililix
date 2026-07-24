@@ -426,6 +426,53 @@ fn capture_node(
     }
 }
 
+/// Finds the node whose leaf set is exactly `leaves`.
+#[allow(dead_code)]
+fn find_subtree_containing<'a>(
+    node: &'a PaneNode,
+    leaves: &std::collections::HashSet<PaneId>,
+) -> Option<&'a PaneNode> {
+    let here: std::collections::HashSet<PaneId> = node.leaves().into_iter().collect();
+    if here == *leaves {
+        return Some(node);
+    }
+    match node {
+        PaneNode::Split { first, second, .. } => find_subtree_containing(first, leaves)
+            .or_else(|| find_subtree_containing(second, leaves)),
+        _ => None,
+    }
+}
+
+/// Sets a paned's divider to `ratio` once it has a non-zero size.
+///
+/// A freshly built `GtkPaned` has no allocation, so the position has to wait
+/// for one; the same idle-until-sized pattern the split paths already use.
+#[allow(dead_code)]
+fn set_paned_position_when_allocated(paned: &gtk4::Paned, ratio: f64) {
+    let weak = paned.downgrade();
+    let ratio = if ratio.is_finite() {
+        ratio.clamp(0.1, 0.9)
+    } else {
+        0.5
+    };
+    glib::idle_add_local(move || {
+        let Some(paned) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        let size = if paned.orientation() == gtk4::Orientation::Horizontal {
+            paned.width()
+        } else {
+            paned.height()
+        };
+        if size > 0 {
+            paned.set_position((size as f64 * ratio) as i32);
+            glib::ControlFlow::Break
+        } else {
+            glib::ControlFlow::Continue
+        }
+    });
+}
+
 /// Cleans up a source session after a pane has been detached.
 ///
 /// If the session's terminal registry is empty (no live panes), closes its
@@ -1812,6 +1859,193 @@ impl SessionWidget {
 
         log::info!("accepted pane {pane_id} next to {target_id} ({quadrant:?})");
         Ok(())
+    }
+
+    /// Grafts a captured pane tree next to a target pane of this session.
+    ///
+    /// Preconditions, all checked: `target_id` is a pane of this session,
+    /// `subtree.leaves()` as a set equals the keys of `terminals`, and the
+    /// model accepts the graft. On failure the payload is handed back so the
+    /// caller can put it somewhere — dropping it would orphan a PTY and its
+    /// child process for every pane.
+    #[allow(clippy::type_complexity)]
+    #[allow(dead_code)]
+    pub(crate) fn accept_subtree(
+        &self,
+        subtree: PaneNode,
+        terminals: Vec<(PaneId, TerminalWidget)>,
+        target_id: PaneId,
+        quadrant: DragQuadrant,
+        focus: PaneId,
+    ) -> Result<(), (PaneNode, Vec<(PaneId, TerminalWidget)>)> {
+        let imp = self.imp();
+
+        let leaves: std::collections::HashSet<PaneId> = subtree.leaves().into_iter().collect();
+        let supplied: std::collections::HashSet<PaneId> =
+            terminals.iter().map(|(id, _)| *id).collect();
+        if leaves != supplied {
+            log::warn!("accept_subtree: tree leaves and supplied terminals disagree");
+            return Err((subtree, terminals));
+        }
+
+        let Some(target_wrapper) = self.wrapper_for(target_id) else {
+            log::warn!("accept_subtree: no wrapper for target {target_id}");
+            return Err((subtree, terminals));
+        };
+
+        let direction = quadrant.split_direction();
+        let subtree_first = quadrant.is_first();
+
+        if imp.maximized_pane.get().is_some() {
+            imp.maximized_pane.set(None);
+            self.restore_all_visible();
+        }
+
+        // 1. Model first: cheapest thing to fail, and it hands the tree back
+        //    untouched when it does. Borrow confined to this block.
+        {
+            let mut model = imp.model.borrow_mut();
+            if let Err(returned) =
+                model.insert_subtree(subtree, target_id, direction, subtree_first)
+            {
+                drop(model);
+                log::warn!("accept_subtree: model rejected the graft at {target_id}");
+                return Err((returned, terminals));
+            }
+        }
+
+        // 2. Read the grafted shape back out (its ratios drive the widget build).
+        let mut pending: std::collections::HashMap<PaneId, TerminalWidget> =
+            terminals.into_iter().collect();
+        let grafted_shape = {
+            let model = imp.model.borrow();
+            find_subtree_containing(model.root(), &leaves).cloned()
+        };
+        let Some(grafted_shape) = grafted_shape else {
+            log::error!("accept_subtree: grafted shape not found after insert");
+            return Ok(());
+        };
+        let Some(new_widget) = self.build_subtree_widget(&grafted_shape, &mut pending) else {
+            log::error!("accept_subtree: failed to build the grafted widget tree");
+            return Ok(());
+        };
+
+        // 3. Splice it in beside the target, exactly as accept_pane does.
+        let gtk_orientation = match direction {
+            SplitDirection::Horizontal => gtk4::Orientation::Horizontal,
+            SplitDirection::Vertical => gtk4::Orientation::Vertical,
+        };
+        let new_paned = gtk4::Paned::new(gtk_orientation);
+        new_paned.set_shrink_start_child(false);
+        new_paned.set_shrink_end_child(false);
+        new_paned.set_wide_handle(true);
+        new_paned.set_hexpand(true);
+        new_paned.set_vexpand(true);
+
+        match target_wrapper.parent() {
+            Some(ref p) if p.downcast_ref::<gtk4::Paned>().is_some() => {
+                let tp = p.downcast_ref::<gtk4::Paned>().expect("checked");
+                let is_start = tp
+                    .start_child()
+                    .is_some_and(|c| c.eq(target_wrapper.upcast_ref::<gtk4::Widget>()));
+                if is_start {
+                    tp.set_start_child(None::<&gtk4::Widget>);
+                    tp.set_start_child(Some(new_paned.upcast_ref::<gtk4::Widget>()));
+                } else {
+                    tp.set_end_child(None::<&gtk4::Widget>);
+                    tp.set_end_child(Some(new_paned.upcast_ref::<gtk4::Widget>()));
+                }
+            }
+            _ => {
+                target_wrapper.unparent();
+                new_paned.set_parent(self.upcast_ref::<gtk4::Widget>());
+            }
+        }
+
+        if subtree_first {
+            new_paned.set_start_child(Some(&new_widget));
+            new_paned.set_end_child(Some(target_wrapper.upcast_ref::<gtk4::Widget>()));
+        } else {
+            new_paned.set_start_child(Some(target_wrapper.upcast_ref::<gtk4::Widget>()));
+            new_paned.set_end_child(Some(&new_widget));
+        }
+
+        set_paned_position_when_allocated(&new_paned, 0.5);
+
+        // 4. Focus, and refresh the chrome.
+        //    NOTE: the `terminals` borrow is hoisted into its own statement so
+        //    the Ref is released BEFORE grab_focus() (which re-enters via
+        //    EventControllerFocus::enter). Do NOT inline this as
+        //    `if let Some(t) = imp.terminals.borrow().get(&focus).cloned()` —
+        //    that holds the borrow across grab_focus and can abort the process.
+        let focus_terminal = imp.terminals.borrow().get(&focus).cloned();
+        if let Some(terminal) = focus_terminal {
+            let title = terminal.current_title();
+            if !title.is_empty() {
+                terminal.emit_by_name::<()>("title-changed", &[&title]);
+            }
+            terminal.grab_focus();
+        }
+        imp.model.borrow_mut().set_focus(focus);
+        self.rewire_title_signal(focus);
+        self.update_focus_css();
+        self.update_header_visibility();
+
+        log::info!(
+            "grafted {} panes next to {target_id} ({quadrant:?})",
+            leaves.len()
+        );
+        Ok(())
+    }
+
+    /// Recursively builds the `GtkPaned`/wrapper tree for a captured subtree.
+    ///
+    /// Each terminal is re-registered and given a fresh wrapper bound to this
+    /// session — wrappers cannot be re-parented, because every one closes over
+    /// the session that built it.
+    #[allow(dead_code)]
+    fn build_subtree_widget(
+        &self,
+        node: &PaneNode,
+        pending: &mut std::collections::HashMap<PaneId, TerminalWidget>,
+    ) -> Option<gtk4::Widget> {
+        let imp = self.imp();
+        match node {
+            PaneNode::Terminal { id } => {
+                let terminal = pending.remove(id)?;
+                let exit_id = self.connect_shell_exit(&terminal, *id);
+                self.connect_focus_sync(&terminal, *id);
+                imp.terminals.borrow_mut().insert(*id, terminal.clone());
+                imp.signal_ids.borrow_mut().insert(*id, vec![exit_id]);
+                let wrapper = self.create_pane_wrapper(*id, &terminal);
+                Some(wrapper.upcast())
+            }
+            PaneNode::Split {
+                direction,
+                ratio,
+                first,
+                second,
+            } => {
+                let orientation = match direction {
+                    SplitDirection::Horizontal => gtk4::Orientation::Horizontal,
+                    SplitDirection::Vertical => gtk4::Orientation::Vertical,
+                };
+                let paned = gtk4::Paned::new(orientation);
+                paned.set_shrink_start_child(false);
+                paned.set_shrink_end_child(false);
+                paned.set_wide_handle(true);
+                paned.set_hexpand(true);
+                paned.set_vexpand(true);
+
+                let start = self.build_subtree_widget(first, pending)?;
+                let end = self.build_subtree_widget(second, pending)?;
+                paned.set_start_child(Some(&start));
+                paned.set_end_child(Some(&end));
+
+                set_paned_position_when_allocated(&paned, *ratio);
+                Some(paned.upcast())
+            }
+        }
     }
 
     /// Takes a pane back after a transfer out of this session was refused.
