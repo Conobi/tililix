@@ -217,6 +217,17 @@ struct PaneDropPlan {
 ///
 /// Deliberately silent — motion fires at pointer-event rate, so logging here
 /// would flood. The drop handler names the refusal it got instead.
+///
+/// The pane count handed to [`PaneDropOutcome::resolve`] is answered by the
+/// source session's terminal registry, not by its tree. `pane_count()` counts
+/// the leaves of a tree whose root always exists, so it never returns zero and
+/// cannot tell a live session apart from one whose terminals have all gone;
+/// [`SessionWidget::has_live_panes`] reads the registry, which is the side that
+/// can actually be empty. Reporting zero for an emptied session is what makes
+/// `resolve`'s degenerate arm reachable, and stops a pane being grafted out of
+/// a session that no longer holds it.
+///
+/// [`SessionWidget::has_live_panes`]: crate::session::SessionWidget::has_live_panes
 fn resolve_pane_drop(bar: &adw::TabBar) -> Result<PaneDropPlan, PaneDropRefusal> {
     let source_id = crate::session::dragging_pane_global().ok_or(PaneDropRefusal::NoDrag)?;
     let drop_window = bar
@@ -226,7 +237,12 @@ fn resolve_pane_drop(bar: &adw::TabBar) -> Result<PaneDropPlan, PaneDropRefusal>
     let (src_window, src_session) = crate::session::find_pane_source(source_id)
         .ok_or(PaneDropRefusal::UnknownSource(source_id))?;
 
-    let outcome = PaneDropOutcome::resolve(src_window == drop_window, src_session.pane_count());
+    let live_pane_count = if src_session.has_live_panes() {
+        src_session.pane_count()
+    } else {
+        0
+    };
+    let outcome = PaneDropOutcome::resolve(src_window == drop_window, live_pane_count);
 
     Ok(PaneDropPlan {
         source_id,
@@ -306,12 +322,13 @@ pub(crate) fn setup_pane_drop_target(tab_bar: &adw::TabBar) {
             // future caller wiring the drop without the motion guard.
             //
             // Two very different situations share this outcome, and only one
-            // of them is ordinary. Say which, or the day the registry and the
-            // model disagree the log will claim everything was fine.
-            if src_session.pane_count() == 0 {
+            // of them is ordinary. Say which, or the day a session is found
+            // holding a pane it has no terminal for the log will claim
+            // everything was fine.
+            if !src_session.has_live_panes() {
                 log::warn!(
-                    "tab bar drop: source session of {source_id} reports no panes \
-                     — registry and model disagree, refusing"
+                    "tab bar drop: source session of {source_id} has no live terminals \
+                     though its tree still lists the pane — refusing"
                 );
             } else {
                 log::info!(
