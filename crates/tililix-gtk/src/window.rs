@@ -228,6 +228,13 @@ mod imp {
 
             window.set_content(Some(&tab_overview));
 
+            // Native AdwTabBar installs a tab drop target on the view itself —
+            // the whole window body — that re-accepts any tab released over the
+            // content, so a tab could only be torn off by dropping it fully
+            // outside the window. Neuter it so a tab dropped on the body tears
+            // off into its own window. See `disable_content_tab_drop_targets`.
+            super::disable_content_tab_drop_targets(tab_view);
+
             // --- Signal: create-tab (from overview "+" button) ---
             let w = window.downgrade();
             tab_overview.connect_create_tab(move |_overview| {
@@ -352,6 +359,67 @@ use glib::subclass::types::ObjectSubclassIsExt;
 use glib::Object;
 use gtk4::prelude::*;
 use libadwaita as adw;
+
+/// Disables libadwaita's tab-page drop target(s) on the tab *view* (the window
+/// body), so a tab released over the body tears off into its own window instead
+/// of snapping back.
+///
+/// `AdwTabBar` installs two `GtkDropTarget`s for `ADW_TYPE_TAB_PAGE`: one on the
+/// tab strip (reordering, and accepting a tab dragged from another window) and
+/// one on the `AdwTabView` itself. The second — the window body — re-attaches
+/// any tab dropped over it and clears libadwaita's tear-off flag
+/// (`view_drag_drop_cb` → `do_drag_drop`), so the only way to detach a tab is to
+/// release it entirely off the window. Before the native tab bar, tabs carried
+/// a private MIME the body never accepted, so dropping onto the body tore off;
+/// neutering this target restores that.
+///
+/// With the body target inert, a tab dropped over the content finds nothing that
+/// accepts it — page content is `can-target = FALSE` for the duration of a
+/// transfer — so the drag cancels with `NO_TARGET`, which libadwaita turns into
+/// a tear-off. Reordering and accepting a tab onto the strip run through the
+/// tab-strip target, which is left alone.
+///
+/// The target is *disabled* (propagation phase set to `None`), never removed:
+/// `gtk_widget_add_controller` hands the widget ownership, but `AdwTabBox` keeps
+/// a bare pointer to it (`self->view_drop_target`). Removing it finalizes the
+/// controller and dangles that pointer, which libadwaita later dereferences —
+/// a segfault. Setting the phase to `None` stops event delivery while leaving
+/// the controller attached and libadwaita's pointer valid.
+///
+/// Targets are matched by their `ADW_TYPE_TAB_PAGE` content format, since
+/// libadwaita exposes no handle to them. If a future libadwaita stops installing
+/// them, nothing matches and this is a logged no-op — the gesture degrades to
+/// the still-usable release-outside tear-off rather than breaking.
+fn disable_content_tab_drop_targets(tab_view: &adw::TabView) {
+    let controllers = tab_view.observe_controllers();
+    let tab_page_type = adw::TabPage::static_type();
+    let mut disabled = 0u32;
+
+    for i in 0..controllers.n_items() {
+        let Some(controller) = controllers.item(i) else {
+            continue;
+        };
+        let Ok(drop_target) = controller.downcast::<gtk4::DropTarget>() else {
+            continue;
+        };
+        if drop_target
+            .formats()
+            .is_some_and(|f| f.contains_type(tab_page_type))
+        {
+            drop_target.set_propagation_phase(gtk4::PropagationPhase::None);
+            disabled += 1;
+        }
+    }
+
+    if disabled == 0 {
+        log::warn!(
+            "tab tear-off: no ADW_TYPE_TAB_PAGE drop target found on the tab view; \
+             a tab dropped on the window body may snap back instead of tearing off"
+        );
+    } else {
+        log::info!("tab tear-off: disabled {disabled} content-view tab drop target(s)");
+    }
+}
 
 glib::wrapper! {
     /// The main Tililix application window.
