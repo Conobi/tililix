@@ -440,37 +440,51 @@ mod tests {
     use super::*;
 
     /// The two tab-bar drop controllers must not both claim the same drag.
-    /// `GtkDropTarget` matches GTypes only and `GtkDropTargetAsync` matches
-    /// mime types too, so disjointness rests on the payloads: the pane drag
-    /// ships a MIME and no GType, the session drag ships a GType and no MIME.
+    ///
+    /// Both payloads come from the real content providers rather than being
+    /// spelled out here. What matters is what the drag sources actually put on
+    /// the wire, and a payload rebuilt by hand would go on answering yes long
+    /// after the production one changed — a session drag that started
+    /// advertising a mime type would break arbitration silently.
+    ///
+    /// `ContentFormats::match_` is `gdk_content_formats_match`, the predicate
+    /// GTK itself uses to decide whether a target wants a drop.
     #[test]
     fn tab_bar_drop_payloads_are_disjoint() {
-        let pane = gdk4::ContentFormats::new(&[crate::session::PANE_DND_MIME]);
-        assert!(pane.contain_mime_type(crate::session::PANE_DND_MIME));
+        // Exactly as `session::create_pane_wrapper` and
+        // `install_session_drag_handle` build them.
+        let pane_payload = gdk4::ContentProvider::for_bytes(
+            crate::session::PANE_DND_MIME,
+            &glib::Bytes::from_static(b"1"),
+        )
+        .formats();
+        let session_payload =
+            gdk4::ContentProvider::for_value(&SessionDrag(1).to_value()).formats();
 
-        let session = gdk4::ContentFormats::builder()
-            .add_type(SessionDrag::static_type())
-            .build();
+        // The formats each target is built from: a mime type for the pane
+        // target (`DropTargetAsync`), a GType for the session one
+        // (`DropTarget`). The controllers themselves cannot be constructed
+        // here — every `gtk4` constructor demands an initialized main thread,
+        // which demands a display.
+        let pane_target = gdk4::ContentFormats::new(&[crate::session::PANE_DND_MIME]);
+        let session_target = gdk4::ContentFormats::for_type(SessionDrag::static_type());
+
         assert!(
-            !session.contain_mime_type(crate::session::PANE_DND_MIME),
-            "the session payload must not match the pane target"
+            pane_payload.match_(&pane_target),
+            "the pane drag must still match the pane target, or no pane drops at all"
         );
         assert!(
-            !pane.contain_mime_type("application/x-tililix-session"),
-            "the pane payload must not carry a session mime type"
+            session_payload.contains_type(SessionDrag::static_type()),
+            "the session drag must still carry its GType, or no session drops at all"
         );
-    }
-
-    /// The pane target must be installable on a bare `adw::TabBar`.
-    ///
-    /// Nothing past registration can be exercised here — building a tab bar
-    /// needs a display — so this pins the shape `window.rs` depends on: the
-    /// name, the visibility, and the one widget it attaches to.
-    #[test]
-    fn pane_drop_target_installs_on_a_tab_bar() {
-        let install: fn(&adw::TabBar) = setup_pane_drop_target;
-        // Silences the unused binding without calling it: invoking this
-        // would need a real tab bar, and building one needs a display.
-        assert!(!std::ptr::eq(install as *const (), std::ptr::null()));
+        assert!(
+            !session_payload.match_(&pane_target),
+            "a session drag must not match the pane target, which is added last \
+             and would therefore claim the drop first"
+        );
+        assert!(
+            !pane_payload.match_(&session_target),
+            "a pane drag must not match the session target"
+        );
     }
 }
