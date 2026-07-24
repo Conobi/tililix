@@ -19,6 +19,57 @@ pub enum PaneNode {
     },
 }
 
+impl PaneNode {
+    /// Returns this node's leaf pane IDs in depth-first left-to-right order.
+    pub fn leaves(&self) -> Vec<PaneId> {
+        let mut result = Vec::new();
+        collect_leaves(self, &mut result);
+        result
+    }
+
+    /// Returns the number of terminal panes in this node.
+    pub fn leaf_count(&self) -> usize {
+        count_leaves(self)
+    }
+
+    /// Returns the first leaf ID in depth-first left-to-right order.
+    pub fn first_leaf(&self) -> PaneId {
+        first_leaf(self)
+    }
+
+    /// Compares two trees structurally, comparing ratios by bit pattern.
+    ///
+    /// [`PartialEq`] is derived over an `f64` ratio, so it is neither
+    /// reflexive (`NaN != NaN`) nor bit identity (`0.0 == -0.0`). Neither
+    /// property is acceptable in an assertion that means "this did not
+    /// change", so tests use this instead.
+    pub fn structurally_eq(&self, other: &PaneNode) -> bool {
+        match (self, other) {
+            (PaneNode::Terminal { id: a }, PaneNode::Terminal { id: b }) => a == b,
+            (
+                PaneNode::Split {
+                    direction: da,
+                    ratio: ra,
+                    first: fa,
+                    second: sa,
+                },
+                PaneNode::Split {
+                    direction: db,
+                    ratio: rb,
+                    first: fb,
+                    second: sb,
+                },
+            ) => {
+                da == db
+                    && ra.to_bits() == rb.to_bits()
+                    && fa.structurally_eq(fb)
+                    && sa.structurally_eq(sb)
+            }
+            _ => false,
+        }
+    }
+}
+
 /// Binary tree model for a tiling terminal session layout.
 ///
 /// Manages the tree of splits and terminal panes, tracks focus, and provides
@@ -1459,5 +1510,82 @@ mod tests {
             first_id, a,
             "source (a) should be first child for Left quadrant"
         );
+    }
+
+    #[test]
+    fn pane_node_accessors_walk_left_to_right() {
+        let a = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+        let b = model.split(a, SplitDirection::Horizontal).unwrap();
+        let c = model.split(b, SplitDirection::Vertical).unwrap();
+
+        let root = model.root();
+        assert_eq!(root.leaves(), vec![a, b, c]);
+        assert_eq!(root.leaf_count(), 3);
+        assert_eq!(root.first_leaf(), a);
+    }
+
+    #[test]
+    fn pane_node_accessors_on_a_lone_terminal() {
+        let a = Uuid::new_v4();
+        let node = PaneNode::Terminal { id: a };
+        assert_eq!(node.leaves(), vec![a]);
+        assert_eq!(node.leaf_count(), 1);
+        assert_eq!(node.first_leaf(), a);
+    }
+
+    /// `PartialEq` over an `f64` ratio is neither reflexive (`NaN != NaN`) nor
+    /// bit identity (`0.0 == -0.0`), so it cannot express "unchanged" in an
+    /// assertion. `structurally_eq` compares ratios by bit pattern.
+    #[test]
+    fn structurally_eq_is_reflexive_even_for_nan_ratios() {
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let nan_tree = PaneNode::Split {
+            direction: SplitDirection::Horizontal,
+            ratio: f64::NAN,
+            first: Box::new(PaneNode::Terminal { id: a }),
+            second: Box::new(PaneNode::Terminal { id: b }),
+        };
+
+        assert!(nan_tree != nan_tree, "PartialEq is not reflexive here");
+        assert!(
+            nan_tree.structurally_eq(&nan_tree),
+            "structurally_eq must be reflexive"
+        );
+    }
+
+    #[test]
+    fn structurally_eq_separates_negative_zero() {
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let mk = |ratio| PaneNode::Split {
+            direction: SplitDirection::Vertical,
+            ratio,
+            first: Box::new(PaneNode::Terminal { id: a }),
+            second: Box::new(PaneNode::Terminal { id: b }),
+        };
+
+        assert_eq!(mk(0.0), mk(-0.0), "PartialEq conflates the zeroes");
+        assert!(
+            !mk(0.0).structurally_eq(&mk(-0.0)),
+            "structurally_eq must not"
+        );
+    }
+
+    #[test]
+    fn structurally_eq_detects_shape_and_direction_changes() {
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let mk = |direction| PaneNode::Split {
+            direction,
+            ratio: 0.5,
+            first: Box::new(PaneNode::Terminal { id: a }),
+            second: Box::new(PaneNode::Terminal { id: b }),
+        };
+
+        assert!(mk(SplitDirection::Horizontal).structurally_eq(&mk(SplitDirection::Horizontal)));
+        assert!(!mk(SplitDirection::Horizontal).structurally_eq(&mk(SplitDirection::Vertical)));
+        assert!(!mk(SplitDirection::Horizontal).structurally_eq(&PaneNode::Terminal { id: a }));
     }
 }
