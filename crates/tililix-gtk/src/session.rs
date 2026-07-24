@@ -300,20 +300,6 @@ pub(crate) fn dragging_pane_global() -> Option<PaneId> {
 
 use crate::terminal_widget::TerminalWidget;
 
-thread_local! {
-    /// Terminals no session could be persuaded to take back.
-    ///
-    /// Holding the last reference to a [`TerminalWidget`] is holding a live
-    /// shell: `dispose` takes its `PtyProcess`, which closes the master fd
-    /// without a `kill` or a `waitpid`, so a drop orphans the child to init.
-    /// [`SessionWidget::reclaim_pane`] parks a terminal here when every pane it
-    /// could graft onto refused — a corrupt session it cannot repair — so that
-    /// the shell survives a bug in the layer above it. Nothing drains this: it
-    /// is a deliberate leak, and one entry means something went wrong.
-    static ORPHANED_TERMINALS: std::cell::RefCell<Vec<TerminalWidget>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
 /// Disconnects and clears the focused-title handler if it belongs to `owner`.
 ///
 /// Three statements, each ending before the next begins, because a `RefCell`
@@ -1130,10 +1116,9 @@ impl SessionWidget {
                         // Resolved before the pane moves. From `detach_pane`
                         // onwards this closure holds the only reference to the
                         // terminal — it is out of both registries and out of
-                        // the widget tree — so dropping it closes the PTY with
-                        // no `waitpid` and leaves the shell reparented to init.
-                        // Failing here instead costs nothing: the pane has not
-                        // moved yet.
+                        // the widget tree — so dropping it would close the
+                        // user's shell (`PtyProcess::Drop` reaps it). Failing
+                        // here instead costs nothing: the pane has not moved yet.
                         let Some(app) = gio::Application::default()
                             .and_then(|a| a.downcast::<crate::application::Application>().ok())
                         else {
@@ -1348,7 +1333,7 @@ impl SessionWidget {
     /// - `Some`, but the model refused to close the pane and so still
     ///   describes a layout that no longer exists. The terminal is handed over
     ///   regardless — it is out of both registries by then, and dropping it
-    ///   would close the PTY with no `waitpid` — and its emptied wrapper is
+    ///   would close the user's shell — and its emptied wrapper is
     ///   taken out of the widget tree so nothing of the pane is left on
     ///   screen. What is skipped is everything after that: the split that held
     ///   the pane is not collapsed, and the surviving panes are neither
@@ -1372,9 +1357,9 @@ impl SessionWidget {
         // Take terminal and wrapper from the registries.
         //
         // A missing wrapper puts the terminal back rather than letting it fall
-        // out of scope: by then it is the only reference to a live shell, so
-        // dropping it would close the PTY with no `waitpid` and orphan the
-        // child. The caller still sees `None` and the session is unchanged.
+        // out of scope: a registry desync is no reason to close the user's
+        // shell out from under them (`PtyProcess::Drop` would reap it). The
+        // caller still sees `None` and the session is unchanged.
         let terminal = imp.terminals.borrow_mut().remove(&pane_id)?;
         let removed_wrapper = imp.wrappers.borrow_mut().remove(&pane_id);
         let Some(wrapper) = removed_wrapper else {
@@ -1554,9 +1539,9 @@ impl SessionWidget {
     /// refusal hands it back in `Err`. Callers arrive here holding the last
     /// reference to a live shell — `detach_pane` has already emptied the
     /// source session's registries — so a rejection that let the widget fall
-    /// out of scope would close the PTY with no `waitpid` and leave the child
-    /// reparented to init. Whoever receives an `Err` owes the terminal a home
-    /// before returning.
+    /// out of scope would close the user's shell (`PtyProcess::Drop` reaps
+    /// it). Whoever receives an `Err` owes the terminal a home before
+    /// returning.
     ///
     /// Every refusal happens before the first mutation, so a rejected
     /// transfer leaves this session's model, registries and widget tree
@@ -1700,10 +1685,10 @@ impl SessionWidget {
 
     /// Takes a pane back after a transfer out of this session was refused.
     ///
-    /// The counterpart to [`Self::detach_pane`], and the only correct answer
-    /// to an `Err` from [`Self::accept_pane`]: by then the terminal in hand is
-    /// the last reference to a live shell, and dropping it closes the PTY with
-    /// no `waitpid`.
+    /// The counterpart to [`Self::detach_pane`], and the correct answer to an
+    /// `Err` from [`Self::accept_pane`]: the terminal in hand still runs the
+    /// user's shell, so a refused transfer re-homes it here rather than losing
+    /// the pane the user was working in.
     ///
     /// Where the pane lands depends on what the detach left behind. A session
     /// the detach emptied has no wrapper left to grow from, so the pane becomes
@@ -1717,12 +1702,12 @@ impl SessionWidget {
     /// the pane now in hand, whose wrapper is already gone: `accept_pane` would
     /// refuse that target, and the terminal would have nowhere to go.
     ///
-    /// Consumes the terminal on every path and drops it on none. A refusal
-    /// hands the terminal straight back, so it only costs the next candidate;
-    /// a session where every candidate refuses is corrupt past anything this
-    /// can repair, and the terminal is parked in [`ORPHANED_TERMINALS`] rather
-    /// than released — the shell keeps running, which is what dropping the last
-    /// reference would not do.
+    /// Consumes the terminal on every path. A refusal hands it straight back,
+    /// so it only costs the next candidate; a session where every candidate
+    /// refuses is corrupt beyond anything this can repair, and the terminal is
+    /// dropped. [`PtyProcess`](tililix_pty::PtyProcess)'s `Drop` hangs up and
+    /// reaps the shell, so even that path closes cleanly — no orphan, no
+    /// zombie, no leak.
     fn reclaim_pane(&self, pane_id: PaneId, mut terminal: TerminalWidget) {
         if !self.has_live_panes() {
             self.accept_pane_as_root(pane_id, terminal);
@@ -1742,11 +1727,14 @@ impl SessionWidget {
             }
         }
 
+        // Every candidate refused: the session is corrupt beyond what a
+        // reclaim can repair. Drop the terminal — `PtyProcess::Drop` hangs up
+        // and reaps the shell, so this closes cleanly instead of leaking.
         log::error!(
-            "reclaim_pane: no pane in this session can host {pane_id}, \
-             parking its terminal so the shell keeps running"
+            "reclaim_pane: no pane in this session can host {pane_id}; \
+             dropping its terminal and closing the shell"
         );
-        ORPHANED_TERMINALS.with_borrow_mut(|orphans| orphans.push(terminal));
+        drop(terminal);
     }
 
     /// Panes of this session that could host a returning pane, best first.
