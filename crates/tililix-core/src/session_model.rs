@@ -250,6 +250,66 @@ impl PanedModel {
         true
     }
 
+    /// Returns whether [`Self::insert_subtree`] would accept this graft.
+    ///
+    /// Lets a caller check before performing the destructive work of emptying
+    /// the source session, so a refusal costs nothing.
+    pub fn can_insert_subtree(&self, subtree: &PaneNode, target: PaneId) -> bool {
+        self.validate_subtree(subtree, target)
+    }
+
+    /// Grafts an externally-owned pane tree next to a target pane.
+    ///
+    /// The target is replaced by a split holding `subtree` and the target
+    /// itself, ordered by `subtree_first`. The new split's ratio is 0.5, the
+    /// same as every other insertion; every ratio inside `subtree` is
+    /// preserved. Focus moves to the subtree's first leaf.
+    ///
+    /// Returns `Err(subtree)` — handing the tree back so the caller can put it
+    /// somewhere rather than drop it — and leaves the model untouched when
+    /// `target` is absent, when `subtree` shares a pane ID with this model,
+    /// when `subtree` contains a duplicate ID of its own, or when any ratio
+    /// inside it is not finite or falls outside `[0.1, 0.9]`.
+    pub fn insert_subtree(
+        &mut self,
+        subtree: PaneNode,
+        target: PaneId,
+        direction: SplitDirection,
+        subtree_first: bool,
+    ) -> Result<(), PaneNode> {
+        if !self.validate_subtree(&subtree, target) {
+            return Err(subtree);
+        }
+
+        let focus = subtree.first_leaf();
+        if graft_at_node(&mut self.root, target, direction, subtree, subtree_first).is_some() {
+            unreachable!("target was validated as present");
+        }
+        self.focused = focus;
+        Ok(())
+    }
+
+    /// Checks every precondition of a graft without mutating anything.
+    fn validate_subtree(&self, subtree: &PaneNode, target: PaneId) -> bool {
+        if self.find(target).is_none() {
+            return false;
+        }
+        if !ratios_are_usable(subtree) {
+            return false;
+        }
+        let incoming = subtree.leaves();
+        let mut seen = std::collections::HashSet::with_capacity(incoming.len());
+        for id in &incoming {
+            if !seen.insert(*id) {
+                return false;
+            }
+            if self.find(*id).is_some() {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Moves a pane from one position to another in the tree.
     ///
     /// Detaches source from its current position (promoting its sibling),
@@ -475,6 +535,66 @@ fn insert_at_node(
                 || insert_at_node(second, target, direction, insert_id, insert_first)
         }
         _ => false,
+    }
+}
+
+/// Returns whether every split ratio in a tree is finite and inside the clamp.
+///
+/// A ratio measured from an unallocated widget can be `NaN` or infinite, and
+/// Rust's saturating float-to-int cast would turn those into a collapsed pane
+/// or `i32::MAX`. Garbage stops here rather than entering the model.
+fn ratios_are_usable(node: &PaneNode) -> bool {
+    match node {
+        PaneNode::Terminal { .. } => true,
+        PaneNode::Split {
+            ratio,
+            first,
+            second,
+            ..
+        } => {
+            ratio.is_finite()
+                && *ratio >= 0.1
+                && *ratio <= 0.9
+                && ratios_are_usable(first)
+                && ratios_are_usable(second)
+        }
+    }
+}
+
+/// Finds the target terminal and wraps it in a split with the inserted tree.
+///
+/// Returns `Some(insert)` — the tree, unconsumed — when the target is not in
+/// this subtree, so the caller can go on searching its sibling.
+fn graft_at_node(
+    node: &mut PaneNode,
+    target: PaneId,
+    direction: SplitDirection,
+    insert: PaneNode,
+    insert_first: bool,
+) -> Option<PaneNode> {
+    match node {
+        PaneNode::Terminal { id } if *id == target => {
+            let target_node = std::mem::replace(node, PaneNode::Terminal { id: Uuid::nil() });
+            let (first, second) = if insert_first {
+                (insert, target_node)
+            } else {
+                (target_node, insert)
+            };
+            *node = PaneNode::Split {
+                direction,
+                ratio: 0.5,
+                first: Box::new(first),
+                second: Box::new(second),
+            };
+            None
+        }
+        PaneNode::Split { first, second, .. } => {
+            match graft_at_node(first, target, direction, insert, insert_first) {
+                None => None,
+                Some(insert) => graft_at_node(second, target, direction, insert, insert_first),
+            }
+        }
+        _ => Some(insert),
     }
 }
 
@@ -1587,5 +1707,196 @@ mod tests {
         assert!(mk(SplitDirection::Horizontal).structurally_eq(&mk(SplitDirection::Horizontal)));
         assert!(!mk(SplitDirection::Horizontal).structurally_eq(&mk(SplitDirection::Vertical)));
         assert!(!mk(SplitDirection::Horizontal).structurally_eq(&PaneNode::Terminal { id: a }));
+    }
+
+    /// Builds `V(x, y)` at the given ratio — a two-pane subtree to graft.
+    fn two_pane_subtree(ratio: f64) -> (PaneNode, PaneId, PaneId) {
+        let x = Uuid::new_v4();
+        let y = Uuid::new_v4();
+        let node = PaneNode::Split {
+            direction: SplitDirection::Vertical,
+            ratio,
+            first: Box::new(PaneNode::Terminal { id: x }),
+            second: Box::new(PaneNode::Terminal { id: y }),
+        };
+        (node, x, y)
+    }
+
+    #[test]
+    fn insert_subtree_grafts_and_preserves_inner_ratio() {
+        let a = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+        let b = model.split(a, SplitDirection::Horizontal).unwrap();
+        let (subtree, x, _y) = two_pane_subtree(0.3);
+        let expected = subtree.clone();
+
+        assert!(model
+            .insert_subtree(subtree, b, SplitDirection::Horizontal, false)
+            .is_ok());
+
+        assert_eq!(model.pane_count(), 4);
+        assert_eq!(
+            model.focused(),
+            x,
+            "focus lands on the subtree's first leaf"
+        );
+
+        // The subtree must appear verbatim as the second child of a new split.
+        fn find_graft(node: &PaneNode, needle: &PaneNode) -> bool {
+            match node {
+                PaneNode::Split {
+                    first,
+                    second,
+                    ratio,
+                    ..
+                } => {
+                    if second.structurally_eq(needle) {
+                        assert!((ratio - 0.5).abs() < f64::EPSILON, "new split is 0.5");
+                        return true;
+                    }
+                    find_graft(first, needle) || find_graft(second, needle)
+                }
+                _ => false,
+            }
+        }
+        assert!(
+            find_graft(model.root(), &expected),
+            "subtree grafted verbatim"
+        );
+    }
+
+    #[test]
+    fn insert_subtree_honours_subtree_first() {
+        let a = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+        let (subtree, x, _y) = two_pane_subtree(0.5);
+
+        assert!(model
+            .insert_subtree(subtree, a, SplitDirection::Vertical, true)
+            .is_ok());
+
+        match model.root() {
+            PaneNode::Split {
+                direction,
+                first,
+                second,
+                ..
+            } => {
+                assert_eq!(*direction, SplitDirection::Vertical);
+                assert_eq!(first.first_leaf(), x, "subtree is the first child");
+                assert!(matches!(second.as_ref(), PaneNode::Terminal { id } if *id == a));
+            }
+            _ => panic!("expected a split at the root"),
+        }
+    }
+
+    #[test]
+    fn insert_subtree_rejects_missing_target() {
+        let a = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+        let before = model.clone();
+        let (subtree, _x, _y) = two_pane_subtree(0.5);
+
+        let err = model
+            .insert_subtree(subtree, Uuid::new_v4(), SplitDirection::Horizontal, false)
+            .expect_err("missing target must be rejected");
+
+        assert_eq!(err.leaf_count(), 2, "the subtree comes back intact");
+        assert!(model.root().structurally_eq(before.root()));
+    }
+
+    #[test]
+    fn insert_subtree_rejects_overlapping_ids() {
+        let a = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+        let before = model.clone();
+
+        let overlapping = PaneNode::Split {
+            direction: SplitDirection::Vertical,
+            ratio: 0.5,
+            first: Box::new(PaneNode::Terminal { id: a }),
+            second: Box::new(PaneNode::Terminal { id: Uuid::new_v4() }),
+        };
+
+        let err = model
+            .insert_subtree(overlapping, a, SplitDirection::Horizontal, false)
+            .expect_err("a shared pane ID must be rejected");
+
+        assert_eq!(err.leaf_count(), 2);
+        assert!(model.root().structurally_eq(before.root()));
+    }
+
+    #[test]
+    fn insert_subtree_rejects_internal_duplicates() {
+        let a = Uuid::new_v4();
+        let dup = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+        let before = model.clone();
+
+        let doubled = PaneNode::Split {
+            direction: SplitDirection::Vertical,
+            ratio: 0.5,
+            first: Box::new(PaneNode::Terminal { id: dup }),
+            second: Box::new(PaneNode::Terminal { id: dup }),
+        };
+
+        assert!(model
+            .insert_subtree(doubled, a, SplitDirection::Horizontal, false)
+            .is_err());
+        assert!(model.root().structurally_eq(before.root()));
+    }
+
+    #[test]
+    fn insert_subtree_rejects_unusable_ratios() {
+        let a = Uuid::new_v4();
+        for bad in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            0.0,
+            1.0,
+            -0.5,
+            1.5,
+        ] {
+            let mut model = PanedModel::with_root(a);
+            let before = model.clone();
+            let (subtree, _x, _y) = two_pane_subtree(bad);
+
+            assert!(
+                model
+                    .insert_subtree(subtree, a, SplitDirection::Horizontal, false)
+                    .is_err(),
+                "ratio {bad} must be refused at the boundary"
+            );
+            assert!(model.root().structurally_eq(before.root()));
+        }
+    }
+
+    #[test]
+    fn insert_subtree_accepts_clamp_boundaries() {
+        let a = Uuid::new_v4();
+        for ok in [0.1, 0.5, 0.9] {
+            let mut model = PanedModel::with_root(a);
+            let (subtree, _x, _y) = two_pane_subtree(ok);
+            assert!(
+                model
+                    .insert_subtree(subtree, a, SplitDirection::Horizontal, false)
+                    .is_ok(),
+                "ratio {ok} is inside the clamp and must be accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn can_insert_subtree_agrees_with_insert_subtree() {
+        let a = Uuid::new_v4();
+        let model = PanedModel::with_root(a);
+
+        let (good, _x, _y) = two_pane_subtree(0.5);
+        assert!(model.can_insert_subtree(&good, a));
+        assert!(!model.can_insert_subtree(&good, Uuid::new_v4()));
+
+        let (bad, _x, _y) = two_pane_subtree(f64::NAN);
+        assert!(!model.can_insert_subtree(&bad, a));
     }
 }
