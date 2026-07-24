@@ -306,11 +306,16 @@ use crate::terminal_widget::TerminalWidget;
 
 /// Disconnects and clears the focused-title handler if it belongs to `owner`.
 ///
-/// The ownership test and the take are deliberately separate statements: the
-/// shared borrow taken to identify the owner must be released before
-/// [`RefCell::borrow_mut`] is asked for. Holding it across both — as an
-/// `if let Some(..) = *cell.borrow()` around the take does — aborts the
-/// process whenever the pane being detached is the focused one.
+/// Three statements, each ending before the next begins, because a `RefCell`
+/// guard may never outlive the expression that produced it here:
+///
+/// - the shared borrow that identifies the owner must be gone before
+///   [`RefCell::borrow_mut`] is asked for, or the cell is borrowed twice;
+/// - the guard from the take must be gone before `disconnect` runs, since a
+///   GObject call can re-enter a handler that reaches for this same cell.
+///
+/// An `if let` around either would keep its guard alive for the whole body,
+/// and a panic inside a glib callback aborts the process rather than unwinding.
 fn disconnect_title_signal_of(
     cell: &std::cell::RefCell<Option<(glib::Object, glib::SignalHandlerId)>>,
     owner: &glib::Object,
@@ -320,7 +325,8 @@ fn disconnect_title_signal_of(
         return;
     }
 
-    if let Some((obj, id)) = cell.borrow_mut().take() {
+    let taken = cell.borrow_mut().take();
+    if let Some((obj, id)) = taken {
         obj.disconnect(id);
     }
 }
@@ -671,8 +677,18 @@ impl SessionWidget {
         }
 
         // 9. Disconnect signal handlers and remove focus controller.
-        if let Some(terminal) = imp.terminals.borrow().get(&pane_id) {
-            if let Some(handler_ids) = imp.signal_ids.borrow_mut().remove(&pane_id) {
+        //
+        // The terminal and its handler IDs are lifted out of the registries
+        // first — cloning a `TerminalWidget` is a refcount bump, not a copy.
+        // Reaching through a live guard instead would hold `terminals` and
+        // `signal_ids` open across `disconnect` and `remove_controller`, and
+        // dropping an `EventControllerFocus` can move GTK focus straight into
+        // the enter handler, which borrows `model` mutably and reads
+        // `terminals`.
+        let terminal = imp.terminals.borrow().get(&pane_id).cloned();
+        if let Some(terminal) = terminal {
+            let handler_ids = imp.signal_ids.borrow_mut().remove(&pane_id);
+            if let Some(handler_ids) = handler_ids {
                 for handler_id in handler_ids {
                     terminal.disconnect(handler_id);
                 }
@@ -697,11 +713,9 @@ impl SessionWidget {
         target_wrapper.set_child(None::<&gtk4::Widget>);
 
         // 11. Focus the new target.
-        {
-            let terminals = imp.terminals.borrow();
-            if let Some(focused_terminal) = terminals.get(&new_focused) {
-                focused_terminal.grab_focus();
-            }
+        let focused_terminal = imp.terminals.borrow().get(&new_focused).cloned();
+        if let Some(focused_terminal) = focused_terminal {
+            focused_terminal.grab_focus();
         }
         self.update_focus_css();
         self.update_header_visibility();
@@ -725,43 +739,49 @@ impl SessionWidget {
         let target = imp.model.borrow().neighbor(focused, dir);
         if let Some(target_id) = target {
             imp.model.borrow_mut().set_focus(target_id);
-            let terminals = imp.terminals.borrow();
-            if let Some(terminal) = terminals.get(&target_id) {
+            let terminal = imp.terminals.borrow().get(&target_id).cloned();
+            if let Some(terminal) = terminal {
                 terminal.grab_focus();
             }
-            drop(terminals);
             self.update_focus_css();
             log::debug!("focus moved {dir:?} from {focused} to {target_id}");
         }
     }
 
     /// Moves focus to the next pane in tree order (wraps around).
+    ///
+    /// The lookup is a statement of its own: an `if let` on `model.borrow()`
+    /// keeps that shared guard alive for the whole body, where `set_focus`
+    /// asks the same cell for a mutable borrow.
     pub fn focus_next(&self) {
         let imp = self.imp();
         let focused = imp.model.borrow().focused();
-        if let Some(target_id) = imp.model.borrow().next_pane(focused) {
+        let target = imp.model.borrow().next_pane(focused);
+        if let Some(target_id) = target {
             imp.model.borrow_mut().set_focus(target_id);
-            let terminals = imp.terminals.borrow();
-            if let Some(terminal) = terminals.get(&target_id) {
+            let terminal = imp.terminals.borrow().get(&target_id).cloned();
+            if let Some(terminal) = terminal {
                 terminal.grab_focus();
             }
-            drop(terminals);
             self.update_focus_css();
             log::debug!("focus-next from {focused} to {target_id}");
         }
     }
 
     /// Moves focus to the previous pane in tree order (wraps around).
+    ///
+    /// Resolves the target before borrowing the model mutably, for the same
+    /// reason as [`Self::focus_next`].
     pub fn focus_prev(&self) {
         let imp = self.imp();
         let focused = imp.model.borrow().focused();
-        if let Some(target_id) = imp.model.borrow().prev_pane(focused) {
+        let target = imp.model.borrow().prev_pane(focused);
+        if let Some(target_id) = target {
             imp.model.borrow_mut().set_focus(target_id);
-            let terminals = imp.terminals.borrow();
-            if let Some(terminal) = terminals.get(&target_id) {
+            let terminal = imp.terminals.borrow().get(&target_id).cloned();
+            if let Some(terminal) = terminal {
                 terminal.grab_focus();
             }
-            drop(terminals);
             self.update_focus_css();
             log::debug!("focus-prev from {focused} to {target_id}");
         }
@@ -786,7 +806,11 @@ impl SessionWidget {
             Direction::Up | Direction::Down => gtk4::Orientation::Vertical,
         };
 
-        if let Some(wrapper) = imp.wrappers.borrow().get(&focused) {
+        // The wrapper handle is cloned out before the walk: `set_position`
+        // below re-lays out the pane, and holding `wrappers` open across it
+        // would deny the borrow to anything the resulting focus change runs.
+        let wrapper = imp.wrappers.borrow().get(&focused).cloned();
+        if let Some(wrapper) = wrapper {
             let mut widget: Option<gtk4::Widget> = wrapper.parent();
             while let Some(w) = widget {
                 if let Some(paned) = w.downcast_ref::<gtk4::Paned>() {
@@ -826,8 +850,8 @@ impl SessionWidget {
         }
 
         let focused = imp.model.borrow().focused();
-        let terminals = imp.terminals.borrow();
-        let direction = if let Some(terminal) = terminals.get(&focused) {
+        let terminal = imp.terminals.borrow().get(&focused).cloned();
+        let direction = if let Some(terminal) = terminal {
             if terminal.width() >= terminal.height() {
                 SplitDirection::Horizontal
             } else {
@@ -836,7 +860,6 @@ impl SessionWidget {
         } else {
             SplitDirection::Horizontal
         };
-        drop(terminals);
         self.split_focused(direction);
     }
 
@@ -1288,15 +1311,28 @@ impl SessionWidget {
         }
 
         // Take terminal and wrapper from the registries.
+        //
+        // A missing wrapper puts the terminal back rather than letting it fall
+        // out of scope: by then it is the only reference to a live shell, so
+        // dropping it would close the PTY with no `waitpid` and orphan the
+        // child. The caller still sees `None` and the session is unchanged.
         let terminal = imp.terminals.borrow_mut().remove(&pane_id)?;
-        let wrapper = imp.wrappers.borrow_mut().remove(&pane_id)?;
+        let removed_wrapper = imp.wrappers.borrow_mut().remove(&pane_id);
+        let Some(wrapper) = removed_wrapper else {
+            log::warn!("detach_pane: no wrapper for pane {pane_id}, leaving it attached");
+            imp.terminals.borrow_mut().insert(pane_id, terminal);
+            return None;
+        };
 
         // Disconnect focused-title handler if it points to the detaching terminal.
         let terminal_obj: glib::Object = terminal.clone().upcast();
         disconnect_title_signal_of(&imp.focused_title_signal, &terminal_obj);
 
-        // Disconnect all signal handlers from the terminal.
-        if let Some(handler_ids) = imp.signal_ids.borrow_mut().remove(&pane_id) {
+        // Disconnect all signal handlers from the terminal. The IDs are taken
+        // out in a statement of their own so `signal_ids` is not still
+        // borrowed when `disconnect` runs.
+        let handler_ids = imp.signal_ids.borrow_mut().remove(&pane_id);
+        if let Some(handler_ids) = handler_ids {
             for handler_id in handler_ids {
                 terminal.disconnect(handler_id);
             }
@@ -1382,7 +1418,8 @@ impl SessionWidget {
 
             // Update focus and headers for remaining panes.
             let new_focused = imp.model.borrow().focused();
-            if let Some(focused_terminal) = imp.terminals.borrow().get(&new_focused) {
+            let focused_terminal = imp.terminals.borrow().get(&new_focused).cloned();
+            if let Some(focused_terminal) = focused_terminal {
                 focused_terminal.grab_focus();
             }
             self.update_focus_css();
@@ -1533,7 +1570,10 @@ impl SessionWidget {
             "accept_pane_as_root expects a session with at most one initial pane"
         );
         // Disconnect focused-title handler before destroying old terminals.
-        if let Some((old_obj, old_id)) = imp.focused_title_signal.borrow_mut().take() {
+        // Taken in a statement of its own — an `if let` would still hold the
+        // cell when `disconnect` runs.
+        let old_title_signal = imp.focused_title_signal.borrow_mut().take();
+        if let Some((old_obj, old_id)) = old_title_signal {
             old_obj.disconnect(old_id);
         }
 
@@ -1645,17 +1685,23 @@ impl SessionWidget {
     /// Disconnects from the previously focused terminal's `title-changed`
     /// signal, connects to the new one, and immediately emits
     /// `focused-title-changed` with the current title.
+    ///
+    /// Nothing here may hold a registry borrow across a GObject call: this
+    /// runs from `EventControllerFocus::enter`, and a panic in that callback
+    /// aborts the process instead of unwinding.
     fn rewire_title_signal(&self, pane_id: PaneId) {
         let imp = self.imp();
 
         // Disconnect from previously focused terminal.
-        if let Some((old_obj, old_id)) = imp.focused_title_signal.borrow_mut().take() {
+        let old_title_signal = imp.focused_title_signal.borrow_mut().take();
+        if let Some((old_obj, old_id)) = old_title_signal {
             old_obj.disconnect(old_id);
         }
 
-        // Connect to newly focused terminal's title-changed.
-        let terminals = imp.terminals.borrow();
-        let Some(terminal) = terminals.get(&pane_id) else {
+        // Connect to newly focused terminal's title-changed. The handle is
+        // cloned out of the registry — a refcount bump — so `terminals` is
+        // free again before `connect_local` and the emission below.
+        let Some(terminal) = imp.terminals.borrow().get(&pane_id).cloned() else {
             return;
         };
 
@@ -1673,7 +1719,6 @@ impl SessionWidget {
 
         // Emit current title immediately.
         let title = terminal.current_title();
-        drop(terminals);
         self.emit_by_name::<()>("focused-title-changed", &[&title]);
     }
 
@@ -1712,14 +1757,31 @@ impl SessionWidget {
     ///
     /// The focused terminal gets a top margin equal to the header height
     /// so the header doesn't obscure the first row of content.
+    ///
+    /// Every registry is read into owned values up front and no borrow is
+    /// live once the first widget is touched. Revealing a header or changing
+    /// a margin re-lays out the pane and can move GTK focus, whose enter
+    /// handler borrows `model` mutably and reads `terminals` — a guard still
+    /// held here would abort the process from that callback.
     fn update_focus_css(&self) {
         let imp = self.imp();
-        let model = imp.model.borrow();
-        let focused_id = model.focused();
-        let wrappers = imp.wrappers.borrow();
-        let terminals = imp.terminals.borrow();
 
-        let multi_pane = model.pane_count() >= 2;
+        let (focused_id, multi_pane) = {
+            let model = imp.model.borrow();
+            (model.focused(), model.pane_count() >= 2)
+        };
+        let wrappers: Vec<(PaneId, gtk4::Overlay)> = imp
+            .wrappers
+            .borrow()
+            .iter()
+            .map(|(&id, wrapper)| (id, wrapper.clone()))
+            .collect();
+        let terminals: Vec<(PaneId, TerminalWidget)> = imp
+            .terminals
+            .borrow()
+            .iter()
+            .map(|(&id, terminal)| (id, terminal.clone()))
+            .collect();
 
         // Toggle window CSS class for header bar dimming.
         if let Some(root) = self.root() {
@@ -1734,17 +1796,17 @@ impl SessionWidget {
 
         if !multi_pane {
             // Single pane: hide all headers, remove margins.
-            for wrapper in wrappers.values() {
+            for (_, wrapper) in &wrappers {
                 Self::set_revealer_state(wrapper, false);
             }
-            for terminal in terminals.values() {
+            for (_, terminal) in &terminals {
                 terminal.set_margin_top(0);
             }
             return;
         }
 
-        for (&id, wrapper) in wrappers.iter() {
-            let is_focused = id == focused_id;
+        for (id, wrapper) in &wrappers {
+            let is_focused = *id == focused_id;
             if is_focused {
                 Self::set_revealer_state(wrapper, true);
                 Self::set_header_focused(wrapper, true);
@@ -1752,7 +1814,7 @@ impl SessionWidget {
                 Self::set_revealer_state(wrapper, false);
                 Self::set_header_focused(wrapper, false);
             }
-            if let Some(terminal) = terminals.get(&id) {
+            if let Some((_, terminal)) = terminals.iter().find(|(tid, _)| tid == id) {
                 // All panes reserve header space so focus switches never resize.
                 terminal.set_margin_top(HEADER_HEIGHT);
             }
@@ -1795,11 +1857,17 @@ impl SessionWidget {
     /// Iterates over every overlay wrapper and dismisses any visible
     /// [`gtk4::Revealer`] overlay, ensuring the floating header is only
     /// shown when there are multiple panes to drag between.
+    ///
+    /// The wrappers are collected first: a `for` loop keeps the guard from
+    /// its iterator expression alive for every iteration, and hiding a
+    /// revealer that holds focus hands control to the focus handlers, which
+    /// need the registries.
     fn update_header_visibility(&self) {
         let imp = self.imp();
         let count = imp.model.borrow().pane_count();
         if count < 2 {
-            for wrapper in imp.wrappers.borrow().values() {
+            let wrappers: Vec<gtk4::Overlay> = imp.wrappers.borrow().values().cloned().collect();
+            for wrapper in &wrappers {
                 let mut child = wrapper.first_child();
                 while let Some(c) = child {
                     if let Some(revealer) = c.downcast_ref::<gtk4::Revealer>() {
@@ -2022,7 +2090,8 @@ impl SessionWidget {
         });
 
         // 6. Focus the moved pane.
-        if let Some(terminal) = imp.terminals.borrow().get(&source_id) {
+        let terminal = imp.terminals.borrow().get(&source_id).cloned();
+        if let Some(terminal) = terminal {
             terminal.grab_focus();
         }
         self.update_focus_css();
