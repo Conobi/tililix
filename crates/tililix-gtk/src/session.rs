@@ -347,6 +347,17 @@ const RESIZE_STEP: f64 = 0.05;
 /// Pane header height in pixels (min-height + padding from CSS).
 const HEADER_HEIGHT: i32 = 34;
 
+/// Name tagging the session's focus-sync `EventControllerFocus` on a terminal.
+///
+/// A terminal carries two `EventControllerFocus`es: its own (added at
+/// construction, drives cursor/dim rendering and belongs to the terminal for
+/// life) and this one (added per session by `connect_focus_sync`, captures the
+/// session and must be stripped when the pane moves). Detach matches on this
+/// name so it strips only the session's controller and leaves the terminal's
+/// render one intact — otherwise a moved pane keeps keyboard focus but renders
+/// permanently unfocused.
+const SESSION_FOCUS_SYNC_NAME: &str = "tililix-session-focus-sync";
+
 /// Finds the window and session that own a given pane ID.
 ///
 /// Walks all windows in the GApplication, iterating each window's tab
@@ -1385,15 +1396,25 @@ impl SessionWidget {
                 terminal.disconnect(handler_id);
             }
         }
-        // Remove EventControllerFocus from the terminal.
-        // Must be stripped before reinsertion into another session,
-        // otherwise stale handlers would fire on the wrong session.
+        // Remove the session's focus-sync controller from the terminal.
+        //
+        // Only that one: it captures this session and would otherwise keep
+        // driving the old session's model after the pane moves. The terminal's
+        // own render-focus controller is left in place — it belongs to the
+        // terminal for life and drives cursor/dim rendering; stripping it left a
+        // moved pane holding keyboard focus yet drawn permanently unfocused. The
+        // two are told apart by [`SESSION_FOCUS_SYNC_NAME`].
+        //
         // DropTarget lives on the overlay (wrapper), which is destroyed below.
         let controllers = terminal.observe_controllers();
         let mut to_remove = Vec::new();
         for i in 0..controllers.n_items() {
             if let Some(ctrl) = controllers.item(i) {
-                if ctrl.downcast_ref::<gtk4::EventControllerFocus>().is_some() {
+                let is_session_focus = ctrl
+                    .downcast_ref::<gtk4::EventControllerFocus>()
+                    .and_then(|f| f.name())
+                    .is_some_and(|n| n == SESSION_FOCUS_SYNC_NAME);
+                if is_session_focus {
                     to_remove.push(
                         ctrl.downcast::<gtk4::EventController>()
                             .expect("downcast to EventController"),
@@ -1492,10 +1513,29 @@ impl SessionWidget {
             }
 
             // Update focus and headers for remaining panes.
+            //
+            // The focus grab is deferred to idle and preceded by clearing the
+            // toplevel focus. The surviving pane's wrapper was just lifted out
+            // of the now-dismantled GtkPaned: it is not yet re-mapped in its new
+            // parent (so a synchronous `grab_focus` is silently dropped), and
+            // tearing the paned down leaves the window's focus chain pointing at
+            // freed widgets — the `set_focus_child … not child` warning, after
+            // which the pane can no longer be focused at all. Idle runs once GTK
+            // has re-mapped the wrapper and settled the chain; clearing the
+            // toplevel focus first drops any stale path so the re-grab lands.
             let new_focused = imp.model.borrow().focused();
             let focused_terminal = imp.terminals.borrow().get(&new_focused).cloned();
             if let Some(focused_terminal) = focused_terminal {
-                focused_terminal.grab_focus();
+                let weak = focused_terminal.downgrade();
+                glib::idle_add_local_once(move || {
+                    let Some(terminal) = weak.upgrade() else {
+                        return;
+                    };
+                    if let Some(root) = terminal.root() {
+                        root.set_focus(None::<&gtk4::Widget>);
+                    }
+                    terminal.grab_focus();
+                });
             }
             self.update_focus_css();
             self.update_header_visibility();
@@ -1859,6 +1899,9 @@ impl SessionWidget {
     ///   the controller, not on the terminal).
     fn connect_focus_sync(&self, terminal: &TerminalWidget, pane_id: PaneId) {
         let focus_ctrl = gtk4::EventControllerFocus::new();
+        // Tagged so detach can strip this session-owned controller without
+        // also stripping the terminal's own render-focus controller.
+        focus_ctrl.set_name(Some(SESSION_FOCUS_SYNC_NAME));
         let weak = self.downgrade();
         focus_ctrl.connect_enter(move |_| {
             if let Some(session) = weak.upgrade() {
