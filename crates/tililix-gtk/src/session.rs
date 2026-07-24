@@ -1338,9 +1338,11 @@ impl SessionWidget {
     /// - `Some`, but the model refused to close the pane and so still
     ///   describes a layout that no longer exists. The terminal is handed over
     ///   regardless — it is out of both registries by then, and dropping it
-    ///   would close the PTY with no `waitpid` — but the widget tree keeps the
-    ///   shape the pane left behind, and the surviving panes are not refocused
-    ///   and their headers not refreshed.
+    ///   would close the PTY with no `waitpid` — and its emptied wrapper is
+    ///   taken out of the widget tree so nothing of the pane is left on
+    ///   screen. What is skipped is everything after that: the split that held
+    ///   the pane is not collapsed, and the surviving panes are neither
+    ///   refocused nor their headers refreshed.
     /// - `None`, nothing moved and the session unchanged. Either no terminal
     ///   is registered for `pane_id`, or one is but its wrapper is not: the
     ///   second case puts the terminal back in the registry before returning,
@@ -1418,6 +1420,33 @@ impl SessionWidget {
                 log::warn!(
                     "detach_pane: model.close({pane_id}) returned None — model/registry desync"
                 );
+                // The wrapper is empty and out of the registry by now, but
+                // still in the widget tree. Left there it is a grey rectangle
+                // no code can reach and no user can close, so take it out.
+                //
+                // Through the parent's setter when that parent is a GtkPaned,
+                // never `unparent`: GtkPaned keeps its own `start_child` and
+                // `end_child` pointers and nothing tells it a child left on
+                // its own, so the pointer would be left dangling.
+                //
+                // The split itself stays. GTK4 gives its whole allocation to a
+                // lone child and hides the handle, so nothing of the pane is
+                // left on screen, and collapsing it would drag the widget tree
+                // further from a model that already disagrees with it.
+                if let Some(parent) = wrapper.parent() {
+                    if let Some(parent_paned) = parent.downcast_ref::<gtk4::Paned>() {
+                        let is_start = parent_paned
+                            .start_child()
+                            .is_some_and(|c| c.eq(wrapper.upcast_ref::<gtk4::Widget>()));
+                        if is_start {
+                            parent_paned.set_start_child(None::<&gtk4::Widget>);
+                        } else {
+                            parent_paned.set_end_child(None::<&gtk4::Widget>);
+                        }
+                    } else {
+                        wrapper.unparent();
+                    }
+                }
                 return Some(terminal);
             }
 
