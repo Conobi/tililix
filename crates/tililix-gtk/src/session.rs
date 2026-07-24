@@ -1080,12 +1080,23 @@ impl SessionWidget {
                         if session.pane_count() <= 1 {
                             return;
                         }
-                        let Some(terminal) = session.detach_pane(pane_id) else {
-                            return;
-                        };
+                        // Resolved before the pane moves. From `detach_pane`
+                        // onwards this closure holds the only reference to the
+                        // terminal — it is out of both registries and out of
+                        // the widget tree — so dropping it closes the PTY with
+                        // no `waitpid` and leaves the shell reparented to init.
+                        // Failing here instead costs nothing: the pane has not
+                        // moved yet.
                         let Some(app) = gio::Application::default()
                             .and_then(|a| a.downcast::<crate::application::Application>().ok())
                         else {
+                            log::error!(
+                                "detach-to-new-window: no application instance, \
+                                 leaving pane {pane_id} where it is"
+                            );
+                            return;
+                        };
+                        let Some(terminal) = session.detach_pane(pane_id) else {
                             return;
                         };
                         // Build the destination pane-less: `Window::new` would
@@ -1096,9 +1107,21 @@ impl SessionWidget {
                         let new_window = crate::window::Window::new_empty(&app);
                         let page = new_window.create_empty_session();
                         let child = page.child();
-                        if let Some(target_session) = child.downcast_ref::<SessionWidget>() {
-                            target_session.accept_pane_as_root(pane_id, terminal);
-                        }
+                        let Some(target_session) = child.downcast_ref::<SessionWidget>() else {
+                            // Unreachable while `create_empty_session` appends a
+                            // session widget, but the terminal in hand is a live
+                            // shell: put it back rather than drop it, discard the
+                            // half-built window, and never show it.
+                            log::error!(
+                                "detach-to-new-window: new page holds no session widget, \
+                                 returning pane {pane_id} to its source"
+                            );
+                            let home = session.imp().model.borrow().focused();
+                            session.accept_pane(pane_id, terminal, home, DragQuadrant::Right);
+                            new_window.close();
+                            return;
+                        };
+                        target_session.accept_pane_as_root(pane_id, terminal);
                         // `create_empty_session` leaves the tab title unbound —
                         // there was no pane to read one from. Bind it now that
                         // the moved pane is in place, and only then show the
