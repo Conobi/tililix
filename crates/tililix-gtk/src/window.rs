@@ -438,11 +438,17 @@ impl Window {
     ///
     /// Disconnects from the previously active session, connects to the newly
     /// selected one, and immediately sets the current title on the tab page.
+    ///
+    /// The old handler is taken out in a statement of its own. An `if let`
+    /// would keep the `RefMut` alive across `disconnect`, and this now sits on
+    /// the pane-transfer path, where that GObject call runs deep inside a
+    /// chain of glib callbacks that abort instead of unwinding on panic.
     pub(crate) fn wire_active_session_title(&self) {
         let imp = self.imp();
 
         // Disconnect old handler.
-        if let Some((old_obj, old_id)) = imp.title_signal.borrow_mut().take() {
+        let old_title_signal = imp.title_signal.borrow_mut().take();
+        if let Some((old_obj, old_id)) = old_title_signal {
             old_obj.disconnect(old_id);
         }
 
@@ -489,7 +495,8 @@ impl Window {
         } else {
             page.set_title(&title);
         }
-        if let Some(ref tw) = *imp.title_widget.borrow() {
+        let title_widget = imp.title_widget.borrow().clone();
+        if let Some(tw) = title_widget {
             tw.set_subtitle(&title);
         }
     }
@@ -549,7 +556,8 @@ impl Window {
         // that fills with tabs the moment the bar reveals.
         tab_bar.set_hexpand(revealed);
 
-        if let Some(ref tw) = *imp.title_widget.borrow() {
+        let title_widget = imp.title_widget.borrow().clone();
+        if let Some(tw) = title_widget {
             tw.set_visible(!revealed);
         }
     }
@@ -558,6 +566,9 @@ impl Window {
     ///
     /// When the active session has a maximized pane, splitting is blocked,
     /// so both split buttons are disabled to communicate that visually.
+    ///
+    /// Each button handle is cloned out of its cell before `set_sensitive`
+    /// runs, so no borrow is live during a GTK call.
     pub(crate) fn update_split_sensitivity(&self) {
         let imp = self.imp();
 
@@ -571,10 +582,12 @@ impl Window {
             })
             .is_none_or(|session| !session.is_maximized());
 
-        if let Some(ref btn) = *imp.split_h_btn.borrow() {
+        let split_h_btn = imp.split_h_btn.borrow().clone();
+        if let Some(btn) = split_h_btn {
             btn.set_sensitive(sensitive);
         }
-        if let Some(ref btn) = *imp.split_v_btn.borrow() {
+        let split_v_btn = imp.split_v_btn.borrow().clone();
+        if let Some(btn) = split_v_btn {
             btn.set_sensitive(sensitive);
         }
     }
