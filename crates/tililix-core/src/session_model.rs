@@ -232,6 +232,9 @@ impl PanedModel {
     /// externally-owned pane ID. Used for cross-session pane transfer.
     /// The GTK layer decomposes DragQuadrant into direction + pane_first
     /// before calling.
+    ///
+    /// A thin wrapper over [`Self::insert_subtree`] with a single-terminal
+    /// tree: the two agree on every observable, focus included.
     pub fn insert_pane(
         &mut self,
         pane_id: PaneId,
@@ -239,15 +242,13 @@ impl PanedModel {
         direction: SplitDirection,
         pane_first: bool,
     ) -> bool {
-        if self.find(target).is_none() {
-            return false;
-        }
-        if self.find(pane_id).is_some() {
-            return false;
-        }
-        insert_at_node(&mut self.root, target, direction, pane_id, pane_first);
-        self.focused = pane_id;
-        true
+        self.insert_subtree(
+            PaneNode::Terminal { id: pane_id },
+            target,
+            direction,
+            pane_first,
+        )
+        .is_ok()
     }
 
     /// Returns whether [`Self::insert_subtree`] would accept this graft.
@@ -1898,5 +1899,32 @@ mod tests {
 
         let (bad, _x, _y) = two_pane_subtree(f64::NAN);
         assert!(!model.can_insert_subtree(&bad, a));
+    }
+
+    /// `insert_pane` must be indistinguishable from `insert_subtree` with a
+    /// single-terminal tree, for every quadrant and both orderings.
+    #[test]
+    fn insert_pane_agrees_with_insert_subtree() {
+        for direction in [SplitDirection::Horizontal, SplitDirection::Vertical] {
+            for first in [true, false] {
+                let a = Uuid::new_v4();
+                let newcomer = Uuid::new_v4();
+
+                let mut via_pane = PanedModel::with_root(a);
+                let ok = via_pane.insert_pane(newcomer, a, direction, first);
+                assert!(ok);
+
+                let mut via_subtree = PanedModel::with_root(a);
+                via_subtree
+                    .insert_subtree(PaneNode::Terminal { id: newcomer }, a, direction, first)
+                    .expect("subtree insert should succeed");
+
+                assert!(
+                    via_pane.root().structurally_eq(via_subtree.root()),
+                    "trees must match for {direction:?}, first={first}"
+                );
+                assert_eq!(via_pane.focused(), via_subtree.focused());
+            }
+        }
     }
 }
