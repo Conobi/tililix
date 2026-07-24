@@ -406,8 +406,11 @@ impl SessionWidget {
     /// The model still carries a placeholder root ID, which
     /// [`Self::accept_pane_as_root`] discards. Used when a pane is about to be
     /// moved in, so no shell is spawned only to be killed.
-    // Unused until the tab-strip drop handler calls it; drop this allow then.
-    #[allow(dead_code)]
+    ///
+    /// Reached through [`Window::create_empty_session`], which the
+    /// detach-to-new-window path uses to build the destination tab.
+    ///
+    /// [`Window::create_empty_session`]: crate::window::Window::create_empty_session
     pub(crate) fn new_empty() -> Self {
         SKIP_INITIAL_PANE.set(true);
         let session: Self = Object::builder().build();
@@ -1560,6 +1563,15 @@ impl SessionWidget {
     /// default pane it holds is destroyed and replaced by the transferred one.
     /// A session built by [`Self::new_empty`] holds none, so nothing is torn
     /// down before the transferred pane is installed.
+    ///
+    /// The model becomes a fresh single-pane tree rooted at `pane_id`, the
+    /// terminal is re-registered with this session's signals and a new wrapper,
+    /// and its current title is re-emitted onto that wrapper's header.
+    ///
+    /// The session's own `focused-title-changed` source is rewired to the
+    /// moved pane here rather than left to the next focus change: the
+    /// destination may be a background window whose terminal never takes
+    /// focus, which would strand the tab on its `Session {n}` fallback.
     pub(crate) fn accept_pane_as_root(&self, pane_id: PaneId, terminal: TerminalWidget) {
         let imp = self.imp();
 
