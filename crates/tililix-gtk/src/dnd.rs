@@ -3,7 +3,7 @@
 //! Provides drop zone overlay drawing for the SessionWidget's pane wrappers,
 //! and the transport for dragging a whole session between windows.
 
-use tililix_core::DragQuadrant;
+use tililix_core::{DragQuadrant, PaneDropOutcome, PaneId};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -181,12 +181,76 @@ pub(crate) fn setup_session_drop_target(tab_bar: &adw::TabBar) {
     tab_bar.add_controller(drop_target);
 }
 
+/// Why an in-flight pane drag cannot be resolved against a tab bar at all.
+///
+/// Distinct from [`PaneDropOutcome::Inert`], which knows exactly which pane is
+/// being dragged and decides it has nowhere useful to go. These three mean the
+/// drag could not be traced to a pane in the first place.
+enum PaneDropRefusal {
+    /// No pane drag is in flight — the thread-local is empty.
+    NoDrag,
+    /// The tab bar is not inside a Tililix window.
+    NoWindow,
+    /// The dragged pane belongs to no session of any window.
+    UnknownSource(PaneId),
+}
+
+/// What dropping the in-flight pane on a tab bar would do, and on what.
+struct PaneDropPlan {
+    /// The pane being dragged.
+    source_id: PaneId,
+    /// The window whose tab bar is under the cursor.
+    drop_window: crate::window::Window,
+    /// The window the pane currently lives in.
+    src_window: crate::window::Window,
+    /// The session the pane currently lives in.
+    src_session: crate::session::SessionWidget,
+    /// What the drop should do.
+    outcome: PaneDropOutcome,
+}
+
+/// Resolves the in-flight pane drag against the tab bar under the cursor.
+///
+/// Both the motion handler and the drop handler ask this question, and they
+/// must get the same answer: the cursor may not promise a move that the
+/// release then declines to make. One function, so the two cannot drift.
+///
+/// Deliberately silent — motion fires at pointer-event rate, so logging here
+/// would flood. The drop handler names the refusal it got instead.
+fn resolve_pane_drop(bar: &adw::TabBar) -> Result<PaneDropPlan, PaneDropRefusal> {
+    let source_id = crate::session::dragging_pane_global().ok_or(PaneDropRefusal::NoDrag)?;
+    let drop_window = bar
+        .ancestor(crate::window::Window::static_type())
+        .and_then(|w| w.downcast::<crate::window::Window>().ok())
+        .ok_or(PaneDropRefusal::NoWindow)?;
+    let (src_window, src_session) = crate::session::find_pane_source(source_id)
+        .ok_or(PaneDropRefusal::UnknownSource(source_id))?;
+
+    let outcome = PaneDropOutcome::resolve(src_window == drop_window, src_session.pane_count());
+
+    Ok(PaneDropPlan {
+        source_id,
+        drop_window,
+        src_window,
+        src_session,
+        outcome,
+    })
+}
+
 /// Teaches a tab bar to accept a pane dragged out of a session.
 ///
 /// The pane becomes a session of its own, appended to this window's tab strip.
 /// `AdwTabBox` exposes no public mapping from an x coordinate to an insertion
 /// index, so the position is always the end — matching `create_session` and
 /// the session drop above.
+///
+/// A drop that would achieve nothing is refused while the pointer is still
+/// moving, not after the button comes up, so the cursor shows "no drop" instead
+/// of inviting a gesture that does nothing. Refusing at motion means the
+/// release finds no target and the drag is cancelled — the source's
+/// `drag-cancel` handler then sees `NoTarget`, whose tear-off-to-new-window
+/// path is itself guarded by `pane_count() <= 1`, exactly the case refused
+/// here.
 ///
 /// Must be added to the bar *after* [`setup_session_drop_target`]. GTK runs
 /// controllers last-added-first and stops at the first one that claims the
@@ -195,31 +259,52 @@ pub(crate) fn setup_pane_drop_target(tab_bar: &adw::TabBar) {
     let formats = gdk4::ContentFormats::new(&[crate::session::PANE_DND_MIME]);
     let drop_target = gtk4::DropTargetAsync::new(Some(formats), gdk4::DragAction::MOVE);
 
-    drop_target.connect_drag_motion(|_target, _drop, _x, _y| gdk4::DragAction::MOVE);
+    let bar_weak = tab_bar.downgrade();
+    drop_target.connect_drag_motion(move |_target, _drop, _x, _y| {
+        let accepted = bar_weak
+            .upgrade()
+            .and_then(|bar| resolve_pane_drop(&bar).ok())
+            .is_some_and(|plan| plan.outcome == PaneDropOutcome::NewSession);
+        if accepted {
+            gdk4::DragAction::MOVE
+        } else {
+            gdk4::DragAction::empty()
+        }
+    });
 
     let bar_weak = tab_bar.downgrade();
     drop_target.connect_drop(move |_target, drop, _x, _y| {
-        let Some(source_id) = crate::session::dragging_pane_global() else {
-            log::warn!("tab bar drop: no dragging pane in thread-local");
+        let Some(bar) = bar_weak.upgrade() else {
             return false;
         };
-        let Some(drop_window) = bar_weak
-            .upgrade()
-            .and_then(|bar| bar.ancestor(crate::window::Window::static_type()))
-            .and_then(|w| w.downcast::<crate::window::Window>().ok())
-        else {
-            return false;
+        let plan = match resolve_pane_drop(&bar) {
+            Ok(plan) => plan,
+            Err(PaneDropRefusal::NoDrag) => {
+                log::warn!("tab bar drop: no dragging pane in thread-local");
+                return false;
+            }
+            Err(PaneDropRefusal::NoWindow) => return false,
+            Err(PaneDropRefusal::UnknownSource(source_id)) => {
+                log::warn!("tab bar drop: source pane {source_id} not found in any session");
+                return false;
+            }
         };
-        let Some((src_window, src_session)) = crate::session::find_pane_source(source_id) else {
-            log::warn!("tab bar drop: source pane {source_id} not found in any session");
-            return false;
-        };
+        let PaneDropPlan {
+            source_id,
+            drop_window,
+            src_window,
+            src_session,
+            outcome,
+        } = plan;
 
-        let outcome = tililix_core::PaneDropOutcome::resolve(
-            src_window == drop_window,
-            src_session.pane_count(),
-        );
-        if outcome == tililix_core::PaneDropOutcome::Inert {
+        if outcome == PaneDropOutcome::Inert {
+            // Kept, but no longer expected to run: the motion handler refuses
+            // this same outcome, so a release over the bar finds no target and
+            // never reaches here. It stays because the refusal depends on GDK
+            // actually withholding the drop from a target that reported no
+            // action — cheap insurance against that assumption, and against a
+            // future caller wiring the drop without the motion guard.
+            //
             // Two very different situations share this outcome, and only one
             // of them is ordinary. Say which, or the day the registry and the
             // model disagree the log will claim everything was fine.
