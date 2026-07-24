@@ -11,9 +11,10 @@ use crate::PtyError;
 
 /// Owns the master side of a PTY pair and the child process ID.
 ///
-/// When dropped, the master fd is closed automatically via [`OwnedFd`].
-/// The child process is **not** killed on drop — the caller is responsible
-/// for managing the child's lifecycle.
+/// When dropped, the child is hung up and reaped (see the [`Drop`] impl),
+/// then the master fd is closed via [`OwnedFd`] — so dropping a `PtyProcess`
+/// tears the shell down cleanly instead of leaking it as an orphan reparented
+/// to init or a zombie nothing ever waits on.
 pub struct PtyProcess {
     /// Master file descriptor (owning).
     master_fd: OwnedFd,
@@ -83,6 +84,46 @@ impl PtyProcess {
             return Err(PtyError::Ioctl(std::io::Error::last_os_error()));
         }
         Ok(())
+    }
+}
+
+impl Drop for PtyProcess {
+    /// Hangs up and reaps the child so a dropped `PtyProcess` never leaks the
+    /// shell — neither as an orphan reparented to init nor as a zombie no one
+    /// waits on.
+    ///
+    /// `SIGHUP` is the terminal-hangup signal a shell exits on, carrying its
+    /// foreground job down with it. The reap is *bounded*: the child is given a
+    /// brief window (~100 ms) to exit on its own, after which it is forced with
+    /// `SIGKILL` and reaped by a blocking wait. That bound matters because drop
+    /// runs on the GTK main thread during widget disposal — a child that
+    /// ignores `SIGHUP` (`trap '' HUP`) must not be able to hang the UI.
+    ///
+    /// `master_fd` is still open throughout (fields drop *after* this method),
+    /// and closes immediately afterwards.
+    fn drop(&mut self) {
+        // SAFETY: `child_pid` is the pid this process forked in `spawn_shell`;
+        // every call below takes a valid pid. A `waitpid` result other than 0
+        // means the child was reaped here or is already gone (e.g. `ECHILD`),
+        // so there is nothing left to wait on.
+        unsafe {
+            libc::kill(self.child_pid, libc::SIGHUP);
+
+            let mut status: libc::c_int = 0;
+            let mut reaped = false;
+            for _ in 0..50 {
+                if libc::waitpid(self.child_pid, &mut status, libc::WNOHANG) != 0 {
+                    reaped = true;
+                    break;
+                }
+                libc::usleep(2_000); // still running — wait ~2 ms and retry
+            }
+
+            if !reaped {
+                libc::kill(self.child_pid, libc::SIGKILL);
+                libc::waitpid(self.child_pid, &mut status, 0);
+            }
+        }
     }
 }
 
@@ -294,4 +335,43 @@ pub fn spawn_command(
     argv_ptrs.push(std::ptr::null());
 
     forkpty_exec(&c_program, &argv_ptrs, cols, rows, x_pixels, y_pixels)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Returns whether `pid` still names a live (or unreaped) process.
+    ///
+    /// `kill(pid, 0)` performs no signal delivery — it only probes existence.
+    /// `ESRCH` means the pid is gone: exited *and* reaped.
+    fn pid_exists(pid: libc::pid_t) -> bool {
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    /// Dropping a [`PtyProcess`] hangs up and reaps its child, so a shell whose
+    /// terminal is torn down is neither orphaned nor left a zombie.
+    ///
+    /// A long `sleep` stands in for a shell that would otherwise outlive the
+    /// handle; without the `Drop` reap it would linger well past the test.
+    #[test]
+    fn drop_hangs_up_and_reaps_the_child() {
+        let process = spawn_command("/bin/sleep", &["60"], 80, 24, 0, 0)
+            .expect("spawn /bin/sleep should succeed");
+        let pid = process.child_pid();
+
+        assert!(pid_exists(pid), "child should be alive before drop");
+
+        drop(process);
+
+        assert!(
+            !pid_exists(pid),
+            "child pid should be gone (reaped) immediately after drop"
+        );
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH),
+            "the probe should fail with ESRCH — the child is gone, not merely unwaited-for"
+        );
+    }
 }
