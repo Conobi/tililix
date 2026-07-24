@@ -270,7 +270,7 @@ use tililix_core::{Direction, DragQuadrant, PaneId, SplitDirection};
 ///
 /// Prevents the terminal from auto-accepting the drop as text input,
 /// which happens with `text/plain` (glib::Type::STRING) payloads.
-const PANE_DND_MIME: &str = "application/x-tililix-pane-id";
+pub(crate) const PANE_DND_MIME: &str = "application/x-tililix-pane-id";
 
 thread_local! {
     /// Pane ID currently being dragged, if any.
@@ -288,6 +288,18 @@ thread_local! {
     /// session built to receive a transferred pane does not spawn a shell only
     /// to kill it. Mirrors `window::SKIP_INITIAL_SESSION`.
     static SKIP_INITIAL_PANE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Returns the pane ID currently being dragged, if any.
+///
+/// The thread-local itself stays private: all drag-and-drop runs on the main
+/// GTK thread, and exposing a reader rather than the cell keeps the write side
+/// confined to the drag source that owns the lifecycle.
+// Unused until the tab-strip drop handler in `dnd.rs` calls it; drop this
+// allow then.
+#[allow(dead_code)]
+pub(crate) fn dragging_pane_global() -> Option<PaneId> {
+    DRAGGING_PANE_GLOBAL.get()
 }
 
 use crate::terminal_widget::TerminalWidget;
@@ -2061,21 +2073,22 @@ mod tests {
         );
     }
 
-    /// The global thread-local that carries the dragged pane ID must follow
-    /// the set → get → clear lifecycle exactly.
+    /// The accessor must report exactly what the thread-local holds across a
+    /// whole set → get → clear drag, so a drop handler in another module reads
+    /// the same source pane the drag source set.
     #[test]
-    fn dragging_pane_global_lifecycle() {
+    fn dragging_pane_accessor_matches_thread_local() {
         let id = uuid::Uuid::new_v4();
 
         DRAGGING_PANE_GLOBAL.set(None);
-        assert_eq!(DRAGGING_PANE_GLOBAL.get(), None);
+        assert_eq!(dragging_pane_global(), None);
 
         DRAGGING_PANE_GLOBAL.set(Some(id));
-        assert_eq!(DRAGGING_PANE_GLOBAL.get(), Some(id));
+        assert_eq!(dragging_pane_global(), Some(id));
 
         // Simulates drag-end clearing the global.
         DRAGGING_PANE_GLOBAL.set(None);
-        assert_eq!(DRAGGING_PANE_GLOBAL.get(), None);
+        assert_eq!(dragging_pane_global(), None);
     }
 
     /// Two consecutive drags must not leak state between them.
