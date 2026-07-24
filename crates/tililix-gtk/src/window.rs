@@ -270,7 +270,17 @@ mod imp {
                 }
             });
 
-            // --- Signal: create-window (tab tear-off to new window) ---
+            // --- Signal: create-window (tab tear-off, and husk re-homing) ---
+            //
+            // libadwaita calls this for a genuine tear-off *and* for a page
+            // whose drop we consumed ourselves — it has no way to know the
+            // session was emptied into a pane elsewhere, and re-homes the husk
+            // regardless. Refusing is not an option: the page must be attached
+            // somewhere or `transfer_count` never returns to zero, wedging
+            // `close_if_empty` process-wide, and a NULL return is a critical.
+            //
+            // So decide from what arrives rather than from a flag, which would
+            // have to survive an event ordering we do not control.
             tab_view.connect_create_window(move |_tab_view| {
                 let app = gio::Application::default()
                     .and_then(|a| a.downcast::<crate::application::Application>().ok());
@@ -279,7 +289,24 @@ mod imp {
                     None => return None,
                 };
                 let new_window = super::Window::new_empty(&app);
-                new_window.present();
+
+                let w = new_window.downgrade();
+                glib::idle_add_local_once(move || {
+                    let Some(window) = w.upgrade() else {
+                        return;
+                    };
+                    if window.has_live_session() {
+                        window.present();
+                        return;
+                    }
+                    // destroy(), not close(): gtk_window_close() returns early
+                    // for an unrealized window, so an unpresented husk would
+                    // survive on the application's window list and keep the
+                    // process alive.
+                    log::info!("discarding the husk window of an emptied session");
+                    window.destroy();
+                });
+
                 Some(new_window.tab_view().clone())
             });
 
@@ -604,6 +631,21 @@ impl Window {
                 window.close();
             }
         });
+    }
+
+    /// Returns true if any page holds a session with at least one live pane.
+    ///
+    /// Reads each session's terminal registry, not `pane_count()`: the model
+    /// always has a root node, so `pane_count()` reports 1 even for a session
+    /// whose last pane has been detached.
+    pub(crate) fn has_live_session(&self) -> bool {
+        let view = &self.imp().tab_view;
+        (0..view.n_pages()).any(|i| {
+            view.nth_page(i)
+                .child()
+                .downcast_ref::<crate::session::SessionWidget>()
+                .is_some_and(|s| s.has_live_panes())
+        })
     }
 
     /// Shows the window title only while the tab bar is hidden.
