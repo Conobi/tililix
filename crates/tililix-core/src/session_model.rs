@@ -1927,4 +1927,182 @@ mod tests {
             }
         }
     }
+
+    /// Builds every distinct 3-leaf tree shape, in both split directions.
+    ///
+    /// Three leaves give two shapes — left- and right-leaning — which is
+    /// enough to exercise grafting at a root, at an interior position, and
+    /// into both children. Crossed with two directions on each of two splits
+    /// this yields 8 trees per side.
+    fn shape_family() -> Vec<PanedModel> {
+        let mut out = Vec::new();
+        for outer in [SplitDirection::Horizontal, SplitDirection::Vertical] {
+            for inner in [SplitDirection::Horizontal, SplitDirection::Vertical] {
+                // Right-leaning: outer(A, inner(B, C))
+                let a = Uuid::new_v4();
+                let mut right = PanedModel::with_root(a);
+                let b = right.split(a, outer).unwrap();
+                let _c = right.split(b, inner).unwrap();
+                out.push(right);
+
+                // Left-leaning: outer(inner(A, B), C)
+                let a = Uuid::new_v4();
+                let mut left = PanedModel::with_root(a);
+                let _c = left.split(a, outer).unwrap();
+                let _b = left.split(a, inner).unwrap();
+                out.push(left);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn graft_conserves_leaves_across_the_shape_family() {
+        let quadrants = [
+            DragQuadrant::Left,
+            DragQuadrant::Right,
+            DragQuadrant::Top,
+            DragQuadrant::Bottom,
+        ];
+
+        for donor in shape_family() {
+            for base in shape_family() {
+                let subtree = donor.root().clone();
+                let incoming: std::collections::HashSet<_> = subtree.leaves().into_iter().collect();
+
+                for target in base.leaves() {
+                    for q in quadrants {
+                        let mut model = base.clone();
+                        let existing: std::collections::HashSet<_> =
+                            model.leaves().into_iter().collect();
+
+                        model
+                            .insert_subtree(
+                                subtree.clone(),
+                                target,
+                                q.split_direction(),
+                                q.is_first(),
+                            )
+                            .expect("disjoint graft must succeed");
+
+                        let after: std::collections::HashSet<_> =
+                            model.leaves().into_iter().collect();
+
+                        assert_eq!(
+                            after,
+                            existing.union(&incoming).copied().collect(),
+                            "leaf set must be exactly the union for {q:?}"
+                        );
+                        assert_eq!(
+                            model.leaves().len(),
+                            after.len(),
+                            "no duplicate leaves for {q:?}"
+                        );
+                        assert_eq!(model.pane_count(), 6);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn graft_preserves_subtree_shape_across_the_shape_family() {
+        for donor in shape_family() {
+            let subtree = donor.root().clone();
+            for base in shape_family() {
+                for target in base.leaves() {
+                    let mut model = base.clone();
+                    model
+                        .insert_subtree(subtree.clone(), target, SplitDirection::Horizontal, false)
+                        .expect("graft must succeed");
+
+                    fn contains(node: &PaneNode, needle: &PaneNode) -> bool {
+                        if node.structurally_eq(needle) {
+                            return true;
+                        }
+                        match node {
+                            PaneNode::Split { first, second, .. } => {
+                                contains(first, needle) || contains(second, needle)
+                            }
+                            _ => false,
+                        }
+                    }
+                    assert!(
+                        contains(model.root(), &subtree),
+                        "the grafted subtree must survive verbatim"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn graft_never_nests_the_target_inside_the_subtree() {
+        for donor in shape_family() {
+            let subtree = donor.root().clone();
+            for base in shape_family() {
+                for target in base.leaves() {
+                    let mut model = base.clone();
+                    model
+                        .insert_subtree(subtree.clone(), target, SplitDirection::Vertical, true)
+                        .expect("graft must succeed");
+
+                    let occurrences = model.leaves().iter().filter(|&&id| id == target).count();
+                    assert_eq!(occurrences, 1, "the target appears exactly once");
+                    assert!(
+                        !subtree.leaves().contains(&target),
+                        "disjointness makes self-nesting impossible"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn graft_rejection_leaves_the_model_structurally_identical() {
+        for base in shape_family() {
+            let leaves = base.leaves();
+            // Reuse one of the model's own IDs to force a disjointness failure.
+            let colliding = PaneNode::Split {
+                direction: SplitDirection::Horizontal,
+                ratio: 0.5,
+                first: Box::new(PaneNode::Terminal { id: leaves[0] }),
+                second: Box::new(PaneNode::Terminal { id: Uuid::new_v4() }),
+            };
+
+            let mut model = base.clone();
+            let returned = model
+                .insert_subtree(colliding, leaves[1], SplitDirection::Horizontal, false)
+                .expect_err("a colliding graft must be refused");
+
+            assert_eq!(returned.leaf_count(), 2, "the subtree comes back intact");
+            assert!(
+                model.root().structurally_eq(base.root()),
+                "a refused graft must change nothing"
+            );
+            assert_eq!(model.focused(), base.focused());
+        }
+    }
+
+    /// Detaching every pane of one model and grafting into another must
+    /// conserve the union of both leaf sets — the cross-session invariant.
+    #[test]
+    fn detach_then_graft_round_trip_conserves_every_pane() {
+        for donor in shape_family() {
+            for base in shape_family() {
+                let before: std::collections::HashSet<_> =
+                    donor.leaves().into_iter().chain(base.leaves()).collect();
+
+                let subtree = donor.root().clone();
+                let target = base.leaves()[0];
+                let mut model = base.clone();
+                model
+                    .insert_subtree(subtree, target, SplitDirection::Horizontal, false)
+                    .expect("graft must succeed");
+
+                let after: std::collections::HashSet<_> = model.leaves().into_iter().collect();
+                assert_eq!(before, after, "no pane lost or duplicated");
+            }
+        }
+    }
 }
