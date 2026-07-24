@@ -1142,8 +1142,7 @@ impl SessionWidget {
                                 "detach-to-new-window: new page holds no session widget, \
                                  returning pane {pane_id} to its source"
                             );
-                            let home = session.imp().model.borrow().focused();
-                            session.accept_pane(pane_id, terminal, home, DragQuadrant::Right);
+                            session.reclaim_pane(pane_id, terminal);
                             new_window.close();
                             return;
                         };
@@ -1253,8 +1252,25 @@ impl SessionWidget {
                 if let Some((src_window, src_session)) = find_pane_source(source_id) {
                     if let Some(terminal) = src_session.detach_pane(source_id) {
                         log::info!("cross-session drop: {source_id} → {pane_id} ({quadrant:?})");
-                        session.accept_pane(source_id, terminal, pane_id, quadrant);
-                        cleanup_after_detach(&src_session, &src_window);
+                        match session.accept_pane(source_id, terminal, pane_id, quadrant) {
+                            Ok(()) => cleanup_after_detach(&src_session, &src_window),
+                            Err(terminal) => {
+                                // The destination refused the pane, and
+                                // `detach_pane` has already taken it out of
+                                // the source's registries: this is the only
+                                // reference left to a live shell. Put it back
+                                // where it came from — the source page is
+                                // still alive, because `cleanup_after_detach`
+                                // only runs on the accepting branch. The
+                                // source lost no pane, so closing its tab
+                                // here would destroy the one it is holding.
+                                log::warn!(
+                                    "cross-session drop refused, returning pane \
+                                     {source_id} to its source session"
+                                );
+                                src_session.reclaim_pane(source_id, terminal);
+                            }
+                        }
                     }
                 } else {
                     log::warn!("drop: source pane {source_id} not found in any session");
@@ -1437,31 +1453,48 @@ impl SessionWidget {
     ///
     /// Creates a fresh wrapper via `create_pane_wrapper` to connect all
     /// DnD controllers, header, and signals to this session.
+    ///
+    /// Ownership of `terminal` passes to this session only on `Ok`; every
+    /// refusal hands it back in `Err`. Callers arrive here holding the last
+    /// reference to a live shell — `detach_pane` has already emptied the
+    /// source session's registries — so a rejection that let the widget fall
+    /// out of scope would close the PTY with no `waitpid` and leave the child
+    /// reparented to init. Whoever receives an `Err` owes the terminal a home
+    /// before returning.
+    ///
+    /// Every refusal happens before the first mutation, so a rejected
+    /// transfer leaves this session's model, registries and widget tree
+    /// exactly as they were.
     pub(crate) fn accept_pane(
         &self,
         pane_id: PaneId,
         terminal: TerminalWidget,
         target_id: PaneId,
         quadrant: DragQuadrant,
-    ) {
+    ) -> Result<(), TerminalWidget> {
         let imp = self.imp();
 
-        // Validate target wrapper exists before mutating any state.
+        // Validate the target wrapper exists before mutating any state.
         let target_wrapper = match self.wrapper_for(target_id) {
             Some(w) => w,
             None => {
                 log::warn!("accept_pane: target wrapper not found for {target_id}");
-                return;
+                return Err(terminal);
             }
         };
 
-        // Un-maximize if needed.
-        if imp.maximized_pane.get().is_some() {
-            imp.maximized_pane.set(None);
-            self.restore_all_visible();
+        // A registry that already holds `pane_id` would have its terminal
+        // replaced — and dropped — by the insert in step 2. `insert_pane`
+        // rejects a duplicate while model and registry agree; this is what
+        // catches the same shell twice when they have drifted apart.
+        if imp.terminals.borrow().contains_key(&pane_id) {
+            log::warn!("accept_pane: pane {pane_id} already registered in this session");
+            return Err(terminal);
         }
 
-        // 1. Update the model.
+        // 1. Update the model. Last step that may refuse the pane: from here
+        //    on nothing can fail, so the session either takes the terminal
+        //    whole or never touches itself at all.
         let direction = quadrant.split_direction();
         let pane_first = quadrant.is_first();
         if !imp
@@ -1470,7 +1503,18 @@ impl SessionWidget {
             .insert_pane(pane_id, target_id, direction, pane_first)
         {
             log::warn!("accept_pane: model rejected insert({pane_id},{target_id})");
-            return;
+            return Err(terminal);
+        }
+
+        // Un-maximize if needed.
+        //
+        // Sequenced after the model insert, not before it: restoring every
+        // widget's visibility is a change the user sees, and a transfer this
+        // session refuses must leave nothing behind. Its only ordering
+        // requirement is to precede the widget-tree work in step 4.
+        if imp.maximized_pane.get().is_some() {
+            imp.maximized_pane.set(None);
+            self.restore_all_visible();
         }
 
         // 2. Connect signals and register in maps.
@@ -1555,6 +1599,43 @@ impl SessionWidget {
         self.update_header_visibility();
 
         log::info!("accepted pane {pane_id} next to {target_id} ({quadrant:?})");
+        Ok(())
+    }
+
+    /// Takes a pane back after a transfer out of this session was refused.
+    ///
+    /// The counterpart to [`Self::detach_pane`], and the only correct answer
+    /// to an `Err` from [`Self::accept_pane`]: by then the terminal in hand is
+    /// the last reference to a live shell, and dropping it closes the PTY with
+    /// no `waitpid`.
+    ///
+    /// Where the pane lands depends on what the detach left behind. A session
+    /// that still holds panes takes it back beside the one it focused; a
+    /// session the detach emptied has no wrapper left to grow from, so the
+    /// pane becomes its root again — the shape [`Self::accept_pane_as_root`]
+    /// exists for, and the shape the session had a moment earlier.
+    ///
+    /// Consumes the terminal either way. Only the first branch can fail, and
+    /// only on a model/registry desync: `accept_pane` refuses a pane the model
+    /// still believes it owns, which is what a failed `model.close` during the
+    /// detach leaves behind. Nothing in reach can host the shell then, so it
+    /// is logged rather than lost in silence.
+    fn reclaim_pane(&self, pane_id: PaneId, terminal: TerminalWidget) {
+        if !self.has_live_panes() {
+            self.accept_pane_as_root(pane_id, terminal);
+            return;
+        }
+
+        let home = self.imp().model.borrow().focused();
+        if self
+            .accept_pane(pane_id, terminal, home, DragQuadrant::Right)
+            .is_err()
+        {
+            log::error!(
+                "reclaim_pane: pane {pane_id} refused by its own session, \
+                 its shell is left running"
+            );
+        }
     }
 
     /// Replaces this session's contents with an externally-owned terminal.
