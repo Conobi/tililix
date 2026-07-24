@@ -38,7 +38,6 @@ mod imp {
         /// Stores (source GObject, handler ID) for disconnect on focus change.
         pub(super) focused_title_signal: RefCell<Option<(glib::Object, glib::SignalHandlerId)>>,
         /// The session's ordinal number (set by Window::create_session).
-        #[allow(dead_code)]
         pub(super) session_number: Cell<u32>,
     }
 
