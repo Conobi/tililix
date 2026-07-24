@@ -1323,11 +1323,28 @@ impl SessionWidget {
 
     /// Detaches a pane from this session, returning the terminal widget.
     ///
-    /// Removes the pane from the model and widget tree. Disconnects all
-    /// session-bound signals from the terminal so it can be safely
-    /// re-connected to a different session. The overlay wrapper is destroyed.
+    /// Removes the pane from the model and widget tree, and strips every
+    /// session-bound signal and event controller from the terminal so it can
+    /// be re-connected to a different session. The overlay wrapper is
+    /// discarded.
     ///
-    /// Returns `None` if the pane doesn't exist in this session.
+    /// Three outcomes, and a caller that treats the last two as the first will
+    /// leave the session wrong:
+    ///
+    /// - `Some`, model and widget tree brought back into agreement — the
+    ///   ordinary detach. What comes back is the last reference to a live
+    ///   shell, so it is owed a home ([`Self::accept_pane`],
+    ///   [`Self::accept_pane_as_root`]) or a way back ([`Self::reclaim_pane`]).
+    /// - `Some`, but the model refused to close the pane and so still
+    ///   describes a layout that no longer exists. The terminal is handed over
+    ///   regardless — it is out of both registries by then, and dropping it
+    ///   would close the PTY with no `waitpid` — but the widget tree keeps the
+    ///   shape the pane left behind, and the surviving panes are not refocused
+    ///   and their headers not refreshed.
+    /// - `None`, nothing moved and the session unchanged. Either no terminal
+    ///   is registered for `pane_id`, or one is but its wrapper is not: the
+    ///   second case puts the terminal back in the registry before returning,
+    ///   for the same reason the desynced case hands it out.
     pub(crate) fn detach_pane(&self, pane_id: PaneId) -> Option<TerminalWidget> {
         let imp = self.imp();
 
