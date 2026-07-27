@@ -13,7 +13,7 @@ mod imp {
     use gtk4::prelude::*;
     use gtk4::subclass::prelude::*;
 
-    use tililix_core::{Direction, PaneId, PanedModel, SplitDirection};
+    use tililix_core::{Direction, PaneId, PanedModel, SessionId, SplitDirection};
 
     use crate::terminal_widget::TerminalWidget;
 
@@ -39,6 +39,8 @@ mod imp {
         pub(super) focused_title_signal: RefCell<Option<(glib::Object, glib::SignalHandlerId)>>,
         /// The session's ordinal number (set by Window::create_session).
         pub(super) session_number: Cell<u32>,
+        /// The `Workspace` id this tab renders, once registered by the reconciler.
+        pub(super) session_id: Cell<Option<SessionId>>,
     }
 
     impl Default for SessionWidget {
@@ -53,6 +55,7 @@ mod imp {
                 signal_ids: RefCell::new(HashMap::new()),
                 focused_title_signal: RefCell::new(None),
                 session_number: Cell::new(0),
+                session_id: Cell::new(None),
             }
         }
     }
@@ -2355,6 +2358,18 @@ impl SessionWidget {
     /// Returns the session's ordinal number.
     pub(crate) fn session_number(&self) -> u32 {
         self.imp().session_number.get()
+    }
+
+    /// Returns the `Workspace` id this tab renders, if it has been registered.
+    #[allow(dead_code)] // used by gesture routing.
+    pub(crate) fn session_id(&self) -> Option<tililix_core::SessionId> {
+        self.imp().session_id.get()
+    }
+
+    /// Tags this tab with the `Workspace` id it renders.
+    #[allow(dead_code)] // used by the session builders.
+    pub(crate) fn set_session_id(&self, id: tililix_core::SessionId) {
+        self.imp().session_id.set(Some(id));
     }
 
     /// Updates focus indication by keeping the focused pane's header

@@ -4,15 +4,34 @@
 //! lifecycle: activation, window creation, and single-instance management.
 
 mod imp {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+
     use glib::subclass::prelude::*;
     use gtk4::prelude::*;
     use gtk4::subclass::prelude::*;
     use libadwaita::prelude::AdwDialogExt;
     use libadwaita::subclass::prelude::*;
 
+    use tililix_core::{SessionId, WindowId};
+
     /// Inner implementation for [`super::Application`].
+    ///
+    /// Holds the single authoritative [`tililix_core::Workspace`] and the two
+    /// id→widget registries that resolve model ids to live GTK widgets. The
+    /// `workspace` is an `Option` because it is seeded lazily on the first
+    /// `activate` (a fresh `Workspace` before then would be replaced and orphan
+    /// every window on a re-activation).
     #[derive(Default)]
-    pub struct Application;
+    pub struct Application {
+        /// The single source of truth, seeded once by `build_initial_ui`.
+        pub(super) workspace: RefCell<Option<Rc<RefCell<tililix_core::Workspace>>>>,
+        /// Registry resolving a `SessionId` to its live session tab widget.
+        pub(super) session_widgets: RefCell<HashMap<SessionId, crate::session::SessionWidget>>,
+        /// Registry resolving a `WindowId` to its live window widget.
+        pub(super) windows_by_id: RefCell<HashMap<WindowId, crate::window::Window>>,
+    }
 
     #[glib::object_subclass]
     impl ObjectSubclass for Application {
@@ -254,6 +273,7 @@ mod imp {
     impl AdwApplicationImpl for Application {}
 }
 
+use glib::subclass::types::ObjectSubclassIsExt;
 use glib::Object;
 
 glib::wrapper! {
@@ -276,6 +296,77 @@ impl Application {
             .property("application-id", "dev.tililix.Tililix")
             .property("flags", gio::ApplicationFlags::FLAGS_NONE)
             .build()
+    }
+
+    /// Returns the shared workspace model.
+    ///
+    /// Clones the `Rc` handle out of the cell so no `RefCell` borrow of the
+    /// registry outlives the call. Panics if invoked before `build_initial_ui`
+    /// seeds the workspace — an unreachable ordering, since every gesture runs
+    /// after the first `activate`.
+    #[allow(dead_code)] // used by the reconciler and gesture routing.
+    pub(crate) fn workspace(&self) -> std::rc::Rc<std::cell::RefCell<tililix_core::Workspace>> {
+        self.imp()
+            .workspace
+            .borrow()
+            .clone()
+            .expect("workspace is seeded by build_initial_ui before any op")
+    }
+
+    /// Registers a session tab widget under its `SessionId`.
+    #[allow(dead_code)] // used by the session builders.
+    pub(crate) fn register_session(
+        &self,
+        id: tililix_core::SessionId,
+        widget: &crate::session::SessionWidget,
+    ) {
+        self.imp()
+            .session_widgets
+            .borrow_mut()
+            .insert(id, widget.clone());
+    }
+
+    /// Drops a session tab widget from the registry.
+    #[allow(dead_code)] // used by session removal.
+    pub(crate) fn unregister_session(&self, id: tililix_core::SessionId) {
+        self.imp().session_widgets.borrow_mut().remove(&id);
+    }
+
+    /// Resolves a `SessionId` to a clone of its live session widget, if any.
+    #[allow(dead_code)] // used by the reconcile helpers.
+    pub(crate) fn session_widget(
+        &self,
+        id: tililix_core::SessionId,
+    ) -> Option<crate::session::SessionWidget> {
+        self.imp().session_widgets.borrow().get(&id).cloned()
+    }
+
+    /// Registers a window widget under its `WindowId`.
+    #[allow(dead_code)] // used by the create-window path.
+    pub(crate) fn register_window(
+        &self,
+        id: tililix_core::WindowId,
+        widget: &crate::window::Window,
+    ) {
+        self.imp()
+            .windows_by_id
+            .borrow_mut()
+            .insert(id, widget.clone());
+    }
+
+    /// Drops a window widget from the registry.
+    #[allow(dead_code)] // used by window removal.
+    pub(crate) fn unregister_window(&self, id: tililix_core::WindowId) {
+        self.imp().windows_by_id.borrow_mut().remove(&id);
+    }
+
+    /// Resolves a `WindowId` to a clone of its live window widget, if any.
+    #[allow(dead_code)] // used by the reconcile helpers.
+    pub(crate) fn window_widget(
+        &self,
+        id: tililix_core::WindowId,
+    ) -> Option<crate::window::Window> {
+        self.imp().windows_by_id.borrow().get(&id).cloned()
     }
 }
 

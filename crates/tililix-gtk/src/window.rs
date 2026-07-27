@@ -18,9 +18,10 @@ thread_local! {
 }
 
 mod imp {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
+    use tililix_core::WindowId;
     use glib::subclass::prelude::*;
     use gtk4::prelude::*;
     use gtk4::subclass::prelude::*;
@@ -47,6 +48,8 @@ mod imp {
         pub(super) drop_surface: RefCell<Option<gtk4::DrawingArea>>,
         /// Highlight state shared with the drop surface's draw/motion closures.
         pub(super) drop_surface_state: RefCell<Option<Rc<crate::dnd::SurfaceState>>>,
+        /// The `Workspace` id this window renders, once registered by the reconciler.
+        pub(super) window_id: Cell<Option<WindowId>>,
     }
 
     impl Default for Window {
@@ -60,6 +63,7 @@ mod imp {
                 split_v_btn: RefCell::new(None),
                 drop_surface: RefCell::new(None),
                 drop_surface_state: RefCell::new(None),
+                window_id: Cell::new(None),
             }
         }
     }
@@ -529,6 +533,18 @@ impl Window {
     /// Returns the window's tab bar, once the header has been built.
     pub(crate) fn tab_bar(&self) -> Option<adw::TabBar> {
         self.imp().tab_bar.borrow().clone()
+    }
+
+    /// Returns the `Workspace` id this window renders, if it has been registered.
+    #[allow(dead_code)] // used by gesture routing.
+    pub(crate) fn window_id(&self) -> Option<tililix_core::WindowId> {
+        self.imp().window_id.get()
+    }
+
+    /// Tags this window with the `Workspace` id it renders.
+    #[allow(dead_code)] // used by the window builders.
+    pub(crate) fn set_window_id(&self, id: tililix_core::WindowId) {
+        self.imp().window_id.set(Some(id));
     }
 
     /// Creates a new session (tab page with a SessionWidget).
