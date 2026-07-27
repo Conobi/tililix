@@ -5,10 +5,12 @@
 //! tree, action constants, and common type definitions. No GTK dependency.
 
 pub mod ids;
+pub mod session;
 pub mod session_model;
 pub mod types;
 
 pub use ids::{IdSource, SessionId, WindowId};
+pub use session::{Session, SessionMetadata};
 pub use session_model::{PaneNode, PanedModel};
 pub use types::{
     hit_test_panes, Direction, DragQuadrant, PaneDropOutcome, PaneId, PaneRect, SplitDirection,
