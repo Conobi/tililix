@@ -2578,8 +2578,11 @@ impl SessionWidget {
     /// The pane→pane gesture has no single cross-session spec op, so a
     /// **registered** move is COMPOSED from two conserving ops applied once:
     /// [`tear_off_pane_to_new_session`] lifts the dragged pane into a transient
-    /// single-pane session in this window, then [`graft_session_into_pane`]
-    /// grafts that transient beside `target`. The two summaries are merged (via
+    /// single-pane session in this window — parked at the destination tab's
+    /// current index so its later removal reassigns the active tab back to the
+    /// destination rather than jumping the view to the rightmost tab — then
+    /// [`graft_session_into_pane`] grafts that transient beside `target`. The two
+    /// summaries are merged (via
     /// [`merge_summaries`](crate::reconcile::merge_summaries)) so the transient —
     /// created by the first op and removed by the second — cancels and never
     /// renders a flickering tab, and the merged summary is applied a single time.
@@ -2612,6 +2615,8 @@ impl SessionWidget {
             (app, src_session.session_id(), self.session_id(), dst_window)
         {
             if let Some(dst_win_id) = dst_window.window_id() {
+                // Strip-end fallback index, read before the borrow (a plain
+                // property getter, kept out of the borrow for hygiene).
                 let end = dst_window.tab_view().n_pages() as usize;
                 // Both composed ops are pure `Workspace` mutations with no GTK
                 // re-entrancy between them, so one borrow spans the pair and is
@@ -2619,20 +2624,41 @@ impl SessionWidget {
                 let merged = {
                     let ws = app.workspace();
                     let mut ws = ws.borrow_mut();
-                    match ws.tear_off_pane_to_new_session(src_sid, source_id, dst_win_id, end) {
+                    // Park the transient at the destination tab's CURRENT index,
+                    // not the strip end: the graft then removes it from exactly
+                    // that slot, and the active-tab rule reassigns `active` back
+                    // to `dst_sid` — keeping the tab the user dropped onto
+                    // focused instead of jumping the view to the rightmost tab.
+                    let dst_index = ws
+                        .window(dst_win_id)
+                        .and_then(|w| w.sessions.iter().position(|&s| s == dst_sid))
+                        .unwrap_or(end);
+                    match ws.tear_off_pane_to_new_session(src_sid, source_id, dst_win_id, dst_index)
+                    {
                         Ok(s1) => {
                             let new_sid =
                                 s1.created_sessions.first().copied().expect(
                                     "a successful tear-off always creates exactly one session",
                                 );
-                            // Cannot refuse: `new_sid` is fresh (so `!= dst_sid`)
-                            // and present, and `target` is still a leaf of
-                            // `dst_sid` (tear-off never touches the destination
-                            // session's layout) — so the graft validates.
-                            let s2 = ws
-                                .graft_session_into_pane(new_sid, dst_sid, target_id, quadrant)
-                                .expect("a fresh single-pane tear-off grafts cleanly");
-                            Some(crate::reconcile::merge_summaries(&[s1, s2]))
+                            // The graft cannot normally refuse (`new_sid` is fresh
+                            // so `!= dst_sid`, is present, and `target` is still a
+                            // leaf of `dst_sid` — tear-off never touches the
+                            // destination's layout). But the tear-off has already
+                            // committed, so a refusal here must degrade gracefully
+                            // rather than panic mid-mutation: apply just the
+                            // tear-off summary, leaving the pane as its own visible
+                            // session.
+                            match ws.graft_session_into_pane(new_sid, dst_sid, target_id, quadrant)
+                            {
+                                Ok(s2) => Some(crate::reconcile::merge_summaries(&[s1, s2])),
+                                Err(e) => {
+                                    log::warn!(
+                                        "graft_pane_from: graft after tear-off refused ({e}); \
+                                         leaving the torn-off pane as its own session"
+                                    );
+                                    Some(s1)
+                                }
+                            }
                         }
                         Err(e) => {
                             log::warn!(

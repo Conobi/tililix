@@ -76,7 +76,6 @@ pub(crate) fn plan_reconcile(s: &ChangeSummary) -> Vec<ReconcileStep> {
 /// earlier op and removed by a later one (a transient) cancels and never
 /// renders. `created` and `removed` are set-differenced; every other field is
 /// unioned and deduped.
-#[allow(dead_code)] // used by the composed drag gestures.
 pub(crate) fn merge_summaries(parts: &[ChangeSummary]) -> ChangeSummary {
     use std::collections::HashSet;
     let mut created_windows: Vec<WindowId> = Vec::new();
