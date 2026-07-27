@@ -432,6 +432,36 @@ impl Workspace {
         s.meta.set_custom_title(title);
         Ok(ChangeSummary { retitle: vec![session], ..Default::default() })
     }
+
+    /// Structural equality: window order, and for each window its `sessions`
+    /// order + `active`; and for each session its layout (`structurally_eq`,
+    /// focus included) + metadata. Allocator state is excluded. This is the "did
+    /// not change" comparator the property harness uses for the no-mutation
+    /// guarantee.
+    pub fn structurally_eq(&self, other: &Workspace) -> bool {
+        if self.windows.len() != other.windows.len() {
+            return false;
+        }
+        for (a, b) in self.windows.iter().zip(&other.windows) {
+            if a.id != b.id || a.sessions != b.sessions || a.active != b.active {
+                return false;
+            }
+        }
+        if self.sessions.len() != other.sessions.len() {
+            return false;
+        }
+        for (id, sa) in &self.sessions {
+            match other.sessions.get(id) {
+                Some(sb) => {
+                    if !sa.layout.structurally_eq(&sb.layout) || sa.meta != sb.meta {
+                        return false;
+                    }
+                }
+                None => return false,
+            }
+        }
+        true
+    }
 }
 
 #[cfg(test)]
@@ -838,5 +868,49 @@ mod tests {
         let fake = SessionId(uuid::Uuid::new_v4());
         let err = ws.set_custom_title(fake, Some("x".to_string())).expect_err("unknown");
         assert_eq!(err, OpError::UnknownSession(fake));
+    }
+
+    #[test]
+    fn workspace_structurally_eq_reflexive_and_sensitive() {
+        let mut base = Workspace::new(IdSource::counter());
+        let w = base.windows[0].id;
+        base.new_session_in_window(w, 1).expect("second tab");
+        assert!(base.structurally_eq(&base));
+
+        let mut a = base.clone();
+        a.windows[0].active = base.windows[0].sessions[0];
+        assert!(!base.structurally_eq(&a), "active change detected");
+
+        let mut b = base.clone();
+        b.windows[0].sessions.swap(0, 1);
+        assert!(!base.structurally_eq(&b), "tab-order change detected");
+
+        let mut c = base.clone();
+        c.new_window().expect("extra window");
+        assert!(!base.structurally_eq(&c), "window-count change detected");
+
+        let mut d = base.clone();
+        let sid = d.windows[0].sessions[0];
+        let pane = d.session(sid).unwrap().layout.focused();
+        d.split_pane(sid, pane, SplitDirection::Horizontal).expect("split");
+        assert!(!base.structurally_eq(&d), "layout change detected");
+
+        let mut e = base.clone();
+        let sid = e.windows[0].sessions[0];
+        e.set_custom_title(sid, Some("x".to_string())).expect("retitle");
+        assert!(!base.structurally_eq(&e), "metadata change detected");
+    }
+
+    #[test]
+    fn workspace_serde_roundtrip_is_structurally_equal() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let w = ws.windows[0].id;
+        ws.new_session_in_window(w, 1).expect("tab");
+        let sid = ws.windows[0].sessions[0];
+        let pane = ws.session(sid).unwrap().layout.focused();
+        ws.split_pane(sid, pane, SplitDirection::Vertical).expect("split");
+        let json = serde_json::to_string(&ws).expect("serialize");
+        let back: Workspace = serde_json::from_str(&json).expect("deserialize");
+        assert!(ws.structurally_eq(&back), "serde must preserve structure");
     }
 }

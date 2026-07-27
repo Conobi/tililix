@@ -135,6 +135,15 @@ impl PanedModel {
         &self.root
     }
 
+    /// Structural equality: the tree shapes match by `PaneNode::structurally_eq`
+    /// (shape + ratio bits) **and** the focused leaf is the same. Used as the
+    /// "did not change" test that `PartialEq` over `f64` ratios cannot express,
+    /// and that also catches a focus move a buggy op could make without
+    /// reshaping.
+    pub fn structurally_eq(&self, other: &PanedModel) -> bool {
+        self.root.structurally_eq(&other.root) && self.focused == other.focused
+    }
+
     /// Splits the target pane, creating a new terminal in the given direction.
     ///
     /// The original terminal becomes the `first` child, the new terminal becomes
@@ -752,6 +761,17 @@ mod tests {
             .is_none());
         assert_eq!(model.leaves(), before, "a missed target changes nothing");
         assert_eq!(model.focused(), a);
+    }
+
+    #[test]
+    fn paned_structurally_eq_detects_a_focus_move() {
+        let a = Uuid::new_v4();
+        let mut m1 = PanedModel::with_root(a);
+        let _b = m1.split(a, SplitDirection::Horizontal).unwrap();
+        let mut m2 = m1.clone();
+        assert!(m1.structurally_eq(&m2), "identical models compare equal");
+        m2.set_focus(a);
+        assert!(!m1.structurally_eq(&m2), "a focus-only difference must be detected");
     }
 
     #[test]
