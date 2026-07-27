@@ -8,10 +8,12 @@ pub mod ids;
 pub mod session;
 pub mod session_model;
 pub mod types;
+pub mod window;
 
 pub use ids::{IdSource, SessionId, WindowId};
 pub use session::{Session, SessionMetadata};
 pub use session_model::{PaneNode, PanedModel};
+pub use window::Window;
 pub use types::{
     hit_test_panes, Direction, DragQuadrant, PaneDropOutcome, PaneId, PaneRect, SplitDirection,
 };
