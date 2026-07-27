@@ -913,4 +913,172 @@ mod tests {
         let back: Workspace = serde_json::from_str(&json).expect("deserialize");
         assert!(ws.structurally_eq(&back), "serde must preserve structure");
     }
+
+    // `DragQuadrant` and `SplitDirection` are already imported by the split-op
+    // test block; `IdSource` by the lifecycle test block. Only `proptest` is new.
+    use proptest::prelude::*;
+
+    /// A generated command; selectors are resolved modulo the live collections.
+    #[derive(Debug, Clone)]
+    enum GenOp {
+        NewWindow,
+        NewSessionInWindow(usize, usize),
+        Split(usize, usize, bool),
+        MovePaneWithin(usize, usize, usize, DragQuadrant),
+        Graft(usize, usize, usize, DragQuadrant),
+        TearOffPane(usize, usize, usize, usize),
+        MoveSession(usize, usize, usize),
+        TearOffSession(usize),
+        ClosePane(usize, usize),
+        CloseSession(usize),
+        CloseWindow(usize),
+        SetTitle(usize),
+    }
+
+    fn arb_quadrant() -> impl Strategy<Value = DragQuadrant> {
+        prop_oneof![
+            Just(DragQuadrant::Left),
+            Just(DragQuadrant::Right),
+            Just(DragQuadrant::Top),
+            Just(DragQuadrant::Bottom),
+        ]
+    }
+
+    fn arb_op() -> impl Strategy<Value = GenOp> {
+        prop_oneof![
+            Just(GenOp::NewWindow),
+            (0usize..6, 0usize..6).prop_map(|(w, i)| GenOp::NewSessionInWindow(w, i)),
+            (0usize..6, 0usize..6, any::<bool>()).prop_map(|(s, p, v)| GenOp::Split(s, p, v)),
+            (0usize..6, 0usize..6, 0usize..6, arb_quadrant())
+                .prop_map(|(s, a, b, q)| GenOp::MovePaneWithin(s, a, b, q)),
+            (0usize..6, 0usize..6, 0usize..6, arb_quadrant())
+                .prop_map(|(a, b, c, q)| GenOp::Graft(a, b, c, q)),
+            (0usize..6, 0usize..6, 0usize..6, 0usize..6)
+                .prop_map(|(s, p, w, i)| GenOp::TearOffPane(s, p, w, i)),
+            (0usize..6, 0usize..6, 0usize..6).prop_map(|(s, w, i)| GenOp::MoveSession(s, w, i)),
+            (0usize..6).prop_map(GenOp::TearOffSession),
+            (0usize..6, 0usize..6).prop_map(|(s, p)| GenOp::ClosePane(s, p)),
+            (0usize..6).prop_map(GenOp::CloseSession),
+            (0usize..6).prop_map(GenOp::CloseWindow),
+            (0usize..6).prop_map(GenOp::SetTitle),
+        ]
+    }
+
+    /// The five move variants only — for conservation.
+    fn arb_move_op() -> impl Strategy<Value = GenOp> {
+        prop_oneof![
+            (0usize..6, 0usize..6, 0usize..6, arb_quadrant())
+                .prop_map(|(s, a, b, q)| GenOp::MovePaneWithin(s, a, b, q)),
+            (0usize..6, 0usize..6, 0usize..6, arb_quadrant())
+                .prop_map(|(a, b, c, q)| GenOp::Graft(a, b, c, q)),
+            (0usize..6, 0usize..6, 0usize..6, 0usize..6)
+                .prop_map(|(s, p, w, i)| GenOp::TearOffPane(s, p, w, i)),
+            (0usize..6, 0usize..6, 0usize..6).prop_map(|(s, w, i)| GenOp::MoveSession(s, w, i)),
+            (0usize..6).prop_map(GenOp::TearOffSession),
+        ]
+    }
+
+    /// Picks an element modulo the slice length, or `None` if empty.
+    fn pick<T: Copy>(items: &[T], sel: usize) -> Option<T> {
+        if items.is_empty() {
+            None
+        } else {
+            Some(items[sel % items.len()])
+        }
+    }
+
+    /// Resolves a `GenOp`'s selectors against the live workspace and runs the
+    /// corresponding real operation. Refusals bubble up (they are valid).
+    fn apply(ws: &mut Workspace, op: &GenOp) -> Result<ChangeSummary, OpError> {
+        let sids = ws.session_ids();
+        let wids: Vec<WindowId> = ws.windows().iter().map(|w| w.id).collect();
+        match op.clone() {
+            GenOp::NewWindow => ws.new_window(),
+            GenOp::NewSessionInWindow(w, i) => match pick(&wids, w) {
+                Some(wid) => ws.new_session_in_window(wid, i),
+                None => Err(OpError::NoOp),
+            },
+            GenOp::Split(s, p, v) => {
+                let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
+                let panes = ws.session(sid).map(|x| x.layout.leaves()).unwrap_or_default();
+                let pane = pick(&panes, p).ok_or(OpError::NoOp)?;
+                let dir = if v { SplitDirection::Vertical } else { SplitDirection::Horizontal };
+                ws.split_pane(sid, pane, dir)
+            }
+            GenOp::MovePaneWithin(s, a, b, q) => {
+                let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
+                let panes = ws.session(sid).map(|x| x.layout.leaves()).unwrap_or_default();
+                let src = pick(&panes, a).ok_or(OpError::NoOp)?;
+                let tgt = pick(&panes, b).ok_or(OpError::NoOp)?;
+                ws.move_pane_within(sid, src, tgt, q)
+            }
+            GenOp::Graft(a, b, c, q) => {
+                let src = pick(&sids, a).ok_or(OpError::NoOp)?;
+                let tgt = pick(&sids, b).ok_or(OpError::NoOp)?;
+                let panes = ws.session(tgt).map(|x| x.layout.leaves()).unwrap_or_default();
+                let tp = pick(&panes, c).ok_or(OpError::NoOp)?;
+                ws.graft_session_into_pane(src, tgt, tp, q)
+            }
+            GenOp::TearOffPane(s, p, w, i) => {
+                let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
+                let panes = ws.session(sid).map(|x| x.layout.leaves()).unwrap_or_default();
+                let pane = pick(&panes, p).ok_or(OpError::NoOp)?;
+                let wid = pick(&wids, w).ok_or(OpError::NoOp)?;
+                ws.tear_off_pane_to_new_session(sid, pane, wid, i)
+            }
+            GenOp::MoveSession(s, w, i) => {
+                let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
+                let wid = pick(&wids, w).ok_or(OpError::NoOp)?;
+                ws.move_session_to_window(sid, wid, i)
+            }
+            GenOp::TearOffSession(s) => {
+                let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
+                ws.tear_off_session_to_new_window(sid)
+            }
+            GenOp::ClosePane(s, p) => {
+                let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
+                let panes = ws.session(sid).map(|x| x.layout.leaves()).unwrap_or_default();
+                let pane = pick(&panes, p).ok_or(OpError::NoOp)?;
+                ws.close_pane(sid, pane)
+            }
+            GenOp::CloseSession(s) => {
+                let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
+                ws.close_session(sid)
+            }
+            GenOp::CloseWindow(w) => {
+                let wid = pick(&wids, w).ok_or(OpError::NoOp)?;
+                ws.close_window(wid)
+            }
+            GenOp::SetTitle(s) => {
+                let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
+                ws.set_custom_title(sid, Some("t".to_string()))
+            }
+        }
+    }
+
+    /// Builds a workspace by folding a generated command sequence over a fresh
+    /// counter-backed source (refusals are ignored — they keep the state valid).
+    fn build_workspace(ops: &[GenOp]) -> Workspace {
+        let mut ws = Workspace::new(IdSource::counter());
+        for op in ops {
+            let _ = apply(&mut ws, op);
+        }
+        ws
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn pane_id_conservation_over_moves(
+            setup in prop::collection::vec(arb_op(), 0..24),
+            mv in arb_move_op(),
+        ) {
+            let mut ws = build_workspace(&setup);
+            let before = sorted(ws.pane_ids());
+            let _ = apply(&mut ws, &mv);
+            let after = sorted(ws.pane_ids());
+            prop_assert_eq!(before, after, "a move must neither drop nor duplicate a pane id");
+        }
+    }
 }
