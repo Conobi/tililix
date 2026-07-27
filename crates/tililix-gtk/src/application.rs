@@ -339,7 +339,6 @@ impl Application {
     }
 
     /// Drops a session tab widget from the registry.
-    #[allow(dead_code)] // used by session removal.
     pub(crate) fn unregister_session(&self, id: tililix_core::SessionId) {
         self.imp().session_widgets.borrow_mut().remove(&id);
     }

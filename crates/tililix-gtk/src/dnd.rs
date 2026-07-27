@@ -534,36 +534,56 @@ pub(crate) fn create_session_drop_surface(
             return false;
         }
 
-        // Validate before anything is torn down: an emptied source whose graft
-        // is then refused would leave every one of its terminals — and their
-        // shell processes — with nowhere to go.
-        let Some(subtree) = source_session.capture_tree() else {
-            log::warn!("session drop: could not capture the source tree");
-            return false;
+        // Route the graft through the `Workspace` model when BOTH sessions carry
+        // a registered id. A not-yet-migrated / unregistered session can still
+        // exist mid Plan 2 (legacy creation paths do not register a `SessionId`),
+        // so if either id is missing — or the model op refuses (e.g. a raced
+        // `UnknownPane`) — fall back to the ad-hoc surgery rather than crash or
+        // force the model path.
+        let grafted = match (
+            source_session.session_id(),
+            target_session.session_id(),
+            gio::Application::default()
+                .and_then(|a| a.downcast::<crate::application::Application>().ok()),
+        ) {
+            (Some(src_sid), Some(tgt_sid), Some(app)) => {
+                // Borrow dropped at the semicolon, before `apply_graft` re-enters
+                // GTK.
+                let result = app.workspace().borrow_mut().graft_session_into_pane(
+                    src_sid,
+                    tgt_sid,
+                    target_pane,
+                    quadrant,
+                );
+                match result {
+                    Ok(summary) => {
+                        // The reconcile empties the source (reparents its
+                        // terminals into the target) and drops it from
+                        // bookkeeping, but leaves the emptied `SessionWidget`
+                        // alive and parented — the husk / `close_page` idle owns
+                        // disposal.
+                        crate::reconcile::apply_graft(&app, &summary, src_sid);
+                        true
+                    }
+                    Err(err) => {
+                        log::warn!(
+                            "session drop: graft op refused ({err}); \
+                             falling back to the legacy surgery"
+                        );
+                        legacy_graft(&source_session, &target_session, target_pane, quadrant)
+                    }
+                }
+            }
+            _ => {
+                log::info!(
+                    "session drop: a session is not registered with the workspace; \
+                     using the legacy surgery"
+                );
+                legacy_graft(&source_session, &target_session, target_pane, quadrant)
+            }
         };
-        if !target_session.can_accept_subtree(&subtree, target_pane) {
-            log::warn!("session drop: target would refuse the graft");
-            return false;
-        }
 
-        let Some((terminals, focus)) = source_session.export_all_panes() else {
-            log::warn!("session drop: nothing to export");
-            return false;
-        };
-        // Re-capture: panes with dead shells may have been dropped.
-        let kept: std::collections::HashSet<_> = terminals.iter().map(|(id, _)| *id).collect();
-        let Some(pruned) = prune_subtree(&subtree, &kept) else {
-            log::warn!("session drop: every source pane had exited");
-            return false;
-        };
-
-        if let Err((_tree, orphaned)) =
-            target_session.accept_subtree(pruned, terminals, target_pane, quadrant, focus)
-        {
-            log::error!(
-                "session drop: graft refused after export, {} panes returned",
-                orphaned.len()
-            );
+        if !grafted {
             return false;
         }
 
@@ -635,6 +655,60 @@ fn source_session_from(value: &glib::Value) -> Option<crate::session::SessionWid
             .ok();
     }
     None
+}
+
+/// The pre-model ad-hoc graft surgery, kept as a migration fallback.
+///
+/// Used when either session is not yet registered with the `Workspace` (a
+/// legacy / unregistered session can still exist during the Plan 2 migration)
+/// or when the model op refuses (e.g. a raced close). Captures the source tree,
+/// validates the graft against the target, exports every live pane, prunes the
+/// dead ones, and reparents the pruned subtree into the target — mutating the
+/// two `SessionWidget` projections directly, exactly as the drop handler did
+/// before the model existed.
+///
+/// Returns `true` if the graft happened (the caller then disposes the source
+/// page), `false` on any refusal — validating before tearing anything down, so
+/// a refused graft leaves the source (and its shell processes) untouched.
+fn legacy_graft(
+    source_session: &crate::session::SessionWidget,
+    target_session: &crate::session::SessionWidget,
+    target_pane: PaneId,
+    quadrant: DragQuadrant,
+) -> bool {
+    // Validate before anything is torn down: an emptied source whose graft
+    // is then refused would leave every one of its terminals — and their
+    // shell processes — with nowhere to go.
+    let Some(subtree) = source_session.capture_tree() else {
+        log::warn!("session drop: could not capture the source tree");
+        return false;
+    };
+    if !target_session.can_accept_subtree(&subtree, target_pane) {
+        log::warn!("session drop: target would refuse the graft");
+        return false;
+    }
+
+    let Some((terminals, focus)) = source_session.export_all_panes() else {
+        log::warn!("session drop: nothing to export");
+        return false;
+    };
+    // Re-capture: panes with dead shells may have been dropped.
+    let kept: std::collections::HashSet<_> = terminals.iter().map(|(id, _)| *id).collect();
+    let Some(pruned) = prune_subtree(&subtree, &kept) else {
+        log::warn!("session drop: every source pane had exited");
+        return false;
+    };
+
+    if let Err((_tree, orphaned)) =
+        target_session.accept_subtree(pruned, terminals, target_pane, quadrant, focus)
+    {
+        log::error!(
+            "session drop: graft refused after export, {} panes returned",
+            orphaned.len()
+        );
+        return false;
+    }
+    true
 }
 
 /// Removes leaves outside `keep`, collapsing the splits they leave behind.

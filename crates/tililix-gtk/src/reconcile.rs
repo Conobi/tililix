@@ -158,6 +158,57 @@ pub(crate) fn apply(app: &Application, summary: &ChangeSummary) {
     orphan_sweep(app);
 }
 
+/// Applies a graft `ChangeSummary` whose source session is owned by the
+/// tab-DnD transport, never by the reconciler.
+///
+/// Identical to [`apply`] — the same ordered step loop and the same closing
+/// [`orphan_sweep`] — except the transport-owned source is left for the husk
+/// (a tab drag) or the drop handler's `close_page` idle (a title drag) to
+/// dispose:
+///
+/// - `RelayoutSession(target)` reparents the source's terminals into the target
+///   via the cross-session `find_terminal` → `lift_terminal` → `adopt_terminal`
+///   branch of `reconcile_layout`; this is the reparent that empties the source.
+/// - `RemoveSession(source)` only drops the registry entry
+///   (`unregister_session`) — the emptied `SessionWidget` shell stays **alive
+///   and parented** on its detached page, which the husk owns. It is never
+///   gtk-destroyed or `close_page`d here.
+/// - `RestripWindow(source_win)` / `RemoveWindow(source_win)` are no-ops: the
+///   graft summary names no window but the source's, and the husk / the
+///   `close_if_empty` idle owns that window.
+///
+/// The orphan sweep finds nothing to reap for a graft — every source pane is
+/// now live under `target` ⇒ present in `pane_ids()` — so it cannot destroy a
+/// grafted shell. Holds no `workspace`/registry borrow across a GTK call.
+pub(crate) fn apply_graft(
+    app: &Application,
+    summary: &ChangeSummary,
+    transport_owned_source: SessionId,
+) {
+    for step in plan_reconcile(summary) {
+        match step {
+            ReconcileStep::CreateWindow(wid) => create_window(app, wid),
+            ReconcileStep::CreateSession(sid) => create_session(app, sid),
+            ReconcileStep::RelayoutSession(sid) => relayout_session(app, sid),
+            // The source window belongs to the transport; never restrip it here.
+            ReconcileStep::RestripWindow(_wid) => {}
+            ReconcileStep::Retitle(_sid) => { /* title overrides land in a later phase. */ }
+            ReconcileStep::RemoveSession(sid) => {
+                if sid == transport_owned_source {
+                    // Drop only the registry entry — the husk keeps the emptied
+                    // shell alive on its detached page and owns its disposal.
+                    app.unregister_session(sid);
+                } else {
+                    remove_session(app, sid);
+                }
+            }
+            // The transport (husk / `close_if_empty` idle) owns the source window.
+            ReconcileStep::RemoveWindow(_wid) => {}
+        }
+    }
+    orphan_sweep(app);
+}
+
 /// Builds, registers, and presents a real (realized) window shell for `wid`.
 ///
 /// Its sessions arrive as separate `CreateSession` steps.
