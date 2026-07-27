@@ -945,22 +945,28 @@ mod tests {
     }
 
     fn arb_op() -> impl Strategy<Value = GenOp> {
+        // Weights bias generation toward growth so the folded workspace reaches
+        // the interesting multi-window / multi-session / multi-pane shapes that
+        // exercise graft, cross-window moves, and tear-offs. Creation ops carry
+        // the heaviest weight; the close ops keep a small but non-zero weight so
+        // the non-mutating-refusal and cascade paths stay covered without
+        // collapsing most sequences to the empty quit state.
         prop_oneof![
-            Just(GenOp::NewWindow),
-            (0usize..6, 0usize..6).prop_map(|(w, i)| GenOp::NewSessionInWindow(w, i)),
-            (0usize..6, 0usize..6, any::<bool>()).prop_map(|(s, p, v)| GenOp::Split(s, p, v)),
-            (0usize..6, 0usize..6, 0usize..6, arb_quadrant())
+            4 => Just(GenOp::NewWindow),
+            5 => (0usize..6, 0usize..6).prop_map(|(w, i)| GenOp::NewSessionInWindow(w, i)),
+            6 => (0usize..6, 0usize..6, any::<bool>()).prop_map(|(s, p, v)| GenOp::Split(s, p, v)),
+            2 => (0usize..6, 0usize..6, 0usize..6, arb_quadrant())
                 .prop_map(|(s, a, b, q)| GenOp::MovePaneWithin(s, a, b, q)),
-            (0usize..6, 0usize..6, 0usize..6, arb_quadrant())
+            2 => (0usize..6, 0usize..6, 0usize..6, arb_quadrant())
                 .prop_map(|(a, b, c, q)| GenOp::Graft(a, b, c, q)),
-            (0usize..6, 0usize..6, 0usize..6, 0usize..6)
+            2 => (0usize..6, 0usize..6, 0usize..6, 0usize..6)
                 .prop_map(|(s, p, w, i)| GenOp::TearOffPane(s, p, w, i)),
-            (0usize..6, 0usize..6, 0usize..6).prop_map(|(s, w, i)| GenOp::MoveSession(s, w, i)),
-            (0usize..6).prop_map(GenOp::TearOffSession),
-            (0usize..6, 0usize..6).prop_map(|(s, p)| GenOp::ClosePane(s, p)),
-            (0usize..6).prop_map(GenOp::CloseSession),
-            (0usize..6).prop_map(GenOp::CloseWindow),
-            (0usize..6).prop_map(GenOp::SetTitle),
+            2 => (0usize..6, 0usize..6, 0usize..6).prop_map(|(s, w, i)| GenOp::MoveSession(s, w, i)),
+            2 => (0usize..6).prop_map(GenOp::TearOffSession),
+            1 => (0usize..6, 0usize..6).prop_map(|(s, p)| GenOp::ClosePane(s, p)),
+            1 => (0usize..6).prop_map(GenOp::CloseSession),
+            1 => (0usize..6).prop_map(GenOp::CloseWindow),
+            1 => (0usize..6).prop_map(GenOp::SetTitle),
         ]
     }
 
@@ -1056,10 +1062,27 @@ mod tests {
         }
     }
 
-    /// Builds a workspace by folding a generated command sequence over a fresh
-    /// counter-backed source (refusals are ignored — they keep the state valid).
+    /// Builds a workspace by folding a generated command sequence over a
+    /// non-trivial seed (refusals are ignored — they keep the state valid).
+    ///
+    /// The seed grows the fresh single-pane workspace into two windows, the
+    /// first holding two sessions and a two-pane layout, so even a short or
+    /// empty command sequence starts from a shape that exercises graft,
+    /// cross-window `move_session_to_window`, and tear-offs. Folded ops may
+    /// still tear this down (that is how refusals and cascade removals stay
+    /// covered), but the large majority of outputs remain non-trivial.
     fn build_workspace(ops: &[GenOp]) -> Workspace {
         let mut ws = Workspace::new(IdSource::counter());
+        let w0 = ws.windows()[0].id;
+        let s0 = ws.windows()[0].sessions[0];
+        let p0 = ws
+            .session(s0)
+            .expect("seed session present")
+            .layout
+            .focused();
+        let _ = ws.split_pane(s0, p0, SplitDirection::Horizontal);
+        let _ = ws.new_session_in_window(w0, 1);
+        let _ = ws.new_window();
         for op in ops {
             let _ = apply(&mut ws, op);
         }
@@ -1101,6 +1124,28 @@ mod tests {
         }
     }
 
+    /// Recursively asserts every split ratio in a pane tree stays inside the
+    /// `[0.1, 0.9]` clamp the model promises. A ratio that escaped — including
+    /// `NaN`, which fails the range check — is a tree-validity violation an op
+    /// must never introduce.
+    fn assert_ratios_within_clamp(node: &crate::session_model::PaneNode) {
+        use crate::session_model::PaneNode;
+        if let PaneNode::Split {
+            ratio,
+            first,
+            second,
+            ..
+        } = node
+        {
+            assert!(
+                (0.1..=0.9).contains(ratio),
+                "split ratio {ratio} escaped the clamp [0.1, 0.9]"
+            );
+            assert_ratios_within_clamp(first);
+            assert_ratios_within_clamp(second);
+        }
+    }
+
     /// Asserts every structural invariant. Tolerates zero windows (the valid
     /// quit state).
     fn check_invariants(ws: &Workspace) {
@@ -1122,6 +1167,10 @@ mod tests {
             let f = sess.layout.focused();
             assert!(sess.layout.find(f).is_some(), "focus points at a live pane");
             assert!(sess.layout.leaves().contains(&f), "focus is a leaf");
+            // Tree validity: every split ratio must stay within the model's
+            // promised clamp, so no op leaves a session with a collapsed or
+            // out-of-range pane split.
+            assert_ratios_within_clamp(sess.layout.root());
         }
     }
 
