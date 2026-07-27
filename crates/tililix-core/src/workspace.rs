@@ -420,6 +420,18 @@ impl Workspace {
         }
         Ok(summary)
     }
+
+    /// Sets a session's title override (empty/whitespace normalizes to `None`).
+    /// Metadata only; the auto-title stays view-side.
+    pub fn set_custom_title(
+        &mut self,
+        session: SessionId,
+        title: Option<String>,
+    ) -> Result<ChangeSummary, OpError> {
+        let s = self.sessions.get_mut(&session).ok_or(OpError::UnknownSession(session))?;
+        s.meta.set_custom_title(title);
+        Ok(ChangeSummary { retitle: vec![session], ..Default::default() })
+    }
 }
 
 #[cfg(test)]
@@ -800,5 +812,31 @@ mod tests {
         let fake = uuid::Uuid::new_v4();
         let err = ws.close_pane(s0, fake).expect_err("unknown pane");
         assert_eq!(err, OpError::UnknownPane(fake));
+    }
+
+    #[test]
+    fn set_custom_title_sets_override_and_reports_retitle() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let summary = ws.set_custom_title(s0, Some("Build".to_string())).expect("retitle");
+        assert_eq!(summary.retitle, vec![s0]);
+        assert_eq!(ws.session(s0).unwrap().meta.custom_title, Some("Build".to_string()));
+    }
+
+    #[test]
+    fn set_custom_title_blank_normalizes_to_none() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        ws.set_custom_title(s0, Some("x".to_string())).unwrap();
+        ws.set_custom_title(s0, Some("   ".to_string())).unwrap();
+        assert_eq!(ws.session(s0).unwrap().meta.custom_title, None);
+    }
+
+    #[test]
+    fn set_custom_title_unknown_session_refused() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let fake = SessionId(uuid::Uuid::new_v4());
+        let err = ws.set_custom_title(fake, Some("x".to_string())).expect_err("unknown");
+        assert_eq!(err, OpError::UnknownSession(fake));
     }
 }
