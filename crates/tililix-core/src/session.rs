@@ -24,7 +24,9 @@ impl SessionMetadata {
 
     /// Resolves the displayed title: the override if set, else `auto`.
     pub fn effective_title(&self, auto: &str) -> String {
-        self.custom_title.clone().unwrap_or_else(|| auto.to_string())
+        self.custom_title
+            .clone()
+            .unwrap_or_else(|| auto.to_string())
     }
 }
 
@@ -42,7 +44,11 @@ pub struct Session {
 impl Session {
     /// Creates a session with the given id and layout and default metadata.
     pub fn new(id: SessionId, layout: PanedModel) -> Self {
-        Self { id, layout, meta: SessionMetadata::default() }
+        Self {
+            id,
+            layout,
+            meta: SessionMetadata::default(),
+        }
     }
 }
 
@@ -65,7 +71,11 @@ mod tests {
         m.set_custom_title(Some(String::new()));
         assert_eq!(m.custom_title, None, "empty normalizes away");
         m.set_custom_title(Some("  hi  ".to_string()));
-        assert_eq!(m.custom_title, Some("  hi  ".to_string()), "non-blank kept verbatim");
+        assert_eq!(
+            m.custom_title,
+            Some("  hi  ".to_string()),
+            "non-blank kept verbatim"
+        );
         m.set_custom_title(None);
         assert_eq!(m.custom_title, None);
     }

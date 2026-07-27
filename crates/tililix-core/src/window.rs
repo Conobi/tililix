@@ -58,7 +58,11 @@ mod tests {
 
     #[test]
     fn remove_non_active_keeps_active() {
-        let mut w = Window { id: wid(1), sessions: vec![sid(10), sid(11), sid(12)], active: sid(10) };
+        let mut w = Window {
+            id: wid(1),
+            sessions: vec![sid(10), sid(11), sid(12)],
+            active: sid(10),
+        };
         assert!(!w.remove_session(sid(11)));
         assert_eq!(w.sessions, vec![sid(10), sid(12)]);
         assert_eq!(w.active, sid(10));
@@ -66,28 +70,48 @@ mod tests {
 
     #[test]
     fn remove_active_reassigns_to_the_right_neighbor() {
-        let mut w = Window { id: wid(1), sessions: vec![sid(10), sid(11), sid(12)], active: sid(11) };
+        let mut w = Window {
+            id: wid(1),
+            sessions: vec![sid(10), sid(11), sid(12)],
+            active: sid(11),
+        };
         assert!(!w.remove_session(sid(11)));
-        assert_eq!(w.active, sid(12), "min(removed_index=1, new_len-1=1) -> sid(12)");
+        assert_eq!(
+            w.active,
+            sid(12),
+            "min(removed_index=1, new_len-1=1) -> sid(12)"
+        );
     }
 
     #[test]
     fn remove_rightmost_active_falls_back_to_last() {
-        let mut w = Window { id: wid(1), sessions: vec![sid(10), sid(11), sid(12)], active: sid(12) };
+        let mut w = Window {
+            id: wid(1),
+            sessions: vec![sid(10), sid(11), sid(12)],
+            active: sid(12),
+        };
         w.remove_session(sid(12));
         assert_eq!(w.active, sid(11), "min(2, 1) -> sid(11)");
     }
 
     #[test]
     fn remove_last_member_reports_emptied() {
-        let mut w = Window { id: wid(1), sessions: vec![sid(10)], active: sid(10) };
+        let mut w = Window {
+            id: wid(1),
+            sessions: vec![sid(10)],
+            active: sid(10),
+        };
         assert!(w.remove_session(sid(10)));
         assert!(w.sessions.is_empty());
     }
 
     #[test]
     fn insert_session_clamps_and_activates() {
-        let mut w = Window { id: wid(1), sessions: vec![sid(10), sid(11)], active: sid(10) };
+        let mut w = Window {
+            id: wid(1),
+            sessions: vec![sid(10), sid(11)],
+            active: sid(10),
+        };
         w.insert_session(sid(12), 99);
         assert_eq!(w.sessions, vec![sid(10), sid(11), sid(12)]);
         assert_eq!(w.active, sid(12), "an arriving session becomes active");

@@ -771,7 +771,10 @@ mod tests {
         let mut m2 = m1.clone();
         assert!(m1.structurally_eq(&m2), "identical models compare equal");
         m2.set_focus(a);
-        assert!(!m1.structurally_eq(&m2), "a focus-only difference must be detected");
+        assert!(
+            !m1.structurally_eq(&m2),
+            "a focus-only difference must be detected"
+        );
     }
 
     #[test]

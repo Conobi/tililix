@@ -74,8 +74,16 @@ impl Workspace {
         let layout = PanedModel::with_root(ids.new_pane());
         let mut sessions = HashMap::new();
         sessions.insert(sid, Session::new(sid, layout));
-        let windows = vec![Window { id: wid, sessions: vec![sid], active: sid }];
-        Self { sessions, windows, ids }
+        let windows = vec![Window {
+            id: wid,
+            sessions: vec![sid],
+            active: sid,
+        }];
+        Self {
+            sessions,
+            windows,
+            ids,
+        }
     }
 
     /// Borrows the window list in order.
@@ -114,7 +122,9 @@ impl Workspace {
 
     /// The index of the window that currently holds `session`, or `None`.
     fn window_of(&self, session: SessionId) -> Option<usize> {
-        self.windows.iter().position(|w| w.sessions.contains(&session))
+        self.windows
+            .iter()
+            .position(|w| w.sessions.contains(&session))
     }
 
     /// Creates a new window with one fresh single-pane session, set active.
@@ -123,7 +133,11 @@ impl Workspace {
         let wid = self.ids.new_window();
         let layout = PanedModel::with_root(self.ids.new_pane());
         self.sessions.insert(sid, Session::new(sid, layout));
-        self.windows.push(Window { id: wid, sessions: vec![sid], active: sid });
+        self.windows.push(Window {
+            id: wid,
+            sessions: vec![sid],
+            active: sid,
+        });
         Ok(ChangeSummary {
             created_windows: vec![wid],
             created_sessions: vec![sid],
@@ -138,7 +152,9 @@ impl Workspace {
         window: WindowId,
         index: usize,
     ) -> Result<ChangeSummary, OpError> {
-        let widx = self.window_index(window).ok_or(OpError::UnknownWindow(window))?;
+        let widx = self
+            .window_index(window)
+            .ok_or(OpError::UnknownWindow(window))?;
         let sid = self.ids.new_session();
         let layout = PanedModel::with_root(self.ids.new_pane());
         self.sessions.insert(sid, Session::new(sid, layout));
@@ -162,7 +178,10 @@ impl Workspace {
             return Err(OpError::UnknownSession(session));
         }
         let new_id = self.ids.new_pane();
-        let s = self.sessions.get_mut(&session).expect("presence checked above");
+        let s = self
+            .sessions
+            .get_mut(&session)
+            .expect("presence checked above");
         match s.layout.split_with_id(pane, direction, new_id) {
             Some(id) => Ok(ChangeSummary {
                 new_pane: Some(id),
@@ -183,7 +202,10 @@ impl Workspace {
         target: PaneId,
         quadrant: DragQuadrant,
     ) -> Result<ChangeSummary, OpError> {
-        let s = self.sessions.get_mut(&session).ok_or(OpError::UnknownSession(session))?;
+        let s = self
+            .sessions
+            .get_mut(&session)
+            .ok_or(OpError::UnknownSession(session))?;
         if source == target {
             return Err(OpError::SelfTarget);
         }
@@ -197,8 +219,14 @@ impl Workspace {
             return Err(OpError::NoOp);
         }
         let moved = s.layout.move_pane(source, target, quadrant);
-        debug_assert!(moved, "validated preconditions guarantee move_pane succeeds");
-        Ok(ChangeSummary { relayout: vec![session], ..Default::default() })
+        debug_assert!(
+            moved,
+            "validated preconditions guarantee move_pane succeeds"
+        );
+        Ok(ChangeSummary {
+            relayout: vec![session],
+            ..Default::default()
+        })
     }
 
     /// Grafts every pane of `source` into `target_session` at
@@ -227,7 +255,10 @@ impl Workspace {
             if target.layout.find(target_pane).is_none() {
                 return Err(OpError::UnknownPane(target_pane));
             }
-            let src = self.sessions.get(&source).expect("source presence checked above");
+            let src = self
+                .sessions
+                .get(&source)
+                .expect("source presence checked above");
             let subtree = src.layout.root().clone();
             if !target.layout.can_insert_subtree(&subtree, target_pane) {
                 return Err(OpError::InvalidSubtree);
@@ -236,7 +267,9 @@ impl Workspace {
         };
 
         // ---- commit: every refusal returned above; nothing below can fail ----
-        let source_win = self.window_of(source).expect("every session belongs to a window");
+        let source_win = self
+            .window_of(source)
+            .expect("every session belongs to a window");
         self.sessions.remove(&source);
         {
             let target = self
@@ -245,7 +278,12 @@ impl Workspace {
                 .expect("target validated present");
             target
                 .layout
-                .insert_subtree(subtree, target_pane, quadrant.split_direction(), quadrant.is_first())
+                .insert_subtree(
+                    subtree,
+                    target_pane,
+                    quadrant.split_direction(),
+                    quadrant.is_first(),
+                )
                 .expect("can_insert_subtree validated this graft");
         }
         let source_win_id = self.windows[source_win].id;
@@ -274,14 +312,19 @@ impl Workspace {
         dest_window: WindowId,
         index: usize,
     ) -> Result<ChangeSummary, OpError> {
-        let s = self.sessions.get(&session).ok_or(OpError::UnknownSession(session))?;
+        let s = self
+            .sessions
+            .get(&session)
+            .ok_or(OpError::UnknownSession(session))?;
         if s.layout.find(pane).is_none() {
             return Err(OpError::UnknownPane(pane));
         }
         if s.layout.pane_count() < 2 {
             return Err(OpError::NoOp);
         }
-        let dest_widx = self.window_index(dest_window).ok_or(OpError::UnknownWindow(dest_window))?;
+        let dest_widx = self
+            .window_index(dest_window)
+            .ok_or(OpError::UnknownWindow(dest_window))?;
 
         // ---- commit ----
         let new_sid = self.ids.new_session();
@@ -289,7 +332,8 @@ impl Workspace {
             let s = self.sessions.get_mut(&session).expect("validated present");
             s.layout.close(pane);
         }
-        self.sessions.insert(new_sid, Session::new(new_sid, PanedModel::with_root(pane)));
+        self.sessions
+            .insert(new_sid, Session::new(new_sid, PanedModel::with_root(pane)));
         self.windows[dest_widx].insert_session(new_sid, index);
         Ok(ChangeSummary {
             created_sessions: vec![new_sid],
@@ -310,20 +354,31 @@ impl Workspace {
         dest_window: WindowId,
         index: usize,
     ) -> Result<ChangeSummary, OpError> {
-        let src_widx = self.window_of(session).ok_or(OpError::UnknownSession(session))?;
-        let dest_widx = self.window_index(dest_window).ok_or(OpError::UnknownWindow(dest_window))?;
+        let src_widx = self
+            .window_of(session)
+            .ok_or(OpError::UnknownSession(session))?;
+        let dest_widx = self
+            .window_index(dest_window)
+            .ok_or(OpError::UnknownWindow(dest_window))?;
         let src_win_id = self.windows[src_widx].id;
 
         if src_widx == dest_widx {
             let w = &mut self.windows[src_widx];
-            let cur = w.sessions.iter().position(|&s| s == session).expect("membership");
+            let cur = w
+                .sessions
+                .iter()
+                .position(|&s| s == session)
+                .expect("membership");
             let target = index.min(w.sessions.len() - 1);
             if target == cur {
                 return Err(OpError::NoOp);
             }
             w.sessions.remove(cur);
             w.sessions.insert(target, session);
-            return Ok(ChangeSummary { restrip: vec![src_win_id], ..Default::default() });
+            return Ok(ChangeSummary {
+                restrip: vec![src_win_id],
+                ..Default::default()
+            });
         }
 
         let mut summary = ChangeSummary::default();
@@ -334,7 +389,9 @@ impl Workspace {
         } else {
             summary.restrip.push(src_win_id);
         }
-        let dest_widx = self.window_index(dest_window).expect("dest window still present");
+        let dest_widx = self
+            .window_index(dest_window)
+            .expect("dest window still present");
         let dest_len = self.windows[dest_widx].sessions.len();
         self.windows[dest_widx].insert_session(session, index.min(dest_len));
         summary.restrip.push(dest_window);
@@ -349,15 +406,24 @@ impl Workspace {
         &mut self,
         session: SessionId,
     ) -> Result<ChangeSummary, OpError> {
-        let src_widx = self.window_of(session).ok_or(OpError::UnknownSession(session))?;
+        let src_widx = self
+            .window_of(session)
+            .ok_or(OpError::UnknownSession(session))?;
         if self.windows[src_widx].sessions.len() < 2 {
             return Err(OpError::NoOp);
         }
         let new_wid = self.ids.new_window();
         let src_win_id = self.windows[src_widx].id;
         let emptied = self.windows[src_widx].remove_session(session);
-        debug_assert!(!emptied, "a window with >= 2 tabs cannot empty by losing one");
-        self.windows.push(Window { id: new_wid, sessions: vec![session], active: session });
+        debug_assert!(
+            !emptied,
+            "a window with >= 2 tabs cannot empty by losing one"
+        );
+        self.windows.push(Window {
+            id: new_wid,
+            sessions: vec![session],
+            active: session,
+        });
         Ok(ChangeSummary {
             created_windows: vec![new_wid],
             restrip: vec![src_win_id],
@@ -369,15 +435,25 @@ impl Workspace {
     /// session is removed (its window's active reassigned per the active-tab
     /// reassignment rule, or the window removed if now empty; an empty workspace
     /// is the quit state).
-    pub fn close_pane(&mut self, session: SessionId, pane: PaneId) -> Result<ChangeSummary, OpError> {
-        let s = self.sessions.get(&session).ok_or(OpError::UnknownSession(session))?;
+    pub fn close_pane(
+        &mut self,
+        session: SessionId,
+        pane: PaneId,
+    ) -> Result<ChangeSummary, OpError> {
+        let s = self
+            .sessions
+            .get(&session)
+            .ok_or(OpError::UnknownSession(session))?;
         if s.layout.find(pane).is_none() {
             return Err(OpError::UnknownPane(pane));
         }
         if s.layout.pane_count() >= 2 {
             let s = self.sessions.get_mut(&session).expect("validated present");
             s.layout.close(pane);
-            return Ok(ChangeSummary { relayout: vec![session], ..Default::default() });
+            return Ok(ChangeSummary {
+                relayout: vec![session],
+                ..Default::default()
+            });
         }
         self.remove_session_cascade(session)
     }
@@ -392,7 +468,9 @@ impl Workspace {
 
     /// Removes an entire window and every session it holds.
     pub fn close_window(&mut self, window: WindowId) -> Result<ChangeSummary, OpError> {
-        let widx = self.window_index(window).ok_or(OpError::UnknownWindow(window))?;
+        let widx = self
+            .window_index(window)
+            .ok_or(OpError::UnknownWindow(window))?;
         let removed = self.windows.remove(widx);
         for sid in &removed.sessions {
             self.sessions.remove(sid);
@@ -407,11 +485,16 @@ impl Workspace {
     /// Shared tail for the two session-removing closes: drop the session, then
     /// remove it from its window (reassigning active or removing the window).
     fn remove_session_cascade(&mut self, session: SessionId) -> Result<ChangeSummary, OpError> {
-        let widx = self.window_of(session).expect("caller verified the session exists");
+        let widx = self
+            .window_of(session)
+            .expect("caller verified the session exists");
         self.sessions.remove(&session);
         let win_id = self.windows[widx].id;
         let emptied = self.windows[widx].remove_session(session);
-        let mut summary = ChangeSummary { removed_sessions: vec![session], ..Default::default() };
+        let mut summary = ChangeSummary {
+            removed_sessions: vec![session],
+            ..Default::default()
+        };
         if emptied {
             self.windows.remove(widx);
             summary.removed_windows.push(win_id);
@@ -428,9 +511,15 @@ impl Workspace {
         session: SessionId,
         title: Option<String>,
     ) -> Result<ChangeSummary, OpError> {
-        let s = self.sessions.get_mut(&session).ok_or(OpError::UnknownSession(session))?;
+        let s = self
+            .sessions
+            .get_mut(&session)
+            .ok_or(OpError::UnknownSession(session))?;
         s.meta.set_custom_title(title);
-        Ok(ChangeSummary { retitle: vec![session], ..Default::default() })
+        Ok(ChangeSummary {
+            retitle: vec![session],
+            ..Default::default()
+        })
     }
 
     /// Structural equality: window order, and for each window its `sessions`
@@ -485,7 +574,10 @@ mod tests {
 
     #[test]
     fn op_error_displays_a_reason() {
-        assert_eq!(OpError::SelfTarget.to_string(), "operation target is its own source");
+        assert_eq!(
+            OpError::SelfTarget.to_string(),
+            "operation target is its own source"
+        );
         assert!(!OpError::NoOp.to_string().is_empty());
         assert!(!OpError::InvalidSubtree.to_string().is_empty());
     }
@@ -520,7 +612,9 @@ mod tests {
         let mut ws = Workspace::new(IdSource::counter());
         let w = ws.windows()[0].id;
         let s0 = ws.windows()[0].sessions[0];
-        let summary = ws.new_session_in_window(w, 99).expect("insert clamped to end");
+        let summary = ws
+            .new_session_in_window(w, 99)
+            .expect("insert clamped to end");
         assert_eq!(summary.created_sessions.len(), 1);
         assert_eq!(summary.restrip, vec![w]);
         let new = summary.created_sessions[0];
@@ -533,9 +627,15 @@ mod tests {
         let mut ws = Workspace::new(IdSource::counter());
         let before = ws.session_ids().len();
         let fake = WindowId(uuid::Uuid::new_v4());
-        let err = ws.new_session_in_window(fake, 0).expect_err("unknown window");
+        let err = ws
+            .new_session_in_window(fake, 0)
+            .expect_err("unknown window");
         assert_eq!(err, OpError::UnknownWindow(fake));
-        assert_eq!(ws.session_ids().len(), before, "no session created on refusal");
+        assert_eq!(
+            ws.session_ids().len(),
+            before,
+            "no session created on refusal"
+        );
     }
 
     #[test]
@@ -543,7 +643,9 @@ mod tests {
         let mut ws = Workspace::new(IdSource::counter());
         let s0 = ws.windows()[0].sessions[0];
         let root = ws.session(s0).unwrap().layout.focused();
-        let summary = ws.split_pane(s0, root, SplitDirection::Horizontal).expect("split");
+        let summary = ws
+            .split_pane(s0, root, SplitDirection::Horizontal)
+            .expect("split");
         let np = summary.new_pane.expect("new pane reported");
         assert_eq!(summary.relayout, vec![s0]);
         assert_eq!(ws.session(s0).unwrap().layout.pane_count(), 2);
@@ -566,7 +668,9 @@ mod tests {
         let mut ws = Workspace::new(IdSource::counter());
         let s0 = ws.windows()[0].sessions[0];
         let fake = uuid::Uuid::new_v4();
-        let err = ws.split_pane(s0, fake, SplitDirection::Horizontal).expect_err("unknown pane");
+        let err = ws
+            .split_pane(s0, fake, SplitDirection::Horizontal)
+            .expect_err("unknown pane");
         assert_eq!(err, OpError::UnknownPane(fake));
     }
 
@@ -575,11 +679,21 @@ mod tests {
         let mut ws = Workspace::new(IdSource::counter());
         let s0 = ws.windows()[0].sessions[0];
         let a = ws.session(s0).unwrap().layout.focused();
-        let b = ws.split_pane(s0, a, SplitDirection::Horizontal).unwrap().new_pane.unwrap();
-        let summary = ws.move_pane_within(s0, a, b, DragQuadrant::Right).expect("move");
+        let b = ws
+            .split_pane(s0, a, SplitDirection::Horizontal)
+            .unwrap()
+            .new_pane
+            .unwrap();
+        let summary = ws
+            .move_pane_within(s0, a, b, DragQuadrant::Right)
+            .expect("move");
         assert_eq!(summary.relayout, vec![s0]);
         assert_eq!(ws.session(s0).unwrap().layout.pane_count(), 2);
-        assert_eq!(ws.session(s0).unwrap().layout.focused(), a, "focus follows the moved pane");
+        assert_eq!(
+            ws.session(s0).unwrap().layout.focused(),
+            a,
+            "focus follows the moved pane"
+        );
     }
 
     #[test]
@@ -589,9 +703,16 @@ mod tests {
         let a = ws.session(s0).unwrap().layout.focused();
         let _b = ws.split_pane(s0, a, SplitDirection::Horizontal).unwrap();
         let root_before = ws.session(s0).unwrap().layout.root().clone();
-        let err = ws.move_pane_within(s0, a, a, DragQuadrant::Right).expect_err("self move");
+        let err = ws
+            .move_pane_within(s0, a, a, DragQuadrant::Right)
+            .expect_err("self move");
         assert_eq!(err, OpError::SelfTarget);
-        assert!(ws.session(s0).unwrap().layout.root().structurally_eq(&root_before));
+        assert!(ws
+            .session(s0)
+            .unwrap()
+            .layout
+            .root()
+            .structurally_eq(&root_before));
     }
 
     #[test]
@@ -601,7 +722,9 @@ mod tests {
         let a = ws.session(s0).unwrap().layout.focused();
         let _b = ws.split_pane(s0, a, SplitDirection::Horizontal).unwrap();
         let fake = uuid::Uuid::new_v4();
-        let err = ws.move_pane_within(s0, a, fake, DragQuadrant::Right).expect_err("unknown target");
+        let err = ws
+            .move_pane_within(s0, a, fake, DragQuadrant::Right)
+            .expect_err("unknown target");
         assert_eq!(err, OpError::UnknownPane(fake));
     }
 
@@ -690,8 +813,16 @@ mod tests {
         assert!(ws.session(s1).is_none(), "source session removed");
         assert!(ws.session(s0).unwrap().layout.leaves().contains(&s1_pane));
         assert_eq!(ws.window(w).unwrap().sessions, vec![s0]);
-        assert_eq!(ws.window(w).unwrap().active, s0, "active reassigned after s1 left");
-        assert_eq!(sorted(ws.pane_ids()), before, "pane ids conserved across the move");
+        assert_eq!(
+            ws.window(w).unwrap().active,
+            s0,
+            "active reassigned after s1 left"
+        );
+        assert_eq!(
+            sorted(ws.pane_ids()),
+            before,
+            "pane ids conserved across the move"
+        );
     }
 
     #[test]
@@ -704,7 +835,9 @@ mod tests {
         let win_b = wb.created_windows[0];
         let target = ws.session(s0).unwrap().layout.focused();
 
-        let summary = ws.graft_session_into_pane(s1, s0, target, DragQuadrant::Left).expect("graft");
+        let summary = ws
+            .graft_session_into_pane(s1, s0, target, DragQuadrant::Left)
+            .expect("graft");
         assert_eq!(summary.removed_sessions, vec![s1]);
         assert_eq!(summary.removed_windows, vec![win_b]);
         assert!(ws.window(win_b).is_none());
@@ -716,9 +849,16 @@ mod tests {
         let s0 = ws.windows()[0].sessions[0];
         let pane = ws.session(s0).unwrap().layout.focused();
         let root_before = ws.session(s0).unwrap().layout.root().clone();
-        let err = ws.graft_session_into_pane(s0, s0, pane, DragQuadrant::Left).expect_err("self graft");
+        let err = ws
+            .graft_session_into_pane(s0, s0, pane, DragQuadrant::Left)
+            .expect_err("self graft");
         assert_eq!(err, OpError::SelfTarget);
-        assert!(ws.session(s0).unwrap().layout.root().structurally_eq(&root_before));
+        assert!(ws
+            .session(s0)
+            .unwrap()
+            .layout
+            .root()
+            .structurally_eq(&root_before));
         assert_eq!(ws.session_ids().len(), 1);
     }
 
@@ -729,7 +869,9 @@ mod tests {
         let s0 = ws.windows()[0].sessions[0];
         let s1 = ws.new_session_in_window(w, 1).unwrap().created_sessions[0];
         let fake = uuid::Uuid::new_v4();
-        let err = ws.graft_session_into_pane(s1, s0, fake, DragQuadrant::Right).expect_err("missing pane");
+        let err = ws
+            .graft_session_into_pane(s1, s0, fake, DragQuadrant::Right)
+            .expect_err("missing pane");
         assert_eq!(err, OpError::UnknownPane(fake));
         assert!(ws.session(s1).is_some(), "no mutation on refusal");
         assert_eq!(ws.session_ids().len(), 2);
@@ -741,10 +883,16 @@ mod tests {
         let w = ws.windows()[0].id;
         let s0 = ws.windows()[0].sessions[0];
         let root = ws.session(s0).unwrap().layout.focused();
-        let new_pane = ws.split_pane(s0, root, SplitDirection::Horizontal).unwrap().new_pane.unwrap();
+        let new_pane = ws
+            .split_pane(s0, root, SplitDirection::Horizontal)
+            .unwrap()
+            .new_pane
+            .unwrap();
         let before = sorted(ws.pane_ids());
 
-        let summary = ws.tear_off_pane_to_new_session(s0, new_pane, w, 1).expect("tear off");
+        let summary = ws
+            .tear_off_pane_to_new_session(s0, new_pane, w, 1)
+            .expect("tear off");
         let ns = summary.created_sessions[0];
         assert_eq!(summary.relayout, vec![s0]);
         assert_eq!(summary.restrip, vec![w]);
@@ -761,7 +909,9 @@ mod tests {
         let w = ws.windows()[0].id;
         let s0 = ws.windows()[0].sessions[0];
         let pane = ws.session(s0).unwrap().layout.focused();
-        let err = ws.tear_off_pane_to_new_session(s0, pane, w, 0).expect_err("lone pane");
+        let err = ws
+            .tear_off_pane_to_new_session(s0, pane, w, 0)
+            .expect_err("lone pane");
         assert_eq!(err, OpError::NoOp);
         assert_eq!(ws.session_ids().len(), 1);
     }
@@ -784,7 +934,9 @@ mod tests {
         let w = ws.windows()[0].id;
         let s0 = ws.windows()[0].sessions[0];
         let _s1 = ws.new_session_in_window(w, 1).unwrap();
-        let err = ws.move_session_to_window(s0, w, 0).expect_err("clamped to current position");
+        let err = ws
+            .move_session_to_window(s0, w, 0)
+            .expect_err("clamped to current position");
         assert_eq!(err, OpError::NoOp);
     }
 
@@ -801,9 +953,17 @@ mod tests {
         assert!(summary.restrip.contains(&w0));
         assert!(summary.restrip.contains(&w1));
         assert_eq!(ws.window(w0).unwrap().sessions, vec![s0]);
-        assert_eq!(ws.window(w0).unwrap().active, s0, "active reassigned after s1 left");
+        assert_eq!(
+            ws.window(w0).unwrap().active,
+            s0,
+            "active reassigned after s1 left"
+        );
         assert_eq!(ws.window(w1).unwrap().sessions, vec![s1, s2]);
-        assert_eq!(ws.window(w1).unwrap().active, s1, "arriving session is active");
+        assert_eq!(
+            ws.window(w1).unwrap().active,
+            s1,
+            "arriving session is active"
+        );
     }
 
     #[test]
@@ -824,7 +984,9 @@ mod tests {
         let w = ws.windows()[0].id;
         let s0 = ws.windows()[0].sessions[0];
         let s1 = ws.new_session_in_window(w, 1).unwrap().created_sessions[0];
-        let summary = ws.tear_off_session_to_new_window(s1).expect("tear off session");
+        let summary = ws
+            .tear_off_session_to_new_window(s1)
+            .expect("tear off session");
         let nw = summary.created_windows[0];
         assert_eq!(summary.restrip, vec![w]);
         assert_eq!(ws.window(nw).unwrap().sessions, vec![s1]);
@@ -837,7 +999,9 @@ mod tests {
     fn tear_off_lone_session_refused() {
         let mut ws = Workspace::new(IdSource::counter());
         let s0 = ws.windows()[0].sessions[0];
-        let err = ws.tear_off_session_to_new_window(s0).expect_err("already its own window");
+        let err = ws
+            .tear_off_session_to_new_window(s0)
+            .expect_err("already its own window");
         assert_eq!(err, OpError::NoOp);
         assert_eq!(ws.windows().len(), 1);
     }
@@ -847,7 +1011,11 @@ mod tests {
         let mut ws = Workspace::new(IdSource::counter());
         let s0 = ws.windows()[0].sessions[0];
         let root = ws.session(s0).unwrap().layout.focused();
-        let p2 = ws.split_pane(s0, root, SplitDirection::Vertical).unwrap().new_pane.unwrap();
+        let p2 = ws
+            .split_pane(s0, root, SplitDirection::Vertical)
+            .unwrap()
+            .new_pane
+            .unwrap();
         let summary = ws.close_pane(s0, p2).expect("close");
         assert_eq!(summary.relayout, vec![s0]);
         assert!(summary.removed_sessions.is_empty());
@@ -864,7 +1032,10 @@ mod tests {
         assert_eq!(summary.removed_sessions, vec![s0]);
         assert_eq!(summary.removed_windows, vec![w]);
         assert!(ws.session(s0).is_none());
-        assert!(ws.windows().is_empty(), "zero windows is the valid quit state");
+        assert!(
+            ws.windows().is_empty(),
+            "zero windows is the valid quit state"
+        );
     }
 
     #[test]
@@ -908,9 +1079,14 @@ mod tests {
     fn set_custom_title_sets_override_and_reports_retitle() {
         let mut ws = Workspace::new(IdSource::counter());
         let s0 = ws.windows()[0].sessions[0];
-        let summary = ws.set_custom_title(s0, Some("Build".to_string())).expect("retitle");
+        let summary = ws
+            .set_custom_title(s0, Some("Build".to_string()))
+            .expect("retitle");
         assert_eq!(summary.retitle, vec![s0]);
-        assert_eq!(ws.session(s0).unwrap().meta.custom_title, Some("Build".to_string()));
+        assert_eq!(
+            ws.session(s0).unwrap().meta.custom_title,
+            Some("Build".to_string())
+        );
     }
 
     #[test]
@@ -926,7 +1102,9 @@ mod tests {
     fn set_custom_title_unknown_session_refused() {
         let mut ws = Workspace::new(IdSource::counter());
         let fake = SessionId(uuid::Uuid::new_v4());
-        let err = ws.set_custom_title(fake, Some("x".to_string())).expect_err("unknown");
+        let err = ws
+            .set_custom_title(fake, Some("x".to_string()))
+            .expect_err("unknown");
         assert_eq!(err, OpError::UnknownSession(fake));
     }
 
@@ -952,12 +1130,14 @@ mod tests {
         let mut d = base.clone();
         let sid = d.windows[0].sessions[0];
         let pane = d.session(sid).unwrap().layout.focused();
-        d.split_pane(sid, pane, SplitDirection::Horizontal).expect("split");
+        d.split_pane(sid, pane, SplitDirection::Horizontal)
+            .expect("split");
         assert!(!base.structurally_eq(&d), "layout change detected");
 
         let mut e = base.clone();
         let sid = e.windows[0].sessions[0];
-        e.set_custom_title(sid, Some("x".to_string())).expect("retitle");
+        e.set_custom_title(sid, Some("x".to_string()))
+            .expect("retitle");
         assert!(!base.structurally_eq(&e), "metadata change detected");
     }
 
@@ -968,7 +1148,8 @@ mod tests {
         ws.new_session_in_window(w, 1).expect("tab");
         let sid = ws.windows[0].sessions[0];
         let pane = ws.session(sid).unwrap().layout.focused();
-        ws.split_pane(sid, pane, SplitDirection::Vertical).expect("split");
+        ws.split_pane(sid, pane, SplitDirection::Vertical)
+            .expect("split");
         let json = serde_json::to_string(&ws).expect("serialize");
         let back: Workspace = serde_json::from_str(&json).expect("deserialize");
         assert!(ws.structurally_eq(&back), "serde must preserve structure");
@@ -1066,14 +1247,24 @@ mod tests {
             },
             GenOp::Split(s, p, v) => {
                 let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
-                let panes = ws.session(sid).map(|x| x.layout.leaves()).unwrap_or_default();
+                let panes = ws
+                    .session(sid)
+                    .map(|x| x.layout.leaves())
+                    .unwrap_or_default();
                 let pane = pick(&panes, p).ok_or(OpError::NoOp)?;
-                let dir = if v { SplitDirection::Vertical } else { SplitDirection::Horizontal };
+                let dir = if v {
+                    SplitDirection::Vertical
+                } else {
+                    SplitDirection::Horizontal
+                };
                 ws.split_pane(sid, pane, dir)
             }
             GenOp::MovePaneWithin(s, a, b, q) => {
                 let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
-                let panes = ws.session(sid).map(|x| x.layout.leaves()).unwrap_or_default();
+                let panes = ws
+                    .session(sid)
+                    .map(|x| x.layout.leaves())
+                    .unwrap_or_default();
                 let src = pick(&panes, a).ok_or(OpError::NoOp)?;
                 let tgt = pick(&panes, b).ok_or(OpError::NoOp)?;
                 ws.move_pane_within(sid, src, tgt, q)
@@ -1081,13 +1272,19 @@ mod tests {
             GenOp::Graft(a, b, c, q) => {
                 let src = pick(&sids, a).ok_or(OpError::NoOp)?;
                 let tgt = pick(&sids, b).ok_or(OpError::NoOp)?;
-                let panes = ws.session(tgt).map(|x| x.layout.leaves()).unwrap_or_default();
+                let panes = ws
+                    .session(tgt)
+                    .map(|x| x.layout.leaves())
+                    .unwrap_or_default();
                 let tp = pick(&panes, c).ok_or(OpError::NoOp)?;
                 ws.graft_session_into_pane(src, tgt, tp, q)
             }
             GenOp::TearOffPane(s, p, w, i) => {
                 let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
-                let panes = ws.session(sid).map(|x| x.layout.leaves()).unwrap_or_default();
+                let panes = ws
+                    .session(sid)
+                    .map(|x| x.layout.leaves())
+                    .unwrap_or_default();
                 let pane = pick(&panes, p).ok_or(OpError::NoOp)?;
                 let wid = pick(&wids, w).ok_or(OpError::NoOp)?;
                 ws.tear_off_pane_to_new_session(sid, pane, wid, i)
@@ -1103,7 +1300,10 @@ mod tests {
             }
             GenOp::ClosePane(s, p) => {
                 let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
-                let panes = ws.session(sid).map(|x| x.layout.leaves()).unwrap_or_default();
+                let panes = ws
+                    .session(sid)
+                    .map(|x| x.layout.leaves())
+                    .unwrap_or_default();
                 let pane = pick(&panes, p).ok_or(OpError::NoOp)?;
                 ws.close_pane(sid, pane)
             }
@@ -1216,11 +1416,18 @@ mod tests {
             assert!(!w.sessions.is_empty(), "no window may be observed empty");
             assert!(w.sessions.contains(&w.active), "active must be a member");
             for &s in &w.sessions {
-                assert!(seen.insert(s), "single-window-membership: {s:?} appears twice");
+                assert!(
+                    seen.insert(s),
+                    "single-window-membership: {s:?} appears twice"
+                );
                 counted += 1;
             }
         }
-        assert_eq!(counted, ws.session_ids().len(), "every session mapped, none orphaned");
+        assert_eq!(
+            counted,
+            ws.session_ids().len(),
+            "every session mapped, none orphaned"
+        );
         for s in ws.session_ids() {
             assert!(seen.contains(&s), "session {s:?} in map but no window");
             let sess = ws.session(s).expect("listed");

@@ -14,8 +14,8 @@ pub mod workspace;
 pub use ids::{IdSource, SessionId, WindowId};
 pub use session::{Session, SessionMetadata};
 pub use session_model::{PaneNode, PanedModel};
-pub use window::Window;
-pub use workspace::{ChangeSummary, OpError, Workspace};
 pub use types::{
     hit_test_panes, Direction, DragQuadrant, PaneDropOutcome, PaneId, PaneRect, SplitDirection,
 };
+pub use window::Window;
+pub use workspace::{ChangeSummary, OpError, Workspace};

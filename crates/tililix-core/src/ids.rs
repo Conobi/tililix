@@ -87,7 +87,11 @@ mod tests {
         let w1 = ids.new_window();
         let set: std::collections::HashSet<uuid::Uuid> = [p1, p2, s1.0, w1.0].into_iter().collect();
         assert_eq!(set.len(), 4, "the counter must not repeat across id kinds");
-        assert_ne!(p1, uuid::Uuid::nil(), "the first id must not collide with the nil placeholder");
+        assert_ne!(
+            p1,
+            uuid::Uuid::nil(),
+            "the first id must not collide with the nil placeholder"
+        );
     }
 
     #[test]
