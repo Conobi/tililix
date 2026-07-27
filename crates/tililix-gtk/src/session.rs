@@ -266,7 +266,7 @@ use glib::subclass::types::ObjectSubclassIsExt;
 use glib::Object;
 use gtk4::prelude::*;
 
-use tililix_core::{Direction, DragQuadrant, PaneId, PaneNode, SplitDirection};
+use tililix_core::{Direction, DragQuadrant, PaneId, PaneNode, PanedModel, SplitDirection};
 
 /// Custom MIME type for pane DnD payloads.
 ///
@@ -367,6 +367,39 @@ pub(crate) fn find_pane_source(pane_id: PaneId) -> Option<(crate::window::Window
             };
             if session.has_pane(pane_id) {
                 return Some((window.clone(), session.clone()));
+            }
+        }
+    }
+    None
+}
+
+/// Finds the session and live terminal widget for a pane, by the **live
+/// terminal registry** — never the model projection.
+///
+/// This is the global live-terminal index the reconcile locates panes with. It
+/// walks every window→session and returns the first whose `terminals` registry
+/// holds `pane_id`. Registry-based, so it finds a terminal even while a sibling
+/// relayout has already rewritten that session's `model` projection to exclude
+/// the moving pane — a projection lookup (`has_pane`) would miss the still-live
+/// widget and spawn a duplicate shell. Order-independent for the same reason.
+pub(crate) fn find_terminal(pane_id: PaneId) -> Option<(SessionWidget, TerminalWidget)> {
+    let app = gio::Application::default()?;
+    let gtk_app = app.downcast::<gtk4::Application>().ok()?;
+    for window in gtk_app.windows() {
+        let Some(window) = window.downcast_ref::<crate::window::Window>() else {
+            continue;
+        };
+        let tab_view = window.tab_view();
+        for i in 0..tab_view.n_pages() {
+            let page = tab_view.nth_page(i);
+            let child = page.child();
+            let Some(session) = child.downcast_ref::<SessionWidget>() else {
+                continue;
+            };
+            // Clone the handle out so the `terminals` borrow ends here.
+            let terminal = session.imp().terminals.borrow().get(&pane_id).cloned();
+            if let Some(terminal) = terminal {
+                return Some((session.clone(), terminal));
             }
         }
     }
@@ -553,12 +586,14 @@ impl SessionWidget {
 
     /// Splits the currently focused pane in the given direction.
     ///
-    /// Creates a new terminal and inserts a GTK `Paned` widget to hold
-    /// both the existing and new terminals. The existing terminal becomes
-    /// the start child, the new one the end child.
+    /// Routes the split through the [`tililix_core::Workspace`] op and applies
+    /// the returned `ChangeSummary` with the reconciler, which rebuilds this
+    /// session's `GtkPaned` tree (reparenting the existing pane's terminal, so
+    /// its shell survives) and spawns a fresh shell for the new leaf.
     ///
     /// Does nothing — spawning no shell — if the focused pane has no live
-    /// widget, which is the case for a session awaiting a transferred pane.
+    /// widget, which is the case for a session awaiting a transferred pane, or
+    /// if a pane is maximized.
     pub fn split_focused(&self, direction: SplitDirection) {
         let imp = self.imp();
 
@@ -568,123 +603,40 @@ impl SessionWidget {
             return;
         }
 
-        // 1. Get focused pane from the model.
+        // 1. Get focused pane from the projection (still the live view focus).
         let focused_id = imp.model.borrow().focused();
 
-        // 2. Resolve the pane being split before anything is mutated.
-        //
-        // A session created to receive a transferred pane keeps a placeholder
-        // root in the model but holds no widgets, so `focused_id` names a pane
-        // that has no wrapper. Checking after `create_terminal` — as this used
-        // to — spawns a PTY and a shell, registers them, and only then bails
-        // out, leaking the process behind a log line. Nothing below this point
-        // may run before the pane is known to exist.
-        let existing_wrapper = match self.wrapper_for(focused_id) {
-            Some(w) => w,
-            None => {
-                log::warn!("split_focused: wrapper not found for pane {focused_id}");
-                return;
-            }
-        };
-
-        // 3. Update the model — creates a new pane ID.
-        let new_id = {
-            let mut model = imp.model.borrow_mut();
-            match model.split(focused_id, direction) {
-                Some(id) => id,
-                None => {
-                    log::warn!("split_focused: focused pane {focused_id} not found in model");
-                    return;
-                }
-            }
-        };
-
-        // 4. Create the new terminal widget.
-        let new_terminal = self.create_terminal(new_id);
-
-        // 5. Create a GTK Paned with matching orientation.
-        let gtk_orientation = match direction {
-            SplitDirection::Horizontal => gtk4::Orientation::Horizontal,
-            SplitDirection::Vertical => gtk4::Orientation::Vertical,
-        };
-        let new_paned = gtk4::Paned::new(gtk_orientation);
-        new_paned.set_shrink_start_child(false);
-        new_paned.set_shrink_end_child(false);
-        new_paned.set_wide_handle(true);
-        new_paned.set_hexpand(true);
-        new_paned.set_vexpand(true);
-
-        // 6. Get the wrapper for the new pane.
-        let new_wrapper = self
-            .wrapper_for(new_id)
-            .expect("wrapper created by create_terminal");
-
-        // 7. Reparent: remove existing wrapper from its current parent, insert new Paned.
-        let parent = existing_wrapper.parent();
-        log::debug!(
-            "split reparent: parent type = {:?}",
-            parent.as_ref().map(|p| p.type_().name())
-        );
-        match parent {
-            Some(ref p) if p.downcast_ref::<gtk4::Paned>().is_some() => {
-                let parent_paned = p.downcast_ref::<gtk4::Paned>().expect("checked above");
-                let is_start = parent_paned
-                    .start_child()
-                    .is_some_and(|c| c.eq(existing_wrapper.upcast_ref::<gtk4::Widget>()));
-                log::debug!(
-                    "split: existing is {} child of parent Paned",
-                    if is_start { "start" } else { "end" }
-                );
-                if is_start {
-                    parent_paned.set_start_child(None::<&gtk4::Widget>);
-                    parent_paned.set_start_child(Some(new_paned.upcast_ref::<gtk4::Widget>()));
-                } else {
-                    parent_paned.set_end_child(None::<&gtk4::Widget>);
-                    parent_paned.set_end_child(Some(new_paned.upcast_ref::<gtk4::Widget>()));
-                }
-            }
-            _ => {
-                // Parent is SessionWidget itself (single pane → first split).
-                log::debug!("split: first split, reparenting from SessionWidget");
-                existing_wrapper.unparent();
-                new_paned.set_parent(self.upcast_ref::<gtk4::Widget>());
-            }
+        // 2. Refuse a session with no live pane for the focused id: it is
+        //    awaiting a transferred pane and has a placeholder-only model. The
+        //    op would happily split the placeholder, so guard before it runs.
+        if self.wrapper_for(focused_id).is_none() {
+            log::warn!("split_focused: wrapper not found for pane {focused_id}");
+            return;
         }
 
-        // 8. Set children of the new Paned.
-        new_paned.set_start_child(Some(existing_wrapper.upcast_ref::<gtk4::Widget>()));
-        new_paned.set_end_child(Some(new_wrapper.upcast_ref::<gtk4::Widget>()));
-
-        // 9. Set position to 50% once the Paned has a non-zero allocation.
-        //    For nested paneds, connect_map fires before layout is done.
-        //    A retrying idle callback is the reliable approach.
-        let weak_paned = new_paned.downgrade();
-        glib::idle_add_local(move || {
-            let Some(paned) = weak_paned.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            let size = if paned.orientation() == gtk4::Orientation::Horizontal {
-                paned.width()
-            } else {
-                paned.height()
-            };
-            if size > 0 {
-                paned.set_position(size / 2);
-                glib::ControlFlow::Break
-            } else {
-                glib::ControlFlow::Continue
-            }
-        });
-
-        // 10. Focus the new terminal.
-        new_terminal.grab_focus();
-        self.update_focus_css();
-        self.update_header_visibility();
-
-        log::info!(
-            "split pane {focused_id} {:?} → new pane {new_id}",
-            direction
-        );
+        // 3. Route through the workspace, then reconcile. The `split_pane` op
+        //    mints the new leaf and returns `relayout:[sid]`; the reconcile
+        //    rebuilds the tree, reusing the existing terminal and spawning the
+        //    new one.
+        let Some(app) = gio::Application::default()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok())
+        else {
+            log::warn!("split_focused: no application instance");
+            return;
+        };
+        let Some(sid) = self.session_id() else {
+            log::warn!("split_focused: session has no workspace id");
+            return;
+        };
+        // Borrow dropped at the semicolon, before `apply` re-enters GTK.
+        let summary = app
+            .workspace()
+            .borrow_mut()
+            .split_pane(sid, focused_id, direction);
+        match summary {
+            Ok(summary) => crate::reconcile::apply(&app, &summary),
+            Err(e) => log::warn!("split_focused: workspace refused the split: {e}"),
+        }
     }
 
     /// Closes the pane with the given ID.
@@ -2361,13 +2313,11 @@ impl SessionWidget {
     }
 
     /// Returns the `Workspace` id this tab renders, if it has been registered.
-    #[allow(dead_code)] // used by gesture routing.
     pub(crate) fn session_id(&self) -> Option<tililix_core::SessionId> {
         self.imp().session_id.get()
     }
 
     /// Tags this tab with the `Workspace` id it renders.
-    #[allow(dead_code)] // used by the session builders.
     pub(crate) fn set_session_id(&self, id: tililix_core::SessionId) {
         self.imp().session_id.set(Some(id));
     }
@@ -2718,6 +2668,288 @@ impl SessionWidget {
         self.update_header_visibility();
 
         log::info!("moved pane {source_id} to {target_id}'s {quadrant:?}");
+    }
+
+    /// Returns every pane id this session currently holds a live terminal for.
+    ///
+    /// Snapshots the terminal registry (the authoritative live set), so the
+    /// orphan sweep can compare against the whole workspace's `pane_ids()`
+    /// without holding a borrow across a GTK call.
+    pub(crate) fn registered_pane_ids(&self) -> Vec<PaneId> {
+        self.imp().terminals.borrow().keys().copied().collect()
+    }
+
+    /// Reparent-**in** primitive: registers an externally-owned terminal under
+    /// `pane_id` and returns its fresh wrapper.
+    ///
+    /// Connects this session's `shell-exited`/`focus-sync`, inserts into the
+    /// terminal and signal registries, and builds a wrapper via
+    /// `create_pane_wrapper` (which also registers the wrapper and pushes its
+    /// title handler). Used both for a terminal arriving from another session
+    /// and, via `create_terminal`, for a freshly-spawned pane. Each `RefCell`
+    /// guard is dropped before the next re-entrant GTK call.
+    pub(crate) fn adopt_terminal(
+        &self,
+        pane_id: PaneId,
+        terminal: TerminalWidget,
+    ) -> gtk4::Overlay {
+        let imp = self.imp();
+        let exit_id = self.connect_shell_exit(&terminal, pane_id);
+        self.connect_focus_sync(&terminal, pane_id);
+        imp.terminals.borrow_mut().insert(pane_id, terminal.clone());
+        imp.signal_ids.borrow_mut().insert(pane_id, vec![exit_id]);
+        self.create_pane_wrapper(pane_id, &terminal)
+    }
+
+    /// Reparent-**out** primitive: lifts a pane's terminal out of this session,
+    /// returning it (the last reference to a live shell) so the caller owes it a
+    /// home.
+    ///
+    /// The teardown half of [`Self::detach_pane`] **without** any `GtkPaned`
+    /// sibling-promotion — the reconciler rebuilds the source's tree separately.
+    /// Each `RefCell` guard is dropped before the next re-entrant GTK call:
+    /// remove from `terminals` (returning `None` if absent), remove the wrapper,
+    /// disconnect the focused-title handler if it points here, disconnect the
+    /// stored signal handlers, then strip **only** the session's own
+    /// `SESSION_FOCUS_SYNC_NAME` `EventControllerFocus` (never the terminal's
+    /// render controller, never a libadwaita controller), and finally detach the
+    /// emptied wrapper from the widget tree.
+    pub(crate) fn lift_terminal(&self, pane_id: PaneId) -> Option<TerminalWidget> {
+        let imp = self.imp();
+
+        // Absence means nothing to lift.
+        let terminal = imp.terminals.borrow_mut().remove(&pane_id)?;
+        let wrapper = imp.wrappers.borrow_mut().remove(&pane_id);
+
+        // Drop the focused-title handler if it points at this terminal.
+        let terminal_obj: glib::Object = terminal.clone().upcast();
+        disconnect_title_signal_of(&imp.focused_title_signal, &terminal_obj);
+
+        // Disconnect every stored signal handler (IDs taken out in a statement
+        // of their own so `signal_ids` is not borrowed across `disconnect`).
+        let handler_ids = imp.signal_ids.borrow_mut().remove(&pane_id);
+        if let Some(handler_ids) = handler_ids {
+            for handler_id in handler_ids {
+                terminal.disconnect(handler_id);
+            }
+        }
+
+        // Strip only the session's own focus-sync controller, matched by name.
+        let controllers = terminal.observe_controllers();
+        let mut to_remove = Vec::new();
+        for i in 0..controllers.n_items() {
+            if let Some(ctrl) = controllers.item(i) {
+                let is_session_focus = ctrl
+                    .downcast_ref::<gtk4::EventControllerFocus>()
+                    .and_then(|f| f.name())
+                    .is_some_and(|n| n == SESSION_FOCUS_SYNC_NAME);
+                if is_session_focus {
+                    to_remove.push(
+                        ctrl.downcast::<gtk4::EventController>()
+                            .expect("downcast to EventController"),
+                    );
+                }
+            }
+        }
+        for ctrl in to_remove {
+            terminal.remove_controller(&ctrl);
+        }
+
+        // Detach the (now-childless) wrapper from the widget tree. Guarded on a
+        // live parent: a sibling relayout may already have released it.
+        if let Some(wrapper) = wrapper {
+            wrapper.set_child(None::<&gtk4::Widget>);
+            if wrapper.parent().is_some() {
+                wrapper.unparent();
+            }
+        } else {
+            log::warn!("lift_terminal: no wrapper for pane {pane_id}");
+        }
+
+        Some(terminal)
+    }
+
+    /// Reap primitive for the orphan sweep: tears a *closed* pane down and drops
+    /// its terminal, so `PtyProcess::Drop` hangs up and reaps the shell.
+    ///
+    /// Same teardown as [`Self::lift_terminal`], but the terminal is dropped
+    /// rather than returned — its last reference falls here. Only ever called on
+    /// a `PaneId` proven absent from `workspace.pane_ids()` (a genuine close).
+    pub(crate) fn drop_pane(&self, pane_id: PaneId) {
+        if self.lift_terminal(pane_id).is_none() {
+            log::warn!("drop_pane: pane {pane_id} not registered in this session");
+        }
+        // The lifted terminal falls out of scope here, reaping the shell.
+    }
+
+    /// Rebuilds this session's `GtkPaned` tree from `layout`, reparenting live
+    /// terminals rather than rebuilding them (a rebuild would kill a shell).
+    ///
+    /// `layout` is an owned clone the caller took while holding the `workspace`
+    /// borrow, which is dropped before this runs (borrow-discipline). Every
+    /// terminal is located by the **live registry** (`existing`/`find_terminal`),
+    /// never the model projection, so a still-live terminal a sibling relayout
+    /// just excluded is found and reparented — not duplicated. This method never
+    /// destroys a terminal: a pane absent from `layout` may have *moved* or
+    /// *closed*, and only `apply`'s workspace-membership orphan sweep can tell
+    /// the two apart.
+    pub(crate) fn reconcile_layout(&self, layout: &PanedModel) {
+        let imp = self.imp();
+
+        // 1. Snapshot the live wrappers (clone the Overlay refs), drop the borrow.
+        let existing: std::collections::HashMap<PaneId, gtk4::Overlay> = imp
+            .wrappers
+            .borrow()
+            .iter()
+            .map(|(id, w)| (*id, w.clone()))
+            .collect();
+
+        // 2. Un-maximize so the tree is whole before the rebuild.
+        if imp.maximized_pane.get().is_some() {
+            imp.maximized_pane.set(None);
+            self.restore_all_visible();
+        }
+
+        // 3. Build the new child tree (registry-based terminal lookup).
+        let new_root = match self.build_reconciled(layout.root(), &existing) {
+            Some(w) => w,
+            None => {
+                log::error!("reconcile_layout: failed to build the pane tree");
+                return;
+            }
+        };
+
+        // 4. Attach the new root, releasing the old (now-childless) skeleton.
+        while let Some(c) = self.first_child() {
+            if c.eq(&new_root) {
+                break;
+            }
+            c.unparent();
+        }
+        if new_root.parent().is_none() {
+            new_root.set_parent(self.upcast_ref::<gtk4::Widget>());
+        }
+
+        // 6. Re-apply focus and sync the projection (see step 5 in the doc:
+        //    reaping absent panes is the orphan sweep's job, never this method's).
+        let focused = layout.focused();
+        {
+            let mut model = imp.model.borrow_mut();
+            *model = layout.clone();
+            model.set_focus(focused);
+        }
+        let focused_terminal = imp.terminals.borrow().get(&focused).cloned();
+        if let Some(terminal) = focused_terminal {
+            terminal.grab_focus();
+        }
+        self.update_focus_css();
+        self.rewire_title_signal(focused);
+        self.update_header_visibility();
+    }
+
+    /// Recursively builds a `GtkPaned`/wrapper tree from a model node, locating
+    /// every terminal by the **live registry** (never the projection).
+    ///
+    /// A terminal already live in this session is reused (its shell preserved);
+    /// one live elsewhere in the workspace is lifted from its source and adopted
+    /// here (the cross-session reparent); one live nowhere is a fresh id whose
+    /// shell is spawned. The identity `debug_assert!` pins that a reused pane
+    /// keeps its exact `TerminalWidget`.
+    fn build_reconciled(
+        &self,
+        node: &PaneNode,
+        existing: &std::collections::HashMap<PaneId, gtk4::Overlay>,
+    ) -> Option<gtk4::Widget> {
+        match node {
+            PaneNode::Terminal { id } => {
+                if let Some(wrapper) = existing.get(id) {
+                    // Already live here: reuse, preserving the shell.
+                    let before = self.imp().terminals.borrow().get(id).cloned();
+                    if let Some(parent) = wrapper.parent() {
+                        if let Some(paned) = parent.downcast_ref::<gtk4::Paned>() {
+                            let is_start = paned
+                                .start_child()
+                                .is_some_and(|c| c.eq(wrapper.upcast_ref::<gtk4::Widget>()));
+                            if is_start {
+                                paned.set_start_child(None::<&gtk4::Widget>);
+                            } else {
+                                paned.set_end_child(None::<&gtk4::Widget>);
+                            }
+                        } else {
+                            wrapper.unparent();
+                        }
+                    }
+                    debug_assert!(
+                        self.imp().terminals.borrow().get(id) == before.as_ref(),
+                        "reused pane {id} kept its terminal identity"
+                    );
+                    Some(wrapper.clone().upcast())
+                } else if let Some((src, _)) = crate::session::find_terminal(*id) {
+                    if src == *self {
+                        // In `terminals` but not `wrappers` — a registry desync.
+                        log::warn!("build_reconciled: pane {id} live in self but has no wrapper");
+                        return None;
+                    }
+                    // Live elsewhere: lift from the source and adopt here.
+                    let terminal = src.lift_terminal(*id)?;
+                    let wrapper = self.adopt_terminal(*id, terminal);
+                    Some(wrapper.upcast())
+                } else {
+                    // Live nowhere: a brand-new id → spawn a fresh shell.
+                    let _ = self.create_terminal(*id);
+                    let wrapper = self.wrapper_for(*id)?;
+                    Some(wrapper.upcast())
+                }
+            }
+            PaneNode::Split {
+                direction,
+                ratio,
+                first,
+                second,
+            } => {
+                let orientation = match direction {
+                    SplitDirection::Horizontal => gtk4::Orientation::Horizontal,
+                    SplitDirection::Vertical => gtk4::Orientation::Vertical,
+                };
+                let paned = gtk4::Paned::new(orientation);
+                paned.set_shrink_start_child(false);
+                paned.set_shrink_end_child(false);
+                paned.set_wide_handle(true);
+                paned.set_hexpand(true);
+                paned.set_vexpand(true);
+                let start = self.build_reconciled(first, existing)?;
+                let end = self.build_reconciled(second, existing)?;
+                paned.set_start_child(Some(&start));
+                paned.set_end_child(Some(&end));
+                set_paned_position_when_allocated(&paned, *ratio);
+                Some(paned.upcast())
+            }
+        }
+    }
+
+    /// Tears this session down for a genuine *close* (never a move).
+    ///
+    /// Disconnects the focused-title handler, unparents every child, and clears
+    /// the registries — dropping the terminals closes their shells via
+    /// `PtyProcess::Drop`. A *moved* session's terminals were already `lift`ed,
+    /// so its registries are empty by the time a real close reaches here.
+    #[allow(dead_code)] // used by session removal.
+    pub(crate) fn tear_down(&self) {
+        let imp = self.imp();
+
+        // Disconnect the focused-title handler (taken out before `disconnect`).
+        let old_title_signal = imp.focused_title_signal.borrow_mut().take();
+        if let Some((old_obj, old_id)) = old_title_signal {
+            old_obj.disconnect(old_id);
+        }
+
+        while let Some(child) = self.first_child() {
+            child.unparent();
+        }
+
+        imp.terminals.borrow_mut().clear();
+        imp.wrappers.borrow_mut().clear();
+        imp.signal_ids.borrow_mut().clear();
     }
 }
 

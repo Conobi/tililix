@@ -4,11 +4,12 @@
 //! `Application`'s registries and reparents live terminals. `plan_reconcile`
 //! and `merge_summaries` are pure and unit-tested; `apply` is effectful.
 
-use tililix_core::{ChangeSummary, SessionId, WindowId};
+use crate::application::Application;
+use tililix_core::{ChangeSummary, PaneId, SessionId, WindowId};
+use gtk4::prelude::*;
 
 /// One ordered view action derived from a `ChangeSummary`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)] // consumed by the effectful reconciler.
 pub(crate) enum ReconcileStep {
     /// Build and register a window shell.
     CreateWindow(WindowId),
@@ -34,7 +35,6 @@ pub(crate) enum ReconcileStep {
 /// home before any teardown could destroy it) → restrips → retitles → removes
 /// (sessions before windows) — removes last so a terminal moved *out* of a
 /// session is reparented by some relayout before any teardown runs.
-#[allow(dead_code)] // consumed by the effectful reconciler.
 pub(crate) fn plan_reconcile(s: &ChangeSummary) -> Vec<ReconcileStep> {
     let mut steps = Vec::new();
     steps.extend(
@@ -137,6 +137,124 @@ pub(crate) fn merge_summaries(parts: &[ChangeSummary]) -> ChangeSummary {
         retitle: dedup(retitle),
         new_pane,
     }
+}
+
+/// Applies a `ChangeSummary` to the GTK view, resolving ids to widgets and
+/// reparenting live terminals. Runs the steps `plan_reconcile` orders, then a
+/// single workspace-membership orphan sweep that reaps closed panes. Holds no
+/// `workspace`/registry borrow across a GTK call.
+pub(crate) fn apply(app: &Application, summary: &ChangeSummary) {
+    for step in plan_reconcile(summary) {
+        match step {
+            ReconcileStep::CreateWindow(wid) => create_window(app, wid),
+            ReconcileStep::CreateSession(sid) => create_session(app, sid),
+            ReconcileStep::RelayoutSession(sid) => relayout_session(app, sid),
+            ReconcileStep::RestripWindow(wid) => restrip_window(app, wid),
+            ReconcileStep::Retitle(_sid) => { /* title overrides land in a later phase. */ }
+            ReconcileStep::RemoveSession(sid) => remove_session(app, sid),
+            ReconcileStep::RemoveWindow(wid) => remove_window(app, wid),
+        }
+    }
+    orphan_sweep(app);
+}
+
+/// Builds, registers, and presents a real (realized) window shell for `wid`.
+///
+/// Its sessions arrive as separate `CreateSession` steps.
+fn create_window(app: &Application, wid: WindowId) {
+    let window = crate::window::Window::new_empty(app);
+    window.set_window_id(wid);
+    app.register_window(wid, &window);
+    window.present();
+}
+
+/// Appends the session's tab, then **immediately** relayouts it.
+///
+/// The core ops emit `created_sessions` without a paired `relayout`, so the
+/// freshly-built empty `SessionWidget` gets its pane tree here from
+/// `workspace.session(sid).layout` — otherwise a new tab / torn-off pane opens
+/// blank. A brand-new session's single pane has a fresh id, so the relayout's
+/// `find_terminal` misses and spawns a fresh shell; a torn-off pane's id is live
+/// under the source session, so it is located and reparented in.
+fn create_session(app: &Application, sid: SessionId) {
+    let win_id = {
+        let ws = app.workspace();
+        let ws = ws.borrow();
+        ws.windows()
+            .iter()
+            .find(|w| w.sessions.contains(&sid))
+            .map(|w| w.id)
+    };
+    let Some(win_id) = win_id else {
+        log::warn!("create_session: no model window holds the session");
+        return;
+    };
+    let Some(window) = app.window_widget(win_id) else {
+        log::warn!("create_session: window widget not registered");
+        return;
+    };
+    window.append_registered_session(app, sid);
+    relayout_session(app, sid);
+}
+
+/// Rebuilds a session's `GtkPaned` tree from the model's layout.
+fn relayout_session(app: &Application, sid: SessionId) {
+    let layout = {
+        let ws = app.workspace();
+        let ws = ws.borrow();
+        ws.session(sid).map(|s| s.layout.clone())
+    };
+    if let (Some(layout), Some(sw)) = (layout, app.session_widget(sid)) {
+        sw.reconcile_layout(&layout);
+    }
+}
+
+/// Reconciles a window's tab strip (membership, order, and `active`).
+fn restrip_window(app: &Application, wid: WindowId) {
+    let model_window = {
+        let ws = app.workspace();
+        let ws = ws.borrow();
+        ws.window(wid).cloned()
+    };
+    if let (Some(model_window), Some(window)) = (model_window, app.window_widget(wid)) {
+        window.reconcile_tab_strip(&model_window, app);
+    }
+}
+
+/// Reaps every registered pane absent from the whole workspace's live set.
+///
+/// The single mechanism that tells a *closed* pane (gone from `pane_ids()` →
+/// drop its terminal, reaping the shell) from a *moved* one (still present
+/// somewhere → kept for its destination relayout to reparent). Order-independent:
+/// it reads authoritative workspace membership, not per-session state. Runs on
+/// every `apply` (harmless when nothing is orphaned).
+fn orphan_sweep(app: &Application) {
+    let live: std::collections::HashSet<PaneId> = {
+        let ws = app.workspace();
+        let ws = ws.borrow();
+        ws.pane_ids().into_iter().collect()
+    };
+    // Snapshot the registered sessions and each session's pane ids so no borrow
+    // is held across `drop_pane` (a re-entrant GTK call).
+    for session in app.session_widgets_snapshot() {
+        for id in session.registered_pane_ids() {
+            if !live.contains(&id) {
+                session.drop_pane(id);
+            }
+        }
+    }
+}
+
+/// Removes a session tab. Completed in the close-routing work; a no-op here
+/// since no gesture wired so far emits a view-owned session removal.
+fn remove_session(_app: &Application, sid: SessionId) {
+    log::debug!("remove_session not yet routed: {sid:?}");
+}
+
+/// Removes a window. Completed in the close-routing work; a no-op here since no
+/// gesture wired so far emits a view-owned window removal.
+fn remove_window(_app: &Application, wid: WindowId) {
+    log::debug!("remove_window not yet routed: {wid:?}");
 }
 
 #[cfg(test)]

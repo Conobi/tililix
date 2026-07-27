@@ -536,35 +536,41 @@ impl Window {
     }
 
     /// Returns the `Workspace` id this window renders, if it has been registered.
-    #[allow(dead_code)] // used by gesture routing.
     pub(crate) fn window_id(&self) -> Option<tililix_core::WindowId> {
         self.imp().window_id.get()
     }
 
     /// Tags this window with the `Workspace` id it renders.
-    #[allow(dead_code)] // used by the window builders.
     pub(crate) fn set_window_id(&self, id: tililix_core::WindowId) {
         self.imp().window_id.set(Some(id));
     }
 
-    /// Creates a new session (tab page with a SessionWidget).
+    /// Creates a new session by routing through the workspace model.
     ///
-    /// Returns the new [`adw::TabPage`]. The session is selected and focused.
+    /// Runs `new_session_in_window` on the [`tililix_core::Workspace`] and
+    /// applies the returned summary: the reconcile appends the tab, builds its
+    /// single-pane layout (a fresh shell), and selects it. Returns the new
+    /// [`adw::TabPage`], resolved from the now-selected page.
     pub fn create_session(&self) -> adw::TabPage {
-        let imp = self.imp();
-        let n = NEXT_SESSION_NUMBER.fetch_add(1, Ordering::Relaxed);
-
-        let session = crate::session::SessionWidget::new();
-        session.set_session_number(n);
-
-        let page = imp.tab_view.append(&session);
-        page.set_title(&format!("Session {n}"));
-        imp.tab_view.set_selected_page(&page);
-
-        self.wire_active_session_title();
-        self.update_split_sensitivity();
-
-        page
+        let app = self
+            .application()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok())
+            .expect("a live window belongs to a Tililix application");
+        let wid = self
+            .window_id()
+            .expect("a registered window carries a workspace id");
+        let index = self.imp().tab_view.n_pages() as usize;
+        // The borrow is dropped at the semicolon, before `apply` re-enters GTK.
+        let summary = app
+            .workspace()
+            .borrow_mut()
+            .new_session_in_window(wid, index)
+            .expect("new_session_in_window refuses only an unknown window");
+        crate::reconcile::apply(&app, &summary);
+        self.imp()
+            .tab_view
+            .selected_page()
+            .expect("the reconcile selects the newly created session's page")
     }
 
     /// Creates a session with no initial pane and appends it to the tab strip.
@@ -791,4 +797,113 @@ impl Window {
             .downcast::<crate::session::SessionWidget>()
             .ok()
     }
+
+    /// Builds, registers, and appends an empty session tab under `sid`.
+    ///
+    /// No shell is spawned — the following `relayout_session` installs the
+    /// panes from `workspace.session(sid).layout`. The page is selected (which
+    /// wires its title signal via the `selected-page` handler) and titled with
+    /// its `Session {n}` fallback until a pane lands. Returns the new page.
+    pub(crate) fn append_registered_session(
+        &self,
+        app: &crate::application::Application,
+        sid: tililix_core::SessionId,
+    ) -> adw::TabPage {
+        let imp = self.imp();
+        let n = NEXT_SESSION_NUMBER.fetch_add(1, Ordering::Relaxed);
+
+        let session = crate::session::SessionWidget::new_empty();
+        session.set_session_id(sid);
+        session.set_session_number(n);
+        app.register_session(sid, &session);
+
+        let page = imp.tab_view.append(&session);
+        page.set_title(&format!("Session {n}"));
+        imp.tab_view.set_selected_page(&page);
+
+        self.update_split_sensitivity();
+        page
+    }
+
+    /// Reconciles this window's tab strip to match `model_window`.
+    ///
+    /// Makes the `TabView`'s pages match the model's session order and
+    /// membership, then selects `active`. A session whose page lives in another
+    /// window's view is moved here whole via `transfer_page` (used by
+    /// cross-window whole-session moves); a page already here is reordered in
+    /// place. No page is destroyed here — a page absent from this window belongs
+    /// to another window's strip. No `RefCell` borrow is held across a GTK call.
+    pub(crate) fn reconcile_tab_strip(
+        &self,
+        model_window: &tililix_core::Window,
+        app: &crate::application::Application,
+    ) {
+        let tab_view = self.imp().tab_view.clone();
+
+        for (target_idx, sid) in model_window.sessions.iter().enumerate() {
+            let Some(session) = app.session_widget(*sid) else {
+                log::warn!("reconcile_tab_strip: session has no registered widget");
+                continue;
+            };
+            let widget = session.upcast_ref::<gtk4::Widget>().clone();
+
+            if let Some(page) = page_of_view(&tab_view, &widget) {
+                if tab_view.page_position(&page) != target_idx as i32 {
+                    tab_view.reorder_page(&page, target_idx as i32);
+                }
+                continue;
+            }
+            if let Some((source_view, page)) = find_page_in_any_view(&widget) {
+                let dest = (target_idx as i32).min(tab_view.n_pages());
+                source_view.transfer_page(&page, &tab_view, dest);
+                continue;
+            }
+            log::warn!("reconcile_tab_strip: no page found for a model session");
+        }
+
+        if let Some(active) = app.session_widget(model_window.active) {
+            let widget = active.upcast_ref::<gtk4::Widget>().clone();
+            if let Some(page) = page_of_view(&tab_view, &widget) {
+                tab_view.set_selected_page(&page);
+            }
+        }
+    }
+
+    /// Tears this window down for a removed window (idempotent-guarded).
+    #[allow(dead_code)] // used by window removal.
+    pub(crate) fn tear_down(&self) {
+        self.close();
+    }
+}
+
+/// Returns the page of `view` whose child is `widget`, if any.
+///
+/// Iterates the pages rather than calling `tab_view.page(widget)`, which panics
+/// when the widget is not a child.
+fn page_of_view(view: &adw::TabView, widget: &gtk4::Widget) -> Option<adw::TabPage> {
+    for i in 0..view.n_pages() {
+        let page = view.nth_page(i);
+        if page.child().eq(widget) {
+            return Some(page);
+        }
+    }
+    None
+}
+
+/// Finds the `TabView` and page hosting `widget` across every application
+/// window, so a session's page can be located in whichever window holds it.
+fn find_page_in_any_view(widget: &gtk4::Widget) -> Option<(adw::TabView, adw::TabPage)> {
+    let app = gio::Application::default()?
+        .downcast::<gtk4::Application>()
+        .ok()?;
+    for window in app.windows() {
+        let Ok(window) = window.downcast::<Window>() else {
+            continue;
+        };
+        let view = window.tab_view().clone();
+        if let Some(page) = page_of_view(&view, widget) {
+            return Some((view, page));
+        }
+    }
+    None
 }

@@ -223,11 +223,13 @@ mod imp {
             let app_weak = app.downgrade();
             action_new_window.connect_activate(move |_, _| {
                 if let Some(app) = app_weak.upgrade() {
-                    let window = crate::window::Window::new(
-                        app.downcast_ref::<crate::application::Application>()
-                            .expect("app is Application"),
-                    );
-                    window.present();
+                    // Borrow dropped at the semicolon, before `apply` re-enters GTK.
+                    let summary = app
+                        .workspace()
+                        .borrow_mut()
+                        .new_window()
+                        .expect("new_window never refuses");
+                    crate::reconcile::apply(&app, &summary);
                 }
             });
             app.add_action(&action_new_window);
@@ -264,8 +266,20 @@ mod imp {
             self.parent_activate();
 
             let app = self.obj();
-            let window = crate::window::Window::new(&app);
-            window.present();
+            // `FLAGS_NONE` fires `activate` on every launch of this
+            // single-instance app. Seed the `Workspace` exactly once (guarded on
+            // the `Option` field); a later activation opens a new window rather
+            // than re-seeding and orphaning every existing window.
+            if self.workspace.borrow().is_none() {
+                app.build_initial_ui();
+            } else {
+                let summary = app
+                    .workspace()
+                    .borrow_mut()
+                    .new_window()
+                    .expect("new_window never refuses");
+                crate::reconcile::apply(&app, &summary);
+            }
         }
     }
 
@@ -304,7 +318,6 @@ impl Application {
     /// registry outlives the call. Panics if invoked before `build_initial_ui`
     /// seeds the workspace — an unreachable ordering, since every gesture runs
     /// after the first `activate`.
-    #[allow(dead_code)] // used by the reconciler and gesture routing.
     pub(crate) fn workspace(&self) -> std::rc::Rc<std::cell::RefCell<tililix_core::Workspace>> {
         self.imp()
             .workspace
@@ -314,7 +327,6 @@ impl Application {
     }
 
     /// Registers a session tab widget under its `SessionId`.
-    #[allow(dead_code)] // used by the session builders.
     pub(crate) fn register_session(
         &self,
         id: tililix_core::SessionId,
@@ -333,7 +345,6 @@ impl Application {
     }
 
     /// Resolves a `SessionId` to a clone of its live session widget, if any.
-    #[allow(dead_code)] // used by the reconcile helpers.
     pub(crate) fn session_widget(
         &self,
         id: tililix_core::SessionId,
@@ -342,7 +353,6 @@ impl Application {
     }
 
     /// Registers a window widget under its `WindowId`.
-    #[allow(dead_code)] // used by the create-window path.
     pub(crate) fn register_window(
         &self,
         id: tililix_core::WindowId,
@@ -361,12 +371,50 @@ impl Application {
     }
 
     /// Resolves a `WindowId` to a clone of its live window widget, if any.
-    #[allow(dead_code)] // used by the reconcile helpers.
     pub(crate) fn window_widget(
         &self,
         id: tililix_core::WindowId,
     ) -> Option<crate::window::Window> {
         self.imp().windows_by_id.borrow().get(&id).cloned()
+    }
+
+    /// Snapshots every registered session widget (clones the handles out) so the
+    /// orphan sweep can iterate them without holding the registry borrow across
+    /// a `drop_pane` GTK call.
+    pub(crate) fn session_widgets_snapshot(&self) -> Vec<crate::session::SessionWidget> {
+        self.imp()
+            .session_widgets
+            .borrow()
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    /// Seeds the workspace and builds the first window, tab, and pane.
+    ///
+    /// Called once, on the first `activate` (guarded on the `workspace` field
+    /// being `None`). Constructs a fresh [`tililix_core::Workspace`], stores it
+    /// as the singleton, and reconciles its initial window+session into the view.
+    /// A second `activate` must **not** re-seed — it opens a new window via the
+    /// `new_window` op instead, or every existing window would be orphaned.
+    pub(crate) fn build_initial_ui(&self) {
+        let ws = std::rc::Rc::new(std::cell::RefCell::new(tililix_core::Workspace::new(
+            tililix_core::IdSource::random(),
+        )));
+        *self.imp().workspace.borrow_mut() = Some(ws.clone());
+
+        // Read the seed ids, then drop the borrow before reconciling.
+        let (wid, sid) = {
+            let ws = ws.borrow();
+            let w = &ws.windows()[0];
+            (w.id, w.sessions[0])
+        };
+        let summary = tililix_core::ChangeSummary {
+            created_windows: vec![wid],
+            created_sessions: vec![sid],
+            ..Default::default()
+        };
+        crate::reconcile::apply(self, &summary);
     }
 }
 
