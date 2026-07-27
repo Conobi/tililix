@@ -1202,4 +1202,27 @@ mod tests {
             );
         }
     }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        #[test]
+        fn graft_into_self_is_always_refused(
+            setup in prop::collection::vec(arb_op(), 0..24),
+            s_sel in 0usize..6,
+            p_sel in 0usize..6,
+            q in arb_quadrant(),
+        ) {
+            let mut ws = build_workspace(&setup);
+            let sids = ws.session_ids();
+            prop_assume!(!sids.is_empty());
+            let sid = sids[s_sel % sids.len()];
+            let panes = ws.session(sid).expect("listed").layout.leaves();
+            let pane = panes[p_sel % panes.len()];
+            let before = ws.clone();
+            let res = ws.graft_session_into_pane(sid, sid, pane, q);
+            prop_assert_eq!(res, Err(OpError::SelfTarget));
+            prop_assert!(ws.structurally_eq(&before), "a self-graft must not mutate");
+        }
+    }
 }
