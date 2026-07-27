@@ -4,7 +4,7 @@
 //! lifecycle: activation, window creation, and single-instance management.
 
 mod imp {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     use std::rc::Rc;
 
@@ -31,6 +31,13 @@ mod imp {
         pub(super) session_widgets: RefCell<HashMap<SessionId, crate::session::SessionWidget>>,
         /// Registry resolving a `WindowId` to its live window widget.
         pub(super) windows_by_id: RefCell<HashMap<WindowId, crate::window::Window>>,
+        /// Origin guard for a close in flight: set to the `SessionId` whose page
+        /// libadwaita's user tab-close is already removing (via
+        /// `close_page_finish`), so the reconcile's session teardown does **not**
+        /// `close_page` it a second time and loop. `None` for a model-originated
+        /// removal (last pane closed, window emptied), where the reconcile owns
+        /// closing the page.
+        pub(super) closing_from_ui: Cell<Option<SessionId>>,
     }
 
     #[glib::object_subclass]
@@ -364,9 +371,23 @@ impl Application {
     }
 
     /// Drops a window widget from the registry.
-    #[allow(dead_code)] // used by window removal.
     pub(crate) fn unregister_window(&self, id: tililix_core::WindowId) {
         self.imp().windows_by_id.borrow_mut().remove(&id);
+    }
+
+    /// Sets (or clears) the origin guard for a close in flight.
+    ///
+    /// Pass `Some(sid)` before letting libadwaita complete a user tab-close of
+    /// `sid`'s page, so the reconcile's session teardown skips `close_page`;
+    /// clear it (`None`) once the reconcile has run.
+    pub(crate) fn set_closing_from_ui(&self, session: Option<tililix_core::SessionId>) {
+        self.imp().closing_from_ui.set(session);
+    }
+
+    /// Returns the session whose page a user tab-close is already removing, if
+    /// any. The reconcile's `remove_session` skips `close_page` for a match.
+    pub(crate) fn closing_from_ui(&self) -> Option<tililix_core::SessionId> {
+        self.imp().closing_from_ui.get()
     }
 
     /// Resolves a `WindowId` to a clone of its live window widget, if any.

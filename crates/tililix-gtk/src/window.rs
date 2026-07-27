@@ -268,9 +268,48 @@ mod imp {
                 window.create_session()
             });
 
-            // --- Signal: close-page (confirm closure) ---
+            // --- Signal: close-page (confirm closure, routed through the model) ---
+            //
+            // libadwaita fires this as a confirmation with the page still
+            // attached. For a registered session: complete the page removal
+            // (`close_page_finish`), then drive `Workspace::close_session` +
+            // reconcile under the origin guard, so the reconcile's teardown does
+            // not `close_page` the now-removed page again and loop.
+            //
+            // A page whose session the reconcile *already* removed — a
+            // model-originated last-pane / window close routed `close_page` here
+            // — is detected by the session being gone from the workspace and is
+            // simply completed, never routed a second time. An unregistered
+            // legacy session is completed directly.
             tab_view.connect_close_page(move |tab_view, page| {
-                tab_view.close_page_finish(page, true);
+                let sid = page
+                    .child()
+                    .downcast_ref::<crate::session::SessionWidget>()
+                    .and_then(|s| s.session_id());
+                let app = gio::Application::default()
+                    .and_then(|a| a.downcast::<crate::application::Application>().ok());
+                match (sid, app) {
+                    (Some(sid), Some(app)) => {
+                        // Borrow scoped to this line: still authoritative?
+                        let still_live = app.workspace().borrow().session(sid).is_some();
+                        tab_view.close_page_finish(page, true);
+                        if still_live {
+                            app.set_closing_from_ui(Some(sid));
+                            // Borrow dropped at the semicolon, before `apply`.
+                            let summary = app.workspace().borrow_mut().close_session(sid);
+                            match summary {
+                                Ok(summary) => crate::reconcile::apply(&app, &summary),
+                                Err(e) => {
+                                    log::warn!("close-page: workspace refused close_session: {e}")
+                                }
+                            }
+                            app.set_closing_from_ui(None);
+                        }
+                    }
+                    _ => {
+                        tab_view.close_page_finish(page, true);
+                    }
+                }
                 glib::Propagation::Stop
             });
 
@@ -303,6 +342,33 @@ mod imp {
                 if let Some(window) = w.upgrade() {
                     window.set_drop_surface_active(tv.is_transferring_page());
                 }
+            });
+
+            // --- Signal: close-request (WM / close-button window close) ---
+            //
+            // Route a whole-window close through the workspace so the model does
+            // not keep a ghost window that a later op would mis-resolve. GTK's
+            // `Proceed` return destroys the window and its widget subtree, reaping
+            // every shell, so only the model + registries need updating here. The
+            // window widget is unregistered *before* applying, so the reconcile's
+            // `remove_window` cannot re-enter this in-flight close by calling
+            // `window.close()` again. An unregistered legacy window carries no id
+            // and closes with no model change.
+            window.connect_close_request(move |window| {
+                if let Some(wid) = window.window_id() {
+                    if let Some(app) = window
+                        .application()
+                        .and_then(|a| a.downcast::<crate::application::Application>().ok())
+                    {
+                        // Borrow dropped at the semicolon, before `apply`.
+                        let summary = app.workspace().borrow_mut().close_window(wid).ok();
+                        if let Some(summary) = summary {
+                            app.unregister_window(wid);
+                            crate::reconcile::apply(&app, &summary);
+                        }
+                    }
+                }
+                glib::Propagation::Proceed
             });
 
             // --- Signal: create-window (tab tear-off, and husk re-homing) ---
@@ -735,6 +801,17 @@ impl Window {
             let view = &window.imp().tab_view;
             if view.n_pages() == 0 && !view.is_transferring_page() {
                 log::info!("window has no sessions left, closing");
+                // Drop the window from the registry so it does not pin a
+                // destroyed widget; the model side (if the window is registered)
+                // is already handled by whichever op emptied it.
+                if let Some(wid) = window.window_id() {
+                    if let Some(app) = window
+                        .application()
+                        .and_then(|a| a.downcast::<crate::application::Application>().ok())
+                    {
+                        app.unregister_window(wid);
+                    }
+                }
                 window.close();
             }
         });
@@ -910,7 +987,6 @@ impl Window {
     }
 
     /// Tears this window down for a removed window (idempotent-guarded).
-    #[allow(dead_code)] // used by window removal.
     pub(crate) fn tear_down(&self) {
         self.close();
     }
@@ -932,7 +1008,7 @@ fn page_of_view(view: &adw::TabView, widget: &gtk4::Widget) -> Option<adw::TabPa
 
 /// Finds the `TabView` and page hosting `widget` across every application
 /// window, so a session's page can be located in whichever window holds it.
-fn find_page_in_any_view(widget: &gtk4::Widget) -> Option<(adw::TabView, adw::TabPage)> {
+pub(crate) fn find_page_in_any_view(widget: &gtk4::Widget) -> Option<(adw::TabView, adw::TabPage)> {
     let app = gio::Application::default()?
         .downcast::<gtk4::Application>()
         .ok()?;

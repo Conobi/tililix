@@ -536,8 +536,8 @@ pub(crate) fn create_session_drop_surface(
 
         // Route the graft through the `Workspace` model when BOTH sessions carry
         // a registered id. A not-yet-migrated / unregistered session can still
-        // exist mid Plan 2 (legacy creation paths do not register a `SessionId`),
-        // so if either id is missing — or the model op refuses (e.g. a raced
+        // exist (legacy creation paths do not register a `SessionId`), so if
+        // either id is missing — or the model op refuses (e.g. a raced
         // `UnknownPane`) — fall back to the ad-hoc surgery rather than crash or
         // force the model path.
         let grafted = match (
@@ -660,8 +660,9 @@ fn source_session_from(value: &glib::Value) -> Option<crate::session::SessionWid
 /// The pre-model ad-hoc graft surgery, kept as a migration fallback.
 ///
 /// Used when either session is not yet registered with the `Workspace` (a
-/// legacy / unregistered session can still exist during the Plan 2 migration)
-/// or when the model op refuses (e.g. a raced close). Captures the source tree,
+/// legacy / unregistered session can still exist while some creation paths do
+/// not register a `SessionId`) or when the model op refuses (e.g. a raced
+/// close). Captures the source tree,
 /// validates the graft against the target, exports every live pane, prunes the
 /// dead ones, and reparents the pruned subtree into the target — mutating the
 /// two `SessionWidget` projections directly, exactly as the drop handler did

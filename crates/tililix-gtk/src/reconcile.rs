@@ -296,16 +296,58 @@ fn orphan_sweep(app: &Application) {
     }
 }
 
-/// Removes a session tab. Completed in the close-routing work; a no-op here
-/// since no gesture wired so far emits a view-owned session removal.
-fn remove_session(_app: &Application, sid: SessionId) {
-    log::debug!("remove_session not yet routed: {sid:?}");
+/// Removes a session's tab: tears the widget down (dropping its terminals reaps
+/// their shells), drops it from the registry, and closes its `adw::TabPage` —
+/// **unless** the origin guard says a user tab-close is already completing it.
+///
+/// A *moved* session never reaches here (its terminals were `lift`ed out, and a
+/// transport-owned graft source is handled by [`apply_graft`]); by a real close
+/// its registries hold only the shells this teardown reaps.
+///
+/// The page close is skipped when `app.closing_from_ui() == Some(sid)`:
+/// libadwaita is finishing the user's close via `close_page_finish`, so calling
+/// `close_page` again would double-close/loop. For a model-originated removal
+/// (last pane closed, window emptied) the guard is unset and the page is closed
+/// here; that `close_page` re-enters `connect_close_page`, which finds the
+/// session already gone from the workspace and just completes it. The page is
+/// located by iterating every view (never `tab_view.page(widget)`, which panics
+/// on a non-child). No `RefCell`/registry borrow is held across a GTK call.
+fn remove_session(app: &Application, sid: SessionId) {
+    let Some(session) = app.session_widget(sid) else {
+        // Already unregistered — a transport-owned graft source, or a double
+        // removal. Nothing to tear down.
+        return;
+    };
+    let close_the_page = app.closing_from_ui() != Some(sid);
+
+    session.tear_down();
+    app.unregister_session(sid);
+
+    if close_the_page {
+        let widget = session.upcast_ref::<gtk4::Widget>();
+        if let Some((view, page)) = crate::window::find_page_in_any_view(widget) {
+            view.close_page(&page);
+        } else {
+            log::debug!("remove_session: no page found for {sid:?} (already detached)");
+        }
+    }
 }
 
-/// Removes a window. Completed in the close-routing work; a no-op here since no
-/// gesture wired so far emits a view-owned window removal.
-fn remove_window(_app: &Application, wid: WindowId) {
-    log::debug!("remove_window not yet routed: {wid:?}");
+/// Tears a window down: drops it from the registry and closes it. When the model
+/// reaches zero windows the last GTK window closes and GApplication quits
+/// (workspace-emptiness = quit).
+///
+/// A no-op when the window is already unregistered — a WM close-request removes
+/// the window from the registry before it applies, so the window's own GTK close
+/// is already in flight and `remove_window` must not re-enter it. No
+/// `RefCell`/registry borrow is held across the GTK close.
+fn remove_window(app: &Application, wid: WindowId) {
+    let Some(window) = app.window_widget(wid) else {
+        log::debug!("remove_window: window {wid:?} not registered (close already in flight)");
+        return;
+    };
+    app.unregister_window(wid);
+    window.tear_down();
 }
 
 #[cfg(test)]

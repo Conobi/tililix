@@ -648,10 +648,40 @@ impl SessionWidget {
 
     /// Closes the pane with the given ID.
     ///
-    /// If this is the last pane, closes the window. Otherwise removes the
-    /// target terminal from the widget tree, promotes its sibling to replace
-    /// the parent `Paned`, and updates focus.
+    /// Routes a **registered** session through the [`tililix_core::Workspace`]:
+    /// `close_pane` collapses the split (a non-last pane) or removes the whole
+    /// session (its last pane), and the returned `ChangeSummary` is applied by
+    /// the reconciler — its orphan sweep reaps the closed pane's shell, and a
+    /// last-pane removal tears the tab (and window) down. An **unregistered**
+    /// session (built by a not-yet-migrated legacy path) has no workspace id, so
+    /// it falls back to the pre-migration widget surgery in
+    /// [`close_pane_legacy`](Self::close_pane_legacy). The `workspace` borrow is
+    /// dropped before `apply` re-enters GTK.
     pub fn close_pane(&self, pane_id: PaneId) {
+        if let Some(sid) = self.session_id() {
+            if let Some(app) = gio::Application::default()
+                .and_then(|a| a.downcast::<crate::application::Application>().ok())
+            {
+                let summary = app.workspace().borrow_mut().close_pane(sid, pane_id);
+                match summary {
+                    Ok(summary) => crate::reconcile::apply(&app, &summary),
+                    Err(e) => log::warn!("close_pane: workspace refused: {e}"),
+                }
+                return;
+            }
+        }
+        self.close_pane_legacy(pane_id);
+    }
+
+    /// The pre-migration widget surgery for a pane close, kept as a fallback for
+    /// an unregistered session (one with no [`tililix_core::SessionId`]).
+    ///
+    /// If this is the last pane, closes the tab page (or window as a fallback).
+    /// Otherwise removes the target terminal from the widget tree, promotes its
+    /// sibling to replace the parent `Paned`, and updates focus. Mutates only the
+    /// `SessionWidget` projection — never the `Workspace` — which is correct only
+    /// for a session the `Workspace` does not track.
+    fn close_pane_legacy(&self, pane_id: PaneId) {
         let imp = self.imp();
 
         // If the maximized pane is being closed, un-maximize first to
@@ -2940,7 +2970,6 @@ impl SessionWidget {
     /// the registries — dropping the terminals closes their shells via
     /// `PtyProcess::Drop`. A *moved* session's terminals were already `lift`ed,
     /// so its registries are empty by the time a real close reaches here.
-    #[allow(dead_code)] // used by session removal.
     pub(crate) fn tear_down(&self) {
         let imp = self.imp();
 
