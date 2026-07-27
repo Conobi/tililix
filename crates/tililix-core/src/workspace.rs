@@ -263,6 +263,107 @@ impl Workspace {
         }
         Ok(summary)
     }
+
+    /// Tears `pane` (a leaf) out of `session` into a new single-pane session
+    /// inserted into `dest_window` at clamped `index`, made active. The pane id
+    /// is preserved, so conservation holds. Refuses if `session` has one leaf.
+    pub fn tear_off_pane_to_new_session(
+        &mut self,
+        session: SessionId,
+        pane: PaneId,
+        dest_window: WindowId,
+        index: usize,
+    ) -> Result<ChangeSummary, OpError> {
+        let s = self.sessions.get(&session).ok_or(OpError::UnknownSession(session))?;
+        if s.layout.find(pane).is_none() {
+            return Err(OpError::UnknownPane(pane));
+        }
+        if s.layout.pane_count() < 2 {
+            return Err(OpError::NoOp);
+        }
+        let dest_widx = self.window_index(dest_window).ok_or(OpError::UnknownWindow(dest_window))?;
+
+        // ---- commit ----
+        let new_sid = self.ids.new_session();
+        {
+            let s = self.sessions.get_mut(&session).expect("validated present");
+            s.layout.close(pane);
+        }
+        self.sessions.insert(new_sid, Session::new(new_sid, PanedModel::with_root(pane)));
+        self.windows[dest_widx].insert_session(new_sid, index);
+        Ok(ChangeSummary {
+            created_sessions: vec![new_sid],
+            relayout: vec![session],
+            restrip: vec![dest_window],
+            ..Default::default()
+        })
+    }
+
+    /// Moves `session` to `dest_window` at `index`. A same-window move is a pure
+    /// reorder (clamp `[0, len-1]`; refuse if the target equals the current
+    /// position). A cross-window move removes it from its window (source active
+    /// reassigned per the active-tab reassignment rule, or source window removed
+    /// if now empty) and inserts it (clamp `[0, len]`), made active.
+    pub fn move_session_to_window(
+        &mut self,
+        session: SessionId,
+        dest_window: WindowId,
+        index: usize,
+    ) -> Result<ChangeSummary, OpError> {
+        let src_widx = self.window_of(session).ok_or(OpError::UnknownSession(session))?;
+        let dest_widx = self.window_index(dest_window).ok_or(OpError::UnknownWindow(dest_window))?;
+        let src_win_id = self.windows[src_widx].id;
+
+        if src_widx == dest_widx {
+            let w = &mut self.windows[src_widx];
+            let cur = w.sessions.iter().position(|&s| s == session).expect("membership");
+            let target = index.min(w.sessions.len() - 1);
+            if target == cur {
+                return Err(OpError::NoOp);
+            }
+            w.sessions.remove(cur);
+            w.sessions.insert(target, session);
+            return Ok(ChangeSummary { restrip: vec![src_win_id], ..Default::default() });
+        }
+
+        let mut summary = ChangeSummary::default();
+        let emptied = self.windows[src_widx].remove_session(session);
+        if emptied {
+            self.windows.remove(src_widx);
+            summary.removed_windows.push(src_win_id);
+        } else {
+            summary.restrip.push(src_win_id);
+        }
+        let dest_widx = self.window_index(dest_window).expect("dest window still present");
+        let dest_len = self.windows[dest_widx].sessions.len();
+        self.windows[dest_widx].insert_session(session, index.min(dest_len));
+        summary.restrip.push(dest_window);
+        Ok(summary)
+    }
+
+    /// Tears `session` out into a brand-new window (its old window's active
+    /// reassigned per the active-tab reassignment rule). Refuses if the session
+    /// already is its window's only tab. This is the gesture that maps to
+    /// libadwaita's real `create-window`.
+    pub fn tear_off_session_to_new_window(
+        &mut self,
+        session: SessionId,
+    ) -> Result<ChangeSummary, OpError> {
+        let src_widx = self.window_of(session).ok_or(OpError::UnknownSession(session))?;
+        if self.windows[src_widx].sessions.len() < 2 {
+            return Err(OpError::NoOp);
+        }
+        let new_wid = self.ids.new_window();
+        let src_win_id = self.windows[src_widx].id;
+        let emptied = self.windows[src_widx].remove_session(session);
+        debug_assert!(!emptied, "a window with >= 2 tabs cannot empty by losing one");
+        self.windows.push(Window { id: new_wid, sessions: vec![session], active: session });
+        Ok(ChangeSummary {
+            created_windows: vec![new_wid],
+            restrip: vec![src_win_id],
+            ..Default::default()
+        })
+    }
 }
 
 #[cfg(test)]
@@ -474,5 +575,112 @@ mod tests {
         assert_eq!(err, OpError::UnknownPane(fake));
         assert!(ws.session(s1).is_some(), "no mutation on refusal");
         assert_eq!(ws.session_ids().len(), 2);
+    }
+
+    #[test]
+    fn tear_off_pane_creates_new_session_keeping_the_pane_id() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let w = ws.windows()[0].id;
+        let s0 = ws.windows()[0].sessions[0];
+        let root = ws.session(s0).unwrap().layout.focused();
+        let new_pane = ws.split_pane(s0, root, SplitDirection::Horizontal).unwrap().new_pane.unwrap();
+        let before = sorted(ws.pane_ids());
+
+        let summary = ws.tear_off_pane_to_new_session(s0, new_pane, w, 1).expect("tear off");
+        let ns = summary.created_sessions[0];
+        assert_eq!(summary.relayout, vec![s0]);
+        assert_eq!(summary.restrip, vec![w]);
+        assert_eq!(ws.session(ns).unwrap().layout.leaves(), vec![new_pane]);
+        assert!(!ws.session(s0).unwrap().layout.leaves().contains(&new_pane));
+        assert_eq!(ws.window(w).unwrap().sessions, vec![s0, ns]);
+        assert_eq!(ws.window(w).unwrap().active, ns);
+        assert_eq!(sorted(ws.pane_ids()), before, "pane id conserved");
+    }
+
+    #[test]
+    fn tear_off_only_pane_refused() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let w = ws.windows()[0].id;
+        let s0 = ws.windows()[0].sessions[0];
+        let pane = ws.session(s0).unwrap().layout.focused();
+        let err = ws.tear_off_pane_to_new_session(s0, pane, w, 0).expect_err("lone pane");
+        assert_eq!(err, OpError::NoOp);
+        assert_eq!(ws.session_ids().len(), 1);
+    }
+
+    #[test]
+    fn move_session_same_window_reorders() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let w = ws.windows()[0].id;
+        let s0 = ws.windows()[0].sessions[0];
+        let s1 = ws.new_session_in_window(w, 1).unwrap().created_sessions[0];
+        let summary = ws.move_session_to_window(s0, w, 1).expect("reorder");
+        assert_eq!(summary.restrip, vec![w]);
+        assert!(summary.removed_windows.is_empty());
+        assert_eq!(ws.window(w).unwrap().sessions, vec![s1, s0]);
+    }
+
+    #[test]
+    fn move_session_same_window_noop_refused() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let w = ws.windows()[0].id;
+        let s0 = ws.windows()[0].sessions[0];
+        let _s1 = ws.new_session_in_window(w, 1).unwrap();
+        let err = ws.move_session_to_window(s0, w, 0).expect_err("clamped to current position");
+        assert_eq!(err, OpError::NoOp);
+    }
+
+    #[test]
+    fn move_session_cross_window_moves_and_reassigns() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let w0 = ws.windows()[0].id;
+        let s0 = ws.windows()[0].sessions[0];
+        let s1 = ws.new_session_in_window(w0, 1).unwrap().created_sessions[0];
+        let created = ws.new_window().unwrap();
+        let w1 = created.created_windows[0];
+        let s2 = created.created_sessions[0];
+        let summary = ws.move_session_to_window(s1, w1, 0).expect("cross move");
+        assert!(summary.restrip.contains(&w0));
+        assert!(summary.restrip.contains(&w1));
+        assert_eq!(ws.window(w0).unwrap().sessions, vec![s0]);
+        assert_eq!(ws.window(w0).unwrap().active, s0, "active reassigned after s1 left");
+        assert_eq!(ws.window(w1).unwrap().sessions, vec![s1, s2]);
+        assert_eq!(ws.window(w1).unwrap().active, s1, "arriving session is active");
+    }
+
+    #[test]
+    fn move_lone_session_cross_window_removes_source_window() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let w0 = ws.windows()[0].id;
+        let s0 = ws.windows()[0].sessions[0];
+        let w1 = ws.new_window().unwrap().created_windows[0];
+        let summary = ws.move_session_to_window(s0, w1, 0).expect("move lone");
+        assert_eq!(summary.removed_windows, vec![w0]);
+        assert!(ws.window(w0).is_none());
+        assert!(ws.window(w1).unwrap().sessions.contains(&s0));
+    }
+
+    #[test]
+    fn tear_off_session_creates_new_window() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let w = ws.windows()[0].id;
+        let s0 = ws.windows()[0].sessions[0];
+        let s1 = ws.new_session_in_window(w, 1).unwrap().created_sessions[0];
+        let summary = ws.tear_off_session_to_new_window(s1).expect("tear off session");
+        let nw = summary.created_windows[0];
+        assert_eq!(summary.restrip, vec![w]);
+        assert_eq!(ws.window(nw).unwrap().sessions, vec![s1]);
+        assert_eq!(ws.window(nw).unwrap().active, s1);
+        assert_eq!(ws.window(w).unwrap().sessions, vec![s0]);
+        assert_eq!(ws.window(w).unwrap().active, s0);
+    }
+
+    #[test]
+    fn tear_off_lone_session_refused() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let err = ws.tear_off_session_to_new_window(s0).expect_err("already its own window");
+        assert_eq!(err, OpError::NoOp);
+        assert_eq!(ws.windows().len(), 1);
     }
 }
