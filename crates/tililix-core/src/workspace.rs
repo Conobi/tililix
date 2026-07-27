@@ -200,6 +200,69 @@ impl Workspace {
         debug_assert!(moved, "validated preconditions guarantee move_pane succeeds");
         Ok(ChangeSummary { relayout: vec![session], ..Default::default() })
     }
+
+    /// Grafts every pane of `source` into `target_session` at
+    /// `target_pane`/`quadrant`, then removes `source` (its window loses the
+    /// tab — active reassigned per the active-tab rule, or the window removed if
+    /// now empty). The caller has already pruned `source` to live panes; the op
+    /// trusts its input tree. Conservation holds over the pane ids handed in.
+    pub fn graft_session_into_pane(
+        &mut self,
+        source: SessionId,
+        target_session: SessionId,
+        target_pane: PaneId,
+        quadrant: DragQuadrant,
+    ) -> Result<ChangeSummary, OpError> {
+        if source == target_session {
+            return Err(OpError::SelfTarget);
+        }
+        if !self.sessions.contains_key(&source) {
+            return Err(OpError::UnknownSession(source));
+        }
+        let subtree = {
+            let target = self
+                .sessions
+                .get(&target_session)
+                .ok_or(OpError::UnknownSession(target_session))?;
+            if target.layout.find(target_pane).is_none() {
+                return Err(OpError::UnknownPane(target_pane));
+            }
+            let src = self.sessions.get(&source).expect("source presence checked above");
+            let subtree = src.layout.root().clone();
+            if !target.layout.can_insert_subtree(&subtree, target_pane) {
+                return Err(OpError::InvalidSubtree);
+            }
+            subtree
+        };
+
+        // ---- commit: every refusal returned above; nothing below can fail ----
+        let source_win = self.window_of(source).expect("every session belongs to a window");
+        self.sessions.remove(&source);
+        {
+            let target = self
+                .sessions
+                .get_mut(&target_session)
+                .expect("target validated present");
+            target
+                .layout
+                .insert_subtree(subtree, target_pane, quadrant.split_direction(), quadrant.is_first())
+                .expect("can_insert_subtree validated this graft");
+        }
+        let source_win_id = self.windows[source_win].id;
+        let emptied = self.windows[source_win].remove_session(source);
+        let mut summary = ChangeSummary {
+            removed_sessions: vec![source],
+            relayout: vec![target_session],
+            ..Default::default()
+        };
+        if emptied {
+            self.windows.remove(source_win);
+            summary.removed_windows.push(source_win_id);
+        } else {
+            summary.restrip.push(source_win_id);
+        }
+        Ok(summary)
+    }
 }
 
 #[cfg(test)]
@@ -341,5 +404,75 @@ mod tests {
         let fake = uuid::Uuid::new_v4();
         let err = ws.move_pane_within(s0, a, fake, DragQuadrant::Right).expect_err("unknown target");
         assert_eq!(err, OpError::UnknownPane(fake));
+    }
+
+    fn sorted(mut v: Vec<uuid::Uuid>) -> Vec<uuid::Uuid> {
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn graft_merges_source_into_target_and_removes_source() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let w = ws.windows()[0].id;
+        let s0 = ws.windows()[0].sessions[0];
+        let s1 = ws.new_session_in_window(w, 1).unwrap().created_sessions[0];
+        let s1_pane = ws.session(s1).unwrap().layout.focused();
+        let target_pane = ws.session(s0).unwrap().layout.focused();
+        let before = sorted(ws.pane_ids());
+
+        let summary = ws
+            .graft_session_into_pane(s1, s0, target_pane, DragQuadrant::Right)
+            .expect("graft");
+        assert_eq!(summary.removed_sessions, vec![s1]);
+        assert_eq!(summary.relayout, vec![s0]);
+        assert_eq!(summary.restrip, vec![w], "window kept because s0 remains");
+        assert!(summary.removed_windows.is_empty());
+        assert!(ws.session(s1).is_none(), "source session removed");
+        assert!(ws.session(s0).unwrap().layout.leaves().contains(&s1_pane));
+        assert_eq!(ws.window(w).unwrap().sessions, vec![s0]);
+        assert_eq!(ws.window(w).unwrap().active, s0, "active reassigned after s1 left");
+        assert_eq!(sorted(ws.pane_ids()), before, "pane ids conserved across the move");
+    }
+
+    #[test]
+    fn graft_emptying_source_window_removes_it() {
+        let mut ws = Workspace::new(IdSource::counter());
+        // Window A holds only s0; window B holds only s1.
+        let s0 = ws.windows()[0].sessions[0];
+        let wb = ws.new_window().unwrap();
+        let s1 = wb.created_sessions[0];
+        let win_b = wb.created_windows[0];
+        let target = ws.session(s0).unwrap().layout.focused();
+
+        let summary = ws.graft_session_into_pane(s1, s0, target, DragQuadrant::Left).expect("graft");
+        assert_eq!(summary.removed_sessions, vec![s1]);
+        assert_eq!(summary.removed_windows, vec![win_b]);
+        assert!(ws.window(win_b).is_none());
+    }
+
+    #[test]
+    fn graft_into_self_refused_no_mutation() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let pane = ws.session(s0).unwrap().layout.focused();
+        let root_before = ws.session(s0).unwrap().layout.root().clone();
+        let err = ws.graft_session_into_pane(s0, s0, pane, DragQuadrant::Left).expect_err("self graft");
+        assert_eq!(err, OpError::SelfTarget);
+        assert!(ws.session(s0).unwrap().layout.root().structurally_eq(&root_before));
+        assert_eq!(ws.session_ids().len(), 1);
+    }
+
+    #[test]
+    fn graft_missing_target_pane_refused() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let w = ws.windows()[0].id;
+        let s0 = ws.windows()[0].sessions[0];
+        let s1 = ws.new_session_in_window(w, 1).unwrap().created_sessions[0];
+        let fake = uuid::Uuid::new_v4();
+        let err = ws.graft_session_into_pane(s1, s0, fake, DragQuadrant::Right).expect_err("missing pane");
+        assert_eq!(err, OpError::UnknownPane(fake));
+        assert!(ws.session(s1).is_some(), "no mutation on refusal");
+        assert_eq!(ws.session_ids().len(), 2);
     }
 }
