@@ -1081,4 +1081,23 @@ mod tests {
             prop_assert_eq!(before, after, "a move must neither drop nor duplicate a pane id");
         }
     }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        #[test]
+        fn refused_ops_do_not_mutate(
+            setup in prop::collection::vec(arb_op(), 0..24),
+            op in arb_op(),
+        ) {
+            let mut ws = build_workspace(&setup);
+            let before = ws.clone();
+            if apply(&mut ws, &op).is_err() {
+                prop_assert!(
+                    ws.structurally_eq(&before),
+                    "a refused op must leave the workspace structurally equal"
+                );
+            }
+        }
+    }
 }
