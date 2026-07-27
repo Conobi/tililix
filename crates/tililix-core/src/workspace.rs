@@ -3,7 +3,7 @@
 use crate::ids::{IdSource, SessionId, WindowId};
 use crate::session::Session;
 use crate::session_model::PanedModel;
-use crate::types::PaneId;
+use crate::types::{DragQuadrant, PaneId, SplitDirection};
 use crate::window::Window;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -149,12 +149,64 @@ impl Workspace {
             ..Default::default()
         })
     }
+
+    /// Splits `pane` in `session`, adding one new leaf (`ids.new_pane()`)
+    /// adjacent to it. An add, not a move — conservation does not apply.
+    pub fn split_pane(
+        &mut self,
+        session: SessionId,
+        pane: PaneId,
+        direction: SplitDirection,
+    ) -> Result<ChangeSummary, OpError> {
+        if !self.sessions.contains_key(&session) {
+            return Err(OpError::UnknownSession(session));
+        }
+        let new_id = self.ids.new_pane();
+        let s = self.sessions.get_mut(&session).expect("presence checked above");
+        match s.layout.split_with_id(pane, direction, new_id) {
+            Some(id) => Ok(ChangeSummary {
+                new_pane: Some(id),
+                relayout: vec![session],
+                ..Default::default()
+            }),
+            None => Err(OpError::UnknownPane(pane)),
+        }
+    }
+
+    /// Repositions `source` next to `target` within `session`. Delegates to
+    /// `PanedModel::move_pane`. Refuses (no mutation) only on `source == target`,
+    /// an unknown id, or fewer than two leaves.
+    pub fn move_pane_within(
+        &mut self,
+        session: SessionId,
+        source: PaneId,
+        target: PaneId,
+        quadrant: DragQuadrant,
+    ) -> Result<ChangeSummary, OpError> {
+        let s = self.sessions.get_mut(&session).ok_or(OpError::UnknownSession(session))?;
+        if source == target {
+            return Err(OpError::SelfTarget);
+        }
+        if s.layout.find(source).is_none() {
+            return Err(OpError::UnknownPane(source));
+        }
+        if s.layout.find(target).is_none() {
+            return Err(OpError::UnknownPane(target));
+        }
+        if s.layout.pane_count() < 2 {
+            return Err(OpError::NoOp);
+        }
+        let moved = s.layout.move_pane(source, target, quadrant);
+        debug_assert!(moved, "validated preconditions guarantee move_pane succeeds");
+        Ok(ChangeSummary { relayout: vec![session], ..Default::default() })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ids::IdSource;
+    use crate::types::{DragQuadrant, SplitDirection};
 
     #[test]
     fn change_summary_default_is_empty() {
@@ -222,5 +274,72 @@ mod tests {
         let err = ws.new_session_in_window(fake, 0).expect_err("unknown window");
         assert_eq!(err, OpError::UnknownWindow(fake));
         assert_eq!(ws.session_ids().len(), before, "no session created on refusal");
+    }
+
+    #[test]
+    fn split_pane_adds_a_leaf_and_reports_new_pane() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let root = ws.session(s0).unwrap().layout.focused();
+        let summary = ws.split_pane(s0, root, SplitDirection::Horizontal).expect("split");
+        let np = summary.new_pane.expect("new pane reported");
+        assert_eq!(summary.relayout, vec![s0]);
+        assert_eq!(ws.session(s0).unwrap().layout.pane_count(), 2);
+        assert!(ws.session(s0).unwrap().layout.leaves().contains(&np));
+        assert_eq!(ws.session(s0).unwrap().layout.focused(), np);
+    }
+
+    #[test]
+    fn split_pane_unknown_session_refused() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let fake = SessionId(uuid::Uuid::new_v4());
+        let err = ws
+            .split_pane(fake, uuid::Uuid::new_v4(), SplitDirection::Horizontal)
+            .expect_err("unknown session");
+        assert_eq!(err, OpError::UnknownSession(fake));
+    }
+
+    #[test]
+    fn split_pane_unknown_pane_refused() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let fake = uuid::Uuid::new_v4();
+        let err = ws.split_pane(s0, fake, SplitDirection::Horizontal).expect_err("unknown pane");
+        assert_eq!(err, OpError::UnknownPane(fake));
+    }
+
+    #[test]
+    fn move_pane_within_repositions_and_follows_focus() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).unwrap().layout.focused();
+        let b = ws.split_pane(s0, a, SplitDirection::Horizontal).unwrap().new_pane.unwrap();
+        let summary = ws.move_pane_within(s0, a, b, DragQuadrant::Right).expect("move");
+        assert_eq!(summary.relayout, vec![s0]);
+        assert_eq!(ws.session(s0).unwrap().layout.pane_count(), 2);
+        assert_eq!(ws.session(s0).unwrap().layout.focused(), a, "focus follows the moved pane");
+    }
+
+    #[test]
+    fn move_pane_within_self_refused_no_mutation() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).unwrap().layout.focused();
+        let _b = ws.split_pane(s0, a, SplitDirection::Horizontal).unwrap();
+        let root_before = ws.session(s0).unwrap().layout.root().clone();
+        let err = ws.move_pane_within(s0, a, a, DragQuadrant::Right).expect_err("self move");
+        assert_eq!(err, OpError::SelfTarget);
+        assert!(ws.session(s0).unwrap().layout.root().structurally_eq(&root_before));
+    }
+
+    #[test]
+    fn move_pane_within_unknown_target_refused() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).unwrap().layout.focused();
+        let _b = ws.split_pane(s0, a, SplitDirection::Horizontal).unwrap();
+        let fake = uuid::Uuid::new_v4();
+        let err = ws.move_pane_within(s0, a, fake, DragQuadrant::Right).expect_err("unknown target");
+        assert_eq!(err, OpError::UnknownPane(fake));
     }
 }
