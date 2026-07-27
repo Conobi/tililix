@@ -568,13 +568,23 @@ pub(crate) fn create_session_drop_surface(
         }
 
         // A window-title drag leaves its page attached, so close it here. A
-        // tab drag's page is already detached and is re-homed by libadwaita
-        // into the unpresented window from `create-window`.
-        if let Some((view, page)) = find_session_page(source_session.session_number()) {
-            glib::idle_add_local_once(move || {
+        // tab drag's page is already detached and re-homed by libadwaita into
+        // the husk window from `create-window`, whose own idle disposes it —
+        // window and page together.
+        //
+        // Re-resolve the page *inside* the idle rather than closing a handle
+        // captured now: if the husk's idle ran first and destroyed it (the
+        // typical FIFO order — it is scheduled during the drag, this one only
+        // at drop), the page is already gone and `find_session_page` returns
+        // None, so `close_page` never touches a destroyed view. Interim, tied
+        // to the husk path — see GTK #8098 and the note in `window.rs`; the
+        // model refactor that removes the husk removes this guard too.
+        let source_number = source_session.session_number();
+        glib::idle_add_local_once(move || {
+            if let Some((view, page)) = find_session_page(source_number) {
                 view.close_page(&page);
-            });
-        }
+            }
+        });
 
         true
     });

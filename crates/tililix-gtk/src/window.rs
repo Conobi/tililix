@@ -334,7 +334,21 @@ mod imp {
                     // for an unrealized window, so an unpresented husk would
                     // survive on the application's window list and keep the
                     // process alive.
+                    //
+                    // present() first — interim guard for GTK #8098:
+                    // destroying a *never-realized* GtkApplicationWindow on
+                    // Wayland NULL-derefs inside
+                    // gdk_wayland_toplevel_remove_from_session (unguarded in
+                    // GTK 4.22.x; fixed upstream by !9643/!10101). present()
+                    // realizes the window synchronously, so its GdkSurface is
+                    // non-NULL by the time destroy() runs; destroying it in
+                    // this same main-loop iteration commits no frame, so the
+                    // husk never flashes on screen. The dnd close_page idle
+                    // re-resolves the source page, so it skips this
+                    // now-destroyed view. When the model refactor removes the
+                    // husk path, this present()/destroy() dance goes with it.
                     log::info!("discarding the husk window of an emptied session");
+                    window.present();
                     window.destroy();
                 });
 
