@@ -1100,4 +1100,42 @@ mod tests {
             }
         }
     }
+
+    /// Asserts every structural invariant. Tolerates zero windows (the valid
+    /// quit state).
+    fn check_invariants(ws: &Workspace) {
+        use std::collections::HashSet;
+        let mut seen: HashSet<SessionId> = HashSet::new();
+        let mut counted = 0usize;
+        for w in ws.windows() {
+            assert!(!w.sessions.is_empty(), "no window may be observed empty");
+            assert!(w.sessions.contains(&w.active), "active must be a member");
+            for &s in &w.sessions {
+                assert!(seen.insert(s), "single-window-membership: {s:?} appears twice");
+                counted += 1;
+            }
+        }
+        assert_eq!(counted, ws.session_ids().len(), "every session mapped, none orphaned");
+        for s in ws.session_ids() {
+            assert!(seen.contains(&s), "session {s:?} in map but no window");
+            let sess = ws.session(s).expect("listed");
+            let f = sess.layout.focused();
+            assert!(sess.layout.find(f).is_some(), "focus points at a live pane");
+            assert!(sess.layout.leaves().contains(&f), "focus is a leaf");
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        #[test]
+        fn invariants_hold_after_every_op(ops in prop::collection::vec(arb_op(), 0..40)) {
+            let mut ws = Workspace::new(IdSource::counter());
+            check_invariants(&ws);
+            for op in &ops {
+                let _ = apply(&mut ws, op);
+                check_invariants(&ws);
+            }
+        }
+    }
 }
