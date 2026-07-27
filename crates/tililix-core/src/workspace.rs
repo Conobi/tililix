@@ -1138,4 +1138,68 @@ mod tests {
             }
         }
     }
+
+    /// Reconstructs the changed regions of a mirror (initially = pre-state) by
+    /// copying, from `post`, exactly what the summary names — nothing else. If
+    /// the summary omits a modelled change, the mirror keeps the pre-state there
+    /// and diverges from `post`, failing the property.
+    fn apply_summary(mirror: &mut Workspace, post: &Workspace, s: &ChangeSummary) {
+        for wid in &s.removed_windows {
+            mirror.windows.retain(|w| w.id != *wid);
+        }
+        for sid in &s.removed_sessions {
+            mirror.sessions.remove(sid);
+        }
+        for wid in &s.created_windows {
+            if let Some(w) = post.windows.iter().find(|w| w.id == *wid) {
+                mirror.windows.push(w.clone());
+            }
+        }
+        for sid in &s.created_sessions {
+            if let Some(sess) = post.sessions.get(sid) {
+                mirror.sessions.insert(*sid, sess.clone());
+            }
+        }
+        for sid in &s.relayout {
+            if let (Some(dst), Some(src)) = (mirror.sessions.get_mut(sid), post.sessions.get(sid)) {
+                dst.layout = src.layout.clone();
+            }
+        }
+        for wid in &s.restrip {
+            if let Some(src) = post.windows.iter().find(|w| w.id == *wid) {
+                if let Some(dst) = mirror.windows.iter_mut().find(|w| w.id == *wid) {
+                    dst.sessions = src.sessions.clone();
+                    dst.active = src.active;
+                }
+            }
+        }
+        for sid in &s.retitle {
+            if let (Some(dst), Some(src)) = (mirror.sessions.get_mut(sid), post.sessions.get(sid)) {
+                dst.meta.custom_title = src.meta.custom_title.clone();
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        #[test]
+        fn summary_reproduces_model_state(
+            setup in prop::collection::vec(arb_op(), 0..24),
+            op in arb_op(),
+        ) {
+            let pre = build_workspace(&setup);
+            let mut post = pre.clone();
+            let summary = match apply(&mut post, &op) {
+                Ok(s) => s,
+                Err(_) => return Ok(()),
+            };
+            let mut mirror = pre.clone();
+            apply_summary(&mut mirror, &post, &summary);
+            prop_assert!(
+                mirror.structurally_eq(&post),
+                "the summary must name every modelled change"
+            );
+        }
+    }
 }
