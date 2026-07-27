@@ -611,6 +611,66 @@ mod tests {
     }
 
     #[test]
+    fn pane_ids_reports_every_live_pane_across_sessions() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let w = ws.windows()[0].id;
+        let s0 = ws.windows()[0].sessions[0];
+        let p0 = ws.session(s0).unwrap().layout.focused();
+        // s0 grows to two leaves; a second session contributes a third.
+        let p1 = ws
+            .split_pane(s0, p0, SplitDirection::Horizontal)
+            .unwrap()
+            .new_pane
+            .unwrap();
+        let s1 = ws.new_session_in_window(w, 1).unwrap().created_sessions[0];
+        let p2 = ws.session(s1).unwrap().layout.focused();
+        let ids = sorted(ws.pane_ids());
+        assert_eq!(ids.len(), 3, "one entry per live leaf across every session");
+        assert_eq!(
+            ids,
+            sorted(vec![p0, p1, p2]),
+            "exactly the live pane ids — none dropped, none invented"
+        );
+    }
+
+    #[test]
+    fn move_pane_within_succeeds_on_a_three_pane_session() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).unwrap().layout.focused();
+        let b = ws
+            .split_pane(s0, a, SplitDirection::Horizontal)
+            .unwrap()
+            .new_pane
+            .unwrap();
+        let c = ws
+            .split_pane(s0, b, SplitDirection::Vertical)
+            .unwrap()
+            .new_pane
+            .unwrap();
+        assert_eq!(ws.session(s0).unwrap().layout.pane_count(), 3);
+        let before = sorted(ws.pane_ids());
+        // A valid multi-pane move must be accepted: the `pane_count() < 2` guard
+        // can never fire once source and target are distinct existing leaves, so
+        // a flipped comparison would wrongly refuse this three-pane move.
+        let summary = ws
+            .move_pane_within(s0, a, c, DragQuadrant::Bottom)
+            .expect("a distinct move in a three-pane session must succeed");
+        assert_eq!(summary.relayout, vec![s0]);
+        assert_eq!(ws.session(s0).unwrap().layout.pane_count(), 3);
+        assert_eq!(
+            ws.session(s0).unwrap().layout.focused(),
+            a,
+            "focus follows the moved pane"
+        );
+        assert_eq!(
+            sorted(ws.pane_ids()),
+            before,
+            "the move conserves every pane id"
+        );
+    }
+
+    #[test]
     fn graft_merges_source_into_target_and_removes_source() {
         let mut ws = Workspace::new(IdSource::counter());
         let w = ws.windows()[0].id;
