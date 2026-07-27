@@ -364,6 +364,62 @@ impl Workspace {
             ..Default::default()
         })
     }
+
+    /// Removes `pane` and collapses the split. If it was the last leaf, the
+    /// session is removed (its window's active reassigned per the active-tab
+    /// reassignment rule, or the window removed if now empty; an empty workspace
+    /// is the quit state).
+    pub fn close_pane(&mut self, session: SessionId, pane: PaneId) -> Result<ChangeSummary, OpError> {
+        let s = self.sessions.get(&session).ok_or(OpError::UnknownSession(session))?;
+        if s.layout.find(pane).is_none() {
+            return Err(OpError::UnknownPane(pane));
+        }
+        if s.layout.pane_count() >= 2 {
+            let s = self.sessions.get_mut(&session).expect("validated present");
+            s.layout.close(pane);
+            return Ok(ChangeSummary { relayout: vec![session], ..Default::default() });
+        }
+        self.remove_session_cascade(session)
+    }
+
+    /// Removes an entire session, cascading window/active bookkeeping.
+    pub fn close_session(&mut self, session: SessionId) -> Result<ChangeSummary, OpError> {
+        if self.window_of(session).is_none() {
+            return Err(OpError::UnknownSession(session));
+        }
+        self.remove_session_cascade(session)
+    }
+
+    /// Removes an entire window and every session it holds.
+    pub fn close_window(&mut self, window: WindowId) -> Result<ChangeSummary, OpError> {
+        let widx = self.window_index(window).ok_or(OpError::UnknownWindow(window))?;
+        let removed = self.windows.remove(widx);
+        for sid in &removed.sessions {
+            self.sessions.remove(sid);
+        }
+        Ok(ChangeSummary {
+            removed_windows: vec![window],
+            removed_sessions: removed.sessions,
+            ..Default::default()
+        })
+    }
+
+    /// Shared tail for the two session-removing closes: drop the session, then
+    /// remove it from its window (reassigning active or removing the window).
+    fn remove_session_cascade(&mut self, session: SessionId) -> Result<ChangeSummary, OpError> {
+        let widx = self.window_of(session).expect("caller verified the session exists");
+        self.sessions.remove(&session);
+        let win_id = self.windows[widx].id;
+        let emptied = self.windows[widx].remove_session(session);
+        let mut summary = ChangeSummary { removed_sessions: vec![session], ..Default::default() };
+        if emptied {
+            self.windows.remove(widx);
+            summary.removed_windows.push(win_id);
+        } else {
+            summary.restrip.push(win_id);
+        }
+        Ok(summary)
+    }
 }
 
 #[cfg(test)]
@@ -682,5 +738,67 @@ mod tests {
         let err = ws.tear_off_session_to_new_window(s0).expect_err("already its own window");
         assert_eq!(err, OpError::NoOp);
         assert_eq!(ws.windows().len(), 1);
+    }
+
+    #[test]
+    fn close_pane_collapses_the_split() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let root = ws.session(s0).unwrap().layout.focused();
+        let p2 = ws.split_pane(s0, root, SplitDirection::Vertical).unwrap().new_pane.unwrap();
+        let summary = ws.close_pane(s0, p2).expect("close");
+        assert_eq!(summary.relayout, vec![s0]);
+        assert!(summary.removed_sessions.is_empty());
+        assert_eq!(ws.session(s0).unwrap().layout.pane_count(), 1);
+    }
+
+    #[test]
+    fn close_last_pane_removes_session_and_window_to_empty_workspace() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let w = ws.windows()[0].id;
+        let s0 = ws.windows()[0].sessions[0];
+        let pane = ws.session(s0).unwrap().layout.focused();
+        let summary = ws.close_pane(s0, pane).expect("close last leaf");
+        assert_eq!(summary.removed_sessions, vec![s0]);
+        assert_eq!(summary.removed_windows, vec![w]);
+        assert!(ws.session(s0).is_none());
+        assert!(ws.windows().is_empty(), "zero windows is the valid quit state");
+    }
+
+    #[test]
+    fn close_session_reassigns_when_siblings_remain() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let w = ws.windows()[0].id;
+        let s0 = ws.windows()[0].sessions[0];
+        let s1 = ws.new_session_in_window(w, 1).unwrap().created_sessions[0];
+        let summary = ws.close_session(s1).expect("close");
+        assert_eq!(summary.removed_sessions, vec![s1]);
+        assert_eq!(summary.restrip, vec![w]);
+        assert!(summary.removed_windows.is_empty());
+        assert_eq!(ws.window(w).unwrap().sessions, vec![s0]);
+        assert_eq!(ws.window(w).unwrap().active, s0);
+    }
+
+    #[test]
+    fn close_window_cascades_its_sessions() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let w = ws.windows()[0].id;
+        let s0 = ws.windows()[0].sessions[0];
+        let s1 = ws.new_session_in_window(w, 1).unwrap().created_sessions[0];
+        let summary = ws.close_window(w).expect("close window");
+        assert_eq!(summary.removed_windows, vec![w]);
+        assert!(summary.removed_sessions.contains(&s0));
+        assert!(summary.removed_sessions.contains(&s1));
+        assert!(ws.windows().is_empty());
+        assert!(ws.session_ids().is_empty());
+    }
+
+    #[test]
+    fn close_pane_unknown_refused() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let fake = uuid::Uuid::new_v4();
+        let err = ws.close_pane(s0, fake).expect_err("unknown pane");
+        assert_eq!(err, OpError::UnknownPane(fake));
     }
 }
