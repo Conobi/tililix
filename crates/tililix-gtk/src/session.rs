@@ -373,34 +373,41 @@ pub(crate) fn find_pane_source(pane_id: PaneId) -> Option<(crate::window::Window
     None
 }
 
-/// Finds the session and live terminal widget for a pane, by the **live
-/// terminal registry** — never the model projection.
+/// Finds the session and live terminal widget for a pane, by the **session
+/// registry** — never the GTK page tree, never the model projection.
 ///
 /// This is the global live-terminal index the reconcile locates panes with. It
-/// walks every window→session and returns the first whose `terminals` registry
-/// holds `pane_id`. Registry-based, so it finds a terminal even while a sibling
-/// relayout has already rewritten that session's `model` projection to exclude
-/// the moving pane — a projection lookup (`has_pane`) would miss the still-live
-/// widget and spawn a duplicate shell. Order-independent for the same reason.
+/// walks every registered [`SessionWidget`] (the `Application`'s
+/// `SessionId → SessionWidget` map) and returns the first whose `terminals`
+/// registry holds `pane_id`.
+///
+/// Registry-based on two counts, each load-bearing:
+/// - It reads `terminals`, not the `model` projection (`has_pane`), so it finds
+///   a terminal even while a sibling relayout has already rewritten that
+///   session's projection to exclude the moving pane. A projection lookup would
+///   miss the still-live widget and spawn a duplicate shell.
+/// - It iterates the session registry, not `gtk_app.windows() → tab_view` pages,
+///   so it finds a **graft source whose page libadwaita has detached for the
+///   duration of a tab drag** (the husk re-attaches it only at `create-window`,
+///   which fires *after* the drop handler's reconcile has already run). Walking
+///   the page tree would miss the detached-but-alive source, spawn fresh shells
+///   for its panes, and let the real shells die with the disposed husk.
+///
+/// Order-independent for the same reasons. The registry is complete for the sole
+/// caller ([`Self::build_reconciled`]): a reconcile only runs for registered
+/// sessions, and their graft sources are registered too; a genuinely new pane
+/// from `split_pane` is in no registered session's `terminals` map, so this
+/// returns `None` and the caller spawns a real new shell.
 pub(crate) fn find_terminal(pane_id: PaneId) -> Option<(SessionWidget, TerminalWidget)> {
-    let app = gio::Application::default()?;
-    let gtk_app = app.downcast::<gtk4::Application>().ok()?;
-    for window in gtk_app.windows() {
-        let Some(window) = window.downcast_ref::<crate::window::Window>() else {
-            continue;
-        };
-        let tab_view = window.tab_view();
-        for i in 0..tab_view.n_pages() {
-            let page = tab_view.nth_page(i);
-            let child = page.child();
-            let Some(session) = child.downcast_ref::<SessionWidget>() else {
-                continue;
-            };
-            // Clone the handle out so the `terminals` borrow ends here.
-            let terminal = session.imp().terminals.borrow().get(&pane_id).cloned();
-            if let Some(terminal) = terminal {
-                return Some((session.clone(), terminal));
-            }
+    let app = gio::Application::default()?
+        .downcast::<crate::application::Application>()
+        .ok()?;
+    // `session_widgets_snapshot` clones the handles out, so no registry borrow is
+    // held here; each `terminals` borrow ends on the `.cloned()` line below.
+    for session in app.session_widgets_snapshot() {
+        let terminal = session.imp().terminals.borrow().get(&pane_id).cloned();
+        if let Some(terminal) = terminal {
+            return Some((session, terminal));
         }
     }
     None
