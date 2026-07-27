@@ -1,8 +1,12 @@
 //! The `Workspace` single source of truth and all its operations.
 
-use crate::ids::{SessionId, WindowId};
+use crate::ids::{IdSource, SessionId, WindowId};
+use crate::session::Session;
+use crate::session_model::PanedModel;
 use crate::types::PaneId;
+use crate::window::Window;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use thiserror::Error;
 
 /// What the view must re-render after an operation. The view re-reads only the
@@ -51,9 +55,106 @@ pub enum OpError {
     InvalidSubtree,
 }
 
+/// The single authoritative model of every session and window. The model holds
+/// only ids; the view resolves ids to widgets. Every fresh id comes from `ids`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Workspace {
+    sessions: HashMap<SessionId, Session>,
+    windows: Vec<Window>,
+    ids: IdSource,
+}
+
+impl Workspace {
+    /// Builds an initial workspace: one window holding one single-pane session,
+    /// that session active. All ids come from `ids`.
+    pub fn new(ids: IdSource) -> Self {
+        let mut ids = ids;
+        let sid = ids.new_session();
+        let wid = ids.new_window();
+        let layout = PanedModel::with_root(ids.new_pane());
+        let mut sessions = HashMap::new();
+        sessions.insert(sid, Session::new(sid, layout));
+        let windows = vec![Window { id: wid, sessions: vec![sid], active: sid }];
+        Self { sessions, windows, ids }
+    }
+
+    /// Borrows the window list in order.
+    pub fn windows(&self) -> &[Window] {
+        &self.windows
+    }
+
+    /// Finds a window by id.
+    pub fn window(&self, id: WindowId) -> Option<&Window> {
+        self.windows.iter().find(|w| w.id == id)
+    }
+
+    /// Finds a session by id.
+    pub fn session(&self, id: SessionId) -> Option<&Session> {
+        self.sessions.get(&id)
+    }
+
+    /// Returns every session id (unordered).
+    pub fn session_ids(&self) -> Vec<SessionId> {
+        self.sessions.keys().copied().collect()
+    }
+
+    /// Returns the multiset of every pane id across all sessions' layouts.
+    pub fn pane_ids(&self) -> Vec<PaneId> {
+        let mut out = Vec::new();
+        for s in self.sessions.values() {
+            out.extend(s.layout.leaves());
+        }
+        out
+    }
+
+    /// The index of a window by id, or `None`.
+    fn window_index(&self, id: WindowId) -> Option<usize> {
+        self.windows.iter().position(|w| w.id == id)
+    }
+
+    /// The index of the window that currently holds `session`, or `None`.
+    fn window_of(&self, session: SessionId) -> Option<usize> {
+        self.windows.iter().position(|w| w.sessions.contains(&session))
+    }
+
+    /// Creates a new window with one fresh single-pane session, set active.
+    pub fn new_window(&mut self) -> Result<ChangeSummary, OpError> {
+        let sid = self.ids.new_session();
+        let wid = self.ids.new_window();
+        let layout = PanedModel::with_root(self.ids.new_pane());
+        self.sessions.insert(sid, Session::new(sid, layout));
+        self.windows.push(Window { id: wid, sessions: vec![sid], active: sid });
+        Ok(ChangeSummary {
+            created_windows: vec![wid],
+            created_sessions: vec![sid],
+            ..Default::default()
+        })
+    }
+
+    /// Inserts a fresh single-pane session into `window` at `index`
+    /// (clamped `[0, len]`); it becomes active.
+    pub fn new_session_in_window(
+        &mut self,
+        window: WindowId,
+        index: usize,
+    ) -> Result<ChangeSummary, OpError> {
+        let widx = self.window_index(window).ok_or(OpError::UnknownWindow(window))?;
+        let sid = self.ids.new_session();
+        let layout = PanedModel::with_root(self.ids.new_pane());
+        self.sessions.insert(sid, Session::new(sid, layout));
+        self.windows[widx].insert_session(sid, index);
+        Ok(ChangeSummary {
+            created_sessions: vec![sid],
+            restrip: vec![window],
+            ..Default::default()
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ids::IdSource;
 
     #[test]
     fn change_summary_default_is_empty() {
@@ -73,5 +174,53 @@ mod tests {
         assert_eq!(OpError::SelfTarget.to_string(), "operation target is its own source");
         assert!(!OpError::NoOp.to_string().is_empty());
         assert!(!OpError::InvalidSubtree.to_string().is_empty());
+    }
+
+    #[test]
+    fn new_builds_one_window_one_session_one_pane_active() {
+        let ws = Workspace::new(IdSource::counter());
+        assert_eq!(ws.windows().len(), 1);
+        let w = &ws.windows()[0];
+        assert_eq!(w.sessions.len(), 1);
+        assert_eq!(w.active, w.sessions[0]);
+        let s = ws.session(w.sessions[0]).expect("session present");
+        assert_eq!(s.layout.pane_count(), 1);
+        assert_eq!(s.meta.custom_title, None);
+    }
+
+    #[test]
+    fn new_window_appends_a_fresh_window_and_session() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let summary = ws.new_window().expect("new window");
+        assert_eq!(ws.windows().len(), 2);
+        assert_eq!(summary.created_windows.len(), 1);
+        assert_eq!(summary.created_sessions.len(), 1);
+        let wid = summary.created_windows[0];
+        let w = ws.window(wid).expect("created window present");
+        assert_eq!(w.sessions, vec![summary.created_sessions[0]]);
+        assert_eq!(w.active, summary.created_sessions[0]);
+    }
+
+    #[test]
+    fn new_session_in_window_inserts_clamped_and_activates() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let w = ws.windows()[0].id;
+        let s0 = ws.windows()[0].sessions[0];
+        let summary = ws.new_session_in_window(w, 99).expect("insert clamped to end");
+        assert_eq!(summary.created_sessions.len(), 1);
+        assert_eq!(summary.restrip, vec![w]);
+        let new = summary.created_sessions[0];
+        assert_eq!(ws.window(w).unwrap().sessions, vec![s0, new]);
+        assert_eq!(ws.window(w).unwrap().active, new);
+    }
+
+    #[test]
+    fn new_session_in_window_unknown_window_refused() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let before = ws.session_ids().len();
+        let fake = WindowId(uuid::Uuid::new_v4());
+        let err = ws.new_session_in_window(fake, 0).expect_err("unknown window");
+        assert_eq!(err, OpError::UnknownWindow(fake));
+        assert_eq!(ws.session_ids().len(), before, "no session created on refusal");
     }
 }

@@ -16,15 +16,11 @@ pub struct Window {
 }
 
 impl Window {
-    // These tab helpers are consumed by the `Workspace` operations added on top
-    // of this module. The attribute keeps the library-only lint gate green until
-    // those callers exist and can be removed once they do.
     /// Removes `session` from the tab list, reassigning `active` per the
     /// active-tab reassignment rule: if the removed tab was active and siblings
     /// remain, the new active is the tab at `min(removed_index, new_len - 1)`.
     /// Returns `true` when the window is now empty and the caller must remove
     /// it.
-    #[allow(dead_code)]
     pub(crate) fn remove_session(&mut self, session: SessionId) -> bool {
         let Some(idx) = self.sessions.iter().position(|&s| s == session) else {
             return false;
@@ -41,7 +37,6 @@ impl Window {
 
     /// Inserts `session` at `index` (clamped to `[0, len]`) and makes it active
     /// (an arriving session becomes the active tab).
-    #[allow(dead_code)]
     pub(crate) fn insert_session(&mut self, session: SessionId, index: usize) {
         let clamped = index.min(self.sessions.len());
         self.sessions.insert(clamped, session);
