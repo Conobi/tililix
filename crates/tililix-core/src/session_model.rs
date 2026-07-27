@@ -150,6 +150,27 @@ impl PanedModel {
         }
     }
 
+    /// Splits the target pane using a caller-supplied id for the new leaf.
+    ///
+    /// Identical to [`Self::split`] except the new pane's id is injected rather
+    /// than minted internally, so a `Workspace` operation can route every pane
+    /// id through its [`crate::ids::IdSource`]. The original terminal becomes
+    /// the `first` child, the new one the `second`; ratio 0.5; focus moves to
+    /// the new pane. Returns the new id, or `None` if the target was not found.
+    pub fn split_with_id(
+        &mut self,
+        target: PaneId,
+        direction: SplitDirection,
+        new_id: PaneId,
+    ) -> Option<PaneId> {
+        if split_node(&mut self.root, target, direction, new_id) {
+            self.focused = new_id;
+            Some(new_id)
+        } else {
+            None
+        }
+    }
+
     /// Returns the next pane in tree order (wraps from last to first).
     pub fn next_pane(&self, from: PaneId) -> Option<PaneId> {
         let leaves = self.leaves();
@@ -705,6 +726,33 @@ fn resize_toward_in(node: &mut PaneNode, target: PaneId, dir: Direction, delta: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_with_id_uses_the_given_id() {
+        let a = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+        let b = Uuid::new_v4();
+        let got = model
+            .split_with_id(a, SplitDirection::Horizontal, b)
+            .expect("split should succeed");
+        assert_eq!(got, b, "returns exactly the id it was handed");
+        assert_eq!(model.focused(), b, "focus moves to the new pane");
+        assert_eq!(model.pane_count(), 2);
+        assert!(model.leaves().contains(&b));
+        assert!(model.leaves().contains(&a));
+    }
+
+    #[test]
+    fn split_with_id_missing_target_returns_none_and_is_inert() {
+        let a = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+        let before = model.leaves();
+        assert!(model
+            .split_with_id(Uuid::new_v4(), SplitDirection::Vertical, Uuid::new_v4())
+            .is_none());
+        assert_eq!(model.leaves(), before, "a missed target changes nothing");
+        assert_eq!(model.focused(), a);
+    }
 
     #[test]
     fn new_creates_single_pane() {
