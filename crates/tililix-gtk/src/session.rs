@@ -1243,6 +1243,73 @@ impl SessionWidget {
                             );
                             return;
                         };
+
+                        // Registered path: the pane→new-window move is composed
+                        // from a pane tear-off (the dragged pane into a transient
+                        // single-pane session in the source window) followed by a
+                        // session tear-off (that transient out into its own new
+                        // window). Composing the two yields a real create-window —
+                        // a realized window presented before use — rather than the
+                        // libadwaita husk whose never-realized toplevel crashes on
+                        // Wayland teardown. The reconcile reparents the pane's live
+                        // terminal in; the pane is never detached by hand here.
+                        let src_window = session
+                            .ancestor(crate::window::Window::static_type())
+                            .and_then(|w| w.downcast::<crate::window::Window>().ok());
+                        if let (Some(src_sid), Some(src_window)) =
+                            (session.session_id(), src_window)
+                        {
+                            if let Some(src_window_id) = src_window.window_id() {
+                                // A plain property getter, read before the borrow.
+                                let end = src_window.tab_view().n_pages() as usize;
+                                // Both composed ops are pure `Workspace` mutations
+                                // with no GTK re-entrancy between them, so one
+                                // borrow spans the pair and is dropped (with the
+                                // block) before `apply` re-enters GTK.
+                                let merged = {
+                                    let ws = app.workspace();
+                                    let mut ws = ws.borrow_mut();
+                                    match ws.tear_off_pane_to_new_session(
+                                        src_sid,
+                                        pane_id,
+                                        src_window_id,
+                                        end,
+                                    ) {
+                                        Ok(s1) => {
+                                            let new_sid = s1
+                                                .created_sessions
+                                                .first()
+                                                .copied()
+                                                .expect(
+                                                "a successful tear-off always creates exactly one session",
+                                            );
+                                            let s2 = ws
+                                                .tear_off_session_to_new_window(new_sid)
+                                                .expect(
+                                                "a freshly torn-off single-tab session always tears off into its own window cleanly",
+                                            );
+                                            Some(crate::reconcile::merge_summaries(&[s1, s2]))
+                                        }
+                                        Err(e) => {
+                                            log::warn!(
+                                                "detach-to-new-window: tear-off refused ({e}); \
+                                                 falling back to the legacy surgery"
+                                            );
+                                            None
+                                        }
+                                    }
+                                };
+                                if let Some(merged) = merged {
+                                    crate::reconcile::apply(&app, &merged);
+                                    return;
+                                }
+                                // The tear-off refused with no mutation; drop to
+                                // the legacy path below.
+                            }
+                        }
+
+                        // Legacy fallback (unregistered session or window with no
+                        // id).
                         let Some(terminal) = session.detach_pane(pane_id) else {
                             return;
                         };

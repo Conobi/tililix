@@ -383,7 +383,43 @@ pub(crate) fn setup_pane_drop_target(tab_bar: &adw::TabBar) {
             return true;
         }
 
-        // Build the destination BEFORE detaching. Reversed, a failure here
+        // Registered path: route the tear-off through the `Workspace` so the
+        // reconcile builds the new session tab and reparents the pane's live
+        // terminal into it (located via the session registry). The pane is
+        // never detached by hand here — that would strand its shell — the
+        // reconcile moves the terminal.
+        if let (Some(src_sid), Some(drop_window_id), Some(app)) = (
+            src_session.session_id(),
+            drop_window.window_id(),
+            gio::Application::default()
+                .and_then(|a| a.downcast::<crate::application::Application>().ok()),
+        ) {
+            // A plain property getter, read before the borrow for hygiene.
+            let end = drop_window.tab_view().n_pages() as usize;
+            // Borrow dropped at the semicolon, before `apply` re-enters GTK.
+            let summary = app.workspace().borrow_mut().tear_off_pane_to_new_session(
+                src_sid,
+                source_id,
+                drop_window_id,
+                end,
+            );
+            match summary {
+                Ok(summary) => {
+                    crate::reconcile::apply(&app, &summary);
+                    log::info!("tab bar drop: pane {source_id} became a session of its own");
+                }
+                // A refusal (e.g. a lone-pane no-op) means there is nothing to
+                // move; accept the drop as a no-op rather than fall through to
+                // the legacy surgery, matching the "rebuild its own session in
+                // place, ignoring" behaviour above.
+                Err(e) => log::info!("tab bar drop: workspace refused the tear-off ({e}); no-op"),
+            }
+            drop.finish(gdk4::DragAction::MOVE);
+            return true;
+        }
+
+        // Legacy fallback (unregistered session or window with no id). Build the
+        // destination BEFORE detaching. Reversed, a failure here
         // would strand an already-detached terminal with nowhere to go —
         // orphaning its PTY and the shell process under it — and leave a
         // blank, unreapable session page behind.
