@@ -324,7 +324,7 @@ pub(crate) fn setup_pane_drop_target(tab_bar: &adw::TabBar) {
         let accepted = bar_weak
             .upgrade()
             .and_then(|bar| resolve_pane_drop(&bar).ok())
-            .is_some_and(|plan| plan.outcome == PaneDropOutcome::NewSession);
+            .is_some_and(|plan| plan.outcome != PaneDropOutcome::Inert);
         if accepted {
             gdk4::DragAction::MOVE
         } else {
@@ -383,11 +383,13 @@ pub(crate) fn setup_pane_drop_target(tab_bar: &adw::TabBar) {
             return true;
         }
 
-        // Registered path: route the tear-off through the `Workspace` so the
-        // reconcile builds the new session tab and reparents the pane's live
-        // terminal into it (located via the session registry). The pane is
-        // never detached by hand here — that would strand its shell — the
-        // reconcile moves the terminal.
+        // Registered path: route through the `Workspace` so the reconcile owns
+        // the widget tree. A session with ≥2 panes tears the pane off into a new
+        // session (`NewSession`); a sole pane dropped on another window moves the
+        // whole session there (`MoveSession`). In neither case is the pane
+        // detached by hand — that would strand its shell — the reconcile moves
+        // the terminal (tear-off reparents it; a whole-session move transfers its
+        // page intact).
         if let (Some(src_sid), Some(drop_window_id), Some(app)) = (
             src_session.session_id(),
             drop_window.window_id(),
@@ -397,22 +399,26 @@ pub(crate) fn setup_pane_drop_target(tab_bar: &adw::TabBar) {
             // A plain property getter, read before the borrow for hygiene.
             let end = drop_window.tab_view().n_pages() as usize;
             // Borrow dropped at the semicolon, before `apply` re-enters GTK.
-            let summary = app.workspace().borrow_mut().tear_off_pane_to_new_session(
-                src_sid,
-                source_id,
-                drop_window_id,
-                end,
-            );
+            let summary = {
+                let ws = app.workspace();
+                let mut ws = ws.borrow_mut();
+                match outcome {
+                    PaneDropOutcome::MoveSession => {
+                        ws.move_session_to_window(src_sid, drop_window_id, end)
+                    }
+                    // `Inert` is handled above; a ≥2-pane drop is a tear-off.
+                    _ => ws.tear_off_pane_to_new_session(src_sid, source_id, drop_window_id, end),
+                }
+            };
             match summary {
                 Ok(summary) => {
                     crate::reconcile::apply(&app, &summary);
-                    log::info!("tab bar drop: pane {source_id} became a session of its own");
+                    log::info!("tab bar drop: pane {source_id} routed through the workspace");
                 }
-                // A refusal (e.g. a lone-pane no-op) means there is nothing to
-                // move; accept the drop as a no-op rather than fall through to
-                // the legacy surgery, matching the "rebuild its own session in
-                // place, ignoring" behaviour above.
-                Err(e) => log::info!("tab bar drop: workspace refused the tear-off ({e}); no-op"),
+                // A refusal means there is nothing to move; accept the drop as a
+                // no-op rather than fall through to the legacy surgery, matching
+                // the "rebuild its own session in place, ignoring" behaviour above.
+                Err(e) => log::info!("tab bar drop: workspace refused the drop ({e}); no-op"),
             }
             drop.finish(gdk4::DragAction::MOVE);
             return true;

@@ -94,14 +94,22 @@ impl DragQuadrant {
 
 /// What dropping a pane onto a tab bar should do.
 ///
-/// The only interesting case is the inert one: a session's sole pane dropped
-/// on its own window's tab bar would be detached and immediately rebuilt as a
-/// session in the same window, changing nothing the user can see except the
-/// session's ordinal and therefore its tab colour.
+/// Three outcomes, chosen from how many panes the source session holds and
+/// whether the drop landed on the pane's own window:
+/// - a session with **≥2 panes** → tear the pane off into a session of its own
+///   (`NewSession`);
+/// - a **sole pane** dropped on **another** window → move the whole session
+///   there intact (`MoveSession`), since a lone pane *is* its session and cannot
+///   be torn off without emptying the source;
+/// - a **sole pane** dropped on **its own** window (or a degenerate zero count)
+///   → `Inert`: detaching and rebuilding it in place changes nothing the user
+///   can see except the session's ordinal and therefore its tab colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaneDropOutcome {
     /// Detach the pane and give it a session of its own.
     NewSession,
+    /// Move the pane's whole (single-pane) session to the drop window.
+    MoveSession,
     /// Do nothing, but report the drop as handled so it does not read as a
     /// failed drag.
     Inert,
@@ -113,16 +121,21 @@ impl PaneDropOutcome {
     /// `same_window` is whether the pane's current window is the one whose tab
     /// bar received the drop. `source_pane_count` is how many panes the pane's
     /// session holds, including itself. A count of zero is degenerate — the
-    /// registry and model disagree — and is refused rather than acted on.
+    /// registry and model disagree — and is refused rather than acted on. A sole
+    /// pane cannot be torn off (that would empty its session), so it is `Inert`
+    /// on its own window and a whole-session `MoveSession` across windows.
     pub fn resolve(same_window: bool, source_pane_count: usize) -> Self {
         if source_pane_count == 0 {
             return Self::Inert;
         }
-        if same_window && source_pane_count <= 1 {
-            Self::Inert
-        } else {
-            Self::NewSession
+        if source_pane_count == 1 {
+            return if same_window {
+                Self::Inert
+            } else {
+                Self::MoveSession
+            };
         }
+        Self::NewSession
     }
 }
 
@@ -280,11 +293,19 @@ mod tests {
     }
 
     #[test]
-    fn pane_drop_other_window_always_creates_session() {
+    fn pane_drop_other_window_lone_pane_moves_the_session() {
         assert_eq!(
             PaneDropOutcome::resolve(false, 1),
-            PaneDropOutcome::NewSession,
-            "the lone-pane guard is lifted across windows: this is a real move"
+            PaneDropOutcome::MoveSession,
+            "a sole pane cannot be torn off; across windows it moves its whole session"
+        );
+    }
+
+    #[test]
+    fn pane_drop_other_window_multi_pane_creates_session() {
+        assert_eq!(
+            PaneDropOutcome::resolve(false, 2),
+            PaneDropOutcome::NewSession
         );
         assert_eq!(
             PaneDropOutcome::resolve(false, 4),
