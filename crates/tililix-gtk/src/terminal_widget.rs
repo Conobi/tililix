@@ -85,7 +85,7 @@ mod imp {
     pub struct TerminalWidget {
         /// The inner drawing surface. Created during `constructed` and
         /// unparented during `dispose`.
-        drawing_area: RefCell<Option<gtk4::DrawingArea>>,
+        pub(super) drawing_area: RefCell<Option<gtk4::DrawingArea>>,
         /// The libghostty-vt terminal state machine.
         terminal: RefCell<Option<Terminal>>,
         /// The Pango/Cairo renderer (created lazily on first draw).
@@ -1485,6 +1485,7 @@ mod imp {
 
 use glib::subclass::types::ObjectSubclassIsExt;
 use glib::Object;
+use gtk4::prelude::WidgetExt;
 
 glib::wrapper! {
     /// Terminal drawing surface widget.
@@ -1516,6 +1517,23 @@ impl TerminalWidget {
     /// carried into the destination as a dead terminal nothing will clean up.
     pub(crate) fn has_exited(&self) -> bool {
         self.imp().shell_exited.get()
+    }
+
+    /// Forces the inner drawing area to re-measure and repaint.
+    ///
+    /// A terminal adopted into a freshly-created session tab (a pane torn off
+    /// into a new tab or window) is reparented while that tab is not yet
+    /// realized, and its one-shot `first_draw` size-sync is already spent, so it
+    /// keeps a stale allocation and never repaints on its own once the page
+    /// maps. A fresh terminal, by contrast, self-repaints from its shell's first
+    /// output. Calling this once the destination page is realized nudges the
+    /// drawing area to re-allocate (re-running the resize sync when the size
+    /// differs) and redraw the current grid.
+    pub(crate) fn force_repaint(&self) {
+        if let Some(da) = self.imp().drawing_area.borrow().as_ref() {
+            da.queue_resize();
+            da.queue_draw();
+        }
     }
 }
 

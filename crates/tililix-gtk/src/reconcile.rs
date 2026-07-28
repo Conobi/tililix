@@ -245,6 +245,21 @@ fn create_session(app: &Application, sid: SessionId) {
     };
     window.append_registered_session(app, sid);
     relayout_session(app, sid);
+
+    // A pane torn off into this fresh session is adopted while the drop and tab
+    // machinery are still in flux; the adopted wrapper attaches during this
+    // reconcile but is then detached from the page as the drop settles (a freshly
+    // *spawned* terminal is unaffected). Re-run the layout on the next idle, once
+    // the drop has settled and the page has a size: the reconcile's REUSE path
+    // re-attaches the still-registered wrapper into the now-mapped page, which
+    // then allocates and paints normally.
+    let app = app.clone();
+    glib::idle_add_local_once(move || {
+        relayout_session(&app, sid);
+        if let Some(sw) = app.session_widget(sid) {
+            sw.force_repaint_all();
+        }
+    });
 }
 
 /// Rebuilds a session's `GtkPaned` tree from the model's layout.

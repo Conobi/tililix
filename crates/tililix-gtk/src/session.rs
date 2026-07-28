@@ -1088,6 +1088,17 @@ impl SessionWidget {
             ids.push(title_id);
         }
 
+        // Reflect the terminal's current title immediately instead of leaving the
+        // "Terminal N" placeholder. A freshly-spawned shell has no title yet (the
+        // placeholder stands until its first OSC update), but an adopted pane —
+        // torn off into a new tab/window or grafted across sessions — carries a
+        // shell that already set one, and its new header would otherwise stay on
+        // the placeholder until the next update.
+        let current_title = terminal.current_title();
+        if !current_title.is_empty() {
+            header_label.set_text(&current_title);
+        }
+
         // -- Connect close button --
         let weak_session = self.downgrade();
         close_btn.connect_clicked(move |_| {
@@ -3107,6 +3118,21 @@ impl SessionWidget {
         self.update_focus_css();
         self.rewire_title_signal(focused);
         self.update_header_visibility();
+    }
+
+    /// Forces a re-layout of this session and a repaint of all its terminals.
+    ///
+    /// A freshly-created session tab (a pane torn off into a new tab or window)
+    /// is reconciled before GTK has allocated its page a size, so an adopted
+    /// terminal's drawing area lands at `0x0` and — with its one-shot first-draw
+    /// size-sync already spent — never repaints on its own. Calling this on the
+    /// next idle, once the page has been allocated, re-measures the tree and
+    /// nudges every terminal to repaint. Harmless on an already-sized session.
+    pub(crate) fn force_repaint_all(&self) {
+        self.queue_resize();
+        for terminal in self.imp().terminals.borrow().values() {
+            terminal.force_repaint();
+        }
     }
 
     /// Recursively builds a `GtkPaned`/wrapper tree from a model node, locating
