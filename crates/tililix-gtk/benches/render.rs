@@ -82,7 +82,7 @@ fn render_benchmarks(c: &mut Criterion) {
                     .expect("surface creation");
                 let ctx = cairo::Context::new(&surface).expect("cairo context");
 
-                let (cursor_row, cursor_col) = term.cursor();
+                let (cursor_row, cursor_col) = term.cursor().unwrap_or((0, 0));
                 let cursor_visible = term.cursor_visible();
                 let screen = term.screen();
 

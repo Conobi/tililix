@@ -414,8 +414,12 @@ mod imp {
                 }
 
                 // Read cursor BEFORE screen to avoid aliasing issues with
-                // the internal UnsafeCell cache.
-                let (cursor_row, cursor_col) = terminal.cursor();
+                // the internal UnsafeCell cache. `None` means the cursor is
+                // scrolled out of the viewport (e.g. browsing scrollback), so
+                // it must not be drawn — hence `cursor_present` gates below.
+                let cursor = terminal.cursor();
+                let cursor_present = cursor.is_some();
+                let (cursor_row, cursor_col) = cursor.unwrap_or((0, 0));
                 let focused = imp.has_focus.get();
                 let cursor_blinking = terminal.cursor_blinking();
                 let cursor_visible = terminal.cursor_visible();
@@ -454,7 +458,8 @@ mod imp {
                 let params = RenderParams {
                     cursor_row,
                     cursor_col,
-                    cursor_visible: cursor_visible
+                    cursor_visible: cursor_present
+                        && cursor_visible
                         && (!focused || !cursor_blinking || imp.cursor_blink_visible.get()),
                     cursor_style,
                     width: f64::from(width),

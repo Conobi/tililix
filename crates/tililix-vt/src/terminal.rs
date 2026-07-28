@@ -215,8 +215,15 @@ impl Terminal {
         &cache.screen
     }
 
-    /// Get cursor position as (row, col) from the render state viewport cursor.
-    pub fn cursor(&self) -> (usize, usize) {
+    /// Get the cursor position as `(row, col)` in viewport coordinates.
+    ///
+    /// Returns `None` when the cursor is not present in the current viewport —
+    /// for example when the user has scrolled up into the scrollback history so
+    /// far that the active cursor row is below the visible area. Callers must
+    /// treat `None` as "do not draw a cursor" rather than substituting a
+    /// position, since the underlying libghostty viewport cursor genuinely has
+    /// no value in that state.
+    pub fn cursor(&self) -> Option<(usize, usize)> {
         // Ensure render state is up-to-date.
         let _ = self.screen();
 
@@ -229,7 +236,7 @@ impl Terminal {
             );
         }
         if !has_value {
-            return (0, 0);
+            return None;
         }
 
         let mut x: u16 = 0;
@@ -246,7 +253,7 @@ impl Terminal {
                 &mut x as *mut u16 as *mut c_void,
             );
         }
-        (y as usize, x as usize)
+        Some((y as usize, x as usize))
     }
 
     /// Is the cursor visible?

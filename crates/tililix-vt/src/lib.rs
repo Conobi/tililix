@@ -65,7 +65,9 @@ mod tests {
         term.feed(b"Hello");
 
         let screen = term.screen();
-        let (row, col) = term.cursor();
+        let (row, col) = term
+            .cursor()
+            .expect("cursor should be in the viewport right after feeding 'Hello'");
 
         // Cursor should be at row 0, col 5 (after "Hello").
         assert_eq!(row, 0, "cursor row after 'Hello'");
@@ -77,6 +79,45 @@ mod tests {
         assert_eq!(screen.cell(0, 2).grapheme, "l");
         assert_eq!(screen.cell(0, 3).grapheme, "l");
         assert_eq!(screen.cell(0, 4).grapheme, "o");
+    }
+
+    /// When the cursor's row is scrolled out of the visible viewport (up into
+    /// scrollback history), `cursor()` must report `None` rather than the
+    /// ambiguous `(0, 0)` sentinel — otherwise the renderer paints a phantom
+    /// block cursor in the top-left corner while the user browses history.
+    #[test]
+    fn cursor_none_when_scrolled_out_of_viewport() {
+        let mut term = Terminal::new(5, 20).expect("terminal creation should succeed");
+        // Push well past 5 rows so history accumulates; the active cursor then
+        // sits at the bottom of the visible area.
+        for _ in 0..50 {
+            term.feed(b"line\r\n");
+        }
+
+        assert!(
+            term.scrollback_rows() > 0,
+            "expected scrollback after feeding 50 lines into a 5-row terminal"
+        );
+        assert!(
+            term.cursor().is_some(),
+            "cursor should be visible while the viewport is pinned to the bottom"
+        );
+
+        // Scroll all the way up into history: the active cursor row is now
+        // below the visible viewport.
+        term.scroll_viewport_delta(-1000);
+        assert_eq!(
+            term.cursor(),
+            None,
+            "cursor must be None when scrolled out of the viewport"
+        );
+
+        // Returning to the bottom brings the cursor back into view.
+        term.scroll_viewport_bottom();
+        assert!(
+            term.cursor().is_some(),
+            "cursor should return once the viewport is back at the bottom"
+        );
     }
 
     /// Feed an SGR color sequence and verify the cell has the correct fg color.
