@@ -397,7 +397,55 @@ mod imp {
                         return;
                     };
                     if window.has_live_session() {
-                        window.present();
+                        // libadwaita has already transferred the torn-off
+                        // session's page (its SessionWidget, carrying its
+                        // SessionId) into this window. Drive the model so it
+                        // records the move, register this window under the id
+                        // the tear-off minted, and restrip the source.
+                        let app = window
+                            .application()
+                            .and_then(|a| a.downcast::<crate::application::Application>().ok());
+                        let sid = window
+                            .tab_view()
+                            .selected_page()
+                            .and_then(|page| {
+                                page.child()
+                                    .downcast::<crate::session::SessionWidget>()
+                                    .ok()
+                            })
+                            .and_then(|s| s.session_id());
+                        match (sid, app) {
+                            (Some(sid), Some(app)) => {
+                                // Borrow dropped at the semicolon, before
+                                // `apply_tear_off` re-enters GTK.
+                                let result = app
+                                    .workspace()
+                                    .borrow_mut()
+                                    .tear_off_session_to_new_window(sid);
+                                match result {
+                                    Ok(summary) => {
+                                        crate::reconcile::apply_tear_off(&app, &summary, &window);
+                                        window.present();
+                                    }
+                                    Err(e) => {
+                                        // The source somehow held a single tab
+                                        // (NoOp), or the session is unknown.
+                                        // Present libadwaita's window as-is —
+                                        // preserving the user's tab rather than
+                                        // crashing or dropping the page — and
+                                        // accept the rare un-modelled window.
+                                        log::error!(
+                                            "tab tear-off: the model refused ({e}); \
+                                             presenting the un-modelled window as-is"
+                                        );
+                                        window.present();
+                                    }
+                                }
+                            }
+                            // Unregistered legacy session (no model id): present
+                            // as-is, the pre-migration behaviour.
+                            _ => window.present(),
+                        }
                         return;
                     }
                     // destroy(), not close(): gtk_window_close() returns early

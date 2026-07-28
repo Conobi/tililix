@@ -3,7 +3,7 @@
 //! Provides drop zone overlay drawing for the SessionWidget's pane wrappers,
 //! and the transport for dragging a whole session between windows.
 
-use tililix_core::{DragQuadrant, PaneDropOutcome, PaneId};
+use tililix_core::{DragQuadrant, OpError, PaneDropOutcome, PaneId};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -197,6 +197,16 @@ pub(crate) fn install_session_drag_handle(
 /// This is also the only channel available to us. libadwaita's native tab
 /// drop target honours only drags it started itself, recognised by a
 /// private origin marker on the `GdkDrag`.
+///
+/// The drop routes the whole-session move through the [`Workspace`] when the
+/// source session and destination window both carry a registered id: it runs
+/// `move_session_to_window` and applies the summary, whose `RestripWindow(dest)`
+/// physically transfers the page via `reconcile_tab_strip`. It deliberately does
+/// **not** also `transfer_page` — that would move the page twice. A same-window
+/// drop (`OpError::NoOp`) is accepted as a handled no-op. An unregistered
+/// session or an id-less window falls back to the raw libadwaita `transfer_page`.
+///
+/// [`Workspace`]: tililix_core::Workspace
 pub(crate) fn setup_session_drop_target(tab_bar: &adw::TabBar) {
     let drop_target = gtk4::DropTarget::new(SessionDrag::static_type(), gdk4::DragAction::MOVE);
 
@@ -217,6 +227,48 @@ pub(crate) fn setup_session_drop_target(tab_bar: &adw::TabBar) {
             return true;
         }
 
+        // Registered path: route the whole-session move through the `Workspace`
+        // so the reconcile owns the physical page transfer. When the source
+        // session, the destination window, and the app all resolve, drive
+        // `move_session_to_window` and let the summary's `RestripWindow(dest)`
+        // move the page via `reconcile_tab_strip`. Calling `transfer_page` here
+        // as well would double-move it.
+        if let (Some(src_sid), Some(dst_window_id), Some(app)) = (
+            source_page
+                .child()
+                .downcast_ref::<crate::session::SessionWidget>()
+                .and_then(|s| s.session_id()),
+            target_view
+                .ancestor(crate::window::Window::static_type())
+                .and_then(|w| w.downcast::<crate::window::Window>().ok())
+                .and_then(|w| w.window_id()),
+            gio::Application::default()
+                .and_then(|a| a.downcast::<crate::application::Application>().ok()),
+        ) {
+            // A plain property getter, read before the borrow for hygiene.
+            let index = target_view.n_pages() as usize;
+            // Borrow dropped at the semicolon, before `apply` re-enters GTK.
+            let summary =
+                app.workspace()
+                    .borrow_mut()
+                    .move_session_to_window(src_sid, dst_window_id, index);
+            match summary {
+                Ok(summary) => {
+                    crate::reconcile::apply(&app, &summary);
+                    return true;
+                }
+                // A same-position move changes nothing, but the drag succeeded.
+                Err(OpError::NoOp) => return true,
+                // Any other refusal falls through to the legacy transport below.
+                Err(e) => log::warn!(
+                    "session drop: move_session_to_window refused ({e}); \
+                     falling back to the legacy transfer"
+                ),
+            }
+        }
+
+        // Legacy fallback (unregistered session or a window with no id): move
+        // the page directly through libadwaita's tab transport.
         source_view.transfer_page(&source_page, &target_view, target_view.n_pages());
         target_view.set_selected_page(&source_page);
         true

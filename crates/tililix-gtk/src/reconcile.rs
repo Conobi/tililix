@@ -208,6 +208,55 @@ pub(crate) fn apply_graft(
     orphan_sweep(app);
 }
 
+/// Applies a tear-off summary to a window libadwaita has **already created**.
+///
+/// The genuine tab tear-off (`create-window`) hands us a live window whose tab
+/// strip already holds the torn-off session's page: libadwaita transferred that
+/// page — its `SessionWidget`, its terminals, its still-registered `SessionId`
+/// — intact, with no reparent. So unlike [`apply`], this must NOT build another
+/// window for `created_windows` (that would duplicate libadwaita's), and there
+/// is no `CreateSession`/`RelayoutSession` for the moved session (its widgets
+/// never left their session shell).
+///
+/// It therefore only:
+/// - registers `new_window` under the `WindowId` that
+///   `tear_off_session_to_new_window` minted (so later reconciles resolve it),
+///   and
+/// - runs `RestripWindow(source)` to fix the *source* window's tab order and
+///   `active` after the tab left.
+///
+/// The closing [`orphan_sweep`] reaps nothing: the torn-off session still exists
+/// in the model, so every one of its panes stays live in `pane_ids()`. Holds no
+/// `workspace`/registry borrow across a GTK call.
+pub(crate) fn apply_tear_off(
+    app: &Application,
+    summary: &ChangeSummary,
+    new_window: &crate::window::Window,
+) {
+    // The torn-off session's SessionWidget moved intact with the libadwaita page
+    // transfer, so there is no CreateSession/relayout for it; and libadwaita
+    // already built the window, so CreateWindow must NOT build another.
+    let Some(new_wid) = summary.created_windows.first().copied() else {
+        log::error!("apply_tear_off: summary created no window; presenting as-is");
+        return;
+    };
+    new_window.set_window_id(new_wid);
+    app.register_window(new_wid, new_window);
+    for step in plan_reconcile(summary) {
+        match step {
+            ReconcileStep::CreateWindow(_wid) => { /* libadwaita already made it; registered above */
+            }
+            ReconcileStep::CreateSession(sid) => create_session(app, sid), // none expected, but safe
+            ReconcileStep::RelayoutSession(sid) => relayout_session(app, sid), // none expected
+            ReconcileStep::RestripWindow(wid) => restrip_window(app, wid), // fixes the source strip
+            ReconcileStep::Retitle(_sid) => {}
+            ReconcileStep::RemoveSession(sid) => remove_session(app, sid),
+            ReconcileStep::RemoveWindow(wid) => remove_window(app, wid),
+        }
+    }
+    orphan_sweep(app);
+}
+
 /// Builds, registers, and presents a real (realized) window shell for `wid`.
 ///
 /// Its sessions arrive as separate `CreateSession` steps.
