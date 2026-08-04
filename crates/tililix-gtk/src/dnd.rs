@@ -456,6 +456,9 @@ pub(crate) fn setup_pane_drop_target(tab_bar: &adw::TabBar) {
             match summary {
                 Ok(summary) => {
                     crate::reconcile::apply(&app, &summary);
+                    if let Some(session) = drop_window.selected_session() {
+                        session.focus_active_terminal();
+                    }
                     log::info!("tab bar drop: pane {source_id} routed through the workspace");
                 }
                 // A refusal means there is nothing to move; accept the drop as a

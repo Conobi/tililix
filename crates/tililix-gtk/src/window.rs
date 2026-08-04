@@ -446,6 +446,9 @@ mod imp {
                                     Ok(summary) => {
                                         crate::reconcile::apply_tear_off(&app, &summary, &window);
                                         window.present();
+                                        if let Some(session) = window.selected_session() {
+                                            session.focus_active_terminal();
+                                        }
                                     }
                                     Err(e) => {
                                         // The source somehow held a single tab
@@ -1132,6 +1135,16 @@ impl Window {
             app.set_syncing_native_transfer(true);
             crate::reconcile::apply(&app, &summary);
             app.set_syncing_native_transfer(false);
+            // The session widget travelled intact with libadwaita's transfer_page,
+            // but its terminals' DrawingAreas have been reparented without a
+            // size allocation in the new view. Force a repaint so every pane
+            // re-measures and redraws in its new container, and give keyboard
+            // focus to the session's focused terminal (a programmatic
+            // set_selected_page does not transfer focus automatically).
+            if let Some(sw) = app.session_widget(sid) {
+                sw.force_repaint_all();
+                sw.focus_active_terminal();
+            }
         });
     }
 

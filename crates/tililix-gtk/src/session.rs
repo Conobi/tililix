@@ -2380,6 +2380,19 @@ impl SessionWidget {
         self.emit_by_name::<()>("focused-title-changed", &[&title]);
     }
 
+    /// Gives keyboard focus to the session's currently focused terminal.
+    ///
+    /// Needed after a programmatic tab switch (`set_selected_page`) or a
+    /// cross-window transfer, where GTK selects the page but does not
+    /// automatically focus its content widget.
+    pub(crate) fn focus_active_terminal(&self) {
+        let imp = self.imp();
+        let focused = imp.model.borrow().focused();
+        if let Some(terminal) = imp.terminals.borrow().get(&focused).cloned() {
+            terminal.grab_focus();
+        }
+    }
+
     /// Returns the focused terminal's current title, or empty string.
     pub(crate) fn focused_title(&self) -> String {
         let imp = self.imp();
