@@ -6,6 +6,7 @@
 mod application;
 mod dnd;
 pub mod input;
+mod keybinds;
 mod reconcile;
 pub mod renderer;
 mod session;
