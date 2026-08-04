@@ -513,6 +513,25 @@ fn set_paned_position_when_allocated(paned: &gtk4::Paned, ratio: f64) {
     });
 }
 
+/// Builds a `GtkPaned` configured the way every split in this session uses it.
+///
+/// Non-shrinking children, a wide handle, and expanding in both directions —
+/// the five settings each split, graft, move, and reconcile path applied inline
+/// before this was factored out.
+fn new_split_paned(direction: SplitDirection) -> gtk4::Paned {
+    let orientation = match direction {
+        SplitDirection::Horizontal => gtk4::Orientation::Horizontal,
+        SplitDirection::Vertical => gtk4::Orientation::Vertical,
+    };
+    let paned = gtk4::Paned::new(orientation);
+    paned.set_shrink_start_child(false);
+    paned.set_shrink_end_child(false);
+    paned.set_wide_handle(true);
+    paned.set_hexpand(true);
+    paned.set_vexpand(true);
+    paned
+}
+
 /// Cleans up a source session after a pane has been detached.
 ///
 /// If the session's terminal registry is empty (no live panes), closes its
@@ -1807,12 +1826,9 @@ impl SessionWidget {
         let imp = self.imp();
 
         // Validate the target wrapper exists before mutating any state.
-        let target_wrapper = match self.wrapper_for(target_id) {
-            Some(w) => w,
-            None => {
-                log::warn!("accept_pane: target wrapper not found for {target_id}");
-                return Err(terminal);
-            }
+        let Some(target_wrapper) = self.wrapper_for(target_id) else {
+            log::warn!("accept_pane: target wrapper not found for {target_id}");
+            return Err(terminal);
         };
 
         // A registry that already holds `pane_id` would have its terminal
@@ -1859,17 +1875,7 @@ impl SessionWidget {
         let new_wrapper = self.create_pane_wrapper(pane_id, &terminal);
 
         // 4. Insert into widget tree next to target.
-
-        let gtk_orientation = match direction {
-            SplitDirection::Horizontal => gtk4::Orientation::Horizontal,
-            SplitDirection::Vertical => gtk4::Orientation::Vertical,
-        };
-        let new_paned = gtk4::Paned::new(gtk_orientation);
-        new_paned.set_shrink_start_child(false);
-        new_paned.set_shrink_end_child(false);
-        new_paned.set_wide_handle(true);
-        new_paned.set_hexpand(true);
-        new_paned.set_vexpand(true);
+        let new_paned = new_split_paned(direction);
 
         let target_parent = target_wrapper.parent();
         match target_parent {
@@ -2003,16 +2009,7 @@ impl SessionWidget {
         };
 
         // 3. Splice it in beside the target, exactly as accept_pane does.
-        let gtk_orientation = match direction {
-            SplitDirection::Horizontal => gtk4::Orientation::Horizontal,
-            SplitDirection::Vertical => gtk4::Orientation::Vertical,
-        };
-        let new_paned = gtk4::Paned::new(gtk_orientation);
-        new_paned.set_shrink_start_child(false);
-        new_paned.set_shrink_end_child(false);
-        new_paned.set_wide_handle(true);
-        new_paned.set_hexpand(true);
-        new_paned.set_vexpand(true);
+        let new_paned = new_split_paned(direction);
 
         match target_wrapper.parent() {
             Some(ref p) if p.downcast_ref::<gtk4::Paned>().is_some() => {
@@ -2097,16 +2094,7 @@ impl SessionWidget {
                 first,
                 second,
             } => {
-                let orientation = match direction {
-                    SplitDirection::Horizontal => gtk4::Orientation::Horizontal,
-                    SplitDirection::Vertical => gtk4::Orientation::Vertical,
-                };
-                let paned = gtk4::Paned::new(orientation);
-                paned.set_shrink_start_child(false);
-                paned.set_shrink_end_child(false);
-                paned.set_wide_handle(true);
-                paned.set_hexpand(true);
-                paned.set_vexpand(true);
+                let paned = new_split_paned(*direction);
 
                 let start = self.build_subtree_widget(first, pending)?;
                 let end = self.build_subtree_widget(second, pending)?;
@@ -2171,6 +2159,19 @@ impl SessionWidget {
              dropping its terminal and closing the shell"
         );
         drop(terminal);
+    }
+
+    /// Returns a batch of exported panes to this session, best-effort.
+    ///
+    /// Recovery for a graft refused *after* the source was already emptied: the
+    /// panes in hand are the only live references to their shells, so handing
+    /// them back keeps them — and the source tab — alive instead of dropping
+    /// them (which would hang up and reap the user's shells). The first pane
+    /// repopulates the emptied root; the rest split in beside it.
+    pub(crate) fn reclaim_panes(&self, panes: Vec<(PaneId, TerminalWidget)>) {
+        for (id, terminal) in panes {
+            self.reclaim_pane(id, terminal);
+        }
     }
 
     /// Panes of this session that could host a returning pane, best first.
@@ -2470,13 +2471,8 @@ impl SessionWidget {
 
         for (id, wrapper) in &wrappers {
             let is_focused = *id == focused_id;
-            if is_focused {
-                Self::set_revealer_state(wrapper, true);
-                Self::set_header_focused(wrapper, true);
-            } else {
-                Self::set_revealer_state(wrapper, false);
-                Self::set_header_focused(wrapper, false);
-            }
+            Self::set_revealer_state(wrapper, is_focused);
+            Self::set_header_focused(wrapper, is_focused);
             if let Some((_, terminal)) = terminals.iter().find(|(tid, _)| tid == id) {
                 // All panes reserve header space so focus switches never resize.
                 terminal.set_margin_top(HEADER_HEIGHT);
@@ -2807,13 +2803,11 @@ impl SessionWidget {
         let imp = self.imp();
 
         // 1. Get wrappers before mutating the model to prevent desync.
-        let source_wrapper = match self.wrapper_for(source_id) {
-            Some(w) => w,
-            None => return,
+        let Some(source_wrapper) = self.wrapper_for(source_id) else {
+            return;
         };
-        let target_wrapper = match self.wrapper_for(target_id) {
-            Some(w) => w,
-            None => return,
+        let Some(target_wrapper) = self.wrapper_for(target_id) else {
+            return;
         };
 
         // 2. Update the model.
@@ -2872,17 +2866,7 @@ impl SessionWidget {
         }
 
         // 4. Insert source wrapper next to target wrapper (same as split widget logic).
-        let direction = quadrant.split_direction();
-        let gtk_orientation = match direction {
-            SplitDirection::Horizontal => gtk4::Orientation::Horizontal,
-            SplitDirection::Vertical => gtk4::Orientation::Vertical,
-        };
-        let new_paned = gtk4::Paned::new(gtk_orientation);
-        new_paned.set_shrink_start_child(false);
-        new_paned.set_shrink_end_child(false);
-        new_paned.set_wide_handle(true);
-        new_paned.set_hexpand(true);
-        new_paned.set_vexpand(true);
+        let new_paned = new_split_paned(quadrant.split_direction());
 
         let target_parent = target_wrapper.parent();
         match target_parent {
@@ -3195,16 +3179,7 @@ impl SessionWidget {
                 first,
                 second,
             } => {
-                let orientation = match direction {
-                    SplitDirection::Horizontal => gtk4::Orientation::Horizontal,
-                    SplitDirection::Vertical => gtk4::Orientation::Vertical,
-                };
-                let paned = gtk4::Paned::new(orientation);
-                paned.set_shrink_start_child(false);
-                paned.set_shrink_end_child(false);
-                paned.set_wide_handle(true);
-                paned.set_hexpand(true);
-                paned.set_vexpand(true);
+                let paned = new_split_paned(*direction);
                 let start = self.build_reconciled(first, existing)?;
                 let end = self.build_reconciled(second, existing)?;
                 paned.set_start_child(Some(&start));
