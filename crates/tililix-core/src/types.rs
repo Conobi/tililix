@@ -139,6 +139,43 @@ impl PaneDropOutcome {
     }
 }
 
+/// Which of the two mutually-exclusive centre widgets a window's header shows.
+///
+/// A window with multiple sessions (or a tab transfer in progress) shows the
+/// tab bar; a lone-session window shows a draggable title.  The two are never
+/// visible at the same time — exactly one expands to fill the header's centre.
+///
+/// The GTK layer derives this from `AdwTabBar::is_tabs_revealed()` via
+/// [`HeaderMode::from_tabs_revealed`], keeping the decision pure and testable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeaderMode {
+    /// Tab bar visible and expanding; title widget hidden.
+    TabBar,
+    /// Title widget visible and expanding; tab bar collapsed.
+    Title,
+}
+
+impl HeaderMode {
+    /// Derives the header mode from the tab bar's actual reveal state.
+    pub fn from_tabs_revealed(tabs_revealed: bool) -> Self {
+        if tabs_revealed {
+            Self::TabBar
+        } else {
+            Self::Title
+        }
+    }
+
+    /// Whether the tab bar should expand to fill the header centre.
+    pub fn tab_bar_expands(self) -> bool {
+        self == Self::TabBar
+    }
+
+    /// Whether the title widget should be visible.
+    pub fn title_visible(self) -> bool {
+        self == Self::Title
+    }
+}
+
 /// A pane's rectangle in drop-surface coordinates.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PaneRect {
@@ -410,5 +447,33 @@ mod tests {
         let rects = vec![rect(a, 0.0, 0.0, 100.0, 100.0)];
         assert_eq!(hit_test_panes(&rects, f64::NAN, 50.0), None);
         assert_eq!(hit_test_panes(&rects, 50.0, f64::INFINITY), None);
+    }
+
+    #[test]
+    fn header_mode_mutual_exclusivity() {
+        for revealed in [true, false] {
+            let mode = HeaderMode::from_tabs_revealed(revealed);
+            assert_ne!(
+                mode.tab_bar_expands(),
+                mode.title_visible(),
+                "exactly one of tab_bar/title must be active (tabs_revealed={revealed})"
+            );
+        }
+    }
+
+    #[test]
+    fn header_mode_revealed_shows_tab_bar() {
+        let mode = HeaderMode::from_tabs_revealed(true);
+        assert_eq!(mode, HeaderMode::TabBar);
+        assert!(mode.tab_bar_expands());
+        assert!(!mode.title_visible());
+    }
+
+    #[test]
+    fn header_mode_hidden_shows_title() {
+        let mode = HeaderMode::from_tabs_revealed(false);
+        assert_eq!(mode, HeaderMode::Title);
+        assert!(!mode.tab_bar_expands());
+        assert!(mode.title_visible());
     }
 }
