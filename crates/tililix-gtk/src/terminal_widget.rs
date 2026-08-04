@@ -110,6 +110,8 @@ mod imp {
         cursor_blink_visible: Cell<bool>,
         /// Source ID for the cursor blink timer, if active.
         cursor_blink_source: RefCell<Option<glib::SourceId>>,
+        /// Timestamp of the last keypress, used to suppress cursor blink during typing.
+        last_keypress_time: Cell<Option<std::time::Instant>>,
         /// Click count from the most recent `GestureClick::pressed` event.
         ///
         /// Used to prevent `GestureDrag` from overwriting multi-click
@@ -129,6 +131,12 @@ mod imp {
         /// subsequent drag, the selection extends from this anchor to the
         /// word/line under the current pointer position.
         selection_anchor: RefCell<Option<SelectionRange>>,
+        /// Keycode of the key currently being repeated by our fallback timer.
+        repeat_keycode: Cell<Option<u32>>,
+        /// Encoded bytes to re-send on each fallback repeat tick.
+        repeat_bytes: RefCell<Option<Vec<u8>>>,
+        /// Source ID for the fallback key repeat timer.
+        repeat_source: RefCell<Option<glib::SourceId>>,
         /// Shared buffer for coalescing PTY reads before feeding the terminal.
         ///
         /// The tokio PTY reader appends data here; a single idle callback
@@ -157,11 +165,15 @@ mod imp {
                 placement_iter: RefCell::new(None),
                 cursor_blink_visible: Cell::new(true),
                 cursor_blink_source: RefCell::new(None),
+                last_keypress_time: Cell::new(None),
                 click_count: Cell::new(0i32),
                 has_focus: Cell::new(false),
                 shell_exited: Cell::new(false),
                 current_title: RefCell::new(String::new()),
                 selection_anchor: RefCell::new(None),
+                repeat_keycode: Cell::new(None),
+                repeat_bytes: RefCell::new(None),
+                repeat_source: RefCell::new(None),
                 pty_buffer: Arc::new(Mutex::new(Vec::new())),
                 pty_callback_pending: Arc::new(AtomicBool::new(false)),
             }
@@ -277,10 +289,13 @@ mod imp {
                                 locked.extend_from_slice(&buf[..n]);
                             }
 
-                            // Schedule exactly one idle callback to drain the buffer.
+                            // Schedule exactly one callback to drain the buffer.
+                            // Uses a zero-duration timeout (DEFAULT priority) instead
+                            // of idle_add_once (DEFAULT_IDLE) so PTY output is not
+                            // starved by rapid key events during typing.
                             if !pty_pending.swap(true, Ordering::AcqRel) {
                                 let weak = weak_for_reader.clone();
-                                glib::idle_add_once(move || {
+                                glib::timeout_add_once(std::time::Duration::ZERO, move || {
                                     let Some(widget) = weak.upgrade() else {
                                         return;
                                     };
@@ -564,18 +579,26 @@ mod imp {
         /// Start or restart the cursor blink timer.
         ///
         /// Removes any existing timer, resets the visible phase to `true`,
-        /// and installs a 530ms repeating timer that toggles visibility.
+        /// and installs a 750ms repeating timer that toggles visibility.
+        /// The timer suppresses toggles while the user is actively typing
+        /// (checked via `last_keypress_time`).
         fn start_cursor_blink(&self) {
             self.stop_cursor_blink();
             self.cursor_blink_visible.set(true);
 
             let weak = self.obj().downgrade();
+            let blink_interval = std::time::Duration::from_millis(750);
             let source_id =
-                glib::timeout_add_local(std::time::Duration::from_millis(750), move || {
+                glib::timeout_add_local(blink_interval, move || {
                     let Some(widget) = weak.upgrade() else {
                         return glib::ControlFlow::Break;
                     };
                     let imp = widget.imp();
+                    if let Some(last) = imp.last_keypress_time.get() {
+                        if last.elapsed() < blink_interval {
+                            return glib::ControlFlow::Continue;
+                        }
+                    }
                     imp.cursor_blink_visible
                         .set(!imp.cursor_blink_visible.get());
                     imp.queue_draw();
@@ -590,6 +613,54 @@ mod imp {
                 source_id.remove();
             }
             self.cursor_blink_visible.set(true);
+        }
+
+        /// Start the fallback key repeat timer.
+        ///
+        /// GTK4's Wayland backend has a bug where a key release for key A
+        /// cancels the repeat timer for key B if B was pressed before A's
+        /// release arrived. This fallback timer re-sends the stored bytes
+        /// if GTK's repeat doesn't fire.
+        fn start_key_repeat(&self) {
+            self.cancel_key_repeat();
+
+            let weak = self.obj().downgrade();
+            let delay = std::time::Duration::from_millis(500);
+            let source_id = glib::timeout_add_local_once(delay, move || {
+                let Some(widget) = weak.upgrade() else {
+                    return;
+                };
+                let imp = widget.imp();
+
+                let weak_inner = widget.downgrade();
+                let rate = std::time::Duration::from_millis(33);
+                let source_id =
+                    glib::timeout_add_local(rate, move || {
+                        let Some(widget) = weak_inner.upgrade() else {
+                            return glib::ControlFlow::Break;
+                        };
+                        let imp = widget.imp();
+                        let bytes = imp.repeat_bytes.borrow();
+                        if let Some(bytes) = bytes.as_ref() {
+                            if let Some(tx) = imp.pty_write_tx.borrow().as_ref() {
+                                let _ = tx.send(bytes.clone());
+                            }
+                        } else {
+                            return glib::ControlFlow::Break;
+                        }
+                        glib::ControlFlow::Continue
+                    });
+                *imp.repeat_source.borrow_mut() = Some(source_id);
+            });
+            *self.repeat_source.borrow_mut() = Some(source_id);
+        }
+
+        /// Cancel the fallback key repeat timer.
+        fn cancel_key_repeat(&self) {
+            if let Some(source_id) = self.repeat_source.borrow_mut().take() {
+                source_id.remove();
+            }
+            self.repeat_keycode.set(None);
         }
 
         /// Return the word boundaries at `(row, col)` as `(start, end)` grid positions.
@@ -855,9 +926,11 @@ mod imp {
                     };
                     terminal.scroll_viewport_bottom();
 
-                    // Reset blink cycle so cursor is visible during typing.
+                    // Keep cursor visible during typing without restarting
+                    // the GLib timer source on every keypress.
                     if terminal.cursor_blinking() {
-                        imp.start_cursor_blink();
+                        imp.cursor_blink_visible.set(true);
+                        imp.last_keypress_time.set(Some(std::time::Instant::now()));
                     }
 
                     terminal.raw_handle()
@@ -914,11 +987,24 @@ mod imp {
                     input.encode_key_press(keyval, keycode, state, raw_handle)
                 };
 
-                if let Some(bytes) = bytes {
+                let is_gtk_repeat = imp.repeat_keycode.get() == Some(keycode);
+                if is_gtk_repeat {
+                    // GTK is sending repeat events — cancel our fallback timer.
+                    imp.cancel_key_repeat();
+                }
+
+                if let Some(ref bytes) = bytes {
                     if let Some(tx) = imp.pty_write_tx.borrow().as_ref() {
-                        if let Err(e) = tx.send(bytes) {
+                        if let Err(e) = tx.send(bytes.clone()) {
                             log::warn!("failed to send key bytes to PTY: {e}");
                         }
+                    }
+
+                    if !is_gtk_repeat && !is_modifier {
+                        // First press of a new key — arm fallback repeat timer.
+                        *imp.repeat_bytes.borrow_mut() = Some(bytes.clone());
+                        imp.repeat_keycode.set(Some(keycode));
+                        imp.start_key_repeat();
                     }
                 }
 
@@ -932,6 +1018,14 @@ mod imp {
                     return;
                 };
                 let imp = widget.imp();
+
+                // Only cancel repeat for the key that was actually released.
+                // A release for a DIFFERENT key must NOT cancel the repeat —
+                // GTK4 Wayland has a bug where a stale release cancels the
+                // repeat timer for a subsequently pressed key.
+                if imp.repeat_keycode.get() == Some(keycode) {
+                    imp.cancel_key_repeat();
+                }
 
                 let raw_handle = {
                     let terminal_ref = imp.terminal.borrow();
