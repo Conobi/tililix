@@ -514,6 +514,11 @@ mod imp {
 
             // Start cursor blink timer (default cursor is blinking bar).
             self.start_cursor_blink();
+
+            // Set an initial fallback accessible label. The owning session
+            // updates this with a numbered value once the pane's position
+            // in the layout is known (see `set_accessible_index`).
+            widget.update_property(&[gtk4::accessible::Property::Label("Terminal pane")]);
         }
 
         fn dispose(&self) {
@@ -1445,7 +1450,7 @@ mod imp {
 
 use glib::subclass::types::ObjectSubclassIsExt;
 use glib::Object;
-use gtk4::prelude::WidgetExt;
+use gtk4::prelude::{AccessibleExtManual, WidgetExt};
 
 glib::wrapper! {
     /// Terminal drawing surface widget.
@@ -1456,7 +1461,8 @@ glib::wrapper! {
     /// to the shell; PTY output is parsed by the VT engine and rendered
     /// to the drawing surface.
     pub struct TerminalWidget(ObjectSubclass<imp::TerminalWidget>)
-        @extends gtk4::Widget;
+        @extends gtk4::Widget,
+        @implements gtk4::Accessible;
 }
 
 impl TerminalWidget {
@@ -1515,6 +1521,12 @@ impl TerminalWidget {
             da.queue_resize();
             da.queue_draw();
         }
+    }
+
+    /// Updates the accessible label to reflect the pane's position index.
+    pub fn set_accessible_index(&self, index: u32) {
+        let label = format!("Terminal pane {index}");
+        self.update_property(&[gtk4::accessible::Property::Label(&label)]);
     }
 }
 
