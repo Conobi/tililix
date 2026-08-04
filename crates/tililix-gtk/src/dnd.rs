@@ -159,25 +159,16 @@ pub(crate) fn install_session_drag_handle(
         }
     });
 
-    let win_weak = window.downgrade();
     drag_source.connect_drag_end(move |_src, _drag, _delete| {
         DRAGGING_SESSION_GLOBAL.set(None);
         set_session_drop_surfaces_active(false);
-        if let Some(window) = win_weak.upgrade() {
-            force_tab_bars_visible(false, Some(&window));
-        }
+        force_tab_bars_visible(false, None);
     });
 
-    // Dropping on empty space is deliberately inert. Detaching a lone
-    // session into a new window would only move the window it already
-    // has to itself, so there is nothing useful to do here.
-    let win_weak = window.downgrade();
     drag_source.connect_drag_cancel(move |_src, _drag, _reason| {
         DRAGGING_SESSION_GLOBAL.set(None);
         set_session_drop_surfaces_active(false);
-        if let Some(window) = win_weak.upgrade() {
-            force_tab_bars_visible(false, Some(&window));
-        }
+        force_tab_bars_visible(false, None);
         false
     });
 
@@ -798,9 +789,10 @@ fn legacy_graft(
         target_session.accept_subtree(pruned, terminals, target_pane, quadrant, focus)
     {
         log::error!(
-            "session drop: graft refused after export, {} panes returned",
+            "session drop: graft refused after export, returning {} panes to the source",
             orphaned.len()
         );
+        source_session.reclaim_panes(orphaned);
         return false;
     }
     true
