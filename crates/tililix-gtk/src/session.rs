@@ -2585,15 +2585,16 @@ impl SessionWidget {
     /// index via [`TerminalWidget::set_accessible_index`], so screen readers
     /// announce "Terminal pane 1", "Terminal pane 2", etc. Called after any
     /// operation that adds, removes, or reorders panes.
-    fn update_pane_accessible_indices(&self) {
-        let terminals: Vec<_> = self
-            .imp()
-            .terminals
-            .borrow()
-            .values()
-            .cloned()
-            .collect();
-        for (i, terminal) in terminals.iter().enumerate() {
+    ///
+    /// The registry is a `HashMap<PaneId, TerminalWidget>`, whose iteration
+    /// order is not deterministic, so terminals are sorted by their `PaneId`
+    /// before indices are assigned — otherwise the same pane could announce a
+    /// different number on every call.
+    pub(crate) fn update_pane_accessible_indices(&self) {
+        let terminals = self.imp().terminals.borrow();
+        let mut sorted: Vec<_> = terminals.iter().collect();
+        sorted.sort_by_key(|(id, _)| **id);
+        for (i, (_, terminal)) in sorted.iter().enumerate() {
             terminal.set_accessible_index((i + 1) as u32);
         }
     }
