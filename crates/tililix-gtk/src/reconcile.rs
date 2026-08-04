@@ -154,7 +154,7 @@ pub(crate) fn apply(app: &Application, summary: &ChangeSummary) {
             ReconcileStep::RemoveWindow(wid) => remove_window(app, wid),
         }
     }
-    orphan_sweep(app);
+    orphan_sweep(app, summary);
 }
 
 /// Applies a graft `ChangeSummary` whose source session is owned by the
@@ -205,7 +205,7 @@ pub(crate) fn apply_graft(
             ReconcileStep::RemoveWindow(_wid) => {}
         }
     }
-    orphan_sweep(app);
+    orphan_sweep(app, summary);
 }
 
 /// Applies a tear-off summary to a window libadwaita has **already created**.
@@ -254,7 +254,7 @@ pub(crate) fn apply_tear_off(
             ReconcileStep::RemoveWindow(wid) => remove_window(app, wid),
         }
     }
-    orphan_sweep(app);
+    orphan_sweep(app, summary);
 }
 
 /// Builds, registers, and presents a real (realized) window shell for `wid`.
@@ -293,22 +293,40 @@ fn create_session(app: &Application, sid: SessionId) {
         return;
     };
     window.append_registered_session(app, sid);
+
+    // Does this fresh session adopt a live pane (a tear-off) or spawn its own?
+    // A torn-off pane's terminal is still registered under its source session, so
+    // `find_terminal` resolves it; a brand-new tab's pane id is fresh and resolves
+    // nowhere. Check before the relayout below reparents it into this session.
+    let leaves = {
+        let ws = app.workspace();
+        let ws = ws.borrow();
+        ws.session(sid)
+            .map(|s| s.layout.leaves())
+            .unwrap_or_default()
+    };
+    let adopts_a_live_pane = leaves
+        .iter()
+        .any(|id| crate::session::find_terminal(*id).is_some());
+
     relayout_session(app, sid);
 
-    // A pane torn off into this fresh session is adopted while the drop and tab
-    // machinery are still in flux; the adopted wrapper attaches during this
-    // reconcile but is then detached from the page as the drop settles (a freshly
-    // *spawned* terminal is unaffected). Re-run the layout on the next idle, once
-    // the drop has settled and the page has a size: the reconcile's REUSE path
-    // re-attaches the still-registered wrapper into the now-mapped page, which
-    // then allocates and paints normally.
-    let app = app.clone();
-    glib::idle_add_local_once(move || {
-        relayout_session(&app, sid);
-        if let Some(sw) = app.session_widget(sid) {
-            sw.force_repaint_all();
-        }
-    });
+    // Only the adopt case needs the idle re-attach: the adopted wrapper attaches
+    // during the relayout above but is then detached from the page as the drop
+    // and tab machinery settle. Re-running the layout on the next idle — once the
+    // drop has settled and the page has a size — lets the reconcile's REUSE path
+    // re-attach the still-registered wrapper into the now-mapped page, which then
+    // allocates and paints normally. A freshly spawned terminal is unaffected, so
+    // a plain new tab skips this redundant second reconcile + repaint.
+    if adopts_a_live_pane {
+        let app = app.clone();
+        glib::idle_add_local_once(move || {
+            relayout_session(&app, sid);
+            if let Some(sw) = app.session_widget(sid) {
+                sw.force_repaint_all();
+            }
+        });
+    }
 }
 
 /// Rebuilds a session's `GtkPaned` tree from the model's layout.
@@ -335,22 +353,35 @@ fn restrip_window(app: &Application, wid: WindowId) {
     }
 }
 
-/// Reaps every registered pane absent from the whole workspace's live set.
+/// Reaps the panes a summary's relayouts left orphaned.
 ///
-/// The single mechanism that tells a *closed* pane (gone from `pane_ids()` →
-/// drop its terminal, reaping the shell) from a *moved* one (still present
-/// somewhere → kept for its destination relayout to reparent). Order-independent:
-/// it reads authoritative workspace membership, not per-session state. Runs on
-/// every `apply` (harmless when nothing is orphaned).
-fn orphan_sweep(app: &Application) {
+/// A pane strands only when a leaf is closed out of a session that itself
+/// survives — a `relayout` target whose terminal is still registered but has
+/// left `pane_ids()`. Everything else orphans nothing: a moved pane stays live
+/// (kept for its destination to reparent), and a removed session's terminals are
+/// torn down by `remove_session`. So a summary with no `relayout` needs no sweep,
+/// and one with a relayout only needs to scan those sessions — which keeps rapid
+/// tab creation off the old whole-app scan. Still distinguishes closed from moved
+/// against authoritative workspace membership; holds no borrow across `drop_pane`.
+///
+/// Depends on an invariant every current op upholds: any op that closes a pane
+/// while keeping its session alive names that session in `relayout`. A future
+/// pane-closing op that omits its `relayout` entry would leak that shell here —
+/// keep the entry, or widen this sweep.
+fn orphan_sweep(app: &Application, summary: &ChangeSummary) {
+    if summary.relayout.is_empty() {
+        return;
+    }
     let live: std::collections::HashSet<PaneId> = {
         let ws = app.workspace();
         let ws = ws.borrow();
         ws.pane_ids().into_iter().collect()
     };
-    // Snapshot the registered sessions and each session's pane ids so no borrow
-    // is held across `drop_pane` (a re-entrant GTK call).
-    for session in app.session_widgets_snapshot() {
+    for sid in &summary.relayout {
+        let Some(session) = app.session_widget(*sid) else {
+            continue;
+        };
+        // `registered_pane_ids` ends its borrow before `drop_pane` re-enters GTK.
         for id in session.registered_pane_ids() {
             if !live.contains(&id) {
                 session.drop_pane(id);
