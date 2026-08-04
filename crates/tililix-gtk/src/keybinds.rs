@@ -4,9 +4,6 @@
 //! in `tililix-core`, and provides a process-wide singleton [`KeybindTable`]
 //! initialised with default bindings on first access.
 
-// TODO: remove once the key-event controller wires up (Task 3).
-#![allow(dead_code)]
-
 use std::sync::OnceLock;
 
 use gdk4::Key as GdkKey;

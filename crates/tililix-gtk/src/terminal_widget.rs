@@ -696,6 +696,11 @@ mod imp {
             self.queue_draw();
         }
 
+        /// Whether any text is currently selected.
+        pub(crate) fn has_selection(&self) -> bool {
+            self.selection_start.borrow().is_some() && self.selection_end.borrow().is_some()
+        }
+
         /// Clear the active selection and request a redraw.
         fn clear_selection(&self) {
             let had_selection = self.selection_start.borrow().is_some();
@@ -720,7 +725,7 @@ mod imp {
         /// Extracts text from the terminal screen across the selection range,
         /// using `is_row_wrapped` to decide whether to insert newlines between
         /// rows. Clears the selection after copying.
-        fn copy_selection_to_clipboard(&self, widget: &super::TerminalWidget) {
+        pub(crate) fn copy_selection_to_clipboard(&self, widget: &super::TerminalWidget) {
             let text = {
                 let start = self.selection_start.borrow();
                 let end = self.selection_end.borrow();
@@ -790,7 +795,7 @@ mod imp {
         /// Reads clipboard text asynchronously and sends it to the PTY
         /// write channel. Uses `SendWeakRef` to safely cross the async
         /// boundary.
-        fn paste_from_clipboard(&self, widget: &super::TerminalWidget) {
+        pub(crate) fn paste_from_clipboard(&self, widget: &super::TerminalWidget) {
             let clipboard = widget.clipboard();
             let weak: glib::SendWeakRef<super::TerminalWidget> =
                 glib::SendWeakRef::from(widget.downgrade());
@@ -842,23 +847,6 @@ mod imp {
                 };
                 let imp = widget.imp();
 
-                let ctrl = state.contains(gdk4::ModifierType::CONTROL_MASK);
-                let alt = state.contains(gdk4::ModifierType::ALT_MASK);
-                let shift = state.contains(gdk4::ModifierType::SHIFT_MASK);
-                let ctrl_shift = ctrl && shift;
-
-                // --- Ctrl+Shift+C: copy selection to clipboard ---
-                if ctrl_shift && keyval == gdk4::Key::C {
-                    imp.copy_selection_to_clipboard(&widget);
-                    return glib::Propagation::Stop;
-                }
-
-                // --- Ctrl+Shift+V: paste from clipboard ---
-                if ctrl_shift && keyval == gdk4::Key::V {
-                    imp.paste_from_clipboard(&widget);
-                    return glib::Propagation::Stop;
-                }
-
                 // Clear selection on non-modifier keypresses. Bare modifier
                 // keys (Ctrl, Shift, Alt, Super) must not clear because the
                 // user may be pressing Ctrl before Shift+C to copy.
@@ -897,138 +885,20 @@ mod imp {
                     terminal.raw_handle()
                 };
 
-                // Reserve modifier combos for application shortcuts.
-                //
-                // GTK4's managed shortcuts (set_accels_for_action) resolve
-                // "session.*" actions from the window, which can't find the
-                // "session" action group on the descendant SessionWidget.
-                // We use activate_action() from THIS widget, which walks up
-                // and finds the group correctly.
-
-                // Ctrl+Alt+key: split / auto-split
-                if ctrl && alt && !shift {
-                    let action = match keyval {
-                        gdk4::Key::r | gdk4::Key::R => Some("session.add-right"),
-                        gdk4::Key::d | gdk4::Key::D => Some("session.add-down"),
-                        gdk4::Key::a | gdk4::Key::A => Some("session.add-auto"),
-                        _ => None,
-                    };
-                    if let Some(name) = action {
-                        log::debug!("activating {name} from key handler");
-                        let _ = widget.activate_action(name, None);
-                        return glib::Propagation::Stop;
-                    }
-                }
-
-                // Shift+Alt+Arrow: resize pane
-                if shift && alt && !ctrl {
-                    let action = match keyval {
-                        gdk4::Key::Up => Some("session.resize-terminal-up"),
-                        gdk4::Key::Down => Some("session.resize-terminal-down"),
-                        gdk4::Key::Left => Some("session.resize-terminal-left"),
-                        gdk4::Key::Right => Some("session.resize-terminal-right"),
-                        _ => None,
-                    };
-                    if let Some(name) = action {
-                        let _ = widget.activate_action(name, None);
-                        return glib::Propagation::Stop;
-                    }
-                }
-
-                // Alt+Arrow: directional focus navigation
-                if alt && !ctrl && !shift {
-                    let action = match keyval {
-                        gdk4::Key::Up => Some("session.focus-up"),
-                        gdk4::Key::Down => Some("session.focus-down"),
-                        gdk4::Key::Left => Some("session.focus-left"),
-                        gdk4::Key::Right => Some("session.focus-right"),
-                        _ => None,
-                    };
-                    if let Some(name) = action {
-                        let _ = widget.activate_action(name, None);
-                        return glib::Propagation::Stop;
-                    }
-                }
-
-                // Alt+1-9: session switching (let AdwTabView handle)
-                if alt && !ctrl && !shift {
-                    let is_digit = matches!(
-                        keyval,
-                        gdk4::Key::_1
-                            | gdk4::Key::_2
-                            | gdk4::Key::_3
-                            | gdk4::Key::_4
-                            | gdk4::Key::_5
-                            | gdk4::Key::_6
-                            | gdk4::Key::_7
-                            | gdk4::Key::_8
-                            | gdk4::Key::_9
-                    );
-                    if is_digit {
-                        return glib::Propagation::Proceed;
-                    }
-                }
-
-                // F12: overview toggle
-                if keyval == gdk4::Key::F12 {
-                    return glib::Propagation::Proceed;
-                }
-
-                // Ctrl+Shift+W: close pane (terminal.close)
-                if ctrl_shift && (keyval == gdk4::Key::W || keyval == gdk4::Key::w) {
-                    let _ = widget.activate_action("terminal.close", None);
-                    return glib::Propagation::Stop;
-                }
-
-                // Ctrl+Shift (without Alt): session management (win.* actions)
-                // These work via managed shortcuts because "win" is on the window
-                if ctrl_shift {
-                    let is_shortcut = matches!(
-                        keyval,
-                        gdk4::Key::T
-                            | gdk4::Key::t
-                            | gdk4::Key::Q
-                            | gdk4::Key::q
-                            | gdk4::Key::Tab
-                            | gdk4::Key::ISO_Left_Tab
-                    );
-                    if is_shortcut {
-                        return glib::Propagation::Proceed;
-                    }
-                }
-
-                // Ctrl+Tab / Ctrl+PageUp/Down: session switching (AdwTabView)
-                if ctrl && !shift && !alt {
-                    let is_tab_shortcut = matches!(
-                        keyval,
-                        gdk4::Key::Tab
-                            | gdk4::Key::ISO_Left_Tab
-                            | gdk4::Key::Page_Up
-                            | gdk4::Key::Page_Down
-                            | gdk4::Key::Home
-                            | gdk4::Key::End
-                    );
-                    if is_tab_shortcut {
-                        return glib::Propagation::Proceed;
-                    }
-                }
-
-                // Alt+1-9: session switching (AdwTabView built-in)
-                if alt && !ctrl && !shift {
-                    let is_digit = matches!(
-                        keyval,
-                        gdk4::Key::_1
-                            | gdk4::Key::_2
-                            | gdk4::Key::_3
-                            | gdk4::Key::_4
-                            | gdk4::Key::_5
-                            | gdk4::Key::_6
-                            | gdk4::Key::_7
-                            | gdk4::Key::_8
-                            | gdk4::Key::_9
-                    );
-                    if is_digit {
-                        return glib::Propagation::Proceed;
+                // Keybind resolver: bound keys fire actions, unbound pass through.
+                let combo = crate::keybinds::key_combo_from_gdk(keyval, state);
+                if let Some(bound) = crate::keybinds::keybinds().lookup(&combo) {
+                    match bound.mode {
+                        tililix_core::ConsumptionMode::Consumed => {
+                            let _ = widget.try_perform_action(bound.action);
+                            return glib::Propagation::Stop;
+                        }
+                        tililix_core::ConsumptionMode::Performable => {
+                            if widget.try_perform_action(bound.action) {
+                                return glib::Propagation::Stop;
+                            }
+                            // Cannot perform -> fall through to encoder
+                        }
                     }
                 }
 
@@ -1509,6 +1379,27 @@ impl TerminalWidget {
     /// carried into the destination as a dead terminal nothing will clean up.
     pub(crate) fn has_exited(&self) -> bool {
         self.imp().shell_exited.get()
+    }
+
+    /// Attempts a performable action. Returns `true` if the action executed
+    /// and the key should be consumed; `false` if the action cannot perform
+    /// and the key should pass through to the terminal.
+    fn try_perform_action(&self, action: &str) -> bool {
+        match action {
+            "terminal.copy" => {
+                if self.imp().has_selection() {
+                    self.imp().copy_selection_to_clipboard(self);
+                    true
+                } else {
+                    false
+                }
+            }
+            "terminal.paste" => {
+                self.imp().paste_from_clipboard(self);
+                true
+            }
+            _ => self.activate_action(action, None).is_ok(),
+        }
     }
 
     /// Forces the inner drawing area to re-measure and repaint.
