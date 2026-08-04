@@ -59,7 +59,8 @@ class TililixApp:
                     )
                     time.sleep(0.5)
                     result = subprocess.run(
-                        ["xdotool", "search", "--name", "tililix"],
+                        ["xdotool", "search", "--pid", str(self.process.pid),
+                         "--name", "tililix"],
                         capture_output=True, text=True, timeout=5,
                     )
                     wids = result.stdout.strip().split()

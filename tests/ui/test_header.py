@@ -1,7 +1,5 @@
 """Header bar mode and visibility tests."""
 
-import time
-
 from helpers.actions import KEYBINDS
 
 
@@ -40,11 +38,13 @@ def test_close_split_hides_header(app, atspi):
     app.send_keys(KEYBINDS["terminal.close"])
     atspi.wait_for(lambda: _count_terminal_panes(atspi) == 1)
 
-    time.sleep(0.3)
-    toolbars = atspi.find_all_by_role("tool_bar")
-    showing = [
-        t
-        for t in toolbars
-        if "Pane header" in (t.get_name() or "") and atspi.is_showing(t)
-    ]
-    assert len(showing) == 0, f"Expected 0 showing headers after closing split, got {len(showing)}"
+    def no_showing_headers():
+        toolbars = atspi.find_all_by_role("tool_bar")
+        showing = [
+            t
+            for t in toolbars
+            if "Pane header" in (t.get_name() or "") and atspi.is_showing(t)
+        ]
+        return len(showing) == 0
+
+    atspi.wait_for(no_showing_headers, msg="headers to hide after closing split")

@@ -1,7 +1,5 @@
 """Split/close/pane count tests."""
 
-import time
-
 from helpers.actions import KEYBINDS
 
 
@@ -43,10 +41,10 @@ def test_close_pane_returns_single(app, atspi):
 
 def test_nested_splits(app, atspi):
     """Three splits produce four terminal panes."""
-    for _ in range(3):
+    for i in range(3):
+        expected = i + 2
         app.send_keys(KEYBINDS["session.add-right"])
-        time.sleep(0.2)
-    atspi.wait_for(
-        lambda: _count_terminal_panes(atspi) == 4,
-        msg="pane count to reach 4 after 3 splits",
-    )
+        atspi.wait_for(
+            lambda e=expected: _count_terminal_panes(atspi) == e,
+            msg=f"pane count to reach {expected} after split {i + 1}",
+        )
