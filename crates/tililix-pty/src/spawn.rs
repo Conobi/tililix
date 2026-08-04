@@ -85,6 +85,32 @@ impl PtyProcess {
         }
         Ok(())
     }
+
+    /// Polls `waitpid(WNOHANG)` up to `attempts` times, ~2 ms apart, reporting
+    /// whether the child was reaped or is already gone.
+    ///
+    /// Bounded by construction — it never blocks — so it is safe on the GTK
+    /// main thread during widget disposal. A `-1` return is *not* a reap: only
+    /// `pid > 0` (reaped here) and `ECHILD` (already reaped elsewhere) end the
+    /// poll; `EINTR` (a signal such as `SIGCHLD` from this very child landing
+    /// mid-call) and `0` (still running) wait and retry.
+    fn reap_within(&self, attempts: u32) -> bool {
+        let mut status: libc::c_int = 0;
+        for _ in 0..attempts {
+            // SAFETY: `child_pid` is the pid forked in `forkpty_exec`; `status`
+            // is a valid, initialized out-pointer.
+            let pid = unsafe { libc::waitpid(self.child_pid, &mut status, libc::WNOHANG) };
+            if pid > 0 {
+                return true;
+            }
+            if pid < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD) {
+                return true;
+            }
+            // SAFETY: a fixed, small sleep is always sound.
+            unsafe { libc::usleep(2_000) };
+        }
+        false
+    }
 }
 
 impl Drop for PtyProcess {
@@ -92,38 +118,28 @@ impl Drop for PtyProcess {
     /// shell — neither as an orphan reparented to init nor as a zombie no one
     /// waits on.
     ///
-    /// `SIGHUP` is the terminal-hangup signal a shell exits on, carrying its
-    /// foreground job down with it. The reap is *bounded*: the child is given a
-    /// brief window (~100 ms) to exit on its own, after which it is forced with
-    /// `SIGKILL` and reaped by a blocking wait. That bound matters because drop
-    /// runs on the GTK main thread during widget disposal — a child that
-    /// ignores `SIGHUP` (`trap '' HUP`) must not be able to hang the UI.
+    /// Two bounded phases, because drop runs on the GTK main thread during
+    /// widget disposal and must never hang the UI — not even for a child that
+    /// ignores `SIGHUP` (`trap '' HUP`):
+    ///   1. `SIGHUP` (the terminal-hangup a shell exits on, carrying its
+    ///      foreground job with it), then a brief grace period to exit.
+    ///   2. If it outlives that, `SIGKILL` (uncatchable) and a final reap.
     ///
-    /// `master_fd` is still open throughout (fields drop *after* this method),
-    /// and closes immediately afterwards.
+    /// Each phase is [`Self::reap_within`], ~100 ms of non-blocking polling, so
+    /// a wedged child costs at most a brief bounded delay, never an indefinite
+    /// freeze. `master_fd` stays open throughout — fields drop *after* this
+    /// method — and closes immediately afterwards.
     fn drop(&mut self) {
-        // SAFETY: `child_pid` is the pid this process forked in `spawn_shell`;
-        // every call below takes a valid pid. A `waitpid` result other than 0
-        // means the child was reaped here or is already gone (e.g. `ECHILD`),
-        // so there is nothing left to wait on.
-        unsafe {
-            libc::kill(self.child_pid, libc::SIGHUP);
-
-            let mut status: libc::c_int = 0;
-            let mut reaped = false;
-            for _ in 0..50 {
-                if libc::waitpid(self.child_pid, &mut status, libc::WNOHANG) != 0 {
-                    reaped = true;
-                    break;
-                }
-                libc::usleep(2_000); // still running — wait ~2 ms and retry
-            }
-
-            if !reaped {
-                libc::kill(self.child_pid, libc::SIGKILL);
-                libc::waitpid(self.child_pid, &mut status, 0);
-            }
+        // SAFETY: `child_pid` is the pid forked in `forkpty_exec`; it names a
+        // child we have not yet reaped, so both signals target a valid pid.
+        unsafe { libc::kill(self.child_pid, libc::SIGHUP) };
+        if self.reap_within(50) {
+            return;
         }
+        // SAFETY: as above. SIGKILL cannot be caught, so the child is doomed;
+        // the second poll collects it once the kernel delivers the signal.
+        unsafe { libc::kill(self.child_pid, libc::SIGKILL) };
+        self.reap_within(50);
     }
 }
 
@@ -372,6 +388,28 @@ mod tests {
             std::io::Error::last_os_error().raw_os_error(),
             Some(libc::ESRCH),
             "the probe should fail with ESRCH — the child is gone, not merely unwaited-for"
+        );
+    }
+
+    /// A child that ignores `SIGHUP` is still gone after drop: the reaper
+    /// escalates to `SIGKILL` once the hangup grace period lapses. Exercises the
+    /// force-kill fallback rather than only the fast SIGHUP-exit path.
+    #[test]
+    fn drop_force_kills_a_child_that_ignores_hup() {
+        // `trap '' HUP` makes the shell ignore the hangup; give it a beat to
+        // install the trap before dropping, so the SIGHUP we send is genuinely
+        // ignored and the fallback (not the fast path) does the reaping.
+        let process = spawn_command("/bin/sh", &["-c", "trap '' HUP; sleep 60"], 80, 24, 0, 0)
+            .expect("spawn /bin/sh should succeed");
+        let pid = process.child_pid();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(pid_exists(pid), "child should be alive before drop");
+
+        drop(process);
+
+        assert!(
+            !pid_exists(pid),
+            "a SIGHUP-ignoring child should still be SIGKILLed and reaped on drop"
         );
     }
 }
