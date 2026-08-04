@@ -1076,6 +1076,14 @@ impl SessionWidget {
         header_box.add_css_class("pane-header");
         header_box.set_halign(gtk4::Align::Fill);
 
+        // Expose the floating header as a toolbar to assistive technology, with a
+        // label that mirrors the current pane title so screen readers announce
+        // something more useful than "unlabeled box".
+        header_box.set_accessible_role(gtk4::AccessibleRole::Toolbar);
+        header_box.update_property(&[gtk4::accessible::Property::Label(&format!(
+            "Pane header: {default_title}"
+        ))]);
+
         let revealer = gtk4::Revealer::new();
         revealer.set_child(Some(&header_box));
         revealer.set_transition_type(gtk4::RevealerTransitionType::Crossfade);
@@ -1089,15 +1097,22 @@ impl SessionWidget {
 
         // -- Connect title-changed signal to update header label --
         let label_weak = header_label.downgrade();
+        let header_box_weak = header_box.downgrade();
         let fallback_title = default_title.clone();
         let title_id = terminal.connect_local("title-changed", false, move |values| {
             let title = values[1].get::<String>().unwrap_or_default();
+            let display_title = if title.is_empty() {
+                fallback_title.as_str()
+            } else {
+                title.as_str()
+            };
             if let Some(label) = label_weak.upgrade() {
-                if title.is_empty() {
-                    label.set_text(&fallback_title);
-                } else {
-                    label.set_text(&title);
-                }
+                label.set_text(display_title);
+            }
+            if let Some(header_box) = header_box_weak.upgrade() {
+                header_box.update_property(&[gtk4::accessible::Property::Label(&format!(
+                    "Pane header: {display_title}"
+                ))]);
             }
             None
         });
