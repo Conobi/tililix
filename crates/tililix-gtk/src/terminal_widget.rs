@@ -688,16 +688,8 @@ mod imp {
             };
 
             // Union the anchor range with the current range.
-            let sel_start = if anchor_start <= cur_start {
-                anchor_start
-            } else {
-                cur_start
-            };
-            let sel_end = if anchor_end >= cur_end {
-                anchor_end
-            } else {
-                cur_end
-            };
+            let sel_start = anchor_start.min(cur_start);
+            let sel_end = anchor_end.max(cur_end);
 
             *self.selection_start.borrow_mut() = Some(sel_start);
             *self.selection_end.borrow_mut() = Some(sel_end);
@@ -737,7 +729,7 @@ mod imp {
                 };
 
                 // Normalize so start <= end (reading order).
-                let (start_row, start_col, end_row, end_col) = if (s.0, s.1) <= (e.0, e.1) {
+                let (start_row, start_col, end_row, end_col) = if s <= e {
                     (s.0, s.1, e.0, e.1)
                 } else {
                     (e.0, e.1, s.0, s.1)
