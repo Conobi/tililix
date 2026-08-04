@@ -5,6 +5,7 @@
 //! tree, action constants, and common type definitions. No GTK dependency.
 
 pub mod ids;
+pub mod keybinds;
 pub mod session;
 pub mod session_model;
 pub mod types;
@@ -12,6 +13,9 @@ pub mod window;
 pub mod workspace;
 
 pub use ids::{IdSource, SessionId, WindowId};
+pub use keybinds::{
+    BoundAction, ConsumptionMode, Key, KeyCombo, KeyModifiers, KeybindTable, NamedKey,
+};
 pub use session::{Session, SessionMetadata};
 pub use session_model::{PaneNode, PanedModel};
 pub use types::{
