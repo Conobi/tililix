@@ -847,9 +847,45 @@ mod imp {
                 };
                 let imp = widget.imp();
 
-                // Clear selection on non-modifier keypresses. Bare modifier
-                // keys (Ctrl, Shift, Alt, Super) must not clear because the
-                // user may be pressing Ctrl before Shift+C to copy.
+                // Get the raw terminal handle and snap viewport to bottom.
+                let raw_handle = {
+                    let mut terminal_ref = imp.terminal.borrow_mut();
+                    let Some(terminal) = terminal_ref.as_mut() else {
+                        return glib::Propagation::Proceed;
+                    };
+                    terminal.scroll_viewport_bottom();
+
+                    // Reset blink cycle so cursor is visible during typing.
+                    if terminal.cursor_blinking() {
+                        imp.start_cursor_blink();
+                    }
+
+                    terminal.raw_handle()
+                };
+
+                // Keybind resolver runs BEFORE clearing the selection so that
+                // performable actions like copy can read it. The selection is
+                // cleared after the resolver for unbound non-modifier keys.
+                let combo = crate::keybinds::key_combo_from_gdk(keyval, state);
+                if let Some(bound) = crate::keybinds::keybinds().lookup(&combo) {
+                    match bound.mode {
+                        tililix_core::ConsumptionMode::Consumed => {
+                            let _ = widget.try_perform_action(bound.action);
+                            return glib::Propagation::Stop;
+                        }
+                        tililix_core::ConsumptionMode::Performable => {
+                            if widget.try_perform_action(bound.action) {
+                                return glib::Propagation::Stop;
+                            }
+                            // Cannot perform -> fall through to encoder
+                        }
+                    }
+                }
+
+                // Clear selection on non-modifier keypresses that were not
+                // consumed by a bound action above. Bare modifier keys
+                // (Ctrl, Shift, etc.) must not clear because the user may
+                // be pressing Ctrl before Shift+C to copy.
                 let is_modifier = matches!(
                     keyval,
                     gdk4::Key::Shift_L
@@ -867,39 +903,6 @@ mod imp {
                 );
                 if !is_modifier {
                     imp.clear_selection();
-                }
-
-                // Get the raw terminal handle and snap viewport to bottom.
-                let raw_handle = {
-                    let mut terminal_ref = imp.terminal.borrow_mut();
-                    let Some(terminal) = terminal_ref.as_mut() else {
-                        return glib::Propagation::Proceed;
-                    };
-                    terminal.scroll_viewport_bottom();
-
-                    // Reset blink cycle so cursor is visible during typing.
-                    if terminal.cursor_blinking() {
-                        imp.start_cursor_blink();
-                    }
-
-                    terminal.raw_handle()
-                };
-
-                // Keybind resolver: bound keys fire actions, unbound pass through.
-                let combo = crate::keybinds::key_combo_from_gdk(keyval, state);
-                if let Some(bound) = crate::keybinds::keybinds().lookup(&combo) {
-                    match bound.mode {
-                        tililix_core::ConsumptionMode::Consumed => {
-                            let _ = widget.try_perform_action(bound.action);
-                            return glib::Propagation::Stop;
-                        }
-                        tililix_core::ConsumptionMode::Performable => {
-                            if widget.try_perform_action(bound.action) {
-                                return glib::Propagation::Stop;
-                            }
-                            // Cannot perform -> fall through to encoder
-                        }
-                    }
                 }
 
                 // Encode via the GhosttyInput pipeline.
