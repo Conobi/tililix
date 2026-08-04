@@ -203,33 +203,13 @@ mod imp {
                 gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
             );
 
-            // Keyboard accelerators
-            let app = self.obj();
-
-            // Pane split/close/resize
-            app.set_accels_for_action("session.add-right", &["<Ctrl><Alt>r"]);
-            app.set_accels_for_action("session.add-down", &["<Ctrl><Alt>d"]);
-            app.set_accels_for_action("session.add-auto", &["<Ctrl><Alt>a"]);
-            app.set_accels_for_action("terminal.close", &["<Ctrl><Shift>w"]);
-
-            // Pane focus navigation (directional only)
-            app.set_accels_for_action("session.focus-up", &["<Alt>Up"]);
-            app.set_accels_for_action("session.focus-down", &["<Alt>Down"]);
-            app.set_accels_for_action("session.focus-left", &["<Alt>Left"]);
-            app.set_accels_for_action("session.focus-right", &["<Alt>Right"]);
-
-            // Pane resize
-            app.set_accels_for_action("session.resize-terminal-up", &["<Shift><Alt>Up"]);
-            app.set_accels_for_action("session.resize-terminal-down", &["<Shift><Alt>Down"]);
-            app.set_accels_for_action("session.resize-terminal-left", &["<Shift><Alt>Left"]);
-            app.set_accels_for_action("session.resize-terminal-right", &["<Shift><Alt>Right"]);
-
-            // Session management
-            app.set_accels_for_action("win.new-session", &["<Ctrl><Shift>t"]);
-            app.set_accels_for_action("win.close-session", &["<Ctrl><Shift>q"]);
-            app.set_accels_for_action("win.toggle-overview", &["F12"]);
+            // Keyboard shortcuts are handled by the keybind resolver in the
+            // terminal widget's key handler (see keybinds.rs). No
+            // set_accels_for_action calls needed — the resolver dispatches
+            // via activate_action directly.
 
             // App-level menu actions
+            let app = self.obj();
             let action_new_window = gio::SimpleAction::new("new-window", None);
             let app_weak = app.downgrade();
             action_new_window.connect_activate(move |_, _| {
