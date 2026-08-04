@@ -174,22 +174,28 @@ impl Workspace {
         pane: PaneId,
         direction: SplitDirection,
     ) -> Result<ChangeSummary, OpError> {
-        if !self.sessions.contains_key(&session) {
-            return Err(OpError::UnknownSession(session));
+        let session_ref = self
+            .sessions
+            .get(&session)
+            .ok_or(OpError::UnknownSession(session))?;
+        // Validate before minting: a refused split must not advance the id
+        // allocator, so a refusal leaves the workspace untouched.
+        if !session_ref.layout.leaves().contains(&pane) {
+            return Err(OpError::UnknownPane(pane));
         }
         let new_id = self.ids.new_pane();
-        let s = self
+        let id = self
             .sessions
             .get_mut(&session)
-            .expect("presence checked above");
-        match s.layout.split_with_id(pane, direction, new_id) {
-            Some(id) => Ok(ChangeSummary {
-                new_pane: Some(id),
-                relayout: vec![session],
-                ..Default::default()
-            }),
-            None => Err(OpError::UnknownPane(pane)),
-        }
+            .expect("presence checked above")
+            .layout
+            .split_with_id(pane, direction, new_id)
+            .expect("target is a present leaf, validated above");
+        Ok(ChangeSummary {
+            new_pane: Some(id),
+            relayout: vec![session],
+            ..Default::default()
+        })
     }
 
     /// Repositions `source` next to `target` within `session`. Delegates to
@@ -672,6 +678,23 @@ mod tests {
             .split_pane(s0, fake, SplitDirection::Horizontal)
             .expect_err("unknown pane");
         assert_eq!(err, OpError::UnknownPane(fake));
+    }
+
+    #[test]
+    fn split_pane_refusal_leaves_the_allocator_untouched() {
+        // A refused split must not advance the id allocator. `IdSource` is a
+        // serialized field, so the whole-workspace serialization round-trips
+        // identically only when nothing — allocator included — mutated.
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let before = serde_json::to_string(&ws).expect("serialize before");
+        ws.split_pane(s0, uuid::Uuid::new_v4(), SplitDirection::Horizontal)
+            .expect_err("unknown pane");
+        let after = serde_json::to_string(&ws).expect("serialize after");
+        assert_eq!(
+            before, after,
+            "a refused split must not mutate the workspace, allocator included"
+        );
     }
 
     #[test]
