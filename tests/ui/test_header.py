@@ -28,7 +28,7 @@ def test_split_shows_headers(app, atspi):
     atspi.wait_for(lambda: _count_terminal_panes(atspi) == 2)
 
     toolbars = atspi.find_all_by_role("tool_bar")
-    showing = [t for t in toolbars if "Pane header" in (t.get_name() or "")]
+    showing = [t for t in toolbars if "Pane header" in (t.get_name() or "") and atspi.is_showing(t)]
     assert len(showing) >= 2, f"Expected 2+ pane headers after split, got {len(showing)}"
 
 

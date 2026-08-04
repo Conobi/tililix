@@ -22,6 +22,7 @@ class TililixApp:
         self.app_id = f"dev.tililix.Tililix.Test{os.getpid()}"
         self.process = None
         self._action_group = None
+        self.window_id = None
 
     def start(self, timeout=10.0):
         """Launch Tililix and wait for its D-Bus name to appear."""
@@ -57,6 +58,13 @@ class TililixApp:
                         bus, self.app_id, path
                     )
                     time.sleep(0.5)
+                    result = subprocess.run(
+                        ["xdotool", "search", "--name", "tililix"],
+                        capture_output=True, text=True, timeout=5,
+                    )
+                    wids = result.stdout.strip().split()
+                    if wids:
+                        self.window_id = wids[0]
                     return
             except GLib.Error:
                 pass
@@ -74,8 +82,15 @@ class TililixApp:
         time.sleep(0.15)
 
     def send_keys(self, key_string, delay=0.1):
-        """Send keys via xdotool."""
-        send_keys(key_string, delay)
+        """Send keys via xdotool to this app's window."""
+        if self.window_id:
+            subprocess.run(
+                ["xdotool", "key", "--clearmodifiers", "--window", self.window_id, key_string],
+                check=True, timeout=5,
+            )
+            time.sleep(delay)
+        else:
+            send_keys(key_string, delay)
 
     def stop(self, timeout=5.0):
         """Quit the app gracefully, then force-kill if needed."""

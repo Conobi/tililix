@@ -25,17 +25,17 @@ def test_new_pane_gets_focus(app, atspi):
 
 def test_focus_left(app, atspi):
     """Alt+Left moves focus to the left pane."""
-    import time
-
     app.send_keys(KEYBINDS["session.add-right"])
     atspi.wait_for(lambda: _count_terminal_panes(atspi) == 2)
 
     app.send_keys(KEYBINDS["session.focus-left"])
-    time.sleep(0.2)
 
-    groups = atspi.find_all_by_role("grouping")
-    terminals = sorted(
-        [g for g in groups if "Terminal pane" in (g.get_name() or "")],
-        key=lambda g: g.get_name() or "",
-    )
-    assert atspi.is_focused(terminals[0]), "Left pane should have focus after Alt+Left"
+    def left_pane_focused():
+        groups = atspi.find_all_by_role("grouping")
+        terminals = sorted(
+            [g for g in groups if "Terminal pane" in (g.get_name() or "")],
+            key=lambda g: g.get_name() or "",
+        )
+        return len(terminals) == 2 and atspi.is_focused(terminals[0])
+
+    atspi.wait_for(left_pane_focused, msg="left pane to have focus after Alt+Left")

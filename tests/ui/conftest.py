@@ -17,31 +17,52 @@ def app():
 
 
 @pytest.fixture(scope="session")
-def atspi():
+def atspi(app):
     """AT-SPI helper bound to the running Tililix instance."""
-    return AtSpiHelper(app_name="tililix")
+    helper = AtSpiHelper(app_name="tililix")
+    helper.find_app()
+    assert helper._app is not None, "Could not find Tililix in AT-SPI tree"
+    return helper
 
 
 @pytest.fixture(autouse=True)
 def reset_state(app, atspi):
     """Reset to single-pane, single-tab state between tests."""
     yield
+    # Close extra panes until only one remains.
     for _ in range(10):
         try:
+            atspi._app = None
             groups = atspi.find_all_by_role("grouping")
             terminals = [g for g in groups if "Terminal pane" in (g.get_name() or "")]
             if len(terminals) <= 1:
                 break
+            count_before = len(terminals)
             app.send_keys(KEYBINDS["terminal.close"])
+            atspi.wait_for(
+                lambda: len([
+                    g for g in atspi.find_all_by_role("grouping")
+                    if "Terminal pane" in (g.get_name() or "")
+                ]) < count_before,
+                timeout=2.0,
+                msg="pane count to decrease after close",
+            )
         except Exception:
             break
 
+    # Close extra tabs until only one remains.
     for _ in range(10):
         try:
             atspi._app = None
             tabs = atspi.find_all_by_role("page_tab")
             if len(tabs) <= 1:
                 break
+            count_before = len(tabs)
             app.activate_action("win.close-session")
+            atspi.wait_for(
+                lambda: atspi.count_by_role("page_tab") < count_before,
+                timeout=2.0,
+                msg="tab count to decrease after close",
+            )
         except Exception:
             break

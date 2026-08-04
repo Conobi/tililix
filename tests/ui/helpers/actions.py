@@ -3,15 +3,6 @@
 import subprocess
 import time
 
-DBUS_ACTIONS = {
-    "new-session": "win.new-session",
-    "close-session": "win.close-session",
-    "next-session": "win.next-session",
-    "prev-session": "win.prev-session",
-    "first-session": "win.first-session",
-    "last-session": "win.last-session",
-}
-
 KEYBINDS = {
     "session.add-right": "ctrl+alt+r",
     "session.add-down": "ctrl+alt+d",
