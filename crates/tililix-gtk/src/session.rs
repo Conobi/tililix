@@ -1768,6 +1768,7 @@ impl SessionWidget {
             }
             self.update_focus_css();
             self.update_header_visibility();
+            self.update_pane_accessible_indices();
         }
 
         log::info!("detached pane {pane_id} from session");
