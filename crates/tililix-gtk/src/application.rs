@@ -292,13 +292,16 @@ glib::wrapper! {
 }
 
 impl Application {
-    /// Creates a new Tililix application instance.
+    /// Creates the application singleton.
     ///
-    /// Uses the app ID `dev.tililix.Tililix` with default (single-instance)
-    /// flags.
+    /// The D-Bus application ID defaults to `dev.tililix.Tililix` but
+    /// can be overridden via the `TILILIX_APP_ID` environment variable
+    /// for test isolation. Uses default (single-instance) flags.
     pub fn new() -> Self {
+        let app_id = std::env::var("TILILIX_APP_ID")
+            .unwrap_or_else(|_| "dev.tililix.Tililix".to_string());
         Object::builder()
-            .property("application-id", "dev.tililix.Tililix")
+            .property("application-id", &app_id)
             .property("flags", gio::ApplicationFlags::FLAGS_NONE)
             .build()
     }
