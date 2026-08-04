@@ -945,10 +945,17 @@ mod tests {
         let w = ws.windows()[0].id;
         let s0 = ws.windows()[0].sessions[0];
         let s1 = ws.new_session_in_window(w, 1).unwrap().created_sessions[0];
+        // s1 is active after insert; reordering s0 must not steal focus.
+        assert_eq!(ws.window(w).unwrap().active, s1);
         let summary = ws.move_session_to_window(s0, w, 1).expect("reorder");
         assert_eq!(summary.restrip, vec![w]);
         assert!(summary.removed_windows.is_empty());
         assert_eq!(ws.window(w).unwrap().sessions, vec![s1, s0]);
+        assert_eq!(
+            ws.window(w).unwrap().active,
+            s1,
+            "a same-window reorder must not change the active tab"
+        );
     }
 
     #[test]

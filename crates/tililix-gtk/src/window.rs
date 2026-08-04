@@ -351,6 +351,19 @@ mod imp {
                 }
             });
 
+            // A same-window tab reorder (user drags a tab to a new position
+            // within the same bar) is handled entirely by libadwaita. Mirror
+            // the final position into the workspace model so the model stays
+            // the source of truth. When the reconcile's own `reorder_page`
+            // fires this signal, the model already agrees — `NoOp` is the
+            // natural guard against re-entrancy.
+            let w = window.downgrade();
+            tab_view.connect_page_reordered(move |_tv, page, position| {
+                if let Some(window) = w.upgrade() {
+                    window.sync_native_reorder(page, position);
+                }
+            });
+
             // --- Signal: close-request (WM / close-button window close) ---
             //
             // Route a whole-window close through the workspace so the model does
@@ -1120,6 +1133,48 @@ impl Window {
             crate::reconcile::apply(&app, &summary);
             app.set_syncing_native_transfer(false);
         });
+    }
+
+    /// Mirrors a native same-window tab reorder into the model.
+    ///
+    /// Fires on every `page-reordered` — including programmatic calls from
+    /// [`Self::reconcile_tab_strip`]. In the programmatic case the model already
+    /// holds the correct order, so `move_session_to_window` returns `NoOp` and no
+    /// mutation occurs. Only a user-initiated drag actually updates the model.
+    /// No reconcile is applied: GTK's tab strip is already in its final state.
+    fn sync_native_reorder(&self, page: &adw::TabPage, position: i32) {
+        let Some(app) = self
+            .application()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok())
+        else {
+            return;
+        };
+        let Some(wid) = self.window_id() else {
+            return;
+        };
+        let Some(session) = page
+            .child()
+            .downcast::<crate::session::SessionWidget>()
+            .ok()
+        else {
+            return;
+        };
+        let Some(sid) = session.session_id() else {
+            return;
+        };
+
+        let result = {
+            let ws = app.workspace();
+            let mut ws = ws.borrow_mut();
+            ws.move_session_to_window(sid, wid, position.max(0) as usize)
+        };
+        match result {
+            Ok(_) => {}
+            Err(tililix_core::OpError::NoOp) => {}
+            Err(e) => {
+                log::warn!("sync_native_reorder: move_session_to_window refused: {e}");
+            }
+        }
     }
 
     /// Reconciles this window's tab strip to match `model_window`.
