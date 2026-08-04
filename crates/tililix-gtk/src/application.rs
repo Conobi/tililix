@@ -38,6 +38,10 @@ mod imp {
         /// removal (last pane closed, window emptied), where the reconcile owns
         /// closing the page.
         pub(super) closing_from_ui: Cell<Option<SessionId>>,
+        /// Re-entrancy guard: set while a native tab transfer is being mirrored
+        /// into the model, so the `page-attached` handler ignores the reconcile's
+        /// own page moves.
+        pub(super) syncing_native_transfer: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -388,6 +392,17 @@ impl Application {
     /// any. The reconcile's `remove_session` skips `close_page` for a match.
     pub(crate) fn closing_from_ui(&self) -> Option<tililix_core::SessionId> {
         self.imp().closing_from_ui.get()
+    }
+
+    /// Marks that a native tab transfer is being mirrored into the model, so the
+    /// `page-attached` handler ignores the reconcile's own page moves (re-entrancy).
+    pub(crate) fn set_syncing_native_transfer(&self, syncing: bool) {
+        self.imp().syncing_native_transfer.set(syncing);
+    }
+
+    /// Whether a native tab transfer is currently being mirrored into the model.
+    pub(crate) fn is_syncing_native_transfer(&self) -> bool {
+        self.imp().syncing_native_transfer.get()
     }
 
     /// Resolves a `WindowId` to a clone of its live window widget, if any.

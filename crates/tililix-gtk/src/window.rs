@@ -315,12 +315,16 @@ mod imp {
 
             // --- Signals: window outlives its last session? ---
             //
-            // Both are needed. Closing a tab drops `n-pages` directly, but a
-            // session leaving for another window does not: the page detaches
-            // (taking `n-pages` to zero mid-transfer, when closing is unsafe)
-            // and the transfer only ends once the *other* view has taken it.
-            // `is-transferring-page` is notified group-wide, so this window
-            // still hears when that happens.
+            // Both handlers are needed.  Closing a tab drops `n-pages`
+            // directly, but a session leaving for another window does not:
+            // the page detaches (taking `n-pages` to zero mid-transfer,
+            // when closing is unsafe) and the transfer only ends once the
+            // *other* view has taken it.  `is-transferring-page` is notified
+            // group-wide, so this window still hears when that happens.
+            //
+            // Header content (`update_header_content`) is NOT called here —
+            // it is driven solely by `tabs-revealed` (see below), keeping a
+            // single source of truth for tab-bar / title visibility.
             let w = window.downgrade();
             tab_view.connect_notify_local(Some("n-pages"), move |_tv, _| {
                 if let Some(window) = w.upgrade() {
@@ -329,18 +333,21 @@ mod imp {
             });
 
             let w = window.downgrade();
-            tab_view.connect_is_transferring_page_notify(move |_tv| {
+            tab_view.connect_is_transferring_page_notify(move |tv| {
                 if let Some(window) = w.upgrade() {
                     window.close_if_empty();
+                    window.set_drop_surface_active(tv.is_transferring_page());
                 }
             });
 
-            // A tab drag anywhere in the process arms every window's drop
-            // surface: the drag may well end over a different window.
+            // A native libadwaita tab drag can move a page into this window's view
+            // without touching the model. Mirror that transfer into the workspace so the
+            // model stays the source of truth (the missing sibling of the create-window
+            // tear-off sync).
             let w = window.downgrade();
-            tab_view.connect_is_transferring_page_notify(move |tv| {
+            tab_view.connect_page_attached(move |_tv, page, position| {
                 if let Some(window) = w.upgrade() {
-                    window.set_drop_surface_active(tv.is_transferring_page());
+                    window.sync_native_transfer(page, position);
                 }
             });
 
@@ -482,11 +489,12 @@ mod imp {
                 }
             });
 
-            // --- Signal: tab bar reveal changes → toggle tab bar vs. title ---
+            // --- Signal: sole trigger for tab-bar / title toggle ---
             //
-            // Keyed off the bar's own reveal state rather than the page count,
-            // because autohide also reveals during a tab transfer — the title
-            // must yield the header then too, or the two would overlap.
+            // `tabs-revealed` is the single source of truth for header
+            // content: autohide reacts internally to `n-pages` and
+            // `is-transferring-page`, so we follow its outcome rather
+            // than duplicating the logic.
             let w = window.downgrade();
             tab_bar.connect_notify_local(Some("tabs-revealed"), move |_bar, _| {
                 if let Some(window) = w.upgrade() {
@@ -719,6 +727,7 @@ impl Window {
 
         let page = imp.tab_view.append(&session);
         page.set_title(&format!("Session {n}"));
+        self.bind_page_title(&page, &session);
         imp.tab_view.set_selected_page(&page);
 
         self.wire_active_session_title();
@@ -747,11 +756,44 @@ impl Window {
 
         let page = imp.tab_view.append(&session);
         page.set_title(&format!("Session {n}"));
+        self.bind_page_title(&page, &session);
         imp.tab_view.set_selected_page(&page);
 
         self.update_split_sensitivity();
 
         page
+    }
+
+    /// Keeps a tab page's title tracking its own session's focused OSC title, for
+    /// the life of that session and regardless of which tab is selected.
+    ///
+    /// The window's single `title_signal` only follows the *selected* page, so a
+    /// background tab created in a burst would never catch its shell's
+    /// late-arriving OSC title and would stay stranded on its `Session {n}`
+    /// fallback. This per-session handler — connected once when the tab is built,
+    /// freed with the session — gives every tab a listener that survives
+    /// deselection. It seeds from any title the session already has (an adopted
+    /// pane arrives with one; a freshly spawned shell has none yet).
+    fn bind_page_title(&self, page: &adw::TabPage, session: &crate::session::SessionWidget) {
+        let fallback = format!("Session {}", session.session_number());
+        let page_weak = page.downgrade();
+        let fallback_for_handler = fallback.clone();
+        session.connect_local("focused-title-changed", false, move |values| {
+            let title = values[1].get::<String>().unwrap_or_default();
+            if let Some(page) = page_weak.upgrade() {
+                page.set_title(if title.is_empty() {
+                    fallback_for_handler.as_str()
+                } else {
+                    title.as_str()
+                });
+            }
+            None
+        });
+
+        let title = session.focused_title();
+        if !title.is_empty() {
+            page.set_title(&title);
+        }
     }
 
     /// Wires the active session's `focused-title-changed` signal to the tab page title.
@@ -884,27 +926,28 @@ impl Window {
     ///
     /// With one session, tabs add no value, so a centered window title takes
     /// the header instead — matching the standard single-tab header. Which of
-    /// the two applies is decided by the tab bar itself: `autohide` reveals it
-    /// for 2+ sessions and, crucially, for the duration of a tab transfer, so
-    /// a single-session window can still be dropped onto. The title simply
-    /// yields whenever the bar is revealed.
+    /// the two applies is decided from the actual tab count plus transfer
+    /// state: the bar takes the header for 2+ sessions and, crucially, for the
+    /// duration of a tab transfer, so a single-session window can still be
+    /// dropped onto. The title simply yields whenever the bar takes the header.
+    /// Computing this from the count + transfer state rather than the autohide
+    /// reveal flag is deliberate — the flag can stay stuck "revealed" after a
+    /// native cross-window transfer and strand a lone tab as an undraggable tab.
+    /// Keeps the tab bar and title widget mutually exclusive.
+    ///
+    /// Triggered solely by `tabs-revealed` — the bar's own visual state.
+    /// The decision is a pure [`tililix_core::HeaderMode`] derivation:
+    /// `autohide` reveals the bar for 2+ tabs or an active transfer; we
+    /// just flip the title in lockstep.
     pub(crate) fn update_header_content(&self) {
         let imp = self.imp();
-
         let Some(tab_bar) = imp.tab_bar.borrow().clone() else {
             return;
         };
-        let revealed = tab_bar.is_tabs_revealed();
-
-        // A collapsed tab bar is still a *visible* widget — autohide only
-        // collapses its revealer. Left expanding, it goes on claiming its
-        // share of the header's free space, opening a gap beside the title
-        // that fills with tabs the moment the bar reveals.
-        tab_bar.set_hexpand(revealed);
-
-        let title_widget = imp.title_widget.borrow().clone();
-        if let Some(tw) = title_widget {
-            tw.set_visible(!revealed);
+        let mode = tililix_core::HeaderMode::from_tabs_revealed(tab_bar.is_tabs_revealed());
+        tab_bar.set_hexpand(mode.tab_bar_expands());
+        if let Some(tw) = imp.title_widget.borrow().clone() {
+            tw.set_visible(mode.title_visible());
         }
     }
 
@@ -984,10 +1027,99 @@ impl Window {
 
         let page = imp.tab_view.append(&session);
         page.set_title(&format!("Session {n}"));
+        self.bind_page_title(&page, &session);
         imp.tab_view.set_selected_page(&page);
 
         self.update_split_sensitivity();
         page
+    }
+
+    /// Mirrors a native libadwaita cross-window tab transfer into the model.
+    ///
+    /// A page can arrive in this view three ways: our own reconcile
+    /// (`transfer_page`), a fresh `create_session`, or a user's native tab drag
+    /// from another window. Only the last leaves the model stale, and it is
+    /// distinguished structurally: for the first two the model already lists this
+    /// session under this window (the op ran before the GTK move), so the ownership
+    /// check below short-circuits; only a native transfer finds the session still
+    /// owned by a *different* window. In that case `move_session_to_window` brings
+    /// the model to match what libadwaita already did on screen, and a deferred
+    /// reconcile (see below) settles both windows' tab order, `active`, and
+    /// headers — a no-op for page placement, since the page is already in place.
+    fn sync_native_transfer(&self, page: &adw::TabPage, position: i32) {
+        let Some(app) = self
+            .application()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok())
+        else {
+            return;
+        };
+        // Ignore attaches caused by our own model->GTK reconcile.
+        if app.is_syncing_native_transfer() {
+            return;
+        }
+        let Some(dest_wid) = self.window_id() else {
+            return; // a legacy/unregistered window is not model-owned
+        };
+        let Some(session) = page
+            .child()
+            .downcast::<crate::session::SessionWidget>()
+            .ok()
+        else {
+            return;
+        };
+        let Some(sid) = session.session_id() else {
+            return; // an unregistered session is not model-owned
+        };
+
+        // Which window does the model currently believe owns this session?
+        let model_owner = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.windows()
+                .iter()
+                .find(|win| win.sessions.contains(&sid))
+                .map(|win| win.id)
+        };
+        match model_owner {
+            // Model already agrees the session lives here: our reconcile or a fresh
+            // create — nothing to sync.
+            Some(owner) if owner == dest_wid => return,
+            // Not model-owned at all: leave it alone.
+            None => return,
+            // Owned by a different window: a native transfer left the model stale.
+            Some(_) => {}
+        }
+
+        let index = position.max(0) as usize;
+        // Mirror the move into the model now — a pure, GTK-free mutation, so a
+        // later action already sees the right membership — but drop the borrow
+        // (at the block's end) before touching GTK.
+        let summary = {
+            let ws = app.workspace();
+            let mut ws = ws.borrow_mut();
+            ws.move_session_to_window(sid, dest_wid, index)
+        };
+        let summary = match summary {
+            Ok(summary) => summary,
+            Err(e) => {
+                log::warn!("sync_native_transfer: move_session_to_window refused: {e}");
+                return;
+            }
+        };
+        // Reconcile on the next idle, never synchronously: this handler runs
+        // inside libadwaita's `page-attached` emission for a tab still in its
+        // transfer group. If the move emptied the source window, reconciling now
+        // would `close()` that sibling view from inside the emission — the same
+        // mid-emission teardown `close_if_empty` defers to dodge a use-after-free.
+        // The idle apply only settles the GTK strips, active tab, and the
+        // emptied source's removal; `syncing_native_transfer` suppresses the
+        // `page-attached` its own `transfer_page`s would re-fire.
+        let app = app.clone();
+        glib::idle_add_local_once(move || {
+            app.set_syncing_native_transfer(true);
+            crate::reconcile::apply(&app, &summary);
+            app.set_syncing_native_transfer(false);
+        });
     }
 
     /// Reconciles this window's tab strip to match `model_window`.
