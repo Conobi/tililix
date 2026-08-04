@@ -553,6 +553,62 @@ mod imp {
             });
             win_actions.add_action(&action_close_session);
 
+            let action_next = gio::SimpleAction::new("next-session", None);
+            let tv = tab_view.downgrade();
+            action_next.connect_activate(move |_, _| {
+                if let Some(tv) = tv.upgrade() {
+                    tv.select_next_page();
+                }
+            });
+            win_actions.add_action(&action_next);
+
+            let action_prev = gio::SimpleAction::new("prev-session", None);
+            let tv = tab_view.downgrade();
+            action_prev.connect_activate(move |_, _| {
+                if let Some(tv) = tv.upgrade() {
+                    tv.select_previous_page();
+                }
+            });
+            win_actions.add_action(&action_prev);
+
+            let action_first = gio::SimpleAction::new("first-session", None);
+            let tv = tab_view.downgrade();
+            action_first.connect_activate(move |_, _| {
+                if let Some(tv) = tv.upgrade() {
+                    if tv.n_pages() > 0 {
+                        tv.set_selected_page(&tv.nth_page(0));
+                    }
+                }
+            });
+            win_actions.add_action(&action_first);
+
+            let action_last = gio::SimpleAction::new("last-session", None);
+            let tv = tab_view.downgrade();
+            action_last.connect_activate(move |_, _| {
+                if let Some(tv) = tv.upgrade() {
+                    let n = tv.n_pages();
+                    if n > 0 {
+                        tv.set_selected_page(&tv.nth_page(n - 1));
+                    }
+                }
+            });
+            win_actions.add_action(&action_last);
+
+            for n in 1..=9i32 {
+                let name = format!("switch-session-{n}");
+                let action = gio::SimpleAction::new(&name, None);
+                let tv = tab_view.downgrade();
+                action.connect_activate(move |_, _| {
+                    if let Some(tv) = tv.upgrade() {
+                        let index = n - 1;
+                        if index < tv.n_pages() {
+                            tv.set_selected_page(&tv.nth_page(index));
+                        }
+                    }
+                });
+                win_actions.add_action(&action);
+            }
+
             window.insert_action_group("win", Some(&win_actions));
 
             // --- Create the initial session (skipped for new_empty) ---
