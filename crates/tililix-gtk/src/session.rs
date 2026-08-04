@@ -105,6 +105,7 @@ mod imp {
                 wrapper.set_parent(&*widget);
                 terminal.grab_focus();
                 widget.rewire_title_signal(initial_id);
+                widget.update_pane_accessible_indices();
             }
 
             // --- Session action group ---
@@ -870,6 +871,7 @@ impl SessionWidget {
         }
         self.update_focus_css();
         self.update_header_visibility();
+        self.update_pane_accessible_indices();
 
         log::info!("closed pane {pane_id}, focus moved to {new_focused}");
     }
@@ -1957,6 +1959,7 @@ impl SessionWidget {
         terminal.grab_focus();
         self.update_focus_css();
         self.update_header_visibility();
+        self.update_pane_accessible_indices();
 
         log::info!("accepted pane {pane_id} next to {target_id} ({quadrant:?})");
         Ok(())
@@ -2081,6 +2084,7 @@ impl SessionWidget {
         self.rewire_title_signal(focus);
         self.update_focus_css();
         self.update_header_visibility();
+        self.update_pane_accessible_indices();
 
         log::info!(
             "grafted {} panes next to {target_id} ({quadrant:?})",
@@ -2315,6 +2319,7 @@ impl SessionWidget {
         terminal.grab_focus();
         self.update_focus_css();
         self.update_header_visibility();
+        self.update_pane_accessible_indices();
 
         log::info!("accepted pane {pane_id} as session root");
     }
@@ -2571,6 +2576,25 @@ impl SessionWidget {
                     child = c.next_sibling();
                 }
             }
+        }
+    }
+
+    /// Re-indexes accessible labels on all terminal panes.
+    ///
+    /// Walks the terminal registry and assigns each terminal a 1-based
+    /// index via [`TerminalWidget::set_accessible_index`], so screen readers
+    /// announce "Terminal pane 1", "Terminal pane 2", etc. Called after any
+    /// operation that adds, removes, or reorders panes.
+    fn update_pane_accessible_indices(&self) {
+        let terminals: Vec<_> = self
+            .imp()
+            .terminals
+            .borrow()
+            .values()
+            .cloned()
+            .collect();
+        for (i, terminal) in terminals.iter().enumerate() {
+            terminal.set_accessible_index((i + 1) as u32);
         }
     }
 
@@ -2958,6 +2982,7 @@ impl SessionWidget {
         }
         self.update_focus_css();
         self.update_header_visibility();
+        self.update_pane_accessible_indices();
 
         log::info!("moved pane {source_id} to {target_id}'s {quadrant:?}");
     }
@@ -3137,6 +3162,7 @@ impl SessionWidget {
         self.update_focus_css();
         self.rewire_title_signal(focused);
         self.update_header_visibility();
+        self.update_pane_accessible_indices();
     }
 
     /// Forces a re-layout of this session and a repaint of all its terminals.
