@@ -1,2 +1,8 @@
+# pip-installable
 pytest
 pytest-timeout
+
+# System packages (install via apt/pacman, not pip):
+#   python3-gi (PyGObject)
+#   python3-pyatspi (AT-SPI bindings)
+#   xdotool, xvfb, at-spi2-core, dbus

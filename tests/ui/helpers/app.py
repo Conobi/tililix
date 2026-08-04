@@ -52,8 +52,9 @@ class TililixApp:
                     None,
                 )
                 if result.unpack()[0]:
+                    path = "/" + self.app_id.replace(".", "/")
                     self._action_group = Gio.DBusActionGroup.get(
-                        bus, self.app_id, "/dev/tililix/Tililix"
+                        bus, self.app_id, path
                     )
                     time.sleep(0.5)
                     return
@@ -80,19 +81,12 @@ class TililixApp:
         """Quit the app gracefully, then force-kill if needed."""
         if self.process is None:
             return
-        try:
-            self.activate_action("win.quit")
-        except Exception:
-            pass
+        self.process.send_signal(signal.SIGTERM)
         try:
             self.process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            self.process.send_signal(signal.SIGTERM)
-            try:
-                self.process.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait()
+            self.process.kill()
+            self.process.wait()
         self.process = None
         self._action_group = None
 
