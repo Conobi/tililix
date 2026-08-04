@@ -529,6 +529,13 @@ fn new_split_paned(direction: SplitDirection) -> gtk4::Paned {
     paned.set_wide_handle(true);
     paned.set_hexpand(true);
     paned.set_vexpand(true);
+
+    let orientation_label = match direction {
+        SplitDirection::Horizontal => "Split horizontal",
+        SplitDirection::Vertical => "Split vertical",
+    };
+    paned.update_property(&[gtk4::accessible::Property::Label(orientation_label)]);
+
     paned
 }
 
