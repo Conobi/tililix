@@ -3,9 +3,9 @@
 //! Provides drop zone overlay drawing for the SessionWidget's pane wrappers,
 //! and the transport for dragging a whole session between windows.
 
-use tililix_core::{DragQuadrant, OpError, PaneDropOutcome, PaneId};
 use std::cell::Cell;
 use std::rc::Rc;
+use tililix_core::{DragQuadrant, OpError, PaneDropOutcome, PaneId};
 
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -189,13 +189,12 @@ pub(crate) fn install_session_drag_handle(
 /// drop target honours only drags it started itself, recognised by a
 /// private origin marker on the `GdkDrag`.
 ///
-/// The drop routes the whole-session move through the [`Workspace`] when the
-/// source session and destination window both carry a registered id: it runs
+/// The drop routes the whole-session move through the [`Workspace`]: it runs
 /// `move_session_to_window` and applies the summary, whose `RestripWindow(dest)`
 /// physically transfers the page via `reconcile_tab_strip`. It deliberately does
 /// **not** also `transfer_page` — that would move the page twice. A same-window
 /// drop (`OpError::NoOp`) is accepted as a handled no-op. An unregistered
-/// session or an id-less window falls back to the raw libadwaita `transfer_page`.
+/// session or an id-less window is refused with an error log.
 ///
 /// [`Workspace`]: tililix_core::Workspace
 pub(crate) fn setup_session_drop_target(tab_bar: &adw::TabBar) {
@@ -250,19 +249,16 @@ pub(crate) fn setup_session_drop_target(tab_bar: &adw::TabBar) {
                 }
                 // A same-position move changes nothing, but the drag succeeded.
                 Err(OpError::NoOp) => return true,
-                // Any other refusal falls through to the legacy transport below.
-                Err(e) => log::warn!(
-                    "session drop: move_session_to_window refused ({e}); \
-                     falling back to the legacy transfer"
-                ),
+                // Any other refusal means the drop cannot proceed.
+                Err(e) => {
+                    log::error!("session drop: move_session_to_window refused ({e}); drop refused");
+                    return false;
+                }
             }
         }
 
-        // Legacy fallback (unregistered session or a window with no id): move
-        // the page directly through libadwaita's tab transport.
-        source_view.transfer_page(&source_page, &target_view, target_view.n_pages());
-        target_view.set_selected_page(&source_page);
-        true
+        log::error!("session drop: neither session nor window is registered; drop refused");
+        false
     });
 
     tab_bar.add_controller(drop_target);
@@ -288,8 +284,6 @@ struct PaneDropPlan {
     source_id: PaneId,
     /// The window whose tab bar is under the cursor.
     drop_window: crate::window::Window,
-    /// The window the pane currently lives in.
-    src_window: crate::window::Window,
     /// The session the pane currently lives in.
     src_session: crate::session::SessionWidget,
     /// What the drop should do.
@@ -334,7 +328,6 @@ fn resolve_pane_drop(bar: &adw::TabBar) -> Result<PaneDropPlan, PaneDropRefusal>
     Ok(PaneDropPlan {
         source_id,
         drop_window,
-        src_window,
         src_session,
         outcome,
     })
@@ -395,7 +388,6 @@ pub(crate) fn setup_pane_drop_target(tab_bar: &adw::TabBar) {
         let PaneDropPlan {
             source_id,
             drop_window,
-            src_window,
             src_session,
             outcome,
         } = plan;
@@ -470,34 +462,7 @@ pub(crate) fn setup_pane_drop_target(tab_bar: &adw::TabBar) {
             return true;
         }
 
-        // Legacy fallback (unregistered session or window with no id). Build the
-        // destination BEFORE detaching. Reversed, a failure here
-        // would strand an already-detached terminal with nowhere to go —
-        // orphaning its PTY and the shell process under it — and leave a
-        // blank, unreapable session page behind.
-        let page = drop_window.create_empty_session();
-        let Some(new_session) = page
-            .child()
-            .downcast_ref::<crate::session::SessionWidget>()
-            .cloned()
-        else {
-            log::error!("tab bar drop: fresh page child is not a SessionWidget");
-            drop_window.tab_view().close_page(&page);
-            return false;
-        };
-
-        let Some(terminal) = src_session.detach_pane(source_id) else {
-            log::warn!("tab bar drop: detach_pane({source_id}) returned None");
-            drop_window.tab_view().close_page(&page);
-            return false;
-        };
-
-        new_session.accept_pane_as_root(source_id, terminal);
-        drop_window.wire_active_session_title();
-
-        crate::session::cleanup_after_detach(&src_session, &src_window);
-
-        log::info!("tab bar drop: pane {source_id} became a session of its own");
+        log::error!("tab bar drop: pane {source_id} not registered with workspace; drop refused");
         drop.finish(gdk4::DragAction::MOVE);
         true
     });
@@ -654,20 +619,14 @@ pub(crate) fn create_session_drop_surface(
                         true
                     }
                     Err(err) => {
-                        log::warn!(
-                            "session drop: graft op refused ({err}); \
-                             falling back to the legacy surgery"
-                        );
-                        legacy_graft(&source_session, &target_session, target_pane, quadrant)
+                        log::error!("session drop: graft op refused ({err}); drop refused");
+                        false
                     }
                 }
             }
             _ => {
-                log::info!(
-                    "session drop: a session is not registered with the workspace; \
-                     using the legacy surgery"
-                );
-                legacy_graft(&source_session, &target_session, target_pane, quadrant)
+                log::error!("session drop: a session or window is not registered; drop refused");
+                return false;
             }
         };
 
@@ -743,88 +702,6 @@ fn source_session_from(value: &glib::Value) -> Option<crate::session::SessionWid
             .ok();
     }
     None
-}
-
-/// The pre-model ad-hoc graft surgery, kept as a migration fallback.
-///
-/// Used when either session is not yet registered with the `Workspace` (a
-/// legacy / unregistered session can still exist while some creation paths do
-/// not register a `SessionId`) or when the model op refuses (e.g. a raced
-/// close). Captures the source tree,
-/// validates the graft against the target, exports every live pane, prunes the
-/// dead ones, and reparents the pruned subtree into the target — mutating the
-/// two `SessionWidget` projections directly, exactly as the drop handler did
-/// before the model existed.
-///
-/// Returns `true` if the graft happened (the caller then disposes the source
-/// page), `false` on any refusal — validating before tearing anything down, so
-/// a refused graft leaves the source (and its shell processes) untouched.
-fn legacy_graft(
-    source_session: &crate::session::SessionWidget,
-    target_session: &crate::session::SessionWidget,
-    target_pane: PaneId,
-    quadrant: DragQuadrant,
-) -> bool {
-    // Validate before anything is torn down: an emptied source whose graft
-    // is then refused would leave every one of its terminals — and their
-    // shell processes — with nowhere to go.
-    let Some(subtree) = source_session.capture_tree() else {
-        log::warn!("session drop: could not capture the source tree");
-        return false;
-    };
-    if !target_session.can_accept_subtree(&subtree, target_pane) {
-        log::warn!("session drop: target would refuse the graft");
-        return false;
-    }
-
-    let Some((terminals, focus)) = source_session.export_all_panes() else {
-        log::warn!("session drop: nothing to export");
-        return false;
-    };
-    // Re-capture: panes with dead shells may have been dropped.
-    let kept: std::collections::HashSet<_> = terminals.iter().map(|(id, _)| *id).collect();
-    let Some(pruned) = prune_subtree(&subtree, &kept) else {
-        log::warn!("session drop: every source pane had exited");
-        return false;
-    };
-
-    if let Err((_tree, orphaned)) =
-        target_session.accept_subtree(pruned, terminals, target_pane, quadrant, focus)
-    {
-        log::error!(
-            "session drop: graft refused after export, returning {} panes to the source",
-            orphaned.len()
-        );
-        source_session.reclaim_panes(orphaned);
-        return false;
-    }
-    true
-}
-
-/// Removes leaves outside `keep`, collapsing the splits they leave behind.
-fn prune_subtree(
-    node: &tililix_core::PaneNode,
-    keep: &std::collections::HashSet<tililix_core::PaneId>,
-) -> Option<tililix_core::PaneNode> {
-    use tililix_core::PaneNode;
-    match node {
-        PaneNode::Terminal { id } => keep.contains(id).then(|| node.clone()),
-        PaneNode::Split {
-            direction,
-            ratio,
-            first,
-            second,
-        } => match (prune_subtree(first, keep), prune_subtree(second, keep)) {
-            (Some(f), Some(s)) => Some(PaneNode::Split {
-                direction: *direction,
-                ratio: *ratio,
-                first: Box::new(f),
-                second: Box::new(s),
-            }),
-            (Some(only), None) | (None, Some(only)) => Some(only),
-            (None, None) => None,
-        },
-    }
 }
 
 /// Shared state for a pane's drop zone overlay.
