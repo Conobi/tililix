@@ -124,6 +124,12 @@ mod imp {
         pub(super) shell_exited: Cell<bool>,
         /// The most recent OSC title, if any.
         pub(super) current_title: RefCell<String>,
+        /// Last known mouse position in pixel coordinates.
+        ///
+        /// Updated by the motion controller on every mouse move, read by the
+        /// scroll handler when mouse tracking is active (the encoder needs
+        /// the pointer position to report cell coordinates).
+        last_mouse_pos: Cell<(f64, f64)>,
         /// Anchor range for multi-click drag selection.
         ///
         /// When the user double-clicks (word) or triple-clicks (line), the
@@ -171,6 +177,7 @@ mod imp {
                 has_focus: Cell::new(false),
                 shell_exited: Cell::new(false),
                 current_title: RefCell::new(String::new()),
+                last_mouse_pos: Cell::new((0.0, 0.0)),
                 selection_anchor: RefCell::new(None),
                 key_repeat: RefCell::new(tililix_core::KeyRepeatState::new()),
                 repeat_source: RefCell::new(None),
@@ -372,6 +379,19 @@ mod imp {
 
                                     let da_ref = imp.drawing_area.borrow();
                                     if let Some(da) = da_ref.as_ref() {
+                                        // Refresh cursor shape — mouse tracking
+                                        // mode may have changed after feeding.
+                                        let is_tracking = imp
+                                            .terminal
+                                            .borrow()
+                                            .as_ref()
+                                            .is_some_and(|t| t.is_mouse_tracking());
+                                        if is_tracking {
+                                            da.set_cursor_from_name(Some("default"));
+                                        } else if imp.hovered_url.borrow().is_none() {
+                                            da.set_cursor_from_name(Some("text"));
+                                        }
+
                                         da.queue_draw();
                                     }
                                 });
@@ -705,6 +725,111 @@ mod imp {
                     log::warn!("failed to send bytes to PTY: {e}");
                 }
             }
+        }
+
+        /// Return `(screen_size, cell_size)` from the renderer and drawing area.
+        fn screen_cell_sizes(&self) -> Option<((u32, u32), (u32, u32))> {
+            let renderer_ref = self.renderer.borrow();
+            let renderer = renderer_ref.as_ref()?;
+            let da_ref = self.drawing_area.borrow();
+            let da = da_ref.as_ref()?;
+            Some((
+                (da.width() as u32, da.height() as u32),
+                (renderer.cell_width() as u32, renderer.cell_height() as u32),
+            ))
+        }
+
+        /// Encode and send a mouse button event to the PTY.
+        ///
+        /// Returns `true` if mouse tracking is active and the event was
+        /// forwarded, `false` otherwise (caller should handle normally).
+        fn forward_mouse_button(
+            &self,
+            gdk_button: u32,
+            action: i32,
+            x: f64,
+            y: f64,
+            modifier: gdk4::ModifierType,
+        ) -> bool {
+            let (is_tracking, raw_handle) = {
+                let terminal_ref = self.terminal.borrow();
+                match terminal_ref.as_ref() {
+                    Some(t) => (t.is_mouse_tracking(), t.raw_handle()),
+                    None => return false,
+                }
+            };
+            if !is_tracking {
+                return false;
+            }
+
+            let Some((screen_size, cell_size)) = self.screen_cell_sizes() else {
+                return false;
+            };
+
+            let bytes = {
+                let mut input_ref = self.input.borrow_mut();
+                let Some(input) = input_ref.as_mut() else {
+                    return false;
+                };
+                input.encode_mouse_button(
+                    gdk_button,
+                    action,
+                    (x, y),
+                    modifier,
+                    raw_handle,
+                    screen_size,
+                    cell_size,
+                )
+            };
+
+            if let Some(bytes) = bytes {
+                self.send_pty_bytes(bytes);
+            }
+            true
+        }
+
+        /// Encode and send a mouse motion event to the PTY.
+        ///
+        /// Returns `true` if bytes were produced and sent.
+        fn forward_mouse_motion(
+            &self,
+            x: f64,
+            y: f64,
+            modifier: gdk4::ModifierType,
+        ) -> bool {
+            let (is_tracking, raw_handle) = {
+                let terminal_ref = self.terminal.borrow();
+                match terminal_ref.as_ref() {
+                    Some(t) => (t.is_mouse_tracking(), t.raw_handle()),
+                    None => return false,
+                }
+            };
+            if !is_tracking {
+                return false;
+            }
+
+            let Some((screen_size, cell_size)) = self.screen_cell_sizes() else {
+                return false;
+            };
+
+            let bytes = {
+                let mut input_ref = self.input.borrow_mut();
+                let Some(input) = input_ref.as_mut() else {
+                    return false;
+                };
+                input.encode_mouse_motion(
+                    (x, y),
+                    modifier,
+                    raw_handle,
+                    screen_size,
+                    cell_size,
+                )
+            };
+
+            if let Some(bytes) = bytes {
+                self.send_pty_bytes(bytes);
+            }
+            true
         }
 
         /// Return the word boundaries at `(row, col)` as `(start, end)` grid positions.
@@ -1148,28 +1273,65 @@ mod imp {
                     | gtk4::EventControllerScrollFlags::DISCRETE,
             );
             let weak_widget = widget.downgrade();
-            scroll_controller.connect_scroll(move |_ctrl, _dx, dy| {
+            scroll_controller.connect_scroll(move |ctrl, _dx, dy| {
                 let Some(widget) = weak_widget.upgrade() else {
                     return glib::Propagation::Proceed;
                 };
                 let imp = widget.imp();
 
-                let delta = (dy * SCROLL_LINES) as isize;
+                let (mouse_tracking, raw_handle) = {
+                    let terminal_ref = imp.terminal.borrow();
+                    match terminal_ref.as_ref() {
+                        Some(t) => (t.is_mouse_tracking(), t.raw_handle()),
+                        None => return glib::Propagation::Proceed,
+                    }
+                };
 
-                {
-                    let mut terminal_ref = imp.terminal.borrow_mut();
-                    if let Some(terminal) = terminal_ref.as_mut() {
+                if mouse_tracking {
+                    let Some((screen_size, cell_size)) = imp.screen_cell_sizes() else {
+                        return glib::Propagation::Proceed;
+                    };
+
+                    let position = imp.last_mouse_pos.get();
+                    let modifier = ctrl
+                        .current_event()
+                        .map(|ev| ev.modifier_state())
+                        .unwrap_or(gdk4::ModifierType::empty());
+
+                    let action = {
+                        let mut input_ref = imp.input.borrow_mut();
+                        let Some(input) = input_ref.as_mut() else {
+                            return glib::Propagation::Proceed;
+                        };
+                        input.encode_scroll(
+                            dy,
+                            position,
+                            modifier,
+                            raw_handle,
+                            true,
+                            screen_size,
+                            cell_size,
+                        )
+                    };
+
+                    match action {
+                        crate::input::ScrollAction::WriteBytes(bytes) => {
+                            imp.send_pty_bytes(bytes);
+                        }
+                        crate::input::ScrollAction::ScrollViewport(delta) => {
+                            if let Some(terminal) = imp.terminal.borrow_mut().as_mut() {
+                                terminal.scroll_viewport_delta(delta);
+                            }
+                        }
+                    }
+                } else {
+                    let delta = (dy * SCROLL_LINES) as isize;
+                    if let Some(terminal) = imp.terminal.borrow_mut().as_mut() {
                         terminal.scroll_viewport_delta(delta);
                     }
                 }
 
-                {
-                    let da_ref = imp.drawing_area.borrow();
-                    if let Some(da) = da_ref.as_ref() {
-                        da.queue_draw();
-                    }
-                }
-
+                imp.queue_draw();
                 glib::Propagation::Stop
             });
             widget.add_controller(scroll_controller);
@@ -1182,6 +1344,23 @@ mod imp {
                     return;
                 };
                 let imp = widget.imp();
+
+                let modifier = gesture
+                    .current_event()
+                    .map(|ev| ev.modifier_state())
+                    .unwrap_or(gdk4::ModifierType::empty());
+                let gdk_button = gesture.current_button();
+
+                if imp.forward_mouse_button(
+                    gdk_button,
+                    tililix_vt::ffi::GHOSTTY_MOUSE_ACTION_PRESS,
+                    x,
+                    y,
+                    modifier,
+                ) {
+                    return;
+                }
+
                 imp.click_count.set(n_press);
 
                 // Double-click: select the word under the cursor.
@@ -1201,13 +1380,7 @@ mod imp {
                 }
 
                 // Single click: Ctrl+Click opens URL.
-                let ctrl_held = gesture
-                    .current_event()
-                    .map(|ev| {
-                        ev.modifier_state()
-                            .contains(gdk4::ModifierType::CONTROL_MASK)
-                    })
-                    .unwrap_or(false);
+                let ctrl_held = modifier.contains(gdk4::ModifierType::CONTROL_MASK);
 
                 if ctrl_held {
                     let hovered = imp.hovered_url.borrow();
@@ -1231,6 +1404,28 @@ mod imp {
                     }
                 }
             });
+
+            // --- Mouse button release (forwarded when mouse tracking is active) ---
+            let weak_widget = widget.downgrade();
+            click_gesture.connect_released(move |gesture, _n_press, x, y| {
+                let Some(widget) = weak_widget.upgrade() else {
+                    return;
+                };
+                let imp = widget.imp();
+                let modifier = gesture
+                    .current_event()
+                    .map(|ev| ev.modifier_state())
+                    .unwrap_or(gdk4::ModifierType::empty());
+                let gdk_button = gesture.current_button();
+
+                imp.forward_mouse_button(
+                    gdk_button,
+                    tililix_vt::ffi::GHOSTTY_MOUSE_ACTION_RELEASE,
+                    x,
+                    y,
+                    modifier,
+                );
+            });
             // --- Mouse drag (text selection) ---
             let drag_gesture = gtk4::GestureDrag::new();
             drag_gesture.set_button(gdk4::BUTTON_PRIMARY);
@@ -1249,6 +1444,15 @@ mod imp {
                 };
                 widget.grab_focus();
                 let imp = widget.imp();
+
+                let is_tracking = imp
+                    .terminal
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|t| t.is_mouse_tracking());
+                if is_tracking {
+                    return;
+                }
 
                 // Multi-click selections (word/line) are handled by
                 // GestureClick — don't let drag_begin overwrite them.
@@ -1274,6 +1478,16 @@ mod imp {
                 };
                 let new_x = start_x + offset_x;
                 let new_y = start_y + offset_y;
+
+                let modifier = gesture
+                    .current_event()
+                    .map(|ev| ev.modifier_state())
+                    .unwrap_or(gdk4::ModifierType::empty());
+
+                if imp.forward_mouse_motion(new_x, new_y, modifier) {
+                    return;
+                }
+
                 let Some((row, col)) = imp.pixel_to_grid(new_x, new_y) else {
                     return;
                 };
@@ -1293,6 +1507,16 @@ mod imp {
                     return;
                 };
                 let imp = widget.imp();
+
+                let is_tracking = imp
+                    .terminal
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|t| t.is_mouse_tracking());
+                if is_tracking {
+                    return;
+                }
+
                 let Some((start_x, start_y)) = gesture.start_point() else {
                     return;
                 };
@@ -1326,6 +1550,7 @@ mod imp {
                     return;
                 };
                 let imp = widget.imp();
+                imp.last_mouse_pos.set((x, y));
                 imp.update_hovered_url(x, y);
             });
             widget.add_controller(motion_controller);
@@ -1447,7 +1672,16 @@ mod imp {
                 if self.hovered_url.borrow().is_some() {
                     da.set_cursor_from_name(Some("pointer"));
                 } else {
-                    da.set_cursor_from_name(Some("text"));
+                    let is_tracking = self
+                        .terminal
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|t| t.is_mouse_tracking());
+                    if is_tracking {
+                        da.set_cursor_from_name(Some("default"));
+                    } else {
+                        da.set_cursor_from_name(Some("text"));
+                    }
                 }
             }
 

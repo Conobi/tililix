@@ -11,8 +11,8 @@
 use std::collections::HashSet;
 use std::os::raw::c_void;
 
-use tililix_vt::ffi;
 use gtk4::gdk;
+use tililix_vt::ffi;
 
 /// Result of encoding a scroll wheel event.
 pub enum ScrollAction {
@@ -205,6 +205,78 @@ impl GhosttyInput {
             let rows = if dy < 0.0 { -3 } else { 3 };
             ScrollAction::ScrollViewport(rows)
         }
+    }
+
+    /// Encode a mouse button press or release.
+    ///
+    /// Maps a GDK button number (1=left, 2=middle, 3=right) to the ghostty
+    /// button constant, encodes the event, and returns the bytes to write
+    /// to the PTY. Returns `None` if the encoder produces no output.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_mouse_button(
+        &mut self,
+        gdk_button: u32,
+        action: i32,
+        position: (f64, f64),
+        modifier: gdk::ModifierType,
+        terminal: ffi::GhosttyTerminal,
+        screen_size: (u32, u32),
+        cell_size: (u32, u32),
+    ) -> Option<Vec<u8>> {
+        self.sync_mouse_encoder(terminal, screen_size, cell_size);
+
+        let button = gdk_button_to_ghostty(gdk_button);
+        let mods = gdk_mods_to_ghostty(modifier, 0);
+
+        unsafe {
+            ffi::ghostty_mouse_event_set_button(self.mouse_event, button);
+            ffi::ghostty_mouse_event_set_action(self.mouse_event, action);
+            ffi::ghostty_mouse_event_set_mods(self.mouse_event, mods);
+            ffi::ghostty_mouse_event_set_position(
+                self.mouse_event,
+                ffi::GhosttyMousePosition {
+                    x: position.0 as f32,
+                    y: position.1 as f32,
+                },
+            );
+        }
+
+        self.mouse_encode()
+    }
+
+    /// Encode a mouse motion event (pointer moved while a button may be held).
+    ///
+    /// Returns `None` if the encoder produces no output (e.g. motion tracking
+    /// is not enabled by the application).
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_mouse_motion(
+        &mut self,
+        position: (f64, f64),
+        modifier: gdk::ModifierType,
+        terminal: ffi::GhosttyTerminal,
+        screen_size: (u32, u32),
+        cell_size: (u32, u32),
+    ) -> Option<Vec<u8>> {
+        self.sync_mouse_encoder(terminal, screen_size, cell_size);
+
+        let mods = gdk_mods_to_ghostty(modifier, 0);
+
+        unsafe {
+            ffi::ghostty_mouse_event_set_action(
+                self.mouse_event,
+                ffi::GHOSTTY_MOUSE_ACTION_MOTION,
+            );
+            ffi::ghostty_mouse_event_set_mods(self.mouse_event, mods);
+            ffi::ghostty_mouse_event_set_position(
+                self.mouse_event,
+                ffi::GhosttyMousePosition {
+                    x: position.0 as f32,
+                    y: position.1 as f32,
+                },
+            );
+        }
+
+        self.mouse_encode()
     }
 
     // -----------------------------------------------------------------------
@@ -860,4 +932,26 @@ fn unshifted_codepoint(keyval: gdk::Key) -> u32 {
     }
 
     0
+}
+
+// ---------------------------------------------------------------------------
+// GDK button number -> GhosttyMouseButton mapping
+// ---------------------------------------------------------------------------
+
+/// Map a GDK button number to a GhosttyMouseButton constant.
+fn gdk_button_to_ghostty(button: u32) -> i32 {
+    match button {
+        1 => ffi::GHOSTTY_MOUSE_BUTTON_LEFT,
+        2 => ffi::GHOSTTY_MOUSE_BUTTON_MIDDLE,
+        3 => ffi::GHOSTTY_MOUSE_BUTTON_RIGHT,
+        4 => ffi::GHOSTTY_MOUSE_BUTTON_FOUR,
+        5 => ffi::GHOSTTY_MOUSE_BUTTON_FIVE,
+        6 => ffi::GHOSTTY_MOUSE_BUTTON_SIX,
+        7 => ffi::GHOSTTY_MOUSE_BUTTON_SEVEN,
+        8 => ffi::GHOSTTY_MOUSE_BUTTON_EIGHT,
+        9 => ffi::GHOSTTY_MOUSE_BUTTON_NINE,
+        10 => ffi::GHOSTTY_MOUSE_BUTTON_TEN,
+        11 => ffi::GHOSTTY_MOUSE_BUTTON_ELEVEN,
+        _ => ffi::GHOSTTY_MOUSE_BUTTON_UNKNOWN,
+    }
 }
