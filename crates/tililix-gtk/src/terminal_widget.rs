@@ -131,10 +131,8 @@ mod imp {
         /// subsequent drag, the selection extends from this anchor to the
         /// word/line under the current pointer position.
         selection_anchor: RefCell<Option<SelectionRange>>,
-        /// Keycode of the key currently being repeated by our fallback timer.
-        repeat_keycode: Cell<Option<u32>>,
-        /// Encoded bytes to re-send on each fallback repeat tick.
-        repeat_bytes: RefCell<Option<Vec<u8>>>,
+        /// Pure state machine for the fallback key repeat lifecycle.
+        key_repeat: RefCell<tililix_core::KeyRepeatState>,
         /// Source ID for the fallback key repeat timer.
         repeat_source: RefCell<Option<glib::SourceId>>,
         /// Shared buffer for coalescing PTY reads before feeding the terminal.
@@ -171,8 +169,7 @@ mod imp {
                 shell_exited: Cell::new(false),
                 current_title: RefCell::new(String::new()),
                 selection_anchor: RefCell::new(None),
-                repeat_keycode: Cell::new(None),
-                repeat_bytes: RefCell::new(None),
+                key_repeat: RefCell::new(tililix_core::KeyRepeatState::new()),
                 repeat_source: RefCell::new(None),
                 pty_buffer: Arc::new(Mutex::new(Vec::new())),
                 pty_callback_pending: Arc::new(AtomicBool::new(false)),
@@ -594,22 +591,21 @@ mod imp {
 
             let weak = self.obj().downgrade();
             let blink_interval = std::time::Duration::from_millis(750);
-            let source_id =
-                glib::timeout_add_local(blink_interval, move || {
-                    let Some(widget) = weak.upgrade() else {
-                        return glib::ControlFlow::Break;
-                    };
-                    let imp = widget.imp();
-                    if let Some(last) = imp.last_keypress_time.get() {
-                        if last.elapsed() < blink_interval {
-                            return glib::ControlFlow::Continue;
-                        }
+            let source_id = glib::timeout_add_local(blink_interval, move || {
+                let Some(widget) = weak.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                let imp = widget.imp();
+                if let Some(last) = imp.last_keypress_time.get() {
+                    if last.elapsed() < blink_interval {
+                        return glib::ControlFlow::Continue;
                     }
-                    imp.cursor_blink_visible
-                        .set(!imp.cursor_blink_visible.get());
-                    imp.queue_draw();
-                    glib::ControlFlow::Continue
-                });
+                }
+                imp.cursor_blink_visible
+                    .set(!imp.cursor_blink_visible.get());
+                imp.queue_draw();
+                glib::ControlFlow::Continue
+            });
             *self.cursor_blink_source.borrow_mut() = Some(source_id);
         }
 
@@ -621,52 +617,47 @@ mod imp {
             self.cursor_blink_visible.set(true);
         }
 
-        /// Start the fallback key repeat timer.
+        /// Start the fallback key repeat timer with the given bytes.
         ///
         /// GTK4's Wayland backend has a bug where a key release for key A
         /// cancels the repeat timer for key B if B was pressed before A's
-        /// release arrived. This fallback timer re-sends the stored bytes
+        /// release arrived. This fallback timer re-sends the given bytes
         /// if GTK's repeat doesn't fire.
-        fn start_key_repeat(&self) {
-            self.cancel_key_repeat();
+        fn start_key_repeat(&self, bytes: Vec<u8>) {
+            self.cancel_repeat_timer();
 
             let weak = self.obj().downgrade();
             let delay = std::time::Duration::from_millis(500);
+            let repeat_bytes = bytes;
             let source_id = glib::timeout_add_local_once(delay, move || {
                 let Some(widget) = weak.upgrade() else {
                     return;
                 };
                 let imp = widget.imp();
 
+                let bytes_for_tick = repeat_bytes;
                 let weak_inner = widget.downgrade();
                 let rate = std::time::Duration::from_millis(33);
-                let source_id =
-                    glib::timeout_add_local(rate, move || {
-                        let Some(widget) = weak_inner.upgrade() else {
-                            return glib::ControlFlow::Break;
-                        };
-                        let imp = widget.imp();
-                        let bytes = imp.repeat_bytes.borrow();
-                        if let Some(bytes) = bytes.as_ref() {
-                            if let Some(tx) = imp.pty_write_tx.borrow().as_ref() {
-                                let _ = tx.send(bytes.clone());
-                            }
-                        } else {
-                            return glib::ControlFlow::Break;
-                        }
-                        glib::ControlFlow::Continue
-                    });
+                let source_id = glib::timeout_add_local(rate, move || {
+                    let Some(widget) = weak_inner.upgrade() else {
+                        return glib::ControlFlow::Break;
+                    };
+                    let imp = widget.imp();
+                    if let Some(tx) = imp.pty_write_tx.borrow().as_ref() {
+                        let _ = tx.send(bytes_for_tick.clone());
+                    }
+                    glib::ControlFlow::Continue
+                });
                 *imp.repeat_source.borrow_mut() = Some(source_id);
             });
             *self.repeat_source.borrow_mut() = Some(source_id);
         }
 
-        /// Cancel the fallback key repeat timer.
-        fn cancel_key_repeat(&self) {
+        /// Cancel the GLib fallback repeat timer source, if running.
+        fn cancel_repeat_timer(&self) {
             if let Some(source_id) = self.repeat_source.borrow_mut().take() {
                 source_id.remove();
             }
-            self.repeat_keycode.set(None);
         }
 
         /// Return the word boundaries at `(row, col)` as `(start, end)` grid positions.
@@ -993,10 +984,12 @@ mod imp {
                     input.encode_key_press(keyval, keycode, state, raw_handle)
                 };
 
-                let is_gtk_repeat = imp.repeat_keycode.get() == Some(keycode);
+                let is_gtk_repeat = matches!(
+                    imp.key_repeat.borrow().on_gtk_repeat(keycode),
+                    tililix_core::RepeatAction::CancelTimer
+                );
                 if is_gtk_repeat {
-                    // GTK is sending repeat events — cancel our fallback timer.
-                    imp.cancel_key_repeat();
+                    imp.cancel_repeat_timer();
                 }
 
                 if let Some(ref bytes) = bytes {
@@ -1007,10 +1000,10 @@ mod imp {
                     }
 
                     if !is_gtk_repeat && !is_modifier {
-                        // First press of a new key — arm fallback repeat timer.
-                        *imp.repeat_bytes.borrow_mut() = Some(bytes.clone());
-                        imp.repeat_keycode.set(Some(keycode));
-                        imp.start_key_repeat();
+                        let action = imp.key_repeat.borrow_mut().arm(keycode, bytes.clone());
+                        if let tililix_core::RepeatAction::Arm { bytes: arm_bytes } = action {
+                            imp.start_key_repeat(arm_bytes);
+                        }
                     }
                 }
 
@@ -1029,8 +1022,9 @@ mod imp {
                 // A release for a DIFFERENT key must NOT cancel the repeat —
                 // GTK4 Wayland has a bug where a stale release cancels the
                 // repeat timer for a subsequently pressed key.
-                if imp.repeat_keycode.get() == Some(keycode) {
-                    imp.cancel_key_repeat();
+                let action = imp.key_repeat.borrow_mut().on_release(keycode);
+                if matches!(action, tililix_core::RepeatAction::CancelTimer) {
+                    imp.cancel_repeat_timer();
                 }
 
                 let raw_handle = {
