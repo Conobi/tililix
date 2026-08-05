@@ -1,5 +1,6 @@
 """Tililix subprocess and D-Bus action driver."""
 
+import itertools
 import os
 import signal
 import subprocess
@@ -11,6 +12,8 @@ from gi.repository import Gio, GLib
 
 from .actions import send_keys
 
+_instance_counter = itertools.count()
+
 
 class TililixApp:
     """Manages a Tililix subprocess for testing."""
@@ -19,7 +22,8 @@ class TililixApp:
         self.binary = binary or os.environ.get(
             "TILILIX_BIN", "target/release/tililix"
         )
-        self.app_id = f"dev.tililix.Tililix.Test{os.getpid()}"
+        instance_id = next(_instance_counter)
+        self.app_id = f"dev.tililix.Tililix.Test{os.getpid()}i{instance_id}"
         self.process = None
         self._action_group = None
         self.window_id = None
