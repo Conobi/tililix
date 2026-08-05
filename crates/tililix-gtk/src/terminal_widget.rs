@@ -1738,15 +1738,6 @@ impl TerminalWidget {
         self.imp().current_title.borrow().clone()
     }
 
-    /// Returns whether this terminal's shell has exited.
-    ///
-    /// The `shell-exited` signal fires once and is not replayed, so a pane
-    /// whose shell died while its session was mid-drag would otherwise be
-    /// carried into the destination as a dead terminal nothing will clean up.
-    pub(crate) fn has_exited(&self) -> bool {
-        self.imp().shell_exited.get()
-    }
-
     /// Attempts a performable action. Returns `true` if the action executed
     /// and the key should be consumed; `false` if the action cannot perform
     /// and the key should pass through to the terminal.

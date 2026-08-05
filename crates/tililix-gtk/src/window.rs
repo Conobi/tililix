@@ -808,34 +808,6 @@ impl Window {
         page
     }
 
-    /// Creates a session with no initial pane and appends it to the tab strip.
-    ///
-    /// For a pane about to be moved in: [`create_session`] would spawn a shell
-    /// that `SessionWidget::accept_pane_as_root` immediately destroys. The
-    /// caller is expected to install a pane and then call
-    /// [`Self::wire_active_session_title`], which reads the moved pane's title
-    /// onto the tab. This method skips that final step — selecting the page
-    /// already binds the title signal through the `selected-page` handler, and
-    /// a pane-less session has no title to read until a pane lands.
-    ///
-    /// [`create_session`]: Self::create_session
-    pub(crate) fn create_empty_session(&self) -> adw::TabPage {
-        let imp = self.imp();
-        let n = NEXT_SESSION_NUMBER.fetch_add(1, Ordering::Relaxed);
-
-        let session = crate::session::SessionWidget::new_empty();
-        session.set_session_number(n);
-
-        let page = imp.tab_view.append(&session);
-        page.set_title(&format!("Session {n}"));
-        self.bind_page_title(&page, &session);
-        imp.tab_view.set_selected_page(&page);
-
-        self.update_split_sensitivity();
-
-        page
-    }
-
     /// Keeps a tab page's title tracking its own session's focused OSC title, for
     /// the life of that session and regardless of which tab is selected.
     ///
