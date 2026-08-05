@@ -641,96 +641,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tililix-core"
-version = "0.1.0-dev"
-dependencies = [
- "tililix-vt",
- "proptest",
- "serde",
- "serde_json",
- "thiserror",
- "toml 0.8.23",
- "uuid",
-]
-
-[[package]]
-name = "tililix-graphics"
-version = "0.1.0-dev"
-dependencies = [
- "base64",
- "flate2",
- "image",
- "indexmap",
- "log",
-]
-
-[[package]]
-name = "tililix-gtk"
-version = "0.1.0-dev"
-dependencies = [
- "cairo-rs",
- "clap",
- "criterion",
- "dirs",
- "env_logger",
- "gdk4",
- "tililix-core",
- "tililix-pty",
- "tililix-session",
- "tililix-vt",
- "gio",
- "glib",
- "glib-build-tools",
- "gtk4",
- "libadwaita",
- "libc",
- "log",
- "notify",
- "pango",
- "pangocairo",
- "regex",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "toml 0.8.23",
- "uuid",
-]
-
-[[package]]
-name = "tililix-pty"
-version = "0.1.0-dev"
-dependencies = [
- "libc",
- "log",
- "thiserror",
- "tokio",
-]
-
-[[package]]
-name = "tililix-session"
-version = "0.1.0-dev"
-dependencies = [
- "dirs",
- "tililix-core",
- "log",
- "serde",
- "serde_json",
- "thiserror",
- "uuid",
-]
-
-[[package]]
-name = "tililix-vt"
-version = "0.1.0-dev"
-dependencies = [
- "criterion",
- "libc",
- "png 0.17.16",
- "thiserror",
-]
-
-[[package]]
 name = "gio"
 version = "0.20.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1841,6 +1751,96 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn",
+]
+
+[[package]]
+name = "tililix-core"
+version = "0.1.0-dev"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tililix-vt",
+ "toml 0.8.23",
+ "uuid",
+]
+
+[[package]]
+name = "tililix-graphics"
+version = "0.1.0-dev"
+dependencies = [
+ "base64",
+ "flate2",
+ "image",
+ "indexmap",
+ "log",
+]
+
+[[package]]
+name = "tililix-gtk"
+version = "0.1.0-dev"
+dependencies = [
+ "cairo-rs",
+ "clap",
+ "criterion",
+ "dirs",
+ "env_logger",
+ "gdk4",
+ "gio",
+ "glib",
+ "glib-build-tools",
+ "gtk4",
+ "libadwaita",
+ "libc",
+ "log",
+ "notify",
+ "pango",
+ "pangocairo",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tililix-core",
+ "tililix-pty",
+ "tililix-session",
+ "tililix-vt",
+ "tokio",
+ "toml 0.8.23",
+ "uuid",
+]
+
+[[package]]
+name = "tililix-pty"
+version = "0.1.0-dev"
+dependencies = [
+ "libc",
+ "log",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "tililix-session"
+version = "0.1.0-dev"
+dependencies = [
+ "dirs",
+ "log",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tililix-core",
+ "uuid",
+]
+
+[[package]]
+name = "tililix-vt"
+version = "0.1.0-dev"
+dependencies = [
+ "criterion",
+ "libc",
+ "png 0.17.16",
+ "thiserror",
 ]
 
 [[package]]

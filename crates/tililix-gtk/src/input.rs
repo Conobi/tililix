@@ -262,10 +262,7 @@ impl GhosttyInput {
         let mods = gdk_mods_to_ghostty(modifier, 0);
 
         unsafe {
-            ffi::ghostty_mouse_event_set_action(
-                self.mouse_event,
-                ffi::GHOSTTY_MOUSE_ACTION_MOTION,
-            );
+            ffi::ghostty_mouse_event_set_action(self.mouse_event, ffi::GHOSTTY_MOUSE_ACTION_MOTION);
             ffi::ghostty_mouse_event_set_mods(self.mouse_event, mods);
             ffi::ghostty_mouse_event_set_position(
                 self.mouse_event,

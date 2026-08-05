@@ -62,8 +62,7 @@ mod imp {
             // Make bundled symbolic icons discoverable by name. GTK looks
             // for `<path>/scalable/actions/<name>.svg`, and recolors any
             // `-symbolic` icon to the current foreground color.
-            gtk4::IconTheme::for_display(&display)
-                .add_resource_path("/dev/tililix/Tililix/icons");
+            gtk4::IconTheme::for_display(&display).add_resource_path("/dev/tililix/Tililix/icons");
 
             // Set color scheme based on the terminal background's luminance.
             let (bg_r, bg_g, bg_b) = crate::renderer::default_background();
@@ -298,8 +297,8 @@ impl Application {
     /// can be overridden via the `TILILIX_APP_ID` environment variable
     /// for test isolation. Uses default (single-instance) flags.
     pub fn new() -> Self {
-        let app_id = std::env::var("TILILIX_APP_ID")
-            .unwrap_or_else(|_| "dev.tililix.Tililix".to_string());
+        let app_id =
+            std::env::var("TILILIX_APP_ID").unwrap_or_else(|_| "dev.tililix.Tililix".to_string());
         Object::builder()
             .property("application-id", &app_id)
             .property("flags", gio::ApplicationFlags::FLAGS_NONE)

@@ -5,8 +5,8 @@
 //! and `merge_summaries` are pure and unit-tested; `apply` is effectful.
 
 use crate::application::Application;
-use tililix_core::{ChangeSummary, PaneId, SessionId, WindowId};
 use gtk4::prelude::*;
+use tililix_core::{ChangeSummary, PaneId, SessionId, WindowId};
 
 /// One ordered view action derived from a `ChangeSummary`.
 #[derive(Debug, Clone, PartialEq, Eq)]

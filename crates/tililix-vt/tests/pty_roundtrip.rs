@@ -7,9 +7,9 @@
 //! These tests catch end-to-end encoding errors — wrong key codes, missing
 //! text, broken modifier handling — by testing against an actual shell.
 
-use tililix_vt::ffi;
 use std::os::unix::io::{FromRawFd, OwnedFd};
 use std::time::Duration;
+use tililix_vt::ffi;
 
 struct PtyPair {
     master: OwnedFd,
