@@ -21,7 +21,6 @@ pub enum RepeatAction {
 /// No GLib dependency — the caller maps `RepeatAction` to actual timer ops.
 pub struct KeyRepeatState {
     active_keycode: Option<u32>,
-    active_bytes: Option<Vec<u8>>,
 }
 
 impl KeyRepeatState {
@@ -29,7 +28,6 @@ impl KeyRepeatState {
     pub fn new() -> Self {
         Self {
             active_keycode: None,
-            active_bytes: None,
         }
     }
 
@@ -40,7 +38,6 @@ impl KeyRepeatState {
     pub fn arm(&mut self, keycode: u32, bytes: Vec<u8>) -> RepeatAction {
         self.clear();
         self.active_keycode = Some(keycode);
-        self.active_bytes = Some(bytes.clone());
         RepeatAction::Arm { bytes }
     }
 
@@ -79,7 +76,6 @@ impl KeyRepeatState {
     /// Clear all repeat state.
     fn clear(&mut self) {
         self.active_keycode = None;
-        self.active_bytes = None;
     }
 }
 
