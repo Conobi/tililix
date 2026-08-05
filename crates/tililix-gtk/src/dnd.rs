@@ -454,8 +454,8 @@ pub(crate) fn setup_pane_drop_target(tab_bar: &adw::TabBar) {
                     log::info!("tab bar drop: pane {source_id} routed through the workspace");
                 }
                 // A refusal means there is nothing to move; accept the drop as a
-                // no-op rather than fall through to the legacy surgery, matching
-                // the "rebuild its own session in place, ignoring" behaviour above.
+                // no-op, matching the "rebuild its own session in place, ignoring"
+                // behaviour above.
                 Err(e) => log::info!("tab bar drop: workspace refused the drop ({e}); no-op"),
             }
             drop.finish(gdk4::DragAction::MOVE);
@@ -463,8 +463,7 @@ pub(crate) fn setup_pane_drop_target(tab_bar: &adw::TabBar) {
         }
 
         log::error!("tab bar drop: pane {source_id} not registered with workspace; drop refused");
-        drop.finish(gdk4::DragAction::MOVE);
-        true
+        false
     });
 
     tab_bar.add_controller(drop_target);
@@ -587,12 +586,9 @@ pub(crate) fn create_session_drop_surface(
             return false;
         }
 
-        // Route the graft through the `Workspace` model when BOTH sessions carry
-        // a registered id. A not-yet-migrated / unregistered session can still
-        // exist (legacy creation paths do not register a `SessionId`), so if
-        // either id is missing — or the model op refuses (e.g. a raced
-        // `UnknownPane`) — fall back to the ad-hoc surgery rather than crash or
-        // force the model path.
+        // Route the graft through the `Workspace` model. Both sessions must
+        // carry a registered id; if either is missing or the model op refuses
+        // (e.g. a raced `UnknownPane`), the drop is declined.
         let grafted = match (
             source_session.session_id(),
             target_session.session_id(),
