@@ -675,15 +675,12 @@ impl SessionWidget {
 
     /// Closes the pane with the given ID.
     ///
-    /// Routes a **registered** session through the [`tililix_core::Workspace`]:
-    /// `close_pane` collapses the split (a non-last pane) or removes the whole
-    /// session (its last pane), and the returned `ChangeSummary` is applied by
-    /// the reconciler — its orphan sweep reaps the closed pane's shell, and a
-    /// last-pane removal tears the tab (and window) down. An **unregistered**
-    /// session (built by a not-yet-migrated legacy path) has no workspace id, so
-    /// it falls back to the pre-migration widget surgery in
-    /// [`close_pane_legacy`](Self::close_pane_legacy). The `workspace` borrow is
-    /// dropped before `apply` re-enters GTK.
+    /// Routes through the [`tililix_core::Workspace`]: `close_pane` collapses
+    /// the split (a non-last pane) or removes the whole session (its last pane),
+    /// and the returned `ChangeSummary` is applied by the reconciler — its orphan
+    /// sweep reaps the closed pane's shell, and a last-pane removal tears the tab
+    /// (and window) down. Logs an error and no-ops if the session has no model
+    /// id. The `workspace` borrow is dropped before `apply` re-enters GTK.
     pub fn close_pane(&self, pane_id: PaneId) {
         if let Some(sid) = self.session_id() {
             if let Some(app) = gio::Application::default()
@@ -697,7 +694,7 @@ impl SessionWidget {
                 return;
             }
         }
-        self.close_pane_legacy(pane_id);
+        log::error!("close_pane: session has no model id, ignoring close for {pane_id}");
     }
 
     /// The pre-migration widget surgery for a pane close, kept as a fallback for
@@ -1318,9 +1315,9 @@ impl SessionWidget {
                                 let end = src_window.tab_view().n_pages() as usize;
                                 // Both composed ops are pure `Workspace` mutations
                                 // with no GTK re-entrancy between them, so one
-                                // borrow spans the pair and is dropped (with the
-                                // block) before `apply` re-enters GTK.
-                                let merged = {
+                                // borrow spans the pair; it is explicitly dropped
+                                // before `apply` re-enters GTK.
+                                {
                                     let ws = app.workspace();
                                     let mut ws = ws.borrow_mut();
                                     match ws.tear_off_pane_to_new_session(
@@ -1342,66 +1339,28 @@ impl SessionWidget {
                                                 .expect(
                                                 "a freshly torn-off single-tab session always tears off into its own window cleanly",
                                             );
-                                            Some(crate::reconcile::merge_summaries(&[s1, s2]))
+                                            let merged =
+                                                crate::reconcile::merge_summaries(&[s1, s2]);
+                                            drop(ws);
+                                            crate::reconcile::apply(&app, &merged);
+                                            return;
                                         }
                                         Err(e) => {
-                                            log::warn!(
-                                                "detach-to-new-window: tear-off refused ({e}); \
-                                                 falling back to the legacy surgery"
+                                            log::error!(
+                                                "detach-to-new-window: tear-off refused ({e}), \
+                                                 leaving pane {pane_id} where it is"
                                             );
-                                            None
+                                            return;
                                         }
                                     }
-                                };
-                                if let Some(merged) = merged {
-                                    crate::reconcile::apply(&app, &merged);
-                                    return;
                                 }
-                                // The tear-off refused with no mutation; drop to
-                                // the legacy path below.
                             }
                         }
 
-                        // Legacy fallback (unregistered session or window with no
-                        // id).
-                        let Some(terminal) = session.detach_pane(pane_id) else {
-                            return;
-                        };
-                        // Build the destination pane-less: `Window::new` would
-                        // spawn a shell and a PTY that `accept_pane_as_root`
-                        // destroys again microseconds later. `new_empty` skips
-                        // the initial session altogether, so the tab page has to
-                        // be created explicitly.
-                        let new_window = crate::window::Window::new_empty(&app);
-                        let page = new_window.create_empty_session();
-                        let child = page.child();
-                        let Some(target_session) = child.downcast_ref::<SessionWidget>() else {
-                            // Unreachable while `create_empty_session` appends a
-                            // session widget, but the terminal in hand is a live
-                            // shell: put it back rather than drop it, discard the
-                            // half-built window, and never show it.
-                            log::error!(
-                                "detach-to-new-window: new page holds no session widget, \
-                                 returning pane {pane_id} to its source"
-                            );
-                            session.reclaim_pane(pane_id, terminal);
-                            new_window.close();
-                            return;
-                        };
-                        target_session.accept_pane_as_root(pane_id, terminal);
-                        // `create_empty_session` leaves the tab title unbound —
-                        // there was no pane to read one from. Bind it now that
-                        // the moved pane is in place, and only then show the
-                        // window, so an empty one is never on screen.
-                        new_window.wire_active_session_title();
-                        new_window.present();
-
-                        if let Some(src_window) = session
-                            .ancestor(crate::window::Window::static_type())
-                            .and_then(|w| w.downcast::<crate::window::Window>().ok())
-                        {
-                            cleanup_after_detach(&session, &src_window);
-                        }
+                        log::error!(
+                            "detach-to-new-window: registered path unavailable, \
+                             leaving pane {pane_id} where it is"
+                        );
                     });
                     true
                 }
@@ -2673,16 +2632,14 @@ impl SessionWidget {
 
     /// Repositions a pane already in this session next to `target`.
     ///
-    /// Routes a **registered** session through
-    /// [`tililix_core::Workspace::move_pane_within`] and applies the returned
-    /// summary (the reconcile rebuilds the tree, reusing the live terminals);
-    /// an **unregistered** session (no [`tililix_core::SessionId`]) falls back
-    /// to the legacy [`move_pane_gtk`](Self::move_pane_gtk) widget surgery. A
-    /// model refusal (`source == target`, an unknown id, or a single-pane
-    /// session — none reachable from the drop guard, which rejects a self-drop
-    /// and only enters here when both panes live in this multi-leaf session) is
-    /// a genuine no-op that the legacy path would likewise reject, so it is only
-    /// logged. The `workspace` borrow is dropped before `apply` re-enters GTK.
+    /// Routes through [`tililix_core::Workspace::move_pane_within`] and applies
+    /// the returned summary (the reconcile rebuilds the tree, reusing the live
+    /// terminals). A model refusal (`source == target`, an unknown id, or a
+    /// single-pane session — none reachable from the drop guard, which rejects a
+    /// self-drop and only enters here when both panes live in this multi-leaf
+    /// session) is a genuine no-op and is only logged. Logs an error and no-ops
+    /// if the session has no model id. The `workspace` borrow is dropped before
+    /// `apply` re-enters GTK.
     pub(crate) fn move_pane_here(
         &self,
         source_id: PaneId,
@@ -2705,13 +2662,13 @@ impl SessionWidget {
                 return;
             }
         }
-        self.move_pane_gtk(source_id, target_id, quadrant);
+        log::error!("move_pane_here: session has no model id, ignoring pane move");
     }
 
     /// Moves a pane out of another session next to `target` in this session.
     ///
-    /// The pane→pane gesture has no single cross-session spec op, so a
-    /// **registered** move is COMPOSED from two conserving ops applied once:
+    /// The pane-to-pane gesture has no single cross-session spec op, so the move
+    /// is composed from two conserving ops applied once:
     /// [`tear_off_pane_to_new_session`] lifts the dragged pane into a transient
     /// single-pane session in this window — parked at the destination tab's
     /// current index so its later removal reassigns the active tab back to the
@@ -2725,10 +2682,8 @@ impl SessionWidget {
     /// [`find_terminal`] and reparented into the target (never respawned): both
     /// ops conserve the pane id, so the orphan sweep keeps its shell.
     ///
-    /// Falls back to the legacy detach/accept surgery
-    /// ([`graft_pane_from_legacy`](Self::graft_pane_from_legacy)) when either
-    /// session is unregistered, this window has no id, or the tear-off refuses.
-    /// The `workspace` borrow is dropped before `apply` re-enters GTK.
+    /// Logs an error and no-ops if either session is unregistered or the window
+    /// has no id. The `workspace` borrow is dropped before `apply` re-enters GTK.
     ///
     /// [`tear_off_pane_to_new_session`]: tililix_core::Workspace::tear_off_pane_to_new_session
     /// [`graft_session_into_pane`]: tililix_core::Workspace::graft_session_into_pane
@@ -2754,9 +2709,9 @@ impl SessionWidget {
                 // property getter, kept out of the borrow for hygiene).
                 let end = dst_window.tab_view().n_pages() as usize;
                 // Both composed ops are pure `Workspace` mutations with no GTK
-                // re-entrancy between them, so one borrow spans the pair and is
-                // dropped (with the block) before `apply`.
-                let merged = {
+                // re-entrancy between them, so one borrow spans the pair; it
+                // is explicitly dropped before `apply` re-enters GTK.
+                {
                     let ws = app.workspace();
                     let mut ws = ws.borrow_mut();
                     // Park the transient at the destination tab's CURRENT index,
@@ -2783,36 +2738,35 @@ impl SessionWidget {
                             // rather than panic mid-mutation: apply just the
                             // tear-off summary, leaving the pane as its own visible
                             // session.
-                            match ws.graft_session_into_pane(new_sid, dst_sid, target_id, quadrant)
+                            let summary = match ws
+                                .graft_session_into_pane(new_sid, dst_sid, target_id, quadrant)
                             {
-                                Ok(s2) => Some(crate::reconcile::merge_summaries(&[s1, s2])),
+                                Ok(s2) => crate::reconcile::merge_summaries(&[s1, s2]),
                                 Err(e) => {
                                     log::warn!(
                                         "graft_pane_from: graft after tear-off refused ({e}); \
                                          leaving the torn-off pane as its own session"
                                     );
-                                    Some(s1)
+                                    s1
                                 }
-                            }
+                            };
+                            drop(ws);
+                            crate::reconcile::apply(&app, &summary);
+                            return;
                         }
                         Err(e) => {
-                            log::warn!(
-                                "graft_pane_from: tear-off refused ({e}); \
-                                 falling back to the legacy surgery"
+                            log::error!(
+                                "graft_pane_from: tear-off refused ({e}), \
+                                 ignoring cross-session graft"
                             );
-                            None
+                            return;
                         }
                     }
-                };
-                if let Some(merged) = merged {
-                    crate::reconcile::apply(&app, &merged);
-                    return;
                 }
-                // The tear-off refused with no mutation; drop to the legacy path.
             }
         }
 
-        self.graft_pane_from_legacy(src_session, src_window, source_id, target_id, quadrant);
+        log::error!("graft_pane_from: session or window has no model id, ignoring graft");
     }
 
     /// The pre-model cross-session pane graft, kept as a migration fallback.
