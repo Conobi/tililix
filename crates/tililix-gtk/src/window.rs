@@ -21,13 +21,13 @@ mod imp {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
-    use tililix_core::WindowId;
     use glib::subclass::prelude::*;
     use gtk4::prelude::*;
     use gtk4::subclass::prelude::*;
     use libadwaita as adw;
     use libadwaita::prelude::*;
     use libadwaita::subclass::prelude::*;
+    use tililix_core::WindowId;
 
     /// Inner implementation for [`super::Window`].
     pub struct Window {
@@ -465,9 +465,13 @@ mod imp {
                                     }
                                 }
                             }
-                            // Unregistered legacy session (no model id): present
-                            // as-is, the pre-migration behaviour.
-                            _ => window.present(),
+                            _ => {
+                                log::error!(
+                                    "tab tear-off: session has no model id, \
+                                     presenting the window as-is"
+                                );
+                                window.present();
+                            }
                         }
                         return;
                     }
