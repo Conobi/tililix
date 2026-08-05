@@ -745,23 +745,16 @@ impl Window {
 
     /// Creates a new session, routing through the workspace model when possible.
     ///
-    /// For a window registered in the [`tililix_core::Workspace`], this runs
-    /// `new_session_in_window` and applies the returned summary: the reconcile
-    /// appends the tab, builds its single-pane layout (a fresh shell), and
-    /// selects it. Returns the new [`adw::TabPage`], resolved from the
-    /// now-selected page.
+    /// Creates a new session tab via the [`tililix_core::Workspace`] model.
     ///
-    /// A window with no id has not been registered: the legacy
-    /// detach-a-pane-into-a-new-window gesture builds windows via
-    /// [`new_empty`](Self::new_empty) without a workspace id. Rather than abort
-    /// on that unregistered window, fall back to
-    /// [`create_session_legacy`](Self::create_session_legacy), the
-    /// pre-migration path that builds the tab directly. This guard is removed
-    /// once that detach gesture registers its window.
+    /// Runs `new_session_in_window` and applies the returned summary: the
+    /// reconcile appends the tab, builds its single-pane layout (a fresh
+    /// shell), and selects it. Returns the new [`adw::TabPage`], resolved
+    /// from the now-selected page.
     pub fn create_session(&self) -> adw::TabPage {
-        let Some(wid) = self.window_id() else {
-            return self.create_session_legacy();
-        };
+        let wid = self
+            .window_id()
+            .expect("every window is registered with the Workspace");
         let app = self
             .application()
             .and_then(|a| a.downcast::<crate::application::Application>().ok())
@@ -778,38 +771,6 @@ impl Window {
             .tab_view
             .selected_page()
             .expect("the reconcile selects the newly created session's page")
-    }
-
-    /// Builds a session tab directly, bypassing the workspace model.
-    ///
-    /// The pre-migration path: spawn a [`SessionWidget`] with a fresh shell,
-    /// append it to the tab strip, and select it, without recording the session
-    /// in any [`tililix_core::Workspace`]. [`create_session`] falls back to
-    /// this for a window that carries no id, which the legacy
-    /// detach-a-pane-into-a-new-window gesture builds. Delete once that gesture
-    /// registers its window.
-    ///
-    /// No `Workspace`/registry/model borrow is taken here, so nothing is held
-    /// across the GTK calls this makes.
-    ///
-    /// [`SessionWidget`]: crate::session::SessionWidget
-    /// [`create_session`]: Self::create_session
-    fn create_session_legacy(&self) -> adw::TabPage {
-        let imp = self.imp();
-        let n = NEXT_SESSION_NUMBER.fetch_add(1, Ordering::Relaxed);
-
-        let session = crate::session::SessionWidget::new();
-        session.set_session_number(n);
-
-        let page = imp.tab_view.append(&session);
-        page.set_title(&format!("Session {n}"));
-        self.bind_page_title(&page, &session);
-        imp.tab_view.set_selected_page(&page);
-
-        self.wire_active_session_title();
-        self.update_split_sensitivity();
-
-        page
     }
 
     /// Keeps a tab page's title tracking its own session's focused OSC title, for

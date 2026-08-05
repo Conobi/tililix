@@ -1616,7 +1616,7 @@ mod tests {
         assert_eq!(src.pane_count(), 1);
         assert!(!src.leaves().contains(&b));
 
-        // Create new session with b as root (simulates accept_pane_as_root).
+        // Create new session with b as root.
         let dst = PanedModel::with_root(b);
         assert_eq!(dst.pane_count(), 1);
         assert_eq!(dst.focused(), b);
