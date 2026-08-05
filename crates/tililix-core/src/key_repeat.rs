@@ -88,3 +88,91 @@ impl Default for KeyRepeatState {
         Self::new()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY_A: u32 = 38;
+    const KEY_B: u32 = 56;
+
+    #[test]
+    fn fresh_arm_returns_arm() {
+        let mut state = KeyRepeatState::new();
+        let action = state.arm(KEY_A, vec![b'a']);
+        assert_eq!(action, RepeatAction::Arm { bytes: vec![b'a'] });
+        assert_eq!(state.active_keycode(), Some(KEY_A));
+    }
+
+    #[test]
+    fn armed_release_same_key_cancels() {
+        let mut state = KeyRepeatState::new();
+        state.arm(KEY_A, vec![b'a']);
+        let action = state.on_release(KEY_A);
+        assert_eq!(action, RepeatAction::CancelTimer);
+        assert_eq!(state.active_keycode(), None);
+    }
+
+    #[test]
+    fn armed_release_different_key_is_noop() {
+        let mut state = KeyRepeatState::new();
+        state.arm(KEY_A, vec![b'a']);
+        let action = state.on_release(KEY_B);
+        assert_eq!(action, RepeatAction::NoOp);
+        assert_eq!(state.active_keycode(), Some(KEY_A));
+    }
+
+    #[test]
+    fn armed_gtk_repeat_same_key_cancels_timer_keeps_keycode() {
+        let mut state = KeyRepeatState::new();
+        state.arm(KEY_A, vec![b'a']);
+        let action = state.on_gtk_repeat(KEY_A);
+        assert_eq!(action, RepeatAction::CancelTimer);
+        assert_eq!(state.active_keycode(), Some(KEY_A));
+    }
+
+    #[test]
+    fn consecutive_gtk_repeats_both_recognized() {
+        let mut state = KeyRepeatState::new();
+        state.arm(KEY_A, vec![b'a']);
+        let first = state.on_gtk_repeat(KEY_A);
+        let second = state.on_gtk_repeat(KEY_A);
+        assert_eq!(first, RepeatAction::CancelTimer);
+        assert_eq!(second, RepeatAction::CancelTimer);
+        assert_eq!(state.active_keycode(), Some(KEY_A));
+    }
+
+    #[test]
+    fn arm_new_key_cancels_previous() {
+        let mut state = KeyRepeatState::new();
+        state.arm(KEY_A, vec![b'a']);
+        let action = state.arm(KEY_B, vec![b'b']);
+        assert_eq!(action, RepeatAction::Arm { bytes: vec![b'b'] });
+        assert_eq!(state.active_keycode(), Some(KEY_B));
+    }
+
+    #[test]
+    fn armed_gtk_repeat_different_key_is_noop() {
+        let mut state = KeyRepeatState::new();
+        state.arm(KEY_A, vec![b'a']);
+        let action = state.on_gtk_repeat(KEY_B);
+        assert_eq!(action, RepeatAction::NoOp);
+        assert_eq!(state.active_keycode(), Some(KEY_A));
+    }
+
+    #[test]
+    fn fresh_release_is_noop() {
+        let mut state = KeyRepeatState::new();
+        let action = state.on_release(KEY_A);
+        assert_eq!(action, RepeatAction::NoOp);
+        assert_eq!(state.active_keycode(), None);
+    }
+
+    #[test]
+    fn fresh_gtk_repeat_is_noop() {
+        let state = KeyRepeatState::new();
+        let action = state.on_gtk_repeat(KEY_A);
+        assert_eq!(action, RepeatAction::NoOp);
+        assert_eq!(state.active_keycode(), None);
+    }
+}
