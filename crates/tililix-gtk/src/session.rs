@@ -1149,7 +1149,7 @@ impl SessionWidget {
             if session.has_pane(source_id) {
                 log::info!("same-session drop: {source_id} → {pane_id} ({quadrant:?})");
                 session.move_pane_here(source_id, pane_id, quadrant);
-            } else if let Some((_src_window, src_session)) = find_pane_source(source_id) {
+            } else if let Some((_, src_session)) = find_pane_source(source_id) {
                 log::info!("cross-session drop: {source_id} → {pane_id} ({quadrant:?})");
                 session.graft_pane_from(&src_session, source_id, pane_id, quadrant);
             } else {

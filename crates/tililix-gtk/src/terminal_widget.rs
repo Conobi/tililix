@@ -119,9 +119,6 @@ mod imp {
         click_count: Cell<i32>,
         /// Whether the terminal widget currently has keyboard focus.
         has_focus: Cell<bool>,
-        /// Set once the PTY reader reaches EOF, so a pane with a dead shell
-        /// can be excluded from a cross-session transfer.
-        pub(super) shell_exited: Cell<bool>,
         /// The most recent OSC title, if any.
         pub(super) current_title: RefCell<String>,
         /// Last known mouse position in pixel coordinates.
@@ -175,7 +172,6 @@ mod imp {
                 last_keypress_time: Cell::new(None),
                 click_count: Cell::new(0i32),
                 has_focus: Cell::new(false),
-                shell_exited: Cell::new(false),
                 current_title: RefCell::new(String::new()),
                 last_mouse_pos: Cell::new((0.0, 0.0)),
                 selection_anchor: RefCell::new(None),
@@ -411,7 +407,6 @@ mod imp {
                     let Some(widget) = weak.upgrade() else {
                         return;
                     };
-                    widget.imp().shell_exited.set(true);
                     log::info!("shell exited, emitting shell-exited signal");
                     widget.emit_by_name::<()>("shell-exited", &[]);
                 });
@@ -791,12 +786,7 @@ mod imp {
         /// Encode and send a mouse motion event to the PTY.
         ///
         /// Returns `true` if bytes were produced and sent.
-        fn forward_mouse_motion(
-            &self,
-            x: f64,
-            y: f64,
-            modifier: gdk4::ModifierType,
-        ) -> bool {
+        fn forward_mouse_motion(&self, x: f64, y: f64, modifier: gdk4::ModifierType) -> bool {
             let (is_tracking, raw_handle) = {
                 let terminal_ref = self.terminal.borrow();
                 match terminal_ref.as_ref() {
@@ -817,13 +807,7 @@ mod imp {
                 let Some(input) = input_ref.as_mut() else {
                     return false;
                 };
-                input.encode_mouse_motion(
-                    (x, y),
-                    modifier,
-                    raw_handle,
-                    screen_size,
-                    cell_size,
-                )
+                input.encode_mouse_motion((x, y), modifier, raw_handle, screen_size, cell_size)
             };
 
             if let Some(bytes) = bytes {
