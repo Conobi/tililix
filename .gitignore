@@ -19,6 +19,9 @@ docs/project-context.md
 specs/
 plans/
 
+# Python
+__pycache__/
+
 # OS
 .DS_Store
 Thumbs.db
