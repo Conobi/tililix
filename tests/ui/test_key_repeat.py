@@ -1,10 +1,22 @@
-"""Key repeat regression tests — run with a dedicated app instance."""
+"""Key repeat regression tests — run with a dedicated app instance.
+
+This module overrides the session-scoped reset_state fixture from conftest
+to avoid spawning a second Tililix instance. Under Xvfb without a window
+manager, xdotool key --window does not deliver events to GTK4's key
+controllers, so we rely on the single-window focus fallback instead.
+"""
 
 import time
 
 import pytest
 
 from helpers.app import TililixApp
+
+
+@pytest.fixture(autouse=True)
+def reset_state():
+    """No-op override — key repeat tests use their own app instance."""
+    yield
 
 
 @pytest.fixture
@@ -14,6 +26,10 @@ def repeat_app(tmp_path):
     app = TililixApp()
     app.extra_env = {"TILILIX_PTY_LOG": str(log_file)}
     app.start()
+    # Clear window_id so send_keys uses the global fallback (no --window).
+    # GTK4 under Xvfb ignores synthetic key events sent via --window;
+    # the global path works because this is the only window on the display.
+    app.window_id = None
     # Wait for the shell prompt to settle before testing.
     time.sleep(1.0)
     yield app, log_file
