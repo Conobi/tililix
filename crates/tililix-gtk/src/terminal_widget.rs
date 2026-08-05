@@ -135,6 +135,9 @@ mod imp {
         key_repeat: RefCell<tililix_core::KeyRepeatState>,
         /// Source ID for the fallback key repeat timer.
         repeat_source: RefCell<Option<glib::SourceId>>,
+        /// Debug-only: file handle for logging PTY writes when TILILIX_PTY_LOG is set.
+        #[cfg(debug_assertions)]
+        pty_log: RefCell<Option<std::sync::Arc<std::sync::Mutex<std::fs::File>>>>,
         /// Shared buffer for coalescing PTY reads before feeding the terminal.
         ///
         /// The tokio PTY reader appends data here; a single idle callback
@@ -171,6 +174,8 @@ mod imp {
                 selection_anchor: RefCell::new(None),
                 key_repeat: RefCell::new(tililix_core::KeyRepeatState::new()),
                 repeat_source: RefCell::new(None),
+                #[cfg(debug_assertions)]
+                pty_log: RefCell::new(None),
                 pty_buffer: Arc::new(Mutex::new(Vec::new())),
                 pty_callback_pending: Arc::new(AtomicBool::new(false)),
             }
@@ -204,6 +209,27 @@ mod imp {
 
         fn constructed(&self) {
             self.parent_constructed();
+
+            #[cfg(debug_assertions)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                if let Ok(path) = std::env::var("TILILIX_PTY_LOG") {
+                    match std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .mode(0o600)
+                        .open(&path)
+                    {
+                        Ok(file) => {
+                            *self.pty_log.borrow_mut() =
+                                Some(std::sync::Arc::new(std::sync::Mutex::new(file)));
+                        }
+                        Err(e) => {
+                            log::warn!("TILILIX_PTY_LOG: failed to open {path}: {e}");
+                        }
+                    }
+                }
+            }
 
             let widget = self.obj();
 
@@ -643,9 +669,7 @@ mod imp {
                         return glib::ControlFlow::Break;
                     };
                     let imp = widget.imp();
-                    if let Some(tx) = imp.pty_write_tx.borrow().as_ref() {
-                        let _ = tx.send(bytes_for_tick.clone());
-                    }
+                    imp.send_pty_bytes(bytes_for_tick.clone());
                     glib::ControlFlow::Continue
                 });
                 *imp.repeat_source.borrow_mut() = Some(source_id);
@@ -657,6 +681,29 @@ mod imp {
         fn cancel_repeat_timer(&self) {
             if let Some(source_id) = self.repeat_source.borrow_mut().take() {
                 source_id.remove();
+            }
+        }
+
+        /// Send bytes to the PTY write channel.
+        ///
+        /// All PTY write sites (key press, key release, paste, fallback
+        /// repeat) route through this method. In debug builds, optionally
+        /// logs bytes to the file specified by `TILILIX_PTY_LOG`.
+        fn send_pty_bytes(&self, bytes: Vec<u8>) {
+            #[cfg(debug_assertions)]
+            {
+                if let Some(log_file) = self.pty_log.borrow().as_ref() {
+                    use std::io::Write;
+                    if let Ok(mut f) = log_file.lock() {
+                        let _ = f.write_all(&bytes);
+                        let _ = f.flush();
+                    }
+                }
+            }
+            if let Some(tx) = self.pty_write_tx.borrow().as_ref() {
+                if let Err(e) = tx.send(bytes) {
+                    log::warn!("failed to send bytes to PTY: {e}");
+                }
             }
         }
 
@@ -893,12 +940,7 @@ mod imp {
                 paste_bytes.extend_from_slice(text.as_bytes());
                 paste_bytes.extend_from_slice(b"\x1b[201~");
 
-                let tx_ref = imp.pty_write_tx.borrow();
-                if let Some(tx) = tx_ref.as_ref() {
-                    if let Err(e) = tx.send(paste_bytes) {
-                        log::warn!("failed to send paste data to PTY: {e}");
-                    }
-                }
+                imp.send_pty_bytes(paste_bytes);
             });
         }
 
@@ -993,11 +1035,7 @@ mod imp {
                 }
 
                 if let Some(ref bytes) = bytes {
-                    if let Some(tx) = imp.pty_write_tx.borrow().as_ref() {
-                        if let Err(e) = tx.send(bytes.clone()) {
-                            log::warn!("failed to send key bytes to PTY: {e}");
-                        }
-                    }
+                    imp.send_pty_bytes(bytes.clone());
 
                     if !is_gtk_repeat && !is_modifier {
                         let action = imp.key_repeat.borrow_mut().arm(keycode, bytes.clone());
@@ -1044,11 +1082,7 @@ mod imp {
                 };
 
                 if let Some(bytes) = bytes {
-                    if let Some(tx) = imp.pty_write_tx.borrow().as_ref() {
-                        if let Err(e) = tx.send(bytes) {
-                            log::warn!("failed to send key release bytes to PTY: {e}");
-                        }
-                    }
+                    imp.send_pty_bytes(bytes);
                 }
             });
 
