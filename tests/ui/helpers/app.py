@@ -23,12 +23,14 @@ class TililixApp:
         self.process = None
         self._action_group = None
         self.window_id = None
+        self.extra_env = {}
 
     def start(self, timeout=10.0):
         """Launch Tililix and wait for its D-Bus name to appear."""
         env = os.environ.copy()
         env["TILILIX_APP_ID"] = self.app_id
         env["GDK_BACKEND"] = "x11"
+        env.update(self.extra_env)
 
         self.process = subprocess.Popen(
             [self.binary],
