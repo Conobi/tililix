@@ -837,6 +837,15 @@ impl SessionWidget {
             terminal.sync_scroll_adjustment();
         });
 
+        let weak_terminal = terminal.downgrade();
+        drag_gesture.connect_cancel(move |_gesture, _sequence| {
+            let Some(terminal) = weak_terminal.upgrade() else {
+                return;
+            };
+            terminal.set_user_dragging(false);
+            terminal.sync_scroll_adjustment();
+        });
+
         scrollbar.add_controller(drag_gesture);
 
         // -- Connect title-changed signal to update header label --
