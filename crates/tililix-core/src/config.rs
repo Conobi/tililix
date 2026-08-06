@@ -5,8 +5,6 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use serde::Deserialize;
-
 /// Parsed RGB color from a hex string like `"#cdd6f4"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HexColor {
@@ -366,97 +364,114 @@ pub enum ConfigWarning {
 }
 
 // ---------------------------------------------------------------------------
-// Raw serde shadow structs (private)
+// Per-field extraction helpers (private)
 // ---------------------------------------------------------------------------
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct RawFontConfig {
-    family: Option<String>,
-    size: Option<f64>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct RawColorConfig {
-    foreground: Option<String>,
-    background: Option<String>,
-    background_opacity: Option<f64>,
-    cursor: Option<String>,
-    palette: Option<RawPalette>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct RawPalette {
-    black: Option<String>,
-    red: Option<String>,
-    green: Option<String>,
-    yellow: Option<String>,
-    blue: Option<String>,
-    magenta: Option<String>,
-    cyan: Option<String>,
-    white: Option<String>,
-    bright_black: Option<String>,
-    bright_red: Option<String>,
-    bright_green: Option<String>,
-    bright_yellow: Option<String>,
-    bright_blue: Option<String>,
-    bright_magenta: Option<String>,
-    bright_cyan: Option<String>,
-    bright_white: Option<String>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct RawTerminalConfig {
-    scrollback_lines: Option<usize>,
-    cursor_style: Option<String>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct RawShellConfig {
-    command: Option<String>,
-    working_directory: Option<String>,
-}
-
-// ---------------------------------------------------------------------------
-// Config::from_toml
-// ---------------------------------------------------------------------------
-
-/// Deserialize a TOML section into a typed struct, falling back to default on errors.
-///
-/// If the section is absent from the table, returns `T::default()`.
-/// If the section exists but fails deserialization (e.g. wrong types),
-/// emits a warning and returns `T::default()`.
-fn extract_section<T: serde::de::DeserializeOwned + Default>(
-    table: &toml::Table,
-    section: &str,
-    warnings: &mut Vec<ConfigWarning>,
-) -> T {
-    match table.get(section) {
-        None => T::default(),
-        Some(value) => value
-            .clone()
-            .try_into()
-            .unwrap_or_else(|e: toml::de::Error| {
-                warnings.push(ConfigWarning::InvalidValue {
-                    section: section.to_string(),
-                    key: String::new(),
-                    message: e.message().to_string(),
-                });
-                T::default()
-            }),
+/// Returns a human-readable name for a TOML value's type.
+fn toml_type_name(value: &toml::Value) -> &'static str {
+    match value {
+        toml::Value::String(_) => "string",
+        toml::Value::Integer(_) => "integer",
+        toml::Value::Float(_) => "float",
+        toml::Value::Boolean(_) => "boolean",
+        toml::Value::Datetime(_) => "datetime",
+        toml::Value::Array(_) => "array",
+        toml::Value::Table(_) => "table",
     }
+}
+
+/// Extract a section as a sub-table, or return `None` if missing or not a table.
+fn get_section<'a>(table: &'a toml::Table, section: &str) -> Option<&'a toml::Table> {
+    table.get(section)?.as_table()
+}
+
+/// Extract a string field, warning if the key exists but is not a string.
+fn extract_string(
+    section_table: &toml::Table,
+    section: &str,
+    key: &str,
+    warnings: &mut Vec<ConfigWarning>,
+) -> Option<String> {
+    let value = section_table.get(key)?;
+    match value.as_str() {
+        Some(s) => Some(s.to_string()),
+        None => {
+            warnings.push(ConfigWarning::InvalidValue {
+                section: section.to_string(),
+                key: key.to_string(),
+                message: format!("expected a string, got {}", toml_type_name(value)),
+            });
+            None
+        }
+    }
+}
+
+/// Extract an `f64` field, warning if the key exists but is not numeric.
+///
+/// TOML integers are also accepted as floats.
+fn extract_f64(
+    section_table: &toml::Table,
+    section: &str,
+    key: &str,
+    warnings: &mut Vec<ConfigWarning>,
+) -> Option<f64> {
+    let value = section_table.get(key)?;
+    if let Some(f) = value.as_float() {
+        return Some(f);
+    }
+    // TOML integers should also be accepted as floats.
+    if let Some(i) = value.as_integer() {
+        return Some(i as f64);
+    }
+    warnings.push(ConfigWarning::InvalidValue {
+        section: section.to_string(),
+        key: key.to_string(),
+        message: format!("expected a number, got {}", toml_type_name(value)),
+    });
+    None
+}
+
+/// Extract a `usize` field, warning if the key exists but is not a non-negative integer.
+fn extract_usize(
+    section_table: &toml::Table,
+    section: &str,
+    key: &str,
+    warnings: &mut Vec<ConfigWarning>,
+) -> Option<usize> {
+    let value = section_table.get(key)?;
+    match value.as_integer() {
+        Some(i) if i >= 0 => Some(i as usize),
+        _ => {
+            warnings.push(ConfigWarning::InvalidValue {
+                section: section.to_string(),
+                key: key.to_string(),
+                message: format!(
+                    "expected a non-negative integer, got {}",
+                    toml_type_name(value)
+                ),
+            });
+            None
+        }
+    }
+}
+
+/// Extract a palette color: string field from the palette sub-table, then validate as hex.
+fn extract_palette_color(
+    palette_table: &toml::Table,
+    key: &str,
+    default: HexColor,
+    warnings: &mut Vec<ConfigWarning>,
+) -> HexColor {
+    let raw = extract_string(palette_table, "colors.palette", key, warnings);
+    validate_color(&format!("colors.palette.{key}"), &raw, default, warnings)
 }
 
 impl Config {
     /// Parse config from a TOML string.
     ///
     /// TOML syntax errors produce a single warning and return all defaults.
-    /// Valid TOML with type errors in a section falls back per-section: the
-    /// broken section uses defaults while other sections are preserved.
+    /// Valid TOML with type errors in individual fields falls back per-field:
+    /// only the broken field uses its default while sibling fields are preserved.
     pub fn from_toml(toml_str: &str) -> (Self, Vec<ConfigWarning>) {
         let mut warnings = Vec::new();
 
@@ -483,181 +498,196 @@ impl Config {
             }
         };
 
-        // Second pass: deserialize each section independently.
-        // A type error in one section only affects that section.
-        let raw_font: RawFontConfig = extract_section(&table, "font", &mut warnings);
-        let raw_colors: RawColorConfig = extract_section(&table, "colors", &mut warnings);
-        let raw_terminal: RawTerminalConfig = extract_section(&table, "terminal", &mut warnings);
-        let raw_shell: RawShellConfig = extract_section(&table, "shell", &mut warnings);
-        let raw_keybindings: HashMap<String, String> =
-            extract_section(&table, "keybindings", &mut warnings);
-
         let defaults = Self::default();
 
-        // Font
-        let family = raw_font.family.unwrap_or(defaults.font.family);
-        let size = raw_font
-            .size
-            .map(|s| s.clamp(4.0, 72.0))
-            .filter(|s| s.is_finite())
-            .unwrap_or(defaults.font.size);
-
-        // Colors
-        let foreground = validate_color(
-            "colors.foreground",
-            &raw_colors.foreground,
-            defaults.colors.foreground,
-            &mut warnings,
-        );
-        let background = validate_color(
-            "colors.background",
-            &raw_colors.background,
-            defaults.colors.background,
-            &mut warnings,
-        );
-        let cursor = validate_color(
-            "colors.cursor",
-            &raw_colors.cursor,
-            defaults.colors.cursor,
-            &mut warnings,
-        );
-        let background_opacity = raw_colors
-            .background_opacity
-            .map(|o| o.clamp(0.0, 1.0))
-            .filter(|o| o.is_finite())
-            .unwrap_or(defaults.colors.background_opacity);
-
-        // Palette -- each color independently validated
-        let palette = if let Some(ref raw_pal) = raw_colors.palette {
-            let dp = &defaults.colors.palette;
-            [
-                validate_color("colors.palette.black", &raw_pal.black, dp[0], &mut warnings),
-                validate_color("colors.palette.red", &raw_pal.red, dp[1], &mut warnings),
-                validate_color("colors.palette.green", &raw_pal.green, dp[2], &mut warnings),
-                validate_color(
-                    "colors.palette.yellow",
-                    &raw_pal.yellow,
-                    dp[3],
-                    &mut warnings,
-                ),
-                validate_color("colors.palette.blue", &raw_pal.blue, dp[4], &mut warnings),
-                validate_color(
-                    "colors.palette.magenta",
-                    &raw_pal.magenta,
-                    dp[5],
-                    &mut warnings,
-                ),
-                validate_color("colors.palette.cyan", &raw_pal.cyan, dp[6], &mut warnings),
-                validate_color("colors.palette.white", &raw_pal.white, dp[7], &mut warnings),
-                validate_color(
-                    "colors.palette.bright_black",
-                    &raw_pal.bright_black,
-                    dp[8],
-                    &mut warnings,
-                ),
-                validate_color(
-                    "colors.palette.bright_red",
-                    &raw_pal.bright_red,
-                    dp[9],
-                    &mut warnings,
-                ),
-                validate_color(
-                    "colors.palette.bright_green",
-                    &raw_pal.bright_green,
-                    dp[10],
-                    &mut warnings,
-                ),
-                validate_color(
-                    "colors.palette.bright_yellow",
-                    &raw_pal.bright_yellow,
-                    dp[11],
-                    &mut warnings,
-                ),
-                validate_color(
-                    "colors.palette.bright_blue",
-                    &raw_pal.bright_blue,
-                    dp[12],
-                    &mut warnings,
-                ),
-                validate_color(
-                    "colors.palette.bright_magenta",
-                    &raw_pal.bright_magenta,
-                    dp[13],
-                    &mut warnings,
-                ),
-                validate_color(
-                    "colors.palette.bright_cyan",
-                    &raw_pal.bright_cyan,
-                    dp[14],
-                    &mut warnings,
-                ),
-                validate_color(
-                    "colors.palette.bright_white",
-                    &raw_pal.bright_white,
-                    dp[15],
-                    &mut warnings,
-                ),
-            ]
+        // Font — per-field extraction
+        let font = if let Some(ft) = get_section(&table, "font") {
+            FontConfig {
+                family: extract_string(ft, "font", "family", &mut warnings)
+                    .unwrap_or(defaults.font.family),
+                size: extract_f64(ft, "font", "size", &mut warnings)
+                    .map(|s| s.clamp(4.0, 72.0))
+                    .and_then(|s| {
+                        if s.is_finite() {
+                            Some(s)
+                        } else {
+                            warnings.push(ConfigWarning::InvalidValue {
+                                section: "font".to_string(),
+                                key: "size".to_string(),
+                                message: "value must be finite (not NaN or infinity)".to_string(),
+                            });
+                            None
+                        }
+                    })
+                    .unwrap_or(defaults.font.size),
+            }
         } else {
-            defaults.colors.palette
+            defaults.font
         };
 
-        // Terminal
-        let scrollback_lines = raw_terminal
-            .scrollback_lines
-            .map(|s| s.min(500_000))
-            .unwrap_or(defaults.terminal.scrollback_lines);
-        let cursor_style = if let Some(ref cs) = raw_terminal.cursor_style {
-            CursorStyle::from_config_str(cs).unwrap_or_else(|| {
-                warnings.push(ConfigWarning::InvalidValue {
-                    section: "terminal".to_string(),
-                    key: "cursor_style".to_string(),
-                    message: format!("unknown cursor style \"{cs}\", expected block/bar/underline"),
-                });
-                defaults.terminal.cursor_style
-            })
+        // Colors — per-field extraction
+        let colors = if let Some(ct) = get_section(&table, "colors") {
+            let fg_str = extract_string(ct, "colors", "foreground", &mut warnings);
+            let bg_str = extract_string(ct, "colors", "background", &mut warnings);
+            let cursor_str = extract_string(ct, "colors", "cursor", &mut warnings);
+
+            let foreground = validate_color(
+                "colors.foreground",
+                &fg_str,
+                defaults.colors.foreground,
+                &mut warnings,
+            );
+            let background = validate_color(
+                "colors.background",
+                &bg_str,
+                defaults.colors.background,
+                &mut warnings,
+            );
+            let cursor = validate_color(
+                "colors.cursor",
+                &cursor_str,
+                defaults.colors.cursor,
+                &mut warnings,
+            );
+
+            let background_opacity = extract_f64(ct, "colors", "background_opacity", &mut warnings)
+                .map(|o| o.clamp(0.0, 1.0))
+                .and_then(|o| {
+                    if o.is_finite() {
+                        Some(o)
+                    } else {
+                        warnings.push(ConfigWarning::InvalidValue {
+                            section: "colors".to_string(),
+                            key: "background_opacity".to_string(),
+                            message: "value must be finite (not NaN or infinity)".to_string(),
+                        });
+                        None
+                    }
+                })
+                .unwrap_or(defaults.colors.background_opacity);
+
+            // Palette — each color independently validated
+            let palette = if let Some(pt) = ct.get("palette").and_then(|v| v.as_table()) {
+                let dp = &defaults.colors.palette;
+                [
+                    extract_palette_color(pt, "black", dp[0], &mut warnings),
+                    extract_palette_color(pt, "red", dp[1], &mut warnings),
+                    extract_palette_color(pt, "green", dp[2], &mut warnings),
+                    extract_palette_color(pt, "yellow", dp[3], &mut warnings),
+                    extract_palette_color(pt, "blue", dp[4], &mut warnings),
+                    extract_palette_color(pt, "magenta", dp[5], &mut warnings),
+                    extract_palette_color(pt, "cyan", dp[6], &mut warnings),
+                    extract_palette_color(pt, "white", dp[7], &mut warnings),
+                    extract_palette_color(pt, "bright_black", dp[8], &mut warnings),
+                    extract_palette_color(pt, "bright_red", dp[9], &mut warnings),
+                    extract_palette_color(pt, "bright_green", dp[10], &mut warnings),
+                    extract_palette_color(pt, "bright_yellow", dp[11], &mut warnings),
+                    extract_palette_color(pt, "bright_blue", dp[12], &mut warnings),
+                    extract_palette_color(pt, "bright_magenta", dp[13], &mut warnings),
+                    extract_palette_color(pt, "bright_cyan", dp[14], &mut warnings),
+                    extract_palette_color(pt, "bright_white", dp[15], &mut warnings),
+                ]
+            } else {
+                defaults.colors.palette
+            };
+
+            ColorConfig {
+                foreground,
+                background,
+                background_opacity,
+                cursor,
+                palette,
+            }
         } else {
-            defaults.terminal.cursor_style
+            defaults.colors
         };
 
-        // Shell
-        let command = raw_shell.command.unwrap_or(defaults.shell.command);
-        let working_directory = raw_shell
-            .working_directory
-            .unwrap_or(defaults.shell.working_directory);
+        // Terminal — per-field extraction
+        let terminal = if let Some(tt) = get_section(&table, "terminal") {
+            let scrollback_lines = extract_usize(tt, "terminal", "scrollback_lines", &mut warnings)
+                .map(|s| s.min(500_000))
+                .unwrap_or(defaults.terminal.scrollback_lines);
 
-        // Keybindings -- validate each combo through KeyCombo::from_config_str
-        let keybindings = Self::validate_keybindings(raw_keybindings, &mut warnings);
+            let cursor_style =
+                if let Some(cs) = extract_string(tt, "terminal", "cursor_style", &mut warnings) {
+                    CursorStyle::from_config_str(&cs).unwrap_or_else(|| {
+                        warnings.push(ConfigWarning::InvalidValue {
+                            section: "terminal".to_string(),
+                            key: "cursor_style".to_string(),
+                            message: format!(
+                                "unknown cursor style \"{cs}\", expected block/bar/underline"
+                            ),
+                        });
+                        defaults.terminal.cursor_style
+                    })
+                } else {
+                    defaults.terminal.cursor_style
+                };
+
+            TerminalConfig {
+                scrollback_lines,
+                cursor_style,
+            }
+        } else {
+            defaults.terminal
+        };
+
+        // Shell — per-field extraction
+        let shell = if let Some(st) = get_section(&table, "shell") {
+            ShellConfig {
+                command: extract_string(st, "shell", "command", &mut warnings)
+                    .unwrap_or(defaults.shell.command),
+                working_directory: extract_string(st, "shell", "working_directory", &mut warnings)
+                    .unwrap_or(defaults.shell.working_directory),
+            }
+        } else {
+            defaults.shell
+        };
+
+        // Keybindings — iterate table entries, skip non-string values with warning
+        let keybindings = if let Some(kb) = get_section(&table, "keybindings") {
+            let mut raw = HashMap::new();
+            for (combo_str, value) in kb {
+                match value.as_str() {
+                    Some(action) => {
+                        raw.insert(combo_str.clone(), action.to_string());
+                    }
+                    None => {
+                        warnings.push(ConfigWarning::InvalidValue {
+                            section: "keybindings".to_string(),
+                            key: combo_str.clone(),
+                            message: format!(
+                                "expected a string action, got {}",
+                                toml_type_name(value)
+                            ),
+                        });
+                    }
+                }
+            }
+            Self::validate_keybindings(raw, &mut warnings)
+        } else {
+            HashMap::new()
+        };
 
         (
             Config {
-                font: FontConfig { family, size },
-                colors: ColorConfig {
-                    foreground,
-                    background,
-                    background_opacity,
-                    cursor,
-                    palette,
-                },
-                terminal: TerminalConfig {
-                    scrollback_lines,
-                    cursor_style,
-                },
-                shell: ShellConfig {
-                    command,
-                    working_directory,
-                },
+                font,
+                colors,
+                terminal,
+                shell,
                 keybindings,
             },
             warnings,
         )
     }
 
-    /// Validate keybinding combo strings, skipping invalid ones with warnings.
+    /// Validate keybinding combo strings and canonicalize their key representation.
     ///
     /// Empty-string values (unbinds) are kept as-is. Each key combo must parse
     /// via [`crate::keybinds::KeyCombo::from_config_str`]; invalid combos are
     /// dropped and a [`ConfigWarning::InvalidKeybinding`] is emitted.
+    /// Valid combos are stored under their canonical form from
+    /// [`crate::keybinds::KeyCombo::to_config_str`].
     fn validate_keybindings(
         raw: HashMap<String, String>,
         warnings: &mut Vec<ConfigWarning>,
@@ -666,13 +696,16 @@ impl Config {
 
         let mut validated = HashMap::new();
         for (combo_str, action) in raw {
-            if KeyCombo::from_config_str(&combo_str).is_some() {
-                validated.insert(combo_str, action);
-            } else {
-                warnings.push(ConfigWarning::InvalidKeybinding {
-                    combo: combo_str,
-                    message: "invalid key combination".to_string(),
-                });
+            match KeyCombo::from_config_str(&combo_str) {
+                Some(combo) => {
+                    validated.insert(combo.to_config_str(), action);
+                }
+                None => {
+                    warnings.push(ConfigWarning::InvalidKeybinding {
+                        combo: combo_str,
+                        message: "invalid key combination".to_string(),
+                    });
+                }
             }
         }
         validated
@@ -1044,6 +1077,42 @@ mod tests {
     }
 
     #[test]
+    fn from_toml_wrong_type_field_level_recovery() {
+        let (cfg, warnings) = Config::from_toml(
+            r#"
+            [font]
+            family = "Fira Code"
+            size = "not a number"
+        "#,
+        );
+        // family survived despite size being wrong type
+        assert_eq!(cfg.font.family, "Fira Code");
+        // size fell back to default
+        assert_eq!(cfg.font.size, Config::default().font.size);
+        // warning was emitted for the bad field
+        assert!(warnings
+            .iter()
+            .any(|w| matches!(w, ConfigWarning::InvalidValue { key, .. } if key == "size")));
+    }
+
+    #[test]
+    fn from_toml_keybinding_canonicalized() {
+        let (cfg, warnings) = Config::from_toml(
+            r#"
+            [keybindings]
+            "Shift+Ctrl+c" = "terminal.copy"
+        "#,
+        );
+        assert!(warnings.is_empty());
+        // Stored in canonical form, not the raw string
+        assert_eq!(
+            cfg.keybindings.get("ctrl+shift+c").map(String::as_str),
+            Some("terminal.copy")
+        );
+        assert!(!cfg.keybindings.contains_key("Shift+Ctrl+c"));
+    }
+
+    #[test]
     fn from_toml_invalid_keybinding_warns_and_skips() {
         let (cfg, warnings) = Config::from_toml(
             r#"
@@ -1082,9 +1151,14 @@ mod tests {
     }
 
     #[test]
-    fn from_toml_nan_font_size_uses_default() {
-        let (cfg, _) = Config::from_toml("[font]\nsize = nan");
+    fn from_toml_nan_font_size_uses_default_and_warns() {
+        let (cfg, warnings) = Config::from_toml("[font]\nsize = nan");
         assert_eq!(cfg.font.size, Config::default().font.size);
+        assert!(warnings.iter().any(|w| matches!(
+            w,
+            ConfigWarning::InvalidValue { section, key, .. }
+                if section == "font" && key == "size"
+        )));
     }
 
     #[test]
@@ -1094,9 +1168,14 @@ mod tests {
     }
 
     #[test]
-    fn from_toml_nan_opacity_uses_default() {
-        let (cfg, _) = Config::from_toml("[colors]\nbackground_opacity = nan");
+    fn from_toml_nan_opacity_uses_default_and_warns() {
+        let (cfg, warnings) = Config::from_toml("[colors]\nbackground_opacity = nan");
         assert!((cfg.colors.background_opacity - 0.92).abs() < f64::EPSILON);
+        assert!(warnings.iter().any(|w| matches!(
+            w,
+            ConfigWarning::InvalidValue { section, key, .. }
+                if section == "colors" && key == "background_opacity"
+        )));
     }
 
     #[test]
@@ -1211,7 +1290,8 @@ mod proptests {
 
         #[test]
         fn from_toml_never_panics(s in ".*") {
-            let _ = Config::from_toml(&s);
+            let (cfg, _) = Config::from_toml(&s);
+            prop_assert_eq!(cfg.diff(&cfg), ConfigChange::empty());
         }
 
         #[test]

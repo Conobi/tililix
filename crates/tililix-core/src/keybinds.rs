@@ -215,6 +215,7 @@ impl KeyCombo {
         }
         match self.key {
             Key::Char(' ') => result.push_str("space"),
+            Key::Char('+') => result.push_str("plus"),
             Key::Char(c) => result.push(c),
             Key::Named(n) => result.push_str(Self::named_key_str(n)),
         }
@@ -246,6 +247,7 @@ impl KeyCombo {
             "left" => Some(Key::Named(NamedKey::Left)),
             "right" => Some(Key::Named(NamedKey::Right)),
             "space" => Some(Key::Char(' ')),
+            "plus" => Some(Key::Char('+')),
             "f1" => Some(Key::Named(NamedKey::F1)),
             "f2" => Some(Key::Named(NamedKey::F2)),
             "f3" => Some(Key::Named(NamedKey::F3)),
@@ -823,6 +825,14 @@ mod config_str_tests {
             let reparsed = KeyCombo::from_config_str(&back).expect("re-parse should succeed");
             assert_eq!(parsed, reparsed, "round-trip failed for {s}");
         }
+    }
+
+    #[test]
+    fn parse_plus_key() {
+        let combo = KeyCombo::from_config_str("ctrl+plus").expect("ctrl+plus should parse");
+        assert_eq!(combo.key, Key::Char('+'));
+        assert!(combo.mods.contains(KeyModifiers::CTRL));
+        assert_eq!(combo.to_config_str(), "ctrl+plus");
     }
 
     #[test]
