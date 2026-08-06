@@ -1162,13 +1162,33 @@ mod imp {
                 };
                 let imp = widget.imp();
 
-                // Get the raw terminal handle and snap viewport to bottom.
+                let is_modifier = matches!(
+                    keyval,
+                    gdk4::Key::Shift_L
+                        | gdk4::Key::Shift_R
+                        | gdk4::Key::Control_L
+                        | gdk4::Key::Control_R
+                        | gdk4::Key::Alt_L
+                        | gdk4::Key::Alt_R
+                        | gdk4::Key::Super_L
+                        | gdk4::Key::Super_R
+                        | gdk4::Key::Meta_L
+                        | gdk4::Key::Meta_R
+                        | gdk4::Key::Caps_Lock
+                        | gdk4::Key::Num_Lock
+                );
+
+                // Get the raw terminal handle. Snap viewport to bottom only
+                // for non-modifier keys — bare Alt/Ctrl/Shift must not
+                // disrupt scrollback reading.
                 let raw_handle = {
                     let mut terminal_ref = imp.terminal.borrow_mut();
                     let Some(terminal) = terminal_ref.as_mut() else {
                         return glib::Propagation::Proceed;
                     };
-                    terminal.scroll_viewport_bottom();
+                    if !is_modifier {
+                        terminal.scroll_viewport_bottom();
+                    }
 
                     // Keep cursor visible during typing without restarting
                     // the GLib timer source on every keypress.
@@ -1180,7 +1200,9 @@ mod imp {
                     terminal.raw_handle()
                 };
 
-                imp.sync_adjustment_from_terminal();
+                if !is_modifier {
+                    imp.sync_adjustment_from_terminal();
+                }
 
                 // Keybind resolver runs BEFORE clearing the selection so that
                 // performable actions like copy can read it. The selection is
@@ -1201,25 +1223,6 @@ mod imp {
                     }
                 }
 
-                // Clear selection on non-modifier keypresses that were not
-                // consumed by a bound action above. Bare modifier keys
-                // (Ctrl, Shift, etc.) must not clear because the user may
-                // be pressing Ctrl before Shift+C to copy.
-                let is_modifier = matches!(
-                    keyval,
-                    gdk4::Key::Shift_L
-                        | gdk4::Key::Shift_R
-                        | gdk4::Key::Control_L
-                        | gdk4::Key::Control_R
-                        | gdk4::Key::Alt_L
-                        | gdk4::Key::Alt_R
-                        | gdk4::Key::Super_L
-                        | gdk4::Key::Super_R
-                        | gdk4::Key::Meta_L
-                        | gdk4::Key::Meta_R
-                        | gdk4::Key::Caps_Lock
-                        | gdk4::Key::Num_Lock
-                );
                 if !is_modifier {
                     imp.clear_selection();
                 }
