@@ -52,6 +52,48 @@ impl fmt::Display for HexColor {
     }
 }
 
+/// Cursor style for terminal rendering.
+///
+/// `Block`, `Bar`, and `Underline` are user-configurable (via config TOML).
+/// `BlockHollow` is renderer-internal — used automatically for the unfocused
+/// cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorStyle {
+    /// Filled block cursor.
+    Block,
+    /// Vertical bar to the left of the cell.
+    Bar,
+    /// Horizontal underline at the bottom of the cell.
+    Underline,
+    /// Hollow block cursor (outline only, unfocused).
+    BlockHollow,
+}
+
+impl CursorStyle {
+    /// Parse from a config string. Only user-configurable variants accepted.
+    pub fn from_config_str(s: &str) -> Option<Self> {
+        match s {
+            "block" => Some(Self::Block),
+            "bar" => Some(Self::Bar),
+            "underline" => Some(Self::Underline),
+            _ => None,
+        }
+    }
+
+    /// Returns the DECSCUSR parameter for this style.
+    ///
+    /// Fed to the terminal as `\x1b[N q` to set the cursor shape.
+    /// `BlockHollow` maps to steady block (2).
+    pub fn decscusr_param(&self) -> u8 {
+        match self {
+            Self::Block => 2,
+            Self::Bar => 6,
+            Self::Underline => 4,
+            Self::BlockHollow => 2,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,5 +184,21 @@ mod tests {
     fn hex_color_multibyte_utf8_returns_none() {
         assert_eq!(HexColor::from_hex("#aébcd"), None);
         assert_eq!(HexColor::from_hex("#café!"), None);
+    }
+
+    #[test]
+    fn cursor_style_from_config_str() {
+        assert_eq!(
+            CursorStyle::from_config_str("block"),
+            Some(CursorStyle::Block)
+        );
+        assert_eq!(CursorStyle::from_config_str("bar"), Some(CursorStyle::Bar));
+        assert_eq!(
+            CursorStyle::from_config_str("underline"),
+            Some(CursorStyle::Underline)
+        );
+        assert_eq!(CursorStyle::from_config_str("block_hollow"), None);
+        assert_eq!(CursorStyle::from_config_str(""), None);
+        assert_eq!(CursorStyle::from_config_str("BLOCK"), None);
     }
 }

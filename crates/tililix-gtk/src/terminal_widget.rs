@@ -36,7 +36,9 @@ mod imp {
     };
 
     use crate::input::GhosttyInput;
-    use crate::renderer::{CursorStyle, RenderParams, TerminalRenderer};
+    use tililix_core::CursorStyle;
+
+    use crate::renderer::{RenderParams, TerminalRenderer};
     use crate::url_detector;
 
     /// Initial terminal rows.

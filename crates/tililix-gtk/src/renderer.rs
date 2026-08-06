@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 
+use tililix_core::CursorStyle;
 use tililix_vt::cell::Color;
 use tililix_vt::ffi::GhosttyTerminal;
 use tililix_vt::{KittyGraphics, PlacementIterator, PlacementLayer, Screen};
@@ -49,19 +50,6 @@ pub fn relative_luminance(r: f64, g: f64, b: f64) -> f64 {
 /// the WCAG threshold).
 pub fn is_dark_background(r: f64, g: f64, b: f64) -> bool {
     relative_luminance(r, g, b) < 0.179
-}
-
-/// Cursor visual style.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum CursorStyle {
-    /// Filled block cursor.
-    Block,
-    /// Vertical bar to the left of the cell.
-    Bar,
-    /// Horizontal underline at the bottom of the cell.
-    Underline,
-    /// Hollow block cursor (outline only).
-    BlockHollow,
 }
 
 /// Selection highlight color (semi-transparent blue).
