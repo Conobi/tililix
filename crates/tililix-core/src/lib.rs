@@ -4,6 +4,7 @@
 //! config parsing, profile management, color schemes, the PanedModel binary
 //! tree, action constants, and common type definitions. No GTK dependency.
 
+pub mod config;
 pub mod ids;
 pub mod key_repeat;
 pub mod keybinds;
@@ -13,6 +14,7 @@ pub mod types;
 pub mod window;
 pub mod workspace;
 
+pub use config::HexColor;
 pub use ids::{IdSource, SessionId, WindowId};
 pub use key_repeat::{KeyRepeatState, RepeatAction};
 pub use keybinds::{
