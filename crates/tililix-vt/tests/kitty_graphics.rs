@@ -79,7 +79,7 @@ fn kitty_graphics_transmit_and_query_placements() {
     install_png_decoder();
 
     // 2. Create a terminal with Kitty graphics enabled.
-    let mut terminal = Terminal::new(24, 80).expect("terminal creation");
+    let mut terminal = Terminal::new(24, 80, 10_000).expect("terminal creation");
     enable_kitty_graphics(terminal.raw_handle(), 64 * 1024 * 1024);
 
     // Resize with pixel dimensions so placement geometry works.

@@ -41,7 +41,7 @@ fn vt_parse_throughput(c: &mut Criterion) {
         group.throughput(Throughput::Bytes(size as u64));
         group.bench_with_input(BenchmarkId::new("feed", &label), &data, |b, data| {
             b.iter_with_setup(
-                || Terminal::new(24, 80).expect("terminal creation"),
+                || Terminal::new(24, 80, 10_000).expect("terminal creation"),
                 |mut term| {
                     // Feed in 8KB chunks to simulate PTY read sizes.
                     for chunk in data.chunks(8192) {

@@ -265,7 +265,7 @@ mod imp {
             });
 
             // --- Create the VT terminal ---
-            let mut terminal = Terminal::new(INITIAL_ROWS, INITIAL_COLS)
+            let mut terminal = Terminal::new(INITIAL_ROWS, INITIAL_COLS, 10_000)
                 .expect("libghostty-vt terminal creation should succeed");
 
             // Enable Kitty graphics: 64 MiB storage, all transmission mediums.

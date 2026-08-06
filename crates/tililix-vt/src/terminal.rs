@@ -58,7 +58,7 @@ struct Cache {
 /// ```no_run
 /// use tililix_vt::Terminal;
 ///
-/// let mut term = Terminal::new(24, 80).expect("terminal creation");
+/// let mut term = Terminal::new(24, 80, 10_000).expect("terminal creation");
 /// term.feed(b"Hello, world!");
 /// let screen = term.screen();
 /// assert_eq!(screen.cell(0, 0).grapheme, "H");
@@ -79,15 +79,15 @@ pub struct Terminal {
 unsafe impl Send for Terminal {}
 
 impl Terminal {
-    /// Create a new terminal with the given dimensions (rows x cols).
+    /// Create a new terminal with the given dimensions and scrollback limit.
     ///
     /// Returns an error if any libghostty-vt allocation fails.
-    pub fn new(rows: usize, cols: usize) -> Result<Self, VtError> {
+    pub fn new(rows: usize, cols: usize, max_scrollback: usize) -> Result<Self, VtError> {
         let mut handle: ffi::GhosttyTerminal = std::ptr::null_mut();
         let opts = ffi::GhosttyTerminalOptions {
             cols: cols as u16,
             rows: rows as u16,
-            max_scrollback: DEFAULT_MAX_SCROLLBACK,
+            max_scrollback,
         };
         let rc = unsafe { ffi::ghostty_terminal_new(std::ptr::null(), &mut handle, opts) };
         if rc != ffi::GHOSTTY_SUCCESS {

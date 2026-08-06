@@ -17,7 +17,7 @@
 //! ```no_run
 //! use tililix_vt::Terminal;
 //!
-//! let mut term = Terminal::new(24, 80).expect("terminal creation");
+//! let mut term = Terminal::new(24, 80, 10_000).expect("terminal creation");
 //! term.feed(b"Hello, world!");
 //! let screen = term.screen();
 //! assert_eq!(screen.cell(0, 0).grapheme, "H");
@@ -61,7 +61,7 @@ mod tests {
     /// Feed "Hello" and verify cursor position and cell content.
     #[test]
     fn feed_hello_cursor_and_cells() {
-        let mut term = Terminal::new(24, 80).expect("terminal creation should succeed");
+        let mut term = Terminal::new(24, 80, 10_000).expect("terminal creation should succeed");
         term.feed(b"Hello");
 
         let screen = term.screen();
@@ -87,7 +87,7 @@ mod tests {
     /// block cursor in the top-left corner while the user browses history.
     #[test]
     fn cursor_none_when_scrolled_out_of_viewport() {
-        let mut term = Terminal::new(5, 20).expect("terminal creation should succeed");
+        let mut term = Terminal::new(5, 20, 10_000).expect("terminal creation should succeed");
         // Push well past 5 rows so history accumulates; the active cursor then
         // sits at the bottom of the visible area.
         for _ in 0..50 {
@@ -123,7 +123,7 @@ mod tests {
     /// Feed an SGR color sequence and verify the cell has the correct fg color.
     #[test]
     fn sgr_color_sequence() {
-        let mut term = Terminal::new(24, 80).expect("terminal creation should succeed");
+        let mut term = Terminal::new(24, 80, 10_000).expect("terminal creation should succeed");
 
         // ESC[38;2;255;0;128m sets 24-bit fg to (255, 0, 128), then print 'X'.
         term.feed(b"\x1b[38;2;255;0;128mX");
@@ -145,7 +145,7 @@ mod tests {
     /// Resize the terminal and verify new dimensions.
     #[test]
     fn resize_terminal() {
-        let mut term = Terminal::new(24, 80).expect("terminal creation should succeed");
+        let mut term = Terminal::new(24, 80, 10_000).expect("terminal creation should succeed");
         assert_eq!(term.rows(), 24);
         assert_eq!(term.cols(), 80);
 
@@ -161,7 +161,7 @@ mod tests {
     /// Verify terminal reset clears state.
     #[test]
     fn terminal_reset() {
-        let mut term = Terminal::new(24, 80).expect("terminal creation should succeed");
+        let mut term = Terminal::new(24, 80, 10_000).expect("terminal creation should succeed");
         term.feed(b"Hello");
 
         // After reset, the screen should be empty.
@@ -173,7 +173,7 @@ mod tests {
     /// Verify bold attribute via SGR.
     #[test]
     fn sgr_bold() {
-        let mut term = Terminal::new(24, 80).expect("terminal creation should succeed");
+        let mut term = Terminal::new(24, 80, 10_000).expect("terminal creation should succeed");
         // ESC[1m enables bold, then print 'B'.
         term.feed(b"\x1b[1mB");
 
@@ -194,7 +194,7 @@ mod tests {
     #[test]
     fn key_encoder_enter_backspace() {
         let mut encoder = KeyEncoder::new().expect("encoder");
-        let terminal = Terminal::new(24, 80).expect("terminal");
+        let terminal = Terminal::new(24, 80, 10_000).expect("terminal");
         encoder.sync_from_terminal(&terminal);
 
         let enter = encoder
@@ -211,7 +211,7 @@ mod tests {
     /// Verify DECSCUSR cursor style changes are reflected.
     #[test]
     fn cursor_style_changes_via_decscusr() {
-        let mut term = Terminal::new(24, 80).expect("terminal");
+        let mut term = Terminal::new(24, 80, 10_000).expect("terminal");
 
         let default = term.cursor_style_raw();
         eprintln!("default cursor style: {default}");
@@ -264,7 +264,8 @@ mod tests {
         ];
 
         for (start_rows, start_cols, end_rows, end_cols, num_lines, label) in test_cases {
-            let mut term = Terminal::new(start_rows, start_cols).expect("terminal creation");
+            let mut term =
+                Terminal::new(start_rows, start_cols, 10_000).expect("terminal creation");
             let _ = term.screen();
 
             for i in 0..num_lines {
