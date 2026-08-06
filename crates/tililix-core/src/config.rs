@@ -5,6 +5,8 @@
 use std::collections::HashMap;
 use std::fmt;
 
+use serde::Deserialize;
+
 /// Parsed RGB color from a hex string like `"#cdd6f4"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HexColor {
@@ -326,6 +328,322 @@ impl Default for Config {
     }
 }
 
+/// Warning emitted during config parsing or validation.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConfigWarning {
+    /// TOML syntax error -- entire file unparseable.
+    InvalidToml {
+        /// Line number where the error occurred (1-based, 0 if unknown).
+        line: usize,
+        /// Column number where the error occurred (1-based, 0 if unknown).
+        column: usize,
+        /// Error message from the TOML parser.
+        message: String,
+    },
+    /// A field value failed validation (wrong type, out of range).
+    InvalidValue {
+        /// TOML section (e.g. "font", "terminal").
+        section: String,
+        /// Field key within the section.
+        key: String,
+        /// Description of what's wrong.
+        message: String,
+    },
+    /// A color string failed hex parsing.
+    InvalidColor {
+        /// Dotted key path (e.g. "colors.foreground").
+        key: String,
+        /// The invalid value that was provided.
+        value: String,
+    },
+    /// A keybinding combo string failed parsing.
+    InvalidKeybinding {
+        /// The combo string that failed.
+        combo: String,
+        /// Description of the parsing error.
+        message: String,
+    },
+}
+
+// ---------------------------------------------------------------------------
+// Raw serde shadow structs (private)
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawConfig {
+    font: RawFontConfig,
+    colors: RawColorConfig,
+    terminal: RawTerminalConfig,
+    shell: RawShellConfig,
+    keybindings: HashMap<String, String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawFontConfig {
+    family: Option<String>,
+    size: Option<f64>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawColorConfig {
+    foreground: Option<String>,
+    background: Option<String>,
+    background_opacity: Option<f64>,
+    cursor: Option<String>,
+    palette: Option<RawPalette>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawPalette {
+    black: Option<String>,
+    red: Option<String>,
+    green: Option<String>,
+    yellow: Option<String>,
+    blue: Option<String>,
+    magenta: Option<String>,
+    cyan: Option<String>,
+    white: Option<String>,
+    bright_black: Option<String>,
+    bright_red: Option<String>,
+    bright_green: Option<String>,
+    bright_yellow: Option<String>,
+    bright_blue: Option<String>,
+    bright_magenta: Option<String>,
+    bright_cyan: Option<String>,
+    bright_white: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawTerminalConfig {
+    scrollback_lines: Option<usize>,
+    cursor_style: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawShellConfig {
+    command: Option<String>,
+    working_directory: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Config::from_toml
+// ---------------------------------------------------------------------------
+
+impl Config {
+    /// Parse config from a TOML string.
+    ///
+    /// TOML syntax errors produce a single warning and return all defaults.
+    /// Valid TOML with invalid field values falls back per-field with warnings.
+    pub fn from_toml(toml_str: &str) -> (Self, Vec<ConfigWarning>) {
+        let mut warnings = Vec::new();
+
+        let raw: RawConfig = match toml::from_str(toml_str) {
+            Ok(r) => r,
+            Err(e) => {
+                let (line, column) = e
+                    .span()
+                    .map(|s| {
+                        let before = &toml_str[..s.start];
+                        let line = before.chars().filter(|&c| c == '\n').count() + 1;
+                        let col = before.rfind('\n').map_or(s.start, |nl| s.start - nl - 1) + 1;
+                        (line, col)
+                    })
+                    .unwrap_or((0, 0));
+                warnings.push(ConfigWarning::InvalidToml {
+                    line,
+                    column,
+                    message: e.message().to_string(),
+                });
+                return (Self::default(), warnings);
+            }
+        };
+
+        let defaults = Self::default();
+
+        // Font
+        let family = raw.font.family.unwrap_or(defaults.font.family);
+        let size = raw
+            .font
+            .size
+            .map(|s| s.clamp(4.0, 72.0))
+            .unwrap_or(defaults.font.size);
+
+        // Colors
+        let foreground = validate_color(
+            "colors.foreground",
+            &raw.colors.foreground,
+            defaults.colors.foreground,
+            &mut warnings,
+        );
+        let background = validate_color(
+            "colors.background",
+            &raw.colors.background,
+            defaults.colors.background,
+            &mut warnings,
+        );
+        let cursor = validate_color(
+            "colors.cursor",
+            &raw.colors.cursor,
+            defaults.colors.cursor,
+            &mut warnings,
+        );
+        let background_opacity = raw
+            .colors
+            .background_opacity
+            .map(|o| o.clamp(0.0, 1.0))
+            .unwrap_or(defaults.colors.background_opacity);
+
+        // Palette -- each color independently validated
+        let palette = if let Some(ref raw_pal) = raw.colors.palette {
+            let dp = &defaults.colors.palette;
+            [
+                validate_color("colors.palette.black", &raw_pal.black, dp[0], &mut warnings),
+                validate_color("colors.palette.red", &raw_pal.red, dp[1], &mut warnings),
+                validate_color("colors.palette.green", &raw_pal.green, dp[2], &mut warnings),
+                validate_color(
+                    "colors.palette.yellow",
+                    &raw_pal.yellow,
+                    dp[3],
+                    &mut warnings,
+                ),
+                validate_color("colors.palette.blue", &raw_pal.blue, dp[4], &mut warnings),
+                validate_color(
+                    "colors.palette.magenta",
+                    &raw_pal.magenta,
+                    dp[5],
+                    &mut warnings,
+                ),
+                validate_color("colors.palette.cyan", &raw_pal.cyan, dp[6], &mut warnings),
+                validate_color("colors.palette.white", &raw_pal.white, dp[7], &mut warnings),
+                validate_color(
+                    "colors.palette.bright_black",
+                    &raw_pal.bright_black,
+                    dp[8],
+                    &mut warnings,
+                ),
+                validate_color(
+                    "colors.palette.bright_red",
+                    &raw_pal.bright_red,
+                    dp[9],
+                    &mut warnings,
+                ),
+                validate_color(
+                    "colors.palette.bright_green",
+                    &raw_pal.bright_green,
+                    dp[10],
+                    &mut warnings,
+                ),
+                validate_color(
+                    "colors.palette.bright_yellow",
+                    &raw_pal.bright_yellow,
+                    dp[11],
+                    &mut warnings,
+                ),
+                validate_color(
+                    "colors.palette.bright_blue",
+                    &raw_pal.bright_blue,
+                    dp[12],
+                    &mut warnings,
+                ),
+                validate_color(
+                    "colors.palette.bright_magenta",
+                    &raw_pal.bright_magenta,
+                    dp[13],
+                    &mut warnings,
+                ),
+                validate_color(
+                    "colors.palette.bright_cyan",
+                    &raw_pal.bright_cyan,
+                    dp[14],
+                    &mut warnings,
+                ),
+                validate_color(
+                    "colors.palette.bright_white",
+                    &raw_pal.bright_white,
+                    dp[15],
+                    &mut warnings,
+                ),
+            ]
+        } else {
+            defaults.colors.palette
+        };
+
+        // Terminal
+        let scrollback_lines = raw
+            .terminal
+            .scrollback_lines
+            .map(|s| s.min(500_000))
+            .unwrap_or(defaults.terminal.scrollback_lines);
+        let cursor_style = if let Some(ref cs) = raw.terminal.cursor_style {
+            CursorStyle::from_config_str(cs).unwrap_or_else(|| {
+                warnings.push(ConfigWarning::InvalidValue {
+                    section: "terminal".to_string(),
+                    key: "cursor_style".to_string(),
+                    message: format!("unknown cursor style \"{cs}\", expected block/bar/underline"),
+                });
+                defaults.terminal.cursor_style
+            })
+        } else {
+            defaults.terminal.cursor_style
+        };
+
+        // Shell
+        let command = raw.shell.command.unwrap_or(defaults.shell.command);
+        let working_directory = raw
+            .shell
+            .working_directory
+            .unwrap_or(defaults.shell.working_directory);
+
+        (
+            Config {
+                font: FontConfig { family, size },
+                colors: ColorConfig {
+                    foreground,
+                    background,
+                    background_opacity,
+                    cursor,
+                    palette,
+                },
+                terminal: TerminalConfig {
+                    scrollback_lines,
+                    cursor_style,
+                },
+                shell: ShellConfig {
+                    command,
+                    working_directory,
+                },
+                keybindings: raw.keybindings,
+            },
+            warnings,
+        )
+    }
+}
+
+/// Validate a hex color field from config, falling back to default with a warning.
+fn validate_color(
+    key: &str,
+    raw: &Option<String>,
+    default: HexColor,
+    warnings: &mut Vec<ConfigWarning>,
+) -> HexColor {
+    match raw {
+        Some(s) => HexColor::from_hex(s).unwrap_or_else(|| {
+            warnings.push(ConfigWarning::InvalidColor {
+                key: key.to_string(),
+                value: s.clone(),
+            });
+            default
+        }),
+        None => default,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,5 +781,149 @@ mod tests {
     fn config_default_keybindings_empty() {
         let cfg = Config::default();
         assert!(cfg.keybindings.is_empty());
+    }
+
+    // -----------------------------------------------------------------------
+    // Config::from_toml tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn from_toml_empty_string_equals_default() {
+        let (cfg, warnings) = Config::from_toml("");
+        assert_eq!(cfg, Config::default());
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn from_toml_invalid_syntax_returns_defaults() {
+        let (cfg, warnings) = Config::from_toml("[broken");
+        assert_eq!(cfg, Config::default());
+        assert_eq!(warnings.len(), 1);
+        assert!(matches!(&warnings[0], ConfigWarning::InvalidToml { .. }));
+    }
+
+    #[test]
+    fn from_toml_font_override() {
+        let (cfg, _) = Config::from_toml(
+            r#"
+            [font]
+            family = "Fira Code"
+            size = 14.0
+        "#,
+        );
+        assert_eq!(cfg.font.family, "Fira Code");
+        assert_eq!(cfg.font.size, 14.0);
+        assert_eq!(cfg.colors, Config::default().colors);
+    }
+
+    #[test]
+    fn from_toml_font_size_clamped_low() {
+        let (cfg, _) = Config::from_toml("[font]\nsize = 1.0");
+        assert_eq!(cfg.font.size, 4.0);
+    }
+
+    #[test]
+    fn from_toml_font_size_clamped_high() {
+        let (cfg, _) = Config::from_toml("[font]\nsize = 200.0");
+        assert_eq!(cfg.font.size, 72.0);
+    }
+
+    #[test]
+    fn from_toml_invalid_color_warns_and_defaults() {
+        let (cfg, warnings) = Config::from_toml(
+            r##"
+            [colors]
+            foreground = "#xyz"
+        "##,
+        );
+        assert_eq!(cfg.colors.foreground, Config::default().colors.foreground);
+        assert!(warnings.iter().any(|w| matches!(
+            w,
+            ConfigWarning::InvalidColor { key, .. } if key == "colors.foreground"
+        )));
+    }
+
+    #[test]
+    fn from_toml_partial_palette_override() {
+        let (cfg, _) = Config::from_toml(
+            r##"
+            [colors.palette]
+            red = "#ff0000"
+        "##,
+        );
+        assert_eq!(cfg.colors.palette[1], HexColor { r: 255, g: 0, b: 0 });
+        assert_eq!(cfg.colors.palette[0], Config::default().colors.palette[0]);
+    }
+
+    #[test]
+    fn from_toml_opacity_clamped() {
+        let (cfg, _) = Config::from_toml("[colors]\nbackground_opacity = 1.5");
+        assert_eq!(cfg.colors.background_opacity, 1.0);
+    }
+
+    #[test]
+    fn from_toml_scrollback_clamped() {
+        let (cfg, _) = Config::from_toml("[terminal]\nscrollback_lines = 999999999");
+        assert_eq!(cfg.terminal.scrollback_lines, 500_000);
+    }
+
+    #[test]
+    fn from_toml_invalid_cursor_style_warns() {
+        let (cfg, warnings) = Config::from_toml(
+            r#"
+            [terminal]
+            cursor_style = "blinky"
+        "#,
+        );
+        assert_eq!(cfg.terminal.cursor_style, CursorStyle::Bar);
+        assert!(warnings.iter().any(|w| matches!(
+            w,
+            ConfigWarning::InvalidValue { key, .. } if key == "cursor_style"
+        )));
+    }
+
+    #[test]
+    fn from_toml_unknown_keys_ignored() {
+        let (cfg, warnings) = Config::from_toml(
+            r#"
+            [font]
+            family = "Fira Code"
+            nonexistent_key = true
+            [completely_unknown_section]
+            foo = "bar"
+        "#,
+        );
+        assert_eq!(cfg.font.family, "Fira Code");
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn from_toml_wrong_type_uses_default() {
+        let (cfg, _) = Config::from_toml(
+            r#"
+            [font]
+            size = "not a number"
+        "#,
+        );
+        assert_eq!(cfg.font.size, Config::default().font.size);
+    }
+
+    #[test]
+    fn from_toml_keybindings() {
+        let (cfg, _) = Config::from_toml(
+            r#"
+            [keybindings]
+            "ctrl+shift+x" = "terminal.close"
+            "ctrl+shift+c" = ""
+        "#,
+        );
+        assert_eq!(
+            cfg.keybindings.get("ctrl+shift+x").map(String::as_str),
+            Some("terminal.close")
+        );
+        assert_eq!(
+            cfg.keybindings.get("ctrl+shift+c").map(String::as_str),
+            Some("")
+        );
     }
 }
