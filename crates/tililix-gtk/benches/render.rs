@@ -7,7 +7,8 @@
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use pangocairo::prelude::FontMapExt;
 
-use tililix_gtk::renderer::{CursorStyle, RenderParams, TerminalRenderer};
+use tililix_core::CursorStyle;
+use tililix_gtk::renderer::{RenderParams, TerminalRenderer};
 use tililix_gtk::url_detector;
 use tililix_vt::Terminal;
 
