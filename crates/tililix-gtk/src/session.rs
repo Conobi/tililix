@@ -822,6 +822,7 @@ impl SessionWidget {
         let drag_gesture = gtk4::GestureDrag::new();
         drag_gesture.set_propagation_phase(gtk4::PropagationPhase::Capture);
 
+        let mut grouped = false;
         for item in scrollbar
             .observe_controllers()
             .iter::<glib::Object>()
@@ -829,8 +830,14 @@ impl SessionWidget {
         {
             if let Ok(internal) = item.downcast::<gtk4::GestureDrag>() {
                 drag_gesture.group_with(&internal);
+                grouped = true;
                 break;
             }
+        }
+        if !grouped {
+            log::warn!(
+                "no internal GestureDrag found on scrollbar — drag observation may conflict"
+            );
         }
 
         let weak_terminal = terminal.downgrade();
