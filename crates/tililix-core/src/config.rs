@@ -22,7 +22,7 @@ impl HexColor {
     /// any other format.
     pub fn from_hex(s: &str) -> Option<Self> {
         let s = s.strip_prefix('#')?;
-        if s.len() != 6 {
+        if s.len() != 6 || !s.is_ascii() {
             return None;
         }
         let r = u8::from_str_radix(&s[0..2], 16).ok()?;
@@ -48,7 +48,7 @@ impl HexColor {
 
 impl fmt::Display for HexColor {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "#{:02x}{:02x}{:02x}", self.r, self.g, self.b)
+        f.write_str(&self.to_hex())
     }
 }
 
@@ -59,18 +59,36 @@ mod tests {
     #[test]
     fn hex_color_valid_lowercase() {
         let c = HexColor::from_hex("#cdd6f4").unwrap();
-        assert_eq!(c, HexColor { r: 0xcd, g: 0xd6, b: 0xf4 });
+        assert_eq!(
+            c,
+            HexColor {
+                r: 0xcd,
+                g: 0xd6,
+                b: 0xf4
+            }
+        );
     }
 
     #[test]
     fn hex_color_valid_uppercase() {
         let c = HexColor::from_hex("#CDD6F4").unwrap();
-        assert_eq!(c, HexColor { r: 0xcd, g: 0xd6, b: 0xf4 });
+        assert_eq!(
+            c,
+            HexColor {
+                r: 0xcd,
+                g: 0xd6,
+                b: 0xf4
+            }
+        );
     }
 
     #[test]
     fn hex_color_round_trip() {
-        let original = HexColor { r: 0xab, g: 0xcd, b: 0xef };
+        let original = HexColor {
+            r: 0xab,
+            g: 0xcd,
+            b: 0xef,
+        };
         assert_eq!(HexColor::from_hex(&original.to_hex()), Some(original));
     }
 
@@ -112,7 +130,17 @@ mod tests {
 
     #[test]
     fn hex_color_to_f64_white() {
-        let c = HexColor { r: 255, g: 255, b: 255 };
+        let c = HexColor {
+            r: 255,
+            g: 255,
+            b: 255,
+        };
         assert_eq!(c.to_f64(), (1.0, 1.0, 1.0));
+    }
+
+    #[test]
+    fn hex_color_multibyte_utf8_returns_none() {
+        assert_eq!(HexColor::from_hex("#aébcd"), None);
+        assert_eq!(HexColor::from_hex("#café!"), None);
     }
 }
