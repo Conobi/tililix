@@ -12,8 +12,6 @@ use crate::ffi;
 use crate::screen::Screen;
 use crate::VtError;
 
-/// Default maximum scrollback lines.
-const DEFAULT_MAX_SCROLLBACK: usize = 10_000;
 /// Default cell width in pixels (used for size report callbacks).
 const DEFAULT_CELL_WIDTH: u32 = 8;
 /// Default cell height in pixels (used for size report callbacks).
