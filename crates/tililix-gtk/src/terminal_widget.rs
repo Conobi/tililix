@@ -156,8 +156,7 @@ mod imp {
         /// True while programmatically updating the adjustment (suppresses value-changed handler).
         is_programmatic_scroll: Cell<bool>,
         /// True while the user is dragging the scrollbar thumb (suppresses programmatic sync).
-        #[allow(dead_code)] // wired up in a subsequent commit
-        is_user_dragging: Cell<bool>,
+        pub(super) is_user_dragging: Cell<bool>,
     }
 
     impl Default for TerminalWidget {
@@ -959,7 +958,7 @@ mod imp {
         /// Skipped when the user is actively dragging the scrollbar thumb.
         /// Brackets the update with `is_programmatic_scroll` to prevent
         /// recursive `value-changed` handling.
-        fn sync_adjustment_from_terminal(&self) {
+        pub(super) fn sync_adjustment_from_terminal(&self) {
             if self.is_user_dragging.get() {
                 return;
             }
@@ -1802,6 +1801,25 @@ impl TerminalWidget {
     /// Returns the scroll adjustment for use by an external scrollbar widget.
     pub fn scroll_adjustment(&self) -> gtk4::Adjustment {
         self.imp().scroll_adjustment.clone()
+    }
+
+    /// Sets whether the user is actively dragging the scrollbar thumb.
+    ///
+    /// While `true`, programmatic adjustment updates from
+    /// [`sync_scroll_adjustment`](Self::sync_scroll_adjustment) are suppressed
+    /// so the thumb does not jump under the user's pointer.
+    pub(crate) fn set_user_dragging(&self, dragging: bool) {
+        self.imp().is_user_dragging.set(dragging);
+    }
+
+    /// Re-syncs the scroll adjustment from the terminal's scrollbar state.
+    ///
+    /// Delegates to the imp's `sync_adjustment_from_terminal`, which reads
+    /// `(total, offset, visible_len)` from the VT engine and configures
+    /// the [`gtk4::Adjustment`] accordingly. Skipped automatically when
+    /// the user is dragging the scrollbar thumb.
+    pub(crate) fn sync_scroll_adjustment(&self) {
+        self.imp().sync_adjustment_from_terminal();
     }
 
     /// Attempts a performable action. Returns `true` if the action executed

@@ -804,6 +804,41 @@ impl SessionWidget {
 
         overlay.add_overlay(&revealer);
 
+        // -- Scrollbar overlay (right edge) --
+        let scrollbar = gtk4::Scrollbar::new(
+            gtk4::Orientation::Vertical,
+            Some(&terminal.scroll_adjustment()),
+        );
+        scrollbar.set_halign(gtk4::Align::End);
+        scrollbar.set_valign(gtk4::Align::Fill);
+        scrollbar.set_focusable(false);
+        scrollbar.add_css_class("terminal-scrollbar");
+        overlay.add_overlay(&scrollbar);
+
+        // Track when the user is actively dragging the scrollbar thumb so
+        // programmatic adjustment updates are suppressed during the drag.
+        let drag_gesture = gtk4::GestureDrag::new();
+        drag_gesture.set_propagation_phase(gtk4::PropagationPhase::Capture);
+
+        let weak_terminal = terminal.downgrade();
+        drag_gesture.connect_drag_begin(move |_gesture, _x, _y| {
+            let Some(terminal) = weak_terminal.upgrade() else {
+                return;
+            };
+            terminal.set_user_dragging(true);
+        });
+
+        let weak_terminal = terminal.downgrade();
+        drag_gesture.connect_drag_end(move |_gesture, _x, _y| {
+            let Some(terminal) = weak_terminal.upgrade() else {
+                return;
+            };
+            terminal.set_user_dragging(false);
+            terminal.sync_scroll_adjustment();
+        });
+
+        scrollbar.add_controller(drag_gesture);
+
         // -- Connect title-changed signal to update header label --
         let label_weak = header_label.downgrade();
         let header_box_weak = header_box.downgrade();
