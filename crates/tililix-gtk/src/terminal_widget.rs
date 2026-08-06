@@ -1214,6 +1214,9 @@ mod imp {
                 // performable actions like copy can read it. The selection is
                 // cleared after the resolver for unbound non-modifier keys.
                 let combo = crate::keybinds::key_combo_from_gdk(keyval, state);
+                // NOTE: The MutexGuard is held during try_perform_action dispatch.
+                // Action handlers must never re-enter keybinds() or reload_keybinds()
+                // — the Mutex is non-reentrant and would deadlock on the same thread.
                 {
                     let guard = crate::keybinds::keybinds();
                     if let Some(bound) = guard.lookup(&combo) {

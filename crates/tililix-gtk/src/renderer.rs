@@ -20,12 +20,18 @@ const DEFAULT_BACKGROUND_ALPHA: f64 = 0.92;
 /// Cursor color (Catppuccin Mocha "Rosewater").
 const CURSOR_COLOR: (f64, f64, f64) = (245.0 / 255.0, 224.0 / 255.0, 220.0 / 255.0);
 
-/// Returns the current default background color as (r, g, b) in [0.0, 1.0].
+/// Returns the compile-time default background color as (r, g, b) in [0.0, 1.0].
+///
+/// This returns the initial constant, not the renderer's current color after
+/// `set_default_colors()`. Used for one-time startup CSS setup; hot-reload
+/// updates CSS directly via `ConfigWatcher` (Plan 3).
 pub fn default_background() -> (f64, f64, f64) {
     DEFAULT_BG
 }
 
-/// Returns the current background opacity in [0.0, 1.0].
+/// Returns the compile-time default background opacity in [0.0, 1.0].
+///
+/// Same caveat as [`default_background`] — not affected by hot-reload.
 pub fn default_background_alpha() -> f64 {
     DEFAULT_BACKGROUND_ALPHA
 }

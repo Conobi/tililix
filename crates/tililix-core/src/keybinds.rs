@@ -869,6 +869,24 @@ mod tests {
         table.rebuild_with_overrides(&HashMap::new());
         assert!(table.lookup(&combo).is_some());
     }
+
+    #[test]
+    fn rebuild_with_overrides_applies_and_replaces() {
+        let mut table = KeybindTable::defaults();
+        let combo = KeyCombo::from_config_str("ctrl+shift+c").expect("combo should parse");
+
+        let mut overrides = HashMap::new();
+        overrides.insert("ctrl+shift+c".to_string(), "custom.action".to_string());
+        table.rebuild_with_overrides(&overrides);
+        let bound = table.lookup(&combo).expect("override should be bound");
+        assert_eq!(bound.action, "custom.action");
+
+        let mut new_overrides = HashMap::new();
+        new_overrides.insert("ctrl+shift+c".to_string(), "another.action".to_string());
+        table.rebuild_with_overrides(&new_overrides);
+        let bound = table.lookup(&combo).expect("new override should be bound");
+        assert_eq!(bound.action, "another.action");
+    }
 }
 
 #[cfg(test)]
