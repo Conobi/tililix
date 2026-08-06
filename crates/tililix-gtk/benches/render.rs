@@ -74,7 +74,8 @@ fn render_benchmarks(c: &mut Criterion) {
         let width = (cols as f64 * cw).ceil() as i32;
         let height = (rows as f64 * ch).ceil() as i32;
 
-        let mut term = Terminal::new(rows, cols, 10_000).expect("terminal creation");
+        let mut term = Terminal::new(rows, cols, tililix_core::DEFAULT_MAX_SCROLLBACK)
+            .expect("terminal creation");
         fill_terminal(&mut term, rows, cols);
 
         group.bench_with_input(BenchmarkId::new("frame", label), &(), |b, _| {

@@ -4,38 +4,35 @@
 //! in `tililix-core`, and provides a process-wide singleton [`KeybindTable`]
 //! initialised with default bindings on first access.
 
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use gdk4::Key as GdkKey;
 use gdk4::ModifierType;
 use tililix_core::{Key, KeyCombo, KeyModifiers, KeybindTable, NamedKey};
 
-static KEYBINDS: Mutex<Option<KeybindTable>> = Mutex::new(None);
+static KEYBINDS: LazyLock<Mutex<KeybindTable>> =
+    LazyLock::new(|| Mutex::new(KeybindTable::defaults()));
 
 /// Returns a lock guard to the application keybind table.
 ///
-/// Initializes with defaults on first access. All access happens on the GTK
+/// Initialized with defaults on first access. All access happens on the GTK
 /// main thread, so the mutex never contends.
-pub(crate) fn keybinds() -> std::sync::MutexGuard<'static, Option<KeybindTable>> {
-    let mut guard = KEYBINDS
+pub(crate) fn keybinds() -> MutexGuard<'static, KeybindTable> {
+    KEYBINDS
         .lock()
-        .expect("keybind mutex should not be poisoned");
-    if guard.is_none() {
-        *guard = Some(KeybindTable::defaults());
-    }
-    guard
+        .expect("keybind mutex should not be poisoned")
 }
 
 /// Rebuilds the keybind table from defaults plus config overrides.
 ///
 /// Called on config hot-reload when `ConfigChange::KEYBINDINGS` is set.
+// Wired by ConfigWatcher in Plan 3.
 #[allow(dead_code)]
 pub(crate) fn reload_keybinds(overrides: &std::collections::HashMap<String, String>) {
     let mut guard = KEYBINDS
         .lock()
         .expect("keybind mutex should not be poisoned");
-    let table = guard.get_or_insert_with(KeybindTable::defaults);
-    table.rebuild_with_overrides(overrides);
+    guard.rebuild_with_overrides(overrides);
 }
 
 /// Converts a GDK key event into a layout-independent [`KeyCombo`].

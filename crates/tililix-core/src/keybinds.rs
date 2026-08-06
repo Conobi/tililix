@@ -637,10 +637,9 @@ impl KeybindTable {
 
     /// Rebuilds the table from defaults plus config overrides.
     ///
-    /// This is the hot-reload entry point: clear everything, load defaults,
+    /// This is the hot-reload entry point: replace everything with defaults,
     /// then layer user overrides on top.
     pub fn rebuild_with_overrides(&mut self, overrides: &HashMap<String, String>) {
-        self.bindings.clear();
         let defaults = Self::defaults();
         self.bindings = defaults.bindings;
         self.apply_config_overrides(overrides);

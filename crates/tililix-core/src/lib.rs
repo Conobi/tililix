@@ -16,7 +16,7 @@ pub mod workspace;
 
 pub use config::{
     ColorConfig, Config, ConfigChange, ConfigWarning, CursorStyle, FontConfig, HexColor,
-    ShellConfig, TerminalConfig,
+    ShellConfig, TerminalConfig, DEFAULT_MAX_SCROLLBACK,
 };
 pub use ids::{IdSource, SessionId, WindowId};
 pub use key_repeat::{KeyRepeatState, RepeatAction};

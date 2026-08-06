@@ -5,6 +5,9 @@
 use std::collections::HashMap;
 use std::fmt;
 
+/// Default maximum scrollback lines, matching the previous hardcoded value.
+pub const DEFAULT_MAX_SCROLLBACK: usize = 10_000;
+
 /// Parsed RGB color from a hex string like `"#cdd6f4"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HexColor {
@@ -265,10 +268,10 @@ pub struct TerminalConfig {
 impl Default for TerminalConfig {
     /// Returns the default terminal configuration.
     ///
-    /// Scrollback: `10_000` lines, cursor style: `Bar`.
+    /// Scrollback: [`DEFAULT_MAX_SCROLLBACK`] lines, cursor style: `Bar`.
     fn default() -> Self {
         Self {
-            scrollback_lines: 10_000,
+            scrollback_lines: DEFAULT_MAX_SCROLLBACK,
             cursor_style: CursorStyle::Bar,
         }
     }
@@ -932,7 +935,7 @@ mod tests {
     #[test]
     fn config_default_scrollback() {
         let cfg = Config::default();
-        assert_eq!(cfg.terminal.scrollback_lines, 10_000);
+        assert_eq!(cfg.terminal.scrollback_lines, DEFAULT_MAX_SCROLLBACK);
     }
 
     #[test]

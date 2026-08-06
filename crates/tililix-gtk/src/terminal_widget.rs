@@ -265,8 +265,12 @@ mod imp {
             });
 
             // --- Create the VT terminal ---
-            let mut terminal = Terminal::new(INITIAL_ROWS, INITIAL_COLS, 10_000)
-                .expect("libghostty-vt terminal creation should succeed");
+            let mut terminal = Terminal::new(
+                INITIAL_ROWS,
+                INITIAL_COLS,
+                tililix_core::DEFAULT_MAX_SCROLLBACK,
+            )
+            .expect("libghostty-vt terminal creation should succeed");
 
             // Enable Kitty graphics: 64 MiB storage, all transmission mediums.
             enable_kitty_graphics(terminal.raw_handle(), 64 * 1024 * 1024);
@@ -1210,24 +1214,20 @@ mod imp {
                 // performable actions like copy can read it. The selection is
                 // cleared after the resolver for unbound non-modifier keys.
                 let combo = crate::keybinds::key_combo_from_gdk(keyval, state);
-                let keybind_result = {
+                {
                     let guard = crate::keybinds::keybinds();
-                    guard
-                        .as_ref()
-                        .and_then(|table| table.lookup(&combo))
-                        .cloned()
-                };
-                if let Some(bound) = keybind_result {
-                    match bound.mode {
-                        tililix_core::ConsumptionMode::Consumed => {
-                            let _ = widget.try_perform_action(&bound.action);
-                            return glib::Propagation::Stop;
-                        }
-                        tililix_core::ConsumptionMode::Performable => {
-                            if widget.try_perform_action(&bound.action) {
+                    if let Some(bound) = guard.lookup(&combo) {
+                        match bound.mode {
+                            tililix_core::ConsumptionMode::Consumed => {
+                                let _ = widget.try_perform_action(&bound.action);
                                 return glib::Propagation::Stop;
                             }
-                            // Cannot perform -> fall through to encoder
+                            tililix_core::ConsumptionMode::Performable => {
+                                if widget.try_perform_action(&bound.action) {
+                                    return glib::Propagation::Stop;
+                                }
+                                // Cannot perform -> fall through to encoder
+                            }
                         }
                     }
                 }

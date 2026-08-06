@@ -4,7 +4,7 @@
 //! the user's shell in the child. The parent receives ownership of the
 //! master file descriptor and the child PID through [`PtyProcess`].
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
 use crate::PtyError;
@@ -210,6 +210,9 @@ fn user_shell() -> CString {
 /// If `cwd` is `Some`, the child changes to that directory before exec.
 /// Returns the [`PtyProcess`] in the parent.
 ///
+/// The `cwd` parameter accepts a pre-allocated [`CStr`] so that no heap
+/// allocation occurs between `fork` and `exec` (async-signal-safety).
+///
 /// # Errors
 ///
 /// Returns [`PtyError::ForkPty`] if `forkpty` fails.
@@ -220,7 +223,7 @@ fn forkpty_exec(
     rows: u16,
     x_pixels: u16,
     y_pixels: u16,
-    cwd: Option<&std::path::Path>,
+    cwd: Option<&CStr>,
 ) -> Result<PtyProcess, PtyError> {
     let mut master_fd: RawFd = -1;
 
@@ -244,14 +247,13 @@ fn forkpty_exec(
     if child_pid == 0 {
         // === Child process ===
         // Change to requested working directory if specified.
+        // The CStr was pre-allocated by the caller — no heap allocation here.
         if let Some(dir) = cwd {
-            if let Ok(dir_cstr) = CString::new(dir.as_os_str().as_encoded_bytes()) {
-                // SAFETY: chdir is async-signal-safe; dir_cstr is a valid
-                // null-terminated path. Failure is silently ignored — the
-                // child falls back to the parent's cwd.
-                unsafe {
-                    libc::chdir(dir_cstr.as_ptr());
-                }
+            // SAFETY: chdir is async-signal-safe; dir is a valid
+            // null-terminated path. Failure is silently ignored — the
+            // child falls back to the parent's cwd.
+            unsafe {
+                libc::chdir(dir.as_ptr());
             }
         }
 
@@ -331,8 +333,28 @@ pub fn spawn_shell(
         })
         .unwrap_or_else(|| shell_cmd.clone());
 
+    // Pre-allocate the CString for cwd before fork (async-signal-safety).
+    let cwd_cstr = match cwd {
+        Some(dir) => match CString::new(dir.as_os_str().as_encoded_bytes()) {
+            Ok(c) => Some(c),
+            Err(_) => {
+                log::warn!("working directory contains a null byte, using parent cwd");
+                None
+            }
+        },
+        None => None,
+    };
+
     let argv: [*const libc::c_char; 2] = [shell_basename.as_ptr(), std::ptr::null()];
-    forkpty_exec(&shell_cmd, &argv, cols, rows, x_pixels, y_pixels, cwd)
+    forkpty_exec(
+        &shell_cmd,
+        &argv,
+        cols,
+        rows,
+        x_pixels,
+        y_pixels,
+        cwd_cstr.as_deref(),
+    )
 }
 
 /// Spawns a command with arguments in a freshly allocated PTY.
