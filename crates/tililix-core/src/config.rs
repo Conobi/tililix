@@ -89,10 +89,10 @@ impl CursorStyle {
     /// `BlockHollow` maps to steady block (2).
     pub fn decscusr_param(&self) -> u8 {
         match self {
-            Self::Block => 2,
-            Self::Bar => 6,
-            Self::Underline => 4,
-            Self::BlockHollow => 2,
+            Self::Block => 2,       // steady block
+            Self::Bar => 5,         // blinking bar (matches terminal_widget.rs \x1b[5 q)
+            Self::Underline => 4,   // steady underline
+            Self::BlockHollow => 2, // steady block (outline rendered by us)
         }
     }
 }
@@ -371,16 +371,6 @@ pub enum ConfigWarning {
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
-struct RawConfig {
-    font: RawFontConfig,
-    colors: RawColorConfig,
-    terminal: RawTerminalConfig,
-    shell: RawShellConfig,
-    keybindings: HashMap<String, String>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
 struct RawFontConfig {
     family: Option<String>,
     size: Option<f64>,
@@ -435,16 +425,45 @@ struct RawShellConfig {
 // Config::from_toml
 // ---------------------------------------------------------------------------
 
+/// Deserialize a TOML section into a typed struct, falling back to default on errors.
+///
+/// If the section is absent from the table, returns `T::default()`.
+/// If the section exists but fails deserialization (e.g. wrong types),
+/// emits a warning and returns `T::default()`.
+fn extract_section<T: serde::de::DeserializeOwned + Default>(
+    table: &toml::Table,
+    section: &str,
+    warnings: &mut Vec<ConfigWarning>,
+) -> T {
+    match table.get(section) {
+        None => T::default(),
+        Some(value) => value
+            .clone()
+            .try_into()
+            .unwrap_or_else(|e: toml::de::Error| {
+                warnings.push(ConfigWarning::InvalidValue {
+                    section: section.to_string(),
+                    key: String::new(),
+                    message: e.message().to_string(),
+                });
+                T::default()
+            }),
+    }
+}
+
 impl Config {
     /// Parse config from a TOML string.
     ///
     /// TOML syntax errors produce a single warning and return all defaults.
-    /// Valid TOML with invalid field values falls back per-field with warnings.
+    /// Valid TOML with type errors in a section falls back per-section: the
+    /// broken section uses defaults while other sections are preserved.
     pub fn from_toml(toml_str: &str) -> (Self, Vec<ConfigWarning>) {
         let mut warnings = Vec::new();
 
-        let raw: RawConfig = match toml::from_str(toml_str) {
-            Ok(r) => r,
+        // First pass: parse into a generic TOML table.
+        // This catches syntax errors but accepts any value types.
+        let table: toml::Table = match toml::from_str(toml_str) {
+            Ok(t) => t,
             Err(e) => {
                 let (line, column) = e
                     .span()
@@ -464,43 +483,52 @@ impl Config {
             }
         };
 
+        // Second pass: deserialize each section independently.
+        // A type error in one section only affects that section.
+        let raw_font: RawFontConfig = extract_section(&table, "font", &mut warnings);
+        let raw_colors: RawColorConfig = extract_section(&table, "colors", &mut warnings);
+        let raw_terminal: RawTerminalConfig = extract_section(&table, "terminal", &mut warnings);
+        let raw_shell: RawShellConfig = extract_section(&table, "shell", &mut warnings);
+        let raw_keybindings: HashMap<String, String> =
+            extract_section(&table, "keybindings", &mut warnings);
+
         let defaults = Self::default();
 
         // Font
-        let family = raw.font.family.unwrap_or(defaults.font.family);
-        let size = raw
-            .font
+        let family = raw_font.family.unwrap_or(defaults.font.family);
+        let size = raw_font
             .size
             .map(|s| s.clamp(4.0, 72.0))
+            .filter(|s| s.is_finite())
             .unwrap_or(defaults.font.size);
 
         // Colors
         let foreground = validate_color(
             "colors.foreground",
-            &raw.colors.foreground,
+            &raw_colors.foreground,
             defaults.colors.foreground,
             &mut warnings,
         );
         let background = validate_color(
             "colors.background",
-            &raw.colors.background,
+            &raw_colors.background,
             defaults.colors.background,
             &mut warnings,
         );
         let cursor = validate_color(
             "colors.cursor",
-            &raw.colors.cursor,
+            &raw_colors.cursor,
             defaults.colors.cursor,
             &mut warnings,
         );
-        let background_opacity = raw
-            .colors
+        let background_opacity = raw_colors
             .background_opacity
             .map(|o| o.clamp(0.0, 1.0))
+            .filter(|o| o.is_finite())
             .unwrap_or(defaults.colors.background_opacity);
 
         // Palette -- each color independently validated
-        let palette = if let Some(ref raw_pal) = raw.colors.palette {
+        let palette = if let Some(ref raw_pal) = raw_colors.palette {
             let dp = &defaults.colors.palette;
             [
                 validate_color("colors.palette.black", &raw_pal.black, dp[0], &mut warnings),
@@ -575,12 +603,11 @@ impl Config {
         };
 
         // Terminal
-        let scrollback_lines = raw
-            .terminal
+        let scrollback_lines = raw_terminal
             .scrollback_lines
             .map(|s| s.min(500_000))
             .unwrap_or(defaults.terminal.scrollback_lines);
-        let cursor_style = if let Some(ref cs) = raw.terminal.cursor_style {
+        let cursor_style = if let Some(ref cs) = raw_terminal.cursor_style {
             CursorStyle::from_config_str(cs).unwrap_or_else(|| {
                 warnings.push(ConfigWarning::InvalidValue {
                     section: "terminal".to_string(),
@@ -594,11 +621,13 @@ impl Config {
         };
 
         // Shell
-        let command = raw.shell.command.unwrap_or(defaults.shell.command);
-        let working_directory = raw
-            .shell
+        let command = raw_shell.command.unwrap_or(defaults.shell.command);
+        let working_directory = raw_shell
             .working_directory
             .unwrap_or(defaults.shell.working_directory);
+
+        // Keybindings -- validate each combo through KeyCombo::from_config_str
+        let keybindings = Self::validate_keybindings(raw_keybindings, &mut warnings);
 
         (
             Config {
@@ -618,10 +647,35 @@ impl Config {
                     command,
                     working_directory,
                 },
-                keybindings: raw.keybindings,
+                keybindings,
             },
             warnings,
         )
+    }
+
+    /// Validate keybinding combo strings, skipping invalid ones with warnings.
+    ///
+    /// Empty-string values (unbinds) are kept as-is. Each key combo must parse
+    /// via [`crate::keybinds::KeyCombo::from_config_str`]; invalid combos are
+    /// dropped and a [`ConfigWarning::InvalidKeybinding`] is emitted.
+    fn validate_keybindings(
+        raw: HashMap<String, String>,
+        warnings: &mut Vec<ConfigWarning>,
+    ) -> HashMap<String, String> {
+        use crate::keybinds::KeyCombo;
+
+        let mut validated = HashMap::new();
+        for (combo_str, action) in raw {
+            if KeyCombo::from_config_str(&combo_str).is_some() {
+                validated.insert(combo_str, action);
+            } else {
+                warnings.push(ConfigWarning::InvalidKeybinding {
+                    combo: combo_str,
+                    message: "invalid key combination".to_string(),
+                });
+            }
+        }
+        validated
     }
 }
 
@@ -955,7 +1009,7 @@ mod tests {
 
     #[test]
     fn from_toml_keybindings() {
-        let (cfg, _) = Config::from_toml(
+        let (cfg, warnings) = Config::from_toml(
             r#"
             [keybindings]
             "ctrl+shift+x" = "terminal.close"
@@ -970,6 +1024,87 @@ mod tests {
             cfg.keybindings.get("ctrl+shift+c").map(String::as_str),
             Some("")
         );
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn from_toml_wrong_type_preserves_other_sections() {
+        let (cfg, _) = Config::from_toml(
+            r#"
+            [font]
+            size = "not a number"
+            [colors]
+            background_opacity = 0.5
+        "#,
+        );
+        // Font section fell back to defaults because of the type error
+        assert_eq!(cfg.font.size, Config::default().font.size);
+        // But colors section survived!
+        assert!((cfg.colors.background_opacity - 0.5).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn from_toml_invalid_keybinding_warns_and_skips() {
+        let (cfg, warnings) = Config::from_toml(
+            r#"
+            [keybindings]
+            "ctrl+shift+zzz" = "some.action"
+            "ctrl+shift+c" = "terminal.copy"
+        "#,
+        );
+        // Valid binding kept
+        assert_eq!(
+            cfg.keybindings.get("ctrl+shift+c").map(String::as_str),
+            Some("terminal.copy")
+        );
+        // Invalid binding skipped
+        assert!(!cfg.keybindings.contains_key("ctrl+shift+zzz"));
+        // Warning emitted
+        assert!(warnings.iter().any(|w| matches!(
+            w,
+            ConfigWarning::InvalidKeybinding { combo, .. } if combo == "ctrl+shift+zzz"
+        )));
+    }
+
+    #[test]
+    fn from_toml_keybinding_unbind_is_valid() {
+        let (cfg, warnings) = Config::from_toml(
+            r#"
+            [keybindings]
+            "ctrl+shift+c" = ""
+        "#,
+        );
+        assert_eq!(
+            cfg.keybindings.get("ctrl+shift+c").map(String::as_str),
+            Some("")
+        );
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn from_toml_nan_font_size_uses_default() {
+        let (cfg, _) = Config::from_toml("[font]\nsize = nan");
+        assert_eq!(cfg.font.size, Config::default().font.size);
+    }
+
+    #[test]
+    fn from_toml_inf_opacity_clamped() {
+        let (cfg, _) = Config::from_toml("[colors]\nbackground_opacity = inf");
+        assert_eq!(cfg.colors.background_opacity, 1.0);
+    }
+
+    #[test]
+    fn from_toml_nan_opacity_uses_default() {
+        let (cfg, _) = Config::from_toml("[colors]\nbackground_opacity = nan");
+        assert!((cfg.colors.background_opacity - 0.92).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn cursor_style_decscusr_params() {
+        assert_eq!(CursorStyle::Block.decscusr_param(), 2);
+        assert_eq!(CursorStyle::Bar.decscusr_param(), 5);
+        assert_eq!(CursorStyle::Underline.decscusr_param(), 4);
+        assert_eq!(CursorStyle::BlockHollow.decscusr_param(), 2);
     }
 
     // -----------------------------------------------------------------------
