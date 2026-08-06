@@ -1165,6 +1165,8 @@ mod imp {
                     terminal.raw_handle()
                 };
 
+                imp.sync_adjustment_from_terminal();
+
                 // Keybind resolver runs BEFORE clearing the selection so that
                 // performable actions like copy can read it. The selection is
                 // cleared after the resolver for unbound non-modifier keys.
@@ -1325,6 +1327,8 @@ mod imp {
                         log::warn!("PTY resize failed: {e}");
                     }
 
+                    imp.sync_adjustment_from_terminal();
+
                     // Explicitly request a redraw after resize.
                     imp.queue_draw();
                 });
@@ -1396,6 +1400,7 @@ mod imp {
                     }
                 }
 
+                imp.sync_adjustment_from_terminal();
                 imp.queue_draw();
                 glib::Propagation::Stop
             });
