@@ -812,8 +812,10 @@ impl SessionWidget {
         scrollbar.set_halign(gtk4::Align::End);
         scrollbar.set_valign(gtk4::Align::Fill);
         scrollbar.set_focusable(false);
+        scrollbar.set_visible(false);
         scrollbar.add_css_class("terminal-scrollbar");
         overlay.add_overlay(&scrollbar);
+        terminal.set_scrollbar_widget(&scrollbar);
 
         // Track when the user is actively dragging the scrollbar thumb so
         // programmatic adjustment updates are suppressed during the drag.

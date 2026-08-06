@@ -147,10 +147,16 @@ mod imp {
                      -gtk-icon-size: 14px; \
                  }} \
                  .terminal-scrollbar {{ \
-                     opacity: 0.7; \
+                     opacity: 0.3; \
                  }} \
                  .terminal-scrollbar:hover {{ \
-                     opacity: 1.0; \
+                     opacity: 0.7; \
+                 }} \
+                 .terminal-scrollbar range trough {{ \
+                     min-width: 6px; \
+                 }} \
+                 .terminal-scrollbar range slider {{ \
+                     min-width: 4px; \
                  }}"
             ));
             gtk4::style_context_add_provider_for_display(

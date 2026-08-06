@@ -157,6 +157,8 @@ mod imp {
         is_programmatic_scroll: Cell<bool>,
         /// True while the user is dragging the scrollbar thumb (suppresses programmatic sync).
         pub(super) is_user_dragging: Cell<bool>,
+        /// Weak reference to the scrollbar widget for visibility toggling.
+        pub(super) scrollbar_widget: RefCell<Option<glib::WeakRef<gtk4::Scrollbar>>>,
     }
 
     impl Default for TerminalWidget {
@@ -190,6 +192,7 @@ mod imp {
                 scroll_adjustment: gtk4::Adjustment::new(0.0, 0.0, 0.0, 1.0, 0.0, 0.0),
                 is_programmatic_scroll: Cell::new(false),
                 is_user_dragging: Cell::new(false),
+                scrollbar_widget: RefCell::new(None),
             }
         }
     }
@@ -992,6 +995,11 @@ mod imp {
                 visible_len as f64,
                 visible_len as f64,
             );
+            if let Some(weak) = self.scrollbar_widget.borrow().as_ref() {
+                if let Some(scrollbar) = weak.upgrade() {
+                    scrollbar.set_visible(total > visible_len);
+                }
+            }
         }
 
         /// Connects the scroll adjustment's `value-changed` signal to scroll
@@ -1820,6 +1828,13 @@ impl TerminalWidget {
     /// Returns the scroll adjustment for use by an external scrollbar widget.
     pub fn scroll_adjustment(&self) -> gtk4::Adjustment {
         self.imp().scroll_adjustment.clone()
+    }
+
+    /// Stores a weak reference to the scrollbar widget for visibility toggling.
+    pub(crate) fn set_scrollbar_widget(&self, scrollbar: &gtk4::Scrollbar) {
+        let weak = glib::WeakRef::new();
+        weak.set(Some(scrollbar));
+        *self.imp().scrollbar_widget.borrow_mut() = Some(weak);
     }
 
     /// Sets whether the user is actively dragging the scrollbar thumb.
