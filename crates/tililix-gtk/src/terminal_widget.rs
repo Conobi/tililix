@@ -1210,7 +1210,14 @@ mod imp {
                 // performable actions like copy can read it. The selection is
                 // cleared after the resolver for unbound non-modifier keys.
                 let combo = crate::keybinds::key_combo_from_gdk(keyval, state);
-                if let Some(bound) = crate::keybinds::keybinds().lookup(&combo) {
+                let keybind_result = {
+                    let guard = crate::keybinds::keybinds();
+                    guard
+                        .as_ref()
+                        .and_then(|table| table.lookup(&combo))
+                        .cloned()
+                };
+                if let Some(bound) = keybind_result {
                     match bound.mode {
                         tililix_core::ConsumptionMode::Consumed => {
                             let _ = widget.try_perform_action(&bound.action);
