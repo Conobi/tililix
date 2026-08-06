@@ -614,6 +614,37 @@ impl KeybindTable {
 
         table
     }
+
+    /// Applies user config keybinding overrides on top of the current table.
+    ///
+    /// Each entry maps a canonical combo string (as produced by
+    /// [`KeyCombo::to_config_str`]) to an action name. An empty action
+    /// string unbinds the key. Invalid combo strings are silently skipped
+    /// (validation should happen at parse time in `Config::from_toml`).
+    pub fn apply_config_overrides(&mut self, overrides: &HashMap<String, String>) {
+        for (combo_str, action) in overrides {
+            let Some(combo) = KeyCombo::from_config_str(combo_str) else {
+                continue;
+            };
+            if action.is_empty() {
+                self.unbind(&combo);
+            } else {
+                let mode = canonical_mode(action);
+                self.bind(combo, action.clone(), mode);
+            }
+        }
+    }
+
+    /// Rebuilds the table from defaults plus config overrides.
+    ///
+    /// This is the hot-reload entry point: clear everything, load defaults,
+    /// then layer user overrides on top.
+    pub fn rebuild_with_overrides(&mut self, overrides: &HashMap<String, String>) {
+        self.bindings.clear();
+        let defaults = Self::defaults();
+        self.bindings = defaults.bindings;
+        self.apply_config_overrides(overrides);
+    }
 }
 
 impl Default for KeybindTable {
@@ -783,6 +814,61 @@ mod tests {
         assert_eq!(canonical_mode("terminal.paste"), ConsumptionMode::Consumed);
         assert_eq!(canonical_mode("custom.action"), ConsumptionMode::Consumed);
         assert_eq!(canonical_mode(""), ConsumptionMode::Consumed);
+    }
+
+    #[test]
+    fn apply_config_overrides_adds_new_binding() {
+        let mut table = KeybindTable::defaults();
+        let mut overrides = HashMap::new();
+        overrides.insert("ctrl+shift+g".to_string(), "custom.action".to_string());
+        table.apply_config_overrides(&overrides);
+        let combo = KeyCombo::from_config_str("ctrl+shift+g").expect("combo should parse");
+        let bound = table.lookup(&combo).expect("override should be bound");
+        assert_eq!(bound.action, "custom.action");
+        assert_eq!(bound.mode, ConsumptionMode::Consumed);
+    }
+
+    #[test]
+    fn apply_config_overrides_replaces_existing() {
+        let mut table = KeybindTable::defaults();
+        let mut overrides = HashMap::new();
+        overrides.insert("ctrl+shift+c".to_string(), "custom.copy".to_string());
+        table.apply_config_overrides(&overrides);
+        let combo = KeyCombo::from_config_str("ctrl+shift+c").expect("combo should parse");
+        let bound = table.lookup(&combo).expect("override should be bound");
+        assert_eq!(bound.action, "custom.copy");
+    }
+
+    #[test]
+    fn apply_config_overrides_unbinds_empty() {
+        let mut table = KeybindTable::defaults();
+        let mut overrides = HashMap::new();
+        overrides.insert("ctrl+shift+c".to_string(), String::new());
+        table.apply_config_overrides(&overrides);
+        let combo = KeyCombo::from_config_str("ctrl+shift+c").expect("combo should parse");
+        assert!(table.lookup(&combo).is_none());
+    }
+
+    #[test]
+    fn apply_config_overrides_copy_is_performable() {
+        let mut table = KeybindTable::new();
+        let mut overrides = HashMap::new();
+        overrides.insert("ctrl+shift+x".to_string(), "terminal.copy".to_string());
+        table.apply_config_overrides(&overrides);
+        let combo = KeyCombo::from_config_str("ctrl+shift+x").expect("combo should parse");
+        let bound = table.lookup(&combo).expect("should be bound");
+        assert_eq!(bound.mode, ConsumptionMode::Performable);
+    }
+
+    #[test]
+    fn rebuild_with_overrides_restores_defaults() {
+        let mut table = KeybindTable::defaults();
+        let combo = KeyCombo::from_config_str("ctrl+shift+c").expect("combo should parse");
+        table.unbind(&combo);
+        assert!(table.lookup(&combo).is_none());
+
+        table.rebuild_with_overrides(&HashMap::new());
+        assert!(table.lookup(&combo).is_some());
     }
 }
 
