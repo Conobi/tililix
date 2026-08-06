@@ -328,10 +328,10 @@ pub enum ConsumptionMode {
 // ---------------------------------------------------------------------------
 
 /// An action associated with a keybinding, plus its consumption mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoundAction {
     /// Dot-separated action name (e.g. `"terminal.copy"`).
-    pub action: &'static str,
+    pub action: String,
     /// Whether the key event is consumed after dispatching this action.
     pub mode: ConsumptionMode,
 }
@@ -361,8 +361,14 @@ impl KeybindTable {
     }
 
     /// Inserts or replaces a binding for the given key combination.
-    pub fn bind(&mut self, combo: KeyCombo, action: &'static str, mode: ConsumptionMode) {
-        self.bindings.insert(combo, BoundAction { action, mode });
+    pub fn bind(&mut self, combo: KeyCombo, action: impl Into<String>, mode: ConsumptionMode) {
+        self.bindings.insert(
+            combo,
+            BoundAction {
+                action: action.into(),
+                mode,
+            },
+        );
     }
 
     /// Removes the binding for `combo`, if any.
@@ -584,7 +590,7 @@ impl KeybindTable {
         // Alt+1..9 → win.switch-session-N
         for digit in 1u8..=9 {
             let ch = char::from(b'0' + digit);
-            let action: &'static str = match digit {
+            let action = match digit {
                 1 => "win.switch-session-1",
                 2 => "win.switch-session-2",
                 3 => "win.switch-session-3",
@@ -613,6 +619,17 @@ impl KeybindTable {
 impl Default for KeybindTable {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Returns the canonical [`ConsumptionMode`] for a known action name.
+///
+/// `terminal.copy` is `Performable` (falls through when no selection exists).
+/// All other actions -- including unknown names from user config -- are `Consumed`.
+pub fn canonical_mode(action: &str) -> ConsumptionMode {
+    match action {
+        "terminal.copy" => ConsumptionMode::Performable,
+        _ => ConsumptionMode::Consumed,
     }
 }
 

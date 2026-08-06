@@ -1213,11 +1213,11 @@ mod imp {
                 if let Some(bound) = crate::keybinds::keybinds().lookup(&combo) {
                     match bound.mode {
                         tililix_core::ConsumptionMode::Consumed => {
-                            let _ = widget.try_perform_action(bound.action);
+                            let _ = widget.try_perform_action(&bound.action);
                             return glib::Propagation::Stop;
                         }
                         tililix_core::ConsumptionMode::Performable => {
-                            if widget.try_perform_action(bound.action) {
+                            if widget.try_perform_action(&bound.action) {
                                 return glib::Propagation::Stop;
                             }
                             // Cannot perform -> fall through to encoder

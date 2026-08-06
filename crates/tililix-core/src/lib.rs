@@ -21,7 +21,8 @@ pub use config::{
 pub use ids::{IdSource, SessionId, WindowId};
 pub use key_repeat::{KeyRepeatState, RepeatAction};
 pub use keybinds::{
-    BoundAction, ConsumptionMode, Key, KeyCombo, KeyModifiers, KeybindTable, NamedKey,
+    canonical_mode, BoundAction, ConsumptionMode, Key, KeyCombo, KeyModifiers, KeybindTable,
+    NamedKey,
 };
 pub use session::{Session, SessionMetadata};
 pub use session_model::{PaneNode, PanedModel};
