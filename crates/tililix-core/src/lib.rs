@@ -14,7 +14,9 @@ pub mod types;
 pub mod window;
 pub mod workspace;
 
-pub use config::{CursorStyle, HexColor};
+pub use config::{
+    ColorConfig, Config, CursorStyle, FontConfig, HexColor, ShellConfig, TerminalConfig,
+};
 pub use ids::{IdSource, SessionId, WindowId};
 pub use key_repeat::{KeyRepeatState, RepeatAction};
 pub use keybinds::{
