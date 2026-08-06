@@ -146,6 +146,153 @@ pub struct KeyCombo {
     pub mods: KeyModifiers,
 }
 
+impl KeyCombo {
+    /// Parse a keybinding combo string like `"ctrl+shift+c"`.
+    ///
+    /// Modifiers are case-insensitive and order-independent.
+    /// Named keys are case-insensitive. Single characters are case-sensitive.
+    ///
+    /// Returns `None` if the string is empty, contains an unknown key name,
+    /// or has a non-modifier token before the final position.
+    pub fn from_config_str(s: &str) -> Option<Self> {
+        let parts: Vec<&str> = s.split('+').collect();
+        if parts.is_empty() {
+            return None;
+        }
+
+        let mut mods = KeyModifiers::NONE;
+        let mut key_part = None;
+
+        for (i, part) in parts.iter().enumerate() {
+            let lower = part.to_lowercase();
+            match lower.as_str() {
+                "ctrl" => mods = mods | KeyModifiers::CTRL,
+                "shift" => mods = mods | KeyModifiers::SHIFT,
+                "alt" => mods = mods | KeyModifiers::ALT,
+                "super" => mods = mods | KeyModifiers::SUPER,
+                _ => {
+                    // Non-modifier tokens must appear at the end.
+                    if i != parts.len() - 1 {
+                        return None;
+                    }
+                    key_part = Some(*part);
+                }
+            }
+        }
+
+        let key_str = key_part?;
+        let key = Self::parse_key_name(key_str)?;
+        Some(KeyCombo { key, mods })
+    }
+
+    /// Format as a canonical combo string like `"ctrl+shift+c"`.
+    ///
+    /// Modifier order is always ctrl, shift, alt, super. Named keys use
+    /// lowercase snake_case; single characters are emitted verbatim.
+    pub fn to_config_str(&self) -> String {
+        let mut result = String::new();
+        if self.mods.contains(KeyModifiers::CTRL) {
+            result.push_str("ctrl+");
+        }
+        if self.mods.contains(KeyModifiers::SHIFT) {
+            result.push_str("shift+");
+        }
+        if self.mods.contains(KeyModifiers::ALT) {
+            result.push_str("alt+");
+        }
+        if self.mods.contains(KeyModifiers::SUPER) {
+            result.push_str("super+");
+        }
+        match self.key {
+            Key::Char(' ') => result.push_str("space"),
+            Key::Char(c) => result.push(c),
+            Key::Named(n) => result.push_str(Self::named_key_str(n)),
+        }
+        result
+    }
+
+    /// Map a string token to a [`Key`] value.
+    ///
+    /// Recognises all [`NamedKey`] variants (case-insensitive) plus common
+    /// aliases (`"enter"` for Return, `"esc"` for Escape, `"pageup"` /
+    /// `"pagedown"` without underscore). A single character is returned as
+    /// [`Key::Char`]; multi-character unknown strings yield `None`.
+    fn parse_key_name(s: &str) -> Option<Key> {
+        let lower = s.to_lowercase();
+        match lower.as_str() {
+            "tab" => Some(Key::Named(NamedKey::Tab)),
+            "iso_left_tab" => Some(Key::Named(NamedKey::IsoLeftTab)),
+            "return" | "enter" => Some(Key::Named(NamedKey::Return)),
+            "escape" | "esc" => Some(Key::Named(NamedKey::Escape)),
+            "backspace" => Some(Key::Named(NamedKey::Backspace)),
+            "delete" => Some(Key::Named(NamedKey::Delete)),
+            "insert" => Some(Key::Named(NamedKey::Insert)),
+            "home" => Some(Key::Named(NamedKey::Home)),
+            "end" => Some(Key::Named(NamedKey::End)),
+            "page_up" | "pageup" => Some(Key::Named(NamedKey::PageUp)),
+            "page_down" | "pagedown" => Some(Key::Named(NamedKey::PageDown)),
+            "up" => Some(Key::Named(NamedKey::Up)),
+            "down" => Some(Key::Named(NamedKey::Down)),
+            "left" => Some(Key::Named(NamedKey::Left)),
+            "right" => Some(Key::Named(NamedKey::Right)),
+            "space" => Some(Key::Char(' ')),
+            "f1" => Some(Key::Named(NamedKey::F1)),
+            "f2" => Some(Key::Named(NamedKey::F2)),
+            "f3" => Some(Key::Named(NamedKey::F3)),
+            "f4" => Some(Key::Named(NamedKey::F4)),
+            "f5" => Some(Key::Named(NamedKey::F5)),
+            "f6" => Some(Key::Named(NamedKey::F6)),
+            "f7" => Some(Key::Named(NamedKey::F7)),
+            "f8" => Some(Key::Named(NamedKey::F8)),
+            "f9" => Some(Key::Named(NamedKey::F9)),
+            "f10" => Some(Key::Named(NamedKey::F10)),
+            "f11" => Some(Key::Named(NamedKey::F11)),
+            "f12" => Some(Key::Named(NamedKey::F12)),
+            _ => {
+                let mut chars = s.chars();
+                let c = chars.next()?;
+                if chars.next().is_some() {
+                    return None;
+                }
+                Some(Key::Char(c))
+            }
+        }
+    }
+
+    /// Return the canonical config-string representation of a [`NamedKey`].
+    fn named_key_str(key: NamedKey) -> &'static str {
+        match key {
+            NamedKey::Tab => "tab",
+            NamedKey::IsoLeftTab => "iso_left_tab",
+            NamedKey::Escape => "escape",
+            NamedKey::Return => "return",
+            NamedKey::Backspace => "backspace",
+            NamedKey::Delete => "delete",
+            NamedKey::Insert => "insert",
+            NamedKey::Home => "home",
+            NamedKey::End => "end",
+            NamedKey::PageUp => "page_up",
+            NamedKey::PageDown => "page_down",
+            NamedKey::Up => "up",
+            NamedKey::Down => "down",
+            NamedKey::Left => "left",
+            NamedKey::Right => "right",
+            NamedKey::F1 => "f1",
+            NamedKey::F2 => "f2",
+            NamedKey::F3 => "f3",
+            NamedKey::F4 => "f4",
+            NamedKey::F5 => "f5",
+            NamedKey::F6 => "f6",
+            NamedKey::F7 => "f7",
+            NamedKey::F8 => "f8",
+            NamedKey::F9 => "f9",
+            NamedKey::F10 => "f10",
+            NamedKey::F11 => "f11",
+            NamedKey::F12 => "f12",
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // ConsumptionMode
 // ---------------------------------------------------------------------------
@@ -591,6 +738,80 @@ mod tests {
                 .unwrap_or_else(|| panic!("Alt+{digit} should be bound"));
             assert_eq!(bound.action, expected_action, "Alt+{digit} action mismatch");
             assert_eq!(bound.mode, ConsumptionMode::Consumed);
+        }
+    }
+}
+
+#[cfg(test)]
+mod config_str_tests {
+    use super::*;
+
+    #[test]
+    fn parse_simple_char() {
+        let combo = KeyCombo::from_config_str("c").expect("single char should parse");
+        assert_eq!(combo.key, Key::Char('c'));
+        assert_eq!(combo.mods, KeyModifiers::NONE);
+    }
+
+    #[test]
+    fn parse_ctrl_shift_char() {
+        let combo = KeyCombo::from_config_str("ctrl+shift+c").expect("ctrl+shift+c should parse");
+        assert_eq!(combo.key, Key::Char('c'));
+        assert!(combo.mods.contains(KeyModifiers::CTRL));
+        assert!(combo.mods.contains(KeyModifiers::SHIFT));
+    }
+
+    #[test]
+    fn parse_modifier_order_independent() {
+        let a = KeyCombo::from_config_str("ctrl+shift+c").expect("ctrl+shift+c should parse");
+        let b = KeyCombo::from_config_str("shift+ctrl+c").expect("shift+ctrl+c should parse");
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn parse_case_insensitive_modifiers() {
+        let a = KeyCombo::from_config_str("Ctrl+Shift+c").expect("mixed-case should parse");
+        let b = KeyCombo::from_config_str("ctrl+shift+c").expect("lowercase should parse");
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn parse_named_key() {
+        let combo = KeyCombo::from_config_str("ctrl+shift+f1").expect("ctrl+shift+f1 should parse");
+        assert_eq!(combo.key, Key::Named(NamedKey::F1));
+    }
+
+    #[test]
+    fn parse_space() {
+        let combo = KeyCombo::from_config_str("ctrl+space").expect("ctrl+space should parse");
+        assert_eq!(combo.key, Key::Char(' '));
+    }
+
+    #[test]
+    fn parse_invalid_key() {
+        assert!(KeyCombo::from_config_str("ctrl+shift+zzz").is_none());
+    }
+
+    #[test]
+    fn parse_empty() {
+        assert!(KeyCombo::from_config_str("").is_none());
+    }
+
+    #[test]
+    fn round_trip() {
+        let combos = vec![
+            "ctrl+shift+c",
+            "alt+f4",
+            "super+return",
+            "ctrl+shift+page_up",
+            "f12",
+            "ctrl+space",
+        ];
+        for s in combos {
+            let parsed = KeyCombo::from_config_str(s).expect("should parse");
+            let back = parsed.to_config_str();
+            let reparsed = KeyCombo::from_config_str(&back).expect("re-parse should succeed");
+            assert_eq!(parsed, reparsed, "round-trip failed for {s}");
         }
     }
 }
