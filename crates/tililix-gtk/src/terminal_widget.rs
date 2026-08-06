@@ -151,6 +151,14 @@ mod imp {
         pty_buffer: Arc<Mutex<Vec<u8>>>,
         /// Whether an idle callback is already scheduled to drain `pty_buffer`.
         pty_callback_pending: Arc<AtomicBool>,
+        /// GtkAdjustment driving the scrollbar, synced from terminal.scrollbar_state().
+        pub(super) scroll_adjustment: gtk4::Adjustment,
+        /// True while programmatically updating the adjustment (suppresses value-changed handler).
+        #[allow(dead_code)] // wired up in a subsequent commit
+        is_programmatic_scroll: Cell<bool>,
+        /// True while the user is dragging the scrollbar thumb (suppresses programmatic sync).
+        #[allow(dead_code)] // wired up in a subsequent commit
+        is_user_dragging: Cell<bool>,
     }
 
     impl Default for TerminalWidget {
@@ -181,6 +189,9 @@ mod imp {
                 pty_log: RefCell::new(None),
                 pty_buffer: Arc::new(Mutex::new(Vec::new())),
                 pty_callback_pending: Arc::new(AtomicBool::new(false)),
+                scroll_adjustment: gtk4::Adjustment::new(0.0, 0.0, 0.0, 1.0, 0.0, 0.0),
+                is_programmatic_scroll: Cell::new(false),
+                is_user_dragging: Cell::new(false),
             }
         }
     }
@@ -942,6 +953,35 @@ mod imp {
             if let Some(da) = da_ref.as_ref() {
                 da.queue_draw();
             }
+        }
+
+        /// Syncs the scroll adjustment from the terminal's scrollbar state.
+        ///
+        /// Skipped when the user is actively dragging the scrollbar thumb.
+        /// Brackets the update with `is_programmatic_scroll` to prevent
+        /// recursive `value-changed` handling.
+        #[allow(dead_code)] // called once the scrollbar overlay is wired up
+        fn sync_adjustment_from_terminal(&self) {
+            if self.is_user_dragging.get() {
+                return;
+            }
+            let (total, offset, visible_len) = {
+                let terminal_ref = self.terminal.borrow();
+                let Some(terminal) = terminal_ref.as_ref() else {
+                    return;
+                };
+                terminal.scrollbar_state()
+            };
+            self.is_programmatic_scroll.set(true);
+            self.scroll_adjustment.configure(
+                offset as f64,
+                0.0,
+                total as f64,
+                1.0,
+                visible_len as f64,
+                visible_len as f64,
+            );
+            self.is_programmatic_scroll.set(false);
         }
 
         /// Copy the currently selected text to the system clipboard.
@@ -1720,6 +1760,11 @@ impl TerminalWidget {
     /// Returns the most recent OSC window title, or empty if none was set.
     pub fn current_title(&self) -> String {
         self.imp().current_title.borrow().clone()
+    }
+
+    /// Returns the scroll adjustment for use by an external scrollbar widget.
+    pub fn scroll_adjustment(&self) -> gtk4::Adjustment {
+        self.imp().scroll_adjustment.clone()
     }
 
     /// Attempts a performable action. Returns `true` if the action executed
