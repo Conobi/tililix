@@ -49,7 +49,7 @@ impl HexColor {
 
 impl fmt::Display for HexColor {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.to_hex())
+        write!(f, "#{:02x}{:02x}{:02x}", self.r, self.g, self.b)
     }
 }
 
@@ -381,8 +381,23 @@ fn toml_type_name(value: &toml::Value) -> &'static str {
 }
 
 /// Extract a section as a sub-table, or return `None` if missing or not a table.
-fn get_section<'a>(table: &'a toml::Table, section: &str) -> Option<&'a toml::Table> {
-    table.get(section)?.as_table()
+fn get_section<'a>(
+    table: &'a toml::Table,
+    section: &str,
+    warnings: &mut Vec<ConfigWarning>,
+) -> Option<&'a toml::Table> {
+    let value = table.get(section)?;
+    match value.as_table() {
+        Some(t) => Some(t),
+        None => {
+            warnings.push(ConfigWarning::InvalidValue {
+                section: section.to_string(),
+                key: String::new(),
+                message: format!("expected a table, got {}", toml_type_name(value)),
+            });
+            None
+        }
+    }
 }
 
 /// Extract a string field, warning if the key exists but is not a string.
@@ -441,7 +456,15 @@ fn extract_usize(
     let value = section_table.get(key)?;
     match value.as_integer() {
         Some(i) if i >= 0 => Some(i as usize),
-        _ => {
+        Some(i) => {
+            warnings.push(ConfigWarning::InvalidValue {
+                section: section.to_string(),
+                key: key.to_string(),
+                message: format!("value must be non-negative, got {i}"),
+            });
+            None
+        }
+        None => {
             warnings.push(ConfigWarning::InvalidValue {
                 section: section.to_string(),
                 key: key.to_string(),
@@ -501,7 +524,7 @@ impl Config {
         let defaults = Self::default();
 
         // Font — per-field extraction
-        let font = if let Some(ft) = get_section(&table, "font") {
+        let font = if let Some(ft) = get_section(&table, "font", &mut warnings) {
             FontConfig {
                 family: extract_string(ft, "font", "family", &mut warnings)
                     .unwrap_or(defaults.font.family),
@@ -526,7 +549,7 @@ impl Config {
         };
 
         // Colors — per-field extraction
-        let colors = if let Some(ct) = get_section(&table, "colors") {
+        let colors = if let Some(ct) = get_section(&table, "colors", &mut warnings) {
             let fg_str = extract_string(ct, "colors", "foreground", &mut warnings);
             let bg_str = extract_string(ct, "colors", "background", &mut warnings);
             let cursor_str = extract_string(ct, "colors", "cursor", &mut warnings);
@@ -603,7 +626,7 @@ impl Config {
         };
 
         // Terminal — per-field extraction
-        let terminal = if let Some(tt) = get_section(&table, "terminal") {
+        let terminal = if let Some(tt) = get_section(&table, "terminal", &mut warnings) {
             let scrollback_lines = extract_usize(tt, "terminal", "scrollback_lines", &mut warnings)
                 .map(|s| s.min(500_000))
                 .unwrap_or(defaults.terminal.scrollback_lines);
@@ -633,7 +656,7 @@ impl Config {
         };
 
         // Shell — per-field extraction
-        let shell = if let Some(st) = get_section(&table, "shell") {
+        let shell = if let Some(st) = get_section(&table, "shell", &mut warnings) {
             ShellConfig {
                 command: extract_string(st, "shell", "command", &mut warnings)
                     .unwrap_or(defaults.shell.command),
@@ -645,7 +668,7 @@ impl Config {
         };
 
         // Keybindings — iterate table entries, skip non-string values with warning
-        let keybindings = if let Some(kb) = get_section(&table, "keybindings") {
+        let keybindings = if let Some(kb) = get_section(&table, "keybindings", &mut warnings) {
             let mut raw = HashMap::new();
             for (combo_str, value) in kb {
                 match value.as_str() {
@@ -698,7 +721,16 @@ impl Config {
         for (combo_str, action) in raw {
             match KeyCombo::from_config_str(&combo_str) {
                 Some(combo) => {
-                    validated.insert(combo.to_config_str(), action);
+                    let canonical = combo.to_config_str();
+                    if validated.contains_key(&canonical) {
+                        warnings.push(ConfigWarning::InvalidKeybinding {
+                            combo: combo_str,
+                            message: format!(
+                                "duplicate binding for \"{canonical}\" (different spelling)"
+                            ),
+                        });
+                    }
+                    validated.insert(canonical, action);
                 }
                 None => {
                     warnings.push(ConfigWarning::InvalidKeybinding {
@@ -1184,6 +1216,33 @@ mod tests {
         assert_eq!(CursorStyle::Bar.decscusr_param(), 5);
         assert_eq!(CursorStyle::Underline.decscusr_param(), 4);
         assert_eq!(CursorStyle::BlockHollow.decscusr_param(), 2);
+    }
+
+    #[test]
+    fn from_toml_negative_scrollback_warns() {
+        let (cfg, warnings) = Config::from_toml("[terminal]\nscrollback_lines = -5");
+        assert_eq!(
+            cfg.terminal.scrollback_lines,
+            Config::default().terminal.scrollback_lines
+        );
+        assert!(warnings.iter().any(
+            |w| matches!(w, ConfigWarning::InvalidValue { key, .. } if key == "scrollback_lines")
+        ));
+    }
+
+    #[test]
+    fn from_toml_inf_font_size_clamped() {
+        let (cfg, _) = Config::from_toml("[font]\nsize = inf");
+        assert_eq!(cfg.font.size, 72.0);
+    }
+
+    #[test]
+    fn from_toml_section_wrong_type_warns() {
+        let (cfg, warnings) = Config::from_toml("font = 42");
+        assert_eq!(cfg.font, FontConfig::default());
+        assert!(warnings.iter().any(
+            |w| matches!(w, ConfigWarning::InvalidValue { section, .. } if section == "font")
+        ));
     }
 
     // -----------------------------------------------------------------------
