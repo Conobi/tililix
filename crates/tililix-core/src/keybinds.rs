@@ -150,7 +150,8 @@ impl KeyCombo {
     /// Parse a keybinding combo string like `"ctrl+shift+c"`.
     ///
     /// Modifiers are case-insensitive and order-independent.
-    /// Named keys are case-insensitive. Single characters are case-sensitive.
+    /// Named keys are case-insensitive. An uppercase single character is
+    /// normalized to lowercase with the Shift modifier added.
     ///
     /// Returns `None` if the string is empty, contains an unknown key name,
     /// or has a non-modifier token before the final position.
@@ -182,6 +183,15 @@ impl KeyCombo {
 
         let key_str = key_part?;
         let key = Self::parse_key_name(key_str)?;
+        // Uphold the Key::Char invariant: always lowercase, Shift in modifiers.
+        if let Key::Char(c) = key {
+            if c.is_ascii_uppercase() {
+                return Some(KeyCombo {
+                    key: Key::Char(c.to_ascii_lowercase()),
+                    mods: mods | KeyModifiers::SHIFT,
+                });
+            }
+        }
         Some(KeyCombo { key, mods })
     }
 
@@ -813,5 +823,19 @@ mod config_str_tests {
             let reparsed = KeyCombo::from_config_str(&back).expect("re-parse should succeed");
             assert_eq!(parsed, reparsed, "round-trip failed for {s}");
         }
+    }
+
+    #[test]
+    fn uppercase_char_normalized_to_lowercase_plus_shift() {
+        let combo = KeyCombo::from_config_str("C").expect("uppercase C should parse");
+        assert_eq!(combo.key, Key::Char('c'));
+        assert!(combo.mods.contains(KeyModifiers::SHIFT));
+    }
+
+    #[test]
+    fn uppercase_char_with_explicit_shift_matches() {
+        let a = KeyCombo::from_config_str("shift+C").expect("shift+C should parse");
+        let b = KeyCombo::from_config_str("shift+c").expect("shift+c should parse");
+        assert_eq!(a, b);
     }
 }
