@@ -72,6 +72,11 @@ pub struct Terminal {
     callback_state: Box<CallbackState>,
     rows: usize,
     cols: usize,
+    /// Rust-side palette color overrides for ANSI indices 0-15.
+    ///
+    /// When set, these take precedence over the base palette from the C API
+    /// during color resolution in [`resolve_style_color`].
+    palette_overrides: [Option<(u8, u8, u8)>; 16],
 }
 
 // Safety: Terminal is not Sync (UnsafeCell prevents that), but it is safe
@@ -186,6 +191,7 @@ impl Terminal {
             callback_state,
             rows,
             cols,
+            palette_overrides: [None; 16],
         })
     }
 
@@ -419,6 +425,17 @@ impl Terminal {
         self.callback_state.cell_height = height;
     }
 
+    /// Set a palette color override by index (0-15 for standard ANSI colors).
+    ///
+    /// Overrides are applied in [`resolve_style_color`] before reading the
+    /// base palette from the C API. Pass `None` to revert to the VT engine's
+    /// default for that index.
+    pub fn set_palette_override(&mut self, index: u8, color: Option<(u8, u8, u8)>) {
+        if (index as usize) < self.palette_overrides.len() {
+            self.palette_overrides[index as usize] = color;
+        }
+    }
+
     /// Scroll the viewport by a delta (negative = up/into history, positive = down).
     pub fn scroll_viewport_delta(&mut self, delta: isize) {
         let sv = ffi::GhosttyTerminalScrollViewport {
@@ -517,6 +534,12 @@ impl Terminal {
             ffi::GhosttyStyleColorTag::Rgb => unsafe { color.value.rgb },
             ffi::GhosttyStyleColorTag::Palette => {
                 let index = unsafe { color.value.palette } as usize;
+                // Check Rust-side override before C API palette.
+                if index < self.palette_overrides.len() {
+                    if let Some((r, g, b)) = self.palette_overrides[index] {
+                        return ffi::GhosttyColorRgb { r, g, b };
+                    }
+                }
                 if index < 256 {
                     palette[index]
                 } else {

@@ -296,4 +296,52 @@ mod tests {
             );
         }
     }
+
+    /// Setting a palette override for ANSI color 1 (red) should cause SGR 31
+    /// to resolve to the overridden RGB value instead of the VT engine default.
+    #[test]
+    fn palette_override_applied() {
+        let mut term = Terminal::new(24, 80, 10_000).expect("terminal creation should succeed");
+        term.set_palette_override(1, Some((255, 0, 0)));
+        // SGR 31 selects palette color 1 as the foreground.
+        term.feed(b"\x1b[31mR\x1b[0m");
+        let screen = term.screen();
+        let cell = screen.cell(0, 0);
+        if let Color::Rgb(r, g, b) = cell.attrs.fg {
+            assert_eq!((r, g, b), (255, 0, 0));
+        } else {
+            panic!(
+                "expected Rgb color after palette override, got {:?}",
+                cell.attrs.fg
+            );
+        }
+    }
+
+    /// Clearing a palette override (setting it to `None`) should revert to the
+    /// VT engine's default palette color for that index.
+    #[test]
+    fn palette_override_none_reverts() {
+        let mut term = Terminal::new(24, 80, 10_000).expect("terminal creation should succeed");
+        term.set_palette_override(1, Some((255, 0, 0)));
+        term.set_palette_override(1, None);
+        term.feed(b"\x1b[31mR\x1b[0m");
+        let screen = term.screen();
+        let cell = screen.cell(0, 0);
+        if let Color::Rgb(r, g, b) = cell.attrs.fg {
+            assert_ne!((r, g, b), (255, 0, 0), "override should have been reverted");
+        }
+        // Color::Default is also acceptable — the VT engine may not emit an
+        // explicit RGB for its built-in palette entry.
+    }
+
+    /// Palette override indices beyond 0-15 should be silently ignored (no
+    /// panic, no effect on the override array).
+    #[test]
+    fn palette_override_out_of_range_ignored() {
+        let mut term = Terminal::new(24, 80, 10_000).expect("terminal creation should succeed");
+        // Index 16 is beyond the 16-entry override array — should be a no-op.
+        term.set_palette_override(16, Some((255, 0, 0)));
+        // Index 255 is way beyond — also a no-op.
+        term.set_palette_override(255, Some((0, 255, 0)));
+    }
 }
