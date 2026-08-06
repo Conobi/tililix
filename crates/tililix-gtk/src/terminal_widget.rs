@@ -286,7 +286,7 @@ mod imp {
             // Enter the tokio runtime context so AsyncFd registration works.
             let _guard = runtime.enter();
             let (pty_process, pty_reader, pty_writer) =
-                tililix_pty::spawn_pty(INITIAL_COLS as u16, INITIAL_ROWS as u16, 0, 0)
+                tililix_pty::spawn_pty(INITIAL_COLS as u16, INITIAL_ROWS as u16, 0, 0, None, None)
                     .expect("PTY spawn should succeed");
             log::info!("PTY spawned, child PID = {}", pty_process.child_pid());
 

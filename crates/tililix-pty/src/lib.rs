@@ -10,7 +10,7 @@
 //! use tililix_pty::spawn_pty;
 //!
 //! # async fn example() -> Result<(), tililix_pty::PtyError> {
-//! let (process, reader, writer) = spawn_pty(80, 24, 0, 0)?;
+//! let (process, reader, writer) = spawn_pty(80, 24, 0, 0, None, None)?;
 //!
 //! // Read output from the shell
 //! let mut buf = [0u8; 4096];
@@ -69,9 +69,11 @@ pub enum PtyError {
 ///
 /// This is the primary entry point for the crate. It:
 /// 1. Calls `forkpty` to create a PTY pair and fork a child process
-/// 2. Execs the user's shell (from `$SHELL`, falling back to `/bin/sh`)
+/// 2. Execs the given `shell` (or the user's default from `$SHELL`,
+///    falling back to `/bin/sh`)
 /// 3. Sets the initial terminal size to `cols` x `rows` with pixel dimensions
-/// 4. Wraps the master fd in async reader/writer handles for tokio
+/// 4. If `cwd` is `Some`, changes to that directory before exec
+/// 5. Wraps the master fd in async reader/writer handles for tokio
 ///
 /// Returns a tuple of `(PtyProcess, AsyncPtyReader, AsyncPtyWriter)`.
 ///
@@ -83,7 +85,7 @@ pub enum PtyError {
 ///
 /// ```no_run
 /// # async fn run() -> Result<(), tililix_pty::PtyError> {
-/// let (pty, reader, writer) = tililix_pty::spawn_pty(80, 24, 0, 0)?;
+/// let (pty, reader, writer) = tililix_pty::spawn_pty(80, 24, 0, 0, None, None)?;
 /// println!("Shell PID: {}", pty.child_pid());
 /// # Ok(())
 /// # }
@@ -93,8 +95,10 @@ pub fn spawn_pty(
     rows: u16,
     x_pixels: u16,
     y_pixels: u16,
+    shell: Option<&str>,
+    cwd: Option<&std::path::Path>,
 ) -> Result<(PtyProcess, AsyncPtyReader, AsyncPtyWriter), PtyError> {
-    let process = spawn::spawn_shell(cols, rows, x_pixels, y_pixels)?;
+    let process = spawn::spawn_shell(cols, rows, x_pixels, y_pixels, shell, cwd)?;
     wrap_process_with_async_io(process)
 }
 

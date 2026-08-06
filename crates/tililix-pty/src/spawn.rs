@@ -207,6 +207,7 @@ fn user_shell() -> CString {
 ///
 /// Forks via `forkpty`, sets the initial window size (including pixel
 /// dimensions), and execs `program` with the given `argv` in the child.
+/// If `cwd` is `Some`, the child changes to that directory before exec.
 /// Returns the [`PtyProcess`] in the parent.
 ///
 /// # Errors
@@ -219,6 +220,7 @@ fn forkpty_exec(
     rows: u16,
     x_pixels: u16,
     y_pixels: u16,
+    cwd: Option<&std::path::Path>,
 ) -> Result<PtyProcess, PtyError> {
     let mut master_fd: RawFd = -1;
 
@@ -241,6 +243,18 @@ fn forkpty_exec(
 
     if child_pid == 0 {
         // === Child process ===
+        // Change to requested working directory if specified.
+        if let Some(dir) = cwd {
+            if let Ok(dir_cstr) = CString::new(dir.as_os_str().as_encoded_bytes()) {
+                // SAFETY: chdir is async-signal-safe; dir_cstr is a valid
+                // null-terminated path. Failure is silently ignored — the
+                // child falls back to the parent's cwd.
+                unsafe {
+                    libc::chdir(dir_cstr.as_ptr());
+                }
+            }
+        }
+
         // Set terminal environment variables for the child process.
         // SAFETY: setenv is async-signal-safe on Linux (glibc), so it
         // is safe to call between fork and exec.
@@ -277,8 +291,9 @@ fn forkpty_exec(
 /// Spawns a new shell process in a freshly allocated PTY.
 ///
 /// Uses `libc::forkpty` to create a pseudoterminal pair and fork. The child
-/// process execs the user's shell (from `$SHELL`, falling back to `/bin/sh`).
-/// The parent process receives a [`PtyProcess`] owning the master fd.
+/// process execs the given `shell` (or the user's default from `$SHELL`,
+/// falling back to `/bin/sh`). If `cwd` is `Some`, the child changes to
+/// that directory before exec.
 ///
 /// The initial terminal size is set to `cols` x `rows` with pixel dimensions
 /// `x_pixels` x `y_pixels` before the child execs.
@@ -297,9 +312,14 @@ pub fn spawn_shell(
     rows: u16,
     x_pixels: u16,
     y_pixels: u16,
+    shell: Option<&str>,
+    cwd: Option<&std::path::Path>,
 ) -> Result<PtyProcess, PtyError> {
-    let shell = user_shell();
-    let shell_basename = shell
+    let shell_cmd = match shell {
+        Some(s) if !s.is_empty() => CString::new(s).unwrap_or_else(|_| user_shell()),
+        _ => user_shell(),
+    };
+    let shell_basename = shell_cmd
         .to_bytes()
         .rsplit(|&b| b == b'/')
         .next()
@@ -309,10 +329,10 @@ pub fn spawn_shell(
             name.extend_from_slice(b);
             CString::new(name).expect("basename derived from valid CString")
         })
-        .unwrap_or_else(|| shell.clone());
+        .unwrap_or_else(|| shell_cmd.clone());
 
     let argv: [*const libc::c_char; 2] = [shell_basename.as_ptr(), std::ptr::null()];
-    forkpty_exec(&shell, &argv, cols, rows, x_pixels, y_pixels)
+    forkpty_exec(&shell_cmd, &argv, cols, rows, x_pixels, y_pixels, cwd)
 }
 
 /// Spawns a command with arguments in a freshly allocated PTY.
@@ -350,7 +370,7 @@ pub fn spawn_command(
     let mut argv_ptrs: Vec<*const libc::c_char> = c_args.iter().map(|a| a.as_ptr()).collect();
     argv_ptrs.push(std::ptr::null());
 
-    forkpty_exec(&c_program, &argv_ptrs, cols, rows, x_pixels, y_pixels)
+    forkpty_exec(&c_program, &argv_ptrs, cols, rows, x_pixels, y_pixels, None)
 }
 
 #[cfg(test)]
