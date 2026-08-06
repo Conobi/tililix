@@ -769,6 +769,21 @@ mod tests {
             assert_eq!(bound.mode, ConsumptionMode::Consumed);
         }
     }
+
+    #[test]
+    fn canonical_mode_copy_is_performable() {
+        assert_eq!(
+            canonical_mode("terminal.copy"),
+            ConsumptionMode::Performable
+        );
+    }
+
+    #[test]
+    fn canonical_mode_unknown_is_consumed() {
+        assert_eq!(canonical_mode("terminal.paste"), ConsumptionMode::Consumed);
+        assert_eq!(canonical_mode("custom.action"), ConsumptionMode::Consumed);
+        assert_eq!(canonical_mode(""), ConsumptionMode::Consumed);
+    }
 }
 
 #[cfg(test)]
