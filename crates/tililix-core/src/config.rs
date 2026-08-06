@@ -625,6 +625,51 @@ impl Config {
     }
 }
 
+bitflags::bitflags! {
+    /// Flags indicating which config subsystems changed between two configs.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ConfigChange: u32 {
+        /// Font family or size changed.
+        const FONT        = 0b0000_0001;
+        /// Any color setting changed.
+        const COLORS      = 0b0000_0010;
+        /// Keybinding overrides changed.
+        const KEYBINDINGS = 0b0000_0100;
+        /// Scrollback lines changed.
+        const SCROLLBACK  = 0b0000_1000;
+        /// Cursor style changed.
+        const CURSOR      = 0b0001_0000;
+        /// Shell command or working directory changed.
+        const SHELL       = 0b0010_0000;
+    }
+}
+
+impl Config {
+    /// Compare two configs and return which subsystems changed.
+    pub fn diff(&self, other: &Config) -> ConfigChange {
+        let mut changes = ConfigChange::empty();
+        if self.font != other.font {
+            changes |= ConfigChange::FONT;
+        }
+        if self.colors != other.colors {
+            changes |= ConfigChange::COLORS;
+        }
+        if self.keybindings != other.keybindings {
+            changes |= ConfigChange::KEYBINDINGS;
+        }
+        if self.terminal.scrollback_lines != other.terminal.scrollback_lines {
+            changes |= ConfigChange::SCROLLBACK;
+        }
+        if self.terminal.cursor_style != other.terminal.cursor_style {
+            changes |= ConfigChange::CURSOR;
+        }
+        if self.shell != other.shell {
+            changes |= ConfigChange::SHELL;
+        }
+        changes
+    }
+}
+
 /// Validate a hex color field from config, falling back to default with a warning.
 fn validate_color(
     key: &str,
@@ -925,5 +970,87 @@ mod tests {
             cfg.keybindings.get("ctrl+shift+c").map(String::as_str),
             Some("")
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Config::diff tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn diff_identical_configs_is_empty() {
+        let cfg = Config::default();
+        assert_eq!(cfg.diff(&cfg), ConfigChange::empty());
+    }
+
+    #[test]
+    fn diff_font_change() {
+        let a = Config::default();
+        let mut b = a.clone();
+        b.font.size = 16.0;
+        assert!(a.diff(&b).contains(ConfigChange::FONT));
+        assert!(!a.diff(&b).contains(ConfigChange::COLORS));
+    }
+
+    #[test]
+    fn diff_color_change() {
+        let a = Config::default();
+        let mut b = a.clone();
+        b.colors.foreground = HexColor { r: 0, g: 0, b: 0 };
+        let d = a.diff(&b);
+        assert!(d.contains(ConfigChange::COLORS));
+        assert!(!d.contains(ConfigChange::FONT));
+    }
+
+    #[test]
+    fn diff_keybinding_change() {
+        let a = Config::default();
+        let mut b = a.clone();
+        b.keybindings
+            .insert("ctrl+x".to_string(), "foo".to_string());
+        assert!(a.diff(&b).contains(ConfigChange::KEYBINDINGS));
+    }
+
+    #[test]
+    fn diff_scrollback_change() {
+        let a = Config::default();
+        let mut b = a.clone();
+        b.terminal.scrollback_lines = 5000;
+        assert!(a.diff(&b).contains(ConfigChange::SCROLLBACK));
+    }
+
+    #[test]
+    fn diff_cursor_change() {
+        let a = Config::default();
+        let mut b = a.clone();
+        b.terminal.cursor_style = CursorStyle::Block;
+        assert!(a.diff(&b).contains(ConfigChange::CURSOR));
+    }
+
+    #[test]
+    fn diff_shell_change() {
+        let a = Config::default();
+        let mut b = a.clone();
+        b.shell.command = "/bin/zsh".to_string();
+        assert!(a.diff(&b).contains(ConfigChange::SHELL));
+    }
+
+    #[test]
+    fn diff_multiple_changes() {
+        let a = Config::default();
+        let mut b = a.clone();
+        b.font.size = 16.0;
+        b.colors.background_opacity = 0.5;
+        let d = a.diff(&b);
+        assert!(d.contains(ConfigChange::FONT));
+        assert!(d.contains(ConfigChange::COLORS));
+        assert!(!d.contains(ConfigChange::KEYBINDINGS));
+    }
+
+    #[test]
+    fn diff_is_symmetric() {
+        let a = Config::default();
+        let mut b = a.clone();
+        b.font.size = 16.0;
+        assert_eq!(a.diff(&b), b.diff(&a));
     }
 }
