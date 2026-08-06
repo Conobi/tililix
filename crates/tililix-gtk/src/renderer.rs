@@ -99,6 +99,9 @@ pub struct TerminalRenderer {
     cell_width: f64,
     cell_height: f64,
     image_cache: HashMap<u32, cairo::ImageSurface>,
+    default_fg: (f64, f64, f64),
+    default_bg: (f64, f64, f64),
+    cursor_color: (f64, f64, f64),
 }
 
 impl TerminalRenderer {
@@ -110,7 +113,7 @@ impl TerminalRenderer {
     pub fn new(pango_ctx: &pango::Context, family: &str, size_pt: f64) -> Self {
         let mut font_regular = pango::FontDescription::new();
         font_regular.set_family(family);
-        font_regular.set_size((size_pt as i32) * pango::SCALE);
+        font_regular.set_size((size_pt * pango::SCALE as f64) as i32);
 
         let mut font_bold = font_regular.clone();
         font_bold.set_weight(pango::Weight::Bold);
@@ -132,13 +135,17 @@ impl TerminalRenderer {
             cell_width,
             cell_height,
             image_cache: HashMap::new(),
+            default_fg: DEFAULT_FG,
+            default_bg: DEFAULT_BG,
+            cursor_color: CURSOR_COLOR,
         }
     }
 
     /// Remeasure cell dimensions after a font change.
     pub fn update_font(&mut self, pango_ctx: &pango::Context, family: &str, size_pt: f64) {
         self.font_regular.set_family(family);
-        self.font_regular.set_size((size_pt as i32) * pango::SCALE);
+        self.font_regular
+            .set_size((size_pt * pango::SCALE as f64) as i32);
 
         self.font_bold = self.font_regular.clone();
         self.font_bold.set_weight(pango::Weight::Bold);
@@ -153,6 +160,21 @@ impl TerminalRenderer {
         let (w, h) = measure_cell(pango_ctx, &self.font_regular);
         self.cell_width = w;
         self.cell_height = h;
+    }
+
+    /// Updates the default foreground, background, and cursor colors.
+    ///
+    /// Takes effect on the next `render()` call. Does not queue a redraw —
+    /// the caller is responsible for that.
+    pub fn set_default_colors(
+        &mut self,
+        fg: (f64, f64, f64),
+        bg: (f64, f64, f64),
+        cursor: (f64, f64, f64),
+    ) {
+        self.default_fg = fg;
+        self.default_bg = bg;
+        self.cursor_color = cursor;
     }
 
     /// Cell width in pixels.
@@ -333,7 +355,7 @@ impl TerminalRenderer {
             };
 
             // Set foreground color.
-            let (fr, fg, fb) = color_to_f64(&cell.attrs.fg, DEFAULT_FG);
+            let (fr, fg, fb) = color_to_f64(&cell.attrs.fg, self.default_fg);
             let alpha = if cell.attrs.dim { 0.5 } else { 1.0 };
 
             // Draw text or block element.
@@ -452,7 +474,7 @@ impl TerminalRenderer {
         let style = params.cursor_style;
         let cx = col as f64 * cw;
         let cy = row as f64 * ch;
-        let (cr, cg, cb) = CURSOR_COLOR;
+        let (cr, cg, cb) = self.cursor_color;
 
         ctx.set_source_rgb(cr, cg, cb);
 
@@ -467,7 +489,7 @@ impl TerminalRenderer {
                 // Redraw the character under the cursor in the background color.
                 let cell = screen.cell(row, col);
                 if cell.grapheme != " " {
-                    let (bg_r, bg_g, bg_b) = color_to_f64(&cell.attrs.bg, DEFAULT_BG);
+                    let (bg_r, bg_g, bg_b) = color_to_f64(&cell.attrs.bg, self.default_bg);
                     ctx.set_source_rgb(bg_r, bg_g, bg_b);
                     layout.set_font_description(Some(&self.font_regular));
                     layout.set_text(&cell.grapheme);
@@ -514,7 +536,7 @@ impl TerminalRenderer {
         cw: f64,
         ch: f64,
     ) {
-        let (fg_r, fg_g, fg_b) = DEFAULT_FG;
+        let (fg_r, fg_g, fg_b) = self.default_fg;
         ctx.set_source_rgb(fg_r, fg_g, fg_b);
         ctx.set_line_width(1.0);
 
