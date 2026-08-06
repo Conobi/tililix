@@ -382,6 +382,13 @@ mod imp {
                                         }
                                     }
 
+                                    // Sync the scrollbar adjustment so the
+                                    // overlay reflects the new viewport.
+                                    // Must be OUTSIDE the terminal borrow_mut
+                                    // scope above — sync reads terminal via
+                                    // borrow().
+                                    imp.sync_adjustment_from_terminal();
+
                                     let da_ref = imp.drawing_area.borrow();
                                     if let Some(da) = da_ref.as_ref() {
                                         // Refresh cursor shape — mouse tracking
