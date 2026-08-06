@@ -1054,3 +1054,45 @@ mod tests {
         assert_eq!(a.diff(&b), b.diff(&a));
     }
 }
+
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn hex_color_from_hex_never_panics(s in ".*") {
+            let _ = HexColor::from_hex(&s);
+        }
+
+        #[test]
+        fn hex_color_round_trip_prop(r in 0u8..=255, g in 0u8..=255, b in 0u8..=255) {
+            let color = HexColor { r, g, b };
+            let hex = color.to_hex();
+            let parsed = HexColor::from_hex(&hex).unwrap();
+            prop_assert_eq!(color, parsed);
+        }
+
+        #[test]
+        fn from_toml_never_panics(s in ".*") {
+            let _ = Config::from_toml(&s);
+        }
+
+        #[test]
+        fn diff_self_is_empty(r in 0u8..=255, g in 0u8..=255, b in 0u8..=255) {
+            let mut cfg = Config::default();
+            cfg.colors.foreground = HexColor { r, g, b };
+            prop_assert_eq!(cfg.diff(&cfg), ConfigChange::empty());
+        }
+
+        #[test]
+        fn diff_is_symmetric(size_a in 4.0f64..=72.0, size_b in 4.0f64..=72.0) {
+            let mut a = Config::default();
+            let mut b = Config::default();
+            a.font.size = size_a;
+            b.font.size = size_b;
+            prop_assert_eq!(a.diff(&b), b.diff(&a));
+        }
+    }
+}
