@@ -817,8 +817,21 @@ impl SessionWidget {
 
         // Track when the user is actively dragging the scrollbar thumb so
         // programmatic adjustment updates are suppressed during the drag.
+        // Grouped with the scrollbar's internal GestureDrag so claiming
+        // doesn't cancel the scrollbar's own drag handling.
         let drag_gesture = gtk4::GestureDrag::new();
         drag_gesture.set_propagation_phase(gtk4::PropagationPhase::Capture);
+
+        for item in scrollbar
+            .observe_controllers()
+            .iter::<glib::Object>()
+            .flatten()
+        {
+            if let Ok(internal) = item.downcast::<gtk4::GestureDrag>() {
+                drag_gesture.group_with(&internal);
+                break;
+            }
+        }
 
         let weak_terminal = terminal.downgrade();
         drag_gesture.connect_drag_begin(move |_gesture, _x, _y| {

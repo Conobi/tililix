@@ -977,6 +977,13 @@ mod imp {
                 terminal.scrollbar_state()
             };
             self.is_programmatic_scroll.set(true);
+            struct ResetOnDrop<'a>(&'a Cell<bool>);
+            impl Drop for ResetOnDrop<'_> {
+                fn drop(&mut self) {
+                    self.0.set(false);
+                }
+            }
+            let _guard = ResetOnDrop(&self.is_programmatic_scroll);
             self.scroll_adjustment.configure(
                 offset as f64,
                 0.0,
@@ -985,7 +992,6 @@ mod imp {
                 visible_len as f64,
                 visible_len as f64,
             );
-            self.is_programmatic_scroll.set(false);
         }
 
         /// Connects the scroll adjustment's `value-changed` signal to scroll
@@ -1002,7 +1008,8 @@ mod imp {
                     return;
                 }
 
-                let new_value = adj.value() as isize;
+                let new_value = adj.value().round() as isize;
+                // Scrollback offsets fit in isize for any realistic terminal.
                 let current_offset = {
                     let terminal_ref = imp.terminal.borrow();
                     let Some(terminal) = terminal_ref.as_ref() else {
@@ -1020,8 +1027,8 @@ mod imp {
                         }
                     }
                     imp.sync_adjustment_from_terminal();
+                    imp.queue_draw();
                 }
-                imp.queue_draw();
             });
         }
 
