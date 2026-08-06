@@ -145,6 +145,12 @@ mod imp {
                      padding: 2px; \
                      color: {fg}; \
                      -gtk-icon-size: 14px; \
+                 }} \
+                 .terminal-scrollbar {{ \
+                     opacity: 0.7; \
+                 }} \
+                 .terminal-scrollbar:hover {{ \
+                     opacity: 1.0; \
                  }}"
             ));
             gtk4::style_context_add_provider_for_display(
