@@ -154,7 +154,6 @@ mod imp {
         /// GtkAdjustment driving the scrollbar, synced from terminal.scrollbar_state().
         pub(super) scroll_adjustment: gtk4::Adjustment,
         /// True while programmatically updating the adjustment (suppresses value-changed handler).
-        #[allow(dead_code)] // wired up in a subsequent commit
         is_programmatic_scroll: Cell<bool>,
         /// True while the user is dragging the scrollbar thumb (suppresses programmatic sync).
         #[allow(dead_code)] // wired up in a subsequent commit
@@ -960,7 +959,6 @@ mod imp {
         /// Skipped when the user is actively dragging the scrollbar thumb.
         /// Brackets the update with `is_programmatic_scroll` to prevent
         /// recursive `value-changed` handling.
-        #[allow(dead_code)] // called once the scrollbar overlay is wired up
         fn sync_adjustment_from_terminal(&self) {
             if self.is_user_dragging.get() {
                 return;
@@ -982,6 +980,43 @@ mod imp {
                 visible_len as f64,
             );
             self.is_programmatic_scroll.set(false);
+        }
+
+        /// Connects the scroll adjustment's `value-changed` signal to scroll
+        /// the terminal viewport when the user interacts with the scrollbar.
+        fn setup_scroll_adjustment(&self) {
+            let weak_widget = self.obj().downgrade();
+            self.scroll_adjustment.connect_value_changed(move |adj| {
+                let Some(widget) = weak_widget.upgrade() else {
+                    return;
+                };
+                let imp = widget.imp();
+
+                if imp.is_programmatic_scroll.get() {
+                    return;
+                }
+
+                let new_value = adj.value() as isize;
+                let current_offset = {
+                    let terminal_ref = imp.terminal.borrow();
+                    let Some(terminal) = terminal_ref.as_ref() else {
+                        return;
+                    };
+                    let (_, offset, _) = terminal.scrollbar_state();
+                    offset as isize
+                };
+                let delta = new_value - current_offset;
+                if delta != 0 {
+                    {
+                        let mut terminal_ref = imp.terminal.borrow_mut();
+                        if let Some(terminal) = terminal_ref.as_mut() {
+                            terminal.scroll_viewport_delta(delta);
+                        }
+                    }
+                    imp.sync_adjustment_from_terminal();
+                }
+                imp.queue_draw();
+            });
         }
 
         /// Copy the currently selected text to the system clipboard.
@@ -1602,6 +1637,8 @@ mod imp {
                 imp.queue_draw();
             });
             widget.add_controller(focus_controller);
+
+            self.setup_scroll_adjustment();
         }
     }
 
