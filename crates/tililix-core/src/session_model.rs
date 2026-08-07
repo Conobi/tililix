@@ -2273,4 +2273,74 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn set_profile_updates_the_matching_leaf() {
+        let id1 = Uuid::new_v4();
+        let mut model = PanedModel::with_root(id1);
+        let id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
+
+        assert!(model.set_profile(id1, Some("server".to_string())));
+        assert_eq!(
+            model.find_leaf(id1).unwrap().profile.as_deref(),
+            Some("server")
+        );
+        assert_eq!(model.find_leaf(id2).unwrap().profile, None);
+    }
+
+    #[test]
+    fn set_profile_clears_with_none() {
+        let id1 = Uuid::new_v4();
+        let mut model = PanedModel::with_root(id1);
+
+        model.set_profile(id1, Some("dev".to_string()));
+        assert!(model.set_profile(id1, None));
+        assert_eq!(model.find_leaf(id1).unwrap().profile, None);
+    }
+
+    #[test]
+    fn set_profile_missing_target_returns_false() {
+        let id1 = Uuid::new_v4();
+        let mut model = PanedModel::with_root(id1);
+
+        assert!(!model.set_profile(Uuid::new_v4(), Some("dev".to_string())));
+    }
+
+    #[test]
+    fn find_leaf_returns_leaf_data() {
+        let id1 = Uuid::new_v4();
+        let mut model = PanedModel::with_root(id1);
+        model.set_profile(id1, Some("server".to_string()));
+
+        let leaf = model.find_leaf(id1).unwrap();
+        assert_eq!(leaf.id, id1);
+        assert_eq!(leaf.profile.as_deref(), Some("server"));
+    }
+
+    #[test]
+    fn find_leaf_returns_none_for_missing_id() {
+        let model = PanedModel::with_root(Uuid::new_v4());
+        assert!(model.find_leaf(Uuid::new_v4()).is_none());
+    }
+
+    #[test]
+    fn structurally_eq_detects_profile_only_difference() {
+        let id = Uuid::new_v4();
+        let mut a = PanedModel::with_root(id);
+        let mut b = PanedModel::with_root(id);
+
+        assert!(a.root().structurally_eq(b.root()));
+
+        b.set_profile(id, Some("server".to_string()));
+        assert!(
+            !a.root().structurally_eq(b.root()),
+            "profile difference must be detected"
+        );
+
+        a.set_profile(id, Some("server".to_string()));
+        assert!(
+            a.root().structurally_eq(b.root()),
+            "same profile must be equal"
+        );
+    }
 }
