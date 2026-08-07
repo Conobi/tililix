@@ -226,11 +226,13 @@ impl TerminalRenderer {
         terminal_handle: GhosttyTerminal,
         placement_iter: Option<&PlacementIterator>,
     ) {
-        // Clear the drawing surface to fully transparent so the window's
-        // own background (with alpha) shows through. Operator::Source
-        // replaces the surface contents rather than blending.
+        // Fill the surface with the per-pane default background color so
+        // each pane can have its own scheme. Transparent areas would show
+        // the window CSS background, which is global and wrong for
+        // per-profile color schemes.
         ctx.set_operator(cairo::Operator::Source);
-        ctx.set_source_rgba(0.0, 0.0, 0.0, 0.0);
+        let (bg_r, bg_g, bg_b) = self.default_bg;
+        ctx.set_source_rgb(bg_r, bg_g, bg_b);
         if let Err(e) = ctx.paint() {
             log::warn!("surface clear failed: {e}");
             return;

@@ -429,10 +429,13 @@ impl Terminal {
     ///
     /// Overrides are applied in [`resolve_style_color`] before reading the
     /// base palette from the C API. Pass `None` to revert to the VT engine's
-    /// default for that index.
+    /// default for that index. Marks the screen cache dirty so all cells
+    /// re-resolve their colors on the next render.
     pub fn set_palette_override(&mut self, index: u8, color: Option<(u8, u8, u8)>) {
         if (index as usize) < self.palette_overrides.len() {
             self.palette_overrides[index as usize] = color;
+            let cache = self.cache.get_mut();
+            cache.screen_dirty = true;
         }
     }
 
