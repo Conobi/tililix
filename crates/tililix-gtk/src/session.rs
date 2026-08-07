@@ -1980,7 +1980,8 @@ impl SessionWidget {
         existing: &std::collections::HashMap<PaneId, gtk4::Overlay>,
     ) -> Option<gtk4::Widget> {
         match node {
-            PaneNode::Terminal { id } => {
+            PaneNode::Terminal(leaf) => {
+                let id = &leaf.id;
                 if let Some(wrapper) = existing.get(id) {
                     // Already live here: reuse, preserving the shell.
                     let before = self.imp().terminals.borrow().get(id).cloned();

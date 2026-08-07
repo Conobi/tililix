@@ -33,7 +33,7 @@ pub use profile::{
     resolve_color_scheme, resolve_profile, AutoSwitchRules, CompiledAutoSwitchRules, Profile,
 };
 pub use session::{Session, SessionMetadata};
-pub use session_model::{PaneNode, PanedModel};
+pub use session_model::{PaneNode, PanedModel, TerminalLeaf};
 pub use types::{
     hit_test_panes, Direction, DragQuadrant, HeaderMode, PaneDropOutcome, PaneId, PaneRect,
     SplitDirection,

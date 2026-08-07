@@ -4,12 +4,33 @@ use crate::types::{Direction, DragQuadrant, PaneId, SplitDirection};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// Leaf data for a terminal pane.
+///
+/// Wrapping in a struct avoids rippling the `profile` field through
+/// every `PaneNode::Terminal` match arm — existing code destructures
+/// `Terminal(leaf)` and accesses `leaf.id`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TerminalLeaf {
+    /// The pane's unique identifier.
+    pub id: PaneId,
+    /// Assigned profile name. None = use default_profile from config.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+}
+
+impl TerminalLeaf {
+    /// Creates a new leaf with the given id and no profile override.
+    pub fn new(id: PaneId) -> Self {
+        Self { id, profile: None }
+    }
+}
+
 /// A node in the binary tree representing the pane layout.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PaneNode {
     /// A terminal pane (leaf node).
-    Terminal { id: PaneId },
+    Terminal(TerminalLeaf),
     /// A split containing two children (branch node).
     Split {
         direction: SplitDirection,
@@ -45,7 +66,9 @@ impl PaneNode {
     /// change", so tests use this instead.
     pub fn structurally_eq(&self, other: &PaneNode) -> bool {
         match (self, other) {
-            (PaneNode::Terminal { id: a }, PaneNode::Terminal { id: b }) => a == b,
+            (PaneNode::Terminal(a), PaneNode::Terminal(b)) => {
+                a.id == b.id && a.profile == b.profile
+            }
             (
                 PaneNode::Split {
                     direction: da,
@@ -85,7 +108,7 @@ impl PanedModel {
     pub fn new() -> Self {
         let id = Uuid::new_v4();
         Self {
-            root: PaneNode::Terminal { id },
+            root: PaneNode::Terminal(TerminalLeaf::new(id)),
             focused: id,
         }
     }
@@ -93,7 +116,7 @@ impl PanedModel {
     /// Creates a new model with a single terminal pane using the given ID.
     pub fn with_root(id: PaneId) -> Self {
         Self {
-            root: PaneNode::Terminal { id },
+            root: PaneNode::Terminal(TerminalLeaf::new(id)),
             focused: id,
         }
     }
@@ -242,7 +265,7 @@ impl PanedModel {
     /// sibling. Returns the focused PaneId after the operation, or None if the
     /// target is the last pane or was not found.
     pub fn close(&mut self, target: PaneId) -> Option<PaneId> {
-        if matches!(self.root, PaneNode::Terminal { .. }) {
+        if matches!(self.root, PaneNode::Terminal(_)) {
             return None;
         }
 
@@ -254,6 +277,18 @@ impl PanedModel {
         } else {
             None
         }
+    }
+
+    /// Returns the leaf data for the given pane, if it exists.
+    pub fn find_leaf(&self, id: PaneId) -> Option<&TerminalLeaf> {
+        find_leaf_in(&self.root, id)
+    }
+
+    /// Sets (or clears) the profile override on the given pane.
+    ///
+    /// Returns `true` if the pane was found and updated, `false` otherwise.
+    pub fn set_profile(&mut self, pane_id: PaneId, profile: Option<String>) -> bool {
+        set_profile_in(&mut self.root, pane_id, profile)
     }
 
     /// Inserts an existing pane ID next to a target, creating a split.
@@ -273,7 +308,7 @@ impl PanedModel {
         pane_first: bool,
     ) -> bool {
         self.insert_subtree(
-            PaneNode::Terminal { id: pane_id },
+            PaneNode::Terminal(TerminalLeaf::new(pane_id)),
             target,
             direction,
             pane_first,
@@ -384,16 +419,42 @@ impl Default for PanedModel {
 /// Recursively searches for a terminal node with the given ID.
 fn find_in(node: &PaneNode, id: PaneId) -> Option<&PaneNode> {
     match node {
-        PaneNode::Terminal { id: nid } if *nid == id => Some(node),
+        PaneNode::Terminal(leaf) if leaf.id == id => Some(node),
         PaneNode::Split { first, second, .. } => find_in(first, id).or_else(|| find_in(second, id)),
         _ => None,
+    }
+}
+
+/// Recursively searches for a terminal leaf with the given ID.
+fn find_leaf_in(node: &PaneNode, id: PaneId) -> Option<&TerminalLeaf> {
+    match node {
+        PaneNode::Terminal(leaf) if leaf.id == id => Some(leaf),
+        PaneNode::Split { first, second, .. } => {
+            find_leaf_in(first, id).or_else(|| find_leaf_in(second, id))
+        }
+        _ => None,
+    }
+}
+
+/// Recursively sets the profile on the matching terminal leaf.
+fn set_profile_in(node: &mut PaneNode, pane_id: PaneId, profile: Option<String>) -> bool {
+    match node {
+        PaneNode::Terminal(leaf) if leaf.id == pane_id => {
+            leaf.profile = profile;
+            true
+        }
+        PaneNode::Split { first, second, .. } => {
+            set_profile_in(first, pane_id, profile.clone())
+                || set_profile_in(second, pane_id, profile)
+        }
+        _ => false,
     }
 }
 
 /// Collects all leaf pane IDs in depth-first left-to-right order.
 fn collect_leaves(node: &PaneNode, result: &mut Vec<PaneId>) {
     match node {
-        PaneNode::Terminal { id } => result.push(*id),
+        PaneNode::Terminal(leaf) => result.push(leaf.id),
         PaneNode::Split { first, second, .. } => {
             collect_leaves(first, result);
             collect_leaves(second, result);
@@ -404,7 +465,7 @@ fn collect_leaves(node: &PaneNode, result: &mut Vec<PaneId>) {
 /// Counts the number of leaf (terminal) nodes in the tree.
 fn count_leaves(node: &PaneNode) -> usize {
     match node {
-        PaneNode::Terminal { .. } => 1,
+        PaneNode::Terminal(_) => 1,
         PaneNode::Split { first, second, .. } => count_leaves(first) + count_leaves(second),
     }
 }
@@ -412,7 +473,7 @@ fn count_leaves(node: &PaneNode) -> usize {
 /// Returns the first leaf ID in depth-first left-to-right order.
 fn first_leaf(node: &PaneNode) -> PaneId {
     match node {
-        PaneNode::Terminal { id } => *id,
+        PaneNode::Terminal(leaf) => leaf.id,
         PaneNode::Split { first, .. } => first_leaf(first),
     }
 }
@@ -420,7 +481,7 @@ fn first_leaf(node: &PaneNode) -> PaneId {
 /// Returns the last leaf ID in depth-first right-to-left order.
 fn last_leaf(node: &PaneNode) -> PaneId {
     match node {
-        PaneNode::Terminal { id } => *id,
+        PaneNode::Terminal(leaf) => leaf.id,
         PaneNode::Split { second, .. } => last_leaf(second),
     }
 }
@@ -433,13 +494,13 @@ fn split_node(
     new_id: PaneId,
 ) -> bool {
     match node {
-        PaneNode::Terminal { id } if *id == target => {
-            let old = std::mem::replace(node, PaneNode::Terminal { id: Uuid::nil() });
+        PaneNode::Terminal(leaf) if leaf.id == target => {
+            let old = std::mem::replace(node, PaneNode::Terminal(TerminalLeaf::new(Uuid::nil())));
             *node = PaneNode::Split {
                 direction,
                 ratio: 0.5,
                 first: Box::new(old),
-                second: Box::new(PaneNode::Terminal { id: new_id }),
+                second: Box::new(PaneNode::Terminal(TerminalLeaf::new(new_id))),
             };
             true
         }
@@ -454,16 +515,17 @@ fn split_node(
 /// Finds the parent split of the target pane and sets its ratio (clamped).
 fn resize_parent(node: &mut PaneNode, target: PaneId, ratio: f64) -> bool {
     match node {
-        PaneNode::Terminal { .. } => false,
+        PaneNode::Terminal(_) => false,
         PaneNode::Split {
             first,
             second,
             ratio: r,
             ..
         } => {
-            let first_match = matches!(first.as_ref(), PaneNode::Terminal { id } if *id == target);
+            let first_match =
+                matches!(first.as_ref(), PaneNode::Terminal(leaf) if leaf.id == target);
             let second_match =
-                matches!(second.as_ref(), PaneNode::Terminal { id } if *id == target);
+                matches!(second.as_ref(), PaneNode::Terminal(leaf) if leaf.id == target);
             if first_match || second_match {
                 *r = ratio.clamp(0.1, 0.9);
                 true
@@ -477,11 +539,11 @@ fn resize_parent(node: &mut PaneNode, target: PaneId, ratio: f64) -> bool {
 /// Recursively swaps all occurrences of `a` and `b` IDs in the tree.
 fn swap_ids(node: &mut PaneNode, a: PaneId, b: PaneId) {
     match node {
-        PaneNode::Terminal { id } => {
-            if *id == a {
-                *id = b;
-            } else if *id == b {
-                *id = a;
+        PaneNode::Terminal(leaf) => {
+            if leaf.id == a {
+                leaf.id = b;
+            } else if leaf.id == b {
+                leaf.id = a;
             }
         }
         PaneNode::Split { first, second, .. } => {
@@ -496,10 +558,11 @@ fn swap_ids(node: &mut PaneNode, a: PaneId, b: PaneId) {
 /// Returns the first leaf ID of the promoted sibling on success.
 fn close_node(node: &mut PaneNode, target: PaneId) -> Option<PaneId> {
     let child_match = match node {
-        PaneNode::Terminal { .. } => return None,
+        PaneNode::Terminal(_) => return None,
         PaneNode::Split { first, second, .. } => {
-            let first_is = matches!(first.as_ref(), PaneNode::Terminal { id } if *id == target);
-            let second_is = matches!(second.as_ref(), PaneNode::Terminal { id } if *id == target);
+            let first_is = matches!(first.as_ref(), PaneNode::Terminal(leaf) if leaf.id == target);
+            let second_is =
+                matches!(second.as_ref(), PaneNode::Terminal(leaf) if leaf.id == target);
             if first_is {
                 Some(true)
             } else if second_is {
@@ -512,7 +575,7 @@ fn close_node(node: &mut PaneNode, target: PaneId) -> Option<PaneId> {
 
     match child_match {
         Some(first_is_target) => {
-            let placeholder = PaneNode::Terminal { id: Uuid::nil() };
+            let placeholder = PaneNode::Terminal(TerminalLeaf::new(Uuid::nil()));
             let old = std::mem::replace(node, placeholder);
             if let PaneNode::Split { first, second, .. } = old {
                 let promoted = if first_is_target { *second } else { *first };
@@ -545,9 +608,10 @@ fn insert_at_node(
     insert_first: bool,
 ) -> bool {
     match node {
-        PaneNode::Terminal { id } if *id == target => {
-            let target_node = std::mem::replace(node, PaneNode::Terminal { id: Uuid::nil() });
-            let insert_node = PaneNode::Terminal { id: insert_id };
+        PaneNode::Terminal(leaf) if leaf.id == target => {
+            let target_node =
+                std::mem::replace(node, PaneNode::Terminal(TerminalLeaf::new(Uuid::nil())));
+            let insert_node = PaneNode::Terminal(TerminalLeaf::new(insert_id));
             let (first, second) = if insert_first {
                 (insert_node, target_node)
             } else {
@@ -576,7 +640,7 @@ fn insert_at_node(
 /// or `i32::MAX`. Garbage stops here rather than entering the model.
 fn ratios_are_usable(node: &PaneNode) -> bool {
     match node {
-        PaneNode::Terminal { .. } => true,
+        PaneNode::Terminal(_) => true,
         PaneNode::Split {
             ratio,
             first,
@@ -604,8 +668,9 @@ fn graft_at_node(
     insert_first: bool,
 ) -> Option<PaneNode> {
     match node {
-        PaneNode::Terminal { id } if *id == target => {
-            let target_node = std::mem::replace(node, PaneNode::Terminal { id: Uuid::nil() });
+        PaneNode::Terminal(leaf) if leaf.id == target => {
+            let target_node =
+                std::mem::replace(node, PaneNode::Terminal(TerminalLeaf::new(Uuid::nil())));
             let (first, second) = if insert_first {
                 (insert, target_node)
             } else {
@@ -632,7 +697,7 @@ fn graft_at_node(
 /// Recursively finds the spatial neighbor of a pane in the given direction.
 fn neighbor_in(node: &PaneNode, target: PaneId, dir: Direction) -> Option<PaneId> {
     match node {
-        PaneNode::Terminal { .. } => None,
+        PaneNode::Terminal(_) => None,
         PaneNode::Split {
             direction,
             first,
@@ -681,7 +746,7 @@ fn neighbor_in(node: &PaneNode, target: PaneId, dir: Direction) -> Option<PaneId
 /// and adjusts its ratio.
 fn resize_toward_in(node: &mut PaneNode, target: PaneId, dir: Direction, delta: f64) -> bool {
     match node {
-        PaneNode::Terminal { .. } => false,
+        PaneNode::Terminal(_) => false,
         PaneNode::Split {
             direction,
             ratio,
@@ -829,8 +894,12 @@ mod tests {
             } => {
                 assert_eq!(*direction, SplitDirection::Horizontal);
                 assert!((ratio - 0.5).abs() < f64::EPSILON);
-                assert!(matches!(first.as_ref(), PaneNode::Terminal { id } if *id == id1));
-                assert!(matches!(second.as_ref(), PaneNode::Terminal { id } if *id == id2));
+                assert!(
+                    matches!(first.as_ref(), PaneNode::Terminal(TerminalLeaf { id, .. }) if *id == id1)
+                );
+                assert!(
+                    matches!(second.as_ref(), PaneNode::Terminal(TerminalLeaf { id, .. }) if *id == id2)
+                );
             }
             _ => panic!("root should be a Split after split()"),
         }
@@ -1271,8 +1340,12 @@ mod tests {
                 ..
             } => {
                 assert_eq!(*direction, SplitDirection::Horizontal);
-                assert!(matches!(first.as_ref(), PaneNode::Terminal { id } if *id == b));
-                assert!(matches!(second.as_ref(), PaneNode::Terminal { id } if *id == a));
+                assert!(
+                    matches!(first.as_ref(), PaneNode::Terminal(TerminalLeaf { id, .. }) if *id == b)
+                );
+                assert!(
+                    matches!(second.as_ref(), PaneNode::Terminal(TerminalLeaf { id, .. }) if *id == a)
+                );
             }
             _ => panic!("expected split"),
         }
@@ -1295,8 +1368,12 @@ mod tests {
                 ..
             } => {
                 assert_eq!(*direction, SplitDirection::Horizontal);
-                assert!(matches!(first.as_ref(), PaneNode::Terminal { id } if *id == b));
-                assert!(matches!(second.as_ref(), PaneNode::Terminal { id } if *id == a));
+                assert!(
+                    matches!(first.as_ref(), PaneNode::Terminal(TerminalLeaf { id, .. }) if *id == b)
+                );
+                assert!(
+                    matches!(second.as_ref(), PaneNode::Terminal(TerminalLeaf { id, .. }) if *id == a)
+                );
             }
             _ => panic!("expected split"),
         }
@@ -1317,8 +1394,12 @@ mod tests {
                 ..
             } => {
                 assert_eq!(*direction, SplitDirection::Vertical);
-                assert!(matches!(first.as_ref(), PaneNode::Terminal { id } if *id == b));
-                assert!(matches!(second.as_ref(), PaneNode::Terminal { id } if *id == a));
+                assert!(
+                    matches!(first.as_ref(), PaneNode::Terminal(TerminalLeaf { id, .. }) if *id == b)
+                );
+                assert!(
+                    matches!(second.as_ref(), PaneNode::Terminal(TerminalLeaf { id, .. }) if *id == a)
+                );
             }
             _ => panic!("expected split"),
         }
@@ -1497,8 +1578,12 @@ mod tests {
                 ..
             } => {
                 assert_eq!(*direction, SplitDirection::Horizontal);
-                assert!(matches!(first.as_ref(), PaneNode::Terminal { id } if *id == a));
-                assert!(matches!(second.as_ref(), PaneNode::Terminal { id } if *id == b));
+                assert!(
+                    matches!(first.as_ref(), PaneNode::Terminal(TerminalLeaf { id, .. }) if *id == a)
+                );
+                assert!(
+                    matches!(second.as_ref(), PaneNode::Terminal(TerminalLeaf { id, .. }) if *id == b)
+                );
             }
             _ => panic!("expected split"),
         }
@@ -1522,8 +1607,12 @@ mod tests {
                 ..
             } => {
                 assert_eq!(*direction, SplitDirection::Vertical);
-                assert!(matches!(first.as_ref(), PaneNode::Terminal { id } if *id == b));
-                assert!(matches!(second.as_ref(), PaneNode::Terminal { id } if *id == a));
+                assert!(
+                    matches!(first.as_ref(), PaneNode::Terminal(TerminalLeaf { id, .. }) if *id == b)
+                );
+                assert!(
+                    matches!(second.as_ref(), PaneNode::Terminal(TerminalLeaf { id, .. }) if *id == a)
+                );
             }
             _ => panic!("expected split"),
         }
@@ -1682,11 +1771,11 @@ mod tests {
                     second,
                     ..
                 } => {
-                    if let (PaneNode::Terminal { id: fid }, PaneNode::Terminal { id: sid }) =
+                    if let (PaneNode::Terminal(lf), PaneNode::Terminal(ls)) =
                         (first.as_ref(), second.as_ref())
                     {
-                        if (*fid == x && *sid == y) || (*fid == y && *sid == x) {
-                            return Some((*direction, *fid, *sid));
+                        if (lf.id == x && ls.id == y) || (lf.id == y && ls.id == x) {
+                            return Some((*direction, lf.id, ls.id));
                         }
                     }
                     find_pair(first, x, y).or_else(|| find_pair(second, x, y))
@@ -1720,7 +1809,7 @@ mod tests {
     #[test]
     fn pane_node_accessors_on_a_lone_terminal() {
         let a = Uuid::new_v4();
-        let node = PaneNode::Terminal { id: a };
+        let node = PaneNode::Terminal(TerminalLeaf::new(a));
         assert_eq!(node.leaves(), vec![a]);
         assert_eq!(node.leaf_count(), 1);
         assert_eq!(node.first_leaf(), a);
@@ -1736,8 +1825,8 @@ mod tests {
         let nan_tree = PaneNode::Split {
             direction: SplitDirection::Horizontal,
             ratio: f64::NAN,
-            first: Box::new(PaneNode::Terminal { id: a }),
-            second: Box::new(PaneNode::Terminal { id: b }),
+            first: Box::new(PaneNode::Terminal(TerminalLeaf::new(a))),
+            second: Box::new(PaneNode::Terminal(TerminalLeaf::new(b))),
         };
 
         assert!(nan_tree != nan_tree, "PartialEq is not reflexive here");
@@ -1754,8 +1843,8 @@ mod tests {
         let mk = |ratio| PaneNode::Split {
             direction: SplitDirection::Vertical,
             ratio,
-            first: Box::new(PaneNode::Terminal { id: a }),
-            second: Box::new(PaneNode::Terminal { id: b }),
+            first: Box::new(PaneNode::Terminal(TerminalLeaf::new(a))),
+            second: Box::new(PaneNode::Terminal(TerminalLeaf::new(b))),
         };
 
         assert_eq!(mk(0.0), mk(-0.0), "PartialEq conflates the zeroes");
@@ -1772,13 +1861,14 @@ mod tests {
         let mk = |direction| PaneNode::Split {
             direction,
             ratio: 0.5,
-            first: Box::new(PaneNode::Terminal { id: a }),
-            second: Box::new(PaneNode::Terminal { id: b }),
+            first: Box::new(PaneNode::Terminal(TerminalLeaf::new(a))),
+            second: Box::new(PaneNode::Terminal(TerminalLeaf::new(b))),
         };
 
         assert!(mk(SplitDirection::Horizontal).structurally_eq(&mk(SplitDirection::Horizontal)));
         assert!(!mk(SplitDirection::Horizontal).structurally_eq(&mk(SplitDirection::Vertical)));
-        assert!(!mk(SplitDirection::Horizontal).structurally_eq(&PaneNode::Terminal { id: a }));
+        assert!(!mk(SplitDirection::Horizontal)
+            .structurally_eq(&PaneNode::Terminal(TerminalLeaf::new(a))));
     }
 
     /// Builds `V(x, y)` at the given ratio — a two-pane subtree to graft.
@@ -1788,8 +1878,8 @@ mod tests {
         let node = PaneNode::Split {
             direction: SplitDirection::Vertical,
             ratio,
-            first: Box::new(PaneNode::Terminal { id: x }),
-            second: Box::new(PaneNode::Terminal { id: y }),
+            first: Box::new(PaneNode::Terminal(TerminalLeaf::new(x))),
+            second: Box::new(PaneNode::Terminal(TerminalLeaf::new(y))),
         };
         (node, x, y)
     }
@@ -1856,7 +1946,9 @@ mod tests {
             } => {
                 assert_eq!(*direction, SplitDirection::Vertical);
                 assert_eq!(first.first_leaf(), x, "subtree is the first child");
-                assert!(matches!(second.as_ref(), PaneNode::Terminal { id } if *id == a));
+                assert!(
+                    matches!(second.as_ref(), PaneNode::Terminal(TerminalLeaf { id, .. }) if *id == a)
+                );
             }
             _ => panic!("expected a split at the root"),
         }
@@ -1886,8 +1978,8 @@ mod tests {
         let overlapping = PaneNode::Split {
             direction: SplitDirection::Vertical,
             ratio: 0.5,
-            first: Box::new(PaneNode::Terminal { id: a }),
-            second: Box::new(PaneNode::Terminal { id: Uuid::new_v4() }),
+            first: Box::new(PaneNode::Terminal(TerminalLeaf::new(a))),
+            second: Box::new(PaneNode::Terminal(TerminalLeaf::new(Uuid::new_v4()))),
         };
 
         let err = model
@@ -1908,8 +2000,8 @@ mod tests {
         let doubled = PaneNode::Split {
             direction: SplitDirection::Vertical,
             ratio: 0.5,
-            first: Box::new(PaneNode::Terminal { id: dup }),
-            second: Box::new(PaneNode::Terminal { id: dup }),
+            first: Box::new(PaneNode::Terminal(TerminalLeaf::new(dup))),
+            second: Box::new(PaneNode::Terminal(TerminalLeaf::new(dup))),
         };
 
         assert!(model
@@ -1987,7 +2079,12 @@ mod tests {
 
                 let mut via_subtree = PanedModel::with_root(a);
                 via_subtree
-                    .insert_subtree(PaneNode::Terminal { id: newcomer }, a, direction, first)
+                    .insert_subtree(
+                        PaneNode::Terminal(TerminalLeaf::new(newcomer)),
+                        a,
+                        direction,
+                        first,
+                    )
                     .expect("subtree insert should succeed");
 
                 assert!(
@@ -2137,8 +2234,8 @@ mod tests {
             let colliding = PaneNode::Split {
                 direction: SplitDirection::Horizontal,
                 ratio: 0.5,
-                first: Box::new(PaneNode::Terminal { id: leaves[0] }),
-                second: Box::new(PaneNode::Terminal { id: Uuid::new_v4() }),
+                first: Box::new(PaneNode::Terminal(TerminalLeaf::new(leaves[0]))),
+                second: Box::new(PaneNode::Terminal(TerminalLeaf::new(Uuid::new_v4()))),
             };
 
             let mut model = base.clone();
