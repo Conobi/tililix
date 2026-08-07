@@ -4,9 +4,6 @@
 //! debounce thread. On file change, pokes the GTK main thread via
 //! `glib::idle_add_once()` to trigger `Application::reload_config()`.
 
-// Functions are public API for upcoming watcher and reload tasks.
-#![allow(dead_code)]
-
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
