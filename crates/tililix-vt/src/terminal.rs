@@ -746,8 +746,21 @@ impl Terminal {
                     );
                 }
 
+                // Bold-is-bright: remap palette indices 0-7 to 8-15 when
+                // bold is set, matching VTE-based terminal behavior (Tilix,
+                // GNOME Terminal). Only affects the 8 standard ANSI colors.
+                let fg_color = if style.bold
+                    && style.fg_color.tag == ffi::GhosttyStyleColorTag::Palette
+                    && (unsafe { style.fg_color.value.palette }) < 8
+                {
+                    let mut bright = style.fg_color;
+                    bright.value.palette = unsafe { style.fg_color.value.palette } + 8;
+                    bright
+                } else {
+                    style.fg_color
+                };
                 let fg_rgb =
-                    self.resolve_style_color(style.fg_color, colors.foreground, &colors.palette);
+                    self.resolve_style_color(fg_color, colors.foreground, &colors.palette);
                 let (bg_rgb, has_bg) = if style.bg_color.tag == ffi::GhosttyStyleColorTag::None {
                     (colors.background, false)
                 } else {
