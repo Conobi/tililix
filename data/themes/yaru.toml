@@ -1,7 +1,7 @@
 name = "Yaru"
-foreground = "#ffffff"
-background = "#300a24"
-cursor = "#ffffff"
+foreground = "#FFFFFF"
+background = "#300A24"
+cursor = "#FFFFFF"
 
 [palette]
 black = "#2E3436"

@@ -1,7 +1,7 @@
 name = "Orchis"
 foreground = "#EFEFEF"
 background = "#303030"
-cursor = "#efefef"
+cursor = "#EFEFEF"
 
 [palette]
 black = "#000000"

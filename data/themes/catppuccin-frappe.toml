@@ -1,7 +1,7 @@
 name = "Catppuccin Frappe"
 foreground = "#C6D0F5"
 background = "#303446"
-cursor = "#F2D5CF"
+cursor = "#C6D0F5"
 
 [palette]
 black = "#51576D"
