@@ -582,7 +582,9 @@ impl Application {
     /// Called when `ConfigChange::PROFILES` or `ConfigChange::COLOR_SCHEMES` is
     /// set. For each live terminal, looks up its profile from the workspace
     /// model, resolves the profile and color scheme, and applies the scheme.
-    /// Terminals without a profile assignment get the default profile.
+    /// Terminals without a profile assignment and no profiles defined in
+    /// config are skipped — their colors come from the global `[colors]`
+    /// section, handled by `apply_color_changes`.
     fn apply_profile_changes(&self, config: &tililix_core::Config) {
         let ws = self.workspace();
         let ws = ws.borrow();
@@ -593,6 +595,10 @@ impl Application {
                 .flat_map(|s| s.layout.find_leaf(pane_id))
                 .next()
                 .and_then(|leaf| leaf.profile.as_deref());
+
+            if profile_name.is_none() && config.profiles.is_empty() {
+                return;
+            }
 
             let (profile, _) = tililix_core::resolve_profile(
                 profile_name,
