@@ -312,6 +312,12 @@ pub struct Config {
     pub shell: ShellConfig,
     /// Keybinding overrides (combo string → action name).
     pub keybindings: HashMap<String, String>,
+    /// Default profile name for new terminals.
+    pub default_profile: String,
+    /// Named profiles (color scheme ref, shell, icon, badge).
+    pub profiles: HashMap<String, crate::profile::Profile>,
+    /// User-defined color schemes (override bundled by name).
+    pub color_schemes: HashMap<String, crate::color_scheme::ColorScheme>,
 }
 
 impl Default for Config {
@@ -325,6 +331,9 @@ impl Default for Config {
             terminal: TerminalConfig::default(),
             shell: ShellConfig::default(),
             keybindings: HashMap::new(),
+            default_profile: "default".to_string(),
+            profiles: HashMap::new(),
+            color_schemes: HashMap::new(),
         }
     }
 }
@@ -490,6 +499,21 @@ fn extract_palette_color(
 ) -> HexColor {
     let raw = extract_string(palette_table, "colors.palette", key, warnings);
     validate_color(&format!("colors.palette.{key}"), &raw, default, warnings)
+}
+
+/// Extract a palette color with a configurable section prefix for warnings.
+///
+/// Used for color scheme palette parsing where the section name varies
+/// per scheme (e.g. `"color_schemes.custom.palette"`).
+fn extract_scheme_palette_color(
+    palette_table: &toml::Table,
+    section: &str,
+    key: &str,
+    default: HexColor,
+    warnings: &mut Vec<ConfigWarning>,
+) -> HexColor {
+    let raw = extract_string(palette_table, section, key, warnings);
+    validate_color(&format!("{section}.{key}"), &raw, default, warnings)
 }
 
 impl Config {
@@ -695,6 +719,225 @@ impl Config {
             HashMap::new()
         };
 
+        // Default profile — top-level string
+        let default_profile = table
+            .get("default_profile")
+            .and_then(|v| v.as_str())
+            .unwrap_or("default")
+            .to_string();
+
+        // Profiles — iterate sub-tables
+        let profiles = if let Some(pt) = get_section(&table, "profiles", &mut warnings) {
+            let mut map = HashMap::new();
+            for (name, value) in pt {
+                if let Some(profile_table) = value.as_table() {
+                    let section = format!("profiles.{name}");
+
+                    let color_scheme =
+                        extract_string(profile_table, &section, "color_scheme", &mut warnings)
+                            .unwrap_or_else(|| "catppuccin-mocha".to_string());
+
+                    let shell = extract_string(profile_table, &section, "shell", &mut warnings);
+                    let working_directory =
+                        extract_string(profile_table, &section, "working_directory", &mut warnings);
+                    let icon = extract_string(profile_table, &section, "icon", &mut warnings);
+
+                    let badge_color =
+                        extract_string(profile_table, &section, "badge_color", &mut warnings)
+                            .and_then(|s| {
+                                HexColor::from_hex(&s).or_else(|| {
+                                    warnings.push(ConfigWarning::InvalidColor {
+                                        key: format!("{section}.badge_color"),
+                                        value: s,
+                                    });
+                                    None
+                                })
+                            });
+
+                    let auto_switch = profile_table.get("auto_switch").and_then(|v| {
+                        let auto_section = format!("{section}.auto_switch");
+                        match v.as_table() {
+                            Some(at) => {
+                                let hostname =
+                                    extract_string(at, &auto_section, "hostname", &mut warnings);
+                                let username =
+                                    extract_string(at, &auto_section, "username", &mut warnings);
+                                let cwd = extract_string(at, &auto_section, "cwd", &mut warnings);
+                                Some(crate::profile::AutoSwitchRules {
+                                    hostname,
+                                    username,
+                                    cwd,
+                                })
+                            }
+                            None => {
+                                warnings.push(ConfigWarning::InvalidValue {
+                                    section: auto_section,
+                                    key: String::new(),
+                                    message: format!("expected a table, got {}", toml_type_name(v)),
+                                });
+                                None
+                            }
+                        }
+                    });
+
+                    map.insert(
+                        name.clone(),
+                        crate::profile::Profile {
+                            color_scheme,
+                            shell,
+                            working_directory,
+                            icon,
+                            badge_color,
+                            auto_switch,
+                        },
+                    );
+                } else {
+                    warnings.push(ConfigWarning::InvalidValue {
+                        section: "profiles".to_string(),
+                        key: name.clone(),
+                        message: format!("expected a table, got {}", toml_type_name(value)),
+                    });
+                }
+            }
+            map
+        } else {
+            HashMap::new()
+        };
+
+        // Color schemes — iterate sub-tables
+        let color_schemes = if let Some(cs_table) =
+            get_section(&table, "color_schemes", &mut warnings)
+        {
+            let mut map = HashMap::new();
+            let color_defaults = ColorConfig::default();
+            for (name, value) in cs_table {
+                if let Some(scheme_table) = value.as_table() {
+                    let section = format!("color_schemes.{name}");
+
+                    let fg_str =
+                        extract_string(scheme_table, &section, "foreground", &mut warnings);
+                    let bg_str =
+                        extract_string(scheme_table, &section, "background", &mut warnings);
+                    let cursor_str =
+                        extract_string(scheme_table, &section, "cursor", &mut warnings);
+
+                    let foreground = validate_color(
+                        &format!("{section}.foreground"),
+                        &fg_str,
+                        color_defaults.foreground,
+                        &mut warnings,
+                    );
+                    let background = validate_color(
+                        &format!("{section}.background"),
+                        &bg_str,
+                        color_defaults.background,
+                        &mut warnings,
+                    );
+                    let cursor = validate_color(
+                        &format!("{section}.cursor"),
+                        &cursor_str,
+                        color_defaults.cursor,
+                        &mut warnings,
+                    );
+
+                    let palette = if let Some(pt) =
+                        scheme_table.get("palette").and_then(|v| v.as_table())
+                    {
+                        let dp = &color_defaults.palette;
+                        let ps = format!("{section}.palette");
+                        [
+                            extract_scheme_palette_color(pt, &ps, "black", dp[0], &mut warnings),
+                            extract_scheme_palette_color(pt, &ps, "red", dp[1], &mut warnings),
+                            extract_scheme_palette_color(pt, &ps, "green", dp[2], &mut warnings),
+                            extract_scheme_palette_color(pt, &ps, "yellow", dp[3], &mut warnings),
+                            extract_scheme_palette_color(pt, &ps, "blue", dp[4], &mut warnings),
+                            extract_scheme_palette_color(pt, &ps, "magenta", dp[5], &mut warnings),
+                            extract_scheme_palette_color(pt, &ps, "cyan", dp[6], &mut warnings),
+                            extract_scheme_palette_color(pt, &ps, "white", dp[7], &mut warnings),
+                            extract_scheme_palette_color(
+                                pt,
+                                &ps,
+                                "bright_black",
+                                dp[8],
+                                &mut warnings,
+                            ),
+                            extract_scheme_palette_color(
+                                pt,
+                                &ps,
+                                "bright_red",
+                                dp[9],
+                                &mut warnings,
+                            ),
+                            extract_scheme_palette_color(
+                                pt,
+                                &ps,
+                                "bright_green",
+                                dp[10],
+                                &mut warnings,
+                            ),
+                            extract_scheme_palette_color(
+                                pt,
+                                &ps,
+                                "bright_yellow",
+                                dp[11],
+                                &mut warnings,
+                            ),
+                            extract_scheme_palette_color(
+                                pt,
+                                &ps,
+                                "bright_blue",
+                                dp[12],
+                                &mut warnings,
+                            ),
+                            extract_scheme_palette_color(
+                                pt,
+                                &ps,
+                                "bright_magenta",
+                                dp[13],
+                                &mut warnings,
+                            ),
+                            extract_scheme_palette_color(
+                                pt,
+                                &ps,
+                                "bright_cyan",
+                                dp[14],
+                                &mut warnings,
+                            ),
+                            extract_scheme_palette_color(
+                                pt,
+                                &ps,
+                                "bright_white",
+                                dp[15],
+                                &mut warnings,
+                            ),
+                        ]
+                    } else {
+                        color_defaults.palette
+                    };
+
+                    map.insert(
+                        name.clone(),
+                        crate::color_scheme::ColorScheme {
+                            name: name.clone(),
+                            foreground,
+                            background,
+                            cursor,
+                            palette,
+                        },
+                    );
+                } else {
+                    warnings.push(ConfigWarning::InvalidValue {
+                        section: "color_schemes".to_string(),
+                        key: name.clone(),
+                        message: format!("expected a table, got {}", toml_type_name(value)),
+                    });
+                }
+            }
+            map
+        } else {
+            HashMap::new()
+        };
+
         (
             Config {
                 font,
@@ -702,6 +945,9 @@ impl Config {
                 terminal,
                 shell,
                 keybindings,
+                default_profile,
+                profiles,
+                color_schemes,
             },
             warnings,
         )
@@ -763,6 +1009,10 @@ bitflags::bitflags! {
         const CURSOR      = 0b0001_0000;
         /// Shell command or working directory changed.
         const SHELL       = 0b0010_0000;
+        /// Profile definitions changed.
+        const PROFILES      = 0b0100_0000;
+        /// Color scheme definitions changed.
+        const COLOR_SCHEMES = 0b1000_0000;
     }
 }
 
@@ -787,6 +1037,12 @@ impl Config {
         }
         if self.shell != other.shell {
             changes |= ConfigChange::SHELL;
+        }
+        if self.profiles != other.profiles || self.default_profile != other.default_profile {
+            changes |= ConfigChange::PROFILES;
+        }
+        if self.color_schemes != other.color_schemes {
+            changes |= ConfigChange::COLOR_SCHEMES;
         }
         changes
     }
@@ -1246,6 +1502,125 @@ mod tests {
         assert!(warnings.iter().any(
             |w| matches!(w, ConfigWarning::InvalidValue { section, .. } if section == "font")
         ));
+    }
+
+    // -----------------------------------------------------------------------
+    // Profile and color scheme parsing tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn from_toml_parses_profiles() {
+        let toml = r##"
+default_profile = "dev"
+
+[profiles.dev]
+color_scheme = "dracula"
+shell = "/bin/zsh"
+icon = "code-symbolic"
+badge_color = "#ff0000"
+
+[profiles.dev.auto_switch]
+cwd = ".*/Projects/.*"
+"##;
+        let (cfg, warnings) = Config::from_toml(toml);
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert_eq!(cfg.default_profile, "dev");
+        let dev = cfg.profiles.get("dev").expect("dev profile should exist");
+        assert_eq!(dev.color_scheme, "dracula");
+        assert_eq!(dev.shell.as_deref(), Some("/bin/zsh"));
+        assert_eq!(dev.icon.as_deref(), Some("code-symbolic"));
+        assert_eq!(dev.badge_color.expect("badge_color should exist").r, 0xff);
+        let rules = dev.auto_switch.as_ref().expect("auto_switch should exist");
+        assert_eq!(rules.cwd.as_deref(), Some(".*/Projects/.*"));
+        assert!(rules.hostname.is_none());
+    }
+
+    #[test]
+    fn from_toml_parses_color_schemes() {
+        let toml = r##"
+[color_schemes.custom]
+foreground = "#c0c5ce"
+background = "#2b303b"
+cursor = "#c0c5ce"
+
+[color_schemes.custom.palette]
+black = "#2b303b"
+red = "#bf616a"
+green = "#a3be8c"
+yellow = "#ebcb8b"
+blue = "#8fa1b3"
+magenta = "#b48ead"
+cyan = "#96b5b4"
+white = "#c0c5ce"
+bright_black = "#65737e"
+bright_red = "#bf616a"
+bright_green = "#a3be8c"
+bright_yellow = "#ebcb8b"
+bright_blue = "#8fa1b3"
+bright_magenta = "#b48ead"
+bright_cyan = "#96b5b4"
+bright_white = "#eff1f5"
+"##;
+        let (cfg, warnings) = Config::from_toml(toml);
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        let custom = cfg
+            .color_schemes
+            .get("custom")
+            .expect("custom scheme should exist");
+        assert_eq!(
+            custom.foreground,
+            HexColor {
+                r: 0xc0,
+                g: 0xc5,
+                b: 0xce
+            }
+        );
+        assert_eq!(custom.palette[1].r, 0xbf); // red
+    }
+
+    #[test]
+    fn from_toml_default_profile_defaults_to_default() {
+        let (cfg, _) = Config::from_toml("");
+        assert_eq!(cfg.default_profile, "default");
+        assert!(cfg.profiles.is_empty());
+        assert!(cfg.color_schemes.is_empty());
+    }
+
+    #[test]
+    fn diff_detects_profile_changes() {
+        let a = Config::default();
+        let mut b = Config::default();
+        assert!(a.diff(&b).is_empty());
+
+        b.default_profile = "server".to_string();
+        assert!(a.diff(&b).contains(ConfigChange::PROFILES));
+
+        b.default_profile = a.default_profile.clone();
+        b.profiles
+            .insert("new".to_string(), crate::profile::Profile::default());
+        assert!(a.diff(&b).contains(ConfigChange::PROFILES));
+    }
+
+    #[test]
+    fn diff_detects_color_scheme_changes() {
+        let a = Config::default();
+        let mut b = Config::default();
+
+        b.color_schemes.insert(
+            "custom".to_string(),
+            crate::color_scheme::ColorScheme {
+                name: "custom".to_string(),
+                foreground: HexColor { r: 0, g: 0, b: 0 },
+                background: HexColor {
+                    r: 0xff,
+                    g: 0xff,
+                    b: 0xff,
+                },
+                cursor: HexColor { r: 0, g: 0, b: 0 },
+                palette: [HexColor { r: 0, g: 0, b: 0 }; 16],
+            },
+        );
+        assert!(a.diff(&b).contains(ConfigChange::COLOR_SCHEMES));
     }
 
     // -----------------------------------------------------------------------
