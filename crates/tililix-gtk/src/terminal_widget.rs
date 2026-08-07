@@ -339,22 +339,16 @@ mod imp {
             let cursor_escape = format!("\x1b[{} q", config.terminal.cursor_style.decscusr_param());
             terminal.feed(cursor_escape.as_bytes());
 
-            // Set default fg/bg overrides and generate the full 256-color palette.
+            // Set default fg/bg overrides and the 16 ANSI palette colors.
+            // Indices 16-255 stay as the standard xterm 256-color cube,
+            // matching VTE-based terminals like Tilix.
             {
                 terminal.set_default_color_overrides(
                     Some((config.colors.foreground.r, config.colors.foreground.g, config.colors.foreground.b)),
                     Some((config.colors.background.r, config.colors.background.g, config.colors.background.b)),
                 );
-                let scheme = tililix_core::ColorScheme {
-                    name: String::new(),
-                    foreground: config.colors.foreground,
-                    background: config.colors.background,
-                    cursor: config.colors.cursor,
-                    palette: config.colors.palette,
-                };
-                let full_palette = tililix_core::generate_256_palette(&scheme);
-                for (i, &(r, g, b)) in full_palette.iter().enumerate() {
-                    terminal.set_palette_override(i as u8, Some((r, g, b)));
+                for (i, hex) in config.colors.palette.iter().enumerate() {
+                    terminal.set_palette_override(i as u8, Some((hex.r, hex.g, hex.b)));
                 }
             }
 
@@ -2116,16 +2110,13 @@ impl TerminalWidget {
                 Some((colors.foreground.r, colors.foreground.g, colors.foreground.b)),
                 Some((colors.background.r, colors.background.g, colors.background.b)),
             );
-            let scheme = tililix_core::ColorScheme {
-                name: String::new(),
-                foreground: colors.foreground,
-                background: colors.background,
-                cursor: colors.cursor,
-                palette: colors.palette,
-            };
-            let full_palette = tililix_core::generate_256_palette(&scheme);
-            for (i, &(r, g, b)) in full_palette.iter().enumerate() {
-                t.set_palette_override(i as u8, Some((r, g, b)));
+            // Only override the 16 ANSI palette colors (0-15) from the scheme.
+            // Indices 16-255 stay as the standard xterm 256-color cube and
+            // grayscale ramp — matching VTE-based terminals (Tilix, GNOME
+            // Terminal) and preserving compatibility with programs that choose
+            // specific 256-color indices (powerlevel10k, vim themes, etc.).
+            for (i, hex) in colors.palette.iter().enumerate() {
+                t.set_palette_override(i as u8, Some((hex.r, hex.g, hex.b)));
             }
         }
         self.force_repaint();
