@@ -89,11 +89,11 @@ mod imp {
         /// unparented during `dispose`.
         pub(super) drawing_area: RefCell<Option<gtk4::DrawingArea>>,
         /// The libghostty-vt terminal state machine.
-        terminal: RefCell<Option<Terminal>>,
+        pub(super) terminal: RefCell<Option<Terminal>>,
         /// The Pango/Cairo renderer (created lazily on first draw).
-        renderer: RefCell<Option<TerminalRenderer>>,
+        pub(super) renderer: RefCell<Option<TerminalRenderer>>,
         /// The PTY process handle (for resize and lifetime).
-        pty_process: RefCell<Option<PtyProcess>>,
+        pub(super) pty_process: RefCell<Option<PtyProcess>>,
         /// Sender for keyboard bytes destined for the PTY.
         pty_write_tx: RefCell<Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>>,
         /// Input encoder for translating GDK key/mouse events to VT sequences.
@@ -1913,6 +1913,102 @@ impl TerminalWidget {
     pub fn set_accessible_index(&self, index: u32) {
         let label = format!("Terminal pane {index}");
         self.update_property(&[gtk4::accessible::Property::Label(&label)]);
+    }
+
+    /// Updates the renderer's font and resizes the terminal grid if cell dimensions changed.
+    ///
+    /// Called by the config hot-reload pipeline when `ConfigChange::FONT` is set.
+    /// Remeasures cell dimensions via the renderer's `update_font`, and if they
+    /// differ from the previous frame, resizes both the VT terminal and the PTY.
+    pub(crate) fn apply_font_config(&self, family: &str, size: f64) {
+        let imp = self.imp();
+        let da = {
+            let da_ref = imp.drawing_area.borrow();
+            let Some(ref da) = *da_ref else { return };
+            da.clone()
+        };
+        let pango_ctx = da.pango_context();
+
+        let old_size = {
+            let r = imp.renderer.borrow();
+            let Some(ref r) = *r else { return };
+            (r.cell_width(), r.cell_height())
+        };
+
+        {
+            let mut r = imp.renderer.borrow_mut();
+            if let Some(ref mut r) = *r {
+                r.update_font(&pango_ctx, family, size);
+            }
+        }
+
+        let new_size = {
+            let r = imp.renderer.borrow();
+            let Some(ref r) = *r else { return };
+            (r.cell_width(), r.cell_height())
+        };
+
+        if (new_size.0 - old_size.0).abs() > f64::EPSILON
+            || (new_size.1 - old_size.1).abs() > f64::EPSILON
+        {
+            let width = da.width() as f64;
+            let height = da.height() as f64;
+            let cols = (width / new_size.0).max(1.0) as usize;
+            let rows = (height / new_size.1).max(1.0) as usize;
+
+            if let Some(ref mut t) = *imp.terminal.borrow_mut() {
+                t.resize(rows, cols);
+                t.set_cell_size(new_size.0 as u32, new_size.1 as u32);
+            }
+
+            let resize_result = {
+                let pty_ref = imp.pty_process.borrow();
+                pty_ref
+                    .as_ref()
+                    .map(|pty| pty.resize(cols as u16, rows as u16, width as u16, height as u16))
+            };
+            if let Some(Err(e)) = resize_result {
+                log::warn!("PTY resize failed during font change: {e}");
+            }
+        }
+
+        self.queue_draw();
+    }
+
+    /// Updates the renderer's default colors and sets VT palette overrides.
+    ///
+    /// Called by the config hot-reload pipeline when `ConfigChange::COLORS` is set.
+    /// Updates the renderer's foreground, background, and cursor colors, then
+    /// feeds the 16-color palette overrides to the VT terminal engine.
+    pub(crate) fn apply_color_config(
+        &self,
+        fg: (f64, f64, f64),
+        bg: (f64, f64, f64),
+        cursor: (f64, f64, f64),
+        palette: &[tililix_core::HexColor; 16],
+    ) {
+        let imp = self.imp();
+        if let Some(ref mut r) = *imp.renderer.borrow_mut() {
+            r.set_default_colors(fg, bg, cursor);
+        }
+        if let Some(ref mut t) = *imp.terminal.borrow_mut() {
+            for (i, hex) in palette.iter().enumerate() {
+                t.set_palette_override(i as u8, Some((hex.r, hex.g, hex.b)));
+            }
+        }
+        self.queue_draw();
+    }
+
+    /// Feeds a cursor-style DECSCUSR escape sequence to the terminal.
+    ///
+    /// Called by the config hot-reload pipeline when `ConfigChange::CURSOR` is set.
+    /// Sends `\x1b[N q` where N is the DECSCUSR parameter for the given style.
+    pub(crate) fn apply_cursor_config(&self, style: tililix_core::CursorStyle) {
+        let param = style.decscusr_param();
+        let escape = format!("\x1b[{param} q");
+        if let Some(ref mut t) = *self.imp().terminal.borrow_mut() {
+            t.feed(escape.as_bytes());
+        }
     }
 }
 

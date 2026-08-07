@@ -26,8 +26,6 @@ pub(crate) fn keybinds() -> MutexGuard<'static, KeybindTable> {
 /// Rebuilds the keybind table from defaults plus config overrides.
 ///
 /// Called on config hot-reload when `ConfigChange::KEYBINDINGS` is set.
-// Wired by ConfigWatcher in Plan 3.
-#[allow(dead_code)]
 pub(crate) fn reload_keybinds(overrides: &std::collections::HashMap<String, String>) {
     let mut guard = KEYBINDS
         .lock()

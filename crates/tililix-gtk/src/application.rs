@@ -440,7 +440,134 @@ impl Application {
     ///
     /// Called by `ConfigWatcher` on the GTK main thread after debounce.
     pub fn reload_config(&self) {
-        log::info!("config reload triggered");
+        let path = crate::config_watcher::config_path();
+        let (new_config, _) = crate::config_watcher::load_config_file(&path);
+        let imp = self.imp();
+
+        let changes = {
+            let old = imp.config.borrow();
+            old.diff(&new_config)
+        };
+
+        if changes.is_empty() {
+            return;
+        }
+
+        log::info!("config changed: {changes:?}");
+        *imp.config.borrow_mut() = new_config.clone();
+        self.apply_config_changes(&new_config, changes);
+    }
+
+    /// Dispatches config changes to the appropriate subsystems.
+    ///
+    /// Each flag in `changes` gates one subsystem update, so unchanged
+    /// sections incur zero work. Order matters only insofar as keybinds
+    /// should reload before any action that might trigger a bound key.
+    fn apply_config_changes(
+        &self,
+        config: &tililix_core::Config,
+        changes: tililix_core::ConfigChange,
+    ) {
+        if changes.contains(tililix_core::ConfigChange::KEYBINDINGS) {
+            crate::keybinds::reload_keybinds(&config.keybindings);
+        }
+
+        if changes.contains(tililix_core::ConfigChange::COLORS) {
+            self.apply_color_changes(config);
+        }
+
+        if changes.contains(tililix_core::ConfigChange::FONT) {
+            self.apply_font_changes(config);
+        }
+
+        if changes.contains(tililix_core::ConfigChange::CURSOR) {
+            self.apply_cursor_changes(config);
+        }
+    }
+
+    /// Applies color config changes to the window CSS and all terminal renderers.
+    ///
+    /// Updates the global CSS provider (background color + opacity), adjusts
+    /// the libadwaita color scheme (dark/light), and pushes new default colors
+    /// and palette overrides to every live terminal widget.
+    fn apply_color_changes(&self, config: &tililix_core::Config) {
+        // Update the application CSS provider with new background color/opacity.
+        if let Some(ref css) = *self.imp().css_provider.borrow() {
+            let (bg_r, bg_g, bg_b) = config.colors.background.to_f64();
+            let bg_alpha = config.colors.background_opacity;
+            let dark = crate::renderer::is_dark_background(bg_r, bg_g, bg_b);
+            let fg = if dark { "white" } else { "black" };
+
+            let css_str = format!(
+                "window, window:backdrop {{ \
+                     background-color: rgba({},{},{},{bg_alpha}); \
+                     --headerbar-backdrop-color: transparent; \
+                 }} \
+                 headerbar, headerbar:backdrop {{ background: none; color: {fg}; }} \
+                 headerbar button {{ color: {fg}; }} \
+                 headerbar .title {{ color: {fg}; }}",
+                (bg_r * 255.0) as u8,
+                (bg_g * 255.0) as u8,
+                (bg_b * 255.0) as u8,
+            );
+            css.load_from_string(&css_str);
+
+            // Update libadwaita color scheme if dark/light changed.
+            if let Some(display) = gdk4::Display::default() {
+                let style_manager = libadwaita::StyleManager::for_display(&display);
+                style_manager.set_color_scheme(if dark {
+                    libadwaita::ColorScheme::ForceDark
+                } else {
+                    libadwaita::ColorScheme::ForceLight
+                });
+            }
+        }
+
+        // Update each terminal's renderer colors and palette overrides.
+        let fg = config.colors.foreground.to_f64();
+        let bg = config.colors.background.to_f64();
+        let cursor = config.colors.cursor.to_f64();
+
+        self.for_each_terminal(|tw| {
+            tw.apply_color_config(fg, bg, cursor, &config.colors.palette);
+        });
+    }
+
+    /// Applies font config changes to all terminal renderers.
+    ///
+    /// Pushes the new font family and size to every live terminal widget,
+    /// which remeasures cell dimensions and resizes the grid if needed.
+    fn apply_font_changes(&self, config: &tililix_core::Config) {
+        self.for_each_terminal(|tw| {
+            tw.apply_font_config(&config.font.family, config.font.size);
+        });
+    }
+
+    /// Applies cursor style changes to all terminal widgets.
+    ///
+    /// Sends a DECSCUSR escape sequence to each live terminal so the
+    /// cursor shape updates immediately.
+    fn apply_cursor_changes(&self, config: &tililix_core::Config) {
+        self.for_each_terminal(|tw| {
+            tw.apply_cursor_config(config.terminal.cursor_style);
+        });
+    }
+
+    /// Iterates all live terminal widgets across all sessions.
+    ///
+    /// Snapshots the session registry before iteration so no `RefCell`
+    /// guard outlives any callback invocation.
+    fn for_each_terminal(&self, mut f: impl FnMut(&crate::terminal_widget::TerminalWidget)) {
+        let sessions: Vec<crate::session::SessionWidget> = self
+            .imp()
+            .session_widgets
+            .borrow()
+            .values()
+            .cloned()
+            .collect();
+        for session_widget in &sessions {
+            session_widget.for_each_terminal(&mut f);
+        }
     }
 
     /// Seeds the workspace and builds the first window, tab, and pane.

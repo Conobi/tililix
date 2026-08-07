@@ -1255,6 +1255,18 @@ impl SessionWidget {
         !self.imp().terminals.borrow().is_empty()
     }
 
+    /// Calls `f` on every live terminal widget in this session.
+    ///
+    /// The terminal registry is snapshotted before iteration so no `RefCell`
+    /// guard outlives any callback invocation.
+    pub(crate) fn for_each_terminal(&self, f: &mut impl FnMut(&TerminalWidget)) {
+        let terminals: Vec<TerminalWidget> =
+            self.imp().terminals.borrow().values().cloned().collect();
+        for tw in &terminals {
+            f(tw);
+        }
+    }
+
     /// Returns every pane's rectangle in `origin`'s coordinate space.
     ///
     /// Panes that cannot be located — unmapped, or mid-reparent — are omitted
