@@ -31,6 +31,12 @@ mod imp {
         pub(super) session_widgets: RefCell<HashMap<SessionId, crate::session::SessionWidget>>,
         /// Registry resolving a `WindowId` to its live window widget.
         pub(super) windows_by_id: RefCell<HashMap<WindowId, crate::window::Window>>,
+        /// The current parsed configuration (hot-reloadable).
+        pub(super) config: RefCell<tililix_core::Config>,
+        /// File watcher for config hot-reload (None if watching failed).
+        pub(super) config_watcher: RefCell<Option<crate::config_watcher::ConfigWatcher>>,
+        /// The window CSS provider, stored for hot-reload color updates.
+        pub(super) css_provider: RefCell<Option<gtk4::CssProvider>>,
         /// Origin guard for a close in flight: set to the `SessionId` whose page
         /// libadwaita's user tab-close is already removing (via
         /// `close_page_finish`), so the reconcile's session teardown does **not**
@@ -64,8 +70,12 @@ mod imp {
             // `-symbolic` icon to the current foreground color.
             gtk4::IconTheme::for_display(&display).add_resource_path("/dev/tililix/Tililix/icons");
 
+            // Load initial config from file.
+            let config_path = crate::config_watcher::config_path();
+            let (initial_config, _) = crate::config_watcher::load_config_file(&config_path);
+
             // Set color scheme based on the terminal background's luminance.
-            let (bg_r, bg_g, bg_b) = crate::renderer::default_background();
+            let (bg_r, bg_g, bg_b) = initial_config.colors.background.to_f64();
             let dark = crate::renderer::is_dark_background(bg_r, bg_g, bg_b);
             let style_manager = libadwaita::StyleManager::for_display(&display);
             style_manager.set_color_scheme(if dark {
@@ -85,7 +95,7 @@ mod imp {
             // terminal background color. All chrome (headerbar, pane headers)
             // inherits it by having no background of their own.
             let css = gtk4::CssProvider::new();
-            let alpha = crate::renderer::default_background_alpha();
+            let alpha = initial_config.colors.background_opacity;
             let window_bg = format!(
                 "rgba({},{},{},{alpha})",
                 (bg_r * 255.0) as u8,
@@ -108,6 +118,9 @@ mod imp {
                 &css,
                 gtk4::STYLE_PROVIDER_PRIORITY_USER,
             );
+
+            // Store the window CSS provider for hot-reload updates.
+            *self.css_provider.borrow_mut() = Some(css);
 
             // Pane chrome CSS — no backgrounds, inherit from window.
             let pane_css = gtk4::CssProvider::new();
@@ -262,6 +275,10 @@ mod imp {
                 about.present(app.active_window().as_ref());
             });
             app.add_action(&action_about);
+
+            // Store initial config and start file watcher.
+            *self.config.borrow_mut() = initial_config;
+            *self.config_watcher.borrow_mut() = crate::config_watcher::ConfigWatcher::start();
         }
 
         fn activate(&self) {
