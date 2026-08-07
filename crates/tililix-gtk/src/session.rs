@@ -1391,12 +1391,16 @@ impl SessionWidget {
             if let Some(scheme) =
                 tililix_core::color_scheme::bundled_color_schemes().get(scheme_name.as_str())
             {
-                if let Some(tw) = session.imp().terminals.borrow().get(&pane_id) {
+                let tw = session.imp().terminals.borrow().get(&pane_id).cloned();
+                if let Some(tw) = tw {
                     tw.apply_profile_scheme(scheme);
                     tw.set_manual_override(true);
+                    if let Some(pop) = pop_weak.upgrade() {
+                        pop.popdown();
+                    }
+                    tw.grab_focus();
                 }
-            }
-            if let Some(pop) = pop_weak.upgrade() {
+            } else if let Some(pop) = pop_weak.upgrade() {
                 pop.popdown();
             }
         });

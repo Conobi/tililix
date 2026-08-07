@@ -2108,6 +2108,10 @@ impl TerminalWidget {
             r.set_default_colors(fg, bg, cursor);
         }
         if let Some(ref mut t) = *imp.terminal.borrow_mut() {
+            t.set_default_color_overrides(
+                Some((colors.foreground.r, colors.foreground.g, colors.foreground.b)),
+                Some((colors.background.r, colors.background.g, colors.background.b)),
+            );
             let scheme = tililix_core::ColorScheme {
                 name: String::new(),
                 foreground: colors.foreground,

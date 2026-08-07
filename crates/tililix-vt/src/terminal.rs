@@ -77,6 +77,10 @@ pub struct Terminal {
     /// the base16 ANSI colors; 16-231 are the 6x6x6 color cube; 232-255 are
     /// the grayscale ramp. All 256 can be overridden by generated palettes.
     palette_overrides: Box<[Option<(u8, u8, u8)>; 256]>,
+    /// Rust-side default foreground override, used when a cell has no explicit fg.
+    fg_override: Option<(u8, u8, u8)>,
+    /// Rust-side default background override, used when a cell has no explicit bg.
+    bg_override: Option<(u8, u8, u8)>,
 }
 
 // Safety: Terminal is not Sync (UnsafeCell prevents that), but it is safe
@@ -192,6 +196,8 @@ impl Terminal {
             rows,
             cols,
             palette_overrides: Box::new([None; 256]),
+            fg_override: None,
+            bg_override: None,
         })
     }
 
@@ -439,6 +445,22 @@ impl Terminal {
         }
     }
 
+    /// Sets the default foreground and background color overrides.
+    ///
+    /// When set, these override the C API's render state defaults for cells
+    /// that use the default fg/bg (no explicit color). Marks the screen
+    /// dirty so existing cells re-resolve on the next render.
+    pub fn set_default_color_overrides(
+        &mut self,
+        fg: Option<(u8, u8, u8)>,
+        bg: Option<(u8, u8, u8)>,
+    ) {
+        self.fg_override = fg;
+        self.bg_override = bg;
+        let cache = self.cache.get_mut();
+        cache.screen_dirty = true;
+    }
+
     /// Scroll the viewport by a delta (negative = up/into history, positive = down).
     pub fn scroll_viewport_delta(&mut self, delta: isize) {
         let sv = ffi::GhosttyTerminalScrollViewport {
@@ -573,11 +595,17 @@ impl Terminal {
             return;
         }
 
-        // Get colors from render state.
+        // Get colors from render state, then apply Rust-side overrides.
         let mut colors = ffi::GhosttyRenderStateColors::init_sized();
         let rc = unsafe { ffi::ghostty_render_state_colors_get(self.render_state, &mut colors) };
         if rc != ffi::GHOSTTY_SUCCESS {
             return;
+        }
+        if let Some((r, g, b)) = self.fg_override {
+            colors.foreground = ffi::GhosttyColorRgb { r, g, b };
+        }
+        if let Some((r, g, b)) = self.bg_override {
+            colors.background = ffi::GhosttyColorRgb { r, g, b };
         }
 
         // Get dimensions.
