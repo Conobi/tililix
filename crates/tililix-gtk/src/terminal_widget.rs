@@ -20,6 +20,7 @@
 //! ```
 
 mod imp {
+    use std::cell::RefCell as StdRefCell;
     use std::cell::{Cell, RefCell};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, OnceLock};
@@ -40,6 +41,17 @@ mod imp {
 
     use crate::renderer::{RenderParams, TerminalRenderer};
     use crate::url_detector;
+
+    thread_local! {
+        /// Profile shell override, consumed by `constructed()`.
+        ///
+        /// Set by `SessionWidget::create_terminal` before calling
+        /// `TerminalWidget::new()`, cleared immediately after. Mirrors
+        /// the `SKIP_INITIAL_PANE` pattern in session.rs.
+        pub(crate) static PROFILE_SHELL: StdRefCell<Option<String>> = const { StdRefCell::new(None) };
+        /// Profile working directory override, consumed by `constructed()`.
+        pub(crate) static PROFILE_CWD: StdRefCell<Option<String>> = const { StdRefCell::new(None) };
+    }
 
     /// Initial terminal rows.
     const INITIAL_ROWS: usize = 24;
@@ -171,6 +183,12 @@ mod imp {
         pub(super) is_user_dragging: Cell<bool>,
         /// Weak reference to the scrollbar widget for visibility toggling.
         pub(super) scrollbar_widget: RefCell<Option<glib::WeakRef<gtk4::Scrollbar>>>,
+        /// True when the user manually switched this pane's profile.
+        ///
+        /// While set, auto-switch rules (Plan 3) skip this pane.
+        /// Not serialized — transient per-widget state.
+        #[allow(dead_code)]
+        pub(super) manual_override: Cell<bool>,
     }
 
     impl Default for TerminalWidget {
@@ -222,6 +240,7 @@ mod imp {
                 is_programmatic_scroll: Cell::new(false),
                 is_user_dragging: Cell::new(false),
                 scrollbar_widget: RefCell::new(None),
+                manual_override: Cell::new(false),
             }
         }
     }
@@ -344,23 +363,29 @@ mod imp {
             // --- Spawn the PTY ---
             // Enter the tokio runtime context so AsyncFd registration works.
             let _guard = runtime.enter();
-            let shell_override = if config.shell.command.is_empty() {
+            let profile_shell = PROFILE_SHELL.with(|s| s.borrow_mut().take());
+            let profile_cwd = PROFILE_CWD.with(|s| s.borrow_mut().take());
+
+            let effective_shell = profile_shell.unwrap_or_else(|| config.shell.command.clone());
+            let shell_override = if effective_shell.is_empty() {
                 None
             } else {
-                Some(config.shell.command.as_str())
+                Some(effective_shell)
             };
-            let cwd_override = if config.shell.working_directory.is_empty() {
+            let effective_cwd =
+                profile_cwd.unwrap_or_else(|| config.shell.working_directory.clone());
+            let cwd_override = if effective_cwd.is_empty() {
                 None
             } else {
-                Some(std::path::Path::new(&config.shell.working_directory))
+                Some(effective_cwd)
             };
             let (pty_process, pty_reader, pty_writer) = tililix_pty::spawn_pty(
                 INITIAL_COLS as u16,
                 INITIAL_ROWS as u16,
                 0,
                 0,
-                shell_override,
-                cwd_override,
+                shell_override.as_deref(),
+                cwd_override.as_deref().map(std::path::Path::new),
             )
             .expect("PTY spawn should succeed");
             log::info!("PTY spawned, child PID = {}", pty_process.child_pid());
@@ -1887,9 +1912,24 @@ mod imp {
     }
 }
 
+use gio::prelude::*;
 use glib::subclass::types::ObjectSubclassIsExt;
 use glib::Object;
 use gtk4::prelude::{AccessibleExtManual, WidgetExt};
+
+/// Sets the profile shell override consumed by the next `TerminalWidget::new()`.
+///
+/// Must be called on the GTK main thread before construction; the value is
+/// consumed (taken) during `constructed()`. Mirrors the `SKIP_INITIAL_PANE`
+/// thread-local pattern in session.rs.
+pub(crate) fn set_profile_shell(shell: Option<String>) {
+    imp::PROFILE_SHELL.with(|s| *s.borrow_mut() = shell);
+}
+
+/// Sets the profile working directory override consumed by the next `TerminalWidget::new()`.
+pub(crate) fn set_profile_cwd(cwd: Option<String>) {
+    imp::PROFILE_CWD.with(|s| *s.borrow_mut() = cwd);
+}
 
 glib::wrapper! {
     /// Terminal drawing surface widget.
@@ -2093,6 +2133,40 @@ impl TerminalWidget {
         if let Some(ref mut t) = *self.imp().terminal.borrow_mut() {
             t.feed(escape.as_bytes());
         }
+    }
+
+    /// Applies a color scheme from a resolved profile.
+    ///
+    /// Builds the renderer colors and full 256-color palette from the
+    /// scheme, then pushes them to the terminal and renderer. Called by
+    /// session terminal creation and manual profile switching.
+    pub(crate) fn apply_profile_scheme(&self, scheme: &tililix_core::ColorScheme) {
+        let fg = scheme.foreground.to_f64();
+        let bg = scheme.background.to_f64();
+        let cursor = scheme.cursor.to_f64();
+        let colors = tililix_core::ColorConfig {
+            foreground: scheme.foreground,
+            background: scheme.background,
+            cursor: scheme.cursor,
+            palette: scheme.palette,
+            background_opacity: gio::Application::default()
+                .and_then(|app| app.downcast::<crate::application::Application>().ok())
+                .map(|app| app.config().colors.background_opacity)
+                .unwrap_or(1.0),
+        };
+        self.apply_color_config(fg, bg, cursor, &colors);
+    }
+
+    /// Returns whether this terminal has a manual profile override.
+    #[allow(dead_code)]
+    pub(crate) fn has_manual_override(&self) -> bool {
+        self.imp().manual_override.get()
+    }
+
+    /// Sets the manual profile override flag.
+    #[allow(dead_code)]
+    pub(crate) fn set_manual_override(&self, val: bool) {
+        self.imp().manual_override.set(val);
     }
 }
 

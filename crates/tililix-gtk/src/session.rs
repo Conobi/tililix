@@ -98,7 +98,7 @@ mod imp {
             // A session created to receive a transferred pane starts empty:
             // the reconciler installs panes from the workspace layout.
             if !super::SKIP_INITIAL_PANE.get() {
-                let terminal = widget.create_terminal(initial_id);
+                let terminal = widget.create_terminal(initial_id, None);
                 let wrapper = widget
                     .wrapper_for(initial_id)
                     .expect("wrapper created by create_terminal");
@@ -719,9 +719,37 @@ impl SessionWidget {
     /// Creates a new [`TerminalWidget`], connects its shell-exited signal
     /// and click-to-focus controller, and registers it in the terminal registry.
     ///
+    /// When `profile_name` is `Some`, the named profile's shell, cwd, and color
+    /// scheme override the global defaults. When `None`, the config's
+    /// `default_profile` is used.
+    ///
     /// Also creates a [`gtk4::Overlay`] wrapper via [`create_pane_wrapper`].
-    pub(crate) fn create_terminal(&self, pane_id: PaneId) -> TerminalWidget {
+    pub(crate) fn create_terminal(
+        &self,
+        pane_id: PaneId,
+        profile_name: Option<&str>,
+    ) -> TerminalWidget {
+        let config = gio::Application::default()
+            .and_then(|app| app.downcast::<crate::application::Application>().ok())
+            .map(|app| app.config())
+            .unwrap_or_default();
+
+        let (profile, _warnings) =
+            tililix_core::resolve_profile(profile_name, &config.default_profile, &config.profiles);
+
+        if let Some(ref shell) = profile.shell {
+            crate::terminal_widget::set_profile_shell(Some(shell.clone()));
+        }
+        if let Some(ref cwd) = profile.working_directory {
+            crate::terminal_widget::set_profile_cwd(Some(cwd.clone()));
+        }
+
         let terminal = TerminalWidget::new();
+
+        let (scheme, _scheme_warnings) =
+            tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
+        terminal.apply_profile_scheme(scheme);
+
         let exit_id = self.connect_shell_exit(&terminal, pane_id);
         self.connect_focus_sync(&terminal, pane_id);
         self.imp()
@@ -2016,7 +2044,7 @@ impl SessionWidget {
                     Some(wrapper.upcast())
                 } else {
                     // Live nowhere: a brand-new id → spawn a fresh shell.
-                    let _ = self.create_terminal(*id);
+                    let _ = self.create_terminal(*id, leaf.profile.as_deref());
                     let wrapper = self.wrapper_for(*id)?;
                     Some(wrapper.upcast())
                 }
