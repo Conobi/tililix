@@ -819,6 +819,11 @@ impl SessionWidget {
                 log::warn!("color scheme resolution: {w:?}");
             }
             terminal.apply_profile_scheme(scheme);
+            if let Some(app) = gio::Application::default()
+                .and_then(|a| a.downcast::<crate::application::Application>().ok())
+            {
+                app.update_window_background(&scheme.background, config.colors.background_opacity);
+            }
         }
 
         let exit_id = self.connect_shell_exit(&terminal, pane_id);
@@ -1395,6 +1400,12 @@ impl SessionWidget {
                 if let Some(tw) = tw {
                     tw.apply_profile_scheme(scheme);
                     tw.set_manual_override(true);
+                    if let Some(app) = gio::Application::default()
+                        .and_then(|a| a.downcast::<crate::application::Application>().ok())
+                    {
+                        let opacity = app.config().colors.background_opacity;
+                        app.update_window_background(&scheme.background, opacity);
+                    }
                     if let Some(pop) = pop_weak.upgrade() {
                         pop.popdown();
                     }

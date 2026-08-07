@@ -105,9 +105,15 @@ mod imp {
             );
             let fg = if dark { "white" } else { "black" };
             let bg_css = format!(
-                "window, window:backdrop {{ \
+                "@define-color headerbar_fg_color {fg}; \
+                 @define-color headerbar_border_color {fg}; \
+                 @define-color window_fg_color {fg}; \
+                 window, window:backdrop {{ \
                      background-color: {window_bg}; \
                      --headerbar-backdrop-color: transparent; \
+                     --headerbar-fg-color: {fg}; \
+                     --headerbar-border-color: {fg}; \
+                     --window-fg-color: {fg}; \
                  }} \
                  headerbar, headerbar:backdrop {{ background: none; color: {fg}; }} \
                  headerbar button {{ color: {fg}; }} \
@@ -523,10 +529,27 @@ impl Application {
             let dark = crate::renderer::is_dark_background(bg_r, bg_g, bg_b);
             let fg = if dark { "white" } else { "black" };
 
+            // Switch libadwaita color scheme FIRST so its theme CSS is applied
+            // before we load ours — our provider at PRIORITY_USER then wins.
+            if let Some(display) = gdk4::Display::default() {
+                let style_manager = libadwaita::StyleManager::for_display(&display);
+                style_manager.set_color_scheme(if dark {
+                    libadwaita::ColorScheme::ForceDark
+                } else {
+                    libadwaita::ColorScheme::ForceLight
+                });
+            }
+
             let css_str = format!(
-                "window, window:backdrop {{ \
+                "@define-color headerbar_fg_color {fg}; \
+                 @define-color headerbar_border_color {fg}; \
+                 @define-color window_fg_color {fg}; \
+                 window, window:backdrop {{ \
                      background-color: rgba({},{},{},{bg_alpha}); \
                      --headerbar-backdrop-color: transparent; \
+                     --headerbar-fg-color: {fg}; \
+                     --headerbar-border-color: {fg}; \
+                     --window-fg-color: {fg}; \
                  }} \
                  headerbar, headerbar:backdrop {{ background: none; color: {fg}; }} \
                  headerbar button {{ color: {fg}; }} \
@@ -536,16 +559,6 @@ impl Application {
                 (bg_b * 255.0) as u8,
             );
             css.load_from_string(&css_str);
-
-            // Update libadwaita color scheme if dark/light changed.
-            if let Some(display) = gdk4::Display::default() {
-                let style_manager = libadwaita::StyleManager::for_display(&display);
-                style_manager.set_color_scheme(if dark {
-                    libadwaita::ColorScheme::ForceDark
-                } else {
-                    libadwaita::ColorScheme::ForceLight
-                });
-            }
         }
 
         // Update each terminal's renderer colors and palette overrides.
@@ -652,6 +665,49 @@ impl Application {
             .collect();
         for session_widget in &sessions {
             session_widget.for_each_terminal_with_id(&mut f);
+        }
+    }
+
+    /// Updates the window CSS provider to match a given background color.
+    ///
+    /// Called when a per-pane color scheme is applied so the header bar and
+    /// window chrome track the active pane's background.
+    pub(crate) fn update_window_background(&self, bg: &tililix_core::HexColor, opacity: f64) {
+        if let Some(ref css) = *self.imp().css_provider.borrow() {
+            let (bg_r, bg_g, bg_b) = bg.to_f64();
+            let dark = crate::renderer::is_dark_background(bg_r, bg_g, bg_b);
+            let fg = if dark { "white" } else { "black" };
+
+            // Switch libadwaita color scheme FIRST so its theme CSS is applied
+            // before we load ours — our provider at PRIORITY_USER then wins.
+            if let Some(display) = gdk4::Display::default() {
+                let style_manager = libadwaita::StyleManager::for_display(&display);
+                style_manager.set_color_scheme(if dark {
+                    libadwaita::ColorScheme::ForceDark
+                } else {
+                    libadwaita::ColorScheme::ForceLight
+                });
+            }
+
+            let css_str = format!(
+                "@define-color headerbar_fg_color {fg}; \
+                 @define-color headerbar_border_color {fg}; \
+                 @define-color window_fg_color {fg}; \
+                 window, window:backdrop {{ \
+                     background-color: rgba({},{},{},{opacity}); \
+                     --headerbar-backdrop-color: transparent; \
+                     --headerbar-fg-color: {fg}; \
+                     --headerbar-border-color: {fg}; \
+                     --window-fg-color: {fg}; \
+                 }} \
+                 headerbar, headerbar:backdrop {{ background: none; color: {fg}; }} \
+                 headerbar button {{ color: {fg}; }} \
+                 headerbar .title {{ color: {fg}; }}",
+                (bg_r * 255.0) as u8,
+                (bg_g * 255.0) as u8,
+                (bg_b * 255.0) as u8,
+            );
+            css.load_from_string(&css_str);
         }
     }
 
