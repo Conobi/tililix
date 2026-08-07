@@ -504,6 +504,7 @@ impl Application {
 
         if changes.contains(tililix_core::ConfigChange::PROFILES)
             || changes.contains(tililix_core::ConfigChange::COLOR_SCHEMES)
+            || changes.contains(tililix_core::ConfigChange::COLORS)
         {
             self.apply_profile_changes(config);
         }
@@ -600,13 +601,19 @@ impl Application {
                 return;
             }
 
-            let (profile, _) = tililix_core::resolve_profile(
+            let (profile, warnings) = tililix_core::resolve_profile(
                 profile_name,
                 &config.default_profile,
                 &config.profiles,
             );
-            let (scheme, _) =
+            for w in &warnings {
+                log::warn!("profile hot-reload: {w:?}");
+            }
+            let (scheme, scheme_warnings) =
                 tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
+            for w in &scheme_warnings {
+                log::warn!("color scheme hot-reload: {w:?}");
+            }
             tw.apply_profile_scheme(scheme);
         });
     }
