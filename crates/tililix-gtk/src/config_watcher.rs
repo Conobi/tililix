@@ -8,7 +8,10 @@
 #![allow(dead_code)]
 
 use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::Duration;
 
+use gio::prelude::*;
 use tililix_core::{Config, ConfigWarning};
 
 /// Returns the config directory path (`$XDG_CONFIG_HOME/tililix`).
@@ -50,5 +53,85 @@ pub fn load_config_file(path: &std::path::Path) -> (Config, Vec<ConfigWarning>) 
             );
             (Config::default(), Vec::new())
         }
+    }
+}
+
+/// Watches the config file for changes and signals the GTK main thread.
+///
+/// The `notify` watcher fires events on a background thread. A debounce
+/// thread coalesces rapid writes (100ms), then forwards a single reload
+/// signal to the GTK main thread via `glib::idle_add_once()`.
+///
+/// The actual config reload logic lives in `Application::reload_config()` —
+/// this struct only handles the file-system watching and debounce.
+pub struct ConfigWatcher {
+    _watcher: notify::RecommendedWatcher,
+    _debounce_thread: std::thread::JoinHandle<()>,
+}
+
+impl ConfigWatcher {
+    /// Start watching the config file for changes.
+    ///
+    /// Returns `None` if the parent directory cannot be watched (e.g.,
+    /// it doesn't exist and can't be resolved). The application still
+    /// works — it just won't hot-reload.
+    pub fn start() -> Option<Self> {
+        use notify::{RecursiveMode, Watcher};
+
+        let path = config_path();
+
+        // Resolve symlinks so we watch the real parent directory.
+        let resolved = path.canonicalize().unwrap_or_else(|_| path.clone());
+        let watch_dir = resolved.parent()?.to_path_buf();
+        let filename = resolved.file_name()?.to_os_string();
+
+        let (tx, rx) = mpsc::channel::<()>();
+
+        let mut watcher =
+            notify::recommended_watcher(move |res: Result<notify::Event, notify::Error>| {
+                let Ok(event) = res else { return };
+                let dominated = event
+                    .paths
+                    .iter()
+                    .any(|p| p.file_name().is_some_and(|n| n == filename));
+                if dominated {
+                    let _ = tx.send(());
+                }
+            })
+            .ok()?;
+
+        if let Err(e) = watcher.watch(&watch_dir, RecursiveMode::NonRecursive) {
+            log::warn!(
+                "failed to watch config directory {}: {e}",
+                watch_dir.display()
+            );
+            return None;
+        }
+
+        log::info!("watching config at {}", resolved.display());
+
+        // Debounce thread: waits for the first event, then drains
+        // additional events within 100ms before signaling the main thread.
+        let debounce_thread = std::thread::Builder::new()
+            .name("config-debounce".to_string())
+            .spawn(move || {
+                while rx.recv().is_ok() {
+                    std::thread::sleep(Duration::from_millis(100));
+                    while rx.try_recv().is_ok() {}
+                    glib::idle_add_once(|| {
+                        if let Some(app) = gio::Application::default() {
+                            if let Ok(app) = app.downcast::<crate::application::Application>() {
+                                app.reload_config();
+                            }
+                        }
+                    });
+                }
+            })
+            .expect("failed to spawn config debounce thread");
+
+        Some(ConfigWatcher {
+            _watcher: watcher,
+            _debounce_thread: debounce_thread,
+        })
     }
 }

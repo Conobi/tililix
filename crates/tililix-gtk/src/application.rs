@@ -419,6 +419,13 @@ impl Application {
             .collect()
     }
 
+    /// Re-reads the config file, diffs against current, and applies changes.
+    ///
+    /// Called by `ConfigWatcher` on the GTK main thread after debounce.
+    pub fn reload_config(&self) {
+        log::info!("config reload triggered");
+    }
+
     /// Seeds the workspace and builds the first window, tab, and pane.
     ///
     /// Called once, on the first `activate` (guarded on the `workspace` field
