@@ -4,6 +4,7 @@
 //! config parsing, profile management, color schemes, the PanedModel binary
 //! tree, action constants, and common type definitions. No GTK dependency.
 
+pub mod color_scheme;
 pub mod config;
 pub mod ids;
 pub mod key_repeat;
@@ -14,6 +15,7 @@ pub mod types;
 pub mod window;
 pub mod workspace;
 
+pub use color_scheme::ColorScheme;
 pub use config::{
     ColorConfig, Config, ConfigChange, ConfigWarning, CursorStyle, FontConfig, HexColor,
     ShellConfig, TerminalConfig, DEFAULT_MAX_SCROLLBACK,
