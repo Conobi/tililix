@@ -112,10 +112,6 @@ const BUNDLED_TOML: &[(&str, &str)] = &[
         include_str!("../../../data/themes/everforest-dark.toml"),
     ),
     (
-        "everforest-light",
-        include_str!("../../../data/themes/everforest-light.toml"),
-    ),
-    (
         "everforest-light-medium",
         include_str!("../../../data/themes/everforest-light-medium.toml"),
     ),
@@ -307,8 +303,8 @@ mod tests {
     }
 
     #[test]
-    fn bundled_has_43_schemes() {
-        assert_eq!(bundled_color_schemes().len(), 43);
+    fn bundled_has_42_schemes() {
+        assert_eq!(bundled_color_schemes().len(), 42);
     }
 
     #[test]
