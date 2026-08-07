@@ -501,6 +501,12 @@ impl Application {
         if changes.contains(tililix_core::ConfigChange::CURSOR) {
             self.apply_cursor_changes(config);
         }
+
+        if changes.contains(tililix_core::ConfigChange::PROFILES)
+            || changes.contains(tililix_core::ConfigChange::COLOR_SCHEMES)
+        {
+            self.apply_profile_changes(config);
+        }
     }
 
     /// Applies color config changes to the window CSS and all terminal renderers.
@@ -571,6 +577,34 @@ impl Application {
         });
     }
 
+    /// Re-resolves and re-applies profiles for all terminals.
+    ///
+    /// Called when `ConfigChange::PROFILES` or `ConfigChange::COLOR_SCHEMES` is
+    /// set. For each live terminal, looks up its profile from the workspace
+    /// model, resolves the profile and color scheme, and applies the scheme.
+    /// Terminals without a profile assignment get the default profile.
+    fn apply_profile_changes(&self, config: &tililix_core::Config) {
+        let ws = self.workspace();
+        let ws = ws.borrow();
+
+        self.for_each_terminal_with_id(|pane_id, tw| {
+            let profile_name = ws
+                .sessions()
+                .flat_map(|s| s.layout.find_leaf(pane_id))
+                .next()
+                .and_then(|leaf| leaf.profile.as_deref());
+
+            let (profile, _) = tililix_core::resolve_profile(
+                profile_name,
+                &config.default_profile,
+                &config.profiles,
+            );
+            let (scheme, _) =
+                tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
+            tw.apply_profile_scheme(scheme);
+        });
+    }
+
     /// Iterates all live terminal widgets across all sessions.
     ///
     /// Snapshots the session registry before iteration so no `RefCell`
@@ -585,6 +619,26 @@ impl Application {
             .collect();
         for session_widget in &sessions {
             session_widget.for_each_terminal(&mut f);
+        }
+    }
+
+    /// Iterates all live terminal widgets with their pane IDs.
+    ///
+    /// Used by the PROFILES/COLOR_SCHEMES reload to look up each pane's
+    /// assigned profile from the workspace model.
+    fn for_each_terminal_with_id(
+        &self,
+        mut f: impl FnMut(tililix_core::PaneId, &crate::terminal_widget::TerminalWidget),
+    ) {
+        let sessions: Vec<crate::session::SessionWidget> = self
+            .imp()
+            .session_widgets
+            .borrow()
+            .values()
+            .cloned()
+            .collect();
+        for session_widget in &sessions {
+            session_widget.for_each_terminal_with_id(&mut f);
         }
     }
 

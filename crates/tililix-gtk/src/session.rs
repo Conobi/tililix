@@ -1366,6 +1366,22 @@ impl SessionWidget {
         }
     }
 
+    /// Calls `f` on every live terminal widget with its pane ID.
+    ///
+    /// Used by the config hot-reload pipeline to re-resolve per-terminal profiles.
+    pub(crate) fn for_each_terminal_with_id(&self, f: &mut impl FnMut(PaneId, &TerminalWidget)) {
+        let terminals: Vec<(PaneId, TerminalWidget)> = self
+            .imp()
+            .terminals
+            .borrow()
+            .iter()
+            .map(|(id, tw)| (*id, tw.clone()))
+            .collect();
+        for (id, tw) in &terminals {
+            f(*id, tw);
+        }
+    }
+
     /// Returns every pane's rectangle in `origin`'s coordinate space.
     ///
     /// Panes that cannot be located — unmapped, or mid-reparent — are omitted
