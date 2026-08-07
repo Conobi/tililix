@@ -607,6 +607,7 @@ impl SessionWidget {
         let Some(app) = gio::Application::default()
             .and_then(|a| a.downcast::<crate::application::Application>().ok())
         else {
+            log::warn!("switch-profile: no application instance");
             return;
         };
 
