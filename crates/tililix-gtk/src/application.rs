@@ -547,7 +547,7 @@ impl Application {
         let cursor = config.colors.cursor.to_f64();
 
         self.for_each_terminal(|tw| {
-            tw.apply_color_config(fg, bg, cursor, &config.colors.palette);
+            tw.apply_color_config(fg, bg, cursor, &config.colors);
         });
     }
 

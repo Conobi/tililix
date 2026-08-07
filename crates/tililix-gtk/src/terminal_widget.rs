@@ -308,9 +308,19 @@ mod imp {
             let cursor_escape = format!("\x1b[{} q", config.terminal.cursor_style.decscusr_param());
             terminal.feed(cursor_escape.as_bytes());
 
-            // Apply palette color overrides from config.
-            for (i, hex) in config.colors.palette.iter().enumerate() {
-                terminal.set_palette_override(i as u8, Some((hex.r, hex.g, hex.b)));
+            // Generate and apply full 256-color palette from the color config.
+            {
+                let scheme = tililix_core::ColorScheme {
+                    name: String::new(),
+                    foreground: config.colors.foreground,
+                    background: config.colors.background,
+                    cursor: config.colors.cursor,
+                    palette: config.colors.palette,
+                };
+                let full_palette = tililix_core::generate_256_palette(&scheme);
+                for (i, &(r, g, b)) in full_palette.iter().enumerate() {
+                    terminal.set_palette_override(i as u8, Some((r, g, b)));
+                }
             }
 
             // --- Create the placement iterator for Kitty graphics rendering ---
@@ -2032,21 +2042,30 @@ impl TerminalWidget {
     ///
     /// Called by the config hot-reload pipeline when `ConfigChange::COLORS` is set.
     /// Updates the renderer's foreground, background, and cursor colors, then
-    /// feeds the 16-color palette overrides to the VT terminal engine.
+    /// generates the full 256-color palette via CIELAB interpolation and feeds
+    /// it to the VT terminal engine.
     pub(crate) fn apply_color_config(
         &self,
         fg: (f64, f64, f64),
         bg: (f64, f64, f64),
         cursor: (f64, f64, f64),
-        palette: &[tililix_core::HexColor; 16],
+        colors: &tililix_core::ColorConfig,
     ) {
         let imp = self.imp();
         if let Some(ref mut r) = *imp.renderer.borrow_mut() {
             r.set_default_colors(fg, bg, cursor);
         }
         if let Some(ref mut t) = *imp.terminal.borrow_mut() {
-            for (i, hex) in palette.iter().enumerate() {
-                t.set_palette_override(i as u8, Some((hex.r, hex.g, hex.b)));
+            let scheme = tililix_core::ColorScheme {
+                name: String::new(),
+                foreground: colors.foreground,
+                background: colors.background,
+                cursor: colors.cursor,
+                palette: colors.palette,
+            };
+            let full_palette = tililix_core::generate_256_palette(&scheme);
+            for (i, &(r, g, b)) in full_palette.iter().enumerate() {
+                t.set_palette_override(i as u8, Some((r, g, b)));
             }
         }
         self.queue_draw();
