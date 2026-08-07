@@ -1759,6 +1759,7 @@ version = "0.1.0-dev"
 dependencies = [
  "bitflags 2.13.1",
  "proptest",
+ "regex",
  "serde",
  "serde_json",
  "thiserror",
