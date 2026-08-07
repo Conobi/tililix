@@ -9,6 +9,7 @@ pub mod config;
 pub mod ids;
 pub mod key_repeat;
 pub mod keybinds;
+pub mod palette;
 pub mod profile;
 pub mod session;
 pub mod session_model;
@@ -27,6 +28,7 @@ pub use keybinds::{
     canonical_mode, BoundAction, ConsumptionMode, Key, KeyCombo, KeyModifiers, KeybindTable,
     NamedKey,
 };
+pub use palette::generate_256_palette;
 pub use profile::{
     resolve_color_scheme, resolve_profile, AutoSwitchRules, CompiledAutoSwitchRules, Profile,
 };
