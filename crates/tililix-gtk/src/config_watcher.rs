@@ -26,29 +26,32 @@ pub fn config_path() -> PathBuf {
     config_dir().join("config.toml")
 }
 
-/// Load config from a file path, returning defaults on any I/O error.
+/// Load config from a file path.
 ///
-/// Missing files produce all defaults with no warnings. Non-UTF-8 files
-/// produce a warning and all defaults.
-pub fn load_config_file(path: &std::path::Path) -> (Config, Vec<ConfigWarning>) {
+/// Returns `Some((config, warnings))` when the file exists and is readable.
+/// Returns `None` when the file does not exist — callers use this to
+/// distinguish "no file" (keep current config on hot-reload) from "file
+/// exists but has errors" (fall back to defaults).
+/// Non-UTF-8 files and other I/O errors return `Some` with all defaults.
+pub fn load_config_file(path: &std::path::Path) -> Option<(Config, Vec<ConfigWarning>)> {
     match std::fs::read_to_string(path) {
         Ok(contents) => {
             let (config, warnings) = Config::from_toml(&contents);
             for w in &warnings {
                 log::warn!("config: {w:?}");
             }
-            (config, warnings)
+            Some((config, warnings))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             log::info!("no config file at {}, using defaults", path.display());
-            (Config::default(), Vec::new())
+            None
         }
         Err(e) => {
             log::warn!(
                 "failed to read config file {}: {e}, using defaults",
                 path.display()
             );
-            (Config::default(), Vec::new())
+            Some((Config::default(), Vec::new()))
         }
     }
 }

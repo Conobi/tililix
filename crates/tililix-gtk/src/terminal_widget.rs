@@ -153,6 +153,16 @@ mod imp {
         pty_buffer: Arc<Mutex<Vec<u8>>>,
         /// Whether an idle callback is already scheduled to drain `pty_buffer`.
         pty_callback_pending: Arc<AtomicBool>,
+        /// Config font family for renderer creation on first draw.
+        config_font_family: RefCell<String>,
+        /// Config font size for renderer creation on first draw.
+        config_font_size: Cell<f64>,
+        /// Config default foreground color for renderer creation on first draw.
+        config_fg: Cell<(f64, f64, f64)>,
+        /// Config default background color for renderer creation on first draw.
+        config_bg: Cell<(f64, f64, f64)>,
+        /// Config cursor color for renderer creation on first draw.
+        config_cursor_color: Cell<(f64, f64, f64)>,
         /// GtkAdjustment driving the scrollbar, synced from terminal.scrollbar_state().
         pub(super) scroll_adjustment: gtk4::Adjustment,
         /// True while programmatically updating the adjustment (suppresses value-changed handler).
@@ -191,6 +201,11 @@ mod imp {
                 pty_log: RefCell::new(None),
                 pty_buffer: Arc::new(Mutex::new(Vec::new())),
                 pty_callback_pending: Arc::new(AtomicBool::new(false)),
+                config_font_family: RefCell::new("CaskaydiaCove Nerd Font".to_string()),
+                config_font_size: Cell::new(12.0),
+                config_fg: Cell::new((205.0 / 255.0, 214.0 / 255.0, 244.0 / 255.0)),
+                config_bg: Cell::new((30.0 / 255.0, 30.0 / 255.0, 46.0 / 255.0)),
+                config_cursor_color: Cell::new((245.0 / 255.0, 224.0 / 255.0, 220.0 / 255.0)),
                 scroll_adjustment: gtk4::Adjustment::new(0.0, 0.0, 0.0, 1.0, 0.0, 0.0),
                 is_programmatic_scroll: Cell::new(false),
                 is_user_dragging: Cell::new(false),
@@ -269,6 +284,15 @@ mod imp {
                 .and_then(|app| app.downcast::<crate::application::Application>().ok())
                 .map(|app| app.config())
                 .unwrap_or_default();
+
+            // Store config font/color values for the lazy renderer creation
+            // in the first-draw callback (the renderer needs a PangoContext
+            // which isn't available until the widget is mapped).
+            *self.config_font_family.borrow_mut() = config.font.family.clone();
+            self.config_font_size.set(config.font.size);
+            self.config_fg.set(config.colors.foreground.to_f64());
+            self.config_bg.set(config.colors.background.to_f64());
+            self.config_cursor_color.set(config.colors.cursor.to_f64());
 
             // --- Create the VT terminal ---
             let mut terminal =
@@ -491,11 +515,15 @@ mod imp {
                 let first_draw = renderer_ref.is_none();
                 if first_draw {
                     let pango_ctx = da.pango_context();
-                    *renderer_ref = Some(TerminalRenderer::new(
-                        &pango_ctx,
-                        "CaskaydiaCove Nerd Font",
-                        12.0,
-                    ));
+                    let font_family = imp.config_font_family.borrow();
+                    let font_size = imp.config_font_size.get();
+                    let mut renderer = TerminalRenderer::new(&pango_ctx, &font_family, font_size);
+                    renderer.set_default_colors(
+                        imp.config_fg.get(),
+                        imp.config_bg.get(),
+                        imp.config_cursor_color.get(),
+                    );
+                    *renderer_ref = Some(renderer);
                     log::debug!("renderer created lazily on first draw");
                 }
                 let Some(renderer) = renderer_ref.as_mut() else {

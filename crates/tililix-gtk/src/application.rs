@@ -70,9 +70,10 @@ mod imp {
             // `-symbolic` icon to the current foreground color.
             gtk4::IconTheme::for_display(&display).add_resource_path("/dev/tililix/Tililix/icons");
 
-            // Load initial config from file.
+            // Load initial config from file (missing file → defaults).
             let config_path = crate::config_watcher::config_path();
-            let (initial_config, _) = crate::config_watcher::load_config_file(&config_path);
+            let (initial_config, _) = crate::config_watcher::load_config_file(&config_path)
+                .unwrap_or_else(|| (tililix_core::Config::default(), Vec::new()));
 
             // Set color scheme based on the terminal background's luminance.
             let (bg_r, bg_g, bg_b) = initial_config.colors.background.to_f64();
@@ -446,9 +447,14 @@ impl Application {
     /// Re-reads the config file, diffs against current, and applies changes.
     ///
     /// Called by `ConfigWatcher` on the GTK main thread after debounce.
+    /// If the config file was deleted, the current config is preserved
+    /// (spec: "Config file deleted while running → keep current config").
     pub fn reload_config(&self) {
         let path = crate::config_watcher::config_path();
-        let (new_config, _) = crate::config_watcher::load_config_file(&path);
+        let Some((new_config, _)) = crate::config_watcher::load_config_file(&path) else {
+            log::info!("config file missing, keeping current config");
+            return;
+        };
         let imp = self.imp();
 
         let changes = {
