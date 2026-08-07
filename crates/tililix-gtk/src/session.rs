@@ -969,6 +969,23 @@ impl SessionWidget {
 
         scrollbar.add_controller(drag_gesture);
 
+        // -- Right-click color scheme picker --
+        let scheme_popover = self.build_scheme_popover(pane_id);
+        scheme_popover.set_parent(&overlay);
+        scheme_popover.set_autohide(true);
+
+        let right_click = gtk4::GestureClick::new();
+        right_click.set_button(3);
+        let pop_weak = scheme_popover.downgrade();
+        right_click.connect_pressed(move |gesture, _n, x, y| {
+            gesture.set_state(gtk4::EventSequenceState::Claimed);
+            if let Some(pop) = pop_weak.upgrade() {
+                pop.set_pointing_to(Some(&gdk4::Rectangle::new(x as i32, y as i32, 1, 1)));
+                pop.popup();
+            }
+        });
+        overlay.add_controller(right_click);
+
         // -- Connect title-changed signal to update header label --
         let label_weak = header_label.downgrade();
         let header_box_weak = header_box.downgrade();
@@ -1328,6 +1345,63 @@ impl SessionWidget {
 
         imp.wrappers.borrow_mut().insert(pane_id, overlay.clone());
         overlay
+    }
+
+    /// Builds a popover listing all bundled color schemes for quick switching.
+    fn build_scheme_popover(&self, pane_id: PaneId) -> gtk4::Popover {
+        let popover = gtk4::Popover::new();
+        let list_box = gtk4::ListBox::new();
+        list_box.set_selection_mode(gtk4::SelectionMode::None);
+        list_box.add_css_class("boxed-list");
+
+        let mut names: Vec<&str> = tililix_core::color_scheme::bundled_color_schemes()
+            .keys()
+            .map(|s| s.as_str())
+            .collect();
+        names.sort_unstable();
+
+        for name in names {
+            let row = gtk4::ListBoxRow::new();
+            let label = gtk4::Label::new(Some(name));
+            label.set_halign(gtk4::Align::Start);
+            label.set_margin_top(4);
+            label.set_margin_bottom(4);
+            label.set_margin_start(8);
+            label.set_margin_end(8);
+            row.set_child(Some(&label));
+            list_box.append(&row);
+        }
+
+        let scroll = gtk4::ScrolledWindow::new();
+        scroll.set_child(Some(&list_box));
+        scroll.set_min_content_height(300);
+        scroll.set_min_content_width(200);
+        scroll.set_propagate_natural_height(true);
+        scroll.set_max_content_height(400);
+        popover.set_child(Some(&scroll));
+
+        let weak_self = self.downgrade();
+        let pop_weak = popover.downgrade();
+        list_box.connect_row_activated(move |_, row| {
+            let Some(session) = weak_self.upgrade() else { return };
+            let Some(label) = row.child().and_then(|w| w.downcast::<gtk4::Label>().ok()) else {
+                return;
+            };
+            let scheme_name = label.text();
+            if let Some(scheme) =
+                tililix_core::color_scheme::bundled_color_schemes().get(scheme_name.as_str())
+            {
+                if let Some(tw) = session.imp().terminals.borrow().get(&pane_id) {
+                    tw.apply_profile_scheme(scheme);
+                    tw.set_manual_override(true);
+                }
+            }
+            if let Some(pop) = pop_weak.upgrade() {
+                pop.popdown();
+            }
+        });
+
+        popover
     }
 
     /// Returns the GtkOverlay wrapper for a pane, if it exists.
