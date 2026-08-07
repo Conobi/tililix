@@ -339,8 +339,12 @@ mod imp {
             let cursor_escape = format!("\x1b[{} q", config.terminal.cursor_style.decscusr_param());
             terminal.feed(cursor_escape.as_bytes());
 
-            // Generate and apply full 256-color palette from the color config.
+            // Set default fg/bg overrides and generate the full 256-color palette.
             {
+                terminal.set_default_color_overrides(
+                    Some((config.colors.foreground.r, config.colors.foreground.g, config.colors.foreground.b)),
+                    Some((config.colors.background.r, config.colors.background.g, config.colors.background.b)),
+                );
                 let scheme = tililix_core::ColorScheme {
                     name: String::new(),
                     foreground: config.colors.foreground,
@@ -2124,7 +2128,7 @@ impl TerminalWidget {
                 t.set_palette_override(i as u8, Some((r, g, b)));
             }
         }
-        self.queue_draw();
+        self.force_repaint();
     }
 
     /// Feeds a cursor-style DECSCUSR escape sequence to the terminal.
