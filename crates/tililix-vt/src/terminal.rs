@@ -70,11 +70,13 @@ pub struct Terminal {
     callback_state: Box<CallbackState>,
     rows: usize,
     cols: usize,
-    /// Rust-side palette color overrides for ANSI indices 0-15.
+    /// Rust-side palette color overrides for all 256 indices.
     ///
     /// When set, these take precedence over the base palette from the C API
-    /// during color resolution in [`resolve_style_color`].
-    palette_overrides: [Option<(u8, u8, u8)>; 16],
+    /// during color resolution in [`resolve_style_color`]. Indices 0-15 are
+    /// the base16 ANSI colors; 16-231 are the 6x6x6 color cube; 232-255 are
+    /// the grayscale ramp. All 256 can be overridden by generated palettes.
+    palette_overrides: Box<[Option<(u8, u8, u8)>; 256]>,
 }
 
 // Safety: Terminal is not Sync (UnsafeCell prevents that), but it is safe
@@ -189,7 +191,7 @@ impl Terminal {
             callback_state,
             rows,
             cols,
-            palette_overrides: [None; 16],
+            palette_overrides: Box::new([None; 256]),
         })
     }
 
@@ -423,7 +425,7 @@ impl Terminal {
         self.callback_state.cell_height = height;
     }
 
-    /// Set a palette color override by index (0-15 for standard ANSI colors).
+    /// Set a palette color override by index (0-255).
     ///
     /// Overrides are applied in [`resolve_style_color`] before reading the
     /// base palette from the C API. Pass `None` to revert to the VT engine's
