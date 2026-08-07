@@ -734,8 +734,13 @@ impl SessionWidget {
             .map(|app| app.config())
             .unwrap_or_default();
 
-        let (profile, _warnings) =
+        let has_profiles = profile_name.is_some() || !config.profiles.is_empty();
+
+        let (profile, profile_warnings) =
             tililix_core::resolve_profile(profile_name, &config.default_profile, &config.profiles);
+        for w in &profile_warnings {
+            log::warn!("profile resolution: {w:?}");
+        }
 
         if let Some(ref shell) = profile.shell {
             crate::terminal_widget::set_profile_shell(Some(shell.clone()));
@@ -746,9 +751,14 @@ impl SessionWidget {
 
         let terminal = TerminalWidget::new();
 
-        let (scheme, _scheme_warnings) =
-            tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
-        terminal.apply_profile_scheme(scheme);
+        if has_profiles {
+            let (scheme, scheme_warnings) =
+                tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
+            for w in &scheme_warnings {
+                log::warn!("color scheme resolution: {w:?}");
+            }
+            terminal.apply_profile_scheme(scheme);
+        }
 
         let exit_id = self.connect_shell_exit(&terminal, pane_id);
         self.connect_focus_sync(&terminal, pane_id);

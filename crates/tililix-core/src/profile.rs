@@ -168,7 +168,7 @@ pub fn resolve_profile<'a>(
 /// Resolution chain:
 /// 1. User-defined schemes (from config.toml `[color_schemes.*]`)
 /// 2. Bundled schemes
-/// 3. Built-in Catppuccin Mocha fallback
+/// 3. Built-in Aci fallback
 pub fn resolve_color_scheme<'a>(
     scheme_name: &str,
     user_schemes: &'a HashMap<String, ColorScheme>,
@@ -186,12 +186,12 @@ pub fn resolve_color_scheme<'a>(
     warnings.push(ConfigWarning::InvalidValue {
         section: "color_schemes".to_string(),
         key: scheme_name.to_string(),
-        message: format!("color scheme \"{scheme_name}\" not found, using catppuccin-mocha"),
+        message: format!("color scheme \"{scheme_name}\" not found, using aci"),
     });
 
     let fallback = bundled_color_schemes()
         .get("aci")
-        .expect("catppuccin-mocha must always be bundled");
+        .expect("aci must always be bundled");
     (fallback, warnings)
 }
 
