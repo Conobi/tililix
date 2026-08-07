@@ -277,6 +277,11 @@ mod imp {
             });
             app.add_action(&action_about);
 
+            // Apply initial keybinding overrides from config.
+            if !initial_config.keybindings.is_empty() {
+                crate::keybinds::reload_keybinds(&initial_config.keybindings);
+            }
+
             // Store initial config and start file watcher.
             *self.config.borrow_mut() = initial_config;
             *self.config_watcher.borrow_mut() = crate::config_watcher::ConfigWatcher::start();
