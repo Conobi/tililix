@@ -11,14 +11,26 @@ use tililix_vt::cell::Color;
 use tililix_vt::ffi::GhosttyTerminal;
 use tililix_vt::{KittyGraphics, PlacementIterator, PlacementLayer, Screen};
 
-/// Default terminal foreground color (Catppuccin Mocha "Text").
-const DEFAULT_FG: (f64, f64, f64) = (205.0 / 255.0, 214.0 / 255.0, 244.0 / 255.0);
-/// Default terminal background color (Catppuccin Mocha "Base").
-const DEFAULT_BG: (f64, f64, f64) = (30.0 / 255.0, 30.0 / 255.0, 46.0 / 255.0);
+/// Default terminal foreground color (Aci).
+const DEFAULT_FG: (f64, f64, f64) = (
+    0xb4 as f64 / 255.0,
+    0xe1 as f64 / 255.0,
+    0xfd as f64 / 255.0,
+);
+/// Default terminal background color (Aci).
+const DEFAULT_BG: (f64, f64, f64) = (
+    0x0d as f64 / 255.0,
+    0x19 as f64 / 255.0,
+    0x26 as f64 / 255.0,
+);
 /// Default window background opacity (0.0 = fully transparent, 1.0 = opaque).
 const DEFAULT_BACKGROUND_ALPHA: f64 = 0.92;
-/// Cursor color (Catppuccin Mocha "Rosewater").
-const CURSOR_COLOR: (f64, f64, f64) = (245.0 / 255.0, 224.0 / 255.0, 220.0 / 255.0);
+/// Cursor color (Aci).
+const CURSOR_COLOR: (f64, f64, f64) = (
+    0xb4 as f64 / 255.0,
+    0xe1 as f64 / 255.0,
+    0xfd as f64 / 255.0,
+);
 
 /// Returns the compile-time default background color as (r, g, b) in [0.0, 1.0].
 ///

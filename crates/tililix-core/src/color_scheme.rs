@@ -49,6 +49,31 @@ pub fn bundled_color_schemes() -> &'static HashMap<String, ColorScheme> {
 /// Builds the list of all bundled color schemes.
 fn bundled_scheme_list() -> Vec<ColorScheme> {
     vec![
+        // --- Aci (Gogh) ---
+        ColorScheme {
+            name: "aci".to_string(),
+            foreground: hex(0xb4, 0xe1, 0xfd),
+            background: hex(0x0d, 0x19, 0x26),
+            cursor: hex(0xb4, 0xe1, 0xfd),
+            palette: [
+                hex(0x36, 0x36, 0x36), // 0: black
+                hex(0xff, 0x08, 0x83), // 1: red
+                hex(0x83, 0xff, 0x08), // 2: green
+                hex(0xff, 0x83, 0x08), // 3: yellow
+                hex(0x08, 0x83, 0xff), // 4: blue
+                hex(0x83, 0x08, 0xff), // 5: magenta
+                hex(0x08, 0xff, 0x83), // 6: cyan
+                hex(0xb6, 0xb6, 0xb6), // 7: white
+                hex(0x42, 0x42, 0x42), // 8: bright black
+                hex(0xff, 0x1e, 0x8e), // 9: bright red
+                hex(0x8e, 0xff, 0x1e), // 10: bright green
+                hex(0xff, 0x8e, 0x1e), // 11: bright yellow
+                hex(0x1e, 0x8e, 0xff), // 12: bright blue
+                hex(0x8e, 0x1e, 0xff), // 13: bright magenta
+                hex(0x1e, 0xff, 0x8e), // 14: bright cyan
+                hex(0xc2, 0xc2, 0xc2), // 15: bright white
+            ],
+        },
         // --- Catppuccin ---
         ColorScheme {
             name: "catppuccin-mocha".to_string(),
@@ -803,8 +828,8 @@ mod tests {
     }
 
     #[test]
-    fn bundled_has_30_schemes() {
-        assert_eq!(bundled_color_schemes().len(), 30);
+    fn bundled_has_31_schemes() {
+        assert_eq!(bundled_color_schemes().len(), 31);
     }
 
     #[test]

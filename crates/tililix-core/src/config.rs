@@ -135,121 +135,121 @@ pub struct ColorConfig {
 }
 
 impl Default for ColorConfig {
-    /// Returns the default color configuration (Catppuccin Mocha palette).
+    /// Returns the default color configuration (Aci palette from Gogh).
     fn default() -> Self {
         Self {
             foreground: HexColor {
-                r: 0xcd,
-                g: 0xd6,
-                b: 0xf4,
+                r: 0xb4,
+                g: 0xe1,
+                b: 0xfd,
             },
             background: HexColor {
-                r: 0x1e,
-                g: 0x1e,
-                b: 0x2e,
+                r: 0x0d,
+                g: 0x19,
+                b: 0x26,
             },
             background_opacity: 0.92,
             cursor: HexColor {
-                r: 0xf5,
-                g: 0xe0,
-                b: 0xdc,
+                r: 0xb4,
+                g: 0xe1,
+                b: 0xfd,
             },
             palette: [
                 // 0: black
                 HexColor {
-                    r: 0x45,
-                    g: 0x47,
-                    b: 0x5a,
+                    r: 0x36,
+                    g: 0x36,
+                    b: 0x36,
                 },
                 // 1: red
                 HexColor {
-                    r: 0xf3,
-                    g: 0x8b,
-                    b: 0xa8,
+                    r: 0xff,
+                    g: 0x08,
+                    b: 0x83,
                 },
                 // 2: green
                 HexColor {
-                    r: 0xa6,
-                    g: 0xe3,
-                    b: 0xa1,
+                    r: 0x83,
+                    g: 0xff,
+                    b: 0x08,
                 },
                 // 3: yellow
                 HexColor {
-                    r: 0xf9,
-                    g: 0xe2,
-                    b: 0xaf,
+                    r: 0xff,
+                    g: 0x83,
+                    b: 0x08,
                 },
                 // 4: blue
                 HexColor {
-                    r: 0x89,
-                    g: 0xb4,
-                    b: 0xfa,
+                    r: 0x08,
+                    g: 0x83,
+                    b: 0xff,
                 },
                 // 5: magenta
                 HexColor {
-                    r: 0xf5,
-                    g: 0xc2,
-                    b: 0xe7,
+                    r: 0x83,
+                    g: 0x08,
+                    b: 0xff,
                 },
                 // 6: cyan
                 HexColor {
-                    r: 0x94,
-                    g: 0xe2,
-                    b: 0xd5,
+                    r: 0x08,
+                    g: 0xff,
+                    b: 0x83,
                 },
                 // 7: white
                 HexColor {
-                    r: 0xba,
-                    g: 0xc2,
-                    b: 0xde,
+                    r: 0xb6,
+                    g: 0xb6,
+                    b: 0xb6,
                 },
                 // 8: bright black
                 HexColor {
-                    r: 0x58,
-                    g: 0x5b,
-                    b: 0x70,
+                    r: 0x42,
+                    g: 0x42,
+                    b: 0x42,
                 },
                 // 9: bright red
                 HexColor {
-                    r: 0xf3,
-                    g: 0x8b,
-                    b: 0xa8,
+                    r: 0xff,
+                    g: 0x1e,
+                    b: 0x8e,
                 },
                 // 10: bright green
                 HexColor {
-                    r: 0xa6,
-                    g: 0xe3,
-                    b: 0xa1,
+                    r: 0x8e,
+                    g: 0xff,
+                    b: 0x1e,
                 },
                 // 11: bright yellow
                 HexColor {
-                    r: 0xf9,
-                    g: 0xe2,
-                    b: 0xaf,
+                    r: 0xff,
+                    g: 0x8e,
+                    b: 0x1e,
                 },
                 // 12: bright blue
                 HexColor {
-                    r: 0x89,
-                    g: 0xb4,
-                    b: 0xfa,
+                    r: 0x1e,
+                    g: 0x8e,
+                    b: 0xff,
                 },
                 // 13: bright magenta
                 HexColor {
-                    r: 0xf5,
-                    g: 0xc2,
-                    b: 0xe7,
+                    r: 0x8e,
+                    g: 0x1e,
+                    b: 0xff,
                 },
                 // 14: bright cyan
                 HexColor {
-                    r: 0x94,
-                    g: 0xe2,
-                    b: 0xd5,
+                    r: 0x1e,
+                    g: 0xff,
+                    b: 0x8e,
                 },
                 // 15: bright white
                 HexColor {
-                    r: 0xa6,
-                    g: 0xad,
-                    b: 0xc8,
+                    r: 0xc2,
+                    g: 0xc2,
+                    b: 0xc2,
                 },
             ],
         }
@@ -735,7 +735,7 @@ impl Config {
 
                     let color_scheme =
                         extract_string(profile_table, &section, "color_scheme", &mut warnings)
-                            .unwrap_or_else(|| "catppuccin-mocha".to_string());
+                            .unwrap_or_else(|| "aci".to_string());
 
                     let shell = extract_string(profile_table, &section, "shell", &mut warnings);
                     let working_directory =

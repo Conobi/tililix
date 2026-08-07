@@ -30,10 +30,10 @@ pub struct Profile {
 }
 
 impl Default for Profile {
-    /// Returns a default profile referencing Catppuccin Mocha.
+    /// Returns a default profile referencing the Aci color scheme.
     fn default() -> Self {
         Self {
-            color_scheme: "catppuccin-mocha".to_string(),
+            color_scheme: "aci".to_string(),
             shell: None,
             working_directory: None,
             icon: None,
@@ -190,7 +190,7 @@ pub fn resolve_color_scheme<'a>(
     });
 
     let fallback = bundled_color_schemes()
-        .get("catppuccin-mocha")
+        .get("aci")
         .expect("catppuccin-mocha must always be bundled");
     (fallback, warnings)
 }
@@ -202,7 +202,7 @@ mod tests {
     #[test]
     fn profile_default_references_catppuccin_mocha() {
         let p = Profile::default();
-        assert_eq!(p.color_scheme, "catppuccin-mocha");
+        assert_eq!(p.color_scheme, "aci");
         assert!(p.shell.is_none());
         assert!(p.auto_switch.is_none());
     }
@@ -275,7 +275,7 @@ mod tests {
         let mut profiles = HashMap::new();
         profiles.insert("default".to_string(), Profile::default());
         let (p, w) = resolve_profile(Some("nonexistent"), "default", &profiles);
-        assert_eq!(p.color_scheme, "catppuccin-mocha");
+        assert_eq!(p.color_scheme, "aci");
         assert_eq!(w.len(), 1);
     }
 
@@ -298,16 +298,16 @@ mod tests {
     fn resolve_profile_no_profiles_uses_builtin() {
         let profiles = HashMap::new();
         let (p, _) = resolve_profile(None, "default", &profiles);
-        assert_eq!(p.color_scheme, "catppuccin-mocha");
+        assert_eq!(p.color_scheme, "aci");
     }
 
     #[test]
     fn resolve_color_scheme_user_overrides_bundled() {
         let mut user = HashMap::new();
         user.insert(
-            "catppuccin-mocha".to_string(),
+            "aci".to_string(),
             ColorScheme {
-                name: "catppuccin-mocha".to_string(),
+                name: "aci".to_string(),
                 foreground: HexColor {
                     r: 0xff,
                     g: 0x00,
@@ -322,7 +322,7 @@ mod tests {
                 palette: [HexColor { r: 0, g: 0, b: 0 }; 16],
             },
         );
-        let (s, w) = resolve_color_scheme("catppuccin-mocha", &user);
+        let (s, w) = resolve_color_scheme("aci", &user);
         assert_eq!(s.foreground.r, 0xff);
         assert!(w.is_empty());
     }
@@ -339,7 +339,7 @@ mod tests {
     fn resolve_color_scheme_not_found_warns() {
         let user = HashMap::new();
         let (s, w) = resolve_color_scheme("nonexistent", &user);
-        assert_eq!(s.name, "catppuccin-mocha");
+        assert_eq!(s.name, "aci");
         assert_eq!(w.len(), 1);
     }
 }
