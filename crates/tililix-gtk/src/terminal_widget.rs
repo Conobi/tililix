@@ -264,21 +264,30 @@ mod imp {
                 install_png_decoder();
             });
 
+            // Read config from Application for terminal creation settings.
+            let config = gio::Application::default()
+                .and_then(|app| app.downcast::<crate::application::Application>().ok())
+                .map(|app| app.config())
+                .unwrap_or_default();
+
             // --- Create the VT terminal ---
-            let mut terminal = Terminal::new(
-                INITIAL_ROWS,
-                INITIAL_COLS,
-                tililix_core::DEFAULT_MAX_SCROLLBACK,
-            )
-            .expect("libghostty-vt terminal creation should succeed");
+            let mut terminal =
+                Terminal::new(INITIAL_ROWS, INITIAL_COLS, config.terminal.scrollback_lines)
+                    .expect("libghostty-vt terminal creation should succeed");
 
             // Enable Kitty graphics: 64 MiB storage, all transmission mediums.
             enable_kitty_graphics(terminal.raw_handle(), 64 * 1024 * 1024);
 
-            // Default to bar cursor (DECSCUSR 5 = blinking bar).
-            // Applications that need a block cursor will send their own
+            // Set cursor style from config (DECSCUSR escape).
+            // Applications that need a different cursor will send their own
             // DECSCUSR sequence to override.
-            terminal.feed(b"\x1b[5 q");
+            let cursor_escape = format!("\x1b[{} q", config.terminal.cursor_style.decscusr_param());
+            terminal.feed(cursor_escape.as_bytes());
+
+            // Apply palette color overrides from config.
+            for (i, hex) in config.colors.palette.iter().enumerate() {
+                terminal.set_palette_override(i as u8, Some((hex.r, hex.g, hex.b)));
+            }
 
             // --- Create the placement iterator for Kitty graphics rendering ---
             *self.placement_iter.borrow_mut() = PlacementIterator::new().ok();
@@ -289,9 +298,25 @@ mod imp {
             // --- Spawn the PTY ---
             // Enter the tokio runtime context so AsyncFd registration works.
             let _guard = runtime.enter();
-            let (pty_process, pty_reader, pty_writer) =
-                tililix_pty::spawn_pty(INITIAL_COLS as u16, INITIAL_ROWS as u16, 0, 0, None, None)
-                    .expect("PTY spawn should succeed");
+            let shell_override = if config.shell.command.is_empty() {
+                None
+            } else {
+                Some(config.shell.command.as_str())
+            };
+            let cwd_override = if config.shell.working_directory.is_empty() {
+                None
+            } else {
+                Some(std::path::Path::new(&config.shell.working_directory))
+            };
+            let (pty_process, pty_reader, pty_writer) = tililix_pty::spawn_pty(
+                INITIAL_COLS as u16,
+                INITIAL_ROWS as u16,
+                0,
+                0,
+                shell_override,
+                cwd_override,
+            )
+            .expect("PTY spawn should succeed");
             log::info!("PTY spawned, child PID = {}", pty_process.child_pid());
 
             // --- Channel: keyboard → PTY writer task ---

@@ -348,6 +348,13 @@ impl Application {
             .expect("workspace is seeded by build_initial_ui before any op")
     }
 
+    /// Returns a clone of the current config.
+    ///
+    /// Used by terminal creation to read scrollback, shell, and cursor settings.
+    pub(crate) fn config(&self) -> tililix_core::Config {
+        self.imp().config.borrow().clone()
+    }
+
     /// Registers a session tab widget under its `SessionId`.
     pub(crate) fn register_session(
         &self,
