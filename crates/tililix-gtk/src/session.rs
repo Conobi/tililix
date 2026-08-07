@@ -244,6 +244,19 @@ mod imp {
             });
             terminal_group.add_action(&action_close);
 
+            let action_switch_profile =
+                gio::SimpleAction::new("switch-profile", Some(&String::static_variant_type()));
+            let w = widget.downgrade();
+            action_switch_profile.connect_activate(move |_, param| {
+                let Some(s) = w.upgrade() else { return };
+                let Some(name) = param.and_then(|v| v.get::<String>()) else {
+                    log::warn!("switch-profile: missing string parameter");
+                    return;
+                };
+                s.switch_focused_profile(&name);
+            });
+            terminal_group.add_action(&action_switch_profile);
+
             widget.insert_action_group("terminal", Some(&terminal_group));
         }
 
@@ -580,6 +593,53 @@ impl SessionWidget {
     pub fn close_focused(&self) {
         let focused = self.imp().model.borrow().focused();
         self.close_pane(focused);
+    }
+
+    /// Switches the focused pane's profile and applies the new color scheme.
+    ///
+    /// Sets the profile name on the pane's `TerminalLeaf` in the workspace
+    /// model, resolves the profile and its color scheme, applies the scheme
+    /// to the terminal, and sets the `manual_override` flag to prevent
+    /// auto-switch from overriding the user's choice.
+    fn switch_focused_profile(&self, profile_name: &str) {
+        let focused_id = self.imp().model.borrow().focused();
+
+        let Some(app) = gio::Application::default()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok())
+        else {
+            return;
+        };
+
+        let Some(sid) = self.session_id() else {
+            log::warn!("switch-profile: session has no workspace id");
+            return;
+        };
+
+        {
+            let ws = app.workspace();
+            let mut ws = ws.borrow_mut();
+            ws.set_pane_profile(sid, focused_id, Some(profile_name.to_string()));
+        }
+
+        let config = app.config();
+        let (profile, warnings) = tililix_core::resolve_profile(
+            Some(profile_name),
+            &config.default_profile,
+            &config.profiles,
+        );
+        for w in &warnings {
+            log::warn!("switch-profile resolution: {w:?}");
+        }
+        let (scheme, scheme_warnings) =
+            tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
+        for w in &scheme_warnings {
+            log::warn!("switch-profile scheme resolution: {w:?}");
+        }
+
+        if let Some(tw) = self.imp().terminals.borrow().get(&focused_id) {
+            tw.apply_profile_scheme(scheme);
+            tw.set_manual_override(true);
+        }
     }
 
     /// Moves focus to the nearest pane in the given spatial direction.

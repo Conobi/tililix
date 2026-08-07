@@ -106,6 +106,20 @@ impl Workspace {
         self.sessions.keys().copied().collect()
     }
 
+    /// Returns an iterator over all sessions.
+    pub fn sessions(&self) -> impl Iterator<Item = &Session> {
+        self.sessions.values()
+    }
+
+    /// Sets the profile on a pane in a session's layout.
+    ///
+    /// Silently does nothing if the session or pane is not found.
+    pub fn set_pane_profile(&mut self, session: SessionId, pane: PaneId, profile: Option<String>) {
+        if let Some(s) = self.sessions.get_mut(&session) {
+            s.layout.set_profile(pane, profile);
+        }
+    }
+
     /// Returns the multiset of every pane id across all sessions' layouts.
     pub fn pane_ids(&self) -> Vec<PaneId> {
         let mut out = Vec::new();
