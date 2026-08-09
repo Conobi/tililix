@@ -173,6 +173,8 @@ mod imp {
         config_fg: Cell<(f64, f64, f64)>,
         /// Config default background color for renderer creation on first draw.
         config_bg: Cell<(f64, f64, f64)>,
+        /// Config background opacity for compositor transparency.
+        config_bg_opacity: Cell<f64>,
         /// Config cursor color for renderer creation on first draw.
         config_cursor_color: Cell<(f64, f64, f64)>,
         /// GtkAdjustment driving the scrollbar, synced from terminal.scrollbar_state().
@@ -231,6 +233,7 @@ mod imp {
                     0x19 as f64 / 255.0,
                     0x26 as f64 / 255.0,
                 )),
+                config_bg_opacity: Cell::new(0.92),
                 config_cursor_color: Cell::new((
                     0xb4 as f64 / 255.0,
                     0xe1 as f64 / 255.0,
@@ -323,6 +326,7 @@ mod imp {
             self.config_font_size.set(config.font.size);
             self.config_fg.set(config.colors.foreground.to_f64());
             self.config_bg.set(config.colors.background.to_f64());
+            self.config_bg_opacity.set(config.colors.background_opacity);
             self.config_cursor_color.set(config.colors.cursor.to_f64());
 
             // --- Create the VT terminal ---
@@ -568,6 +572,7 @@ mod imp {
                         imp.config_bg.get(),
                         imp.config_cursor_color.get(),
                     );
+                    renderer.set_bg_opacity(imp.config_bg_opacity.get());
                     *renderer_ref = Some(renderer);
                     log::debug!("renderer created lazily on first draw");
                 }
@@ -2104,6 +2109,7 @@ impl TerminalWidget {
         let imp = self.imp();
         if let Some(ref mut r) = *imp.renderer.borrow_mut() {
             r.set_default_colors(fg, bg, cursor);
+            r.set_bg_opacity(colors.background_opacity);
         }
         if let Some(ref mut t) = *imp.terminal.borrow_mut() {
             t.set_default_color_overrides(

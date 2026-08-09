@@ -119,6 +119,7 @@ pub struct TerminalRenderer {
     image_cache: HashMap<u32, cairo::ImageSurface>,
     default_fg: (f64, f64, f64),
     default_bg: (f64, f64, f64),
+    bg_opacity: f64,
     cursor_color: (f64, f64, f64),
 }
 
@@ -155,6 +156,7 @@ impl TerminalRenderer {
             image_cache: HashMap::new(),
             default_fg: DEFAULT_FG,
             default_bg: DEFAULT_BG,
+            bg_opacity: 1.0,
             cursor_color: CURSOR_COLOR,
         }
     }
@@ -195,6 +197,11 @@ impl TerminalRenderer {
         self.cursor_color = cursor;
     }
 
+    /// Sets the background opacity for compositor transparency.
+    pub fn set_bg_opacity(&mut self, opacity: f64) {
+        self.bg_opacity = opacity;
+    }
+
     /// Cell width in pixels.
     pub fn cell_width(&self) -> f64 {
         self.cell_width
@@ -231,8 +238,7 @@ impl TerminalRenderer {
         // the window CSS background, which is global and wrong for
         // per-profile color schemes.
         ctx.set_operator(cairo::Operator::Source);
-        let (bg_r, bg_g, bg_b) = self.default_bg;
-        ctx.set_source_rgb(bg_r, bg_g, bg_b);
+        ctx.set_source_rgba(0.0, 0.0, 0.0, 0.0);
         if let Err(e) = ctx.paint() {
             log::warn!("surface clear failed: {e}");
             return;

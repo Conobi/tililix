@@ -3,6 +3,63 @@
 //! Wraps [`libadwaita::Application`] to provide the main application
 //! lifecycle: activation, window creation, and single-instance management.
 
+/// Builds the window/headerbar CSS string for a given background and opacity.
+///
+/// Overrides all libadwaita named colors and CSS custom properties so the
+/// window chrome (headerbar, tab bar, window controls) matches the terminal
+/// background exactly. The foreground is "white" or "black" based on WCAG
+/// luminance.
+fn build_window_css(bg_r: f64, bg_g: f64, bg_b: f64, opacity: f64) -> String {
+    let dark = crate::renderer::is_dark_background(bg_r, bg_g, bg_b);
+    let fg = if dark { "white" } else { "black" };
+    let chrome_bg = format!(
+        "rgba({},{},{},{opacity})",
+        (bg_r * 255.0) as u8,
+        (bg_g * 255.0) as u8,
+        (bg_b * 255.0) as u8,
+    );
+
+    // Per-scheme CSS classes for pane Overlay backgrounds.
+    let mut scheme_rules = String::new();
+    for (slug, scheme) in tililix_core::color_scheme::bundled_color_schemes() {
+        let (r, g, b) = (scheme.background.r, scheme.background.g, scheme.background.b);
+        scheme_rules.push_str(&format!(
+            ".scheme-{slug} {{ background: rgba({r},{g},{b},{opacity}); }} "
+        ));
+    }
+
+    // Window is transparent — each pane Overlay provides its own background
+    // via a .scheme-<slug> CSS class. The top bar gets an explicit background
+    // for the window header.
+    format!(
+        "window, window:backdrop {{ \
+             background-color: transparent; \
+             --headerbar-backdrop-color: transparent; \
+             --headerbar-fg-color: {fg}; \
+             --headerbar-border-color: {fg}; \
+             --headerbar-shade-color: transparent; \
+             --headerbar-darker-shade-color: transparent; \
+             --window-fg-color: {fg}; \
+         }} \
+         toolbarview > .top-bar {{ background-color: {chrome_bg}; }} \
+         headerbar, headerbar:backdrop {{ background: none; color: {fg}; }} \
+         headerbar button {{ color: {fg}; }} \
+         headerbar .title {{ color: {fg}; }} \
+         tabbar .box {{ background: none; box-shadow: none; }} \
+         toolbarview > .top-bar:backdrop > windowhandle {{ \
+             filter: opacity(0.85); \
+             transition: filter 200ms ease-out; \
+         }} \
+         tabbar .box:backdrop > scrolledwindow, \
+         tabbar .box:backdrop > .start-action, \
+         tabbar .box:backdrop > .end-action {{ \
+             filter: opacity(0.85); \
+             transition: filter 200ms ease-out; \
+         }} \
+         {scheme_rules}",
+    )
+}
+
 mod imp {
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
@@ -10,6 +67,8 @@ mod imp {
 
     use glib::subclass::prelude::*;
     use gtk4::prelude::*;
+
+    use super::build_window_css;
     use gtk4::subclass::prelude::*;
     use libadwaita::prelude::AdwDialogExt;
     use libadwaita::subclass::prelude::*;
@@ -97,29 +156,8 @@ mod imp {
             // inherits it by having no background of their own.
             let css = gtk4::CssProvider::new();
             let alpha = initial_config.colors.background_opacity;
-            let window_bg = format!(
-                "rgba({},{},{},{alpha})",
-                (bg_r * 255.0) as u8,
-                (bg_g * 255.0) as u8,
-                (bg_b * 255.0) as u8,
-            );
             let fg = if dark { "white" } else { "black" };
-            let bg_css = format!(
-                "@define-color headerbar_fg_color {fg}; \
-                 @define-color headerbar_border_color {fg}; \
-                 @define-color window_fg_color {fg}; \
-                 window, window:backdrop {{ \
-                     background-color: {window_bg}; \
-                     --headerbar-backdrop-color: transparent; \
-                     --headerbar-fg-color: {fg}; \
-                     --headerbar-border-color: {fg}; \
-                     --window-fg-color: {fg}; \
-                 }} \
-                 headerbar, headerbar:backdrop {{ background: none; color: {fg}; }} \
-                 headerbar button {{ color: {fg}; }} \
-                 headerbar .title {{ color: {fg}; }}",
-            );
-            css.load_from_string(&bg_css);
+            css.load_from_string(&build_window_css(bg_r, bg_g, bg_b, alpha));
             gtk4::style_context_add_provider_for_display(
                 &display,
                 &css,
@@ -133,17 +171,17 @@ mod imp {
             let pane_css = gtk4::CssProvider::new();
             let separator_color = if dark {
                 format!(
-                    "rgba({},{},{},0.3)",
-                    ((bg_r * 255.0) as u8).saturating_add(80),
-                    ((bg_g * 255.0) as u8).saturating_add(80),
-                    ((bg_b * 255.0) as u8).saturating_add(80),
+                    "rgb({},{},{})",
+                    ((bg_r * 255.0) as u8).saturating_add(40),
+                    ((bg_g * 255.0) as u8).saturating_add(40),
+                    ((bg_b * 255.0) as u8).saturating_add(40),
                 )
             } else {
                 format!(
-                    "rgba({},{},{},0.3)",
-                    ((bg_r * 255.0) as u8).saturating_sub(80),
-                    ((bg_g * 255.0) as u8).saturating_sub(80),
-                    ((bg_b * 255.0) as u8).saturating_sub(80),
+                    "rgb({},{},{})",
+                    ((bg_r * 255.0) as u8).saturating_sub(40),
+                    ((bg_g * 255.0) as u8).saturating_sub(40),
+                    ((bg_b * 255.0) as u8).saturating_sub(40),
                 )
             };
             pane_css.load_from_string(&format!(
@@ -153,7 +191,7 @@ mod imp {
                      min-height: 2px; \
                  }} \
                  .pane-header {{ \
-                     background-color: rgba(255,255,255,0.06); \
+                     background: rgba(255,255,255,0.06); \
                      color: {fg}; \
                      padding: 4px 8px; \
                      font-size: 0.9em; \
@@ -525,12 +563,8 @@ impl Application {
         // Update the application CSS provider with new background color/opacity.
         if let Some(ref css) = *self.imp().css_provider.borrow() {
             let (bg_r, bg_g, bg_b) = config.colors.background.to_f64();
-            let bg_alpha = config.colors.background_opacity;
             let dark = crate::renderer::is_dark_background(bg_r, bg_g, bg_b);
-            let fg = if dark { "white" } else { "black" };
 
-            // Switch libadwaita color scheme FIRST so its theme CSS is applied
-            // before we load ours — our provider at PRIORITY_USER then wins.
             if let Some(display) = gdk4::Display::default() {
                 let style_manager = libadwaita::StyleManager::for_display(&display);
                 style_manager.set_color_scheme(if dark {
@@ -540,25 +574,12 @@ impl Application {
                 });
             }
 
-            let css_str = format!(
-                "@define-color headerbar_fg_color {fg}; \
-                 @define-color headerbar_border_color {fg}; \
-                 @define-color window_fg_color {fg}; \
-                 window, window:backdrop {{ \
-                     background-color: rgba({},{},{},{bg_alpha}); \
-                     --headerbar-backdrop-color: transparent; \
-                     --headerbar-fg-color: {fg}; \
-                     --headerbar-border-color: {fg}; \
-                     --window-fg-color: {fg}; \
-                 }} \
-                 headerbar, headerbar:backdrop {{ background: none; color: {fg}; }} \
-                 headerbar button {{ color: {fg}; }} \
-                 headerbar .title {{ color: {fg}; }}",
-                (bg_r * 255.0) as u8,
-                (bg_g * 255.0) as u8,
-                (bg_b * 255.0) as u8,
-            );
-            css.load_from_string(&css_str);
+            css.load_from_string(&build_window_css(
+                bg_r,
+                bg_g,
+                bg_b,
+                config.colors.background_opacity,
+            ));
         }
 
         // Update each terminal's renderer colors and palette overrides.
@@ -676,10 +697,7 @@ impl Application {
         if let Some(ref css) = *self.imp().css_provider.borrow() {
             let (bg_r, bg_g, bg_b) = bg.to_f64();
             let dark = crate::renderer::is_dark_background(bg_r, bg_g, bg_b);
-            let fg = if dark { "white" } else { "black" };
 
-            // Switch libadwaita color scheme FIRST so its theme CSS is applied
-            // before we load ours — our provider at PRIORITY_USER then wins.
             if let Some(display) = gdk4::Display::default() {
                 let style_manager = libadwaita::StyleManager::for_display(&display);
                 style_manager.set_color_scheme(if dark {
@@ -689,25 +707,7 @@ impl Application {
                 });
             }
 
-            let css_str = format!(
-                "@define-color headerbar_fg_color {fg}; \
-                 @define-color headerbar_border_color {fg}; \
-                 @define-color window_fg_color {fg}; \
-                 window, window:backdrop {{ \
-                     background-color: rgba({},{},{},{opacity}); \
-                     --headerbar-backdrop-color: transparent; \
-                     --headerbar-fg-color: {fg}; \
-                     --headerbar-border-color: {fg}; \
-                     --window-fg-color: {fg}; \
-                 }} \
-                 headerbar, headerbar:backdrop {{ background: none; color: {fg}; }} \
-                 headerbar button {{ color: {fg}; }} \
-                 headerbar .title {{ color: {fg}; }}",
-                (bg_r * 255.0) as u8,
-                (bg_g * 255.0) as u8,
-                (bg_b * 255.0) as u8,
-            );
-            css.load_from_string(&css_str);
+            css.load_from_string(&build_window_css(bg_r, bg_g, bg_b, opacity));
         }
     }
 

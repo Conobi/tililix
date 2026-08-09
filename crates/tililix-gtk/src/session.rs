@@ -837,6 +837,14 @@ impl SessionWidget {
             .borrow_mut()
             .insert(pane_id, terminal.clone());
         self.create_pane_wrapper(pane_id, &terminal);
+
+        // Set the scheme CSS class on the pane Overlay so its background
+        // matches the terminal's color scheme (including the margin area).
+        let scheme_slug = profile.color_scheme.clone();
+        if let Some(wrapper) = self.wrapper_for(pane_id) {
+            wrapper.add_css_class(&format!("scheme-{scheme_slug}"));
+        }
+
         terminal
     }
 
@@ -1400,6 +1408,22 @@ impl SessionWidget {
                 if let Some(tw) = tw {
                     tw.apply_profile_scheme(scheme);
                     tw.set_manual_override(true);
+                    // Swap the scheme CSS class on the pane Overlay.
+                    if let Some(wrapper) = session.wrapper_for(pane_id) {
+                        let classes: Vec<String> = wrapper
+                            .css_classes()
+                            .iter()
+                            .filter(|c| !c.starts_with("scheme-"))
+                            .map(|c| c.to_string())
+                            .collect();
+                        wrapper.set_css_classes(
+                            &classes
+                                .iter()
+                                .map(|s| s.as_str())
+                                .collect::<Vec<_>>(),
+                        );
+                        wrapper.add_css_class(&format!("scheme-{}", scheme_name));
+                    }
                     if let Some(app) = gio::Application::default()
                         .and_then(|a| a.downcast::<crate::application::Application>().ok())
                     {
