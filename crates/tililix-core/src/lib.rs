@@ -18,7 +18,7 @@ pub mod types;
 pub mod window;
 pub mod workspace;
 
-pub use color_scheme::ColorScheme;
+pub use color_scheme::{featured_scheme_names, ColorScheme};
 pub use config::{
     ColorConfig, Config, ConfigChange, ConfigWarning, CursorStyle, FontConfig, HexColor,
     ShellConfig, TerminalConfig, DEFAULT_MAX_SCROLLBACK,

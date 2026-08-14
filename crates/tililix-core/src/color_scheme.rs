@@ -216,6 +216,24 @@ const BUNDLED_TOML: &[(&str, &str)] = &[
 // Public API
 // ---------------------------------------------------------------------------
 
+/// Returns the names of featured (curated) color schemes, in display order.
+///
+/// These are shown by default in the scheme picker popover.
+/// The full list is available via "All themes".
+pub fn featured_scheme_names() -> &'static [&'static str] {
+    &[
+        "catppuccin-mocha",
+        "solarized-dark",
+        "dracula",
+        "nord",
+        "gruvbox-dark",
+        "tokyo-night",
+        "one-dark",
+        "rose-pine",
+        "solarized-light",
+    ]
+}
+
 /// Parses a TOML theme string into a [`ColorScheme`].
 ///
 /// The `slug` parameter is used as the scheme's `name` (matching the HashMap
@@ -402,5 +420,21 @@ black = "#000000"
 red = "#FF0000"
 "##;
         assert!(parse_scheme_toml("incomplete", toml).is_none());
+    }
+
+    #[test]
+    fn featured_schemes_all_exist_in_bundled() {
+        let bundled = bundled_color_schemes();
+        for name in featured_scheme_names() {
+            assert!(
+                bundled.contains_key(*name),
+                "featured scheme '{name}' not found in bundled schemes"
+            );
+        }
+    }
+
+    #[test]
+    fn featured_schemes_has_expected_count() {
+        assert_eq!(featured_scheme_names().len(), 9);
     }
 }
