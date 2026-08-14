@@ -119,7 +119,6 @@ pub struct TerminalRenderer {
     image_cache: HashMap<u32, cairo::ImageSurface>,
     default_fg: (f64, f64, f64),
     default_bg: (f64, f64, f64),
-    bg_opacity: f64,
     cursor_color: (f64, f64, f64),
 }
 
@@ -156,7 +155,6 @@ impl TerminalRenderer {
             image_cache: HashMap::new(),
             default_fg: DEFAULT_FG,
             default_bg: DEFAULT_BG,
-            bg_opacity: 1.0,
             cursor_color: CURSOR_COLOR,
         }
     }
@@ -195,11 +193,6 @@ impl TerminalRenderer {
         self.default_fg = fg;
         self.default_bg = bg;
         self.cursor_color = cursor;
-    }
-
-    /// Sets the background opacity for compositor transparency.
-    pub fn set_bg_opacity(&mut self, opacity: f64) {
-        self.bg_opacity = opacity;
     }
 
     /// Cell width in pixels.

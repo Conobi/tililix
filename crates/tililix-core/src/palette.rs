@@ -121,7 +121,7 @@ fn lerp_lab(t: f64, a: Lab, b: Lab) -> Lab {
 /// For light themes (fg darker than bg in CIELAB L*), the cube corners
 /// are swapped so index 16 remains dark and 231 remains light, matching
 /// the default palette's semantics.
-pub fn generate_256_palette(scheme: &ColorScheme) -> [(u8, u8, u8); 256] {
+pub(crate) fn generate_256_palette(scheme: &ColorScheme) -> [(u8, u8, u8); 256] {
     let mut palette = [(0u8, 0u8, 0u8); 256];
 
     // Indices 0--15: base16 colors.

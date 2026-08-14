@@ -9,6 +9,7 @@ pub mod config;
 pub mod ids;
 pub mod key_repeat;
 pub mod keybinds;
+#[allow(dead_code)]
 pub mod palette;
 pub mod profile;
 pub mod session;
@@ -28,12 +29,11 @@ pub use keybinds::{
     canonical_mode, BoundAction, ConsumptionMode, Key, KeyCombo, KeyModifiers, KeybindTable,
     NamedKey,
 };
-pub use palette::generate_256_palette;
 pub use profile::{
     resolve_color_scheme, resolve_profile, AutoSwitchRules, CompiledAutoSwitchRules, Profile,
 };
 pub use session::{Session, SessionMetadata};
-pub use session_model::{PaneNode, PanedModel, TerminalLeaf};
+pub use session_model::{PaneNode, PanedModel, TerminalLeaf, TopEdgePane};
 pub use types::{
     hit_test_panes, Direction, DragQuadrant, HeaderMode, PaneDropOutcome, PaneId, PaneRect,
     SplitDirection,

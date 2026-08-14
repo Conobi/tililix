@@ -25,6 +25,20 @@ impl TerminalLeaf {
     }
 }
 
+/// A terminal pane that occupies a horizontal span of the layout's top edge.
+///
+/// Used to build the header bar gradient: each top-edge pane contributes one
+/// color stop positioned within `[start, end]` (normalized to `[0.0, 1.0]`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TopEdgePane {
+    /// The pane's unique identifier.
+    pub pane_id: PaneId,
+    /// Left edge of this pane's horizontal fraction (0.0..=1.0).
+    pub start: f64,
+    /// Right edge of this pane's horizontal fraction (0.0..=1.0).
+    pub end: f64,
+}
+
 /// A node in the binary tree representing the pane layout.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -89,6 +103,38 @@ impl PaneNode {
                     && sa.structurally_eq(sb)
             }
             _ => false,
+        }
+    }
+
+    /// Returns the terminal panes forming the top edge of this subtree.
+    ///
+    /// Each result carries its horizontal span within `[range_start, range_end]`.
+    /// - `Terminal` -> spans the full range
+    /// - `Split { Horizontal, .. }` -> both children contribute, scaled by ratio
+    /// - `Split { Vertical, .. }` -> only `first` (the top child) contributes
+    pub fn top_edge_panes(&self, range_start: f64, range_end: f64) -> Vec<TopEdgePane> {
+        match self {
+            PaneNode::Terminal(leaf) => vec![TopEdgePane {
+                pane_id: leaf.id,
+                start: range_start,
+                end: range_end,
+            }],
+            PaneNode::Split {
+                direction: SplitDirection::Horizontal,
+                ratio,
+                first,
+                second,
+            } => {
+                let mid = range_start + ratio * (range_end - range_start);
+                let mut result = first.top_edge_panes(range_start, mid);
+                result.extend(second.top_edge_panes(mid, range_end));
+                result
+            }
+            PaneNode::Split {
+                direction: SplitDirection::Vertical,
+                first,
+                ..
+            } => first.top_edge_panes(range_start, range_end),
         }
     }
 }
@@ -156,6 +202,13 @@ impl PanedModel {
     /// Borrows the tree root (read-only).
     pub fn root(&self) -> &PaneNode {
         &self.root
+    }
+
+    /// Returns the terminal panes forming the top edge of the full layout.
+    ///
+    /// Each pane's horizontal span is normalized to `[0.0, 1.0]`.
+    pub fn top_edge_panes(&self) -> Vec<TopEdgePane> {
+        self.root.top_edge_panes(0.0, 1.0)
     }
 
     /// Structural equality: the tree shapes match by `PaneNode::structurally_eq`
@@ -495,12 +548,16 @@ fn split_node(
 ) -> bool {
     match node {
         PaneNode::Terminal(leaf) if leaf.id == target => {
+            let inherited_profile = leaf.profile.clone();
             let old = std::mem::replace(node, PaneNode::Terminal(TerminalLeaf::new(Uuid::nil())));
             *node = PaneNode::Split {
                 direction,
                 ratio: 0.5,
                 first: Box::new(old),
-                second: Box::new(PaneNode::Terminal(TerminalLeaf::new(new_id))),
+                second: Box::new(PaneNode::Terminal(TerminalLeaf {
+                    id: new_id,
+                    profile: inherited_profile,
+                })),
             };
             true
         }
@@ -2342,5 +2399,155 @@ mod tests {
             a.root().structurally_eq(b.root()),
             "same profile must be equal"
         );
+    }
+
+    #[test]
+    fn top_edge_single_terminal() {
+        let a = Uuid::new_v4();
+        let model = PanedModel::with_root(a);
+        let edges = model.top_edge_panes();
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].pane_id, a);
+        assert!((edges[0].start - 0.0).abs() < f64::EPSILON);
+        assert!((edges[0].end - 1.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn top_edge_horizontal_split() {
+        let a = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+        let b = model
+            .split_with_id(a, SplitDirection::Horizontal, Uuid::new_v4())
+            .unwrap();
+        let edges = model.top_edge_panes();
+        assert_eq!(edges.len(), 2);
+        assert_eq!(edges[0].pane_id, a);
+        assert!((edges[0].start - 0.0).abs() < f64::EPSILON);
+        assert!((edges[0].end - 0.5).abs() < f64::EPSILON);
+        assert_eq!(edges[1].pane_id, b);
+        assert!((edges[1].start - 0.5).abs() < f64::EPSILON);
+        assert!((edges[1].end - 1.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn top_edge_vertical_split_only_first() {
+        let a = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+        let _b = model
+            .split_with_id(a, SplitDirection::Vertical, Uuid::new_v4())
+            .unwrap();
+        // Vertical split: a is the top child, b is the bottom.
+        let edges = model.top_edge_panes();
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].pane_id, a);
+        assert!((edges[0].start - 0.0).abs() < f64::EPSILON);
+        assert!((edges[0].end - 1.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn top_edge_h_of_v_and_terminal() {
+        // H(V(a, b), c) at default ratio 0.5
+        // Top edge = [a at 0.0..0.5, c at 0.5..1.0]
+        let a = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+        let c = Uuid::new_v4();
+        model
+            .split_with_id(a, SplitDirection::Horizontal, c)
+            .unwrap();
+        let b = Uuid::new_v4();
+        // Split 'a' vertically — a becomes top, b becomes bottom
+        model.split_with_id(a, SplitDirection::Vertical, b).unwrap();
+        let edges = model.top_edge_panes();
+        assert_eq!(edges.len(), 2);
+        assert_eq!(edges[0].pane_id, a);
+        assert!((edges[0].start - 0.0).abs() < f64::EPSILON);
+        assert!((edges[0].end - 0.5).abs() < f64::EPSILON);
+        assert_eq!(edges[1].pane_id, c);
+        assert!((edges[1].start - 0.5).abs() < f64::EPSILON);
+        assert!((edges[1].end - 1.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn top_edge_deep_nested_h_h() {
+        // H(H(a, b), H(c, d)) at ratios 0.6 / 0.5 / 0.5
+        // left spans [0.0, 0.6], right spans [0.6, 1.0]
+        // left-H at 0.5: a=[0.0, 0.3], b=[0.3, 0.6]
+        // right-H at 0.5: c=[0.6, 0.8], d=[0.8, 1.0]
+        let a = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+        let right = Uuid::new_v4();
+        model
+            .split_with_id(a, SplitDirection::Horizontal, right)
+            .unwrap();
+        // Resize root split to 0.6
+        model.resize(a, 0.6);
+        // Split 'a' horizontally -> a (left-left), b (left-right)
+        let b = Uuid::new_v4();
+        model
+            .split_with_id(a, SplitDirection::Horizontal, b)
+            .unwrap();
+        // Split 'right' horizontally -> right (right-left=c), d (right-right)
+        let d = Uuid::new_v4();
+        model
+            .split_with_id(right, SplitDirection::Horizontal, d)
+            .unwrap();
+
+        let edges = model.top_edge_panes();
+        assert_eq!(edges.len(), 4);
+
+        assert_eq!(edges[0].pane_id, a);
+        assert!((edges[0].start - 0.0).abs() < 1e-10);
+        assert!((edges[0].end - 0.3).abs() < 1e-10);
+
+        assert_eq!(edges[1].pane_id, b);
+        assert!((edges[1].start - 0.3).abs() < 1e-10);
+        assert!((edges[1].end - 0.6).abs() < 1e-10);
+
+        assert_eq!(edges[2].pane_id, right);
+        assert!((edges[2].start - 0.6).abs() < 1e-10);
+        assert!((edges[2].end - 0.8).abs() < 1e-10);
+
+        assert_eq!(edges[3].pane_id, d);
+        assert!((edges[3].start - 0.8).abs() < 1e-10);
+        assert!((edges[3].end - 1.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn top_edge_extreme_ratios() {
+        let a = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+        let b = Uuid::new_v4();
+        model
+            .split_with_id(a, SplitDirection::Horizontal, b)
+            .unwrap();
+        model.resize(a, 0.1);
+        let edges = model.top_edge_panes();
+        assert_eq!(edges.len(), 2);
+        assert!((edges[0].end - 0.1).abs() < f64::EPSILON);
+        assert!((edges[1].start - 0.1).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn top_edge_v_of_h_and_terminal() {
+        // V(H(a, b), c) — vertical root split, top child is a horizontal split.
+        // Top edge = [a at 0.0..0.5, b at 0.5..1.0] (c is below, invisible).
+        let a = Uuid::new_v4();
+        let mut model = PanedModel::with_root(a);
+        let c = Uuid::new_v4();
+        model
+            .split_with_id(a, SplitDirection::Vertical, c)
+            .unwrap();
+        let b = Uuid::new_v4();
+        model
+            .split_with_id(a, SplitDirection::Horizontal, b)
+            .unwrap();
+        let edges = model.top_edge_panes();
+        assert_eq!(edges.len(), 2);
+        assert_eq!(edges[0].pane_id, a);
+        assert!((edges[0].start - 0.0).abs() < f64::EPSILON);
+        assert!((edges[0].end - 0.5).abs() < f64::EPSILON);
+        assert_eq!(edges[1].pane_id, b);
+        assert!((edges[1].start - 0.5).abs() < f64::EPSILON);
+        assert!((edges[1].end - 1.0).abs() < f64::EPSILON);
     }
 }

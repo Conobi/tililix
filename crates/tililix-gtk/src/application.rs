@@ -3,34 +3,132 @@
 //! Wraps [`libadwaita::Application`] to provide the main application
 //! lifecycle: activation, window creation, and single-instance management.
 
-/// Builds the window/headerbar CSS string for a given background and opacity.
-///
-/// Overrides all libadwaita named colors and CSS custom properties so the
-/// window chrome (headerbar, tab bar, window controls) matches the terminal
-/// background exactly. The foreground is "white" or "black" based on WCAG
-/// luminance.
-fn build_window_css(bg_r: f64, bg_g: f64, bg_b: f64, opacity: f64) -> String {
-    let dark = crate::renderer::is_dark_background(bg_r, bg_g, bg_b);
-    let fg = if dark { "white" } else { "black" };
-    let chrome_bg = format!(
-        "rgba({},{},{},{opacity})",
-        (bg_r * 255.0) as u8,
-        (bg_g * 255.0) as u8,
-        (bg_b * 255.0) as u8,
-    );
+/// Converts a single sRGB channel to linear.
+fn srgb_to_linear(c: f64) -> f64 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
 
-    // Per-scheme CSS classes for pane Overlay backgrounds.
+/// Converts a single linear channel to sRGB.
+fn linear_to_srgb(c: f64) -> f64 {
+    if c <= 0.0031308 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// sRGB (0-1) → OKLab (L, a, b) using Björn Ottosson's method.
+fn srgb_to_oklab(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
+    let lr = srgb_to_linear(r);
+    let lg = srgb_to_linear(g);
+    let lb = srgb_to_linear(b);
+
+    let l_ = 0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb;
+    let m_ = 0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb;
+    let s_ = 0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb;
+
+    let l_c = l_.cbrt();
+    let m_c = m_.cbrt();
+    let s_c = s_.cbrt();
+
+    let l = 0.2104542553 * l_c + 0.7936177850 * m_c - 0.0040720468 * s_c;
+    let a = 1.9779984951 * l_c - 2.4285922050 * m_c + 0.4505937099 * s_c;
+    let ob = 0.0259040371 * l_c + 0.7827717662 * m_c - 0.8086757660 * s_c;
+
+    (l, a, ob)
+}
+
+/// OKLab (L, a, b) → sRGB (0-1), clamped to gamut.
+fn oklab_to_srgb(l: f64, a: f64, ob: f64) -> (f64, f64, f64) {
+    let l_c = l + 0.3963377774 * a + 0.2158037573 * ob;
+    let m_c = l - 0.1055613458 * a - 0.0638541728 * ob;
+    let s_c = l - 0.0894841775 * a - 1.2914855480 * ob;
+
+    let l_ = l_c * l_c * l_c;
+    let m_ = m_c * m_c * m_c;
+    let s_ = s_c * s_c * s_c;
+
+    let r = 4.0767416621 * l_ - 3.3077115913 * m_ + 0.2309699292 * s_;
+    let g = -1.2684380046 * l_ + 2.6097574011 * m_ - 0.3413193965 * s_;
+    let b = -0.0041960863 * l_ - 0.7034186147 * m_ + 1.7076147010 * s_;
+
+    (
+        linear_to_srgb(r).clamp(0.0, 1.0),
+        linear_to_srgb(g).clamp(0.0, 1.0),
+        linear_to_srgb(b).clamp(0.0, 1.0),
+    )
+}
+
+/// Generates OKLab-interpolated stops between two colors.
+fn interpolate_stops(
+    r1: f64, g1: f64, b1: f64, pos1: f64,
+    r2: f64, g2: f64, b2: f64, pos2: f64,
+    count: usize,
+) -> Vec<GradientStop> {
+    let (l1, a1, b1_ok) = srgb_to_oklab(r1, g1, b1);
+    let (l2, a2, b2_ok) = srgb_to_oklab(r2, g2, b2);
+    (1..count)
+        .map(|i| {
+            let t = i as f64 / count as f64;
+            let l = l1 + (l2 - l1) * t;
+            let a = a1 + (a2 - a1) * t;
+            let ob = b1_ok + (b2_ok - b1_ok) * t;
+            let (r, g, b) = oklab_to_srgb(l, a, ob);
+            GradientStop {
+                r, g, b,
+                position: pos1 + (pos2 - pos1) * t,
+            }
+        })
+        .collect()
+}
+
+/// A color stop for the header bar gradient.
+///
+/// Each stop has an RGB color (in `[0.0, 1.0]`) and a horizontal position
+/// (as a percentage `0.0..=100.0`) within the header bar.
+#[derive(Debug, Clone)]
+pub(crate) struct GradientStop {
+    /// Red channel (0.0..=1.0).
+    pub r: f64,
+    /// Green channel (0.0..=1.0).
+    pub g: f64,
+    /// Blue channel (0.0..=1.0).
+    pub b: f64,
+    /// Horizontal position in the header (0.0..=100.0 percent).
+    pub position: f64,
+}
+
+/// Builds the global window chrome CSS (everything except the per-window gradient).
+///
+/// Overrides libadwaita named colors and CSS custom properties so the chrome
+/// (headerbar, tab bar, window controls) matches the terminal. The foreground
+/// is "white" or "black" based on WCAG luminance.
+fn build_chrome_css(focus_r: f64, focus_g: f64, focus_b: f64, opacity: f64) -> String {
+    let dark = crate::renderer::is_dark_background(focus_r, focus_g, focus_b);
+    let fg = if dark { "white" } else { "black" };
+
     let mut scheme_rules = String::new();
     for (slug, scheme) in tililix_core::color_scheme::bundled_color_schemes() {
-        let (r, g, b) = (scheme.background.r, scheme.background.g, scheme.background.b);
+        let (r, g, b) = (
+            scheme.background.r,
+            scheme.background.g,
+            scheme.background.b,
+        );
+        let (br, bg_f, bb) = scheme.background.to_f64();
+        let sfg = if crate::renderer::is_dark_background(br, bg_f, bb) {
+            "white"
+        } else {
+            "black"
+        };
         scheme_rules.push_str(&format!(
-            ".scheme-{slug} {{ background: rgba({r},{g},{b},{opacity}); }} "
+            ".scheme-{slug} {{ background: rgba({r},{g},{b},{opacity}); color: {sfg}; }} "
         ));
     }
 
-    // Window is transparent — each pane Overlay provides its own background
-    // via a .scheme-<slug> CSS class. The top bar gets an explicit background
-    // for the window header.
     format!(
         "window, window:backdrop {{ \
              background-color: transparent; \
@@ -41,11 +139,10 @@ fn build_window_css(bg_r: f64, bg_g: f64, bg_b: f64, opacity: f64) -> String {
              --headerbar-darker-shade-color: transparent; \
              --window-fg-color: {fg}; \
          }} \
-         toolbarview > .top-bar {{ background-color: {chrome_bg}; }} \
          headerbar, headerbar:backdrop {{ background: none; color: {fg}; }} \
          headerbar button {{ color: {fg}; }} \
          headerbar .title {{ color: {fg}; }} \
-         tabbar .box {{ background: none; box-shadow: none; }} \
+         tabbar > .box {{ background: none; box-shadow: none; }} \
          toolbarview > .top-bar:backdrop > windowhandle {{ \
              filter: opacity(0.85); \
              transition: filter 200ms ease-out; \
@@ -60,6 +157,98 @@ fn build_window_css(bg_r: f64, bg_g: f64, bg_b: f64, opacity: f64) -> String {
     )
 }
 
+/// Builds the per-window header bar gradient CSS rule.
+///
+/// Each window gets a unique CSS class (`css_class`), so the rule only
+/// applies to that window. With 1 stop or all-identical stops, a flat
+/// `background-color` is emitted; otherwise a `linear-gradient`.
+pub(crate) fn build_gradient_css(
+    stops: &[GradientStop],
+    opacity: f64,
+    css_class: &str,
+    zone_fg: [bool; 3],
+) -> String {
+    let bg_rule = if stops.len() <= 1 {
+        let (r, g, b) = if let Some(s) = stops.first() {
+            (s.r, s.g, s.b)
+        } else {
+            (0.0, 0.0, 0.0)
+        };
+        format!(
+            "background-color: rgba({},{},{},{opacity});",
+            (r * 255.0) as u8,
+            (g * 255.0) as u8,
+            (b * 255.0) as u8,
+        )
+    } else {
+        let first = &stops[0];
+        let all_same = stops.iter().all(|s| {
+            (s.r * 255.0) as u8 == (first.r * 255.0) as u8
+                && (s.g * 255.0) as u8 == (first.g * 255.0) as u8
+                && (s.b * 255.0) as u8 == (first.b * 255.0) as u8
+        });
+        if all_same {
+            format!(
+                "background-color: rgba({},{},{},{opacity});",
+                (first.r * 255.0) as u8,
+                (first.g * 255.0) as u8,
+                (first.b * 255.0) as u8,
+            )
+        } else {
+            // Build OKLCH-interpolated stops between each pair of
+            // distinct adjacent colors for perceptually smooth blending.
+            const INTERP_STEPS: usize = 8;
+            let mut all_stops: Vec<GradientStop> = Vec::new();
+            all_stops.push(stops[0].clone());
+            for pair in stops.windows(2) {
+                let (a, b) = (&pair[0], &pair[1]);
+                let same = (a.r * 255.0) as u8 == (b.r * 255.0) as u8
+                    && (a.g * 255.0) as u8 == (b.g * 255.0) as u8
+                    && (a.b * 255.0) as u8 == (b.b * 255.0) as u8;
+                if !same {
+                    all_stops.extend(interpolate_stops(
+                        a.r, a.g, a.b, a.position,
+                        b.r, b.g, b.b, b.position,
+                        INTERP_STEPS,
+                    ));
+                }
+                all_stops.push(b.clone());
+            }
+            let color_stops: Vec<String> = all_stops
+                .iter()
+                .map(|s| {
+                    format!(
+                        "rgba({},{},{},{opacity}) {:.1}%",
+                        (s.r * 255.0) as u8,
+                        (s.g * 255.0) as u8,
+                        (s.b * 255.0) as u8,
+                        s.position,
+                    )
+                })
+                .collect();
+            format!(
+                "background: linear-gradient(105deg, {});",
+                color_stops.join(", "),
+            )
+        }
+    };
+    let fg = |dark: bool| if dark { "white" } else { "black" };
+    let [left_dark, center_dark, right_dark] = zone_fg;
+    format!(
+        ".{css_class} toolbarview > .top-bar {{ {bg_rule} }} \
+         .{css_class} .toolbar-start, \
+         .{css_class} .toolbar-start button {{ color: {}; }} \
+         .{css_class} .toolbar-center, \
+         .{css_class} .toolbar-center * {{ color: {}; }} \
+         .{css_class} .toolbar-end, \
+         .{css_class} .toolbar-end button, \
+         .{css_class} .toolbar-end menubutton {{ color: {}; }}",
+        fg(left_dark),
+        fg(center_dark),
+        fg(right_dark),
+    )
+}
+
 mod imp {
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
@@ -68,7 +257,7 @@ mod imp {
     use glib::subclass::prelude::*;
     use gtk4::prelude::*;
 
-    use super::build_window_css;
+    use super::build_chrome_css;
     use gtk4::subclass::prelude::*;
     use libadwaita::prelude::AdwDialogExt;
     use libadwaita::subclass::prelude::*;
@@ -156,8 +345,7 @@ mod imp {
             // inherits it by having no background of their own.
             let css = gtk4::CssProvider::new();
             let alpha = initial_config.colors.background_opacity;
-            let fg = if dark { "white" } else { "black" };
-            css.load_from_string(&build_window_css(bg_r, bg_g, bg_b, alpha));
+            css.load_from_string(&build_chrome_css(bg_r, bg_g, bg_b, alpha));
             gtk4::style_context_add_provider_for_display(
                 &display,
                 &css,
@@ -192,7 +380,6 @@ mod imp {
                  }} \
                  .pane-header {{ \
                      background: rgba(255,255,255,0.06); \
-                     color: {fg}; \
                      padding: 4px 8px; \
                      font-size: 0.9em; \
                      min-height: 26px; \
@@ -201,7 +388,6 @@ mod imp {
                      min-width: 20px; \
                      min-height: 20px; \
                      padding: 2px; \
-                     color: {fg}; \
                      -gtk-icon-size: 14px; \
                  }} \
                  .terminal-scrollbar {{ \
@@ -551,6 +737,13 @@ impl Application {
             || changes.contains(tililix_core::ConfigChange::COLORS)
         {
             self.apply_profile_changes(config);
+
+            // Recompute the header gradient for every session — color scheme
+            // definitions may have changed, shifting the resolved RGB values
+            // that feed into the gradient stops.
+            for session in &self.session_widgets_snapshot() {
+                session.recompute_header_gradient();
+            }
         }
     }
 
@@ -574,7 +767,7 @@ impl Application {
                 });
             }
 
-            css.load_from_string(&build_window_css(
+            css.load_from_string(&build_chrome_css(
                 bg_r,
                 bg_g,
                 bg_b,
@@ -689,14 +882,20 @@ impl Application {
         }
     }
 
-    /// Updates the window CSS provider to match a given background color.
+    /// Updates the global chrome CSS and dark/light mode for the focused pane.
     ///
-    /// Called when a per-pane color scheme is applied so the header bar and
-    /// window chrome track the active pane's background.
-    pub(crate) fn update_window_background(&self, bg: &tililix_core::HexColor, opacity: f64) {
+    /// Sets the libadwaita color scheme (dark/light) based on the focused
+    /// pane's background luminance, and reloads the global chrome CSS
+    /// (foreground colors, scheme classes). The per-window gradient is
+    /// handled separately by `Window::update_gradient`.
+    pub(crate) fn update_chrome_css(
+        &self,
+        focus_bg: &tililix_core::HexColor,
+        opacity: f64,
+    ) {
         if let Some(ref css) = *self.imp().css_provider.borrow() {
-            let (bg_r, bg_g, bg_b) = bg.to_f64();
-            let dark = crate::renderer::is_dark_background(bg_r, bg_g, bg_b);
+            let (fr, fg, fb) = focus_bg.to_f64();
+            let dark = crate::renderer::is_dark_background(fr, fg, fb);
 
             if let Some(display) = gdk4::Display::default() {
                 let style_manager = libadwaita::StyleManager::for_display(&display);
@@ -707,7 +906,7 @@ impl Application {
                 });
             }
 
-            css.load_from_string(&build_window_css(bg_r, bg_g, bg_b, opacity));
+            css.load_from_string(&build_chrome_css(fr, fg, fb, opacity));
         }
     }
 

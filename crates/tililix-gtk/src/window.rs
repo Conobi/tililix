@@ -11,6 +11,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 /// Globally unique session counter for cross-window identification.
 pub(crate) static NEXT_SESSION_NUMBER: AtomicU32 = AtomicU32::new(1);
 
+/// Counter for unique per-window CSS class names.
+static NEXT_WINDOW_CSS_ID: AtomicU32 = AtomicU32::new(1);
+
 thread_local! {
     /// When true, Window::constructed() skips create_session().
     /// Set by new_empty(), cleared immediately after construction.
@@ -20,6 +23,7 @@ thread_local! {
 mod imp {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
+    use std::sync::atomic::Ordering;
 
     use glib::subclass::prelude::*;
     use gtk4::prelude::*;
@@ -50,6 +54,10 @@ mod imp {
         pub(super) drop_surface_state: RefCell<Option<Rc<crate::dnd::SurfaceState>>>,
         /// The `Workspace` id this window renders, once registered by the reconciler.
         pub(super) window_id: Cell<Option<WindowId>>,
+        /// Per-window CSS provider for the header bar gradient.
+        pub(super) gradient_css: RefCell<Option<gtk4::CssProvider>>,
+        /// Unique CSS class scoping this window's gradient rule (e.g. `tililix-w-1`).
+        pub(super) gradient_css_class: String,
     }
 
     impl Default for Window {
@@ -64,6 +72,11 @@ mod imp {
                 drop_surface: RefCell::new(None),
                 drop_surface_state: RefCell::new(None),
                 window_id: Cell::new(None),
+                gradient_css: RefCell::new(None),
+                gradient_css_class: format!(
+                    "tililix-w-{}",
+                    super::NEXT_WINDOW_CSS_ID.fetch_add(1, Ordering::Relaxed)
+                ),
             }
         }
     }
@@ -132,17 +145,21 @@ mod imp {
             plus_btn.add_css_class("flat");
             plus_btn.set_action_name(Some("win.new-session"));
 
-            bar.append(&plus_btn);
-            bar.append(&split_v_btn);
-            bar.append(&split_h_btn);
+            // Group left buttons for per-zone foreground coloring.
+            let start_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+            start_box.add_css_class("toolbar-start");
+            start_box.append(&plus_btn);
+            start_box.append(&split_v_btn);
+            start_box.append(&split_h_btn);
 
-            // Separator between the split buttons and the tab bar.
             let separator = gtk4::Separator::new(gtk4::Orientation::Vertical);
             separator.set_margin_start(4);
             separator.set_margin_end(4);
             separator.set_margin_top(6);
             separator.set_margin_bottom(6);
-            bar.append(&separator);
+            start_box.append(&separator);
+
+            bar.append(&start_box);
 
             // -- Center: native adw::TabBar (2+ sessions) OR window title
             //    (single session). Only one of the two is visible at a time;
@@ -157,6 +174,7 @@ mod imp {
             tab_bar.set_expand_tabs(false);
             tab_bar.set_autohide(true);
             tab_bar.set_hexpand(true);
+            tab_bar.add_css_class("toolbar-center");
 
             let title_widget = adw::WindowTitle::new("Tililix", "");
             // Expands to hold the centre of the header, but is aligned rather
@@ -165,6 +183,7 @@ mod imp {
             // header from moving the window.
             title_widget.set_hexpand(true);
             title_widget.set_halign(gtk4::Align::Center);
+            title_widget.add_css_class("toolbar-center");
 
             bar.append(&tab_bar);
             bar.append(&title_widget);
@@ -203,9 +222,13 @@ mod imp {
 
             let window_controls = gtk4::WindowControls::new(gtk4::PackType::End);
 
-            bar.append(&overview_btn);
-            bar.append(&menu_button);
-            bar.append(&window_controls);
+            // Group right buttons for per-zone foreground coloring.
+            let end_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+            end_box.add_css_class("toolbar-end");
+            end_box.append(&overview_btn);
+            end_box.append(&menu_button);
+            end_box.append(&window_controls);
+            bar.append(&end_box);
 
             // Wrap in WindowHandle for window dragging.
             let handle = gtk4::WindowHandle::new();
@@ -506,6 +529,9 @@ mod imp {
                 if let Some(window) = w.upgrade() {
                     window.wire_active_session_title();
                     window.update_split_sensitivity();
+                    if let Some(session) = window.selected_session() {
+                        session.recompute_header_gradient();
+                    }
                 }
             });
 
@@ -614,6 +640,22 @@ mod imp {
             }
 
             window.insert_action_group("win", Some(&win_actions));
+
+            // Per-window gradient CSS provider. Each window gets a unique
+            // CSS class (e.g. `.tililix-w-1`) so its gradient rule doesn't
+            // affect other windows even though the provider is display-global.
+            window.add_css_class(&self.gradient_css_class);
+            let gradient_css = gtk4::CssProvider::new();
+            let cls = &self.gradient_css_class;
+            gradient_css.load_from_string(&format!(
+                ".{cls} toolbarview > .top-bar {{ background-color: transparent; }}"
+            ));
+            gtk4::style_context_add_provider_for_display(
+                &gdk4::Display::default().expect("display"),
+                &gradient_css,
+                gtk4::STYLE_PROVIDER_PRIORITY_USER + 1,
+            );
+            *self.gradient_css.borrow_mut() = Some(gradient_css);
 
             // --- Create the initial session (skipped for new_empty) ---
             if !super::SKIP_INITIAL_SESSION.get() {
@@ -957,6 +999,31 @@ impl Window {
         tab_bar.set_hexpand(mode.tab_bar_expands());
         if let Some(tw) = imp.title_widget.borrow().clone() {
             tw.set_visible(mode.title_visible());
+        }
+    }
+
+    /// Updates this window's header bar gradient.
+    ///
+    /// Loads a CSS rule into the per-window gradient provider so each
+    /// window can show an independent gradient.
+    /// Updates this window's header bar gradient and per-zone foreground colors.
+    ///
+    /// `zone_fg`: `[left, center, right]` — `true` means dark background
+    /// (use white text), `false` means light background (use black text).
+    pub(crate) fn update_gradient(
+        &self,
+        stops: &[crate::application::GradientStop],
+        opacity: f64,
+        zone_fg: [bool; 3],
+    ) {
+        let imp = self.imp();
+        if let Some(ref css) = *imp.gradient_css.borrow() {
+            css.load_from_string(&crate::application::build_gradient_css(
+                stops,
+                opacity,
+                &imp.gradient_css_class,
+                zone_fg,
+            ));
         }
     }
 

@@ -456,6 +456,26 @@ fn set_paned_position_when_allocated(paned: &gtk4::Paned, ratio: f64) {
     });
 }
 
+/// Finds a pane ID that is a direct child of this GtkPaned (not a nested
+/// descendant). Tries start_child then end_child. Returns `None` if both
+/// children are nested paneds — in that case the model ratio sync is
+/// skipped to avoid corrupting the wrong split node.
+fn direct_child_pane_id(
+    paned: &gtk4::Paned,
+    wrappers: &std::collections::HashMap<tililix_core::PaneId, gtk4::Overlay>,
+) -> Option<tililix_core::PaneId> {
+    for child in [paned.start_child(), paned.end_child()].into_iter().flatten() {
+        if let Some(overlay) = child.downcast_ref::<gtk4::Overlay>() {
+            for (&id, w) in wrappers {
+                if w == overlay {
+                    return Some(id);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Builds a `GtkPaned` configured the way every split in this session uses it.
 ///
 /// Non-shrinking children, a wide handle, and expanding in both directions —
@@ -540,6 +560,14 @@ impl SessionWidget {
             return;
         }
 
+        // Capture the focused pane's scheme class so the new pane inherits it.
+        let scheme_class = self.wrapper_for(focused_id).and_then(|w| {
+            w.css_classes()
+                .iter()
+                .find(|c| c.starts_with("scheme-"))
+                .map(|c| c.to_string())
+        });
+
         // 3. Route through the workspace, then reconcile. The `split_pane` op
         //    mints the new leaf and returns `relayout:[sid]`; the reconcile
         //    rebuilds the tree, reusing the existing terminal and spawning the
@@ -560,7 +588,33 @@ impl SessionWidget {
             .borrow_mut()
             .split_pane(sid, focused_id, direction);
         match summary {
-            Ok(summary) => crate::reconcile::apply(&app, &summary),
+            Ok(ref summary) => {
+                let new_pane_id = summary.new_pane;
+                crate::reconcile::apply(&app, summary);
+                // Apply the inherited scheme to the new pane's Overlay and terminal.
+                if let (Some(new_id), Some(ref class)) = (new_pane_id, &scheme_class) {
+                    if let Some(wrapper) = self.wrapper_for(new_id) {
+                        let classes: Vec<String> = wrapper
+                            .css_classes()
+                            .iter()
+                            .filter(|c| !c.starts_with("scheme-"))
+                            .map(|c| c.to_string())
+                            .collect();
+                        wrapper.set_css_classes(
+                            &classes.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+                        );
+                        wrapper.add_css_class(class);
+                    }
+                    let slug = class.strip_prefix("scheme-").unwrap_or(class);
+                    if let Some(scheme) =
+                        tililix_core::color_scheme::bundled_color_schemes().get(slug)
+                    {
+                        if let Some(tw) = imp.terminals.borrow().get(&new_id).cloned() {
+                            tw.apply_profile_scheme(scheme);
+                        }
+                    }
+                }
+            }
             Err(e) => log::warn!("split_focused: workspace refused the split: {e}"),
         }
     }
@@ -641,6 +695,22 @@ impl SessionWidget {
             tw.apply_profile_scheme(scheme);
             tw.set_manual_override(true);
         }
+
+        // Update the wrapper's scheme CSS class so the gradient resolves
+        // the new color.
+        if let Some(wrapper) = self.wrapper_for(focused_id) {
+            let classes: Vec<String> = wrapper
+                .css_classes()
+                .iter()
+                .filter(|c| !c.starts_with("scheme-"))
+                .map(|c| c.to_string())
+                .collect();
+            wrapper.set_css_classes(
+                &classes.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+            );
+            wrapper.add_css_class(&format!("scheme-{}", profile.color_scheme));
+        }
+        self.recompute_header_gradient();
     }
 
     /// Moves focus to the nearest pane in the given spatial direction.
@@ -819,11 +889,6 @@ impl SessionWidget {
                 log::warn!("color scheme resolution: {w:?}");
             }
             terminal.apply_profile_scheme(scheme);
-            if let Some(app) = gio::Application::default()
-                .and_then(|a| a.downcast::<crate::application::Application>().ok())
-            {
-                app.update_window_background(&scheme.background, config.colors.background_opacity);
-            }
         }
 
         let exit_id = self.connect_shell_exit(&terminal, pane_id);
@@ -844,6 +909,8 @@ impl SessionWidget {
         if let Some(wrapper) = self.wrapper_for(pane_id) {
             wrapper.add_css_class(&format!("scheme-{scheme_slug}"));
         }
+
+        self.recompute_header_gradient();
 
         terminal
     }
@@ -1396,7 +1463,9 @@ impl SessionWidget {
         let weak_self = self.downgrade();
         let pop_weak = popover.downgrade();
         list_box.connect_row_activated(move |_, row| {
-            let Some(session) = weak_self.upgrade() else { return };
+            let Some(session) = weak_self.upgrade() else {
+                return;
+            };
             let Some(label) = row.child().and_then(|w| w.downcast::<gtk4::Label>().ok()) else {
                 return;
             };
@@ -1417,19 +1486,11 @@ impl SessionWidget {
                             .map(|c| c.to_string())
                             .collect();
                         wrapper.set_css_classes(
-                            &classes
-                                .iter()
-                                .map(|s| s.as_str())
-                                .collect::<Vec<_>>(),
+                            &classes.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
                         );
                         wrapper.add_css_class(&format!("scheme-{}", scheme_name));
                     }
-                    if let Some(app) = gio::Application::default()
-                        .and_then(|a| a.downcast::<crate::application::Application>().ok())
-                    {
-                        let opacity = app.config().colors.background_opacity;
-                        app.update_window_background(&scheme.background, opacity);
-                    }
+                    session.recompute_header_gradient();
                     if let Some(pop) = pop_weak.upgrade() {
                         pop.popdown();
                     }
@@ -1446,6 +1507,144 @@ impl SessionWidget {
     /// Returns the GtkOverlay wrapper for a pane, if it exists.
     fn wrapper_for(&self, pane_id: PaneId) -> Option<gtk4::Overlay> {
         self.imp().wrappers.borrow().get(&pane_id).cloned()
+    }
+
+    /// Resolves a pane's current color scheme background from its wrapper CSS class.
+    ///
+    /// Looks up the `scheme-<slug>` CSS class on the pane's overlay wrapper,
+    /// then resolves that slug to a [`tililix_core::ColorScheme`] and returns
+    /// its background color. Falls back to the default profile's scheme when
+    /// no class is found or the pane has no wrapper.
+    fn resolve_pane_scheme_bg(
+        &self,
+        pane_id: tililix_core::PaneId,
+        config: &tililix_core::Config,
+    ) -> tililix_core::HexColor {
+        if let Some(wrapper) = self.wrapper_for(pane_id) {
+            let slug = wrapper
+                .css_classes()
+                .iter()
+                .find(|c| c.starts_with("scheme-"))
+                .map(|c| c.strip_prefix("scheme-").unwrap_or(c).to_string());
+            if let Some(slug) = slug {
+                let (scheme, _) = tililix_core::resolve_color_scheme(&slug, &config.color_schemes);
+                return scheme.background;
+            }
+        }
+        let (profile, _) =
+            tililix_core::resolve_profile(None, &config.default_profile, &config.profiles);
+        let (scheme, _) =
+            tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
+        scheme.background
+    }
+
+    /// Recomputes the header bar gradient from the current layout and schemes.
+    ///
+    /// Walks the pane tree to find top-edge panes, resolves each pane's color
+    /// scheme from its wrapper's CSS class, builds gradient stops at pane
+    /// midpoints, and updates the application's window CSS.
+    pub(crate) fn recompute_header_gradient(&self) {
+        let app = match gio::Application::default()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok())
+        {
+            Some(a) => a,
+            None => return,
+        };
+        let config = app.config();
+        let opacity = config.colors.background_opacity;
+
+        let imp = self.imp();
+        let maximized = imp.maximized_pane.get();
+        let model = imp.model.borrow();
+        let focused_id = model.focused();
+
+        // When a pane is maximized, only that pane is visible — flat color.
+        let top_panes = if let Some(max_id) = maximized {
+            vec![tililix_core::TopEdgePane {
+                pane_id: max_id,
+                start: 0.0,
+                end: 1.0,
+            }]
+        } else {
+            model.top_edge_panes()
+        };
+        drop(model);
+
+        let mut stops = Vec::with_capacity(top_panes.len());
+        let mut focus_bg = None;
+
+        for tp in &top_panes {
+            let bg = self.resolve_pane_scheme_bg(tp.pane_id, &config);
+            let (r, g, b) = bg.to_f64();
+            // Two stops per pane: solid center with a narrow blend at edges.
+            const BLEND: f64 = 3.0;
+            let left = tp.start * 100.0 + BLEND;
+            let right = tp.end * 100.0 - BLEND;
+            if left < right {
+                stops.push(crate::application::GradientStop {
+                    r, g, b, position: left,
+                });
+                stops.push(crate::application::GradientStop {
+                    r, g, b, position: right,
+                });
+            } else {
+                stops.push(crate::application::GradientStop {
+                    r, g, b, position: (tp.start + tp.end) / 2.0 * 100.0,
+                });
+            }
+            if tp.pane_id == focused_id {
+                focus_bg = Some(bg);
+            }
+        }
+
+        let focus = focus_bg.unwrap_or_else(|| {
+            top_panes
+                .first()
+                .map(|tp| self.resolve_pane_scheme_bg(tp.pane_id, &config))
+                .unwrap_or_else(|| {
+                    let (profile, _) = tililix_core::resolve_profile(
+                        None,
+                        &config.default_profile,
+                        &config.profiles,
+                    );
+                    let (scheme, _) = tililix_core::resolve_color_scheme(
+                        &profile.color_scheme,
+                        &config.color_schemes,
+                    );
+                    scheme.background
+                })
+        });
+
+        // Compute per-zone foreground: which pane's color covers each
+        // toolbar section (left ~5%, center ~50%, right ~95%).
+        let zone_fg = [0.05_f64, 0.50, 0.95].map(|frac| {
+            let pane = top_panes
+                .iter()
+                .find(|tp| frac >= tp.start && frac < tp.end)
+                .or(top_panes.last());
+            if let Some(tp) = pane {
+                let bg = self.resolve_pane_scheme_bg(tp.pane_id, &config);
+                let (r, g, b) = bg.to_f64();
+                crate::renderer::is_dark_background(r, g, b)
+            } else {
+                true
+            }
+        });
+
+        // Update global chrome CSS (dark/light mode).
+        app.update_chrome_css(&focus, opacity);
+
+        // Update per-window gradient + zone foreground colors.
+        let window = self
+            .root()
+            .and_then(|r| {
+                let w: Option<gtk4::Widget> = Some(r.upcast());
+                w
+            })
+            .and_then(|w| w.downcast::<crate::window::Window>().ok());
+        if let Some(window) = window {
+            window.update_gradient(&stops, opacity, zone_fg);
+        }
     }
 
     /// Returns true if this session contains the given pane ID.
@@ -1699,6 +1898,7 @@ impl SessionWidget {
             for (_, terminal) in &terminals {
                 terminal.set_margin_top(0);
             }
+            self.recompute_header_gradient();
             return;
         }
 
@@ -1711,6 +1911,7 @@ impl SessionWidget {
                 terminal.set_margin_top(HEADER_HEIGHT);
             }
         }
+        self.recompute_header_gradient();
     }
 
     /// Sets the revealer inside a pane wrapper to shown or hidden.
@@ -1845,6 +2046,7 @@ impl SessionWidget {
         {
             window.update_split_sensitivity();
         }
+        self.recompute_header_gradient();
     }
 
     /// Restores visibility of all widgets in the session tree.
@@ -2261,6 +2463,34 @@ impl SessionWidget {
                 paned.set_start_child(Some(&start));
                 paned.set_end_child(Some(&end));
                 set_paned_position_when_allocated(&paned, *ratio);
+
+                // Only horizontal drags can change the top-edge gradient.
+                if *direction == SplitDirection::Horizontal {
+                    let session_weak = self.downgrade();
+                    paned.connect_notify_local(Some("position"), move |paned, _| {
+                        let Some(session) = session_weak.upgrade() else {
+                            return;
+                        };
+                        // Skip during maximize — hiding a sibling fires
+                        // position notify with a bogus ratio that would
+                        // corrupt the model.
+                        if session.imp().maximized_pane.get().is_some() {
+                            return;
+                        }
+                        let size = paned.width();
+                        if size <= 0 {
+                            return;
+                        }
+                        let ratio = (paned.position() as f64 / size as f64).clamp(0.1, 0.9);
+                        if let Some(leaf_id) =
+                            direct_child_pane_id(paned, &session.imp().wrappers.borrow())
+                        {
+                            session.imp().model.borrow_mut().resize(leaf_id, ratio);
+                        }
+                        session.recompute_header_gradient();
+                    });
+                }
+
                 Some(paned.upcast())
             }
         }
