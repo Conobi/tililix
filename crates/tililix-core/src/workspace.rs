@@ -120,6 +120,20 @@ impl Workspace {
         }
     }
 
+    /// Renames every pane's profile reference from `old` to `new` across all
+    /// sessions in the workspace.
+    ///
+    /// Called when a profile is renamed in the profile manager, so panes that
+    /// override their profile to the old name keep pointing at the same
+    /// profile under its new name. Returns the total number of panes updated.
+    pub fn rename_profile(&mut self, old: &str, new: &str) -> usize {
+        let mut count = 0;
+        for session in self.sessions.values_mut() {
+            count += session.layout.rename_profile(old, new);
+        }
+        count
+    }
+
     /// Returns the multiset of every pane id across all sessions' layouts.
     pub fn pane_ids(&self) -> Vec<PaneId> {
         let mut out = Vec::new();
@@ -600,6 +614,28 @@ mod tests {
         );
         assert!(!OpError::NoOp.to_string().is_empty());
         assert!(!OpError::InvalidSubtree.to_string().is_empty());
+    }
+
+    #[test]
+    fn workspace_rename_profile_updates_all_sessions() {
+        let mut ws = Workspace::new(IdSource::counter());
+        ws.new_window().unwrap();
+        ws.new_window().unwrap();
+
+        let sids: Vec<_> = ws.session_ids();
+        for sid in &sids {
+            let focused = ws.session(*sid).unwrap().layout.focused();
+            ws.set_pane_profile(*sid, focused, Some("old".to_string()));
+        }
+
+        let count = ws.rename_profile("old", "new");
+        assert_eq!(count, sids.len());
+
+        for sid in &sids {
+            let focused = ws.session(*sid).unwrap().layout.focused();
+            let leaf = ws.session(*sid).unwrap().layout.find_leaf(focused).unwrap();
+            assert_eq!(leaf.profile.as_deref(), Some("new"));
+        }
     }
 
     #[test]

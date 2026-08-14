@@ -4,8 +4,11 @@
 //! debounce thread. On file change, pokes the GTK main thread via
 //! `glib::idle_add_once()` to trigger `Application::reload_config()`.
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gio::prelude::*;
@@ -56,6 +59,13 @@ pub fn load_config_file(path: &std::path::Path) -> Option<(Config, Vec<ConfigWar
     }
 }
 
+/// Computes a u64 hash of the given string content.
+fn content_hash(content: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    content.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// Watches the config file for changes and signals the GTK main thread.
 ///
 /// The `notify` watcher fires events on a background thread. A debounce
@@ -64,12 +74,28 @@ pub fn load_config_file(path: &std::path::Path) -> Option<(Config, Vec<ConfigWar
 ///
 /// The actual config reload logic lives in `Application::reload_config()` —
 /// this struct only handles the file-system watching and debounce.
+///
+/// `last_written_hash` records the content hash of the most recent
+/// UI-initiated write (via `mark_self_write()`). When the debounce thread
+/// sees a file-system event, it compares the file's current content hash
+/// against this value: a match means the change is our own write echoing
+/// back through `notify`, so the reload is skipped to avoid a write→watch→
+/// reload loop.
 pub struct ConfigWatcher {
     _watcher: notify::RecommendedWatcher,
     _debounce_thread: std::thread::JoinHandle<()>,
+    last_written_hash: Arc<Mutex<Option<u64>>>,
 }
 
 impl ConfigWatcher {
+    /// Records the hash of a UI-initiated config write.
+    ///
+    /// The next watcher event whose file content matches this hash
+    /// will skip reload, preventing a write→watch→reload loop.
+    pub fn mark_self_write(&self, content: &str) {
+        *self.last_written_hash.lock().expect("hash lock poisoned") = Some(content_hash(content));
+    }
+
     /// Start watching the config file for changes.
     ///
     /// Returns `None` if the parent directory cannot be watched (e.g.,
@@ -110,6 +136,9 @@ impl ConfigWatcher {
 
         log::info!("watching config at {}", resolved.display());
 
+        let last_written_hash: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
+        let last_written_hash_thread = Arc::clone(&last_written_hash);
+
         // Debounce thread: waits for the first event, then drains
         // additional events within 100ms before signaling the main thread.
         let debounce_thread = std::thread::Builder::new()
@@ -118,6 +147,20 @@ impl ConfigWatcher {
                 while rx.recv().is_ok() {
                     std::thread::sleep(Duration::from_millis(100));
                     while rx.try_recv().is_ok() {}
+
+                    // If this change matches a UI-initiated write we
+                    // recorded via `mark_self_write()`, it's our own write
+                    // echoing back through `notify` — skip the reload to
+                    // avoid a write→watch→reload loop.
+                    if let Ok(contents) = std::fs::read_to_string(&resolved) {
+                        let hash = content_hash(&contents);
+                        let mut last = last_written_hash_thread.lock().expect("hash lock poisoned");
+                        if *last == Some(hash) {
+                            *last = None;
+                            continue;
+                        }
+                    }
+
                     glib::idle_add_once(|| {
                         if let Some(app) = gio::Application::default() {
                             if let Ok(app) = app.downcast::<crate::application::Application>() {
@@ -132,6 +175,7 @@ impl ConfigWatcher {
         Some(ConfigWatcher {
             _watcher: watcher,
             _debounce_thread: debounce_thread,
+            last_written_hash,
         })
     }
 }

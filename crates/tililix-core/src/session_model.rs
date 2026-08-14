@@ -344,6 +344,15 @@ impl PanedModel {
         set_profile_in(&mut self.root, pane_id, profile)
     }
 
+    /// Renames every leaf's profile reference from `old` to `new`.
+    ///
+    /// Used when a profile is renamed in the profile manager: every pane in
+    /// this tree that overrides its profile to `old` is updated to point at
+    /// `new` instead. Returns the number of leaves updated.
+    pub fn rename_profile(&mut self, old: &str, new: &str) -> usize {
+        rename_profile_in(&mut self.root, old, new)
+    }
+
     /// Inserts an existing pane ID next to a target, creating a split.
     ///
     /// Unlike `split()` which generates a new UUID, this accepts an
@@ -501,6 +510,25 @@ fn set_profile_in(node: &mut PaneNode, pane_id: PaneId, profile: Option<String>)
                 || set_profile_in(second, pane_id, profile)
         }
         _ => false,
+    }
+}
+
+/// Recursively renames every leaf's profile reference from `old` to `new`.
+///
+/// Returns the number of leaves updated.
+fn rename_profile_in(node: &mut PaneNode, old: &str, new: &str) -> usize {
+    match node {
+        PaneNode::Terminal(leaf) => {
+            if leaf.profile.as_deref() == Some(old) {
+                leaf.profile = Some(new.to_string());
+                1
+            } else {
+                0
+            }
+        }
+        PaneNode::Split { first, second, .. } => {
+            rename_profile_in(first, old, new) + rename_profile_in(second, old, new)
+        }
     }
 }
 
@@ -915,6 +943,47 @@ mod tests {
         let model = PanedModel::with_root(id);
         assert_eq!(model.focused(), id);
         assert_eq!(model.leaves(), vec![id]);
+    }
+
+    #[test]
+    fn rename_profile_updates_matching_leaves() {
+        let mut model = PanedModel::with_root(Uuid::new_v4());
+        let root_id = model.focused();
+        model.set_profile(root_id, Some("old-name".to_string()));
+        let new_pane = model.split(root_id, SplitDirection::Horizontal).unwrap();
+        model.set_profile(new_pane, Some("old-name".to_string()));
+
+        let count = model.rename_profile("old-name", "new-name");
+        assert_eq!(count, 2);
+        assert_eq!(
+            model.find_leaf(root_id).unwrap().profile.as_deref(),
+            Some("new-name")
+        );
+        assert_eq!(
+            model.find_leaf(new_pane).unwrap().profile.as_deref(),
+            Some("new-name")
+        );
+    }
+
+    #[test]
+    fn rename_profile_skips_non_matching() {
+        let mut model = PanedModel::with_root(Uuid::new_v4());
+        let root_id = model.focused();
+        model.set_profile(root_id, Some("other".to_string()));
+        let count = model.rename_profile("old-name", "new-name");
+        assert_eq!(count, 0);
+        assert_eq!(
+            model.find_leaf(root_id).unwrap().profile.as_deref(),
+            Some("other")
+        );
+    }
+
+    #[test]
+    fn rename_profile_skips_none() {
+        let mut model = PanedModel::with_root(Uuid::new_v4());
+        let count = model.rename_profile("old-name", "new-name");
+        assert_eq!(count, 0);
+        assert!(model.find_leaf(model.focused()).unwrap().profile.is_none());
     }
 
     #[test]
@@ -2534,9 +2603,7 @@ mod tests {
         let a = Uuid::new_v4();
         let mut model = PanedModel::with_root(a);
         let c = Uuid::new_v4();
-        model
-            .split_with_id(a, SplitDirection::Vertical, c)
-            .unwrap();
+        model.split_with_id(a, SplitDirection::Vertical, c).unwrap();
         let b = Uuid::new_v4();
         model
             .split_with_id(a, SplitDirection::Horizontal, b)

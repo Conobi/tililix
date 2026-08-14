@@ -953,6 +953,78 @@ impl Config {
         )
     }
 
+    /// Write profiles back into an existing TOML document, preserving formatting.
+    ///
+    /// Parses `existing_toml` with `toml_edit`, sets `default_profile`, and
+    /// completely replaces the `[profiles]` table with one rebuilt from
+    /// `profiles` (sorted by name for deterministic output). All other
+    /// sections — including comments and formatting — are left untouched.
+    ///
+    /// Each profile table gets `color_scheme` plus, when present, `shell`,
+    /// `working_directory`, `icon`, `badge_color` (as `#rrggbb`), and an
+    /// `[profiles.<name>.auto_switch]` sub-table with any of `hostname`,
+    /// `username`, `cwd`.
+    ///
+    /// Returns the serialized document. If `existing_toml` fails to parse,
+    /// starts from an empty document instead of propagating the error, since
+    /// this is meant to always succeed as a "best effort" write-back.
+    pub fn write_profiles_to_toml(
+        existing_toml: &str,
+        default_profile: &str,
+        profiles: &HashMap<String, crate::profile::Profile>,
+    ) -> String {
+        let mut doc = existing_toml
+            .parse::<toml_edit::DocumentMut>()
+            .unwrap_or_default();
+
+        doc["default_profile"] = toml_edit::value(default_profile);
+
+        // Remove the old [profiles] section entirely, then rebuild it.
+        doc.remove("profiles");
+
+        let mut profiles_table = toml_edit::Table::new();
+        let mut names: Vec<&String> = profiles.keys().collect();
+        names.sort();
+
+        for name in names {
+            let profile = &profiles[name];
+            let mut profile_table = toml_edit::Table::new();
+
+            profile_table["color_scheme"] = toml_edit::value(profile.color_scheme.as_str());
+            if let Some(shell) = &profile.shell {
+                profile_table["shell"] = toml_edit::value(shell.as_str());
+            }
+            if let Some(working_directory) = &profile.working_directory {
+                profile_table["working_directory"] = toml_edit::value(working_directory.as_str());
+            }
+            if let Some(icon) = &profile.icon {
+                profile_table["icon"] = toml_edit::value(icon.as_str());
+            }
+            if let Some(badge_color) = &profile.badge_color {
+                profile_table["badge_color"] = toml_edit::value(badge_color.to_hex());
+            }
+            if let Some(auto_switch) = &profile.auto_switch {
+                let mut auto_switch_table = toml_edit::Table::new();
+                if let Some(hostname) = &auto_switch.hostname {
+                    auto_switch_table["hostname"] = toml_edit::value(hostname.as_str());
+                }
+                if let Some(username) = &auto_switch.username {
+                    auto_switch_table["username"] = toml_edit::value(username.as_str());
+                }
+                if let Some(cwd) = &auto_switch.cwd {
+                    auto_switch_table["cwd"] = toml_edit::value(cwd.as_str());
+                }
+                profile_table["auto_switch"] = toml_edit::Item::Table(auto_switch_table);
+            }
+
+            profiles_table[name.as_str()] = toml_edit::Item::Table(profile_table);
+        }
+
+        doc["profiles"] = toml_edit::Item::Table(profiles_table);
+
+        doc.to_string()
+    }
+
     /// Validate keybinding combo strings and canonicalize their key representation.
     ///
     /// Empty-string values (unbinds) are kept as-is. Each key combo must parse
@@ -1703,6 +1775,103 @@ bright_white = "#eff1f5"
         let mut b = a.clone();
         b.font.size = 16.0;
         assert_eq!(a.diff(&b), b.diff(&a));
+    }
+
+    // -----------------------------------------------------------------------
+    // Config::write_profiles_to_toml tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn write_profiles_round_trips() {
+        let mut profiles = HashMap::new();
+        profiles.insert(
+            "server".to_string(),
+            crate::profile::Profile {
+                color_scheme: "solarized-dark".to_string(),
+                shell: Some("/bin/bash".to_string()),
+                working_directory: Some("/var/log".to_string()),
+                icon: Some("server-symbolic".to_string()),
+                badge_color: Some(HexColor {
+                    r: 0xf3,
+                    g: 0x8b,
+                    b: 0xa8,
+                }),
+                auto_switch: Some(crate::profile::AutoSwitchRules {
+                    hostname: Some("prod-.*".to_string()),
+                    username: None,
+                    cwd: Some("/var/log.*".to_string()),
+                }),
+            },
+        );
+        let existing_toml = r#"
+# My config
+[font]
+size = 14
+"#;
+        let result = Config::write_profiles_to_toml(existing_toml, "server", &profiles);
+        let (reparsed, warnings) = Config::from_toml(&result);
+        assert!(warnings.is_empty(), "warnings: {warnings:?}");
+        assert_eq!(reparsed.profiles.len(), 1);
+        let p = &reparsed.profiles["server"];
+        assert_eq!(p.color_scheme, "solarized-dark");
+        assert_eq!(p.shell.as_deref(), Some("/bin/bash"));
+        assert_eq!(p.working_directory.as_deref(), Some("/var/log"));
+        assert_eq!(p.icon.as_deref(), Some("server-symbolic"));
+        assert!(p.badge_color.is_some());
+        let auto = p.auto_switch.as_ref().unwrap();
+        assert_eq!(auto.hostname.as_deref(), Some("prod-.*"));
+        assert!(auto.username.is_none());
+        assert_eq!(auto.cwd.as_deref(), Some("/var/log.*"));
+    }
+
+    #[test]
+    fn write_profiles_preserves_comments() {
+        let existing_toml = r#"# Global settings
+[font]
+size = 14
+
+# Shell settings
+[shell]
+command = "/bin/zsh"
+"#;
+        let profiles = HashMap::new();
+        let result = Config::write_profiles_to_toml(existing_toml, "default", &profiles);
+        assert!(result.contains("# Global settings"));
+        assert!(result.contains("# Shell settings"));
+        assert!(result.contains("size = 14"));
+    }
+
+    #[test]
+    fn write_profiles_sets_default_profile() {
+        let profiles = HashMap::new();
+        let result = Config::write_profiles_to_toml("", "myprofile", &profiles);
+        assert!(result.contains("default_profile"));
+        let (reparsed, _) = Config::from_toml(&result);
+        assert_eq!(reparsed.default_profile, "myprofile");
+    }
+
+    #[test]
+    fn write_profiles_removes_absent_profiles() {
+        let existing = r#"
+[profiles.old]
+color_scheme = "dracula"
+
+[profiles.keep]
+color_scheme = "nord"
+"#;
+        let mut profiles = HashMap::new();
+        profiles.insert(
+            "keep".to_string(),
+            crate::profile::Profile {
+                color_scheme: "nord".to_string(),
+                ..crate::profile::Profile::default()
+            },
+        );
+        let result = Config::write_profiles_to_toml(existing, "default", &profiles);
+        let (reparsed, _) = Config::from_toml(&result);
+        assert_eq!(reparsed.profiles.len(), 1);
+        assert!(reparsed.profiles.contains_key("keep"));
+        assert!(!reparsed.profiles.contains_key("old"));
     }
 }
 

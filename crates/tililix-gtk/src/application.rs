@@ -65,8 +65,14 @@ fn oklab_to_srgb(l: f64, a: f64, ob: f64) -> (f64, f64, f64) {
 
 /// Generates OKLab-interpolated stops between two colors.
 fn interpolate_stops(
-    r1: f64, g1: f64, b1: f64, pos1: f64,
-    r2: f64, g2: f64, b2: f64, pos2: f64,
+    r1: f64,
+    g1: f64,
+    b1: f64,
+    pos1: f64,
+    r2: f64,
+    g2: f64,
+    b2: f64,
+    pos2: f64,
     count: usize,
 ) -> Vec<GradientStop> {
     let (l1, a1, b1_ok) = srgb_to_oklab(r1, g1, b1);
@@ -79,7 +85,9 @@ fn interpolate_stops(
             let ob = b1_ok + (b2_ok - b1_ok) * t;
             let (r, g, b) = oklab_to_srgb(l, a, ob);
             GradientStop {
-                r, g, b,
+                r,
+                g,
+                b,
                 position: pos1 + (pos2 - pos1) * t,
             }
         })
@@ -207,8 +215,14 @@ pub(crate) fn build_gradient_css(
                     && (a.b * 255.0) as u8 == (b.b * 255.0) as u8;
                 if !same {
                     all_stops.extend(interpolate_stops(
-                        a.r, a.g, a.b, a.position,
-                        b.r, b.g, b.b, b.position,
+                        a.r,
+                        a.g,
+                        a.b,
+                        a.position,
+                        b.r,
+                        b.g,
+                        b.b,
+                        b.position,
                         INTERP_STEPS,
                     ));
                 }
@@ -296,6 +310,10 @@ mod imp {
         /// into the model, so the `page-attached` handler ignores the reconcile's
         /// own page moves.
         pub(super) syncing_native_transfer: Cell<bool>,
+        /// Pending debounced config write-back timer, if a write is scheduled.
+        /// Cancelled and replaced on every call to `schedule_config_write()` so
+        /// rapid consecutive profile edits coalesce into a single disk write.
+        pub(super) write_timer: Cell<Option<glib::SourceId>>,
     }
 
     #[glib::object_subclass]
@@ -542,6 +560,7 @@ mod imp {
     impl AdwApplicationImpl for Application {}
 }
 
+use glib::prelude::*;
 use glib::subclass::types::ObjectSubclassIsExt;
 use glib::Object;
 
@@ -704,6 +723,106 @@ impl Application {
         log::info!("config changed: {changes:?}");
         *imp.config.borrow_mut() = new_config.clone();
         self.apply_config_changes(&new_config, changes);
+    }
+
+    /// Updates the in-memory profiles, applies the change to all live
+    /// terminals, and schedules a debounced write-back to disk.
+    ///
+    /// Called by the profile editor UI when the user adds, edits, removes,
+    /// or reorders a profile, or changes the default profile. The disk
+    /// write itself is debounced via `schedule_config_write()` so rapid
+    /// consecutive edits (e.g. dragging a color picker) don't each trigger
+    /// a separate file write.
+    pub(crate) fn update_profiles(
+        &self,
+        default_profile: String,
+        profiles: std::collections::HashMap<String, tililix_core::Profile>,
+    ) {
+        let config = {
+            let mut config = self.imp().config.borrow_mut();
+            config.default_profile = default_profile;
+            config.profiles = profiles;
+            config.clone()
+        };
+
+        self.apply_config_changes(
+            &config,
+            tililix_core::ConfigChange::PROFILES | tililix_core::ConfigChange::COLOR_SCHEMES,
+        );
+
+        self.schedule_config_write();
+    }
+
+    /// Schedules a debounced write of the current profiles to the config file.
+    ///
+    /// Cancels any pending write timer and starts a fresh 500ms one-shot
+    /// timer that calls `persist_profiles()`. Coalesces rapid consecutive
+    /// profile edits into a single disk write instead of one per edit.
+    pub(crate) fn schedule_config_write(&self) {
+        let imp = self.imp();
+
+        if let Some(source_id) = imp.write_timer.take() {
+            source_id.remove();
+        }
+
+        let app_weak = self.downgrade();
+        let source_id =
+            glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
+                if let Some(app) = app_weak.upgrade() {
+                    app.persist_profiles();
+                }
+            });
+        imp.write_timer.set(Some(source_id));
+    }
+
+    /// Serializes the current profiles into the config TOML and writes it to disk.
+    ///
+    /// Reads the existing config file to preserve comments and formatting
+    /// (starting from an empty document if the file is missing), rebuilds
+    /// the `[profiles]` section via `Config::write_profiles_to_toml`, then
+    /// marks the resulting content on the config watcher — via
+    /// `mark_self_write()` — *before* writing, so the file-system event this
+    /// write triggers is recognized as our own and doesn't cause a reload.
+    /// This is best-effort: failures are logged, never propagated.
+    fn persist_profiles(&self) {
+        let path = crate::config_watcher::config_path();
+        let existing = match std::fs::read_to_string(&path) {
+            Ok(contents) => contents,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => {
+                log::warn!(
+                    "failed to read config file {}: {e}; aborting write-back to avoid data loss",
+                    path.display()
+                );
+                return;
+            }
+        };
+
+        let config = self.config();
+        let new_content = tililix_core::Config::write_profiles_to_toml(
+            &existing,
+            &config.default_profile,
+            &config.profiles,
+        );
+
+        if let Some(watcher) = self.imp().config_watcher.borrow().as_ref() {
+            watcher.mark_self_write(&new_content);
+        }
+
+        if let Some(parent) = path.parent() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                log::warn!(
+                    "failed to create config directory {}: {e}",
+                    parent.display()
+                );
+                return;
+            }
+        }
+
+        match std::fs::write(&path, &new_content) {
+            Ok(()) => log::info!("wrote profiles to {}", path.display()),
+            Err(e) => log::warn!("failed to write config file {}: {e}", path.display()),
+        }
     }
 
     /// Dispatches config changes to the appropriate subsystems.
@@ -888,11 +1007,7 @@ impl Application {
     /// pane's background luminance, and reloads the global chrome CSS
     /// (foreground colors, scheme classes). The per-window gradient is
     /// handled separately by `Window::update_gradient`.
-    pub(crate) fn update_chrome_css(
-        &self,
-        focus_bg: &tililix_core::HexColor,
-        opacity: f64,
-    ) {
+    pub(crate) fn update_chrome_css(&self, focus_bg: &tililix_core::HexColor, opacity: f64) {
         if let Some(ref css) = *self.imp().css_provider.borrow() {
             let (fr, fg, fb) = focus_bg.to_f64();
             let dark = crate::renderer::is_dark_background(fr, fg, fb);
