@@ -28,6 +28,8 @@ pub struct ChangeSummary {
     pub restrip: Vec<WindowId>,
     /// Sessions whose `custom_title` override changed.
     pub retitle: Vec<SessionId>,
+    /// Sessions whose context (wayfinding badge/border) changed.
+    pub recontext: Vec<SessionId>,
     /// The new pane id minted by a split.
     pub new_pane: Option<PaneId>,
 }
@@ -556,11 +558,29 @@ impl Workspace {
         })
     }
 
+    /// Assigns or clears a context on a session. Multiple sessions may
+    /// share the same color (category semantics).
+    pub fn set_session_context(
+        &mut self,
+        session_id: SessionId,
+        context: Option<crate::context::SessionContext>,
+    ) -> Result<ChangeSummary, OpError> {
+        let session = self
+            .sessions
+            .get_mut(&session_id)
+            .ok_or(OpError::UnknownSession(session_id))?;
+        session.context = context;
+        Ok(ChangeSummary {
+            recontext: vec![session_id],
+            ..Default::default()
+        })
+    }
+
     /// Structural equality: window order, and for each window its `sessions`
     /// order + `active`; and for each session its layout (`structurally_eq`,
-    /// focus included) + metadata. Allocator state is excluded. This is the "did
-    /// not change" comparator the property harness uses for the no-mutation
-    /// guarantee.
+    /// focus included), metadata, and context. Allocator state is excluded.
+    /// This is the "did not change" comparator the property harness uses for
+    /// the no-mutation guarantee.
     pub fn structurally_eq(&self, other: &Workspace) -> bool {
         if self.windows.len() != other.windows.len() {
             return false;
@@ -576,7 +596,10 @@ impl Workspace {
         for (id, sa) in &self.sessions {
             match other.sessions.get(id) {
                 Some(sb) => {
-                    if !sa.layout.structurally_eq(&sb.layout) || sa.meta != sb.meta {
+                    if !sa.layout.structurally_eq(&sb.layout)
+                        || sa.meta != sb.meta
+                        || sa.context != sb.context
+                    {
                         return false;
                     }
                 }
@@ -1235,6 +1258,63 @@ mod tests {
         assert!(ws.structurally_eq(&back), "serde must preserve structure");
     }
 
+    use crate::context::{ContextColorSpec, SessionContext};
+
+    #[test]
+    fn set_session_context_assigns_and_clears() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let sid = ws.windows()[0].active;
+
+        let ctx = SessionContext {
+            color: ContextColorSpec::Harmonized {
+                hue: 25.0,
+                chroma: 48.0,
+            },
+        };
+        let result = ws.set_session_context(sid, Some(ctx.clone()));
+        assert!(result.is_ok());
+        assert_eq!(ws.session(sid).unwrap().context, Some(ctx));
+
+        let result = ws.set_session_context(sid, None);
+        assert!(result.is_ok());
+        assert!(ws.session(sid).unwrap().context.is_none());
+    }
+
+    #[test]
+    fn set_session_context_unknown_session_errors() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let fake_sid = SessionId(uuid::Uuid::new_v4());
+        let ctx = SessionContext {
+            color: ContextColorSpec::Harmonized {
+                hue: 25.0,
+                chroma: 48.0,
+            },
+        };
+        let result = ws.set_session_context(fake_sid, Some(ctx));
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn multiple_sessions_can_share_context_color() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let wid = ws.windows()[0].id;
+        let sid1 = ws.windows()[0].active;
+        let cs = ws.new_session_in_window(wid, 1).unwrap();
+        let sid2 = cs.created_sessions[0];
+
+        let ctx = SessionContext {
+            color: ContextColorSpec::Harmonized {
+                hue: 25.0,
+                chroma: 48.0,
+            },
+        };
+        ws.set_session_context(sid1, Some(ctx.clone())).unwrap();
+        ws.set_session_context(sid2, Some(ctx.clone())).unwrap();
+
+        assert_eq!(ws.session(sid1).unwrap().context, Some(ctx.clone()));
+        assert_eq!(ws.session(sid2).unwrap().context, Some(ctx));
+    }
+
     // `DragQuadrant` and `SplitDirection` are already imported by the split-op
     // test block; `IdSource` by the lifecycle test block. Only `proptest` is new.
     use proptest::prelude::*;
@@ -1254,6 +1334,7 @@ mod tests {
         CloseSession(usize),
         CloseWindow(usize),
         SetTitle(usize),
+        SetContext(usize),
     }
 
     fn arb_quadrant() -> impl Strategy<Value = DragQuadrant> {
@@ -1288,6 +1369,7 @@ mod tests {
             1 => (0usize..6).prop_map(GenOp::CloseSession),
             1 => (0usize..6).prop_map(GenOp::CloseWindow),
             1 => (0usize..6).prop_map(GenOp::SetTitle),
+            1 => (0usize..6).prop_map(GenOp::SetContext),
         ]
     }
 
@@ -1398,6 +1480,16 @@ mod tests {
             GenOp::SetTitle(s) => {
                 let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
                 ws.set_custom_title(sid, Some("t".to_string()))
+            }
+            GenOp::SetContext(s) => {
+                let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
+                let ctx = crate::context::SessionContext {
+                    color: crate::context::ContextColorSpec::Harmonized {
+                        hue: 25.0,
+                        chroma: 48.0,
+                    },
+                };
+                ws.set_session_context(sid, Some(ctx))
             }
         }
     }
@@ -1572,6 +1664,11 @@ mod tests {
         for sid in &s.retitle {
             if let (Some(dst), Some(src)) = (mirror.sessions.get_mut(sid), post.sessions.get(sid)) {
                 dst.meta.custom_title = src.meta.custom_title.clone();
+            }
+        }
+        for sid in &s.recontext {
+            if let (Some(dst), Some(src)) = (mirror.sessions.get_mut(sid), post.sessions.get(sid)) {
+                dst.context = src.context.clone();
             }
         }
     }

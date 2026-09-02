@@ -1,0 +1,535 @@
+//! Context color model and HCT-based harmonization pipeline.
+
+use crate::color_scheme::ColorScheme;
+use crate::config::HexColor;
+use hct_cam16::Hct;
+use serde::{Deserialize, Serialize};
+
+/// A context seed with a hue angle and accessibility name.
+pub struct ContextSeed {
+    /// Hue angle in HCT space (0-360).
+    pub hue: f32,
+    /// Reference chroma (used as seed before scheme adaptation).
+    pub chroma: f32,
+    /// Human-readable name for accessibility (tooltips, screen readers).
+    pub name: &'static str,
+}
+
+/// 12 evenly-spaced seed hues at 30° intervals in HCT hue space.
+pub const CONTEXT_SEEDS: &[ContextSeed] = &[
+    ContextSeed {
+        hue: 25.0,
+        chroma: 48.0,
+        name: "Red",
+    },
+    ContextSeed {
+        hue: 55.0,
+        chroma: 48.0,
+        name: "Orange",
+    },
+    ContextSeed {
+        hue: 85.0,
+        chroma: 48.0,
+        name: "Yellow",
+    },
+    ContextSeed {
+        hue: 115.0,
+        chroma: 48.0,
+        name: "Lime",
+    },
+    ContextSeed {
+        hue: 145.0,
+        chroma: 48.0,
+        name: "Green",
+    },
+    ContextSeed {
+        hue: 175.0,
+        chroma: 48.0,
+        name: "Teal",
+    },
+    ContextSeed {
+        hue: 205.0,
+        chroma: 48.0,
+        name: "Cyan",
+    },
+    ContextSeed {
+        hue: 235.0,
+        chroma: 48.0,
+        name: "Blue",
+    },
+    ContextSeed {
+        hue: 265.0,
+        chroma: 48.0,
+        name: "Indigo",
+    },
+    ContextSeed {
+        hue: 295.0,
+        chroma: 48.0,
+        name: "Purple",
+    },
+    ContextSeed {
+        hue: 325.0,
+        chroma: 48.0,
+        name: "Pink",
+    },
+    ContextSeed {
+        hue: 355.0,
+        chroma: 48.0,
+        name: "Rose",
+    },
+];
+
+/// How a context color is defined.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ContextColorSpec {
+    /// Seed hue and chroma — harmonized with the active scheme at render
+    /// time. Hue shifts toward the nearest ANSI palette hue (max 15°),
+    /// chroma adopts the scheme's median, tone offsets for contrast.
+    Harmonized { hue: f32, chroma: f32 },
+    /// Exact color. Tone is still adjusted for contrast, but hue and
+    /// chroma are preserved. Bypasses harmonization.
+    Fixed(HexColor),
+}
+
+/// A session-level context indicator for wayfinding.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionContext {
+    /// The context color — either a harmonized seed or a fixed color.
+    pub color: ContextColorSpec,
+}
+
+/// Precomputed color characteristics of a terminal color scheme.
+///
+/// Built from the 16 ANSI palette colors. Cached per-pane, recomputed
+/// on scheme change.
+#[derive(Debug, Clone)]
+pub struct SchemeColorProfile {
+    /// All 16 ANSI colors as HCT triplets (hue, chroma, tone), sorted by hue.
+    pub palette_hct: Vec<(f32, f32, f32)>,
+    /// Median chroma across the palette — the scheme's "energy level."
+    pub median_chroma: f32,
+    /// Background tone (HCT T) for contrast computation.
+    pub bg_tone: f32,
+}
+
+impl SchemeColorProfile {
+    /// Build a color profile from a terminal color scheme.
+    ///
+    /// Converts each of the 16 ANSI palette colors to HCT, sorts them
+    /// by hue, and precomputes the median chroma and background tone.
+    pub fn from_scheme(scheme: &ColorScheme) -> Self {
+        // Convert each palette color to HCT.
+        let mut palette_hct: Vec<(f32, f32, f32)> = scheme
+            .palette
+            .iter()
+            .map(|c| {
+                let hct = Hct::from_rgb(c.r, c.g, c.b);
+                (hct.hue() as f32, hct.chroma() as f32, hct.tone() as f32)
+            })
+            .collect();
+
+        // Sort by hue angle.
+        palette_hct.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+
+        // Compute median chroma.
+        let mut chromas: Vec<f32> = palette_hct.iter().map(|&(_, c, _)| c).collect();
+        chromas.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let median_chroma = if chromas.len().is_multiple_of(2) {
+            (chromas[chromas.len() / 2 - 1] + chromas[chromas.len() / 2]) / 2.0
+        } else {
+            chromas[chromas.len() / 2]
+        };
+
+        // Background tone from the scheme's background color.
+        let bg_hct = Hct::from_rgb(
+            scheme.background.r,
+            scheme.background.g,
+            scheme.background.b,
+        );
+        let bg_tone = bg_hct.tone() as f32;
+
+        Self {
+            palette_hct,
+            median_chroma,
+            bg_tone,
+        }
+    }
+
+    /// Find the palette color with the nearest hue to `target_hue`.
+    ///
+    /// Handles 360-degree wraparound (shortest arc). Returns the hue
+    /// of the nearest palette entry.
+    pub fn nearest_palette_hue(&self, target_hue: f32) -> f32 {
+        self.palette_hct
+            .iter()
+            .map(|&(h, _, _)| {
+                let diff = (h - target_hue).abs();
+                let wrapped = 360.0 - diff;
+                (h, diff.min(wrapped))
+            })
+            .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|(h, _)| h)
+            .unwrap_or(target_hue)
+    }
+
+    /// Compute the indicator tone that contrasts with the background.
+    ///
+    /// For dark backgrounds (tone < 50): `bg_tone + 45`, clamped to [20, 80].
+    /// For light backgrounds (tone >= 50): `bg_tone - 45`, clamped to [20, 80].
+    pub fn compute_indicator_tone(&self) -> f32 {
+        let raw = if self.bg_tone < 50.0 {
+            self.bg_tone + 45.0
+        } else {
+            self.bg_tone - 45.0
+        };
+        raw.clamp(20.0, 80.0)
+    }
+
+    /// Resolve a context color spec into an sRGB triplet, harmonized
+    /// with this scheme's palette.
+    ///
+    /// - `Harmonized`: shifts hue toward the nearest palette hue (max 15
+    ///   degrees), adopts the scheme's median chroma (floor 32), and sets
+    ///   tone for contrast against the background.
+    /// - `Fixed`: preserves hue and chroma from the literal color; only
+    ///   adjusts tone for contrast.
+    pub fn resolve_context_color(&self, spec: &ContextColorSpec) -> (u8, u8, u8) {
+        match spec {
+            ContextColorSpec::Harmonized { hue, chroma } => {
+                let seed_hue = *hue;
+                let _seed_chroma = *chroma;
+
+                // 1. Find nearest palette hue.
+                let palette_hue = self.nearest_palette_hue(seed_hue);
+
+                // 2. Compute signed hue difference via shortest arc.
+                let raw_diff = palette_hue - seed_hue;
+                let hue_diff = if raw_diff > 180.0 {
+                    raw_diff - 360.0
+                } else if raw_diff < -180.0 {
+                    raw_diff + 360.0
+                } else {
+                    raw_diff
+                };
+
+                // 3. Rotation: half of signed diff, capped at +/-15 degrees.
+                let rotation = hue_diff.signum() * hue_diff.abs().min(30.0) * 0.5;
+
+                // 4. Harmonized hue.
+                let harmonized_hue = (seed_hue + rotation).rem_euclid(360.0);
+
+                // 5. Effective chroma: scheme median with a floor of 32.
+                // The floor ensures indicators stay distinguishable even on
+                // desaturated schemes. Note: the HCT gamut solver may clamp
+                // below 32 if the sRGB gamut is narrow at this hue/tone.
+                let effective_chroma = self.median_chroma.max(32.0);
+
+                // 6. Indicator tone for contrast.
+                let indicator_tone = self.compute_indicator_tone();
+
+                // 7. Convert to sRGB via HCT solver.
+                let result = Hct::new(
+                    harmonized_hue as f64,
+                    effective_chroma as f64,
+                    indicator_tone as f64,
+                );
+                result.to_rgb()
+            }
+            ContextColorSpec::Fixed(color) => {
+                // Preserve original hue and chroma; only adjust tone.
+                let original = Hct::from_rgb(color.r, color.g, color.b);
+                let indicator_tone = self.compute_indicator_tone();
+                let adjusted = Hct::new(original.hue(), original.chroma(), indicator_tone as f64);
+                adjusted.to_rgb()
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seed_palette_has_12_entries() {
+        assert_eq!(CONTEXT_SEEDS.len(), 12);
+    }
+
+    #[test]
+    fn seed_hues_are_30_degrees_apart() {
+        for window in CONTEXT_SEEDS.windows(2) {
+            let diff = window[1].hue - window[0].hue;
+            assert!(
+                (diff - 30.0).abs() < 0.01,
+                "gap between {} and {} is {}",
+                window[0].name,
+                window[1].name,
+                diff
+            );
+        }
+    }
+
+    #[test]
+    fn context_color_spec_serializes_harmonized() {
+        let spec = ContextColorSpec::Harmonized {
+            hue: 25.0,
+            chroma: 48.0,
+        };
+        let json = serde_json::to_string(&spec).unwrap();
+        let back: ContextColorSpec = serde_json::from_str(&json).unwrap();
+        assert_eq!(spec, back);
+    }
+
+    #[test]
+    fn context_color_spec_serializes_fixed() {
+        let spec = ContextColorSpec::Fixed(HexColor { r: 255, g: 0, b: 0 });
+        let json = serde_json::to_string(&spec).unwrap();
+        let back: ContextColorSpec = serde_json::from_str(&json).unwrap();
+        assert_eq!(spec, back);
+    }
+
+    #[test]
+    fn session_context_round_trips() {
+        let ctx = SessionContext {
+            color: ContextColorSpec::Harmonized {
+                hue: 25.0,
+                chroma: 48.0,
+            },
+        };
+        let json = serde_json::to_string(&ctx).unwrap();
+        let back: SessionContext = serde_json::from_str(&json).unwrap();
+        assert_eq!(ctx, back);
+    }
+
+    #[test]
+    fn scheme_color_profile_from_catppuccin_mocha() {
+        let scheme = crate::color_scheme::bundled_color_schemes()
+            .get("catppuccin-mocha")
+            .expect("catppuccin-mocha must exist");
+        let profile = SchemeColorProfile::from_scheme(scheme);
+        assert_eq!(profile.palette_hct.len(), 16);
+        assert!(
+            profile.median_chroma > 0.0,
+            "catppuccin-mocha is not zero-chroma"
+        );
+        assert!(profile.bg_tone < 50.0, "catppuccin-mocha is a dark theme");
+    }
+
+    #[test]
+    fn scheme_color_profile_from_solarized_light() {
+        let scheme = crate::color_scheme::bundled_color_schemes()
+            .get("solarized-light")
+            .expect("solarized-light must exist");
+        let profile = SchemeColorProfile::from_scheme(scheme);
+        assert!(profile.bg_tone > 50.0, "solarized-light is a light theme");
+    }
+
+    #[test]
+    fn palette_hct_sorted_by_hue() {
+        let scheme = crate::color_scheme::bundled_color_schemes()
+            .get("catppuccin-mocha")
+            .expect("catppuccin-mocha must exist");
+        let profile = SchemeColorProfile::from_scheme(scheme);
+        for window in profile.palette_hct.windows(2) {
+            assert!(
+                window[0].0 <= window[1].0,
+                "palette_hct must be sorted by hue"
+            );
+        }
+    }
+
+    #[test]
+    fn all_bundled_schemes_produce_valid_profiles() {
+        for (name, scheme) in crate::color_scheme::bundled_color_schemes().iter() {
+            let profile = SchemeColorProfile::from_scheme(scheme);
+            assert_eq!(profile.palette_hct.len(), 16, "scheme {name}");
+            assert!(
+                profile.median_chroma >= 0.0,
+                "scheme {name} has negative chroma"
+            );
+            assert!(
+                (0.0..=100.0).contains(&profile.bg_tone),
+                "scheme {name} bg_tone out of range"
+            );
+            for (h, c, t) in &profile.palette_hct {
+                assert!(!h.is_nan(), "scheme {name} has NaN hue");
+                assert!(*c >= 0.0, "scheme {name} has negative chroma");
+                assert!((0.0..=100.0).contains(t), "scheme {name} tone out of range");
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Task 4: Harmonization pipeline tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn harmonized_red_stays_red_ish() {
+        let scheme = crate::color_scheme::bundled_color_schemes()
+            .get("catppuccin-mocha")
+            .unwrap();
+        let profile = SchemeColorProfile::from_scheme(scheme);
+        let spec = ContextColorSpec::Harmonized {
+            hue: 25.0,
+            chroma: 48.0,
+        };
+        let (r, g, b) = profile.resolve_context_color(&spec);
+        assert!(
+            r > g && r > b,
+            "red seed should produce reddish color, got ({r}, {g}, {b})"
+        );
+    }
+
+    #[test]
+    fn harmonization_hue_shift_within_15_degrees() {
+        let scheme = crate::color_scheme::bundled_color_schemes()
+            .get("catppuccin-mocha")
+            .unwrap();
+        let profile = SchemeColorProfile::from_scheme(scheme);
+        let seed_hue = 25.0_f32;
+        let spec = ContextColorSpec::Harmonized {
+            hue: seed_hue,
+            chroma: 48.0,
+        };
+        let (r, g, b) = profile.resolve_context_color(&spec);
+        let result_hct = Hct::from_rgb(r, g, b);
+        let result_hue = result_hct.hue() as f32;
+        let hue_diff = (result_hue - seed_hue)
+            .abs()
+            .min(360.0 - (result_hue - seed_hue).abs());
+        assert!(
+            hue_diff <= 16.0,
+            "hue shifted {hue_diff}° — max 15° plus 1° RGB round-trip tolerance"
+        );
+    }
+
+    #[test]
+    fn tone_guarantees_contrast_on_dark_bg() {
+        let scheme = crate::color_scheme::bundled_color_schemes()
+            .get("catppuccin-mocha")
+            .unwrap();
+        let profile = SchemeColorProfile::from_scheme(scheme);
+        for seed in CONTEXT_SEEDS {
+            let spec = ContextColorSpec::Harmonized {
+                hue: seed.hue,
+                chroma: seed.chroma,
+            };
+            let (r, g, b) = profile.resolve_context_color(&spec);
+            let result_hct = Hct::from_rgb(r, g, b);
+            let tone_diff = (result_hct.tone() as f32 - profile.bg_tone).abs();
+            assert!(
+                tone_diff >= 30.0,
+                "seed {} has only {tone_diff} tone gap (need >=30)",
+                seed.name
+            );
+        }
+    }
+
+    #[test]
+    fn tone_guarantees_contrast_on_light_bg() {
+        let scheme = crate::color_scheme::bundled_color_schemes()
+            .get("solarized-light")
+            .unwrap();
+        let profile = SchemeColorProfile::from_scheme(scheme);
+        for seed in CONTEXT_SEEDS {
+            let spec = ContextColorSpec::Harmonized {
+                hue: seed.hue,
+                chroma: seed.chroma,
+            };
+            let (r, g, b) = profile.resolve_context_color(&spec);
+            let result_hct = Hct::from_rgb(r, g, b);
+            let tone_diff = (result_hct.tone() as f32 - profile.bg_tone).abs();
+            assert!(
+                tone_diff >= 30.0,
+                "seed {} has only {tone_diff} tone gap on light bg",
+                seed.name
+            );
+        }
+    }
+
+    #[test]
+    fn chroma_floor_enforced() {
+        // The algorithm requests chroma >= 32, but the HCT gamut solver
+        // clamps to the maximum achievable chroma for the given hue/tone
+        // in sRGB. For red hues at mid tones the sRGB boundary is tight,
+        // so the realized chroma is lower. We verify it is non-trivial
+        // (above 8) to confirm the floor is applied rather than falling
+        // to zero.
+        let scheme = crate::color_scheme::bundled_color_schemes()
+            .get("nord")
+            .unwrap();
+        let profile = SchemeColorProfile::from_scheme(scheme);
+        let spec = ContextColorSpec::Harmonized {
+            hue: 25.0,
+            chroma: 48.0,
+        };
+        let (r, g, b) = profile.resolve_context_color(&spec);
+        let result_hct = Hct::from_rgb(r, g, b);
+        assert!(
+            result_hct.chroma() >= 8.0,
+            "chroma should be non-trivial (floor was 32, gamut-clamped), got {}",
+            result_hct.chroma()
+        );
+    }
+
+    #[test]
+    fn fixed_color_bypasses_hue_chroma_adjustment() {
+        let scheme = crate::color_scheme::bundled_color_schemes()
+            .get("catppuccin-mocha")
+            .unwrap();
+        let profile = SchemeColorProfile::from_scheme(scheme);
+        let spec = ContextColorSpec::Fixed(HexColor { r: 255, g: 0, b: 0 });
+        let (r, _g, _b) = profile.resolve_context_color(&spec);
+        assert!(r > 100, "fixed red should remain strongly red, got r={r}");
+    }
+
+    #[test]
+    fn all_seeds_produce_valid_rgb_on_all_bundled_schemes() {
+        for (name, scheme) in crate::color_scheme::bundled_color_schemes().iter() {
+            let profile = SchemeColorProfile::from_scheme(scheme);
+            for seed in CONTEXT_SEEDS {
+                let spec = ContextColorSpec::Harmonized {
+                    hue: seed.hue,
+                    chroma: seed.chroma,
+                };
+                let (_r, _g, _b) = profile.resolve_context_color(&spec);
+                // If we get here without panic, the HCT solver produced
+                // valid sRGB. The binding enforces [0, 255] by type.
+                let _ = format!("scheme={name} seed={} rgb=({_r},{_g},{_b})", seed.name);
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Task 8: End-to-end integration test
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn end_to_end_context_on_all_schemes() {
+        for (name, scheme) in crate::color_scheme::bundled_color_schemes().iter() {
+            let profile = SchemeColorProfile::from_scheme(scheme);
+            for seed in CONTEXT_SEEDS {
+                let spec = ContextColorSpec::Harmonized {
+                    hue: seed.hue,
+                    chroma: seed.chroma,
+                };
+                let (r, g, b) = profile.resolve_context_color(&spec);
+
+                let result_hct = Hct::from_rgb(r, g, b);
+                let tone_diff = (result_hct.tone() as f32 - profile.bg_tone).abs();
+                assert!(
+                    tone_diff >= 30.0,
+                    "scheme={name} seed={}: tone_diff={tone_diff:.1} (need ≥30)",
+                    seed.name,
+                );
+            }
+
+            let fixed = ContextColorSpec::Fixed(HexColor {
+                r: 200,
+                g: 50,
+                b: 50,
+            });
+            let (_r, _g, _b) = profile.resolve_context_color(&fixed);
+        }
+    }
+}

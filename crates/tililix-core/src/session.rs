@@ -1,5 +1,6 @@
 //! A session: one pane-tree layout plus its typed, extensible metadata.
 
+use crate::context::SessionContext;
 use crate::ids::SessionId;
 use crate::session_model::PanedModel;
 use serde::{Deserialize, Serialize};
@@ -39,6 +40,9 @@ pub struct Session {
     pub layout: PanedModel,
     /// Typed per-session attributes.
     pub meta: SessionMetadata,
+    /// Optional context for wayfinding. None = no badge, no border.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<SessionContext>,
 }
 
 impl Session {
@@ -48,6 +52,7 @@ impl Session {
             id,
             layout,
             meta: SessionMetadata::default(),
+            context: None,
         }
     }
 }
@@ -95,5 +100,29 @@ mod tests {
         assert_eq!(s.id, sid);
         assert_eq!(s.meta.custom_title, None);
         assert_eq!(s.layout.pane_count(), 1);
+    }
+
+    #[test]
+    fn session_defaults_to_no_context() {
+        let layout = PanedModel::with_root(uuid::Uuid::from_u128(10));
+        let session = Session::new(SessionId(uuid::Uuid::from_u128(11)), layout);
+        assert!(session.context.is_none());
+    }
+
+    #[test]
+    fn session_context_serializes() {
+        use crate::context::ContextColorSpec;
+
+        let layout = PanedModel::with_root(uuid::Uuid::from_u128(20));
+        let mut session = Session::new(SessionId(uuid::Uuid::from_u128(21)), layout);
+        session.context = Some(SessionContext {
+            color: ContextColorSpec::Harmonized {
+                hue: 25.0,
+                chroma: 48.0,
+            },
+        });
+        let json = serde_json::to_string(&session).unwrap();
+        let back: Session = serde_json::from_str(&json).unwrap();
+        assert_eq!(session.context, back.context);
     }
 }

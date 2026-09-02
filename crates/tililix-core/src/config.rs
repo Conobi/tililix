@@ -2,6 +2,7 @@
 //!
 //! Pure parsing, validation, and diffing — no I/O, no GTK.
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
 
@@ -9,7 +10,7 @@ use std::fmt;
 pub const DEFAULT_MAX_SCROLLBACK: usize = 10_000;
 
 /// Parsed RGB color from a hex string like `"#cdd6f4"`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HexColor {
     /// Red channel (0-255).
     pub r: u8,
@@ -299,6 +300,22 @@ impl Default for ShellConfig {
     }
 }
 
+/// Appearance settings controlling visual chrome.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppearanceConfig {
+    /// Show 1px context-colored inner border on panes with a context.
+    pub context_border: bool,
+}
+
+impl Default for AppearanceConfig {
+    /// Returns the default appearance configuration.
+    fn default() -> Self {
+        Self {
+            context_border: true,
+        }
+    }
+}
+
 /// Complete application configuration.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
@@ -318,6 +335,8 @@ pub struct Config {
     pub profiles: HashMap<String, crate::profile::Profile>,
     /// User-defined color schemes (override bundled by name).
     pub color_schemes: HashMap<String, crate::color_scheme::ColorScheme>,
+    /// Appearance settings (visual chrome).
+    pub appearance: AppearanceConfig,
 }
 
 impl Default for Config {
@@ -334,6 +353,7 @@ impl Default for Config {
             default_profile: "default".to_string(),
             profiles: HashMap::new(),
             color_schemes: HashMap::new(),
+            appearance: AppearanceConfig::default(),
         }
     }
 }
@@ -484,6 +504,27 @@ fn extract_usize(
                     "expected a non-negative integer, got {}",
                     toml_type_name(value)
                 ),
+            });
+            None
+        }
+    }
+}
+
+/// Extract a `bool` field, warning if the key exists but is not a boolean.
+fn extract_bool(
+    section_table: &toml::Table,
+    section: &str,
+    key: &str,
+    warnings: &mut Vec<ConfigWarning>,
+) -> Option<bool> {
+    let value = section_table.get(key)?;
+    match value.as_bool() {
+        Some(b) => Some(b),
+        None => {
+            warnings.push(ConfigWarning::InvalidValue {
+                section: section.to_string(),
+                key: key.to_string(),
+                message: format!("expected a boolean, got {}", toml_type_name(value)),
             });
             None
         }
@@ -938,6 +979,16 @@ impl Config {
             HashMap::new()
         };
 
+        // Appearance — per-field extraction
+        let appearance = if let Some(at) = get_section(&table, "appearance", &mut warnings) {
+            AppearanceConfig {
+                context_border: extract_bool(at, "appearance", "context_border", &mut warnings)
+                    .unwrap_or(defaults.appearance.context_border),
+            }
+        } else {
+            defaults.appearance
+        };
+
         (
             Config {
                 font,
@@ -948,6 +999,7 @@ impl Config {
                 default_profile,
                 profiles,
                 color_schemes,
+                appearance,
             },
             warnings,
         )
@@ -1085,6 +1137,8 @@ bitflags::bitflags! {
         const PROFILES      = 0b0100_0000;
         /// Color scheme definitions changed.
         const COLOR_SCHEMES = 0b1000_0000;
+        /// Appearance settings changed.
+        const APPEARANCE    = 0b1_0000_0000;
     }
 }
 
@@ -1115,6 +1169,9 @@ impl Config {
         }
         if self.color_schemes != other.color_schemes {
             changes |= ConfigChange::COLOR_SCHEMES;
+        }
+        if self.appearance != other.appearance {
+            changes |= ConfigChange::APPEARANCE;
         }
         changes
     }
@@ -1775,6 +1832,42 @@ bright_white = "#eff1f5"
         let mut b = a.clone();
         b.font.size = 16.0;
         assert_eq!(a.diff(&b), b.diff(&a));
+    }
+
+    // -----------------------------------------------------------------------
+    // Appearance tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn appearance_defaults_to_context_border_true() {
+        let cfg = Config::default();
+        assert!(cfg.appearance.context_border);
+    }
+
+    #[test]
+    fn appearance_parses_from_toml() {
+        let toml = r#"
+[appearance]
+context_border = false
+"#;
+        let (cfg, warnings) = Config::from_toml(toml);
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert!(!cfg.appearance.context_border);
+    }
+
+    #[test]
+    fn appearance_missing_uses_defaults() {
+        let toml = "";
+        let (cfg, _) = Config::from_toml(toml);
+        assert!(cfg.appearance.context_border);
+    }
+
+    #[test]
+    fn appearance_diff_detects_context_border_change() {
+        let a = Config::default();
+        let mut b = Config::default();
+        b.appearance.context_border = false;
+        assert!(a.diff(&b).contains(ConfigChange::APPEARANCE));
     }
 
     // -----------------------------------------------------------------------
