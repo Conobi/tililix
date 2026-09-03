@@ -189,6 +189,8 @@ mod imp {
         /// Not serialized — transient per-widget state.
         #[allow(dead_code)]
         pub(super) manual_override: Cell<bool>,
+        /// Cached color profile for context color harmonization.
+        pub(super) scheme_color_profile: RefCell<Option<tililix_core::context::SchemeColorProfile>>,
     }
 
     impl Default for TerminalWidget {
@@ -241,6 +243,7 @@ mod imp {
                 is_user_dragging: Cell::new(false),
                 scrollbar_widget: RefCell::new(None),
                 manual_override: Cell::new(false),
+                scheme_color_profile: RefCell::new(None),
             }
         }
     }
@@ -344,8 +347,16 @@ mod imp {
             // matching VTE-based terminals like Tilix.
             {
                 terminal.set_default_color_overrides(
-                    Some((config.colors.foreground.r, config.colors.foreground.g, config.colors.foreground.b)),
-                    Some((config.colors.background.r, config.colors.background.g, config.colors.background.b)),
+                    Some((
+                        config.colors.foreground.r,
+                        config.colors.foreground.g,
+                        config.colors.foreground.b,
+                    )),
+                    Some((
+                        config.colors.background.r,
+                        config.colors.background.g,
+                        config.colors.background.b,
+                    )),
                 );
                 for (i, hex) in config.colors.palette.iter().enumerate() {
                     terminal.set_palette_override(i as u8, Some((hex.r, hex.g, hex.b)));
@@ -2107,8 +2118,16 @@ impl TerminalWidget {
         }
         if let Some(ref mut t) = *imp.terminal.borrow_mut() {
             t.set_default_color_overrides(
-                Some((colors.foreground.r, colors.foreground.g, colors.foreground.b)),
-                Some((colors.background.r, colors.background.g, colors.background.b)),
+                Some((
+                    colors.foreground.r,
+                    colors.foreground.g,
+                    colors.foreground.b,
+                )),
+                Some((
+                    colors.background.r,
+                    colors.background.g,
+                    colors.background.b,
+                )),
             );
             // Only override the 16 ANSI palette colors (0-15) from the scheme.
             // Indices 16-255 stay as the standard xterm 256-color cube and
@@ -2119,6 +2138,8 @@ impl TerminalWidget {
                 t.set_palette_override(i as u8, Some((hex.r, hex.g, hex.b)));
             }
         }
+        *self.imp().scheme_color_profile.borrow_mut() =
+            Some(tililix_core::context::SchemeColorProfile::from_color_config(colors));
         self.force_repaint();
     }
 
@@ -2154,6 +2175,22 @@ impl TerminalWidget {
                 .unwrap_or(1.0),
         };
         self.apply_color_config(fg, bg, cursor, &colors);
+    }
+
+    /// Returns whether the terminal's running program is tracking mouse events.
+    #[allow(dead_code)]
+    pub(crate) fn is_mouse_tracking(&self) -> bool {
+        self.imp()
+            .terminal
+            .borrow()
+            .as_ref()
+            .is_some_and(|t| t.is_mouse_tracking())
+    }
+
+    /// Returns the cached SchemeColorProfile for context color harmonization.
+    #[allow(dead_code)]
+    pub(crate) fn scheme_color_profile(&self) -> Option<tililix_core::context::SchemeColorProfile> {
+        self.imp().scheme_color_profile.borrow().clone()
     }
 
     /// Returns whether this terminal has a manual profile override.

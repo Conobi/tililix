@@ -21,6 +21,8 @@ pub(crate) enum ReconcileStep {
     RestripWindow(WindowId),
     /// Recompute a session's effective title (no-op until title overrides land).
     Retitle(SessionId),
+    /// Update context badge + border visuals for a session.
+    RecontextSession(SessionId),
     /// Tear a session tab down (terminals already reparented on a move).
     RemoveSession(SessionId),
     /// Tear a window down.
@@ -32,9 +34,10 @@ pub(crate) enum ReconcileStep {
 /// Invariant order (each explained by the seam's correctness needs):
 /// creates (windows before their sessions) → relayouts (a session must exist
 /// before its layout is read; a moved terminal must be reparented into its new
-/// home before any teardown could destroy it) → restrips → retitles → removes
-/// (sessions before windows) — removes last so a terminal moved *out* of a
-/// session is reparented by some relayout before any teardown runs.
+/// home before any teardown could destroy it) → restrips → retitles →
+/// recontexts → removes (sessions before windows) — removes last so a terminal
+/// moved *out* of a session is reparented by some relayout before any teardown
+/// runs.
 pub(crate) fn plan_reconcile(s: &ChangeSummary) -> Vec<ReconcileStep> {
     let mut steps = Vec::new();
     steps.extend(
@@ -57,6 +60,12 @@ pub(crate) fn plan_reconcile(s: &ChangeSummary) -> Vec<ReconcileStep> {
     );
     steps.extend(s.restrip.iter().copied().map(ReconcileStep::RestripWindow));
     steps.extend(s.retitle.iter().copied().map(ReconcileStep::Retitle));
+    steps.extend(
+        s.recontext
+            .iter()
+            .copied()
+            .map(ReconcileStep::RecontextSession),
+    );
     steps.extend(
         s.removed_sessions
             .iter()
@@ -85,6 +94,7 @@ pub(crate) fn merge_summaries(parts: &[ChangeSummary]) -> ChangeSummary {
     let mut relayout: Vec<SessionId> = Vec::new();
     let mut restrip: Vec<WindowId> = Vec::new();
     let mut retitle: Vec<SessionId> = Vec::new();
+    let mut recontext: Vec<SessionId> = Vec::new();
     let mut new_pane = None;
     for p in parts {
         created_windows.extend(&p.created_windows);
@@ -94,6 +104,7 @@ pub(crate) fn merge_summaries(parts: &[ChangeSummary]) -> ChangeSummary {
         relayout.extend(&p.relayout);
         restrip.extend(&p.restrip);
         retitle.extend(&p.retitle);
+        recontext.extend(&p.recontext);
         new_pane = new_pane.or(p.new_pane);
     }
     // Cancel transients: an id both created and removed nets to nothing.
@@ -134,7 +145,7 @@ pub(crate) fn merge_summaries(parts: &[ChangeSummary]) -> ChangeSummary {
         relayout: dedup(relayout),
         restrip: dedup(restrip),
         retitle: dedup(retitle),
-        recontext: Vec::new(),
+        recontext: dedup(recontext),
         new_pane,
     }
 }
@@ -151,6 +162,7 @@ pub(crate) fn apply(app: &Application, summary: &ChangeSummary) {
             ReconcileStep::RelayoutSession(sid) => relayout_session(app, sid),
             ReconcileStep::RestripWindow(wid) => restrip_window(app, wid),
             ReconcileStep::Retitle(_sid) => { /* title overrides land in a later phase. */ }
+            ReconcileStep::RecontextSession(sid) => recontext_session(app, sid),
             ReconcileStep::RemoveSession(sid) => remove_session(app, sid),
             ReconcileStep::RemoveWindow(wid) => remove_window(app, wid),
         }
@@ -193,6 +205,7 @@ pub(crate) fn apply_graft(
             // The source window belongs to the transport; never restrip it here.
             ReconcileStep::RestripWindow(_wid) => {}
             ReconcileStep::Retitle(_sid) => { /* title overrides land in a later phase. */ }
+            ReconcileStep::RecontextSession(sid) => recontext_session(app, sid),
             ReconcileStep::RemoveSession(sid) => {
                 if sid == transport_owned_source {
                     // Drop only the registry entry — the husk keeps the emptied
@@ -251,6 +264,7 @@ pub(crate) fn apply_tear_off(
             ReconcileStep::RelayoutSession(sid) => relayout_session(app, sid), // none expected
             ReconcileStep::RestripWindow(wid) => restrip_window(app, wid), // fixes the source strip
             ReconcileStep::Retitle(_sid) => {}
+            ReconcileStep::RecontextSession(sid) => recontext_session(app, sid),
             ReconcileStep::RemoveSession(sid) => remove_session(app, sid),
             ReconcileStep::RemoveWindow(wid) => remove_window(app, wid),
         }
@@ -351,6 +365,13 @@ fn restrip_window(app: &Application, wid: WindowId) {
     };
     if let (Some(model_window), Some(window)) = (model_window, app.window_widget(wid)) {
         window.reconcile_tab_strip(&model_window, app);
+    }
+}
+
+/// Updates context badge and border visuals for a session.
+fn recontext_session(app: &Application, sid: SessionId) {
+    if let Some(session) = app.session_widget(sid) {
+        session.update_context_visuals();
     }
 }
 
@@ -478,6 +499,7 @@ mod tests {
             relayout: vec![sid(3)],
             restrip: vec![wid(4)],
             retitle: vec![sid(5)],
+            recontext: vec![sid(8)],
             removed_sessions: vec![sid(6)],
             removed_windows: vec![wid(7)],
             ..Default::default()
@@ -489,6 +511,7 @@ mod tests {
         let relayout = kind_index(|s| matches!(s, ReconcileStep::RelayoutSession(_)));
         let restrip = kind_index(|s| matches!(s, ReconcileStep::RestripWindow(_)));
         let retitle = kind_index(|s| matches!(s, ReconcileStep::Retitle(_)));
+        let recontext = kind_index(|s| matches!(s, ReconcileStep::RecontextSession(_)));
         let rem_ses = kind_index(|s| matches!(s, ReconcileStep::RemoveSession(_)));
         let rem_win = kind_index(|s| matches!(s, ReconcileStep::RemoveWindow(_)));
         assert!(create_win < create_ses, "windows before their sessions");
@@ -501,6 +524,8 @@ mod tests {
             "panes reparented before the strip is reordered"
         );
         assert!(restrip < retitle);
+        assert!(retitle < recontext, "recontext comes after retitle");
+        assert!(recontext < rem_ses, "recontext comes before removes");
         assert!(
             retitle < rem_ses,
             "removes come last so moved terminals reparent first"

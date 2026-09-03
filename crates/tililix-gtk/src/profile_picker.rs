@@ -60,7 +60,8 @@ pub fn build_profile_picker(
     stack.set_transition_duration(200);
 
     // --- Picker page ---
-    let (picker_page, picker_list, picker_names) = build_picker_page(&state, &popover, on_select);
+    let (picker_page, picker_list, picker_names) =
+        build_picker_page(&state, &popover, &stack, on_select);
     stack.add_named(&picker_page, Some("picker"));
 
     // --- Settings page (CRUD view) ---
@@ -90,6 +91,7 @@ pub fn build_profile_picker(
 fn build_picker_page(
     state: &Rc<RefCell<SettingsState>>,
     popover: &gtk4::Popover,
+    stack: &gtk4::Stack,
     on_select: impl Fn(String) + 'static,
 ) -> (gtk4::Box, gtk4::ListBox, Rc<RefCell<Vec<String>>>) {
     let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
@@ -132,19 +134,10 @@ fn build_picker_page(
     let gear_button = gtk4::Button::from_icon_name("emblem-system-symbolic");
     gear_button.add_css_class("flat");
     gear_button.set_tooltip_text(Some("Profile Preferences"));
-    // The actual click handler is wired in build_profile_picker after the
-    // stack is constructed — we set it here via a widget name lookup.
-    // Actually, let's wire it here: the stack isn't constructed yet, but we
-    // can navigate by getting the parent stack at click time.
-    gear_button.connect_clicked(move |btn| {
-        // Walk up to find the GtkStack ancestor.
-        let mut widget: Option<gtk4::Widget> = btn.parent();
-        while let Some(ref w) = widget {
-            if let Some(stack) = w.downcast_ref::<gtk4::Stack>() {
-                stack.set_visible_child_name("settings");
-                return;
-            }
-            widget = w.parent();
+    let stack_weak = stack.downgrade();
+    gear_button.connect_clicked(move |_| {
+        if let Some(s) = stack_weak.upgrade() {
+            s.set_visible_child_name("settings");
         }
     });
 
@@ -541,12 +534,17 @@ fn build_settings_page(
             push_to_application(&state_ref);
             populate_settings_list(&list_ref, &state_ref, &delete_ref);
 
-            // Select the newly created profile row.
-            let st = state_ref.borrow();
-            let mut names: Vec<String> = st.profiles.keys().cloned().collect();
-            names.sort();
-            if let Some(idx) = names.iter().position(|n| n == &new_name) {
-                if let Some(row) = list_ref.row_at_index(idx as i32) {
+            // Find the row index for the new profile, then select it.
+            // The borrow must be dropped before select_row() because it
+            // synchronously emits row-selected which borrows state mutably.
+            let row_idx = {
+                let st = state_ref.borrow();
+                let mut names: Vec<String> = st.profiles.keys().cloned().collect();
+                names.sort();
+                names.iter().position(|n| n == &new_name).map(|i| i as i32)
+            };
+            if let Some(idx) = row_idx {
+                if let Some(row) = list_ref.row_at_index(idx) {
                     list_ref.select_row(Some(&row));
                 }
             }

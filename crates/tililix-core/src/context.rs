@@ -113,6 +113,21 @@ pub struct SchemeColorProfile {
 }
 
 impl SchemeColorProfile {
+    /// Build a color profile from a ColorConfig (used by hot-reload pipeline).
+    ///
+    /// Constructs a temporary `ColorScheme` from the config's colors and
+    /// delegates to [`from_scheme`](Self::from_scheme).
+    pub fn from_color_config(config: &crate::config::ColorConfig) -> Self {
+        let scheme = ColorScheme {
+            name: String::new(),
+            foreground: config.foreground,
+            background: config.background,
+            cursor: config.cursor,
+            palette: config.palette,
+        };
+        Self::from_scheme(&scheme)
+    }
+
     /// Build a color profile from a terminal color scheme.
     ///
     /// Converts each of the 16 ANSI palette colors to HCT, sorts them
@@ -531,5 +546,30 @@ mod tests {
             });
             let (_r, _g, _b) = profile.resolve_context_color(&fixed);
         }
+    }
+
+    #[test]
+    fn from_color_config_matches_from_scheme() {
+        let scheme = crate::color_scheme::bundled_color_schemes()
+            .get("catppuccin-mocha")
+            .expect("catppuccin-mocha must exist");
+        let config = crate::config::ColorConfig {
+            foreground: scheme.foreground,
+            background: scheme.background,
+            cursor: scheme.cursor,
+            palette: scheme.palette,
+            background_opacity: 1.0,
+        };
+        let from_scheme = SchemeColorProfile::from_scheme(scheme);
+        let from_config = SchemeColorProfile::from_color_config(&config);
+        assert_eq!(from_scheme.palette_hct.len(), from_config.palette_hct.len());
+        assert!(
+            (from_scheme.median_chroma - from_config.median_chroma).abs() < 0.01,
+            "median chroma should match"
+        );
+        assert!(
+            (from_scheme.bg_tone - from_config.bg_tone).abs() < 0.01,
+            "bg tone should match"
+        );
     }
 }

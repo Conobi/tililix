@@ -862,6 +862,7 @@ impl Application {
             // that feed into the gradient stops.
             for session in &self.session_widgets_snapshot() {
                 session.recompute_header_gradient();
+                session.update_context_visuals();
             }
         }
     }

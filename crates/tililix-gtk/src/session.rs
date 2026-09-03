@@ -31,6 +31,10 @@ mod imp {
         pub(super) dragging_pane: Cell<Option<PaneId>>,
         /// The pane currently in maximized mode, if any.
         pub(super) maximized_pane: Cell<Option<PaneId>>,
+        /// Registry mapping each pane ID to its context badge DrawingArea.
+        pub(super) badges: RefCell<HashMap<PaneId, gtk4::DrawingArea>>,
+        /// Registry mapping each pane ID to its context border DrawingArea.
+        pub(super) borders: RefCell<HashMap<PaneId, gtk4::DrawingArea>>,
         /// Signal handler IDs for each pane's terminal signals.
         /// Stored so they can be disconnected during cross-session transfer.
         pub(super) signal_ids: RefCell<HashMap<PaneId, Vec<glib::SignalHandlerId>>>,
@@ -52,6 +56,8 @@ mod imp {
                 next_pane_number: Cell::new(1),
                 dragging_pane: Cell::new(None),
                 maximized_pane: Cell::new(None),
+                badges: RefCell::new(HashMap::new()),
+                borders: RefCell::new(HashMap::new()),
                 signal_ids: RefCell::new(HashMap::new()),
                 focused_title_signal: RefCell::new(None),
                 session_number: Cell::new(0),
@@ -729,6 +735,7 @@ impl SessionWidget {
             wrapper.add_css_class(&format!("scheme-{}", profile.color_scheme));
         }
         self.recompute_header_gradient();
+        self.update_context_visuals();
     }
 
     /// Moves focus to the nearest pane in the given spatial direction.
@@ -929,6 +936,7 @@ impl SessionWidget {
         }
 
         self.recompute_header_gradient();
+        self.update_context_visuals();
 
         terminal
     }
@@ -976,7 +984,32 @@ impl SessionWidget {
         btn_box.append(&maximize_btn);
         btn_box.append(&close_btn);
 
+        // -- Context badge (colored circle, hidden by default) --
+        let badge = gtk4::DrawingArea::new();
+        badge.set_content_width(12);
+        badge.set_content_height(12);
+        badge.set_visible(false);
+        badge.set_valign(gtk4::Align::Center);
+        badge.set_margin_start(4);
+        badge.set_margin_end(2);
+
+        let badge_color: std::rc::Rc<std::cell::Cell<(u8, u8, u8)>> =
+            std::rc::Rc::new(std::cell::Cell::new((128, 128, 128)));
+        let bc = badge_color.clone();
+        badge.set_draw_func(move |_da, cr, width, height| {
+            let (r, g, b) = bc.get();
+            let cx = width as f64 / 2.0;
+            let cy = height as f64 / 2.0;
+            let radius = cx.min(cy) - 1.0;
+            cr.arc(cx, cy, radius, 0.0, 2.0 * std::f64::consts::PI);
+            cr.set_source_rgb(r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0);
+            let _ = cr.fill();
+        });
+
+        unsafe { badge.set_data("badge-color", badge_color) };
+
         let header_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+        header_box.append(&badge);
         header_box.append(&header_label);
         header_box.append(&btn_box);
         header_box.add_css_class("pane-header");
@@ -1066,6 +1099,29 @@ impl SessionWidget {
         });
 
         scrollbar.add_controller(drag_gesture);
+
+        // -- Context border (1px inner frame, hidden by default) --
+        let border_da = gtk4::DrawingArea::new();
+        border_da.set_visible(false);
+        border_da.set_halign(gtk4::Align::Fill);
+        border_da.set_valign(gtk4::Align::Fill);
+        border_da.set_can_target(false);
+        border_da.set_hexpand(true);
+        border_da.set_vexpand(true);
+
+        let border_color: std::rc::Rc<std::cell::Cell<(u8, u8, u8)>> =
+            std::rc::Rc::new(std::cell::Cell::new((128, 128, 128)));
+        let brc = border_color.clone();
+        border_da.set_draw_func(move |_da, cr, width, height| {
+            let (r, g, b) = brc.get();
+            cr.set_source_rgb(r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0);
+            cr.set_line_width(1.0);
+            cr.rectangle(0.5, 0.5, width as f64 - 1.0, height as f64 - 1.0);
+            let _ = cr.stroke();
+        });
+
+        unsafe { border_da.set_data("border-color", border_color) };
+        overlay.add_overlay(&border_da);
 
         // -- Connect title-changed signal to update header label --
         let label_weak = header_label.downgrade();
@@ -1425,6 +1481,8 @@ impl SessionWidget {
         overlay.add_controller(drop_target);
 
         imp.wrappers.borrow_mut().insert(pane_id, overlay.clone());
+        imp.badges.borrow_mut().insert(pane_id, badge.clone());
+        imp.borders.borrow_mut().insert(pane_id, border_da);
         overlay
     }
 
@@ -1577,6 +1635,102 @@ impl SessionWidget {
             .and_then(|w| w.downcast::<crate::window::Window>().ok());
         if let Some(window) = window {
             window.update_gradient(&stops, opacity, zone_fg);
+        }
+    }
+
+    /// Updates context badge and border visuals for all panes in this session.
+    ///
+    /// Reads the session's context from the workspace, resolves the context
+    /// color against each pane's cached `SchemeColorProfile`, and updates
+    /// badge visibility/color and border visibility/color. The border is
+    /// additionally gated on `config.appearance.context_border`.
+    pub(crate) fn update_context_visuals(&self) {
+        let app = match gio::Application::default()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok())
+        {
+            Some(a) => a,
+            None => return,
+        };
+
+        let context = {
+            let Some(sid) = self.session_id() else { return };
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.session(sid).and_then(|s| s.context.clone())
+        };
+
+        let config = app.config();
+        let show_border = config.appearance.context_border;
+
+        let imp = self.imp();
+
+        // Snapshot registries before touching widgets.
+        let badges: Vec<(tililix_core::PaneId, gtk4::DrawingArea)> = imp
+            .badges
+            .borrow()
+            .iter()
+            .map(|(&id, b)| (id, b.clone()))
+            .collect();
+        let borders: Vec<(tililix_core::PaneId, gtk4::DrawingArea)> = imp
+            .borders
+            .borrow()
+            .iter()
+            .map(|(&id, b)| (id, b.clone()))
+            .collect();
+        let terminals: Vec<(tililix_core::PaneId, crate::terminal_widget::TerminalWidget)> = imp
+            .terminals
+            .borrow()
+            .iter()
+            .map(|(&id, t)| (id, t.clone()))
+            .collect();
+
+        match context {
+            None => {
+                for (_, badge) in &badges {
+                    badge.set_visible(false);
+                }
+                for (_, border) in &borders {
+                    border.set_visible(false);
+                }
+            }
+            Some(ref ctx) => {
+                for (pane_id, badge) in &badges {
+                    let rgb = terminals
+                        .iter()
+                        .find(|(id, _)| id == pane_id)
+                        .and_then(|(_, tw)| tw.scheme_color_profile())
+                        .map(|profile| profile.resolve_context_color(&ctx.color))
+                        .unwrap_or((128, 128, 128));
+
+                    unsafe {
+                        if let Some(color_cell) =
+                            badge.data::<std::rc::Rc<std::cell::Cell<(u8, u8, u8)>>>("badge-color")
+                        {
+                            color_cell.as_ref().set(rgb);
+                        }
+                    }
+                    badge.set_visible(true);
+                    badge.queue_draw();
+                }
+                for (pane_id, border) in &borders {
+                    let rgb = terminals
+                        .iter()
+                        .find(|(id, _)| id == pane_id)
+                        .and_then(|(_, tw)| tw.scheme_color_profile())
+                        .map(|profile| profile.resolve_context_color(&ctx.color))
+                        .unwrap_or((128, 128, 128));
+
+                    unsafe {
+                        if let Some(color_cell) = border
+                            .data::<std::rc::Rc<std::cell::Cell<(u8, u8, u8)>>>("border-color")
+                        {
+                            color_cell.as_ref().set(rgb);
+                        }
+                    }
+                    border.set_visible(show_border);
+                    border.queue_draw();
+                }
+            }
         }
     }
 
@@ -2187,6 +2341,8 @@ impl SessionWidget {
         // Absence means nothing to lift.
         let terminal = imp.terminals.borrow_mut().remove(&pane_id)?;
         let wrapper = imp.wrappers.borrow_mut().remove(&pane_id);
+        imp.badges.borrow_mut().remove(&pane_id);
+        imp.borders.borrow_mut().remove(&pane_id);
 
         // Drop the focused-title handler if it points at this terminal.
         let terminal_obj: glib::Object = terminal.clone().upcast();
@@ -2452,6 +2608,8 @@ impl SessionWidget {
         imp.terminals.borrow_mut().clear();
         imp.wrappers.borrow_mut().clear();
         imp.signal_ids.borrow_mut().clear();
+        imp.badges.borrow_mut().clear();
+        imp.borders.borrow_mut().clear();
     }
 }
 
