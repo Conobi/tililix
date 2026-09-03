@@ -8,6 +8,7 @@ mod config_watcher;
 mod dnd;
 pub mod input;
 mod keybinds;
+mod profile_picker;
 mod reconcile;
 pub mod renderer;
 mod session;

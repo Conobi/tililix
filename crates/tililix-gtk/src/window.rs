@@ -145,6 +145,61 @@ mod imp {
             plus_btn.add_css_class("flat");
             plus_btn.set_action_name(Some("win.new-session"));
 
+            // --- Long-press gestures: show profile picker on hold ---
+            //
+            // GestureLongPress fires after ~500ms of press-and-hold. It claims
+            // the event sequence, cancelling the button's built-in GestureClick,
+            // so the normal click action does not fire for long presses. On a
+            // short tap-and-release the long-press never triggers and the click
+            // proceeds normally.
+            {
+                let gesture = gtk4::GestureLongPress::new();
+                let w = window.downgrade();
+                let btn_weak = plus_btn.downgrade();
+                gesture.connect_pressed(move |gesture, _, _| {
+                    gesture.set_state(gtk4::EventSequenceState::Claimed);
+                    let Some(window) = w.upgrade() else { return };
+                    let Some(btn) = btn_weak.upgrade() else {
+                        return;
+                    };
+                    let Some(app) = window
+                        .application()
+                        .and_then(|a| a.downcast::<crate::application::Application>().ok())
+                    else {
+                        return;
+                    };
+                    let config = app.config();
+                    let w_inner = window.downgrade();
+                    match crate::profile_picker::build_profile_picker(
+                        &config.profiles,
+                        &config.default_profile,
+                        &btn,
+                        move |name| {
+                            if let Some(win) = w_inner.upgrade() {
+                                win.create_session(Some(&name));
+                            }
+                        },
+                    ) {
+                        Some(popover) => popover.popup(),
+                        None => {
+                            window.create_session(None);
+                        }
+                    }
+                });
+                plus_btn.add_controller(gesture);
+            }
+
+            super::install_split_long_press(
+                &split_v_btn,
+                tab_view,
+                tililix_core::SplitDirection::Vertical,
+            );
+            super::install_split_long_press(
+                &split_h_btn,
+                tab_view,
+                tililix_core::SplitDirection::Horizontal,
+            );
+
             // Group left buttons for per-zone foreground coloring.
             let start_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
             start_box.add_css_class("toolbar-start");
@@ -1301,6 +1356,64 @@ impl Window {
     pub(crate) fn tear_down(&self) {
         self.close();
     }
+}
+
+/// Installs a long-press gesture on a split button that shows the profile picker.
+///
+/// On long-press, retrieves the current config and displays a profile picker
+/// popover anchored to the button. Selecting a profile splits the focused pane
+/// with that profile. Falls back to the default split action (no profile) when
+/// there is only one profile configured.
+fn install_split_long_press(
+    btn: &gtk4::Button,
+    tab_view: &adw::TabView,
+    direction: tililix_core::SplitDirection,
+) {
+    let gesture = gtk4::GestureLongPress::new();
+    let tv_weak = tab_view.downgrade();
+    let btn_weak = btn.downgrade();
+    gesture.connect_pressed(move |gesture, _, _| {
+        gesture.set_state(gtk4::EventSequenceState::Claimed);
+        let Some(tv) = tv_weak.upgrade() else { return };
+        let Some(btn) = btn_weak.upgrade() else {
+            return;
+        };
+        let Some(app) = gio::Application::default()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok())
+        else {
+            return;
+        };
+        let config = app.config();
+        let tv_inner = tv.downgrade();
+        match crate::profile_picker::build_profile_picker(
+            &config.profiles,
+            &config.default_profile,
+            &btn,
+            move |name| {
+                if let Some(tv) = tv_inner.upgrade() {
+                    if let Some(page) = tv.selected_page() {
+                        if let Some(session) =
+                            page.child().downcast_ref::<crate::session::SessionWidget>()
+                        {
+                            session.split_focused(direction, Some(&name));
+                        }
+                    }
+                }
+            },
+        ) {
+            Some(popover) => popover.popup(),
+            None => {
+                if let Some(page) = tv.selected_page() {
+                    if let Some(session) =
+                        page.child().downcast_ref::<crate::session::SessionWidget>()
+                    {
+                        session.split_focused(direction, None);
+                    }
+                }
+            }
+        }
+    });
+    btn.add_controller(gesture);
 }
 
 /// Returns the page of `view` whose child is `widget`, if any.
