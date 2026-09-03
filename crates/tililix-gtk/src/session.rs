@@ -25,8 +25,6 @@ mod imp {
         pub(super) terminals: RefCell<HashMap<PaneId, TerminalWidget>>,
         /// Registry mapping each pane ID to its GtkOverlay wrapper.
         pub(super) wrappers: RefCell<HashMap<PaneId, gtk4::Overlay>>,
-        /// Registry mapping each pane ID to its profile/appearance popover.
-        pub(super) profile_popovers: RefCell<HashMap<PaneId, gtk4::Popover>>,
         /// Counter for assigning pane numbers (used by DnD labels).
         pub(super) next_pane_number: Cell<u32>,
         /// The pane ID currently being dragged, if any.
@@ -51,7 +49,6 @@ mod imp {
                 model: RefCell::new(PanedModel::new()),
                 terminals: RefCell::new(HashMap::new()),
                 wrappers: RefCell::new(HashMap::new()),
-                profile_popovers: RefCell::new(HashMap::new()),
                 next_pane_number: Cell::new(1),
                 dragging_pane: Cell::new(None),
                 maximized_pane: Cell::new(None),
@@ -118,7 +115,7 @@ mod imp {
             let w = widget.downgrade();
             action_add_right.connect_activate(move |_, _| {
                 if let Some(s) = w.upgrade() {
-                    s.split_focused(SplitDirection::Horizontal);
+                    s.split_focused(SplitDirection::Horizontal, None);
                 }
             });
             session_group.add_action(&action_add_right);
@@ -127,7 +124,7 @@ mod imp {
             let w = widget.downgrade();
             action_add_down.connect_activate(move |_, _| {
                 if let Some(s) = w.upgrade() {
-                    s.split_focused(SplitDirection::Vertical);
+                    s.split_focused(SplitDirection::Vertical, None);
                 }
             });
             session_group.add_action(&action_add_down);
@@ -228,7 +225,7 @@ mod imp {
             let action_add_auto = gio::SimpleAction::new("add-auto", None);
             action_add_auto.connect_activate(move |_, _| {
                 if let Some(s) = w.upgrade() {
-                    s.split_auto();
+                    s.split_auto(None);
                 }
             });
             session_group.add_action(&action_add_auto);
@@ -260,14 +257,6 @@ mod imp {
             });
             terminal_group.add_action(&action_switch_profile);
 
-            let action_open_appearance = gio::SimpleAction::new("open-appearance", None);
-            let w = widget.downgrade();
-            action_open_appearance.connect_activate(move |_, _| {
-                let Some(s) = w.upgrade() else { return };
-                s.open_appearance_popover();
-            });
-            terminal_group.add_action(&action_open_appearance);
-
             widget.insert_action_group("terminal", Some(&terminal_group));
         }
 
@@ -292,8 +281,6 @@ use glib::Object;
 use gtk4::prelude::*;
 
 use tililix_core::{Direction, DragQuadrant, PaneId, PaneNode, PanedModel, SplitDirection};
-use tililix_gtk::profile_popover::{ProfileHost, ProfileUpdateEffect};
-
 /// Custom MIME type for pane DnD payloads.
 ///
 /// Prevents the terminal from auto-accepting the drop as text input,
@@ -517,98 +504,6 @@ fn new_split_paned(direction: SplitDirection) -> gtk4::Paned {
     paned
 }
 
-/// Builds the [`ProfileHost`] callbacks for `pane_id`'s profile popover.
-///
-/// `profile_popover` compiles as part of the `tililix_gtk` **library**
-/// crate, while `Application` and `SessionWidget` live only in the
-/// `tililix` **binary** crate (see `profile_popover`'s module doc comment),
-/// so the popover cannot reach either directly. These closures give it
-/// exactly the operations it needs, each scoped to `pane_id` rather than
-/// whichever pane currently has focus.
-fn build_profile_host(session: &SessionWidget, pane_id: PaneId) -> ProfileHost {
-    let get_config: Rc<dyn Fn() -> tililix_core::Config> = Rc::new(|| {
-        gio::Application::default()
-            .and_then(|a| a.downcast::<crate::application::Application>().ok())
-            .map(|app| app.config())
-            .unwrap_or_default()
-    });
-
-    let pane_profile_name: Rc<dyn Fn() -> Option<String>> = {
-        let weak = session.downgrade();
-        Rc::new(move || {
-            let session = weak.upgrade()?;
-            let model = session.imp().model.borrow();
-            model.find_leaf(pane_id)?.profile.clone()
-        })
-    };
-
-    let on_profile_selected: Rc<dyn Fn(&str)> = {
-        let weak = session.downgrade();
-        Rc::new(move |name: &str| {
-            if let Some(session) = weak.upgrade() {
-                session.switch_pane_profile(pane_id, name);
-            }
-        })
-    };
-
-    let update_profiles: tililix_gtk::profile_popover::UpdateProfilesFn =
-        Rc::new(move |default_profile, profiles, effect| {
-            let Some(app) = gio::Application::default()
-                .and_then(|a| a.downcast::<crate::application::Application>().ok())
-            else {
-                log::warn!("profile-popover: no application instance, dropping update");
-                return;
-            };
-
-            match effect {
-                ProfileUpdateEffect::None => {}
-                ProfileUpdateEffect::Rename { old, new } => {
-                    let ws = app.workspace();
-                    ws.borrow_mut().rename_profile(&old, &new);
-                }
-                ProfileUpdateEffect::ClearReferences { name } => {
-                    let ws = app.workspace();
-                    let mut ws = ws.borrow_mut();
-                    clear_profile_references(&mut ws, &name);
-                }
-            }
-
-            app.update_profiles(default_profile, profiles);
-        });
-
-    ProfileHost {
-        get_config,
-        pane_profile_name,
-        on_profile_selected,
-        update_profiles,
-    }
-}
-
-/// Clears the profile override on every pane, across every session, that
-/// references `name`.
-///
-/// Used when a profile is deleted: those panes fall back to resolving the
-/// config's default profile instead of pointing at a name that no longer
-/// exists.
-fn clear_profile_references(ws: &mut tililix_core::Workspace, name: &str) {
-    let mut to_clear = Vec::new();
-    for session in ws.sessions() {
-        for pane_id in session.layout.leaves() {
-            let matches = session
-                .layout
-                .find_leaf(pane_id)
-                .and_then(|leaf| leaf.profile.as_deref())
-                == Some(name);
-            if matches {
-                to_clear.push((session.id, pane_id));
-            }
-        }
-    }
-    for (sid, pid) in to_clear {
-        ws.set_pane_profile(sid, pid, None);
-    }
-}
-
 glib::wrapper! {
     /// A widget managing a tree of terminal panes with split/close/focus operations.
     ///
@@ -639,15 +534,22 @@ impl SessionWidget {
 
     /// Splits the currently focused pane in the given direction.
     ///
+    /// Splits the focused pane, creating a new terminal in the given direction.
+    ///
     /// Routes the split through the [`tililix_core::Workspace`] op and applies
     /// the returned `ChangeSummary` with the reconciler, which rebuilds this
     /// session's `GtkPaned` tree (reparenting the existing pane's terminal, so
     /// its shell survives) and spawns a fresh shell for the new leaf.
     ///
-    /// Does nothing — spawning no shell — if the focused pane has no live
+    /// When `profile_name` is `Some`, the new pane uses the named profile
+    /// instead of inheriting the focused pane's profile. When `None`, the
+    /// new pane inherits the focused pane's profile (or defaults to the global
+    /// default if the focused pane has no profile override).
+    ///
+    /// Does nothing -- spawning no shell -- if the focused pane has no live
     /// widget, which is the case for a session awaiting a transferred pane, or
     /// if a pane is maximized.
-    pub fn split_focused(&self, direction: SplitDirection) {
+    pub fn split_focused(&self, direction: SplitDirection, profile_name: Option<&str>) {
         let imp = self.imp();
 
         // Block splits while a pane is maximized.
@@ -690,10 +592,12 @@ impl SessionWidget {
             return;
         };
         // Borrow dropped at the semicolon, before `apply` re-enters GTK.
-        let summary = app
-            .workspace()
-            .borrow_mut()
-            .split_pane(sid, focused_id, direction);
+        let summary = app.workspace().borrow_mut().split_pane(
+            sid,
+            focused_id,
+            direction,
+            profile_name.map(String::from),
+        );
         match summary {
             Ok(ref summary) => {
                 let new_pane_id = summary.new_pane;
@@ -827,36 +731,6 @@ impl SessionWidget {
         self.recompute_header_gradient();
     }
 
-    /// Opens the profile popover for the focused pane.
-    ///
-    /// Anchors to the pane's overlay top-right corner if the pane
-    /// header is hidden (solo pane).
-    fn open_appearance_popover(&self) {
-        let focused_id = self.imp().model.borrow().focused();
-        let pop = self
-            .imp()
-            .profile_popovers
-            .borrow()
-            .get(&focused_id)
-            .cloned();
-        if let Some(pop) = pop {
-            if pop.is_visible() {
-                pop.popdown();
-            } else {
-                // Anchor to top-right of the pane's overlay wrapper
-                if let Some(wrapper) = self.wrapper_for(focused_id) {
-                    pop.set_pointing_to(Some(&gdk4::Rectangle::new(
-                        wrapper.width() - 80,
-                        0,
-                        40,
-                        1,
-                    )));
-                }
-                pop.popup();
-            }
-        }
-    }
-
     /// Moves focus to the nearest pane in the given spatial direction.
     ///
     /// Uses the tree model's `neighbor()` to find the adjacent pane,
@@ -968,7 +842,10 @@ impl SessionWidget {
     ///
     /// Wider-than-tall panes split horizontally, taller-than-wide split
     /// vertically. Square panes split horizontally.
-    pub fn split_auto(&self) {
+    ///
+    /// When `profile_name` is `Some`, the new pane uses the named profile
+    /// instead of inheriting the focused pane's profile.
+    pub fn split_auto(&self, profile_name: Option<&str>) {
         let imp = self.imp();
 
         // Block splits while a pane is maximized.
@@ -988,7 +865,7 @@ impl SessionWidget {
         } else {
             SplitDirection::Horizontal
         };
-        self.split_focused(direction);
+        self.split_focused(direction, profile_name);
     }
 
     /// Creates a new [`TerminalWidget`], connects its shell-exited signal
@@ -1046,7 +923,7 @@ impl SessionWidget {
             .borrow_mut()
             .insert(pane_id, terminal.clone());
         let scheme_slug = profile.color_scheme.clone();
-        self.create_pane_wrapper(pane_id, &terminal, &scheme_slug);
+        self.create_pane_wrapper(pane_id, &terminal);
         if let Some(wrapper) = self.wrapper_for(pane_id) {
             wrapper.add_css_class(&format!("scheme-{scheme_slug}"));
         }
@@ -1065,12 +942,7 @@ impl SessionWidget {
     ///
     /// The wrapper is stored in the pane_wrappers registry and is the widget
     /// that gets parented to Paned containers (not the terminal directly).
-    fn create_pane_wrapper(
-        &self,
-        pane_id: PaneId,
-        terminal: &TerminalWidget,
-        scheme_slug: &str,
-    ) -> gtk4::Overlay {
+    fn create_pane_wrapper(&self, pane_id: PaneId, terminal: &TerminalWidget) -> gtk4::Overlay {
         let imp = self.imp();
         let overlay = gtk4::Overlay::new();
         overlay.set_child(Some(terminal));
@@ -1088,13 +960,8 @@ impl SessionWidget {
         header_label.set_ellipsize(pango::EllipsizeMode::End);
         header_label.set_hexpand(true);
 
-        // -- Right-side buttons (palette + maximize + close) --
+        // -- Right-side buttons (maximize + close) --
         let btn_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 2);
-
-        let palette_btn = gtk4::Button::from_icon_name("preferences-color-symbolic");
-        palette_btn.add_css_class("flat");
-        palette_btn.add_css_class("circular");
-        palette_btn.set_tooltip_text(Some("Appearance"));
 
         let maximize_btn = gtk4::Button::from_icon_name("tililix-fullscreen-symbolic");
         maximize_btn.add_css_class("flat");
@@ -1106,7 +973,6 @@ impl SessionWidget {
         close_btn.add_css_class("circular");
         close_btn.set_tooltip_text(Some("Close"));
 
-        btn_box.append(&palette_btn);
         btn_box.append(&maximize_btn);
         btn_box.append(&close_btn);
 
@@ -1200,71 +1066,6 @@ impl SessionWidget {
         });
 
         scrollbar.add_controller(drag_gesture);
-
-        // -- Profile/scheme popover --
-        let weak_self = self.downgrade();
-        let target_pane = pane_id;
-        let on_scheme = std::rc::Rc::new(move |scheme_name: &str| {
-            let Some(session) = weak_self.upgrade() else {
-                return;
-            };
-            if let Some(scheme) =
-                tililix_core::color_scheme::bundled_color_schemes().get(scheme_name)
-            {
-                if let Some(tw) = session.imp().terminals.borrow().get(&target_pane) {
-                    tw.apply_profile_scheme(scheme);
-                    tw.set_manual_override(true);
-                }
-                if let Some(wrapper) = session.wrapper_for(target_pane) {
-                    let classes: Vec<String> = wrapper
-                        .css_classes()
-                        .iter()
-                        .filter(|c| !c.starts_with("scheme-"))
-                        .map(|c| c.to_string())
-                        .collect();
-                    wrapper
-                        .set_css_classes(&classes.iter().map(|s| s.as_str()).collect::<Vec<_>>());
-                    wrapper.add_css_class(&format!("scheme-{}", scheme_name));
-                }
-                session.recompute_header_gradient();
-            }
-        });
-
-        let host = build_profile_host(self, target_pane);
-        let (profile_popover, _stack) = tililix_gtk::profile_popover::build_profile_popover(
-            scheme_slug,
-            on_scheme,
-            target_pane,
-            host,
-        );
-        profile_popover.set_parent(&overlay);
-        imp.profile_popovers
-            .borrow_mut()
-            .insert(pane_id, profile_popover.clone());
-
-        let pal_weak = palette_btn.downgrade();
-        let overlay_weak = overlay.downgrade();
-        let pop_weak = profile_popover.downgrade();
-        palette_btn.connect_clicked(move |_| {
-            let Some(pop) = pop_weak.upgrade() else {
-                return;
-            };
-            if pop.is_visible() {
-                pop.popdown();
-                return;
-            }
-            if let (Some(btn), Some(ov)) = (pal_weak.upgrade(), overlay_weak.upgrade()) {
-                if let Some(bounds) = btn.compute_bounds(&ov) {
-                    pop.set_pointing_to(Some(&gdk4::Rectangle::new(
-                        bounds.x() as i32,
-                        bounds.y() as i32,
-                        bounds.width() as i32,
-                        bounds.height() as i32,
-                    )));
-                }
-            }
-            pop.popup();
-        });
 
         // -- Connect title-changed signal to update header label --
         let label_weak = header_label.downgrade();
@@ -2364,30 +2165,7 @@ impl SessionWidget {
         imp.terminals.borrow_mut().insert(pane_id, terminal.clone());
         imp.signal_ids.borrow_mut().insert(pane_id, vec![exit_id]);
 
-        // Resolve the pane's scheme slug for the popover's initial selection.
-        let scheme_slug = {
-            let app = gio::Application::default()
-                .and_then(|a| a.downcast::<crate::application::Application>().ok());
-            if let Some(app) = app {
-                let config = app.config();
-                let ws = app.workspace();
-                let ws = ws.borrow();
-                let profile_name = ws
-                    .sessions()
-                    .flat_map(|s| s.layout.find_leaf(pane_id))
-                    .next()
-                    .and_then(|leaf| leaf.profile.as_deref());
-                let (profile, _) = tililix_core::resolve_profile(
-                    profile_name,
-                    &config.default_profile,
-                    &config.profiles,
-                );
-                profile.color_scheme.clone()
-            } else {
-                "aci".to_string()
-            }
-        };
-        self.create_pane_wrapper(pane_id, &terminal, &scheme_slug)
+        self.create_pane_wrapper(pane_id, &terminal)
     }
 
     /// Reparent-**out** primitive: lifts a pane's terminal out of this session,
@@ -2398,8 +2176,7 @@ impl SessionWidget {
     /// sibling-promotion — the reconciler rebuilds the source's tree separately.
     /// Each `RefCell` guard is dropped before the next re-entrant GTK call:
     /// remove from `terminals` (returning `None` if absent), remove the wrapper,
-    /// drop the pane's profile popover from its registry, disconnect the
-    /// focused-title handler if it points here, disconnect the stored signal
+    /// disconnect the focused-title handler if it points here, disconnect the stored signal
     /// handlers, then strip **only** the session's own `SESSION_FOCUS_SYNC_NAME`
     /// `EventControllerFocus` (never the terminal's render controller, never a
     /// libadwaita controller), and finally detach the emptied wrapper from the
@@ -2410,7 +2187,6 @@ impl SessionWidget {
         // Absence means nothing to lift.
         let terminal = imp.terminals.borrow_mut().remove(&pane_id)?;
         let wrapper = imp.wrappers.borrow_mut().remove(&pane_id);
-        imp.profile_popovers.borrow_mut().remove(&pane_id);
 
         // Drop the focused-title handler if it points at this terminal.
         let terminal_obj: glib::Object = terminal.clone().upcast();

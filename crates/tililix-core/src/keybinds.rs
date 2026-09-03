@@ -418,15 +418,6 @@ impl KeybindTable {
             "terminal.close",
             consumed,
         );
-        table.bind(
-            KeyCombo {
-                key: Key::Char('p'),
-                mods: KeyModifiers::CTRL | KeyModifiers::SHIFT,
-            },
-            "terminal.open-appearance",
-            consumed,
-        );
-
         // -- Session (split / focus / resize) -----------------------------------
         table.bind(
             KeyCombo {

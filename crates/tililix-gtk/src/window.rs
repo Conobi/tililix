@@ -120,7 +120,7 @@ mod imp {
                         if let Some(session) =
                             page.child().downcast_ref::<crate::session::SessionWidget>()
                         {
-                            session.split_focused(tililix_core::SplitDirection::Vertical);
+                            session.split_focused(tililix_core::SplitDirection::Vertical, None);
                         }
                     }
                 }
@@ -133,7 +133,7 @@ mod imp {
                         if let Some(session) =
                             page.child().downcast_ref::<crate::session::SessionWidget>()
                         {
-                            session.split_focused(tililix_core::SplitDirection::Horizontal);
+                            session.split_focused(tililix_core::SplitDirection::Horizontal, None);
                         }
                     }
                 }
@@ -288,7 +288,7 @@ mod imp {
             let w = window.downgrade();
             tab_overview.connect_create_tab(move |_overview| {
                 let window = w.upgrade().expect("window should exist during create-tab");
-                window.create_session()
+                window.create_session(None)
             });
 
             // --- Signal: close-page (confirm closure, routed through the model) ---
@@ -567,7 +567,7 @@ mod imp {
             let w = window.downgrade();
             action_new_session.connect_activate(move |_, _| {
                 if let Some(window) = w.upgrade() {
-                    window.create_session();
+                    window.create_session(None);
                 }
             });
             win_actions.add_action(&action_new_session);
@@ -659,7 +659,7 @@ mod imp {
 
             // --- Create the initial session (skipped for new_empty) ---
             if !super::SKIP_INITIAL_SESSION.get() {
-                window.create_session();
+                window.create_session(None);
             }
         }
     }
@@ -793,7 +793,10 @@ impl Window {
     /// reconcile appends the tab, builds its single-pane layout (a fresh
     /// shell), and selects it. Returns the new [`adw::TabPage`], resolved
     /// from the now-selected page.
-    pub fn create_session(&self) -> adw::TabPage {
+    ///
+    /// When `profile_name` is `Some`, the initial pane uses the named profile
+    /// instead of the global default.
+    pub fn create_session(&self, profile_name: Option<&str>) -> adw::TabPage {
         let wid = self
             .window_id()
             .expect("every window is registered with the Workspace");
@@ -806,7 +809,7 @@ impl Window {
         let summary = app
             .workspace()
             .borrow_mut()
-            .new_session_in_window(wid, index)
+            .new_session_in_window(wid, index, profile_name.map(String::from))
             .expect("new_session_in_window refuses only an unknown window");
         crate::reconcile::apply(&app, &summary);
         self.imp()

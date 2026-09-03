@@ -134,6 +134,7 @@ pub(crate) fn merge_summaries(parts: &[ChangeSummary]) -> ChangeSummary {
         relayout: dedup(relayout),
         restrip: dedup(restrip),
         retitle: dedup(retitle),
+        recontext: Vec::new(),
         new_pane,
     }
 }
