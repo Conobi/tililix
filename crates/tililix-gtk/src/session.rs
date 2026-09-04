@@ -85,6 +85,9 @@ mod imp {
 
         fn class_init(klass: &mut Self::Class) {
             klass.set_layout_manager_type::<gtk4::BinLayout>();
+            // Named so the indicator frame can be scoped to the session area
+            // (`session.<cls>`): the tab carrying the same class keeps tint only.
+            klass.set_css_name("session");
         }
     }
 
@@ -321,6 +324,10 @@ mod imp {
         }
 
         fn dispose(&self) {
+            // Every disposal path ends here — including a graft source whose
+            // widget the tab-transport husk disposes without `tear_down` —
+            // so this is where the display-global provider must go.
+            self.remove_indicator_provider();
             // Unparent all direct children managed by BinLayout.
             let widget = self.obj();
             while let Some(child) = widget.first_child() {
@@ -330,6 +337,17 @@ mod imp {
     }
 
     impl WidgetImpl for SessionWidget {}
+
+    impl SessionWidget {
+        /// Unregisters this session's indicator `CssProvider` from the
+        /// display. Idempotent (GTK ignores a provider it does not hold), so
+        /// `tear_down` and `dispose` may both call it.
+        pub(super) fn remove_indicator_provider(&self) {
+            if let Some(display) = gdk4::Display::default() {
+                gtk4::style_context_remove_provider_for_display(&display, &self.context_css);
+            }
+        }
+    }
 }
 
 use std::cell::Cell;
@@ -698,8 +716,12 @@ impl SessionWidget {
     /// the split (a non-last pane) or removes the whole session (its last pane),
     /// and the returned `ChangeSummary` is applied by the reconciler — its orphan
     /// sweep reaps the closed pane's shell, and a last-pane removal tears the tab
-    /// (and window) down. Logs an error and no-ops if the session has no model
-    /// id. The `workspace` borrow is dropped before `apply` re-enters GTK.
+    /// (and window) down. Same call for hidden and visible panes; a hidden pane
+    /// closed under zoom keeps or auto-clears the zoom per the model. A pane or
+    /// session the model no longer lists (a queued shell-exit landing after a
+    /// user close) is already gone and is ignored. Logs an error and no-ops if
+    /// the session has no model id. The `workspace` borrow is dropped before
+    /// `apply` re-enters GTK.
     pub fn close_pane(&self, pane_id: PaneId) {
         if let Some(sid) = self.session_id() {
             if let Some(app) = gio::Application::default()
@@ -708,6 +730,10 @@ impl SessionWidget {
                 let summary = app.workspace().borrow_mut().close_pane(sid, pane_id);
                 match summary {
                     Ok(summary) => crate::reconcile::apply(&app, &summary),
+                    Err(tililix_core::OpError::UnknownPane(_))
+                    | Err(tililix_core::OpError::UnknownSession(_)) => {
+                        log::debug!("close_pane: {pane_id} already gone; ignoring")
+                    }
                     Err(e) => log::warn!("close_pane: workspace refused: {e}"),
                 }
                 return;
@@ -771,61 +797,62 @@ impl SessionWidget {
         }
     }
 
-    /// Moves focus to the nearest pane in the given spatial direction.
-    ///
-    /// Uses the tree model's `neighbor()` to find the adjacent pane,
-    /// then updates model focus, grabs GTK focus, and refreshes CSS.
+    /// Asks the model to focus `target` (`Workspace::focus_pane`) and applies
+    /// the summary. `NoOp` is success; `Zoomed` (hidden target) is a logged
+    /// refusal that changes nothing.
+    pub(crate) fn request_focus(&self, target: PaneId) {
+        let Some(app) = gio::Application::default()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok())
+        else {
+            return;
+        };
+        let Some(sid) = self.session_id() else {
+            return;
+        };
+        // Borrow dropped at the semicolon, before `apply` re-enters GTK.
+        let result = app.workspace().borrow_mut().focus_pane(sid, target);
+        match result {
+            Ok(summary) => crate::reconcile::apply(&app, &summary),
+            Err(tililix_core::OpError::NoOp) => {}
+            Err(tililix_core::OpError::Zoomed(_)) => {
+                log::debug!("request_focus: {target} is hidden by zoom; refused")
+            }
+            Err(e) => log::warn!("request_focus: focus_pane refused: {e}"),
+        }
+    }
+
+    /// Moves focus to the nearest pane in the given spatial direction, through
+    /// the model. The neighbour is computed on the projection (kept in sync by
+    /// the reconciler); the focus write is `focus_pane`.
     pub fn focus_direction(&self, dir: Direction) {
-        let imp = self.imp();
-        let focused = imp.model.borrow().focused();
-        let target = imp.model.borrow().neighbor(focused, dir);
-        if let Some(target_id) = target {
-            imp.model.borrow_mut().set_focus(target_id);
-            let terminal = imp.terminals.borrow().get(&target_id).cloned();
-            if let Some(terminal) = terminal {
-                terminal.grab_focus();
-            }
-            self.update_focus_css();
-            log::debug!("focus moved {dir:?} from {focused} to {target_id}");
+        let target = {
+            let model = self.imp().model.borrow();
+            model.neighbor(model.focused(), dir)
+        };
+        if let Some(target) = target {
+            self.request_focus(target);
         }
     }
 
-    /// Moves focus to the next pane in tree order (wraps around).
-    ///
-    /// The lookup is a statement of its own: an `if let` on `model.borrow()`
-    /// keeps that shared guard alive for the whole body, where `set_focus`
-    /// asks the same cell for a mutable borrow.
+    /// Moves focus to the next pane in tree order (wraps), through the model.
     pub fn focus_next(&self) {
-        let imp = self.imp();
-        let focused = imp.model.borrow().focused();
-        let target = imp.model.borrow().next_pane(focused);
-        if let Some(target_id) = target {
-            imp.model.borrow_mut().set_focus(target_id);
-            let terminal = imp.terminals.borrow().get(&target_id).cloned();
-            if let Some(terminal) = terminal {
-                terminal.grab_focus();
-            }
-            self.update_focus_css();
-            log::debug!("focus-next from {focused} to {target_id}");
+        let target = {
+            let model = self.imp().model.borrow();
+            model.next_pane(model.focused())
+        };
+        if let Some(target) = target {
+            self.request_focus(target);
         }
     }
 
-    /// Moves focus to the previous pane in tree order (wraps around).
-    ///
-    /// Resolves the target before borrowing the model mutably, for the same
-    /// reason as [`Self::focus_next`].
+    /// Moves focus to the previous pane in tree order (wraps), through the model.
     pub fn focus_prev(&self) {
-        let imp = self.imp();
-        let focused = imp.model.borrow().focused();
-        let target = imp.model.borrow().prev_pane(focused);
-        if let Some(target_id) = target {
-            imp.model.borrow_mut().set_focus(target_id);
-            let terminal = imp.terminals.borrow().get(&target_id).cloned();
-            if let Some(terminal) = terminal {
-                terminal.grab_focus();
-            }
-            self.update_focus_css();
-            log::debug!("focus-prev from {focused} to {target_id}");
+        let target = {
+            let model = self.imp().model.borrow();
+            model.prev_pane(model.focused())
+        };
+        if let Some(target) = target {
+            self.request_focus(target);
         }
     }
 
@@ -1386,88 +1413,57 @@ impl SessionWidget {
                         let Some(session) = weak.upgrade() else {
                             return;
                         };
-                        if session.pane_count() <= 1 {
-                            return;
-                        }
-                        // Resolved before the pane moves. The tear-off op
-                        // conserves the pane id, so failing here costs nothing:
-                        // the pane has not moved yet.
                         let Some(app) = gio::Application::default()
                             .and_then(|a| a.downcast::<crate::application::Application>().ok())
                         else {
-                            log::error!(
-                                "detach-to-new-window: no application instance, \
-                                 leaving pane {pane_id} where it is"
-                            );
+                            log::error!("detach: no application instance; leaving pane {pane_id}");
                             return;
                         };
-
-                        // Registered path: the pane→new-window move is composed
-                        // from a pane tear-off (the dragged pane into a transient
-                        // single-pane session in the source window) followed by a
-                        // session tear-off (that transient out into its own new
-                        // window). Composing the two yields a real create-window —
-                        // a realized window presented before use — rather than the
-                        // libadwaita husk whose never-realized toplevel crashes on
-                        // Wayland teardown. The reconcile reparents the pane's live
-                        // terminal in; the pane is never detached by hand here.
-                        let src_window = session
-                            .ancestor(crate::window::Window::static_type())
-                            .and_then(|w| w.downcast::<crate::window::Window>().ok());
-                        if let (Some(src_sid), Some(src_window)) =
-                            (session.session_id(), src_window)
-                        {
-                            if let Some(src_window_id) = src_window.window_id() {
-                                // A plain property getter, read before the borrow.
-                                let end = src_window.tab_view().n_pages() as usize;
-                                // Both composed ops are pure `Workspace` mutations
-                                // with no GTK re-entrancy between them, so one
-                                // borrow spans the pair; it is explicitly dropped
-                                // before `apply` re-enters GTK.
-                                {
-                                    let ws = app.workspace();
-                                    let mut ws = ws.borrow_mut();
-                                    match ws.tear_off_pane_to_new_session(
-                                        src_sid,
-                                        pane_id,
-                                        src_window_id,
-                                        end,
-                                    ) {
-                                        Ok(s1) => {
-                                            let new_sid = s1
-                                                .created_sessions
-                                                .first()
-                                                .copied()
-                                                .expect(
-                                                "a successful tear-off always creates exactly one session",
-                                            );
-                                            let s2 = ws
-                                                .tear_off_session_to_new_window(new_sid)
-                                                .expect(
-                                                "a freshly torn-off single-tab session always tears off into its own window cleanly",
-                                            );
-                                            let merged =
-                                                crate::reconcile::merge_summaries(&[s1, s2]);
-                                            drop(ws);
-                                            crate::reconcile::apply(&app, &merged);
-                                            return;
-                                        }
-                                        Err(e) => {
-                                            log::error!(
-                                                "detach-to-new-window: tear-off refused ({e}), \
-                                                 leaving pane {pane_id} where it is"
-                                            );
-                                            return;
-                                        }
-                                    }
+                        let Some(src_sid) = session.session_id() else {
+                            log::error!("detach: session has no model id; leaving pane {pane_id}");
+                            return;
+                        };
+                        // The detach gesture dispatches through
+                        // `PaneDropOutcome::resolve(false, live)`: `MoveSession` →
+                        // `tear_off_session_to_new_window`, `NewSession` →
+                        // `tear_off_pane_to_new_window`, `Inert` → nothing. The
+                        // reconcile builds a real window (`created_windows`), and
+                        // either creates the new session and reparents the live
+                        // terminal in, or transfers the whole page.
+                        //
+                        // Same resolver as the tab-bar drop, with `same_window =
+                        // false`: a sole leaf moves its whole session out, a
+                        // multi-leaf session tears the pane off.
+                        let live = if session.has_live_panes() {
+                            session.pane_count()
+                        } else {
+                            0
+                        };
+                        let outcome = tililix_core::PaneDropOutcome::resolve(false, live);
+                        // Borrow dropped at the block end, before `apply`.
+                        let result = {
+                            let ws = app.workspace();
+                            let mut ws = ws.borrow_mut();
+                            match outcome {
+                                tililix_core::PaneDropOutcome::Inert => return,
+                                tililix_core::PaneDropOutcome::MoveSession => {
+                                    ws.tear_off_session_to_new_window(src_sid)
+                                }
+                                tililix_core::PaneDropOutcome::NewSession => {
+                                    ws.tear_off_pane_to_new_window(src_sid, pane_id)
                                 }
                             }
+                        };
+                        match result {
+                            Ok(summary) => crate::reconcile::apply(&app, &summary),
+                            Err(tililix_core::OpError::Zoomed(_)) => {
+                                log::debug!("detach: pane {pane_id} is hidden by zoom; refused")
+                            }
+                            Err(tililix_core::OpError::NoOp) => {
+                                log::debug!("detach: nothing to move for pane {pane_id}")
+                            }
+                            Err(e) => log::error!("detach: refused ({e}); leaving pane {pane_id}"),
                         }
-
-                        log::error!(
-                            "detach-to-new-window: registered path unavailable, \
-                             leaving pane {pane_id} where it is"
-                        );
                     });
                     true
                 }
@@ -1566,14 +1562,18 @@ impl SessionWidget {
             }
             let quadrant = DragQuadrant::from_position(x, y, w, h);
 
-            if session.has_pane(source_id) {
+            let moved = if session.has_pane(source_id) {
                 log::info!("same-session drop: {source_id} → {pane_id} ({quadrant:?})");
-                session.move_pane_here(source_id, pane_id, quadrant);
+                session.move_pane_here(source_id, pane_id, quadrant)
             } else if let Some((_, src_session)) = find_pane_source(source_id) {
                 log::info!("cross-session drop: {source_id} → {pane_id} ({quadrant:?})");
-                session.graft_pane_from(&src_session, source_id, pane_id, quadrant);
+                session.move_pane_here_from(&src_session, source_id, pane_id, quadrant)
             } else {
                 log::warn!("drop: source pane {source_id} not found in any session");
+                false
+            };
+            if !moved {
+                return false;
             }
             drop.finish(gdk4::DragAction::MOVE);
             true
@@ -1866,7 +1866,9 @@ impl SessionWidget {
     }
 
     /// Paints the session-wide indicator: a 2 px inset outline around the
-    /// session area and the tab tint, both in `spec` harmonized against
+    /// session area (the rule is scoped to the `session` CSS name, so the
+    /// `AdwTab` sharing the class is tinted but never framed) and the tab
+    /// tint, both in `spec` harmonized against
     /// `first_leaf`'s scheme; clears both when `spec` is `None` (or the first
     /// leaf has no terminal yet — the next relayout repaints).
     fn paint_session_indicator(
@@ -1886,7 +1888,7 @@ impl SessionWidget {
             Some((r, g, b)) => {
                 let cls = &imp.css_class;
                 format!(
-                    ".{cls} {{ outline: 2px solid rgb({r},{g},{b}); outline-offset: -2px; }} \
+                    "session.{cls} {{ outline: 2px solid rgb({r},{g},{b}); outline-offset: -2px; }} \
                      tabbar tab.{cls} {{ \
                          background-image: linear-gradient(rgba({r},{g},{b},0.22), rgba({r},{g},{b},0.22)); \
                      }}"
@@ -1942,7 +1944,7 @@ impl SessionWidget {
         click_x: f64,
         click_y: f64,
     ) {
-        self.imp().model.borrow_mut().set_focus(pane_id);
+        self.request_focus(pane_id);
         let Some(wrapper) = self.wrapper_for(pane_id) else {
             return;
         };
@@ -1980,7 +1982,7 @@ impl SessionWidget {
         click_x: f64,
         click_y: f64,
     ) {
-        self.imp().model.borrow_mut().set_focus(pane_id);
+        self.request_focus(pane_id);
         let Some(wrapper) = self.wrapper_for(pane_id) else {
             return;
         };
@@ -2178,8 +2180,11 @@ impl SessionWidget {
 
     /// Connects the `shell-exited` signal on a terminal to close its pane.
     ///
-    /// Returns the [`glib::SignalHandlerId`] so it can be stored for later
-    /// disconnection during cross-session pane transfer.
+    /// The close is queued to idle rather than run inline: a PTY exit must
+    /// always reach the model, even when it lands during a reconcile (the
+    /// `applying` guard is clear again at idle), so it is deferred, never
+    /// dropped. Returns the [`glib::SignalHandlerId`] so it can be stored for
+    /// later disconnection during cross-session pane transfer.
     fn connect_shell_exit(
         &self,
         terminal: &TerminalWidget,
@@ -2187,16 +2192,53 @@ impl SessionWidget {
     ) -> glib::SignalHandlerId {
         let weak = self.downgrade();
         terminal.connect_local("shell-exited", false, move |_values| {
-            if let Some(session) = weak.upgrade() {
-                log::info!("shell-exited received for pane {pane_id}, closing");
-                session.close_pane(pane_id);
-            }
+            log::info!("shell-exited received for pane {pane_id}, closing");
+            // Queued, never dropped: a PTY exit must always reach the model,
+            // even when it lands during a reconcile (the guard is clear at idle).
+            let weak = weak.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(session) = weak.upgrade() {
+                    session.close_pane(pane_id);
+                }
+            });
             None
         })
     }
 
-    /// Connects an `EventControllerFocus` that syncs clicks/keyboard focus
-    /// on a terminal back to the model, keeping the CSS outline in sync.
+    /// View→model: a terminal took keyboard focus. Returns early while a
+    /// reconcile applies (its own queued grab); otherwise calls `focus_pane`
+    /// and applies the summary. `NoOp` is ignored; `Zoomed` (a hidden pane
+    /// somehow took focus) queues the grab back onto `session.zoomed` — the
+    /// one sanctioned handler-side widget write, routed through the gate.
+    pub(crate) fn on_terminal_focus_in(&self, pane_id: PaneId) {
+        let Some(app) = gio::Application::default()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok())
+        else {
+            return;
+        };
+        if app.is_applying() {
+            return;
+        }
+        let Some(sid) = self.session_id() else {
+            return;
+        };
+        // Borrow dropped at the semicolon, before `apply` re-enters GTK.
+        let result = app.workspace().borrow_mut().focus_pane(sid, pane_id);
+        match result {
+            Ok(summary) => crate::reconcile::apply(&app, &summary),
+            Err(tililix_core::OpError::NoOp) => {}
+            Err(tililix_core::OpError::Zoomed(_)) => {
+                if let Some(z) = self.zoomed_pane() {
+                    crate::reconcile::queue_focus_grab(&app, sid, z);
+                }
+            }
+            Err(e) => log::debug!("focus-in: focus_pane refused: {e}"),
+        }
+    }
+
+    /// Connects an `EventControllerFocus` that syncs a click/keyboard focus
+    /// change into the model via `focus_pane`; the `refocus` step the summary
+    /// names refreshes the CSS outline and rewires the focused-title signal.
     ///
     /// The controller is removed during pane detach via `observe_controllers()`
     /// + `remove_controller()`, not via SignalHandlerId (the handler lives on
@@ -2209,9 +2251,7 @@ impl SessionWidget {
         let weak = self.downgrade();
         focus_ctrl.connect_enter(move |_| {
             if let Some(session) = weak.upgrade() {
-                session.imp().model.borrow_mut().set_focus(pane_id);
-                session.update_focus_css();
-                session.rewire_title_signal(pane_id);
+                session.on_terminal_focus_in(pane_id);
             }
         });
         terminal.add_controller(focus_ctrl);
@@ -2257,19 +2297,6 @@ impl SessionWidget {
         // Emit current title immediately.
         let title = terminal.current_title();
         self.emit_by_name::<()>("focused-title-changed", &[&title]);
-    }
-
-    /// Gives keyboard focus to the session's currently focused terminal.
-    ///
-    /// Needed after a programmatic tab switch (`set_selected_page`) or a
-    /// cross-window transfer, where GTK selects the page but does not
-    /// automatically focus its content widget.
-    pub(crate) fn focus_active_terminal(&self) {
-        let imp = self.imp();
-        let focused = imp.model.borrow().focused();
-        if let Some(terminal) = imp.terminals.borrow().get(&focused).cloned() {
-            terminal.grab_focus();
-        }
     }
 
     /// Returns the focused terminal's current title, or empty string.
@@ -2626,13 +2653,13 @@ impl SessionWidget {
     /// self-drop and only enters here when both panes live in this multi-leaf
     /// session) is a genuine no-op and is only logged. Logs an error and no-ops
     /// if the session has no model id. The `workspace` borrow is dropped before
-    /// `apply` re-enters GTK.
+    /// `apply` re-enters GTK. Returns whether the move happened.
     pub(crate) fn move_pane_here(
         &self,
         source_id: PaneId,
         target_id: PaneId,
         quadrant: DragQuadrant,
-    ) {
+    ) -> bool {
         if let Some(sid) = self.session_id() {
             if let Some(app) = gio::Application::default()
                 .and_then(|a| a.downcast::<crate::application::Application>().ok())
@@ -2643,116 +2670,66 @@ impl SessionWidget {
                     .borrow_mut()
                     .move_pane_within(sid, source_id, target_id, quadrant);
                 match summary {
-                    Ok(summary) => crate::reconcile::apply(&app, &summary),
-                    Err(e) => log::info!("move_pane_here: workspace refused the move: {e}"),
+                    Ok(summary) => {
+                        crate::reconcile::apply(&app, &summary);
+                        return true;
+                    }
+                    Err(tililix_core::OpError::Zoomed(_)) => {
+                        log::debug!("move_pane_here: session is zoomed; move refused");
+                        return false;
+                    }
+                    Err(e) => {
+                        log::info!("move_pane_here: workspace refused the move: {e}");
+                        return false;
+                    }
                 }
-                return;
             }
         }
         log::error!("move_pane_here: session has no model id, ignoring pane move");
+        false
     }
 
-    /// Moves a pane out of another session next to `target` in this session.
-    ///
-    /// The pane-to-pane gesture has no single cross-session spec op, so the move
-    /// is composed from two conserving ops applied once:
-    /// [`tear_off_pane_to_new_session`] lifts the dragged pane into a transient
-    /// single-pane session in this window — parked at the destination tab's
-    /// current index so its later removal reassigns the active tab back to the
-    /// destination rather than jumping the view to the rightmost tab — then
-    /// [`graft_session_into_pane`] grafts that transient beside `target`. The two
-    /// summaries are merged (via
-    /// [`merge_summaries`](crate::reconcile::merge_summaries)) so the transient —
-    /// created by the first op and removed by the second — cancels and never
-    /// renders a flickering tab, and the merged summary is applied a single time.
-    /// The moved pane's **real** terminal is located by the registry-based
-    /// [`find_terminal`] and reparented into the target (never respawned): both
-    /// ops conserve the pane id, so the orphan sweep keeps its shell.
-    ///
-    /// Logs an error and no-ops if either session is unregistered or the window
-    /// has no id. The `workspace` borrow is dropped before `apply` re-enters GTK.
-    ///
-    /// [`tear_off_pane_to_new_session`]: tililix_core::Workspace::tear_off_pane_to_new_session
-    /// [`graft_session_into_pane`]: tililix_core::Workspace::graft_session_into_pane
-    pub(crate) fn graft_pane_from(
+    /// Moves a pane out of another session next to `target_id` in this session
+    /// through the single `Workspace::move_pane_to_session` op (a drop on a
+    /// pane in another window targets that window's session). The leaf
+    /// arrives with its profile and pane context; a dissolved source pushes
+    /// its session context down. Every precondition — zoom included — is
+    /// checked by the op before it mutates. Returns whether the move happened.
+    pub(crate) fn move_pane_here_from(
         &self,
         src_session: &SessionWidget,
         source_id: PaneId,
         target_id: PaneId,
         quadrant: DragQuadrant,
-    ) {
-        let app = gio::Application::default()
-            .and_then(|a| a.downcast::<crate::application::Application>().ok());
-        let dst_window = self
-            .ancestor(crate::window::Window::static_type())
-            .and_then(|w| w.downcast::<crate::window::Window>().ok());
-
-        if let (Some(app), Some(src_sid), Some(dst_sid), Some(dst_window)) =
-            (app, src_session.session_id(), self.session_id(), dst_window)
-        {
-            if let Some(dst_win_id) = dst_window.window_id() {
-                // Strip-end fallback index, read before the borrow (a plain
-                // property getter, kept out of the borrow for hygiene).
-                let end = dst_window.tab_view().n_pages() as usize;
-                // Both composed ops are pure `Workspace` mutations with no GTK
-                // re-entrancy between them, so one borrow spans the pair; it
-                // is explicitly dropped before `apply` re-enters GTK.
-                {
-                    let ws = app.workspace();
-                    let mut ws = ws.borrow_mut();
-                    // Park the transient at the destination tab's CURRENT index,
-                    // not the strip end: the graft then removes it from exactly
-                    // that slot, and the active-tab rule reassigns `active` back
-                    // to `dst_sid` — keeping the tab the user dropped onto
-                    // focused instead of jumping the view to the rightmost tab.
-                    let dst_index = ws
-                        .window(dst_win_id)
-                        .and_then(|w| w.sessions.iter().position(|&s| s == dst_sid))
-                        .unwrap_or(end);
-                    match ws.tear_off_pane_to_new_session(src_sid, source_id, dst_win_id, dst_index)
-                    {
-                        Ok(s1) => {
-                            let new_sid =
-                                s1.created_sessions.first().copied().expect(
-                                    "a successful tear-off always creates exactly one session",
-                                );
-                            // The graft cannot normally refuse (`new_sid` is fresh
-                            // so `!= dst_sid`, is present, and `target` is still a
-                            // leaf of `dst_sid` — tear-off never touches the
-                            // destination's layout). But the tear-off has already
-                            // committed, so a refusal here must degrade gracefully
-                            // rather than panic mid-mutation: apply just the
-                            // tear-off summary, leaving the pane as its own visible
-                            // session.
-                            let summary = match ws
-                                .graft_session_into_pane(new_sid, dst_sid, target_id, quadrant)
-                            {
-                                Ok(s2) => crate::reconcile::merge_summaries(&[s1, s2]),
-                                Err(e) => {
-                                    log::warn!(
-                                        "graft_pane_from: graft after tear-off refused ({e}); \
-                                         leaving the torn-off pane as its own session"
-                                    );
-                                    s1
-                                }
-                            };
-                            drop(ws);
-                            crate::reconcile::apply(&app, &summary);
-                            return;
-                        }
-                        Err(e) => {
-                            log::error!(
-                                "graft_pane_from: tear-off refused ({e}), \
-                                 ignoring cross-session graft"
-                            );
-                            return;
-                        }
-                    }
-                }
+    ) -> bool {
+        let (Some(app), Some(src_sid), Some(dst_sid)) = (
+            gio::Application::default()
+                .and_then(|a| a.downcast::<crate::application::Application>().ok()),
+            src_session.session_id(),
+            self.session_id(),
+        ) else {
+            log::error!("move_pane_here_from: a session has no model id; ignoring drop");
+            return false;
+        };
+        // Borrow dropped at the semicolon, before `apply` re-enters GTK.
+        let summary = app
+            .workspace()
+            .borrow_mut()
+            .move_pane_to_session(src_sid, source_id, dst_sid, target_id, quadrant);
+        match summary {
+            Ok(summary) => {
+                crate::reconcile::apply(&app, &summary);
+                true
+            }
+            Err(tililix_core::OpError::Zoomed(sid)) => {
+                log::debug!("move_pane_here_from: session {sid:?} is zoomed; drop refused");
+                false
+            }
+            Err(e) => {
+                log::warn!("move_pane_here_from: workspace refused: {e}");
+                false
             }
         }
-
-        log::error!("graft_pane_from: session or window has no model id, ignoring graft");
     }
 
     /// Returns every pane id this session currently holds a live terminal for.
@@ -3014,10 +2991,13 @@ impl SessionWidget {
                         let Some(session) = session_weak.upgrade() else {
                             return;
                         };
-                        // Skip while zoomed — hiding a sibling fires
-                        // position notify with a bogus ratio that would
-                        // corrupt the model.
-                        if session.is_zoomed() {
+                        // View-owned ratio write. Skipped while a reconcile
+                        // applies, and while zoomed (hiding a sibling fires a
+                        // bogus position that would corrupt the ratio).
+                        let applying = gio::Application::default()
+                            .and_then(|a| a.downcast::<crate::application::Application>().ok())
+                            .is_some_and(|app| app.is_applying());
+                        if applying || session.is_zoomed() {
                             return;
                         }
                         let size = paned.width();
@@ -3047,9 +3027,9 @@ impl SessionWidget {
     /// so its registries are empty by the time a real close reaches here.
     pub(crate) fn tear_down(&self) {
         let imp = self.imp();
-        if let Some(display) = gdk4::Display::default() {
-            gtk4::style_context_remove_provider_for_display(&display, &imp.context_css);
-        }
+        // Also done by `dispose`; removed here too so the outline goes with
+        // the tab even while something still holds the widget alive.
+        imp.remove_indicator_provider();
 
         // Disconnect the focused-title handler (taken out before `disconnect`).
         let old_title_signal = imp.focused_title_signal.borrow_mut().take();
@@ -3295,6 +3275,50 @@ mod tests {
         assert!(
             bin_b.can_target(),
             "targetability must return once the transfer completes"
+        );
+    }
+
+    /// Disposing a session widget must unregister its indicator provider from
+    /// the display, on every disposal path (a graft source's widget is
+    /// disposed by the tab-transport husk without `tear_down`).
+    ///
+    /// Observed through the cascade: a probe rule loaded into the session's
+    /// provider sizes a probe widget while the session lives and stops doing
+    /// so once it is disposed. The second probe is a fresh widget because an
+    /// unrooted widget's cached style is not invalidated by provider removal.
+    #[test]
+    #[ignore = "needs a display: xvfb-run cargo test -p tililix-gtk -- --ignored"]
+    fn disposing_a_session_unregisters_its_indicator_provider() {
+        gtk4::init().expect("run under xvfb-run");
+        libadwaita::init().expect("adw init");
+
+        const PROBE_CLASS: &str = "tililix-provider-probe";
+        let measure_probe = || {
+            let probe = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+            probe.add_css_class(PROBE_CLASS);
+            let (minimum, _, _, _) = probe.measure(gtk4::Orientation::Horizontal, -1);
+            minimum
+        };
+
+        let session = SessionWidget::new_empty();
+        session
+            .imp()
+            .context_css
+            .load_from_string(&format!(".{PROBE_CLASS} {{ min-width: 123px; }}"));
+        assert_eq!(
+            measure_probe(),
+            123,
+            "the provider is registered on the display while the session lives"
+        );
+
+        // The test holds the only strong reference: dropping it finalizes
+        // the widget, which runs `dispose`.
+        drop(session);
+
+        assert_eq!(
+            measure_probe(),
+            0,
+            "the provider must be gone from the display after dispose"
         );
     }
 

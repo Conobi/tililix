@@ -714,10 +714,11 @@ fn orphan_sweep(app: &Application, summary: &ChangeSummary) {
 /// libadwaita is finishing the user's close via `close_page_finish`, so calling
 /// `close_page` again would double-close/loop. For a model-originated removal
 /// (last pane closed, window emptied) the guard is unset and the page is closed
-/// here; that `close_page` re-enters `connect_close_page`, which finds the
-/// session already gone from the workspace and just completes it. The page is
-/// located by iterating every view (never `tab_view.page(widget)`, which panics
-/// on a non-child). No `RefCell`/registry borrow is held across a GTK call.
+/// here with the `close-page` handler blocked by signal id, so a
+/// model-originated close never re-enters it; the user-initiated path
+/// (`closing_from_ui` + `close_page_finish`) is unchanged. The page is located
+/// by iterating every view (never `tab_view.page(widget)`, which panics on a
+/// non-child). No `RefCell`/registry borrow is held across a GTK call.
 fn remove_session(app: &Application, sid: SessionId) {
     let Some(session) = app.session_widget(sid) else {
         // Already unregistered — a transport-owned graft source, or a double
@@ -731,8 +732,8 @@ fn remove_session(app: &Application, sid: SessionId) {
 
     if close_the_page {
         let widget = session.upcast_ref::<gtk4::Widget>();
-        if let Some((view, page)) = crate::window::find_page_in_any_view(widget) {
-            view.close_page(&page);
+        if let Some((window, page)) = crate::window::find_page_owner(widget) {
+            window.close_page_silently(&page);
         } else {
             log::debug!("remove_session: no page found for {sid:?} (already detached)");
         }

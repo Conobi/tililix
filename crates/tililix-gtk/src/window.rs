@@ -65,6 +65,10 @@ mod imp {
         pub(super) title_mark: RefCell<Option<gtk4::DrawingArea>>,
         /// Colour cell read by the title mark's draw function.
         pub(super) title_mark_color: Rc<Cell<(u8, u8, u8)>>,
+        /// Handler id of the `close-page` connection, blocked around the
+        /// reconciler's own `close_page` calls so a model-originated close
+        /// never re-enters the user-close path.
+        pub(super) close_page_handler: RefCell<Option<glib::SignalHandlerId>>,
     }
 
     impl Default for Window {
@@ -87,6 +91,7 @@ mod imp {
                 title_box: RefCell::new(None),
                 title_mark: RefCell::new(None),
                 title_mark_color: Rc::new(Cell::new((128, 128, 128))),
+                close_page_handler: RefCell::new(None),
             }
         }
     }
@@ -406,12 +411,13 @@ mod imp {
             // reconcile under the origin guard, so the reconcile's teardown does
             // not `close_page` the now-removed page again and loop.
             //
-            // A page whose session the reconcile *already* removed — a
-            // model-originated last-pane / window close routed `close_page` here
-            // — is detected by the session being gone from the workspace and is
-            // simply completed, never routed a second time. An unregistered
+            // A model-originated last-pane / window close goes through
+            // `close_page_silently`, which blocks this handler by id so the
+            // default class handler alone completes it. Should such a close
+            // still land here (a session already gone from the workspace), it
+            // is simply completed, never routed a second time. An unregistered
             // legacy session is completed directly.
-            tab_view.connect_close_page(move |tab_view, page| {
+            let close_page_id = tab_view.connect_close_page(move |tab_view, page| {
                 let sid = page
                     .child()
                     .downcast_ref::<crate::session::SessionWidget>()
@@ -442,6 +448,7 @@ mod imp {
                 }
                 glib::Propagation::Stop
             });
+            *self.close_page_handler.borrow_mut() = Some(close_page_id);
 
             // --- Signals: window outlives its last session? ---
             //
@@ -566,6 +573,15 @@ mod imp {
                             .and_then(|s| s.session_id());
                         match (sid, app) {
                             (Some(sid), Some(app)) => {
+                                if app.is_applying() {
+                                    // Never fired by the reconciler in practice;
+                                    // guarded for symmetry. libadwaita requires
+                                    // a view back, so the window is presented
+                                    // un-modelled rather than refused.
+                                    log::debug!("create-window during apply; presenting as-is");
+                                    window.present();
+                                    return;
+                                }
                                 // Borrow dropped at the semicolon, before
                                 // `apply_tear_off` re-enters GTK.
                                 let result = app
@@ -576,9 +592,6 @@ mod imp {
                                     Ok(summary) => {
                                         crate::reconcile::apply_tear_off(&app, &summary, &window);
                                         window.present();
-                                        if let Some(session) = window.selected_session() {
-                                            session.focus_active_terminal();
-                                        }
                                     }
                                     Err(e) => {
                                         // The source somehow held a single tab
@@ -636,7 +649,8 @@ mod imp {
             // `set_selected_page`); the hook the resulting `restrip` runs does
             // the title/sensitivity/gradient work. `NoOp` (already active) and
             // `UnknownSession` (a page mid-transfer the model does not list
-            // here yet) are ignored.
+            // here yet) and `UnknownWindow` (a window already dropped from the
+            // model, its close in flight) are ignored.
             let w = window.downgrade();
             tab_view.connect_selected_page_notify(move |tv| {
                 let Some(window) = w.upgrade() else { return };
@@ -664,7 +678,8 @@ mod imp {
                 match summary {
                     Ok(summary) => crate::reconcile::apply(&app, &summary),
                     Err(tililix_core::OpError::NoOp)
-                    | Err(tililix_core::OpError::UnknownSession(_)) => {}
+                    | Err(tililix_core::OpError::UnknownSession(_))
+                    | Err(tililix_core::OpError::UnknownWindow(_)) => {}
                     Err(e) => log::warn!("selected-page: activate_session refused: {e}"),
                 }
             });
@@ -902,6 +917,23 @@ impl Window {
     /// Returns a reference to the window's tab view.
     pub fn tab_view(&self) -> &adw::TabView {
         &self.imp().tab_view
+    }
+
+    /// Closes one of this window's pages without running the `close-page`
+    /// handler (a model-originated removal; the model already dropped it).
+    ///
+    /// The handler id is moved out of its cell for the duration of the call
+    /// and put back afterwards, so no borrow is live while `close_page`
+    /// re-enters GTK.
+    pub(crate) fn close_page_silently(&self, page: &adw::TabPage) {
+        let imp = self.imp();
+        let view = imp.tab_view.clone();
+        // The id is taken out of the cell (not borrowed across the call):
+        // `close_page` re-enters GTK, and a handler that reaches this cell
+        // again must not trip a live shared borrow.
+        let handler = imp.close_page_handler.take();
+        close_page_with_blocked(&view, handler.as_ref(), page);
+        *imp.close_page_handler.borrow_mut() = handler;
     }
 
     /// Returns the window's tab bar, once the header has been built.
@@ -1321,7 +1353,7 @@ impl Window {
             return;
         };
         // Ignore attaches caused by our own model->GTK reconcile.
-        if app.is_syncing_native_transfer() {
+        if app.is_applying() {
             return;
         }
         let Some(dest_wid) = self.window_id() else {
@@ -1379,32 +1411,29 @@ impl Window {
         // would `close()` that sibling view from inside the emission — the same
         // mid-emission teardown `close_if_empty` defers to dodge a use-after-free.
         // The idle apply only settles the GTK strips, active tab, and the
-        // emptied source's removal; `syncing_native_transfer` suppresses the
-        // `page-attached` its own `transfer_page`s would re-fire.
+        // emptied source's removal; the reconcile's `applying` guard suppresses
+        // the `page-attached` its own `transfer_page`s would re-fire, and its
+        // restrip hook queues the gated focus grab.
         let app = app.clone();
         glib::idle_add_local_once(move || {
-            app.set_syncing_native_transfer(true);
             crate::reconcile::apply(&app, &summary);
-            app.set_syncing_native_transfer(false);
             // The session widget travelled intact with libadwaita's transfer_page,
             // but its terminals' DrawingAreas have been reparented without a
             // size allocation in the new view. Force a repaint so every pane
-            // re-measures and redraws in its new container, and give keyboard
-            // focus to the session's focused terminal (a programmatic
-            // set_selected_page does not transfer focus automatically).
+            // re-measures and redraws in its new container.
             if let Some(sw) = app.session_widget(sid) {
                 sw.force_repaint_all();
-                sw.focus_active_terminal();
             }
         });
     }
 
     /// Mirrors a native same-window tab reorder into the model.
     ///
-    /// Fires on every `page-reordered` — including programmatic calls from
-    /// [`Self::reconcile_tab_strip`]. In the programmatic case the model already
-    /// holds the correct order, so `move_session_to_window` returns `NoOp` and no
-    /// mutation occurs. Only a user-initiated drag actually updates the model.
+    /// Fires on every `page-reordered`. Programmatic reorders from the
+    /// reconciler's own restrip run under the `applying` guard and return
+    /// early; for any that slip through the model already holds the correct
+    /// order, so `move_session_to_window` returns `NoOp` and no mutation
+    /// occurs. Only a user-initiated drag actually updates the model.
     /// No reconcile is applied: GTK's tab strip is already in its final state.
     fn sync_native_reorder(&self, page: &adw::TabPage, position: i32) {
         let Some(app) = self
@@ -1413,6 +1442,9 @@ impl Window {
         else {
             return;
         };
+        if app.is_applying() {
+            return;
+        }
         let Some(wid) = self.window_id() else {
             return;
         };
@@ -1561,6 +1593,39 @@ fn page_of_view(view: &adw::TabView, widget: &gtk4::Widget) -> Option<adw::TabPa
     None
 }
 
+/// Closes `page` with `handler` (the view's `close-page` connection) blocked,
+/// so only the default class handler runs.
+fn close_page_with_blocked(
+    view: &adw::TabView,
+    handler: Option<&glib::SignalHandlerId>,
+    page: &adw::TabPage,
+) {
+    if let Some(id) = handler {
+        view.block_signal(id);
+    }
+    view.close_page(page);
+    if let Some(id) = handler {
+        view.unblock_signal(id);
+    }
+}
+
+/// Finds the window and page hosting `widget` across every application window.
+pub(crate) fn find_page_owner(widget: &gtk4::Widget) -> Option<(Window, adw::TabPage)> {
+    let app = gio::Application::default()?
+        .downcast::<gtk4::Application>()
+        .ok()?;
+    for window in app.windows() {
+        let Ok(window) = window.downcast::<Window>() else {
+            continue;
+        };
+        let view = window.tab_view().clone();
+        if let Some(page) = page_of_view(&view, widget) {
+            return Some((window, page));
+        }
+    }
+    None
+}
+
 /// Finds the `TabView` and page hosting `widget` across every application
 /// window, so a session's page can be located in whichever window holds it.
 pub(crate) fn find_page_in_any_view(widget: &gtk4::Widget) -> Option<(adw::TabView, adw::TabPage)> {
@@ -1577,4 +1642,36 @@ pub(crate) fn find_page_in_any_view(widget: &gtk4::Widget) -> Option<(adw::TabVi
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// A page closed with the handler blocked must not re-enter it; the
+    /// default class handler completes the close.
+    ///
+    /// GTK binds itself to the thread that initialises it and libtest runs
+    /// each test on its own thread, so display tests run one per process:
+    /// filter by name as the ignore reason shows.
+    #[test]
+    #[ignore = "needs a display: xvfb-run -a cargo test -p tililix-gtk close_page_silently -- --ignored"]
+    fn close_page_silently_skips_the_handler() {
+        gtk4::init().expect("run under xvfb-run");
+        libadwaita::init().expect("adw init");
+        let view = adw::TabView::new();
+        let page = view.append(&gtk4::Box::new(gtk4::Orientation::Vertical, 0));
+        let hits = Rc::new(Cell::new(0u32));
+        let h = hits.clone();
+        let id = view.connect_close_page(move |tv, p| {
+            h.set(h.get() + 1);
+            tv.close_page_finish(p, true);
+            glib::Propagation::Stop
+        });
+        close_page_with_blocked(&view, Some(&id), &page);
+        assert_eq!(hits.get(), 0, "the user handler must not run");
+        assert_eq!(view.n_pages(), 0, "the default handler completed the close");
+    }
 }
