@@ -335,6 +335,7 @@ pub(crate) fn apply_tear_off(
     };
     new_window.set_window_id(new_wid);
     app.register_window(new_wid, new_window);
+    new_window.refresh_active_session(app);
     for step in plan_reconcile(summary) {
         match step {
             ReconcileStep::CreateWindow(_wid) => { /* libadwaita already made it; registered above */
@@ -485,6 +486,7 @@ fn create_session(app: &Application, sid: SessionId) {
         .any(|id| crate::session::find_terminal(*id).is_some());
 
     relayout_session(app, sid);
+    window.refresh_active_session(app);
 
     // Only the adopt case needs the idle re-attach: the adopted wrapper attaches
     // during the relayout above but is then detached from the page as the drop
@@ -512,19 +514,31 @@ fn relayout_session(app: &Application, sid: SessionId) {
     };
     widget.reconcile_layout(&session.layout);
     widget.ensure_pane_schemes(&session.layout);
+    widget.update_context_visuals();
+    widget.apply_zoom_visibility(session.zoomed);
+    widget.refresh_zoom_buttons(session.zoomed);
     queue_focus_grab(app, sid, session.layout.focused());
 }
 
-/// Reconciles a window's tab strip (membership, order, and `active`).
+/// Reconciles a window's tab strip (membership, order, and `active`), then
+/// repaints every session's indicator and runs the active-session hook.
 fn restrip_window(app: &Application, wid: WindowId) {
     let model_window = {
         let ws = app.workspace();
         let ws = ws.borrow();
         ws.window(wid).cloned()
     };
-    if let (Some(model_window), Some(window)) = (model_window, app.window_widget(wid)) {
-        window.reconcile_tab_strip(&model_window, app);
+    let (Some(model_window), Some(window)) = (model_window, app.window_widget(wid)) else {
+        log::debug!("restrip: window {wid:?} absent or unregistered; no-op");
+        return;
+    };
+    window.reconcile_tab_strip(&model_window, app);
+    for sid in &model_window.sessions {
+        if let Some(session) = app.session_widget(*sid) {
+            session.update_session_indicator();
+        }
     }
+    window.refresh_active_session(app);
 }
 
 /// Updates context visuals for a session (session-wide indicator + per pane).
@@ -589,7 +603,12 @@ fn reprofile_pane(app: &Application, sid: SessionId, pane: PaneId) {
         .and_then(|leaf| leaf.profile.clone());
     widget.ensure_pane_scheme(pane, profile.as_deref());
     widget.recompute_header_gradient();
-    widget.update_context_visuals();
+    widget.update_pane_context_visual(pane);
+    if session.layout.leaves().first() == Some(&pane) {
+        // The session-wide indicator is harmonized against the first leaf's
+        // scheme, which just changed.
+        widget.update_context_visuals();
+    }
 }
 
 /// Re-resolves one pane's badge/border visuals.
@@ -598,6 +617,7 @@ fn recontext_pane(app: &Application, sid: SessionId, pane: PaneId) {
         return;
     };
     widget.sync_projection(&session.layout);
+    widget.update_pane_context_visual(pane);
 }
 
 /// Queues the focus grab for `layout.focused` and refreshes focus visuals.
@@ -610,12 +630,31 @@ fn refocus_session(app: &Application, sid: SessionId) {
     queue_focus_grab(app, sid, session.layout.focused());
 }
 
-/// Re-applies wrapper visibility and focusability from `session.zoomed`.
+/// Re-applies wrapper visibility, focusability and the zoom-button icons
+/// from `session.zoomed`, re-syncs the affected terminals' allocation (and so
+/// their PTY size), and queues the gated focus grab.
 fn rezoom_session(app: &Application, sid: SessionId) {
     let Some((widget, session)) = step_session(app, "rezoom", sid) else {
         return;
     };
     widget.sync_projection(&session.layout);
+    widget.apply_zoom_visibility(session.zoomed);
+    widget.refresh_zoom_buttons(session.zoomed);
+    // The now-alone (or newly restored) terminals get a fresh allocation, which
+    // re-runs their resize sync and the PTY resize.
+    match session.zoomed {
+        Some(z) => {
+            if let Some(terminal) = widget.terminal_for(z) {
+                terminal.force_repaint();
+            }
+        }
+        None => widget.force_repaint_all(),
+    }
+    widget.recompute_header_gradient();
+    queue_focus_grab(app, sid, session.layout.focused());
+    if let Some(window) = window_of_session(app, sid).and_then(|wid| app.window_widget(wid)) {
+        window.refresh_active_session(app);
+    }
 }
 
 /// Reaps the panes a summary's relayouts left orphaned.

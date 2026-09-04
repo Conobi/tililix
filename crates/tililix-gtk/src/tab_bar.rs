@@ -1,15 +1,13 @@
-//! Per-tab color injection for adw::TabBar.
+//! Per-tab context tint for adw::TabBar.
 //!
-//! Walks the internal widget tree to find `AdwTab` widgets and applies
-//! CSS classes for per-tab background color customization. This relies
-//! on `AdwTabBar`'s internal structure — colors are re-applied on every
-//! tab mutation to stay in sync.
+//! Walks the internal widget tree to find `AdwTab` widgets and applies the
+//! session's CSS class to each, so its context tint follows the model
+//! (the session's own provider carries the rule). This relies on
+//! `AdwTabBar`'s internal structure — classes are re-applied on every tab
+//! mutation to stay in sync.
 
 use gtk4::prelude::*;
 use libadwaita as adw;
-
-/// Number of colors in the per-tab palette.
-const PALETTE_SIZE: u32 = 8;
 
 /// Recursively collects all internal `AdwTab` widgets inside an `adw::TabBar`.
 fn find_adw_tabs(root: &gtk4::Widget) -> Vec<gtk4::Widget> {
@@ -32,15 +30,15 @@ fn collect_tabs(widget: &gtk4::Widget, tabs: &mut Vec<gtk4::Widget>) {
     }
 }
 
-/// Applies the color CSS class for a single `AdwTab`, derived from the
-/// session it displays.
-///
-/// The color is resolved through the tab's own `page` property rather
-/// than its position in the bar, so it stays correct while `AdwTabBox`
-/// shuffles its children during a reorder drag.
+/// Tags a single `AdwTab` with the CSS class of the session it displays, so
+/// the session's own provider (see `SessionWidget::css_class`) tints it from
+/// `session.context`. Resolved through the tab's `page` property, so it stays
+/// correct while `AdwTabBox` shuffles children during a reorder drag.
 fn apply_color(tab_widget: &gtk4::Widget) {
-    for c in 0..PALETTE_SIZE {
-        tab_widget.remove_css_class(&format!("tab-color-{c}"));
+    for class in tab_widget.css_classes() {
+        if class.starts_with(crate::session::SESSION_CSS_PREFIX) {
+            tab_widget.remove_css_class(&class);
+        }
     }
 
     // `AdwTab` is private, but its `page` property is a readable part of
@@ -51,10 +49,8 @@ fn apply_color(tab_widget: &gtk4::Widget) {
     let Some(page) = tab_widget.property::<Option<adw::TabPage>>("page") else {
         return;
     };
-
     if let Some(session) = page.child().downcast_ref::<crate::session::SessionWidget>() {
-        let color_idx = session.session_number() % PALETTE_SIZE;
-        tab_widget.add_css_class(&format!("tab-color-{color_idx}"));
+        tab_widget.add_css_class(&session.css_class());
     }
 }
 

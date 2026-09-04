@@ -444,55 +444,6 @@ mod imp {
                 gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
             );
 
-            // Per-tab color CSS — subtle background tints applied via
-            // runtime widget tree walking (see tab_bar module). Each
-            // `tab-color-N` class maps to a palette color.
-            //
-            // The tint is painted as a `background-image` rather than a
-            // `background-color`: libadwaita expresses tab selection and
-            // hover as `background-color` on `tabbar tab`, and this provider
-            // outranks the theme. A background-image composites *over* that
-            // color, so the translucent tint layers on top of Adwaita's
-            // state feedback instead of erasing it.
-            let tab_css = gtk4::CssProvider::new();
-            let colors: &[&str] = if dark {
-                &[
-                    "rgba(255,120,120,0.12)", // 0: red
-                    "rgba(120,180,255,0.12)", // 1: blue
-                    "rgba(120,230,160,0.12)", // 2: green
-                    "rgba(255,200,100,0.12)", // 3: orange
-                    "rgba(200,150,255,0.12)", // 4: purple
-                    "rgba(255,160,200,0.12)", // 5: pink
-                    "rgba(100,220,220,0.12)", // 6: cyan
-                    "rgba(220,220,100,0.12)", // 7: yellow
-                ]
-            } else {
-                &[
-                    "rgba(220,60,60,0.10)",   // 0: red
-                    "rgba(60,120,220,0.10)",  // 1: blue
-                    "rgba(40,160,80,0.10)",   // 2: green
-                    "rgba(200,140,40,0.10)",  // 3: orange
-                    "rgba(140,80,220,0.10)",  // 4: purple
-                    "rgba(220,100,160,0.10)", // 5: pink
-                    "rgba(40,170,170,0.10)",  // 6: cyan
-                    "rgba(170,170,40,0.10)",  // 7: yellow
-                ]
-            };
-            let mut rules = String::new();
-            for (i, color) in colors.iter().enumerate() {
-                rules.push_str(&format!(
-                    "tabbar tab.tab-color-{i} {{ \
-                         background-image: linear-gradient({color}, {color}); \
-                     }} "
-                ));
-            }
-            tab_css.load_from_string(&rules);
-            gtk4::style_context_add_provider_for_display(
-                &display,
-                &tab_css,
-                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
-            );
-
             // Keyboard shortcuts are handled by the keybind resolver in the
             // terminal widget's key handler (see keybinds.rs). No
             // set_accels_for_action calls needed — the resolver dispatches
@@ -702,8 +653,6 @@ impl Application {
 
     /// Whether a reconcile is currently applying (view→model handlers must
     /// return early).
-    // The handler-side guards that read this are wired in later steps.
-    #[allow(dead_code)]
     pub(crate) fn is_applying(&self) -> bool {
         self.imp().applying.get()
     }

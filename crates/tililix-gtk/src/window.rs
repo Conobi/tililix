@@ -58,6 +58,13 @@ mod imp {
         pub(super) gradient_css: RefCell<Option<gtk4::CssProvider>>,
         /// Unique CSS class scoping this window's gradient rule (e.g. `tililix-w-1`).
         pub(super) gradient_css_class: String,
+        /// Horizontal box holding the title mark and the title widget; shown
+        /// only while the tab bar is hidden (single session).
+        pub(super) title_box: RefCell<Option<gtk4::Box>>,
+        /// The single-session context mark (a coloured dot before the title).
+        pub(super) title_mark: RefCell<Option<gtk4::DrawingArea>>,
+        /// Colour cell read by the title mark's draw function.
+        pub(super) title_mark_color: Rc<Cell<(u8, u8, u8)>>,
     }
 
     impl Default for Window {
@@ -77,6 +84,9 @@ mod imp {
                     "tililix-w-{}",
                     super::NEXT_WINDOW_CSS_ID.fetch_add(1, Ordering::Relaxed)
                 ),
+                title_box: RefCell::new(None),
+                title_mark: RefCell::new(None),
+                title_mark_color: Rc::new(Cell::new((128, 128, 128))),
             }
         }
     }
@@ -232,13 +242,6 @@ mod imp {
             tab_bar.add_css_class("toolbar-center");
 
             let title_widget = adw::WindowTitle::new("Tililix", "");
-            // Expands to hold the centre of the header, but is aligned rather
-            // than filled: the title doubles as the drag handle for a lone
-            // session, and only its own extent should stop the surrounding
-            // header from moving the window.
-            title_widget.set_hexpand(true);
-            title_widget.set_halign(gtk4::Align::Center);
-            title_widget.add_css_class("toolbar-center");
 
             // Right-click on the single-session title → chrome context popover.
             {
@@ -257,7 +260,40 @@ mod imp {
             }
 
             bar.append(&tab_bar);
-            bar.append(&title_widget);
+
+            // Single-session context mark: a dot before the title, painted from
+            // the active session's context by the active-session hook.
+            let title_mark = gtk4::DrawingArea::new();
+            title_mark.set_content_width(10);
+            title_mark.set_content_height(10);
+            title_mark.set_valign(gtk4::Align::Center);
+            title_mark.set_visible(false);
+            title_mark.set_accessible_role(gtk4::AccessibleRole::Img);
+            title_mark
+                .update_property(&[gtk4::accessible::Property::Label("Session context mark")]);
+            let mark_color = self.title_mark_color.clone();
+            title_mark.set_draw_func(move |_da, cr, width, height| {
+                let (r, g, b) = mark_color.get();
+                let cx = width as f64 / 2.0;
+                let cy = height as f64 / 2.0;
+                cr.arc(cx, cy, cx.min(cy) - 1.0, 0.0, 2.0 * std::f64::consts::PI);
+                cr.set_source_rgb(r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0);
+                let _ = cr.fill();
+            });
+
+            // The box expands to hold the centre of the header, but is aligned
+            // rather than filled: the title doubles as the drag handle for a
+            // lone session, and only its own extent should stop the
+            // surrounding header from moving the window.
+            let title_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+            title_box.set_hexpand(true);
+            title_box.set_halign(gtk4::Align::Center);
+            title_box.add_css_class("toolbar-center");
+            title_box.append(&title_mark);
+            title_box.append(&title_widget);
+            bar.append(&title_box);
+            *self.title_box.borrow_mut() = Some(title_box);
+            *self.title_mark.borrow_mut() = Some(title_mark);
 
             // A session dropped here from another window arrives through
             // libadwaita's extra-drop-target channel.
@@ -594,15 +630,42 @@ mod imp {
                 Some(new_window.tab_view().clone())
             });
 
-            // --- Signal: selected-page changes → rewire title + split sensitivity ---
+            // --- Signal: selected-page → activate_session (view→model) ---
+            //
+            // Returns early while a reconcile applies (its own idle-queued
+            // `set_selected_page`); the hook the resulting `restrip` runs does
+            // the title/sensitivity/gradient work. `NoOp` (already active) and
+            // `UnknownSession` (a page mid-transfer the model does not list
+            // here yet) are ignored.
             let w = window.downgrade();
-            tab_view.connect_selected_page_notify(move |_tv| {
-                if let Some(window) = w.upgrade() {
-                    window.wire_active_session_title();
-                    window.update_split_sensitivity();
-                    if let Some(session) = window.selected_session() {
-                        session.recompute_header_gradient();
-                    }
+            tab_view.connect_selected_page_notify(move |tv| {
+                let Some(window) = w.upgrade() else { return };
+                let Some(app) = window
+                    .application()
+                    .and_then(|a| a.downcast::<crate::application::Application>().ok())
+                else {
+                    return;
+                };
+                if app.is_applying() {
+                    return;
+                }
+                let Some(wid) = window.window_id() else {
+                    return;
+                };
+                let Some(sid) = tv
+                    .selected_page()
+                    .and_then(|p| p.child().downcast::<crate::session::SessionWidget>().ok())
+                    .and_then(|s| s.session_id())
+                else {
+                    return;
+                };
+                // Borrow dropped at the semicolon, before `apply`.
+                let summary = app.workspace().borrow_mut().activate_session(wid, sid);
+                match summary {
+                    Ok(summary) => crate::reconcile::apply(&app, &summary),
+                    Err(tililix_core::OpError::NoOp)
+                    | Err(tililix_core::OpError::UnknownSession(_)) => {}
+                    Err(e) => log::warn!("selected-page: activate_session refused: {e}"),
                 }
             });
 
@@ -927,16 +990,17 @@ impl Window {
         }
     }
 
-    /// Wires the active session's `focused-title-changed` signal to the tab page title.
+    /// Wires the **model's active** session's `focused-title-changed` signal
+    /// to its page title and the header subtitle.
     ///
-    /// Disconnects from the previously active session, connects to the newly
-    /// selected one, and immediately sets the current title on the tab page.
+    /// Disconnects from the previously wired session, connects to `session`,
+    /// and immediately sets the current title on the tab page.
     ///
     /// The old handler is taken out in a statement of its own. An `if let`
     /// would keep the `RefMut` alive across `disconnect`, and this now sits on
     /// the pane-transfer path, where that GObject call runs deep inside a
     /// chain of glib callbacks that abort instead of unwinding on panic.
-    pub(crate) fn wire_active_session_title(&self) {
+    pub(crate) fn wire_active_session_title(&self, session: &crate::session::SessionWidget) {
         let imp = self.imp();
 
         // Disconnect old handler.
@@ -945,16 +1009,10 @@ impl Window {
             old_obj.disconnect(old_id);
         }
 
-        let Some(page) = imp.tab_view.selected_page() else {
-            return;
+        let Some(page) = page_of_view(&imp.tab_view, session.upcast_ref::<gtk4::Widget>()) else {
+            return; // the page is still in flight; the next restrip re-wires it
         };
-        let Some(session) = page
-            .child()
-            .downcast_ref::<crate::session::SessionWidget>()
-            .cloned()
-        else {
-            return;
-        };
+        let session = session.clone();
 
         let fallback = format!("Session {}", session.session_number());
 
@@ -992,6 +1050,48 @@ impl Window {
         if let Some(tw) = title_widget {
             tw.set_subtitle(&title);
         }
+    }
+
+    /// The `restrip` active-session hook: from the model's `active`,
+    /// re-wires the title signal, sets split-button sensitivity from
+    /// `active.zoomed`, paints the single-session title mark from
+    /// `active.context` (harmonized against its first leaf's scheme),
+    /// recomputes the header gradient, and queues the gated focus grab.
+    pub(crate) fn refresh_active_session(&self, app: &crate::application::Application) {
+        let Some(wid) = self.window_id() else {
+            return;
+        };
+        let active = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.window(wid).and_then(|w| {
+                ws.session(w.active).map(|s| {
+                    (
+                        s.id,
+                        s.zoomed.is_some(),
+                        s.context.as_ref().map(|c| c.color.clone()),
+                        s.layout.leaves().first().copied(),
+                        s.layout.focused(),
+                    )
+                })
+            })
+        };
+        let Some((sid, zoomed, context, first_leaf, focused)) = active else {
+            return;
+        };
+        let Some(session) = app.session_widget(sid) else {
+            return;
+        };
+        self.wire_active_session_title(&session);
+        self.set_split_sensitive(!zoomed);
+        let mark = context.and_then(|spec| {
+            let terminal = session.terminal_for(first_leaf?)?;
+            let profile = terminal.scheme_color_profile()?;
+            Some(profile.resolve_context_color(&spec))
+        });
+        self.set_title_mark(mark);
+        session.recompute_header_gradient();
+        crate::reconcile::queue_focus_grab(app, sid, focused);
     }
 
     /// Closes the window once its last session has left.
@@ -1077,8 +1177,25 @@ impl Window {
         };
         let mode = tililix_core::HeaderMode::from_tabs_revealed(tab_bar.is_tabs_revealed());
         tab_bar.set_hexpand(mode.tab_bar_expands());
-        if let Some(tw) = imp.title_widget.borrow().clone() {
-            tw.set_visible(mode.title_visible());
+        if let Some(title_box) = imp.title_box.borrow().clone() {
+            title_box.set_visible(mode.title_visible());
+        }
+    }
+
+    /// Shows the single-session context mark in `rgb`, or hides it for `None`.
+    pub(crate) fn set_title_mark(&self, rgb: Option<(u8, u8, u8)>) {
+        let imp = self.imp();
+        let mark = imp.title_mark.borrow().clone();
+        let Some(mark) = mark else {
+            return;
+        };
+        match rgb {
+            Some(rgb) => {
+                imp.title_mark_color.set(rgb);
+                mark.set_visible(true);
+                mark.queue_draw();
+            }
+            None => mark.set_visible(false),
         }
     }
 
@@ -1107,26 +1224,10 @@ impl Window {
         }
     }
 
-    /// Updates the sensitivity of split buttons based on maximize state.
-    ///
-    /// When the active session has a maximized pane, splitting is blocked,
-    /// so both split buttons are disabled to communicate that visually.
-    ///
-    /// Each button handle is cloned out of its cell before `set_sensitive`
-    /// runs, so no borrow is live during a GTK call.
-    pub(crate) fn update_split_sensitivity(&self) {
+    /// Sets both header split buttons' sensitivity. Each handle is cloned out
+    /// of its cell before `set_sensitive`, so no borrow is live in a GTK call.
+    pub(crate) fn set_split_sensitive(&self, sensitive: bool) {
         let imp = self.imp();
-
-        let sensitive = imp
-            .tab_view
-            .selected_page()
-            .and_then(|page| {
-                page.child()
-                    .downcast_ref::<crate::session::SessionWidget>()
-                    .cloned()
-            })
-            .is_none_or(|session| !session.is_zoomed());
-
         let split_h_btn = imp.split_h_btn.borrow().clone();
         if let Some(btn) = split_h_btn {
             btn.set_sensitive(sensitive);

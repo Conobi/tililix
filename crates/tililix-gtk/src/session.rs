@@ -45,6 +45,11 @@ mod imp {
         pub(super) session_number: Cell<u32>,
         /// The `Workspace` id this tab renders, once registered by the reconciler.
         pub(super) session_id: Cell<Option<SessionId>>,
+        /// Per-session CSS provider for the session-wide context indicator
+        /// (frame outline + tab tint); empty when the session has no context.
+        pub(super) context_css: gtk4::CssProvider,
+        /// Unique CSS class scoping this session's indicator rules.
+        pub(super) css_class: String,
     }
 
     impl Default for SessionWidget {
@@ -62,6 +67,12 @@ mod imp {
                 focused_title_signal: RefCell::new(None),
                 session_number: Cell::new(0),
                 session_id: Cell::new(None),
+                context_css: gtk4::CssProvider::new(),
+                css_class: format!(
+                    "{}{}",
+                    super::SESSION_CSS_PREFIX,
+                    super::NEXT_SESSION_CSS_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                ),
             }
         }
     }
@@ -94,6 +105,12 @@ mod imp {
             let widget = self.obj();
             widget.set_hexpand(true);
             widget.set_vexpand(true);
+            widget.add_css_class(&self.css_class);
+            gtk4::style_context_add_provider_for_display(
+                &gdk4::Display::default().expect("display"),
+                &self.context_css,
+                gtk4::STYLE_PROVIDER_PRIORITY_USER + 1,
+            );
 
             // Seed the pane tree with its root. Whether that root gets a
             // terminal is decided just below.
@@ -236,6 +253,17 @@ mod imp {
             });
             session_group.add_action(&action_add_auto);
 
+            // Zoom toggle on the focused pane.
+            let w = widget.downgrade();
+            let action_toggle_zoom = gio::SimpleAction::new("toggle-zoom", None);
+            action_toggle_zoom.connect_activate(move |_, _| {
+                if let Some(s) = w.upgrade() {
+                    let focused = s.focused_pane();
+                    s.toggle_zoom(focused);
+                }
+            });
+            session_group.add_action(&action_toggle_zoom);
+
             widget.insert_action_group("session", Some(&session_group));
 
             // --- Terminal action group ---
@@ -336,6 +364,39 @@ thread_local! {
     /// to kill it. Mirrors `window::SKIP_INITIAL_SESSION`.
     static SKIP_INITIAL_PANE: Cell<bool> = const { Cell::new(false) };
 }
+
+/// Prefix of the per-session CSS class that scopes its indicator rules.
+pub(crate) const SESSION_CSS_PREFIX: &str = "tililix-s-";
+
+/// Renders an 8 px filled circle in `rgb` as a texture usable as a `GIcon`
+/// (`GdkTexture` implements `gio::Icon`), for the tab badge.
+fn circle_texture(rgb: (u8, u8, u8)) -> gdk4::MemoryTexture {
+    const SIZE: i32 = 8;
+    let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, SIZE, SIZE)
+        .expect("an 8x8 image surface always allocates");
+    {
+        let cr = cairo::Context::new(&surface).expect("cairo context on a fresh surface");
+        let (r, g, b) = rgb;
+        cr.arc(4.0, 4.0, 3.5, 0.0, std::f64::consts::TAU);
+        cr.set_source_rgb(r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0);
+        let _ = cr.fill();
+    }
+    surface.flush();
+    let stride = surface.stride() as usize;
+    let data = surface
+        .take_data()
+        .expect("the only cairo context was dropped above");
+    gdk4::MemoryTexture::new(
+        SIZE,
+        SIZE,
+        gdk4::MemoryFormat::B8g8r8a8Premultiplied,
+        &glib::Bytes::from(&data[..]),
+        stride,
+    )
+}
+
+/// Counter for unique per-session CSS class names.
+static NEXT_SESSION_CSS_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 
 /// Returns the pane ID currently being dragged, if any.
 ///
@@ -622,6 +683,11 @@ impl SessionWidget {
         );
         match summary {
             Ok(summary) => crate::reconcile::apply(&app, &summary),
+            // A zoomed session is layout-frozen: the refusal is expected, the
+            // gesture stays visibly un-applied, no widget is touched.
+            Err(tililix_core::OpError::Zoomed(_)) => {
+                log::debug!("split_focused: session is zoomed; split refused")
+            }
             Err(e) => log::warn!("split_focused: workspace refused the split: {e}"),
         }
     }
@@ -1681,100 +1747,188 @@ impl SessionWidget {
         }
     }
 
-    /// Updates context badge and border visuals for all panes in this session.
-    ///
-    /// Reads the session's context from the workspace, resolves the context
-    /// color against each pane's cached `SchemeColorProfile`, and updates
-    /// badge visibility/color and border visibility/color. The border is
-    /// additionally gated on `config.appearance.context_border`.
+    /// Updates every context visual of this session in one pass over
+    /// `Session::context_view()` (the `recontext` rule): per pane, badge +
+    /// border are visible only for a `Pane(_)`-scoped context (harmonized
+    /// against that pane's scheme); `Session(_)` and `Unset` hide them. The
+    /// session-wide indicator is painted from `view.session` against the first
+    /// leaf in tree order. Idempotent; the workspace borrow ends before any
+    /// widget call.
     pub(crate) fn update_context_visuals(&self) {
-        let app = match gio::Application::default()
+        let Some(app) = gio::Application::default()
             .and_then(|a| a.downcast::<crate::application::Application>().ok())
-        {
-            Some(a) => a,
-            None => return,
+        else {
+            return;
         };
-
-        let context = {
-            let Some(sid) = self.session_id() else { return };
+        let Some(sid) = self.session_id() else {
+            return;
+        };
+        let (session_spec, panes) = {
             let ws = app.workspace();
             let ws = ws.borrow();
-            ws.session(sid).and_then(|s| s.context.clone())
+            let Some(session) = ws.session(sid) else {
+                return;
+            };
+            let view = session.context_view();
+            let panes: Vec<(PaneId, Option<tililix_core::context::ContextColorSpec>)> = view
+                .panes
+                .iter()
+                .map(|(id, resolved)| {
+                    let own = match resolved {
+                        tililix_core::context::ResolvedContext::Pane(spec) => Some((*spec).clone()),
+                        _ => None,
+                    };
+                    (*id, own)
+                })
+                .collect();
+            (view.session.cloned(), panes)
         };
+        let show_border = app.config().appearance.context_border;
+        for (pane_id, own) in &panes {
+            self.paint_pane_context(*pane_id, own.as_ref(), show_border);
+        }
+        let first_leaf = panes.first().map(|(id, _)| *id);
+        self.paint_session_indicator(session_spec.as_ref(), first_leaf);
+    }
 
-        let config = app.config();
-        let show_border = config.appearance.context_border;
-
-        let imp = self.imp();
-
-        // Snapshot registries before touching widgets.
-        let badges: Vec<(tililix_core::PaneId, gtk4::DrawingArea)> = imp
-            .badges
-            .borrow()
-            .iter()
-            .map(|(&id, b)| (id, b.clone()))
-            .collect();
-        let borders: Vec<(tililix_core::PaneId, gtk4::DrawingArea)> = imp
-            .borders
-            .borrow()
-            .iter()
-            .map(|(&id, b)| (id, b.clone()))
-            .collect();
-        let terminals: Vec<(tililix_core::PaneId, crate::terminal_widget::TerminalWidget)> = imp
-            .terminals
-            .borrow()
-            .iter()
-            .map(|(&id, t)| (id, t.clone()))
-            .collect();
-
-        match context {
-            None => {
-                for (_, badge) in &badges {
-                    badge.set_visible(false);
-                }
-                for (_, border) in &borders {
-                    border.set_visible(false);
-                }
+    /// Re-resolves one pane's badge/border (the `recontext_panes` rule); the
+    /// session-wide indicator is untouched.
+    pub(crate) fn update_pane_context_visual(&self, pane_id: PaneId) {
+        let Some(app) = gio::Application::default()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok())
+        else {
+            return;
+        };
+        let Some(sid) = self.session_id() else {
+            return;
+        };
+        let own = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            match ws.session(sid).and_then(|s| s.resolve_context(pane_id)) {
+                Some(tililix_core::context::ResolvedContext::Pane(spec)) => Some(spec.clone()),
+                _ => None,
             }
-            Some(ref ctx) => {
-                for (pane_id, badge) in &badges {
-                    let rgb = terminals
-                        .iter()
-                        .find(|(id, _)| id == pane_id)
-                        .and_then(|(_, tw)| tw.scheme_color_profile())
-                        .map(|profile| profile.resolve_context_color(&ctx.color))
-                        .unwrap_or((128, 128, 128));
+        };
+        let show_border = app.config().appearance.context_border;
+        self.paint_pane_context(pane_id, own.as_ref(), show_border);
+    }
 
+    /// Paints one pane's badge and border: visible (colour harmonized against
+    /// the pane's own scheme) iff `spec` is `Some`; the border is also gated by
+    /// `appearance.context_border`.
+    fn paint_pane_context(
+        &self,
+        pane_id: PaneId,
+        spec: Option<&tililix_core::context::ContextColorSpec>,
+        show_border: bool,
+    ) {
+        let imp = self.imp();
+        let badge = imp.badges.borrow().get(&pane_id).cloned();
+        let border = imp.borders.borrow().get(&pane_id).cloned();
+        let rgb = spec.and_then(|spec| {
+            self.terminal_for(pane_id)?
+                .scheme_color_profile()
+                .map(|profile| profile.resolve_context_color(spec))
+        });
+        if let Some(badge) = badge {
+            match rgb {
+                Some(rgb) => {
                     unsafe {
-                        if let Some(color_cell) =
+                        if let Some(cell) =
                             badge.data::<std::rc::Rc<std::cell::Cell<(u8, u8, u8)>>>("badge-color")
                         {
-                            color_cell.as_ref().set(rgb);
+                            cell.as_ref().set(rgb);
                         }
                     }
                     badge.set_visible(true);
                     badge.queue_draw();
                 }
-                for (pane_id, border) in &borders {
-                    let rgb = terminals
-                        .iter()
-                        .find(|(id, _)| id == pane_id)
-                        .and_then(|(_, tw)| tw.scheme_color_profile())
-                        .map(|profile| profile.resolve_context_color(&ctx.color))
-                        .unwrap_or((128, 128, 128));
-
+                None => badge.set_visible(false),
+            }
+        }
+        if let Some(border) = border {
+            match rgb {
+                Some(rgb) => {
                     unsafe {
-                        if let Some(color_cell) = border
+                        if let Some(cell) = border
                             .data::<std::rc::Rc<std::cell::Cell<(u8, u8, u8)>>>("border-color")
                         {
-                            color_cell.as_ref().set(rgb);
+                            cell.as_ref().set(rgb);
                         }
                     }
                     border.set_visible(show_border);
                     border.queue_draw();
                 }
+                None => border.set_visible(false),
             }
         }
+    }
+
+    /// Paints the session-wide indicator: a 2 px inset outline around the
+    /// session area and the tab tint, both in `spec` harmonized against
+    /// `first_leaf`'s scheme; clears both when `spec` is `None` (or the first
+    /// leaf has no terminal yet — the next relayout repaints).
+    fn paint_session_indicator(
+        &self,
+        spec: Option<&tililix_core::context::ContextColorSpec>,
+        first_leaf: Option<PaneId>,
+    ) {
+        let imp = self.imp();
+        let profile = first_leaf
+            .and_then(|id| self.terminal_for(id))
+            .and_then(|tw| tw.scheme_color_profile());
+        let rgb = match (spec, profile) {
+            (Some(spec), Some(profile)) => Some(profile.resolve_context_color(spec)),
+            _ => None,
+        };
+        let css = match rgb {
+            Some((r, g, b)) => {
+                let cls = &imp.css_class;
+                format!(
+                    ".{cls} {{ outline: 2px solid rgb({r},{g},{b}); outline-offset: -2px; }} \
+                     tabbar tab.{cls} {{ \
+                         background-image: linear-gradient(rgba({r},{g},{b},0.22), rgba({r},{g},{b},0.22)); \
+                     }}"
+                )
+            }
+            None => String::new(),
+        };
+        imp.context_css.load_from_string(&css);
+
+        // The tab badge is the page's own icon: libadwaita draws it left of
+        // the title and hides the slot when it is `None`.
+        let badge: Option<gio::Icon> = rgb.map(|rgb| circle_texture(rgb).upcast());
+        if let Some((_, page)) =
+            crate::window::find_page_in_any_view(self.upcast_ref::<gtk4::Widget>())
+        {
+            page.set_icon(badge.as_ref());
+        }
+    }
+
+    /// Repaints the session-wide indicator from the model (`session.context`,
+    /// first leaf in tree order). Used by `restrip` for every session of a window.
+    pub(crate) fn update_session_indicator(&self) {
+        let Some(app) = gio::Application::default()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok())
+        else {
+            return;
+        };
+        let Some(sid) = self.session_id() else {
+            return;
+        };
+        let (spec, first_leaf) = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            match ws.session(sid) {
+                Some(s) => (
+                    s.context.as_ref().map(|c| c.color.clone()),
+                    s.layout.leaves().first().copied(),
+                ),
+                None => return,
+            }
+        };
+        self.paint_session_indicator(spec.as_ref(), first_leaf);
     }
 
     /// Shows a terminal-area right-click popover for the given pane.
@@ -2155,6 +2309,12 @@ impl SessionWidget {
         self.imp().session_number.get()
     }
 
+    /// The CSS class scoping this session's indicator rules (also applied to
+    /// its `AdwTab` by the tab bar).
+    pub(crate) fn css_class(&self) -> String {
+        self.imp().css_class.clone()
+    }
+
     /// Returns the `Workspace` id this tab renders, if it has been registered.
     pub(crate) fn session_id(&self) -> Option<tililix_core::SessionId> {
         self.imp().session_id.get()
@@ -2354,8 +2514,6 @@ impl SessionWidget {
     /// — and the terminal inside it — gets `can-focus = false`, so keyboard
     /// traversal and stray grabs cannot land on a hidden pane. Idempotent.
     /// Registries are snapshotted before any widget call.
-    // Wired by the rezoom step and relayout step (c).
-    #[allow(dead_code)]
     pub(crate) fn apply_zoom_visibility(&self, zoomed: Option<PaneId>) {
         let imp = self.imp();
         let wrappers: Vec<(PaneId, gtk4::Overlay)> = imp
@@ -2440,8 +2598,6 @@ impl SessionWidget {
     }
 
     /// Sets every header maximize button's icon and tooltip from `zoomed`.
-    // Wired by the rezoom step and relayout step (c).
-    #[allow(dead_code)]
     pub(crate) fn refresh_zoom_buttons(&self, zoomed: Option<PaneId>) {
         let buttons: Vec<(PaneId, gtk4::Button)> = self
             .imp()
@@ -2891,6 +3047,9 @@ impl SessionWidget {
     /// so its registries are empty by the time a real close reaches here.
     pub(crate) fn tear_down(&self) {
         let imp = self.imp();
+        if let Some(display) = gdk4::Display::default() {
+            gtk4::style_context_remove_provider_for_display(&display, &imp.context_css);
+        }
 
         // Disconnect the focused-title handler (taken out before `disconnect`).
         let old_title_signal = imp.focused_title_signal.borrow_mut().take();

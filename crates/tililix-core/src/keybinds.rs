@@ -444,6 +444,16 @@ impl KeybindTable {
             consumed,
         );
 
+        // Zoom (Tilix: "Maximize terminal", Ctrl+Shift+X).
+        table.bind(
+            KeyCombo {
+                key: Key::Char('x'),
+                mods: KeyModifiers::CTRL | KeyModifiers::SHIFT,
+            },
+            "session.toggle-zoom",
+            consumed,
+        );
+
         // Focus navigation (Alt + arrow)
         table.bind(
             KeyCombo {
@@ -673,16 +683,13 @@ mod tests {
     #[test]
     fn defaults_contains_expected_count() {
         let table = KeybindTable::defaults();
-        // 3 terminal + 3 session-split + 4 focus + 4 resize
-        // + 2 new/close-session + 1 overview + 2 next/prev-tab
-        // + 2 pageup/pagedown + 2 home/end + 9 alt-digit = 32
-        // At least 33 to account for duplicates (Ctrl+Tab & Ctrl+PageDown both
-        // map to win.next-session but are separate combos).
-        // 3 terminal + 3 session-split + 4 focus + 4 resize
-        // + 3 win-mgmt + 6 tab-nav + 9 alt-digit = 32
+        // 3 terminal + 3 session-split + 1 zoom + 4 focus + 4 resize
+        // + 3 win-mgmt + 6 tab-nav + 9 alt-digit = 33
+        // (Ctrl+Tab & Ctrl+PageDown both map to win.next-session but are
+        // separate combos, so duplicates only push the count up.)
         assert!(
-            table.bindings.len() >= 32,
-            "expected at least 32 default bindings, got {}",
+            table.bindings.len() >= 33,
+            "expected at least 33 default bindings, got {}",
             table.bindings.len()
         );
     }
@@ -696,6 +703,18 @@ mod tests {
         };
         let bound = table.lookup(&combo).expect("Ctrl+Alt+R should be bound");
         assert_eq!(bound.action, "session.add-right");
+        assert_eq!(bound.mode, ConsumptionMode::Consumed);
+    }
+
+    #[test]
+    fn toggle_zoom_is_bound_to_ctrl_shift_x() {
+        let table = KeybindTable::defaults();
+        let combo = KeyCombo {
+            key: Key::Char('x'),
+            mods: KeyModifiers::CTRL | KeyModifiers::SHIFT,
+        };
+        let bound = table.lookup(&combo).expect("Ctrl+Shift+X should be bound");
+        assert_eq!(bound.action, "session.toggle-zoom");
         assert_eq!(bound.mode, ConsumptionMode::Consumed);
     }
 
