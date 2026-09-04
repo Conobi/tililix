@@ -64,6 +64,7 @@ fn oklab_to_srgb(l: f64, a: f64, ob: f64) -> (f64, f64, f64) {
 }
 
 /// Generates OKLab-interpolated stops between two colors.
+#[allow(clippy::too_many_arguments)]
 fn interpolate_stops(
     r1: f64,
     g1: f64,
@@ -419,6 +420,18 @@ mod imp {
                  }} \
                  .terminal-scrollbar range slider {{ \
                      min-width: 4px; \
+                 }} \
+                 button.circular.context-dot {{ \
+                     min-width: 12px; \
+                     min-height: 12px; \
+                     padding: 4px; \
+                     margin: 0; \
+                 }} \
+                 button.circular.context-picker {{ \
+                     min-width: 16px; \
+                     min-height: 16px; \
+                     padding: 2px; \
+                     margin: 0; \
                  }}"
             ));
             gtk4::style_context_add_provider_for_display(

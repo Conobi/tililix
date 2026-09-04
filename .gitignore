@@ -18,6 +18,7 @@ zig-out/
 docs/project-context.md
 specs/
 plans/
+issues/
 
 # Python
 __pycache__/

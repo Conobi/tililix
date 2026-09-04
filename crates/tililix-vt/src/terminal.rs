@@ -759,8 +759,7 @@ impl Terminal {
                 } else {
                     style.fg_color
                 };
-                let fg_rgb =
-                    self.resolve_style_color(fg_color, colors.foreground, &colors.palette);
+                let fg_rgb = self.resolve_style_color(fg_color, colors.foreground, &colors.palette);
                 let (bg_rgb, has_bg) = if style.bg_color.tag == ffi::GhosttyStyleColorTag::None {
                     (colors.background, false)
                 } else {
