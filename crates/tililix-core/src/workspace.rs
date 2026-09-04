@@ -1,5 +1,6 @@
 //! The `Workspace` single source of truth and all its operations.
 
+use crate::context::ContextTag;
 use crate::ids::{IdSource, SessionId, WindowId};
 use crate::session::Session;
 use crate::session_model::PanedModel;
@@ -9,10 +10,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use thiserror::Error;
 
-/// What the view must re-render after an operation. The view re-reads only the
-/// named sessions' layouts and named windows' tab strips; scalar results (a
-/// split's new pane) are read from here, never returned separately.
+/// What the view must re-render after an operation. The view re-reads only
+/// what a summary names; scalar results (a split's new pane) are read from
+/// here, never returned separately. Every `Vec` is a set: no duplicates,
+/// order unspecified.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ChangeSummary {
     /// Windows to build a shell for.
     pub created_windows: Vec<WindowId>,
@@ -22,16 +25,30 @@ pub struct ChangeSummary {
     pub created_sessions: Vec<SessionId>,
     /// Sessions (tabs) to remove; terminals were already reparented.
     pub removed_sessions: Vec<SessionId>,
-    /// Sessions whose pane tree changed → reconcile the layout.
+    /// The session's pane tree changed (structure, and/or the leaves it
+    /// holds — a relayout re-reads the whole `layout`, leaf attributes and
+    /// `focused` included).
     pub relayout: Vec<SessionId>,
-    /// Windows whose tab order and/or `active` changed → reconcile the strip.
+    /// The window's tab membership, order, and/or `active` changed.
     pub restrip: Vec<WindowId>,
     /// Sessions whose `custom_title` override changed.
     pub retitle: Vec<SessionId>,
-    /// Sessions whose context (wayfinding badge/border) changed.
+    /// Session-level context state changed: the session's own `context`
+    /// and/or the context of any number of its leaves. Emitted by
+    /// `set_session_context` only; the consumer re-resolves every pane.
     pub recontext: Vec<SessionId>,
-    /// The new pane id minted by a split.
-    pub new_pane: Option<PaneId>,
+    /// Exactly these leaves' `context` changed; nothing else about their
+    /// session did.
+    pub recontext_panes: Vec<(SessionId, PaneId)>,
+    /// Exactly these leaves' `profile` changed.
+    pub reprofile: Vec<(SessionId, PaneId)>,
+    /// These sessions' `zoomed` changed (to `Some` or to `None`); `focused`
+    /// may have too.
+    pub rezoom: Vec<SessionId>,
+    /// These sessions' `layout.focused` changed with no structural change.
+    pub refocus: Vec<SessionId>,
+    /// The pane a split minted, with the session that owns it.
+    pub new_pane: Option<(SessionId, PaneId)>,
 }
 
 /// Why an operation refused. A refusal performs no mutation.
@@ -55,6 +72,16 @@ pub enum OpError {
     /// The grafted subtree failed validation.
     #[error("subtree failed graft validation")]
     InvalidSubtree,
+    /// The session is zoomed and the op is not among the zoom-gate
+    /// exceptions.
+    #[error("session {0:?} is zoomed; its layout is frozen")]
+    Zoomed(SessionId),
+    /// `rename_profile`'s `new` argument was blank after trim.
+    #[error("profile name is blank")]
+    InvalidProfileName,
+    /// A `ContextTag` argument holds a non-finite hue or chroma.
+    #[error("context colour is not finite")]
+    InvalidContext,
 }
 
 /// The single authoritative model of every session and window. The model holds
@@ -113,27 +140,58 @@ impl Workspace {
         self.sessions.values()
     }
 
-    /// Sets the profile on a pane in a session's layout.
-    ///
-    /// Silently does nothing if the session or pane is not found.
-    pub fn set_pane_profile(&mut self, session: SessionId, pane: PaneId, profile: Option<String>) {
-        if let Some(s) = self.sessions.get_mut(&session) {
-            s.layout.set_profile(pane, profile);
+    /// Sets or clears the profile override of `pane` in `session`. The name
+    /// is trimmed (blank → `None`); a same-value write after normalization
+    /// is `NoOp`. Names are opaque: the core never validates them against
+    /// the config.
+    pub fn set_pane_profile(
+        &mut self,
+        session: SessionId,
+        pane: PaneId,
+        profile: Option<String>,
+    ) -> Result<ChangeSummary, OpError> {
+        let s = self
+            .sessions
+            .get_mut(&session)
+            .ok_or(OpError::UnknownSession(session))?;
+        let leaf = s.layout.find_leaf(pane).ok_or(OpError::UnknownPane(pane))?;
+        let profile = crate::session_model::normalize_profile(profile);
+        if leaf.profile == profile {
+            return Err(OpError::NoOp);
         }
+        s.layout.set_profile(pane, profile);
+        Ok(ChangeSummary {
+            reprofile: vec![(session, pane)],
+            ..Default::default()
+        })
     }
 
-    /// Renames every pane's profile reference from `old` to `new` across all
-    /// sessions in the workspace.
-    ///
-    /// Called when a profile is renamed in the profile manager, so panes that
-    /// override their profile to the old name keep pointing at the same
-    /// profile under its new name. Returns the total number of panes updated.
-    pub fn rename_profile(&mut self, old: &str, new: &str) -> usize {
-        let mut count = 0;
-        for session in self.sessions.values_mut() {
-            count += session.layout.rename_profile(old, new).len();
+    /// Renames every leaf's profile reference from `old` to `new` across all
+    /// sessions (both trimmed; byte-wise match). A blank `new` is
+    /// `InvalidProfileName` (wins over every `NoOp`); `old == new` after
+    /// trim, or no leaf on `old` (a blank `old` matches nothing), is `NoOp`.
+    /// Leaves already on `new` are left alone and not reported.
+    pub fn rename_profile(&mut self, old: &str, new: &str) -> Result<ChangeSummary, OpError> {
+        let (old, new) = (old.trim(), new.trim());
+        if new.is_empty() {
+            return Err(OpError::InvalidProfileName);
         }
-        count
+        if old == new {
+            return Err(OpError::NoOp);
+        }
+        let mut reprofile = Vec::new();
+        for (sid, session) in self.sessions.iter_mut() {
+            for pane in session.layout.rename_profile(old, new) {
+                reprofile.push((*sid, pane));
+            }
+        }
+        if reprofile.is_empty() {
+            return Err(OpError::NoOp);
+        }
+        Ok(ChangeSummary {
+            reprofile,
+            ..Default::default()
+        })
     }
 
     /// Returns the multiset of every pane id across all sessions' layouts.
@@ -232,7 +290,7 @@ impl Workspace {
             .split_with_id(pane, direction, new_id, profile)
             .expect("target is a present leaf, validated above");
         Ok(ChangeSummary {
-            new_pane: Some(id),
+            new_pane: Some((session, id)),
             relayout: vec![session],
             ..Default::default()
         })
@@ -568,18 +626,71 @@ impl Workspace {
         })
     }
 
-    /// Assigns or clears a context on a session. Multiple sessions may
-    /// share the same color (category semantics).
+    /// Sets or clears the pane-level context of `pane` in `session`. Refuses
+    /// a non-finite colour with `InvalidContext` and a same-value write
+    /// (bit-exact, `None`→`None` included) with `NoOp`. Nothing else changes.
+    pub fn set_pane_context(
+        &mut self,
+        session: SessionId,
+        pane: PaneId,
+        context: Option<ContextTag>,
+    ) -> Result<ChangeSummary, OpError> {
+        let s = self
+            .sessions
+            .get_mut(&session)
+            .ok_or(OpError::UnknownSession(session))?;
+        let leaf = s.layout.find_leaf(pane).ok_or(OpError::UnknownPane(pane))?;
+        if context.as_ref().is_some_and(|c| !c.color.is_finite()) {
+            return Err(OpError::InvalidContext);
+        }
+        if leaf.context == context {
+            return Err(OpError::NoOp);
+        }
+        s.layout.set_context(pane, context);
+        Ok(ChangeSummary {
+            recontext_panes: vec![(session, pane)],
+            ..Default::default()
+        })
+    }
+
+    /// Assigns or clears the session-level (grouping) context. `Some(c)`
+    /// **absorbs**: every leaf of the session loses its own context in the
+    /// same op; a non-finite `c` is refused with `InvalidContext`; the same
+    /// value with no lingering pane context is `NoOp`. `None` never touches
+    /// pane contexts and is `NoOp` when already `None`. Multiple sessions may
+    /// share a colour.
     pub fn set_session_context(
         &mut self,
         session_id: SessionId,
-        context: Option<crate::context::ContextTag>,
+        context: Option<ContextTag>,
     ) -> Result<ChangeSummary, OpError> {
         let session = self
             .sessions
             .get_mut(&session_id)
             .ok_or(OpError::UnknownSession(session_id))?;
-        session.context = context;
+        match context {
+            Some(tag) => {
+                if !tag.color.is_finite() {
+                    return Err(OpError::InvalidContext);
+                }
+                let no_pane_context = session
+                    .layout
+                    .leaf_refs()
+                    .iter()
+                    .all(|l| l.context.is_none());
+                if session.context.as_ref() == Some(&tag) && no_pane_context {
+                    return Err(OpError::NoOp);
+                }
+                session.context = Some(tag);
+                session.layout.clear_all_contexts();
+            }
+            None => {
+                if session.context.is_none() {
+                    return Err(OpError::NoOp);
+                }
+                session.context = None;
+            }
+        }
         Ok(ChangeSummary {
             recontext: vec![session_id],
             ..Default::default()
@@ -588,7 +699,8 @@ impl Workspace {
 
     /// Structural equality: window order, and for each window its `sessions`
     /// order + `active`; and for each session its layout (`structurally_eq`,
-    /// focus included), metadata, and context. Allocator state is excluded.
+    /// focus and leaf contexts included), metadata, context and zoomed.
+    /// Allocator state is excluded.
     /// This is the "did not change" comparator the property harness uses for
     /// the no-mutation guarantee.
     pub fn structurally_eq(&self, other: &Workspace) -> bool {
@@ -609,6 +721,7 @@ impl Workspace {
                     if !sa.layout.structurally_eq(&sb.layout)
                         || sa.meta != sb.meta
                         || sa.context != sb.context
+                        || sa.zoomed != sb.zoomed
                     {
                         return false;
                     }
@@ -623,8 +736,21 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::context::{ContextColorSpec, ContextTag};
     use crate::ids::IdSource;
     use crate::types::{DragQuadrant, SplitDirection};
+
+    /// A finite harmonized tag at the given hue.
+    fn ctx_tag(hue: f32) -> ContextTag {
+        ContextTag {
+            color: ContextColorSpec::Harmonized { hue, chroma: 48.0 },
+        }
+    }
+
+    /// A tag with a NaN hue — never storable.
+    fn nan_tag() -> ContextTag {
+        ctx_tag(f32::NAN)
+    }
 
     #[test]
     fn change_summary_default_is_empty() {
@@ -636,7 +762,28 @@ mod tests {
         assert!(s.relayout.is_empty());
         assert!(s.restrip.is_empty());
         assert!(s.retitle.is_empty());
+        assert!(s.recontext.is_empty());
+        assert!(s.recontext_panes.is_empty());
+        assert!(s.reprofile.is_empty());
+        assert!(s.rezoom.is_empty());
+        assert!(s.refocus.is_empty());
         assert_eq!(s.new_pane, None);
+    }
+
+    #[test]
+    fn change_summary_deserializes_missing_fields_as_empty() {
+        let s: ChangeSummary = serde_json::from_str("{}").expect("all fields default");
+        assert_eq!(s, ChangeSummary::default());
+        let sid = SessionId(uuid::Uuid::from_u128(1));
+        let pid = PaneId(uuid::Uuid::from_u128(2));
+        let with_pane = ChangeSummary {
+            new_pane: Some((sid, pid)),
+            reprofile: vec![(sid, pid)],
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&with_pane).unwrap();
+        let back: ChangeSummary = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, with_pane);
     }
 
     #[test]
@@ -647,6 +794,10 @@ mod tests {
         );
         assert!(!OpError::NoOp.to_string().is_empty());
         assert!(!OpError::InvalidSubtree.to_string().is_empty());
+        let sid = SessionId(uuid::Uuid::from_u128(5));
+        assert!(OpError::Zoomed(sid).to_string().contains("zoomed"));
+        assert!(!OpError::InvalidProfileName.to_string().is_empty());
+        assert!(!OpError::InvalidContext.to_string().is_empty());
     }
 
     #[test]
@@ -654,21 +805,164 @@ mod tests {
         let mut ws = Workspace::new(IdSource::counter());
         ws.new_window().unwrap();
         ws.new_window().unwrap();
-
         let sids: Vec<_> = ws.session_ids();
+        let mut expected = Vec::new();
         for sid in &sids {
             let focused = ws.session(*sid).unwrap().layout.focused();
-            ws.set_pane_profile(*sid, focused, Some("old".to_string()));
+            ws.set_pane_profile(*sid, focused, Some("old".to_string()))
+                .unwrap();
+            expected.push((*sid, focused));
         }
-
-        let count = ws.rename_profile("old", "new");
-        assert_eq!(count, sids.len());
-
+        let summary = ws.rename_profile("old", "new").expect("rename");
+        assert_eq!(summary.reprofile.len(), sids.len());
+        assert_eq!(sorted(summary.reprofile.clone()), sorted(expected));
         for sid in &sids {
             let focused = ws.session(*sid).unwrap().layout.focused();
             let leaf = ws.session(*sid).unwrap().layout.find_leaf(focused).unwrap();
             assert_eq!(leaf.profile.as_deref(), Some("new"));
         }
+    }
+
+    #[test]
+    fn rename_profile_blank_new_is_invalid_even_when_nothing_would_match() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let before = ws.clone();
+        assert_eq!(
+            ws.rename_profile("dev", "  "),
+            Err(OpError::InvalidProfileName)
+        );
+        assert_eq!(ws.rename_profile("", ""), Err(OpError::InvalidProfileName));
+        assert_eq!(
+            ws.rename_profile("  ", "\t"),
+            Err(OpError::InvalidProfileName)
+        );
+        assert!(ws.structurally_eq(&before));
+    }
+
+    #[test]
+    fn rename_profile_same_name_or_no_match_is_noop() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).unwrap().layout.focused();
+        ws.set_pane_profile(s0, a, Some("dev".to_string())).unwrap();
+        let before = ws.clone();
+        assert_eq!(
+            ws.rename_profile("dev", " dev "),
+            Err(OpError::NoOp),
+            "same after trim"
+        );
+        assert_eq!(
+            ws.rename_profile("ops", "x"),
+            Err(OpError::NoOp),
+            "no leaf on old"
+        );
+        assert_eq!(
+            ws.rename_profile("", "x"),
+            Err(OpError::NoOp),
+            "blank old matches nothing"
+        );
+        assert!(ws.structurally_eq(&before));
+    }
+
+    #[test]
+    fn rename_profile_merges_onto_an_existing_name_and_reports_only_renamed_leaves() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).unwrap().layout.focused();
+        let b = ws
+            .split_pane(s0, a, SplitDirection::Horizontal, None)
+            .unwrap()
+            .new_pane
+            .unwrap()
+            .1;
+        ws.set_pane_profile(s0, a, Some("old".to_string())).unwrap();
+        ws.set_pane_profile(s0, b, Some("new".to_string())).unwrap();
+        let summary = ws.rename_profile(" old", "new ").expect("merge allowed");
+        assert_eq!(summary.reprofile, vec![(s0, a)], "only the renamed leaf");
+        let s = ws.session(s0).unwrap();
+        assert_eq!(
+            s.layout.find_leaf(a).unwrap().profile.as_deref(),
+            Some("new")
+        );
+        assert_eq!(
+            s.layout.find_leaf(b).unwrap().profile.as_deref(),
+            Some("new")
+        );
+    }
+
+    #[test]
+    fn set_pane_profile_reports_reprofile_and_normalizes() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).unwrap().layout.focused();
+        let summary = ws
+            .set_pane_profile(s0, a, Some(" dev ".to_string()))
+            .expect("set");
+        assert_eq!(summary.reprofile, vec![(s0, a)]);
+        assert!(summary.relayout.is_empty());
+        assert_eq!(
+            ws.session(s0)
+                .unwrap()
+                .layout
+                .find_leaf(a)
+                .unwrap()
+                .profile
+                .as_deref(),
+            Some("dev")
+        );
+        let summary = ws
+            .set_pane_profile(s0, a, Some("".to_string()))
+            .expect("blank normalizes to None, which is a change");
+        assert_eq!(summary.reprofile, vec![(s0, a)]);
+        assert_eq!(
+            ws.session(s0).unwrap().layout.find_leaf(a).unwrap().profile,
+            None
+        );
+    }
+
+    #[test]
+    fn set_pane_profile_same_value_after_trim_is_noop() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).unwrap().layout.focused();
+        assert_eq!(ws.set_pane_profile(s0, a, None), Err(OpError::NoOp));
+        assert_eq!(
+            ws.set_pane_profile(s0, a, Some("  ".to_string())),
+            Err(OpError::NoOp)
+        );
+        ws.set_pane_profile(s0, a, Some("dev".to_string())).unwrap();
+        let before = ws.clone();
+        assert_eq!(
+            ws.set_pane_profile(s0, a, Some("  dev ".to_string())),
+            Err(OpError::NoOp)
+        );
+        assert!(ws.structurally_eq(&before));
+        assert!(
+            ws.set_pane_profile(s0, a, Some("Dev".to_string())).is_ok(),
+            "byte-wise: case differs"
+        );
+    }
+
+    #[test]
+    fn set_pane_profile_unknown_ids_refused_and_config_agnostic() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).unwrap().layout.focused();
+        let fake = PaneId(uuid::Uuid::new_v4());
+        assert_eq!(
+            ws.set_pane_profile(s0, fake, Some("dev".to_string())),
+            Err(OpError::UnknownPane(fake))
+        );
+        let fake_sid = SessionId(uuid::Uuid::new_v4());
+        assert_eq!(
+            ws.set_pane_profile(fake_sid, a, Some("dev".to_string())),
+            Err(OpError::UnknownSession(fake_sid))
+        );
+        assert!(
+            ws.set_pane_profile(s0, a, Some("no-such-profile".to_string()))
+                .is_ok(),
+            "the core never validates names against the config"
+        );
     }
 
     #[test]
@@ -735,7 +1029,8 @@ mod tests {
         let summary = ws
             .split_pane(s0, root, SplitDirection::Horizontal, None)
             .expect("split");
-        let np = summary.new_pane.expect("new pane reported");
+        let (owner, np) = summary.new_pane.expect("new pane reported");
+        assert_eq!(owner, s0, "new_pane names the owning session");
         assert_eq!(summary.relayout, vec![s0]);
         assert_eq!(ws.session(s0).unwrap().layout.pane_count(), 2);
         assert!(ws.session(s0).unwrap().layout.leaves().contains(&np));
@@ -799,7 +1094,8 @@ mod tests {
             .split_pane(s0, a, SplitDirection::Horizontal, None)
             .unwrap()
             .new_pane
-            .unwrap();
+            .unwrap()
+            .1;
         let summary = ws
             .move_pane_within(s0, a, b, DragQuadrant::Right)
             .expect("move");
@@ -864,7 +1160,8 @@ mod tests {
             .split_pane(s0, p0, SplitDirection::Horizontal, None)
             .unwrap()
             .new_pane
-            .unwrap();
+            .unwrap()
+            .1;
         let s1 = ws
             .new_session_in_window(w, 1, None)
             .unwrap()
@@ -888,12 +1185,14 @@ mod tests {
             .split_pane(s0, a, SplitDirection::Horizontal, None)
             .unwrap()
             .new_pane
-            .unwrap();
+            .unwrap()
+            .1;
         let c = ws
             .split_pane(s0, b, SplitDirection::Vertical, None)
             .unwrap()
             .new_pane
-            .unwrap();
+            .unwrap()
+            .1;
         assert_eq!(ws.session(s0).unwrap().layout.pane_count(), 3);
         let before = sorted(ws.pane_ids());
         // A valid multi-pane move must be accepted: the `pane_count() < 2` guard
@@ -1016,7 +1315,8 @@ mod tests {
             .split_pane(s0, root, SplitDirection::Horizontal, None)
             .unwrap()
             .new_pane
-            .unwrap();
+            .unwrap()
+            .1;
         let before = sorted(ws.pane_ids());
 
         let summary = ws
@@ -1160,7 +1460,8 @@ mod tests {
             .split_pane(s0, root, SplitDirection::Vertical, None)
             .unwrap()
             .new_pane
-            .unwrap();
+            .unwrap()
+            .1;
         let summary = ws.close_pane(s0, p2).expect("close");
         assert_eq!(summary.relayout, vec![s0]);
         assert!(summary.removed_sessions.is_empty());
@@ -1290,6 +1591,22 @@ mod tests {
         e.set_custom_title(sid, Some("x".to_string()))
             .expect("retitle");
         assert!(!base.structurally_eq(&e), "metadata change detected");
+
+        let mut f = base.clone();
+        let sid = f.windows[0].sessions[0];
+        let pane = f.session(sid).unwrap().layout.focused();
+        f.sessions.get_mut(&sid).unwrap().zoomed = Some(pane);
+        assert!(!base.structurally_eq(&f), "zoomed change detected");
+
+        let mut g = base.clone();
+        let sid = g.windows[0].sessions[0];
+        let pane = g.session(sid).unwrap().layout.focused();
+        g.sessions
+            .get_mut(&sid)
+            .unwrap()
+            .layout
+            .set_context(pane, Some(ctx_tag(25.0)));
+        assert!(!base.structurally_eq(&g), "leaf context change detected");
     }
 
     #[test]
@@ -1306,26 +1623,101 @@ mod tests {
         assert!(ws.structurally_eq(&back), "serde must preserve structure");
     }
 
-    use crate::context::{ContextColorSpec, ContextTag};
-
     #[test]
     fn set_session_context_assigns_and_clears() {
         let mut ws = Workspace::new(IdSource::counter());
         let sid = ws.windows()[0].active;
-
-        let ctx = ContextTag {
-            color: ContextColorSpec::Harmonized {
-                hue: 25.0,
-                chroma: 48.0,
-            },
-        };
-        let result = ws.set_session_context(sid, Some(ctx.clone()));
-        assert!(result.is_ok());
-        assert_eq!(ws.session(sid).unwrap().context, Some(ctx));
-
-        let result = ws.set_session_context(sid, None);
-        assert!(result.is_ok());
+        let summary = ws
+            .set_session_context(sid, Some(ctx_tag(25.0)))
+            .expect("set");
+        assert_eq!(summary.recontext, vec![sid]);
+        assert_eq!(ws.session(sid).unwrap().context, Some(ctx_tag(25.0)));
+        let summary = ws.set_session_context(sid, None).expect("clear");
+        assert_eq!(summary.recontext, vec![sid]);
         assert!(ws.session(sid).unwrap().context.is_none());
+    }
+
+    #[test]
+    fn session_absorbs_pane_context() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).unwrap().layout.focused();
+        let b = ws
+            .split_pane(s0, a, SplitDirection::Horizontal, None)
+            .unwrap()
+            .new_pane
+            .unwrap()
+            .1;
+        ws.set_pane_context(s0, a, Some(ctx_tag(145.0))).unwrap();
+        ws.set_pane_context(s0, b, Some(ctx_tag(205.0))).unwrap();
+        let summary = ws
+            .set_session_context(s0, Some(ctx_tag(25.0)))
+            .expect("absorb");
+        assert_eq!(summary.recontext, vec![s0]);
+        assert!(
+            summary.recontext_panes.is_empty(),
+            "recontext covers the leaves"
+        );
+        let s = ws.session(s0).unwrap();
+        assert!(s.layout.leaf_refs().iter().all(|l| l.context.is_none()));
+        assert!(s
+            .context_view()
+            .panes
+            .iter()
+            .all(|(_, r)| matches!(r, crate::context::ResolvedContext::Session(_))));
+    }
+
+    #[test]
+    fn set_session_context_same_value_is_noop_unless_pane_contexts_linger() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).unwrap().layout.focused();
+        ws.set_session_context(s0, Some(ctx_tag(25.0))).unwrap();
+        let before = ws.clone();
+        assert_eq!(
+            ws.set_session_context(s0, Some(ctx_tag(25.0))),
+            Err(OpError::NoOp)
+        );
+        assert!(ws.structurally_eq(&before));
+        ws.set_pane_context(s0, a, Some(ctx_tag(145.0))).unwrap();
+        let summary = ws
+            .set_session_context(s0, Some(ctx_tag(25.0)))
+            .expect("a lingering pane context makes the absorb a real change");
+        assert_eq!(summary.recontext, vec![s0]);
+        assert_eq!(
+            ws.session(s0).unwrap().layout.find_leaf(a).unwrap().context,
+            None
+        );
+    }
+
+    #[test]
+    fn set_session_context_none_leaves_pane_contexts_untouched_and_noops_when_none() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).unwrap().layout.focused();
+        assert_eq!(ws.set_session_context(s0, None), Err(OpError::NoOp));
+        ws.set_session_context(s0, Some(ctx_tag(25.0))).unwrap();
+        ws.set_pane_context(s0, a, Some(ctx_tag(145.0))).unwrap();
+        ws.set_session_context(s0, None).expect("clear");
+        assert_eq!(
+            ws.session(s0).unwrap().layout.find_leaf(a).unwrap().context,
+            Some(ctx_tag(145.0)),
+            "clearing the session context never touches pane contexts"
+        );
+    }
+
+    #[test]
+    fn set_session_context_non_finite_is_refused_without_mutation() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).unwrap().layout.focused();
+        ws.set_pane_context(s0, a, Some(ctx_tag(145.0))).unwrap();
+        let before = ws.clone();
+        assert_eq!(
+            ws.set_session_context(s0, Some(nan_tag())),
+            Err(OpError::InvalidContext)
+        );
+        assert!(ws.structurally_eq(&before), "no absorb on refusal");
     }
 
     #[test]
@@ -1361,6 +1753,115 @@ mod tests {
 
         assert_eq!(ws.session(sid1).unwrap().context, Some(ctx.clone()));
         assert_eq!(ws.session(sid2).unwrap().context, Some(ctx));
+    }
+
+    #[test]
+    fn set_pane_context_sets_one_leaf_and_reports_recontext_panes() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).unwrap().layout.focused();
+        let b = ws
+            .split_pane(s0, a, SplitDirection::Horizontal, None)
+            .unwrap()
+            .new_pane
+            .unwrap()
+            .1;
+        let summary = ws
+            .set_pane_context(s0, a, Some(ctx_tag(25.0)))
+            .expect("set");
+        assert_eq!(summary.recontext_panes, vec![(s0, a)]);
+        assert!(summary.recontext.is_empty() && summary.relayout.is_empty());
+        let s = ws.session(s0).unwrap();
+        assert_eq!(s.layout.find_leaf(a).unwrap().context, Some(ctx_tag(25.0)));
+        assert_eq!(
+            s.layout.find_leaf(b).unwrap().context,
+            None,
+            "sibling untouched"
+        );
+        assert_eq!(s.context, None, "session context untouched");
+        let cleared = ws.set_pane_context(s0, a, None).expect("clear");
+        assert_eq!(cleared.recontext_panes, vec![(s0, a)]);
+        assert_eq!(
+            ws.session(s0).unwrap().layout.find_leaf(a).unwrap().context,
+            None
+        );
+    }
+
+    #[test]
+    fn set_pane_context_same_value_is_noop_including_none_to_none() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).unwrap().layout.focused();
+        assert_eq!(ws.set_pane_context(s0, a, None), Err(OpError::NoOp));
+        ws.set_pane_context(s0, a, Some(ctx_tag(25.0))).unwrap();
+        let before = ws.clone();
+        assert_eq!(
+            ws.set_pane_context(s0, a, Some(ctx_tag(25.0))),
+            Err(OpError::NoOp)
+        );
+        assert!(ws.structurally_eq(&before));
+    }
+
+    #[test]
+    fn set_pane_context_non_finite_is_refused_without_mutation() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).unwrap().layout.focused();
+        let before = ws.clone();
+        assert_eq!(
+            ws.set_pane_context(s0, a, Some(nan_tag())),
+            Err(OpError::InvalidContext)
+        );
+        assert!(ws.structurally_eq(&before));
+    }
+
+    #[test]
+    fn set_pane_context_unknown_ids_refused() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let fake_pane = PaneId(uuid::Uuid::new_v4());
+        assert_eq!(
+            ws.set_pane_context(s0, fake_pane, Some(ctx_tag(25.0))),
+            Err(OpError::UnknownPane(fake_pane))
+        );
+        assert_eq!(
+            ws.set_pane_context(s0, PaneId::nil(), Some(ctx_tag(25.0))),
+            Err(OpError::UnknownPane(PaneId::nil()))
+        );
+        let fake_sid = SessionId(uuid::Uuid::new_v4());
+        assert_eq!(
+            ws.set_pane_context(fake_sid, fake_pane, None),
+            Err(OpError::UnknownSession(fake_sid))
+        );
+    }
+
+    #[test]
+    fn set_pane_context_allowed_under_a_session_context_and_shadows_it() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).unwrap().layout.focused();
+        let b = ws
+            .split_pane(s0, a, SplitDirection::Horizontal, None)
+            .unwrap()
+            .new_pane
+            .unwrap()
+            .1;
+        ws.set_session_context(s0, Some(ctx_tag(25.0))).unwrap();
+        let summary = ws
+            .set_pane_context(s0, b, Some(ctx_tag(145.0)))
+            .expect("set");
+        assert_eq!(summary.recontext_panes, vec![(s0, b)]);
+        let s = ws.session(s0).unwrap();
+        let view = s.context_view();
+        assert!(view.session.is_some(), "session-wide indicator stays");
+        assert!(matches!(
+            view.panes[0].1,
+            crate::context::ResolvedContext::Session(_)
+        ));
+        assert!(matches!(
+            view.panes[1].1,
+            crate::context::ResolvedContext::Pane(_)
+        ));
     }
 
     // `DragQuadrant` and `SplitDirection` are already imported by the split-op

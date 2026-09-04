@@ -24,7 +24,10 @@ pub use config::{
     AppearanceConfig, ColorConfig, Config, ConfigChange, ConfigWarning, CursorStyle, FontConfig,
     HexColor, ShellConfig, TerminalConfig, DEFAULT_MAX_SCROLLBACK,
 };
-pub use context::{ContextColorSpec, ContextSeed, ContextTag, SchemeColorProfile, CONTEXT_SEEDS};
+pub use context::{
+    ContextColorSpec, ContextSeed, ContextTag, ResolvedContext, SchemeColorProfile,
+    SessionContextView, CONTEXT_SEEDS,
+};
 pub use ids::{IdSource, SessionId, WindowId};
 pub use key_repeat::{KeyRepeatState, RepeatAction};
 pub use keybinds::{

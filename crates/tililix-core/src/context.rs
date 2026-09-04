@@ -2,6 +2,9 @@
 
 use crate::color_scheme::ColorScheme;
 use crate::config::HexColor;
+use crate::session::Session;
+use crate::session_model::TerminalLeaf;
+use crate::types::PaneId;
 use hct_cam16::Hct;
 use serde::{Deserialize, Serialize};
 
@@ -138,6 +141,71 @@ impl ContextColorSpec {
 pub struct ContextTag {
     /// The colour — a harmonized seed or a fixed override.
     pub color: ContextColorSpec,
+}
+
+/// A pane's effective context, tagged with where it came from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ResolvedContext<'a> {
+    /// Neither the pane nor its session has a context.
+    Unset,
+    /// Inherited from the session (the pane's own is `None`).
+    Session(&'a ContextColorSpec),
+    /// The pane's own context (shadows the session's, if any).
+    Pane(&'a ContextColorSpec),
+}
+
+impl<'a> ResolvedContext<'a> {
+    /// The effective colour with the scope dropped: `None` for `Unset`.
+    pub fn color(self) -> Option<&'a ContextColorSpec> {
+        match self {
+            ResolvedContext::Unset => None,
+            ResolvedContext::Session(spec) | ResolvedContext::Pane(spec) => Some(spec),
+        }
+    }
+}
+
+/// One pass over a session: what to draw at session level and for every pane.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionContextView<'a> {
+    /// The session-wide indicator to draw (`None` = none). Equals
+    /// `session.context`'s colour.
+    pub session: Option<&'a ContextColorSpec>,
+    /// Every leaf in depth-first (tree) order with its resolved context.
+    pub panes: Vec<(PaneId, ResolvedContext<'a>)>,
+}
+
+/// `leaf.context ?? session` — the single resolution rule.
+fn resolve_leaf<'a>(
+    leaf: &'a TerminalLeaf,
+    session: Option<&'a ContextTag>,
+) -> ResolvedContext<'a> {
+    match (&leaf.context, session) {
+        (Some(own), _) => ResolvedContext::Pane(&own.color),
+        (None, Some(inherited)) => ResolvedContext::Session(&inherited.color),
+        (None, None) => ResolvedContext::Unset,
+    }
+}
+
+impl Session {
+    /// `pane.context ?? self.context`. The outer `None` iff `pane` is not a
+    /// leaf of this session.
+    pub fn resolve_context(&self, pane: PaneId) -> Option<ResolvedContext<'_>> {
+        let leaf = self.layout.find_leaf(pane)?;
+        Some(resolve_leaf(leaf, self.context.as_ref()))
+    }
+
+    /// The single-pass view over the session and every pane; never fails.
+    pub fn context_view(&self) -> SessionContextView<'_> {
+        SessionContextView {
+            session: self.context.as_ref().map(|c| &c.color),
+            panes: self
+                .layout
+                .leaf_refs()
+                .into_iter()
+                .map(|leaf| (leaf.id, resolve_leaf(leaf, self.context.as_ref())))
+                .collect(),
+        }
+    }
 }
 
 /// Precomputed color characteristics of a terminal color scheme.
@@ -306,6 +374,113 @@ impl SchemeColorProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ids::SessionId;
+    use crate::session::Session;
+    use crate::session_model::PanedModel;
+    use crate::types::{PaneId, SplitDirection};
+
+    fn tag(hue: f32) -> ContextTag {
+        ContextTag {
+            color: ContextColorSpec::Harmonized { hue, chroma: 48.0 },
+        }
+    }
+
+    /// A two-pane session `[p0, p1]` with no contexts anywhere.
+    fn two_pane_session() -> (Session, PaneId, PaneId) {
+        let p0 = PaneId(uuid::Uuid::from_u128(1));
+        let p1 = PaneId(uuid::Uuid::from_u128(2));
+        let mut layout = PanedModel::with_root(p0);
+        layout
+            .split_with_id(p0, SplitDirection::Horizontal, p1, None)
+            .unwrap();
+        (
+            Session::new(SessionId(uuid::Uuid::from_u128(9)), layout),
+            p0,
+            p1,
+        )
+    }
+
+    #[test]
+    fn resolve_context_truth_table() {
+        let (mut s, p0, _p1) = two_pane_session();
+        assert_eq!(s.resolve_context(p0), Some(ResolvedContext::Unset));
+
+        s.context = Some(tag(25.0));
+        let session_spec = ContextColorSpec::Harmonized {
+            hue: 25.0,
+            chroma: 48.0,
+        };
+        assert_eq!(
+            s.resolve_context(p0),
+            Some(ResolvedContext::Session(&session_spec))
+        );
+
+        s.layout.set_context(p0, Some(tag(145.0)));
+        let pane_spec = ContextColorSpec::Harmonized {
+            hue: 145.0,
+            chroma: 48.0,
+        };
+        assert_eq!(
+            s.resolve_context(p0),
+            Some(ResolvedContext::Pane(&pane_spec)),
+            "pane context shadows the session's"
+        );
+
+        s.context = None;
+        assert_eq!(
+            s.resolve_context(p0),
+            Some(ResolvedContext::Pane(&pane_spec))
+        );
+
+        assert_eq!(
+            s.resolve_context(PaneId(uuid::Uuid::from_u128(77))),
+            None,
+            "unknown pane"
+        );
+        assert_eq!(s.resolve_context(PaneId::nil()), None);
+    }
+
+    #[test]
+    fn context_view_is_one_pass_in_tree_order() {
+        let (mut s, p0, p1) = two_pane_session();
+        let empty = s.context_view();
+        assert_eq!(empty.session, None);
+        assert_eq!(
+            empty.panes,
+            vec![(p0, ResolvedContext::Unset), (p1, ResolvedContext::Unset)]
+        );
+
+        s.context = Some(tag(25.0));
+        s.layout.set_context(p1, Some(tag(145.0)));
+        let view = s.context_view();
+        let session_spec = ContextColorSpec::Harmonized {
+            hue: 25.0,
+            chroma: 48.0,
+        };
+        let pane_spec = ContextColorSpec::Harmonized {
+            hue: 145.0,
+            chroma: 48.0,
+        };
+        assert_eq!(view.session, Some(&session_spec));
+        assert_eq!(
+            view.panes,
+            vec![
+                (p0, ResolvedContext::Session(&session_spec)),
+                (p1, ResolvedContext::Pane(&pane_spec)),
+            ]
+        );
+    }
+
+    #[test]
+    fn resolved_context_color_drops_the_scope() {
+        let spec = ContextColorSpec::Harmonized {
+            hue: 25.0,
+            chroma: 48.0,
+        };
+        assert_eq!(ResolvedContext::Unset.color(), None);
+        assert_eq!(ResolvedContext::Session(&spec).color(), Some(&spec));
+        assert_eq!(ResolvedContext::Pane(&spec).color(), Some(&spec));
+    }
 
     #[test]
     fn seed_palette_has_13_entries() {

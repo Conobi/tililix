@@ -632,7 +632,7 @@ impl SessionWidget {
         );
         match summary {
             Ok(ref summary) => {
-                let new_pane_id = summary.new_pane;
+                let new_pane_id = summary.new_pane.map(|(_, pane)| pane);
                 crate::reconcile::apply(&app, summary);
                 // Apply the inherited scheme to the new pane's Overlay and terminal.
                 if let (Some(new_id), Some(ref class)) = (new_pane_id, &scheme_class) {
@@ -725,7 +725,9 @@ impl SessionWidget {
         {
             let ws = app.workspace();
             let mut ws = ws.borrow_mut();
-            ws.set_pane_profile(sid, pane_id, Some(profile_name.to_string()));
+            // The summary is applied by the reconciler once the reprofile step
+            // lands; the scheme is still applied by hand below.
+            let _ = ws.set_pane_profile(sid, pane_id, Some(profile_name.to_string()));
         }
 
         let config = app.config();

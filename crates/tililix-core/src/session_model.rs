@@ -536,10 +536,11 @@ impl PanedModel {
         touched
     }
 
-    /// Inserts an externally-owned leaf next to `target`, normalizing its
-    /// profile (trim; blank → `None`) first. `Err(leaf)` hands it back on
-    /// refusal: absent target, duplicate id, or `leaf.id.is_nil()`. Focus
-    /// moves to the leaf. Attributes (profile, context) arrive intact.
+    /// Inserts an externally-owned leaf next to `target`. On success the
+    /// leaf's profile is normalized (trim; blank → `None`) as it is grafted;
+    /// on refusal — absent target, duplicate id, or `leaf.id.is_nil()` —
+    /// `Err(leaf)` hands the caller's leaf back byte-identical, untouched.
+    /// Focus moves to the leaf. Attributes (profile, context) arrive intact.
     pub fn insert_leaf(
         &mut self,
         leaf: TerminalLeaf,
@@ -547,10 +548,6 @@ impl PanedModel {
         direction: SplitDirection,
         leaf_first: bool,
     ) -> Result<(), TerminalLeaf> {
-        let leaf = TerminalLeaf {
-            profile: normalize_profile(leaf.profile),
-            ..leaf
-        };
         self.insert_subtree(PaneNode::Terminal(leaf), target, direction, leaf_first)
             .map_err(|node| match node {
                 PaneNode::Terminal(leaf) => leaf,
@@ -2479,14 +2476,13 @@ mod tests {
         assert!(back.id.is_nil(), "the leaf comes back");
         assert!(model.structurally_eq(&before));
 
-        let dup = leaf_with(a, "dev", 25.0);
+        let dup = leaf_with(a, "  dev  ", 25.0);
         let back = model
-            .insert_leaf(dup, a, SplitDirection::Horizontal, false)
+            .insert_leaf(dup.clone(), a, SplitDirection::Horizontal, false)
             .expect_err("duplicate id refused");
         assert_eq!(
-            back.profile.as_deref(),
-            Some("dev"),
-            "attributes intact on refusal"
+            back, dup,
+            "the leaf comes back byte-identical: no normalization on refusal"
         );
         assert!(model.structurally_eq(&before));
 

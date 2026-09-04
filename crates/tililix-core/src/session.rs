@@ -3,6 +3,7 @@
 use crate::context::ContextTag;
 use crate::ids::SessionId;
 use crate::session_model::PanedModel;
+use crate::types::PaneId;
 use serde::{Deserialize, Serialize};
 
 /// Per-session attributes, following the override pattern
@@ -31,7 +32,8 @@ impl SessionMetadata {
     }
 }
 
-/// A session pairs a GTK-free pane layout with its metadata.
+/// A session pairs a GTK-free pane layout with its metadata, grouping context
+/// and zoom target.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     /// This session's stable identifier.
@@ -40,19 +42,26 @@ pub struct Session {
     pub layout: PanedModel,
     /// Typed per-session attributes.
     pub meta: SessionMetadata,
-    /// Optional context for wayfinding. None = no badge, no border.
+    /// Session-level (grouping) context. Setting it absorbs every pane
+    /// context. `None` = no session-wide indicator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<ContextTag>,
+    /// The pane shown alone while the session is zoomed. Always a live leaf
+    /// of `layout` and always the focused leaf. Declared last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoomed: Option<PaneId>,
 }
 
 impl Session {
-    /// Creates a session with the given id and layout and default metadata.
+    /// Creates a session with the given id and layout, default metadata, no
+    /// context and no zoom.
     pub fn new(id: SessionId, layout: PanedModel) -> Self {
         Self {
             id,
             layout,
             meta: SessionMetadata::default(),
             context: None,
+            zoomed: None,
         }
     }
 }
@@ -125,5 +134,70 @@ mod tests {
         let json = serde_json::to_string(&session).unwrap();
         let back: Session = serde_json::from_str(&json).unwrap();
         assert_eq!(session.context, back.context);
+    }
+
+    #[test]
+    fn session_new_starts_unzoomed() {
+        let layout = PanedModel::with_root(PaneId(uuid::Uuid::from_u128(30)));
+        let s = Session::new(SessionId(uuid::Uuid::from_u128(31)), layout);
+        assert_eq!(s.zoomed, None);
+    }
+
+    #[test]
+    fn session_with_all_new_fields_none_serializes_as_before() {
+        let pane = PaneId(uuid::Uuid::from_u128(40));
+        let s = Session::new(
+            SessionId(uuid::Uuid::from_u128(41)),
+            PanedModel::with_root(pane),
+        );
+        let json = serde_json::to_value(&s).unwrap();
+        let expected = serde_json::json!({
+            "id": "00000000-0000-0000-0000-000000000029",
+            "layout": {
+                "root": { "type": "terminal", "id": pane.to_string() },
+                "focused": pane.to_string()
+            },
+            "meta": { "custom_title": null }
+        });
+        assert_eq!(
+            json, expected,
+            "no `context`, no `zoomed`, no leaf `context` key"
+        );
+    }
+
+    #[test]
+    fn old_format_session_file_loads_with_zoomed_and_leaf_context_defaulting_to_none() {
+        let json = r#"{
+            "id": "00000000-0000-0000-0000-000000000051",
+            "layout": {
+                "root": {
+                    "type": "split", "direction": "horizontal", "ratio": 0.5,
+                    "first": { "type": "terminal", "id": "00000000-0000-0000-0000-000000000052", "profile": "dev" },
+                    "second": { "type": "terminal", "id": "00000000-0000-0000-0000-000000000053" }
+                },
+                "focused": "00000000-0000-0000-0000-000000000053"
+            },
+            "meta": { "custom_title": null }
+        }"#;
+        let s: Session = serde_json::from_str(json).unwrap();
+        assert_eq!(s.zoomed, None);
+        assert_eq!(s.context, None);
+        assert!(s.layout.leaf_refs().iter().all(|l| l.context.is_none()));
+        assert_eq!(s.layout.pane_count(), 2);
+    }
+
+    #[test]
+    fn session_zoomed_round_trips() {
+        let pane = PaneId(uuid::Uuid::from_u128(60));
+        let mut s = Session::new(
+            SessionId(uuid::Uuid::from_u128(61)),
+            PanedModel::with_root(pane),
+        );
+        s.zoomed = Some(pane);
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains("\"zoomed\""));
+        let back: Session = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.zoomed, Some(pane));
+        assert_eq!(back, s);
     }
 }

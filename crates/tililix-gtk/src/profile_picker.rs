@@ -798,7 +798,7 @@ fn revert_panes_using_profile(profile_name: &str) {
                 .and_then(|leaf| leaf.profile.as_deref())
                 .is_some_and(|p| p == profile_name);
             if has_profile {
-                ws.set_pane_profile(sid, pid, None);
+                let _ = ws.set_pane_profile(sid, pid, None);
             }
         }
     }

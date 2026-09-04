@@ -147,6 +147,7 @@ pub(crate) fn merge_summaries(parts: &[ChangeSummary]) -> ChangeSummary {
         retitle: dedup(retitle),
         recontext: dedup(recontext),
         new_pane,
+        ..Default::default()
     }
 }
 
