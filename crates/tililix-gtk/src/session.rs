@@ -241,6 +241,32 @@ mod imp {
             // --- Terminal action group ---
             let terminal_group = gio::SimpleActionGroup::new();
 
+            let action_copy = gio::SimpleAction::new("copy", None);
+            let w = widget.downgrade();
+            action_copy.connect_activate(move |_, _| {
+                if let Some(s) = w.upgrade() {
+                    let focused = s.imp().model.borrow().focused();
+                    let tw = s.imp().terminals.borrow().get(&focused).cloned();
+                    if let Some(tw) = tw {
+                        tw.imp().copy_selection_to_clipboard(&tw);
+                    }
+                }
+            });
+            terminal_group.add_action(&action_copy);
+
+            let action_paste = gio::SimpleAction::new("paste", None);
+            let w = widget.downgrade();
+            action_paste.connect_activate(move |_, _| {
+                if let Some(s) = w.upgrade() {
+                    let focused = s.imp().model.borrow().focused();
+                    let tw = s.imp().terminals.borrow().get(&focused).cloned();
+                    if let Some(tw) = tw {
+                        tw.imp().paste_from_clipboard(&tw);
+                    }
+                }
+            });
+            terminal_group.add_action(&action_paste);
+
             let action_close = gio::SimpleAction::new("close", None);
             let w = widget.downgrade();
             action_close.connect_activate(move |_, _| {
@@ -1150,6 +1176,21 @@ impl SessionWidget {
             ids.push(title_id);
         }
 
+        // -- Connect context-menu-requested signal (right-click on terminal area) --
+        let weak_session = self.downgrade();
+        let ctx_menu_id = terminal.connect_local("context-menu-requested", false, move |values| {
+            let x = values[1].get::<f64>().unwrap_or(0.0);
+            let y = values[2].get::<f64>().unwrap_or(0.0);
+            if let Some(session) = weak_session.upgrade() {
+                session.show_terminal_context_popover(pane_id, x, y);
+            }
+            None
+        });
+
+        if let Some(ids) = imp.signal_ids.borrow_mut().get_mut(&pane_id) {
+            ids.push(ctx_menu_id);
+        }
+
         // Reflect the terminal's current title immediately instead of leaving the
         // "Terminal N" placeholder. A freshly-spawned shell has no title yet (the
         // placeholder stands until its first OSC update), but an adopted pane —
@@ -1388,6 +1429,19 @@ impl SessionWidget {
         });
 
         header_box.add_controller(drag_source);
+
+        // -- Right-click context menu on the pane header --
+        let right_click = gtk4::GestureClick::new();
+        right_click.set_button(gdk4::BUTTON_SECONDARY);
+        let weak_session = self.downgrade();
+        right_click.connect_pressed(move |gesture, _n_press, x, y| {
+            gesture.set_state(gtk4::EventSequenceState::Claimed);
+            let Some(session) = weak_session.upgrade() else {
+                return;
+            };
+            session.show_chrome_context_popover(pane_id, x, y);
+        });
+        header_box.add_controller(right_click);
 
         // -- DropTargetAsync on the overlay --
         // Uses a custom MIME type so the terminal widget does not
@@ -1734,9 +1788,185 @@ impl SessionWidget {
         }
     }
 
+    /// Shows a terminal-area right-click popover for the given pane.
+    ///
+    /// Full menu: dot menu + Copy/Paste + Split/Close. Anchored to the
+    /// pane's wrapper overlay at the given click coordinates. Focuses the
+    /// pane first so GActions target the right terminal.
+    fn show_terminal_context_popover(
+        &self,
+        pane_id: tililix_core::PaneId,
+        click_x: f64,
+        click_y: f64,
+    ) {
+        self.imp().model.borrow_mut().set_focus(pane_id);
+        let Some(wrapper) = self.wrapper_for(pane_id) else {
+            return;
+        };
+        let (profile, active_spec, on_dot_click, on_fixed) =
+            match self.context_popover_parts(pane_id) {
+                Some(parts) => parts,
+                None => return,
+            };
+
+        let popover = crate::context_menu::build_terminal_popover(
+            &wrapper,
+            &profile,
+            active_spec.as_ref(),
+            on_dot_click,
+            on_fixed,
+        );
+        popover.set_halign(gtk4::Align::Start);
+        popover.set_pointing_to(Some(&gdk4::Rectangle::new(
+            click_x as i32,
+            click_y as i32,
+            1,
+            1,
+        )));
+        popover.popup();
+    }
+
+    /// Shows a chrome (header/tab) right-click popover for the given pane.
+    ///
+    /// Minimal menu: dot menu + Split/Close only (no Copy/Paste).
+    /// Focuses the pane first so GActions target the right terminal.
+    /// Accepts click coordinates for positioning.
+    pub(crate) fn show_chrome_context_popover(
+        &self,
+        pane_id: tililix_core::PaneId,
+        click_x: f64,
+        click_y: f64,
+    ) {
+        self.imp().model.borrow_mut().set_focus(pane_id);
+        let Some(wrapper) = self.wrapper_for(pane_id) else {
+            return;
+        };
+        let (profile, active_spec, on_dot_click, on_fixed) =
+            match self.context_popover_parts(pane_id) {
+                Some(parts) => parts,
+                None => return,
+            };
+
+        let popover = crate::context_menu::build_chrome_popover(
+            &wrapper,
+            &profile,
+            active_spec.as_ref(),
+            on_dot_click,
+            on_fixed,
+        );
+        popover.set_halign(gtk4::Align::Start);
+        popover.set_pointing_to(Some(&gdk4::Rectangle::new(
+            click_x as i32,
+            click_y as i32,
+            1,
+            1,
+        )));
+        popover.popup();
+    }
+
+    /// Builds the shared callbacks and state for context popovers.
+    ///
+    /// Returns the pane's scheme profile, active context spec, and
+    /// callbacks for dot click (assign/toggle) and fixed color (color
+    /// picker). Actions are handled by GActions on the session/terminal
+    /// action groups, not by callbacks.
+    #[allow(clippy::type_complexity)]
+    fn context_popover_parts(
+        &self,
+        pane_id: tililix_core::PaneId,
+    ) -> Option<(
+        tililix_core::context::SchemeColorProfile,
+        Option<tililix_core::context::ContextColorSpec>,
+        impl Fn(usize) + Clone + 'static,
+        impl Fn(u8, u8, u8) + Clone + 'static,
+    )> {
+        let app = gio::Application::default()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok())?;
+
+        let sid = self.session_id()?;
+
+        let profile = self
+            .imp()
+            .terminals
+            .borrow()
+            .get(&pane_id)
+            .and_then(|tw| tw.scheme_color_profile())?;
+
+        let active_spec = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.session(sid)
+                .and_then(|s| s.context.as_ref().map(|c| c.color.clone()))
+        };
+
+        let app_weak = app.downgrade();
+
+        let on_dot_click = {
+            let app_weak = app_weak.clone();
+            let active_spec = active_spec.clone();
+            move |seed_index: usize| {
+                let Some(app) = app_weak.upgrade() else {
+                    return;
+                };
+                let seed = &tililix_core::context::CONTEXT_SEEDS[seed_index];
+                let new_spec = tililix_core::context::ContextColorSpec::Harmonized {
+                    hue: seed.hue,
+                    chroma: seed.chroma,
+                };
+                let is_toggle_off = active_spec.as_ref().is_some_and(|a| match a {
+                    tililix_core::context::ContextColorSpec::Harmonized { hue, .. } => {
+                        (*hue - seed.hue).abs() < 1.0
+                    }
+                    _ => false,
+                });
+                let context = if is_toggle_off {
+                    None
+                } else {
+                    Some(tililix_core::context::SessionContext { color: new_spec })
+                };
+                let summary = app
+                    .workspace()
+                    .borrow_mut()
+                    .set_session_context(sid, context);
+                if let Ok(summary) = summary {
+                    crate::reconcile::apply(&app, &summary);
+                }
+            }
+        };
+
+        let on_fixed = {
+            let app_weak = app_weak.clone();
+            move |r: u8, g: u8, b: u8| {
+                let Some(app) = app_weak.upgrade() else {
+                    return;
+                };
+                let context =
+                    Some(tililix_core::context::SessionContext {
+                        color: tililix_core::context::ContextColorSpec::Fixed(
+                            tililix_core::HexColor { r, g, b },
+                        ),
+                    });
+                let summary = app
+                    .workspace()
+                    .borrow_mut()
+                    .set_session_context(sid, context);
+                if let Ok(summary) = summary {
+                    crate::reconcile::apply(&app, &summary);
+                }
+            }
+        };
+
+        Some((profile, active_spec, on_dot_click, on_fixed))
+    }
+
     /// Returns true if this session contains the given pane ID.
     pub(crate) fn has_pane(&self, pane_id: PaneId) -> bool {
         self.imp().model.borrow().find(pane_id).is_some()
+    }
+
+    /// Returns the ID of the currently focused pane.
+    pub(crate) fn focused_pane(&self) -> tililix_core::PaneId {
+        self.imp().model.borrow().focused()
     }
 
     /// Returns the number of terminal panes in this session.

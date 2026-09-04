@@ -9,5 +9,6 @@
     <file preprocess="xml-stripblanks">scalable/actions/tililix-close-symbolic.svg</file>
     <file preprocess="xml-stripblanks">scalable/actions/tililix-fullscreen-symbolic.svg</file>
     <file preprocess="xml-stripblanks">scalable/actions/tililix-fullscreen-exit-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">scalable/actions/tililix-palette-symbolic.svg</file>
   </gresource>
 </gresources>

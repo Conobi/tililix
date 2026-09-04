@@ -23,6 +23,11 @@ pub const CONTEXT_SEEDS: &[ContextSeed] = &[
         name: "Red",
     },
     ContextSeed {
+        hue: 40.0,
+        chroma: 48.0,
+        name: "Coral",
+    },
+    ContextSeed {
         hue: 55.0,
         chroma: 48.0,
         name: "Orange",
@@ -266,20 +271,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn seed_palette_has_12_entries() {
-        assert_eq!(CONTEXT_SEEDS.len(), 12);
+    fn seed_palette_has_13_entries() {
+        assert_eq!(CONTEXT_SEEDS.len(), 13);
     }
 
     #[test]
-    fn seed_hues_are_30_degrees_apart() {
+    fn seed_hues_are_ascending() {
         for window in CONTEXT_SEEDS.windows(2) {
-            let diff = window[1].hue - window[0].hue;
             assert!(
-                (diff - 30.0).abs() < 0.01,
-                "gap between {} and {} is {}",
+                window[1].hue > window[0].hue,
+                "{} ({}) should come before {} ({})",
                 window[0].name,
+                window[0].hue,
                 window[1].name,
-                diff
+                window[1].hue,
             );
         }
     }

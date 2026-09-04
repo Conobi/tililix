@@ -240,6 +240,22 @@ mod imp {
             title_widget.set_halign(gtk4::Align::Center);
             title_widget.add_css_class("toolbar-center");
 
+            // Right-click on the single-session title → chrome context popover.
+            {
+                let right_click = gtk4::GestureClick::new();
+                right_click.set_button(gdk4::BUTTON_SECONDARY);
+                let w = window.downgrade();
+                right_click.connect_pressed(move |gesture, _n_press, x, y| {
+                    gesture.set_state(gtk4::EventSequenceState::Claimed);
+                    let Some(window) = w.upgrade() else { return };
+                    if let Some(session) = window.selected_session() {
+                        let focused = session.focused_pane();
+                        session.show_chrome_context_popover(focused, x, y);
+                    }
+                });
+                title_widget.add_controller(right_click);
+            }
+
             bar.append(&tab_bar);
             bar.append(&title_widget);
 

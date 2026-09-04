@@ -269,6 +269,9 @@ mod imp {
                     Signal::builder("title-changed")
                         .param_types([String::static_type()])
                         .build(),
+                    Signal::builder("context-menu-requested")
+                        .param_types([f64::static_type(), f64::static_type()])
+                        .build(),
                 ]
             })
         }
@@ -1545,8 +1548,10 @@ mod imp {
             });
             widget.add_controller(scroll_controller);
 
-            // --- Mouse click (double/triple-click selection, Ctrl+Click URL open) ---
+            // --- Mouse click (double/triple-click selection, Ctrl+Click URL open,
+            //     right-click context menu) ---
             let click_gesture = gtk4::GestureClick::new();
+            click_gesture.set_button(0);
             let weak_widget = widget.downgrade();
             click_gesture.connect_pressed(move |gesture, n_press, x, y| {
                 let Some(widget) = weak_widget.upgrade() else {
@@ -1567,6 +1572,13 @@ mod imp {
                     y,
                     modifier,
                 ) {
+                    return;
+                }
+
+                // Right-click when the program is NOT tracking the mouse:
+                // emit a signal so the session can show the context popover.
+                if gdk_button == gdk4::BUTTON_SECONDARY {
+                    widget.emit_by_name::<()>("context-menu-requested", &[&x, &y]);
                     return;
                 }
 
