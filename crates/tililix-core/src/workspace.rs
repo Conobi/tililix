@@ -3,7 +3,7 @@
 use crate::context::ContextTag;
 use crate::ids::{IdSource, SessionId, WindowId};
 use crate::session::Session;
-use crate::session_model::PanedModel;
+use crate::session_model::{PanedModel, TerminalLeaf};
 use crate::types::{DragQuadrant, PaneId, SplitDirection};
 use crate::window::Window;
 use serde::{Deserialize, Serialize};
@@ -236,9 +236,11 @@ impl Workspace {
     /// Inserts a fresh single-pane session into `window` at `index`
     /// (clamped `[0, len]`); it becomes active.
     ///
-    /// When `profile` is `Some`, the initial pane is tagged with that profile
-    /// name so the reconciler spawns its shell under the named profile.
-    /// When `None`, the global `default_profile` is used.
+    /// The initial pane is `TerminalLeaf::with_profile(id, profile)`
+    /// (trimmed; blank → `None`), `context: None`; the session starts with
+    /// `context: None, zoomed: None`. When the profile is `Some`, the
+    /// reconciler spawns the shell under that named profile; when `None`,
+    /// the global `default_profile` is used.
     pub fn new_session_in_window(
         &mut self,
         window: WindowId,
@@ -249,7 +251,8 @@ impl Workspace {
             .window_index(window)
             .ok_or(OpError::UnknownWindow(window))?;
         let sid = self.ids.new_session();
-        let layout = PanedModel::with_root_and_profile(self.ids.new_pane(), profile);
+        let layout =
+            PanedModel::with_root_leaf(TerminalLeaf::with_profile(self.ids.new_pane(), profile));
         self.sessions.insert(sid, Session::new(sid, layout));
         self.windows[widx].insert_session(sid, index);
         Ok(ChangeSummary {
@@ -751,6 +754,9 @@ impl Workspace {
     /// position). A cross-window move removes it from its window (source active
     /// reassigned per the active-tab reassignment rule, or source window removed
     /// if now empty) and inserts it (clamp `[0, len]`), made active.
+    ///
+    /// Never zoom-gated; the session travels intact (`layout`, `meta`,
+    /// `context`, `zoomed`); emits no `relayout`.
     pub fn move_session_to_window(
         &mut self,
         session: SessionId,
@@ -805,6 +811,9 @@ impl Workspace {
     /// reassigned per the active-tab reassignment rule). Refuses if the session
     /// already is its window's only tab. This is the gesture that maps to
     /// libadwaita's real `create-window`.
+    ///
+    /// Never zoom-gated; the session travels intact (`layout`, `meta`,
+    /// `context`, `zoomed`); emits no `relayout`.
     pub fn tear_off_session_to_new_window(
         &mut self,
         session: SessionId,
@@ -1650,6 +1659,110 @@ mod tests {
     }
 
     #[test]
+    fn split_creates_a_leaf_with_no_context_even_under_a_session_context() {
+        let (mut ws, s0, a, _b) = two_pane_workspace();
+        ws.set_session_context(s0, Some(ctx_tag(25.0))).unwrap();
+        ws.set_pane_context(s0, a, Some(ctx_tag(145.0))).unwrap();
+        let (owner, n) = ws
+            .split_pane(s0, a, SplitDirection::Vertical, None)
+            .unwrap()
+            .new_pane
+            .unwrap();
+        assert_eq!(owner, s0);
+        let s = ws.session(s0).unwrap();
+        assert_eq!(s.layout.find_leaf(n).unwrap().context, None);
+        assert_eq!(
+            s.layout.find_leaf(a).unwrap().context,
+            Some(ctx_tag(145.0)),
+            "split pane keeps its own"
+        );
+        let spec = ContextColorSpec::Harmonized {
+            hue: 25.0,
+            chroma: 48.0,
+        };
+        assert_eq!(
+            s.resolve_context(n),
+            Some(crate::context::ResolvedContext::Session(&spec)),
+            "falls under the session context through resolution"
+        );
+    }
+
+    #[test]
+    fn split_pane_blank_profile_inherits_parent_and_explicit_is_trimmed() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).unwrap().layout.focused();
+        ws.set_pane_profile(s0, a, Some("parent".to_string()))
+            .unwrap();
+        let n = ws
+            .split_pane(s0, a, SplitDirection::Horizontal, Some("  ".to_string()))
+            .unwrap()
+            .new_pane
+            .unwrap()
+            .1;
+        assert_eq!(
+            ws.session(s0)
+                .unwrap()
+                .layout
+                .find_leaf(n)
+                .unwrap()
+                .profile
+                .as_deref(),
+            Some("parent")
+        );
+        let m = ws
+            .split_pane(
+                s0,
+                n,
+                SplitDirection::Horizontal,
+                Some(" child ".to_string()),
+            )
+            .unwrap()
+            .new_pane
+            .unwrap()
+            .1;
+        assert_eq!(
+            ws.session(s0)
+                .unwrap()
+                .layout
+                .find_leaf(m)
+                .unwrap()
+                .profile
+                .as_deref(),
+            Some("child")
+        );
+    }
+
+    #[test]
+    fn new_session_in_window_normalizes_the_initial_profile() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let w = ws.windows()[0].id;
+        let s1 = ws
+            .new_session_in_window(w, 1, Some("  ".to_string()))
+            .unwrap()
+            .created_sessions[0];
+        let s = ws.session(s1).unwrap();
+        let leaf = s.layout.find_leaf(s.layout.focused()).unwrap();
+        assert_eq!(leaf.profile, None, "blank → None");
+        assert_eq!(leaf.context, None);
+        assert_eq!(s.context, None);
+        assert_eq!(s.zoomed, None);
+        let s2 = ws
+            .new_session_in_window(w, 2, Some(" ops ".to_string()))
+            .unwrap()
+            .created_sessions[0];
+        let s = ws.session(s2).unwrap();
+        assert_eq!(
+            s.layout
+                .find_leaf(s.layout.focused())
+                .unwrap()
+                .profile
+                .as_deref(),
+            Some("ops")
+        );
+    }
+
+    #[test]
     fn split_pane_adds_a_leaf_and_reports_new_pane() {
         let mut ws = Workspace::new(IdSource::counter());
         let s0 = ws.windows()[0].sessions[0];
@@ -2347,6 +2460,78 @@ mod tests {
     }
 
     #[test]
+    fn move_sole_pane_to_session_dissolves_source_with_push_down() {
+        let (mut ws, w, s0, s1, a, b, c) = two_session_workspace();
+        ws.set_session_context(s1, Some(ctx_tag(25.0))).unwrap();
+        ws.set_session_context(s0, Some(ctx_tag(205.0))).unwrap();
+        // s1 = [c] is the sole-leaf source; move c into s0 next to a.
+        let summary = ws
+            .move_pane_to_session(s1, c, s0, a, DragQuadrant::Left)
+            .expect("dissolving move is allowed");
+        assert_eq!(summary.removed_sessions, vec![s1]);
+        assert_eq!(
+            summary.relayout,
+            vec![s0],
+            "no relayout for a removed session"
+        );
+        assert_eq!(summary.restrip, vec![w], "window survives with s0");
+        assert!(summary.removed_windows.is_empty() && summary.rezoom.is_empty());
+        assert!(ws.session(s1).is_none());
+        assert_eq!(ws.window(w).unwrap().sessions, vec![s0]);
+        assert_eq!(ws.window(w).unwrap().active, s0);
+        let t = ws.session(s0).unwrap();
+        assert_eq!(t.layout.leaves(), vec![c, a, b]);
+        assert_eq!(t.layout.focused(), c);
+        assert_eq!(
+            t.layout.find_leaf(c).unwrap().context,
+            Some(ctx_tag(25.0)),
+            "pushed down"
+        );
+        let spec = ContextColorSpec::Harmonized {
+            hue: 25.0,
+            chroma: 48.0,
+        };
+        assert_eq!(
+            t.resolve_context(c),
+            Some(crate::context::ResolvedContext::Pane(&spec)),
+            "effective colour before == effective colour after"
+        );
+    }
+
+    #[test]
+    fn move_sole_pane_keeps_its_own_context_over_the_dissolved_session_one() {
+        let (mut ws, _w, s0, s1, a, _b, c) = two_session_workspace();
+        ws.set_session_context(s1, Some(ctx_tag(25.0))).unwrap();
+        ws.set_pane_context(s1, c, Some(ctx_tag(145.0))).unwrap();
+        ws.move_pane_to_session(s1, c, s0, a, DragQuadrant::Top)
+            .unwrap();
+        assert_eq!(
+            ws.session(s0).unwrap().layout.find_leaf(c).unwrap().context,
+            Some(ctx_tag(145.0))
+        );
+    }
+
+    #[test]
+    fn move_sole_pane_from_a_lone_window_removes_that_window() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).unwrap().layout.focused();
+        let created = ws.new_window().unwrap();
+        let (w1, s1) = (created.created_windows[0], created.created_sessions[0]);
+        let c = ws.session(s1).unwrap().layout.focused();
+        ws.zoom_pane(s1, c).unwrap();
+        let summary = ws
+            .move_pane_to_session(s1, c, s0, a, DragQuadrant::Bottom)
+            .expect("zoomed sole leaf may leave; source dissolves");
+        assert_eq!(summary.removed_sessions, vec![s1]);
+        assert_eq!(summary.removed_windows, vec![w1]);
+        assert!(summary.rezoom.is_empty(), "the source no longer exists");
+        assert!(ws.window(w1).is_none());
+        assert_eq!(ws.session(s0).unwrap().zoomed, None);
+        assert_eq!(ws.windows().len(), 1);
+    }
+
+    #[test]
     fn move_session_same_window_reorders() {
         let mut ws = Workspace::new(IdSource::counter());
         let w = ws.windows()[0].id;
@@ -2450,6 +2635,48 @@ mod tests {
             .expect_err("already its own window");
         assert_eq!(err, OpError::NoOp);
         assert_eq!(ws.windows().len(), 1);
+    }
+
+    #[test]
+    fn session_attributes_conserved_over_session_moves() {
+        let (mut ws, s0, a, _b) = two_pane_workspace();
+        let w0 = ws.windows()[0].id;
+        // `new_window` seeds `w1` with its own initial session `sn`.
+        let created = ws.new_window().unwrap();
+        let (w1, sn) = (created.created_windows[0], created.created_sessions[0]);
+        ws.set_session_context(s0, Some(ctx_tag(25.0))).unwrap();
+        ws.set_pane_context(s0, a, Some(ctx_tag(145.0))).unwrap();
+        ws.set_pane_profile(s0, a, Some("dev".to_string())).unwrap();
+        ws.zoom_pane(s0, a).unwrap();
+        ws.set_custom_title(s0, Some("t".to_string())).unwrap();
+        let before = ws.session(s0).unwrap().clone();
+
+        let summary = ws
+            .move_session_to_window(s0, w1, 0)
+            .expect("cross-window move");
+        assert!(
+            summary.relayout.is_empty()
+                && summary.rezoom.is_empty()
+                && summary.recontext.is_empty()
+        );
+        assert_eq!(summary.removed_windows, vec![w0], "lone session emptied w0");
+        let after = ws.session(s0).unwrap();
+        assert!(after.layout.structurally_eq(&before.layout));
+        assert_eq!(after.meta, before.meta);
+        assert_eq!(after.context, before.context);
+        assert_eq!(after.zoomed, before.zoomed);
+
+        let s1 = ws
+            .new_session_in_window(w1, 0, None)
+            .unwrap()
+            .created_sessions[0];
+        let summary = ws.tear_off_session_to_new_window(s0).expect("tear off");
+        assert!(summary.relayout.is_empty() && summary.rezoom.is_empty());
+        let after = ws.session(s0).unwrap();
+        assert!(after.layout.structurally_eq(&before.layout));
+        assert_eq!(after.zoomed, Some(a));
+        assert_eq!(after.context, Some(ctx_tag(25.0)));
+        assert_eq!(ws.window(w1).unwrap().sessions, vec![s1, sn]);
     }
 
     #[test]
@@ -2612,16 +2839,35 @@ mod tests {
 
     #[test]
     fn workspace_serde_roundtrip_is_structurally_equal() {
-        let mut ws = Workspace::new(IdSource::counter());
-        let w = ws.windows[0].id;
-        ws.new_session_in_window(w, 1, None).expect("tab");
-        let sid = ws.windows[0].sessions[0];
-        let pane = ws.session(sid).unwrap().layout.focused();
-        ws.split_pane(sid, pane, SplitDirection::Vertical, None)
-            .expect("split");
+        let (mut ws, s0, a, b) = two_pane_workspace();
+        let w = ws.windows()[0].id;
+        let s1 = ws
+            .new_session_in_window(w, 1, Some("ops".to_string()))
+            .unwrap()
+            .created_sessions[0];
+        ws.set_session_context(s0, Some(ctx_tag(25.0))).unwrap();
+        ws.set_pane_context(s0, b, Some(ctx_tag(145.0))).unwrap();
+        ws.set_pane_profile(s0, a, Some("dev".to_string())).unwrap();
+        ws.zoom_pane(s0, b).unwrap();
+        ws.activate_session(w, s0).unwrap();
+        ws.set_custom_title(s1, Some("t".to_string())).unwrap();
         let json = serde_json::to_string(&ws).expect("serialize");
         let back: Workspace = serde_json::from_str(&json).expect("deserialize");
-        assert!(ws.structurally_eq(&back), "serde must preserve structure");
+        assert!(
+            ws.structurally_eq(&back),
+            "serde must preserve structure, zoom and contexts"
+        );
+        assert_eq!(back.session(s0).unwrap().zoomed, Some(b));
+        assert_eq!(
+            back.session(s0)
+                .unwrap()
+                .layout
+                .find_leaf(b)
+                .unwrap()
+                .context,
+            Some(ctx_tag(145.0))
+        );
+        assert_eq!(back.window(w).unwrap().active, s0);
     }
 
     #[test]
@@ -2639,7 +2885,7 @@ mod tests {
     }
 
     #[test]
-    fn session_absorbs_pane_context() {
+    fn session_absorbs_pane_context_unit() {
         let mut ws = Workspace::new(IdSource::counter());
         let s0 = ws.windows()[0].sessions[0];
         let a = ws.session(s0).unwrap().layout.focused();
@@ -2873,8 +3119,8 @@ mod tests {
     #[derive(Debug, Clone)]
     enum GenOp {
         NewWindow,
-        NewSessionInWindow(usize, usize),
-        Split(usize, usize, bool),
+        NewSessionInWindow(usize, usize, u8),
+        Split(usize, usize, bool, u8),
         MovePaneWithin(usize, usize, usize, DragQuadrant),
         Graft(usize, usize, usize, DragQuadrant),
         TearOffPane(usize, usize, usize, usize),
@@ -2884,7 +3130,38 @@ mod tests {
         CloseSession(usize),
         CloseWindow(usize),
         SetTitle(usize),
-        SetContext(usize),
+        SetPaneContext(usize, usize, u8),
+        SetSessionContext(usize, u8),
+        SetPaneProfile(usize, usize, u8),
+        RenameProfile(u8, u8),
+        Zoom(usize, usize),
+        Unzoom(usize),
+        ToggleZoom(usize, usize),
+        FocusPane(usize, usize),
+        MovePaneToSession(usize, usize, usize, usize, DragQuadrant),
+        TearOffPaneToNewWindow(usize, usize),
+        ActivateSession(usize, usize),
+    }
+
+    /// The fixed profile vocabulary: one blank, one padded, two real names.
+    const PROFILE_VOCAB: [&str; 4] = ["", "  padded  ", "dev", "ops"];
+
+    /// `colour % 4` → `Some(a)`, `Some(b)`, `None`, `Some(NaN)` — so absorb,
+    /// retarget, shadowing, clear and `InvalidContext` are all generated.
+    fn gen_context(colour: u8) -> Option<ContextTag> {
+        match colour % 4 {
+            0 => Some(ctx_tag(25.0)),
+            1 => Some(ctx_tag(145.0)),
+            2 => None,
+            _ => Some(nan_tag()),
+        }
+    }
+
+    /// `idx % 5`: the four vocabulary entries, then `None` (clearing).
+    fn gen_profile(idx: u8) -> Option<String> {
+        PROFILE_VOCAB
+            .get(usize::from(idx % 5))
+            .map(|s| s.to_string())
     }
 
     fn arb_quadrant() -> impl Strategy<Value = DragQuadrant> {
@@ -2898,15 +3175,15 @@ mod tests {
 
     fn arb_op() -> impl Strategy<Value = GenOp> {
         // Weights bias generation toward growth so the folded workspace reaches
-        // the interesting multi-window / multi-session / multi-pane shapes that
-        // exercise graft, cross-window moves, and tear-offs. Creation ops carry
-        // the heaviest weight; the close ops keep a small but non-zero weight so
-        // the non-mutating-refusal and cascade paths stay covered without
-        // collapsing most sequences to the empty quit state.
+        // the multi-window / multi-session / multi-pane shapes that exercise
+        // graft, cross-session moves, tear-offs and the zoom gate. Close ops
+        // keep a small non-zero weight so refusals and cascades stay covered.
         prop_oneof![
             4 => Just(GenOp::NewWindow),
-            5 => (0usize..6, 0usize..6).prop_map(|(w, i)| GenOp::NewSessionInWindow(w, i)),
-            6 => (0usize..6, 0usize..6, any::<bool>()).prop_map(|(s, p, v)| GenOp::Split(s, p, v)),
+            5 => (0usize..6, 0usize..6, any::<u8>())
+                .prop_map(|(w, i, n)| GenOp::NewSessionInWindow(w, i, n)),
+            6 => (0usize..6, 0usize..6, any::<bool>(), any::<u8>())
+                .prop_map(|(s, p, v, n)| GenOp::Split(s, p, v, n)),
             2 => (0usize..6, 0usize..6, 0usize..6, arb_quadrant())
                 .prop_map(|(s, a, b, q)| GenOp::MovePaneWithin(s, a, b, q)),
             2 => (0usize..6, 0usize..6, 0usize..6, arb_quadrant())
@@ -2919,11 +3196,22 @@ mod tests {
             1 => (0usize..6).prop_map(GenOp::CloseSession),
             1 => (0usize..6).prop_map(GenOp::CloseWindow),
             1 => (0usize..6).prop_map(GenOp::SetTitle),
-            1 => (0usize..6).prop_map(GenOp::SetContext),
+            2 => (0usize..6, 0usize..6, any::<u8>()).prop_map(|(s, p, c)| GenOp::SetPaneContext(s, p, c)),
+            2 => (0usize..6, any::<u8>()).prop_map(|(s, c)| GenOp::SetSessionContext(s, c)),
+            2 => (0usize..6, 0usize..6, any::<u8>()).prop_map(|(s, p, n)| GenOp::SetPaneProfile(s, p, n)),
+            1 => (any::<u8>(), any::<u8>()).prop_map(|(o, n)| GenOp::RenameProfile(o, n)),
+            3 => (0usize..6, 0usize..6).prop_map(|(s, p)| GenOp::Zoom(s, p)),
+            1 => (0usize..6).prop_map(GenOp::Unzoom),
+            1 => (0usize..6, 0usize..6).prop_map(|(s, p)| GenOp::ToggleZoom(s, p)),
+            2 => (0usize..6, 0usize..6).prop_map(|(s, p)| GenOp::FocusPane(s, p)),
+            2 => (0usize..6, 0usize..6, 0usize..6, 0usize..6, arb_quadrant())
+                .prop_map(|(a, p, b, tp, q)| GenOp::MovePaneToSession(a, p, b, tp, q)),
+            1 => (0usize..6, 0usize..6).prop_map(|(s, p)| GenOp::TearOffPaneToNewWindow(s, p)),
+            1 => (0usize..6, 0usize..6).prop_map(|(w, s)| GenOp::ActivateSession(w, s)),
         ]
     }
 
-    /// The five move variants only — for conservation.
+    /// The seven move variants only — for conservation.
     fn arb_move_op() -> impl Strategy<Value = GenOp> {
         prop_oneof![
             (0usize..6, 0usize..6, 0usize..6, arb_quadrant())
@@ -2934,6 +3222,9 @@ mod tests {
                 .prop_map(|(s, p, w, i)| GenOp::TearOffPane(s, p, w, i)),
             (0usize..6, 0usize..6, 0usize..6).prop_map(|(s, w, i)| GenOp::MoveSession(s, w, i)),
             (0usize..6).prop_map(GenOp::TearOffSession),
+            (0usize..6, 0usize..6, 0usize..6, 0usize..6, arb_quadrant())
+                .prop_map(|(a, p, b, tp, q)| GenOp::MovePaneToSession(a, p, b, tp, q)),
+            (0usize..6, 0usize..6).prop_map(|(s, p)| GenOp::TearOffPaneToNewWindow(s, p)),
         ]
     }
 
@@ -2946,6 +3237,13 @@ mod tests {
         }
     }
 
+    /// The leaf ids of `sid`, or empty if unknown.
+    fn leaves_of(ws: &Workspace, sid: SessionId) -> Vec<PaneId> {
+        ws.session(sid)
+            .map(|s| s.layout.leaves())
+            .unwrap_or_default()
+    }
+
     /// Resolves a `GenOp`'s selectors against the live workspace and runs the
     /// corresponding real operation. Refusals bubble up (they are valid).
     fn apply(ws: &mut Workspace, op: &GenOp) -> Result<ChangeSummary, OpError> {
@@ -2953,30 +3251,23 @@ mod tests {
         let wids: Vec<WindowId> = ws.windows().iter().map(|w| w.id).collect();
         match op.clone() {
             GenOp::NewWindow => ws.new_window(),
-            GenOp::NewSessionInWindow(w, i) => match pick(&wids, w) {
-                Some(wid) => ws.new_session_in_window(wid, i, None),
+            GenOp::NewSessionInWindow(w, i, n) => match pick(&wids, w) {
+                Some(wid) => ws.new_session_in_window(wid, i, gen_profile(n)),
                 None => Err(OpError::NoOp),
             },
-            GenOp::Split(s, p, v) => {
+            GenOp::Split(s, p, v, n) => {
                 let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
-                let panes = ws
-                    .session(sid)
-                    .map(|x| x.layout.leaves())
-                    .unwrap_or_default();
-                let pane = pick(&panes, p).ok_or(OpError::NoOp)?;
+                let pane = pick(&leaves_of(ws, sid), p).ok_or(OpError::NoOp)?;
                 let dir = if v {
                     SplitDirection::Vertical
                 } else {
                     SplitDirection::Horizontal
                 };
-                ws.split_pane(sid, pane, dir, None)
+                ws.split_pane(sid, pane, dir, gen_profile(n))
             }
             GenOp::MovePaneWithin(s, a, b, q) => {
                 let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
-                let panes = ws
-                    .session(sid)
-                    .map(|x| x.layout.leaves())
-                    .unwrap_or_default();
+                let panes = leaves_of(ws, sid);
                 let src = pick(&panes, a).ok_or(OpError::NoOp)?;
                 let tgt = pick(&panes, b).ok_or(OpError::NoOp)?;
                 ws.move_pane_within(sid, src, tgt, q)
@@ -2984,20 +3275,12 @@ mod tests {
             GenOp::Graft(a, b, c, q) => {
                 let src = pick(&sids, a).ok_or(OpError::NoOp)?;
                 let tgt = pick(&sids, b).ok_or(OpError::NoOp)?;
-                let panes = ws
-                    .session(tgt)
-                    .map(|x| x.layout.leaves())
-                    .unwrap_or_default();
-                let tp = pick(&panes, c).ok_or(OpError::NoOp)?;
+                let tp = pick(&leaves_of(ws, tgt), c).ok_or(OpError::NoOp)?;
                 ws.graft_session_into_pane(src, tgt, tp, q)
             }
             GenOp::TearOffPane(s, p, w, i) => {
                 let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
-                let panes = ws
-                    .session(sid)
-                    .map(|x| x.layout.leaves())
-                    .unwrap_or_default();
-                let pane = pick(&panes, p).ok_or(OpError::NoOp)?;
+                let pane = pick(&leaves_of(ws, sid), p).ok_or(OpError::NoOp)?;
                 let wid = pick(&wids, w).ok_or(OpError::NoOp)?;
                 ws.tear_off_pane_to_new_session(sid, pane, wid, i)
             }
@@ -3012,11 +3295,7 @@ mod tests {
             }
             GenOp::ClosePane(s, p) => {
                 let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
-                let panes = ws
-                    .session(sid)
-                    .map(|x| x.layout.leaves())
-                    .unwrap_or_default();
-                let pane = pick(&panes, p).ok_or(OpError::NoOp)?;
+                let pane = pick(&leaves_of(ws, sid), p).ok_or(OpError::NoOp)?;
                 ws.close_pane(sid, pane)
             }
             GenOp::CloseSession(s) => {
@@ -3031,16 +3310,111 @@ mod tests {
                 let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
                 ws.set_custom_title(sid, Some("t".to_string()))
             }
-            GenOp::SetContext(s) => {
+            GenOp::SetPaneContext(s, p, c) => {
                 let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
-                let ctx = crate::context::ContextTag {
-                    color: crate::context::ContextColorSpec::Harmonized {
-                        hue: 25.0,
-                        chroma: 48.0,
-                    },
-                };
-                ws.set_session_context(sid, Some(ctx))
+                let pane = pick(&leaves_of(ws, sid), p).ok_or(OpError::NoOp)?;
+                ws.set_pane_context(sid, pane, gen_context(c))
             }
+            GenOp::SetSessionContext(s, c) => {
+                let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
+                ws.set_session_context(sid, gen_context(c))
+            }
+            GenOp::SetPaneProfile(s, p, n) => {
+                let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
+                let pane = pick(&leaves_of(ws, sid), p).ok_or(OpError::NoOp)?;
+                ws.set_pane_profile(sid, pane, gen_profile(n))
+            }
+            GenOp::RenameProfile(o, n) => ws.rename_profile(
+                PROFILE_VOCAB[usize::from(o % 4)],
+                PROFILE_VOCAB[usize::from(n % 4)],
+            ),
+            GenOp::Zoom(s, p) => {
+                let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
+                let pane = pick(&leaves_of(ws, sid), p).ok_or(OpError::NoOp)?;
+                ws.zoom_pane(sid, pane)
+            }
+            GenOp::Unzoom(s) => {
+                let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
+                ws.unzoom(sid)
+            }
+            GenOp::ToggleZoom(s, p) => {
+                let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
+                let pane = pick(&leaves_of(ws, sid), p).ok_or(OpError::NoOp)?;
+                ws.toggle_zoom(sid, pane)
+            }
+            GenOp::FocusPane(s, p) => {
+                let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
+                let pane = pick(&leaves_of(ws, sid), p).ok_or(OpError::NoOp)?;
+                ws.focus_pane(sid, pane)
+            }
+            GenOp::MovePaneToSession(a, p, b, tp, q) => {
+                let src = pick(&sids, a).ok_or(OpError::NoOp)?;
+                let pane = pick(&leaves_of(ws, src), p).ok_or(OpError::NoOp)?;
+                let tgt = pick(&sids, b).ok_or(OpError::NoOp)?;
+                let tpane = pick(&leaves_of(ws, tgt), tp).ok_or(OpError::NoOp)?;
+                ws.move_pane_to_session(src, pane, tgt, tpane, q)
+            }
+            GenOp::TearOffPaneToNewWindow(s, p) => {
+                let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
+                let pane = pick(&leaves_of(ws, sid), p).ok_or(OpError::NoOp)?;
+                ws.tear_off_pane_to_new_window(sid, pane)
+            }
+            GenOp::ActivateSession(w, s) => {
+                let wid = pick(&wids, w).ok_or(OpError::NoOp)?;
+                let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
+                ws.activate_session(wid, sid)
+            }
+        }
+    }
+
+    /// The sessions a generated op reads or writes once its selectors are
+    /// resolved: the named source/target session(s), and every session of a
+    /// named *existing* window (`TearOffSession`/`TearOffPaneToNewWindow`
+    /// create theirs). `RenameProfile` rewrites leaf profiles only, so it
+    /// touches no session's zoom or focus and resolves to nothing here.
+    fn resolved_sessions(ws: &Workspace, op: &GenOp) -> Vec<SessionId> {
+        let sids = ws.session_ids();
+        let wids: Vec<WindowId> = ws.windows().iter().map(|w| w.id).collect();
+        let window_sessions = |w: usize| -> Vec<SessionId> {
+            pick(&wids, w)
+                .and_then(|wid| ws.window(wid))
+                .map(|win| win.sessions.clone())
+                .unwrap_or_default()
+        };
+        let one = |s: usize| -> Vec<SessionId> { pick(&sids, s).into_iter().collect() };
+        match op.clone() {
+            GenOp::NewWindow => Vec::new(),
+            GenOp::NewSessionInWindow(w, ..) | GenOp::CloseWindow(w) => window_sessions(w),
+            GenOp::Split(s, ..)
+            | GenOp::MovePaneWithin(s, ..)
+            | GenOp::TearOffSession(s)
+            | GenOp::ClosePane(s, _)
+            | GenOp::CloseSession(s)
+            | GenOp::SetTitle(s)
+            | GenOp::SetPaneContext(s, ..)
+            | GenOp::SetSessionContext(s, _)
+            | GenOp::SetPaneProfile(s, ..)
+            | GenOp::Zoom(s, _)
+            | GenOp::Unzoom(s)
+            | GenOp::ToggleZoom(s, _)
+            | GenOp::FocusPane(s, _)
+            | GenOp::TearOffPaneToNewWindow(s, _) => one(s),
+            GenOp::Graft(a, b, ..) | GenOp::MovePaneToSession(a, _, b, ..) => {
+                let mut v = one(a);
+                v.extend(one(b));
+                v
+            }
+            GenOp::TearOffPane(s, _, w, _) | GenOp::MoveSession(s, w, _) => {
+                let mut v = one(s);
+                v.extend(window_sessions(w));
+                v
+            }
+            GenOp::ActivateSession(w, s) => {
+                let mut v = window_sessions(w);
+                v.extend(one(s));
+                v
+            }
+            GenOp::RenameProfile(..) => Vec::new(),
         }
     }
 
@@ -3048,11 +3422,9 @@ mod tests {
     /// non-trivial seed (refusals are ignored — they keep the state valid).
     ///
     /// The seed grows the fresh single-pane workspace into two windows, the
-    /// first holding two sessions and a two-pane layout, so even a short or
-    /// empty command sequence starts from a shape that exercises graft,
-    /// cross-window `move_session_to_window`, and tear-offs. Folded ops may
-    /// still tear this down (that is how refusals and cascade removals stay
-    /// covered), but the large majority of outputs remain non-trivial.
+    /// first holding two sessions and a two-pane layout with a session
+    /// context and one pane context (so even an empty sequence exercises
+    /// both scopes and the `Pane`-under-`Session` row of the resolver).
     fn build_workspace(ops: &[GenOp]) -> Workspace {
         let mut ws = Workspace::new(IdSource::counter());
         let w0 = ws.windows()[0].id;
@@ -3062,7 +3434,16 @@ mod tests {
             .expect("seed session present")
             .layout
             .focused();
-        let _ = ws.split_pane(s0, p0, SplitDirection::Horizontal, None);
+        let p1 = ws
+            .split_pane(s0, p0, SplitDirection::Horizontal, None)
+            .expect("seed split")
+            .new_pane
+            .expect("a split mints a pane")
+            .1;
+        ws.set_session_context(s0, Some(ctx_tag(25.0)))
+            .expect("seed session context");
+        ws.set_pane_context(s0, p1, Some(ctx_tag(145.0)))
+            .expect("seed pane context");
         let _ = ws.new_session_in_window(w0, 1, None);
         let _ = ws.new_window();
         for op in ops {
@@ -3097,10 +3478,18 @@ mod tests {
         ) {
             let mut ws = build_workspace(&setup);
             let before = ws.clone();
-            if apply(&mut ws, &op).is_err() {
+            let ids_before = serde_json::to_string(&ws.ids).expect("allocator serializes");
+            if let Err(err) = apply(&mut ws, &op) {
                 prop_assert!(
                     ws.structurally_eq(&before),
-                    "a refused op must leave the workspace structurally equal"
+                    "a refused op ({:?}) must leave the workspace structurally equal",
+                    err
+                );
+                prop_assert_eq!(
+                    serde_json::to_string(&ws.ids).expect("allocator serializes"),
+                    ids_before,
+                    "a refusal ({:?}) never advances the allocator",
+                    err
                 );
             }
         }
@@ -3128,8 +3517,11 @@ mod tests {
         }
     }
 
-    /// Asserts every structural invariant. Tolerates zero windows (the valid
-    /// quit state).
+    /// Asserts every structural invariant of the 2026-07-27 set plus
+    /// zoom-target-is-live-leaf, zoomed-pane-is-focused, context-is-finite,
+    /// no-blank-profile-name, no-nil-or-duplicate-pane-id, unique-window-id
+    /// and session-key-matches-id. Tolerates zero windows (the valid quit
+    /// state).
     fn check_invariants(ws: &Workspace) {
         use std::collections::HashSet;
         let mut seen: HashSet<SessionId> = HashSet::new();
@@ -3161,6 +3553,151 @@ mod tests {
             // out-of-range pane split.
             assert_ratios_within_clamp(sess.layout.root());
         }
+        let mut window_ids: HashSet<WindowId> = HashSet::new();
+        for w in ws.windows() {
+            assert!(
+                window_ids.insert(w.id),
+                "unique-window-id: {:?} appears twice",
+                w.id
+            );
+        }
+        for (key, sess) in &ws.sessions {
+            assert_eq!(sess.id, *key, "session-key-matches-id");
+        }
+        let mut pane_ids: HashSet<PaneId> = HashSet::new();
+        for s in ws.session_ids() {
+            let sess = ws.session(s).expect("listed");
+            if let Some(z) = sess.zoomed {
+                assert!(
+                    sess.layout.find(z).is_some(),
+                    "zoom-target-is-live-leaf: {z}"
+                );
+                assert_eq!(sess.layout.focused(), z, "zoomed-pane-is-focused");
+            }
+            if let Some(c) = &sess.context {
+                assert!(c.color.is_finite(), "context-is-finite (session {s:?})");
+            }
+            for leaf in sess.layout.leaf_refs() {
+                assert!(!leaf.id.is_nil(), "no-nil-or-duplicate-pane-id: nil leaf");
+                assert!(
+                    pane_ids.insert(leaf.id),
+                    "no-nil-or-duplicate-pane-id: {} twice",
+                    leaf.id
+                );
+                if let Some(p) = &leaf.profile {
+                    assert!(
+                        !p.is_empty() && p == p.trim(),
+                        "no-blank-profile-name: {p:?}"
+                    );
+                }
+                if let Some(c) = &leaf.context {
+                    assert!(c.color.is_finite(), "context-is-finite (leaf {})", leaf.id);
+                }
+            }
+        }
+    }
+
+    /// Runs `check_invariants` and reports whether it panicked.
+    fn invariants_violated(ws: &Workspace) -> bool {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check_invariants(ws))).is_err()
+    }
+
+    /// Re-reads a session layout through JSON with one textual edit, to
+    /// inject states the typed API normalizes away (blank profile, nil or
+    /// duplicate id).
+    fn corrupt_layout(ws: &mut Workspace, sid: SessionId, from: &str, to: &str) {
+        let s = ws.sessions.get_mut(&sid).expect("present");
+        let json = serde_json::to_string(&s.layout).expect("serialize");
+        assert!(
+            json.contains(from),
+            "corruption target {from:?} must appear"
+        );
+        s.layout = serde_json::from_str(&json.replace(from, to)).expect("corrupted layout parses");
+    }
+
+    #[test]
+    fn check_invariants_detects_each_new_invariant_violation() {
+        let (base, s0, a, b) = two_pane_workspace();
+        assert!(!invariants_violated(&base));
+
+        let mut zoom_dangling = base.clone();
+        zoom_dangling.sessions.get_mut(&s0).unwrap().zoomed =
+            Some(PaneId(uuid::Uuid::from_u128(999)));
+        assert!(
+            invariants_violated(&zoom_dangling),
+            "zoom-target-is-live-leaf"
+        );
+
+        let mut zoom_unfocused = base.clone();
+        zoom_unfocused.sessions.get_mut(&s0).unwrap().zoomed = Some(a);
+        assert_eq!(base.session(s0).unwrap().layout.focused(), b);
+        assert!(
+            invariants_violated(&zoom_unfocused),
+            "zoomed-pane-is-focused"
+        );
+
+        let mut blank = base.clone();
+        corrupt_layout(
+            &mut blank,
+            s0,
+            &format!("\"id\":\"{a}\""),
+            &format!("\"id\":\"{a}\",\"profile\":\" x \""),
+        );
+        assert!(
+            invariants_violated(&blank),
+            "no-blank-profile-name (padded)"
+        );
+
+        let mut empty = base.clone();
+        corrupt_layout(
+            &mut empty,
+            s0,
+            &format!("\"id\":\"{a}\""),
+            &format!("\"id\":\"{a}\",\"profile\":\"\""),
+        );
+        assert!(invariants_violated(&empty), "no-blank-profile-name (empty)");
+
+        let mut nil = base.clone();
+        corrupt_layout(&mut nil, s0, &a.to_string(), &PaneId::nil().to_string());
+        assert!(invariants_violated(&nil), "no-nil pane id");
+
+        let mut dup = base.clone();
+        corrupt_layout(
+            &mut dup,
+            s0,
+            &format!("\"id\":\"{a}\""),
+            &format!("\"id\":\"{b}\""),
+        );
+        assert!(invariants_violated(&dup), "no-duplicate pane id");
+
+        let mut nan_session = base.clone();
+        nan_session.sessions.get_mut(&s0).unwrap().context = Some(nan_tag());
+        assert!(
+            invariants_violated(&nan_session),
+            "context-is-finite (session)"
+        );
+
+        let mut nan_leaf = base.clone();
+        nan_leaf
+            .sessions
+            .get_mut(&s0)
+            .unwrap()
+            .layout
+            .set_context(a, Some(nan_tag()));
+        assert!(invariants_violated(&nan_leaf), "context-is-finite (leaf)");
+
+        let mut dup_window = base.clone();
+        dup_window.new_window().unwrap();
+        dup_window.windows[1].id = dup_window.windows[0].id;
+        assert!(invariants_violated(&dup_window), "unique-window-id");
+
+        let mut key_mismatch = base.clone();
+        let moved = key_mismatch.sessions.remove(&s0).unwrap();
+        let other_key = SessionId(uuid::Uuid::from_u128(999));
+        key_mismatch.sessions.insert(other_key, moved);
+        key_mismatch.windows[0].sessions[0] = other_key;
+        key_mismatch.windows[0].active = other_key;
+        assert!(invariants_violated(&key_mismatch), "session-key-matches-id");
     }
 
     proptest! {
@@ -3181,6 +3718,12 @@ mod tests {
     /// copying, from `post`, exactly what the summary names — nothing else. If
     /// the summary omits a modelled change, the mirror keeps the pre-state there
     /// and diverges from `post`, failing the property.
+    ///
+    /// Mirror rules: `recontext` copies the session context and every leaf
+    /// context; `recontext_panes`/`reprofile` copy that leaf's attribute;
+    /// `rezoom` copies `zoomed` and `focused`; `refocus` copies `focused`;
+    /// `created_windows` copies the whole `Window`; `new_pane` is not applied
+    /// (the leaf arrives through `relayout`).
     fn apply_summary(mirror: &mut Workspace, post: &Workspace, s: &ChangeSummary) {
         for wid in &s.removed_windows {
             mirror.windows.retain(|w| w.id != *wid);
@@ -3219,6 +3762,34 @@ mod tests {
         for sid in &s.recontext {
             if let (Some(dst), Some(src)) = (mirror.sessions.get_mut(sid), post.sessions.get(sid)) {
                 dst.context = src.context.clone();
+                for leaf in src.layout.leaf_refs() {
+                    dst.layout.set_context(leaf.id, leaf.context.clone());
+                }
+            }
+        }
+        for (sid, pid) in &s.recontext_panes {
+            if let (Some(dst), Some(src)) = (mirror.sessions.get_mut(sid), post.sessions.get(sid)) {
+                if let Some(leaf) = src.layout.find_leaf(*pid) {
+                    dst.layout.set_context(*pid, leaf.context.clone());
+                }
+            }
+        }
+        for (sid, pid) in &s.reprofile {
+            if let (Some(dst), Some(src)) = (mirror.sessions.get_mut(sid), post.sessions.get(sid)) {
+                if let Some(leaf) = src.layout.find_leaf(*pid) {
+                    dst.layout.set_profile(*pid, leaf.profile.clone());
+                }
+            }
+        }
+        for sid in &s.rezoom {
+            if let (Some(dst), Some(src)) = (mirror.sessions.get_mut(sid), post.sessions.get(sid)) {
+                dst.zoomed = src.zoomed;
+                dst.layout.set_focus(src.layout.focused());
+            }
+        }
+        for sid in &s.refocus {
+            if let (Some(dst), Some(src)) = (mirror.sessions.get_mut(sid), post.sessions.get(sid)) {
+                dst.layout.set_focus(src.layout.focused());
             }
         }
     }
@@ -3243,6 +3814,12 @@ mod tests {
                 mirror.structurally_eq(&post),
                 "the summary must name every modelled change"
             );
+            if let Some((sid, pane)) = summary.new_pane {
+                prop_assert!(
+                    post.session(sid).is_some_and(|s| s.layout.find(pane).is_some()),
+                    "new_pane must name a live leaf of its session"
+                );
+            }
         }
     }
 
@@ -3266,6 +3843,419 @@ mod tests {
             let res = ws.graft_session_into_pane(sid, sid, pane, q);
             prop_assert_eq!(res, Err(OpError::SelfTarget));
             prop_assert!(ws.structurally_eq(&before), "a self-graft must not mutate");
+        }
+    }
+
+    use std::collections::BTreeMap;
+
+    /// One leaf's identity and attributes, as conserved over a move.
+    type LeafRow = (PaneId, Option<String>, Option<ContextTag>);
+
+    /// Every leaf across every session as a multiset (sorted by pane id, so a
+    /// duplicated id shows up as an extra row rather than being collapsed).
+    fn leaf_rows(ws: &Workspace) -> Vec<LeafRow> {
+        let mut out: Vec<LeafRow> = ws
+            .sessions()
+            .flat_map(|s| {
+                s.layout
+                    .leaf_refs()
+                    .into_iter()
+                    .map(|leaf| (leaf.id, leaf.profile.clone(), leaf.context.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        out.sort_by_key(|row| row.0);
+        out
+    }
+
+    /// If `op` would dissolve a session — a graft, or a `MovePaneToSession`
+    /// of a sole leaf — that session's id, context and leaf ids, resolved
+    /// against `ws` before the op runs.
+    fn dissolution_candidate(
+        ws: &Workspace,
+        op: &GenOp,
+    ) -> Option<(SessionId, Option<ContextTag>, Vec<PaneId>)> {
+        let sids = ws.session_ids();
+        let src = match op {
+            GenOp::Graft(a, ..) => pick(&sids, *a)?,
+            GenOp::MovePaneToSession(a, ..) => {
+                let sid = pick(&sids, *a)?;
+                if ws.session(sid)?.layout.pane_count() != 1 {
+                    return None;
+                }
+                sid
+            }
+            _ => return None,
+        };
+        let s = ws.session(src)?;
+        Some((src, s.context.clone(), s.layout.leaves()))
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn leaf_attributes_conserved_over_moves(
+            setup in prop::collection::vec(arb_op(), 0..24),
+            mv in arb_move_op(),
+        ) {
+            let mut ws = build_workspace(&setup);
+            let before = leaf_rows(&ws);
+            let candidate = dissolution_candidate(&ws, &mv);
+            if apply(&mut ws, &mv).is_err() {
+                return Ok(());
+            }
+            let after = leaf_rows(&ws);
+            prop_assert_eq!(
+                before.len(),
+                after.len(),
+                "a move must neither drop nor duplicate a leaf"
+            );
+            let dissolved = candidate.filter(|(sid, _, _)| ws.session(*sid).is_none());
+            for ((id, profile_before, ctx_before), (id_after, profile_after, ctx_after)) in
+                before.iter().zip(&after)
+            {
+                prop_assert_eq!(id, id_after, "a move must neither drop nor duplicate a pane id");
+                prop_assert_eq!(profile_before, profile_after, "profile of {} conserved", id);
+                if ctx_before == ctx_after {
+                    continue;
+                }
+                let Some((_, Some(src_ctx), leaves)) = &dissolved else {
+                    return Err(TestCaseError::fail(format!(
+                        "context of {id} changed outside a dissolution with a context"
+                    )));
+                };
+                prop_assert!(
+                    leaves.contains(id) && ctx_before.is_none() && ctx_after.as_ref() == Some(src_ctx),
+                    "only a None leaf of the dissolved session may gain its context ({})",
+                    id
+                );
+            }
+        }
+    }
+
+    /// The two ops that can dissolve a session.
+    fn arb_dissolving_op() -> impl Strategy<Value = GenOp> {
+        prop_oneof![
+            (0usize..6, 0usize..6, 0usize..6, arb_quadrant())
+                .prop_map(|(a, b, c, q)| GenOp::Graft(a, b, c, q)),
+            (0usize..6, 0usize..6, 0usize..6, 0usize..6, arb_quadrant())
+                .prop_map(|(a, p, b, tp, q)| GenOp::MovePaneToSession(a, p, b, tp, q)),
+        ]
+    }
+
+    /// The target session of a graft or cross-session move, resolved
+    /// against `ws`.
+    fn target_session(ws: &Workspace, op: &GenOp) -> Option<SessionId> {
+        let sids = ws.session_ids();
+        match op {
+            GenOp::Graft(_, b, ..) | GenOp::MovePaneToSession(_, _, b, ..) => pick(&sids, *b),
+            _ => None,
+        }
+    }
+
+    /// The effective colour of every leaf of `sid` in tree order, scope
+    /// ignored (`Unset` → `None`).
+    fn effective_colours(
+        ws: &Workspace,
+        sid: SessionId,
+    ) -> Vec<(PaneId, Option<ContextColorSpec>)> {
+        ws.session(sid)
+            .expect("session present")
+            .context_view()
+            .panes
+            .into_iter()
+            .map(|(id, resolved)| (id, resolved.color().cloned()))
+            .collect()
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        #[test]
+        fn context_never_lost_on_dissolution(
+            setup in prop::collection::vec(arb_op(), 0..24),
+            op in arb_dissolving_op(),
+        ) {
+            let mut ws = build_workspace(&setup);
+            let Some((src, _, _)) = dissolution_candidate(&ws, &op) else {
+                return Ok(());
+            };
+            let Some(tgt) = target_session(&ws, &op) else {
+                return Ok(());
+            };
+            let before = effective_colours(&ws, src);
+            if apply(&mut ws, &op).is_err() {
+                return Ok(());
+            }
+            prop_assert!(ws.session(src).is_none(), "a successful dissolving op removes its source");
+            let target_colour = ws
+                .session(tgt)
+                .and_then(|s| s.context.as_ref().map(|c| c.color.clone()));
+            let after: BTreeMap<PaneId, Option<ContextColorSpec>> =
+                effective_colours(&ws, tgt).into_iter().collect();
+            for (id, colour_before) in before {
+                prop_assert!(after.contains_key(&id), "moved leaf {} must be in the target", id);
+                let colour_after = after[&id].clone();
+                match colour_before {
+                    Some(c) => prop_assert_eq!(colour_after, Some(c), "leaf {} lost its colour", id),
+                    None => prop_assert!(
+                        colour_after.is_none() || colour_after == target_colour,
+                        "an Unset leaf may only gain the target's session colour ({})",
+                        id
+                    ),
+                }
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        #[test]
+        fn session_absorbs_pane_context(
+            setup in prop::collection::vec(arb_op(), 0..24),
+            s in 0usize..6,
+            c in any::<u8>(),
+        ) {
+            let pre = build_workspace(&setup);
+            let mut post = pre.clone();
+            let sids = post.session_ids();
+            let Some(sid) = pick(&sids, s) else {
+                return Ok(());
+            };
+            if apply(&mut post, &GenOp::SetSessionContext(s, c)).is_err() {
+                return Ok(());
+            }
+            let before = pre.session(sid).expect("present before");
+            let after = post.session(sid).expect("attribute ops never remove sessions");
+            match gen_context(c) {
+                Some(_) => prop_assert!(
+                    after.layout.leaf_refs().iter().all(|l| l.context.is_none()),
+                    "every pane context absorbed"
+                ),
+                None => prop_assert!(
+                    before.layout.root().structurally_eq(after.layout.root()),
+                    "clearing the session context never touches leaves"
+                ),
+            }
+        }
+
+        #[test]
+        fn pane_context_independence(
+            setup in prop::collection::vec(arb_op(), 0..24),
+            s in 0usize..6,
+            p in 0usize..6,
+            c in any::<u8>(),
+        ) {
+            let pre = build_workspace(&setup);
+            let mut post = pre.clone();
+            let sids = post.session_ids();
+            let Some(sid) = pick(&sids, s) else {
+                return Ok(());
+            };
+            let Some(pane) = pick(&leaves_of(&post, sid), p) else {
+                return Ok(());
+            };
+            if apply(&mut post, &GenOp::SetPaneContext(s, p, c)).is_err() {
+                return Ok(());
+            }
+            let new_ctx = post
+                .session(sid)
+                .and_then(|x| x.layout.find_leaf(pane))
+                .map(|l| l.context.clone())
+                .expect("leaf still present");
+            let mut expected = pre.clone();
+            expected
+                .sessions
+                .get_mut(&sid)
+                .expect("present")
+                .layout
+                .set_context(pane, new_ctx);
+            prop_assert!(expected.structurally_eq(&post), "only leaf(p).context changed");
+        }
+
+        #[test]
+        fn split_creates_a_contextless_leaf(
+            setup in prop::collection::vec(arb_op(), 0..24),
+            s in 0usize..6,
+            p in 0usize..6,
+            v in any::<bool>(),
+            n in any::<u8>(),
+        ) {
+            let mut ws = build_workspace(&setup);
+            let Ok(summary) = apply(&mut ws, &GenOp::Split(s, p, v, n)) else {
+                return Ok(());
+            };
+            let (sid, pane) = summary.new_pane.expect("a split mints a pane");
+            let leaf = ws
+                .session(sid)
+                .and_then(|x| x.layout.find_leaf(pane))
+                .expect("new leaf present");
+            prop_assert_eq!(leaf.context.clone(), None, "a split never copies a context");
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        #[test]
+        fn zoom_is_session_local(
+            setup in prop::collection::vec(arb_op(), 0..24),
+            op in arb_op(),
+        ) {
+            let pre = build_workspace(&setup);
+            let mut post = pre.clone();
+            let touched = resolved_sessions(&post, &op);
+            let ok = apply(&mut post, &op).is_ok();
+            for before in pre.sessions() {
+                if touched.contains(&before.id) {
+                    continue;
+                }
+                let Some(after) = post.session(before.id) else {
+                    continue;
+                };
+                prop_assert_eq!(after.zoomed, before.zoomed, "zoomed of untouched {:?}", before.id);
+                prop_assert_eq!(
+                    after.layout.focused(),
+                    before.layout.focused(),
+                    "focus of untouched {:?}",
+                    before.id
+                );
+            }
+            if ok && matches!(op, GenOp::Zoom(..) | GenOp::Unzoom(_) | GenOp::ToggleZoom(..)) {
+                let &[sid] = touched.as_slice() else {
+                    return Err(TestCaseError::fail("a zoom op names exactly one session"));
+                };
+                let after = post.session(sid).expect("zoom ops never remove sessions");
+                let mut expected = pre.clone();
+                let e = expected.sessions.get_mut(&sid).expect("present");
+                e.zoomed = after.zoomed;
+                e.layout.set_focus(after.layout.focused());
+                prop_assert!(
+                    expected.structurally_eq(&post),
+                    "zoom ops change only zoomed and focused of their own session"
+                );
+            }
+        }
+    }
+
+    use crate::session_model::Shape;
+
+    /// `shape(layout) − {leaf}`: the shape after removing `leaf` and
+    /// promoting its sibling, or `None` if the removal is refused.
+    fn shape_minus(layout: &PanedModel, leaf: PaneId) -> Option<Shape> {
+        let mut minus = layout.clone();
+        minus.remove_leaf(leaf).ok().map(|_| minus.shape())
+    }
+
+    /// The shapes a session zoomed on `zoomed` may take after `op`, derived
+    /// from what the zoom gate lets that op do: nothing may reshape it,
+    /// except the ops that may carry the zoomed pane itself out of the
+    /// session (`shape − {z}`) and `ClosePane`, which may remove the zoomed
+    /// pane or any hidden one (`shape − {p}` for every leaf `p`).
+    fn permitted_shapes(layout: &PanedModel, zoomed: PaneId, op: &GenOp) -> Vec<Shape> {
+        let mut out = vec![layout.shape()];
+        match op {
+            GenOp::TearOffPane(..)
+            | GenOp::TearOffPaneToNewWindow(..)
+            | GenOp::MovePaneToSession(..) => out.extend(shape_minus(layout, zoomed)),
+            GenOp::ClosePane(..) => out.extend(
+                layout
+                    .leaves()
+                    .into_iter()
+                    .filter_map(|p| shape_minus(layout, p)),
+            ),
+            _ => {}
+        }
+        out
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        #[test]
+        fn zoomed_session_layout_frozen(
+            setup in prop::collection::vec(arb_op(), 0..24),
+            op in arb_op(),
+        ) {
+            let pre = build_workspace(&setup);
+            let mut post = pre.clone();
+            let frozen: Vec<(SessionId, Vec<Shape>)> = pre
+                .sessions()
+                .filter_map(|s| {
+                    s.zoomed
+                        .map(|z| (s.id, permitted_shapes(&s.layout, z, &op)))
+                })
+                .collect();
+            match apply(&mut post, &op) {
+                Err(OpError::Zoomed(sid)) => {
+                    prop_assert!(
+                        pre.session(sid).is_some_and(|s| s.zoomed.is_some()),
+                        "Zoomed names a session that was zoomed"
+                    );
+                    prop_assert!(pre.structurally_eq(&post), "a Zoomed refusal mutates nothing");
+                }
+                Err(_) => {}
+                Ok(_) => {
+                    for (sid, shapes) in frozen {
+                        if let Some(after) = post.session(sid) {
+                            prop_assert!(
+                                shapes.contains(&after.layout.shape()),
+                                "frozen layout of {:?} changed shape under {:?}",
+                                sid,
+                                op
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every `(session, pane)` whose leaf profile is exactly `Some(name)`;
+    /// empty for a blank `name`.
+    fn leaves_on_profile(ws: &Workspace, name: &str) -> Vec<(SessionId, PaneId)> {
+        if name.is_empty() {
+            return Vec::new();
+        }
+        ws.sessions()
+            .flat_map(|s| {
+                s.layout
+                    .leaf_refs()
+                    .into_iter()
+                    .filter(|l| l.profile.as_deref() == Some(name))
+                    .map(|l| (s.id, l.id))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        #[test]
+        fn rename_is_idempotent(
+            setup in prop::collection::vec(arb_op(), 0..24),
+            o in any::<u8>(),
+            n in any::<u8>(),
+        ) {
+            let mut ws = build_workspace(&setup);
+            let old = PROFILE_VOCAB[usize::from(o % 4)].trim().to_string();
+            let expected = leaves_on_profile(&ws, &old);
+            let Ok(summary) = apply(&mut ws, &GenOp::RenameProfile(o, n)) else {
+                return Ok(());
+            };
+            prop_assert_eq!(
+                sorted(summary.reprofile),
+                sorted(expected),
+                "reprofile is exactly the set of leaves that had Some(old)"
+            );
+            prop_assert_eq!(
+                apply(&mut ws, &GenOp::RenameProfile(o, n)),
+                Err(OpError::NoOp),
+                "an immediately repeated rename is NoOp"
+            );
         }
     }
 }

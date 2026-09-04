@@ -288,8 +288,7 @@ mod tests {
             .expect("catppuccin-mocha should be bundled");
         let palette = generate_256_palette(mocha);
         let mut prev_l = f64::NEG_INFINITY;
-        for i in 232..=255 {
-            let (r, g, b) = palette[i];
+        for (i, &(r, g, b)) in palette.iter().enumerate().skip(232) {
             let lab = rgb_to_lab(r, g, b);
             assert!(
                 lab.l >= prev_l - 0.01,

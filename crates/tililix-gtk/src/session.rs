@@ -3084,7 +3084,7 @@ mod tests {
     fn exited_panes_are_filtered_out_of_an_export() {
         let live = tililix_core::PaneId(uuid::Uuid::new_v4());
         let dead = tililix_core::PaneId(uuid::Uuid::new_v4());
-        let panes = vec![(live, false), (dead, true)];
+        let panes = [(live, false), (dead, true)];
 
         let kept: Vec<tililix_core::PaneId> = panes
             .iter()
