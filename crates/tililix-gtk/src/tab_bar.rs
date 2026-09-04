@@ -55,8 +55,34 @@ fn apply_color(tab_widget: &gtk4::Widget) {
 }
 
 /// Marker recording that a tab widget already has its `notify::page` hook
-/// connected, so repeated bar-wide passes don't stack duplicate handlers.
+/// and right-click gesture connected, so repeated bar-wide passes don't
+/// stack duplicate handlers.
 const COLOR_HOOK_KEY: &str = "tililix-color-hook";
+
+/// Attaches the right-click gesture that opens the session-scope context
+/// popover on a tab. Resolved through the tab's `page` property at click
+/// time, so it follows whichever session the recycled tab shows.
+fn install_tab_context_gesture(tab_widget: &gtk4::Widget) {
+    let gesture = gtk4::GestureClick::new();
+    gesture.set_button(gdk4::BUTTON_SECONDARY);
+    let tab_weak = tab_widget.downgrade();
+    gesture.connect_pressed(move |gesture, _n_press, x, y| {
+        gesture.set_state(gtk4::EventSequenceState::Claimed);
+        let Some(tab) = tab_weak.upgrade() else {
+            return;
+        };
+        if tab.find_property("page").is_none() {
+            return;
+        }
+        let Some(page) = tab.property::<Option<adw::TabPage>>("page") else {
+            return;
+        };
+        if let Some(session) = page.child().downcast_ref::<crate::session::SessionWidget>() {
+            session.show_session_context_popover(&tab, x, y);
+        }
+    });
+    tab_widget.add_controller(gesture);
+}
 
 /// Colors every `AdwTab` currently in the bar, and hooks each one so it
 /// keeps itself colored from then on.
@@ -71,11 +97,18 @@ pub(crate) fn apply_tab_colors(tab_bar: &adw::TabBar) {
 
         // SAFETY: the key is private to this module and always paired with
         // the `()` type, so the read below can never mistype the value.
-        unsafe {
+        let first_seen = unsafe {
             if tab_widget.data::<()>(COLOR_HOOK_KEY).is_none() {
                 tab_widget.set_data(COLOR_HOOK_KEY, ());
-                tab_widget.connect_notify_local(Some("page"), |w, _| apply_color(w));
+                true
+            } else {
+                false
             }
+        };
+        if first_seen {
+            tab_widget.connect_notify_local(Some("page"), |w, _| apply_color(w));
+            // Right-click on a tab → session-scope context popover.
+            install_tab_context_gesture(&tab_widget);
         }
     }
 }

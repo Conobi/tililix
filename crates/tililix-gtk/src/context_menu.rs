@@ -71,6 +71,7 @@ pub fn build_dot_menu(
         btn.add_css_class("circular");
         btn.add_css_class("context-dot");
         btn.set_tooltip_text(Some(seed.name));
+        btn.update_property(&[gtk4::accessible::Property::Label(seed.name)]);
 
         let cb = on_click.clone();
         btn.connect_clicked(move |_| {
@@ -105,6 +106,7 @@ pub fn build_dot_menu(
     picker_btn.add_css_class("circular");
     picker_btn.add_css_class("context-picker");
     picker_btn.set_tooltip_text(Some("Pick custom color"));
+    picker_btn.update_property(&[gtk4::accessible::Property::Label("Pick custom color")]);
     let fixed_cb = on_fixed;
     picker_btn.connect_clicked(move |btn| {
         show_color_chooser(btn, &fixed_cb);

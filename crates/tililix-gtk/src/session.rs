@@ -50,6 +50,12 @@ mod imp {
         pub(super) context_css: gtk4::CssProvider,
         /// Unique CSS class scoping this session's indicator rules.
         pub(super) css_class: String,
+        /// The `session.*` action group, re-inserted on popovers anchored
+        /// outside this widget (title, tab).
+        pub(super) session_actions: RefCell<Option<gio::SimpleActionGroup>>,
+        /// The `terminal.*` action group, re-inserted on popovers anchored
+        /// outside this widget (title, tab).
+        pub(super) terminal_actions: RefCell<Option<gio::SimpleActionGroup>>,
     }
 
     impl Default for SessionWidget {
@@ -73,6 +79,8 @@ mod imp {
                     super::SESSION_CSS_PREFIX,
                     super::NEXT_SESSION_CSS_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                 ),
+                session_actions: RefCell::new(None),
+                terminal_actions: RefCell::new(None),
             }
         }
     }
@@ -268,6 +276,7 @@ mod imp {
             session_group.add_action(&action_toggle_zoom);
 
             widget.insert_action_group("session", Some(&session_group));
+            *self.session_actions.borrow_mut() = Some(session_group);
 
             // --- Terminal action group ---
             let terminal_group = gio::SimpleActionGroup::new();
@@ -321,6 +330,7 @@ mod imp {
             terminal_group.add_action(&action_switch_profile);
 
             widget.insert_action_group("terminal", Some(&terminal_group));
+            *self.terminal_actions.borrow_mut() = Some(terminal_group);
         }
 
         fn dispose(&self) {
@@ -470,6 +480,81 @@ const HEADER_HEIGHT: i32 = 34;
 /// render one intact — otherwise a moved pane keeps keyboard focus but renders
 /// permanently unfocused.
 const SESSION_FOCUS_SYNC_NAME: &str = "tililix-session-focus-sync";
+
+/// A context write against the workspace, closed over its target ids.
+type ContextWrite = Rc<
+    dyn Fn(
+        &mut tililix_core::Workspace,
+        Option<tililix_core::context::ContextTag>,
+    ) -> Result<tililix_core::ChangeSummary, tililix_core::OpError>,
+>;
+
+/// Runs a context write under a short borrow and applies its summary. A
+/// `NoOp` (same colour clicked, or clearing an unset context) is success.
+fn commit_context_write(
+    app: &crate::application::Application,
+    write: &ContextWrite,
+    tag: Option<tililix_core::context::ContextTag>,
+) {
+    let result = {
+        let ws = app.workspace();
+        let mut ws = ws.borrow_mut();
+        write(&mut ws, tag)
+    };
+    match result {
+        Ok(summary) => crate::reconcile::apply(app, &summary),
+        Err(tililix_core::OpError::NoOp) => {}
+        Err(e) => log::warn!("context write refused: {e}"),
+    }
+}
+
+/// Builds the dot-click and fixed-colour callbacks for a context popover.
+/// Clicking the dot that matches `active` clears the context (toggle-off).
+fn context_write_callbacks(
+    app: &crate::application::Application,
+    active: Option<tililix_core::context::ContextColorSpec>,
+    write: ContextWrite,
+) -> (
+    impl Fn(usize) + Clone + 'static,
+    impl Fn(u8, u8, u8) + Clone + 'static,
+) {
+    use tililix_core::context::{ContextColorSpec, ContextTag, CONTEXT_SEEDS};
+    let app_weak = app.downgrade();
+    let on_dot = {
+        let app_weak = app_weak.clone();
+        let write = write.clone();
+        move |seed_index: usize| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            let seed = &CONTEXT_SEEDS[seed_index];
+            let is_toggle_off = active.as_ref().is_some_and(|a| {
+                matches!(a, ContextColorSpec::Harmonized { hue, .. } if (*hue - seed.hue).abs() < 1.0)
+            });
+            let tag = if is_toggle_off {
+                None
+            } else {
+                Some(ContextTag {
+                    color: ContextColorSpec::Harmonized {
+                        hue: seed.hue,
+                        chroma: seed.chroma,
+                    },
+                })
+            };
+            commit_context_write(&app, &write, tag);
+        }
+    };
+    let on_fixed = move |r: u8, g: u8, b: u8| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let tag = Some(ContextTag {
+            color: ContextColorSpec::Fixed(tililix_core::HexColor { r, g, b }),
+        });
+        commit_context_write(&app, &write, tag);
+    };
+    (on_dot, on_fixed)
+}
 
 /// Finds the window and session that own a given pane ID.
 ///
@@ -1102,6 +1187,8 @@ impl SessionWidget {
         badge.set_valign(gtk4::Align::Center);
         badge.set_margin_start(4);
         badge.set_margin_end(2);
+        badge.set_accessible_role(gtk4::AccessibleRole::Img);
+        badge.update_property(&[gtk4::accessible::Property::Label("Context badge")]);
 
         let badge_color: std::rc::Rc<std::cell::Cell<(u8, u8, u8)>> =
             std::rc::Rc::new(std::cell::Cell::new((128, 128, 128)));
@@ -1937,7 +2024,8 @@ impl SessionWidget {
     ///
     /// Full menu: dot menu + Copy/Paste + Split/Close. Anchored to the
     /// pane's wrapper overlay at the given click coordinates. Focuses the
-    /// pane first so GActions target the right terminal.
+    /// pane first so GActions target the right terminal. Pane-scope
+    /// context: the dots write `set_pane_context` for this pane only.
     fn show_terminal_context_popover(
         &self,
         pane_id: tililix_core::PaneId,
@@ -1949,7 +2037,7 @@ impl SessionWidget {
             return;
         };
         let (profile, active_spec, on_dot_click, on_fixed) =
-            match self.context_popover_parts(pane_id) {
+            match self.pane_context_popover_parts(pane_id) {
                 Some(parts) => parts,
                 None => return,
             };
@@ -1971,11 +2059,12 @@ impl SessionWidget {
         popover.popup();
     }
 
-    /// Shows a chrome (header/tab) right-click popover for the given pane.
+    /// Shows the pane-header right-click popover for the given pane.
     ///
     /// Minimal menu: dot menu + Split/Close only (no Copy/Paste).
     /// Focuses the pane first so GActions target the right terminal.
-    /// Accepts click coordinates for positioning.
+    /// Accepts click coordinates for positioning. Pane-scope context: the
+    /// dots write `set_pane_context` for this pane only.
     pub(crate) fn show_chrome_context_popover(
         &self,
         pane_id: tililix_core::PaneId,
@@ -1987,7 +2076,7 @@ impl SessionWidget {
             return;
         };
         let (profile, active_spec, on_dot_click, on_fixed) =
-            match self.context_popover_parts(pane_id) {
+            match self.pane_context_popover_parts(pane_id) {
                 Some(parts) => parts,
                 None => return,
             };
@@ -2009,16 +2098,13 @@ impl SessionWidget {
         popover.popup();
     }
 
-    /// Builds the shared callbacks and state for context popovers.
-    ///
-    /// Returns the pane's scheme profile, active context spec, and
-    /// callbacks for dot click (assign/toggle) and fixed color (color
-    /// picker). Actions are handled by GActions on the session/terminal
-    /// action groups, not by callbacks.
+    /// Popover parts for **pane scope**: the pane's own scheme profile, its
+    /// own context (`Pane(_)` only — an inherited session colour shows no
+    /// active dot), and callbacks that write `set_pane_context`.
     #[allow(clippy::type_complexity)]
-    fn context_popover_parts(
+    fn pane_context_popover_parts(
         &self,
-        pane_id: tililix_core::PaneId,
+        pane_id: PaneId,
     ) -> Option<(
         tililix_core::context::SchemeColorProfile,
         Option<tililix_core::context::ContextColorSpec>,
@@ -2027,81 +2113,83 @@ impl SessionWidget {
     )> {
         let app = gio::Application::default()
             .and_then(|a| a.downcast::<crate::application::Application>().ok())?;
-
         let sid = self.session_id()?;
-
-        let profile = self
-            .imp()
-            .terminals
-            .borrow()
-            .get(&pane_id)
-            .and_then(|tw| tw.scheme_color_profile())?;
-
-        let active_spec = {
+        let profile = self.terminal_for(pane_id)?.scheme_color_profile()?;
+        let active = {
             let ws = app.workspace();
             let ws = ws.borrow();
-            ws.session(sid)
-                .and_then(|s| s.context.as_ref().map(|c| c.color.clone()))
-        };
-
-        let app_weak = app.downgrade();
-
-        let on_dot_click = {
-            let app_weak = app_weak.clone();
-            let active_spec = active_spec.clone();
-            move |seed_index: usize| {
-                let Some(app) = app_weak.upgrade() else {
-                    return;
-                };
-                let seed = &tililix_core::context::CONTEXT_SEEDS[seed_index];
-                let new_spec = tililix_core::context::ContextColorSpec::Harmonized {
-                    hue: seed.hue,
-                    chroma: seed.chroma,
-                };
-                let is_toggle_off = active_spec.as_ref().is_some_and(|a| match a {
-                    tililix_core::context::ContextColorSpec::Harmonized { hue, .. } => {
-                        (*hue - seed.hue).abs() < 1.0
-                    }
-                    _ => false,
-                });
-                let context = if is_toggle_off {
-                    None
-                } else {
-                    Some(tililix_core::context::ContextTag { color: new_spec })
-                };
-                let summary = app
-                    .workspace()
-                    .borrow_mut()
-                    .set_session_context(sid, context);
-                if let Ok(summary) = summary {
-                    crate::reconcile::apply(&app, &summary);
-                }
+            match ws.session(sid)?.resolve_context(pane_id)? {
+                tililix_core::context::ResolvedContext::Pane(spec) => Some(spec.clone()),
+                _ => None,
             }
         };
+        let write: ContextWrite = Rc::new(move |ws, tag| ws.set_pane_context(sid, pane_id, tag));
+        let (on_dot, on_fixed) = context_write_callbacks(&app, active.clone(), write);
+        Some((profile, active, on_dot, on_fixed))
+    }
 
-        let on_fixed = {
-            let app_weak = app_weak.clone();
-            move |r: u8, g: u8, b: u8| {
-                let Some(app) = app_weak.upgrade() else {
-                    return;
-                };
-                let context =
-                    Some(tililix_core::context::ContextTag {
-                        color: tililix_core::context::ContextColorSpec::Fixed(
-                            tililix_core::HexColor { r, g, b },
-                        ),
-                    });
-                let summary = app
-                    .workspace()
-                    .borrow_mut()
-                    .set_session_context(sid, context);
-                if let Ok(summary) = summary {
-                    crate::reconcile::apply(&app, &summary);
-                }
-            }
+    /// Popover parts for **session scope**: the first leaf's scheme profile
+    /// (the indicator's harmonization reference), `session.context`, and
+    /// callbacks that write `set_session_context` (absorbing pane contexts).
+    #[allow(clippy::type_complexity)]
+    fn session_context_popover_parts(
+        &self,
+    ) -> Option<(
+        tililix_core::context::SchemeColorProfile,
+        Option<tililix_core::context::ContextColorSpec>,
+        impl Fn(usize) + Clone + 'static,
+        impl Fn(u8, u8, u8) + Clone + 'static,
+    )> {
+        let app = gio::Application::default()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok())?;
+        let sid = self.session_id()?;
+        let (active, first_leaf) = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            let session = ws.session(sid)?;
+            (
+                session.context.as_ref().map(|c| c.color.clone()),
+                session.layout.leaves().first().copied()?,
+            )
         };
+        let profile = self.terminal_for(first_leaf)?.scheme_color_profile()?;
+        let write: ContextWrite = Rc::new(move |ws, tag| ws.set_session_context(sid, tag));
+        let (on_dot, on_fixed) = context_write_callbacks(&app, active.clone(), write);
+        Some((profile, active, on_dot, on_fixed))
+    }
 
-        Some((profile, active_spec, on_dot_click, on_fixed))
+    /// Shows the session-scope chrome popover (dots + Split/Close) anchored to
+    /// `anchor` at the given click coordinates. The session's action groups
+    /// are inserted on the popover so the menu items resolve outside the
+    /// session's widget subtree.
+    pub(crate) fn show_session_context_popover(
+        &self,
+        anchor: &impl IsA<gtk4::Widget>,
+        click_x: f64,
+        click_y: f64,
+    ) {
+        let Some((profile, active, on_dot, on_fixed)) = self.session_context_popover_parts() else {
+            return;
+        };
+        let popover = crate::context_menu::build_chrome_popover(
+            anchor,
+            &profile,
+            active.as_ref(),
+            on_dot,
+            on_fixed,
+        );
+        let session_actions = self.imp().session_actions.borrow().clone();
+        popover.insert_action_group("session", session_actions.as_ref());
+        let terminal_actions = self.imp().terminal_actions.borrow().clone();
+        popover.insert_action_group("terminal", terminal_actions.as_ref());
+        popover.set_halign(gtk4::Align::Start);
+        popover.set_pointing_to(Some(&gdk4::Rectangle::new(
+            click_x as i32,
+            click_y as i32,
+            1,
+            1,
+        )));
+        popover.popup();
     }
 
     /// Returns true if this session contains the given pane ID.

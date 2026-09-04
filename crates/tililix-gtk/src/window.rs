@@ -69,6 +69,10 @@ mod imp {
         /// reconciler's own `close_page` calls so a model-originated close
         /// never re-enters the user-close path.
         pub(super) close_page_handler: RefCell<Option<glib::SignalHandlerId>>,
+        /// Nesting depth of `close_page_silently`: while an outer call holds
+        /// the handler id out of its cell (with the signal blocked), a
+        /// re-entrant call must neither take the empty cell nor block again.
+        pub(super) close_page_depth: Cell<u32>,
     }
 
     impl Default for Window {
@@ -92,6 +96,7 @@ mod imp {
                 title_mark: RefCell::new(None),
                 title_mark_color: Rc::new(Cell::new((128, 128, 128))),
                 close_page_handler: RefCell::new(None),
+                close_page_depth: Cell::new(0),
             }
         }
     }
@@ -248,17 +253,19 @@ mod imp {
 
             let title_widget = adw::WindowTitle::new("Tililix", "");
 
-            // Right-click on the single-session title → chrome context popover.
+            // Right-click on the single-session title → session-scope popover.
             {
                 let right_click = gtk4::GestureClick::new();
                 right_click.set_button(gdk4::BUTTON_SECONDARY);
                 let w = window.downgrade();
+                let title_weak = title_widget.downgrade();
                 right_click.connect_pressed(move |gesture, _n_press, x, y| {
                     gesture.set_state(gtk4::EventSequenceState::Claimed);
                     let Some(window) = w.upgrade() else { return };
                     if let Some(session) = window.selected_session() {
-                        let focused = session.focused_pane();
-                        session.show_chrome_context_popover(focused, x, y);
+                        if let Some(title) = title_weak.upgrade() {
+                            session.show_session_context_popover(&title, x, y);
+                        }
                     }
                 });
                 title_widget.add_controller(right_click);
@@ -924,16 +931,30 @@ impl Window {
     ///
     /// The handler id is moved out of its cell for the duration of the call
     /// and put back afterwards, so no borrow is live while `close_page`
-    /// re-enters GTK.
+    /// re-enters GTK. The call is re-entrancy safe: a nested call (a
+    /// `close_page` side effect that reaches this method again) finds the
+    /// depth counter raised, closes its page under the outer call's block
+    /// without taking the now-empty cell, and logs at debug — so the outer
+    /// frame's put-back never overwrites a real id with `None`.
     pub(crate) fn close_page_silently(&self, page: &adw::TabPage) {
         let imp = self.imp();
         let view = imp.tab_view.clone();
-        // The id is taken out of the cell (not borrowed across the call):
-        // `close_page` re-enters GTK, and a handler that reaches this cell
-        // again must not trip a live shared borrow.
-        let handler = imp.close_page_handler.take();
-        close_page_with_blocked(&view, handler.as_ref(), page);
-        *imp.close_page_handler.borrow_mut() = handler;
+        let depth = imp.close_page_depth.get();
+        imp.close_page_depth.set(depth + 1);
+        if depth > 0 {
+            // The outer frame holds the id and the signal is already blocked
+            // on `view`; blocking nothing here is exactly the right thing.
+            log::debug!("close_page_silently: re-entered at depth {depth}; outer block covers it");
+            view.close_page(page);
+        } else {
+            // The id is taken out of the cell (not borrowed across the call):
+            // `close_page` re-enters GTK, and a handler that reaches this cell
+            // again must not trip a live shared borrow.
+            let handler = imp.close_page_handler.take();
+            close_page_with_blocked(&view, handler.as_ref(), page);
+            *imp.close_page_handler.borrow_mut() = handler;
+        }
+        imp.close_page_depth.set(depth);
     }
 
     /// Returns the window's tab bar, once the header has been built.
@@ -1673,5 +1694,44 @@ mod tests {
         close_page_with_blocked(&view, Some(&id), &page);
         assert_eq!(hits.get(), 0, "the user handler must not run");
         assert_eq!(view.n_pages(), 0, "the default handler completed the close");
+    }
+
+    /// A `close_page_silently` that re-enters itself from a `close_page`
+    /// side effect (here: `page-detached`) must keep the user handler blocked
+    /// for the nested close too, and must leave the handler id in its cell.
+    #[test]
+    #[ignore = "needs a display: xvfb-run -a cargo test -p tililix-gtk close_page_silently_is_reentrant -- --ignored"]
+    fn close_page_silently_is_reentrant() {
+        gtk4::init().expect("run under xvfb-run");
+        libadwaita::init().expect("adw init");
+        let app = crate::application::Application::new();
+        let window = Window::new_empty(&app);
+        let view = window.tab_view().clone();
+        let first = view.append(&gtk4::Box::new(gtk4::Orientation::Vertical, 0));
+        let second = view.append(&gtk4::Box::new(gtk4::Orientation::Vertical, 0));
+        let hits = Rc::new(Cell::new(0u32));
+        let h = hits.clone();
+        let id = view.connect_close_page(move |tv, p| {
+            h.set(h.get() + 1);
+            tv.close_page_finish(p, true);
+            glib::Propagation::Stop
+        });
+        *window.imp().close_page_handler.borrow_mut() = Some(id);
+        // The nested close: the first page's detach closes the second.
+        let w = window.downgrade();
+        let nested = Rc::new(Cell::new(Some(second)));
+        view.connect_page_detached(move |_tv, _p, _i| {
+            if let (Some(window), Some(other)) = (w.upgrade(), nested.take()) {
+                window.close_page_silently(&other);
+            }
+        });
+        window.close_page_silently(&first);
+        assert_eq!(hits.get(), 0, "neither close may reach the user handler");
+        assert_eq!(view.n_pages(), 0, "both pages closed");
+        assert!(
+            window.imp().close_page_handler.borrow().is_some(),
+            "the handler id is back in its cell"
+        );
+        assert_eq!(window.imp().close_page_depth.get(), 0);
     }
 }

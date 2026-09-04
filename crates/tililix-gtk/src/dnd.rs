@@ -445,18 +445,27 @@ pub(crate) fn setup_pane_drop_target(tab_bar: &adw::TabBar) {
                     _ => ws.tear_off_pane_to_new_session(src_sid, source_id, drop_window_id, end),
                 }
             };
-            match summary {
+            // A refusal is reported to GDK as a rejected drop (no `finish`,
+            // `false`) so the drag returns the pane to its source instead of
+            // pretending a move happened — mirroring `move_pane_here_from`.
+            // A zoomed session refusing is ordinary; anything else is a
+            // registry/model mismatch worth a warning.
+            return match summary {
                 Ok(summary) => {
                     crate::reconcile::apply(&app, &summary);
                     log::info!("tab bar drop: pane {source_id} routed through the workspace");
+                    drop.finish(gdk4::DragAction::MOVE);
+                    true
                 }
-                // A refusal means there is nothing to move; accept the drop as a
-                // no-op, matching the "rebuild its own session in place, ignoring"
-                // behaviour above.
-                Err(e) => log::info!("tab bar drop: workspace refused the drop ({e}); no-op"),
-            }
-            drop.finish(gdk4::DragAction::MOVE);
-            return true;
+                Err(OpError::Zoomed(sid)) => {
+                    log::debug!("tab bar drop: session {sid:?} is zoomed; drop refused");
+                    false
+                }
+                Err(e) => {
+                    log::warn!("tab bar drop: workspace refused the drop ({e}); drop refused");
+                    false
+                }
+            };
         }
 
         log::error!("tab bar drop: pane {source_id} not registered with workspace; drop refused");
