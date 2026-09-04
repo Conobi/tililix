@@ -166,6 +166,49 @@ impl Workspace {
         })
     }
 
+    /// Sets the divider ratio of the split that owns `pane` — the split whose
+    /// direct child leaf `pane` is — to `ratio` (proportion allocated to the
+    /// split's `first` child), clamped to the model's `[0.1, 0.9]` range.
+    ///
+    /// This is how a divider the user dragged in the view gets back into the
+    /// model. The returned [`ChangeSummary`] is deliberately **empty**: the
+    /// widget already sits at the new position, so re-rendering anything would
+    /// only fight the drag. It is the next relayout — which rebuilds every
+    /// divider from the model — that consumes what this stores.
+    ///
+    /// Deliberately **not zoom-gated**, unlike the structural ops: a zoomed
+    /// session hides its dividers, so a ratio change is invisible while zoomed
+    /// and cannot contradict what the user sees.
+    ///
+    /// Refusals (each mutating nothing): `UnknownSession`, `UnknownPane`, and
+    /// `NoOp` when the clamped ratio equals the one already stored, when
+    /// `ratio` is not finite (an unallocated widget reports `NaN`), or when
+    /// `pane` is the session's sole root leaf and so has no parent split.
+    pub fn resize_pane(
+        &mut self,
+        session: SessionId,
+        pane: PaneId,
+        ratio: f64,
+    ) -> Result<ChangeSummary, OpError> {
+        let s = self
+            .sessions
+            .get_mut(&session)
+            .ok_or(OpError::UnknownSession(session))?;
+        if s.layout.find_leaf(pane).is_none() {
+            return Err(OpError::UnknownPane(pane));
+        }
+        if !ratio.is_finite() {
+            return Err(OpError::NoOp);
+        }
+        let clamped = ratio.clamp(0.1, 0.9);
+        let current = s.layout.parent_ratio(pane).ok_or(OpError::NoOp)?;
+        if current == clamped {
+            return Err(OpError::NoOp);
+        }
+        s.layout.resize(pane, clamped);
+        Ok(ChangeSummary::default())
+    }
+
     /// Renames every leaf's profile reference from `old` to `new` across all
     /// sessions (both trimmed; byte-wise match). A blank `new` is
     /// `InvalidProfileName` (wins over every `NoOp`); `old == new` after
@@ -1075,6 +1118,134 @@ mod tests {
     /// A tag with a NaN hue — never storable.
     fn nan_tag() -> ContextTag {
         ctx_tag(f32::NAN)
+    }
+
+    /// Reads the ratio of the split that is the immediate parent of `pane`.
+    fn ratio_of(ws: &Workspace, session: SessionId, pane: PaneId) -> f64 {
+        ws.session(session)
+            .expect("session")
+            .layout
+            .parent_ratio(pane)
+            .expect("pane has a parent split")
+    }
+
+    #[test]
+    fn resize_pane_writes_the_parent_split_ratio() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).unwrap().layout.focused();
+        ws.split_pane(s0, a, SplitDirection::Horizontal, None)
+            .unwrap();
+        assert_eq!(ratio_of(&ws, s0, a), 0.5, "splits start at 0.5");
+
+        let summary = ws.resize_pane(s0, a, 0.72).expect("resize");
+        assert_eq!(summary, ChangeSummary::default(), "no view work is implied");
+        assert_eq!(ratio_of(&ws, s0, a), 0.72);
+    }
+
+    #[test]
+    fn resize_pane_clamps_to_the_model_range() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).unwrap().layout.focused();
+        ws.split_pane(s0, a, SplitDirection::Horizontal, None)
+            .unwrap();
+
+        ws.resize_pane(s0, a, 0.01).expect("clamped low");
+        assert_eq!(ratio_of(&ws, s0, a), 0.1);
+        ws.resize_pane(s0, a, 42.0).expect("clamped high");
+        assert_eq!(ratio_of(&ws, s0, a), 0.9);
+    }
+
+    #[test]
+    fn resize_pane_refuses_an_unchanged_ratio() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).unwrap().layout.focused();
+        ws.split_pane(s0, a, SplitDirection::Horizontal, None)
+            .unwrap();
+
+        assert_eq!(ws.resize_pane(s0, a, 0.5), Err(OpError::NoOp), "same ratio");
+        ws.resize_pane(s0, a, 0.3).expect("changed");
+        let before = ws.clone();
+        assert_eq!(
+            ws.resize_pane(s0, a, 0.3),
+            Err(OpError::NoOp),
+            "same ratio again"
+        );
+        assert!(ws.structurally_eq(&before), "a refusal mutates nothing");
+    }
+
+    #[test]
+    fn resize_pane_refuses_a_clamped_noop_and_a_non_finite_ratio() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).unwrap().layout.focused();
+        ws.split_pane(s0, a, SplitDirection::Horizontal, None)
+            .unwrap();
+        ws.resize_pane(s0, a, 0.1).expect("to the low clamp");
+
+        let before = ws.clone();
+        assert_eq!(
+            ws.resize_pane(s0, a, -3.0),
+            Err(OpError::NoOp),
+            "clamps onto the value already stored"
+        );
+        assert_eq!(ws.resize_pane(s0, a, f64::NAN), Err(OpError::NoOp));
+        assert_eq!(ws.resize_pane(s0, a, f64::INFINITY), Err(OpError::NoOp));
+        assert!(ws.structurally_eq(&before), "a refusal mutates nothing");
+    }
+
+    #[test]
+    fn resize_pane_refuses_unknown_ids_and_a_root_pane() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).unwrap().layout.focused();
+        let before = ws.clone();
+
+        assert_eq!(
+            ws.resize_pane(s0, a, 0.7),
+            Err(OpError::NoOp),
+            "a sole root pane has no split to resize"
+        );
+        let ghost = PaneId(uuid::Uuid::from_u128(9999));
+        assert_eq!(
+            ws.resize_pane(s0, ghost, 0.7),
+            Err(OpError::UnknownPane(ghost))
+        );
+        let no_session = SessionId(uuid::Uuid::from_u128(8888));
+        assert_eq!(
+            ws.resize_pane(no_session, a, 0.7),
+            Err(OpError::UnknownSession(no_session))
+        );
+        assert!(ws.structurally_eq(&before));
+    }
+
+    #[test]
+    fn resize_pane_is_not_zoom_gated_and_leaves_other_sessions_alone() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).unwrap().layout.focused();
+        let b = ws
+            .split_pane(s0, a, SplitDirection::Horizontal, None)
+            .unwrap();
+        let b = b.new_pane.expect("new pane").1;
+
+        let w0 = ws.windows()[0].id;
+        let other = ws
+            .new_session_in_window(w0, 1, None)
+            .unwrap()
+            .created_sessions[0];
+        let oa = ws.session(other).unwrap().layout.focused();
+        ws.split_pane(other, oa, SplitDirection::Vertical, None)
+            .unwrap();
+
+        ws.zoom_pane(s0, b).expect("zoom");
+        ws.resize_pane(s0, a, 0.25)
+            .expect("a ratio change is invisible while zoomed, so it is allowed");
+        assert_eq!(ratio_of(&ws, s0, a), 0.25);
+        assert_eq!(ws.session(s0).unwrap().zoomed, Some(b), "zoom untouched");
+        assert_eq!(ratio_of(&ws, other, oa), 0.5, "other session untouched");
     }
 
     #[test]

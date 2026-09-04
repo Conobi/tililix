@@ -6,7 +6,9 @@
 //! [`adw::TabBar`] with per-tab color injection, and CSD controls.
 
 use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 /// Globally unique session counter for cross-window identification.
 pub(crate) static NEXT_SESSION_NUMBER: AtomicU32 = AtomicU32::new(1);
@@ -69,6 +71,9 @@ mod imp {
         /// reconciler's own `close_page` calls so a model-originated close
         /// never re-enters the user-close path.
         pub(super) close_page_handler: RefCell<Option<glib::SignalHandlerId>>,
+        /// The header's main menu button, the anchor for the profile
+        /// settings popover opened by `win.profiles`.
+        pub(super) menu_button: RefCell<Option<gtk4::MenuButton>>,
         /// Nesting depth of `close_page_silently`: while an outer call holds
         /// the handler id out of its cell (with the signal blocked), a
         /// re-entrant call must neither take the empty cell nor block again.
@@ -96,6 +101,7 @@ mod imp {
                 title_mark: RefCell::new(None),
                 title_mark_color: Rc::new(Cell::new((128, 128, 128))),
                 close_page_handler: RefCell::new(None),
+                menu_button: RefCell::new(None),
                 close_page_depth: Cell::new(0),
             }
         }
@@ -165,60 +171,38 @@ mod imp {
             plus_btn.add_css_class("flat");
             plus_btn.set_action_name(Some("win.new-session"));
 
-            // --- Long-press gestures: show profile picker on hold ---
-            //
-            // GestureLongPress fires after ~500ms of press-and-hold. It claims
-            // the event sequence, cancelling the button's built-in GestureClick,
-            // so the normal click action does not fire for long presses. On a
-            // short tap-and-release the long-press never triggers and the click
-            // proceeds normally.
-            {
-                let gesture = gtk4::GestureLongPress::new();
-                let w = window.downgrade();
-                let btn_weak = plus_btn.downgrade();
-                gesture.connect_pressed(move |gesture, _, _| {
-                    gesture.set_state(gtk4::EventSequenceState::Claimed);
-                    let Some(window) = w.upgrade() else { return };
-                    let Some(btn) = btn_weak.upgrade() else {
-                        return;
-                    };
-                    let Some(app) = window
-                        .application()
-                        .and_then(|a| a.downcast::<crate::application::Application>().ok())
-                    else {
-                        return;
-                    };
-                    let config = app.config();
-                    let w_inner = window.downgrade();
-                    match crate::profile_picker::build_profile_picker(
-                        &config.profiles,
-                        &config.default_profile,
-                        &btn,
-                        move |name| {
-                            if let Some(win) = w_inner.upgrade() {
-                                win.create_session(Some(&name));
-                            }
-                        },
-                    ) {
-                        Some(popover) => popover.popup(),
-                        None => {
-                            window.create_session(None);
-                        }
+            plus_btn.update_property(&[gtk4::accessible::Property::Label("New Session")]);
+            split_v_btn.update_property(&[gtk4::accessible::Property::Label("Split Vertically")]);
+            split_h_btn.update_property(&[gtk4::accessible::Property::Label("Split Horizontally")]);
+
+            // Hold-to-pick: a short click keeps its normal action, a 0.5 s
+            // hold opens the creation picker (profile list + context dots).
+            let w = window.downgrade();
+            super::install_hold_to_pick(&plus_btn, move |btn| {
+                let Some(window) = w.upgrade() else { return };
+                let w_inner = window.downgrade();
+                window.show_creation_picker(btn, move |name, tag| {
+                    if let Some(win) = w_inner.upgrade() {
+                        win.create_session_with(Some(&name), tag);
                     }
                 });
-                plus_btn.add_controller(gesture);
+            });
+            for (btn, direction) in [
+                (&split_v_btn, tililix_core::SplitDirection::Vertical),
+                (&split_h_btn, tililix_core::SplitDirection::Horizontal),
+            ] {
+                let w = window.downgrade();
+                super::install_hold_to_pick(btn, move |btn| {
+                    let Some(window) = w.upgrade() else { return };
+                    let w_inner = window.downgrade();
+                    window.show_creation_picker(btn, move |name, tag| {
+                        if let Some(session) = w_inner.upgrade().and_then(|w| w.selected_session())
+                        {
+                            session.split_focused_with(direction, Some(&name), tag);
+                        }
+                    });
+                });
             }
-
-            super::install_split_long_press(
-                &split_v_btn,
-                tab_view,
-                tililix_core::SplitDirection::Vertical,
-            );
-            super::install_split_long_press(
-                &split_h_btn,
-                tab_view,
-                tililix_core::SplitDirection::Horizontal,
-            );
 
             // Group left buttons for per-zone foreground coloring.
             let start_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
@@ -325,6 +309,7 @@ mod imp {
             let section1 = gio::Menu::new();
             section1.append(Some("New Session"), Some("win.new-session"));
             section1.append(Some("New Window"), Some("app.new-window"));
+            section1.append(Some("Profiles…"), Some("win.profiles"));
             menu.append_section(None, &section1);
             let section2 = gio::Menu::new();
             let prefs_item = gio::MenuItem::new(Some("Preferences"), Some("app.preferences"));
@@ -338,6 +323,7 @@ mod imp {
             menu_button.set_menu_model(Some(&menu));
             menu_button.set_tooltip_text(Some("Main Menu"));
             menu_button.add_css_class("flat");
+            *self.menu_button.borrow_mut() = Some(menu_button.clone());
 
             let window_controls = gtk4::WindowControls::new(gtk4::PackType::End);
 
@@ -780,6 +766,29 @@ mod imp {
             });
             win_actions.add_action(&action_last);
 
+            let action_profiles = gio::SimpleAction::new("profiles", None);
+            let w = window.downgrade();
+            action_profiles.connect_activate(move |_, _| {
+                let Some(window) = w.upgrade() else { return };
+                let Some(app) = window
+                    .application()
+                    .and_then(|a| a.downcast::<crate::application::Application>().ok())
+                else {
+                    return;
+                };
+                let Some(anchor) = window.imp().menu_button.borrow().clone() else {
+                    return;
+                };
+                let config = app.config();
+                crate::profile_picker::build_profile_settings(
+                    &config.profiles,
+                    &config.default_profile,
+                    &anchor,
+                )
+                .popup();
+            });
+            win_actions.add_action(&action_profiles);
+
             for n in 1..=9i32 {
                 let name = format!("switch-session-{n}");
                 let action = gio::SimpleAction::new(&name, None);
@@ -795,7 +804,14 @@ mod imp {
                 win_actions.add_action(&action);
             }
 
-            window.insert_action_group("win", Some(&win_actions));
+            // Registered on the window's own action map (not inserted as a
+            // separate group): GtkApplicationWindow exports that map on D-Bus
+            // under `win.*`, which an inserted SimpleActionGroup never is.
+            for name in win_actions.list_actions() {
+                if let Some(action) = win_actions.lookup_action(&name) {
+                    window.add_action(&action);
+                }
+            }
 
             // Per-window gradient CSS provider. Each window gets a unique
             // CSS class (e.g. `.tililix-w-1`) so its gradient rule doesn't
@@ -972,6 +988,83 @@ impl Window {
         self.imp().window_id.set(Some(id));
     }
 
+    /// Creates a session with `profile_name`, then — when `context` is `Some`
+    /// — tags the **session** with `set_session_context`. Both summaries are
+    /// merged and applied once.
+    ///
+    /// The scope rule: a new tab *is* a new session, so a context picked while
+    /// creating one colours the session (its tab badge and title mark). Only a
+    /// split, which adds a pane to an existing session, colours at pane scope
+    /// — see `SessionWidget::split_focused_with`.
+    pub(crate) fn create_session_with(
+        &self,
+        profile_name: Option<&str>,
+        context: Option<tililix_core::context::ContextTag>,
+    ) {
+        let Some(wid) = self.window_id() else {
+            return;
+        };
+        let Some(app) = self
+            .application()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok())
+        else {
+            return;
+        };
+        let index = self.imp().tab_view.n_pages() as usize;
+        // One borrow spans both pure ops; dropped before `apply` re-enters GTK.
+        let parts = {
+            let ws = app.workspace();
+            let mut ws = ws.borrow_mut();
+            let Ok(created) = ws.new_session_in_window(wid, index, profile_name.map(String::from))
+            else {
+                log::warn!("create_session_with: unknown window {wid:?}");
+                return;
+            };
+            let mut parts = vec![created.clone()];
+            let target = created.created_sessions.first().copied();
+            if let (Some(tag), Some(sid)) = (context, target) {
+                match ws.set_session_context(sid, Some(tag)) {
+                    Ok(ctx) => parts.push(ctx),
+                    Err(e) => log::warn!("create_session_with: context refused: {e}"),
+                }
+            }
+            parts
+        };
+        let merged = crate::reconcile::merge_summaries(&parts);
+        crate::reconcile::apply(&app, &merged);
+    }
+
+    /// Opens the creation picker anchored to `anchor`, its dots harmonized
+    /// against the selected session's focused pane (or the global colours).
+    pub(crate) fn show_creation_picker(
+        &self,
+        anchor: &gtk4::Button,
+        on_choice: impl Fn(String, Option<tililix_core::context::ContextTag>) + 'static,
+    ) {
+        let Some(app) = self
+            .application()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok())
+        else {
+            return;
+        };
+        let config = app.config();
+        let dots_profile = self
+            .selected_session()
+            .and_then(|s| s.terminal_for(s.focused_pane()))
+            .and_then(|t| t.scheme_color_profile())
+            .unwrap_or_else(|| {
+                tililix_core::context::SchemeColorProfile::from_color_config(&config.colors)
+            });
+        crate::profile_picker::build_creation_picker(
+            &config.profiles,
+            &config.default_profile,
+            anchor,
+            dots_profile,
+            on_choice,
+        )
+        .popup();
+    }
+
     /// Creates a new session, routing through the workspace model when possible.
     ///
     /// Creates a new session tab via the [`tililix_core::Workspace`] model.
@@ -1118,18 +1211,11 @@ impl Window {
             let ws = app.workspace();
             let ws = ws.borrow();
             ws.window(wid).and_then(|w| {
-                ws.session(w.active).map(|s| {
-                    (
-                        s.id,
-                        s.zoomed.is_some(),
-                        s.context.as_ref().map(|c| c.color.clone()),
-                        s.layout.leaves().first().copied(),
-                        s.layout.focused(),
-                    )
-                })
+                ws.session(w.active)
+                    .map(|s| (s.id, s.zoomed.is_some(), s.layout.focused()))
             })
         };
-        let Some((sid, zoomed, context, first_leaf, focused)) = active else {
+        let Some((sid, zoomed, focused)) = active else {
             return;
         };
         let Some(session) = app.session_widget(sid) else {
@@ -1137,14 +1223,46 @@ impl Window {
         };
         self.wire_active_session_title(&session);
         self.set_split_sensitive(!zoomed);
+        self.refresh_title_mark(app);
+        session.recompute_header_gradient();
+        crate::reconcile::queue_focus_grab(app, sid, focused);
+    }
+
+    /// Repaints the single-session title mark from the model: the active
+    /// session's `context` harmonized against its first leaf's scheme, or
+    /// hidden when that session has no context. Part of the active-session
+    /// hook, and run on its own by the `recontext` and `reprofile` steps —
+    /// the mark is window-owned, so a session-context write that touches no
+    /// tab strip would otherwise leave it stale.
+    pub(crate) fn refresh_title_mark(&self, app: &crate::application::Application) {
+        let Some(wid) = self.window_id() else {
+            return;
+        };
+        let active = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.window(wid).and_then(|w| {
+                ws.session(w.active).map(|s| {
+                    (
+                        s.id,
+                        s.context.as_ref().map(|c| c.color.clone()),
+                        s.layout.leaves().first().copied(),
+                    )
+                })
+            })
+        };
+        let Some((sid, context, first_leaf)) = active else {
+            return;
+        };
+        let Some(session) = app.session_widget(sid) else {
+            return;
+        };
         let mark = context.and_then(|spec| {
             let terminal = session.terminal_for(first_leaf?)?;
             let profile = terminal.scheme_color_profile()?;
             Some(profile.resolve_context_color(&spec))
         });
         self.set_title_mark(mark);
-        session.recompute_header_gradient();
-        crate::reconcile::queue_focus_grab(app, sid, focused);
     }
 
     /// Closes the window once its last session has left.
@@ -1542,62 +1660,103 @@ impl Window {
     }
 }
 
-/// Installs a long-press gesture on a split button that shows the profile picker.
+/// Fallback hold threshold when GTK has no settings object to ask.
+const HOLD_MS_FALLBACK: u32 = 500;
+
+/// How long a press must be held before it counts as a hold.
 ///
-/// On long-press, retrieves the current config and displays a profile picker
-/// popover anchored to the button. Selecting a profile splits the focused pane
-/// with that profile. Falls back to the default split action (no profile) when
-/// there is only one profile configured.
-fn install_split_long_press(
-    btn: &gtk4::Button,
-    tab_view: &adw::TabView,
-    direction: tililix_core::SplitDirection,
+/// Read from GTK's `gtk-long-press-time`, the same setting `GtkGestureLongPress`
+/// uses — so holding a button and long-pressing a context dot cross the
+/// threshold at the same moment, and both follow the user's own setting.
+fn hold_duration() -> Duration {
+    let ms = gtk4::Settings::default()
+        .map(|s| s.gtk_long_press_time())
+        .unwrap_or(HOLD_MS_FALLBACK);
+    Duration::from_millis(u64::from(ms))
+}
+
+/// Installs hold-to-pick on a button: a capture-phase `GestureClick` (added
+/// last, so it runs before the button's own capture-phase click gesture)
+/// grouped with the button's own gesture, so both track the press. A
+/// release within [`hold_duration`] just drops the timer and the button's own
+/// gesture emits `clicked` as usual; when the timer fires, the sequence is
+/// denied (a state shared by the group, which cancels the button's press
+/// so no click follows) and `on_hold` runs. A cancelled sequence drops the
+/// timer. The timer clears its own cell when it fires, so `SourceId::remove`
+/// is never called on a consumed source.
+///
+/// Claiming the sequence would not stop the button: GTK cancels a claimed
+/// sequence only in *other* widgets' controllers, so an ungrouped gesture on
+/// the same widget would fire its click on top of ours.
+pub(crate) fn install_hold_to_pick(
+    button: &gtk4::Button,
+    on_hold: impl Fn(&gtk4::Button) + 'static,
 ) {
-    let gesture = gtk4::GestureLongPress::new();
-    let tv_weak = tab_view.downgrade();
-    let btn_weak = btn.downgrade();
-    gesture.connect_pressed(move |gesture, _, _| {
-        gesture.set_state(gtk4::EventSequenceState::Claimed);
-        let Some(tv) = tv_weak.upgrade() else { return };
-        let Some(btn) = btn_weak.upgrade() else {
-            return;
-        };
-        let Some(app) = gio::Application::default()
-            .and_then(|a| a.downcast::<crate::application::Application>().ok())
-        else {
-            return;
-        };
-        let config = app.config();
-        let tv_inner = tv.downgrade();
-        match crate::profile_picker::build_profile_picker(
-            &config.profiles,
-            &config.default_profile,
-            &btn,
-            move |name| {
-                if let Some(tv) = tv_inner.upgrade() {
-                    if let Some(page) = tv.selected_page() {
-                        if let Some(session) =
-                            page.child().downcast_ref::<crate::session::SessionWidget>()
-                        {
-                            session.split_focused(direction, Some(&name));
-                        }
-                    }
-                }
-            },
-        ) {
-            Some(popover) => popover.popup(),
-            None => {
-                if let Some(page) = tv.selected_page() {
-                    if let Some(session) =
-                        page.child().downcast_ref::<crate::session::SessionWidget>()
-                    {
-                        session.split_focused(direction, None);
-                    }
-                }
+    let gesture = gtk4::GestureClick::new();
+    gesture.set_button(gdk4::BUTTON_PRIMARY);
+    gesture.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    let timer: Rc<Cell<Option<glib::SourceId>>> = Rc::new(Cell::new(None));
+    let on_hold: Rc<dyn Fn(&gtk4::Button)> = Rc::new(on_hold);
+
+    let t = timer.clone();
+    let hold = on_hold.clone();
+    let btn_weak = button.downgrade();
+    let gesture_weak = gesture.downgrade();
+    gesture.connect_pressed(move |_gesture, _n, _x, _y| {
+        if let Some(id) = t.take() {
+            id.remove();
+        }
+        let t_fire = t.clone();
+        let hold = hold.clone();
+        let btn_weak = btn_weak.clone();
+        let gesture_weak = gesture_weak.clone();
+        let id = glib::timeout_add_local_once(hold_duration(), move || {
+            t_fire.set(None);
+            // Denying the group's sequence cancels the button's press, so
+            // the release that ends the hold emits no `clicked`.
+            if let Some(gesture) = gesture_weak.upgrade() {
+                gesture.set_state(gtk4::EventSequenceState::Denied);
             }
+            if let Some(button) = btn_weak.upgrade() {
+                hold(&button);
+            }
+        });
+        t.set(Some(id));
+    });
+
+    let t = timer.clone();
+    gesture.connect_released(move |_gesture, _n, _x, _y| {
+        // A short press: the button's own gesture emits `clicked`.
+        if let Some(id) = t.take() {
+            id.remove();
         }
     });
-    btn.add_controller(gesture);
+
+    let t = timer;
+    gesture.connect_cancel(move |_gesture, _sequence| {
+        if let Some(id) = t.take() {
+            id.remove();
+        }
+    });
+
+    button.add_controller(gesture.clone());
+    match button_click_gesture(button, &gesture) {
+        Some(own) => gesture.group_with(&own),
+        None => log::warn!("hold-to-pick: the button has no click gesture to group with"),
+    }
+}
+
+/// The button's own `GestureClick` (the one that emits `clicked`), skipping
+/// `ours`.
+fn button_click_gesture(
+    button: &gtk4::Button,
+    ours: &gtk4::GestureClick,
+) -> Option<gtk4::GestureClick> {
+    let controllers = button.observe_controllers();
+    (0..controllers.n_items())
+        .filter_map(|i| controllers.item(i))
+        .filter_map(|c| c.downcast::<gtk4::GestureClick>().ok())
+        .find(|g| g != ours)
 }
 
 /// Returns the page of `view` whose child is `widget`, if any.
@@ -1678,9 +1837,9 @@ mod tests {
     /// each test on its own thread, so display tests run one per process:
     /// filter by name as the ignore reason shows.
     #[test]
-    #[ignore = "needs a display: xvfb-run -a cargo test -p tililix-gtk close_page_silently -- --ignored"]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh close_page_silently_skips_the_handler"]
     fn close_page_silently_skips_the_handler() {
-        gtk4::init().expect("run under xvfb-run");
+        crate::test_display::init_test_display();
         libadwaita::init().expect("adw init");
         let view = adw::TabView::new();
         let page = view.append(&gtk4::Box::new(gtk4::Orientation::Vertical, 0));
@@ -1696,13 +1855,39 @@ mod tests {
         assert_eq!(view.n_pages(), 0, "the default handler completed the close");
     }
 
+    /// The hold gesture must sit in the capture phase and run before the
+    /// button's own click gesture, or the button claims the press first and
+    /// the hold never fires.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh hold_to_pick_gesture_runs_before_the_button_click"]
+    fn hold_to_pick_gesture_runs_before_the_button_click() {
+        crate::test_display::init_test_display();
+        let button = gtk4::Button::with_label("hold me");
+        install_hold_to_pick(&button, |_| {});
+        let controllers = button.observe_controllers();
+        let first = controllers
+            .item(0)
+            .and_then(|c| c.downcast::<gtk4::GestureClick>().ok())
+            .expect("the first controller is our GestureClick");
+        assert_eq!(first.propagation_phase(), gtk4::PropagationPhase::Capture);
+        assert!(
+            controllers.n_items() >= 2,
+            "the button's own click gesture is still installed after ours"
+        );
+        let own = button_click_gesture(&button, &first).expect("the button's own click gesture");
+        assert!(
+            first.group().contains(&own.upcast::<gtk4::Gesture>()),
+            "our gesture is grouped with the button's own, so a hold can deny its click"
+        );
+    }
+
     /// A `close_page_silently` that re-enters itself from a `close_page`
     /// side effect (here: `page-detached`) must keep the user handler blocked
     /// for the nested close too, and must leave the handler id in its cell.
     #[test]
-    #[ignore = "needs a display: xvfb-run -a cargo test -p tililix-gtk close_page_silently_is_reentrant -- --ignored"]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh close_page_silently_is_reentrant"]
     fn close_page_silently_is_reentrant() {
-        gtk4::init().expect("run under xvfb-run");
+        crate::test_display::init_test_display();
         libadwaita::init().expect("adw init");
         let app = crate::application::Application::new();
         let window = Window::new_empty(&app);

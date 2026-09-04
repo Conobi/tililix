@@ -400,6 +400,16 @@ impl PanedModel {
         resize_parent(&mut self.root, target, ratio)
     }
 
+    /// The ratio currently stored on the immediate parent split of `target`.
+    ///
+    /// `None` when `target` is not a leaf of this tree, or is the sole root
+    /// leaf (it has no parent split, so there is no ratio to read). This is
+    /// the read side of [`resize`](Self::resize): a caller compares against
+    /// it to tell a real ratio change from a write of the same value.
+    pub fn parent_ratio(&self, target: PaneId) -> Option<f64> {
+        parent_ratio_of(&self.root, target)
+    }
+
     /// Resizes toward the given direction by adjusting the nearest matching
     /// ancestor split's ratio by `delta`.
     ///
@@ -835,6 +845,28 @@ fn split_node(
                 || split_node(second, target, direction, new_id, profile)
         }
         _ => false,
+    }
+}
+
+/// Reads the ratio of the split whose direct child leaf is `target`.
+fn parent_ratio_of(node: &PaneNode, target: PaneId) -> Option<f64> {
+    match node {
+        PaneNode::Terminal(_) => None,
+        PaneNode::Split {
+            first,
+            second,
+            ratio,
+            ..
+        } => {
+            let is_child = [first, second]
+                .into_iter()
+                .any(|c| matches!(c.as_ref(), PaneNode::Terminal(leaf) if leaf.id == target));
+            if is_child {
+                Some(*ratio)
+            } else {
+                parent_ratio_of(first, target).or_else(|| parent_ratio_of(second, target))
+            }
+        }
     }
 }
 
@@ -1790,6 +1822,23 @@ mod tests {
         let before = model.leaves();
         assert!(model.swap(id1, id1));
         assert_eq!(model.leaves(), before);
+    }
+
+    #[test]
+    fn parent_ratio_reads_the_owning_split() {
+        let mut model = PanedModel::new();
+        let id1 = model.focused();
+        assert_eq!(
+            model.parent_ratio(id1),
+            None,
+            "a sole root leaf has no split"
+        );
+        let id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
+        assert_eq!(model.parent_ratio(id1), Some(0.5));
+        assert_eq!(model.parent_ratio(id2), Some(0.5));
+        model.resize(id1, 0.25);
+        assert_eq!(model.parent_ratio(id1), Some(0.25));
+        assert_eq!(model.parent_ratio(PaneId(uuid::Uuid::from_u128(77))), None);
     }
 
     #[test]

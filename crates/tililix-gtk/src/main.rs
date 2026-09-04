@@ -15,6 +15,8 @@ pub mod renderer;
 mod session;
 mod tab_bar;
 mod terminal_widget;
+#[cfg(test)]
+mod test_display;
 pub mod url_detector;
 mod window;
 

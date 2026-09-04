@@ -11,6 +11,9 @@ from helpers.actions import KEYBINDS
 def app():
     """Launch Tililix once for the entire test session."""
     application = TililixApp()
+    # The debug workspace dump lets scenarios read model state that the
+    # accessibility tree cannot show (a zoomed session's hidden panes).
+    application.extra_env = {"TILILIX_DEBUG": "1"}
     application.start()
     yield application
     application.stop()
@@ -20,8 +23,13 @@ def app():
 def atspi(app):
     """AT-SPI helper bound to the running Tililix instance."""
     helper = AtSpiHelper(app_name="tililix")
-    helper.find_app()
-    assert helper._app is not None, "Could not find Tililix in AT-SPI tree"
+    # The app registers on the a11y bus a moment after its D-Bus name
+    # appears, so poll instead of looking once.
+    helper.wait_for(
+        lambda: helper.find_app() is not None,
+        timeout=5.0,
+        msg="Tililix in the AT-SPI tree",
+    )
     return helper
 
 

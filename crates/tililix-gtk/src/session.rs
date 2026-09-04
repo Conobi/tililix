@@ -50,6 +50,17 @@ mod imp {
         pub(super) context_css: gtk4::CssProvider,
         /// Unique CSS class scoping this session's indicator rules.
         pub(super) css_class: String,
+        /// The CSS last loaded into `context_css`. A restrip repaints the
+        /// indicator of every session in the window on every tab switch, and
+        /// re-parsing an unchanged stylesheet on a display-attached provider
+        /// invalidates the style of every widget on the display.
+        pub(super) indicator_css: RefCell<String>,
+        /// The badge colour last written to the tab page's icon, and whether
+        /// that write landed (an unrooted session has no page yet, so the
+        /// write has to be retried rather than cached as done).
+        pub(super) indicator_rgb: Cell<Option<(u8, u8, u8)>>,
+        /// Whether `indicator_rgb` was actually applied to a page icon.
+        pub(super) indicator_badge_applied: Cell<bool>,
         /// The `session.*` action group, re-inserted on popovers anchored
         /// outside this widget (title, tab).
         pub(super) session_actions: RefCell<Option<gio::SimpleActionGroup>>,
@@ -74,6 +85,9 @@ mod imp {
                 session_number: Cell::new(0),
                 session_id: Cell::new(None),
                 context_css: gtk4::CssProvider::new(),
+                indicator_css: RefCell::new(String::new()),
+                indicator_rgb: Cell::new(None),
+                indicator_badge_applied: Cell::new(false),
                 css_class: format!(
                     "{}{}",
                     super::SESSION_CSS_PREFIX,
@@ -329,6 +343,27 @@ mod imp {
             });
             terminal_group.add_action(&action_switch_profile);
 
+            // Radio-style profile switch: state = the targeted pane's effective
+            // profile name, re-read from the model when a popover opens. The
+            // handler never writes the state itself: an accepted write reaches
+            // `sync_profile_action_state` through the `reprofile` step, and a
+            // refused write must leave the radio on the pane's real profile.
+            let action_profile = gio::SimpleAction::new_stateful(
+                "profile",
+                Some(&String::static_variant_type()),
+                &String::new().to_variant(),
+            );
+            let w = widget.downgrade();
+            action_profile.connect_activate(move |_, param| {
+                let Some(s) = w.upgrade() else { return };
+                let Some(name) = param.and_then(|v| v.get::<String>()) else {
+                    return;
+                };
+                let pane = s.focused_pane();
+                s.switch_pane_profile(pane, &name);
+            });
+            terminal_group.add_action(&action_profile);
+
             widget.insert_action_group("terminal", Some(&terminal_group));
             *self.terminal_actions.borrow_mut() = Some(terminal_group);
         }
@@ -360,7 +395,7 @@ mod imp {
     }
 }
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use glib::prelude::*;
@@ -624,15 +659,33 @@ pub(crate) fn find_terminal(pane_id: PaneId) -> Option<(SessionWidget, TerminalW
 
 /// Sets a paned's divider to `ratio` once it has a non-zero size.
 ///
-/// A freshly built `GtkPaned` has no allocation, so the position has to wait
-/// for one; the same idle-until-sized pattern the split paths already use.
+/// `ratio` always comes from the model's split node, so a rebuild restores the
+/// divider where the user last dragged it rather than resetting it to the
+/// split-time 0.5. A freshly built `GtkPaned` has no allocation, so the
+/// position has to wait for one; the same idle-until-sized pattern the split
+/// paths already use.
+///
+/// A paned inside a hidden subtree — every split of a session relaid out while
+/// it is zoomed — is never allocated, so the poll would spin forever at full
+/// CPU. Such a paned is left to `map`: the poll stops and re-arms itself from
+/// a one-shot `map` handler, which is exactly when an allocation becomes
+/// possible again.
 fn set_paned_position_when_allocated(paned: &gtk4::Paned, ratio: f64) {
-    let weak = paned.downgrade();
     let ratio = if ratio.is_finite() {
         ratio.clamp(0.1, 0.9)
     } else {
         0.5
     };
+    poll_paned_position(paned, ratio);
+}
+
+/// Polls until the paned has a size, then writes `position`.
+///
+/// Three exits, all terminal: the paned is gone, it got a size (position
+/// written), or it is unmapped and so cannot get one — that last case hands
+/// off to [`apply_paned_position_on_map`] instead of polling on.
+fn poll_paned_position(paned: &gtk4::Paned, ratio: f64) {
+    let weak = paned.downgrade();
     glib::idle_add_local(move || {
         let Some(paned) = weak.upgrade() else {
             return glib::ControlFlow::Break;
@@ -644,11 +697,31 @@ fn set_paned_position_when_allocated(paned: &gtk4::Paned, ratio: f64) {
         };
         if size > 0 {
             paned.set_position((size as f64 * ratio) as i32);
-            glib::ControlFlow::Break
-        } else {
-            glib::ControlFlow::Continue
+            return glib::ControlFlow::Break;
         }
+        if !paned.is_mapped() {
+            apply_paned_position_on_map(&paned, ratio);
+            return glib::ControlFlow::Break;
+        }
+        glib::ControlFlow::Continue
     });
+}
+
+/// Re-arms the position poll the next time the paned is mapped, once.
+///
+/// The handler disconnects itself before re-polling, so a later unmap/map
+/// cycle (another zoom) cannot stack handlers on the same widget.
+fn apply_paned_position_on_map(paned: &gtk4::Paned, ratio: f64) {
+    let handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::new(RefCell::new(None));
+    let slot = handler.clone();
+    let id = paned.connect_map(move |paned| {
+        let taken = slot.borrow_mut().take();
+        if let Some(id) = taken {
+            paned.disconnect(id);
+        }
+        poll_paned_position(paned, ratio);
+    });
+    *handler.borrow_mut() = Some(id);
 }
 
 /// Finds a pane ID that is a direct child of this GtkPaned (not a nested
@@ -750,48 +823,68 @@ impl SessionWidget {
     /// if the model refuses because the session is zoomed (logged at debug
     /// level).
     pub fn split_focused(&self, direction: SplitDirection, profile_name: Option<&str>) {
-        let imp = self.imp();
+        self.split_focused_with(direction, profile_name, None)
+    }
 
-        // 1. Get focused pane from the projection (still the live view focus).
-        let focused_id = imp.model.borrow().focused();
-
-        // 2. Refuse a session with no live pane for the focused id: it is
-        //    awaiting a transferred pane and has a placeholder-only model. The
-        //    op would happily split the placeholder, so guard before it runs.
+    /// Splits the focused pane with `profile_name`, then — when `context` is
+    /// `Some` — tags the minted pane (`summary.new_pane`) with
+    /// `set_pane_context`. Both summaries are merged and applied once; nothing
+    /// is spawned or styled here. Refusals are logged as in `split_focused`.
+    ///
+    /// The scope rule: a split adds a pane to an existing session, so a context
+    /// picked here stays at **pane** scope. Creating a tab instead creates a
+    /// whole session, and colours it — see `Window::create_session_with`.
+    pub(crate) fn split_focused_with(
+        &self,
+        direction: SplitDirection,
+        profile_name: Option<&str>,
+        context: Option<tililix_core::context::ContextTag>,
+    ) {
+        // The focused pane comes from the projection (still the live view
+        // focus); a session awaiting a transferred pane has a placeholder-only
+        // model, which the op would happily split, so guard before it runs.
+        let focused_id = self.imp().model.borrow().focused();
         if self.wrapper_for(focused_id).is_none() {
-            log::warn!("split_focused: wrapper not found for pane {focused_id}");
+            log::warn!("split_focused_with: wrapper not found for pane {focused_id}");
             return;
         }
-
-        // 3. Route through the workspace, then reconcile. The `split_pane` op
-        //    mints the new leaf and returns `relayout:[sid]`; the reconcile
-        //    rebuilds the tree, reusing the existing terminal and spawning the
-        //    new one.
         let Some(app) = gio::Application::default()
             .and_then(|a| a.downcast::<crate::application::Application>().ok())
         else {
-            log::warn!("split_focused: no application instance");
+            log::warn!("split_focused_with: no application instance");
             return;
         };
         let Some(sid) = self.session_id() else {
-            log::warn!("split_focused: session has no workspace id");
+            log::warn!("split_focused_with: session has no workspace id");
             return;
         };
-        // Borrow dropped at the semicolon, before `apply` re-enters GTK.
-        let summary = app.workspace().borrow_mut().split_pane(
-            sid,
-            focused_id,
-            direction,
-            profile_name.map(String::from),
-        );
-        match summary {
-            Ok(summary) => crate::reconcile::apply(&app, &summary),
+        // One borrow spans both pure ops; dropped before `apply` re-enters GTK.
+        let result = {
+            let ws = app.workspace();
+            let mut ws = ws.borrow_mut();
+            ws.split_pane(sid, focused_id, direction, profile_name.map(String::from))
+                .map(|split| {
+                    let mut parts = vec![split.clone()];
+                    if let (Some(tag), Some((s, p))) = (context, split.new_pane) {
+                        match ws.set_pane_context(s, p, Some(tag)) {
+                            Ok(ctx) => parts.push(ctx),
+                            Err(e) => log::warn!("split_focused_with: context refused: {e}"),
+                        }
+                    }
+                    parts
+                })
+        };
+        match result {
+            Ok(parts) => {
+                let merged = crate::reconcile::merge_summaries(&parts);
+                crate::reconcile::apply(&app, &merged);
+            }
             // A zoomed session is layout-frozen: the refusal is expected, the
             // gesture stays visibly un-applied, no widget is touched.
             Err(tililix_core::OpError::Zoomed(_)) => {
-                log::debug!("split_focused: session is zoomed; split refused")
+                log::debug!("split_focused_with: session is zoomed; split refused")
             }
-            Err(e) => log::warn!("split_focused: workspace refused the split: {e}"),
+            Err(e) => log::warn!("split_focused_with: workspace refused the split: {e}"),
         }
     }
 
@@ -842,6 +935,32 @@ impl SessionWidget {
         self.switch_pane_profile(focused_id, profile_name);
     }
 
+    /// Sets the `terminal.profile` action state to `pane_id`'s effective
+    /// profile name (`leaf.profile ?? config.default_profile`), read from the
+    /// model — so the popover's radio submenu shows the current profile.
+    pub(crate) fn sync_profile_action_state(&self, pane_id: PaneId) {
+        let Some(app) = gio::Application::default()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok())
+        else {
+            return;
+        };
+        let Some(sid) = self.session_id() else {
+            return;
+        };
+        let leaf_profile = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.session(sid)
+                .and_then(|s| s.layout.find_leaf(pane_id))
+                .and_then(|leaf| leaf.profile.clone())
+        };
+        let effective = leaf_profile.unwrap_or_else(|| app.config().default_profile);
+        let group = self.imp().terminal_actions.borrow().clone();
+        if let Some(action) = group.and_then(|g| g.lookup_action("profile")) {
+            action.change_state(&effective.to_variant());
+        }
+    }
+
     /// Switches `pane_id`'s profile through `Workspace::set_pane_profile` and
     /// applies the summary (the `reprofile` step re-resolves the scheme). On
     /// success (or a `NoOp`, same profile) marks the terminal as manually
@@ -876,6 +995,12 @@ impl SessionWidget {
             Err(tililix_core::OpError::NoOp) => {
                 if let Some(terminal) = self.terminal_for(pane_id) {
                     terminal.set_manual_override(true);
+                }
+                // No `reprofile` step runs for a same-value write, so the
+                // radio state is re-read from the model here.
+                let focused = self.imp().model.borrow().focused();
+                if focused == pane_id {
+                    self.sync_profile_action_state(pane_id);
                 }
             }
             Err(e) => log::warn!("switch-profile: model refused: {e}"),
@@ -1958,6 +2083,9 @@ impl SessionWidget {
     /// tint, both in `spec` harmonized against
     /// `first_leaf`'s scheme; clears both when `spec` is `None` (or the first
     /// leaf has no terminal yet — the next relayout repaints).
+    ///
+    /// Both the stylesheet and the tab badge are cached: an unchanged
+    /// indicator neither re-parses the provider nor rewrites the page icon.
     fn paint_session_indicator(
         &self,
         spec: Option<&tililix_core::context::ContextColorSpec>,
@@ -1983,15 +2111,30 @@ impl SessionWidget {
             }
             None => String::new(),
         };
-        imp.context_css.load_from_string(&css);
+        // Both writes are skipped when nothing changed: this runs for every
+        // session of a window on every restrip, i.e. on every tab switch.
+        let css_changed = *imp.indicator_css.borrow() != css;
+        if css_changed {
+            imp.context_css.load_from_string(&css);
+            *imp.indicator_css.borrow_mut() = css;
+        }
 
         // The tab badge is the page's own icon: libadwaita draws it left of
         // the title and hides the slot when it is `None`.
+        if imp.indicator_rgb.get() == rgb && imp.indicator_badge_applied.get() {
+            return;
+        }
+        imp.indicator_rgb.set(rgb);
         let badge: Option<gio::Icon> = rgb.map(|rgb| circle_texture(rgb).upcast());
         if let Some((_, page)) =
             crate::window::find_page_in_any_view(self.upcast_ref::<gtk4::Widget>())
         {
             page.set_icon(badge.as_ref());
+            imp.indicator_badge_applied.set(true);
+        } else {
+            // No page yet: retry on the next paint rather than cache a write
+            // that never happened.
+            imp.indicator_badge_applied.set(false);
         }
     }
 
@@ -2033,6 +2176,7 @@ impl SessionWidget {
         click_y: f64,
     ) {
         self.request_focus(pane_id);
+        self.sync_profile_action_state(pane_id);
         let Some(wrapper) = self.wrapper_for(pane_id) else {
             return;
         };
@@ -2041,14 +2185,17 @@ impl SessionWidget {
                 Some(parts) => parts,
                 None => return,
             };
+        let profile_names = sorted_profile_names();
 
         let popover = crate::context_menu::build_terminal_popover(
             &wrapper,
             &profile,
             active_spec.as_ref(),
+            &profile_names,
             on_dot_click,
             on_fixed,
         );
+        self.attach_action_groups(&popover);
         popover.set_halign(gtk4::Align::Start);
         popover.set_pointing_to(Some(&gdk4::Rectangle::new(
             click_x as i32,
@@ -2056,6 +2203,7 @@ impl SessionWidget {
             1,
             1,
         )));
+        self.refocus_terminal_on_close(&popover);
         popover.popup();
     }
 
@@ -2072,6 +2220,7 @@ impl SessionWidget {
         click_y: f64,
     ) {
         self.request_focus(pane_id);
+        self.sync_profile_action_state(pane_id);
         let Some(wrapper) = self.wrapper_for(pane_id) else {
             return;
         };
@@ -2080,14 +2229,17 @@ impl SessionWidget {
                 Some(parts) => parts,
                 None => return,
             };
+        let profile_names = sorted_profile_names();
 
         let popover = crate::context_menu::build_chrome_popover(
             &wrapper,
             &profile,
             active_spec.as_ref(),
+            &profile_names,
             on_dot_click,
             on_fixed,
         );
+        self.attach_action_groups(&popover);
         popover.set_halign(gtk4::Align::Start);
         popover.set_pointing_to(Some(&gdk4::Rectangle::new(
             click_x as i32,
@@ -2095,6 +2247,7 @@ impl SessionWidget {
             1,
             1,
         )));
+        self.refocus_terminal_on_close(&popover);
         popover.popup();
     }
 
@@ -2171,17 +2324,17 @@ impl SessionWidget {
         let Some((profile, active, on_dot, on_fixed)) = self.session_context_popover_parts() else {
             return;
         };
+        self.sync_profile_action_state(self.focused_pane());
+        let profile_names = sorted_profile_names();
         let popover = crate::context_menu::build_chrome_popover(
             anchor,
             &profile,
             active.as_ref(),
+            &profile_names,
             on_dot,
             on_fixed,
         );
-        let session_actions = self.imp().session_actions.borrow().clone();
-        popover.insert_action_group("session", session_actions.as_ref());
-        let terminal_actions = self.imp().terminal_actions.borrow().clone();
-        popover.insert_action_group("terminal", terminal_actions.as_ref());
+        self.attach_action_groups(&popover);
         popover.set_halign(gtk4::Align::Start);
         popover.set_pointing_to(Some(&gdk4::Rectangle::new(
             click_x as i32,
@@ -2189,7 +2342,48 @@ impl SessionWidget {
             1,
             1,
         )));
+        self.refocus_terminal_on_close(&popover);
         popover.popup();
+    }
+
+    /// Inserts this session's `session` and `terminal` action groups directly
+    /// on `popover`.
+    ///
+    /// A `PopoverMenu` resolves its items' action names by walking up from its
+    /// parent, so a popover anchored outside the session's subtree (the window
+    /// title, a tab) would never reach them. Inserting them on the popover
+    /// itself makes every context surface resolve identically, and keeps the
+    /// pane-anchored ones working across the reparenting a graft performs.
+    fn attach_action_groups(&self, popover: &gtk4::PopoverMenu) {
+        let session_actions = self.imp().session_actions.borrow().clone();
+        popover.insert_action_group("session", session_actions.as_ref());
+        let terminal_actions = self.imp().terminal_actions.borrow().clone();
+        popover.insert_action_group("terminal", terminal_actions.as_ref());
+    }
+
+    /// Queues the gated focus grab for the model's focused pane when
+    /// `popover` closes. A popover hands focus back to its parent's focus
+    /// chain on popdown, and every context popover is parented to
+    /// non-focusable chrome (a wrapper overlay, the title, a tab), so GTK
+    /// would otherwise strand keyboard focus on the next header button — and
+    /// with it every keybind, which only the terminal's key controller sees.
+    fn refocus_terminal_on_close(&self, popover: &impl IsA<gtk4::Popover>) {
+        let weak = self.downgrade();
+        popover.connect_closed(move |_| {
+            let Some(session) = weak.upgrade() else {
+                return;
+            };
+            let Some(app) = gio::Application::default()
+                .and_then(|a| a.downcast::<crate::application::Application>().ok())
+            else {
+                return;
+            };
+            let Some(sid) = session.session_id() else {
+                return;
+            };
+            let focused = session.focused_pane();
+            crate::reconcile::queue_focus_grab(&app, sid, focused);
+        });
     }
 
     /// Returns true if this session contains the given pane ID.
@@ -3082,10 +3276,12 @@ impl SessionWidget {
                         // View-owned ratio write. Skipped while a reconcile
                         // applies, and while zoomed (hiding a sibling fires a
                         // bogus position that would corrupt the ratio).
-                        let applying = gio::Application::default()
+                        let Some(app) = gio::Application::default()
                             .and_then(|a| a.downcast::<crate::application::Application>().ok())
-                            .is_some_and(|app| app.is_applying());
-                        if applying || session.is_zoomed() {
+                        else {
+                            return;
+                        };
+                        if app.is_applying() || session.is_zoomed() {
                             return;
                         }
                         let size = paned.width();
@@ -3093,10 +3289,28 @@ impl SessionWidget {
                             return;
                         }
                         let ratio = (paned.position() as f64 / size as f64).clamp(0.1, 0.9);
-                        if let Some(leaf_id) =
-                            direct_child_pane_id(paned, &session.imp().wrappers.borrow())
-                        {
-                            session.imp().model.borrow_mut().resize(leaf_id, ratio);
+                        // The wrappers borrow is scoped: nothing below it may
+                        // run while a registry guard is live.
+                        let leaf_id = direct_child_pane_id(paned, &session.imp().wrappers.borrow());
+                        if let (Some(leaf_id), Some(sid)) = (leaf_id, session.session_id()) {
+                            // The model owns the ratio; the projection is kept
+                            // level with it so the next relayout — which
+                            // rebuilds every divider from the model — restores
+                            // exactly where the user dragged this one.
+                            let result = app
+                                .workspace()
+                                .borrow_mut()
+                                .resize_pane(sid, leaf_id, ratio);
+                            match result {
+                                // Empty summary by construction: the widget is
+                                // already at this position, so there is no view
+                                // work to apply.
+                                Ok(_) => {
+                                    session.imp().model.borrow_mut().resize(leaf_id, ratio);
+                                }
+                                Err(tililix_core::OpError::NoOp) => {}
+                                Err(e) => log::warn!("divider resize refused: {e}"),
+                            }
                         }
                         session.recompute_header_gradient();
                     });
@@ -3142,6 +3356,18 @@ impl Default for SessionWidget {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// The configured profile names, sorted, for the popovers' radio submenu.
+fn sorted_profile_names() -> Vec<String> {
+    let Some(app) = gio::Application::default()
+        .and_then(|a| a.downcast::<crate::application::Application>().ok())
+    else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = app.config().profiles.keys().cloned().collect();
+    names.sort();
+    names
 }
 
 #[cfg(test)]
@@ -3309,6 +3535,54 @@ mod tests {
         );
     }
 
+    /// A paned that can never be allocated — one rebuilt inside a hidden
+    /// subtree, which is what a relayout under zoom produces — must not leave
+    /// an idle source polling for a size that will never come. The poll has to
+    /// stop and hand off to `map`.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh an_unmapped_paned_stops_polling_and_applies_its_ratio_on_map"]
+    fn an_unmapped_paned_stops_polling_and_applies_its_ratio_on_map() {
+        crate::test_display::init_test_display();
+        let ctx = glib::MainContext::default();
+
+        let paned = new_split_paned(SplitDirection::Horizontal);
+        paned.set_start_child(Some(&gtk4::Box::new(gtk4::Orientation::Vertical, 0)));
+        paned.set_end_child(Some(&gtk4::Box::new(gtk4::Orientation::Vertical, 0)));
+        assert!(!paned.is_mapped(), "parentless, so never allocated");
+
+        set_paned_position_when_allocated(&paned, 0.75);
+        for _ in 0..200 {
+            ctx.iteration(false);
+        }
+        assert!(
+            !ctx.pending(),
+            "the position poll must not spin on a paned that cannot be allocated"
+        );
+
+        // Becoming visible is what re-arms it.
+        let window = gtk4::Window::new();
+        window.set_default_size(400, 200);
+        window.set_child(Some(&paned));
+        window.present();
+        let mut expected = 0;
+        for _ in 0..2000 {
+            ctx.iteration(false);
+            if paned.is_mapped() && paned.width() > 0 {
+                expected = (paned.width() as f64 * 0.75) as i32;
+                if (paned.position() - expected).abs() <= 2 {
+                    break;
+                }
+            }
+        }
+        assert!(paned.is_mapped(), "the window was presented");
+        assert!(
+            (paned.position() - expected).abs() <= 2,
+            "position {} must follow the ratio (expected ~{expected})",
+            paned.position()
+        );
+        window.destroy();
+    }
+
     /// Detaching a page must make EVERY view's page content untargetable,
     /// process-wide — not just the source view's.
     ///
@@ -3317,12 +3591,12 @@ mod tests {
     /// tab drag it is pruned from hit-testing and never sees the drag at all.
     /// If this test fails, the drop surface is unnecessary.
     #[test]
-    #[ignore = "needs a display: xvfb-run cargo test -p tililix-gtk -- --ignored"]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh detaching_a_page_makes_all_page_content_untargetable"]
     fn detaching_a_page_makes_all_page_content_untargetable() {
         use std::cell::Cell;
         use std::rc::Rc;
 
-        gtk4::init().expect("run under xvfb-run");
+        crate::test_display::init_test_display();
         libadwaita::init().expect("adw init");
 
         let view_a = libadwaita::TabView::new();
@@ -3375,9 +3649,9 @@ mod tests {
     /// so once it is disposed. The second probe is a fresh widget because an
     /// unrooted widget's cached style is not invalidated by provider removal.
     #[test]
-    #[ignore = "needs a display: xvfb-run cargo test -p tililix-gtk -- --ignored"]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh disposing_a_session_unregisters_its_indicator_provider"]
     fn disposing_a_session_unregisters_its_indicator_provider() {
-        gtk4::init().expect("run under xvfb-run");
+        crate::test_display::init_test_display();
         libadwaita::init().expect("adw init");
 
         const PROBE_CLASS: &str = "tililix-provider-probe";
@@ -3429,6 +3703,112 @@ mod tests {
             kept,
             vec![live],
             "a pane with a dead shell is not carried over"
+        );
+    }
+
+    /// Pumps the GTK main loop so queued idles and frame-clock work settle.
+    fn settle_main_loop(rounds: usize) {
+        let ctx = glib::MainContext::default();
+        for _ in 0..rounds {
+            ctx.iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// The first `GtkPopoverMenu` in `root`'s subtree.
+    fn first_popover_menu(root: &gtk4::Widget) -> Option<gtk4::PopoverMenu> {
+        if let Ok(popover) = root.clone().downcast::<gtk4::PopoverMenu>() {
+            return Some(popover);
+        }
+        let mut child = root.first_child();
+        while let Some(c) = child {
+            if let Some(found) = first_popover_menu(&c) {
+                return Some(found);
+            }
+            child = c.next_sibling();
+        }
+        None
+    }
+
+    /// The single `GtkModelButton` labelled `label` in `root`'s subtree.
+    fn menu_item_labelled(root: &gtk4::Widget, label: &str) -> Option<gtk4::Widget> {
+        if root.type_().name() == "GtkModelButton" && root.property::<String>("text") == label {
+            return Some(root.clone());
+        }
+        let mut child = root.first_child();
+        while let Some(c) = child {
+            if let Some(found) = menu_item_labelled(&c, label) {
+                return Some(found);
+            }
+            child = c.next_sibling();
+        }
+        None
+    }
+
+    /// Clicking "Split Right" in the real terminal context popover must split
+    /// the pane, in the real widget tree the application builds.
+    ///
+    /// The unit tests in `context_menu` pin the popover's own action lookup;
+    /// this one pins the wiring end to end — that the popover the session
+    /// anchors on a pane wrapper really does reach the session's action group
+    /// and really does mutate the workspace.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_terminal_popover_really_splits_a_pane"]
+    fn the_terminal_popover_really_splits_a_pane() {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+
+        let app = crate::application::Application::new();
+        app.build_initial_ui();
+        settle_main_loop(300);
+
+        let (sid, pane) = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            let sid = ws.windows()[0].sessions[0];
+            let pane = ws.session(sid).expect("seed session").layout.focused();
+            (sid, pane)
+        };
+        let session = app.session_widget(sid).expect("seed session widget");
+        let leaves_before = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.session(sid).expect("session").layout.leaves().len()
+        };
+        assert_eq!(leaves_before, 1, "the seed session starts with one pane");
+
+        // The popover harmonizes its dots against the pane's scheme profile,
+        // which only exists once a scheme has been applied to the terminal.
+        let terminal = session
+            .terminal_for(pane)
+            .expect("the seed pane's terminal");
+        let colors = app.config().colors.clone();
+        terminal.apply_color_config(
+            colors.foreground.to_f64(),
+            colors.background.to_f64(),
+            colors.cursor.to_f64(),
+            &colors,
+        );
+
+        session.show_terminal_context_popover(pane, 10.0, 10.0);
+        settle_main_loop(200);
+
+        let popover = first_popover_menu(session.upcast_ref::<gtk4::Widget>())
+            .expect("the right-click popover is parented in the session subtree");
+        let item = menu_item_labelled(popover.upcast_ref::<gtk4::Widget>(), "Split Right")
+            .expect("the popover offers Split Right");
+        assert!(item.is_sensitive(), "Split Right must be sensitive");
+        item.activate();
+        settle_main_loop(400);
+
+        let leaves_after = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.session(sid).expect("session").layout.leaves().len()
+        };
+        assert_eq!(
+            leaves_after, 2,
+            "Split Right must actually add a pane to the workspace"
         );
     }
 }

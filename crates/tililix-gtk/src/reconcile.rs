@@ -541,13 +541,23 @@ fn restrip_window(app: &Application, wid: WindowId) {
     window.refresh_active_session(app);
 }
 
-/// Updates context visuals for a session (session-wide indicator + per pane).
+/// Updates context visuals for a session (session-wide indicator + per pane)
+/// and the window-owned title mark, which reads the same `session.context`.
 fn recontext_session(app: &Application, sid: SessionId) {
     let Some((widget, session)) = step_session(app, "recontext", sid) else {
         return;
     };
     widget.update_context_visuals();
     widget.sync_projection(&session.layout);
+    refresh_title_mark(app, sid);
+}
+
+/// Repaints the title mark of the window holding `sid` (no-op for a session
+/// that is not that window's `active`, since the mark reads only `active`).
+fn refresh_title_mark(app: &Application, sid: SessionId) {
+    if let Some(window) = window_of_session(app, sid).and_then(|wid| app.window_widget(wid)) {
+        window.refresh_title_mark(app);
+    }
 }
 
 /// Resolves a session-keyed step's target under the logged-no-op rule:
@@ -602,12 +612,16 @@ fn reprofile_pane(app: &Application, sid: SessionId, pane: PaneId) {
         .find_leaf(pane)
         .and_then(|leaf| leaf.profile.clone());
     widget.ensure_pane_scheme(pane, profile.as_deref());
+    if session.layout.focused() == pane {
+        widget.sync_profile_action_state(pane);
+    }
     widget.recompute_header_gradient();
     widget.update_pane_context_visual(pane);
     if session.layout.leaves().first() == Some(&pane) {
         // The session-wide indicator is harmonized against the first leaf's
         // scheme, which just changed.
         widget.update_context_visuals();
+        refresh_title_mark(app, sid);
     }
 }
 

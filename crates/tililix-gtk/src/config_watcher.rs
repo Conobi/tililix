@@ -116,11 +116,23 @@ impl ConfigWatcher {
         let mut watcher =
             notify::recommended_watcher(move |res: Result<notify::Event, notify::Error>| {
                 let Ok(event) = res else { return };
+                // Only events that can change the file's contents count:
+                // reading it (an editor opening it, a tool polling it)
+                // raises inotify access events, and reloading on those
+                // would replace unsaved in-memory profile edits with the
+                // stale file before the debounced write-back lands.
+                let changes_contents = matches!(
+                    event.kind,
+                    notify::EventKind::Any
+                        | notify::EventKind::Create(_)
+                        | notify::EventKind::Modify(_)
+                        | notify::EventKind::Remove(_)
+                );
                 let dominated = event
                     .paths
                     .iter()
                     .any(|p| p.file_name().is_some_and(|n| n == filename));
-                if dominated {
+                if changes_contents && dominated {
                     let _ = tx.send(());
                 }
             })

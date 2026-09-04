@@ -1,0 +1,157 @@
+//! Hard guard for tests that need a real X display.
+//!
+//! Every display-gated test used to call `gtk4::init().expect("run under
+//! xvfb-run")`. That string was a hint, not a rule: the test inherited
+//! whatever `DISPLAY` the shell had, so a bare `cargo test -- --ignored ...`
+//! on a developer machine opened real windows on the live desktop session.
+//!
+//! The rule now lives here. A display test may only initialise GTK when the
+//! wrapper script has vouched for the display by exporting an opt-in variable
+//! that nothing else sets. Anything else panics with the command to run
+//! instead, so the failure mode is a readable message rather than a screenful
+//! of windows.
+
+/// Environment variable the wrapper scripts export to vouch for the display.
+///
+/// Deliberately set in exactly two places (`scripts/gtk-test.sh` and
+/// `scripts/ui-test.sh`), both of which create a private Xvfb display first.
+pub(crate) const OPT_IN_VAR: &str = "TILILIX_TEST_DISPLAY";
+
+/// The command a developer or agent must use instead of a bare `cargo test`.
+const WRAPPER: &str = "scripts/gtk-test.sh [test-name]";
+
+/// Display numbers below this are assumed to be a live login session.
+///
+/// `xvfb-run -a` and this project's wrapper allocate from the high end, so a
+/// single-digit display is almost certainly a human's screen.
+const FIRST_HEADLESS_DISPLAY: u32 = 10;
+
+/// Reports whether `display` looks like a developer's live session display.
+///
+/// Accepts the usual `:0`, `:0.0` and `unix:0` spellings; anything it cannot
+/// parse is treated as not-a-session display, since the refusal message is
+/// only made *stronger* by a true answer and no decision hinges on it.
+fn is_session_display(display: &str) -> bool {
+    let Some((_, tail)) = display.rsplit_once(':') else {
+        return false;
+    };
+    let number = tail.split('.').next().unwrap_or(tail);
+    number
+        .parse::<u32>()
+        .is_ok_and(|n| n < FIRST_HEADLESS_DISPLAY)
+}
+
+/// Returns the reason a display test must refuse to run, or `None` to proceed.
+///
+/// Pure so its truth table can be unit-tested without a display server:
+/// [`init_test_display`] is the only caller and simply panics with whatever
+/// this returns.
+///
+/// * `opt_in` — value of [`OPT_IN_VAR`], `None` (or empty) when unset.
+/// * `display` — value of `DISPLAY`, `None` (or empty) when unset.
+///
+/// Refuses when the opt-in is missing (the common accident: a bare
+/// `cargo test -- --ignored`), and also when the opt-in is present but no
+/// display exists, which would otherwise surface as an opaque GTK error.
+pub(crate) fn test_display_refusal_reason(
+    opt_in: Option<&str>,
+    display: Option<&str>,
+) -> Option<String> {
+    let opt_in = opt_in.filter(|value| !value.is_empty());
+    let display = display.filter(|value| !value.is_empty());
+
+    match (opt_in, display) {
+        (Some(_), Some(_)) => None,
+        (Some(_), None) => Some(format!(
+            "display test refused: DISPLAY is unset even though {OPT_IN_VAR} is set; \
+             the wrapper must provide a private Xvfb display. \
+             Run it through the wrapper instead: {WRAPPER}"
+        )),
+        (None, Some(display)) if is_session_display(display) => Some(format!(
+            "display test refused: {OPT_IN_VAR} is not set. Running this test bare would \
+             open real windows on DISPLAY={display}, which is your live desktop session. \
+             Run it through the wrapper instead: {WRAPPER}"
+        )),
+        (None, Some(display)) => Some(format!(
+            "display test refused: {OPT_IN_VAR} is not set. Running this test bare would \
+             open real windows on DISPLAY={display}. \
+             Run it through the wrapper instead: {WRAPPER}"
+        )),
+        (None, None) => Some(format!(
+            "display test refused: {OPT_IN_VAR} is not set and there is no DISPLAY. \
+             Run it through the wrapper instead: {WRAPPER}"
+        )),
+    }
+}
+
+/// Initialises GTK for a display-gated test, or panics with how to run it.
+///
+/// Call this in place of `gtk4::init()` in every `#[ignore]`d test that needs
+/// a display. Under the wrapper the behaviour is identical to the old call;
+/// outside it, the test refuses instead of taking over the developer's screen.
+///
+/// # Panics
+///
+/// When [`test_display_refusal_reason`] rejects the environment, or when GTK
+/// itself fails to initialise on the display the wrapper provided.
+pub(crate) fn init_test_display() {
+    let opt_in = std::env::var(OPT_IN_VAR).ok();
+    let display = std::env::var("DISPLAY").ok();
+    if let Some(reason) = test_display_refusal_reason(opt_in.as_deref(), display.as_deref()) {
+        panic!("{reason}");
+    }
+    gtk4::init().expect("GTK failed to initialise on the wrapper's private display");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bare_run_on_the_session_display_is_refused() {
+        let reason = test_display_refusal_reason(None, Some(":0"))
+            .expect("a bare run on the session display must be refused");
+        assert!(
+            reason.contains("TILILIX_TEST_DISPLAY is not set"),
+            "{reason}"
+        );
+        assert!(reason.contains("live desktop session"), "{reason}");
+        assert!(reason.contains("scripts/gtk-test.sh"), "{reason}");
+    }
+
+    #[test]
+    fn a_bare_run_is_refused_on_any_display() {
+        for display in [":0", ":0.0", "unix:0", ":9", ":99", "localhost:10.0"] {
+            let reason = test_display_refusal_reason(None, Some(display));
+            assert!(reason.is_some(), "must refuse without opt-in on {display}");
+        }
+    }
+
+    #[test]
+    fn an_empty_opt_in_does_not_count_as_opting_in() {
+        assert!(test_display_refusal_reason(Some(""), Some(":99")).is_some());
+    }
+
+    #[test]
+    fn a_missing_display_is_refused_either_way() {
+        assert!(test_display_refusal_reason(None, None).is_some());
+        assert!(test_display_refusal_reason(Some("1"), None).is_some());
+        assert!(test_display_refusal_reason(Some("1"), Some("")).is_some());
+    }
+
+    #[test]
+    fn the_wrapper_environment_is_allowed() {
+        assert_eq!(test_display_refusal_reason(Some("1"), Some(":99")), None);
+        assert_eq!(test_display_refusal_reason(Some("1"), Some(":0")), None);
+    }
+
+    #[test]
+    fn session_displays_are_recognised() {
+        assert!(is_session_display(":0"));
+        assert!(is_session_display(":0.0"));
+        assert!(is_session_display("unix:1"));
+        assert!(!is_session_display(":99"));
+        assert!(!is_session_display(":10.0"));
+        assert!(!is_session_display("nonsense"));
+    }
+}

@@ -12,6 +12,7 @@ KEYBINDS = {
     "session.focus-up": "alt+Up",
     "session.focus-down": "alt+Down",
     "terminal.close": "ctrl+shift+w",
+    "session.toggle-zoom": "ctrl+shift+x",
 }
 
 
@@ -21,5 +22,15 @@ def send_keys(key_string, delay=0.1):
         ["xdotool", "key", "--clearmodifiers", key_string],
         check=True,
         timeout=5,
+    )
+    time.sleep(delay)
+
+
+def type_text(text, delay=0.1):
+    """Type literal text via xdotool, then wait for processing."""
+    subprocess.run(
+        ["xdotool", "type", "--clearmodifiers", "--delay", "20", text],
+        check=True,
+        timeout=10,
     )
     time.sleep(delay)

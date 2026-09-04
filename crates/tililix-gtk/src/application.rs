@@ -489,6 +489,31 @@ mod imp {
             });
             app.add_action(&action_about);
 
+            // Debug introspection for the UI harness: activating refreshes the
+            // action's string state with the workspace serialized as JSON.
+            // Registered only when TILILIX_DEBUG is set.
+            if std::env::var_os("TILILIX_DEBUG").is_some() {
+                let dump = gio::SimpleAction::new_stateful(
+                    "dump-workspace",
+                    None,
+                    &String::new().to_variant(),
+                );
+                let app_weak = app.downgrade();
+                dump.connect_activate(move |action, _| {
+                    let Some(app) = app_weak.upgrade() else {
+                        return;
+                    };
+                    let json = {
+                        let ws = app.workspace();
+                        let ws = ws.borrow();
+                        serde_json::to_string(&*ws)
+                            .unwrap_or_else(|e| format!("{{\"error\":\"{e}\"}}"))
+                    };
+                    action.set_state(&json.to_variant());
+                });
+                app.add_action(&dump);
+            }
+
             // Apply initial keybinding overrides from config.
             if !initial_config.keybindings.is_empty() {
                 crate::keybinds::reload_keybinds(&initial_config.keybindings);
@@ -722,6 +747,9 @@ impl Application {
     /// Cancels any pending write timer and starts a fresh 500ms one-shot
     /// timer that calls `persist_profiles()`. Coalesces rapid consecutive
     /// profile edits into a single disk write instead of one per edit.
+    ///
+    /// The timer clears its own cell when it fires, so a later call never
+    /// removes a consumed source (which glib treats as fatal).
     pub(crate) fn schedule_config_write(&self) {
         let imp = self.imp();
 
@@ -733,6 +761,7 @@ impl Application {
         let source_id =
             glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
                 if let Some(app) = app_weak.upgrade() {
+                    app.imp().write_timer.set(None);
                     app.persist_profiles();
                 }
             });

@@ -1,14 +1,17 @@
-//! Profile picker popover for selecting a terminal profile.
+//! Profile popovers: a creation picker and the profile settings view.
 //!
-//! Displays a popover anchored to a widget with a sorted list of available
-//! profiles. The default profile is marked with a check icon. Selecting a
-//! profile invokes a callback with the chosen profile name and closes the
-//! popover.
+//! A creation picker (profile list + context dot row), opened by holding a
+//! creation button: the default profile is marked with a check icon, a dot
+//! click records a pending context, and choosing a profile row hands both
+//! to one callback and closes the popover.
 //!
 //! A gear button transitions from the picker list to a CRUD settings view
-//! (via a `GtkStack`), where the user can create, delete, set-as-default,
-//! and edit profile fields (color scheme, shell, working directory).
-//! Changes are instant-apply with debounced write-back.
+//! (via a `GtkStack`), where the user can create, delete, rename,
+//! set-as-default, and edit profile fields (color scheme, shell, working
+//! directory). The same settings view is reachable on its own through
+//! `win.profiles`. Changes are instant-apply with debounced write-back;
+//! a rename also runs through `Workspace::rename_profile` so every pane on
+//! the old name follows.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -17,31 +20,27 @@ use std::rc::Rc;
 use gtk4::prelude::*;
 use tililix_core::Profile;
 
-/// Builds a profile picker popover anchored to the given widget.
+/// Builds the creation picker: a sorted profile list (default marked with a
+/// check) above a context dot row, plus the gear to the settings view.
 ///
-/// Shows a sorted list of available profiles with the default marked by a
-/// check icon suffix. When the user clicks a profile name, `on_select` is
-/// called with the profile name and the popover closes.
-///
-/// A gear button transitions to a settings view where profiles can be
-/// created, deleted, set as default, and edited.
-///
-/// Returns `None` if there are 0 or 1 profiles (no point showing a picker).
-pub fn build_profile_picker(
+/// Clicking a dot records it as the pending context (toggling the same dot
+/// clears it) and re-renders the row with the selection ring; clicking a
+/// profile row calls `on_choice(name, pending_context)` and closes. The dots
+/// are harmonized against `dots_profile` (the focused pane's scheme, or the
+/// global colours when no pane is live).
+pub fn build_creation_picker(
     profiles: &HashMap<String, Profile>,
     default_profile: &str,
     anchor: &impl IsA<gtk4::Widget>,
-    on_select: impl Fn(String) + 'static,
-) -> Option<gtk4::Popover> {
-    if profiles.len() <= 1 {
-        return None;
-    }
+    dots_profile: tililix_core::context::SchemeColorProfile,
+    on_choice: impl Fn(String, Option<tililix_core::context::ContextTag>) + 'static,
+) -> gtk4::Popover {
+    use tililix_core::context::{ContextColorSpec, ContextTag, CONTEXT_SEEDS};
 
     let popover = gtk4::Popover::new();
     popover.set_autohide(true);
     popover.set_parent(anchor.as_ref());
-
-    // Unparent on close to avoid leaking a hidden popover per long-press.
+    // Unparent on close to avoid leaking a hidden popover per hold.
     popover.connect_closed(|p| {
         p.unparent();
     });
@@ -53,28 +52,122 @@ pub fn build_profile_picker(
         default_profile: default_profile.to_string(),
         selected: None,
     }));
+    let pending: Rc<RefCell<Option<ContextTag>>> = Rc::new(RefCell::new(None));
 
-    // Use a stack to switch between the picker and settings views.
     let stack = gtk4::Stack::new();
     stack.set_transition_type(gtk4::StackTransitionType::SlideLeftRight);
     stack.set_transition_duration(200);
 
-    // --- Picker page ---
+    let on_select = {
+        let pending = pending.clone();
+        move |name: String| {
+            let tag = pending.borrow().clone();
+            on_choice(name, tag);
+        }
+    };
     let (picker_page, picker_list, picker_names) =
         build_picker_page(&state, &popover, &stack, on_select);
-    stack.add_named(&picker_page, Some("picker"));
 
-    // --- Settings page (CRUD view) ---
+    // Context dot row, re-rendered on every click so the ring follows the
+    // pending choice.
+    let dots_holder = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    let dots_profile = Rc::new(dots_profile);
+    fn render_dots(
+        holder: &gtk4::Box,
+        profile: &Rc<tililix_core::context::SchemeColorProfile>,
+        pending: &Rc<RefCell<Option<ContextTag>>>,
+    ) {
+        while let Some(child) = holder.first_child() {
+            holder.remove(&child);
+        }
+        let active = pending.borrow().as_ref().map(|t| t.color.clone());
+        // The dot buttons are descendants of `holder`, so a strong capture
+        // here would be a reference cycle that outlives the popover.
+        let weak_holder = holder.downgrade();
+        let on_click = {
+            let holder = weak_holder.clone();
+            let profile = profile.clone();
+            let pending = pending.clone();
+            let active = active.clone();
+            move |seed_index: usize| {
+                let seed = &CONTEXT_SEEDS[seed_index];
+                let same = active.as_ref().is_some_and(|a| {
+                    matches!(a, ContextColorSpec::Harmonized { hue, .. } if (*hue - seed.hue).abs() < 1.0)
+                });
+                *pending.borrow_mut() = if same {
+                    None
+                } else {
+                    Some(ContextTag {
+                        color: ContextColorSpec::Harmonized {
+                            hue: seed.hue,
+                            chroma: seed.chroma,
+                        },
+                    })
+                };
+                if let Some(holder) = holder.upgrade() {
+                    render_dots(&holder, &profile, &pending);
+                }
+            }
+        };
+        let on_fixed = {
+            let holder = weak_holder;
+            let profile = profile.clone();
+            let pending = pending.clone();
+            move |r: u8, g: u8, b: u8| {
+                *pending.borrow_mut() = Some(ContextTag {
+                    color: ContextColorSpec::Fixed(tililix_core::HexColor { r, g, b }),
+                });
+                if let Some(holder) = holder.upgrade() {
+                    render_dots(&holder, &profile, &pending);
+                }
+            }
+        };
+        let row = crate::context_menu::build_dot_menu(profile, active.as_ref(), on_click, on_fixed);
+        holder.append(&row);
+    }
+    render_dots(&dots_holder, &dots_profile, &pending);
+    picker_page.insert_child_after(&dots_holder, Some(&picker_list));
+
+    stack.add_named(&picker_page, Some("picker"));
     let settings_page = build_settings_page(&state, &stack, &picker_list, &picker_names);
     stack.add_named(&settings_page, Some("settings"));
-
     stack.set_visible_child_name("picker");
 
     popover.set_child(Some(&stack));
     // Give the settings view enough room.
     popover.set_width_request(360);
+    popover
+}
 
-    Some(popover)
+/// Builds the profile settings (CRUD) popover on its own, opened from
+/// `win.profiles`. Reuses the picker's stack so the gear/back navigation
+/// stays coherent; a row click in the picker page only closes the popover.
+pub fn build_profile_settings(
+    profiles: &HashMap<String, Profile>,
+    default_profile: &str,
+    anchor: &impl IsA<gtk4::Widget>,
+) -> gtk4::Popover {
+    let popover = gtk4::Popover::new();
+    popover.set_autohide(true);
+    popover.set_parent(anchor.as_ref());
+    popover.connect_closed(|p| {
+        p.unparent();
+    });
+    let state = Rc::new(RefCell::new(SettingsState {
+        profiles: profiles.clone(),
+        default_profile: default_profile.to_string(),
+        selected: None,
+    }));
+    let stack = gtk4::Stack::new();
+    let (picker_page, picker_list, picker_names) =
+        build_picker_page(&state, &popover, &stack, |_name| {});
+    stack.add_named(&picker_page, Some("picker"));
+    let settings_page = build_settings_page(&state, &stack, &picker_list, &picker_names);
+    stack.add_named(&settings_page, Some("settings"));
+    stack.set_visible_child_name("settings");
+    popover.set_child(Some(&stack));
+    popover.set_width_request(360);
+    popover
 }
 
 // ===========================================================================
@@ -317,6 +410,13 @@ fn build_settings_page(
     editor_box.set_margin_top(4);
     editor_box.set_margin_bottom(8);
 
+    // Name entry (rename through the model).
+    let name_row = build_field_row("Name");
+    let name_entry = gtk4::Entry::new();
+    name_entry.set_hexpand(true);
+    name_row.append(&name_entry);
+    editor_box.append(&name_row);
+
     // Color Scheme dropdown.
     let scheme_row = build_field_row("Color Scheme");
     let scheme_dropdown = gtk4::DropDown::from_strings(&[""]);
@@ -342,9 +442,11 @@ fn build_settings_page(
 
     vbox.append(&editor_box);
 
-    // Initially hide editor until a profile is selected.
-    editor_label.set_visible(false);
-    editor_box.set_visible(false);
+    // The editor stays allocated (insensitive, with a placeholder) until a
+    // profile is selected, so the popover never has to grow: GtkPopover pops
+    // itself down when a re-present hands it a surface smaller than its new
+    // minimum, which is what happens on X11 without a compositor.
+    show_editor_placeholder(&editor_label, &editor_box);
 
     // --- Build the scheme list for the dropdown ---
     let scheme_names = build_scheme_name_list(&state.borrow().profiles);
@@ -387,6 +489,7 @@ fn build_settings_page(
         let editor_label_ref = editor_label.clone();
         let editor_box_ref = editor_box.clone();
         let scheme_dropdown_ref = scheme_dropdown.clone();
+        let name_entry_ref = name_entry.clone();
         let shell_entry_ref = shell_entry.clone();
         let workdir_entry_ref = workdir_entry.clone();
         let scheme_names_ref = Rc::clone(&scheme_names);
@@ -395,8 +498,7 @@ fn build_settings_page(
 
         list_box.connect_row_selected(move |_, row| {
             let Some(row) = row else {
-                editor_label_ref.set_visible(false);
-                editor_box_ref.set_visible(false);
+                show_editor_placeholder(&editor_label_ref, &editor_box_ref);
                 state_ref.borrow_mut().selected = None;
                 return;
             };
@@ -415,8 +517,8 @@ fn build_settings_page(
 
             // Update editor label.
             editor_label_ref.set_text(&format!("Editing: {name}"));
-            editor_label_ref.set_visible(true);
-            editor_box_ref.set_visible(true);
+            editor_box_ref.set_sensitive(true);
+            name_entry_ref.set_text(&name);
 
             // Guard: programmatic dropdown update, do not fire persist.
             updating_ref.set(true);
@@ -506,6 +608,27 @@ fn build_settings_page(
         entry.add_controller(focus_controller);
     }
 
+    // --- Wire up name entry (rename on focus-out or Enter) ---
+    // Clones are taken here, before the Delete block moves `list_box`.
+    {
+        let state_ref = Rc::clone(state);
+        let state_ref2 = Rc::clone(state);
+        let list_ref = list_box.clone();
+        let list_ref2 = list_box.clone();
+        let delete_ref = delete_button.clone();
+        let delete_ref2 = delete_button.clone();
+        let entry = name_entry.clone();
+        name_entry.connect_activate(move |e| {
+            apply_name_entry(e, &state_ref, &list_ref, &delete_ref);
+        });
+        let focus_controller = gtk4::EventControllerFocus::new();
+        let entry_ref = entry.clone();
+        focus_controller.connect_leave(move |_| {
+            apply_name_entry(&entry_ref, &state_ref2, &list_ref2, &delete_ref2);
+        });
+        entry.add_controller(focus_controller);
+    }
+
     // --- Wire up New button ---
     {
         let state_ref = Rc::clone(state);
@@ -581,13 +704,85 @@ fn build_settings_page(
             push_to_application(&state_ref);
             populate_settings_list(&list_ref, &state_ref, &delete_ref);
 
-            editor_label_ref.set_visible(false);
-            editor_box_ref.set_visible(false);
+            show_editor_placeholder(&editor_label_ref, &editor_box_ref);
             delete_ref.set_sensitive(false);
         });
     }
 
     vbox
+}
+
+/// Renames the selected profile: trims the new name, refuses blank or
+/// colliding names, moves the config entry (and the default marker if it
+/// pointed at the old name), renames every leaf through
+/// `Workspace::rename_profile`, pushes the renamed config to the
+/// application, applies the rename summary, and rebuilds the list with the
+/// renamed row selected.
+///
+/// Ordering matters: the model rename runs first so the PROFILES hot-reload
+/// triggered by the config push resolves every leaf under its new name, and
+/// the summary is applied only after that push so the `reprofile` step also
+/// resolves the new name against the fresh config. Either step run against
+/// the other's stale state would log a resolution warning and paint the
+/// default scheme.
+fn apply_name_entry(
+    entry: &gtk4::Entry,
+    state: &Rc<RefCell<SettingsState>>,
+    list_box: &gtk4::ListBox,
+    delete_button: &gtk4::Button,
+) {
+    let new = entry.text().trim().to_string();
+    let old = {
+        let st = state.borrow();
+        let Some(ref sel) = st.selected else { return };
+        if new.is_empty() || new == *sel || st.profiles.contains_key(&new) {
+            entry.set_text(sel);
+            return;
+        }
+        sel.clone()
+    };
+    {
+        let mut st = state.borrow_mut();
+        if let Some(profile) = st.profiles.remove(&old) {
+            st.profiles.insert(new.clone(), profile);
+        }
+        if st.default_profile == old {
+            st.default_profile = new.clone();
+        }
+        st.selected = Some(new.clone());
+    }
+    let app = gio::Application::default()
+        .and_then(|a| a.downcast::<crate::application::Application>().ok());
+    // Model first: the borrow is dropped at the semicolon, before the config
+    // push and `apply` re-enter GTK.
+    let summary = app
+        .as_ref()
+        .map(|app| app.workspace().borrow_mut().rename_profile(&old, &new));
+    push_to_application(state);
+    if let Some(app) = app.as_ref() {
+        match summary {
+            Some(Ok(summary)) => crate::reconcile::apply(app, &summary),
+            Some(Err(tililix_core::OpError::NoOp)) | None => {}
+            Some(Err(e)) => log::warn!("profile rename: model refused: {e}"),
+        }
+    }
+    populate_settings_list(list_box, state, delete_button);
+    let row_idx = {
+        let st = state.borrow();
+        let mut names: Vec<String> = st.profiles.keys().cloned().collect();
+        names.sort();
+        names.iter().position(|n| n == &new).map(|i| i as i32)
+    };
+    if let Some(row) = row_idx.and_then(|i| list_box.row_at_index(i)) {
+        list_box.select_row(Some(&row));
+    }
+}
+
+/// Puts the editor in its no-selection state: placeholder caption, fields
+/// insensitive, layout unchanged.
+fn show_editor_placeholder(editor_label: &gtk4::Label, editor_box: &gtk4::Box) {
+    editor_label.set_text("Select a profile to edit");
+    editor_box.set_sensitive(false);
 }
 
 /// Builds a labeled field row for the editor section.

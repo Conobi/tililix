@@ -1,0 +1,132 @@
+"""Context scope scenarios: one session-wide indicator vs per-pane badges.
+
+Two harness facts shape these scenarios: the dot popover stays open after a
+pick (a second right-click would only dismiss it, so Escape closes it
+first), and a pane's badge lives in the hover-revealed pane header, so it
+enters the accessibility tree only while that header is hovered.
+"""
+
+import time
+
+from helpers.actions import KEYBINDS
+
+
+def _pick_dot(app, atspi, name="Rose"):
+    """Click the named dot in the open popover, then close the popover.
+
+    An AT-SPI action runs `GtkButton::activate`, which emits `clicked` only
+    after GTK's 250 ms activate timeout and drops it if the button is unmapped
+    first, so the popover is closed only after that timeout has passed.
+    """
+    atspi.wait_for(lambda: atspi.find_button(name) is not None, msg=f"'{name}' dot")
+    atspi.do_action(atspi.find_button(name))
+    time.sleep(0.5)
+    app.send_keys("Escape")
+    atspi.wait_for(lambda: atspi.find_button(name) is None, msg="popover closed")
+    # Keybinds are dispatched by the terminal's key controller, so focus must
+    # come back to a terminal once the popover is gone.
+    atspi.wait_for(
+        lambda: atspi.focused_terminal_pane() is not None,
+        msg="terminal focus restored after the popover closed",
+    )
+
+
+def _title_label(atspi):
+    """The window title label ("Tililix"), or None."""
+    for label in atspi.find_all_by_role("label"):
+        if (label.get_name() or "") == "Tililix":
+            return label
+    return None
+
+
+def _showing_images(atspi, name):
+    """Showing IMAGE nodes with accessible name `name`."""
+    return [i for i in atspi.named_images(name) if atspi.is_showing(i)]
+
+
+def _unnamed_showing_images(atspi):
+    """Showing IMAGE nodes without a name — the tab badge is one (AdwTab's icon)."""
+    return [
+        i for i in atspi.find_all_by_role("image")
+        if not (i.get_name() or "") and atspi.is_showing(i)
+    ]
+
+
+def _badges_under_hover(atspi):
+    """Badges showing while each pane header is hovered in turn."""
+    seen = 0
+    for pane in atspi.showing_terminal_panes():
+        atspi.hover_node(pane)
+        seen += len(_showing_images(atspi, "Context badge"))
+    atspi.park_pointer()
+    return seen
+
+
+def _selected_tab_label(atspi):
+    """The showing title label of the second (selected) tab, or None."""
+    tabs = atspi.find_all_by_role("page_tab")
+    if len(tabs) < 2:
+        return None
+    tab_title = tabs[1].get_name() or ""
+    for label in atspi.find_all_by_role("label"):
+        if (label.get_name() or "") == tab_title and atspi.is_showing(label):
+            return label
+    return None
+
+
+def test_session_context_shows_title_mark_not_badges(app, atspi):
+    """A session-scope context draws the title mark and no pane badge."""
+    app.send_keys(KEYBINDS["session.add-right"])
+    atspi.wait_for(lambda: len(atspi.terminal_panes()) == 2)
+    atspi.wait_for(lambda: _title_label(atspi) is not None, msg="window title")
+    atspi.click_node(_title_label(atspi), button=3)
+    _pick_dot(app, atspi)
+    atspi.wait_for(
+        lambda: len(_showing_images(atspi, "Session context mark")) == 1,
+        msg="session context mark showing",
+    )
+    assert _badges_under_hover(atspi) == 0, "no pane badge for session scope"
+    # Toggle off so later tests start clean.
+    atspi.click_node(_title_label(atspi), button=3)
+    _pick_dot(app, atspi)
+    atspi.wait_for(
+        lambda: _showing_images(atspi, "Session context mark") == [],
+        msg="mark hidden after toggle-off",
+    )
+
+
+def test_session_context_badges_its_tab(app, atspi):
+    """With two tabs, a session-scope context adds one badge icon to its tab."""
+    app.activate_action("win.new-session")
+    atspi.wait_for(lambda: atspi.count_by_role("page_tab") == 2, msg="second tab")
+    atspi.wait_for(lambda: _selected_tab_label(atspi) is not None, msg="tab title label")
+    baseline = len(_unnamed_showing_images(atspi))
+    # page_tab nodes are the AdwTabView pages; the visible AdwTab sits above
+    # them in the header, so the second tab's title label is the click target.
+    atspi.click_node(_selected_tab_label(atspi), button=3)
+    _pick_dot(app, atspi)
+    atspi.wait_for(
+        lambda: len(_unnamed_showing_images(atspi)) == baseline + 1,
+        msg="one tab badge icon appears",
+    )
+    atspi.click_node(_selected_tab_label(atspi), button=3)
+    _pick_dot(app, atspi)
+    atspi.wait_for(
+        lambda: len(_unnamed_showing_images(atspi)) == baseline,
+        msg="tab badge icon hidden after toggle-off",
+    )
+
+
+def test_pane_context_shows_badge_not_title_mark(app, atspi):
+    """A pane-scope context draws that pane's badge and no session indicator."""
+    app.send_keys(KEYBINDS["session.add-right"])
+    atspi.wait_for(lambda: len(atspi.terminal_panes()) == 2)
+    target = atspi.focused_terminal_pane() or atspi.showing_terminal_panes()[0]
+    atspi.click_node(target, button=3)
+    _pick_dot(app, atspi)
+    atspi.wait_for(
+        lambda: _badges_under_hover(atspi) == 1,
+        timeout=4.0,
+        msg="exactly one pane badge showing",
+    )
+    assert _showing_images(atspi, "Session context mark") == [], "no session indicator"
