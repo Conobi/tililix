@@ -727,7 +727,11 @@ impl SessionWidget {
             let mut ws = ws.borrow_mut();
             // The summary is applied by the reconciler once the reprofile step
             // lands; the scheme is still applied by hand below.
-            let _ = ws.set_pane_profile(sid, pane_id, Some(profile_name.to_string()));
+            if let Err(err) = ws.set_pane_profile(sid, pane_id, Some(profile_name.to_string())) {
+                if !matches!(err, tililix_core::OpError::NoOp) {
+                    log::warn!("switch_pane_profile: set_pane_profile refused ({err})");
+                }
+            }
         }
 
         let config = app.config();

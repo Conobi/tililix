@@ -262,9 +262,9 @@ impl Workspace {
     /// Splits `pane` in `session`, adding one new leaf (`ids.new_pane()`)
     /// adjacent to it. An add, not a move — conservation does not apply.
     ///
-    /// When `profile` is `Some`, the new leaf is tagged with that profile name
-    /// instead of inheriting the parent pane's profile. When `None`, the
-    /// parent's profile is inherited (the previous default behavior).
+    /// Refused with `Zoomed` while the session is zoomed. The new leaf has
+    /// `context: None` and the trimmed `profile`, inheriting the parent's
+    /// when blank/`None`.
     pub fn split_pane(
         &mut self,
         session: SessionId,
@@ -280,6 +280,9 @@ impl Workspace {
         // allocator, so a refusal leaves the workspace untouched.
         if !session_ref.layout.leaves().contains(&pane) {
             return Err(OpError::UnknownPane(pane));
+        }
+        if session_ref.zoomed.is_some() {
+            return Err(OpError::Zoomed(session));
         }
         let new_id = self.ids.new_pane();
         let id = self
@@ -297,8 +300,9 @@ impl Workspace {
     }
 
     /// Repositions `source` next to `target` within `session`. Delegates to
-    /// `PanedModel::move_pane`. Refuses (no mutation) only on `source == target`,
-    /// an unknown id, or fewer than two leaves.
+    /// `PanedModel::move_pane`. Refuses (no mutation) on `source == target`
+    /// (`SelfTarget`), an unknown id, or a zoomed session (`Zoomed`). The
+    /// moved leaf keeps its attributes.
     pub fn move_pane_within(
         &mut self,
         session: SessionId,
@@ -319,8 +323,8 @@ impl Workspace {
         if s.layout.find(target).is_none() {
             return Err(OpError::UnknownPane(target));
         }
-        if s.layout.pane_count() < 2 {
-            return Err(OpError::NoOp);
+        if s.zoomed.is_some() {
+            return Err(OpError::Zoomed(session));
         }
         let moved = s.layout.move_pane(source, target, quadrant);
         debug_assert!(
@@ -333,11 +337,133 @@ impl Workspace {
         })
     }
 
+    /// Zooms `pane` in `session`: `zoomed = Some(pane)` and focus moves to it.
+    /// Retargeting from another zoomed pane is one op; a single-pane session
+    /// may zoom (visually identical). `NoOp` if already zoomed on `pane`.
+    /// Structure is untouched.
+    pub fn zoom_pane(
+        &mut self,
+        session: SessionId,
+        pane: PaneId,
+    ) -> Result<ChangeSummary, OpError> {
+        let s = self
+            .sessions
+            .get_mut(&session)
+            .ok_or(OpError::UnknownSession(session))?;
+        if s.layout.find(pane).is_none() {
+            return Err(OpError::UnknownPane(pane));
+        }
+        if s.zoomed == Some(pane) {
+            return Err(OpError::NoOp);
+        }
+        s.zoomed = Some(pane);
+        s.layout.set_focus(pane);
+        Ok(ChangeSummary {
+            rezoom: vec![session],
+            ..Default::default()
+        })
+    }
+
+    /// Clears the session's zoom; focus is unchanged. `NoOp` if not zoomed.
+    pub fn unzoom(&mut self, session: SessionId) -> Result<ChangeSummary, OpError> {
+        let s = self
+            .sessions
+            .get_mut(&session)
+            .ok_or(OpError::UnknownSession(session))?;
+        if s.zoomed.is_none() {
+            return Err(OpError::NoOp);
+        }
+        s.zoomed = None;
+        Ok(ChangeSummary {
+            rezoom: vec![session],
+            ..Default::default()
+        })
+    }
+
+    /// `unzoom` if `pane` is the zoomed pane, else `zoom_pane` (zoom or
+    /// retarget). Never `NoOp` with valid ids.
+    pub fn toggle_zoom(
+        &mut self,
+        session: SessionId,
+        pane: PaneId,
+    ) -> Result<ChangeSummary, OpError> {
+        let s = self
+            .sessions
+            .get(&session)
+            .ok_or(OpError::UnknownSession(session))?;
+        if s.layout.find(pane).is_none() {
+            return Err(OpError::UnknownPane(pane));
+        }
+        if s.zoomed == Some(pane) {
+            self.unzoom(session)
+        } else {
+            self.zoom_pane(session, pane)
+        }
+    }
+
+    /// Moves the session's focus to `pane` with no structural change. While
+    /// zoomed, only the zoomed pane may hold focus: another target is
+    /// `Zoomed(session)`; the zoomed pane itself (already focused) is `NoOp`.
+    pub fn focus_pane(
+        &mut self,
+        session: SessionId,
+        pane: PaneId,
+    ) -> Result<ChangeSummary, OpError> {
+        let s = self
+            .sessions
+            .get_mut(&session)
+            .ok_or(OpError::UnknownSession(session))?;
+        if s.layout.find(pane).is_none() {
+            return Err(OpError::UnknownPane(pane));
+        }
+        if s.zoomed.is_some_and(|z| z != pane) {
+            return Err(OpError::Zoomed(session));
+        }
+        if s.layout.focused() == pane {
+            return Err(OpError::NoOp);
+        }
+        s.layout.set_focus(pane);
+        Ok(ChangeSummary {
+            refocus: vec![session],
+            ..Default::default()
+        })
+    }
+
+    /// Makes `session` the active tab of `window`. `UnknownSession` if the
+    /// session is not a tab of that window; `NoOp` if already active.
+    pub fn activate_session(
+        &mut self,
+        window: WindowId,
+        session: SessionId,
+    ) -> Result<ChangeSummary, OpError> {
+        let widx = self
+            .window_index(window)
+            .ok_or(OpError::UnknownWindow(window))?;
+        let w = &mut self.windows[widx];
+        if !w.sessions.contains(&session) {
+            return Err(OpError::UnknownSession(session));
+        }
+        if w.active == session {
+            return Err(OpError::NoOp);
+        }
+        w.active = session;
+        Ok(ChangeSummary {
+            restrip: vec![window],
+            ..Default::default()
+        })
+    }
+
     /// Grafts every pane of `source` into `target_session` at
     /// `target_pane`/`quadrant`, then removes `source` (its window loses the
     /// tab — active reassigned per the active-tab rule, or the window removed if
     /// now empty). The caller has already pruned `source` to live panes; the op
     /// trusts its input tree. Conservation holds over the pane ids handed in.
+    ///
+    /// Refused with `Zoomed(target)` while the target is zoomed; a zoomed
+    /// source dissolves and its zoom is discarded. Before the graft every leaf
+    /// of `source` whose context is `None` receives `source.context`
+    /// (push-down); leaves keep their own. Leaf profiles are normalized on
+    /// entry.
     pub fn graft_session_into_pane(
         &mut self,
         source: SessionId,
@@ -351,7 +477,7 @@ impl Workspace {
         if !self.sessions.contains_key(&source) {
             return Err(OpError::UnknownSession(source));
         }
-        let subtree = {
+        {
             let target = self
                 .sessions
                 .get(&target_session)
@@ -359,22 +485,33 @@ impl Workspace {
             if target.layout.find(target_pane).is_none() {
                 return Err(OpError::UnknownPane(target_pane));
             }
+            if target.zoomed.is_some() {
+                return Err(OpError::Zoomed(target_session));
+            }
             let src = self
                 .sessions
                 .get(&source)
                 .expect("source presence checked above");
-            let subtree = src.layout.root().clone();
-            if !target.layout.can_insert_subtree(&subtree, target_pane) {
+            let probe = src.layout.root().clone();
+            if !target.layout.can_insert_subtree(&probe, target_pane) {
                 return Err(OpError::InvalidSubtree);
             }
-            subtree
         };
 
         // ---- commit: every refusal returned above; nothing below can fail ----
         let source_win = self
             .window_of(source)
             .expect("every session belongs to a window");
-        self.sessions.remove(&source);
+        // Dissolution push-down: the source's grouping context has nowhere
+        // else to live, so every departing leaf without its own receives it.
+        let mut src = self
+            .sessions
+            .remove(&source)
+            .expect("source presence checked above");
+        if let Some(ctx) = src.context.take() {
+            src.layout.fill_missing_contexts(&ctx);
+        }
+        let subtree = src.layout.root().clone();
         {
             let target = self
                 .sessions
@@ -407,8 +544,11 @@ impl Workspace {
     }
 
     /// Tears `pane` (a leaf) out of `session` into a new single-pane session
-    /// inserted into `dest_window` at clamped `index`, made active. The pane id
-    /// is preserved, so conservation holds. Refuses if `session` has one leaf.
+    /// (`context: None, zoomed: None`) inserted into `dest_window` at clamped
+    /// `index`, made active. The leaf travels as a struct (id, profile and
+    /// pane context conserved); an inherited session context stays behind.
+    /// Refuses a sole leaf (`NoOp`) and a hidden pane of a zoomed session
+    /// (`Zoomed`); tearing off the zoomed pane un-zooms the source (`rezoom`).
     pub fn tear_off_pane_to_new_session(
         &mut self,
         session: SessionId,
@@ -423,28 +563,187 @@ impl Workspace {
         if s.layout.find(pane).is_none() {
             return Err(OpError::UnknownPane(pane));
         }
-        if s.layout.pane_count() < 2 {
-            return Err(OpError::NoOp);
-        }
         let dest_widx = self
             .window_index(dest_window)
             .ok_or(OpError::UnknownWindow(dest_window))?;
+        if s.zoomed.is_some_and(|z| z != pane) {
+            return Err(OpError::Zoomed(session));
+        }
+        if s.layout.pane_count() < 2 {
+            return Err(OpError::NoOp);
+        }
 
         // ---- commit ----
         let new_sid = self.ids.new_session();
-        {
-            let s = self.sessions.get_mut(&session).expect("validated present");
-            s.layout.close(pane);
-        }
-        self.sessions
-            .insert(new_sid, Session::new(new_sid, PanedModel::with_root(pane)));
-        self.windows[dest_widx].insert_session(new_sid, index);
-        Ok(ChangeSummary {
+        let mut summary = ChangeSummary {
             created_sessions: vec![new_sid],
             relayout: vec![session],
             restrip: vec![dest_window],
             ..Default::default()
-        })
+        };
+        let leaf = {
+            let s = self.sessions.get_mut(&session).expect("validated present");
+            let leaf = s
+                .layout
+                .remove_leaf(pane)
+                .expect("pane is present and not the sole leaf");
+            if s.zoomed == Some(pane) {
+                s.zoomed = None;
+                summary.rezoom.push(session);
+            }
+            leaf
+        };
+        self.sessions.insert(
+            new_sid,
+            Session::new(new_sid, PanedModel::with_root_leaf(leaf)),
+        );
+        self.windows[dest_widx].insert_session(new_sid, index);
+        Ok(summary)
+    }
+
+    /// Tears `pane` (a leaf) out of `session` into a fresh single-pane
+    /// session (`context: None, zoomed: None`) in a fresh window (that
+    /// session active). The leaf travels as a struct. Refuses a sole leaf
+    /// (`NoOp`, as the tab-bar tear-off) and a hidden pane of a zoomed
+    /// session (`Zoomed`); tearing off the zoomed pane un-zooms the source.
+    pub fn tear_off_pane_to_new_window(
+        &mut self,
+        session: SessionId,
+        pane: PaneId,
+    ) -> Result<ChangeSummary, OpError> {
+        let s = self
+            .sessions
+            .get(&session)
+            .ok_or(OpError::UnknownSession(session))?;
+        if s.layout.find(pane).is_none() {
+            return Err(OpError::UnknownPane(pane));
+        }
+        if s.zoomed.is_some_and(|z| z != pane) {
+            return Err(OpError::Zoomed(session));
+        }
+        if s.layout.pane_count() < 2 {
+            return Err(OpError::NoOp);
+        }
+
+        // ---- commit ----
+        let new_sid = self.ids.new_session();
+        let new_wid = self.ids.new_window();
+        let mut summary = ChangeSummary {
+            created_windows: vec![new_wid],
+            created_sessions: vec![new_sid],
+            relayout: vec![session],
+            ..Default::default()
+        };
+        let leaf = {
+            let s = self.sessions.get_mut(&session).expect("validated present");
+            let leaf = s
+                .layout
+                .remove_leaf(pane)
+                .expect("pane is present and not the sole leaf");
+            if s.zoomed == Some(pane) {
+                s.zoomed = None;
+                summary.rezoom.push(session);
+            }
+            leaf
+        };
+        self.sessions.insert(
+            new_sid,
+            Session::new(new_sid, PanedModel::with_root_leaf(leaf)),
+        );
+        self.windows.push(Window {
+            id: new_wid,
+            sessions: vec![new_sid],
+            active: new_sid,
+        });
+        Ok(summary)
+    }
+
+    /// Moves leaf `pane` from `source` to `target_session`, next to
+    /// `target_pane`; focus in the target = `pane`. The leaf travels as a
+    /// struct. Preconditions, all checked before any mutation: both sessions
+    /// known; `source != target_session` (`SelfTarget`); `pane` a leaf of
+    /// `source` and `target_pane` a leaf of the target (`UnknownPane`);
+    /// target not zoomed (`Zoomed(target)`); source not zoomed on another
+    /// pane (`Zoomed(source)`). Moving the zoomed pane un-zooms the source.
+    /// When `pane` is the source's sole leaf the source **dissolves**: its
+    /// context is pushed down into the leaf if the leaf has none, its zoom is
+    /// discarded, and the window cascade is that of `close_session`.
+    pub fn move_pane_to_session(
+        &mut self,
+        source: SessionId,
+        pane: PaneId,
+        target_session: SessionId,
+        target_pane: PaneId,
+        quadrant: DragQuadrant,
+    ) -> Result<ChangeSummary, OpError> {
+        let src = self
+            .sessions
+            .get(&source)
+            .ok_or(OpError::UnknownSession(source))?;
+        let tgt = self
+            .sessions
+            .get(&target_session)
+            .ok_or(OpError::UnknownSession(target_session))?;
+        if source == target_session {
+            return Err(OpError::SelfTarget);
+        }
+        if src.layout.find(pane).is_none() {
+            return Err(OpError::UnknownPane(pane));
+        }
+        if tgt.layout.find(target_pane).is_none() {
+            return Err(OpError::UnknownPane(target_pane));
+        }
+        if tgt.zoomed.is_some() {
+            return Err(OpError::Zoomed(target_session));
+        }
+        if src.zoomed.is_some_and(|z| z != pane) {
+            return Err(OpError::Zoomed(source));
+        }
+        let dissolving = src.layout.pane_count() == 1;
+
+        // ---- commit: every refusal returned above; nothing below can fail ----
+        let mut summary = ChangeSummary {
+            relayout: vec![target_session],
+            ..Default::default()
+        };
+        let leaf = if dissolving {
+            let (removed, cascade) = self.detach_session_cascade(source);
+            summary.removed_sessions = cascade.removed_sessions;
+            summary.removed_windows = cascade.removed_windows;
+            summary.restrip = cascade.restrip;
+            let mut leaf = removed
+                .layout
+                .into_sole_leaf()
+                .expect("a dissolving source holds exactly one leaf");
+            if leaf.context.is_none() {
+                leaf.context = removed.context;
+            }
+            leaf
+        } else {
+            let s = self.sessions.get_mut(&source).expect("validated present");
+            let leaf = s
+                .layout
+                .remove_leaf(pane)
+                .expect("pane is present and not the sole leaf");
+            if s.zoomed == Some(pane) {
+                s.zoomed = None;
+                summary.rezoom.push(source);
+            }
+            summary.relayout.push(source);
+            leaf
+        };
+        self.sessions
+            .get_mut(&target_session)
+            .expect("target validated present")
+            .layout
+            .insert_leaf(
+                leaf,
+                target_pane,
+                quadrant.split_direction(),
+                quadrant.is_first(),
+            )
+            .expect("target pane present; the moved id is unique across the workspace");
+        Ok(summary)
     }
 
     /// Moves `session` to `dest_window` at `index`. A same-window move is a pure
@@ -539,6 +838,10 @@ impl Workspace {
     /// session is removed (its window's active reassigned per the active-tab
     /// reassignment rule, or the window removed if now empty; an empty workspace
     /// is the quit state).
+    ///
+    /// Never zoom-gated. If `pane` was the zoomed pane, or the close leaves
+    /// the zoomed pane alone, the session un-zooms (`rezoom`). A last-leaf
+    /// close removes the session (no `rezoom`).
     pub fn close_pane(
         &mut self,
         session: SessionId,
@@ -554,10 +857,18 @@ impl Workspace {
         if s.layout.pane_count() >= 2 {
             let s = self.sessions.get_mut(&session).expect("validated present");
             s.layout.close(pane);
-            return Ok(ChangeSummary {
+            let mut summary = ChangeSummary {
                 relayout: vec![session],
                 ..Default::default()
-            });
+            };
+            // Exception 1 of the zoom gate: closing the zoomed pane un-zooms;
+            // closing a hidden pane keeps the zoom unless the zoomed pane is
+            // now alone (auto-unzoom). Only a real change emits `rezoom`.
+            if s.zoomed.is_some() && (s.zoomed == Some(pane) || s.layout.pane_count() == 1) {
+                s.zoomed = None;
+                summary.rezoom.push(session);
+            }
+            return Ok(summary);
         }
         self.remove_session_cascade(session)
     }
@@ -586,13 +897,22 @@ impl Workspace {
         })
     }
 
-    /// Shared tail for the two session-removing closes: drop the session, then
-    /// remove it from its window (reassigning active or removing the window).
+    /// Shared tail for the two session-removing closes; drops the session.
     fn remove_session_cascade(&mut self, session: SessionId) -> Result<ChangeSummary, OpError> {
+        Ok(self.detach_session_cascade(session).1)
+    }
+
+    /// Removes `session` from the map and from its window (reassigning
+    /// active or removing the window), returning the removed `Session` and
+    /// the removal summary. Shared by every session-removing path.
+    fn detach_session_cascade(&mut self, session: SessionId) -> (Session, ChangeSummary) {
         let widx = self
             .window_of(session)
             .expect("caller verified the session exists");
-        self.sessions.remove(&session);
+        let removed = self
+            .sessions
+            .remove(&session)
+            .expect("caller verified the session exists");
         let win_id = self.windows[widx].id;
         let emptied = self.windows[widx].remove_session(session);
         let mut summary = ChangeSummary {
@@ -605,7 +925,7 @@ impl Workspace {
         } else {
             summary.restrip.push(win_id);
         }
-        Ok(summary)
+        (removed, summary)
     }
 
     /// Sets a session's title override (empty/whitespace normalizes to `None`).
@@ -965,6 +1285,314 @@ mod tests {
         );
     }
 
+    /// One window, one session with leaves `[a, b]`, focused `b`.
+    fn two_pane_workspace() -> (Workspace, SessionId, PaneId, PaneId) {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).unwrap().layout.focused();
+        let b = ws
+            .split_pane(s0, a, SplitDirection::Horizontal, None)
+            .unwrap()
+            .new_pane
+            .unwrap()
+            .1;
+        (ws, s0, a, b)
+    }
+
+    #[test]
+    fn zoom_pane_sets_zoomed_and_focus_and_reports_rezoom() {
+        let (mut ws, s0, a, b) = two_pane_workspace();
+        assert_eq!(ws.session(s0).unwrap().layout.focused(), b);
+        let summary = ws.zoom_pane(s0, a).expect("zoom");
+        assert_eq!(summary.rezoom, vec![s0]);
+        assert!(summary.refocus.is_empty() && summary.relayout.is_empty());
+        let s = ws.session(s0).unwrap();
+        assert_eq!(s.zoomed, Some(a));
+        assert_eq!(s.layout.focused(), a, "zoom_pane focuses the zoomed pane");
+        assert_eq!(s.layout.pane_count(), 2, "structure untouched");
+    }
+
+    #[test]
+    fn zoom_pane_retargets_in_one_op_and_same_target_is_noop() {
+        let (mut ws, s0, a, b) = two_pane_workspace();
+        ws.zoom_pane(s0, a).unwrap();
+        let before = ws.clone();
+        assert_eq!(ws.zoom_pane(s0, a), Err(OpError::NoOp));
+        assert!(ws.structurally_eq(&before));
+        let summary = ws.zoom_pane(s0, b).expect("retarget");
+        assert_eq!(summary.rezoom, vec![s0]);
+        assert_eq!(ws.session(s0).unwrap().zoomed, Some(b));
+        assert_eq!(ws.session(s0).unwrap().layout.focused(), b);
+    }
+
+    #[test]
+    fn zoom_pane_on_a_single_pane_session_is_allowed() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).unwrap().layout.focused();
+        assert_eq!(ws.zoom_pane(s0, a).unwrap().rezoom, vec![s0]);
+        assert_eq!(ws.session(s0).unwrap().zoomed, Some(a));
+    }
+
+    #[test]
+    fn zoom_pane_on_a_leaf_of_another_session_is_unknown_pane() {
+        let (mut ws, s0, a, _b) = two_pane_workspace();
+        let w = ws.windows()[0].id;
+        let s1 = ws
+            .new_session_in_window(w, 1, None)
+            .unwrap()
+            .created_sessions[0];
+        assert_eq!(ws.zoom_pane(s1, a), Err(OpError::UnknownPane(a)));
+        assert_eq!(ws.session(s1).unwrap().zoomed, None);
+        assert_eq!(ws.session(s0).unwrap().zoomed, None);
+        let fake = SessionId(uuid::Uuid::new_v4());
+        assert_eq!(ws.zoom_pane(fake, a), Err(OpError::UnknownSession(fake)));
+    }
+
+    #[test]
+    fn unzoom_clears_and_keeps_focus_and_noops_when_not_zoomed() {
+        let (mut ws, s0, a, _b) = two_pane_workspace();
+        assert_eq!(ws.unzoom(s0), Err(OpError::NoOp));
+        ws.zoom_pane(s0, a).unwrap();
+        let summary = ws.unzoom(s0).expect("unzoom");
+        assert_eq!(summary.rezoom, vec![s0]);
+        assert_eq!(ws.session(s0).unwrap().zoomed, None);
+        assert_eq!(
+            ws.session(s0).unwrap().layout.focused(),
+            a,
+            "focus unchanged"
+        );
+        let fake = SessionId(uuid::Uuid::new_v4());
+        assert_eq!(ws.unzoom(fake), Err(OpError::UnknownSession(fake)));
+    }
+
+    #[test]
+    fn toggle_zoom_never_noops_with_valid_ids() {
+        let (mut ws, s0, a, b) = two_pane_workspace();
+        assert_eq!(ws.toggle_zoom(s0, a).unwrap().rezoom, vec![s0]);
+        assert_eq!(ws.session(s0).unwrap().zoomed, Some(a));
+        assert_eq!(ws.toggle_zoom(s0, b).unwrap().rezoom, vec![s0], "retargets");
+        assert_eq!(ws.session(s0).unwrap().zoomed, Some(b));
+        assert_eq!(ws.toggle_zoom(s0, b).unwrap().rezoom, vec![s0], "un-zooms");
+        assert_eq!(ws.session(s0).unwrap().zoomed, None);
+        let fake = PaneId(uuid::Uuid::new_v4());
+        assert_eq!(ws.toggle_zoom(s0, fake), Err(OpError::UnknownPane(fake)));
+    }
+
+    #[test]
+    fn focus_pane_moves_focus_without_structure_change_and_noops_when_focused() {
+        let (mut ws, s0, a, b) = two_pane_workspace();
+        let summary = ws.focus_pane(s0, a).expect("focus");
+        assert_eq!(summary.refocus, vec![s0]);
+        assert!(summary.relayout.is_empty());
+        assert_eq!(ws.session(s0).unwrap().layout.focused(), a);
+        assert_eq!(ws.focus_pane(s0, a), Err(OpError::NoOp));
+        assert_eq!(ws.focus_pane(s0, b).unwrap().refocus, vec![s0]);
+        let fake = PaneId(uuid::Uuid::new_v4());
+        assert_eq!(ws.focus_pane(s0, fake), Err(OpError::UnknownPane(fake)));
+        let fake_sid = SessionId(uuid::Uuid::new_v4());
+        assert_eq!(
+            ws.focus_pane(fake_sid, a),
+            Err(OpError::UnknownSession(fake_sid))
+        );
+    }
+
+    #[test]
+    fn focus_pane_while_zoomed_refuses_hidden_panes_and_noops_on_the_zoomed_one() {
+        let (mut ws, s0, a, b) = two_pane_workspace();
+        ws.zoom_pane(s0, a).unwrap();
+        let before = ws.clone();
+        assert_eq!(ws.focus_pane(s0, b), Err(OpError::Zoomed(s0)));
+        assert!(ws.structurally_eq(&before));
+        assert_eq!(ws.focus_pane(s0, a), Err(OpError::NoOp));
+        let fake = PaneId(uuid::Uuid::new_v4());
+        assert_eq!(
+            ws.focus_pane(s0, fake),
+            Err(OpError::UnknownPane(fake)),
+            "Zoomed is reported only when every id is valid"
+        );
+    }
+
+    #[test]
+    fn activate_session_sets_active_and_reports_restrip() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let w = ws.windows()[0].id;
+        let s0 = ws.windows()[0].sessions[0];
+        let s1 = ws
+            .new_session_in_window(w, 1, None)
+            .unwrap()
+            .created_sessions[0];
+        assert_eq!(ws.window(w).unwrap().active, s1);
+        let summary = ws.activate_session(w, s0).expect("activate");
+        assert_eq!(summary.restrip, vec![w]);
+        assert_eq!(ws.window(w).unwrap().active, s0);
+        assert_eq!(ws.activate_session(w, s0), Err(OpError::NoOp));
+    }
+
+    #[test]
+    fn activate_session_refuses_unknown_window_and_non_member_session() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let w0 = ws.windows()[0].id;
+        let s0 = ws.windows()[0].sessions[0];
+        let created = ws.new_window().unwrap();
+        let (w1, s1) = (created.created_windows[0], created.created_sessions[0]);
+        let before = ws.clone();
+        assert_eq!(
+            ws.activate_session(w0, s1),
+            Err(OpError::UnknownSession(s1)),
+            "in another window"
+        );
+        let fake_w = WindowId(uuid::Uuid::new_v4());
+        assert_eq!(
+            ws.activate_session(fake_w, s0),
+            Err(OpError::UnknownWindow(fake_w))
+        );
+        assert!(ws.structurally_eq(&before));
+        assert_eq!(ws.window(w1).unwrap().active, s1);
+    }
+
+    #[test]
+    fn split_pane_refused_while_zoomed_without_mutation_or_allocator_advance() {
+        let (mut ws, s0, a, b) = two_pane_workspace();
+        ws.zoom_pane(s0, a).unwrap();
+        let before = ws.clone();
+        let ids_before = serde_json::to_string(&ws.ids).unwrap();
+        assert_eq!(
+            ws.split_pane(s0, a, SplitDirection::Vertical, None),
+            Err(OpError::Zoomed(s0)),
+            "splitting the zoomed pane is refused"
+        );
+        assert_eq!(
+            ws.split_pane(s0, b, SplitDirection::Vertical, None),
+            Err(OpError::Zoomed(s0)),
+            "splitting a hidden pane is refused"
+        );
+        assert!(ws.structurally_eq(&before));
+        assert_eq!(serde_json::to_string(&ws.ids).unwrap(), ids_before);
+        let fake = PaneId(uuid::Uuid::new_v4());
+        assert_eq!(
+            ws.split_pane(s0, fake, SplitDirection::Vertical, None),
+            Err(OpError::UnknownPane(fake)),
+            "Zoomed only when every id is valid"
+        );
+    }
+
+    #[test]
+    fn move_pane_within_refused_while_zoomed() {
+        let (mut ws, s0, a, b) = two_pane_workspace();
+        ws.zoom_pane(s0, a).unwrap();
+        let before = ws.clone();
+        assert_eq!(
+            ws.move_pane_within(s0, a, b, DragQuadrant::Right),
+            Err(OpError::Zoomed(s0))
+        );
+        assert_eq!(
+            ws.move_pane_within(s0, a, a, DragQuadrant::Right),
+            Err(OpError::SelfTarget),
+            "SelfTarget is an id check and precedes Zoomed"
+        );
+        assert!(ws.structurally_eq(&before));
+    }
+
+    #[test]
+    fn move_pane_within_conserves_leaf_attributes() {
+        let (mut ws, s0, a, b) = two_pane_workspace();
+        ws.set_pane_profile(s0, a, Some("dev".to_string())).unwrap();
+        ws.set_pane_context(s0, a, Some(ctx_tag(25.0))).unwrap();
+        ws.move_pane_within(s0, a, b, DragQuadrant::Bottom).unwrap();
+        let leaf = ws.session(s0).unwrap().layout.find_leaf(a).unwrap();
+        assert_eq!(leaf.profile.as_deref(), Some("dev"));
+        assert_eq!(leaf.context, Some(ctx_tag(25.0)));
+    }
+
+    #[test]
+    fn ops_on_other_sessions_are_never_zoom_gated() {
+        let (mut ws, s0, a, _b) = two_pane_workspace();
+        let w = ws.windows()[0].id;
+        let s1 = ws
+            .new_session_in_window(w, 1, None)
+            .unwrap()
+            .created_sessions[0];
+        let p1 = ws.session(s1).unwrap().layout.focused();
+        ws.zoom_pane(s0, a).unwrap();
+        assert!(ws
+            .split_pane(s1, p1, SplitDirection::Horizontal, None)
+            .is_ok());
+        assert!(
+            ws.set_custom_title(s0, Some("t".to_string())).is_ok(),
+            "attributes never gated"
+        );
+        assert!(ws.set_pane_profile(s0, a, Some("dev".to_string())).is_ok());
+        assert!(ws.set_session_context(s0, Some(ctx_tag(25.0))).is_ok());
+        assert!(ws.activate_session(w, s0).is_ok());
+        assert_eq!(
+            ws.session(s0).unwrap().zoomed,
+            Some(a),
+            "zoom survives all of it"
+        );
+    }
+
+    /// `[a, [b, c]]` focused `c`.
+    fn three_pane_workspace() -> (Workspace, SessionId, PaneId, PaneId, PaneId) {
+        let (mut ws, s0, a, b) = two_pane_workspace();
+        let c = ws
+            .split_pane(s0, b, SplitDirection::Vertical, None)
+            .unwrap()
+            .new_pane
+            .unwrap()
+            .1;
+        (ws, s0, a, b, c)
+    }
+
+    #[test]
+    fn close_zoomed_pane_with_siblings_unzooms_and_reports_rezoom() {
+        let (mut ws, s0, a, _b, _c) = three_pane_workspace();
+        ws.zoom_pane(s0, a).unwrap();
+        let summary = ws.close_pane(s0, a).expect("close z");
+        assert_eq!(summary.relayout, vec![s0]);
+        assert_eq!(summary.rezoom, vec![s0]);
+        assert_eq!(ws.session(s0).unwrap().zoomed, None);
+        assert_eq!(ws.session(s0).unwrap().layout.pane_count(), 2);
+    }
+
+    #[test]
+    fn close_hidden_pane_keeps_zoom_when_two_or_more_leaves_remain() {
+        let (mut ws, s0, a, b, c) = three_pane_workspace();
+        ws.zoom_pane(s0, a).unwrap();
+        let summary = ws.close_pane(s0, b).expect("close hidden");
+        assert_eq!(summary.relayout, vec![s0]);
+        assert!(summary.rezoom.is_empty(), "zoom unchanged");
+        let s = ws.session(s0).unwrap();
+        assert_eq!(s.zoomed, Some(a));
+        assert_eq!(s.layout.focused(), a, "focus stays on z");
+        assert_eq!(s.layout.leaves(), vec![a, c]);
+    }
+
+    #[test]
+    fn close_last_hidden_pane_auto_unzooms() {
+        let (mut ws, s0, a, b) = two_pane_workspace();
+        ws.zoom_pane(s0, a).unwrap();
+        let summary = ws.close_pane(s0, b).expect("close the only hidden pane");
+        assert_eq!(summary.relayout, vec![s0]);
+        assert_eq!(summary.rezoom, vec![s0], "auto-unzoom is reported");
+        assert_eq!(ws.session(s0).unwrap().zoomed, None);
+        assert_eq!(ws.session(s0).unwrap().layout.leaves(), vec![a]);
+    }
+
+    #[test]
+    fn close_zoomed_last_leaf_removes_the_session_without_rezoom() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let w = ws.windows()[0].id;
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).unwrap().layout.focused();
+        ws.zoom_pane(s0, a).unwrap();
+        let summary = ws.close_pane(s0, a).expect("close last leaf");
+        assert_eq!(summary.removed_sessions, vec![s0]);
+        assert_eq!(summary.removed_windows, vec![w]);
+        assert!(summary.rezoom.is_empty(), "the session no longer exists");
+        assert!(ws.session(s0).is_none());
+    }
+
     #[test]
     fn new_builds_one_window_one_session_one_pane_active() {
         let ws = Workspace::new(IdSource::counter());
@@ -1305,6 +1933,132 @@ mod tests {
         assert_eq!(ws.session_ids().len(), 2);
     }
 
+    /// Two sessions in one window: `s0 = [a, b]`, `s1 = [c]`.
+    fn two_session_workspace() -> (
+        Workspace,
+        WindowId,
+        SessionId,
+        SessionId,
+        PaneId,
+        PaneId,
+        PaneId,
+    ) {
+        let (mut ws, s0, a, b) = two_pane_workspace();
+        let w = ws.windows()[0].id;
+        let s1 = ws
+            .new_session_in_window(w, 1, None)
+            .unwrap()
+            .created_sessions[0];
+        let c = ws.session(s1).unwrap().layout.focused();
+        (ws, w, s0, s1, a, b, c)
+    }
+
+    #[test]
+    fn graft_pushes_source_context_down_into_unset_leaves_only() {
+        let (mut ws, _w, s0, s1, a, b, c) = two_session_workspace();
+        ws.set_session_context(s0, Some(ctx_tag(25.0))).unwrap();
+        ws.set_pane_context(s0, b, Some(ctx_tag(145.0))).unwrap();
+        ws.set_session_context(s1, Some(ctx_tag(205.0))).unwrap();
+        let summary = ws
+            .graft_session_into_pane(s0, s1, c, DragQuadrant::Right)
+            .expect("graft");
+        assert_eq!(summary.removed_sessions, vec![s0]);
+        assert_eq!(summary.relayout, vec![s1]);
+        let t = ws.session(s1).unwrap();
+        assert_eq!(
+            t.layout.find_leaf(a).unwrap().context,
+            Some(ctx_tag(25.0)),
+            "pushed down"
+        );
+        assert_eq!(
+            t.layout.find_leaf(b).unwrap().context,
+            Some(ctx_tag(145.0)),
+            "own kept"
+        );
+        assert_eq!(
+            t.layout.find_leaf(c).unwrap().context,
+            None,
+            "target leaf untouched"
+        );
+        assert_eq!(
+            t.context,
+            Some(ctx_tag(205.0)),
+            "target session context untouched"
+        );
+        let spec_a = ContextColorSpec::Harmonized {
+            hue: 25.0,
+            chroma: 48.0,
+        };
+        assert_eq!(
+            t.resolve_context(a),
+            Some(crate::context::ResolvedContext::Pane(&spec_a)),
+            "arrives at pane scope in the target"
+        );
+    }
+
+    #[test]
+    fn graft_from_a_contextless_source_pushes_nothing() {
+        let (mut ws, _w, s0, s1, a, _b, c) = two_session_workspace();
+        ws.set_session_context(s1, Some(ctx_tag(205.0))).unwrap();
+        ws.graft_session_into_pane(s0, s1, c, DragQuadrant::Left)
+            .unwrap();
+        let t = ws.session(s1).unwrap();
+        assert_eq!(t.layout.find_leaf(a).unwrap().context, None);
+        let spec = ContextColorSpec::Harmonized {
+            hue: 205.0,
+            chroma: 48.0,
+        };
+        assert_eq!(
+            t.resolve_context(a),
+            Some(crate::context::ResolvedContext::Session(&spec)),
+            "an Unset leaf may gain the target's session colour"
+        );
+    }
+
+    #[test]
+    fn graft_onto_a_zoomed_target_is_refused_before_any_mutation() {
+        let (mut ws, _w, s0, s1, _a, _b, c) = two_session_workspace();
+        ws.zoom_pane(s1, c).unwrap();
+        let before = ws.clone();
+        assert_eq!(
+            ws.graft_session_into_pane(s0, s1, c, DragQuadrant::Right),
+            Err(OpError::Zoomed(s1))
+        );
+        assert!(ws.structurally_eq(&before));
+        assert!(ws.session(s0).is_some(), "no stray removal");
+    }
+
+    #[test]
+    fn graft_from_a_zoomed_source_is_allowed_and_discards_its_zoom() {
+        let (mut ws, _w, s0, s1, a, b, c) = two_session_workspace();
+        ws.zoom_pane(s0, a).unwrap();
+        let summary = ws
+            .graft_session_into_pane(s0, s1, c, DragQuadrant::Right)
+            .expect("zoomed source dissolves");
+        assert!(summary.rezoom.is_empty());
+        let t = ws.session(s1).unwrap();
+        assert_eq!(t.zoomed, None);
+        assert_eq!(sorted(t.layout.leaves()), sorted(vec![a, b, c]));
+    }
+
+    #[test]
+    fn graft_conserves_profiles_of_every_moved_leaf() {
+        let (mut ws, _w, s0, s1, a, b, c) = two_session_workspace();
+        ws.set_pane_profile(s0, a, Some("dev".to_string())).unwrap();
+        ws.set_pane_profile(s0, b, Some("ops".to_string())).unwrap();
+        ws.graft_session_into_pane(s0, s1, c, DragQuadrant::Top)
+            .unwrap();
+        let t = ws.session(s1).unwrap();
+        assert_eq!(
+            t.layout.find_leaf(a).unwrap().profile.as_deref(),
+            Some("dev")
+        );
+        assert_eq!(
+            t.layout.find_leaf(b).unwrap().profile.as_deref(),
+            Some("ops")
+        );
+    }
+
     #[test]
     fn tear_off_pane_creates_new_session_keeping_the_pane_id() {
         let mut ws = Workspace::new(IdSource::counter());
@@ -1333,6 +2087,92 @@ mod tests {
     }
 
     #[test]
+    fn tear_off_pane_conserves_the_leaf_attributes_and_starts_a_contextless_session() {
+        let (mut ws, s0, a, b) = two_pane_workspace();
+        let w = ws.windows()[0].id;
+        ws.set_session_context(s0, Some(ctx_tag(25.0))).unwrap();
+        ws.set_pane_profile(s0, b, Some("dev".to_string())).unwrap();
+        ws.set_pane_context(s0, b, Some(ctx_tag(145.0))).unwrap();
+        let ns = ws
+            .tear_off_pane_to_new_session(s0, b, w, 1)
+            .expect("tear off")
+            .created_sessions[0];
+        let n = ws.session(ns).unwrap();
+        assert_eq!(n.context, None, "new session has no context");
+        assert_eq!(n.zoomed, None);
+        let leaf = n.layout.find_leaf(b).unwrap();
+        assert_eq!(leaf.profile.as_deref(), Some("dev"));
+        assert_eq!(leaf.context, Some(ctx_tag(145.0)), "own context travels");
+        assert_eq!(ws.session(s0).unwrap().layout.leaves(), vec![a]);
+        assert_eq!(
+            ws.session(s0).unwrap().context,
+            Some(ctx_tag(25.0)),
+            "grouping stays"
+        );
+    }
+
+    #[test]
+    fn tear_off_pane_without_own_context_leaves_the_session_context_behind() {
+        let (mut ws, s0, _a, b) = two_pane_workspace();
+        let w = ws.windows()[0].id;
+        ws.set_session_context(s0, Some(ctx_tag(25.0))).unwrap();
+        let ns = ws
+            .tear_off_pane_to_new_session(s0, b, w, 1)
+            .unwrap()
+            .created_sessions[0];
+        let n = ws.session(ns).unwrap();
+        assert_eq!(n.layout.find_leaf(b).unwrap().context, None);
+        assert_eq!(
+            n.resolve_context(b),
+            Some(crate::context::ResolvedContext::Unset)
+        );
+    }
+
+    #[test]
+    fn tear_off_zoomed_pane_unzooms_source_and_reports_rezoom() {
+        let (mut ws, s0, a, b) = two_pane_workspace();
+        let w = ws.windows()[0].id;
+        ws.zoom_pane(s0, b).unwrap();
+        let summary = ws
+            .tear_off_pane_to_new_session(s0, b, w, 1)
+            .expect("tear off z");
+        assert_eq!(summary.relayout, vec![s0]);
+        assert_eq!(summary.rezoom, vec![s0]);
+        assert_eq!(summary.restrip, vec![w]);
+        assert_eq!(ws.session(s0).unwrap().zoomed, None);
+        assert_eq!(ws.session(s0).unwrap().layout.focused(), a);
+        let ns = summary.created_sessions[0];
+        assert_eq!(
+            ws.session(ns).unwrap().zoomed,
+            None,
+            "new session un-zoomed"
+        );
+    }
+
+    #[test]
+    fn tear_off_hidden_pane_is_refused_while_zoomed() {
+        let (mut ws, s0, a, b) = two_pane_workspace();
+        let w = ws.windows()[0].id;
+        ws.zoom_pane(s0, a).unwrap();
+        let before = ws.clone();
+        assert_eq!(
+            ws.tear_off_pane_to_new_session(s0, b, w, 1),
+            Err(OpError::Zoomed(s0))
+        );
+        assert!(ws.structurally_eq(&before));
+        assert_eq!(
+            serde_json::to_string(&ws.ids).unwrap(),
+            serde_json::to_string(&before.ids).unwrap()
+        );
+        let fake_w = WindowId(uuid::Uuid::new_v4());
+        assert_eq!(
+            ws.tear_off_pane_to_new_session(s0, b, fake_w, 1),
+            Err(OpError::UnknownWindow(fake_w)),
+            "id checks precede Zoomed"
+        );
+    }
+
+    #[test]
     fn tear_off_only_pane_refused() {
         let mut ws = Workspace::new(IdSource::counter());
         let w = ws.windows()[0].id;
@@ -1343,6 +2183,167 @@ mod tests {
             .expect_err("lone pane");
         assert_eq!(err, OpError::NoOp);
         assert_eq!(ws.session_ids().len(), 1);
+    }
+
+    #[test]
+    fn tear_off_pane_to_new_window_creates_window_and_session_with_the_leaf() {
+        let (mut ws, s0, a, b) = two_pane_workspace();
+        let w0 = ws.windows()[0].id;
+        ws.set_pane_profile(s0, b, Some("dev".to_string())).unwrap();
+        ws.set_pane_context(s0, b, Some(ctx_tag(145.0))).unwrap();
+        let before = sorted(ws.pane_ids());
+        let summary = ws.tear_off_pane_to_new_window(s0, b).expect("tear off");
+        assert_eq!(summary.created_windows.len(), 1);
+        assert_eq!(summary.created_sessions.len(), 1);
+        assert_eq!(summary.relayout, vec![s0]);
+        assert!(
+            summary.restrip.is_empty(),
+            "the created window is copied whole"
+        );
+        assert!(summary.rezoom.is_empty());
+        let (nw, ns) = (summary.created_windows[0], summary.created_sessions[0]);
+        assert_eq!(ws.window(nw).unwrap().sessions, vec![ns]);
+        assert_eq!(ws.window(nw).unwrap().active, ns);
+        assert_eq!(ws.window(w0).unwrap().sessions, vec![s0]);
+        let n = ws.session(ns).unwrap();
+        assert_eq!(n.context, None);
+        assert_eq!(n.zoomed, None);
+        assert_eq!(n.layout.leaves(), vec![b]);
+        assert_eq!(
+            n.layout.find_leaf(b).unwrap().profile.as_deref(),
+            Some("dev")
+        );
+        assert_eq!(n.layout.find_leaf(b).unwrap().context, Some(ctx_tag(145.0)));
+        assert_eq!(ws.session(s0).unwrap().layout.leaves(), vec![a]);
+        assert_eq!(sorted(ws.pane_ids()), before, "pane ids conserved");
+    }
+
+    #[test]
+    fn tear_off_pane_to_new_window_sole_leaf_is_noop() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).unwrap().layout.focused();
+        let before = ws.clone();
+        assert_eq!(ws.tear_off_pane_to_new_window(s0, a), Err(OpError::NoOp));
+        assert!(ws.structurally_eq(&before));
+        assert_eq!(ws.windows().len(), 1);
+    }
+
+    #[test]
+    fn tear_off_pane_to_new_window_zoom_rules() {
+        let (mut ws, s0, a, b) = two_pane_workspace();
+        ws.zoom_pane(s0, a).unwrap();
+        let before = ws.clone();
+        assert_eq!(
+            ws.tear_off_pane_to_new_window(s0, b),
+            Err(OpError::Zoomed(s0))
+        );
+        assert!(ws.structurally_eq(&before));
+        let summary = ws.tear_off_pane_to_new_window(s0, a).expect("z may leave");
+        assert_eq!(summary.rezoom, vec![s0]);
+        assert_eq!(ws.session(s0).unwrap().zoomed, None);
+        let ns = summary.created_sessions[0];
+        assert_eq!(ws.session(ns).unwrap().zoomed, None);
+        let fake = PaneId(uuid::Uuid::new_v4());
+        assert_eq!(
+            ws.tear_off_pane_to_new_window(s0, fake),
+            Err(OpError::UnknownPane(fake))
+        );
+        let fake_sid = SessionId(uuid::Uuid::new_v4());
+        assert_eq!(
+            ws.tear_off_pane_to_new_window(fake_sid, a),
+            Err(OpError::UnknownSession(fake_sid))
+        );
+    }
+
+    #[test]
+    fn move_pane_to_session_moves_the_leaf_and_focuses_it_in_the_target() {
+        let (mut ws, _w, s0, s1, a, b, c) = two_session_workspace();
+        ws.set_pane_profile(s0, b, Some("dev".to_string())).unwrap();
+        ws.set_session_context(s0, Some(ctx_tag(25.0))).unwrap();
+        ws.set_pane_context(s0, b, Some(ctx_tag(145.0))).unwrap();
+        let before = sorted(ws.pane_ids());
+        let summary = ws
+            .move_pane_to_session(s0, b, s1, c, DragQuadrant::Right)
+            .expect("move");
+        assert_eq!(sorted(summary.relayout.clone()), sorted(vec![s0, s1]));
+        assert!(summary.removed_sessions.is_empty() && summary.rezoom.is_empty());
+        assert_eq!(ws.session(s0).unwrap().layout.leaves(), vec![a]);
+        let t = ws.session(s1).unwrap();
+        assert_eq!(t.layout.leaves(), vec![c, b]);
+        assert_eq!(t.layout.focused(), b);
+        let leaf = t.layout.find_leaf(b).unwrap();
+        assert_eq!(leaf.profile.as_deref(), Some("dev"));
+        assert_eq!(leaf.context, Some(ctx_tag(145.0)), "own context conserved");
+        assert_eq!(
+            ws.session(s0).unwrap().context,
+            Some(ctx_tag(25.0)),
+            "grouping stays"
+        );
+        assert_eq!(sorted(ws.pane_ids()), before);
+    }
+
+    #[test]
+    fn move_pane_to_session_precondition_order_and_non_mutation() {
+        let (mut ws, _w, s0, s1, a, b, c) = two_session_workspace();
+        let before = ws.clone();
+        let fake_s = SessionId(uuid::Uuid::new_v4());
+        let fake_p = PaneId(uuid::Uuid::new_v4());
+        assert_eq!(
+            ws.move_pane_to_session(fake_s, a, s1, c, DragQuadrant::Right),
+            Err(OpError::UnknownSession(fake_s))
+        );
+        assert_eq!(
+            ws.move_pane_to_session(s0, a, fake_s, c, DragQuadrant::Right),
+            Err(OpError::UnknownSession(fake_s))
+        );
+        assert_eq!(
+            ws.move_pane_to_session(s0, a, s0, b, DragQuadrant::Right),
+            Err(OpError::SelfTarget)
+        );
+        assert_eq!(
+            ws.move_pane_to_session(s0, fake_p, s1, c, DragQuadrant::Right),
+            Err(OpError::UnknownPane(fake_p))
+        );
+        assert_eq!(
+            ws.move_pane_to_session(s0, a, s1, fake_p, DragQuadrant::Right),
+            Err(OpError::UnknownPane(fake_p))
+        );
+        assert_eq!(
+            ws.move_pane_to_session(s0, a, s1, a, DragQuadrant::Right),
+            Err(OpError::UnknownPane(a)),
+            "target pane must be a leaf of the target session"
+        );
+        assert!(ws.structurally_eq(&before));
+    }
+
+    #[test]
+    fn move_pane_to_session_zoom_rules() {
+        let (mut ws, _w, s0, s1, a, b, c) = two_session_workspace();
+        ws.zoom_pane(s1, c).unwrap();
+        let before = ws.clone();
+        assert_eq!(
+            ws.move_pane_to_session(s0, a, s1, c, DragQuadrant::Right),
+            Err(OpError::Zoomed(s1)),
+            "zoomed target"
+        );
+        assert!(ws.structurally_eq(&before));
+        ws.unzoom(s1).unwrap();
+        ws.zoom_pane(s0, a).unwrap();
+        let before = ws.clone();
+        assert_eq!(
+            ws.move_pane_to_session(s0, b, s1, c, DragQuadrant::Right),
+            Err(OpError::Zoomed(s0)),
+            "hidden pane may not leave"
+        );
+        assert!(ws.structurally_eq(&before));
+        let summary = ws
+            .move_pane_to_session(s0, a, s1, c, DragQuadrant::Right)
+            .expect("the zoomed pane may leave");
+        assert_eq!(summary.rezoom, vec![s0]);
+        assert_eq!(ws.session(s0).unwrap().zoomed, None);
+        assert_eq!(ws.session(s0).unwrap().layout.leaves(), vec![b]);
+        assert_eq!(ws.session(s1).unwrap().zoomed, None);
     }
 
     #[test]
