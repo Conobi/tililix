@@ -24,9 +24,7 @@ pub use config::{
     AppearanceConfig, ColorConfig, Config, ConfigChange, ConfigWarning, CursorStyle, FontConfig,
     HexColor, ShellConfig, TerminalConfig, DEFAULT_MAX_SCROLLBACK,
 };
-pub use context::{
-    ContextColorSpec, ContextSeed, SchemeColorProfile, SessionContext, CONTEXT_SEEDS,
-};
+pub use context::{ContextColorSpec, ContextSeed, ContextTag, SchemeColorProfile, CONTEXT_SEEDS};
 pub use ids::{IdSource, SessionId, WindowId};
 pub use key_repeat::{KeyRepeatState, RepeatAction};
 pub use keybinds::{
@@ -37,7 +35,7 @@ pub use profile::{
     resolve_color_scheme, resolve_profile, AutoSwitchRules, CompiledAutoSwitchRules, Profile,
 };
 pub use session::{Session, SessionMetadata};
-pub use session_model::{PaneNode, PanedModel, TerminalLeaf, TopEdgePane};
+pub use session_model::{PaneNode, PanedModel, RemoveLeafError, Shape, TerminalLeaf, TopEdgePane};
 pub use types::{
     hit_test_panes, Direction, DragQuadrant, HeaderMode, PaneDropOutcome, PaneId, PaneRect,
     SplitDirection,

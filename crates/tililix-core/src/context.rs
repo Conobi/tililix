@@ -85,7 +85,7 @@ pub const CONTEXT_SEEDS: &[ContextSeed] = &[
 ];
 
 /// How a context color is defined.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ContextColorSpec {
     /// Seed hue and chroma — harmonized with the active scheme at render
     /// time. Hue shifts toward the nearest ANSI palette hue (max 15°),
@@ -96,10 +96,47 @@ pub enum ContextColorSpec {
     Fixed(HexColor),
 }
 
-/// A session-level context indicator for wayfinding.
+impl PartialEq for ContextColorSpec {
+    /// Bit-exact equality: `Harmonized` compares `hue`/`chroma` by `to_bits`
+    /// (so `NaN == NaN` and `0.0 != -0.0`), `Fixed` compares the three colour
+    /// bytes; different variants are never equal. Needed so `NoOp` detection
+    /// and refusal equality stay reflexive even for a non-finite spec.
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                ContextColorSpec::Harmonized {
+                    hue: h1,
+                    chroma: c1,
+                },
+                ContextColorSpec::Harmonized {
+                    hue: h2,
+                    chroma: c2,
+                },
+            ) => h1.to_bits() == h2.to_bits() && c1.to_bits() == c2.to_bits(),
+            (ContextColorSpec::Fixed(a), ContextColorSpec::Fixed(b)) => {
+                a.r == b.r && a.g == b.g && a.b == b.b
+            }
+            _ => false,
+        }
+    }
+}
+
+impl ContextColorSpec {
+    /// `false` for `Harmonized` with a non-finite `hue` or `chroma`; always
+    /// `true` for `Fixed`. Every op that stores a tag refuses a non-finite one.
+    pub fn is_finite(&self) -> bool {
+        match self {
+            ContextColorSpec::Harmonized { hue, chroma } => hue.is_finite() && chroma.is_finite(),
+            ContextColorSpec::Fixed(_) => true,
+        }
+    }
+}
+
+/// A wayfinding tag: a colour that says what a pane or session is *for*.
+/// Attachable at pane level (independent) or session level (grouping).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SessionContext {
-    /// The context color — either a harmonized seed or a fixed color.
+pub struct ContextTag {
+    /// The colour — a harmonized seed or a fixed override.
     pub color: ContextColorSpec,
 }
 
@@ -309,16 +346,91 @@ mod tests {
     }
 
     #[test]
-    fn session_context_round_trips() {
-        let ctx = SessionContext {
+    fn context_tag_round_trips() {
+        let ctx = ContextTag {
             color: ContextColorSpec::Harmonized {
                 hue: 25.0,
                 chroma: 48.0,
             },
         };
         let json = serde_json::to_string(&ctx).unwrap();
-        let back: SessionContext = serde_json::from_str(&json).unwrap();
+        let back: ContextTag = serde_json::from_str(&json).unwrap();
         assert_eq!(ctx, back);
+    }
+
+    #[test]
+    fn context_color_spec_eq_is_bit_exact_for_nan() {
+        let nan = ContextColorSpec::Harmonized {
+            hue: f32::NAN,
+            chroma: 48.0,
+        };
+        assert!(
+            nan == nan.clone(),
+            "NaN must compare equal to itself (reflexive)"
+        );
+        let other_nan = ContextColorSpec::Harmonized {
+            hue: f32::from_bits(f32::NAN.to_bits() | 1),
+            chroma: 48.0,
+        };
+        assert!(
+            nan != other_nan,
+            "different NaN payloads are different bits"
+        );
+    }
+
+    #[test]
+    fn context_color_spec_eq_separates_negative_zero() {
+        let pos = ContextColorSpec::Harmonized {
+            hue: 0.0,
+            chroma: 48.0,
+        };
+        let neg = ContextColorSpec::Harmonized {
+            hue: -0.0,
+            chroma: 48.0,
+        };
+        assert!(pos != neg, "0.0 and -0.0 are different bit patterns");
+        assert!(pos == pos.clone());
+    }
+
+    #[test]
+    fn context_color_spec_eq_compares_fixed_bytes_and_never_cross_variant() {
+        let red = ContextColorSpec::Fixed(HexColor { r: 255, g: 0, b: 0 });
+        assert!(red == red.clone());
+        assert!(red != ContextColorSpec::Fixed(HexColor { r: 254, g: 0, b: 0 }));
+        assert!(
+            red != ContextColorSpec::Harmonized {
+                hue: 25.0,
+                chroma: 48.0
+            }
+        );
+    }
+
+    #[test]
+    fn is_finite_rejects_non_finite_harmonized_and_accepts_fixed() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(
+                !ContextColorSpec::Harmonized {
+                    hue: bad,
+                    chroma: 48.0
+                }
+                .is_finite(),
+                "hue {bad} must be rejected"
+            );
+            assert!(
+                !ContextColorSpec::Harmonized {
+                    hue: 25.0,
+                    chroma: bad
+                }
+                .is_finite(),
+                "chroma {bad} must be rejected"
+            );
+        }
+        assert!(ContextColorSpec::Harmonized {
+            hue: 25.0,
+            chroma: 48.0
+        }
+        .is_finite());
+        assert!(ContextColorSpec::Fixed(HexColor { r: 1, g: 2, b: 3 }).is_finite());
     }
 
     #[test]

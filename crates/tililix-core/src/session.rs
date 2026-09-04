@@ -1,6 +1,6 @@
 //! A session: one pane-tree layout plus its typed, extensible metadata.
 
-use crate::context::SessionContext;
+use crate::context::ContextTag;
 use crate::ids::SessionId;
 use crate::session_model::PanedModel;
 use serde::{Deserialize, Serialize};
@@ -42,7 +42,7 @@ pub struct Session {
     pub meta: SessionMetadata,
     /// Optional context for wayfinding. None = no badge, no border.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context: Option<SessionContext>,
+    pub context: Option<ContextTag>,
 }
 
 impl Session {
@@ -62,6 +62,7 @@ mod tests {
     use super::*;
     use crate::ids::SessionId;
     use crate::session_model::PanedModel;
+    use crate::types::PaneId;
 
     #[test]
     fn metadata_defaults_to_no_custom_title() {
@@ -96,7 +97,7 @@ mod tests {
     #[test]
     fn session_new_starts_with_default_metadata() {
         let sid = SessionId(uuid::Uuid::from_u128(1));
-        let s = Session::new(sid, PanedModel::with_root(uuid::Uuid::from_u128(2)));
+        let s = Session::new(sid, PanedModel::with_root(PaneId(uuid::Uuid::from_u128(2))));
         assert_eq!(s.id, sid);
         assert_eq!(s.meta.custom_title, None);
         assert_eq!(s.layout.pane_count(), 1);
@@ -104,7 +105,7 @@ mod tests {
 
     #[test]
     fn session_defaults_to_no_context() {
-        let layout = PanedModel::with_root(uuid::Uuid::from_u128(10));
+        let layout = PanedModel::with_root(PaneId(uuid::Uuid::from_u128(10)));
         let session = Session::new(SessionId(uuid::Uuid::from_u128(11)), layout);
         assert!(session.context.is_none());
     }
@@ -113,9 +114,9 @@ mod tests {
     fn session_context_serializes() {
         use crate::context::ContextColorSpec;
 
-        let layout = PanedModel::with_root(uuid::Uuid::from_u128(20));
+        let layout = PanedModel::with_root(PaneId(uuid::Uuid::from_u128(20)));
         let mut session = Session::new(SessionId(uuid::Uuid::from_u128(21)), layout);
-        session.context = Some(SessionContext {
+        session.context = Some(ContextTag {
             color: ContextColorSpec::Harmonized {
                 hue: 25.0,
                 chroma: 48.0,

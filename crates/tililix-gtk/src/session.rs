@@ -1922,7 +1922,7 @@ impl SessionWidget {
                 let context = if is_toggle_off {
                     None
                 } else {
-                    Some(tililix_core::context::SessionContext { color: new_spec })
+                    Some(tililix_core::context::ContextTag { color: new_spec })
                 };
                 let summary = app
                     .workspace()
@@ -1941,7 +1941,7 @@ impl SessionWidget {
                     return;
                 };
                 let context =
-                    Some(tililix_core::context::SessionContext {
+                    Some(tililix_core::context::ContextTag {
                         color: tililix_core::context::ContextColorSpec::Fixed(
                             tililix_core::HexColor { r, g, b },
                         ),
@@ -2912,7 +2912,7 @@ mod tests {
     /// the same source pane the drag source set.
     #[test]
     fn dragging_pane_accessor_matches_thread_local() {
-        let id = uuid::Uuid::new_v4();
+        let id = tililix_core::PaneId(uuid::Uuid::new_v4());
 
         DRAGGING_PANE_GLOBAL.set(None);
         assert_eq!(dragging_pane_global(), None);
@@ -2928,8 +2928,8 @@ mod tests {
     /// Two consecutive drags must not leak state between them.
     #[test]
     fn dragging_pane_global_no_stale_leak() {
-        let a = uuid::Uuid::new_v4();
-        let b = uuid::Uuid::new_v4();
+        let a = tililix_core::PaneId(uuid::Uuid::new_v4());
+        let b = tililix_core::PaneId(uuid::Uuid::new_v4());
 
         // First drag cycle.
         DRAGGING_PANE_GLOBAL.set(Some(a));
@@ -3076,11 +3076,11 @@ mod tests {
     /// pass, since a `TerminalWidget` cannot be built without a display.
     #[test]
     fn exited_panes_are_filtered_out_of_an_export() {
-        let live = uuid::Uuid::new_v4();
-        let dead = uuid::Uuid::new_v4();
+        let live = tililix_core::PaneId(uuid::Uuid::new_v4());
+        let dead = tililix_core::PaneId(uuid::Uuid::new_v4());
         let panes = vec![(live, false), (dead, true)];
 
-        let kept: Vec<uuid::Uuid> = panes
+        let kept: Vec<tililix_core::PaneId> = panes
             .iter()
             .filter(|(_, exited)| !exited)
             .map(|(id, _)| *id)

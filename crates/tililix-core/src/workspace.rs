@@ -131,7 +131,7 @@ impl Workspace {
     pub fn rename_profile(&mut self, old: &str, new: &str) -> usize {
         let mut count = 0;
         for session in self.sessions.values_mut() {
-            count += session.layout.rename_profile(old, new);
+            count += session.layout.rename_profile(old, new).len();
         }
         count
     }
@@ -573,7 +573,7 @@ impl Workspace {
     pub fn set_session_context(
         &mut self,
         session_id: SessionId,
-        context: Option<crate::context::SessionContext>,
+        context: Option<crate::context::ContextTag>,
     ) -> Result<ChangeSummary, OpError> {
         let session = self
             .sessions
@@ -747,7 +747,12 @@ mod tests {
         let mut ws = Workspace::new(IdSource::counter());
         let fake = SessionId(uuid::Uuid::new_v4());
         let err = ws
-            .split_pane(fake, uuid::Uuid::new_v4(), SplitDirection::Horizontal, None)
+            .split_pane(
+                fake,
+                PaneId(uuid::Uuid::new_v4()),
+                SplitDirection::Horizontal,
+                None,
+            )
             .expect_err("unknown session");
         assert_eq!(err, OpError::UnknownSession(fake));
     }
@@ -756,7 +761,7 @@ mod tests {
     fn split_pane_unknown_pane_refused() {
         let mut ws = Workspace::new(IdSource::counter());
         let s0 = ws.windows()[0].sessions[0];
-        let fake = uuid::Uuid::new_v4();
+        let fake = PaneId(uuid::Uuid::new_v4());
         let err = ws
             .split_pane(s0, fake, SplitDirection::Horizontal, None)
             .expect_err("unknown pane");
@@ -771,8 +776,13 @@ mod tests {
         let mut ws = Workspace::new(IdSource::counter());
         let s0 = ws.windows()[0].sessions[0];
         let before = serde_json::to_string(&ws).expect("serialize before");
-        ws.split_pane(s0, uuid::Uuid::new_v4(), SplitDirection::Horizontal, None)
-            .expect_err("unknown pane");
+        ws.split_pane(
+            s0,
+            PaneId(uuid::Uuid::new_v4()),
+            SplitDirection::Horizontal,
+            None,
+        )
+        .expect_err("unknown pane");
         let after = serde_json::to_string(&ws).expect("serialize after");
         assert_eq!(
             before, after,
@@ -831,14 +841,14 @@ mod tests {
         let _b = ws
             .split_pane(s0, a, SplitDirection::Horizontal, None)
             .unwrap();
-        let fake = uuid::Uuid::new_v4();
+        let fake = PaneId(uuid::Uuid::new_v4());
         let err = ws
             .move_pane_within(s0, a, fake, DragQuadrant::Right)
             .expect_err("unknown target");
         assert_eq!(err, OpError::UnknownPane(fake));
     }
 
-    fn sorted(mut v: Vec<uuid::Uuid>) -> Vec<uuid::Uuid> {
+    fn sorted<T: Ord>(mut v: Vec<T>) -> Vec<T> {
         v.sort();
         v
     }
@@ -987,7 +997,7 @@ mod tests {
             .new_session_in_window(w, 1, None)
             .unwrap()
             .created_sessions[0];
-        let fake = uuid::Uuid::new_v4();
+        let fake = PaneId(uuid::Uuid::new_v4());
         let err = ws
             .graft_session_into_pane(s1, s0, fake, DragQuadrant::Right)
             .expect_err("missing pane");
@@ -1211,7 +1221,7 @@ mod tests {
     fn close_pane_unknown_refused() {
         let mut ws = Workspace::new(IdSource::counter());
         let s0 = ws.windows()[0].sessions[0];
-        let fake = uuid::Uuid::new_v4();
+        let fake = PaneId(uuid::Uuid::new_v4());
         let err = ws.close_pane(s0, fake).expect_err("unknown pane");
         assert_eq!(err, OpError::UnknownPane(fake));
     }
@@ -1296,14 +1306,14 @@ mod tests {
         assert!(ws.structurally_eq(&back), "serde must preserve structure");
     }
 
-    use crate::context::{ContextColorSpec, SessionContext};
+    use crate::context::{ContextColorSpec, ContextTag};
 
     #[test]
     fn set_session_context_assigns_and_clears() {
         let mut ws = Workspace::new(IdSource::counter());
         let sid = ws.windows()[0].active;
 
-        let ctx = SessionContext {
+        let ctx = ContextTag {
             color: ContextColorSpec::Harmonized {
                 hue: 25.0,
                 chroma: 48.0,
@@ -1322,7 +1332,7 @@ mod tests {
     fn set_session_context_unknown_session_errors() {
         let mut ws = Workspace::new(IdSource::counter());
         let fake_sid = SessionId(uuid::Uuid::new_v4());
-        let ctx = SessionContext {
+        let ctx = ContextTag {
             color: ContextColorSpec::Harmonized {
                 hue: 25.0,
                 chroma: 48.0,
@@ -1340,7 +1350,7 @@ mod tests {
         let cs = ws.new_session_in_window(wid, 1, None).unwrap();
         let sid2 = cs.created_sessions[0];
 
-        let ctx = SessionContext {
+        let ctx = ContextTag {
             color: ContextColorSpec::Harmonized {
                 hue: 25.0,
                 chroma: 48.0,
@@ -1521,7 +1531,7 @@ mod tests {
             }
             GenOp::SetContext(s) => {
                 let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
-                let ctx = crate::context::SessionContext {
+                let ctx = crate::context::ContextTag {
                     color: crate::context::ContextColorSpec::Harmonized {
                         hue: 25.0,
                         chroma: 48.0,

@@ -1,28 +1,90 @@
 //! Binary tree model for tiling terminal session layouts.
 
+use crate::context::ContextTag;
 use crate::types::{Direction, DragQuadrant, PaneId, SplitDirection};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Leaf data for a terminal pane.
 ///
-/// Wrapping in a struct avoids rippling the `profile` field through
-/// every `PaneNode::Terminal` match arm — existing code destructures
-/// `Terminal(leaf)` and accesses `leaf.id`.
+/// Wrapping in a struct avoids rippling the attribute fields through every
+/// `PaneNode::Terminal` match arm — existing code destructures `Terminal(leaf)`
+/// and accesses `leaf.id`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TerminalLeaf {
     /// The pane's unique identifier.
     pub id: PaneId,
-    /// Assigned profile name. None = use default_profile from config.
+    /// Profile name override. `None` = config `default_profile`. Stored
+    /// trimmed, never blank.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// Pane-level context. `None` = fall through to the session context at
+    /// resolution. Declared last so an all-`None` leaf serializes exactly as
+    /// before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<ContextTag>,
 }
 
 impl TerminalLeaf {
-    /// Creates a new leaf with the given id and no profile override.
+    /// Creates a new leaf with the given id, no profile and no context.
     pub fn new(id: PaneId) -> Self {
-        Self { id, profile: None }
+        Self {
+            id,
+            profile: None,
+            context: None,
+        }
     }
+
+    /// Creates a leaf with a normalized profile: trimmed (`str::trim`,
+    /// Unicode whitespace); blank → `None`. Context is `None`.
+    pub fn with_profile(id: PaneId, profile: Option<String>) -> Self {
+        Self {
+            id,
+            profile: normalize_profile(profile),
+            context: None,
+        }
+    }
+}
+
+/// Trims a profile name and maps a blank result to `None`. The single
+/// normalization rule every `PanedModel` and `Workspace` boundary applies.
+pub(crate) fn normalize_profile(profile: Option<String>) -> Option<String> {
+    profile.and_then(|p| {
+        let trimmed = p.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    })
+}
+
+/// Why `PanedModel::remove_leaf` refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoveLeafError {
+    /// `id` is not a leaf of this model.
+    Absent,
+    /// `id` is the only leaf; a tree is never empty.
+    SoleLeaf,
+}
+
+/// The split structure of a tree — which node is a split, its direction, the
+/// left/right nesting, and the leaf ids in tree order — ignoring `focused`,
+/// every `ratio`, and every leaf attribute. The projection the zoom gate's
+/// "layout-frozen" statement is made in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Shape {
+    /// A leaf, identified by its pane id.
+    Leaf(PaneId),
+    /// A split and its two children.
+    Split {
+        /// The split orientation.
+        direction: SplitDirection,
+        /// The first (left/top) child.
+        first: Box<Shape>,
+        /// The second (right/bottom) child.
+        second: Box<Shape>,
+    },
 }
 
 /// A terminal pane that occupies a horizontal span of the layout's top edge.
@@ -55,6 +117,23 @@ pub enum PaneNode {
 }
 
 impl PaneNode {
+    /// Projects this subtree onto its `Shape`.
+    pub fn shape(&self) -> Shape {
+        match self {
+            PaneNode::Terminal(leaf) => Shape::Leaf(leaf.id),
+            PaneNode::Split {
+                direction,
+                first,
+                second,
+                ..
+            } => Shape::Split {
+                direction: *direction,
+                first: Box::new(first.shape()),
+                second: Box::new(second.shape()),
+            },
+        }
+    }
+
     /// Returns this node's leaf pane IDs in depth-first left-to-right order.
     pub fn leaves(&self) -> Vec<PaneId> {
         let mut result = Vec::new();
@@ -72,7 +151,8 @@ impl PaneNode {
         first_leaf(self)
     }
 
-    /// Compares two trees structurally, comparing ratios by bit pattern.
+    /// Compares two trees structurally: compares `id`, `profile` and
+    /// `context` on leaves, and direction plus bit-pattern ratio on splits.
     ///
     /// [`PartialEq`] is derived over an `f64` ratio, so it is neither
     /// reflexive (`NaN != NaN`) nor bit identity (`0.0 == -0.0`). Neither
@@ -81,7 +161,7 @@ impl PaneNode {
     pub fn structurally_eq(&self, other: &PaneNode) -> bool {
         match (self, other) {
             (PaneNode::Terminal(a), PaneNode::Terminal(b)) => {
-                a.id == b.id && a.profile == b.profile
+                a.id == b.id && a.profile == b.profile && a.context == b.context
             }
             (
                 PaneNode::Split {
@@ -152,7 +232,7 @@ pub struct PanedModel {
 impl PanedModel {
     /// Creates a new model with a single terminal pane (auto-generated UUID).
     pub fn new() -> Self {
-        let id = Uuid::new_v4();
+        let id = PaneId(Uuid::new_v4());
         Self {
             root: PaneNode::Terminal(TerminalLeaf::new(id)),
             focused: id,
@@ -167,16 +247,25 @@ impl PanedModel {
         }
     }
 
-    /// Creates a new model with a single terminal pane and an explicit profile.
-    ///
-    /// When `profile` is `Some`, the root leaf is tagged with that profile name
-    /// so the reconciler spawns its shell under the named profile instead of the
-    /// global default.
-    pub fn with_root_and_profile(id: PaneId, profile: Option<String>) -> Self {
+    /// Creates a model whose root is the given leaf, normalizing its profile
+    /// (trim; blank → `None`) before storing it. Focus is the leaf.
+    pub fn with_root_leaf(leaf: TerminalLeaf) -> Self {
+        let id = leaf.id;
+        let leaf = TerminalLeaf {
+            profile: normalize_profile(leaf.profile),
+            ..leaf
+        };
         Self {
-            root: PaneNode::Terminal(TerminalLeaf { id, profile }),
+            root: PaneNode::Terminal(leaf),
             focused: id,
         }
+    }
+
+    /// Creates a new model with a single terminal pane and an explicit profile
+    /// (normalized: trimmed, blank → `None`). Equivalent to
+    /// `with_root_leaf(TerminalLeaf::with_profile(id, profile))`.
+    pub fn with_root_and_profile(id: PaneId, profile: Option<String>) -> Self {
+        Self::with_root_leaf(TerminalLeaf::with_profile(id, profile))
     }
 
     /// Returns the currently focused pane ID.
@@ -223,6 +312,17 @@ impl PanedModel {
         self.root.top_edge_panes(0.0, 1.0)
     }
 
+    /// Projects the tree onto its `Shape` (structure and leaf ids only).
+    pub fn shape(&self) -> Shape {
+        self.root.shape()
+    }
+
+    /// Whether two models have the same `Shape` — the coarser comparator used
+    /// by the zoom gate: focus, ratios and leaf attributes are ignored.
+    pub fn shape_eq(&self, other: &PanedModel) -> bool {
+        self.shape() == other.shape()
+    }
+
     /// Structural equality: the tree shapes match by `PaneNode::structurally_eq`
     /// (shape + ratio bits) **and** the focused leaf is the same. Used as the
     /// "did not change" test that `PartialEq` over `f64` ratios cannot express,
@@ -238,7 +338,7 @@ impl PanedModel {
     /// the `second` child. Ratio defaults to 0.5. Focus moves to the new pane.
     /// Returns the new pane's ID, or None if the target was not found.
     pub fn split(&mut self, target: PaneId, direction: SplitDirection) -> Option<PaneId> {
-        let new_id = Uuid::new_v4();
+        let new_id = PaneId(Uuid::new_v4());
         if split_node(&mut self.root, target, direction, new_id, None) {
             self.focused = new_id;
             Some(new_id)
@@ -255,9 +355,9 @@ impl PanedModel {
     /// the `first` child, the new one the `second`; ratio 0.5; focus moves to
     /// the new pane.
     ///
-    /// When `profile` is `Some`, the new leaf is tagged with that profile name
-    /// instead of inheriting the parent's profile. When `None`, the parent's
-    /// profile is inherited as before.
+    /// When `profile` is `Some` and non-blank after trimming, the new leaf is
+    /// tagged with the trimmed name; otherwise it inherits the parent's
+    /// profile. The new leaf's context is always `None`.
     ///
     /// Returns the new id, or `None` if the target was not found.
     pub fn split_with_id(
@@ -316,18 +416,18 @@ impl PanedModel {
         resize_toward_in(&mut self.root, target, dir, delta)
     }
 
-    /// Swaps two pane positions by exchanging their IDs in the tree.
-    ///
-    /// Returns false if either ID is not found. `swap(a, a)` is a no-op
-    /// and returns true.
+    /// Exchanges the two *leaves* (positions swap; every leaf keeps its own
+    /// attributes). Returns false if either id is not found. `swap(a, a)` is
+    /// a no-op and returns true. Retained as a tree primitive; it has no
+    /// `Workspace` caller.
     pub fn swap(&mut self, a: PaneId, b: PaneId) -> bool {
         if a == b {
             return self.find(a).is_some();
         }
-        if self.find(a).is_none() || self.find(b).is_none() {
+        let (Some(la), Some(lb)) = (self.find_leaf(a).cloned(), self.find_leaf(b).cloned()) else {
             return false;
-        }
-        swap_ids(&mut self.root, a, b);
+        };
+        swap_leaves_in(&mut self.root, a, b, &lb, &la);
         true
     }
 
@@ -351,56 +451,118 @@ impl PanedModel {
         }
     }
 
+    /// Removes `id` and promotes its sibling, returning the whole leaf
+    /// (attributes intact). `Absent` if `id` is not a leaf; `SoleLeaf` if it
+    /// is the only one (a tree is never empty). Focus moves to the promoted
+    /// sibling's first leaf only if the removed leaf was focused (as `close`).
+    pub fn remove_leaf(&mut self, id: PaneId) -> Result<TerminalLeaf, RemoveLeafError> {
+        if self.find(id).is_none() {
+            return Err(RemoveLeafError::Absent);
+        }
+        if matches!(self.root, PaneNode::Terminal(_)) {
+            return Err(RemoveLeafError::SoleLeaf);
+        }
+        let (leaf, promoted_first) =
+            remove_leaf_node(&mut self.root, id).expect("presence checked above");
+        if self.focused == id {
+            self.focused = promoted_first;
+        }
+        Ok(leaf)
+    }
+
+    /// Consumes a single-leaf tree, yielding its leaf. `Err(self)` hands the
+    /// model back untouched when it holds more than one leaf. Used only by the
+    /// dissolving case of `Workspace::move_pane_to_session`.
+    pub fn into_sole_leaf(self) -> Result<TerminalLeaf, PanedModel> {
+        match self.root {
+            PaneNode::Terminal(leaf) => Ok(leaf),
+            PaneNode::Split { .. } => Err(self),
+        }
+    }
+
     /// Returns the leaf data for the given pane, if it exists.
     pub fn find_leaf(&self, id: PaneId) -> Option<&TerminalLeaf> {
         find_leaf_in(&self.root, id)
     }
 
-    /// Sets (or clears) the profile override on the given pane.
+    /// Borrows every leaf in depth-first (tree) order, attributes included.
+    pub fn leaf_refs(&self) -> Vec<&TerminalLeaf> {
+        let mut out = Vec::new();
+        collect_leaf_refs(&self.root, &mut out);
+        out
+    }
+
+    /// Sets (or clears) the profile override on the given pane, storing the
+    /// trimmed name; blank → `None`.
     ///
     /// Returns `true` if the pane was found and updated, `false` otherwise.
     pub fn set_profile(&mut self, pane_id: PaneId, profile: Option<String>) -> bool {
-        set_profile_in(&mut self.root, pane_id, profile)
+        set_profile_in(&mut self.root, pane_id, normalize_profile(profile))
     }
 
-    /// Renames every leaf's profile reference from `old` to `new`.
-    ///
-    /// Used when a profile is renamed in the profile manager: every pane in
-    /// this tree that overrides its profile to `old` is updated to point at
-    /// `new` instead. Returns the number of leaves updated.
-    pub fn rename_profile(&mut self, old: &str, new: &str) -> usize {
-        rename_profile_in(&mut self.root, old, new)
+    /// Clears the context of every leaf. Returns how many leaves had one.
+    pub fn clear_all_contexts(&mut self) -> usize {
+        clear_contexts_in(&mut self.root)
     }
 
-    /// Inserts an existing pane ID next to a target, creating a split.
+    /// Gives every leaf whose context is `None` the given tag. Returns the
+    /// ids touched, in tree order.
+    pub fn fill_missing_contexts(&mut self, tag: &ContextTag) -> Vec<PaneId> {
+        let mut touched = Vec::new();
+        fill_contexts_in(&mut self.root, tag, &mut touched);
+        touched
+    }
+
+    /// Sets (or clears) the pane-level context on the given pane.
     ///
-    /// Unlike `split()` which generates a new UUID, this accepts an
-    /// externally-owned pane ID. Used for cross-session pane transfer.
-    /// The GTK layer decomposes DragQuadrant into direction + pane_first
-    /// before calling.
-    ///
-    /// A thin wrapper over [`Self::insert_subtree`] with a single-terminal
-    /// tree: the two agree on every observable, focus included.
-    pub fn insert_pane(
+    /// Returns `false` if `id` is not a leaf.
+    pub fn set_context(&mut self, id: PaneId, context: Option<ContextTag>) -> bool {
+        set_context_in(&mut self.root, id, context)
+    }
+
+    /// Renames every leaf's profile reference from `old` to `new`, both
+    /// trimmed first; comparison is byte-wise on the trimmed strings (no case
+    /// folding, no Unicode normalization). A blank `old` matches nothing and
+    /// a blank `new` renames nothing (a stored profile is never blank), so
+    /// either returns an empty Vec with every leaf unchanged.
+    /// Returns the ids touched, in tree order.
+    pub fn rename_profile(&mut self, old: &str, new: &str) -> Vec<PaneId> {
+        let (old, new) = (old.trim(), new.trim());
+        let mut touched = Vec::new();
+        if old.is_empty() || new.is_empty() {
+            return touched;
+        }
+        rename_profile_in(&mut self.root, old, new, &mut touched);
+        touched
+    }
+
+    /// Inserts an externally-owned leaf next to `target`, normalizing its
+    /// profile (trim; blank → `None`) first. `Err(leaf)` hands it back on
+    /// refusal: absent target, duplicate id, or `leaf.id.is_nil()`. Focus
+    /// moves to the leaf. Attributes (profile, context) arrive intact.
+    pub fn insert_leaf(
         &mut self,
-        pane_id: PaneId,
+        leaf: TerminalLeaf,
         target: PaneId,
         direction: SplitDirection,
-        pane_first: bool,
-    ) -> bool {
-        self.insert_subtree(
-            PaneNode::Terminal(TerminalLeaf::new(pane_id)),
-            target,
-            direction,
-            pane_first,
-        )
-        .is_ok()
+        leaf_first: bool,
+    ) -> Result<(), TerminalLeaf> {
+        let leaf = TerminalLeaf {
+            profile: normalize_profile(leaf.profile),
+            ..leaf
+        };
+        self.insert_subtree(PaneNode::Terminal(leaf), target, direction, leaf_first)
+            .map_err(|node| match node {
+                PaneNode::Terminal(leaf) => leaf,
+                PaneNode::Split { .. } => unreachable!("a single-leaf tree comes back as a leaf"),
+            })
     }
 
     /// Returns whether [`Self::insert_subtree`] would accept this graft.
     ///
     /// Lets a caller check before performing the destructive work of emptying
-    /// the source session, so a refusal costs nothing.
+    /// the source session, so a refusal costs nothing. Refuses on the same
+    /// grounds as `insert_subtree`, including a `PaneId::nil()` leaf.
     pub fn can_insert_subtree(&self, subtree: &PaneNode, target: PaneId) -> bool {
         self.validate_subtree(subtree, target)
     }
@@ -412,11 +574,15 @@ impl PanedModel {
     /// same as every other insertion; every ratio inside `subtree` is
     /// preserved. Focus moves to the subtree's first leaf.
     ///
+    /// Every leaf profile of the incoming tree is normalized (trim; blank →
+    /// `None`) before grafting.
+    ///
     /// Returns `Err(subtree)` — handing the tree back so the caller can put it
     /// somewhere rather than drop it — and leaves the model untouched when
     /// `target` is absent, when `subtree` shares a pane ID with this model,
-    /// when `subtree` contains a duplicate ID of its own, or when any ratio
-    /// inside it is not finite or falls outside `[0.1, 0.9]`.
+    /// when `subtree` contains a duplicate ID of its own or a `PaneId::nil()`
+    /// leaf, or when any ratio inside it is not finite or falls outside
+    /// `[0.1, 0.9]`.
     pub fn insert_subtree(
         &mut self,
         subtree: PaneNode,
@@ -427,6 +593,8 @@ impl PanedModel {
         if !self.validate_subtree(&subtree, target) {
             return Err(subtree);
         }
+        let mut subtree = subtree;
+        normalize_profiles_in(&mut subtree);
 
         let focus = subtree.first_leaf();
         if graft_at_node(&mut self.root, target, direction, subtree, subtree_first).is_some() {
@@ -447,6 +615,9 @@ impl PanedModel {
         let incoming = subtree.leaves();
         let mut seen = std::collections::HashSet::with_capacity(incoming.len());
         for id in &incoming {
+            if id.is_nil() {
+                return false;
+            }
             if !seen.insert(*id) {
                 return false;
             }
@@ -459,12 +630,12 @@ impl PanedModel {
 
     /// Moves a pane from one position to another in the tree.
     ///
-    /// Detaches source from its current position (promoting its sibling),
-    /// then inserts source adjacent to target in the direction specified
-    /// by the quadrant. Focus follows the moved pane.
-    ///
-    /// Returns false if source == target, either ID is missing, or
-    /// the model has fewer than 2 panes.
+    /// Checks **every** precondition first (`source != target`, both present,
+    /// at least two leaves) and returns `false` with the tree unchanged if any
+    /// fails; only then detaches the leaf with `remove_leaf` and re-inserts
+    /// the same leaf next to `target` with `insert_leaf` (which cannot fail
+    /// once the checks pass: the target is present and distinct, the id is
+    /// unique). Focus follows the leaf. Attributes are conserved.
     pub fn move_pane(&mut self, source: PaneId, target: PaneId, quadrant: DragQuadrant) -> bool {
         if source == target {
             return false;
@@ -475,18 +646,16 @@ impl PanedModel {
         if self.pane_count() < 2 {
             return false;
         }
-
-        // Step 1: Detach source (reuse close_node — promotes sibling).
-        close_node(&mut self.root, source);
-
-        // Step 2: Insert source next to target.
-        let direction = quadrant.split_direction();
-        let source_first = quadrant.is_first();
-        insert_at_node(&mut self.root, target, direction, source, source_first);
-
-        // Step 3: Focus follows the moved pane.
-        self.focused = source;
-
+        let Ok(leaf) = self.remove_leaf(source) else {
+            return false;
+        };
+        self.insert_leaf(
+            leaf,
+            target,
+            quadrant.split_direction(),
+            quadrant.is_first(),
+        )
+        .expect("target is present and distinct; the removed id is unique");
         true
     }
 }
@@ -532,21 +701,80 @@ fn set_profile_in(node: &mut PaneNode, pane_id: PaneId, profile: Option<String>)
     }
 }
 
-/// Recursively renames every leaf's profile reference from `old` to `new`.
-///
-/// Returns the number of leaves updated.
-fn rename_profile_in(node: &mut PaneNode, old: &str, new: &str) -> usize {
+/// Recursively sets the context on the matching terminal leaf.
+fn set_context_in(node: &mut PaneNode, id: PaneId, context: Option<ContextTag>) -> bool {
+    match node {
+        PaneNode::Terminal(leaf) if leaf.id == id => {
+            leaf.context = context;
+            true
+        }
+        PaneNode::Split { first, second, .. } => {
+            set_context_in(first, id, context.clone()) || set_context_in(second, id, context)
+        }
+        _ => false,
+    }
+}
+
+/// Normalizes every leaf profile in a subtree (trim; blank → `None`).
+fn normalize_profiles_in(node: &mut PaneNode) {
+    match node {
+        PaneNode::Terminal(leaf) => leaf.profile = normalize_profile(leaf.profile.take()),
+        PaneNode::Split { first, second, .. } => {
+            normalize_profiles_in(first);
+            normalize_profiles_in(second);
+        }
+    }
+}
+
+/// Recursively renames matching leaf profiles, recording the ids touched.
+fn rename_profile_in(node: &mut PaneNode, old: &str, new: &str, touched: &mut Vec<PaneId>) {
     match node {
         PaneNode::Terminal(leaf) => {
             if leaf.profile.as_deref() == Some(old) {
                 leaf.profile = Some(new.to_string());
-                1
-            } else {
-                0
+                touched.push(leaf.id);
             }
         }
         PaneNode::Split { first, second, .. } => {
-            rename_profile_in(first, old, new) + rename_profile_in(second, old, new)
+            rename_profile_in(first, old, new, touched);
+            rename_profile_in(second, old, new, touched);
+        }
+    }
+}
+
+/// Collects references to every leaf in depth-first left-to-right order.
+fn collect_leaf_refs<'a>(node: &'a PaneNode, out: &mut Vec<&'a TerminalLeaf>) {
+    match node {
+        PaneNode::Terminal(leaf) => out.push(leaf),
+        PaneNode::Split { first, second, .. } => {
+            collect_leaf_refs(first, out);
+            collect_leaf_refs(second, out);
+        }
+    }
+}
+
+/// Clears every leaf context; returns the number that were `Some`.
+fn clear_contexts_in(node: &mut PaneNode) -> usize {
+    match node {
+        PaneNode::Terminal(leaf) => usize::from(leaf.context.take().is_some()),
+        PaneNode::Split { first, second, .. } => {
+            clear_contexts_in(first) + clear_contexts_in(second)
+        }
+    }
+}
+
+/// Writes `tag` into every leaf whose context is `None`, recording its id.
+fn fill_contexts_in(node: &mut PaneNode, tag: &ContextTag, touched: &mut Vec<PaneId>) {
+    match node {
+        PaneNode::Terminal(leaf) => {
+            if leaf.context.is_none() {
+                leaf.context = Some(tag.clone());
+                touched.push(leaf.id);
+            }
+        }
+        PaneNode::Split { first, second, .. } => {
+            fill_contexts_in(first, tag, touched);
+            fill_contexts_in(second, tag, touched);
         }
     }
 }
@@ -598,8 +826,8 @@ fn split_node(
         PaneNode::Terminal(leaf) if leaf.id == target => {
             // Use the explicit profile if provided, otherwise inherit from the
             // parent pane so a split inherits the focused pane's profile.
-            let new_profile = profile.or_else(|| leaf.profile.clone());
-            let old = std::mem::replace(node, PaneNode::Terminal(TerminalLeaf::new(Uuid::nil())));
+            let new_profile = normalize_profile(profile).or_else(|| leaf.profile.clone());
+            let old = std::mem::replace(node, PaneNode::Terminal(TerminalLeaf::new(PaneId::nil())));
             *node = PaneNode::Split {
                 direction,
                 ratio: 0.5,
@@ -607,6 +835,7 @@ fn split_node(
                 second: Box::new(PaneNode::Terminal(TerminalLeaf {
                     id: new_id,
                     profile: new_profile,
+                    context: None,
                 })),
             };
             true
@@ -643,19 +872,28 @@ fn resize_parent(node: &mut PaneNode, target: PaneId, ratio: f64) -> bool {
     }
 }
 
-/// Recursively swaps all occurrences of `a` and `b` IDs in the tree.
-fn swap_ids(node: &mut PaneNode, a: PaneId, b: PaneId) {
+/// Writes `for_a` over the leaf whose id is `a` and `for_b` over the leaf
+/// whose id is `b`, in one traversal. Each slot is matched on the id it holds
+/// *before* any write, so the two writes can never shadow each other (a
+/// two-pass replace would re-find `a`'s slot once it carries id `b`).
+fn swap_leaves_in(
+    node: &mut PaneNode,
+    a: PaneId,
+    b: PaneId,
+    for_a: &TerminalLeaf,
+    for_b: &TerminalLeaf,
+) {
     match node {
         PaneNode::Terminal(leaf) => {
             if leaf.id == a {
-                leaf.id = b;
+                *leaf = for_a.clone();
             } else if leaf.id == b {
-                leaf.id = a;
+                *leaf = for_b.clone();
             }
         }
         PaneNode::Split { first, second, .. } => {
-            swap_ids(first, a, b);
-            swap_ids(second, a, b);
+            swap_leaves_in(first, a, b, for_a, for_b);
+            swap_leaves_in(second, a, b, for_a, for_b);
         }
     }
 }
@@ -682,7 +920,7 @@ fn close_node(node: &mut PaneNode, target: PaneId) -> Option<PaneId> {
 
     match child_match {
         Some(first_is_target) => {
-            let placeholder = PaneNode::Terminal(TerminalLeaf::new(Uuid::nil()));
+            let placeholder = PaneNode::Terminal(TerminalLeaf::new(PaneId::nil()));
             let old = std::mem::replace(node, placeholder);
             if let PaneNode::Split { first, second, .. } = old {
                 let promoted = if first_is_target { *second } else { *first };
@@ -703,40 +941,48 @@ fn close_node(node: &mut PaneNode, target: PaneId) -> Option<PaneId> {
     }
 }
 
-/// Finds the target terminal and wraps it in a split with the inserted pane.
-///
-/// If `insert_first` is true, the inserted pane becomes the first child
-/// and the target becomes the second child. Otherwise, reversed.
-fn insert_at_node(
-    node: &mut PaneNode,
-    target: PaneId,
-    direction: SplitDirection,
-    insert_id: PaneId,
-    insert_first: bool,
-) -> bool {
-    match node {
-        PaneNode::Terminal(leaf) if leaf.id == target => {
-            let target_node =
-                std::mem::replace(node, PaneNode::Terminal(TerminalLeaf::new(Uuid::nil())));
-            let insert_node = PaneNode::Terminal(TerminalLeaf::new(insert_id));
-            let (first, second) = if insert_first {
-                (insert_node, target_node)
-            } else {
-                (target_node, insert_node)
-            };
-            *node = PaneNode::Split {
-                direction,
-                ratio: 0.5,
-                first: Box::new(first),
-                second: Box::new(second),
-            };
-            true
-        }
+/// Finds the split whose direct child is the target leaf, detaches that leaf
+/// and promotes the sibling. Returns the detached leaf and the promoted
+/// sibling's first leaf id, or `None` if the target is not a direct child of
+/// any split in this subtree.
+fn remove_leaf_node(node: &mut PaneNode, target: PaneId) -> Option<(TerminalLeaf, PaneId)> {
+    let first_is_target = match node {
+        PaneNode::Terminal(_) => return None,
         PaneNode::Split { first, second, .. } => {
-            insert_at_node(first, target, direction, insert_id, insert_first)
-                || insert_at_node(second, target, direction, insert_id, insert_first)
+            if matches!(first.as_ref(), PaneNode::Terminal(l) if l.id == target) {
+                Some(true)
+            } else if matches!(second.as_ref(), PaneNode::Terminal(l) if l.id == target) {
+                Some(false)
+            } else {
+                None
+            }
         }
-        _ => false,
+    };
+    match first_is_target {
+        Some(first_is_target) => {
+            let placeholder = PaneNode::Terminal(TerminalLeaf::new(PaneId::nil()));
+            let old = std::mem::replace(node, placeholder);
+            let PaneNode::Split { first, second, .. } = old else {
+                unreachable!("node was verified as Split")
+            };
+            let (removed, promoted) = if first_is_target {
+                (*first, *second)
+            } else {
+                (*second, *first)
+            };
+            let PaneNode::Terminal(leaf) = removed else {
+                unreachable!("child was verified as the target leaf")
+            };
+            let focus_id = first_leaf(&promoted);
+            *node = promoted;
+            Some((leaf, focus_id))
+        }
+        None => {
+            let PaneNode::Split { first, second, .. } = node else {
+                return None;
+            };
+            remove_leaf_node(first, target).or_else(|| remove_leaf_node(second, target))
+        }
     }
 }
 
@@ -777,7 +1023,7 @@ fn graft_at_node(
     match node {
         PaneNode::Terminal(leaf) if leaf.id == target => {
             let target_node =
-                std::mem::replace(node, PaneNode::Terminal(TerminalLeaf::new(Uuid::nil())));
+                std::mem::replace(node, PaneNode::Terminal(TerminalLeaf::new(PaneId::nil())));
             let (first, second) = if insert_first {
                 (insert, target_node)
             } else {
@@ -907,12 +1153,219 @@ fn resize_toward_in(node: &mut PaneNode, target: PaneId, dir: Direction, delta: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::context::{ContextColorSpec, ContextTag};
+
+    /// A fresh random pane id for tests.
+    fn pid() -> PaneId {
+        PaneId(Uuid::new_v4())
+    }
+
+    /// A harmonized context tag with the given hue and the default chroma.
+    fn tag(hue: f32) -> ContextTag {
+        ContextTag {
+            color: ContextColorSpec::Harmonized { hue, chroma: 48.0 },
+        }
+    }
+
+    #[test]
+    fn terminal_leaf_with_profile_trims_and_blanks_to_none() {
+        let id = pid();
+        assert_eq!(
+            TerminalLeaf::with_profile(id, Some("  dev\u{2003}".to_string())).profile,
+            Some("dev".to_string()),
+            "Unicode whitespace is trimmed at both ends"
+        );
+        assert_eq!(
+            TerminalLeaf::with_profile(id, Some("   ".to_string())).profile,
+            None
+        );
+        assert_eq!(
+            TerminalLeaf::with_profile(id, Some(String::new())).profile,
+            None
+        );
+        assert_eq!(TerminalLeaf::with_profile(id, None).profile, None);
+        assert_eq!(TerminalLeaf::with_profile(id, None).context, None);
+        assert_eq!(TerminalLeaf::new(id).context, None);
+    }
+
+    #[test]
+    fn leaf_with_no_profile_and_no_context_serializes_as_before() {
+        let id = pid();
+        let json = serde_json::to_value(TerminalLeaf::new(id)).unwrap();
+        assert_eq!(json, serde_json::json!({ "id": id.to_string() }));
+        let old_format = format!("{{\"id\":\"{id}\"}}");
+        let back: TerminalLeaf = serde_json::from_str(&old_format).unwrap();
+        assert_eq!(
+            back.context, None,
+            "old files load with context defaulting to None"
+        );
+    }
+
+    #[test]
+    fn structurally_eq_detects_context_only_difference() {
+        let id = pid();
+        let mut a = PanedModel::with_root(id);
+        let mut b = PanedModel::with_root(id);
+        assert!(a.root().structurally_eq(b.root()));
+        assert!(b.set_context(id, Some(tag(25.0))));
+        assert!(
+            !a.root().structurally_eq(b.root()),
+            "context difference must be detected"
+        );
+        assert!(a.set_context(id, Some(tag(25.0))));
+        assert!(
+            a.root().structurally_eq(b.root()),
+            "same context must be equal"
+        );
+        assert!(b.set_context(id, Some(tag(145.0))));
+        assert!(
+            !a.root().structurally_eq(b.root()),
+            "different colour detected"
+        );
+    }
+
+    #[test]
+    fn with_root_leaf_keeps_attributes_and_normalizes_profile() {
+        let id = pid();
+        let mut leaf = TerminalLeaf::new(id);
+        leaf.profile = Some("  ops ".to_string());
+        leaf.context = Some(tag(25.0));
+        let model = PanedModel::with_root_leaf(leaf);
+        assert_eq!(model.focused(), id);
+        let stored = model.find_leaf(id).unwrap();
+        assert_eq!(
+            stored.profile.as_deref(),
+            Some("ops"),
+            "profile trimmed on entry"
+        );
+        assert_eq!(stored.context, Some(tag(25.0)), "context carried intact");
+    }
+
+    #[test]
+    fn with_root_and_profile_normalizes_blank_to_none() {
+        let id = pid();
+        let model = PanedModel::with_root_and_profile(id, Some("  ".to_string()));
+        assert_eq!(model.find_leaf(id).unwrap().profile, None);
+    }
+
+    #[test]
+    fn set_profile_trims_and_blanks_to_none() {
+        let id = pid();
+        let mut model = PanedModel::with_root(id);
+        assert!(model.set_profile(id, Some(" dev ".to_string())));
+        assert_eq!(model.find_leaf(id).unwrap().profile.as_deref(), Some("dev"));
+        assert!(model.set_profile(id, Some("\t".to_string())));
+        assert_eq!(model.find_leaf(id).unwrap().profile, None);
+    }
+
+    #[test]
+    fn leaf_refs_walk_tree_order_with_attributes() {
+        let a = pid();
+        let mut model = PanedModel::with_root(a);
+        let b = model.split(a, SplitDirection::Horizontal).unwrap();
+        let c = model.split(b, SplitDirection::Vertical).unwrap();
+        model.set_profile(b, Some("dev".to_string()));
+        model.set_context(c, Some(tag(25.0)));
+        let refs = model.leaf_refs();
+        assert_eq!(refs.iter().map(|l| l.id).collect::<Vec<_>>(), vec![a, b, c]);
+        assert_eq!(refs[1].profile.as_deref(), Some("dev"));
+        assert_eq!(refs[2].context, Some(tag(25.0)));
+    }
+
+    #[test]
+    fn set_context_targets_one_leaf_and_reports_absent() {
+        let a = pid();
+        let mut model = PanedModel::with_root(a);
+        let b = model.split(a, SplitDirection::Horizontal).unwrap();
+        assert!(model.set_context(b, Some(tag(25.0))));
+        assert_eq!(
+            model.find_leaf(a).unwrap().context,
+            None,
+            "sibling untouched"
+        );
+        assert_eq!(model.find_leaf(b).unwrap().context, Some(tag(25.0)));
+        assert!(!model.set_context(pid(), Some(tag(25.0))));
+        assert!(model.set_context(b, None));
+        assert_eq!(model.find_leaf(b).unwrap().context, None);
+    }
+
+    #[test]
+    fn clear_all_contexts_counts_the_leaves_that_had_one() {
+        let a = pid();
+        let mut model = PanedModel::with_root(a);
+        let b = model.split(a, SplitDirection::Horizontal).unwrap();
+        let _c = model.split(b, SplitDirection::Vertical).unwrap();
+        model.set_context(a, Some(tag(25.0)));
+        model.set_context(b, Some(tag(145.0)));
+        assert_eq!(model.clear_all_contexts(), 2);
+        assert!(model.leaf_refs().iter().all(|l| l.context.is_none()));
+        assert_eq!(model.clear_all_contexts(), 0, "second call finds nothing");
+    }
+
+    #[test]
+    fn fill_missing_contexts_only_touches_unset_leaves() {
+        let a = pid();
+        let mut model = PanedModel::with_root(a);
+        let b = model.split(a, SplitDirection::Horizontal).unwrap();
+        let c = model.split(b, SplitDirection::Vertical).unwrap();
+        model.set_context(b, Some(tag(145.0)));
+        let touched = model.fill_missing_contexts(&tag(25.0));
+        assert_eq!(touched, vec![a, c], "ids touched, in tree order");
+        assert_eq!(model.find_leaf(a).unwrap().context, Some(tag(25.0)));
+        assert_eq!(
+            model.find_leaf(b).unwrap().context,
+            Some(tag(145.0)),
+            "own context kept"
+        );
+        assert_eq!(model.find_leaf(c).unwrap().context, Some(tag(25.0)));
+        assert!(model.fill_missing_contexts(&tag(25.0)).is_empty());
+    }
+
+    #[test]
+    fn split_with_id_blank_profile_inherits_parent_and_trims_explicit() {
+        let a = pid();
+        let mut model = PanedModel::with_root_and_profile(a, Some("parent".to_string()));
+        let b = pid();
+        model
+            .split_with_id(a, SplitDirection::Horizontal, b, Some("   ".to_string()))
+            .unwrap();
+        assert_eq!(
+            model.find_leaf(b).unwrap().profile.as_deref(),
+            Some("parent"),
+            "blank explicit profile inherits the parent's"
+        );
+        let c = pid();
+        model
+            .split_with_id(b, SplitDirection::Vertical, c, Some(" child ".to_string()))
+            .unwrap();
+        assert_eq!(
+            model.find_leaf(c).unwrap().profile.as_deref(),
+            Some("child")
+        );
+    }
+
+    #[test]
+    fn split_with_id_new_leaf_has_no_context_even_if_parent_has_one() {
+        let a = pid();
+        let mut model = PanedModel::with_root(a);
+        model.set_context(a, Some(tag(25.0)));
+        let b = pid();
+        model
+            .split_with_id(a, SplitDirection::Horizontal, b, None)
+            .unwrap();
+        assert_eq!(model.find_leaf(b).unwrap().context, None);
+        assert_eq!(
+            model.find_leaf(a).unwrap().context,
+            Some(tag(25.0)),
+            "parent keeps its own"
+        );
+    }
 
     #[test]
     fn split_with_id_uses_the_given_id() {
-        let a = Uuid::new_v4();
+        let a = pid();
         let mut model = PanedModel::with_root(a);
-        let b = Uuid::new_v4();
+        let b = pid();
         let got = model
             .split_with_id(a, SplitDirection::Horizontal, b, None)
             .expect("split should succeed");
@@ -925,16 +1378,11 @@ mod tests {
 
     #[test]
     fn split_with_id_missing_target_returns_none_and_is_inert() {
-        let a = Uuid::new_v4();
+        let a = pid();
         let mut model = PanedModel::with_root(a);
         let before = model.leaves();
         assert!(model
-            .split_with_id(
-                Uuid::new_v4(),
-                SplitDirection::Vertical,
-                Uuid::new_v4(),
-                None
-            )
+            .split_with_id(pid(), SplitDirection::Vertical, pid(), None)
             .is_none());
         assert_eq!(model.leaves(), before, "a missed target changes nothing");
         assert_eq!(model.focused(), a);
@@ -942,7 +1390,7 @@ mod tests {
 
     #[test]
     fn paned_structurally_eq_detects_a_focus_move() {
-        let a = Uuid::new_v4();
+        let a = pid();
         let mut m1 = PanedModel::with_root(a);
         let _b = m1.split(a, SplitDirection::Horizontal).unwrap();
         let mut m2 = m1.clone();
@@ -966,7 +1414,7 @@ mod tests {
 
     #[test]
     fn with_root_uses_given_id() {
-        let id = Uuid::new_v4();
+        let id = pid();
         let model = PanedModel::with_root(id);
         assert_eq!(model.focused(), id);
         assert_eq!(model.leaves(), vec![id]);
@@ -974,14 +1422,14 @@ mod tests {
 
     #[test]
     fn rename_profile_updates_matching_leaves() {
-        let mut model = PanedModel::with_root(Uuid::new_v4());
+        let mut model = PanedModel::with_root(pid());
         let root_id = model.focused();
         model.set_profile(root_id, Some("old-name".to_string()));
         let new_pane = model.split(root_id, SplitDirection::Horizontal).unwrap();
         model.set_profile(new_pane, Some("old-name".to_string()));
 
-        let count = model.rename_profile("old-name", "new-name");
-        assert_eq!(count, 2);
+        let touched = model.rename_profile("old-name", "new-name");
+        assert_eq!(touched, vec![root_id, new_pane], "ids touched, tree order");
         assert_eq!(
             model.find_leaf(root_id).unwrap().profile.as_deref(),
             Some("new-name")
@@ -994,11 +1442,10 @@ mod tests {
 
     #[test]
     fn rename_profile_skips_non_matching() {
-        let mut model = PanedModel::with_root(Uuid::new_v4());
+        let mut model = PanedModel::with_root(pid());
         let root_id = model.focused();
         model.set_profile(root_id, Some("other".to_string()));
-        let count = model.rename_profile("old-name", "new-name");
-        assert_eq!(count, 0);
+        assert!(model.rename_profile("old-name", "new-name").is_empty());
         assert_eq!(
             model.find_leaf(root_id).unwrap().profile.as_deref(),
             Some("other")
@@ -1007,18 +1454,193 @@ mod tests {
 
     #[test]
     fn rename_profile_skips_none() {
-        let mut model = PanedModel::with_root(Uuid::new_v4());
-        let count = model.rename_profile("old-name", "new-name");
-        assert_eq!(count, 0);
+        let mut model = PanedModel::with_root(pid());
+        assert!(model.rename_profile("old-name", "new-name").is_empty());
         assert!(model.find_leaf(model.focused()).unwrap().profile.is_none());
     }
 
     #[test]
+    fn rename_profile_trims_both_arguments_and_matches_bytewise() {
+        let mut model = PanedModel::with_root(pid());
+        let id = model.focused();
+        model.set_profile(id, Some("dev".to_string()));
+        assert_eq!(model.rename_profile("  dev ", " ops\u{2003}"), vec![id]);
+        assert_eq!(model.find_leaf(id).unwrap().profile.as_deref(), Some("ops"));
+        assert!(
+            model.rename_profile("Ops", "x").is_empty(),
+            "no case folding"
+        );
+        assert!(
+            model.rename_profile("  ", "x").is_empty(),
+            "blank old matches nothing"
+        );
+    }
+
+    #[test]
+    fn rename_profile_blank_new_touches_nothing() {
+        let mut model = PanedModel::with_root(pid());
+        let a = model.focused();
+        let b = model.split(a, SplitDirection::Horizontal).unwrap();
+        model.set_profile(a, Some("dev".to_string()));
+        model.set_profile(b, Some("dev".to_string()));
+        let before = model.clone();
+        assert!(
+            model.rename_profile("dev", "   ").is_empty(),
+            "a blank new name is not a rename"
+        );
+        assert_eq!(model, before, "every leaf keeps its profile");
+        assert_eq!(model.find_leaf(a).unwrap().profile.as_deref(), Some("dev"));
+        assert_eq!(model.find_leaf(b).unwrap().profile.as_deref(), Some("dev"));
+    }
+
+    #[test]
+    fn remove_leaf_returns_the_leaf_with_attributes_and_promotes_sibling() {
+        let a = pid();
+        let mut model = PanedModel::with_root(a);
+        let b = model.split(a, SplitDirection::Horizontal).unwrap();
+        let c = model.split(b, SplitDirection::Vertical).unwrap();
+        model.set_profile(b, Some("dev".to_string()));
+        model.set_context(b, Some(tag(25.0)));
+        model.set_focus(a);
+
+        let leaf = model.remove_leaf(b).expect("b is a non-sole leaf");
+        assert_eq!(leaf.id, b);
+        assert_eq!(leaf.profile.as_deref(), Some("dev"));
+        assert_eq!(leaf.context, Some(tag(25.0)));
+        assert_eq!(model.leaves(), vec![a, c]);
+        assert_eq!(
+            model.focused(),
+            a,
+            "focus stays when the removed leaf was not focused"
+        );
+    }
+
+    #[test]
+    fn remove_leaf_moves_focus_only_if_the_removed_leaf_was_focused() {
+        let a = pid();
+        let mut model = PanedModel::with_root(a);
+        let b = model.split(a, SplitDirection::Horizontal).unwrap();
+        let c = model.split(b, SplitDirection::Vertical).unwrap();
+        model.set_focus(c);
+        model.remove_leaf(c).unwrap();
+        assert_eq!(
+            model.focused(),
+            b,
+            "promoted sibling's first leaf, as close()"
+        );
+    }
+
+    #[test]
+    fn remove_leaf_refuses_absent_and_sole_leaf_without_mutation() {
+        let a = pid();
+        let mut model = PanedModel::with_root(a);
+        let before = model.clone();
+        assert_eq!(model.remove_leaf(a), Err(RemoveLeafError::SoleLeaf));
+        assert_eq!(model.remove_leaf(pid()), Err(RemoveLeafError::Absent));
+        assert!(model.structurally_eq(&before));
+        let b = model.split(a, SplitDirection::Horizontal).unwrap();
+        let before = model.clone();
+        assert_eq!(model.remove_leaf(pid()), Err(RemoveLeafError::Absent));
+        assert!(model.structurally_eq(&before));
+        assert!(model.remove_leaf(b).is_ok());
+    }
+
+    #[test]
+    fn into_sole_leaf_consumes_a_single_leaf_tree() {
+        let a = pid();
+        let mut model = PanedModel::with_root(a);
+        model.set_profile(a, Some("dev".to_string()));
+        model.set_context(a, Some(tag(25.0)));
+        let leaf = model.into_sole_leaf().expect("single leaf");
+        assert_eq!(leaf.id, a);
+        assert_eq!(leaf.profile.as_deref(), Some("dev"));
+        assert_eq!(leaf.context, Some(tag(25.0)));
+    }
+
+    #[test]
+    fn into_sole_leaf_hands_a_multi_leaf_tree_back_untouched() {
+        let a = pid();
+        let mut model = PanedModel::with_root(a);
+        let _b = model.split(a, SplitDirection::Horizontal).unwrap();
+        let before = model.clone();
+        let back = model.into_sole_leaf().expect_err("two leaves");
+        assert!(back.structurally_eq(&before));
+    }
+
+    #[test]
+    fn shape_ignores_focus_ratio_and_leaf_attributes() {
+        let a = pid();
+        let mut m1 = PanedModel::with_root(a);
+        let b = m1.split(a, SplitDirection::Horizontal).unwrap();
+        let mut m2 = m1.clone();
+        m2.set_focus(a);
+        m2.resize(a, 0.7);
+        m2.set_profile(b, Some("dev".to_string()));
+        m2.set_context(a, Some(tag(25.0)));
+        assert!(!m1.structurally_eq(&m2));
+        assert!(
+            m1.shape_eq(&m2),
+            "focus, ratio and attributes are not shape"
+        );
+        assert_eq!(m1.shape(), m2.shape());
+    }
+
+    #[test]
+    fn shape_detects_direction_nesting_and_leaf_order() {
+        let a = pid();
+        let mut h = PanedModel::with_root(a);
+        let b = h.split(a, SplitDirection::Horizontal).unwrap();
+        let mut v = PanedModel::with_root(a);
+        v.split_with_id(a, SplitDirection::Vertical, b, None)
+            .unwrap();
+        assert!(!h.shape_eq(&v), "direction is shape");
+        let mut swapped = h.clone();
+        swapped.swap(a, b);
+        assert!(!h.shape_eq(&swapped), "leaf order is shape");
+        let mut deeper = h.clone();
+        deeper.split(b, SplitDirection::Horizontal).unwrap();
+        assert!(!h.shape_eq(&deeper), "nesting is shape");
+        assert_eq!(
+            h.shape(),
+            Shape::Split {
+                direction: SplitDirection::Horizontal,
+                first: Box::new(Shape::Leaf(a)),
+                second: Box::new(Shape::Leaf(b)),
+            }
+        );
+    }
+
+    #[test]
+    fn shape_after_remove_leaf_is_the_promoted_sibling() {
+        let a = pid();
+        let mut m = PanedModel::with_root(a);
+        let b = m.split(a, SplitDirection::Horizontal).unwrap();
+        let c = m.split(b, SplitDirection::Vertical).unwrap();
+        let mut minus_c = m.clone();
+        minus_c.remove_leaf(c).unwrap();
+        let mut closed_c = m.clone();
+        closed_c.close(c);
+        assert_eq!(
+            minus_c.shape(),
+            closed_c.shape(),
+            "remove_leaf and close agree on shape"
+        );
+        assert_eq!(
+            minus_c.shape(),
+            Shape::Split {
+                direction: SplitDirection::Horizontal,
+                first: Box::new(Shape::Leaf(a)),
+                second: Box::new(Shape::Leaf(b)),
+            }
+        );
+    }
+
+    #[test]
     fn set_focus_validates() {
-        let id = Uuid::new_v4();
+        let id = pid();
         let mut model = PanedModel::with_root(id);
 
-        let fake = Uuid::new_v4();
+        let fake = pid();
         assert!(!model.set_focus(fake));
         assert_eq!(model.focused(), id);
 
@@ -1028,7 +1650,7 @@ mod tests {
 
     #[test]
     fn split_creates_two_panes() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let mut model = PanedModel::with_root(id1);
 
         let id2 = model
@@ -1060,9 +1682,9 @@ mod tests {
 
     #[test]
     fn split_nonexistent_returns_none() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let mut model = PanedModel::with_root(id1);
-        let fake = Uuid::new_v4();
+        let fake = pid();
 
         assert!(model.split(fake, SplitDirection::Horizontal).is_none());
         assert_eq!(model.pane_count(), 1);
@@ -1070,7 +1692,7 @@ mod tests {
 
     #[test]
     fn close_promotes_sibling() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let mut model = PanedModel::with_root(id1);
         let id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
 
@@ -1086,7 +1708,7 @@ mod tests {
 
     #[test]
     fn close_auto_focuses_sibling() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let mut model = PanedModel::with_root(id1);
         let id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
 
@@ -1099,7 +1721,7 @@ mod tests {
 
     #[test]
     fn close_last_pane_returns_none() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let mut model = PanedModel::with_root(id1);
         assert!(model.close(id1).is_none());
         assert_eq!(model.pane_count(), 1);
@@ -1108,7 +1730,7 @@ mod tests {
 
     #[test]
     fn close_deep_pane() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let mut model = PanedModel::with_root(id1);
         let id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
         let id3 = model.split(id2, SplitDirection::Vertical).unwrap();
@@ -1129,8 +1751,26 @@ mod tests {
     }
 
     #[test]
+    fn swap_exchanges_leaves_so_each_keeps_its_attributes() {
+        let a = pid();
+        let mut model = PanedModel::with_root(a);
+        let b = model.split(a, SplitDirection::Horizontal).unwrap();
+        model.set_profile(a, Some("alpha".to_string()));
+        model.set_context(b, Some(tag(25.0)));
+        assert!(model.swap(a, b));
+        assert_eq!(model.leaves(), vec![b, a], "positions exchanged");
+        assert_eq!(
+            model.find_leaf(a).unwrap().profile.as_deref(),
+            Some("alpha")
+        );
+        assert_eq!(model.find_leaf(a).unwrap().context, None);
+        assert_eq!(model.find_leaf(b).unwrap().profile, None);
+        assert_eq!(model.find_leaf(b).unwrap().context, Some(tag(25.0)));
+    }
+
+    #[test]
     fn swap_exchanges_positions() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let mut model = PanedModel::with_root(id1);
         let id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
 
@@ -1141,9 +1781,9 @@ mod tests {
 
     #[test]
     fn swap_nonexistent_returns_false() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let mut model = PanedModel::with_root(id1);
-        let fake = Uuid::new_v4();
+        let fake = pid();
 
         assert!(!model.swap(id1, fake));
         assert_eq!(model.leaves(), vec![id1]);
@@ -1151,7 +1791,7 @@ mod tests {
 
     #[test]
     fn swap_self_is_noop() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let mut model = PanedModel::with_root(id1);
         let _id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
 
@@ -1162,7 +1802,7 @@ mod tests {
 
     #[test]
     fn resize_clamps_ratio() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let mut model = PanedModel::with_root(id1);
         let _id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
 
@@ -1193,18 +1833,18 @@ mod tests {
 
     #[test]
     fn resize_nonexistent_returns_false() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let mut model = PanedModel::with_root(id1);
 
         assert!(!model.resize(id1, 0.5));
 
-        let fake = Uuid::new_v4();
+        let fake = pid();
         assert!(!model.resize(fake, 0.5));
     }
 
     #[test]
     fn next_prev_wrap_around() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let mut model = PanedModel::with_root(id1);
         let id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
         let id3 = model.split(id2, SplitDirection::Vertical).unwrap();
@@ -1217,14 +1857,14 @@ mod tests {
         assert_eq!(model.prev_pane(id3), Some(id2));
         assert_eq!(model.prev_pane(id2), Some(id1));
 
-        let fake = Uuid::new_v4();
+        let fake = pid();
         assert_eq!(model.next_pane(fake), None);
         assert_eq!(model.prev_pane(fake), None);
     }
 
     #[test]
     fn serde_roundtrip() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let mut model = PanedModel::with_root(id1);
         let _id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
 
@@ -1236,7 +1876,7 @@ mod tests {
 
     #[test]
     fn serde_json_format() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let model = PanedModel::with_root(id1);
 
         let json: serde_json::Value =
@@ -1249,7 +1889,7 @@ mod tests {
 
     #[test]
     fn last_leaf_returns_rightmost() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let mut model = PanedModel::with_root(id1);
         let id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
         let id3 = model.split(id2, SplitDirection::Vertical).unwrap();
@@ -1263,7 +1903,7 @@ mod tests {
 
     #[test]
     fn neighbor_simple_horizontal() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let mut model = PanedModel::with_root(id1);
         let id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
 
@@ -1277,7 +1917,7 @@ mod tests {
 
     #[test]
     fn neighbor_simple_vertical() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let mut model = PanedModel::with_root(id1);
         let id2 = model.split(id1, SplitDirection::Vertical).unwrap();
 
@@ -1289,7 +1929,7 @@ mod tests {
 
     #[test]
     fn neighbor_nested_tree() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let mut model = PanedModel::with_root(id1);
         let id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
         let id3 = model.split(id2, SplitDirection::Vertical).unwrap();
@@ -1308,7 +1948,7 @@ mod tests {
         //   H-split
         //   ├── V-split(A, B)
         //   └── V-split(C, D)
-        let a = Uuid::new_v4();
+        let a = pid();
         let mut model = PanedModel::with_root(a);
         let c = model.split(a, SplitDirection::Horizontal).unwrap();
         let b = model.split(a, SplitDirection::Vertical).unwrap();
@@ -1323,15 +1963,15 @@ mod tests {
 
     #[test]
     fn neighbor_nonexistent_returns_none() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let model = PanedModel::with_root(id1);
-        let fake = Uuid::new_v4();
+        let fake = pid();
         assert_eq!(model.neighbor(fake, Direction::Right), None);
     }
 
     #[test]
     fn neighbor_single_pane_returns_none() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let model = PanedModel::with_root(id1);
         assert_eq!(model.neighbor(id1, Direction::Right), None);
         assert_eq!(model.neighbor(id1, Direction::Left), None);
@@ -1341,7 +1981,7 @@ mod tests {
 
     #[test]
     fn complex_tree_operations() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let mut model = PanedModel::with_root(id1);
         let id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
         let id3 = model.split(id1, SplitDirection::Vertical).unwrap();
@@ -1368,7 +2008,7 @@ mod tests {
 
     #[test]
     fn resize_toward_horizontal() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let mut model = PanedModel::with_root(id1);
         let id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
 
@@ -1396,7 +2036,7 @@ mod tests {
 
     #[test]
     fn resize_toward_vertical() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let mut model = PanedModel::with_root(id1);
         let id2 = model.split(id1, SplitDirection::Vertical).unwrap();
 
@@ -1415,7 +2055,7 @@ mod tests {
 
     #[test]
     fn resize_toward_clamps() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let mut model = PanedModel::with_root(id1);
         let _id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
 
@@ -1435,7 +2075,7 @@ mod tests {
     #[test]
     fn resize_toward_nested() {
         // H-split(V-split(A, B), C)
-        let a = Uuid::new_v4();
+        let a = pid();
         let mut model = PanedModel::with_root(a);
         let _c = model.split(a, SplitDirection::Horizontal).unwrap();
         let _b = model.split(a, SplitDirection::Vertical).unwrap();
@@ -1460,7 +2100,7 @@ mod tests {
 
     #[test]
     fn resize_toward_no_match() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let mut model = PanedModel::with_root(id1);
         let _id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
 
@@ -1471,14 +2111,69 @@ mod tests {
 
     #[test]
     fn resize_toward_single_pane() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let mut model = PanedModel::with_root(id1);
         assert!(!model.resize_toward(id1, Direction::Right, 0.05));
     }
 
     #[test]
+    fn move_pane_conserves_the_moved_leaf_attributes() {
+        let a = pid();
+        let mut model = PanedModel::with_root(a);
+        let b = model.split(a, SplitDirection::Horizontal).unwrap();
+        let _c = model.split(b, SplitDirection::Vertical).unwrap();
+        model.set_profile(a, Some("dev".to_string()));
+        model.set_context(a, Some(tag(25.0)));
+        assert!(model.move_pane(a, b, DragQuadrant::Bottom));
+        let moved = model.find_leaf(a).unwrap();
+        assert_eq!(
+            moved.profile.as_deref(),
+            Some("dev"),
+            "profile travels with the leaf"
+        );
+        assert_eq!(
+            moved.context,
+            Some(tag(25.0)),
+            "context travels with the leaf"
+        );
+        assert_eq!(model.focused(), a);
+    }
+
+    #[test]
+    fn move_pane_refusal_is_non_mutating() {
+        let a = pid();
+        let mut model = PanedModel::with_root(a);
+        let b = model.split(a, SplitDirection::Horizontal).unwrap();
+        model.set_profile(b, Some("dev".to_string()));
+        model.set_focus(a);
+        let before = model.clone();
+        assert!(
+            !model.move_pane(a, a, DragQuadrant::Right),
+            "self move refused"
+        );
+        assert!(model.structurally_eq(&before));
+        assert!(
+            !model.move_pane(pid(), a, DragQuadrant::Right),
+            "absent source refused"
+        );
+        assert!(model.structurally_eq(&before));
+        assert!(
+            !model.move_pane(a, pid(), DragQuadrant::Right),
+            "absent target refused"
+        );
+        assert!(model.structurally_eq(&before));
+        let mut sole = PanedModel::with_root(a);
+        let sole_before = sole.clone();
+        assert!(
+            !sole.move_pane(a, pid(), DragQuadrant::Right),
+            "single leaf refused"
+        );
+        assert!(sole.structurally_eq(&sole_before));
+    }
+
+    #[test]
     fn move_pane_basic_right() {
-        let a = Uuid::new_v4();
+        let a = pid();
         let mut model = PanedModel::with_root(a);
         let b = model.split(a, SplitDirection::Horizontal).unwrap();
 
@@ -1506,7 +2201,7 @@ mod tests {
 
     #[test]
     fn move_pane_basic_left() {
-        let a = Uuid::new_v4();
+        let a = pid();
         let mut model = PanedModel::with_root(a);
         let b = model.split(a, SplitDirection::Horizontal).unwrap();
 
@@ -1534,7 +2229,7 @@ mod tests {
 
     #[test]
     fn move_pane_changes_direction() {
-        let a = Uuid::new_v4();
+        let a = pid();
         let mut model = PanedModel::with_root(a);
         let b = model.split(a, SplitDirection::Horizontal).unwrap();
 
@@ -1560,7 +2255,7 @@ mod tests {
 
     #[test]
     fn move_pane_self_returns_false() {
-        let a = Uuid::new_v4();
+        let a = pid();
         let mut model = PanedModel::with_root(a);
         let _b = model.split(a, SplitDirection::Horizontal).unwrap();
 
@@ -1571,18 +2266,18 @@ mod tests {
 
     #[test]
     fn move_pane_single_pane_returns_false() {
-        let a = Uuid::new_v4();
+        let a = pid();
         let mut model = PanedModel::with_root(a);
-        let fake = Uuid::new_v4();
+        let fake = pid();
         assert!(!model.move_pane(a, fake, DragQuadrant::Right));
     }
 
     #[test]
     fn move_pane_nonexistent_returns_false() {
-        let a = Uuid::new_v4();
+        let a = pid();
         let mut model = PanedModel::with_root(a);
         let _b = model.split(a, SplitDirection::Horizontal).unwrap();
-        let fake = Uuid::new_v4();
+        let fake = pid();
 
         assert!(!model.move_pane(fake, a, DragQuadrant::Right));
         assert!(!model.move_pane(a, fake, DragQuadrant::Right));
@@ -1590,7 +2285,7 @@ mod tests {
 
     #[test]
     fn move_pane_complex_tree() {
-        let a = Uuid::new_v4();
+        let a = pid();
         let mut model = PanedModel::with_root(a);
         let b = model.split(a, SplitDirection::Horizontal).unwrap();
         let _c = model.split(b, SplitDirection::Vertical).unwrap();
@@ -1613,7 +2308,7 @@ mod tests {
             DragQuadrant::Top,
             DragQuadrant::Bottom,
         ] {
-            let a = Uuid::new_v4();
+            let a = pid();
             let mut model = PanedModel::with_root(a);
             let b = model.split(a, SplitDirection::Horizontal).unwrap();
             let c = model.split(b, SplitDirection::Vertical).unwrap();
@@ -1649,7 +2344,7 @@ mod tests {
         ];
 
         // Shape 1: linear chain — H(A, H(B, H(C, D)))
-        let a = Uuid::new_v4();
+        let a = pid();
         let mut base = PanedModel::with_root(a);
         let b = base.split(a, SplitDirection::Horizontal).unwrap();
         let c = base.split(b, SplitDirection::Horizontal).unwrap();
@@ -1686,7 +2381,7 @@ mod tests {
         }
 
         // Shape 2: 2x2 grid — H(V(A,B), V(C,D))
-        let a2 = Uuid::new_v4();
+        let a2 = pid();
         let mut grid = PanedModel::with_root(a2);
         let c2 = grid.split(a2, SplitDirection::Horizontal).unwrap();
         let _b2 = grid.split(a2, SplitDirection::Vertical).unwrap();
@@ -1713,16 +2408,32 @@ mod tests {
         }
     }
 
+    fn leaf_with(id: PaneId, profile: &str, hue: f32) -> TerminalLeaf {
+        TerminalLeaf {
+            id,
+            profile: Some(profile.to_string()),
+            context: Some(tag(hue)),
+        }
+    }
+
     #[test]
-    fn insert_pane_basic() {
-        let a = Uuid::new_v4();
+    fn insert_leaf_preserves_attributes_normalizes_profile_and_focuses() {
+        let a = pid();
         let mut model = PanedModel::with_root(a);
-
-        let b = Uuid::new_v4();
-        assert!(model.insert_pane(b, a, SplitDirection::Horizontal, false));
-
+        let b = pid();
+        model
+            .insert_leaf(
+                leaf_with(b, "  dev ", 25.0),
+                a,
+                SplitDirection::Horizontal,
+                false,
+            )
+            .expect("insert");
         assert_eq!(model.pane_count(), 2);
-        assert_eq!(model.focused(), b);
+        assert_eq!(model.focused(), b, "focus moves to the inserted leaf");
+        let stored = model.find_leaf(b).unwrap();
+        assert_eq!(stored.profile.as_deref(), Some("dev"), "trimmed on entry");
+        assert_eq!(stored.context, Some(tag(25.0)));
         match model.root() {
             PaneNode::Split {
                 direction,
@@ -1731,125 +2442,144 @@ mod tests {
                 ..
             } => {
                 assert_eq!(*direction, SplitDirection::Horizontal);
-                assert!(
-                    matches!(first.as_ref(), PaneNode::Terminal(TerminalLeaf { id, .. }) if *id == a)
-                );
-                assert!(
-                    matches!(second.as_ref(), PaneNode::Terminal(TerminalLeaf { id, .. }) if *id == b)
-                );
+                assert!(matches!(first.as_ref(), PaneNode::Terminal(l) if l.id == a));
+                assert!(matches!(second.as_ref(), PaneNode::Terminal(l) if l.id == b));
             }
             _ => panic!("expected split"),
         }
     }
 
     #[test]
-    fn insert_pane_first() {
-        let a = Uuid::new_v4();
+    fn insert_leaf_first_places_the_leaf_before_the_target() {
+        let a = pid();
         let mut model = PanedModel::with_root(a);
-
-        let b = Uuid::new_v4();
-        assert!(model.insert_pane(b, a, SplitDirection::Vertical, true));
-
-        assert_eq!(model.pane_count(), 2);
-        assert_eq!(model.focused(), b);
+        let b = pid();
+        model
+            .insert_leaf(TerminalLeaf::new(b), a, SplitDirection::Vertical, true)
+            .expect("insert");
         match model.root() {
-            PaneNode::Split {
-                direction,
-                first,
-                second,
-                ..
-            } => {
-                assert_eq!(*direction, SplitDirection::Vertical);
-                assert!(
-                    matches!(first.as_ref(), PaneNode::Terminal(TerminalLeaf { id, .. }) if *id == b)
-                );
-                assert!(
-                    matches!(second.as_ref(), PaneNode::Terminal(TerminalLeaf { id, .. }) if *id == a)
-                );
+            PaneNode::Split { first, second, .. } => {
+                assert!(matches!(first.as_ref(), PaneNode::Terminal(l) if l.id == b));
+                assert!(matches!(second.as_ref(), PaneNode::Terminal(l) if l.id == a));
             }
             _ => panic!("expected split"),
         }
     }
 
     #[test]
-    fn insert_pane_rejects_duplicate() {
-        let a = Uuid::new_v4();
+    fn insert_leaf_refuses_nil_duplicate_and_absent_target_handing_the_leaf_back() {
+        let a = pid();
         let mut model = PanedModel::with_root(a);
-        let b = Uuid::new_v4();
-        model.insert_pane(b, a, SplitDirection::Horizontal, false);
-
         let before = model.clone();
-        assert!(!model.insert_pane(a, b, SplitDirection::Horizontal, false));
-        assert_eq!(model, before);
+
+        let nil = TerminalLeaf::new(PaneId::nil());
+        let back = model
+            .insert_leaf(nil, a, SplitDirection::Horizontal, false)
+            .expect_err("nil id refused");
+        assert!(back.id.is_nil(), "the leaf comes back");
+        assert!(model.structurally_eq(&before));
+
+        let dup = leaf_with(a, "dev", 25.0);
+        let back = model
+            .insert_leaf(dup, a, SplitDirection::Horizontal, false)
+            .expect_err("duplicate id refused");
+        assert_eq!(
+            back.profile.as_deref(),
+            Some("dev"),
+            "attributes intact on refusal"
+        );
+        assert!(model.structurally_eq(&before));
+
+        let fresh = TerminalLeaf::new(pid());
+        let back = model
+            .insert_leaf(fresh.clone(), pid(), SplitDirection::Horizontal, false)
+            .expect_err("absent target refused");
+        assert_eq!(back, fresh);
+        assert!(model.structurally_eq(&before));
     }
 
     #[test]
-    fn insert_pane_rejects_missing_target() {
-        let a = Uuid::new_v4();
-        let mut model = PanedModel::with_root(a);
-        let b = Uuid::new_v4();
-        let fake = Uuid::new_v4();
+    fn insert_leaf_agrees_with_insert_subtree() {
+        for direction in [SplitDirection::Horizontal, SplitDirection::Vertical] {
+            for first in [true, false] {
+                let a = pid();
+                let newcomer = pid();
+                let mut via_leaf = PanedModel::with_root(a);
+                via_leaf
+                    .insert_leaf(TerminalLeaf::new(newcomer), a, direction, first)
+                    .expect("leaf insert");
+                let mut via_subtree = PanedModel::with_root(a);
+                via_subtree
+                    .insert_subtree(
+                        PaneNode::Terminal(TerminalLeaf::new(newcomer)),
+                        a,
+                        direction,
+                        first,
+                    )
+                    .expect("subtree insert");
+                assert!(
+                    via_leaf.structurally_eq(&via_subtree),
+                    "{direction:?} first={first}"
+                );
+            }
+        }
+    }
 
+    #[test]
+    fn insert_subtree_normalizes_every_incoming_profile() {
+        let a = pid();
+        let mut model = PanedModel::with_root(a);
+        let (x, y) = (pid(), pid());
+        let subtree = PaneNode::Split {
+            direction: SplitDirection::Vertical,
+            ratio: 0.5,
+            first: Box::new(PaneNode::Terminal(leaf_with(x, "  padded ", 25.0))),
+            second: Box::new(PaneNode::Terminal(TerminalLeaf::with_profile(y, None))),
+        };
+        let mut blank = subtree.clone();
+        if let PaneNode::Split { second, .. } = &mut blank {
+            if let PaneNode::Terminal(l) = second.as_mut() {
+                l.profile = Some("   ".to_string());
+            }
+        }
+        model
+            .insert_subtree(blank, a, SplitDirection::Horizontal, false)
+            .expect("graft");
+        assert_eq!(
+            model.find_leaf(x).unwrap().profile.as_deref(),
+            Some("padded")
+        );
+        assert_eq!(
+            model.find_leaf(x).unwrap().context,
+            Some(tag(25.0)),
+            "context untouched"
+        );
+        assert_eq!(model.find_leaf(y).unwrap().profile, None, "blank → None");
+    }
+
+    #[test]
+    fn can_insert_subtree_rejects_a_nil_pane_id() {
+        let a = pid();
+        let mut model = PanedModel::with_root(a);
         let before = model.clone();
-        assert!(!model.insert_pane(b, fake, SplitDirection::Horizontal, false));
-        assert_eq!(model, before);
-    }
-
-    #[test]
-    fn insert_pane_cross_model_transfer() {
-        let a = Uuid::new_v4();
-        let mut model_a = PanedModel::with_root(a);
-        let b = model_a.split(a, SplitDirection::Horizontal).unwrap();
-        let _c = model_a.split(b, SplitDirection::Vertical).unwrap();
-
-        let x = Uuid::new_v4();
-        let mut model_b = PanedModel::with_root(x);
-
-        let all_before: std::collections::HashSet<_> = model_a
-            .leaves()
-            .into_iter()
-            .chain(model_b.leaves())
-            .collect();
-
-        // Simulate cross-model transfer: detach b from A, insert into B.
-        model_a.close(b);
-        model_b.insert_pane(b, x, SplitDirection::Horizontal, false);
-
-        let all_after: std::collections::HashSet<_> = model_a
-            .leaves()
-            .into_iter()
-            .chain(model_b.leaves())
-            .collect();
-
-        assert_eq!(all_before, all_after, "no pane lost or duplicated");
-        assert_eq!(model_a.pane_count(), 2);
-        assert_eq!(model_b.pane_count(), 2);
-        assert_eq!(model_b.focused(), b);
-    }
-
-    #[test]
-    fn insert_pane_preserves_existing_leaves() {
-        let a = Uuid::new_v4();
-        let mut model = PanedModel::with_root(a);
-        let b = model.split(a, SplitDirection::Horizontal).unwrap();
-        let c = model.split(b, SplitDirection::Vertical).unwrap();
-
-        let existing: std::collections::HashSet<_> = model.leaves().into_iter().collect();
-
-        let d = Uuid::new_v4();
-        model.insert_pane(d, c, SplitDirection::Horizontal, true);
-
-        let after: std::collections::HashSet<_> = model.leaves().into_iter().collect();
-        assert!(existing.is_subset(&after), "no existing leaf lost");
-        assert!(after.contains(&d), "new pane present");
-        assert_eq!(model.pane_count(), 4);
+        let subtree = PaneNode::Split {
+            direction: SplitDirection::Vertical,
+            ratio: 0.5,
+            first: Box::new(PaneNode::Terminal(TerminalLeaf::new(PaneId::nil()))),
+            second: Box::new(PaneNode::Terminal(TerminalLeaf::new(pid()))),
+        };
+        assert!(!model.can_insert_subtree(&subtree, a));
+        assert!(model
+            .insert_subtree(subtree, a, SplitDirection::Horizontal, false)
+            .is_err());
+        assert!(model.structurally_eq(&before));
     }
 
     /// Simulates detach-to-new-window: close pane from source model,
     /// create a fresh model with `with_root(pane_id)` as the new session.
     #[test]
     fn detach_to_new_window_model_round_trip() {
-        let a = Uuid::new_v4();
+        let a = pid();
         let mut src = PanedModel::with_root(a);
         let b = src.split(a, SplitDirection::Horizontal).unwrap();
 
@@ -1870,7 +2600,7 @@ mod tests {
     /// becomes empty.
     #[test]
     fn detach_last_pane_model_still_has_root() {
-        let a = Uuid::new_v4();
+        let a = pid();
         let model = PanedModel::with_root(a);
 
         // Can't close the last pane via model — model always has a root.
@@ -1884,7 +2614,7 @@ mod tests {
     /// GTK-layer terminal registry instead. This pins the trap.
     #[test]
     fn pane_count_still_reports_one_for_an_emptied_model() {
-        let a = Uuid::new_v4();
+        let a = pid();
         let mut model = PanedModel::with_root(a);
         let b = model.split(a, SplitDirection::Horizontal).unwrap();
 
@@ -1904,7 +2634,7 @@ mod tests {
     fn move_pane_adjacency_correctness() {
         // After moving source to target's Left, source must be the first child
         // and target the second child of a horizontal split.
-        let a = Uuid::new_v4();
+        let a = pid();
         let mut model = PanedModel::with_root(a);
         let b = model.split(a, SplitDirection::Horizontal).unwrap();
         let c = model.split(b, SplitDirection::Vertical).unwrap();
@@ -1948,7 +2678,7 @@ mod tests {
 
     #[test]
     fn pane_node_accessors_walk_left_to_right() {
-        let a = Uuid::new_v4();
+        let a = pid();
         let mut model = PanedModel::with_root(a);
         let b = model.split(a, SplitDirection::Horizontal).unwrap();
         let c = model.split(b, SplitDirection::Vertical).unwrap();
@@ -1961,7 +2691,7 @@ mod tests {
 
     #[test]
     fn pane_node_accessors_on_a_lone_terminal() {
-        let a = Uuid::new_v4();
+        let a = pid();
         let node = PaneNode::Terminal(TerminalLeaf::new(a));
         assert_eq!(node.leaves(), vec![a]);
         assert_eq!(node.leaf_count(), 1);
@@ -1973,8 +2703,8 @@ mod tests {
     /// assertion. `structurally_eq` compares ratios by bit pattern.
     #[test]
     fn structurally_eq_is_reflexive_even_for_nan_ratios() {
-        let a = Uuid::new_v4();
-        let b = Uuid::new_v4();
+        let a = pid();
+        let b = pid();
         let nan_tree = PaneNode::Split {
             direction: SplitDirection::Horizontal,
             ratio: f64::NAN,
@@ -1991,8 +2721,8 @@ mod tests {
 
     #[test]
     fn structurally_eq_separates_negative_zero() {
-        let a = Uuid::new_v4();
-        let b = Uuid::new_v4();
+        let a = pid();
+        let b = pid();
         let mk = |ratio| PaneNode::Split {
             direction: SplitDirection::Vertical,
             ratio,
@@ -2009,8 +2739,8 @@ mod tests {
 
     #[test]
     fn structurally_eq_detects_shape_and_direction_changes() {
-        let a = Uuid::new_v4();
-        let b = Uuid::new_v4();
+        let a = pid();
+        let b = pid();
         let mk = |direction| PaneNode::Split {
             direction,
             ratio: 0.5,
@@ -2026,8 +2756,8 @@ mod tests {
 
     /// Builds `V(x, y)` at the given ratio — a two-pane subtree to graft.
     fn two_pane_subtree(ratio: f64) -> (PaneNode, PaneId, PaneId) {
-        let x = Uuid::new_v4();
-        let y = Uuid::new_v4();
+        let x = pid();
+        let y = pid();
         let node = PaneNode::Split {
             direction: SplitDirection::Vertical,
             ratio,
@@ -2039,7 +2769,7 @@ mod tests {
 
     #[test]
     fn insert_subtree_grafts_and_preserves_inner_ratio() {
-        let a = Uuid::new_v4();
+        let a = pid();
         let mut model = PanedModel::with_root(a);
         let b = model.split(a, SplitDirection::Horizontal).unwrap();
         let (subtree, x, _y) = two_pane_subtree(0.3);
@@ -2082,7 +2812,7 @@ mod tests {
 
     #[test]
     fn insert_subtree_honours_subtree_first() {
-        let a = Uuid::new_v4();
+        let a = pid();
         let mut model = PanedModel::with_root(a);
         let (subtree, x, _y) = two_pane_subtree(0.5);
 
@@ -2109,13 +2839,13 @@ mod tests {
 
     #[test]
     fn insert_subtree_rejects_missing_target() {
-        let a = Uuid::new_v4();
+        let a = pid();
         let mut model = PanedModel::with_root(a);
         let before = model.clone();
         let (subtree, _x, _y) = two_pane_subtree(0.5);
 
         let err = model
-            .insert_subtree(subtree, Uuid::new_v4(), SplitDirection::Horizontal, false)
+            .insert_subtree(subtree, pid(), SplitDirection::Horizontal, false)
             .expect_err("missing target must be rejected");
 
         assert_eq!(err.leaf_count(), 2, "the subtree comes back intact");
@@ -2124,7 +2854,7 @@ mod tests {
 
     #[test]
     fn insert_subtree_rejects_overlapping_ids() {
-        let a = Uuid::new_v4();
+        let a = pid();
         let mut model = PanedModel::with_root(a);
         let before = model.clone();
 
@@ -2132,7 +2862,7 @@ mod tests {
             direction: SplitDirection::Vertical,
             ratio: 0.5,
             first: Box::new(PaneNode::Terminal(TerminalLeaf::new(a))),
-            second: Box::new(PaneNode::Terminal(TerminalLeaf::new(Uuid::new_v4()))),
+            second: Box::new(PaneNode::Terminal(TerminalLeaf::new(pid()))),
         };
 
         let err = model
@@ -2145,8 +2875,8 @@ mod tests {
 
     #[test]
     fn insert_subtree_rejects_internal_duplicates() {
-        let a = Uuid::new_v4();
-        let dup = Uuid::new_v4();
+        let a = pid();
+        let dup = pid();
         let mut model = PanedModel::with_root(a);
         let before = model.clone();
 
@@ -2165,7 +2895,7 @@ mod tests {
 
     #[test]
     fn insert_subtree_rejects_unusable_ratios() {
-        let a = Uuid::new_v4();
+        let a = pid();
         for bad in [
             f64::NAN,
             f64::INFINITY,
@@ -2191,7 +2921,7 @@ mod tests {
 
     #[test]
     fn insert_subtree_accepts_clamp_boundaries() {
-        let a = Uuid::new_v4();
+        let a = pid();
         for ok in [0.1, 0.5, 0.9] {
             let mut model = PanedModel::with_root(a);
             let (subtree, _x, _y) = two_pane_subtree(ok);
@@ -2206,47 +2936,15 @@ mod tests {
 
     #[test]
     fn can_insert_subtree_agrees_with_insert_subtree() {
-        let a = Uuid::new_v4();
+        let a = pid();
         let model = PanedModel::with_root(a);
 
         let (good, _x, _y) = two_pane_subtree(0.5);
         assert!(model.can_insert_subtree(&good, a));
-        assert!(!model.can_insert_subtree(&good, Uuid::new_v4()));
+        assert!(!model.can_insert_subtree(&good, pid()));
 
         let (bad, _x, _y) = two_pane_subtree(f64::NAN);
         assert!(!model.can_insert_subtree(&bad, a));
-    }
-
-    /// `insert_pane` must be indistinguishable from `insert_subtree` with a
-    /// single-terminal tree, for every quadrant and both orderings.
-    #[test]
-    fn insert_pane_agrees_with_insert_subtree() {
-        for direction in [SplitDirection::Horizontal, SplitDirection::Vertical] {
-            for first in [true, false] {
-                let a = Uuid::new_v4();
-                let newcomer = Uuid::new_v4();
-
-                let mut via_pane = PanedModel::with_root(a);
-                let ok = via_pane.insert_pane(newcomer, a, direction, first);
-                assert!(ok);
-
-                let mut via_subtree = PanedModel::with_root(a);
-                via_subtree
-                    .insert_subtree(
-                        PaneNode::Terminal(TerminalLeaf::new(newcomer)),
-                        a,
-                        direction,
-                        first,
-                    )
-                    .expect("subtree insert should succeed");
-
-                assert!(
-                    via_pane.root().structurally_eq(via_subtree.root()),
-                    "trees must match for {direction:?}, first={first}"
-                );
-                assert_eq!(via_pane.focused(), via_subtree.focused());
-            }
-        }
     }
 
     /// Builds every distinct 3-leaf tree shape, in both split directions.
@@ -2260,14 +2958,14 @@ mod tests {
         for outer in [SplitDirection::Horizontal, SplitDirection::Vertical] {
             for inner in [SplitDirection::Horizontal, SplitDirection::Vertical] {
                 // Right-leaning: outer(A, inner(B, C))
-                let a = Uuid::new_v4();
+                let a = pid();
                 let mut right = PanedModel::with_root(a);
                 let b = right.split(a, outer).unwrap();
                 let _c = right.split(b, inner).unwrap();
                 out.push(right);
 
                 // Left-leaning: outer(inner(A, B), C)
-                let a = Uuid::new_v4();
+                let a = pid();
                 let mut left = PanedModel::with_root(a);
                 let _c = left.split(a, outer).unwrap();
                 let _b = left.split(a, inner).unwrap();
@@ -2388,7 +3086,7 @@ mod tests {
                 direction: SplitDirection::Horizontal,
                 ratio: 0.5,
                 first: Box::new(PaneNode::Terminal(TerminalLeaf::new(leaves[0]))),
-                second: Box::new(PaneNode::Terminal(TerminalLeaf::new(Uuid::new_v4()))),
+                second: Box::new(PaneNode::Terminal(TerminalLeaf::new(pid()))),
             };
 
             let mut model = base.clone();
@@ -2429,7 +3127,7 @@ mod tests {
 
     #[test]
     fn set_profile_updates_the_matching_leaf() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let mut model = PanedModel::with_root(id1);
         let id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
 
@@ -2443,7 +3141,7 @@ mod tests {
 
     #[test]
     fn set_profile_clears_with_none() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let mut model = PanedModel::with_root(id1);
 
         model.set_profile(id1, Some("dev".to_string()));
@@ -2453,15 +3151,15 @@ mod tests {
 
     #[test]
     fn set_profile_missing_target_returns_false() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let mut model = PanedModel::with_root(id1);
 
-        assert!(!model.set_profile(Uuid::new_v4(), Some("dev".to_string())));
+        assert!(!model.set_profile(pid(), Some("dev".to_string())));
     }
 
     #[test]
     fn find_leaf_returns_leaf_data() {
-        let id1 = Uuid::new_v4();
+        let id1 = pid();
         let mut model = PanedModel::with_root(id1);
         model.set_profile(id1, Some("server".to_string()));
 
@@ -2472,13 +3170,13 @@ mod tests {
 
     #[test]
     fn find_leaf_returns_none_for_missing_id() {
-        let model = PanedModel::with_root(Uuid::new_v4());
-        assert!(model.find_leaf(Uuid::new_v4()).is_none());
+        let model = PanedModel::with_root(pid());
+        assert!(model.find_leaf(pid()).is_none());
     }
 
     #[test]
     fn structurally_eq_detects_profile_only_difference() {
-        let id = Uuid::new_v4();
+        let id = pid();
         let mut a = PanedModel::with_root(id);
         let mut b = PanedModel::with_root(id);
 
@@ -2499,7 +3197,7 @@ mod tests {
 
     #[test]
     fn top_edge_single_terminal() {
-        let a = Uuid::new_v4();
+        let a = pid();
         let model = PanedModel::with_root(a);
         let edges = model.top_edge_panes();
         assert_eq!(edges.len(), 1);
@@ -2510,10 +3208,10 @@ mod tests {
 
     #[test]
     fn top_edge_horizontal_split() {
-        let a = Uuid::new_v4();
+        let a = pid();
         let mut model = PanedModel::with_root(a);
         let b = model
-            .split_with_id(a, SplitDirection::Horizontal, Uuid::new_v4(), None)
+            .split_with_id(a, SplitDirection::Horizontal, pid(), None)
             .unwrap();
         let edges = model.top_edge_panes();
         assert_eq!(edges.len(), 2);
@@ -2527,10 +3225,10 @@ mod tests {
 
     #[test]
     fn top_edge_vertical_split_only_first() {
-        let a = Uuid::new_v4();
+        let a = pid();
         let mut model = PanedModel::with_root(a);
         let _b = model
-            .split_with_id(a, SplitDirection::Vertical, Uuid::new_v4(), None)
+            .split_with_id(a, SplitDirection::Vertical, pid(), None)
             .unwrap();
         // Vertical split: a is the top child, b is the bottom.
         let edges = model.top_edge_panes();
@@ -2544,13 +3242,13 @@ mod tests {
     fn top_edge_h_of_v_and_terminal() {
         // H(V(a, b), c) at default ratio 0.5
         // Top edge = [a at 0.0..0.5, c at 0.5..1.0]
-        let a = Uuid::new_v4();
+        let a = pid();
         let mut model = PanedModel::with_root(a);
-        let c = Uuid::new_v4();
+        let c = pid();
         model
             .split_with_id(a, SplitDirection::Horizontal, c, None)
             .unwrap();
-        let b = Uuid::new_v4();
+        let b = pid();
         // Split 'a' vertically — a becomes top, b becomes bottom
         model
             .split_with_id(a, SplitDirection::Vertical, b, None)
@@ -2571,21 +3269,21 @@ mod tests {
         // left spans [0.0, 0.6], right spans [0.6, 1.0]
         // left-H at 0.5: a=[0.0, 0.3], b=[0.3, 0.6]
         // right-H at 0.5: c=[0.6, 0.8], d=[0.8, 1.0]
-        let a = Uuid::new_v4();
+        let a = pid();
         let mut model = PanedModel::with_root(a);
-        let right = Uuid::new_v4();
+        let right = pid();
         model
             .split_with_id(a, SplitDirection::Horizontal, right, None)
             .unwrap();
         // Resize root split to 0.6
         model.resize(a, 0.6);
         // Split 'a' horizontally -> a (left-left), b (left-right)
-        let b = Uuid::new_v4();
+        let b = pid();
         model
             .split_with_id(a, SplitDirection::Horizontal, b, None)
             .unwrap();
         // Split 'right' horizontally -> right (right-left=c), d (right-right)
-        let d = Uuid::new_v4();
+        let d = pid();
         model
             .split_with_id(right, SplitDirection::Horizontal, d, None)
             .unwrap();
@@ -2612,9 +3310,9 @@ mod tests {
 
     #[test]
     fn top_edge_extreme_ratios() {
-        let a = Uuid::new_v4();
+        let a = pid();
         let mut model = PanedModel::with_root(a);
-        let b = Uuid::new_v4();
+        let b = pid();
         model
             .split_with_id(a, SplitDirection::Horizontal, b, None)
             .unwrap();
@@ -2629,13 +3327,13 @@ mod tests {
     fn top_edge_v_of_h_and_terminal() {
         // V(H(a, b), c) — vertical root split, top child is a horizontal split.
         // Top edge = [a at 0.0..0.5, b at 0.5..1.0] (c is below, invisible).
-        let a = Uuid::new_v4();
+        let a = pid();
         let mut model = PanedModel::with_root(a);
-        let c = Uuid::new_v4();
+        let c = pid();
         model
             .split_with_id(a, SplitDirection::Vertical, c, None)
             .unwrap();
-        let b = Uuid::new_v4();
+        let b = pid();
         model
             .split_with_id(a, SplitDirection::Horizontal, b, None)
             .unwrap();

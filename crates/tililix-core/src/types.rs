@@ -2,8 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Unique identifier for a terminal pane.
-pub type PaneId = uuid::Uuid;
+/// Unique identifier for a terminal pane (re-exported so every existing
+/// `tililix_core::PaneId` path resolves unchanged).
+pub use crate::ids::PaneId;
 
 /// Direction of a split in the pane tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -372,8 +373,8 @@ mod tests {
 
     #[test]
     fn hit_test_finds_the_pane_and_quadrant() {
-        let left = uuid::Uuid::new_v4();
-        let right = uuid::Uuid::new_v4();
+        let left = PaneId(uuid::Uuid::new_v4());
+        let right = PaneId(uuid::Uuid::new_v4());
         let rects = vec![
             rect(left, 0.0, 0.0, 100.0, 100.0),
             rect(right, 100.0, 0.0, 100.0, 100.0),
@@ -396,7 +397,7 @@ mod tests {
 
     #[test]
     fn hit_test_misses_outside_every_rect() {
-        let a = uuid::Uuid::new_v4();
+        let a = PaneId(uuid::Uuid::new_v4());
         let rects = vec![rect(a, 10.0, 10.0, 50.0, 50.0)];
 
         assert_eq!(hit_test_panes(&rects, 5.0, 30.0), None);
@@ -416,7 +417,7 @@ mod tests {
 
     #[test]
     fn hit_test_includes_the_top_left_edge() {
-        let a = uuid::Uuid::new_v4();
+        let a = PaneId(uuid::Uuid::new_v4());
         let rects = vec![rect(a, 10.0, 10.0, 50.0, 50.0)];
         assert_eq!(
             hit_test_panes(&rects, 10.0, 10.0),
@@ -427,8 +428,8 @@ mod tests {
 
     #[test]
     fn hit_test_skips_unallocated_rects() {
-        let ghost = uuid::Uuid::new_v4();
-        let real = uuid::Uuid::new_v4();
+        let ghost = PaneId(uuid::Uuid::new_v4());
+        let real = PaneId(uuid::Uuid::new_v4());
         let rects = vec![
             rect(ghost, 0.0, 0.0, 0.0, 0.0),
             rect(real, 0.0, 0.0, 100.0, 100.0),
@@ -443,7 +444,7 @@ mod tests {
 
     #[test]
     fn hit_test_ignores_non_finite_coordinates() {
-        let a = uuid::Uuid::new_v4();
+        let a = PaneId(uuid::Uuid::new_v4());
         let rects = vec![rect(a, 0.0, 0.0, 100.0, 100.0)];
         assert_eq!(hit_test_panes(&rects, f64::NAN, 50.0), None);
         assert_eq!(hit_test_panes(&rects, 50.0, f64::INFINITY), None);
