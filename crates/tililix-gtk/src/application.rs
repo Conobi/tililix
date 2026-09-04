@@ -311,6 +311,10 @@ mod imp {
         /// into the model, so the `page-attached` handler ignores the reconcile's
         /// own page moves.
         pub(super) syncing_native_transfer: Cell<bool>,
+        /// The reconcile re-entrancy guard: set while a reconcile is applying,
+        /// so view→model handlers (`focus-in`, `selected-page`, paned position,
+        /// `page-attached`, `page-reordered`) return early.
+        pub(super) applying: Cell<bool>,
         /// Pending debounced config write-back timer, if a write is scheduled.
         /// Cancelled and replaced on every call to `schedule_config_write()` so
         /// rapid consecutive profile edits coalesce into a single disk write.
@@ -689,6 +693,19 @@ impl Application {
     /// Whether a native tab transfer is currently being mirrored into the model.
     pub(crate) fn is_syncing_native_transfer(&self) -> bool {
         self.imp().syncing_native_transfer.get()
+    }
+
+    /// The re-entrancy guard cell, for [`crate::reconcile::ApplyGuard`].
+    pub(crate) fn applying_flag(&self) -> &std::cell::Cell<bool> {
+        &self.imp().applying
+    }
+
+    /// Whether a reconcile is currently applying (view→model handlers must
+    /// return early).
+    // The handler-side guards that read this are wired in later steps.
+    #[allow(dead_code)]
+    pub(crate) fn is_applying(&self) -> bool {
+        self.imp().applying.get()
     }
 
     /// Resolves a `WindowId` to a clone of its live window widget, if any.

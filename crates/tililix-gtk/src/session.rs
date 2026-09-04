@@ -29,8 +29,8 @@ mod imp {
         pub(super) next_pane_number: Cell<u32>,
         /// The pane ID currently being dragged, if any.
         pub(super) dragging_pane: Cell<Option<PaneId>>,
-        /// The pane currently in maximized mode, if any.
-        pub(super) maximized_pane: Cell<Option<PaneId>>,
+        /// Registry mapping each pane ID to its header maximize/restore button.
+        pub(super) zoom_buttons: RefCell<HashMap<PaneId, gtk4::Button>>,
         /// Registry mapping each pane ID to its context badge DrawingArea.
         pub(super) badges: RefCell<HashMap<PaneId, gtk4::DrawingArea>>,
         /// Registry mapping each pane ID to its context border DrawingArea.
@@ -55,7 +55,7 @@ mod imp {
                 wrappers: RefCell::new(HashMap::new()),
                 next_pane_number: Cell::new(1),
                 dragging_pane: Cell::new(None),
-                maximized_pane: Cell::new(None),
+                zoom_buttons: RefCell::new(HashMap::new()),
                 badges: RefCell::new(HashMap::new()),
                 borders: RefCell::new(HashMap::new()),
                 signal_ids: RefCell::new(HashMap::new()),
@@ -576,19 +576,17 @@ impl SessionWidget {
     /// When `profile_name` is `Some`, the new pane uses the named profile
     /// instead of inheriting the focused pane's profile. When `None`, the
     /// new pane inherits the focused pane's profile (or defaults to the global
-    /// default if the focused pane has no profile override).
+    /// default if the focused pane has no profile override). The new leaf's
+    /// scheme is applied by the relayout from `leaf.profile` (which inherits
+    /// the split pane's profile); nothing is spawned or styled from
+    /// `new_pane` here.
     ///
     /// Does nothing -- spawning no shell -- if the focused pane has no live
     /// widget, which is the case for a session awaiting a transferred pane, or
-    /// if a pane is maximized.
+    /// if the model refuses because the session is zoomed (logged at debug
+    /// level).
     pub fn split_focused(&self, direction: SplitDirection, profile_name: Option<&str>) {
         let imp = self.imp();
-
-        // Block splits while a pane is maximized.
-        if imp.maximized_pane.get().is_some() {
-            log::info!("split blocked: a pane is maximized");
-            return;
-        }
 
         // 1. Get focused pane from the projection (still the live view focus).
         let focused_id = imp.model.borrow().focused();
@@ -600,14 +598,6 @@ impl SessionWidget {
             log::warn!("split_focused: wrapper not found for pane {focused_id}");
             return;
         }
-
-        // Capture the focused pane's scheme class so the new pane inherits it.
-        let scheme_class = self.wrapper_for(focused_id).and_then(|w| {
-            w.css_classes()
-                .iter()
-                .find(|c| c.starts_with("scheme-"))
-                .map(|c| c.to_string())
-        });
 
         // 3. Route through the workspace, then reconcile. The `split_pane` op
         //    mints the new leaf and returns `relayout:[sid]`; the reconcile
@@ -631,33 +621,7 @@ impl SessionWidget {
             profile_name.map(String::from),
         );
         match summary {
-            Ok(ref summary) => {
-                let new_pane_id = summary.new_pane.map(|(_, pane)| pane);
-                crate::reconcile::apply(&app, summary);
-                // Apply the inherited scheme to the new pane's Overlay and terminal.
-                if let (Some(new_id), Some(ref class)) = (new_pane_id, &scheme_class) {
-                    if let Some(wrapper) = self.wrapper_for(new_id) {
-                        let classes: Vec<String> = wrapper
-                            .css_classes()
-                            .iter()
-                            .filter(|c| !c.starts_with("scheme-"))
-                            .map(|c| c.to_string())
-                            .collect();
-                        wrapper.set_css_classes(
-                            &classes.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
-                        );
-                        wrapper.add_css_class(class);
-                    }
-                    let slug = class.strip_prefix("scheme-").unwrap_or(class);
-                    if let Some(scheme) =
-                        tililix_core::color_scheme::bundled_color_schemes().get(slug)
-                    {
-                        if let Some(tw) = imp.terminals.borrow().get(&new_id).cloned() {
-                            tw.apply_profile_scheme(scheme);
-                        }
-                    }
-                }
-            }
+            Ok(summary) => crate::reconcile::apply(&app, &summary),
             Err(e) => log::warn!("split_focused: workspace refused the split: {e}"),
         }
     }
@@ -701,14 +665,11 @@ impl SessionWidget {
         self.switch_pane_profile(focused_id, profile_name);
     }
 
-    /// Switches `pane_id`'s profile and applies the new color scheme.
-    ///
-    /// Sets the profile name on the pane's `TerminalLeaf` in the workspace
-    /// model, resolves the profile and its color scheme, applies the scheme
-    /// to the terminal, and sets the `manual_override` flag to prevent
-    /// auto-switch from overriding the user's choice. `pane_id` need not be
-    /// the session's focused pane — the profile popover's dropdown targets
-    /// whichever pane it is parented to.
+    /// Switches `pane_id`'s profile through `Workspace::set_pane_profile` and
+    /// applies the summary (the `reprofile` step re-resolves the scheme). On
+    /// success (or a `NoOp`, same profile) marks the terminal as manually
+    /// overridden so auto-switch leaves it alone; a refused write does not.
+    /// `pane_id` need not be focused.
     pub(crate) fn switch_pane_profile(&self, pane_id: PaneId, profile_name: &str) {
         let Some(app) = gio::Application::default()
             .and_then(|a| a.downcast::<crate::application::Application>().ok())
@@ -716,58 +677,32 @@ impl SessionWidget {
             log::warn!("switch-profile: no application instance");
             return;
         };
-
         let Some(sid) = self.session_id() else {
             log::warn!("switch-profile: session has no workspace id");
             return;
         };
-
-        {
-            let ws = app.workspace();
-            let mut ws = ws.borrow_mut();
-            // The summary is applied by the reconciler once the reprofile step
-            // lands; the scheme is still applied by hand below.
-            if let Err(err) = ws.set_pane_profile(sid, pane_id, Some(profile_name.to_string())) {
-                if !matches!(err, tililix_core::OpError::NoOp) {
-                    log::warn!("switch_pane_profile: set_pane_profile refused ({err})");
+        // Borrow dropped at the semicolon, before `apply` re-enters GTK.
+        let summary = app.workspace().borrow_mut().set_pane_profile(
+            sid,
+            pane_id,
+            Some(profile_name.to_string()),
+        );
+        // Only an accepted write (or an already-equal one) marks the terminal
+        // as manually overridden; a refused set leaves auto-switch armed.
+        match summary {
+            Ok(summary) => {
+                if let Some(terminal) = self.terminal_for(pane_id) {
+                    terminal.set_manual_override(true);
+                }
+                crate::reconcile::apply(&app, &summary);
+            }
+            Err(tililix_core::OpError::NoOp) => {
+                if let Some(terminal) = self.terminal_for(pane_id) {
+                    terminal.set_manual_override(true);
                 }
             }
+            Err(e) => log::warn!("switch-profile: model refused: {e}"),
         }
-
-        let config = app.config();
-        let (profile, warnings) = tililix_core::resolve_profile(
-            Some(profile_name),
-            &config.default_profile,
-            &config.profiles,
-        );
-        for w in &warnings {
-            log::warn!("switch-profile resolution: {w:?}");
-        }
-        let (scheme, scheme_warnings) =
-            tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
-        for w in &scheme_warnings {
-            log::warn!("switch-profile scheme resolution: {w:?}");
-        }
-
-        if let Some(tw) = self.imp().terminals.borrow().get(&pane_id) {
-            tw.apply_profile_scheme(scheme);
-            tw.set_manual_override(true);
-        }
-
-        // Update the wrapper's scheme CSS class so the gradient resolves
-        // the new color.
-        if let Some(wrapper) = self.wrapper_for(pane_id) {
-            let classes: Vec<String> = wrapper
-                .css_classes()
-                .iter()
-                .filter(|c| !c.starts_with("scheme-"))
-                .map(|c| c.to_string())
-                .collect();
-            wrapper.set_css_classes(&classes.iter().map(|s| s.as_str()).collect::<Vec<_>>());
-            wrapper.add_css_class(&format!("scheme-{}", profile.color_scheme));
-        }
-        self.recompute_header_gradient();
-        self.update_context_visuals();
     }
 
     /// Moves focus to the nearest pane in the given spatial direction.
@@ -887,12 +822,6 @@ impl SessionWidget {
     pub fn split_auto(&self, profile_name: Option<&str>) {
         let imp = self.imp();
 
-        // Block splits while a pane is maximized.
-        if imp.maximized_pane.get().is_some() {
-            log::info!("split blocked: a pane is maximized");
-            return;
-        }
-
         let focused = imp.model.borrow().focused();
         let terminal = imp.terminals.borrow().get(&focused).cloned();
         let direction = if let Some(terminal) = terminal {
@@ -971,6 +900,62 @@ impl SessionWidget {
         self.update_context_visuals();
 
         terminal
+    }
+
+    /// Applies the scheme resolved from `profile_name` (through the same
+    /// profile → scheme chain as pane creation) to `pane_id`'s terminal and
+    /// wrapper, unless the wrapper already carries that scheme's class.
+    /// Idempotent; returns whether anything changed. Never respawns a shell.
+    pub(crate) fn ensure_pane_scheme(&self, pane_id: PaneId, profile_name: Option<&str>) -> bool {
+        let Some(app) = gio::Application::default()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok())
+        else {
+            return false;
+        };
+        let config = app.config();
+        let (profile, warnings) =
+            tililix_core::resolve_profile(profile_name, &config.default_profile, &config.profiles);
+        for w in &warnings {
+            log::warn!("profile resolution: {w:?}");
+        }
+        let class = format!("scheme-{}", profile.color_scheme);
+        let Some(wrapper) = self.wrapper_for(pane_id) else {
+            return false;
+        };
+        if wrapper.has_css_class(&class) {
+            return false;
+        }
+        let (scheme, scheme_warnings) =
+            tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
+        for w in &scheme_warnings {
+            log::warn!("color scheme resolution: {w:?}");
+        }
+        let kept: Vec<String> = wrapper
+            .css_classes()
+            .iter()
+            .filter(|c| !c.starts_with("scheme-"))
+            .map(|c| c.to_string())
+            .collect();
+        wrapper.set_css_classes(&kept.iter().map(String::as_str).collect::<Vec<_>>());
+        wrapper.add_css_class(&class);
+        if let Some(terminal) = self.terminal_for(pane_id) {
+            terminal.apply_profile_scheme(scheme);
+        }
+        true
+    }
+
+    /// Runs [`Self::ensure_pane_scheme`] for every leaf of `layout` (relayout
+    /// step a′) and recomputes the header gradient if any pane changed.
+    pub(crate) fn ensure_pane_schemes(&self, layout: &PanedModel) {
+        let mut changed = false;
+        for id in layout.leaves() {
+            if let Some(leaf) = layout.find_leaf(id) {
+                changed |= self.ensure_pane_scheme(id, leaf.profile.as_deref());
+            }
+        }
+        if changed {
+            self.recompute_header_gradient();
+        }
     }
 
     /// Creates a GtkOverlay wrapper for a terminal pane.
@@ -1216,22 +1201,12 @@ impl SessionWidget {
             }
         });
 
-        // -- Connect maximize button --
+        // -- Connect maximize button (zoom is model state; the icon follows
+        //    `session.zoomed` via the rezoom step) --
         let weak_session = self.downgrade();
-        let maximize_btn_weak = maximize_btn.downgrade();
         maximize_btn.connect_clicked(move |_| {
             if let Some(session) = weak_session.upgrade() {
-                session.toggle_maximize(pane_id);
-                // Update the icon based on new maximize state.
-                if let Some(btn) = maximize_btn_weak.upgrade() {
-                    if session.imp().maximized_pane.get() == Some(pane_id) {
-                        btn.set_icon_name("tililix-fullscreen-exit-symbolic");
-                        btn.set_tooltip_text(Some("Restore"));
-                    } else {
-                        btn.set_icon_name("tililix-fullscreen-symbolic");
-                        btn.set_tooltip_text(Some("Maximize"));
-                    }
-                }
+                session.toggle_zoom(pane_id);
             }
         });
 
@@ -1543,12 +1518,20 @@ impl SessionWidget {
         imp.wrappers.borrow_mut().insert(pane_id, overlay.clone());
         imp.badges.borrow_mut().insert(pane_id, badge.clone());
         imp.borders.borrow_mut().insert(pane_id, border_da);
+        imp.zoom_buttons
+            .borrow_mut()
+            .insert(pane_id, maximize_btn.clone());
         overlay
     }
 
     /// Returns the GtkOverlay wrapper for a pane, if it exists.
     fn wrapper_for(&self, pane_id: PaneId) -> Option<gtk4::Overlay> {
         self.imp().wrappers.borrow().get(&pane_id).cloned()
+    }
+
+    /// Returns the live terminal for a pane, if this session holds one.
+    pub(crate) fn terminal_for(&self, pane_id: PaneId) -> Option<TerminalWidget> {
+        self.imp().terminals.borrow().get(&pane_id).cloned()
     }
 
     /// Resolves a pane's current color scheme background from its wrapper CSS class.
@@ -1596,11 +1579,11 @@ impl SessionWidget {
         let opacity = config.colors.background_opacity;
 
         let imp = self.imp();
-        let maximized = imp.maximized_pane.get();
+        let maximized = self.zoomed_pane();
         let model = imp.model.borrow();
         let focused_id = model.focused();
 
-        // When a pane is maximized, only that pane is visible — flat color.
+        // When a pane is zoomed, only that pane is visible — flat color.
         let top_panes = if let Some(max_id) = maximized {
             vec![tililix_core::TopEdgePane {
                 pane_id: max_id,
@@ -2146,9 +2129,20 @@ impl SessionWidget {
             .unwrap_or_default()
     }
 
-    /// Returns whether a pane is currently maximized.
-    pub(crate) fn is_maximized(&self) -> bool {
-        self.imp().maximized_pane.get().is_some()
+    /// The pane the model shows alone (`session.zoomed`), if any.
+    pub(crate) fn zoomed_pane(&self) -> Option<PaneId> {
+        let sid = self.session_id()?;
+        let app = gio::Application::default()?
+            .downcast::<crate::application::Application>()
+            .ok()?;
+        let ws = app.workspace();
+        let ws = ws.borrow();
+        ws.session(sid).and_then(|s| s.zoomed)
+    }
+
+    /// Whether the model says this session is zoomed.
+    pub(crate) fn is_zoomed(&self) -> bool {
+        self.zoomed_pane().is_some()
     }
 
     /// Sets the session's ordinal number (used for tab title fallback).
@@ -2169,6 +2163,20 @@ impl SessionWidget {
     /// Tags this tab with the `Workspace` id it renders.
     pub(crate) fn set_session_id(&self, id: tililix_core::SessionId) {
         self.imp().session_id.set(Some(id));
+    }
+
+    /// Overwrites the GTK projection of the pane tree from the workspace's
+    /// layout (the projection rule): after every reconcile step the
+    /// projection is neither ahead of nor behind the model.
+    pub(crate) fn sync_projection(&self, layout: &PanedModel) {
+        *self.imp().model.borrow_mut() = layout.clone();
+    }
+
+    /// Refreshes the focus CSS (headers, margins, gradient) and rewires the
+    /// focused-title signal to `focused`. Performs no keyboard grab.
+    pub(crate) fn refresh_focus_visuals(&self, focused: PaneId) {
+        self.update_focus_css();
+        self.rewire_title_signal(focused);
     }
 
     /// Updates focus indication by keeping the focused pane's header
@@ -2316,76 +2324,141 @@ impl SessionWidget {
         }
     }
 
-    /// Toggles maximize mode for the given pane.
-    ///
-    /// When maximized, all sibling widgets at every ancestor level are
-    /// hidden so the target pane fills the full session area. When
-    /// un-maximized, all widgets are restored to visible.
-    fn toggle_maximize(&self, pane_id: PaneId) {
-        let imp = self.imp();
-        let current = imp.maximized_pane.get();
-
-        if current == Some(pane_id) {
-            // Un-maximize: restore visibility of all widgets.
-            imp.maximized_pane.set(None);
-            self.restore_all_visible();
-            log::info!("un-maximized pane {pane_id}");
-        } else {
-            // Maximize: hide all siblings at every ancestor level.
-            imp.maximized_pane.set(Some(pane_id));
-            let Some(wrapper) = self.wrapper_for(pane_id) else {
-                return;
-            };
-            // Ensure everything is visible first, then selectively hide.
-            self.restore_all_visible();
-
-            let mut current_widget: gtk4::Widget = wrapper.upcast_ref::<gtk4::Widget>().clone();
-            loop {
-                let Some(parent) = current_widget.parent() else {
-                    break;
-                };
-                if let Some(paned) = parent.downcast_ref::<gtk4::Paned>() {
-                    // Hide the sibling of the current widget in this Paned.
-                    let start = paned.start_child();
-                    let end = paned.end_child();
-                    let is_start = start.as_ref().is_some_and(|c| c.eq(&current_widget));
-                    if is_start {
-                        if let Some(ref sibling) = end {
-                            sibling.set_visible(false);
-                        }
-                    } else if let Some(ref sibling) = start {
-                        sibling.set_visible(false);
-                    }
-                }
-                current_widget = parent;
-            }
-            log::info!("maximized pane {pane_id}");
+    /// Toggles the model's zoom on `pane_id` (`Workspace::toggle_zoom`) and
+    /// applies the summary; the `rezoom` step does every widget write.
+    pub(crate) fn toggle_zoom(&self, pane_id: PaneId) {
+        let Some(sid) = self.session_id() else {
+            log::error!("toggle_zoom: session has no model id");
+            return;
+        };
+        let Some(app) = gio::Application::default()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok())
+        else {
+            return;
+        };
+        // Borrow dropped at the semicolon, before `apply` re-enters GTK.
+        let summary = app.workspace().borrow_mut().toggle_zoom(sid, pane_id);
+        match summary {
+            Ok(summary) => crate::reconcile::apply(&app, &summary),
+            Err(e) => log::warn!("toggle_zoom: model refused: {e}"),
         }
-
-        // Notify window to update split button sensitivity.
-        if let Some(window) = self
-            .ancestor(crate::window::Window::static_type())
-            .and_then(|w| w.downcast::<crate::window::Window>().ok())
-        {
-            window.update_split_sensitivity();
-        }
-        self.recompute_header_gradient();
     }
 
-    /// Restores visibility of all widgets in the session tree.
+    /// Applies wrapper visibility and focusability from the model's `zoomed`
+    /// (the `rezoom` rule; also relayout steps (a) and (c)).
     ///
-    /// Walks the entire widget hierarchy recursively, setting every
-    /// widget to visible. Used when exiting maximize mode.
-    fn restore_all_visible(&self) {
-        fn make_visible(widget: &gtk4::Widget) {
-            widget.set_visible(true);
-            let mut child = widget.first_child();
-            while let Some(c) = child {
-                make_visible(&c);
-                child = c.next_sibling();
+    /// First every wrapper and `GtkPaned` in the tree is made visible and
+    /// every wrapper/terminal focusable (an adopted wrapper may arrive hidden
+    /// from a zoomed source). Then, for `Some(z)`, the sibling at every
+    /// ancestor `GtkPaned` of `z` is hidden and every wrapper other than `z`'s
+    /// — and the terminal inside it — gets `can-focus = false`, so keyboard
+    /// traversal and stray grabs cannot land on a hidden pane. Idempotent.
+    /// Registries are snapshotted before any widget call.
+    // Wired by the rezoom step and relayout step (c).
+    #[allow(dead_code)]
+    pub(crate) fn apply_zoom_visibility(&self, zoomed: Option<PaneId>) {
+        let imp = self.imp();
+        let wrappers: Vec<(PaneId, gtk4::Overlay)> = imp
+            .wrappers
+            .borrow()
+            .iter()
+            .map(|(&id, w)| (id, w.clone()))
+            .collect();
+        let terminals: Vec<(PaneId, TerminalWidget)> = imp
+            .terminals
+            .borrow()
+            .iter()
+            .map(|(&id, t)| (id, t.clone()))
+            .collect();
+
+        if let Some(root) = self.first_child() {
+            Self::set_tree_visible(&root);
+        }
+        for (_, wrapper) in &wrappers {
+            wrapper.set_can_focus(true);
+        }
+        for (_, terminal) in &terminals {
+            terminal.set_can_focus(true);
+        }
+
+        let Some(z) = zoomed else {
+            return;
+        };
+        let Some(wrapper) = wrappers
+            .iter()
+            .find(|(id, _)| *id == z)
+            .map(|(_, w)| w.clone())
+        else {
+            log::warn!("apply_zoom_visibility: zoomed pane {z} has no wrapper");
+            return;
+        };
+        let stop: gtk4::Widget = self.upcast_ref::<gtk4::Widget>().clone();
+        let mut current: gtk4::Widget = wrapper.upcast();
+        while let Some(parent) = current.parent() {
+            if parent == stop {
+                break;
+            }
+            if let Some(paned) = parent.downcast_ref::<gtk4::Paned>() {
+                let start = paned.start_child();
+                let end = paned.end_child();
+                let sibling = if start.as_ref().is_some_and(|c| c.eq(&current)) {
+                    end
+                } else {
+                    start
+                };
+                if let Some(sibling) = sibling {
+                    sibling.set_visible(false);
+                }
+            }
+            current = parent;
+        }
+        for (id, wrapper) in &wrappers {
+            if *id != z {
+                wrapper.set_can_focus(false);
             }
         }
-        make_visible(self.upcast_ref::<gtk4::Widget>());
+        for (id, terminal) in &terminals {
+            if *id != z {
+                terminal.set_can_focus(false);
+            }
+        }
+    }
+
+    /// Makes a pane-tree node and its `GtkPaned` descendants visible, stopping
+    /// at pane wrappers (their own overlays — badge, border, scrollbar, drop
+    /// zone — keep their independent visibility).
+    fn set_tree_visible(widget: &gtk4::Widget) {
+        widget.set_visible(true);
+        if widget.is::<gtk4::Overlay>() {
+            return;
+        }
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            Self::set_tree_visible(&c);
+            child = c.next_sibling();
+        }
+    }
+
+    /// Sets every header maximize button's icon and tooltip from `zoomed`.
+    // Wired by the rezoom step and relayout step (c).
+    #[allow(dead_code)]
+    pub(crate) fn refresh_zoom_buttons(&self, zoomed: Option<PaneId>) {
+        let buttons: Vec<(PaneId, gtk4::Button)> = self
+            .imp()
+            .zoom_buttons
+            .borrow()
+            .iter()
+            .map(|(&id, b)| (id, b.clone()))
+            .collect();
+        for (id, button) in &buttons {
+            if zoomed == Some(*id) {
+                button.set_icon_name("tililix-fullscreen-exit-symbolic");
+                button.set_tooltip_text(Some("Restore"));
+            } else {
+                button.set_icon_name("tililix-fullscreen-symbolic");
+                button.set_tooltip_text(Some("Maximize"));
+            }
+        }
     }
 
     /// Repositions a pane already in this session next to `target`.
@@ -2579,6 +2652,7 @@ impl SessionWidget {
         let wrapper = imp.wrappers.borrow_mut().remove(&pane_id);
         imp.badges.borrow_mut().remove(&pane_id);
         imp.borders.borrow_mut().remove(&pane_id);
+        imp.zoom_buttons.borrow_mut().remove(&pane_id);
 
         // Drop the focused-title handler if it points at this terminal.
         let terminal_obj: glib::Object = terminal.clone().upcast();
@@ -2651,7 +2725,8 @@ impl SessionWidget {
     /// just excluded is found and reparented — not duplicated. This method never
     /// destroys a terminal: a pane absent from `layout` may have *moved* or
     /// *closed*, and only `apply`'s workspace-membership orphan sweep can tell
-    /// the two apart.
+    /// the two apart. Never grabs keyboard focus; the reconciler queues that
+    /// under its gate.
     pub(crate) fn reconcile_layout(&self, layout: &PanedModel) {
         let imp = self.imp();
 
@@ -2663,13 +2738,7 @@ impl SessionWidget {
             .map(|(id, w)| (*id, w.clone()))
             .collect();
 
-        // 2. Un-maximize so the tree is whole before the rebuild.
-        if imp.maximized_pane.get().is_some() {
-            imp.maximized_pane.set(None);
-            self.restore_all_visible();
-        }
-
-        // 3. Build the new child tree (registry-based terminal lookup).
+        // 2. Build the new child tree (registry-based terminal lookup).
         let new_root = match self.build_reconciled(layout.root(), &existing) {
             Some(w) => w,
             None => {
@@ -2678,7 +2747,7 @@ impl SessionWidget {
             }
         };
 
-        // 4. Attach the new root, releasing the old (now-childless) skeleton.
+        // 3. Attach the new root, releasing the old (now-childless) skeleton.
         while let Some(c) = self.first_child() {
             if c.eq(&new_root) {
                 break;
@@ -2689,20 +2758,12 @@ impl SessionWidget {
             new_root.set_parent(self.upcast_ref::<gtk4::Widget>());
         }
 
-        // 6. Re-apply focus and sync the projection (see step 5 in the doc:
-        //    reaping absent panes is the orphan sweep's job, never this method's).
+        // 4. Sync the projection (the clone carries `focused`), then refresh
+        //    the focus visuals. The keyboard grab itself is queued by the
+        //    caller under the focus-grab gate — never performed here.
         let focused = layout.focused();
-        {
-            let mut model = imp.model.borrow_mut();
-            *model = layout.clone();
-            model.set_focus(focused);
-        }
-        let focused_terminal = imp.terminals.borrow().get(&focused).cloned();
-        if let Some(terminal) = focused_terminal {
-            terminal.grab_focus();
-        }
-        self.update_focus_css();
-        self.rewire_title_signal(focused);
+        self.sync_projection(layout);
+        self.refresh_focus_visuals(focused);
         self.update_header_visibility();
         self.update_pane_accessible_indices();
     }
@@ -2797,10 +2858,10 @@ impl SessionWidget {
                         let Some(session) = session_weak.upgrade() else {
                             return;
                         };
-                        // Skip during maximize — hiding a sibling fires
+                        // Skip while zoomed — hiding a sibling fires
                         // position notify with a bogus ratio that would
                         // corrupt the model.
-                        if session.imp().maximized_pane.get().is_some() {
+                        if session.is_zoomed() {
                             return;
                         }
                         let size = paned.width();
@@ -2846,6 +2907,7 @@ impl SessionWidget {
         imp.signal_ids.borrow_mut().clear();
         imp.badges.borrow_mut().clear();
         imp.borders.borrow_mut().clear();
+        imp.zoom_buttons.borrow_mut().clear();
     }
 }
 

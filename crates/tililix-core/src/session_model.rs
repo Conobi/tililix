@@ -261,13 +261,6 @@ impl PanedModel {
         }
     }
 
-    /// Creates a new model with a single terminal pane and an explicit profile
-    /// (normalized: trimmed, blank → `None`). Equivalent to
-    /// `with_root_leaf(TerminalLeaf::with_profile(id, profile))`.
-    pub fn with_root_and_profile(id: PaneId, profile: Option<String>) -> Self {
-        Self::with_root_leaf(TerminalLeaf::with_profile(id, profile))
-    }
-
     /// Returns the currently focused pane ID.
     pub fn focused(&self) -> PaneId {
         self.focused
@@ -1239,9 +1232,10 @@ mod tests {
     }
 
     #[test]
-    fn with_root_and_profile_normalizes_blank_to_none() {
+    fn with_root_leaf_normalizes_blank_profile_to_none() {
         let id = pid();
-        let model = PanedModel::with_root_and_profile(id, Some("  ".to_string()));
+        let model =
+            PanedModel::with_root_leaf(TerminalLeaf::with_profile(id, Some("  ".to_string())));
         assert_eq!(model.find_leaf(id).unwrap().profile, None);
     }
 
@@ -1321,7 +1315,8 @@ mod tests {
     #[test]
     fn split_with_id_blank_profile_inherits_parent_and_trims_explicit() {
         let a = pid();
-        let mut model = PanedModel::with_root_and_profile(a, Some("parent".to_string()));
+        let mut model =
+            PanedModel::with_root_leaf(TerminalLeaf::with_profile(a, Some("parent".to_string())));
         let b = pid();
         model
             .split_with_id(a, SplitDirection::Horizontal, b, Some("   ".to_string()))

@@ -770,40 +770,45 @@ fn push_to_application(state: &Rc<RefCell<SettingsState>>) {
     app.update_profiles(st.default_profile.clone(), st.profiles.clone());
 }
 
-/// Reverts all panes that reference a profile being deleted to use the default.
-///
-/// Walks all sessions in the workspace and clears any pane whose profile
-/// matches the deleted name (setting it to `None` means "use default").
+/// Reverts every pane that references a profile being deleted to the default
+/// (`set_pane_profile(.., None)`), collecting each op's summary and applying
+/// them as one merged reconcile. `NoOp`s are skipped.
 fn revert_panes_using_profile(profile_name: &str) {
     let Some(app) = gio::Application::default()
         .and_then(|a| a.downcast::<crate::application::Application>().ok())
     else {
         return;
     };
-    let ws = app.workspace();
-    let mut ws = ws.borrow_mut();
-    let session_ids = ws.session_ids();
-    for sid in session_ids {
-        let pane_ids: Vec<tililix_core::PaneId> = {
-            let Some(session) = ws.session(sid) else {
-                continue;
-            };
-            session.layout.leaves()
-        };
-        for pid in pane_ids {
-            // Check if this pane references the deleted profile.
-            let has_profile = ws
-                .session(sid)
-                .and_then(|s| s.layout.find_leaf(pid))
-                .and_then(|leaf| leaf.profile.as_deref())
-                .is_some_and(|p| p == profile_name);
-            if has_profile {
-                if let Err(err) = ws.set_pane_profile(sid, pid, None) {
-                    if !matches!(err, tililix_core::OpError::NoOp) {
-                        log::warn!("profile deletion: set_pane_profile refused ({err})");
-                    }
-                }
+    let parts: Vec<tililix_core::ChangeSummary> = {
+        let ws = app.workspace();
+        let mut ws = ws.borrow_mut();
+        let mut parts = Vec::new();
+        let targets: Vec<(tililix_core::SessionId, tililix_core::PaneId)> = ws
+            .sessions()
+            .flat_map(|s| {
+                s.layout
+                    .leaves()
+                    .into_iter()
+                    .filter(|pid| {
+                        s.layout
+                            .find_leaf(*pid)
+                            .and_then(|leaf| leaf.profile.as_deref())
+                            .is_some_and(|p| p == profile_name)
+                    })
+                    .map(move |pid| (s.id, pid))
+            })
+            .collect();
+        for (sid, pid) in targets {
+            match ws.set_pane_profile(sid, pid, None) {
+                Ok(summary) => parts.push(summary),
+                Err(tililix_core::OpError::NoOp) => {}
+                Err(e) => log::warn!("profile delete: set_pane_profile refused: {e}"),
             }
         }
+        parts
+    };
+    if !parts.is_empty() {
+        let merged = crate::reconcile::merge_summaries(&parts);
+        crate::reconcile::apply(&app, &merged);
     }
 }

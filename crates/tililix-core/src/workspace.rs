@@ -459,8 +459,7 @@ impl Workspace {
     /// Grafts every pane of `source` into `target_session` at
     /// `target_pane`/`quadrant`, then removes `source` (its window loses the
     /// tab — active reassigned per the active-tab rule, or the window removed if
-    /// now empty). The caller has already pruned `source` to live panes; the op
-    /// trusts its input tree. Conservation holds over the pane ids handed in.
+    /// now empty). Conservation holds over the pane ids handed in.
     ///
     /// Refused with `Zoomed(target)` while the target is zoomed; a zoomed
     /// source dissolves and its zoom is discarded. Before the graft every leaf
@@ -495,8 +494,10 @@ impl Workspace {
                 .sessions
                 .get(&source)
                 .expect("source presence checked above");
-            let probe = src.layout.root().clone();
-            if !target.layout.can_insert_subtree(&probe, target_pane) {
+            if !target
+                .layout
+                .can_insert_subtree(src.layout.root(), target_pane)
+            {
                 return Err(OpError::InvalidSubtree);
             }
         };
@@ -879,7 +880,7 @@ impl Workspace {
             }
             return Ok(summary);
         }
-        self.remove_session_cascade(session)
+        Ok(self.detach_session_cascade(session).1)
     }
 
     /// Removes an entire session, cascading window/active bookkeeping.
@@ -887,7 +888,7 @@ impl Workspace {
         if self.window_of(session).is_none() {
             return Err(OpError::UnknownSession(session));
         }
-        self.remove_session_cascade(session)
+        Ok(self.detach_session_cascade(session).1)
     }
 
     /// Removes an entire window and every session it holds.
@@ -904,11 +905,6 @@ impl Workspace {
             removed_sessions: removed.sessions,
             ..Default::default()
         })
-    }
-
-    /// Shared tail for the two session-removing closes; drops the session.
-    fn remove_session_cascade(&mut self, session: SessionId) -> Result<ChangeSummary, OpError> {
-        Ok(self.detach_session_cascade(session).1)
     }
 
     /// Removes `session` from the map and from its window (reassigning

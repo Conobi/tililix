@@ -862,8 +862,8 @@ impl Window {
     ///
     /// Runs `new_session_in_window` and applies the returned summary: the
     /// reconcile appends the tab, builds its single-pane layout (a fresh
-    /// shell), and selects it. Returns the new [`adw::TabPage`], resolved
-    /// from the now-selected page.
+    /// shell), and queues its selection to idle. Returns the new
+    /// [`adw::TabPage`], resolved from the created session's widget.
     ///
     /// When `profile_name` is `Some`, the initial pane uses the named profile
     /// instead of the global default.
@@ -882,11 +882,17 @@ impl Window {
             .borrow_mut()
             .new_session_in_window(wid, index, profile_name.map(String::from))
             .expect("new_session_in_window refuses only an unknown window");
+        let sid = summary
+            .created_sessions
+            .first()
+            .copied()
+            .expect("new_session_in_window creates exactly one session");
         crate::reconcile::apply(&app, &summary);
-        self.imp()
-            .tab_view
-            .selected_page()
-            .expect("the reconcile selects the newly created session's page")
+        let session = app
+            .session_widget(sid)
+            .expect("the reconcile registered the new session");
+        page_of_view(&self.imp().tab_view, session.upcast_ref::<gtk4::Widget>())
+            .expect("the reconcile appended the new session's page")
     }
 
     /// Keeps a tab page's title tracking its own session's focused OSC title, for
@@ -1119,7 +1125,7 @@ impl Window {
                     .downcast_ref::<crate::session::SessionWidget>()
                     .cloned()
             })
-            .is_none_or(|session| !session.is_maximized());
+            .is_none_or(|session| !session.is_zoomed());
 
         let split_h_btn = imp.split_h_btn.borrow().clone();
         if let Some(btn) = split_h_btn {
@@ -1156,12 +1162,25 @@ impl Window {
             .ok()
     }
 
+    /// Selects `session`'s page unless it is already the selected page — the
+    /// "write only on difference" half of the idle-write rule.
+    pub(crate) fn select_session_page_if_needed(&self, session: &crate::session::SessionWidget) {
+        let tab_view = self.imp().tab_view.clone();
+        let Some(page) = page_of_view(&tab_view, session.upcast_ref::<gtk4::Widget>()) else {
+            return;
+        };
+        if tab_view.selected_page().as_ref() != Some(&page) {
+            tab_view.set_selected_page(&page);
+        }
+    }
+
     /// Builds, registers, and appends an empty session tab under `sid`.
     ///
     /// No shell is spawned — the following `relayout_session` installs the
-    /// panes from `workspace.session(sid).layout`. The page is selected (which
-    /// wires its title signal via the `selected-page` handler) and titled with
-    /// its `Session {n}` fallback until a pane lands. Returns the new page.
+    /// panes from `workspace.session(sid).layout`. The page is not selected
+    /// here; the reconcile queues the selection of the model's `active`. It is
+    /// titled with its `Session {n}` fallback until a pane lands. Returns the
+    /// new page.
     pub(crate) fn append_registered_session(
         &self,
         app: &crate::application::Application,
@@ -1178,9 +1197,6 @@ impl Window {
         let page = imp.tab_view.append(&session);
         page.set_title(&format!("Session {n}"));
         self.bind_page_title(&page, &session);
-        imp.tab_view.set_selected_page(&page);
-
-        self.update_split_sensitivity();
         page
     }
 
@@ -1327,7 +1343,8 @@ impl Window {
     /// Reconciles this window's tab strip to match `model_window`.
     ///
     /// Makes the `TabView`'s pages match the model's session order and
-    /// membership, then selects `active`. A session whose page lives in another
+    /// membership, then queues the selection of `active` to idle (the
+    /// idle-write rule). A session whose page lives in another
     /// window's view is moved here whole via `transfer_page` (used by
     /// cross-window whole-session moves); a page already here is reordered in
     /// place. No page is destroyed here — a page absent from this window belongs
@@ -1341,7 +1358,9 @@ impl Window {
 
         for (target_idx, sid) in model_window.sessions.iter().enumerate() {
             let Some(session) = app.session_widget(*sid) else {
-                log::warn!("reconcile_tab_strip: session has no registered widget");
+                log::debug!(
+                    "reconcile_tab_strip: session {sid:?} has no registered widget yet (a later CreateSession step appends it)"
+                );
                 continue;
             };
             let widget = session.upcast_ref::<gtk4::Widget>().clone();
@@ -1360,12 +1379,7 @@ impl Window {
             log::warn!("reconcile_tab_strip: no page found for a model session");
         }
 
-        if let Some(active) = app.session_widget(model_window.active) {
-            let widget = active.upcast_ref::<gtk4::Widget>().clone();
-            if let Some(page) = page_of_view(&tab_view, &widget) {
-                tab_view.set_selected_page(&page);
-            }
-        }
+        crate::reconcile::queue_select_page(app, model_window.id, model_window.active);
     }
 
     /// Tears this window down for a removed window (idempotent-guarded).
