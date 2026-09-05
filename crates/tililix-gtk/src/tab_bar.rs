@@ -54,6 +54,59 @@ fn apply_color(tab_widget: &gtk4::Widget) {
     }
 }
 
+/// Class put on a tab whose slice of the header gradient is dark: white label.
+pub(crate) const TAB_ON_DARK_CLASS: &str = "tililix-tab-on-dark";
+
+/// Class put on a tab whose slice of the header gradient is light: black label.
+pub(crate) const TAB_ON_LIGHT_CLASS: &str = "tililix-tab-on-light";
+
+/// Asks `sample` what sits under each tab and sets the matching label colour.
+///
+/// `sample` returns `true` for a dark background (white label), `false` for a
+/// light one, and `None` when there is nothing to sample — no gradient, or a
+/// tab GTK has not allocated yet. `None` removes both classes so the tab falls
+/// back to the header foreground rather than keeping a stale answer.
+pub(crate) fn apply_tab_foregrounds(
+    tab_bar: &adw::TabBar,
+    sample: impl Fn(&gtk4::Widget) -> Option<bool>,
+) {
+    for tab in find_adw_tabs(tab_bar.upcast_ref()) {
+        tab.remove_css_class(TAB_ON_DARK_CLASS);
+        tab.remove_css_class(TAB_ON_LIGHT_CLASS);
+        match sample(&tab) {
+            Some(true) => tab.add_css_class(TAB_ON_DARK_CLASS),
+            Some(false) => tab.add_css_class(TAB_ON_LIGHT_CLASS),
+            None => {}
+        }
+    }
+}
+
+/// Calls `on_scroll` for every scroll gesture over the tab strip.
+///
+/// Scrolling slides the tabs across the header without firing any of the
+/// signals that mean "the tabs changed" — no page is attached, removed or
+/// reordered, and the window is not resized. Anything derived from where a tab
+/// sits therefore goes stale silently, which is what left scrolled tabs holding
+/// the label colour of the patch of gradient they used to be over.
+///
+/// The gesture is watched directly rather than the scrolled window's
+/// adjustment. `AdwTabBar` does hold one internally, but it moves its tabs
+/// without that adjustment ever emitting `value-changed`, so a listener on it
+/// never fires — verified before this was written. A capture-phase controller
+/// sees the event on its way down and proceeds, leaving the bar's own handling
+/// untouched.
+pub(crate) fn connect_scroll_signal(tab_bar: &adw::TabBar, on_scroll: impl Fn() + 'static) {
+    let controller = gtk4::EventControllerScroll::new(
+        gtk4::EventControllerScrollFlags::BOTH_AXES | gtk4::EventControllerScrollFlags::KINETIC,
+    );
+    controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    controller.connect_scroll(move |_, _, _| {
+        on_scroll();
+        glib::Propagation::Proceed
+    });
+    tab_bar.add_controller(controller);
+}
+
 /// Marker recording that a tab widget already has its `notify::page` hook
 /// and right-click gesture connected, so repeated bar-wide passes don't
 /// stack duplicate handlers.

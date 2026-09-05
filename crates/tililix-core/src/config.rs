@@ -300,11 +300,21 @@ impl Default for ShellConfig {
     }
 }
 
+/// Default strength of the context tint on a pane background.
+///
+/// Chosen by eye across dark and light schemes: strong enough to name a pane's
+/// context at a glance, weak enough that the colour scheme still reads as
+/// itself.
+pub const DEFAULT_CONTEXT_TINT: f32 = 0.30;
+
 /// Appearance settings controlling visual chrome.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppearanceConfig {
     /// Show 1px context-colored inner border on panes with a context.
     pub context_border: bool,
+    /// How strongly a context colour tints the background of the panes showing
+    /// it, in `0.0..=1.0`. `0.0` leaves backgrounds alone.
+    pub context_tint: f32,
 }
 
 impl Default for AppearanceConfig {
@@ -312,6 +322,7 @@ impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
             context_border: true,
+            context_tint: DEFAULT_CONTEXT_TINT,
         }
     }
 }
@@ -795,6 +806,12 @@ impl Config {
                                 })
                             });
 
+                    // Clamped rather than refused, as the global key is: the
+                    // meaning of an out-of-range strength is unambiguous.
+                    let context_tint =
+                        extract_f64(profile_table, &section, "context_tint", &mut warnings)
+                            .map(|v| v.clamp(0.0, 1.0) as f32);
+
                     let auto_switch = profile_table.get("auto_switch").and_then(|v| {
                         let auto_section = format!("{section}.auto_switch");
                         match v.as_table() {
@@ -830,6 +847,7 @@ impl Config {
                             icon,
                             badge_color,
                             auto_switch,
+                            context_tint,
                         },
                     );
                 } else {
@@ -984,6 +1002,12 @@ impl Config {
             AppearanceConfig {
                 context_border: extract_bool(at, "appearance", "context_border", &mut warnings)
                     .unwrap_or(defaults.appearance.context_border),
+                // Out-of-range values clamp rather than being refused: the
+                // meaning of "more than full strength" is unambiguous, and a
+                // rejected file is worse than a saturated tint.
+                context_tint: extract_f64(at, "appearance", "context_tint", &mut warnings)
+                    .map(|v| v.clamp(0.0, 1.0) as f32)
+                    .unwrap_or(defaults.appearance.context_tint),
             }
         } else {
             defaults.appearance
@@ -1054,6 +1078,9 @@ impl Config {
             }
             if let Some(badge_color) = &profile.badge_color {
                 profile_table["badge_color"] = toml_edit::value(badge_color.to_hex());
+            }
+            if let Some(context_tint) = profile.context_tint {
+                profile_table["context_tint"] = toml_edit::value(f64::from(context_tint));
             }
             if let Some(auto_switch) = &profile.auto_switch {
                 let mut auto_switch_table = toml_edit::Table::new();
@@ -1839,6 +1866,55 @@ bright_white = "#eff1f5"
     // -----------------------------------------------------------------------
 
     #[test]
+    fn profile_context_tint_is_optional_clamped_and_survives_a_write_back() {
+        let (cfg, warnings) = Config::from_toml(
+            r#"
+[profiles.plain]
+color_scheme = "nord"
+
+[profiles.loud]
+color_scheme = "nord"
+context_tint = 0.75
+
+[profiles.silly]
+color_scheme = "nord"
+context_tint = 9.0
+"#,
+        );
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert_eq!(
+            cfg.profiles["plain"].context_tint, None,
+            "absent means global"
+        );
+        assert_eq!(cfg.profiles["loud"].context_tint, Some(0.75));
+        assert_eq!(cfg.profiles["silly"].context_tint, Some(1.0), "clamped");
+
+        // The write-back rebuilds the whole [profiles] section, so an override
+        // it forgot to serialize would be silently dropped the next time the
+        // user renamed a profile.
+        let written = Config::write_profiles_to_toml("", &cfg.default_profile, &cfg.profiles);
+        let (round_tripped, _) = Config::from_toml(&written);
+        assert_eq!(round_tripped.profiles["loud"].context_tint, Some(0.75));
+        assert_eq!(round_tripped.profiles["plain"].context_tint, None);
+    }
+
+    #[test]
+    fn appearance_context_tint_defaults_and_clamps() {
+        let (config, _) = Config::from_toml("");
+        assert_eq!(config.appearance.context_tint, DEFAULT_CONTEXT_TINT);
+
+        let (config, _) = Config::from_toml("[appearance]\ncontext_tint = 0.5\n");
+        assert_eq!(config.appearance.context_tint, 0.5);
+
+        // An integer is a valid TOML float here, and out-of-range values clamp
+        // rather than making the whole file unloadable.
+        let (config, _) = Config::from_toml("[appearance]\ncontext_tint = 4\n");
+        assert_eq!(config.appearance.context_tint, 1.0);
+        let (config, _) = Config::from_toml("[appearance]\ncontext_tint = -2.0\n");
+        assert_eq!(config.appearance.context_tint, 0.0);
+    }
+
+    #[test]
     fn appearance_defaults_to_context_border_true() {
         let cfg = Config::default();
         assert!(cfg.appearance.context_border);
@@ -1894,6 +1970,7 @@ context_border = false
                     username: None,
                     cwd: Some("/var/log.*".to_string()),
                 }),
+                context_tint: Some(0.4),
             },
         );
         let existing_toml = r#"

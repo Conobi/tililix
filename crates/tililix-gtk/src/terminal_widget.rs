@@ -191,6 +191,10 @@ mod imp {
         pub(super) manual_override: Cell<bool>,
         /// Cached color profile for context color harmonization.
         pub(super) scheme_color_profile: RefCell<Option<tililix_core::context::SchemeColorProfile>>,
+        /// The colours this pane's scheme asks for, before any context tint.
+        /// Kept so the tint can be recomputed, or removed, without the caller
+        /// having to re-resolve the profile.
+        pub(super) base_colors: RefCell<Option<tililix_core::ColorConfig>>,
     }
 
     impl Default for TerminalWidget {
@@ -244,6 +248,7 @@ mod imp {
                 scrollbar_widget: RefCell::new(None),
                 manual_override: Cell::new(false),
                 scheme_color_profile: RefCell::new(None),
+                base_colors: RefCell::new(None),
             }
         }
     }
@@ -2118,6 +2123,29 @@ impl TerminalWidget {
     /// generates the full 256-color palette via CIELAB interpolation and feeds
     /// it to the VT terminal engine.
     pub(crate) fn apply_color_config(
+        &self,
+        fg: (f64, f64, f64),
+        bg: (f64, f64, f64),
+        cursor: (f64, f64, f64),
+        colors: &tililix_core::ColorConfig,
+    ) {
+        // Kept so a context tint can be derived from the untinted background
+        // without the caller having to re-resolve this pane's profile.
+        *self.imp().base_colors.borrow_mut() = Some(colors.clone());
+        self.write_colors(fg, bg, cursor, colors);
+    }
+
+    /// The background this pane's scheme asks for, before any context tint.
+    pub(crate) fn base_background(&self) -> Option<tililix_core::HexColor> {
+        self.imp()
+            .base_colors
+            .borrow()
+            .as_ref()
+            .map(|c| c.background)
+    }
+
+    /// Pushes colours straight through to the renderer and the VT engine.
+    fn write_colors(
         &self,
         fg: (f64, f64, f64),
         bg: (f64, f64, f64),

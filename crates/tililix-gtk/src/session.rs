@@ -48,6 +48,13 @@ mod imp {
         /// Per-session CSS provider for the session-wide context indicator
         /// (frame outline + tab tint); empty when the session has no context.
         pub(super) context_css: gtk4::CssProvider,
+        /// Provider carrying the per-pane background tints of this session.
+        /// Separate from `context_css` because it is keyed on panes, not on
+        /// the session, and is rebuilt on a different trigger.
+        pub(super) tint_css: gtk4::CssProvider,
+        /// The CSS last loaded into `tint_css`, so an unchanged tint neither
+        /// re-parses the provider nor invalidates every widget on the display.
+        pub(super) tint_css_text: RefCell<String>,
         /// Unique CSS class scoping this session's indicator rules.
         pub(super) css_class: String,
         /// The CSS last loaded into `context_css`. A restrip repaints the
@@ -85,6 +92,8 @@ mod imp {
                 session_number: Cell::new(0),
                 session_id: Cell::new(None),
                 context_css: gtk4::CssProvider::new(),
+                tint_css: gtk4::CssProvider::new(),
+                tint_css_text: RefCell::new(String::new()),
                 indicator_css: RefCell::new(String::new()),
                 indicator_rgb: Cell::new(None),
                 indicator_badge_applied: Cell::new(false),
@@ -131,9 +140,17 @@ mod imp {
             widget.set_hexpand(true);
             widget.set_vexpand(true);
             widget.add_css_class(&self.css_class);
+            let display = gdk4::Display::default().expect("display");
             gtk4::style_context_add_provider_for_display(
-                &gdk4::Display::default().expect("display"),
+                &display,
                 &self.context_css,
+                gtk4::STYLE_PROVIDER_PRIORITY_USER + 1,
+            );
+            // Above the chrome provider, whose `.scheme-<slug>` rule paints the
+            // untinted background this replaces.
+            gtk4::style_context_add_provider_for_display(
+                &display,
+                &self.tint_css,
                 gtk4::STYLE_PROVIDER_PRIORITY_USER + 1,
             );
 
@@ -390,6 +407,7 @@ mod imp {
         pub(super) fn remove_indicator_provider(&self) {
             if let Some(display) = gdk4::Display::default() {
                 gtk4::style_context_remove_provider_for_display(&display, &self.context_css);
+                gtk4::style_context_remove_provider_for_display(&display, &self.tint_css);
             }
         }
     }
@@ -430,6 +448,17 @@ thread_local! {
 
 /// Prefix of the per-session CSS class that scopes its indicator rules.
 pub(crate) const SESSION_CSS_PREFIX: &str = "tililix-s-";
+
+/// Height of the context rule along a pane's top edge, in pixels.
+const CONTEXT_RULE_HEIGHT: f64 = 3.0;
+
+/// The CSS class scoping one pane's own rules, derived from its id.
+///
+/// Derived rather than allocated so it needs no registry and stays stable
+/// across the reparenting a drag performs.
+fn pane_css_class(pane_id: PaneId) -> String {
+    format!("tililix-p-{}", pane_id.0.simple())
+}
 
 /// Renders an 8 px filled circle in `rgb` as a texture usable as a `GIcon`
 /// (`GdkTexture` implements `gio::Icon`), for the tab badge.
@@ -544,10 +573,14 @@ fn commit_context_write(
 }
 
 /// Builds the dot-click and fixed-colour callbacks for a context popover.
-/// Clicking the dot that matches `active` clears the context (toggle-off).
+///
+/// Clicking the dot that matches the context clears it (toggle-off). `active`
+/// is read at click time, not captured: a popover stays open across its own
+/// writes, so a captured value would make the second click on a colour re-apply
+/// it instead of removing it.
 fn context_write_callbacks(
     app: &crate::application::Application,
-    active: Option<tililix_core::context::ContextColorSpec>,
+    active: crate::context_menu::ActiveSpec,
     write: ContextWrite,
 ) -> (
     impl Fn(usize) + Clone + 'static,
@@ -563,8 +596,8 @@ fn context_write_callbacks(
                 return;
             };
             let seed = &CONTEXT_SEEDS[seed_index];
-            let is_toggle_off = active.as_ref().is_some_and(|a| {
-                matches!(a, ContextColorSpec::Harmonized { hue, .. } if (*hue - seed.hue).abs() < 1.0)
+            let is_toggle_off = active().is_some_and(|a| {
+                matches!(a, ContextColorSpec::Harmonized { hue, .. } if (hue - seed.hue).abs() < 1.0)
             });
             let tag = if is_toggle_off {
                 None
@@ -657,7 +690,8 @@ pub(crate) fn find_terminal(pane_id: PaneId) -> Option<(SessionWidget, TerminalW
     None
 }
 
-/// Sets a paned's divider to `ratio` once it has a non-zero size.
+/// Sets a paned's divider to `ratio` once it has a non-zero size, and reports
+/// when that has happened through the returned flag.
 ///
 /// `ratio` always comes from the model's split node, so a rebuild restores the
 /// divider where the user last dragged it rather than resetting it to the
@@ -665,42 +699,53 @@ pub(crate) fn find_terminal(pane_id: PaneId) -> Option<(SessionWidget, TerminalW
 /// position has to wait for one; the same idle-until-sized pattern the split
 /// paths already use.
 ///
+/// The returned flag is false until this write lands. Until then GTK owns the
+/// position — it distributes an unpositioned paned by its children's natural
+/// sizes, which is very nearly 50/50 — so the `notify::position` handler must
+/// not mistake that for a drag and write it back over the stored ratio.
+///
+/// This closes a window `is_applying` does not: the write above happens on an
+/// idle (and, for a paned mapped later, from a `map` handler), both of which
+/// run *after* the reconcile that armed them has finished, and so outside that
+/// guard. No test currently reaches the window — it is held shut on the
+/// invariant, not on a reproduction — but the guard is what makes "the model
+/// owns the ratio" true by construction rather than by timing.
+///
 /// A paned inside a hidden subtree — every split of a session relaid out while
 /// it is zoomed — is never allocated, so the poll would spin forever at full
 /// CPU. Such a paned is left to `map`: the poll stops and re-arms itself from
 /// a one-shot `map` handler, which is exactly when an allocation becomes
 /// possible again.
-fn set_paned_position_when_allocated(paned: &gtk4::Paned, ratio: f64) {
+fn set_paned_position_when_allocated(paned: &gtk4::Paned, ratio: f64) -> Rc<Cell<bool>> {
     let ratio = if ratio.is_finite() {
         ratio.clamp(0.1, 0.9)
     } else {
         0.5
     };
-    poll_paned_position(paned, ratio);
+    let settled = Rc::new(Cell::new(false));
+    poll_paned_position(paned, ratio, settled.clone());
+    settled
 }
 
-/// Polls until the paned has a size, then writes `position`.
+/// Polls until the paned has a size, then writes `position` and sets `settled`.
 ///
 /// Three exits, all terminal: the paned is gone, it got a size (position
 /// written), or it is unmapped and so cannot get one — that last case hands
 /// off to [`apply_paned_position_on_map`] instead of polling on.
-fn poll_paned_position(paned: &gtk4::Paned, ratio: f64) {
+fn poll_paned_position(paned: &gtk4::Paned, ratio: f64, settled: Rc<Cell<bool>>) {
     let weak = paned.downgrade();
     glib::idle_add_local(move || {
         let Some(paned) = weak.upgrade() else {
             return glib::ControlFlow::Break;
         };
-        let size = if paned.orientation() == gtk4::Orientation::Horizontal {
-            paned.width()
-        } else {
-            paned.height()
-        };
+        let size = paned_span(&paned);
         if size > 0 {
-            paned.set_position((size as f64 * ratio) as i32);
+            paned.set_position((size as f64 * ratio).round() as i32);
+            settled.set(true);
             return glib::ControlFlow::Break;
         }
         if !paned.is_mapped() {
-            apply_paned_position_on_map(&paned, ratio);
+            apply_paned_position_on_map(&paned, ratio, settled.clone());
             return glib::ControlFlow::Break;
         }
         glib::ControlFlow::Continue
@@ -711,7 +756,7 @@ fn poll_paned_position(paned: &gtk4::Paned, ratio: f64) {
 ///
 /// The handler disconnects itself before re-polling, so a later unmap/map
 /// cycle (another zoom) cannot stack handlers on the same widget.
-fn apply_paned_position_on_map(paned: &gtk4::Paned, ratio: f64) {
+fn apply_paned_position_on_map(paned: &gtk4::Paned, ratio: f64, settled: Rc<Cell<bool>>) {
     let handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::new(RefCell::new(None));
     let slot = handler.clone();
     let id = paned.connect_map(move |paned| {
@@ -719,32 +764,18 @@ fn apply_paned_position_on_map(paned: &gtk4::Paned, ratio: f64) {
         if let Some(id) = taken {
             paned.disconnect(id);
         }
-        poll_paned_position(paned, ratio);
+        poll_paned_position(paned, ratio, settled.clone());
     });
     *handler.borrow_mut() = Some(id);
 }
 
-/// Finds a pane ID that is a direct child of this GtkPaned (not a nested
-/// descendant). Tries start_child then end_child. Returns `None` if both
-/// children are nested paneds — in that case the model ratio sync is
-/// skipped to avoid corrupting the wrong split node.
-fn direct_child_pane_id(
-    paned: &gtk4::Paned,
-    wrappers: &std::collections::HashMap<tililix_core::PaneId, gtk4::Overlay>,
-) -> Option<tililix_core::PaneId> {
-    for child in [paned.start_child(), paned.end_child()]
-        .into_iter()
-        .flatten()
-    {
-        if let Some(overlay) = child.downcast_ref::<gtk4::Overlay>() {
-            for (&id, w) in wrappers {
-                if w == overlay {
-                    return Some(id);
-                }
-            }
-        }
+/// The paned's size along the axis its divider slides on.
+fn paned_span(paned: &gtk4::Paned) -> i32 {
+    if paned.orientation() == gtk4::Orientation::Horizontal {
+        paned.width()
+    } else {
+        paned.height()
     }
-    None
 }
 
 /// Builds a `GtkPaned` configured the way every split in this session uses it.
@@ -1067,19 +1098,18 @@ impl SessionWidget {
     }
 
     /// Resizes the focused pane in the given direction by one step.
+    ///
+    /// Moves the divider only: the `notify::position` handler on that paned is
+    /// what writes the new ratio into the model, exactly as it does for a
+    /// mouse drag. Writing the ratio here as well would make two writers of
+    /// one value, and the two would disagree by the pixel rounding.
+    ///
+    /// No-op when the focused pane has no ancestor split along that axis, or
+    /// when that split has not been allocated yet.
     pub fn resize_direction(&self, dir: Direction) {
         let imp = self.imp();
         let focused = imp.model.borrow().focused();
 
-        if !imp
-            .model
-            .borrow_mut()
-            .resize_toward(focused, dir, RESIZE_STEP)
-        {
-            return;
-        }
-
-        // Find the GtkPaned to update: walk up from the focused terminal
         let orientation = match dir {
             Direction::Left | Direction::Right => gtk4::Orientation::Horizontal,
             Direction::Up | Direction::Down => gtk4::Orientation::Vertical,
@@ -1089,29 +1119,26 @@ impl SessionWidget {
         // below re-lays out the pane, and holding `wrappers` open across it
         // would deny the borrow to anything the resulting focus change runs.
         let wrapper = imp.wrappers.borrow().get(&focused).cloned();
-        if let Some(wrapper) = wrapper {
-            let mut widget: Option<gtk4::Widget> = wrapper.parent();
-            while let Some(w) = widget {
-                if let Some(paned) = w.downcast_ref::<gtk4::Paned>() {
-                    if paned.orientation() == orientation {
-                        let size = if orientation == gtk4::Orientation::Horizontal {
-                            paned.width()
-                        } else {
-                            paned.height()
+        let Some(wrapper) = wrapper else {
+            return;
+        };
+        let mut widget: Option<gtk4::Widget> = wrapper.parent();
+        while let Some(w) = widget {
+            if let Some(paned) = w.downcast_ref::<gtk4::Paned>() {
+                if paned.orientation() == orientation {
+                    let size = paned_span(paned);
+                    if size > 0 {
+                        let current_ratio = paned.position() as f64 / size as f64;
+                        let new_ratio = match dir {
+                            Direction::Right | Direction::Down => current_ratio + RESIZE_STEP,
+                            Direction::Left | Direction::Up => current_ratio - RESIZE_STEP,
                         };
-                        if size > 0 {
-                            let current_ratio = paned.position() as f64 / size as f64;
-                            let new_ratio = match dir {
-                                Direction::Right | Direction::Down => current_ratio + RESIZE_STEP,
-                                Direction::Left | Direction::Up => current_ratio - RESIZE_STEP,
-                            };
-                            paned.set_position((size as f64 * new_ratio.clamp(0.1, 0.9)) as i32);
-                        }
-                        break;
+                        paned.set_position((size as f64 * new_ratio.clamp(0.1, 0.9)) as i32);
                     }
+                    break;
                 }
-                widget = w.parent();
             }
+            widget = w.parent();
         }
     }
 
@@ -1197,6 +1224,7 @@ impl SessionWidget {
         self.create_pane_wrapper(pane_id, &terminal);
         if let Some(wrapper) = self.wrapper_for(pane_id) {
             wrapper.add_css_class(&format!("scheme-{scheme_slug}"));
+            wrapper.add_css_class(&pane_css_class(pane_id));
         }
 
         self.recompute_header_gradient();
@@ -1422,7 +1450,7 @@ impl SessionWidget {
 
         scrollbar.add_controller(drag_gesture);
 
-        // -- Context border (1px inner frame, hidden by default) --
+        // -- Context rule (3px along the pane's top edge, hidden by default) --
         let border_da = gtk4::DrawingArea::new();
         border_da.set_visible(false);
         border_da.set_halign(gtk4::Align::Fill);
@@ -1434,12 +1462,11 @@ impl SessionWidget {
         let border_color: std::rc::Rc<std::cell::Cell<(u8, u8, u8)>> =
             std::rc::Rc::new(std::cell::Cell::new((128, 128, 128)));
         let brc = border_color.clone();
-        border_da.set_draw_func(move |_da, cr, width, height| {
+        border_da.set_draw_func(move |_da, cr, width, _height| {
             let (r, g, b) = brc.get();
             cr.set_source_rgb(r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0);
-            cr.set_line_width(1.0);
-            cr.rectangle(0.5, 0.5, width as f64 - 1.0, height as f64 - 1.0);
-            let _ = cr.stroke();
+            cr.rectangle(0.0, 0.0, width as f64, CONTEXT_RULE_HEIGHT);
+            let _ = cr.fill();
         });
 
         unsafe { border_da.set_data("border-color", border_color) };
@@ -1831,14 +1858,70 @@ impl SessionWidget {
                 .map(|c| c.strip_prefix("scheme-").unwrap_or(c).to_string());
             if let Some(slug) = slug {
                 let (scheme, _) = tililix_core::resolve_color_scheme(&slug, &config.color_schemes);
-                return scheme.background;
+                return self.tinted_pane_bg(pane_id, scheme.background, config);
             }
         }
         let (profile, _) =
             tililix_core::resolve_profile(None, &config.default_profile, &config.profiles);
         let (scheme, _) =
             tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
-        scheme.background
+        self.tinted_pane_bg(pane_id, scheme.background, config)
+    }
+
+    /// `base` with this pane's context tint applied, exactly as the pane itself
+    /// is painted.
+    ///
+    /// The header is built from the backgrounds of the panes along the top
+    /// edge, so it has to see the same colours they do — otherwise tagging a
+    /// pane leaves a seam between it and the chrome directly above it.
+    fn tinted_pane_bg(
+        &self,
+        pane_id: PaneId,
+        base: tililix_core::HexColor,
+        config: &tililix_core::Config,
+    ) -> tililix_core::HexColor {
+        let Some(app) = gio::Application::default()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok())
+        else {
+            return base;
+        };
+        let Some(sid) = self.session_id() else {
+            return base;
+        };
+        let spec = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.session(sid)
+                .and_then(|s| s.resolve_context(pane_id))
+                .and_then(|resolved| resolved.color().cloned())
+        };
+        let Some(spec) = spec else { return base };
+        let Some(profile) = self
+            .terminal_for(pane_id)
+            .and_then(|t| t.scheme_color_profile())
+        else {
+            return base;
+        };
+        let name = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.session(sid)
+                .and_then(|s| s.layout.find_leaf(pane_id))
+                .and_then(|leaf| leaf.profile.clone())
+        };
+        let (pane_profile, _) = tililix_core::resolve_profile(
+            name.as_deref(),
+            &config.default_profile,
+            &config.profiles,
+        );
+        let strength = pane_profile
+            .context_tint
+            .unwrap_or(config.appearance.context_tint);
+        tililix_core::context::tinted_background(
+            base,
+            profile.resolve_context_color(&spec),
+            strength,
+        )
     }
 
     /// Recomputes the header bar gradient from the current layout and schemes.
@@ -1982,7 +2065,12 @@ impl SessionWidget {
                 return;
             };
             let view = session.context_view();
-            let panes: Vec<(PaneId, Option<tililix_core::context::ContextColorSpec>)> = view
+            #[allow(clippy::type_complexity)]
+            let panes: Vec<(
+                PaneId,
+                Option<tililix_core::context::ContextColorSpec>,
+                Option<tililix_core::context::ContextColorSpec>,
+            )> = view
                 .panes
                 .iter()
                 .map(|(id, resolved)| {
@@ -1990,17 +2078,51 @@ impl SessionWidget {
                         tililix_core::context::ResolvedContext::Pane(spec) => Some((*spec).clone()),
                         _ => None,
                     };
-                    (*id, own)
+                    // Two different questions: what this pane owns (badge and
+                    // frame, which mark a pane that differs) and what it shows
+                    // (the tint, which follows the session's colour too).
+                    (*id, own, resolved.color().cloned())
                 })
                 .collect();
             (view.session.cloned(), panes)
         };
         let show_border = app.config().appearance.context_border;
-        for (pane_id, own) in &panes {
-            self.paint_pane_context(*pane_id, own.as_ref(), show_border);
+        for (pane_id, own, shown) in &panes {
+            self.paint_pane_context(*pane_id, own.as_ref(), shown.as_ref(), show_border);
         }
-        let first_leaf = panes.first().map(|(id, _)| *id);
+        let config = app.config();
+        // The strength is resolved per pane: a profile may override the global
+        // one, because how much tint a scheme carries before it stops looking
+        // like itself varies with the scheme.
+        let shown: Vec<(PaneId, Option<tililix_core::context::ContextColorSpec>, f32)> = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            let session = ws.session(sid);
+            panes
+                .iter()
+                .map(|(id, _, shown)| {
+                    let name = session
+                        .and_then(|s| s.layout.find_leaf(*id))
+                        .and_then(|leaf| leaf.profile.clone());
+                    let (profile, _) = tililix_core::resolve_profile(
+                        name.as_deref(),
+                        &config.default_profile,
+                        &config.profiles,
+                    );
+                    let strength = profile
+                        .context_tint
+                        .unwrap_or(config.appearance.context_tint);
+                    (*id, shown.clone(), strength)
+                })
+                .collect()
+        };
+        self.paint_pane_tints(&shown, config.colors.background_opacity);
+        let first_leaf = panes.first().map(|(id, _, _)| *id);
         self.paint_session_indicator(session_spec.as_ref(), first_leaf);
+        // The header is built from the top-edge panes' backgrounds, and those
+        // just changed: a context assignment moves the chrome above the pane
+        // as well as the pane.
+        self.recompute_header_gradient();
     }
 
     /// Re-resolves one pane's badge/border (the `recontext_panes` rule); the
@@ -2014,35 +2136,52 @@ impl SessionWidget {
         let Some(sid) = self.session_id() else {
             return;
         };
-        let own = {
+        let (own, shown) = {
             let ws = app.workspace();
             let ws = ws.borrow();
             match ws.session(sid).and_then(|s| s.resolve_context(pane_id)) {
-                Some(tililix_core::context::ResolvedContext::Pane(spec)) => Some(spec.clone()),
-                _ => None,
+                Some(tililix_core::context::ResolvedContext::Pane(spec)) => {
+                    (Some(spec.clone()), Some(spec.clone()))
+                }
+                Some(tililix_core::context::ResolvedContext::Session(spec)) => {
+                    (None, Some(spec.clone()))
+                }
+                _ => (None, None),
             }
         };
         let show_border = app.config().appearance.context_border;
-        self.paint_pane_context(pane_id, own.as_ref(), show_border);
+        self.paint_pane_context(pane_id, own.as_ref(), shown.as_ref(), show_border);
     }
 
-    /// Paints one pane's badge and border: visible (colour harmonized against
-    /// the pane's own scheme) iff `spec` is `Some`; the border is also gated by
-    /// `appearance.context_border`.
+    /// Paints one pane's badge and context rule, both harmonized against the
+    /// pane's own scheme.
+    ///
+    /// The two answer different questions. `own` is the pane's own colour, and
+    /// drives the badge: it marks a pane that differs from its neighbours.
+    /// `shown` is what the pane displays, its session's colour included, and
+    /// drives the rule along its top edge — every pane carrying a context gets
+    /// one, the same way every pane carrying a context is tinted. The rule is
+    /// also gated by `appearance.context_border`.
     fn paint_pane_context(
         &self,
         pane_id: PaneId,
-        spec: Option<&tililix_core::context::ContextColorSpec>,
+        own: Option<&tililix_core::context::ContextColorSpec>,
+        shown: Option<&tililix_core::context::ContextColorSpec>,
         show_border: bool,
     ) {
         let imp = self.imp();
         let badge = imp.badges.borrow().get(&pane_id).cloned();
         let border = imp.borders.borrow().get(&pane_id).cloned();
-        let rgb = spec.and_then(|spec| {
-            self.terminal_for(pane_id)?
-                .scheme_color_profile()
-                .map(|profile| profile.resolve_context_color(spec))
-        });
+        let harmonized = |spec: Option<&tililix_core::context::ContextColorSpec>| {
+            spec.and_then(|spec| {
+                self.terminal_for(pane_id)?
+                    .scheme_color_profile()
+                    .map(|profile| profile.resolve_context_color(spec))
+            })
+        };
+        let rgb = harmonized(own);
+        let rule_rgb = harmonized(shown);
+
         if let Some(badge) = badge {
             match rgb {
                 Some(rgb) => {
@@ -2060,7 +2199,7 @@ impl SessionWidget {
             }
         }
         if let Some(border) = border {
-            match rgb {
+            match rule_rgb {
                 Some(rgb) => {
                     unsafe {
                         if let Some(cell) = border
@@ -2077,12 +2216,70 @@ impl SessionWidget {
         }
     }
 
-    /// Paints the session-wide indicator: a 2 px inset outline around the
-    /// session area (the rule is scoped to the `session` CSS name, so the
-    /// `AdwTab` sharing the class is tinted but never framed) and the tab
-    /// tint, both in `spec` harmonized against
-    /// `first_leaf`'s scheme; clears both when `spec` is `None` (or the first
-    /// leaf has no terminal yet — the next relayout repaints).
+    /// Repaints the background of every pane of this session from the colour
+    /// it displays.
+    ///
+    /// The entries are `(pane, resolved context, tint strength)`: the
+    /// *resolved* context, not
+    /// the pane's own, because a pane inheriting its session's colour is showing
+    /// that colour and is tinted by it. Only the badge and the frame stay
+    /// pane-scoped — those exist to mark a pane that differs from its
+    /// neighbours.
+    ///
+    /// A pane's background is painted by CSS rather than by the renderer (the
+    /// renderer leaves default cells alone so the window's opacity shows
+    /// through), so the tint is a stylesheet rule keyed on a per-pane class. The
+    /// whole session's rules are rebuilt in one string and skipped when
+    /// unchanged: re-parsing a display-attached provider invalidates the style
+    /// of every widget on the display.
+    fn paint_pane_tints(
+        &self,
+        panes: &[(PaneId, Option<tililix_core::context::ContextColorSpec>, f32)],
+        opacity: f64,
+    ) {
+        let mut css = String::new();
+        for (pane_id, spec, strength) in panes {
+            let Some(spec) = spec else { continue };
+            let Some(terminal) = self.terminal_for(*pane_id) else {
+                continue;
+            };
+            let Some(profile) = terminal.scheme_color_profile() else {
+                continue;
+            };
+            let Some(base) = terminal.base_background() else {
+                continue;
+            };
+            let tinted = tililix_core::context::tinted_background(
+                base,
+                profile.resolve_context_color(spec),
+                *strength,
+            );
+            css.push_str(&format!(
+                ".{} {{ background: rgba({},{},{},{opacity}); }} ",
+                pane_css_class(*pane_id),
+                tinted.r,
+                tinted.g,
+                tinted.b,
+            ));
+        }
+        let imp = self.imp();
+        if *imp.tint_css_text.borrow() == css {
+            return;
+        }
+        imp.tint_css.load_from_string(&css);
+        *imp.tint_css_text.borrow_mut() = css;
+    }
+
+    /// Paints the session-wide indicator: the tab tint and the tab badge, in
+    /// `spec` harmonized against `first_leaf`'s scheme; clears both when `spec`
+    /// is `None` (or the first leaf has no terminal yet — the next relayout
+    /// repaints).
+    ///
+    /// There is deliberately nothing drawn around the session area itself. It
+    /// used to carry a 2px outline, which read as a heavy frame around the
+    /// whole window and competed with the two indicators that replaced it: the
+    /// panes are tinted, and the header above them takes the same tinted colour
+    /// through `resolve_pane_scheme_bg`.
     ///
     /// Both the stylesheet and the tab badge are cached: an unchanged
     /// indicator neither re-parses the provider nor rewrites the page icon.
@@ -2103,8 +2300,7 @@ impl SessionWidget {
             Some((r, g, b)) => {
                 let cls = &imp.css_class;
                 format!(
-                    "session.{cls} {{ outline: 2px solid rgb({r},{g},{b}); outline-offset: -2px; }} \
-                     tabbar tab.{cls} {{ \
+                    "tabbar tab.{cls} {{ \
                          background-image: linear-gradient(rgba({r},{g},{b},0.22), rgba({r},{g},{b},0.22)); \
                      }}"
                 )
@@ -2190,7 +2386,7 @@ impl SessionWidget {
         let popover = crate::context_menu::build_terminal_popover(
             &wrapper,
             &profile,
-            active_spec.as_ref(),
+            active_spec,
             &profile_names,
             on_dot_click,
             on_fixed,
@@ -2234,7 +2430,7 @@ impl SessionWidget {
         let popover = crate::context_menu::build_chrome_popover(
             &wrapper,
             &profile,
-            active_spec.as_ref(),
+            active_spec,
             &profile_names,
             on_dot_click,
             on_fixed,
@@ -2251,16 +2447,21 @@ impl SessionWidget {
         popover.popup();
     }
 
-    /// Popover parts for **pane scope**: the pane's own scheme profile, its
-    /// own context (`Pane(_)` only — an inherited session colour shows no
-    /// active dot), and callbacks that write `set_pane_context`.
+    /// Popover parts for **pane scope**: the pane's own scheme profile, a live
+    /// read of its own context (`Pane(_)` only — an inherited session colour
+    /// shows no active dot), and callbacks that write `set_pane_context`.
+    ///
+    /// The context is returned as a reader rather than a value because the
+    /// popover stays open across the writes it makes: both the selection ring
+    /// and the toggle-off test have to see the context as it is now, not as it
+    /// was when the menu opened.
     #[allow(clippy::type_complexity)]
     fn pane_context_popover_parts(
         &self,
         pane_id: PaneId,
     ) -> Option<(
         tililix_core::context::SchemeColorProfile,
-        Option<tililix_core::context::ContextColorSpec>,
+        crate::context_menu::ActiveSpec,
         impl Fn(usize) + Clone + 'static,
         impl Fn(u8, u8, u8) + Clone + 'static,
     )> {
@@ -2268,14 +2469,16 @@ impl SessionWidget {
             .and_then(|a| a.downcast::<crate::application::Application>().ok())?;
         let sid = self.session_id()?;
         let profile = self.terminal_for(pane_id)?.scheme_color_profile()?;
-        let active = {
+        let app_weak = app.downgrade();
+        let active: crate::context_menu::ActiveSpec = Rc::new(move || {
+            let app = app_weak.upgrade()?;
             let ws = app.workspace();
             let ws = ws.borrow();
             match ws.session(sid)?.resolve_context(pane_id)? {
                 tililix_core::context::ResolvedContext::Pane(spec) => Some(spec.clone()),
                 _ => None,
             }
-        };
+        });
         let write: ContextWrite = Rc::new(move |ws, tag| ws.set_pane_context(sid, pane_id, tag));
         let (on_dot, on_fixed) = context_write_callbacks(&app, active.clone(), write);
         Some((profile, active, on_dot, on_fixed))
@@ -2289,23 +2492,26 @@ impl SessionWidget {
         &self,
     ) -> Option<(
         tililix_core::context::SchemeColorProfile,
-        Option<tililix_core::context::ContextColorSpec>,
+        crate::context_menu::ActiveSpec,
         impl Fn(usize) + Clone + 'static,
         impl Fn(u8, u8, u8) + Clone + 'static,
     )> {
         let app = gio::Application::default()
             .and_then(|a| a.downcast::<crate::application::Application>().ok())?;
         let sid = self.session_id()?;
-        let (active, first_leaf) = {
+        let first_leaf = {
             let ws = app.workspace();
             let ws = ws.borrow();
-            let session = ws.session(sid)?;
-            (
-                session.context.as_ref().map(|c| c.color.clone()),
-                session.layout.leaves().first().copied()?,
-            )
+            ws.session(sid)?.layout.leaves().first().copied()?
         };
         let profile = self.terminal_for(first_leaf)?.scheme_color_profile()?;
+        let app_weak = app.downgrade();
+        let active: crate::context_menu::ActiveSpec = Rc::new(move || {
+            let app = app_weak.upgrade()?;
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.session(sid)?.context.as_ref().map(|c| c.color.clone())
+        });
         let write: ContextWrite = Rc::new(move |ws, tag| ws.set_session_context(sid, tag));
         let (on_dot, on_fixed) = context_write_callbacks(&app, active.clone(), write);
         Some((profile, active, on_dot, on_fixed))
@@ -2329,7 +2535,7 @@ impl SessionWidget {
         let popover = crate::context_menu::build_chrome_popover(
             anchor,
             &profile,
-            active.as_ref(),
+            active,
             &profile_names,
             on_dot,
             on_fixed,
@@ -2394,6 +2600,25 @@ impl SessionWidget {
     /// Returns the ID of the currently focused pane.
     pub(crate) fn focused_pane(&self) -> tililix_core::PaneId {
         self.imp().model.borrow().focused()
+    }
+
+    /// Returns the profile override of the focused pane, if it has one.
+    ///
+    /// Read from the workspace rather than the projection because that is
+    /// what a split inherits from: `Workspace::split_pane` with no explicit
+    /// profile gives the new leaf the parent leaf's `profile`, and `None`
+    /// there means the global default.
+    pub(crate) fn focused_pane_profile(&self) -> Option<String> {
+        let app = gio::Application::default()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok())?;
+        let sid = self.session_id()?;
+        let focused = self.focused_pane();
+        // The borrow ends with the expression; nothing GTK runs inside it.
+        let ws = app.workspace();
+        let ws = ws.borrow();
+        ws.session(sid)
+            .and_then(|s| s.layout.find_leaf(focused))
+            .and_then(|leaf| leaf.profile.clone())
     }
 
     /// Returns the number of terminal panes in this session.
@@ -3264,57 +3489,67 @@ impl SessionWidget {
                 let end = self.build_reconciled(second, existing)?;
                 paned.set_start_child(Some(&start));
                 paned.set_end_child(Some(&end));
-                set_paned_position_when_allocated(&paned, *ratio);
+                let settled = set_paned_position_when_allocated(&paned, *ratio);
 
-                // Only horizontal drags can change the top-edge gradient.
-                if *direction == SplitDirection::Horizontal {
-                    let session_weak = self.downgrade();
-                    paned.connect_notify_local(Some("position"), move |paned, _| {
-                        let Some(session) = session_weak.upgrade() else {
-                            return;
-                        };
-                        // View-owned ratio write. Skipped while a reconcile
-                        // applies, and while zoomed (hiding a sibling fires a
-                        // bogus position that would corrupt the ratio).
-                        let Some(app) = gio::Application::default()
-                            .and_then(|a| a.downcast::<crate::application::Application>().ok())
-                        else {
-                            return;
-                        };
-                        if app.is_applying() || session.is_zoomed() {
-                            return;
-                        }
-                        let size = paned.width();
-                        if size <= 0 {
-                            return;
-                        }
-                        let ratio = (paned.position() as f64 / size as f64).clamp(0.1, 0.9);
-                        // The wrappers borrow is scoped: nothing below it may
-                        // run while a registry guard is live.
-                        let leaf_id = direct_child_pane_id(paned, &session.imp().wrappers.borrow());
-                        if let (Some(leaf_id), Some(sid)) = (leaf_id, session.session_id()) {
-                            // The model owns the ratio; the projection is kept
-                            // level with it so the next relayout — which
-                            // rebuilds every divider from the model — restores
-                            // exactly where the user dragged this one.
-                            let result = app
-                                .workspace()
-                                .borrow_mut()
-                                .resize_pane(sid, leaf_id, ratio);
-                            match result {
-                                // Empty summary by construction: the widget is
-                                // already at this position, so there is no view
-                                // work to apply.
-                                Ok(_) => {
-                                    session.imp().model.borrow_mut().resize(leaf_id, ratio);
-                                }
-                                Err(tililix_core::OpError::NoOp) => {}
-                                Err(e) => log::warn!("divider resize refused: {e}"),
+                // The divider's identity, taken from the model it renders: one
+                // leaf from each side. Naming the split by a direct child leaf
+                // instead would lose every divider whose two sides are
+                // themselves splits.
+                let boundary = (first.first_leaf(), second.first_leaf());
+                // Only a horizontal divider can move the top-edge gradient; a
+                // vertical split's ratio does not enter `top_edge_panes`.
+                let repaints_gradient = *direction == SplitDirection::Horizontal;
+                let session_weak = self.downgrade();
+                paned.connect_notify_local(Some("position"), move |paned, _| {
+                    let Some(session) = session_weak.upgrade() else {
+                        return;
+                    };
+                    // The one place a ratio is written from the view. Skipped
+                    // while a reconcile applies, before the model's own ratio
+                    // has been written to this paned (until then the position
+                    // is GTK's guess, not a drag), and while zoomed (hiding a
+                    // sibling fires a bogus position).
+                    let Some(app) = gio::Application::default()
+                        .and_then(|a| a.downcast::<crate::application::Application>().ok())
+                    else {
+                        return;
+                    };
+                    if !settled.get() || app.is_applying() || session.is_zoomed() {
+                        return;
+                    }
+                    let size = paned_span(paned);
+                    if size <= 0 {
+                        return;
+                    }
+                    let ratio = (paned.position() as f64 / size as f64).clamp(0.1, 0.9);
+                    if let Some(sid) = session.session_id() {
+                        // The model owns the ratio; the projection is kept
+                        // level with it so the next relayout — which rebuilds
+                        // every divider from the model — restores exactly
+                        // where the user dragged this one.
+                        let result = app
+                            .workspace()
+                            .borrow_mut()
+                            .resize_split(sid, boundary.0, boundary.1, ratio);
+                        match result {
+                            // Empty summary by construction: the widget is
+                            // already at this position, so there is no view
+                            // work to apply.
+                            Ok(_) => {
+                                session
+                                    .imp()
+                                    .model
+                                    .borrow_mut()
+                                    .resize_between(boundary.0, boundary.1, ratio);
                             }
+                            Err(tililix_core::OpError::NoOp) => {}
+                            Err(e) => log::warn!("divider resize refused: {e}"),
                         }
+                    }
+                    if repaints_gradient {
                         session.recompute_header_gradient();
-                    });
-                }
+                    }
+                });
 
                 Some(paned.upcast())
             }
@@ -3706,13 +3941,209 @@ mod tests {
         );
     }
 
-    /// Pumps the GTK main loop so queued idles and frame-clock work settle.
-    fn settle_main_loop(rounds: usize) {
+    /// Pumps the GTK main loop for `rounds` iterations, letting the frame
+    /// clock allocate and every queued idle run.
+    fn pump(rounds: usize) {
         let ctx = glib::MainContext::default();
         for _ in 0..rounds {
             ctx.iteration(false);
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+    }
+
+    /// The first `GtkPaned` found in `widget`'s subtree, breadth-first.
+    ///
+    /// Every caller uses it inside a scope that ends before the next relayout:
+    /// a reconcile discards the whole paned tree, and a handle outliving the
+    /// discard is finalized after GTK has freed its parent chain.
+    fn first_paned(widget: &gtk4::Widget) -> Option<gtk4::Paned> {
+        let mut queue = vec![widget.clone()];
+        while let Some(w) = queue.pop() {
+            if let Ok(paned) = w.clone().downcast::<gtk4::Paned>() {
+                return Some(paned);
+            }
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                queue.push(c);
+            }
+        }
+        None
+    }
+
+    /// Where the session's outermost divider sits, as a fraction of the span
+    /// it slides along. Panics if there is no divider or it is unallocated.
+    fn divider_fraction(session: &SessionWidget) -> f64 {
+        let paned = first_paned(session.upcast_ref::<gtk4::Widget>()).expect("a divider");
+        let span = paned_span(&paned);
+        assert!(span > 0, "the paned must be allocated");
+        paned.position() as f64 / span as f64
+    }
+
+    /// Drags the session's outermost divider to `fraction` of its span, the
+    /// way GTK does it — writing `position` on the live `GtkPaned`.
+    fn drag_divider(session: &SessionWidget, fraction: f64) {
+        let paned = first_paned(session.upcast_ref::<gtk4::Widget>()).expect("a divider");
+        let span = paned_span(&paned);
+        assert!(span > 0, "the paned must be allocated before the drag");
+        paned.set_position((span as f64 * fraction) as i32);
+    }
+
+    /// The ratio the workspace stores on the session's root split.
+    fn root_ratio(
+        app: &crate::application::Application,
+        sid: tililix_core::SessionId,
+    ) -> Option<f64> {
+        let ws = app.workspace();
+        let ws = ws.borrow();
+        match ws.session(sid)?.layout.root() {
+            PaneNode::Split { ratio, .. } => Some(*ratio),
+            PaneNode::Terminal(_) => None,
+        }
+    }
+
+    /// Builds a one-window, one-session app and returns it with its session.
+    fn seeded_app() -> (
+        crate::application::Application,
+        tililix_core::SessionId,
+        SessionWidget,
+    ) {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+
+        let app = crate::application::Application::new();
+        app.build_initial_ui();
+        pump(300);
+
+        let sid = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.windows()[0].sessions[0]
+        };
+        let session = app.session_widget(sid).expect("seed session widget");
+        (app, sid, session)
+    }
+
+    /// A divider the user dragged off-centre must stay where they put it when
+    /// a *different* pane is later split — for either orientation.
+    ///
+    /// The ratio is the model's: the drag has to reach it, and the rebuilt
+    /// divider has to come back from it. Asserting both ends pins the whole
+    /// round trip rather than either half of it.
+    fn dragged_divider_survives_a_later_split(direction: SplitDirection) {
+        let (app, sid, session) = seeded_app();
+
+        // Two panes, so there is one divider.
+        session.split_focused(direction, None);
+        pump(400);
+        drag_divider(&session, 0.75);
+        pump(200);
+
+        let stored = root_ratio(&app, sid).expect("a root split");
+        assert!(
+            (stored - 0.75).abs() < 0.05,
+            "the drag stored {stored}; it must reach the model, not just the widget"
+        );
+
+        // Splitting the *other* pane must not disturb this divider.
+        session.split_focused(SplitDirection::Horizontal, None);
+        pump(500);
+
+        let stored = root_ratio(&app, sid).expect("a root split");
+        assert!(
+            (stored - 0.75).abs() < 0.05,
+            "a split elsewhere rewrote the dragged ratio to {stored}"
+        );
+        let observed = divider_fraction(&session);
+        assert!(
+            (observed - 0.75).abs() < 0.05,
+            "the rebuilt divider sits at {observed}, not where it was dragged (0.75)"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_dragged_horizontal_divider_survives_a_later_split"]
+    fn a_dragged_horizontal_divider_survives_a_later_split() {
+        dragged_divider_survives_a_later_split(SplitDirection::Horizontal);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_dragged_vertical_divider_survives_a_later_split"]
+    fn a_dragged_vertical_divider_survives_a_later_split() {
+        dragged_divider_survives_a_later_split(SplitDirection::Vertical);
+    }
+
+    /// Closing a pane elsewhere must not move a dragged divider either — the
+    /// other half of the same report.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_dragged_divider_survives_a_later_close"]
+    fn a_dragged_divider_survives_a_later_close() {
+        let (app, sid, session) = seeded_app();
+
+        // A | (B / C), with the root divider dragged off-centre.
+        session.split_focused(SplitDirection::Horizontal, None);
+        pump(300);
+        session.split_focused(SplitDirection::Vertical, None);
+        pump(400);
+        drag_divider(&session, 0.75);
+        pump(200);
+        assert!(
+            (root_ratio(&app, sid).expect("a root split") - 0.75).abs() < 0.05,
+            "the drag must reach the model"
+        );
+
+        // Closing C collapses the nested split and rebuilds the tree.
+        let doomed = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.session(sid).expect("session").layout.focused()
+        };
+        session.close_pane(doomed);
+        pump(500);
+
+        let stored = root_ratio(&app, sid).expect("a root split");
+        assert!(
+            (stored - 0.75).abs() < 0.05,
+            "a close elsewhere rewrote the dragged ratio to {stored}"
+        );
+        let observed = divider_fraction(&session);
+        assert!(
+            (observed - 0.75).abs() < 0.05,
+            "the rebuilt divider sits at {observed}, not where it was dragged (0.75)"
+        );
+    }
+
+    /// A divider whose two sides are themselves splits must record its drag
+    /// too: the ratio belongs to the split the divider renders, and nothing
+    /// about that depends on either side happening to be a single pane.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_drag_between_two_nested_splits_reaches_the_model"]
+    fn a_drag_between_two_nested_splits_reaches_the_model() {
+        let (app, sid, session) = seeded_app();
+
+        // (A / D) | (B / C): the root divider has a split on either side.
+        let first_pane = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.session(sid).expect("session").layout.focused()
+        };
+        session.split_focused(SplitDirection::Horizontal, None);
+        pump(300);
+        session.split_focused(SplitDirection::Vertical, None);
+        pump(300);
+        session.request_focus(first_pane);
+        pump(100);
+        session.split_focused(SplitDirection::Vertical, None);
+        pump(400);
+
+        drag_divider(&session, 0.75);
+        pump(200);
+
+        let stored = root_ratio(&app, sid).expect("a root split");
+        assert!(
+            (stored - 0.75).abs() < 0.05,
+            "the root divider drag stored {stored}, not 0.75"
+        );
     }
 
     /// The first `GtkPopoverMenu` in `root`'s subtree.
@@ -3755,21 +4186,13 @@ mod tests {
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_terminal_popover_really_splits_a_pane"]
     fn the_terminal_popover_really_splits_a_pane() {
-        crate::test_display::init_test_display();
-        libadwaita::init().expect("adw init");
+        let (app, sid, session) = seeded_app();
 
-        let app = crate::application::Application::new();
-        app.build_initial_ui();
-        settle_main_loop(300);
-
-        let (sid, pane) = {
+        let pane = {
             let ws = app.workspace();
             let ws = ws.borrow();
-            let sid = ws.windows()[0].sessions[0];
-            let pane = ws.session(sid).expect("seed session").layout.focused();
-            (sid, pane)
+            ws.session(sid).expect("seed session").layout.focused()
         };
-        let session = app.session_widget(sid).expect("seed session widget");
         let leaves_before = {
             let ws = app.workspace();
             let ws = ws.borrow();
@@ -3791,7 +4214,7 @@ mod tests {
         );
 
         session.show_terminal_context_popover(pane, 10.0, 10.0);
-        settle_main_loop(200);
+        pump(200);
 
         let popover = first_popover_menu(session.upcast_ref::<gtk4::Widget>())
             .expect("the right-click popover is parented in the session subtree");
@@ -3799,7 +4222,7 @@ mod tests {
             .expect("the popover offers Split Right");
         assert!(item.is_sensitive(), "Split Right must be sensitive");
         item.activate();
-        settle_main_loop(400);
+        pump(400);
 
         let leaves_after = {
             let ws = app.workspace();
@@ -3810,5 +4233,95 @@ mod tests {
             leaves_after, 2,
             "Split Right must actually add a pane to the workspace"
         );
+    }
+
+    /// Clicking a context dot, then clicking the same dot again, must leave the
+    /// pane with no context — without the popover being closed in between.
+    ///
+    /// The popover used to capture the active colour when it opened, so the
+    /// second click re-applied the colour it was supposed to remove and the
+    /// selection ring never moved. Both clicks go through one popover here,
+    /// which is the only arrangement that catches that.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_second_click_on_a_dot_clears_the_pane_context"]
+    fn a_second_click_on_a_dot_clears_the_pane_context() {
+        let (app, sid, session) = seeded_app();
+
+        // Two panes, so a pane-scoped colour stays pane-scoped: in a session of
+        // one pane the model folds the colour up onto the session, which is
+        // correct but tests a different thing (see `normalize_session_contexts`).
+        session.split_focused(SplitDirection::Horizontal, None);
+        pump(400);
+        let pane = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.session(sid).expect("seed session").layout.focused()
+        };
+
+        // The dots are harmonized against the pane's scheme profile, which only
+        // exists once a scheme has been applied.
+        let terminal = session
+            .terminal_for(pane)
+            .expect("the focused pane's terminal");
+        let colors = app.config().colors.clone();
+        terminal.apply_color_config(
+            colors.foreground.to_f64(),
+            colors.background.to_f64(),
+            colors.cursor.to_f64(),
+            &colors,
+        );
+
+        session.show_terminal_context_popover(pane, 10.0, 10.0);
+        pump(200);
+
+        let popover = first_popover_menu(session.upcast_ref::<gtk4::Widget>())
+            .expect("the right-click popover is parented in the session subtree");
+        let dot = first_context_dot(popover.upcast_ref::<gtk4::Widget>())
+            .expect("the popover carries the dot row");
+
+        // What the pane *shows*, not where the colour is stored: a session of
+        // one pane keeps the colour on the session, since the two say the same
+        // thing (see `normalize_session_contexts` in tililix-core).
+        let context_of_pane = |app: &crate::application::Application| {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.session(sid).and_then(|s| {
+                s.layout
+                    .find_leaf(pane)
+                    .and_then(|l| l.context.clone())
+                    .or_else(|| s.context.clone())
+            })
+        };
+
+        dot.emit_clicked();
+        pump(200);
+        assert!(
+            context_of_pane(&app).is_some(),
+            "the first click must assign the dot's colour to the pane"
+        );
+
+        dot.emit_clicked();
+        pump(200);
+        assert!(
+            context_of_pane(&app).is_none(),
+            "the same dot again must clear the context, with the popover still open"
+        );
+    }
+
+    /// The first `.context-dot` button under `root`, depth-first.
+    fn first_context_dot(root: &gtk4::Widget) -> Option<gtk4::Button> {
+        if let Some(button) = root.downcast_ref::<gtk4::Button>() {
+            if button.has_css_class("context-dot") {
+                return Some(button.clone());
+            }
+        }
+        let mut child = root.first_child();
+        while let Some(c) = child {
+            if let Some(found) = first_context_dot(&c) {
+                return Some(found);
+            }
+            child = c.next_sibling();
+        }
+        None
     }
 }

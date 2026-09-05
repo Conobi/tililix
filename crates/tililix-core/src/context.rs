@@ -371,6 +371,72 @@ impl SchemeColorProfile {
     }
 }
 
+/// The most chroma a context tint ever puts into a pane background.
+///
+/// A background is a reading surface first. This caps how colourful the tint
+/// gets at full strength, so "which context is this" never costs legibility.
+const MAX_TINT_CHROMA: f64 = 24.0;
+
+/// The most tone a tint may borrow from a background at the extremes, in HCT
+/// tone units (which run 0..=100, near enough to L*).
+const MAX_TONE_SHIFT: f64 = 10.0;
+
+/// How far into the extremes a tone has to be before it gives any up.
+///
+/// Backgrounds within this distance of mid-tone keep their tone exactly; past
+/// it the allowance ramps in linearly, reaching the full [`MAX_TONE_SHIFT`] at
+/// pure black or white.
+const TONE_COMFORT_ZONE: f64 = 25.0;
+
+/// How much tone `tone` may give up to make room for chroma, in `0.0..=1.0`.
+///
+/// Near-black and near-white have almost no room in the sRGB gamut for any
+/// saturation at all — ask for chroma at tone 97 and you get about 1 unit back,
+/// which is invisible. Mid-tones have plenty and need no help. So the allowance
+/// is zero through the middle of the range and ramps in towards either end,
+/// which is what lets a light theme take a visible tint while a mid-toned one
+/// keeps its exact lightness.
+fn tone_headroom(tone: f64) -> f64 {
+    ((tone - 50.0).abs() - TONE_COMFORT_ZONE).max(0.0) / (50.0 - TONE_COMFORT_ZONE)
+}
+
+/// Tints `background` toward `context`, keeping its tone or very nearly.
+///
+/// The result takes the context colour's hue and a chroma scaled by `strength`
+/// (clamped to `0.0..=1.0`). Tone is preserved outright for any background in
+/// the comfortable middle of the range, so contrast against the terminal's
+/// foreground and its whole palette is unchanged by construction and only the
+/// hue of the surface moves. That is the point of working in HCT here rather
+/// than blending sRGB.
+///
+/// Near-black and near-white backgrounds are the exception: at those tones the
+/// gamut holds almost no chroma, so a tint that preserved tone exactly would be
+/// invisible — which is what it was for light themes. They move their tone
+/// towards the middle by at most [`MAX_TONE_SHIFT`], scaled by how extreme they
+/// are and by `strength`, buying room for the colour. A few tone units against
+/// text tens of units away is a rounding error in contrast terms.
+///
+/// A strength of `0.0` returns the background untouched.
+pub fn tinted_background(
+    background: crate::HexColor,
+    context: (u8, u8, u8),
+    strength: f32,
+) -> crate::HexColor {
+    let strength = strength.clamp(0.0, 1.0) as f64;
+    if strength == 0.0 {
+        return background;
+    }
+    let bg = Hct::from_rgb(background.r, background.g, background.b);
+    let ctx = Hct::from_rgb(context.0, context.1, context.2);
+
+    let tone = bg.tone();
+    let towards_middle = if tone > 50.0 { -1.0 } else { 1.0 };
+    let tone = tone + towards_middle * MAX_TONE_SHIFT * tone_headroom(tone) * strength;
+
+    let (r, g, b) = Hct::new(ctx.hue(), MAX_TINT_CHROMA * strength, tone).to_rgb();
+    crate::HexColor { r, g, b }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -863,5 +929,171 @@ mod tests {
             (from_scheme.bg_tone - from_config.bg_tone).abs() < 0.01,
             "bg tone should match"
         );
+    }
+
+    /// A mid-toned background keeps its tone exactly, so the text stays
+    /// exactly as readable as it was and only the hue of the surface moves.
+    #[test]
+    fn tinted_background_preserves_the_tone_of_a_mid_tone_background() {
+        let bg = crate::HexColor {
+            r: 110,
+            g: 110,
+            b: 110,
+        };
+        let before = Hct::from_rgb(bg.r, bg.g, bg.b).tone();
+        assert!(
+            (25.0..=75.0).contains(&before),
+            "this fixture must sit in the comfort zone, it is at {before}"
+        );
+        for strength in [0.05_f32, 0.25, 0.5, 1.0] {
+            let out = tinted_background(bg, (200, 60, 60), strength);
+            let after = Hct::from_rgb(out.r, out.g, out.b).tone();
+            assert!(
+                (before - after).abs() < 1.5,
+                "tone moved from {before} to {after} at strength {strength}"
+            );
+        }
+    }
+
+    /// A near-white background gives up a little tone, and never more than the
+    /// cap: at tone 97 the gamut holds no chroma at all, so a tint that kept
+    /// the tone would be invisible.
+    #[test]
+    fn a_light_background_trades_a_little_tone_for_a_visible_tint() {
+        let bg = crate::HexColor {
+            r: 0xfd,
+            g: 0xf6,
+            b: 0xe3,
+        };
+        let before = Hct::from_rgb(bg.r, bg.g, bg.b).tone();
+        let out = tinted_background(bg, (200, 60, 60), 0.3);
+        let after = Hct::from_rgb(out.r, out.g, out.b);
+        assert!(
+            before - after.tone() > 0.5,
+            "a light background must give up some tone: {before} to {}",
+            after.tone()
+        );
+        assert!(
+            before - after.tone() <= MAX_TONE_SHIFT,
+            "and never more than the cap"
+        );
+        assert_ne!(
+            (out.r, out.g, out.b),
+            (bg.r, bg.g, bg.b),
+            "the whole point is that the colour actually moves"
+        );
+    }
+
+    /// The tint is visible on backgrounds across the whole tone range, which is
+    /// what the headroom exists for. Pure black and pure white included: those
+    /// are the two worst cases.
+    #[test]
+    fn every_background_takes_a_visible_tint() {
+        let cases = [
+            ("near-black", crate::HexColor { r: 8, g: 8, b: 10 }),
+            (
+                "dark",
+                crate::HexColor {
+                    r: 0x28,
+                    g: 0x28,
+                    b: 0x28,
+                },
+            ),
+            (
+                "mid",
+                crate::HexColor {
+                    r: 110,
+                    g: 110,
+                    b: 110,
+                },
+            ),
+            (
+                "light",
+                crate::HexColor {
+                    r: 0xfd,
+                    g: 0xf6,
+                    b: 0xe3,
+                },
+            ),
+            (
+                "near-white",
+                crate::HexColor {
+                    r: 253,
+                    g: 253,
+                    b: 253,
+                },
+            ),
+        ];
+        for (name, bg) in cases {
+            let out = tinted_background(bg, (200, 60, 60), 0.3);
+            let moved = (out.r as i32 - bg.r as i32).abs()
+                + (out.g as i32 - bg.g as i32).abs()
+                + (out.b as i32 - bg.b as i32).abs();
+            assert!(
+                moved >= 6,
+                "{name} barely moved ({moved}): #{:02x}{:02x}{:02x} to #{:02x}{:02x}{:02x}",
+                bg.r,
+                bg.g,
+                bg.b,
+                out.r,
+                out.g,
+                out.b
+            );
+        }
+    }
+
+    /// The tone allowance is zero through the middle and ramps in at the ends.
+    #[test]
+    fn tone_headroom_is_zero_in_the_comfort_zone() {
+        assert_eq!(tone_headroom(50.0), 0.0);
+        assert_eq!(tone_headroom(30.0), 0.0);
+        assert_eq!(tone_headroom(70.0), 0.0);
+        assert!(tone_headroom(90.0) > 0.0);
+        assert!(tone_headroom(10.0) > 0.0);
+        assert!((tone_headroom(100.0) - 1.0).abs() < 1e-9);
+        assert!((tone_headroom(0.0) - 1.0).abs() < 1e-9);
+    }
+
+    /// Zero strength is the identity, so an untagged pane is bit-for-bit the
+    /// scheme's own background.
+    #[test]
+    fn tinted_background_at_zero_strength_is_the_original() {
+        let bg = crate::HexColor {
+            r: 13,
+            g: 25,
+            b: 38,
+        };
+        assert_eq!(tinted_background(bg, (255, 0, 130), 0.0), bg);
+    }
+
+    /// More strength means more colour, monotonically.
+    #[test]
+    fn tinted_background_gains_chroma_with_strength() {
+        let bg = crate::HexColor {
+            r: 13,
+            g: 25,
+            b: 38,
+        };
+        let chroma = |s| {
+            let c = tinted_background(bg, (255, 0, 130), s);
+            Hct::from_rgb(c.r, c.g, c.b).chroma()
+        };
+        let (low, mid, high) = (chroma(0.05), chroma(0.3), chroma(0.9));
+        assert!(low < mid && mid < high, "{low} {mid} {high}");
+    }
+
+    /// Out-of-range strengths clamp rather than producing a wild colour.
+    #[test]
+    fn tinted_background_clamps_its_strength() {
+        let bg = crate::HexColor {
+            r: 13,
+            g: 25,
+            b: 38,
+        };
+        assert_eq!(
+            tinted_background(bg, (255, 0, 130), 5.0),
+            tinted_background(bg, (255, 0, 130), 1.0)
+        );
+        assert_eq!(tinted_background(bg, (255, 0, 130), -1.0), bg);
     }
 }

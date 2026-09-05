@@ -221,11 +221,11 @@ def test_split_from_the_picker_colours_the_new_pane(profile_app):
 @pytest.mark.xfail(
     strict=True,
     reason=(
-        "The popover's model menu items never fire their action: a click, an "
-        "AT-SPI click, Return and space are all inert on Copy / Split Right / "
-        "Close Pane / a Profile radio, while in the same popover the custom "
-        "dot widget responds to a click and the Profile item still opens its "
-        "submenu. Verify by hand; the day it works this test must be unmarked."
+        "The popover's model menu items fire their actions since the deferred "
+        "unparent fix, proven by the Rust display tests, but under AT-SPI the "
+        "items expose no accessible name and neither a click, Return nor space "
+        "reaches them. The lookup is what is broken here; unmark this test the "
+        "day the harness can address a model menu item."
     ),
 )
 def test_profile_submenu_switches_only_the_clicked_pane(profile_app):

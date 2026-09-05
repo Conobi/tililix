@@ -116,6 +116,33 @@ pub(crate) struct GradientStop {
 /// Overrides libadwaita named colors and CSS custom properties so the chrome
 /// (headerbar, tab bar, window controls) matches the terminal. The foreground
 /// is "white" or "black" based on WCAG luminance.
+///
+/// Everything that repaints the window from the terminal palette is scoped to
+/// [`crate::window::TILILIX_WINDOW_CLASS`]. Unscoped, `window { background:
+/// transparent }` also reaches the dialogs GTK opens on our behalf — the color
+/// chooser rendered see-through because of exactly that.
+///
+/// Popovers are the mirror image: they *are* inside a Tililix window, so they
+/// inherit `--window-fg-color` and end up painting menu text in the terminal's
+/// foreground instead of the system one. They are put back onto libadwaita's
+/// own popover colors here, because a menu is chrome and must stay legible
+/// under any color scheme.
+///
+/// The tab rules settle two inconsistencies of the stock stylesheet under our
+/// gradient: separators are hidden outright (libadwaita fades only the ones
+/// adjacent to the selected tab, so they appeared at some positions and not
+/// others), and the selected tab gets a stronger fill plus an outline, since
+/// the stock 10%-of-`currentColor` fill is invisible over a tinted tab.
+///
+/// Resting tabs get a wash of their own at half the strength of the hover
+/// state, which gives every tab an edge now that the separators are gone. It
+/// is keyed on `currentColor`, so it darkens a tab sitting on the light end of
+/// a gradient and lightens one on the dark end. The `:hover` and `:selected`
+/// rules are more specific and still win. A lone tab keeps no wash at all —
+/// there is nothing to tell it apart from.
+///
+/// Per-tab label colours are *not* here: they have to outrank the gradient
+/// provider's zone rule, so they live with it. See [`build_gradient_css`].
 fn build_chrome_css(focus_r: f64, focus_g: f64, focus_b: f64, opacity: f64) -> String {
     let dark = crate::renderer::is_dark_background(focus_r, focus_g, focus_b);
     let fg = if dark { "white" } else { "black" };
@@ -138,8 +165,10 @@ fn build_chrome_css(focus_r: f64, focus_g: f64, focus_b: f64, opacity: f64) -> S
         ));
     }
 
+    let win = crate::window::TILILIX_WINDOW_CLASS;
+
     format!(
-        "window, window:backdrop {{ \
+        "window.{win}, window.{win}:backdrop {{ \
              background-color: transparent; \
              --headerbar-backdrop-color: transparent; \
              --headerbar-fg-color: {fg}; \
@@ -148,6 +177,26 @@ fn build_chrome_css(focus_r: f64, focus_g: f64, focus_b: f64, opacity: f64) -> S
              --headerbar-darker-shade-color: transparent; \
              --window-fg-color: {fg}; \
          }} \
+         popover > contents, \
+         popover > arrow {{ \
+             background-color: var(--popover-bg-color); \
+             color: var(--popover-fg-color); \
+         }} \
+         popover > contents label, \
+         popover > contents button {{ color: var(--popover-fg-color); }} \
+         tabbar tabbox > separator {{ opacity: 0; }} \
+         tabbar tab {{ \
+             background-color: color-mix(in srgb, currentColor 4%, transparent); \
+         }} \
+         tabbar tabbox.single-tab tab {{ background-color: transparent; }} \
+         tabbar tab:selected {{ \
+             background-color: color-mix(in srgb, currentColor 18%, transparent); \
+             box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 35%, transparent); \
+         }} \
+         tabbar tab:selected:hover {{ \
+             background-color: color-mix(in srgb, currentColor 22%, transparent); \
+         }} \
+         tabbar tabbox.single-tab tab:selected {{ box-shadow: none; }} \
          headerbar, headerbar:backdrop {{ background: none; color: {fg}; }} \
          headerbar button {{ color: {fg}; }} \
          headerbar .title {{ color: {fg}; }} \
@@ -166,11 +215,58 @@ fn build_chrome_css(focus_r: f64, focus_g: f64, focus_b: f64, opacity: f64) -> S
     )
 }
 
+/// The gradient colour at `pct` (0..=100) along the header.
+///
+/// Linear in sRGB between the two bracketing stops, which is not how the
+/// gradient itself is interpolated (that one goes through OKLCH), but the only
+/// question asked of this is "light or dark", and no interpolation that stays
+/// between two colours can change that answer at the ends or cross it in the
+/// middle. Positions outside the stop range clamp to the nearest stop.
+pub(crate) fn sample_stops(stops: &[GradientStop], pct: f64) -> (f64, f64, f64) {
+    match stops {
+        [] => (0.0, 0.0, 0.0),
+        [only] => (only.r, only.g, only.b),
+        _ => {
+            let first = &stops[0];
+            if pct <= first.position {
+                return (first.r, first.g, first.b);
+            }
+            for pair in stops.windows(2) {
+                let (a, b) = (&pair[0], &pair[1]);
+                if pct <= b.position {
+                    let span = b.position - a.position;
+                    let t = if span.abs() < f64::EPSILON {
+                        0.0
+                    } else {
+                        ((pct - a.position) / span).clamp(0.0, 1.0)
+                    };
+                    return (
+                        a.r + (b.r - a.r) * t,
+                        a.g + (b.g - a.g) * t,
+                        a.b + (b.b - a.b) * t,
+                    );
+                }
+            }
+            let last = stops.last().expect("at least two stops in this arm");
+            (last.r, last.g, last.b)
+        }
+    }
+}
+
 /// Builds the per-window header bar gradient CSS rule.
 ///
 /// Each window gets a unique CSS class (`css_class`), so the rule only
 /// applies to that window. With 1 stop or all-identical stops, a flat
 /// `background-color` is emitted; otherwise a `linear-gradient`.
+///
+/// The header's foreground splits into three zones, and the middle one covers
+/// the whole tab strip with a single colour — `.toolbar-center *` reaches every
+/// tab label. The per-tab colours therefore have to be emitted *here* rather
+/// than with the rest of the tab styling: this provider is registered a
+/// priority level above the chrome one, so a rule over there cannot outrank the
+/// zone rule no matter how specific it is. Sitting alongside it, `.toolbar-center
+/// tab.<class> *` wins on specificity, which is what makes a per-tab label
+/// colour possible at all.
 pub(crate) fn build_gradient_css(
     stops: &[GradientStop],
     opacity: f64,
@@ -249,12 +345,18 @@ pub(crate) fn build_gradient_css(
     };
     let fg = |dark: bool| if dark { "white" } else { "black" };
     let [left_dark, center_dark, right_dark] = zone_fg;
+    let on_dark = crate::tab_bar::TAB_ON_DARK_CLASS;
+    let on_light = crate::tab_bar::TAB_ON_LIGHT_CLASS;
     format!(
         ".{css_class} toolbarview > .top-bar {{ {bg_rule} }} \
          .{css_class} .toolbar-start, \
          .{css_class} .toolbar-start button {{ color: {}; }} \
          .{css_class} .toolbar-center, \
          .{css_class} .toolbar-center * {{ color: {}; }} \
+         .{css_class} .toolbar-center tab.{on_dark}, \
+         .{css_class} .toolbar-center tab.{on_dark} * {{ color: white; }} \
+         .{css_class} .toolbar-center tab.{on_light}, \
+         .{css_class} .toolbar-center tab.{on_light} * {{ color: black; }} \
          .{css_class} .toolbar-end, \
          .{css_class} .toolbar-end button, \
          .{css_class} .toolbar-end menubutton {{ color: {}; }}",
@@ -844,6 +946,16 @@ impl Application {
             self.apply_cursor_changes(config);
         }
 
+        // The appearance keys are the context indicators — the frame and the
+        // background tint — and both are drawn by the same pass, so a repaint
+        // is the whole of applying them. Without this the values only took
+        // effect the next time something else happened to repaint a session.
+        if changes.contains(tililix_core::ConfigChange::APPEARANCE) {
+            for session in &self.session_widgets_snapshot() {
+                session.update_context_visuals();
+            }
+        }
+
         if changes.contains(tililix_core::ConfigChange::PROFILES)
             || changes.contains(tililix_core::ConfigChange::COLOR_SCHEMES)
             || changes.contains(tililix_core::ConfigChange::COLORS)
@@ -1050,5 +1162,67 @@ impl Application {
 impl Default for Application {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{sample_stops, GradientStop};
+
+    /// A stop list for `positions`, alternating black and white so every
+    /// sample has an unambiguous expected value.
+    fn stops(positions: &[(f64, f64)]) -> Vec<GradientStop> {
+        positions
+            .iter()
+            .map(|&(position, level)| GradientStop {
+                r: level,
+                g: level,
+                b: level,
+                position,
+            })
+            .collect()
+    }
+
+    /// A sample inside a segment lands proportionally between its two stops.
+    #[test]
+    fn sample_stops_interpolates_within_a_segment() {
+        let s = stops(&[(0.0, 0.0), (100.0, 1.0)]);
+        let (r, _, _) = sample_stops(&s, 25.0);
+        assert!(
+            (r - 0.25).abs() < 1e-9,
+            "expected 0.25 at a quarter, got {r}"
+        );
+    }
+
+    /// Positions before the first stop and after the last one clamp rather
+    /// than extrapolating: a tab can sit outside the stop range when the
+    /// gradient's first pane does not start at the window edge.
+    #[test]
+    fn sample_stops_clamps_outside_the_stop_range() {
+        let s = stops(&[(20.0, 0.0), (80.0, 1.0)]);
+        assert_eq!(sample_stops(&s, 0.0).0, 0.0);
+        assert_eq!(sample_stops(&s, 100.0).0, 1.0);
+    }
+
+    /// Two stops at the same position must not divide by zero.
+    #[test]
+    fn sample_stops_survives_coincident_stops() {
+        let s = stops(&[(50.0, 0.0), (50.0, 1.0)]);
+        let (r, _, _) = sample_stops(&s, 50.0);
+        assert!(r.is_finite(), "a zero-width segment produced {r}");
+    }
+
+    /// No stops at all is the flat-header case, and must not panic.
+    #[test]
+    fn sample_stops_handles_an_empty_gradient() {
+        assert_eq!(sample_stops(&[], 50.0), (0.0, 0.0, 0.0));
+    }
+
+    /// One stop is a flat fill: every position reports that colour.
+    #[test]
+    fn sample_stops_handles_a_single_stop() {
+        let s = stops(&[(37.0, 0.5)]);
+        assert_eq!(sample_stops(&s, 0.0).0, 0.5);
+        assert_eq!(sample_stops(&s, 100.0).0, 0.5);
     }
 }

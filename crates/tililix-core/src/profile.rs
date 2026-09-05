@@ -27,6 +27,14 @@ pub struct Profile {
     pub badge_color: Option<HexColor>,
     /// Auto-switch rules (raw string patterns for diffing).
     pub auto_switch: Option<AutoSwitchRules>,
+    /// Overrides `appearance.context_tint` for panes running this profile,
+    /// in `0.0..=1.0`. `None` uses the global strength.
+    ///
+    /// Exists because how much tint a scheme can carry before it stops looking
+    /// like itself varies with the scheme: a near-white background has to give
+    /// up tone to show any colour at all, while a mid-toned one shows the same
+    /// strength far more strongly.
+    pub context_tint: Option<f32>,
 }
 
 impl Default for Profile {
@@ -39,6 +47,7 @@ impl Default for Profile {
             icon: None,
             badge_color: None,
             auto_switch: None,
+            context_tint: None,
         }
     }
 }

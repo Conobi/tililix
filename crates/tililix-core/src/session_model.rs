@@ -400,14 +400,28 @@ impl PanedModel {
         resize_parent(&mut self.root, target, ratio)
     }
 
-    /// The ratio currently stored on the immediate parent split of `target`.
+    /// The ratio of the split that *separates* `a` from `b`: the one node
+    /// whose `first` subtree holds `a` and whose `second` subtree holds `b`.
     ///
-    /// `None` when `target` is not a leaf of this tree, or is the sole root
-    /// leaf (it has no parent split, so there is no ratio to read). This is
-    /// the read side of [`resize`](Self::resize): a caller compares against
-    /// it to tell a real ratio change from a write of the same value.
-    pub fn parent_ratio(&self, target: PaneId) -> Option<f64> {
-        parent_ratio_of(&self.root, target)
+    /// This is the identity a divider has: a `GtkPaned` renders one split, and
+    /// which split that is does not depend on either side happening to be a
+    /// single pane. The pair is unique — `a` and `b` diverge at exactly one
+    /// node — so `(subtree.first_leaf(), subtree.first_leaf())` taken from the
+    /// two children of a split names that split and no other.
+    ///
+    /// `None` when no such split exists (either id is absent, they are the
+    /// same leaf, or they diverge the other way round).
+    pub fn ratio_between(&self, a: PaneId, b: PaneId) -> Option<f64> {
+        ratio_between_in(&self.root, a, b)
+    }
+
+    /// Sets the ratio of the split that separates `a` from `b` (clamped to
+    /// `[0.1, 0.9]`), returning whether such a split was found.
+    ///
+    /// The write side of [`ratio_between`](Self::ratio_between); see it for
+    /// how the pair names a split.
+    pub fn resize_between(&mut self, a: PaneId, b: PaneId, ratio: f64) -> bool {
+        resize_between_in(&mut self.root, a, b, ratio)
     }
 
     /// Resizes toward the given direction by adjusting the nearest matching
@@ -848,8 +862,22 @@ fn split_node(
     }
 }
 
-/// Reads the ratio of the split whose direct child leaf is `target`.
-fn parent_ratio_of(node: &PaneNode, target: PaneId) -> Option<f64> {
+/// Whether `id` is a leaf anywhere in this subtree.
+fn subtree_holds(node: &PaneNode, id: PaneId) -> bool {
+    match node {
+        PaneNode::Terminal(leaf) => leaf.id == id,
+        PaneNode::Split { first, second, .. } => {
+            subtree_holds(first, id) || subtree_holds(second, id)
+        }
+    }
+}
+
+/// Reads the ratio of the split with `a` somewhere in `first` and `b`
+/// somewhere in `second`.
+///
+/// At most one node can match: below the match neither child holds both, and
+/// above it `a` and `b` sit in the same subtree.
+fn ratio_between_in(node: &PaneNode, a: PaneId, b: PaneId) -> Option<f64> {
     match node {
         PaneNode::Terminal(_) => None,
         PaneNode::Split {
@@ -858,13 +886,30 @@ fn parent_ratio_of(node: &PaneNode, target: PaneId) -> Option<f64> {
             ratio,
             ..
         } => {
-            let is_child = [first, second]
-                .into_iter()
-                .any(|c| matches!(c.as_ref(), PaneNode::Terminal(leaf) if leaf.id == target));
-            if is_child {
+            if subtree_holds(first, a) && subtree_holds(second, b) {
                 Some(*ratio)
             } else {
-                parent_ratio_of(first, target).or_else(|| parent_ratio_of(second, target))
+                ratio_between_in(first, a, b).or_else(|| ratio_between_in(second, a, b))
+            }
+        }
+    }
+}
+
+/// Writes the ratio of the split [`ratio_between_in`] reads.
+fn resize_between_in(node: &mut PaneNode, a: PaneId, b: PaneId, ratio: f64) -> bool {
+    match node {
+        PaneNode::Terminal(_) => false,
+        PaneNode::Split {
+            first,
+            second,
+            ratio: slot,
+            ..
+        } => {
+            if subtree_holds(first, a) && subtree_holds(second, b) {
+                *slot = ratio.clamp(0.1, 0.9);
+                true
+            } else {
+                resize_between_in(first, a, b, ratio) || resize_between_in(second, a, b, ratio)
             }
         }
     }
@@ -1824,21 +1869,58 @@ mod tests {
         assert_eq!(model.leaves(), before);
     }
 
+    /// A divider is named by one leaf from each side, which is the only naming
+    /// that survives either side becoming a split.
     #[test]
-    fn parent_ratio_reads_the_owning_split() {
+    fn ratio_between_names_a_split_by_one_leaf_per_side() {
         let mut model = PanedModel::new();
-        let id1 = model.focused();
-        assert_eq!(
-            model.parent_ratio(id1),
-            None,
-            "a sole root leaf has no split"
-        );
-        let id2 = model.split(id1, SplitDirection::Horizontal).unwrap();
-        assert_eq!(model.parent_ratio(id1), Some(0.5));
-        assert_eq!(model.parent_ratio(id2), Some(0.5));
-        model.resize(id1, 0.25);
-        assert_eq!(model.parent_ratio(id1), Some(0.25));
-        assert_eq!(model.parent_ratio(PaneId(uuid::Uuid::from_u128(77))), None);
+        let a = model.focused();
+        let b = model.split(a, SplitDirection::Horizontal).expect("split");
+        // (a / c) | (b / d)
+        let c = model.split(a, SplitDirection::Vertical).expect("split a");
+        let d = model.split(b, SplitDirection::Vertical).expect("split b");
+
+        assert_eq!(model.ratio_between(a, b), Some(0.5), "the root divider");
+        assert_eq!(model.ratio_between(a, c), Some(0.5), "the left divider");
+        assert_eq!(model.ratio_between(b, d), Some(0.5), "the right divider");
+
+        assert!(model.resize_between(a, b, 0.72), "the root is resizable");
+        assert_eq!(model.ratio_between(a, b), Some(0.72));
+        assert_eq!(model.ratio_between(a, c), Some(0.5), "only one split moved");
+        assert_eq!(model.ratio_between(b, d), Some(0.5), "only one split moved");
+
+        // Every leaf on the far side names the same divider.
+        assert_eq!(model.ratio_between(c, d), Some(0.72), "still the root");
+    }
+
+    /// The pair is ordered and must exist: nothing else names a split.
+    #[test]
+    fn ratio_between_refuses_a_reversed_absent_or_degenerate_pair() {
+        let mut model = PanedModel::new();
+        let a = model.focused();
+        assert_eq!(model.ratio_between(a, a), None, "a sole leaf, no divider");
+        let b = model.split(a, SplitDirection::Horizontal).expect("split");
+        let ghost = PaneId(uuid::Uuid::from_u128(77));
+
+        assert_eq!(model.ratio_between(b, a), None, "reversed");
+        assert_eq!(model.ratio_between(a, ghost), None, "absent");
+        assert_eq!(model.ratio_between(ghost, b), None, "absent");
+        assert_eq!(model.ratio_between(a, a), None, "same leaf both sides");
+
+        assert!(!model.resize_between(b, a, 0.8), "reversed writes nothing");
+        assert_eq!(model.ratio_between(a, b), Some(0.5));
+    }
+
+    #[test]
+    fn resize_between_clamps_to_the_model_range() {
+        let mut model = PanedModel::new();
+        let a = model.focused();
+        let b = model.split(a, SplitDirection::Horizontal).expect("split");
+
+        assert!(model.resize_between(a, b, -1.0));
+        assert_eq!(model.ratio_between(a, b), Some(0.1));
+        assert!(model.resize_between(a, b, 9.0));
+        assert_eq!(model.ratio_between(a, b), Some(0.9));
     }
 
     #[test]

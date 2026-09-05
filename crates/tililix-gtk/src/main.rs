@@ -19,7 +19,6 @@ mod terminal_widget;
 mod test_display;
 pub mod url_detector;
 mod window;
-
 use gio::prelude::*;
 
 /// Entry point for the Tililix terminal emulator.

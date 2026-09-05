@@ -51,6 +51,82 @@ pub struct ChangeSummary {
     pub new_pane: Option<(SessionId, PaneId)>,
 }
 
+/// Rewrites a session's context storage into the one shape that can represent
+/// what it displays. Returns whether anything moved.
+///
+/// A session-level colour is shorthand for "every pane here shows this". The
+/// shorthand and per-pane colours are therefore not two independent settings:
+/// only one of them can be true at a time, and this is what keeps them from
+/// coexisting.
+///
+/// Runs [`normalize_context_step`] to a fixed point, because the two rewrites
+/// chain: dissolving a session colour can leave the panes in agreement, which
+/// folds straight back up. That is not a contradiction, it is the answer for a
+/// session of one pane — recolouring its only pane recolours the session.
+fn normalize_session_contexts(session: &mut Session) -> bool {
+    let mut changed = false;
+    while normalize_context_step(session) {
+        changed = true;
+    }
+    changed
+}
+
+/// One rewrite towards the canonical shape, or `false` if already there.
+///
+/// - **Dissolve.** The session claims a colour but some pane disagrees. The
+///   claim is false, so it is written out in full: every pane that had no
+///   colour of its own is given the session's, and the session stops claiming
+///   one. Nothing on screen changes — what changes is that a *new* pane will no
+///   longer inherit the colour, which is the point.
+/// - **Fold up.** No session colour, but every pane carries the same one. That
+///   is the shorthand, stated the long way, so it is stored the short way and
+///   the pane tags are cleared. A single uncoloured pane blocks this: the panes
+///   do not agree, one of them is merely unclaimed.
+///
+/// A pane tagged with exactly the session's colour is redundant rather than
+/// divergent, and is simply dropped.
+///
+/// Terminates: a fold clears every pane tag, and a dissolve needs a pane tag
+/// that differs from the session's, so a fold can never be followed by another
+/// dissolve.
+fn normalize_context_step(session: &mut Session) -> bool {
+    match session.context.clone() {
+        Some(session_tag) => {
+            let leaves = session.layout.leaf_refs();
+            let redundant = leaves
+                .iter()
+                .any(|l| l.context.as_ref() == Some(&session_tag));
+            let diverged = leaves
+                .iter()
+                .any(|l| l.context.is_some() && l.context.as_ref() != Some(&session_tag));
+            if diverged {
+                session.context = None;
+                session.layout.fill_missing_contexts(&session_tag);
+                return true;
+            }
+            if redundant {
+                // Every tagged pane agrees with the session, so the tags say
+                // nothing the session does not already say.
+                session.layout.clear_all_contexts();
+                return true;
+            }
+            false
+        }
+        None => {
+            let leaves = session.layout.leaf_refs();
+            let Some(first) = leaves.first().and_then(|l| l.context.clone()) else {
+                return false;
+            };
+            if !leaves.iter().all(|l| l.context.as_ref() == Some(&first)) {
+                return false;
+            }
+            session.context = Some(first);
+            session.layout.clear_all_contexts();
+            true
+        }
+    }
+}
+
 /// Why an operation refused. A refusal performs no mutation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Error)]
 pub enum OpError {
@@ -166,46 +242,57 @@ impl Workspace {
         })
     }
 
-    /// Sets the divider ratio of the split that owns `pane` — the split whose
-    /// direct child leaf `pane` is — to `ratio` (proportion allocated to the
-    /// split's `first` child), clamped to the model's `[0.1, 0.9]` range.
+    /// Sets the divider ratio of the split that **separates** `first_leaf`
+    /// from `second_leaf` to `ratio` (proportion allocated to the split's
+    /// `first` child), clamped to the model's `[0.1, 0.9]` range.
     ///
     /// This is how a divider the user dragged in the view gets back into the
-    /// model. The returned [`ChangeSummary`] is deliberately **empty**: the
-    /// widget already sits at the new position, so re-rendering anything would
-    /// only fight the drag. It is the next relayout — which rebuilds every
-    /// divider from the model — that consumes what this stores.
+    /// model. A divider renders one split, and the view names that split the
+    /// only way that always works: the first leaf of each of its two subtrees
+    /// (`PaneNode::first_leaf`). Naming it by a direct child leaf instead
+    /// cannot express a divider with a split on either side.
+    ///
+    /// The returned [`ChangeSummary`] is deliberately **empty**: the widget
+    /// already sits at the new position, so re-rendering anything would only
+    /// fight the drag. It is the next relayout — which rebuilds every divider
+    /// from the model — that consumes what this stores.
     ///
     /// Deliberately **not zoom-gated**, unlike the structural ops: a zoomed
     /// session hides its dividers, so a ratio change is invisible while zoomed
     /// and cannot contradict what the user sees.
     ///
-    /// Refusals (each mutating nothing): `UnknownSession`, `UnknownPane`, and
-    /// `NoOp` when the clamped ratio equals the one already stored, when
-    /// `ratio` is not finite (an unallocated widget reports `NaN`), or when
-    /// `pane` is the session's sole root leaf and so has no parent split.
-    pub fn resize_pane(
+    /// Refusals (each mutating nothing): `UnknownSession`, `UnknownPane` for
+    /// either id, and `NoOp` when the clamped ratio equals the one already
+    /// stored, when `ratio` is not finite (an unallocated widget reports
+    /// `NaN`), or when no split separates the two panes in that order.
+    pub fn resize_split(
         &mut self,
         session: SessionId,
-        pane: PaneId,
+        first_leaf: PaneId,
+        second_leaf: PaneId,
         ratio: f64,
     ) -> Result<ChangeSummary, OpError> {
         let s = self
             .sessions
             .get_mut(&session)
             .ok_or(OpError::UnknownSession(session))?;
-        if s.layout.find_leaf(pane).is_none() {
-            return Err(OpError::UnknownPane(pane));
+        for pane in [first_leaf, second_leaf] {
+            if s.layout.find_leaf(pane).is_none() {
+                return Err(OpError::UnknownPane(pane));
+            }
         }
         if !ratio.is_finite() {
             return Err(OpError::NoOp);
         }
         let clamped = ratio.clamp(0.1, 0.9);
-        let current = s.layout.parent_ratio(pane).ok_or(OpError::NoOp)?;
+        let current = s
+            .layout
+            .ratio_between(first_leaf, second_leaf)
+            .ok_or(OpError::NoOp)?;
         if current == clamped {
             return Err(OpError::NoOp);
         }
-        s.layout.resize(pane, clamped);
+        s.layout.resize_between(first_leaf, second_leaf, clamped);
         Ok(ChangeSummary::default())
     }
 
@@ -587,6 +674,9 @@ impl Workspace {
         } else {
             summary.restrip.push(source_win_id);
         }
+        // A pane crossing a session boundary can leave either side in a
+        // shape that no longer matches what it displays: grafting merges a whole session into a pane of another.
+        self.renormalize_contexts(&[target_session], &mut summary);
         Ok(summary)
     }
 
@@ -645,6 +735,9 @@ impl Workspace {
             Session::new(new_sid, PanedModel::with_root_leaf(leaf)),
         );
         self.windows[dest_widx].insert_session(new_sid, index);
+        // A pane crossing a session boundary can leave either side in a
+        // shape that no longer matches what it displays: the source lost a pane and the new session holds it.
+        self.renormalize_contexts(&[session, new_sid], &mut summary);
         Ok(summary)
     }
 
@@ -702,6 +795,9 @@ impl Workspace {
             sessions: vec![new_sid],
             active: new_sid,
         });
+        // A pane crossing a session boundary can leave either side in a
+        // shape that no longer matches what it displays: the source lost a pane and the new session holds it.
+        self.renormalize_contexts(&[session, new_sid], &mut summary);
         Ok(summary)
     }
 
@@ -790,6 +886,9 @@ impl Workspace {
                 quadrant.is_first(),
             )
             .expect("target pane present; the moved id is unique across the workspace");
+        // A pane crossing a session boundary can leave either side in a
+        // shape that no longer matches what it displays: one session lost a pane and another gained it.
+        self.renormalize_contexts(&[source, target_session], &mut summary);
         Ok(summary)
     }
 
@@ -921,6 +1020,11 @@ impl Workspace {
                 s.zoomed = None;
                 summary.rezoom.push(session);
             }
+            // Losing the pane that disagreed can leave the survivors in
+            // agreement, and one colour on every pane is a session colour.
+            if normalize_session_contexts(s) {
+                summary.recontext.push(session);
+            }
             return Ok(summary);
         }
         Ok(self.detach_session_cascade(session).1)
@@ -1014,7 +1118,23 @@ impl Workspace {
         if leaf.context == context {
             return Err(OpError::NoOp);
         }
+        // The pane already shows this colour, inherited from the session.
+        // Writing it onto the pane would change nothing on screen and would
+        // dissolve the session colour for no reason.
+        if leaf.context.is_none() && context.is_some() && s.context == context {
+            return Err(OpError::NoOp);
+        }
+
         s.layout.set_context(pane, context);
+        let normalized = normalize_session_contexts(s);
+
+        if normalized {
+            // Every pane's resolved colour may have moved, not just this one.
+            return Ok(ChangeSummary {
+                recontext: vec![session],
+                ..Default::default()
+            });
+        }
         Ok(ChangeSummary {
             recontext_panes: vec![(session, pane)],
             ..Default::default()
@@ -1063,6 +1183,23 @@ impl Workspace {
             recontext: vec![session_id],
             ..Default::default()
         })
+    }
+
+    /// Runs [`normalize_session_contexts`] over `sessions`, recording the ones
+    /// that changed in `summary.recontext`.
+    ///
+    /// Ids that no longer exist are skipped: an op that dissolves a session
+    /// still names it here, and naming it is cheaper than every caller working
+    /// out whether it survived.
+    fn renormalize_contexts(&mut self, sessions: &[SessionId], summary: &mut ChangeSummary) {
+        for &id in sessions {
+            let Some(session) = self.sessions.get_mut(&id) else {
+                continue;
+            };
+            if normalize_session_contexts(session) && !summary.recontext.contains(&id) {
+                summary.recontext.push(id);
+            }
+        }
     }
 
     /// Structural equality: window order, and for each window its `sessions`
@@ -1120,56 +1257,89 @@ mod tests {
         ctx_tag(f32::NAN)
     }
 
-    /// Reads the ratio of the split that is the immediate parent of `pane`.
-    fn ratio_of(ws: &Workspace, session: SessionId, pane: PaneId) -> f64 {
+    /// Reads the ratio of the split separating `a` from `b`.
+    fn ratio_of(ws: &Workspace, session: SessionId, a: PaneId, b: PaneId) -> f64 {
         ws.session(session)
             .expect("session")
             .layout
-            .parent_ratio(pane)
-            .expect("pane has a parent split")
+            .ratio_between(a, b)
+            .expect("a split separates the two panes")
+    }
+
+    /// A session split once, returning its id and its two leaves in order.
+    fn split_once(ws: &mut Workspace, direction: SplitDirection) -> (SessionId, PaneId, PaneId) {
+        let s0 = ws.windows()[0].sessions[0];
+        let a = ws.session(s0).expect("session").layout.focused();
+        let b = ws
+            .split_pane(s0, a, direction, None)
+            .expect("split")
+            .new_pane
+            .expect("new pane")
+            .1;
+        (s0, a, b)
     }
 
     #[test]
-    fn resize_pane_writes_the_parent_split_ratio() {
+    fn resize_split_writes_the_separating_split_ratio() {
         let mut ws = Workspace::new(IdSource::counter());
-        let s0 = ws.windows()[0].sessions[0];
-        let a = ws.session(s0).unwrap().layout.focused();
-        ws.split_pane(s0, a, SplitDirection::Horizontal, None)
-            .unwrap();
-        assert_eq!(ratio_of(&ws, s0, a), 0.5, "splits start at 0.5");
+        let (s0, a, b) = split_once(&mut ws, SplitDirection::Horizontal);
+        assert_eq!(ratio_of(&ws, s0, a, b), 0.5, "splits start at 0.5");
 
-        let summary = ws.resize_pane(s0, a, 0.72).expect("resize");
+        let summary = ws.resize_split(s0, a, b, 0.72).expect("resize");
         assert_eq!(summary, ChangeSummary::default(), "no view work is implied");
-        assert_eq!(ratio_of(&ws, s0, a), 0.72);
+        assert_eq!(ratio_of(&ws, s0, a, b), 0.72);
+    }
+
+    /// The point of naming a split by one leaf per side: a divider between two
+    /// nested splits has no direct child leaf at all, and must still resize.
+    #[test]
+    fn resize_split_names_a_divider_between_two_nested_splits() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let (s0, a, b) = split_once(&mut ws, SplitDirection::Horizontal);
+        // (a / c) | (b / d): neither side of the root divider is a leaf.
+        let c = ws
+            .split_pane(s0, a, SplitDirection::Vertical, None)
+            .expect("split a")
+            .new_pane
+            .expect("new pane")
+            .1;
+        ws.split_pane(s0, b, SplitDirection::Vertical, None)
+            .expect("split b");
+
+        ws.resize_split(s0, a, b, 0.72).expect("resize the root");
+        assert_eq!(ratio_of(&ws, s0, a, b), 0.72);
+        assert_eq!(
+            ratio_of(&ws, s0, a, c),
+            0.5,
+            "a nested divider is a different split and is untouched"
+        );
     }
 
     #[test]
-    fn resize_pane_clamps_to_the_model_range() {
+    fn resize_split_clamps_to_the_model_range() {
         let mut ws = Workspace::new(IdSource::counter());
-        let s0 = ws.windows()[0].sessions[0];
-        let a = ws.session(s0).unwrap().layout.focused();
-        ws.split_pane(s0, a, SplitDirection::Horizontal, None)
-            .unwrap();
+        let (s0, a, b) = split_once(&mut ws, SplitDirection::Horizontal);
 
-        ws.resize_pane(s0, a, 0.01).expect("clamped low");
-        assert_eq!(ratio_of(&ws, s0, a), 0.1);
-        ws.resize_pane(s0, a, 42.0).expect("clamped high");
-        assert_eq!(ratio_of(&ws, s0, a), 0.9);
+        ws.resize_split(s0, a, b, 0.01).expect("clamped low");
+        assert_eq!(ratio_of(&ws, s0, a, b), 0.1);
+        ws.resize_split(s0, a, b, 42.0).expect("clamped high");
+        assert_eq!(ratio_of(&ws, s0, a, b), 0.9);
     }
 
     #[test]
-    fn resize_pane_refuses_an_unchanged_ratio() {
+    fn resize_split_refuses_an_unchanged_ratio() {
         let mut ws = Workspace::new(IdSource::counter());
-        let s0 = ws.windows()[0].sessions[0];
-        let a = ws.session(s0).unwrap().layout.focused();
-        ws.split_pane(s0, a, SplitDirection::Horizontal, None)
-            .unwrap();
+        let (s0, a, b) = split_once(&mut ws, SplitDirection::Horizontal);
 
-        assert_eq!(ws.resize_pane(s0, a, 0.5), Err(OpError::NoOp), "same ratio");
-        ws.resize_pane(s0, a, 0.3).expect("changed");
+        assert_eq!(
+            ws.resize_split(s0, a, b, 0.5),
+            Err(OpError::NoOp),
+            "same ratio"
+        );
+        ws.resize_split(s0, a, b, 0.3).expect("changed");
         let before = ws.clone();
         assert_eq!(
-            ws.resize_pane(s0, a, 0.3),
+            ws.resize_split(s0, a, b, 0.3),
             Err(OpError::NoOp),
             "same ratio again"
         );
@@ -1177,59 +1347,67 @@ mod tests {
     }
 
     #[test]
-    fn resize_pane_refuses_a_clamped_noop_and_a_non_finite_ratio() {
+    fn resize_split_refuses_a_clamped_noop_and_a_non_finite_ratio() {
         let mut ws = Workspace::new(IdSource::counter());
-        let s0 = ws.windows()[0].sessions[0];
-        let a = ws.session(s0).unwrap().layout.focused();
-        ws.split_pane(s0, a, SplitDirection::Horizontal, None)
-            .unwrap();
-        ws.resize_pane(s0, a, 0.1).expect("to the low clamp");
+        let (s0, a, b) = split_once(&mut ws, SplitDirection::Horizontal);
+        ws.resize_split(s0, a, b, 0.1).expect("to the low clamp");
 
         let before = ws.clone();
         assert_eq!(
-            ws.resize_pane(s0, a, -3.0),
+            ws.resize_split(s0, a, b, -3.0),
             Err(OpError::NoOp),
             "clamps onto the value already stored"
         );
-        assert_eq!(ws.resize_pane(s0, a, f64::NAN), Err(OpError::NoOp));
-        assert_eq!(ws.resize_pane(s0, a, f64::INFINITY), Err(OpError::NoOp));
+        assert_eq!(ws.resize_split(s0, a, b, f64::NAN), Err(OpError::NoOp));
+        assert_eq!(ws.resize_split(s0, a, b, f64::INFINITY), Err(OpError::NoOp));
         assert!(ws.structurally_eq(&before), "a refusal mutates nothing");
     }
 
     #[test]
-    fn resize_pane_refuses_unknown_ids_and_a_root_pane() {
+    fn resize_split_refuses_unknown_ids_and_an_unsplit_session() {
         let mut ws = Workspace::new(IdSource::counter());
         let s0 = ws.windows()[0].sessions[0];
         let a = ws.session(s0).unwrap().layout.focused();
         let before = ws.clone();
 
         assert_eq!(
-            ws.resize_pane(s0, a, 0.7),
+            ws.resize_split(s0, a, a, 0.7),
             Err(OpError::NoOp),
-            "a sole root pane has no split to resize"
+            "a sole root pane has no divider"
         );
         let ghost = PaneId(uuid::Uuid::from_u128(9999));
         assert_eq!(
-            ws.resize_pane(s0, ghost, 0.7),
+            ws.resize_split(s0, ghost, a, 0.7),
+            Err(OpError::UnknownPane(ghost))
+        );
+        assert_eq!(
+            ws.resize_split(s0, a, ghost, 0.7),
             Err(OpError::UnknownPane(ghost))
         );
         let no_session = SessionId(uuid::Uuid::from_u128(8888));
         assert_eq!(
-            ws.resize_pane(no_session, a, 0.7),
+            ws.resize_split(no_session, a, a, 0.7),
             Err(OpError::UnknownSession(no_session))
         );
         assert!(ws.structurally_eq(&before));
     }
 
+    /// The pair is ordered: `(second, first)` names no split, so a swapped
+    /// pair refuses rather than resizing the wrong divider.
     #[test]
-    fn resize_pane_is_not_zoom_gated_and_leaves_other_sessions_alone() {
+    fn resize_split_refuses_a_reversed_pair() {
         let mut ws = Workspace::new(IdSource::counter());
-        let s0 = ws.windows()[0].sessions[0];
-        let a = ws.session(s0).unwrap().layout.focused();
-        let b = ws
-            .split_pane(s0, a, SplitDirection::Horizontal, None)
-            .unwrap();
-        let b = b.new_pane.expect("new pane").1;
+        let (s0, a, b) = split_once(&mut ws, SplitDirection::Horizontal);
+        let before = ws.clone();
+
+        assert_eq!(ws.resize_split(s0, b, a, 0.7), Err(OpError::NoOp));
+        assert!(ws.structurally_eq(&before));
+    }
+
+    #[test]
+    fn resize_split_is_not_zoom_gated_and_leaves_other_sessions_alone() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let (s0, a, b) = split_once(&mut ws, SplitDirection::Horizontal);
 
         let w0 = ws.windows()[0].id;
         let other = ws
@@ -1237,15 +1415,19 @@ mod tests {
             .unwrap()
             .created_sessions[0];
         let oa = ws.session(other).unwrap().layout.focused();
-        ws.split_pane(other, oa, SplitDirection::Vertical, None)
-            .unwrap();
+        let ob = ws
+            .split_pane(other, oa, SplitDirection::Vertical, None)
+            .unwrap()
+            .new_pane
+            .expect("new pane")
+            .1;
 
         ws.zoom_pane(s0, b).expect("zoom");
-        ws.resize_pane(s0, a, 0.25)
+        ws.resize_split(s0, a, b, 0.25)
             .expect("a ratio change is invisible while zoomed, so it is allowed");
-        assert_eq!(ratio_of(&ws, s0, a), 0.25);
+        assert_eq!(ratio_of(&ws, s0, a, b), 0.25);
         assert_eq!(ws.session(s0).unwrap().zoomed, Some(b), "zoom untouched");
-        assert_eq!(ratio_of(&ws, other, oa), 0.5, "other session untouched");
+        assert_eq!(ratio_of(&ws, other, oa, ob), 0.5, "other session untouched");
     }
 
     #[test]
@@ -1829,7 +2011,6 @@ mod tests {
     fn split_creates_a_leaf_with_no_context_even_under_a_session_context() {
         let (mut ws, s0, a, _b) = two_pane_workspace();
         ws.set_session_context(s0, Some(ctx_tag(25.0))).unwrap();
-        ws.set_pane_context(s0, a, Some(ctx_tag(145.0))).unwrap();
         let (owner, n) = ws
             .split_pane(s0, a, SplitDirection::Vertical, None)
             .unwrap()
@@ -1840,8 +2021,8 @@ mod tests {
         assert_eq!(s.layout.find_leaf(n).unwrap().context, None);
         assert_eq!(
             s.layout.find_leaf(a).unwrap().context,
-            Some(ctx_tag(145.0)),
-            "split pane keeps its own"
+            None,
+            "the pane it split from carries no colour of its own either"
         );
         let spec = ContextColorSpec::Harmonized {
             hue: 25.0,
@@ -2245,6 +2426,10 @@ mod tests {
         assert_eq!(summary.removed_sessions, vec![s0]);
         assert_eq!(summary.relayout, vec![s1]);
         let t = ws.session(s1).unwrap();
+        // The source dissolved its colour onto its own leaves before the merge,
+        // and the arrivals then disagreed with the target's colour, which
+        // dissolved in turn onto the leaf that was inheriting it. Every pane
+        // still shows what it showed; only the storage moved.
         assert_eq!(
             t.layout.find_leaf(a).unwrap().context,
             Some(ctx_tag(25.0)),
@@ -2257,13 +2442,12 @@ mod tests {
         );
         assert_eq!(
             t.layout.find_leaf(c).unwrap().context,
-            None,
-            "target leaf untouched"
+            Some(ctx_tag(205.0)),
+            "the target leaf keeps showing its session's colour, now its own"
         );
         assert_eq!(
-            t.context,
-            Some(ctx_tag(205.0)),
-            "target session context untouched"
+            t.context, None,
+            "the target session can no longer claim one colour for all three"
         );
         let spec_a = ContextColorSpec::Harmonized {
             hue: 25.0,
@@ -2367,7 +2551,7 @@ mod tests {
     }
 
     #[test]
-    fn tear_off_pane_conserves_the_leaf_attributes_and_starts_a_contextless_session() {
+    fn tear_off_pane_conserves_the_leaf_attributes_and_its_colour_becomes_the_sessions() {
         let (mut ws, s0, a, b) = two_pane_workspace();
         let w = ws.windows()[0].id;
         ws.set_session_context(s0, Some(ctx_tag(25.0))).unwrap();
@@ -2378,16 +2562,19 @@ mod tests {
             .expect("tear off")
             .created_sessions[0];
         let n = ws.session(ns).unwrap();
-        assert_eq!(n.context, None, "new session has no context");
         assert_eq!(n.zoomed, None);
         let leaf = n.layout.find_leaf(b).unwrap();
         assert_eq!(leaf.profile.as_deref(), Some("dev"));
-        assert_eq!(leaf.context, Some(ctx_tag(145.0)), "own context travels");
+        // The colour travels with the pane, and in a session of one pane that
+        // is the session's colour — which is what makes a later split inherit
+        // it. Nothing on screen changes.
+        assert_eq!(n.context, Some(ctx_tag(145.0)), "own colour travels");
+        assert_eq!(leaf.context, None, "and is held once, by the session");
         assert_eq!(ws.session(s0).unwrap().layout.leaves(), vec![a]);
         assert_eq!(
             ws.session(s0).unwrap().context,
             Some(ctx_tag(25.0)),
-            "grouping stays"
+            "the pane left behind still shows the colour it was showing"
         );
     }
 
@@ -2486,14 +2673,18 @@ mod tests {
         assert_eq!(ws.window(nw).unwrap().active, ns);
         assert_eq!(ws.window(w0).unwrap().sessions, vec![s0]);
         let n = ws.session(ns).unwrap();
-        assert_eq!(n.context, None);
         assert_eq!(n.zoomed, None);
         assert_eq!(n.layout.leaves(), vec![b]);
         assert_eq!(
             n.layout.find_leaf(b).unwrap().profile.as_deref(),
             Some("dev")
         );
-        assert_eq!(n.layout.find_leaf(b).unwrap().context, Some(ctx_tag(145.0)));
+        assert_eq!(
+            n.context,
+            Some(ctx_tag(145.0)),
+            "the lone pane's colour is the new session's colour"
+        );
+        assert_eq!(n.layout.find_leaf(b).unwrap().context, None);
         assert_eq!(ws.session(s0).unwrap().layout.leaves(), vec![a]);
         assert_eq!(sorted(ws.pane_ids()), before, "pane ids conserved");
     }
@@ -2558,7 +2749,7 @@ mod tests {
         assert_eq!(
             ws.session(s0).unwrap().context,
             Some(ctx_tag(25.0)),
-            "grouping stays"
+            "the pane left behind still shows the colour it was showing"
         );
         assert_eq!(sorted(ws.pane_ids()), before);
     }
@@ -2812,7 +3003,6 @@ mod tests {
         let created = ws.new_window().unwrap();
         let (w1, sn) = (created.created_windows[0], created.created_sessions[0]);
         ws.set_session_context(s0, Some(ctx_tag(25.0))).unwrap();
-        ws.set_pane_context(s0, a, Some(ctx_tag(145.0))).unwrap();
         ws.set_pane_profile(s0, a, Some("dev".to_string())).unwrap();
         ws.zoom_pane(s0, a).unwrap();
         ws.set_custom_title(s0, Some("t".to_string())).unwrap();
@@ -3105,18 +3295,17 @@ mod tests {
     }
 
     #[test]
-    fn set_session_context_none_leaves_pane_contexts_untouched_and_noops_when_none() {
+    fn set_session_context_none_clears_the_colour_and_noops_when_already_none() {
         let mut ws = Workspace::new(IdSource::counter());
         let s0 = ws.windows()[0].sessions[0];
-        let a = ws.session(s0).unwrap().layout.focused();
         assert_eq!(ws.set_session_context(s0, None), Err(OpError::NoOp));
         ws.set_session_context(s0, Some(ctx_tag(25.0))).unwrap();
-        ws.set_pane_context(s0, a, Some(ctx_tag(145.0))).unwrap();
         ws.set_session_context(s0, None).expect("clear");
-        assert_eq!(
-            ws.session(s0).unwrap().layout.find_leaf(a).unwrap().context,
-            Some(ctx_tag(145.0)),
-            "clearing the session context never touches pane contexts"
+        let s = ws.session(s0).unwrap();
+        assert_eq!(s.context, None);
+        assert!(
+            s.layout.leaf_refs().iter().all(|l| l.context.is_none()),
+            "nothing is left behind on the panes"
         );
     }
 
@@ -3250,7 +3439,7 @@ mod tests {
     }
 
     #[test]
-    fn set_pane_context_allowed_under_a_session_context_and_shadows_it() {
+    fn set_pane_context_under_a_session_context_dissolves_it_and_conserves_what_is_shown() {
         let mut ws = Workspace::new(IdSource::counter());
         let s0 = ws.windows()[0].sessions[0];
         let a = ws.session(s0).unwrap().layout.focused();
@@ -3264,18 +3453,22 @@ mod tests {
         let summary = ws
             .set_pane_context(s0, b, Some(ctx_tag(145.0)))
             .expect("set");
-        assert_eq!(summary.recontext_panes, vec![(s0, b)]);
+        assert_eq!(
+            summary.recontext,
+            vec![s0],
+            "a dissolve is session-scoped news, not one pane's"
+        );
         let s = ws.session(s0).unwrap();
+        assert_eq!(s.context, None, "the session no longer claims a colour");
         let view = s.context_view();
-        assert!(view.session.is_some(), "session-wide indicator stays");
+        assert!(view.session.is_none());
+        // Both panes show exactly what they showed before, now stated per pane.
         assert!(matches!(
             view.panes[0].1,
-            crate::context::ResolvedContext::Session(_)
-        ));
-        assert!(matches!(
-            view.panes[1].1,
             crate::context::ResolvedContext::Pane(_)
         ));
+        assert_eq!(s.layout.find_leaf(a).unwrap().context, Some(ctx_tag(25.0)));
+        assert_eq!(s.layout.find_leaf(b).unwrap().context, Some(ctx_tag(145.0)));
     }
 
     // `DragQuadrant` and `SplitDirection` are already imported by the split-op
@@ -3719,6 +3912,28 @@ mod tests {
             // promised clamp, so no op leaves a session with a collapsed or
             // out-of-range pane split.
             assert_ratios_within_clamp(sess.layout.root());
+            // Canonical context form: a session colour and pane colours are two
+            // ways of saying the same thing, so a session is never observed
+            // holding both, and never holding the long form of something the
+            // short form covers. See `normalize_session_contexts`.
+            let leaf_contexts: Vec<_> = sess
+                .layout
+                .leaf_refs()
+                .iter()
+                .map(|l| l.context.clone())
+                .collect();
+            if sess.context.is_some() {
+                assert!(
+                    leaf_contexts.iter().all(Option::is_none),
+                    "canonical-context: {s:?} holds a session colour and pane colours at once"
+                );
+            } else {
+                let first = leaf_contexts.first().cloned().flatten();
+                assert!(
+                    first.is_none() || !leaf_contexts.iter().all(|c| *c == first),
+                    "canonical-context: every pane of {s:?} agrees, so it should be a session colour"
+                );
+            }
         }
         let mut window_ids: HashSet<WindowId> = HashSet::new();
         for w in ws.windows() {
@@ -4035,6 +4250,27 @@ mod tests {
         out
     }
 
+    /// Every pane in the workspace with the colour it actually shows: its own
+    /// if it has one, else its session's.
+    ///
+    /// This is the level the context properties are stated at. Where a colour
+    /// is *stored* is an implementation choice the model normalizes at will —
+    /// what must not move on its own is what the user sees.
+    fn displayed_rows(ws: &Workspace) -> Vec<(PaneId, Option<ContextTag>)> {
+        let mut out: Vec<(PaneId, Option<ContextTag>)> = ws
+            .sessions()
+            .flat_map(|s| {
+                s.layout
+                    .leaf_refs()
+                    .into_iter()
+                    .map(|leaf| (leaf.id, leaf.context.clone().or_else(|| s.context.clone())))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        out.sort_by_key(|row| row.0);
+        out
+    }
+
     /// If `op` would dissolve a session — a graft, or a `MovePaneToSession`
     /// of a sole leaf — that session's id, context and leaf ids, resolved
     /// against `ws` before the op runs.
@@ -4078,25 +4314,19 @@ mod tests {
                 after.len(),
                 "a move must neither drop nor duplicate a leaf"
             );
-            let dissolved = candidate.filter(|(sid, _, _)| ws.session(*sid).is_none());
-            for ((id, profile_before, ctx_before), (id_after, profile_after, ctx_after)) in
+            let _ = candidate;
+            // Contexts are deliberately excluded here. A move can rewrite where
+            // either session keeps its colours — see `normalize_session_contexts`
+            // — so leaf-level context storage is not conserved by design. That
+            // the storage stays in its one legal shape is checked by the
+            // canonical-context invariant on every generated workspace, and
+            // what a pane shows across a dissolution by
+            // `context_never_lost_on_dissolution`.
+            for ((id, profile_before, _), (id_after, profile_after, _)) in
                 before.iter().zip(&after)
             {
                 prop_assert_eq!(id, id_after, "a move must neither drop nor duplicate a pane id");
                 prop_assert_eq!(profile_before, profile_after, "profile of {} conserved", id);
-                if ctx_before == ctx_after {
-                    continue;
-                }
-                let Some((_, Some(src_ctx), leaves)) = &dissolved else {
-                    return Err(TestCaseError::fail(format!(
-                        "context of {id} changed outside a dissolution with a context"
-                    )));
-                };
-                prop_assert!(
-                    leaves.contains(id) && ctx_before.is_none() && ctx_after.as_ref() == Some(src_ctx),
-                    "only a None leaf of the dissolved session may gain its context ({})",
-                    id
-                );
             }
         }
     }
@@ -4152,13 +4382,16 @@ mod tests {
                 return Ok(());
             };
             let before = effective_colours(&ws, src);
+            // Read before the op: the merge can dissolve the target's session
+            // colour onto its panes, after which the session no longer holds it
+            // even though every pane still shows it.
+            let target_colour = ws
+                .session(tgt)
+                .and_then(|s| s.context.as_ref().map(|c| c.color.clone()));
             if apply(&mut ws, &op).is_err() {
                 return Ok(());
             }
             prop_assert!(ws.session(src).is_none(), "a successful dissolving op removes its source");
-            let target_colour = ws
-                .session(tgt)
-                .and_then(|s| s.context.as_ref().map(|c| c.color.clone()));
             let after: BTreeMap<PaneId, Option<ContextColorSpec>> =
                 effective_colours(&ws, tgt).into_iter().collect();
             for (id, colour_before) in before {
@@ -4168,7 +4401,7 @@ mod tests {
                     Some(c) => prop_assert_eq!(colour_after, Some(c), "leaf {} lost its colour", id),
                     None => prop_assert!(
                         colour_after.is_none() || colour_after == target_colour,
-                        "an Unset leaf may only gain the target's session colour ({})",
+                        "an Unset leaf may only gain the colour the target was showing ({})",
                         id
                     ),
                 }
@@ -4227,19 +4460,39 @@ mod tests {
             if apply(&mut post, &GenOp::SetPaneContext(s, p, c)).is_err() {
                 return Ok(());
             }
-            let new_ctx = post
-                .session(sid)
-                .and_then(|x| x.layout.find_leaf(pane))
-                .map(|l| l.context.clone())
-                .expect("leaf still present");
-            let mut expected = pre.clone();
-            expected
-                .sessions
-                .get_mut(&sid)
-                .expect("present")
-                .layout
-                .set_context(pane, new_ctx);
-            prop_assert!(expected.structurally_eq(&post), "only leaf(p).context changed");
+
+            // Colouring one pane may rewrite where its whole session keeps its
+            // colours — a dissolve writes the session's colour onto its
+            // siblings, a fold-up takes theirs away and states it once. Neither
+            // is allowed to change what any *other* pane shows.
+            let before = displayed_rows(&pre);
+            let after = displayed_rows(&post);
+            prop_assert_eq!(before.len(), after.len(), "no pane gained or lost");
+            for ((id, shown_before), (id_after, shown_after)) in before.iter().zip(&after) {
+                prop_assert_eq!(id, id_after, "pane ids conserved and in the same order");
+                if *id == pane {
+                    continue;
+                }
+                prop_assert_eq!(
+                    shown_before,
+                    shown_after,
+                    "colouring {:?} changed what {} shows",
+                    pane,
+                    id
+                );
+            }
+
+            // And nothing structural moved: same trees, same focus, same zoom.
+            for id in pre.session_ids() {
+                let (a, b) = (pre.session(id), post.session(id));
+                let (Some(a), Some(b)) = (a, b) else {
+                    return Err(TestCaseError::fail("a context write removed a session"));
+                };
+                prop_assert!(a.layout.shape_eq(&b.layout), "the tree itself is untouched");
+                prop_assert_eq!(a.layout.focused(), b.layout.focused());
+                prop_assert_eq!(a.zoomed, b.zoomed);
+                prop_assert_eq!(&a.meta, &b.meta);
+            }
         }
 
         #[test]
@@ -4424,5 +4677,233 @@ mod tests {
                 "an immediately repeated rename is NoOp"
             );
         }
+    }
+
+    // -- Session context dissolves on divergence, collapses on uniformity ----
+    //
+    // The two are inverses, and only make sense as a pair: a session-level
+    // colour is shorthand for "every pane shows this", so the moment one pane
+    // disagrees the shorthand is false and has to be written out in full; and
+    // the moment the panes agree again it can be folded back up.
+
+    /// Splits `s0` until it holds `n` panes, returning them in tree order.
+    fn panes_of(ws: &mut Workspace, s0: SessionId, n: usize) -> Vec<PaneId> {
+        while ws.session(s0).expect("session").layout.pane_count() < n {
+            let last = *ws
+                .session(s0)
+                .expect("session")
+                .layout
+                .leaves()
+                .last()
+                .expect("a leaf");
+            ws.split_pane(s0, last, SplitDirection::Horizontal, None)
+                .expect("split");
+        }
+        ws.session(s0).expect("session").layout.leaves()
+    }
+
+    /// Colouring one pane of a session that has a colour of its own must
+    /// dissolve the session colour onto the panes that were inheriting it.
+    ///
+    /// The session colour is a claim about every pane. Once one pane disagrees
+    /// the claim is false, so it stops being the session's identity and becomes
+    /// the explicit colour of the panes that did not change.
+    #[test]
+    fn colouring_one_pane_dissolves_the_session_context_onto_the_others() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let panes = panes_of(&mut ws, s0, 3);
+        ws.set_session_context(s0, Some(ctx_tag(10.0)))
+            .expect("session colour");
+
+        ws.set_pane_context(s0, panes[2], Some(ctx_tag(200.0)))
+            .expect("diverge");
+
+        let s = ws.session(s0).expect("session");
+        assert_eq!(s.context, None, "the session colour must be dissolved");
+        assert_eq!(
+            s.layout.find_leaf(panes[0]).expect("pane a").context,
+            Some(ctx_tag(10.0)),
+            "an untouched pane keeps showing the old session colour, now its own"
+        );
+        assert_eq!(
+            s.layout.find_leaf(panes[1]).expect("pane b").context,
+            Some(ctx_tag(10.0))
+        );
+        assert_eq!(
+            s.layout.find_leaf(panes[2]).expect("pane c").context,
+            Some(ctx_tag(200.0)),
+            "the pane the user coloured keeps the colour they chose"
+        );
+    }
+
+    /// A dissolve reports itself at session scope, since every pane's
+    /// resolution changed even though only one pane was named.
+    #[test]
+    fn a_dissolve_reports_recontext_at_session_scope() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let panes = panes_of(&mut ws, s0, 2);
+        ws.set_session_context(s0, Some(ctx_tag(10.0)))
+            .expect("session colour");
+
+        let summary = ws
+            .set_pane_context(s0, panes[1], Some(ctx_tag(200.0)))
+            .expect("diverge");
+
+        assert_eq!(summary.recontext, vec![s0]);
+    }
+
+    /// Giving a pane the colour it already shows by inheritance changes
+    /// nothing, and must not dissolve the session colour.
+    #[test]
+    fn recolouring_a_pane_to_the_session_colour_is_a_noop() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let panes = panes_of(&mut ws, s0, 2);
+        ws.set_session_context(s0, Some(ctx_tag(10.0)))
+            .expect("session colour");
+
+        assert_eq!(
+            ws.set_pane_context(s0, panes[1], Some(ctx_tag(10.0))),
+            Err(OpError::NoOp)
+        );
+        assert_eq!(
+            ws.session(s0).expect("session").context,
+            Some(ctx_tag(10.0)),
+            "a no-op must leave the session colour alone"
+        );
+    }
+
+    /// When the panes all end up agreeing, the colour folds back up into the
+    /// session — which is what makes a later pane inherit it again.
+    #[test]
+    fn panes_agreeing_again_collapse_back_into_a_session_context() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let panes = panes_of(&mut ws, s0, 3);
+        ws.set_session_context(s0, Some(ctx_tag(10.0)))
+            .expect("session colour");
+        ws.set_pane_context(s0, panes[2], Some(ctx_tag(200.0)))
+            .expect("diverge");
+
+        ws.set_pane_context(s0, panes[2], Some(ctx_tag(10.0)))
+            .expect("agree again");
+
+        let s = ws.session(s0).expect("session");
+        assert_eq!(
+            s.context,
+            Some(ctx_tag(10.0)),
+            "one colour on every pane is a session colour"
+        );
+        assert!(
+            s.layout.leaf_refs().iter().all(|l| l.context.is_none()),
+            "the pane tags are folded up, not left duplicated"
+        );
+    }
+
+    /// Clearing a diverged pane leaves it uncoloured: there is no session
+    /// colour left to fall back on, so removing a colour removes it.
+    #[test]
+    fn clearing_a_diverged_pane_leaves_it_uncoloured() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let panes = panes_of(&mut ws, s0, 3);
+        ws.set_session_context(s0, Some(ctx_tag(10.0)))
+            .expect("session colour");
+        ws.set_pane_context(s0, panes[2], Some(ctx_tag(200.0)))
+            .expect("diverge");
+
+        ws.set_pane_context(s0, panes[2], None).expect("clear");
+
+        let s = ws.session(s0).expect("session");
+        assert_eq!(s.context, None, "no session colour comes back");
+        assert_eq!(s.layout.find_leaf(panes[2]).expect("pane c").context, None);
+        assert_eq!(
+            s.layout.find_leaf(panes[0]).expect("pane a").context,
+            Some(ctx_tag(10.0)),
+            "the siblings keep theirs"
+        );
+    }
+
+    /// In a session of one pane, colouring the pane colours the session:
+    /// the two are the same statement, and the collapse rule is what makes a
+    /// pane split off later inherit the colour.
+    #[test]
+    fn colouring_the_only_pane_of_a_session_colours_the_session() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let only = ws.session(s0).expect("session").layout.focused();
+
+        ws.set_pane_context(s0, only, Some(ctx_tag(200.0)))
+            .expect("colour");
+
+        let s = ws.session(s0).expect("session");
+        assert_eq!(s.context, Some(ctx_tag(200.0)));
+        assert_eq!(s.layout.find_leaf(only).expect("the pane").context, None);
+    }
+
+    /// Recolouring the only pane of a session that already has a colour goes
+    /// all the way round: the session colour dissolves onto that pane, and the
+    /// pane is then the whole session, so it folds straight back up.
+    ///
+    /// Found by the canonical-form invariant, which caught a normalizer that
+    /// stopped after the dissolve and left the long form in place.
+    #[test]
+    fn recolouring_the_only_pane_replaces_the_session_colour() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let only = ws.session(s0).expect("session").layout.focused();
+        ws.set_session_context(s0, Some(ctx_tag(10.0)))
+            .expect("session colour");
+
+        ws.set_pane_context(s0, only, Some(ctx_tag(200.0)))
+            .expect("recolour");
+
+        let s = ws.session(s0).expect("session");
+        assert_eq!(s.context, Some(ctx_tag(200.0)));
+        assert_eq!(s.layout.find_leaf(only).expect("the pane").context, None);
+    }
+
+    /// Closing the pane that disagreed leaves the rest in agreement, so the
+    /// colour folds back into the session.
+    #[test]
+    fn closing_the_odd_pane_out_collapses_the_rest() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let panes = panes_of(&mut ws, s0, 3);
+        ws.set_session_context(s0, Some(ctx_tag(10.0)))
+            .expect("session colour");
+        ws.set_pane_context(s0, panes[2], Some(ctx_tag(200.0)))
+            .expect("diverge");
+
+        ws.close_pane(s0, panes[2]).expect("close");
+
+        let s = ws.session(s0).expect("session");
+        assert_eq!(s.context, Some(ctx_tag(10.0)));
+        assert!(s.layout.leaf_refs().iter().all(|l| l.context.is_none()));
+    }
+
+    /// A pane with no colour at all blocks the collapse: the panes do not
+    /// agree, one of them is simply unclaimed.
+    #[test]
+    fn an_uncoloured_pane_blocks_the_collapse() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].sessions[0];
+        let panes = panes_of(&mut ws, s0, 3);
+        ws.set_pane_context(s0, panes[0], Some(ctx_tag(10.0)))
+            .expect("colour a");
+        ws.set_pane_context(s0, panes[1], Some(ctx_tag(10.0)))
+            .expect("colour b");
+
+        let s = ws.session(s0).expect("session");
+        assert_eq!(
+            s.context, None,
+            "the third pane has no colour, so there is nothing to fold up"
+        );
+        assert_eq!(
+            s.layout.find_leaf(panes[0]).expect("pane a").context,
+            Some(ctx_tag(10.0))
+        );
     }
 }

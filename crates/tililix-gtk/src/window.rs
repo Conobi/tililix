@@ -60,6 +60,12 @@ mod imp {
         pub(super) gradient_css: RefCell<Option<gtk4::CssProvider>>,
         /// Unique CSS class scoping this window's gradient rule (e.g. `tililix-w-1`).
         pub(super) gradient_css_class: String,
+        /// The stops of the gradient currently painted behind the header, kept
+        /// so each tab can be asked what colour sits underneath it.
+        pub(super) gradient_stops: RefCell<Vec<crate::application::GradientStop>>,
+        /// Whether a tab-foreground resample is already armed on the frame
+        /// clock, so overlapping triggers do not stack callbacks.
+        pub(super) tab_fg_armed: Cell<bool>,
         /// Horizontal box holding the title mark and the title widget; shown
         /// only while the tab bar is hidden (single session).
         pub(super) title_box: RefCell<Option<gtk4::Box>>,
@@ -97,6 +103,8 @@ mod imp {
                     "tililix-w-{}",
                     super::NEXT_WINDOW_CSS_ID.fetch_add(1, Ordering::Relaxed)
                 ),
+                gradient_stops: RefCell::new(Vec::new()),
+                tab_fg_armed: Cell::new(false),
                 title_box: RefCell::new(None),
                 title_mark: RefCell::new(None),
                 title_mark_color: Rc::new(Cell::new((128, 128, 128))),
@@ -121,6 +129,12 @@ mod imp {
             let window = self.obj();
             window.set_default_size(800, 600);
             window.set_title(Some("Tililix"));
+            // Scopes the chrome stylesheet to Tililix's own windows. The
+            // terminal background rules make `window` transparent so the
+            // configured opacity shows through; unscoped, they also hit every
+            // dialog GTK opens for us (the color chooser above all), leaving it
+            // see-through. See `build_chrome_css`.
+            window.add_css_class(super::TILILIX_WINDOW_CLASS);
 
             let tab_view = &self.tab_view;
 
@@ -181,7 +195,9 @@ mod imp {
             super::install_hold_to_pick(&plus_btn, move |btn| {
                 let Some(window) = w.upgrade() else { return };
                 let w_inner = window.downgrade();
-                window.show_creation_picker(btn, move |name, tag| {
+                // A new tab is a new session: it resolves to the global
+                // default profile, so that is the row the picker checks.
+                window.show_creation_picker(btn, None, move |name, tag| {
                     if let Some(win) = w_inner.upgrade() {
                         win.create_session_with(Some(&name), tag);
                     }
@@ -195,7 +211,12 @@ mod imp {
                 super::install_hold_to_pick(btn, move |btn| {
                     let Some(window) = w.upgrade() else { return };
                     let w_inner = window.downgrade();
-                    window.show_creation_picker(btn, move |name, tag| {
+                    // A split inherits the focused pane's profile, so that is
+                    // the row the picker checks — not the global default.
+                    let inherited = window
+                        .selected_session()
+                        .and_then(|s| s.focused_pane_profile());
+                    window.show_creation_picker(btn, inherited, move |name, tag| {
                         if let Some(session) = w_inner.upgrade().and_then(|w| w.selected_session())
                         {
                             session.split_focused_with(direction, Some(&name), tag);
@@ -687,6 +708,52 @@ mod imp {
             tab_bar.connect_notify_local(Some("tabs-revealed"), move |_bar, _| {
                 if let Some(window) = w.upgrade() {
                     window.update_header_content();
+                    window.queue_tab_foreground_refresh();
+                }
+            });
+
+            // --- Signals: everything that moves a tab across the gradient ---
+            //
+            // A tab's label colour is a function of where it sits, so it has to
+            // be recomputed whenever the strip is re-laid out: tabs added,
+            // removed or reordered, and the window resized. The gradient's own
+            // changes are covered by `update_gradient`.
+            for property in ["default-width", "maximized"] {
+                let w = window.downgrade();
+                window.connect_notify_local(Some(property), move |_, _| {
+                    if let Some(window) = w.upgrade() {
+                        window.queue_tab_foreground_refresh();
+                    }
+                });
+            }
+
+            // Scrolling the strip moves every tab across the gradient without
+            // any of the signals below firing. Kinetic scrolling also carries
+            // on after the gesture ends, so this resamples for about a second
+            // rather than for the few frames a relayout takes.
+            let w = window.downgrade();
+            crate::tab_bar::connect_scroll_signal(&tab_bar, move || {
+                if let Some(window) = w.upgrade() {
+                    window.queue_tab_foreground_refresh_for(super::SCROLL_RESAMPLE_FRAMES);
+                }
+            });
+
+            let w = window.downgrade();
+            tab_view.connect_page_attached(move |_, _, _| {
+                if let Some(window) = w.upgrade() {
+                    window.queue_tab_foreground_refresh();
+                }
+            });
+            let w = window.downgrade();
+            tab_view.connect_page_detached(move |_, _, _| {
+                if let Some(window) = w.upgrade() {
+                    window.queue_tab_foreground_refresh();
+                }
+            });
+            let w = window.downgrade();
+            tab_view.connect_page_reordered(move |_, _, _| {
+                if let Some(window) = w.upgrade() {
+                    window.queue_tab_foreground_refresh();
                 }
             });
 
@@ -1036,9 +1103,15 @@ impl Window {
 
     /// Opens the creation picker anchored to `anchor`, its dots harmonized
     /// against the selected session's focused pane (or the global colours).
+    ///
+    /// `indicated_profile` is the profile creation would resolve to without a
+    /// choice — the caller passes the focused pane's inherited profile for a
+    /// split, and `None` for a new tab, which falls back to the global
+    /// default. That row is the one the picker checks.
     pub(crate) fn show_creation_picker(
         &self,
         anchor: &gtk4::Button,
+        indicated_profile: Option<String>,
         on_choice: impl Fn(String, Option<tililix_core::context::ContextTag>) + 'static,
     ) {
         let Some(app) = self
@@ -1055,9 +1128,11 @@ impl Window {
             .unwrap_or_else(|| {
                 tililix_core::context::SchemeColorProfile::from_color_config(&config.colors)
             });
+        let indicated = indicated_profile.unwrap_or_else(|| config.default_profile.clone());
         crate::profile_picker::build_creation_picker(
             &config.profiles,
             &config.default_profile,
+            &indicated,
             anchor,
             dots_profile,
             on_choice,
@@ -1393,6 +1468,75 @@ impl Window {
                 zone_fg,
             ));
         }
+        *imp.gradient_stops.borrow_mut() = stops.to_vec();
+        self.queue_tab_foreground_refresh();
+    }
+
+    /// Recolours every tab label from the gradient underneath it, over the next
+    /// few frames.
+    ///
+    /// The answer depends on where each tab ends up, and everything that
+    /// invalidates it — a new gradient, a tab added, removed or reordered, a
+    /// resize — lands *before* GTK re-allocates the strip. An idle is not late
+    /// enough: it runs on stale positions, and with several narrow tabs that is
+    /// a whole tab's width of error, enough to give a tab the colour of its
+    /// neighbour's patch of gradient and leave it unreadable.
+    ///
+    /// So this samples on the frame clock instead, for a bounded handful of
+    /// frames, which spans the relayout without leaving a callback running for
+    /// the life of the window. Re-arming while armed is a no-op, so a burst of
+    /// triggers costs one pass.
+    pub(crate) fn queue_tab_foreground_refresh(&self) {
+        // Three frames: the one that carries the relayout, plus a margin for
+        // the reallocation libadwaita's own tab animations schedule after it.
+        self.queue_tab_foreground_refresh_for(3);
+    }
+
+    /// As [`Self::queue_tab_foreground_refresh`], but resampling for `frames`
+    /// frames — for movement that outlasts a relayout, such as a kinetic scroll
+    /// still decelerating after the finger has left the touchpad.
+    pub(crate) fn queue_tab_foreground_refresh_for(&self, frames: u16) {
+        if self.imp().tab_fg_armed.replace(true) {
+            return;
+        }
+        let remaining = Cell::new(frames);
+        self.add_tick_callback(move |window, _clock| {
+            window.refresh_tab_foregrounds();
+            let left = remaining.get().saturating_sub(1);
+            remaining.set(left);
+            if left == 0 {
+                window.imp().tab_fg_armed.set(false);
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
+    }
+
+    /// Gives each tab the light or dark label colour that reads against the
+    /// slice of gradient it sits on.
+    ///
+    /// The three-zone split the rest of the header uses is too coarse here: the
+    /// tab strip is one zone, so a gradient running light-to-dark across it left
+    /// the tabs at one end unreadable. Each tab is sampled at its own centre
+    /// instead. With no gradient stored (a single pane, flat header) the classes
+    /// are removed and the tabs fall back to the header foreground.
+    pub(crate) fn refresh_tab_foregrounds(&self) {
+        let imp = self.imp();
+        let Some(tab_bar) = imp.tab_bar.borrow().clone() else {
+            return;
+        };
+        let stops = imp.gradient_stops.borrow().clone();
+        let width = self.width() as f64;
+        crate::tab_bar::apply_tab_foregrounds(&tab_bar, |tab| {
+            if stops.is_empty() || width <= 0.0 {
+                return None;
+            }
+            let bounds = tab.compute_bounds(self)?;
+            let centre = (bounds.x() + bounds.width() / 2.0) as f64;
+            let (r, g, b) = crate::application::sample_stops(&stops, centre / width * 100.0);
+            Some(crate::renderer::is_dark_background(r, g, b))
+        });
     }
 
     /// Sets both header split buttons' sensitivity. Each handle is cloned out
@@ -1659,6 +1803,20 @@ impl Window {
         self.close();
     }
 }
+
+/// How many frames a scroll keeps resampling the tab label colours for.
+///
+/// About a second at 60Hz, which covers a kinetic scroll's deceleration. The
+/// per-frame cost is a handful of bounds lookups, and no CSS is written unless
+/// an answer actually changed.
+const SCROLL_RESAMPLE_FRAMES: u16 = 60;
+
+/// CSS class carried by every Tililix window, and by nothing else.
+///
+/// The chrome stylesheet paints the terminal background by making the window
+/// itself transparent. Scoping those rules on this class is what keeps the
+/// transparency off GTK's own dialogs.
+pub(crate) const TILILIX_WINDOW_CLASS: &str = "tililix-window";
 
 /// Fallback hold threshold when GTK has no settings object to ask.
 const HOLD_MS_FALLBACK: u32 = 500;
