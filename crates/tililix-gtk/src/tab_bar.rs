@@ -10,7 +10,7 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 
 /// Recursively collects all internal `AdwTab` widgets inside an `adw::TabBar`.
-fn find_adw_tabs(root: &gtk4::Widget) -> Vec<gtk4::Widget> {
+pub(crate) fn find_adw_tabs(root: &gtk4::Widget) -> Vec<gtk4::Widget> {
     let mut tabs = Vec::new();
     collect_tabs(root, &mut tabs);
     tabs

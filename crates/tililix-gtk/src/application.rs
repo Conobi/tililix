@@ -179,11 +179,11 @@ fn build_chrome_css(focus_r: f64, focus_g: f64, focus_b: f64, opacity: f64) -> S
          }} \
          popover > contents, \
          popover > arrow {{ \
-             background-color: var(--popover-bg-color); \
-             color: var(--popover-fg-color); \
+             background-color: @popover_bg_color; \
+             color: @popover_fg_color; \
          }} \
          popover > contents label, \
-         popover > contents button {{ color: var(--popover-fg-color); }} \
+         popover > contents button {{ color: @popover_fg_color; }} \
          tabbar tabbox > separator {{ opacity: 0; }} \
          tabbar tab {{ \
              background-color: color-mix(in srgb, currentColor 4%, transparent); \
@@ -267,6 +267,15 @@ pub(crate) fn sample_stops(stops: &[GradientStop], pct: f64) -> (f64, f64, f64) 
 /// zone rule no matter how specific it is. Sitting alongside it, `.toolbar-center
 /// tab.<class> *` wins on specificity, which is what makes a per-tab label
 /// colour possible at all.
+///
+/// Those `*` rules reach further than the header, though: a popover is
+/// parented to the widget it points at, so the menu opened from a tab is a CSS
+/// descendant of that tab and took the tab's label colour — black text on a
+/// dark menu whenever a light tab sat under a dark theme. A menu belongs to the
+/// system theme, not to the gradient it was opened over, so the last two rules
+/// hand the popover node the theme's own foreground and put everything inside
+/// it back to inheriting, which is what `color` does anywhere the header is not
+/// interfering.
 pub(crate) fn build_gradient_css(
     stops: &[GradientStop],
     opacity: f64,
@@ -359,7 +368,14 @@ pub(crate) fn build_gradient_css(
          .{css_class} .toolbar-center tab.{on_light} * {{ color: black; }} \
          .{css_class} .toolbar-end, \
          .{css_class} .toolbar-end button, \
-         .{css_class} .toolbar-end menubutton {{ color: {}; }}",
+         .{css_class} .toolbar-end menubutton {{ color: {}; }} \
+         .{css_class} popover, \
+         .{css_class} .toolbar-center popover, \
+         .{css_class} .toolbar-center tab.{on_dark} popover, \
+         .{css_class} .toolbar-center tab.{on_light} popover {{ color: @popover_fg_color; }} \
+         .{css_class} .toolbar-center popover *, \
+         .{css_class} .toolbar-center tab.{on_dark} popover *, \
+         .{css_class} .toolbar-center tab.{on_light} popover * {{ color: inherit; }}",
         fg(left_dark),
         fg(center_dark),
         fg(right_dark),

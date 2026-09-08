@@ -545,6 +545,33 @@ const HEADER_HEIGHT: i32 = 34;
 /// permanently unfocused.
 const SESSION_FOCUS_SYNC_NAME: &str = "tililix-session-focus-sync";
 
+/// Releases `child` from whatever holds it, the way that parent requires.
+///
+/// [`unparent`](gtk4::prelude::WidgetExt::unparent) is only correct for a
+/// parent that keeps no pointer of its own. A `GtkPaned` keeps two —
+/// `start-child` and `end-child` — and unparenting behind its back leaves the
+/// matching one dangling: the paned unparents it a second time when it is
+/// disposed, by which point the wrapper's last reference is long gone and the
+/// pointer is freed memory. That is a segfault inside `gtk_widget_unparent`,
+/// reached from a `g_object_unref` nowhere near the code that caused it.
+fn detach_child(child: &impl IsA<gtk4::Widget>) {
+    let child = child.as_ref();
+    let Some(parent) = child.parent() else {
+        return;
+    };
+    if let Some(paned) = parent.downcast_ref::<gtk4::Paned>() {
+        if paned.start_child().is_some_and(|c| c.eq(child)) {
+            paned.set_start_child(None::<&gtk4::Widget>);
+            return;
+        }
+        if paned.end_child().is_some_and(|c| c.eq(child)) {
+            paned.set_end_child(None::<&gtk4::Widget>);
+            return;
+        }
+    }
+    child.unparent();
+}
+
 /// A context write against the workspace, closed over its target ids.
 type ContextWrite = Rc<
     dyn Fn(
@@ -1224,7 +1251,6 @@ impl SessionWidget {
         self.create_pane_wrapper(pane_id, &terminal);
         if let Some(wrapper) = self.wrapper_for(pane_id) {
             wrapper.add_css_class(&format!("scheme-{scheme_slug}"));
-            wrapper.add_css_class(&pane_css_class(pane_id));
         }
 
         self.recompute_header_gradient();
@@ -1286,6 +1312,9 @@ impl SessionWidget {
         }
         if changed {
             self.recompute_header_gradient();
+            // A scheme change moves the background the tint is mixed from, so
+            // the painted tint is stale until this runs.
+            self.repaint_pane_tints();
         }
     }
 
@@ -1820,6 +1849,7 @@ impl SessionWidget {
 
         overlay.add_controller(drop_target);
 
+        overlay.add_css_class(&pane_css_class(pane_id));
         imp.wrappers.borrow_mut().insert(pane_id, overlay.clone());
         imp.badges.borrow_mut().insert(pane_id, badge.clone());
         imp.borders.borrow_mut().insert(pane_id, border_da);
@@ -2090,6 +2120,38 @@ impl SessionWidget {
         for (pane_id, own, shown) in &panes {
             self.paint_pane_context(*pane_id, own.as_ref(), shown.as_ref(), show_border);
         }
+        self.repaint_pane_tints();
+        let first_leaf = panes.first().map(|(id, _, _)| *id);
+        self.paint_session_indicator(session_spec.as_ref(), first_leaf);
+        // The header is built from the top-edge panes' backgrounds, and those
+        // just changed: a context assignment moves the chrome above the pane
+        // as well as the pane.
+        self.recompute_header_gradient();
+    }
+
+    /// Repaints the context tint of every pane of this session.
+    ///
+    /// The painted tint is a function of two inputs that move independently:
+    /// the colour a pane shows (which changes when it, or its session, is
+    /// tagged) and the background its scheme asks for (which changes when its
+    /// profile does). Either one moving alone leaves the tint stale — a pane
+    /// re-tagged but still wearing its old colour, or a pane switched to a
+    /// light scheme but still wearing a tint mixed from the dark one it left.
+    /// So every path that moves either input comes through here.
+    ///
+    /// The whole session is rebuilt rather than the one pane that moved,
+    /// because the rules live in a single stylesheet keyed by pane class;
+    /// [`Self::paint_pane_tints`] then skips the reload when the text is
+    /// unchanged, so a no-op call costs a string build and nothing more.
+    pub(crate) fn repaint_pane_tints(&self) {
+        let Some(app) = gio::Application::default()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok())
+        else {
+            return;
+        };
+        let Some(sid) = self.session_id() else {
+            return;
+        };
         let config = app.config();
         // The strength is resolved per pane: a profile may override the global
         // one, because how much tint a scheme carries before it stops looking
@@ -2097,12 +2159,17 @@ impl SessionWidget {
         let shown: Vec<(PaneId, Option<tililix_core::context::ContextColorSpec>, f32)> = {
             let ws = app.workspace();
             let ws = ws.borrow();
-            let session = ws.session(sid);
-            panes
+            let Some(session) = ws.session(sid) else {
+                return;
+            };
+            session
+                .context_view()
+                .panes
                 .iter()
-                .map(|(id, _, shown)| {
+                .map(|(id, resolved)| {
                     let name = session
-                        .and_then(|s| s.layout.find_leaf(*id))
+                        .layout
+                        .find_leaf(*id)
                         .and_then(|leaf| leaf.profile.clone());
                     let (profile, _) = tililix_core::resolve_profile(
                         name.as_deref(),
@@ -2112,21 +2179,21 @@ impl SessionWidget {
                     let strength = profile
                         .context_tint
                         .unwrap_or(config.appearance.context_tint);
-                    (*id, shown.clone(), strength)
+                    (*id, resolved.color().cloned(), strength)
                 })
                 .collect()
         };
         self.paint_pane_tints(&shown, config.colors.background_opacity);
-        let first_leaf = panes.first().map(|(id, _, _)| *id);
-        self.paint_session_indicator(session_spec.as_ref(), first_leaf);
-        // The header is built from the top-edge panes' backgrounds, and those
-        // just changed: a context assignment moves the chrome above the pane
-        // as well as the pane.
-        self.recompute_header_gradient();
     }
 
-    /// Re-resolves one pane's badge/border (the `recontext_panes` rule); the
-    /// session-wide indicator is untouched.
+    /// Re-resolves one pane's badge/border and repaints the session's pane
+    /// tints (the `recontext_panes` rule); the session-wide indicator is
+    /// untouched.
+    ///
+    /// The tint and the header gradient go with the badge: all three are
+    /// readings of the same context, and a pane whose badge has moved to a new
+    /// colour while its background still wears the old one is the bug this
+    /// pairing prevents.
     pub(crate) fn update_pane_context_visual(&self, pane_id: PaneId) {
         let Some(app) = gio::Application::default()
             .and_then(|a| a.downcast::<crate::application::Application>().ok())
@@ -2151,6 +2218,11 @@ impl SessionWidget {
         };
         let show_border = app.config().appearance.context_border;
         self.paint_pane_context(pane_id, own.as_ref(), shown.as_ref(), show_border);
+        self.repaint_pane_tints();
+        // The header is drawn from the backgrounds of the panes along the top
+        // edge, tint included, so a re-tagged pane moves the chrome above it
+        // too — without this the two meet at a seam.
+        self.recompute_header_gradient();
     }
 
     /// Paints one pane's badge and context rule, both harmonized against the
@@ -2474,10 +2546,7 @@ impl SessionWidget {
             let app = app_weak.upgrade()?;
             let ws = app.workspace();
             let ws = ws.borrow();
-            match ws.session(sid)?.resolve_context(pane_id)? {
-                tililix_core::context::ResolvedContext::Pane(spec) => Some(spec.clone()),
-                _ => None,
-            }
+            ws.session(sid)?.resolve_context(pane_id)?.color().cloned()
         });
         let write: ContextWrite = Rc::new(move |ws, tag| ws.set_pane_context(sid, pane_id, tag));
         let (on_dot, on_fixed) = context_write_callbacks(&app, active.clone(), write);
@@ -3328,13 +3397,13 @@ impl SessionWidget {
             terminal.remove_controller(&ctrl);
         }
 
-        // Detach the (now-childless) wrapper from the widget tree. Guarded on a
-        // live parent: a sibling relayout may already have released it.
+        // Detach the (now-childless) wrapper from the widget tree, through the
+        // parent's own accessor when it has one: a `GtkPaned` left holding a
+        // pointer to a wrapper we freed here segfaults when it is disposed.
+        // Safe on a wrapper a sibling relayout has already released.
         if let Some(wrapper) = wrapper {
             wrapper.set_child(None::<&gtk4::Widget>);
-            if wrapper.parent().is_some() {
-                wrapper.unparent();
-            }
+            detach_child(&wrapper);
         } else {
             log::warn!("lift_terminal: no wrapper for pane {pane_id}");
         }
@@ -3442,20 +3511,7 @@ impl SessionWidget {
                 if let Some(wrapper) = existing.get(id) {
                     // Already live here: reuse, preserving the shell.
                     let before = self.imp().terminals.borrow().get(id).cloned();
-                    if let Some(parent) = wrapper.parent() {
-                        if let Some(paned) = parent.downcast_ref::<gtk4::Paned>() {
-                            let is_start = paned
-                                .start_child()
-                                .is_some_and(|c| c.eq(wrapper.upcast_ref::<gtk4::Widget>()));
-                            if is_start {
-                                paned.set_start_child(None::<&gtk4::Widget>);
-                            } else {
-                                paned.set_end_child(None::<&gtk4::Widget>);
-                            }
-                        } else {
-                            wrapper.unparent();
-                        }
-                    }
+                    detach_child(wrapper);
                     debug_assert!(
                         self.imp().terminals.borrow().get(id) == before.as_ref(),
                         "reused pane {id} kept its terminal identity"
@@ -4323,5 +4379,168 @@ mod tests {
             child = c.next_sibling();
         }
         None
+    }
+
+    /// Builds a harmonized context tag at `hue`.
+    fn context_tag(hue: f32) -> tililix_core::context::ContextTag {
+        tililix_core::context::ContextTag {
+            color: tililix_core::context::ContextColorSpec::Harmonized { hue, chroma: 48.0 },
+        }
+    }
+
+    /// The `rgba(...)` triple the tint stylesheet currently paints `pane` with,
+    /// or `None` when it carries no rule for that pane.
+    fn tint_rgb(session: &SessionWidget, pane: PaneId) -> Option<(u8, u8, u8)> {
+        let css = session.imp().tint_css_text.borrow().clone();
+        let head = format!(".{} {{ background: rgba(", pane_css_class(pane));
+        let rest = css.split(&head).nth(1)?;
+        let numbers: Vec<u8> = rest
+            .split(')')
+            .next()?
+            .split(',')
+            .take(3)
+            .filter_map(|n| n.trim().parse().ok())
+            .collect();
+        match numbers[..] {
+            [r, g, b] => Some((r, g, b)),
+            _ => None,
+        }
+    }
+
+    /// Gives `pane`'s terminal a scheme, the way pane creation and a profile
+    /// switch both do, so it has a base background to tint.
+    fn dress_pane(session: &SessionWidget, pane: PaneId, scheme: &tililix_core::ColorScheme) {
+        session
+            .terminal_for(pane)
+            .expect("the pane's terminal")
+            .apply_profile_scheme(scheme);
+    }
+
+    /// Re-tagging a pane must move its background, not just its badge.
+    ///
+    /// The badge and the tint are two readings of the same context, and the
+    /// `recontext_panes` step used to repaint only the badge: the dot showed
+    /// the new colour while the pane behind it kept the old one.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_retagged_pane_repaints_its_background"]
+    fn a_retagged_pane_repaints_its_background() {
+        let (app, sid, session) = seeded_app();
+
+        // Two panes, so a pane-scoped colour stays pane-scoped rather than
+        // folding up onto the session.
+        session.split_focused(SplitDirection::Horizontal, None);
+        pump(400);
+        let pane = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.session(sid).expect("seed session").layout.focused()
+        };
+        let config = app.config();
+        let (scheme, _) = tililix_core::resolve_color_scheme("gruvbox-dark", &config.color_schemes);
+        dress_pane(&session, pane, scheme);
+
+        let tag = |hue: f32| {
+            {
+                let ws = app.workspace();
+                let mut ws = ws.borrow_mut();
+                ws.set_pane_context(sid, pane, Some(context_tag(hue)))
+                    .expect("the tag is a real change");
+            }
+            session.update_pane_context_visual(pane);
+            tint_rgb(&session, pane).expect("a tagged pane is painted with its tint")
+        };
+
+        let red = tag(25.0);
+        let blue = tag(235.0);
+        assert_ne!(
+            red, blue,
+            "re-tagging a pane must repaint its background, not only its badge"
+        );
+    }
+
+    /// Switching a tagged pane to a light scheme must retint from the light
+    /// background, not leave the tint mixed from the dark one it left.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_tagged_pane_retints_when_its_scheme_changes"]
+    fn a_tagged_pane_retints_when_its_scheme_changes() {
+        let (app, sid, session) = seeded_app();
+
+        session.split_focused(SplitDirection::Horizontal, None);
+        pump(400);
+        let pane = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.session(sid).expect("seed session").layout.focused()
+        };
+        let config = app.config();
+        let (dark, _) = tililix_core::resolve_color_scheme("gruvbox-dark", &config.color_schemes);
+        let (light, _) =
+            tililix_core::resolve_color_scheme("solarized-light", &config.color_schemes);
+        dress_pane(&session, pane, dark);
+        {
+            let ws = app.workspace();
+            let mut ws = ws.borrow_mut();
+            ws.set_pane_context(sid, pane, Some(context_tag(325.0)))
+                .expect("the tag is a real change");
+        }
+        session.update_pane_context_visual(pane);
+        let on_dark = tint_rgb(&session, pane).expect("a tagged pane is painted with its tint");
+
+        dress_pane(&session, pane, light);
+        session.update_pane_context_visual(pane);
+        let on_light = tint_rgb(&session, pane).expect("the tint survives the scheme change");
+
+        let luma =
+            |(r, g, b): (u8, u8, u8)| 0.2126 * r as f64 + 0.7152 * g as f64 + 0.0722 * b as f64;
+        assert!(
+            luma(on_light) > luma(on_dark) + 100.0,
+            "a light scheme must take a light tint; got {on_light:?} after {on_dark:?}"
+        );
+    }
+
+    /// Lifting a pane out of a split must clear the divider's own pointer to
+    /// its wrapper, not just unparent it.
+    ///
+    /// `GtkPaned` keeps `start-child`/`end-child` itself. A bare `unparent()`
+    /// leaves the matching one pointing at a wrapper whose last reference went
+    /// out with the lift, and the paned unparents that freed pointer again when
+    /// it is disposed — a segfault inside `gtk_widget_unparent`, raised from a
+    /// `g_object_unref` nowhere near the close that caused it.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh lifting_a_pane_clears_its_slot_in_the_divider"]
+    fn lifting_a_pane_clears_its_slot_in_the_divider() {
+        let (app, sid, session) = seeded_app();
+
+        session.split_focused(SplitDirection::Horizontal, None);
+        pump(400);
+        let panes = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.session(sid).expect("seed session").layout.leaves()
+        };
+        assert_eq!(panes.len(), 2, "the split must have produced two panes");
+
+        let paned = first_paned(session.upcast_ref::<gtk4::Widget>()).expect("a divider");
+        // Held for the length of the test, so a wrapper the fix fails to
+        // release stays alive and the assertion reads a live pointer rather
+        // than the freed memory this test exists to prevent.
+        let wrapper = session.wrapper_for(panes[0]).expect("the pane's wrapper");
+        assert!(
+            paned
+                .start_child()
+                .is_some_and(|c| c.eq(wrapper.upcast_ref::<gtk4::Widget>())),
+            "the first pane's wrapper starts as the divider's start child"
+        );
+
+        session
+            .lift_terminal(panes[0])
+            .expect("the pane is live here");
+
+        assert!(
+            paned.start_child().is_none(),
+            "the divider must have let go of the lifted wrapper, or it will \
+             unparent it a second time when it is disposed"
+        );
+        assert!(wrapper.parent().is_none(), "the wrapper is out of the tree");
     }
 }

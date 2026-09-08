@@ -759,6 +759,7 @@ mod imp {
 
             // --- Per-tab color injection ---
             crate::tab_bar::connect_color_signals(&tab_bar, tab_view);
+            crate::tab_bar::apply_tab_colors(&tab_bar);
 
             // --- Window action group ---
             let win_actions = gio::SimpleActionGroup::new();
@@ -2076,5 +2077,102 @@ mod tests {
             "the handler id is back in its cell"
         );
         assert_eq!(window.imp().close_page_depth.get(), 0);
+    }
+
+    /// A menu opened from a tab must wear the system theme's foreground, not
+    /// the tab's label colour.
+    ///
+    /// A popover is parented to the widget it points at, so the tab menu is a
+    /// CSS descendant of the tab, and the header's `tab.<class> *` rule painted
+    /// its items the tab's label colour: black text on a dark menu for any tab
+    /// sitting on the light end of the gradient. The menu belongs to the theme.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_tab_menu_wears_the_theme_not_the_tab_label"]
+    fn a_tab_menu_wears_the_theme_not_the_tab_label() {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        // A dark theme, so the theme's own menu foreground is light and the
+        // leaked tab colour (black, from the light gradient below) is not.
+        let display = gdk4::Display::default().expect("display");
+        libadwaita::StyleManager::for_display(&display)
+            .set_color_scheme(libadwaita::ColorScheme::ForceDark);
+
+        let app = crate::application::Application::new();
+        let window = Window::new_empty(&app);
+        window
+            .tab_view()
+            .append(&gtk4::Box::new(gtk4::Orientation::Vertical, 0));
+        window.present();
+        pump(300);
+
+        // A light header, which is what puts black on the tab labels.
+        let white = crate::application::GradientStop {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            position: 50.0,
+        };
+        window.update_gradient(&[white], 1.0, [false, false, false]);
+        pump(300);
+
+        let tab_bar = window.tab_bar().expect("the window has a tab bar");
+        let tab = crate::tab_bar::find_adw_tabs(tab_bar.upcast_ref())
+            .into_iter()
+            .next()
+            .expect("the page has a tab widget");
+        tab.remove_css_class(crate::tab_bar::TAB_ON_DARK_CLASS);
+        tab.add_css_class(crate::tab_bar::TAB_ON_LIGHT_CLASS);
+        pump(100);
+
+        let item = gtk4::Label::new(Some("Split Right"));
+        let popover = gtk4::Popover::new();
+        popover.set_child(Some(&item));
+        popover.set_parent(&tab);
+        popover.popup();
+        pump(300);
+
+        let luma = |c: gdk4::RGBA| {
+            0.2126 * c.red() as f64 + 0.7152 * c.green() as f64 + 0.0722 * c.blue() as f64
+        };
+        let menu = luma(item.color());
+
+        // The tab's own label must still be black: without that this test
+        // would pass on a window that never got the header rules at all.
+        let tab_label = first_label(&tab).expect("the tab shows a label");
+        let label = luma(tab_label.color());
+        popover.unparent();
+        assert!(
+            label < 0.3,
+            "the tab label must still take the header's colour; got luma {label}"
+        );
+        assert!(
+            menu > 0.6,
+            "the menu must follow the dark theme, not the tab's black label; got luma {menu}"
+        );
+    }
+
+    /// The first `GtkLabel` under `root`, depth-first.
+    fn first_label(root: &gtk4::Widget) -> Option<gtk4::Label> {
+        if let Some(label) = root.downcast_ref::<gtk4::Label>() {
+            return Some(label.clone());
+        }
+        let mut child = root.first_child();
+        while let Some(c) = child {
+            if let Some(found) = first_label(&c) {
+                return Some(found);
+            }
+            child = c.next_sibling();
+        }
+        None
+    }
+
+    /// Pumps the GTK main loop for `rounds` iterations, letting the frame
+    /// clock allocate and every queued idle run.
+    fn pump(rounds: usize) {
+        let ctx = glib::MainContext::default();
+        for _ in 0..rounds {
+            ctx.iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
 }

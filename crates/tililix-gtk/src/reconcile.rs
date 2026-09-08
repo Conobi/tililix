@@ -533,6 +533,9 @@ fn restrip_window(app: &Application, wid: WindowId) {
         return;
     };
     window.reconcile_tab_strip(&model_window, app);
+    if let Some(bar) = window.tab_bar() {
+        crate::tab_bar::apply_tab_colors(&bar);
+    }
     for sid in &model_window.sessions {
         if let Some(session) = app.session_widget(*sid) {
             session.update_session_indicator();
