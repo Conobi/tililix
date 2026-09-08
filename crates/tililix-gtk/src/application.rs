@@ -185,6 +185,7 @@ fn build_chrome_css(focus_r: f64, focus_g: f64, focus_b: f64, opacity: f64) -> S
          popover > contents label, \
          popover > contents button {{ color: @popover_fg_color; }} \
          tabbar tabbox > separator {{ opacity: 0; }} \
+         tabbar tab image {{ -gtk-icon-size: 12px; }} \
          tabbar tab {{ \
              background-color: color-mix(in srgb, currentColor 4%, transparent); \
          }} \

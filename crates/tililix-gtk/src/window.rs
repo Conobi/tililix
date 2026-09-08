@@ -71,8 +71,9 @@ mod imp {
         pub(super) title_box: RefCell<Option<gtk4::Box>>,
         /// The single-session context mark (a coloured dot before the title).
         pub(super) title_mark: RefCell<Option<gtk4::DrawingArea>>,
-        /// Colour cell read by the title mark's draw function.
-        pub(super) title_mark_color: Rc<Cell<(u8, u8, u8)>>,
+        /// Color distribution read by the title mark's draw function.
+        #[allow(clippy::type_complexity)]
+        pub(super) title_mark_colors: Rc<RefCell<Vec<((u8, u8, u8), f64)>>>,
         /// Handler id of the `close-page` connection, blocked around the
         /// reconciler's own `close_page` calls so a model-originated close
         /// never re-enters the user-close path.
@@ -107,7 +108,7 @@ mod imp {
                 tab_fg_armed: Cell::new(false),
                 title_box: RefCell::new(None),
                 title_mark: RefCell::new(None),
-                title_mark_color: Rc::new(Cell::new((128, 128, 128))),
+                title_mark_colors: Rc::new(RefCell::new(Vec::new())),
                 close_page_handler: RefCell::new(None),
                 menu_button: RefCell::new(None),
                 close_page_depth: Cell::new(0),
@@ -281,21 +282,44 @@ mod imp {
             // Single-session context mark: a dot before the title, painted from
             // the active session's context by the active-session hook.
             let title_mark = gtk4::DrawingArea::new();
-            title_mark.set_content_width(10);
-            title_mark.set_content_height(10);
+            title_mark.set_content_width(12);
+            title_mark.set_content_height(12);
             title_mark.set_valign(gtk4::Align::Center);
             title_mark.set_visible(false);
             title_mark.set_accessible_role(gtk4::AccessibleRole::Img);
             title_mark
                 .update_property(&[gtk4::accessible::Property::Label("Session context mark")]);
-            let mark_color = self.title_mark_color.clone();
+            let mark_colors = self.title_mark_colors.clone();
             title_mark.set_draw_func(move |_da, cr, width, height| {
-                let (r, g, b) = mark_color.get();
+                let colors = mark_colors.borrow();
+                if colors.is_empty() {
+                    return;
+                }
                 let cx = width as f64 / 2.0;
                 let cy = height as f64 / 2.0;
-                cr.arc(cx, cy, cx.min(cy) - 1.0, 0.0, 2.0 * std::f64::consts::PI);
-                cr.set_source_rgb(r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0);
-                let _ = cr.fill();
+                let radius = cx.min(cy) - 1.0;
+                cr.arc(cx, cy, radius, 0.0, std::f64::consts::TAU);
+                if colors.len() == 1 {
+                    let (r, g, b) = colors[0].0;
+                    cr.set_source_rgb(r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0);
+                    let _ = cr.fill();
+                } else {
+                    cr.clip();
+                    let grad = cairo::LinearGradient::new(0.0, height as f64, width as f64, 0.0);
+                    let mut offset = 0.0_f64;
+                    for (i, ((r, g, b), frac)) in colors.iter().enumerate() {
+                        let rf = *r as f64 / 255.0;
+                        let gf = *g as f64 / 255.0;
+                        let bf = *b as f64 / 255.0;
+                        grad.add_color_stop_rgb(offset, rf, gf, bf);
+                        offset += frac;
+                        if i < colors.len() - 1 {
+                            grad.add_color_stop_rgb(offset, rf, gf, bf);
+                        }
+                    }
+                    let _ = cr.set_source(&grad);
+                    let _ = cr.paint();
+                }
             });
 
             // The box expands to hold the centre of the header, but is aligned
@@ -1314,31 +1338,27 @@ impl Window {
         let Some(wid) = self.window_id() else {
             return;
         };
-        let active = {
+        let (sid, distribution, first_leaf) = {
             let ws = app.workspace();
             let ws = ws.borrow();
-            ws.window(wid).and_then(|w| {
-                ws.session(w.active).map(|s| {
-                    (
-                        s.id,
-                        s.context.as_ref().map(|c| c.color.clone()),
-                        s.layout.leaves().first().copied(),
-                    )
-                })
-            })
-        };
-        let Some((sid, context, first_leaf)) = active else {
-            return;
+            let Some(w) = ws.window(wid) else { return };
+            let Some(s) = ws.session(w.active) else { return };
+            (s.id, s.color_distribution(), s.layout.leaves().first().copied())
         };
         let Some(session) = app.session_widget(sid) else {
             return;
         };
-        let mark = context.and_then(|spec| {
-            let terminal = session.terminal_for(first_leaf?)?;
-            let profile = terminal.scheme_color_profile()?;
-            Some(profile.resolve_context_color(&spec))
-        });
-        self.set_title_mark(mark);
+        let profile = first_leaf
+            .and_then(|id| session.terminal_for(id))
+            .and_then(|tw| tw.scheme_color_profile());
+        let resolved: Vec<((u8, u8, u8), f64)> = match profile {
+            Some(profile) => distribution
+                .iter()
+                .map(|(spec, frac)| (profile.resolve_context_color(spec), *frac))
+                .collect(),
+            None => Vec::new(),
+        };
+        self.set_title_mark(&resolved);
     }
 
     /// Closes the window once its last session has left.
@@ -1430,19 +1450,18 @@ impl Window {
     }
 
     /// Shows the single-session context mark in `rgb`, or hides it for `None`.
-    pub(crate) fn set_title_mark(&self, rgb: Option<(u8, u8, u8)>) {
+    pub(crate) fn set_title_mark(&self, colors: &[((u8, u8, u8), f64)]) {
         let imp = self.imp();
         let mark = imp.title_mark.borrow().clone();
         let Some(mark) = mark else {
             return;
         };
-        match rgb {
-            Some(rgb) => {
-                imp.title_mark_color.set(rgb);
-                mark.set_visible(true);
-                mark.queue_draw();
-            }
-            None => mark.set_visible(false),
+        if colors.is_empty() {
+            mark.set_visible(false);
+        } else {
+            *imp.title_mark_colors.borrow_mut() = colors.to_vec();
+            mark.set_visible(true);
+            mark.queue_draw();
         }
     }
 

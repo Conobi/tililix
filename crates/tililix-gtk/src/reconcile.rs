@@ -628,13 +628,16 @@ fn reprofile_pane(app: &Application, sid: SessionId, pane: PaneId) {
     }
 }
 
-/// Re-resolves one pane's badge/border visuals.
+/// Re-resolves one pane's badge/border visuals and refreshes the session
+/// indicator — a pane's color change shifts the session's color distribution.
 fn recontext_pane(app: &Application, sid: SessionId, pane: PaneId) {
     let Some((widget, session)) = step_pane(app, "recontext_panes", sid, pane) else {
         return;
     };
     widget.sync_projection(&session.layout);
     widget.update_pane_context_visual(pane);
+    widget.update_session_indicator();
+    refresh_title_mark(app, sid);
 }
 
 /// Queues the focus grab for `layout.focused` and refreshes focus visuals.

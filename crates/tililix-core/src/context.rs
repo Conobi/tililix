@@ -186,6 +186,43 @@ fn resolve_leaf<'a>(
     }
 }
 
+/// Whether two colour specs count as "the same colour" for
+/// [`Session::color_distribution`] bucketing.
+///
+/// `Harmonized` colours group when their hues sit within 1.0 degree of each
+/// other and their chroma bits match exactly — close enough that they read
+/// as one wayfinding colour even if two seeds picked slightly different
+/// hues. `Fixed` colours group only on exact RGB, since there is no seed
+/// drift to tolerate. The two variants never group with each other.
+fn same_color_group(a: &ContextColorSpec, b: &ContextColorSpec) -> bool {
+    match (a, b) {
+        (
+            ContextColorSpec::Harmonized {
+                hue: h1,
+                chroma: c1,
+            },
+            ContextColorSpec::Harmonized {
+                hue: h2,
+                chroma: c2,
+            },
+        ) => (h1 - h2).abs() <= 1.0 && c1.to_bits() == c2.to_bits(),
+        (ContextColorSpec::Fixed(x), ContextColorSpec::Fixed(y)) => {
+            x.r == y.r && x.g == y.g && x.b == y.b
+        }
+        _ => false,
+    }
+}
+
+/// The hue used to order a colour spec in [`Session::color_distribution`]:
+/// the seed hue for `Harmonized`, or the hue derived from the literal RGB
+/// for `Fixed`.
+fn hue_of(spec: &ContextColorSpec) -> f32 {
+    match spec {
+        ContextColorSpec::Harmonized { hue, .. } => *hue,
+        ContextColorSpec::Fixed(c) => Hct::from_rgb(c.r, c.g, c.b).hue() as f32,
+    }
+}
+
 impl Session {
     /// `pane.context ?? self.context`. The outer `None` iff `pane` is not a
     /// leaf of this session.
@@ -205,6 +242,52 @@ impl Session {
                 .map(|leaf| (leaf.id, resolve_leaf(leaf, self.context.as_ref())))
                 .collect(),
         }
+    }
+
+    /// The colour distribution across tagged panes, for a multi-colour
+    /// session indicator.
+    ///
+    /// Untagged panes are excluded entirely (an all-untagged session returns
+    /// an empty vec rather than dividing by zero). Panes are grouped by
+    /// [`same_color_group`] — near-identical `Harmonized` hues count as one
+    /// colour — and the result is sorted by descending pane count, then by
+    /// ascending hue ([`hue_of`]) to break ties. Fractions are each group's
+    /// share of the *tagged* total, so they sum to `1.0`.
+    pub fn color_distribution(&self) -> Vec<(ContextColorSpec, f64)> {
+        let view = self.context_view();
+        let mut buckets: Vec<(ContextColorSpec, usize)> = Vec::new();
+        let mut total = 0usize;
+
+        for (_, resolved) in &view.panes {
+            let Some(spec) = resolved.color() else {
+                continue;
+            };
+            total += 1;
+            match buckets
+                .iter_mut()
+                .find(|(existing, _)| same_color_group(existing, spec))
+            {
+                Some((_, count)) => *count += 1,
+                None => buckets.push((spec.clone(), 1)),
+            }
+        }
+
+        if total == 0 {
+            return Vec::new();
+        }
+
+        buckets.sort_by(|(spec_a, count_a), (spec_b, count_b)| {
+            count_b.cmp(count_a).then_with(|| {
+                hue_of(spec_a)
+                    .partial_cmp(&hue_of(spec_b))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+        });
+
+        buckets
+            .into_iter()
+            .map(|(spec, count)| (spec, count as f64 / total as f64))
+            .collect()
     }
 }
 
@@ -1095,5 +1178,169 @@ mod tests {
             tinted_background(bg, (255, 0, 130), 1.0)
         );
         assert_eq!(tinted_background(bg, (255, 0, 130), -1.0), bg);
+    }
+
+    // -----------------------------------------------------------------------
+    // Task 1: Session::color_distribution
+    // -----------------------------------------------------------------------
+
+    /// Builds a session with `n` panes, an optional session-level context,
+    /// and one context slot per pane (`pane_ctxs[i]` for pane `i`; `None`
+    /// leaves that pane untagged). Returns the session and its pane ids in
+    /// tree order.
+    fn session_with_panes(
+        n: usize,
+        session_ctx: Option<ContextTag>,
+        pane_ctxs: Vec<Option<ContextTag>>,
+    ) -> (Session, Vec<PaneId>) {
+        assert!(n >= 1, "a session needs at least one pane");
+        assert_eq!(pane_ctxs.len(), n, "one context slot per pane");
+
+        let ids: Vec<PaneId> = (0..n as u128)
+            .map(|i| PaneId(uuid::Uuid::from_u128(1000 + i)))
+            .collect();
+        let mut layout = PanedModel::with_root(ids[0]);
+        for &id in &ids[1..] {
+            layout
+                .split_with_id(ids[0], SplitDirection::Horizontal, id, None)
+                .unwrap();
+        }
+        for (&id, ctx) in ids.iter().zip(pane_ctxs) {
+            layout.set_context(id, ctx);
+        }
+
+        let mut session = Session::new(SessionId(uuid::Uuid::from_u128(9999)), layout);
+        session.context = session_ctx;
+        (session, ids)
+    }
+
+    #[test]
+    fn color_distribution_no_tags() {
+        let (session, _ids) = session_with_panes(3, None, vec![None, None, None]);
+        assert_eq!(session.color_distribution(), Vec::new());
+    }
+
+    #[test]
+    fn color_distribution_one_tagged() {
+        let spec = ContextColorSpec::Harmonized {
+            hue: 25.0,
+            chroma: 48.0,
+        };
+        let (session, _ids) = session_with_panes(
+            3,
+            None,
+            vec![
+                Some(ContextTag {
+                    color: spec.clone(),
+                }),
+                None,
+                None,
+            ],
+        );
+        assert_eq!(session.color_distribution(), vec![(spec, 1.0)]);
+    }
+
+    #[test]
+    fn color_distribution_same_color_grouped() {
+        let spec = ContextColorSpec::Harmonized {
+            hue: 145.0,
+            chroma: 48.0,
+        };
+        let (session, _ids) = session_with_panes(
+            2,
+            None,
+            vec![
+                Some(ContextTag {
+                    color: spec.clone(),
+                }),
+                Some(ContextTag {
+                    color: spec.clone(),
+                }),
+            ],
+        );
+        assert_eq!(session.color_distribution(), vec![(spec, 1.0)]);
+    }
+
+    #[test]
+    fn color_distribution_two_colors_proportional() {
+        let rose = ContextColorSpec::Harmonized {
+            hue: 355.0,
+            chroma: 48.0,
+        };
+        let blue = ContextColorSpec::Harmonized {
+            hue: 235.0,
+            chroma: 48.0,
+        };
+        let (session, _ids) = session_with_panes(
+            3,
+            None,
+            vec![
+                Some(ContextTag {
+                    color: rose.clone(),
+                }),
+                Some(ContextTag {
+                    color: rose.clone(),
+                }),
+                Some(ContextTag {
+                    color: blue.clone(),
+                }),
+            ],
+        );
+        let dist = session.color_distribution();
+        assert_eq!(dist.len(), 2, "expected exactly two colour groups");
+        assert_eq!(dist[0].0, rose, "the majority colour sorts first");
+        assert!(
+            (dist[0].1 - 2.0 / 3.0).abs() < 1e-9,
+            "rose is 2 of 3 tagged panes, got {}",
+            dist[0].1
+        );
+        assert_eq!(dist[1].0, blue);
+        assert!(
+            (dist[1].1 - 1.0 / 3.0).abs() < 1e-9,
+            "blue is 1 of 3 tagged panes, got {}",
+            dist[1].1
+        );
+    }
+
+    #[test]
+    fn color_distribution_session_context_is_single() {
+        let spec = ContextColorSpec::Harmonized {
+            hue: 85.0,
+            chroma: 48.0,
+        };
+        let (session, _ids) = session_with_panes(
+            3,
+            Some(ContextTag {
+                color: spec.clone(),
+            }),
+            vec![None, None, None],
+        );
+        assert_eq!(session.color_distribution(), vec![(spec, 1.0)]);
+    }
+
+    #[test]
+    fn color_distribution_fixed_sorts_among_harmonized() {
+        let red = ContextColorSpec::Fixed(HexColor { r: 255, g: 0, b: 0 });
+        let harmonized = ContextColorSpec::Harmonized {
+            hue: 200.0,
+            chroma: 48.0,
+        };
+        let (session, _ids) = session_with_panes(
+            2,
+            None,
+            vec![
+                Some(ContextTag { color: red.clone() }),
+                Some(ContextTag {
+                    color: harmonized.clone(),
+                }),
+            ],
+        );
+        let dist = session.color_distribution();
+        assert_eq!(dist.len(), 2, "expected exactly two colour groups");
+        assert_eq!(
+            dist[0].0, red,
+            "fixed red's hue (~27) sorts before harmonized hue 200"
+        );
+        assert_eq!(dist[1].0, harmonized);
     }
 }

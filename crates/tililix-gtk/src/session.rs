@@ -62,11 +62,13 @@ mod imp {
         /// re-parsing an unchanged stylesheet on a display-attached provider
         /// invalidates the style of every widget on the display.
         pub(super) indicator_css: RefCell<String>,
-        /// The badge colour last written to the tab page's icon, and whether
-        /// that write landed (an unrooted session has no page yet, so the
-        /// write has to be retried rather than cached as done).
-        pub(super) indicator_rgb: Cell<Option<(u8, u8, u8)>>,
-        /// Whether `indicator_rgb` was actually applied to a page icon.
+        /// The badge colours (with fractions scaled to milli-units for
+        /// exact comparison) last written to the tab page's icon, and
+        /// whether that write landed (an unrooted session has no page yet,
+        /// so the write has to be retried rather than cached as done).
+        #[allow(clippy::type_complexity)]
+        pub(super) indicator_colors: RefCell<Vec<((u8, u8, u8), u16)>>,
+        /// Whether `indicator_colors` was actually applied to a page icon.
         pub(super) indicator_badge_applied: Cell<bool>,
         /// The `session.*` action group, re-inserted on popovers anchored
         /// outside this widget (title, tab).
@@ -95,7 +97,7 @@ mod imp {
                 tint_css: gtk4::CssProvider::new(),
                 tint_css_text: RefCell::new(String::new()),
                 indicator_css: RefCell::new(String::new()),
-                indicator_rgb: Cell::new(None),
+                indicator_colors: RefCell::new(Vec::new()),
                 indicator_badge_applied: Cell::new(false),
                 css_class: format!(
                     "{}{}",
@@ -460,18 +462,45 @@ fn pane_css_class(pane_id: PaneId) -> String {
     format!("tililix-p-{}", pane_id.0.simple())
 }
 
-/// Renders an 8 px filled circle in `rgb` as a texture usable as a `GIcon`
-/// (`GdkTexture` implements `gio::Icon`), for the tab badge.
-fn circle_texture(rgb: (u8, u8, u8)) -> gdk4::MemoryTexture {
-    const SIZE: i32 = 8;
+/// Renders a badge circle as a `GIcon` texture.
+///
+/// A single color draws a solid 12 px filled circle. Multiple colors draw
+/// a 45° sharp-stop gradient clipped to the same circle, each band
+/// proportional to its fraction.
+fn badge_texture(colors: &[((u8, u8, u8), f64)]) -> gdk4::MemoryTexture {
+    const SIZE: i32 = 12;
     let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, SIZE, SIZE)
-        .expect("an 8x8 image surface always allocates");
+        .expect("a 12x12 image surface always allocates");
     {
         let cr = cairo::Context::new(&surface).expect("cairo context on a fresh surface");
-        let (r, g, b) = rgb;
-        cr.arc(4.0, 4.0, 3.5, 0.0, std::f64::consts::TAU);
-        cr.set_source_rgb(r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0);
-        let _ = cr.fill();
+        let cx = SIZE as f64 / 2.0;
+        let cy = SIZE as f64 / 2.0;
+        let radius = cx - 0.5;
+
+        cr.arc(cx, cy, radius, 0.0, std::f64::consts::TAU);
+        cr.clip();
+
+        if colors.len() <= 1 {
+            let (r, g, b) = colors.first().map(|(c, _)| *c).unwrap_or((128, 128, 128));
+            cr.set_source_rgb(r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0);
+            let _ = cr.paint();
+        } else {
+            // 45° gradient: bottom-left to top-right.
+            let grad = cairo::LinearGradient::new(0.0, SIZE as f64, SIZE as f64, 0.0);
+            let mut offset = 0.0_f64;
+            for (i, ((r, g, b), frac)) in colors.iter().enumerate() {
+                let rf = *r as f64 / 255.0;
+                let gf = *g as f64 / 255.0;
+                let bf = *b as f64 / 255.0;
+                grad.add_color_stop_rgb(offset, rf, gf, bf);
+                offset += frac;
+                if i < colors.len() - 1 {
+                    grad.add_color_stop_rgb(offset, rf, gf, bf);
+                }
+            }
+            let _ = cr.set_source(&grad);
+            let _ = cr.paint();
+        }
     }
     surface.flush();
     let stride = surface.stride() as usize;
@@ -2088,7 +2117,7 @@ impl SessionWidget {
         let Some(sid) = self.session_id() else {
             return;
         };
-        let (session_spec, panes) = {
+        let panes = {
             let ws = app.workspace();
             let ws = ws.borrow();
             let Some(session) = ws.session(sid) else {
@@ -2114,7 +2143,7 @@ impl SessionWidget {
                     (*id, own, resolved.color().cloned())
                 })
                 .collect();
-            (view.session.cloned(), panes)
+            panes
         };
         let show_border = app.config().appearance.context_border;
         for (pane_id, own, shown) in &panes {
@@ -2122,7 +2151,14 @@ impl SessionWidget {
         }
         self.repaint_pane_tints();
         let first_leaf = panes.first().map(|(id, _, _)| *id);
-        self.paint_session_indicator(session_spec.as_ref(), first_leaf);
+        let distribution = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.session(sid)
+                .map(|s| s.color_distribution())
+                .unwrap_or_default()
+        };
+        self.paint_session_indicator(&distribution, first_leaf);
         // The header is built from the top-edge panes' backgrounds, and those
         // just changed: a context assignment moves the chrome above the pane
         // as well as the pane.
@@ -2342,10 +2378,12 @@ impl SessionWidget {
         *imp.tint_css_text.borrow_mut() = css;
     }
 
-    /// Paints the session-wide indicator: the tab tint and the tab badge, in
-    /// `spec` harmonized against `first_leaf`'s scheme; clears both when `spec`
-    /// is `None` (or the first leaf has no terminal yet — the next relayout
-    /// repaints).
+    /// Paints the session-wide indicator: the tab tint and the tab badge, from
+    /// `colors` (a session's colour distribution, as fractions summing to 1)
+    /// harmonized against `first_leaf`'s scheme; clears both when `colors` is
+    /// empty (or the first leaf has no terminal yet — the next relayout
+    /// repaints). A single colour paints a solid tint and badge; more than one
+    /// paints a proportional gradient of both.
     ///
     /// There is deliberately nothing drawn around the session area itself. It
     /// used to carry a 2px outline, which read as a heavy frame around the
@@ -2357,27 +2395,61 @@ impl SessionWidget {
     /// indicator neither re-parses the provider nor rewrites the page icon.
     fn paint_session_indicator(
         &self,
-        spec: Option<&tililix_core::context::ContextColorSpec>,
+        colors: &[(tililix_core::context::ContextColorSpec, f64)],
         first_leaf: Option<PaneId>,
     ) {
         let imp = self.imp();
         let profile = first_leaf
             .and_then(|id| self.terminal_for(id))
             .and_then(|tw| tw.scheme_color_profile());
-        let rgb = match (spec, profile) {
-            (Some(spec), Some(profile)) => Some(profile.resolve_context_color(spec)),
-            _ => None,
+        let Some(profile) = profile else {
+            if !imp.indicator_colors.borrow().is_empty() {
+                imp.context_css.load_from_string("");
+                *imp.indicator_css.borrow_mut() = String::new();
+                *imp.indicator_colors.borrow_mut() = Vec::new();
+                imp.indicator_badge_applied.set(false);
+                if let Some((_, page)) =
+                    crate::window::find_page_in_any_view(self.upcast_ref::<gtk4::Widget>())
+                {
+                    page.set_icon(None::<&gio::Icon>);
+                }
+            }
+            return;
         };
-        let css = match rgb {
-            Some((r, g, b)) => {
-                let cls = &imp.css_class;
+
+        let resolved: Vec<((u8, u8, u8), f64)> = colors
+            .iter()
+            .map(|(spec, frac)| (profile.resolve_context_color(spec), *frac))
+            .collect();
+
+        let css = if resolved.is_empty() {
+            String::new()
+        } else {
+            let cls = &imp.css_class;
+            let opacity = 0.22;
+            if resolved.len() == 1 {
+                let (r, g, b) = resolved[0].0;
                 format!(
                     "tabbar tab.{cls} {{ \
-                         background-image: linear-gradient(rgba({r},{g},{b},0.22), rgba({r},{g},{b},0.22)); \
+                         background-image: linear-gradient(rgba({r},{g},{b},{opacity}), rgba({r},{g},{b},{opacity})); \
                      }}"
                 )
+            } else {
+                let mut stops = String::new();
+                let mut offset = 0.0_f64;
+                for (i, ((r, g, b), frac)) in resolved.iter().enumerate() {
+                    let pct_start = (offset * 100.0).round();
+                    offset += frac;
+                    let pct_end = (offset * 100.0).round();
+                    if i > 0 {
+                        stops.push_str(", ");
+                    }
+                    stops.push_str(&format!(
+                        "rgba({r},{g},{b},{opacity}) {pct_start}%, rgba({r},{g},{b},{opacity}) {pct_end}%"
+                    ));
+                }
+                format!("tabbar tab.{cls} {{ background-image: linear-gradient(45deg, {stops}); }}")
             }
-            None => String::new(),
         };
         // Both writes are skipped when nothing changed: this runs for every
         // session of a window on every restrip, i.e. on every tab switch.
@@ -2388,12 +2460,22 @@ impl SessionWidget {
         }
 
         // The tab badge is the page's own icon: libadwaita draws it left of
-        // the title and hides the slot when it is `None`.
-        if imp.indicator_rgb.get() == rgb && imp.indicator_badge_applied.get() {
+        // the title and hides the slot when it is `None`. Fractions are
+        // compared in milli-units because `f64` isn't `Eq`.
+        let cache_key: Vec<((u8, u8, u8), u16)> = resolved
+            .iter()
+            .map(|((r, g, b), frac)| ((*r, *g, *b), (*frac * 1000.0).round() as u16))
+            .collect();
+        if *imp.indicator_colors.borrow() == cache_key && imp.indicator_badge_applied.get() {
             return;
         }
-        imp.indicator_rgb.set(rgb);
-        let badge: Option<gio::Icon> = rgb.map(|rgb| circle_texture(rgb).upcast());
+        *imp.indicator_colors.borrow_mut() = cache_key;
+
+        let badge: Option<gio::Icon> = if resolved.is_empty() {
+            None
+        } else {
+            Some(badge_texture(&resolved).upcast())
+        };
         if let Some((_, page)) =
             crate::window::find_page_in_any_view(self.upcast_ref::<gtk4::Widget>())
         {
@@ -2406,8 +2488,10 @@ impl SessionWidget {
         }
     }
 
-    /// Repaints the session-wide indicator from the model (`session.context`,
-    /// first leaf in tree order). Used by `restrip` for every session of a window.
+    /// Repaints the session-wide indicator from the model (the session's
+    /// colour distribution across its tagged panes, harmonized against the
+    /// first leaf in tree order). Used by `restrip` for every session of a
+    /// window.
     pub(crate) fn update_session_indicator(&self) {
         let Some(app) = gio::Application::default()
             .and_then(|a| a.downcast::<crate::application::Application>().ok())
@@ -2417,18 +2501,15 @@ impl SessionWidget {
         let Some(sid) = self.session_id() else {
             return;
         };
-        let (spec, first_leaf) = {
+        let (distribution, first_leaf) = {
             let ws = app.workspace();
             let ws = ws.borrow();
             match ws.session(sid) {
-                Some(s) => (
-                    s.context.as_ref().map(|c| c.color.clone()),
-                    s.layout.leaves().first().copied(),
-                ),
+                Some(s) => (s.color_distribution(), s.layout.leaves().first().copied()),
                 None => return,
             }
         };
-        self.paint_session_indicator(spec.as_ref(), first_leaf);
+        self.paint_session_indicator(&distribution, first_leaf);
     }
 
     /// Shows a terminal-area right-click popover for the given pane.
@@ -4542,5 +4623,48 @@ mod tests {
              unparent it a second time when it is disposed"
         );
         assert!(wrapper.parent().is_none(), "the wrapper is out of the tree");
+    }
+
+    /// A session with two differently-tagged panes must show a gradient
+    /// tint on its tab, not a blank indicator.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh mixed_context_session_shows_gradient_tab_tint"]
+    fn mixed_context_session_shows_gradient_tab_tint() {
+        let (app, sid, session) = seeded_app();
+
+        session.split_focused(SplitDirection::Horizontal, None);
+        pump(400);
+        let panes = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.session(sid).expect("seed session").layout.leaves()
+        };
+        assert_eq!(panes.len(), 2);
+
+        let config = app.config();
+        let (scheme, _) = tililix_core::resolve_color_scheme("gruvbox-dark", &config.color_schemes);
+        dress_pane(&session, panes[0], scheme);
+        dress_pane(&session, panes[1], scheme);
+
+        // Tag the two panes with different colors.
+        {
+            let ws = app.workspace();
+            let mut ws = ws.borrow_mut();
+            ws.set_pane_context(sid, panes[0], Some(context_tag(25.0)))
+                .expect("first tag");
+            ws.set_pane_context(sid, panes[1], Some(context_tag(235.0)))
+                .expect("second tag");
+        }
+        session.update_context_visuals();
+
+        let css = session.imp().indicator_css.borrow().clone();
+        assert!(
+            css.contains("linear-gradient(45deg,"),
+            "mixed pane contexts must produce a gradient tab tint; got: {css}"
+        );
+        assert!(
+            css.contains("50%"),
+            "two equally-weighted panes must split at 50%; got: {css}"
+        );
     }
 }
