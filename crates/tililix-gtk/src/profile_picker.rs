@@ -665,10 +665,10 @@ fn build_settings_page(
             updating_ref.set(false);
 
             // Set shell entry.
-            shell_entry_ref.set_text(profile.shell.as_deref().unwrap_or(""));
+            shell_entry_ref.set_text(&profile.shell);
 
             // Set working directory entry.
-            workdir_entry_ref.set_text(profile.working_directory.as_deref().unwrap_or(""));
+            workdir_entry_ref.set_text(&profile.working_directory);
 
             // Update delete button sensitivity.
             let can_delete = st.profiles.len() > 1 && name != st.default_profile;
@@ -1097,14 +1097,13 @@ fn build_settings_profile_row(
 /// to the application if the value actually changed.
 fn apply_shell_entry(entry: &gtk4::Entry, state: &Rc<RefCell<SettingsState>>) {
     let text = entry.text().to_string();
-    let new_val = if text.is_empty() { None } else { Some(text) };
 
     let mut st = state.borrow_mut();
     let Some(ref sel) = st.selected else { return };
     let sel = sel.clone();
     if let Some(profile) = st.profiles.get_mut(&sel) {
-        if profile.shell != new_val {
-            profile.shell = new_val;
+        if profile.shell != text {
+            profile.shell = text;
             drop(st);
             push_to_application(state);
         }
@@ -1113,18 +1112,17 @@ fn apply_shell_entry(entry: &gtk4::Entry, state: &Rc<RefCell<SettingsState>>) {
 
 /// Applies the working directory entry value to the selected profile.
 ///
-/// Empty text is stored as `None` (inherit global default). Only pushes
-/// to the application if the value actually changed.
+/// Empty text is stored as an empty string (runtime falls back to `$HOME`).
+/// Only pushes to the application if the value actually changed.
 fn apply_workdir_entry(entry: &gtk4::Entry, state: &Rc<RefCell<SettingsState>>) {
     let text = entry.text().to_string();
-    let new_val = if text.is_empty() { None } else { Some(text) };
 
     let mut st = state.borrow_mut();
     let Some(ref sel) = st.selected else { return };
     let sel = sel.clone();
     if let Some(profile) = st.profiles.get_mut(&sel) {
-        if profile.working_directory != new_val {
-            profile.working_directory = new_val;
+        if profile.working_directory != text {
+            profile.working_directory = text;
             drop(st);
             push_to_application(state);
         }

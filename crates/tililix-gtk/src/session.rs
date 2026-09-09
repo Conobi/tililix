@@ -1248,12 +1248,16 @@ impl SessionWidget {
             log::warn!("profile resolution: {w:?}");
         }
 
-        if let Some(ref shell) = profile.shell {
-            crate::terminal_widget::set_profile_shell(Some(shell.clone()));
+        if !profile.shell.is_empty() {
+            crate::terminal_widget::set_profile_shell(Some(profile.shell.clone()));
         }
-        if let Some(ref cwd) = profile.working_directory {
-            crate::terminal_widget::set_profile_cwd(Some(cwd.clone()));
+        if !profile.working_directory.is_empty() {
+            crate::terminal_widget::set_profile_cwd(Some(profile.working_directory.clone()));
         }
+        crate::terminal_widget::set_profile_font_family(Some(profile.font_family.clone()));
+        crate::terminal_widget::set_profile_font_size(Some(profile.font_size));
+        crate::terminal_widget::set_profile_cursor_style(Some(profile.cursor_style));
+        crate::terminal_widget::set_profile_scrollback(Some(profile.scrollback_lines));
 
         let terminal = TerminalWidget::new();
 
@@ -1973,13 +1977,10 @@ impl SessionWidget {
             &config.default_profile,
             &config.profiles,
         );
-        let strength = pane_profile
-            .context_tint
-            .unwrap_or(config.appearance.context_tint);
         tililix_core::context::tinted_background(
             base,
             profile.resolve_context_color(&spec),
-            strength,
+            pane_profile.context_tint,
         )
     }
 
@@ -1996,7 +1997,7 @@ impl SessionWidget {
             None => return,
         };
         let config = app.config();
-        let opacity = config.colors.background_opacity;
+        let opacity = config.appearance.background_opacity;
 
         let imp = self.imp();
         let maximized = self.zoomed_pane();
@@ -2212,14 +2213,11 @@ impl SessionWidget {
                         &config.default_profile,
                         &config.profiles,
                     );
-                    let strength = profile
-                        .context_tint
-                        .unwrap_or(config.appearance.context_tint);
-                    (*id, resolved.color().cloned(), strength)
+                    (*id, resolved.color().cloned(), profile.context_tint)
                 })
                 .collect()
         };
-        self.paint_pane_tints(&shown, config.colors.background_opacity);
+        self.paint_pane_tints(&shown, config.appearance.background_opacity);
     }
 
     /// Re-resolves one pane's badge/border and repaints the session's pane

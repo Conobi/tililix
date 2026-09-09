@@ -1342,8 +1342,14 @@ impl Window {
             let ws = app.workspace();
             let ws = ws.borrow();
             let Some(w) = ws.window(wid) else { return };
-            let Some(s) = ws.session(w.active) else { return };
-            (s.id, s.color_distribution(), s.layout.leaves().first().copied())
+            let Some(s) = ws.session(w.active) else {
+                return;
+            };
+            (
+                s.id,
+                s.color_distribution(),
+                s.layout.leaves().first().copied(),
+            )
         };
         let Some(session) = app.session_widget(sid) else {
             return;

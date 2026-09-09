@@ -7,47 +7,53 @@
 use std::collections::HashMap;
 
 use crate::color_scheme::{bundled_color_schemes, ColorScheme};
-use crate::config::{ConfigWarning, HexColor};
+use crate::config::{ConfigWarning, CursorStyle, HexColor};
 
-/// A named terminal profile.
+/// A named terminal profile — the single source of truth for per-terminal settings.
 ///
-/// Profiles reference a color scheme by name (not inline colors).
-/// Font stays global — not per-profile.
+/// Every per-terminal setting lives here: appearance, font, shell, scrollback.
+/// Global config (`Config`) only holds window-level settings.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Profile {
     /// Color scheme name (references a named scheme).
     pub color_scheme: String,
-    /// Shell command override. None = use global config shell.
-    pub shell: Option<String>,
-    /// Working directory override. None = use global config cwd.
-    pub working_directory: Option<String>,
+    /// Cursor style for terminal rendering.
+    pub cursor_style: CursorStyle,
+    /// Context tint strength in `0.0..=1.0`.
+    pub context_tint: f32,
+    /// Pango font family name.
+    pub font_family: String,
+    /// Font point size, clamped to `[4.0, 72.0]`.
+    pub font_size: f64,
+    /// Shell command. Empty string = `$SHELL` at runtime.
+    pub shell: String,
+    /// Working directory. Empty string = `$HOME` at runtime.
+    pub working_directory: String,
+    /// Maximum scrollback lines, clamped to `[0, 500_000]`.
+    pub scrollback_lines: usize,
     /// Icon name from icon theme (shown in tab header).
     pub icon: Option<String>,
     /// Badge color for pane header indicator dot.
     pub badge_color: Option<HexColor>,
     /// Auto-switch rules (raw string patterns for diffing).
     pub auto_switch: Option<AutoSwitchRules>,
-    /// Overrides `appearance.context_tint` for panes running this profile,
-    /// in `0.0..=1.0`. `None` uses the global strength.
-    ///
-    /// Exists because how much tint a scheme can carry before it stops looking
-    /// like itself varies with the scheme: a near-white background has to give
-    /// up tone to show any colour at all, while a mid-toned one shows the same
-    /// strength far more strongly.
-    pub context_tint: Option<f32>,
 }
 
 impl Default for Profile {
-    /// Returns a default profile referencing the Aci color scheme.
+    /// Returns the default profile with builtin values.
     fn default() -> Self {
         Self {
             color_scheme: "aci".to_string(),
-            shell: None,
-            working_directory: None,
+            cursor_style: CursorStyle::Bar,
+            context_tint: crate::config::DEFAULT_CONTEXT_TINT,
+            font_family: "CaskaydiaCove Nerd Font".to_string(),
+            font_size: 12.0,
+            shell: String::new(),
+            working_directory: String::new(),
+            scrollback_lines: crate::config::DEFAULT_MAX_SCROLLBACK,
             icon: None,
             badge_color: None,
             auto_switch: None,
-            context_tint: None,
         }
     }
 }
@@ -212,7 +218,7 @@ mod tests {
     fn profile_default_references_catppuccin_mocha() {
         let p = Profile::default();
         assert_eq!(p.color_scheme, "aci");
-        assert!(p.shell.is_none());
+        assert!(p.shell.is_empty());
         assert!(p.auto_switch.is_none());
     }
 

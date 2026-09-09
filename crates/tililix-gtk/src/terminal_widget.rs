@@ -51,6 +51,14 @@ mod imp {
         pub(crate) static PROFILE_SHELL: StdRefCell<Option<String>> = const { StdRefCell::new(None) };
         /// Profile working directory override, consumed by `constructed()`.
         pub(crate) static PROFILE_CWD: StdRefCell<Option<String>> = const { StdRefCell::new(None) };
+        /// Profile font family, consumed by `constructed()`.
+        pub(crate) static PROFILE_FONT_FAMILY: StdRefCell<Option<String>> = const { StdRefCell::new(None) };
+        /// Profile font size, consumed by `constructed()`.
+        pub(crate) static PROFILE_FONT_SIZE: StdRefCell<Option<f64>> = const { StdRefCell::new(None) };
+        /// Profile cursor style, consumed by `constructed()`.
+        pub(crate) static PROFILE_CURSOR_STYLE: StdRefCell<Option<CursorStyle>> = const { StdRefCell::new(None) };
+        /// Profile scrollback lines, consumed by `constructed()`.
+        pub(crate) static PROFILE_SCROLLBACK: StdRefCell<Option<usize>> = const { StdRefCell::new(None) };
     }
 
     /// Initial terminal rows.
@@ -327,27 +335,37 @@ mod imp {
                 .map(|app| app.config())
                 .unwrap_or_default();
 
-            // Store config font/color values for the lazy renderer creation
-            // in the first-draw callback (the renderer needs a PangoContext
-            // which isn't available until the widget is mapped).
-            *self.config_font_family.borrow_mut() = config.font.family.clone();
-            self.config_font_size.set(config.font.size);
+            // Read per-profile overrides seeded by create_terminal().
+            let defaults = tililix_core::Profile::default();
+            let font_family = PROFILE_FONT_FAMILY
+                .with(|s| s.borrow_mut().take())
+                .unwrap_or(defaults.font_family.clone());
+            let font_size = PROFILE_FONT_SIZE
+                .with(|s| s.borrow_mut().take())
+                .unwrap_or(defaults.font_size);
+            let cursor_style = PROFILE_CURSOR_STYLE
+                .with(|s| s.borrow_mut().take())
+                .unwrap_or(defaults.cursor_style);
+            let scrollback = PROFILE_SCROLLBACK
+                .with(|s| s.borrow_mut().take())
+                .unwrap_or(defaults.scrollback_lines);
+
+            // Store font/color values for the lazy renderer creation.
+            *self.config_font_family.borrow_mut() = font_family;
+            self.config_font_size.set(font_size);
             self.config_fg.set(config.colors.foreground.to_f64());
             self.config_bg.set(config.colors.background.to_f64());
             self.config_cursor_color.set(config.colors.cursor.to_f64());
 
             // --- Create the VT terminal ---
-            let mut terminal =
-                Terminal::new(INITIAL_ROWS, INITIAL_COLS, config.terminal.scrollback_lines)
-                    .expect("libghostty-vt terminal creation should succeed");
+            let mut terminal = Terminal::new(INITIAL_ROWS, INITIAL_COLS, scrollback)
+                .expect("libghostty-vt terminal creation should succeed");
 
             // Enable Kitty graphics: 64 MiB storage, all transmission mediums.
             enable_kitty_graphics(terminal.raw_handle(), 64 * 1024 * 1024);
 
-            // Set cursor style from config (DECSCUSR escape).
-            // Applications that need a different cursor will send their own
-            // DECSCUSR sequence to override.
-            let cursor_escape = format!("\x1b[{} q", config.terminal.cursor_style.decscusr_param());
+            // Set cursor style from profile (DECSCUSR escape).
+            let cursor_escape = format!("\x1b[{} q", cursor_style.decscusr_param());
             terminal.feed(cursor_escape.as_bytes());
 
             // Set default fg/bg overrides and the 16 ANSI palette colors.
@@ -383,19 +401,8 @@ mod imp {
             let profile_shell = PROFILE_SHELL.with(|s| s.borrow_mut().take());
             let profile_cwd = PROFILE_CWD.with(|s| s.borrow_mut().take());
 
-            let effective_shell = profile_shell.unwrap_or_else(|| config.shell.command.clone());
-            let shell_override = if effective_shell.is_empty() {
-                None
-            } else {
-                Some(effective_shell)
-            };
-            let effective_cwd =
-                profile_cwd.unwrap_or_else(|| config.shell.working_directory.clone());
-            let cwd_override = if effective_cwd.is_empty() {
-                None
-            } else {
-                Some(effective_cwd)
-            };
+            let shell_override = profile_shell.filter(|s| !s.is_empty());
+            let cwd_override = profile_cwd.filter(|s| !s.is_empty());
             let (pty_process, pty_reader, pty_writer) = tililix_pty::spawn_pty(
                 INITIAL_COLS as u16,
                 INITIAL_ROWS as u16,
@@ -1938,7 +1945,6 @@ mod imp {
     }
 }
 
-use gio::prelude::*;
 use glib::subclass::types::ObjectSubclassIsExt;
 use glib::Object;
 use gtk4::prelude::{AccessibleExtManual, WidgetExt};
@@ -1955,6 +1961,26 @@ pub(crate) fn set_profile_shell(shell: Option<String>) {
 /// Sets the profile working directory override consumed by the next `TerminalWidget::new()`.
 pub(crate) fn set_profile_cwd(cwd: Option<String>) {
     imp::PROFILE_CWD.with(|s| *s.borrow_mut() = cwd);
+}
+
+/// Sets the profile font family consumed by the next `TerminalWidget::new()`.
+pub(crate) fn set_profile_font_family(family: Option<String>) {
+    imp::PROFILE_FONT_FAMILY.with(|s| *s.borrow_mut() = family);
+}
+
+/// Sets the profile font size consumed by the next `TerminalWidget::new()`.
+pub(crate) fn set_profile_font_size(size: Option<f64>) {
+    imp::PROFILE_FONT_SIZE.with(|s| *s.borrow_mut() = size);
+}
+
+/// Sets the profile cursor style consumed by the next `TerminalWidget::new()`.
+pub(crate) fn set_profile_cursor_style(style: Option<tililix_core::CursorStyle>) {
+    imp::PROFILE_CURSOR_STYLE.with(|s| *s.borrow_mut() = style);
+}
+
+/// Sets the profile scrollback lines consumed by the next `TerminalWidget::new()`.
+pub(crate) fn set_profile_scrollback(lines: Option<usize>) {
+    imp::PROFILE_SCROLLBACK.with(|s| *s.borrow_mut() = lines);
 }
 
 glib::wrapper! {
@@ -2209,10 +2235,6 @@ impl TerminalWidget {
             background: scheme.background,
             cursor: scheme.cursor,
             palette: scheme.palette,
-            background_opacity: gio::Application::default()
-                .and_then(|app| app.downcast::<crate::application::Application>().ok())
-                .map(|app| app.config().colors.background_opacity)
-                .unwrap_or(1.0),
         };
         self.apply_color_config(fg, bg, cursor, &colors);
     }

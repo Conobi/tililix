@@ -21,8 +21,8 @@ pub mod workspace;
 
 pub use color_scheme::{featured_scheme_names, ColorScheme};
 pub use config::{
-    AppearanceConfig, ColorConfig, Config, ConfigChange, ConfigWarning, CursorStyle, FontConfig,
-    HexColor, ShellConfig, TerminalConfig, DEFAULT_MAX_SCROLLBACK,
+    AppearanceConfig, ColorConfig, Config, ConfigChange, ConfigWarning, CursorStyle, HexColor,
+    DEFAULT_CONTEXT_TINT, DEFAULT_MAX_SCROLLBACK,
 };
 pub use context::{
     ContextColorSpec, ContextSeed, ContextTag, ResolvedContext, SchemeColorProfile,

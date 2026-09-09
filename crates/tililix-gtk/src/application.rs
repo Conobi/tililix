@@ -482,7 +482,7 @@ mod imp {
             // terminal background color. All chrome (headerbar, pane headers)
             // inherits it by having no background of their own.
             let css = gtk4::CssProvider::new();
-            let alpha = initial_config.colors.background_opacity;
+            let alpha = initial_config.appearance.background_opacity;
             css.load_from_string(&build_chrome_css(bg_r, bg_g, bg_b, alpha));
             gtk4::style_context_add_provider_for_display(
                 &display,
@@ -914,6 +914,7 @@ impl Application {
         let new_content = tililix_core::Config::write_profiles_to_toml(
             &existing,
             &config.default_profile,
+            &config.profile_order,
             &config.profiles,
         );
 
@@ -953,14 +954,6 @@ impl Application {
 
         if changes.contains(tililix_core::ConfigChange::COLORS) {
             self.apply_color_changes(config);
-        }
-
-        if changes.contains(tililix_core::ConfigChange::FONT) {
-            self.apply_font_changes(config);
-        }
-
-        if changes.contains(tililix_core::ConfigChange::CURSOR) {
-            self.apply_cursor_changes(config);
         }
 
         // The appearance keys are the context indicators — the frame and the
@@ -1013,7 +1006,7 @@ impl Application {
                 bg_r,
                 bg_g,
                 bg_b,
-                config.colors.background_opacity,
+                config.appearance.background_opacity,
             ));
         }
 
@@ -1024,26 +1017,6 @@ impl Application {
 
         self.for_each_terminal(|tw| {
             tw.apply_color_config(fg, bg, cursor, &config.colors);
-        });
-    }
-
-    /// Applies font config changes to all terminal renderers.
-    ///
-    /// Pushes the new font family and size to every live terminal widget,
-    /// which remeasures cell dimensions and resizes the grid if needed.
-    fn apply_font_changes(&self, config: &tililix_core::Config) {
-        self.for_each_terminal(|tw| {
-            tw.apply_font_config(&config.font.family, config.font.size);
-        });
-    }
-
-    /// Applies cursor style changes to all terminal widgets.
-    ///
-    /// Sends a DECSCUSR escape sequence to each live terminal so the
-    /// cursor shape updates immediately.
-    fn apply_cursor_changes(&self, config: &tililix_core::Config) {
-        self.for_each_terminal(|tw| {
-            tw.apply_cursor_config(config.terminal.cursor_style);
         });
     }
 
@@ -1084,6 +1057,8 @@ impl Application {
                 log::warn!("color scheme hot-reload: {w:?}");
             }
             tw.apply_profile_scheme(scheme);
+            tw.apply_font_config(&profile.font_family, profile.font_size);
+            tw.apply_cursor_config(profile.cursor_style);
         });
     }
 

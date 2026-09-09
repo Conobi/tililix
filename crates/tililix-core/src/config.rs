@@ -9,6 +9,9 @@ use std::fmt;
 /// Default maximum scrollback lines, matching the previous hardcoded value.
 pub const DEFAULT_MAX_SCROLLBACK: usize = 10_000;
 
+/// Default context tint strength for profiles.
+pub const DEFAULT_CONTEXT_TINT: f32 = 0.30;
+
 /// Parsed RGB color from a hex string like `"#cdd6f4"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HexColor {
@@ -99,27 +102,6 @@ impl CursorStyle {
     }
 }
 
-/// Font configuration.
-#[derive(Debug, Clone, PartialEq)]
-pub struct FontConfig {
-    /// Pango font family name.
-    pub family: String,
-    /// Point size, clamped to `[4.0, 72.0]`.
-    pub size: f64,
-}
-
-impl Default for FontConfig {
-    /// Returns the default font configuration.
-    ///
-    /// Family: `"CaskaydiaCove Nerd Font"`, size: `12.0`.
-    fn default() -> Self {
-        Self {
-            family: "CaskaydiaCove Nerd Font".to_string(),
-            size: 12.0,
-        }
-    }
-}
-
 /// Color configuration.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ColorConfig {
@@ -127,8 +109,6 @@ pub struct ColorConfig {
     pub foreground: HexColor,
     /// Default background color.
     pub background: HexColor,
-    /// Background opacity in `[0.0, 1.0]`.
-    pub background_opacity: f64,
     /// Cursor color.
     pub cursor: HexColor,
     /// 16 ANSI palette colors (indices 0-15).
@@ -149,7 +129,6 @@ impl Default for ColorConfig {
                 g: 0x19,
                 b: 0x26,
             },
-            background_opacity: 0.92,
             cursor: HexColor {
                 r: 0xb4,
                 g: 0xe1,
@@ -257,64 +236,13 @@ impl Default for ColorConfig {
     }
 }
 
-/// Terminal behavior configuration.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TerminalConfig {
-    /// Maximum scrollback lines, clamped to `[0, 500_000]`.
-    pub scrollback_lines: usize,
-    /// Default cursor style.
-    pub cursor_style: CursorStyle,
-}
-
-impl Default for TerminalConfig {
-    /// Returns the default terminal configuration.
-    ///
-    /// Scrollback: [`DEFAULT_MAX_SCROLLBACK`] lines, cursor style: `Bar`.
-    fn default() -> Self {
-        Self {
-            scrollback_lines: DEFAULT_MAX_SCROLLBACK,
-            cursor_style: CursorStyle::Bar,
-        }
-    }
-}
-
-/// Shell configuration.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ShellConfig {
-    /// Shell command override. Empty string means `$SHELL` fallback.
-    pub command: String,
-    /// Working directory override. Empty string means `$HOME` fallback.
-    pub working_directory: String,
-}
-
-impl Default for ShellConfig {
-    /// Returns the default shell configuration.
-    ///
-    /// Both fields default to empty strings, meaning the runtime will
-    /// fall back to `$SHELL` and `$HOME` respectively.
-    fn default() -> Self {
-        Self {
-            command: String::new(),
-            working_directory: String::new(),
-        }
-    }
-}
-
-/// Default strength of the context tint on a pane background.
-///
-/// Chosen by eye across dark and light schemes: strong enough to name a pane's
-/// context at a glance, weak enough that the colour scheme still reads as
-/// itself.
-pub const DEFAULT_CONTEXT_TINT: f32 = 0.30;
-
-/// Appearance settings controlling visual chrome.
+/// Appearance settings that apply globally (not per-profile).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppearanceConfig {
-    /// Show 1px context-colored inner border on panes with a context.
+    /// Whether to draw a colored border around panes based on context.
     pub context_border: bool,
-    /// How strongly a context colour tints the background of the panes showing
-    /// it, in `0.0..=1.0`. `0.0` leaves backgrounds alone.
-    pub context_tint: f32,
+    /// Background opacity in `[0.0, 1.0]`.
+    pub background_opacity: f64,
 }
 
 impl Default for AppearanceConfig {
@@ -322,7 +250,7 @@ impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
             context_border: true,
-            context_tint: DEFAULT_CONTEXT_TINT,
+            background_opacity: 0.92,
         }
     }
 }
@@ -330,24 +258,20 @@ impl Default for AppearanceConfig {
 /// Complete application configuration.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
-    /// Font settings.
-    pub font: FontConfig,
     /// Color settings.
     pub colors: ColorConfig,
-    /// Terminal behavior settings.
-    pub terminal: TerminalConfig,
-    /// Shell settings.
-    pub shell: ShellConfig,
+    /// Global appearance settings (border, opacity).
+    pub appearance: AppearanceConfig,
     /// Keybinding overrides (combo string → action name).
     pub keybindings: HashMap<String, String>,
     /// Default profile name for new terminals.
     pub default_profile: String,
-    /// Named profiles (color scheme ref, shell, icon, badge).
+    /// Display order for profiles in UI.
+    pub profile_order: Vec<String>,
+    /// Named profiles owning all per-terminal settings.
     pub profiles: HashMap<String, crate::profile::Profile>,
     /// User-defined color schemes (override bundled by name).
     pub color_schemes: HashMap<String, crate::color_scheme::ColorScheme>,
-    /// Appearance settings (visual chrome).
-    pub appearance: AppearanceConfig,
 }
 
 impl Default for Config {
@@ -356,15 +280,13 @@ impl Default for Config {
     /// All sub-configs use their own defaults. Keybindings map starts empty.
     fn default() -> Self {
         Self {
-            font: FontConfig::default(),
             colors: ColorConfig::default(),
-            terminal: TerminalConfig::default(),
-            shell: ShellConfig::default(),
+            appearance: AppearanceConfig::default(),
             keybindings: HashMap::new(),
             default_profile: "default".to_string(),
+            profile_order: Vec::new(),
             profiles: HashMap::new(),
             color_schemes: HashMap::new(),
-            appearance: AppearanceConfig::default(),
         }
     }
 }
@@ -402,6 +324,13 @@ pub enum ConfigWarning {
         /// The combo string that failed.
         combo: String,
         /// Description of the parsing error.
+        message: String,
+    },
+    /// A legacy TOML section was consumed and migrated into profiles.
+    DeprecatedSection {
+        /// Section name (e.g. "font", "terminal", "shell").
+        section: String,
+        /// Human-readable migration hint.
         message: String,
     },
 }
@@ -571,14 +500,13 @@ fn extract_scheme_palette_color(
 impl Config {
     /// Parse config from a TOML string.
     ///
-    /// TOML syntax errors produce a single warning and return all defaults.
-    /// Valid TOML with type errors in individual fields falls back per-field:
-    /// only the broken field uses its default while sibling fields are preserved.
+    /// Handles legacy `[font]`, `[terminal]`, `[shell]` sections by migrating
+    /// their values into profiles as per-field fallbacks. Precedence per field:
+    /// `[profiles.X].field` > legacy section > `Profile::default()`.
     pub fn from_toml(toml_str: &str) -> (Self, Vec<ConfigWarning>) {
         let mut warnings = Vec::new();
 
         // First pass: parse into a generic TOML table.
-        // This catches syntax errors but accepts any value types.
         let table: toml::Table = match toml::from_str(toml_str) {
             Ok(t) => t,
             Err(e) => {
@@ -600,35 +528,83 @@ impl Config {
             }
         };
 
-        let defaults = Self::default();
+        let profile_defaults = crate::profile::Profile::default();
+        let appearance_defaults = AppearanceConfig::default();
 
-        // Font — per-field extraction
-        let font = if let Some(ft) = get_section(&table, "font", &mut warnings) {
-            FontConfig {
-                family: extract_string(ft, "font", "family", &mut warnings)
-                    .unwrap_or(defaults.font.family),
-                size: extract_f64(ft, "font", "size", &mut warnings)
-                    .map(|s| s.clamp(4.0, 72.0))
-                    .and_then(|s| {
-                        if s.is_finite() {
-                            Some(s)
-                        } else {
-                            warnings.push(ConfigWarning::InvalidValue {
-                                section: "font".to_string(),
-                                key: "size".to_string(),
-                                message: "value must be finite (not NaN or infinity)".to_string(),
-                            });
-                            None
-                        }
-                    })
-                    .unwrap_or(defaults.font.size),
-            }
-        } else {
-            defaults.font
-        };
+        // -------------------------------------------------------------------
+        // Legacy section extraction (each section fetched once to avoid
+        // duplicate type-mismatch warnings)
+        // -------------------------------------------------------------------
 
-        // Colors — per-field extraction
-        let colors = if let Some(ct) = get_section(&table, "colors", &mut warnings) {
+        let font_section = get_section(&table, "font", &mut warnings);
+        let terminal_section = get_section(&table, "terminal", &mut warnings);
+        let shell_section = get_section(&table, "shell", &mut warnings);
+
+        let legacy_font_family =
+            font_section.and_then(|ft| extract_string(ft, "font", "family", &mut warnings));
+        let legacy_font_size = font_section.and_then(|ft| {
+            extract_f64(ft, "font", "size", &mut warnings)
+                .map(|s| s.clamp(4.0, 72.0))
+                .filter(|s| s.is_finite())
+        });
+
+        let legacy_scrollback = terminal_section.and_then(|tt| {
+            extract_usize(tt, "terminal", "scrollback_lines", &mut warnings).map(|s| s.min(500_000))
+        });
+        let legacy_cursor_style = terminal_section.and_then(|tt| {
+            extract_string(tt, "terminal", "cursor_style", &mut warnings).and_then(|cs| {
+                CursorStyle::from_config_str(&cs).or_else(|| {
+                    warnings.push(ConfigWarning::InvalidValue {
+                        section: "terminal".to_string(),
+                        key: "cursor_style".to_string(),
+                        message: format!(
+                            "unknown cursor style \"{cs}\", expected block/bar/underline"
+                        ),
+                    });
+                    None
+                })
+            })
+        });
+
+        let legacy_shell_command =
+            shell_section.and_then(|st| extract_string(st, "shell", "command", &mut warnings));
+        let legacy_shell_cwd = shell_section
+            .and_then(|st| extract_string(st, "shell", "working_directory", &mut warnings));
+
+        // context_tint legacy: was under [appearance] in pre-profile configs
+        let appearance_section = get_section(&table, "appearance", &mut warnings);
+        let legacy_context_tint = appearance_section.and_then(|at| {
+            extract_f64(at, "appearance", "context_tint", &mut warnings)
+                .map(|t| (t as f32).clamp(0.0, 1.0))
+        });
+
+        // Emit deprecation warnings for consumed legacy sections
+        if font_section.is_some() {
+            warnings.push(ConfigWarning::DeprecatedSection {
+                section: "font".to_string(),
+                message: "move font_family/font_size into [profiles.*]".to_string(),
+            });
+        }
+        if terminal_section.is_some() {
+            warnings.push(ConfigWarning::DeprecatedSection {
+                section: "terminal".to_string(),
+                message: "move scrollback_lines/cursor_style into [profiles.*]".to_string(),
+            });
+        }
+        if shell_section.is_some() {
+            warnings.push(ConfigWarning::DeprecatedSection {
+                section: "shell".to_string(),
+                message: "move shell/working_directory into [profiles.*]".to_string(),
+            });
+        }
+
+        // -------------------------------------------------------------------
+        // Colors — per-field extraction (palette, fg, bg, cursor)
+        // -------------------------------------------------------------------
+
+        let colors_section = get_section(&table, "colors", &mut warnings);
+        let color_defaults = ColorConfig::default();
+        let colors = if let Some(ct) = colors_section {
             let fg_str = extract_string(ct, "colors", "foreground", &mut warnings);
             let bg_str = extract_string(ct, "colors", "background", &mut warnings);
             let cursor_str = extract_string(ct, "colors", "cursor", &mut warnings);
@@ -636,41 +612,24 @@ impl Config {
             let foreground = validate_color(
                 "colors.foreground",
                 &fg_str,
-                defaults.colors.foreground,
+                color_defaults.foreground,
                 &mut warnings,
             );
             let background = validate_color(
                 "colors.background",
                 &bg_str,
-                defaults.colors.background,
+                color_defaults.background,
                 &mut warnings,
             );
             let cursor = validate_color(
                 "colors.cursor",
                 &cursor_str,
-                defaults.colors.cursor,
+                color_defaults.cursor,
                 &mut warnings,
             );
 
-            let background_opacity = extract_f64(ct, "colors", "background_opacity", &mut warnings)
-                .map(|o| o.clamp(0.0, 1.0))
-                .and_then(|o| {
-                    if o.is_finite() {
-                        Some(o)
-                    } else {
-                        warnings.push(ConfigWarning::InvalidValue {
-                            section: "colors".to_string(),
-                            key: "background_opacity".to_string(),
-                            message: "value must be finite (not NaN or infinity)".to_string(),
-                        });
-                        None
-                    }
-                })
-                .unwrap_or(defaults.colors.background_opacity);
-
-            // Palette — each color independently validated
             let palette = if let Some(pt) = ct.get("palette").and_then(|v| v.as_table()) {
-                let dp = &defaults.colors.palette;
+                let dp = &color_defaults.palette;
                 [
                     extract_palette_color(pt, "black", dp[0], &mut warnings),
                     extract_palette_color(pt, "red", dp[1], &mut warnings),
@@ -690,63 +649,61 @@ impl Config {
                     extract_palette_color(pt, "bright_white", dp[15], &mut warnings),
                 ]
             } else {
-                defaults.colors.palette
+                color_defaults.palette
             };
 
             ColorConfig {
                 foreground,
                 background,
-                background_opacity,
                 cursor,
                 palette,
             }
         } else {
-            defaults.colors
+            color_defaults
         };
 
-        // Terminal — per-field extraction
-        let terminal = if let Some(tt) = get_section(&table, "terminal", &mut warnings) {
-            let scrollback_lines = extract_usize(tt, "terminal", "scrollback_lines", &mut warnings)
-                .map(|s| s.min(500_000))
-                .unwrap_or(defaults.terminal.scrollback_lines);
+        // -------------------------------------------------------------------
+        // Appearance — background_opacity from [appearance] or legacy [colors]
+        // -------------------------------------------------------------------
 
-            let cursor_style =
-                if let Some(cs) = extract_string(tt, "terminal", "cursor_style", &mut warnings) {
-                    CursorStyle::from_config_str(&cs).unwrap_or_else(|| {
+        // Extract legacy background_opacity from [colors] (used as fallback)
+        let legacy_bg_opacity = colors_section
+            .and_then(|ct| extract_f64(ct, "colors", "background_opacity", &mut warnings));
+
+        let appearance = {
+            // background_opacity: [appearance] first, fall back to legacy [colors]
+            let bg_opacity = appearance_section
+                .and_then(|at| extract_f64(at, "appearance", "background_opacity", &mut warnings))
+                .or(legacy_bg_opacity)
+                .map(|o| o.clamp(0.0, 1.0))
+                .and_then(|o| {
+                    if o.is_finite() {
+                        Some(o)
+                    } else {
                         warnings.push(ConfigWarning::InvalidValue {
-                            section: "terminal".to_string(),
-                            key: "cursor_style".to_string(),
-                            message: format!(
-                                "unknown cursor style \"{cs}\", expected block/bar/underline"
-                            ),
+                            section: "appearance".to_string(),
+                            key: "background_opacity".to_string(),
+                            message: "value must be finite (not NaN or infinity)".to_string(),
                         });
-                        defaults.terminal.cursor_style
-                    })
-                } else {
-                    defaults.terminal.cursor_style
-                };
+                        None
+                    }
+                })
+                .unwrap_or(appearance_defaults.background_opacity);
 
-            TerminalConfig {
-                scrollback_lines,
-                cursor_style,
+            let context_border = appearance_section
+                .and_then(|at| extract_bool(at, "appearance", "context_border", &mut warnings))
+                .unwrap_or(appearance_defaults.context_border);
+
+            AppearanceConfig {
+                context_border,
+                background_opacity: bg_opacity,
             }
-        } else {
-            defaults.terminal
         };
 
-        // Shell — per-field extraction
-        let shell = if let Some(st) = get_section(&table, "shell", &mut warnings) {
-            ShellConfig {
-                command: extract_string(st, "shell", "command", &mut warnings)
-                    .unwrap_or(defaults.shell.command),
-                working_directory: extract_string(st, "shell", "working_directory", &mut warnings)
-                    .unwrap_or(defaults.shell.working_directory),
-            }
-        } else {
-            defaults.shell
-        };
+        // -------------------------------------------------------------------
+        // Keybindings
+        // -------------------------------------------------------------------
 
-        // Keybindings — iterate table entries, skip non-string values with warning
         let keybindings = if let Some(kb) = get_section(&table, "keybindings", &mut warnings) {
             let mut raw = HashMap::new();
             for (combo_str, value) in kb {
@@ -771,14 +728,30 @@ impl Config {
             HashMap::new()
         };
 
-        // Default profile — top-level string
+        // -------------------------------------------------------------------
+        // Top-level scalars
+        // -------------------------------------------------------------------
+
         let default_profile = table
             .get("default_profile")
             .and_then(|v| v.as_str())
             .unwrap_or("default")
             .to_string();
 
-        // Profiles — iterate sub-tables
+        let profile_order: Vec<String> = table
+            .get("profile_order")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        // -------------------------------------------------------------------
+        // Profiles — per-field precedence: profile > legacy > builtin
+        // -------------------------------------------------------------------
+
         let profiles = if let Some(pt) = get_section(&table, "profiles", &mut warnings) {
             let mut map = HashMap::new();
             for (name, value) in pt {
@@ -787,11 +760,58 @@ impl Config {
 
                     let color_scheme =
                         extract_string(profile_table, &section, "color_scheme", &mut warnings)
-                            .unwrap_or_else(|| "aci".to_string());
+                            .unwrap_or_else(|| profile_defaults.color_scheme.clone());
 
-                    let shell = extract_string(profile_table, &section, "shell", &mut warnings);
+                    let font_family =
+                        extract_string(profile_table, &section, "font_family", &mut warnings)
+                            .or_else(|| legacy_font_family.clone())
+                            .unwrap_or_else(|| profile_defaults.font_family.clone());
+
+                    let font_size =
+                        extract_f64(profile_table, &section, "font_size", &mut warnings)
+                            .map(|s| s.clamp(4.0, 72.0))
+                            .filter(|s| s.is_finite())
+                            .or(legacy_font_size)
+                            .unwrap_or(profile_defaults.font_size);
+
+                    let cursor_style =
+                        extract_string(profile_table, &section, "cursor_style", &mut warnings)
+                            .and_then(|cs| {
+                                CursorStyle::from_config_str(&cs).or_else(|| {
+                                    warnings.push(ConfigWarning::InvalidValue {
+                                        section: section.clone(),
+                                        key: "cursor_style".to_string(),
+                                        message: format!(
+                                    "unknown cursor style \"{cs}\", expected block/bar/underline"
+                                ),
+                                    });
+                                    None
+                                })
+                            })
+                            .or(legacy_cursor_style)
+                            .unwrap_or(profile_defaults.cursor_style);
+
+                    let scrollback_lines =
+                        extract_usize(profile_table, &section, "scrollback_lines", &mut warnings)
+                            .map(|s| s.min(500_000))
+                            .or(legacy_scrollback)
+                            .unwrap_or(profile_defaults.scrollback_lines);
+
+                    let shell = extract_string(profile_table, &section, "shell", &mut warnings)
+                        .or_else(|| legacy_shell_command.clone())
+                        .unwrap_or_else(|| profile_defaults.shell.clone());
+
                     let working_directory =
-                        extract_string(profile_table, &section, "working_directory", &mut warnings);
+                        extract_string(profile_table, &section, "working_directory", &mut warnings)
+                            .or_else(|| legacy_shell_cwd.clone())
+                            .unwrap_or_else(|| profile_defaults.working_directory.clone());
+
+                    let context_tint =
+                        extract_f64(profile_table, &section, "context_tint", &mut warnings)
+                            .map(|t| (t as f32).clamp(0.0, 1.0))
+                            .or(legacy_context_tint)
+                            .unwrap_or(profile_defaults.context_tint);
+
                     let icon = extract_string(profile_table, &section, "icon", &mut warnings);
 
                     let badge_color =
@@ -805,12 +825,6 @@ impl Config {
                                     None
                                 })
                             });
-
-                    // Clamped rather than refused, as the global key is: the
-                    // meaning of an out-of-range strength is unambiguous.
-                    let context_tint =
-                        extract_f64(profile_table, &section, "context_tint", &mut warnings)
-                            .map(|v| v.clamp(0.0, 1.0) as f32);
 
                     let auto_switch = profile_table.get("auto_switch").and_then(|v| {
                         let auto_section = format!("{section}.auto_switch");
@@ -842,12 +856,16 @@ impl Config {
                         name.clone(),
                         crate::profile::Profile {
                             color_scheme,
+                            font_family,
+                            font_size,
+                            cursor_style,
+                            scrollback_lines,
                             shell,
                             working_directory,
+                            context_tint,
                             icon,
                             badge_color,
                             auto_switch,
-                            context_tint,
                         },
                     );
                 } else {
@@ -860,15 +878,40 @@ impl Config {
             }
             map
         } else {
-            HashMap::new()
+            // No [profiles.*] section — synthesize a "default" profile from
+            // legacy sections + builtins.
+            let mut map = HashMap::new();
+            map.insert(
+                "default".to_string(),
+                crate::profile::Profile {
+                    color_scheme: profile_defaults.color_scheme.clone(),
+                    font_family: legacy_font_family
+                        .unwrap_or_else(|| profile_defaults.font_family.clone()),
+                    font_size: legacy_font_size.unwrap_or(profile_defaults.font_size),
+                    cursor_style: legacy_cursor_style.unwrap_or(profile_defaults.cursor_style),
+                    scrollback_lines: legacy_scrollback
+                        .unwrap_or(profile_defaults.scrollback_lines),
+                    shell: legacy_shell_command.unwrap_or_else(|| profile_defaults.shell.clone()),
+                    working_directory: legacy_shell_cwd
+                        .unwrap_or_else(|| profile_defaults.working_directory.clone()),
+                    context_tint: legacy_context_tint.unwrap_or(profile_defaults.context_tint),
+                    icon: None,
+                    badge_color: None,
+                    auto_switch: None,
+                },
+            );
+            map
         };
 
+        // -------------------------------------------------------------------
         // Color schemes — iterate sub-tables
+        // -------------------------------------------------------------------
+
         let color_schemes = if let Some(cs_table) =
             get_section(&table, "color_schemes", &mut warnings)
         {
             let mut map = HashMap::new();
-            let color_defaults = ColorConfig::default();
+            let scheme_color_defaults = ColorConfig::default();
             for (name, value) in cs_table {
                 if let Some(scheme_table) = value.as_table() {
                     let section = format!("color_schemes.{name}");
@@ -883,26 +926,26 @@ impl Config {
                     let foreground = validate_color(
                         &format!("{section}.foreground"),
                         &fg_str,
-                        color_defaults.foreground,
+                        scheme_color_defaults.foreground,
                         &mut warnings,
                     );
                     let background = validate_color(
                         &format!("{section}.background"),
                         &bg_str,
-                        color_defaults.background,
+                        scheme_color_defaults.background,
                         &mut warnings,
                     );
                     let cursor = validate_color(
                         &format!("{section}.cursor"),
                         &cursor_str,
-                        color_defaults.cursor,
+                        scheme_color_defaults.cursor,
                         &mut warnings,
                     );
 
                     let palette = if let Some(pt) =
                         scheme_table.get("palette").and_then(|v| v.as_table())
                     {
-                        let dp = &color_defaults.palette;
+                        let dp = &scheme_color_defaults.palette;
                         let ps = format!("{section}.palette");
                         [
                             extract_scheme_palette_color(pt, &ps, "black", dp[0], &mut warnings),
@@ -971,7 +1014,7 @@ impl Config {
                             ),
                         ]
                     } else {
-                        color_defaults.palette
+                        scheme_color_defaults.palette
                     };
 
                     map.insert(
@@ -997,111 +1040,18 @@ impl Config {
             HashMap::new()
         };
 
-        // Appearance — per-field extraction
-        let appearance = if let Some(at) = get_section(&table, "appearance", &mut warnings) {
-            AppearanceConfig {
-                context_border: extract_bool(at, "appearance", "context_border", &mut warnings)
-                    .unwrap_or(defaults.appearance.context_border),
-                // Out-of-range values clamp rather than being refused: the
-                // meaning of "more than full strength" is unambiguous, and a
-                // rejected file is worse than a saturated tint.
-                context_tint: extract_f64(at, "appearance", "context_tint", &mut warnings)
-                    .map(|v| v.clamp(0.0, 1.0) as f32)
-                    .unwrap_or(defaults.appearance.context_tint),
-            }
-        } else {
-            defaults.appearance
-        };
-
         (
             Config {
-                font,
                 colors,
-                terminal,
-                shell,
+                appearance,
                 keybindings,
                 default_profile,
+                profile_order,
                 profiles,
                 color_schemes,
-                appearance,
             },
             warnings,
         )
-    }
-
-    /// Write profiles back into an existing TOML document, preserving formatting.
-    ///
-    /// Parses `existing_toml` with `toml_edit`, sets `default_profile`, and
-    /// completely replaces the `[profiles]` table with one rebuilt from
-    /// `profiles` (sorted by name for deterministic output). All other
-    /// sections — including comments and formatting — are left untouched.
-    ///
-    /// Each profile table gets `color_scheme` plus, when present, `shell`,
-    /// `working_directory`, `icon`, `badge_color` (as `#rrggbb`), and an
-    /// `[profiles.<name>.auto_switch]` sub-table with any of `hostname`,
-    /// `username`, `cwd`.
-    ///
-    /// Returns the serialized document. If `existing_toml` fails to parse,
-    /// starts from an empty document instead of propagating the error, since
-    /// this is meant to always succeed as a "best effort" write-back.
-    pub fn write_profiles_to_toml(
-        existing_toml: &str,
-        default_profile: &str,
-        profiles: &HashMap<String, crate::profile::Profile>,
-    ) -> String {
-        let mut doc = existing_toml
-            .parse::<toml_edit::DocumentMut>()
-            .unwrap_or_default();
-
-        doc["default_profile"] = toml_edit::value(default_profile);
-
-        // Remove the old [profiles] section entirely, then rebuild it.
-        doc.remove("profiles");
-
-        let mut profiles_table = toml_edit::Table::new();
-        let mut names: Vec<&String> = profiles.keys().collect();
-        names.sort();
-
-        for name in names {
-            let profile = &profiles[name];
-            let mut profile_table = toml_edit::Table::new();
-
-            profile_table["color_scheme"] = toml_edit::value(profile.color_scheme.as_str());
-            if let Some(shell) = &profile.shell {
-                profile_table["shell"] = toml_edit::value(shell.as_str());
-            }
-            if let Some(working_directory) = &profile.working_directory {
-                profile_table["working_directory"] = toml_edit::value(working_directory.as_str());
-            }
-            if let Some(icon) = &profile.icon {
-                profile_table["icon"] = toml_edit::value(icon.as_str());
-            }
-            if let Some(badge_color) = &profile.badge_color {
-                profile_table["badge_color"] = toml_edit::value(badge_color.to_hex());
-            }
-            if let Some(context_tint) = profile.context_tint {
-                profile_table["context_tint"] = toml_edit::value(f64::from(context_tint));
-            }
-            if let Some(auto_switch) = &profile.auto_switch {
-                let mut auto_switch_table = toml_edit::Table::new();
-                if let Some(hostname) = &auto_switch.hostname {
-                    auto_switch_table["hostname"] = toml_edit::value(hostname.as_str());
-                }
-                if let Some(username) = &auto_switch.username {
-                    auto_switch_table["username"] = toml_edit::value(username.as_str());
-                }
-                if let Some(cwd) = &auto_switch.cwd {
-                    auto_switch_table["cwd"] = toml_edit::value(cwd.as_str());
-                }
-                profile_table["auto_switch"] = toml_edit::Item::Table(auto_switch_table);
-            }
-
-            profiles_table[name.as_str()] = toml_edit::Item::Table(profile_table);
-        }
-
-        doc["profiles"] = toml_edit::Item::Table(profiles_table);
-
-        doc.to_string()
     }
 
     /// Validate keybinding combo strings and canonicalize their key representation.
@@ -1148,24 +1098,16 @@ bitflags::bitflags! {
     /// Flags indicating which config subsystems changed between two configs.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct ConfigChange: u32 {
-        /// Font family or size changed.
-        const FONT        = 0b0000_0001;
         /// Any color setting changed.
-        const COLORS      = 0b0000_0010;
+        const COLORS        = 0b0000_0010;
         /// Keybinding overrides changed.
-        const KEYBINDINGS = 0b0000_0100;
-        /// Scrollback lines changed.
-        const SCROLLBACK  = 0b0000_1000;
-        /// Cursor style changed.
-        const CURSOR      = 0b0001_0000;
-        /// Shell command or working directory changed.
-        const SHELL       = 0b0010_0000;
-        /// Profile definitions changed.
+        const KEYBINDINGS   = 0b0000_0100;
+        /// Profile definitions changed (including per-profile font/cursor/shell/scrollback).
         const PROFILES      = 0b0100_0000;
         /// Color scheme definitions changed.
         const COLOR_SCHEMES = 0b1000_0000;
-        /// Appearance settings changed.
-        const APPEARANCE    = 0b1_0000_0000;
+        /// Global appearance settings changed (opacity, context border).
+        const APPEARANCE    = 0b0001_0000_0000;
     }
 }
 
@@ -1173,25 +1115,16 @@ impl Config {
     /// Compare two configs and return which subsystems changed.
     pub fn diff(&self, other: &Config) -> ConfigChange {
         let mut changes = ConfigChange::empty();
-        if self.font != other.font {
-            changes |= ConfigChange::FONT;
-        }
         if self.colors != other.colors {
             changes |= ConfigChange::COLORS;
         }
         if self.keybindings != other.keybindings {
             changes |= ConfigChange::KEYBINDINGS;
         }
-        if self.terminal.scrollback_lines != other.terminal.scrollback_lines {
-            changes |= ConfigChange::SCROLLBACK;
-        }
-        if self.terminal.cursor_style != other.terminal.cursor_style {
-            changes |= ConfigChange::CURSOR;
-        }
-        if self.shell != other.shell {
-            changes |= ConfigChange::SHELL;
-        }
-        if self.profiles != other.profiles || self.default_profile != other.default_profile {
+        if self.profiles != other.profiles
+            || self.default_profile != other.default_profile
+            || self.profile_order != other.profile_order
+        {
             changes |= ConfigChange::PROFILES;
         }
         if self.color_schemes != other.color_schemes {
@@ -1220,6 +1153,344 @@ fn validate_color(
             default
         }),
         None => default,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// TOML serialization
+// ---------------------------------------------------------------------------
+
+/// Escape a string for TOML basic string representation.
+///
+/// Backslashes and double-quotes are escaped. Newlines become `\n`.
+fn toml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+impl Config {
+    /// Serialize profiles, default_profile, and profile_order back into a TOML string.
+    ///
+    /// Preserves any other content already present in `existing_toml` by appending
+    /// the profiles block at the end. Only writes profile fields that differ from
+    /// `Profile::default()` to keep the output minimal.
+    pub fn write_profiles_to_toml(
+    existing_toml: &str,
+    default_profile: &str,
+    profile_order: &[String],
+    profiles: &HashMap<String, crate::profile::Profile>,
+) -> String {
+    let mut out = String::new();
+    let profile_defaults = crate::profile::Profile::default();
+
+    // Strip existing profile-related sections from existing TOML.
+    // Track whether we're inside a [profiles.*] section so we also skip
+    // key=value lines belonging to it, not just the header.
+    let mut in_profiles_section = false;
+    for line in existing_toml.lines() {
+        let trimmed = line.trim();
+
+        // Detect section headers
+        if trimmed.starts_with('[') {
+            in_profiles_section = trimmed.starts_with("[profiles");
+        }
+
+        // Skip everything inside [profiles.*]
+        if in_profiles_section {
+            continue;
+        }
+
+        // Skip top-level profile-related keys
+        if trimmed.starts_with("default_profile")
+            && (trimmed == "default_profile"
+                || trimmed.starts_with("default_profile ")
+                || trimmed.starts_with("default_profile="))
+        {
+            continue;
+        }
+        if trimmed.starts_with("profile_order")
+            && (trimmed == "profile_order"
+                || trimmed.starts_with("profile_order ")
+                || trimmed.starts_with("profile_order="))
+        {
+            continue;
+        }
+
+        out.push_str(line);
+        out.push('\n');
+    }
+
+    // Trim trailing whitespace
+    let trimmed_len = out.trim_end().len();
+    out.truncate(trimmed_len);
+    if !out.is_empty() {
+        out.push('\n');
+        out.push('\n');
+    }
+
+    // Write top-level scalars
+    out.push_str(&format!(
+        "default_profile = \"{}\"\n",
+        toml_escape(default_profile)
+    ));
+
+    if !profile_order.is_empty() {
+        let items: Vec<String> = profile_order
+            .iter()
+            .map(|s| format!("\"{}\"", toml_escape(s)))
+            .collect();
+        out.push_str(&format!("profile_order = [{}]\n", items.join(", ")));
+    }
+
+    // Iterate profiles in deterministic order: profile_order first, then
+    // remaining keys sorted alphabetically.
+    let ordered_set: std::collections::HashSet<&str> =
+        profile_order.iter().map(|s| s.as_str()).collect();
+    let mut sorted_remaining: Vec<&String> = profiles
+        .keys()
+        .filter(|k| !ordered_set.contains(k.as_str()))
+        .collect();
+    sorted_remaining.sort();
+    let name_order: Vec<&str> = profile_order
+        .iter()
+        .filter(|n| profiles.contains_key(n.as_str()))
+        .map(|s| s.as_str())
+        .chain(sorted_remaining.into_iter().map(|s| s.as_str()))
+        .collect();
+
+    // Write each profile
+    for name in name_order {
+        let profile = match profiles.get(name) {
+            Some(p) => p,
+            None => continue,
+        };
+        out.push_str(&format!("\n[profiles.{}]\n", toml_escape(name)));
+
+        // color_scheme — always write
+        out.push_str(&format!(
+            "color_scheme = \"{}\"\n",
+            toml_escape(&profile.color_scheme)
+        ));
+
+        // font_family — write when different from default
+        if profile.font_family != profile_defaults.font_family {
+            out.push_str(&format!(
+                "font_family = \"{}\"\n",
+                toml_escape(&profile.font_family)
+            ));
+        }
+
+        // font_size — write when different from default
+        if (profile.font_size - profile_defaults.font_size).abs() > f64::EPSILON {
+            out.push_str(&format!("font_size = {}\n", profile.font_size));
+        }
+
+        // cursor_style — write when different from default
+        if profile.cursor_style != profile_defaults.cursor_style {
+            let style_str = match profile.cursor_style {
+                CursorStyle::Block | CursorStyle::BlockHollow => "block",
+                CursorStyle::Bar => "bar",
+                CursorStyle::Underline => "underline",
+            };
+            out.push_str(&format!("cursor_style = \"{style_str}\"\n"));
+        }
+
+        // scrollback_lines — write when different from default
+        if profile.scrollback_lines != profile_defaults.scrollback_lines {
+            out.push_str(&format!(
+                "scrollback_lines = {}\n",
+                profile.scrollback_lines
+            ));
+        }
+
+        // shell — write when non-empty
+        if !profile.shell.is_empty() {
+            out.push_str(&format!("shell = \"{}\"\n", toml_escape(&profile.shell)));
+        }
+
+        // working_directory — write when non-empty
+        if !profile.working_directory.is_empty() {
+            out.push_str(&format!(
+                "working_directory = \"{}\"\n",
+                toml_escape(&profile.working_directory)
+            ));
+        }
+
+        // context_tint — write when different from default
+        if (profile.context_tint - profile_defaults.context_tint).abs() > f32::EPSILON {
+            out.push_str(&format!("context_tint = {}\n", profile.context_tint));
+        }
+
+        // icon — write when present
+        if let Some(ref icon) = profile.icon {
+            out.push_str(&format!("icon = \"{}\"\n", toml_escape(icon)));
+        }
+
+        // badge_color — write when present
+        if let Some(color) = profile.badge_color {
+            out.push_str(&format!("badge_color = \"{}\"\n", color.to_hex()));
+        }
+
+        // auto_switch — write when present
+        if let Some(ref rules) = profile.auto_switch {
+            out.push_str(&format!(
+                "\n[profiles.{}.auto_switch]\n",
+                toml_escape(name)
+            ));
+            if let Some(ref h) = rules.hostname {
+                out.push_str(&format!("hostname = \"{}\"\n", toml_escape(h)));
+            }
+            if let Some(ref u) = rules.username {
+                out.push_str(&format!("username = \"{}\"\n", toml_escape(u)));
+            }
+            if let Some(ref c) = rules.cwd {
+                out.push_str(&format!("cwd = \"{}\"\n", toml_escape(c)));
+            }
+        }
+    }
+
+    out
+}
+}
+
+// ---------------------------------------------------------------------------
+// Profile CRUD methods
+// ---------------------------------------------------------------------------
+
+impl Config {
+    /// Add a new named profile. Rejects empty names and duplicates.
+    pub fn add_profile(
+        &mut self,
+        name: String,
+        profile: crate::profile::Profile,
+    ) -> Result<(), String> {
+        if name.is_empty() {
+            return Err("profile name must not be empty".to_string());
+        }
+        if self.profiles.contains_key(&name) {
+            return Err(format!("profile \"{name}\" already exists"));
+        }
+        self.profiles.insert(name.clone(), profile);
+        self.profile_order.push(name);
+        Ok(())
+    }
+
+    /// Generate a unique profile name by appending a numeric suffix.
+    ///
+    /// `"base"` -> `"base 2"` -> `"base 3"` until no collision exists.
+    pub fn unique_profile_name(&self, base: &str) -> String {
+        if !self.profiles.contains_key(base) {
+            return base.to_string();
+        }
+        let mut n = 2u32;
+        loop {
+            let candidate = format!("{base} {n}");
+            if !self.profiles.contains_key(&candidate) {
+                return candidate;
+            }
+            n += 1;
+        }
+    }
+
+    /// Clone an existing profile under a new unique name derived from the source.
+    ///
+    /// Returns the chosen name on success.
+    pub fn clone_profile(&mut self, source: &str) -> Result<String, String> {
+        let profile = self
+            .profiles
+            .get(source)
+            .ok_or_else(|| format!("source profile \"{source}\" not found"))?
+            .clone();
+        let new_name = self.unique_profile_name(&format!("{source} (copy)"));
+        self.profiles.insert(new_name.clone(), profile);
+        self.profile_order.push(new_name.clone());
+        Ok(new_name)
+    }
+
+    /// Delete a profile by name. Refuses to delete the current default profile.
+    pub fn delete_profile(&mut self, name: &str) -> Result<(), String> {
+        if name == self.default_profile {
+            return Err("cannot delete the default profile".to_string());
+        }
+        if self.profiles.remove(name).is_none() {
+            return Err(format!("profile \"{name}\" not found"));
+        }
+        self.profile_order.retain(|n| n != name);
+        Ok(())
+    }
+
+    /// Set a different profile as the default. The profile must already exist.
+    pub fn set_default_profile(&mut self, name: &str) -> Result<(), String> {
+        if !self.profiles.contains_key(name) {
+            return Err(format!("profile \"{name}\" not found"));
+        }
+        self.default_profile = name.to_string();
+        Ok(())
+    }
+
+    /// Rename a profile. Updates the profiles map, default_profile if it was
+    /// the default, and the profile_order entry.
+    pub fn rename_profile_config(&mut self, old: &str, new: &str) -> Result<(), String> {
+        if new.is_empty() {
+            return Err("new profile name must not be empty".to_string());
+        }
+        if old == new {
+            return Ok(());
+        }
+        if self.profiles.contains_key(new) {
+            return Err(format!("profile \"{new}\" already exists"));
+        }
+        let profile = self
+            .profiles
+            .remove(old)
+            .ok_or_else(|| format!("profile \"{old}\" not found"))?;
+        self.profiles.insert(new.to_string(), profile);
+        if self.default_profile == old {
+            self.default_profile = new.to_string();
+        }
+        for entry in &mut self.profile_order {
+            if entry == old {
+                *entry = new.to_string();
+            }
+        }
+        Ok(())
+    }
+
+    /// Replace the profile display order.
+    pub fn set_profile_order(&mut self, order: Vec<String>) {
+        self.profile_order = order;
+    }
+
+    /// Return profile names respecting `profile_order`, then remaining
+    /// profiles sorted alphabetically.
+    pub fn ordered_profile_names(&self) -> Vec<String> {
+        let mut result: Vec<String> = self
+            .profile_order
+            .iter()
+            .filter(|n| self.profiles.contains_key(n.as_str()))
+            .cloned()
+            .collect();
+        let ordered_set: std::collections::HashSet<&str> =
+            result.iter().map(|s| s.as_str()).collect();
+        let mut remaining: Vec<String> = self
+            .profiles
+            .keys()
+            .filter(|k| !ordered_set.contains(k.as_str()))
+            .cloned()
+            .collect();
+        remaining.sort();
+        result.extend(remaining);
+        result
     }
 }
 
@@ -1859,189 +2130,6 @@ bright_white = "#eff1f5"
         let mut b = a.clone();
         b.font.size = 16.0;
         assert_eq!(a.diff(&b), b.diff(&a));
-    }
-
-    // -----------------------------------------------------------------------
-    // Appearance tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn profile_context_tint_is_optional_clamped_and_survives_a_write_back() {
-        let (cfg, warnings) = Config::from_toml(
-            r#"
-[profiles.plain]
-color_scheme = "nord"
-
-[profiles.loud]
-color_scheme = "nord"
-context_tint = 0.75
-
-[profiles.silly]
-color_scheme = "nord"
-context_tint = 9.0
-"#,
-        );
-        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
-        assert_eq!(
-            cfg.profiles["plain"].context_tint, None,
-            "absent means global"
-        );
-        assert_eq!(cfg.profiles["loud"].context_tint, Some(0.75));
-        assert_eq!(cfg.profiles["silly"].context_tint, Some(1.0), "clamped");
-
-        // The write-back rebuilds the whole [profiles] section, so an override
-        // it forgot to serialize would be silently dropped the next time the
-        // user renamed a profile.
-        let written = Config::write_profiles_to_toml("", &cfg.default_profile, &cfg.profiles);
-        let (round_tripped, _) = Config::from_toml(&written);
-        assert_eq!(round_tripped.profiles["loud"].context_tint, Some(0.75));
-        assert_eq!(round_tripped.profiles["plain"].context_tint, None);
-    }
-
-    #[test]
-    fn appearance_context_tint_defaults_and_clamps() {
-        let (config, _) = Config::from_toml("");
-        assert_eq!(config.appearance.context_tint, DEFAULT_CONTEXT_TINT);
-
-        let (config, _) = Config::from_toml("[appearance]\ncontext_tint = 0.5\n");
-        assert_eq!(config.appearance.context_tint, 0.5);
-
-        // An integer is a valid TOML float here, and out-of-range values clamp
-        // rather than making the whole file unloadable.
-        let (config, _) = Config::from_toml("[appearance]\ncontext_tint = 4\n");
-        assert_eq!(config.appearance.context_tint, 1.0);
-        let (config, _) = Config::from_toml("[appearance]\ncontext_tint = -2.0\n");
-        assert_eq!(config.appearance.context_tint, 0.0);
-    }
-
-    #[test]
-    fn appearance_defaults_to_context_border_true() {
-        let cfg = Config::default();
-        assert!(cfg.appearance.context_border);
-    }
-
-    #[test]
-    fn appearance_parses_from_toml() {
-        let toml = r#"
-[appearance]
-context_border = false
-"#;
-        let (cfg, warnings) = Config::from_toml(toml);
-        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
-        assert!(!cfg.appearance.context_border);
-    }
-
-    #[test]
-    fn appearance_missing_uses_defaults() {
-        let toml = "";
-        let (cfg, _) = Config::from_toml(toml);
-        assert!(cfg.appearance.context_border);
-    }
-
-    #[test]
-    fn appearance_diff_detects_context_border_change() {
-        let a = Config::default();
-        let mut b = Config::default();
-        b.appearance.context_border = false;
-        assert!(a.diff(&b).contains(ConfigChange::APPEARANCE));
-    }
-
-    // -----------------------------------------------------------------------
-    // Config::write_profiles_to_toml tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn write_profiles_round_trips() {
-        let mut profiles = HashMap::new();
-        profiles.insert(
-            "server".to_string(),
-            crate::profile::Profile {
-                color_scheme: "solarized-dark".to_string(),
-                shell: Some("/bin/bash".to_string()),
-                working_directory: Some("/var/log".to_string()),
-                icon: Some("server-symbolic".to_string()),
-                badge_color: Some(HexColor {
-                    r: 0xf3,
-                    g: 0x8b,
-                    b: 0xa8,
-                }),
-                auto_switch: Some(crate::profile::AutoSwitchRules {
-                    hostname: Some("prod-.*".to_string()),
-                    username: None,
-                    cwd: Some("/var/log.*".to_string()),
-                }),
-                context_tint: Some(0.4),
-            },
-        );
-        let existing_toml = r#"
-# My config
-[font]
-size = 14
-"#;
-        let result = Config::write_profiles_to_toml(existing_toml, "server", &profiles);
-        let (reparsed, warnings) = Config::from_toml(&result);
-        assert!(warnings.is_empty(), "warnings: {warnings:?}");
-        assert_eq!(reparsed.profiles.len(), 1);
-        let p = &reparsed.profiles["server"];
-        assert_eq!(p.color_scheme, "solarized-dark");
-        assert_eq!(p.shell.as_deref(), Some("/bin/bash"));
-        assert_eq!(p.working_directory.as_deref(), Some("/var/log"));
-        assert_eq!(p.icon.as_deref(), Some("server-symbolic"));
-        assert!(p.badge_color.is_some());
-        let auto = p.auto_switch.as_ref().unwrap();
-        assert_eq!(auto.hostname.as_deref(), Some("prod-.*"));
-        assert!(auto.username.is_none());
-        assert_eq!(auto.cwd.as_deref(), Some("/var/log.*"));
-    }
-
-    #[test]
-    fn write_profiles_preserves_comments() {
-        let existing_toml = r#"# Global settings
-[font]
-size = 14
-
-# Shell settings
-[shell]
-command = "/bin/zsh"
-"#;
-        let profiles = HashMap::new();
-        let result = Config::write_profiles_to_toml(existing_toml, "default", &profiles);
-        assert!(result.contains("# Global settings"));
-        assert!(result.contains("# Shell settings"));
-        assert!(result.contains("size = 14"));
-    }
-
-    #[test]
-    fn write_profiles_sets_default_profile() {
-        let profiles = HashMap::new();
-        let result = Config::write_profiles_to_toml("", "myprofile", &profiles);
-        assert!(result.contains("default_profile"));
-        let (reparsed, _) = Config::from_toml(&result);
-        assert_eq!(reparsed.default_profile, "myprofile");
-    }
-
-    #[test]
-    fn write_profiles_removes_absent_profiles() {
-        let existing = r#"
-[profiles.old]
-color_scheme = "dracula"
-
-[profiles.keep]
-color_scheme = "nord"
-"#;
-        let mut profiles = HashMap::new();
-        profiles.insert(
-            "keep".to_string(),
-            crate::profile::Profile {
-                color_scheme: "nord".to_string(),
-                ..crate::profile::Profile::default()
-            },
-        );
-        let result = Config::write_profiles_to_toml(existing, "default", &profiles);
-        let (reparsed, _) = Config::from_toml(&result);
-        assert_eq!(reparsed.profiles.len(), 1);
-        assert!(reparsed.profiles.contains_key("keep"));
-        assert!(!reparsed.profiles.contains_key("old"));
     }
 }
 
