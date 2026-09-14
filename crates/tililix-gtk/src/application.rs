@@ -143,7 +143,35 @@ pub(crate) struct GradientStop {
 ///
 /// Per-tab label colours are *not* here: they have to outrank the gradient
 /// provider's zone rule, so they live with it. See [`build_gradient_css`].
-fn build_chrome_css(focus_r: f64, focus_g: f64, focus_b: f64, opacity: f64) -> String {
+/// Whether the default profile's color scheme has a dark background.
+pub(crate) fn is_default_profile_dark(config: &tililix_core::Config) -> bool {
+    let scheme_name = config
+        .profiles
+        .get(&config.default_profile)
+        .map(|p| p.color_scheme.as_str())
+        .unwrap_or("aci");
+    let (scheme, _) = tililix_core::resolve_color_scheme(scheme_name, &config.color_schemes);
+    let (r, g, b) = scheme.background.to_f64();
+    crate::renderer::is_dark_background(r, g, b)
+}
+
+/// Derives ForceDark/ForceLight from the default profile's color scheme.
+fn default_profile_color_scheme(config: &tililix_core::Config) -> libadwaita::ColorScheme {
+    if is_default_profile_dark(config) {
+        libadwaita::ColorScheme::ForceDark
+    } else {
+        libadwaita::ColorScheme::ForceLight
+    }
+}
+
+fn build_chrome_css(
+    focus_r: f64,
+    focus_g: f64,
+    focus_b: f64,
+    opacity: f64,
+    config: &tililix_core::Config,
+    popover_scheme_name: &str,
+) -> String {
     let dark = crate::renderer::is_dark_background(focus_r, focus_g, focus_b);
     let fg = if dark { "white" } else { "black" };
 
@@ -161,9 +189,81 @@ fn build_chrome_css(focus_r: f64, focus_g: f64, focus_b: f64, opacity: f64) -> S
             "black"
         };
         scheme_rules.push_str(&format!(
-            ".scheme-{slug} {{ background: rgba({r},{g},{b},{opacity}); color: {sfg}; }} "
+            "window.{win} .scheme-{slug} {{ background: rgba({r},{g},{b},{opacity}); color: {sfg}; }} ",
+            win = crate::window::TILILIX_WINDOW_CLASS,
         ));
     }
+
+    // Derive popover colors from the focused pane's color scheme.
+    let popover_css = {
+        let (scheme, _) =
+            tililix_core::resolve_color_scheme(popover_scheme_name, &config.color_schemes);
+        let (br, bg, bb) = scheme.background.to_f64();
+        let (fr, fg_c, fb) = scheme.foreground.to_f64();
+        let scheme_dark = crate::renderer::is_dark_background(br, bg, bb);
+        let shift = |c: f64, lighten: bool, amt: f64| -> f64 {
+            if lighten {
+                (c + amt).min(1.0)
+            } else {
+                (c - amt).max(0.0)
+            }
+        };
+        let rgb = |r: f64, g: f64, b: f64| -> String {
+            format!(
+                "rgb({},{},{})",
+                (r * 255.0) as u8,
+                (g * 255.0) as u8,
+                (b * 255.0) as u8
+            )
+        };
+        let pop_bg = rgb(
+            shift(br, scheme_dark, 0.06),
+            shift(bg, scheme_dark, 0.06),
+            shift(bb, scheme_dark, 0.06),
+        );
+        let pop_fg = rgb(fr, fg_c, fb);
+        let base_bg = rgb(br, bg, bb);
+        let view_bg = rgb(
+            shift(br, !scheme_dark, 0.02),
+            shift(bg, !scheme_dark, 0.02),
+            shift(bb, !scheme_dark, 0.02),
+        );
+        let card_bg = if scheme_dark {
+            "rgba(255,255,255,0.08)".to_string()
+        } else {
+            "rgba(255,255,255,0.8)".to_string()
+        };
+        let shade = if scheme_dark {
+            "rgba(0,0,0,0.36)"
+        } else {
+            "rgba(0,0,0,0.07)"
+        };
+        let w = crate::window::TILILIX_WINDOW_CLASS;
+        format!(
+            "window.{w} popover {{ \
+                 --window-bg-color: {base_bg}; \
+                 --window-fg-color: {pop_fg}; \
+                 --view-bg-color: {view_bg}; \
+                 --view-fg-color: {pop_fg}; \
+                 --dialog-bg-color: {pop_bg}; \
+                 --dialog-fg-color: {pop_fg}; \
+                 --card-bg-color: {card_bg}; \
+                 --card-fg-color: {pop_fg}; \
+                 --card-shade-color: {shade}; \
+                 --shade-color: {shade}; \
+                 --popover-bg-color: {pop_bg}; \
+                 --popover-fg-color: {pop_fg}; \
+                 color: {pop_fg}; \
+             }} \
+             window.{w} popover > contents, \
+             window.{w} popover > arrow {{ \
+                 background-color: {pop_bg}; \
+                 color: {pop_fg}; \
+             }} \
+             window.{w} popover > contents label, \
+             window.{w} popover > contents button {{ color: {pop_fg}; }}",
+        )
+    };
 
     let win = crate::window::TILILIX_WINDOW_CLASS;
 
@@ -177,38 +277,32 @@ fn build_chrome_css(focus_r: f64, focus_g: f64, focus_b: f64, opacity: f64) -> S
              --headerbar-darker-shade-color: transparent; \
              --window-fg-color: {fg}; \
          }} \
-         popover > contents, \
-         popover > arrow {{ \
-             background-color: @popover_bg_color; \
-             color: @popover_fg_color; \
-         }} \
-         popover > contents label, \
-         popover > contents button {{ color: @popover_fg_color; }} \
-         tabbar tabbox > separator {{ opacity: 0; }} \
-         tabbar tab image {{ -gtk-icon-size: 12px; }} \
-         tabbar tab {{ \
+         {popover_css} \
+         window.{win} tabbar tabbox > separator {{ opacity: 0; }} \
+         window.{win} tabbar tab image {{ -gtk-icon-size: 12px; }} \
+         window.{win} tabbar tab {{ \
              background-color: color-mix(in srgb, currentColor 4%, transparent); \
          }} \
-         tabbar tabbox.single-tab tab {{ background-color: transparent; }} \
-         tabbar tab:selected {{ \
+         window.{win} tabbar tabbox.single-tab tab {{ background-color: transparent; }} \
+         window.{win} tabbar tab:selected {{ \
              background-color: color-mix(in srgb, currentColor 18%, transparent); \
              box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 35%, transparent); \
          }} \
-         tabbar tab:selected:hover {{ \
+         window.{win} tabbar tab:selected:hover {{ \
              background-color: color-mix(in srgb, currentColor 22%, transparent); \
          }} \
-         tabbar tabbox.single-tab tab:selected {{ box-shadow: none; }} \
-         headerbar, headerbar:backdrop {{ background: none; color: {fg}; }} \
-         headerbar button {{ color: {fg}; }} \
-         headerbar .title {{ color: {fg}; }} \
-         tabbar > .box {{ background: none; box-shadow: none; }} \
-         toolbarview > .top-bar:backdrop > windowhandle {{ \
+         window.{win} tabbar tabbox.single-tab tab:selected {{ box-shadow: none; }} \
+         window.{win} headerbar, window.{win} headerbar:backdrop {{ background: none; color: {fg}; }} \
+         window.{win} headerbar button {{ color: {fg}; }} \
+         window.{win} headerbar .title {{ color: {fg}; }} \
+         window.{win} tabbar > .box {{ background: none; box-shadow: none; }} \
+         window.{win} toolbarview > .top-bar:backdrop > windowhandle {{ \
              filter: opacity(0.85); \
              transition: filter 200ms ease-out; \
          }} \
-         tabbar .box:backdrop > scrolledwindow, \
-         tabbar .box:backdrop > .start-action, \
-         tabbar .box:backdrop > .end-action {{ \
+         window.{win} tabbar .box:backdrop > scrolledwindow, \
+         window.{win} tabbar .box:backdrop > .start-action, \
+         window.{win} tabbar .box:backdrop > .end-action {{ \
              filter: opacity(0.85); \
              transition: filter 200ms ease-out; \
          }} \
@@ -282,6 +376,7 @@ pub(crate) fn build_gradient_css(
     opacity: f64,
     css_class: &str,
     zone_fg: [bool; 3],
+    popover_fg: &str,
 ) -> String {
     let bg_rule = if stops.len() <= 1 {
         let (r, g, b) = if let Some(s) = stops.first() {
@@ -373,10 +468,17 @@ pub(crate) fn build_gradient_css(
          .{css_class} popover, \
          .{css_class} .toolbar-center popover, \
          .{css_class} .toolbar-center tab.{on_dark} popover, \
-         .{css_class} .toolbar-center tab.{on_light} popover {{ color: @popover_fg_color; }} \
+         .{css_class} .toolbar-center tab.{on_light} popover {{ color: {popover_fg}; }} \
          .{css_class} .toolbar-center popover *, \
          .{css_class} .toolbar-center tab.{on_dark} popover *, \
-         .{css_class} .toolbar-center tab.{on_light} popover * {{ color: inherit; }}",
+         .{css_class} .toolbar-center tab.{on_light} popover * {{ color: inherit; }} \
+         .{css_class} dialog toolbarview > .top-bar {{ background: initial; }} \
+         .{css_class} dialog .toolbar-start, \
+         .{css_class} dialog .toolbar-start button, \
+         .{css_class} dialog .toolbar-center, \
+         .{css_class} dialog .toolbar-center *, \
+         .{css_class} dialog .toolbar-end, \
+         .{css_class} dialog .toolbar-end button {{ color: initial; }}",
         fg(left_dark),
         fg(center_dark),
         fg(right_dark),
@@ -461,17 +563,14 @@ mod imp {
             let (initial_config, _) = crate::config_watcher::load_config_file(&config_path)
                 .unwrap_or_else(|| (tililix_core::Config::default(), Vec::new()));
 
-            // Set color scheme based on the terminal background's luminance.
+            // Drive dark/light mode from the default profile's color scheme
+            // so the preferences dialog matches the terminal.
             let (bg_r, bg_g, bg_b) = initial_config.colors.background.to_f64();
-            let dark = crate::renderer::is_dark_background(bg_r, bg_g, bg_b);
             let style_manager = libadwaita::StyleManager::for_display(&display);
-            style_manager.set_color_scheme(if dark {
-                libadwaita::ColorScheme::ForceDark
-            } else {
-                libadwaita::ColorScheme::ForceLight
-            });
+            style_manager.set_color_scheme(super::default_profile_color_scheme(&initial_config));
             log::info!(
-                "color scheme: dark={dark} (luminance={:.4})",
+                "color scheme: {:?} (terminal luminance={:.4})",
+                style_manager.color_scheme(),
                 crate::renderer::relative_luminance(bg_r, bg_g, bg_b)
             );
 
@@ -483,7 +582,19 @@ mod imp {
             // inherits it by having no background of their own.
             let css = gtk4::CssProvider::new();
             let alpha = initial_config.appearance.background_opacity;
-            css.load_from_string(&build_chrome_css(bg_r, bg_g, bg_b, alpha));
+            let default_scheme = initial_config
+                .profiles
+                .get(&initial_config.default_profile)
+                .map(|p| p.color_scheme.as_str())
+                .unwrap_or("aci");
+            css.load_from_string(&build_chrome_css(
+                bg_r,
+                bg_g,
+                bg_b,
+                alpha,
+                &initial_config,
+                default_scheme,
+            ));
             gtk4::style_context_add_provider_for_display(
                 &display,
                 &css,
@@ -495,7 +606,8 @@ mod imp {
 
             // Pane chrome CSS — no backgrounds, inherit from window.
             let pane_css = gtk4::CssProvider::new();
-            let separator_color = if dark {
+            let dark_bg = crate::renderer::is_dark_background(bg_r, bg_g, bg_b);
+            let separator_color = if dark_bg {
                 format!(
                     "rgb({},{},{})",
                     ((bg_r * 255.0) as u8).saturating_add(40),
@@ -510,8 +622,9 @@ mod imp {
                     ((bg_b * 255.0) as u8).saturating_sub(40),
                 )
             };
+            let win = crate::window::TILILIX_WINDOW_CLASS;
             pane_css.load_from_string(&format!(
-                "paned > separator {{ \
+                "window.{win} paned > separator {{ \
                      background-color: {separator_color}; \
                      min-width: 2px; \
                      min-height: 2px; \
@@ -582,7 +695,19 @@ mod imp {
             app.add_action(&action_new_window);
 
             let action_prefs = gio::SimpleAction::new("preferences", None);
-            action_prefs.set_enabled(false);
+            let app_weak = app.downgrade();
+            action_prefs.connect_activate(move |_, _| {
+                let Some(app) = app_weak.upgrade() else {
+                    return;
+                };
+                let Some(win) = app.active_window() else {
+                    return;
+                };
+                let Some(win) = win.downcast_ref::<crate::window::Window>() else {
+                    return;
+                };
+                crate::preferences::show_preferences(win);
+            });
             app.add_action(&action_prefs);
 
             let action_shortcuts = gio::SimpleAction::new("shortcuts", None);
@@ -833,34 +958,6 @@ impl Application {
         self.apply_config_changes(&new_config, changes);
     }
 
-    /// Updates the in-memory profiles, applies the change to all live
-    /// terminals, and schedules a debounced write-back to disk.
-    ///
-    /// Called by the profile editor UI when the user adds, edits, removes,
-    /// or reorders a profile, or changes the default profile. The disk
-    /// write itself is debounced via `schedule_config_write()` so rapid
-    /// consecutive edits (e.g. dragging a color picker) don't each trigger
-    /// a separate file write.
-    pub(crate) fn update_profiles(
-        &self,
-        default_profile: String,
-        profiles: std::collections::HashMap<String, tililix_core::Profile>,
-    ) {
-        let config = {
-            let mut config = self.imp().config.borrow_mut();
-            config.default_profile = default_profile;
-            config.profiles = profiles;
-            config.clone()
-        };
-
-        self.apply_config_changes(
-            &config,
-            tililix_core::ConfigChange::PROFILES | tililix_core::ConfigChange::COLOR_SCHEMES,
-        );
-
-        self.schedule_config_write();
-    }
-
     /// Schedules a debounced write of the current profiles to the config file.
     ///
     /// Cancels any pending write timer and starts a fresh 500ms one-shot
@@ -943,7 +1040,21 @@ impl Application {
     /// Each flag in `changes` gates one subsystem update, so unchanged
     /// sections incur zero work. Order matters only insofar as keybinds
     /// should reload before any action that might trigger a bound key.
-    fn apply_config_changes(
+    /// Replaces the current config, diffs, applies changes, and persists.
+    pub(crate) fn apply_and_persist_config(&self, new_config: tililix_core::Config) {
+        let changes = {
+            let old = self.imp().config.borrow();
+            old.diff(&new_config)
+        };
+        if changes.is_empty() {
+            return;
+        }
+        *self.imp().config.borrow_mut() = new_config.clone();
+        self.apply_config_changes(&new_config, changes);
+        self.schedule_config_write();
+    }
+
+    pub(crate) fn apply_config_changes(
         &self,
         config: &tililix_core::Config,
         changes: tililix_core::ConfigChange,
@@ -968,14 +1079,27 @@ impl Application {
 
         if changes.contains(tililix_core::ConfigChange::PROFILES)
             || changes.contains(tililix_core::ConfigChange::COLOR_SCHEMES)
+        {
+            if let Some(display) = gdk4::Display::default() {
+                let style_manager = libadwaita::StyleManager::for_display(&display);
+                style_manager.set_color_scheme(default_profile_color_scheme(config));
+            }
+        }
+
+        if changes.contains(tililix_core::ConfigChange::PROFILES)
+            || changes.contains(tililix_core::ConfigChange::COLOR_SCHEMES)
             || changes.contains(tililix_core::ConfigChange::COLORS)
         {
-            self.apply_profile_changes(config);
-
-            // Recompute the header gradient for every session — color scheme
-            // definitions may have changed, shifting the resolved RGB values
-            // that feed into the gradient stops.
+            // Force-apply all profile settings (scheme + font + cursor) to
+            // every pane, including overlay wrapper CSS class updates.
+            let ws = self.workspace();
+            let ws = ws.borrow();
             for session in &self.session_widgets_snapshot() {
+                if let Some(sid) = session.session_id() {
+                    if let Some(model_session) = ws.session(sid) {
+                        session.force_apply_profiles(&model_session.layout);
+                    }
+                }
                 session.recompute_header_gradient();
                 session.update_context_visuals();
             }
@@ -991,22 +1115,24 @@ impl Application {
         // Update the application CSS provider with new background color/opacity.
         if let Some(ref css) = *self.imp().css_provider.borrow() {
             let (bg_r, bg_g, bg_b) = config.colors.background.to_f64();
-            let dark = crate::renderer::is_dark_background(bg_r, bg_g, bg_b);
 
             if let Some(display) = gdk4::Display::default() {
                 let style_manager = libadwaita::StyleManager::for_display(&display);
-                style_manager.set_color_scheme(if dark {
-                    libadwaita::ColorScheme::ForceDark
-                } else {
-                    libadwaita::ColorScheme::ForceLight
-                });
+                style_manager.set_color_scheme(default_profile_color_scheme(config));
             }
 
+            let default_scheme = config
+                .profiles
+                .get(&config.default_profile)
+                .map(|p| p.color_scheme.as_str())
+                .unwrap_or("aci");
             css.load_from_string(&build_chrome_css(
                 bg_r,
                 bg_g,
                 bg_b,
                 config.appearance.background_opacity,
+                config,
+                default_scheme,
             ));
         }
 
@@ -1028,44 +1154,7 @@ impl Application {
     /// Terminals without a profile assignment and no profiles defined in
     /// config are skipped — their colors come from the global `[colors]`
     /// section, handled by `apply_color_changes`.
-    fn apply_profile_changes(&self, config: &tililix_core::Config) {
-        let ws = self.workspace();
-        let ws = ws.borrow();
-
-        self.for_each_terminal_with_id(|pane_id, tw| {
-            let profile_name = ws
-                .sessions()
-                .flat_map(|s| s.layout.find_leaf(pane_id))
-                .next()
-                .and_then(|leaf| leaf.profile.as_deref());
-
-            if profile_name.is_none() && config.profiles.is_empty() {
-                return;
-            }
-
-            let (profile, warnings) = tililix_core::resolve_profile(
-                profile_name,
-                &config.default_profile,
-                &config.profiles,
-            );
-            for w in &warnings {
-                log::warn!("profile hot-reload: {w:?}");
-            }
-            let (scheme, scheme_warnings) =
-                tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
-            for w in &scheme_warnings {
-                log::warn!("color scheme hot-reload: {w:?}");
-            }
-            tw.apply_profile_scheme(scheme);
-            tw.apply_font_config(&profile.font_family, profile.font_size);
-            tw.apply_cursor_config(profile.cursor_style);
-        });
-    }
-
     /// Iterates all live terminal widgets across all sessions.
-    ///
-    /// Snapshots the session registry before iteration so no `RefCell`
-    /// guard outlives any callback invocation.
     fn for_each_terminal(&self, mut f: impl FnMut(&crate::terminal_widget::TerminalWidget)) {
         let sessions: Vec<crate::session::SessionWidget> = self
             .imp()
@@ -1079,47 +1168,34 @@ impl Application {
         }
     }
 
-    /// Iterates all live terminal widgets with their pane IDs.
-    ///
-    /// Used by the PROFILES/COLOR_SCHEMES reload to look up each pane's
-    /// assigned profile from the workspace model.
-    fn for_each_terminal_with_id(
-        &self,
-        mut f: impl FnMut(tililix_core::PaneId, &crate::terminal_widget::TerminalWidget),
-    ) {
-        let sessions: Vec<crate::session::SessionWidget> = self
-            .imp()
-            .session_widgets
-            .borrow()
-            .values()
-            .cloned()
-            .collect();
-        for session_widget in &sessions {
-            session_widget.for_each_terminal_with_id(&mut f);
-        }
-    }
-
     /// Updates the global chrome CSS and dark/light mode for the focused pane.
     ///
     /// Sets the libadwaita color scheme (dark/light) based on the focused
     /// pane's background luminance, and reloads the global chrome CSS
     /// (foreground colors, scheme classes). The per-window gradient is
     /// handled separately by `Window::update_gradient`.
-    pub(crate) fn update_chrome_css(&self, focus_bg: &tililix_core::HexColor, opacity: f64) {
+    pub(crate) fn update_chrome_css(
+        &self,
+        focus_bg: &tililix_core::HexColor,
+        opacity: f64,
+        focus_scheme_name: &str,
+    ) {
         if let Some(ref css) = *self.imp().css_provider.borrow() {
             let (fr, fg, fb) = focus_bg.to_f64();
-            let dark = crate::renderer::is_dark_background(fr, fg, fb);
 
             if let Some(display) = gdk4::Display::default() {
                 let style_manager = libadwaita::StyleManager::for_display(&display);
-                style_manager.set_color_scheme(if dark {
-                    libadwaita::ColorScheme::ForceDark
-                } else {
-                    libadwaita::ColorScheme::ForceLight
-                });
+                style_manager.set_color_scheme(default_profile_color_scheme(&self.config()));
             }
 
-            css.load_from_string(&build_chrome_css(fr, fg, fb, opacity));
+            css.load_from_string(&build_chrome_css(
+                fr,
+                fg,
+                fb,
+                opacity,
+                &self.config(),
+                focus_scheme_name,
+            ));
         }
     }
 

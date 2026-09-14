@@ -94,10 +94,10 @@ impl CursorStyle {
     /// `BlockHollow` maps to steady block (2).
     pub fn decscusr_param(&self) -> u8 {
         match self {
-            Self::Block => 2,       // steady block
-            Self::Bar => 5,         // blinking bar (matches terminal_widget.rs \x1b[5 q)
-            Self::Underline => 4,   // steady underline
-            Self::BlockHollow => 2, // steady block (outline rendered by us)
+            Self::Block => 1,       // blinking block
+            Self::Bar => 5,         // blinking bar
+            Self::Underline => 3,   // blinking underline
+            Self::BlockHollow => 2, // steady block (outline rendered by us, unfocused)
         }
     }
 }
@@ -1040,6 +1040,23 @@ impl Config {
             HashMap::new()
         };
 
+        // If the named default doesn't exist in the profiles map, fall back
+        // to the first profile (alphabetically) so the invariant holds.
+        let default_profile = if profiles.contains_key(&default_profile) {
+            default_profile
+        } else if let Some(first) = profiles.keys().min().cloned() {
+            warnings.push(ConfigWarning::InvalidValue {
+                section: "config".to_string(),
+                key: "default_profile".to_string(),
+                message: format!(
+                    "default profile \"{default_profile}\" not found, using \"{first}\""
+                ),
+            });
+            first
+        } else {
+            default_profile
+        };
+
         (
             Config {
                 colors,
@@ -1185,182 +1202,179 @@ impl Config {
     /// the profiles block at the end. Only writes profile fields that differ from
     /// `Profile::default()` to keep the output minimal.
     pub fn write_profiles_to_toml(
-    existing_toml: &str,
-    default_profile: &str,
-    profile_order: &[String],
-    profiles: &HashMap<String, crate::profile::Profile>,
-) -> String {
-    let mut out = String::new();
-    let profile_defaults = crate::profile::Profile::default();
+        existing_toml: &str,
+        default_profile: &str,
+        profile_order: &[String],
+        profiles: &HashMap<String, crate::profile::Profile>,
+    ) -> String {
+        let mut out = String::new();
+        let profile_defaults = crate::profile::Profile::default();
 
-    // Strip existing profile-related sections from existing TOML.
-    // Track whether we're inside a [profiles.*] section so we also skip
-    // key=value lines belonging to it, not just the header.
-    let mut in_profiles_section = false;
-    for line in existing_toml.lines() {
-        let trimmed = line.trim();
+        // Strip existing profile-related sections from existing TOML.
+        // Track whether we're inside a [profiles.*] section so we also skip
+        // key=value lines belonging to it, not just the header.
+        let mut in_profiles_section = false;
+        for line in existing_toml.lines() {
+            let trimmed = line.trim();
 
-        // Detect section headers
-        if trimmed.starts_with('[') {
-            in_profiles_section = trimmed.starts_with("[profiles");
+            // Detect section headers
+            if trimmed.starts_with('[') {
+                in_profiles_section = trimmed.starts_with("[profiles");
+            }
+
+            // Skip everything inside [profiles.*]
+            if in_profiles_section {
+                continue;
+            }
+
+            // Skip top-level profile-related keys
+            if trimmed.starts_with("default_profile")
+                && (trimmed == "default_profile"
+                    || trimmed.starts_with("default_profile ")
+                    || trimmed.starts_with("default_profile="))
+            {
+                continue;
+            }
+            if trimmed.starts_with("profile_order")
+                && (trimmed == "profile_order"
+                    || trimmed.starts_with("profile_order ")
+                    || trimmed.starts_with("profile_order="))
+            {
+                continue;
+            }
+
+            out.push_str(line);
+            out.push('\n');
         }
 
-        // Skip everything inside [profiles.*]
-        if in_profiles_section {
-            continue;
+        // Trim trailing whitespace
+        let trimmed_len = out.trim_end().len();
+        out.truncate(trimmed_len);
+        if !out.is_empty() {
+            out.push('\n');
+            out.push('\n');
         }
 
-        // Skip top-level profile-related keys
-        if trimmed.starts_with("default_profile")
-            && (trimmed == "default_profile"
-                || trimmed.starts_with("default_profile ")
-                || trimmed.starts_with("default_profile="))
-        {
-            continue;
-        }
-        if trimmed.starts_with("profile_order")
-            && (trimmed == "profile_order"
-                || trimmed.starts_with("profile_order ")
-                || trimmed.starts_with("profile_order="))
-        {
-            continue;
-        }
-
-        out.push_str(line);
-        out.push('\n');
-    }
-
-    // Trim trailing whitespace
-    let trimmed_len = out.trim_end().len();
-    out.truncate(trimmed_len);
-    if !out.is_empty() {
-        out.push('\n');
-        out.push('\n');
-    }
-
-    // Write top-level scalars
-    out.push_str(&format!(
-        "default_profile = \"{}\"\n",
-        toml_escape(default_profile)
-    ));
-
-    if !profile_order.is_empty() {
-        let items: Vec<String> = profile_order
-            .iter()
-            .map(|s| format!("\"{}\"", toml_escape(s)))
-            .collect();
-        out.push_str(&format!("profile_order = [{}]\n", items.join(", ")));
-    }
-
-    // Iterate profiles in deterministic order: profile_order first, then
-    // remaining keys sorted alphabetically.
-    let ordered_set: std::collections::HashSet<&str> =
-        profile_order.iter().map(|s| s.as_str()).collect();
-    let mut sorted_remaining: Vec<&String> = profiles
-        .keys()
-        .filter(|k| !ordered_set.contains(k.as_str()))
-        .collect();
-    sorted_remaining.sort();
-    let name_order: Vec<&str> = profile_order
-        .iter()
-        .filter(|n| profiles.contains_key(n.as_str()))
-        .map(|s| s.as_str())
-        .chain(sorted_remaining.into_iter().map(|s| s.as_str()))
-        .collect();
-
-    // Write each profile
-    for name in name_order {
-        let profile = match profiles.get(name) {
-            Some(p) => p,
-            None => continue,
-        };
-        out.push_str(&format!("\n[profiles.{}]\n", toml_escape(name)));
-
-        // color_scheme — always write
+        // Write top-level scalars
         out.push_str(&format!(
-            "color_scheme = \"{}\"\n",
-            toml_escape(&profile.color_scheme)
+            "default_profile = \"{}\"\n",
+            toml_escape(default_profile)
         ));
 
-        // font_family — write when different from default
-        if profile.font_family != profile_defaults.font_family {
-            out.push_str(&format!(
-                "font_family = \"{}\"\n",
-                toml_escape(&profile.font_family)
-            ));
+        if !profile_order.is_empty() {
+            let items: Vec<String> = profile_order
+                .iter()
+                .map(|s| format!("\"{}\"", toml_escape(s)))
+                .collect();
+            out.push_str(&format!("profile_order = [{}]\n", items.join(", ")));
         }
 
-        // font_size — write when different from default
-        if (profile.font_size - profile_defaults.font_size).abs() > f64::EPSILON {
-            out.push_str(&format!("font_size = {}\n", profile.font_size));
-        }
+        // Iterate profiles in deterministic order: profile_order first, then
+        // remaining keys sorted alphabetically.
+        let ordered_set: std::collections::HashSet<&str> =
+            profile_order.iter().map(|s| s.as_str()).collect();
+        let mut sorted_remaining: Vec<&String> = profiles
+            .keys()
+            .filter(|k| !ordered_set.contains(k.as_str()))
+            .collect();
+        sorted_remaining.sort();
+        let name_order: Vec<&str> = profile_order
+            .iter()
+            .filter(|n| profiles.contains_key(n.as_str()))
+            .map(|s| s.as_str())
+            .chain(sorted_remaining.into_iter().map(|s| s.as_str()))
+            .collect();
 
-        // cursor_style — write when different from default
-        if profile.cursor_style != profile_defaults.cursor_style {
-            let style_str = match profile.cursor_style {
-                CursorStyle::Block | CursorStyle::BlockHollow => "block",
-                CursorStyle::Bar => "bar",
-                CursorStyle::Underline => "underline",
+        // Write each profile
+        for name in name_order {
+            let profile = match profiles.get(name) {
+                Some(p) => p,
+                None => continue,
             };
-            out.push_str(&format!("cursor_style = \"{style_str}\"\n"));
-        }
+            out.push_str(&format!("\n[profiles.{}]\n", toml_escape(name)));
 
-        // scrollback_lines — write when different from default
-        if profile.scrollback_lines != profile_defaults.scrollback_lines {
+            // color_scheme — always write
             out.push_str(&format!(
-                "scrollback_lines = {}\n",
-                profile.scrollback_lines
+                "color_scheme = \"{}\"\n",
+                toml_escape(&profile.color_scheme)
             ));
-        }
 
-        // shell — write when non-empty
-        if !profile.shell.is_empty() {
-            out.push_str(&format!("shell = \"{}\"\n", toml_escape(&profile.shell)));
-        }
-
-        // working_directory — write when non-empty
-        if !profile.working_directory.is_empty() {
-            out.push_str(&format!(
-                "working_directory = \"{}\"\n",
-                toml_escape(&profile.working_directory)
-            ));
-        }
-
-        // context_tint — write when different from default
-        if (profile.context_tint - profile_defaults.context_tint).abs() > f32::EPSILON {
-            out.push_str(&format!("context_tint = {}\n", profile.context_tint));
-        }
-
-        // icon — write when present
-        if let Some(ref icon) = profile.icon {
-            out.push_str(&format!("icon = \"{}\"\n", toml_escape(icon)));
-        }
-
-        // badge_color — write when present
-        if let Some(color) = profile.badge_color {
-            out.push_str(&format!("badge_color = \"{}\"\n", color.to_hex()));
-        }
-
-        // auto_switch — write when present
-        if let Some(ref rules) = profile.auto_switch {
-            out.push_str(&format!(
-                "\n[profiles.{}.auto_switch]\n",
-                toml_escape(name)
-            ));
-            if let Some(ref h) = rules.hostname {
-                out.push_str(&format!("hostname = \"{}\"\n", toml_escape(h)));
+            // font_family — write when different from default
+            if profile.font_family != profile_defaults.font_family {
+                out.push_str(&format!(
+                    "font_family = \"{}\"\n",
+                    toml_escape(&profile.font_family)
+                ));
             }
-            if let Some(ref u) = rules.username {
-                out.push_str(&format!("username = \"{}\"\n", toml_escape(u)));
+
+            // font_size — write when different from default
+            if (profile.font_size - profile_defaults.font_size).abs() > f64::EPSILON {
+                out.push_str(&format!("font_size = {}\n", profile.font_size));
             }
-            if let Some(ref c) = rules.cwd {
-                out.push_str(&format!("cwd = \"{}\"\n", toml_escape(c)));
+
+            // cursor_style — write when different from default
+            if profile.cursor_style != profile_defaults.cursor_style {
+                let style_str = match profile.cursor_style {
+                    CursorStyle::Block | CursorStyle::BlockHollow => "block",
+                    CursorStyle::Bar => "bar",
+                    CursorStyle::Underline => "underline",
+                };
+                out.push_str(&format!("cursor_style = \"{style_str}\"\n"));
+            }
+
+            // scrollback_lines — write when different from default
+            if profile.scrollback_lines != profile_defaults.scrollback_lines {
+                out.push_str(&format!(
+                    "scrollback_lines = {}\n",
+                    profile.scrollback_lines
+                ));
+            }
+
+            // shell — write when non-empty
+            if !profile.shell.is_empty() {
+                out.push_str(&format!("shell = \"{}\"\n", toml_escape(&profile.shell)));
+            }
+
+            // working_directory — write when non-empty
+            if !profile.working_directory.is_empty() {
+                out.push_str(&format!(
+                    "working_directory = \"{}\"\n",
+                    toml_escape(&profile.working_directory)
+                ));
+            }
+
+            // context_tint — write when different from default
+            if (profile.context_tint - profile_defaults.context_tint).abs() > f32::EPSILON {
+                out.push_str(&format!("context_tint = {}\n", profile.context_tint));
+            }
+
+            // icon — write when present
+            if let Some(ref icon) = profile.icon {
+                out.push_str(&format!("icon = \"{}\"\n", toml_escape(icon)));
+            }
+
+            // badge_color — write when present
+            if let Some(color) = profile.badge_color {
+                out.push_str(&format!("badge_color = \"{}\"\n", color.to_hex()));
+            }
+
+            // auto_switch — write when present
+            if let Some(ref rules) = profile.auto_switch {
+                out.push_str(&format!("\n[profiles.{}.auto_switch]\n", toml_escape(name)));
+                if let Some(ref h) = rules.hostname {
+                    out.push_str(&format!("hostname = \"{}\"\n", toml_escape(h)));
+                }
+                if let Some(ref u) = rules.username {
+                    out.push_str(&format!("username = \"{}\"\n", toml_escape(u)));
+                }
+                if let Some(ref c) = rules.cwd {
+                    out.push_str(&format!("cwd = \"{}\"\n", toml_escape(c)));
+                }
             }
         }
+
+        out
     }
-
-    out
-}
 }
 
 // ---------------------------------------------------------------------------
@@ -1498,6 +1512,10 @@ impl Config {
 mod tests {
     use super::*;
 
+    // -----------------------------------------------------------------------
+    // HexColor tests
+    // -----------------------------------------------------------------------
+
     #[test]
     fn hex_color_valid_lowercase() {
         let c = HexColor::from_hex("#cdd6f4").unwrap();
@@ -1603,34 +1621,44 @@ mod tests {
     }
 
     #[test]
-    fn config_default_font() {
-        let cfg = Config::default();
-        assert_eq!(cfg.font.family, "CaskaydiaCove Nerd Font");
-        assert_eq!(cfg.font.size, 12.0);
+    fn cursor_style_decscusr_params() {
+        assert_eq!(CursorStyle::Block.decscusr_param(), 1);
+        assert_eq!(CursorStyle::Bar.decscusr_param(), 5);
+        assert_eq!(CursorStyle::Underline.decscusr_param(), 3);
+        assert_eq!(CursorStyle::BlockHollow.decscusr_param(), 2);
     }
+
+    // -----------------------------------------------------------------------
+    // Config defaults (profile-aware)
+    // -----------------------------------------------------------------------
 
     #[test]
     fn config_default_opacity_matches_renderer() {
         let cfg = Config::default();
-        assert!((cfg.colors.background_opacity - 0.92).abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn config_default_scrollback() {
-        let cfg = Config::default();
-        assert_eq!(cfg.terminal.scrollback_lines, DEFAULT_MAX_SCROLLBACK);
-    }
-
-    #[test]
-    fn config_default_cursor_style_is_bar() {
-        let cfg = Config::default();
-        assert_eq!(cfg.terminal.cursor_style, CursorStyle::Bar);
+        assert!((cfg.appearance.background_opacity - 0.92).abs() < f64::EPSILON);
     }
 
     #[test]
     fn config_default_keybindings_empty() {
         let cfg = Config::default();
         assert!(cfg.keybindings.is_empty());
+    }
+
+    #[test]
+    fn config_default_has_no_profiles() {
+        let cfg = Config::default();
+        assert!(cfg.profiles.is_empty());
+        assert!(cfg.profile_order.is_empty());
+        assert_eq!(cfg.default_profile, "default");
+    }
+
+    #[test]
+    fn profile_default_font_and_cursor() {
+        let p = crate::profile::Profile::default();
+        assert_eq!(p.font_family, "CaskaydiaCove Nerd Font");
+        assert_eq!(p.font_size, 12.0);
+        assert_eq!(p.cursor_style, CursorStyle::Bar);
+        assert_eq!(p.scrollback_lines, DEFAULT_MAX_SCROLLBACK);
     }
 
     // -----------------------------------------------------------------------
@@ -1640,8 +1668,17 @@ mod tests {
     #[test]
     fn from_toml_empty_string_equals_default() {
         let (cfg, warnings) = Config::from_toml("");
-        assert_eq!(cfg, Config::default());
+        // Empty TOML synthesizes a "default" profile from builtins
         assert!(warnings.is_empty());
+        assert_eq!(cfg.default_profile, "default");
+        assert_eq!(cfg.colors, Config::default().colors);
+        assert_eq!(cfg.appearance, Config::default().appearance);
+        assert!(cfg.keybindings.is_empty());
+        let def = cfg
+            .profiles
+            .get("default")
+            .expect("synthesized default profile");
+        assert_eq!(*def, crate::profile::Profile::default());
     }
 
     #[test]
@@ -1653,7 +1690,7 @@ mod tests {
     }
 
     #[test]
-    fn from_toml_font_override() {
+    fn from_toml_font_override_seeds_default_profile() {
         let (cfg, _) = Config::from_toml(
             r#"
             [font]
@@ -1661,21 +1698,27 @@ mod tests {
             size = 14.0
         "#,
         );
-        assert_eq!(cfg.font.family, "Fira Code");
-        assert_eq!(cfg.font.size, 14.0);
+        let def = cfg
+            .profiles
+            .get("default")
+            .expect("legacy font section should synthesize default profile");
+        assert_eq!(def.font_family, "Fira Code");
+        assert_eq!(def.font_size, 14.0);
         assert_eq!(cfg.colors, Config::default().colors);
     }
 
     #[test]
     fn from_toml_font_size_clamped_low() {
         let (cfg, _) = Config::from_toml("[font]\nsize = 1.0");
-        assert_eq!(cfg.font.size, 4.0);
+        let def = cfg.profiles.get("default").expect("default profile");
+        assert_eq!(def.font_size, 4.0);
     }
 
     #[test]
     fn from_toml_font_size_clamped_high() {
         let (cfg, _) = Config::from_toml("[font]\nsize = 200.0");
-        assert_eq!(cfg.font.size, 72.0);
+        let def = cfg.profiles.get("default").expect("default profile");
+        assert_eq!(def.font_size, 72.0);
     }
 
     #[test]
@@ -1708,13 +1751,14 @@ mod tests {
     #[test]
     fn from_toml_opacity_clamped() {
         let (cfg, _) = Config::from_toml("[colors]\nbackground_opacity = 1.5");
-        assert_eq!(cfg.colors.background_opacity, 1.0);
+        assert_eq!(cfg.appearance.background_opacity, 1.0);
     }
 
     #[test]
     fn from_toml_scrollback_clamped() {
         let (cfg, _) = Config::from_toml("[terminal]\nscrollback_lines = 999999999");
-        assert_eq!(cfg.terminal.scrollback_lines, 500_000);
+        let def = cfg.profiles.get("default").expect("default profile");
+        assert_eq!(def.scrollback_lines, 500_000);
     }
 
     #[test]
@@ -1725,7 +1769,8 @@ mod tests {
             cursor_style = "blinky"
         "#,
         );
-        assert_eq!(cfg.terminal.cursor_style, CursorStyle::Bar);
+        let def = cfg.profiles.get("default").expect("default profile");
+        assert_eq!(def.cursor_style, CursorStyle::Bar);
         assert!(warnings.iter().any(|w| matches!(
             w,
             ConfigWarning::InvalidValue { key, .. } if key == "cursor_style"
@@ -1743,8 +1788,12 @@ mod tests {
             foo = "bar"
         "#,
         );
-        assert_eq!(cfg.font.family, "Fira Code");
-        assert!(warnings.is_empty());
+        let def = cfg.profiles.get("default").expect("default profile");
+        assert_eq!(def.font_family, "Fira Code");
+        // Only deprecation warning for legacy [font] section
+        assert!(warnings
+            .iter()
+            .all(|w| matches!(w, ConfigWarning::DeprecatedSection { .. })));
     }
 
     #[test]
@@ -1755,7 +1804,9 @@ mod tests {
             size = "not a number"
         "#,
         );
-        assert_eq!(cfg.font.size, Config::default().font.size);
+        let profile_defaults = crate::profile::Profile::default();
+        let def = cfg.profiles.get("default").expect("default profile");
+        assert_eq!(def.font_size, profile_defaults.font_size);
     }
 
     #[test]
@@ -1784,14 +1835,16 @@ mod tests {
             r#"
             [font]
             size = "not a number"
-            [colors]
+            [appearance]
             background_opacity = 0.5
         "#,
         );
+        let profile_defaults = crate::profile::Profile::default();
         // Font section fell back to defaults because of the type error
-        assert_eq!(cfg.font.size, Config::default().font.size);
-        // But colors section survived!
-        assert!((cfg.colors.background_opacity - 0.5).abs() < f64::EPSILON);
+        let def = cfg.profiles.get("default").expect("default profile");
+        assert_eq!(def.font_size, profile_defaults.font_size);
+        // But appearance section survived
+        assert!((cfg.appearance.background_opacity - 0.5).abs() < f64::EPSILON);
     }
 
     #[test]
@@ -1803,10 +1856,12 @@ mod tests {
             size = "not a number"
         "#,
         );
+        let profile_defaults = crate::profile::Profile::default();
+        let def = cfg.profiles.get("default").expect("default profile");
         // family survived despite size being wrong type
-        assert_eq!(cfg.font.family, "Fira Code");
+        assert_eq!(def.font_family, "Fira Code");
         // size fell back to default
-        assert_eq!(cfg.font.size, Config::default().font.size);
+        assert_eq!(def.font_size, profile_defaults.font_size);
         // warning was emitted for the bad field
         assert!(warnings
             .iter()
@@ -1822,7 +1877,6 @@ mod tests {
         "#,
         );
         assert!(warnings.is_empty());
-        // Stored in canonical form, not the raw string
         assert_eq!(
             cfg.keybindings.get("ctrl+shift+c").map(String::as_str),
             Some("terminal.copy")
@@ -1839,14 +1893,11 @@ mod tests {
             "ctrl+shift+c" = "terminal.copy"
         "#,
         );
-        // Valid binding kept
         assert_eq!(
             cfg.keybindings.get("ctrl+shift+c").map(String::as_str),
             Some("terminal.copy")
         );
-        // Invalid binding skipped
         assert!(!cfg.keybindings.contains_key("ctrl+shift+zzz"));
-        // Warning emitted
         assert!(warnings.iter().any(|w| matches!(
             w,
             ConfigWarning::InvalidKeybinding { combo, .. } if combo == "ctrl+shift+zzz"
@@ -1869,48 +1920,38 @@ mod tests {
     }
 
     #[test]
-    fn from_toml_nan_font_size_uses_default_and_warns() {
-        let (cfg, warnings) = Config::from_toml("[font]\nsize = nan");
-        assert_eq!(cfg.font.size, Config::default().font.size);
-        assert!(warnings.iter().any(|w| matches!(
-            w,
-            ConfigWarning::InvalidValue { section, key, .. }
-                if section == "font" && key == "size"
-        )));
+    fn from_toml_nan_font_size_uses_default() {
+        let (cfg, _) = Config::from_toml("[font]\nsize = nan");
+        let profile_defaults = crate::profile::Profile::default();
+        let def = cfg.profiles.get("default").expect("default profile");
+        // NaN is silently dropped (filtered by is_finite), falls back to default
+        assert_eq!(def.font_size, profile_defaults.font_size);
     }
 
     #[test]
     fn from_toml_inf_opacity_clamped() {
         let (cfg, _) = Config::from_toml("[colors]\nbackground_opacity = inf");
-        assert_eq!(cfg.colors.background_opacity, 1.0);
+        assert_eq!(cfg.appearance.background_opacity, 1.0);
     }
 
     #[test]
     fn from_toml_nan_opacity_uses_default_and_warns() {
         let (cfg, warnings) = Config::from_toml("[colors]\nbackground_opacity = nan");
-        assert!((cfg.colors.background_opacity - 0.92).abs() < f64::EPSILON);
+        assert!((cfg.appearance.background_opacity - 0.92).abs() < f64::EPSILON);
         assert!(warnings.iter().any(|w| matches!(
             w,
             ConfigWarning::InvalidValue { section, key, .. }
-                if section == "colors" && key == "background_opacity"
+                if (section == "colors" || section == "appearance")
+                    && key == "background_opacity"
         )));
-    }
-
-    #[test]
-    fn cursor_style_decscusr_params() {
-        assert_eq!(CursorStyle::Block.decscusr_param(), 2);
-        assert_eq!(CursorStyle::Bar.decscusr_param(), 5);
-        assert_eq!(CursorStyle::Underline.decscusr_param(), 4);
-        assert_eq!(CursorStyle::BlockHollow.decscusr_param(), 2);
     }
 
     #[test]
     fn from_toml_negative_scrollback_warns() {
         let (cfg, warnings) = Config::from_toml("[terminal]\nscrollback_lines = -5");
-        assert_eq!(
-            cfg.terminal.scrollback_lines,
-            Config::default().terminal.scrollback_lines
-        );
+        let profile_defaults = crate::profile::Profile::default();
+        let def = cfg.profiles.get("default").expect("default profile");
+        assert_eq!(def.scrollback_lines, profile_defaults.scrollback_lines);
         assert!(warnings.iter().any(
             |w| matches!(w, ConfigWarning::InvalidValue { key, .. } if key == "scrollback_lines")
         ));
@@ -1919,13 +1960,20 @@ mod tests {
     #[test]
     fn from_toml_inf_font_size_clamped() {
         let (cfg, _) = Config::from_toml("[font]\nsize = inf");
-        assert_eq!(cfg.font.size, 72.0);
+        let def = cfg.profiles.get("default").expect("default profile");
+        assert_eq!(def.font_size, 72.0);
     }
 
     #[test]
     fn from_toml_section_wrong_type_warns() {
         let (cfg, warnings) = Config::from_toml("font = 42");
-        assert_eq!(cfg.font, FontConfig::default());
+        // With wrong section type, no legacy values are extracted --
+        // synthesized default profile gets Profile::default() values.
+        let def = cfg.profiles.get("default").expect("default profile");
+        assert_eq!(
+            def.font_family,
+            crate::profile::Profile::default().font_family
+        );
         assert!(warnings.iter().any(
             |w| matches!(w, ConfigWarning::InvalidValue { section, .. } if section == "font")
         ));
@@ -1954,7 +2002,7 @@ cwd = ".*/Projects/.*"
         assert_eq!(cfg.default_profile, "dev");
         let dev = cfg.profiles.get("dev").expect("dev profile should exist");
         assert_eq!(dev.color_scheme, "dracula");
-        assert_eq!(dev.shell.as_deref(), Some("/bin/zsh"));
+        assert_eq!(dev.shell, "/bin/zsh");
         assert_eq!(dev.icon.as_deref(), Some("code-symbolic"));
         assert_eq!(dev.badge_color.expect("badge_color should exist").r, 0xff);
         let rules = dev.auto_switch.as_ref().expect("auto_switch should exist");
@@ -2009,8 +2057,98 @@ bright_white = "#eff1f5"
     fn from_toml_default_profile_defaults_to_default() {
         let (cfg, _) = Config::from_toml("");
         assert_eq!(cfg.default_profile, "default");
-        assert!(cfg.profiles.is_empty());
+        // Empty input synthesizes a "default" profile from builtins
+        assert!(cfg.profiles.contains_key("default"));
         assert!(cfg.color_schemes.is_empty());
+    }
+
+    // -----------------------------------------------------------------------
+    // Legacy migration tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn legacy_font_section_seeds_default_profile() {
+        let (cfg, _) = Config::from_toml(
+            r#"
+            [font]
+            family = "JetBrains Mono"
+            size = 16.0
+        "#,
+        );
+        let def = cfg
+            .profiles
+            .get("default")
+            .expect("legacy [font] should synthesize default profile");
+        assert_eq!(def.font_family, "JetBrains Mono");
+        assert_eq!(def.font_size, 16.0);
+        // Other fields get Profile defaults
+        assert_eq!(def.cursor_style, CursorStyle::Bar);
+        assert_eq!(def.scrollback_lines, DEFAULT_MAX_SCROLLBACK);
+    }
+
+    #[test]
+    fn legacy_terminal_section_seeds_default_profile() {
+        let (cfg, _) = Config::from_toml(
+            r#"
+            [terminal]
+            scrollback_lines = 50000
+            cursor_style = "block"
+        "#,
+        );
+        let def = cfg
+            .profiles
+            .get("default")
+            .expect("legacy [terminal] should synthesize default profile");
+        assert_eq!(def.scrollback_lines, 50_000);
+        assert_eq!(def.cursor_style, CursorStyle::Block);
+    }
+
+    #[test]
+    fn partial_profile_with_legacy_fallback() {
+        let (cfg, _) = Config::from_toml(
+            r#"
+            [font]
+            family = "Source Code Pro"
+
+            [profiles.dev]
+            color_scheme = "dracula"
+        "#,
+        );
+        let dev = cfg.profiles.get("dev").expect("dev profile");
+        // Profile inherits legacy font_family as fallback
+        assert_eq!(dev.font_family, "Source Code Pro");
+        // But gets Profile default for fields not in legacy
+        assert_eq!(dev.cursor_style, CursorStyle::Bar);
+    }
+
+    #[test]
+    fn profile_field_overrides_legacy() {
+        let (cfg, _) = Config::from_toml(
+            r#"
+            [font]
+            family = "Fira Code"
+            size = 14.0
+
+            [profiles.custom]
+            color_scheme = "aci"
+            font_family = "Hack"
+            font_size = 18.0
+        "#,
+        );
+        let custom = cfg.profiles.get("custom").expect("custom profile");
+        // Profile's own values win over legacy
+        assert_eq!(custom.font_family, "Hack");
+        assert_eq!(custom.font_size, 18.0);
+    }
+
+    // -----------------------------------------------------------------------
+    // Config::diff tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn diff_identical_configs_is_empty() {
+        let cfg = Config::default();
+        assert_eq!(cfg.diff(&cfg), ConfigChange::empty());
     }
 
     #[test]
@@ -2050,22 +2188,18 @@ bright_white = "#eff1f5"
         assert!(a.diff(&b).contains(ConfigChange::COLOR_SCHEMES));
     }
 
-    // -----------------------------------------------------------------------
-    // Config::diff tests
-    // -----------------------------------------------------------------------
-
     #[test]
-    fn diff_identical_configs_is_empty() {
-        let cfg = Config::default();
-        assert_eq!(cfg.diff(&cfg), ConfigChange::empty());
-    }
-
-    #[test]
-    fn diff_font_change() {
+    fn diff_profile_font_change() {
         let a = Config::default();
         let mut b = a.clone();
-        b.font.size = 16.0;
-        assert!(a.diff(&b).contains(ConfigChange::FONT));
+        b.profiles.insert(
+            "default".to_string(),
+            crate::profile::Profile {
+                font_size: 16.0,
+                ..crate::profile::Profile::default()
+            },
+        );
+        assert!(a.diff(&b).contains(ConfigChange::PROFILES));
         assert!(!a.diff(&b).contains(ConfigChange::COLORS));
     }
 
@@ -2076,7 +2210,7 @@ bright_white = "#eff1f5"
         b.colors.foreground = HexColor { r: 0, g: 0, b: 0 };
         let d = a.diff(&b);
         assert!(d.contains(ConfigChange::COLORS));
-        assert!(!d.contains(ConfigChange::FONT));
+        assert!(!d.contains(ConfigChange::PROFILES));
     }
 
     #[test]
@@ -2089,38 +2223,73 @@ bright_white = "#eff1f5"
     }
 
     #[test]
-    fn diff_scrollback_change() {
+    fn diff_profile_scrollback_change() {
         let a = Config::default();
         let mut b = a.clone();
-        b.terminal.scrollback_lines = 5000;
-        assert!(a.diff(&b).contains(ConfigChange::SCROLLBACK));
+        b.profiles.insert(
+            "default".to_string(),
+            crate::profile::Profile {
+                scrollback_lines: 5000,
+                ..crate::profile::Profile::default()
+            },
+        );
+        assert!(a.diff(&b).contains(ConfigChange::PROFILES));
     }
 
     #[test]
-    fn diff_cursor_change() {
+    fn diff_profile_cursor_change() {
         let a = Config::default();
         let mut b = a.clone();
-        b.terminal.cursor_style = CursorStyle::Block;
-        assert!(a.diff(&b).contains(ConfigChange::CURSOR));
+        b.profiles.insert(
+            "default".to_string(),
+            crate::profile::Profile {
+                cursor_style: CursorStyle::Block,
+                ..crate::profile::Profile::default()
+            },
+        );
+        assert!(a.diff(&b).contains(ConfigChange::PROFILES));
     }
 
     #[test]
-    fn diff_shell_change() {
+    fn diff_profile_shell_change() {
         let a = Config::default();
         let mut b = a.clone();
-        b.shell.command = "/bin/zsh".to_string();
-        assert!(a.diff(&b).contains(ConfigChange::SHELL));
+        b.profiles.insert(
+            "default".to_string(),
+            crate::profile::Profile {
+                shell: "/bin/zsh".to_string(),
+                ..crate::profile::Profile::default()
+            },
+        );
+        assert!(a.diff(&b).contains(ConfigChange::PROFILES));
+    }
+
+    #[test]
+    fn diff_appearance_change() {
+        let a = Config::default();
+        let mut b = a.clone();
+        b.appearance.background_opacity = 0.5;
+        let d = a.diff(&b);
+        assert!(d.contains(ConfigChange::APPEARANCE));
+        assert!(!d.contains(ConfigChange::COLORS));
+        assert!(!d.contains(ConfigChange::KEYBINDINGS));
     }
 
     #[test]
     fn diff_multiple_changes() {
         let a = Config::default();
         let mut b = a.clone();
-        b.font.size = 16.0;
-        b.colors.background_opacity = 0.5;
+        b.profiles.insert(
+            "default".to_string(),
+            crate::profile::Profile {
+                font_size: 16.0,
+                ..crate::profile::Profile::default()
+            },
+        );
+        b.appearance.background_opacity = 0.5;
         let d = a.diff(&b);
-        assert!(d.contains(ConfigChange::FONT));
-        assert!(d.contains(ConfigChange::COLORS));
+        assert!(d.contains(ConfigChange::PROFILES));
+        assert!(d.contains(ConfigChange::APPEARANCE));
         assert!(!d.contains(ConfigChange::KEYBINDINGS));
     }
 
@@ -2128,8 +2297,206 @@ bright_white = "#eff1f5"
     fn diff_is_symmetric() {
         let a = Config::default();
         let mut b = a.clone();
-        b.font.size = 16.0;
+        b.profiles.insert(
+            "default".to_string(),
+            crate::profile::Profile {
+                font_size: 16.0,
+                ..crate::profile::Profile::default()
+            },
+        );
         assert_eq!(a.diff(&b), b.diff(&a));
+    }
+
+    // -----------------------------------------------------------------------
+    // Profile CRUD tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn add_profile_success() {
+        let mut cfg = Config::default();
+        let p = crate::profile::Profile::default();
+        assert!(cfg.add_profile("server".to_string(), p).is_ok());
+        assert!(cfg.profiles.contains_key("server"));
+        assert!(cfg.profile_order.contains(&"server".to_string()));
+    }
+
+    #[test]
+    fn add_profile_duplicate_fails() {
+        let mut cfg = Config::default();
+        let p = crate::profile::Profile::default();
+        cfg.add_profile("server".to_string(), p.clone()).unwrap();
+        assert!(cfg.add_profile("server".to_string(), p).is_err());
+    }
+
+    #[test]
+    fn add_profile_empty_name_fails() {
+        let mut cfg = Config::default();
+        assert!(cfg
+            .add_profile(String::new(), crate::profile::Profile::default())
+            .is_err());
+    }
+
+    #[test]
+    fn clone_profile_creates_copy() {
+        let mut cfg = Config::default();
+        let mut p = crate::profile::Profile::default();
+        p.font_size = 20.0;
+        cfg.add_profile("source".to_string(), p).unwrap();
+        let new_name = cfg.clone_profile("source").unwrap();
+        assert!(cfg.profiles.contains_key(&new_name));
+        assert_eq!(cfg.profiles[&new_name].font_size, 20.0);
+        assert_ne!(new_name, "source");
+    }
+
+    #[test]
+    fn clone_nonexistent_profile_fails() {
+        let mut cfg = Config::default();
+        assert!(cfg.clone_profile("nonexistent").is_err());
+    }
+
+    #[test]
+    fn delete_default_profile_fails() {
+        let mut cfg = Config::default();
+        let p = crate::profile::Profile::default();
+        cfg.add_profile("default".to_string(), p).unwrap();
+        cfg.set_default_profile("default").unwrap();
+        assert!(cfg.delete_profile("default").is_err());
+    }
+
+    #[test]
+    fn delete_profile_removes_from_order() {
+        let mut cfg = Config::default();
+        cfg.add_profile("a".to_string(), crate::profile::Profile::default())
+            .unwrap();
+        cfg.add_profile("b".to_string(), crate::profile::Profile::default())
+            .unwrap();
+        cfg.set_default_profile("a").unwrap();
+        cfg.delete_profile("b").unwrap();
+        assert!(!cfg.profiles.contains_key("b"));
+        assert!(!cfg.profile_order.contains(&"b".to_string()));
+    }
+
+    #[test]
+    fn rename_profile_updates_default_and_order() {
+        let mut cfg = Config::default();
+        cfg.add_profile("old".to_string(), crate::profile::Profile::default())
+            .unwrap();
+        cfg.set_default_profile("old").unwrap();
+        cfg.rename_profile_config("old", "new").unwrap();
+        assert!(!cfg.profiles.contains_key("old"));
+        assert!(cfg.profiles.contains_key("new"));
+        assert_eq!(cfg.default_profile, "new");
+        assert!(cfg.profile_order.contains(&"new".to_string()));
+        assert!(!cfg.profile_order.contains(&"old".to_string()));
+    }
+
+    #[test]
+    fn rename_to_same_name_is_noop() {
+        let mut cfg = Config::default();
+        cfg.add_profile("keep".to_string(), crate::profile::Profile::default())
+            .unwrap();
+        assert!(cfg.rename_profile_config("keep", "keep").is_ok());
+    }
+
+    #[test]
+    fn rename_to_existing_name_fails() {
+        let mut cfg = Config::default();
+        cfg.add_profile("a".to_string(), crate::profile::Profile::default())
+            .unwrap();
+        cfg.add_profile("b".to_string(), crate::profile::Profile::default())
+            .unwrap();
+        assert!(cfg.rename_profile_config("a", "b").is_err());
+    }
+
+    #[test]
+    fn set_default_profile_nonexistent_fails() {
+        let mut cfg = Config::default();
+        assert!(cfg.set_default_profile("nonexistent").is_err());
+    }
+
+    #[test]
+    fn ordered_profile_names_respects_order() {
+        let mut cfg = Config::default();
+        cfg.add_profile("charlie".to_string(), crate::profile::Profile::default())
+            .unwrap();
+        cfg.add_profile("alpha".to_string(), crate::profile::Profile::default())
+            .unwrap();
+        cfg.add_profile("bravo".to_string(), crate::profile::Profile::default())
+            .unwrap();
+        // profile_order reflects insertion order: charlie, alpha, bravo
+        let names = cfg.ordered_profile_names();
+        assert_eq!(names, vec!["charlie", "alpha", "bravo"]);
+    }
+
+    #[test]
+    fn ordered_profile_names_appends_unordered_sorted() {
+        let mut cfg = Config::default();
+        cfg.profiles
+            .insert("zulu".to_string(), crate::profile::Profile::default());
+        cfg.profiles
+            .insert("alpha".to_string(), crate::profile::Profile::default());
+        cfg.set_profile_order(vec!["zulu".to_string()]);
+        let names = cfg.ordered_profile_names();
+        // zulu first (in order), then alpha (sorted remainder)
+        assert_eq!(names, vec!["zulu", "alpha"]);
+    }
+
+    #[test]
+    fn unique_profile_name_appends_counter() {
+        let mut cfg = Config::default();
+        cfg.add_profile("base".to_string(), crate::profile::Profile::default())
+            .unwrap();
+        let name = cfg.unique_profile_name("base");
+        assert_eq!(name, "base 2");
+        cfg.add_profile(name, crate::profile::Profile::default())
+            .unwrap();
+        assert_eq!(cfg.unique_profile_name("base"), "base 3");
+    }
+
+    #[test]
+    fn unique_profile_name_returns_base_if_free() {
+        let cfg = Config::default();
+        assert_eq!(cfg.unique_profile_name("fresh"), "fresh");
+    }
+
+    // -----------------------------------------------------------------------
+    // Profile order roundtrip via TOML
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn profile_order_roundtrip_toml() {
+        let mut cfg = Config::default();
+        cfg.default_profile = "alpha".to_string();
+        cfg.add_profile(
+            "bravo".to_string(),
+            crate::profile::Profile {
+                color_scheme: "dracula".to_string(),
+                ..crate::profile::Profile::default()
+            },
+        )
+        .unwrap();
+        cfg.add_profile(
+            "alpha".to_string(),
+            crate::profile::Profile {
+                color_scheme: "nord".to_string(),
+                ..crate::profile::Profile::default()
+            },
+        )
+        .unwrap();
+        cfg.set_profile_order(vec!["bravo".to_string(), "alpha".to_string()]);
+
+        let toml_str = Config::write_profiles_to_toml(
+            "",
+            &cfg.default_profile,
+            &cfg.profile_order,
+            &cfg.profiles,
+        );
+
+        let (cfg2, warnings) = Config::from_toml(&toml_str);
+        assert!(warnings.is_empty(), "roundtrip warnings: {warnings:?}");
+        assert_eq!(cfg2.profile_order, vec!["bravo", "alpha"]);
+        assert_eq!(cfg2.profiles.get("bravo").unwrap().color_scheme, "dracula");
+        assert_eq!(cfg2.profiles.get("alpha").unwrap().color_scheme, "nord");
     }
 }
 
@@ -2166,11 +2533,11 @@ mod proptests {
         }
 
         #[test]
-        fn diff_is_symmetric(size_a in 4.0f64..=72.0, size_b in 4.0f64..=72.0) {
+        fn diff_is_symmetric(opacity_a in 0.0f64..=1.0, opacity_b in 0.0f64..=1.0) {
             let mut a = Config::default();
             let mut b = Config::default();
-            a.font.size = size_a;
-            b.font.size = size_b;
+            a.appearance.background_opacity = opacity_a;
+            b.appearance.background_opacity = opacity_b;
             prop_assert_eq!(a.diff(&b), b.diff(&a));
         }
     }

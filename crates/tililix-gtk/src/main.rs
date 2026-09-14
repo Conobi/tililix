@@ -9,6 +9,7 @@ mod context_menu;
 mod dnd;
 pub mod input;
 mod keybinds;
+mod preferences;
 mod profile_picker;
 mod reconcile;
 pub mod renderer;

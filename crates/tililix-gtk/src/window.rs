@@ -862,22 +862,7 @@ mod imp {
             let w = window.downgrade();
             action_profiles.connect_activate(move |_, _| {
                 let Some(window) = w.upgrade() else { return };
-                let Some(app) = window
-                    .application()
-                    .and_then(|a| a.downcast::<crate::application::Application>().ok())
-                else {
-                    return;
-                };
-                let Some(anchor) = window.imp().menu_button.borrow().clone() else {
-                    return;
-                };
-                let config = app.config();
-                crate::profile_picker::build_profile_settings(
-                    &config.profiles,
-                    &config.default_profile,
-                    &anchor,
-                )
-                .popup();
+                crate::preferences::show_preferences(&window);
             });
             win_actions.add_action(&action_profiles);
 
@@ -912,7 +897,8 @@ mod imp {
             let gradient_css = gtk4::CssProvider::new();
             let cls = &self.gradient_css_class;
             gradient_css.load_from_string(&format!(
-                ".{cls} toolbarview > .top-bar {{ background-color: transparent; }}"
+                ".{cls} toolbarview > .top-bar {{ background-color: transparent; }} \
+                 .{cls} dialog toolbarview > .top-bar {{ background: initial; }}"
             ));
             gtk4::style_context_add_provider_for_display(
                 &gdk4::Display::default().expect("display"),
@@ -1103,12 +1089,15 @@ impl Window {
             return;
         };
         let index = self.imp().tab_view.n_pages() as usize;
-        // One borrow spans both pure ops; dropped before `apply` re-enters GTK.
+        // Always resolve an explicit profile so the pane doesn't follow
+        // default-profile changes retroactively.
+        let effective_profile = profile_name
+            .map(String::from)
+            .or_else(|| Some(app.config().default_profile.clone()));
         let parts = {
             let ws = app.workspace();
             let mut ws = ws.borrow_mut();
-            let Ok(created) = ws.new_session_in_window(wid, index, profile_name.map(String::from))
-            else {
+            let Ok(created) = ws.new_session_in_window(wid, index, effective_profile) else {
                 log::warn!("create_session_with: unknown window {wid:?}");
                 return;
             };
@@ -1486,12 +1475,34 @@ impl Window {
         zone_fg: [bool; 3],
     ) {
         let imp = self.imp();
+        let pop_fg = self
+            .application()
+            .and_downcast::<crate::application::Application>()
+            .map(|app| {
+                let config = app.config();
+                let scheme_name = config
+                    .profiles
+                    .get(&config.default_profile)
+                    .map(|p| p.color_scheme.as_str())
+                    .unwrap_or("aci");
+                let (scheme, _) =
+                    tililix_core::resolve_color_scheme(scheme_name, &config.color_schemes);
+                let (r, g, b) = scheme.foreground.to_f64();
+                format!(
+                    "rgb({},{},{})",
+                    (r * 255.0) as u8,
+                    (g * 255.0) as u8,
+                    (b * 255.0) as u8
+                )
+            })
+            .unwrap_or_else(|| "white".to_string());
         if let Some(ref css) = *imp.gradient_css.borrow() {
             css.load_from_string(&crate::application::build_gradient_css(
                 stops,
                 opacity,
                 &imp.gradient_css_class,
                 zone_fg,
+                &pop_fg,
             ));
         }
         *imp.gradient_stops.borrow_mut() = stops.to_vec();

@@ -945,11 +945,18 @@ impl SessionWidget {
             log::warn!("split_focused_with: session has no workspace id");
             return;
         };
-        // One borrow spans both pure ops; dropped before `apply` re-enters GTK.
+        // Resolve profile: explicit name → parent pane's profile → default.
+        // Always pass an explicit name so changing the default later doesn't
+        // retroactively reassign existing panes.
+        let effective_profile = profile_name.map(String::from).or_else(|| {
+            self.focused_pane_profile()
+                .or_else(|| Some(app.config().default_profile.clone()))
+        });
+
         let result = {
             let ws = app.workspace();
             let mut ws = ws.borrow_mut();
-            ws.split_pane(sid, focused_id, direction, profile_name.map(String::from))
+            ws.split_pane(sid, focused_id, direction, effective_profile)
                 .map(|split| {
                     let mut parts = vec![split.clone()];
                     if let (Some(tag), Some((s, p))) = (context, split.new_pane) {
@@ -1292,11 +1299,17 @@ impl SessionWidget {
         terminal
     }
 
-    /// Applies the scheme resolved from `profile_name` (through the same
-    /// profile → scheme chain as pane creation) to `pane_id`'s terminal and
-    /// wrapper, unless the wrapper already carries that scheme's class.
-    /// Idempotent; returns whether anything changed. Never respawns a shell.
-    pub(crate) fn ensure_pane_scheme(&self, pane_id: PaneId, profile_name: Option<&str>) -> bool {
+    /// Applies the full profile (scheme + font + cursor) to `pane_id`'s
+    /// terminal and wrapper. When `force` is false, skips if the wrapper
+    /// already carries the correct scheme CSS class. When `force` is true,
+    /// always re-applies everything (used by the hot-reload path when profile
+    /// fields may have changed without a scheme name change).
+    pub(crate) fn ensure_pane_profile(
+        &self,
+        pane_id: PaneId,
+        profile_name: Option<&str>,
+        force: bool,
+    ) -> bool {
         let Some(app) = gio::Application::default()
             .and_then(|a| a.downcast::<crate::application::Application>().ok())
         else {
@@ -1312,7 +1325,7 @@ impl SessionWidget {
         let Some(wrapper) = self.wrapper_for(pane_id) else {
             return false;
         };
-        if wrapper.has_css_class(&class) {
+        if !force && wrapper.has_css_class(&class) {
             return false;
         }
         let (scheme, scheme_warnings) =
@@ -1330,17 +1343,35 @@ impl SessionWidget {
         wrapper.add_css_class(&class);
         if let Some(terminal) = self.terminal_for(pane_id) {
             terminal.apply_profile_scheme(scheme);
+            terminal.apply_font_config(&profile.font_family, profile.font_size);
+            terminal.apply_cursor_config(profile.cursor_style);
         }
         true
     }
 
-    /// Runs [`Self::ensure_pane_scheme`] for every leaf of `layout` (relayout
-    /// step a′) and recomputes the header gradient if any pane changed.
+    /// Convenience wrapper: non-forced profile sync (for relayout).
+    pub(crate) fn ensure_pane_scheme(&self, pane_id: PaneId, profile_name: Option<&str>) -> bool {
+        self.ensure_pane_profile(pane_id, profile_name, false)
+    }
+
+    /// Runs [`Self::ensure_pane_profile`] for every leaf of `layout` and
+    /// recomputes the header gradient if any pane changed.
     pub(crate) fn ensure_pane_schemes(&self, layout: &PanedModel) {
+        self.apply_profiles_to_layout(layout, false);
+    }
+
+    /// Force-applies all profile settings (scheme + font + cursor) to every
+    /// pane. Used by the hot-reload path when profile fields changed.
+    pub(crate) fn force_apply_profiles(&self, layout: &PanedModel) {
+        self.apply_profiles_to_layout(layout, true);
+    }
+
+    /// Applies profiles to all leaves, optionally forcing re-application.
+    fn apply_profiles_to_layout(&self, layout: &PanedModel, force: bool) {
         let mut changed = false;
         for id in layout.leaves() {
             if let Some(leaf) = layout.find_leaf(id) {
-                changed |= self.ensure_pane_scheme(id, leaf.profile.as_deref());
+                changed |= self.ensure_pane_profile(id, leaf.profile.as_deref(), force);
             }
         }
         if changed {
@@ -2086,8 +2117,27 @@ impl SessionWidget {
             }
         });
 
+        // Resolve the focused pane's color scheme for popover theming.
+        let focused_scheme_name = {
+            let focused = self.imp().model.borrow().focused();
+            self.wrapper_for(focused)
+                .and_then(|w| {
+                    w.css_classes()
+                        .iter()
+                        .find(|c| c.starts_with("scheme-"))
+                        .map(|c| c.strip_prefix("scheme-").unwrap_or(c).to_string())
+                })
+                .unwrap_or_else(|| {
+                    config
+                        .profiles
+                        .get(&config.default_profile)
+                        .map(|p| p.color_scheme.clone())
+                        .unwrap_or_else(|| "aci".to_string())
+                })
+        };
+
         // Update global chrome CSS (dark/light mode).
-        app.update_chrome_css(&focus, opacity);
+        app.update_chrome_css(&focus, opacity, &focused_scheme_name);
 
         // Update per-window gradient + zone foreground colors.
         let window = self
@@ -2797,20 +2847,6 @@ impl SessionWidget {
 
     /// Calls `f` on every live terminal widget with its pane ID.
     ///
-    /// Used by the config hot-reload pipeline to re-resolve per-terminal profiles.
-    pub(crate) fn for_each_terminal_with_id(&self, f: &mut impl FnMut(PaneId, &TerminalWidget)) {
-        let terminals: Vec<(PaneId, TerminalWidget)> = self
-            .imp()
-            .terminals
-            .borrow()
-            .iter()
-            .map(|(id, tw)| (*id, tw.clone()))
-            .collect();
-        for (id, tw) in &terminals {
-            f(*id, tw);
-        }
-    }
-
     /// Returns every pane's rectangle in `origin`'s coordinate space.
     ///
     /// Panes that cannot be located — unmapped, or mid-reparent — are omitted

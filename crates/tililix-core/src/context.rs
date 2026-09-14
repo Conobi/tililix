@@ -999,7 +999,6 @@ mod tests {
             background: scheme.background,
             cursor: scheme.cursor,
             palette: scheme.palette,
-            background_opacity: 1.0,
         };
         let from_scheme = SchemeColorProfile::from_scheme(scheme);
         let from_config = SchemeColorProfile::from_color_config(&config);
