@@ -1140,7 +1140,9 @@ impl Window {
             .and_then(|s| s.terminal_for(s.focused_pane()))
             .and_then(|t| t.scheme_color_profile())
             .unwrap_or_else(|| {
-                tililix_core::context::SchemeColorProfile::from_color_config(&config.colors)
+                let (profile, _) = tililix_core::resolve_profile(None, &config.default_profile, &config.profiles);
+                let (scheme, _) = tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
+                tililix_core::context::SchemeColorProfile::from_scheme(scheme)
             });
         let indicated = indicated_profile.unwrap_or_else(|| config.default_profile.clone());
         crate::profile_picker::build_creation_picker(
@@ -2145,7 +2147,7 @@ mod tests {
             b: 1.0,
             position: 50.0,
         };
-        window.update_gradient(&[white], 1.0, [false, false, false], "aci");
+        window.update_gradient(&[white], 1.0, [false, false, false], tililix_core::DEFAULT_SCHEME);
         pump(300);
 
         let tab_bar = window.tab_bar().expect("the window has a tab bar");

@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use crate::color_scheme::{bundled_color_schemes, ColorScheme};
-use crate::config::{ConfigWarning, CursorStyle, HexColor};
+use crate::config::{ConfigWarning, CursorStyle};
 
 /// A named terminal profile — the single source of truth for per-terminal settings.
 ///
@@ -33,8 +33,6 @@ pub struct Profile {
     pub scrollback_lines: usize,
     /// Icon name from icon theme (shown in tab header).
     pub icon: Option<String>,
-    /// Badge color for pane header indicator dot.
-    pub badge_color: Option<HexColor>,
     /// Auto-switch rules (raw string patterns for diffing).
     pub auto_switch: Option<AutoSwitchRules>,
 }
@@ -43,16 +41,15 @@ impl Default for Profile {
     /// Returns the default profile with builtin values.
     fn default() -> Self {
         Self {
-            color_scheme: "aci".to_string(),
+            color_scheme: crate::color_scheme::DEFAULT_SCHEME.to_string(),
             cursor_style: CursorStyle::Bar,
             context_tint: crate::config::DEFAULT_CONTEXT_TINT,
-            font_family: "CaskaydiaCove Nerd Font".to_string(),
+            font_family: "monospace".to_string(),
             font_size: 12.0,
             shell: String::new(),
             working_directory: String::new(),
             scrollback_lines: crate::config::DEFAULT_MAX_SCROLLBACK,
             icon: None,
-            badge_color: None,
             auto_switch: None,
         }
     }
@@ -201,23 +198,24 @@ pub fn resolve_color_scheme<'a>(
     warnings.push(ConfigWarning::InvalidValue {
         section: "color_schemes".to_string(),
         key: scheme_name.to_string(),
-        message: format!("color scheme \"{scheme_name}\" not found, using aci"),
+        message: format!("color scheme \"{scheme_name}\" not found, using {}", crate::color_scheme::DEFAULT_SCHEME),
     });
 
     let fallback = bundled_color_schemes()
-        .get("aci")
-        .expect("aci must always be bundled");
+        .get(crate::color_scheme::DEFAULT_SCHEME)
+        .expect("default scheme must always be bundled");
     (fallback, warnings)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::HexColor;
 
     #[test]
-    fn profile_default_references_catppuccin_mocha() {
+    fn profile_default_references_tililix_scheme() {
         let p = Profile::default();
-        assert_eq!(p.color_scheme, "aci");
+        assert_eq!(p.color_scheme, crate::color_scheme::DEFAULT_SCHEME);
         assert!(p.shell.is_empty());
         assert!(p.auto_switch.is_none());
     }
@@ -290,7 +288,7 @@ mod tests {
         let mut profiles = HashMap::new();
         profiles.insert("default".to_string(), Profile::default());
         let (p, w) = resolve_profile(Some("nonexistent"), "default", &profiles);
-        assert_eq!(p.color_scheme, "aci");
+        assert_eq!(p.color_scheme, crate::color_scheme::DEFAULT_SCHEME);
         assert_eq!(w.len(), 1);
     }
 
@@ -313,7 +311,7 @@ mod tests {
     fn resolve_profile_no_profiles_uses_builtin() {
         let profiles = HashMap::new();
         let (p, _) = resolve_profile(None, "default", &profiles);
-        assert_eq!(p.color_scheme, "aci");
+        assert_eq!(p.color_scheme, crate::color_scheme::DEFAULT_SCHEME);
     }
 
     #[test]
@@ -354,7 +352,7 @@ mod tests {
     fn resolve_color_scheme_not_found_warns() {
         let user = HashMap::new();
         let (s, w) = resolve_color_scheme("nonexistent", &user);
-        assert_eq!(s.name, "aci");
+        assert_eq!(s.name, crate::color_scheme::DEFAULT_SCHEME);
         assert_eq!(w.len(), 1);
     }
 }

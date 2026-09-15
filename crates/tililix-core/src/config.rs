@@ -115,123 +115,20 @@ pub struct ColorConfig {
     pub palette: [HexColor; 16],
 }
 
-impl Default for ColorConfig {
-    /// Returns the default color configuration (Aci palette from Gogh).
-    fn default() -> Self {
+impl ColorConfig {
+    /// Builds a `ColorConfig` from the bundled default scheme.
+    ///
+    /// Used as fallback values when parsing user-defined color schemes
+    /// with missing fields.
+    pub(crate) fn from_default_scheme() -> Self {
+        let scheme = crate::color_scheme::bundled_color_schemes()
+            .get(crate::color_scheme::DEFAULT_SCHEME)
+            .expect("default scheme must always be bundled");
         Self {
-            foreground: HexColor {
-                r: 0xb4,
-                g: 0xe1,
-                b: 0xfd,
-            },
-            background: HexColor {
-                r: 0x0d,
-                g: 0x19,
-                b: 0x26,
-            },
-            cursor: HexColor {
-                r: 0xb4,
-                g: 0xe1,
-                b: 0xfd,
-            },
-            palette: [
-                // 0: black
-                HexColor {
-                    r: 0x36,
-                    g: 0x36,
-                    b: 0x36,
-                },
-                // 1: red
-                HexColor {
-                    r: 0xff,
-                    g: 0x08,
-                    b: 0x83,
-                },
-                // 2: green
-                HexColor {
-                    r: 0x83,
-                    g: 0xff,
-                    b: 0x08,
-                },
-                // 3: yellow
-                HexColor {
-                    r: 0xff,
-                    g: 0x83,
-                    b: 0x08,
-                },
-                // 4: blue
-                HexColor {
-                    r: 0x08,
-                    g: 0x83,
-                    b: 0xff,
-                },
-                // 5: magenta
-                HexColor {
-                    r: 0x83,
-                    g: 0x08,
-                    b: 0xff,
-                },
-                // 6: cyan
-                HexColor {
-                    r: 0x08,
-                    g: 0xff,
-                    b: 0x83,
-                },
-                // 7: white
-                HexColor {
-                    r: 0xb6,
-                    g: 0xb6,
-                    b: 0xb6,
-                },
-                // 8: bright black
-                HexColor {
-                    r: 0x42,
-                    g: 0x42,
-                    b: 0x42,
-                },
-                // 9: bright red
-                HexColor {
-                    r: 0xff,
-                    g: 0x1e,
-                    b: 0x8e,
-                },
-                // 10: bright green
-                HexColor {
-                    r: 0x8e,
-                    g: 0xff,
-                    b: 0x1e,
-                },
-                // 11: bright yellow
-                HexColor {
-                    r: 0xff,
-                    g: 0x8e,
-                    b: 0x1e,
-                },
-                // 12: bright blue
-                HexColor {
-                    r: 0x1e,
-                    g: 0x8e,
-                    b: 0xff,
-                },
-                // 13: bright magenta
-                HexColor {
-                    r: 0x8e,
-                    g: 0x1e,
-                    b: 0xff,
-                },
-                // 14: bright cyan
-                HexColor {
-                    r: 0x1e,
-                    g: 0xff,
-                    b: 0x8e,
-                },
-                // 15: bright white
-                HexColor {
-                    r: 0xc2,
-                    g: 0xc2,
-                    b: 0xc2,
-                },
-            ],
+            foreground: scheme.foreground,
+            background: scheme.background,
+            cursor: scheme.cursor,
+            palette: scheme.palette,
         }
     }
 }
@@ -258,8 +155,6 @@ impl Default for AppearanceConfig {
 /// Complete application configuration.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
-    /// Color settings.
-    pub colors: ColorConfig,
     /// Global appearance settings (border, opacity).
     pub appearance: AppearanceConfig,
     /// Keybinding overrides (combo string → action name).
@@ -280,7 +175,6 @@ impl Default for Config {
     /// All sub-configs use their own defaults. Keybindings map starts empty.
     fn default() -> Self {
         Self {
-            colors: ColorConfig::default(),
             appearance: AppearanceConfig::default(),
             keybindings: HashMap::new(),
             default_profile: "default".to_string(),
@@ -471,17 +365,6 @@ fn extract_bool(
     }
 }
 
-/// Extract a palette color: string field from the palette sub-table, then validate as hex.
-fn extract_palette_color(
-    palette_table: &toml::Table,
-    key: &str,
-    default: HexColor,
-    warnings: &mut Vec<ConfigWarning>,
-) -> HexColor {
-    let raw = extract_string(palette_table, "colors.palette", key, warnings);
-    validate_color(&format!("colors.palette.{key}"), &raw, default, warnings)
-}
-
 /// Extract a palette color with a configurable section prefix for warnings.
 ///
 /// Used for color scheme palette parsing where the section name varies
@@ -599,74 +482,11 @@ impl Config {
         }
 
         // -------------------------------------------------------------------
-        // Colors — per-field extraction (palette, fg, bg, cursor)
-        // -------------------------------------------------------------------
-
-        let colors_section = get_section(&table, "colors", &mut warnings);
-        let color_defaults = ColorConfig::default();
-        let colors = if let Some(ct) = colors_section {
-            let fg_str = extract_string(ct, "colors", "foreground", &mut warnings);
-            let bg_str = extract_string(ct, "colors", "background", &mut warnings);
-            let cursor_str = extract_string(ct, "colors", "cursor", &mut warnings);
-
-            let foreground = validate_color(
-                "colors.foreground",
-                &fg_str,
-                color_defaults.foreground,
-                &mut warnings,
-            );
-            let background = validate_color(
-                "colors.background",
-                &bg_str,
-                color_defaults.background,
-                &mut warnings,
-            );
-            let cursor = validate_color(
-                "colors.cursor",
-                &cursor_str,
-                color_defaults.cursor,
-                &mut warnings,
-            );
-
-            let palette = if let Some(pt) = ct.get("palette").and_then(|v| v.as_table()) {
-                let dp = &color_defaults.palette;
-                [
-                    extract_palette_color(pt, "black", dp[0], &mut warnings),
-                    extract_palette_color(pt, "red", dp[1], &mut warnings),
-                    extract_palette_color(pt, "green", dp[2], &mut warnings),
-                    extract_palette_color(pt, "yellow", dp[3], &mut warnings),
-                    extract_palette_color(pt, "blue", dp[4], &mut warnings),
-                    extract_palette_color(pt, "magenta", dp[5], &mut warnings),
-                    extract_palette_color(pt, "cyan", dp[6], &mut warnings),
-                    extract_palette_color(pt, "white", dp[7], &mut warnings),
-                    extract_palette_color(pt, "bright_black", dp[8], &mut warnings),
-                    extract_palette_color(pt, "bright_red", dp[9], &mut warnings),
-                    extract_palette_color(pt, "bright_green", dp[10], &mut warnings),
-                    extract_palette_color(pt, "bright_yellow", dp[11], &mut warnings),
-                    extract_palette_color(pt, "bright_blue", dp[12], &mut warnings),
-                    extract_palette_color(pt, "bright_magenta", dp[13], &mut warnings),
-                    extract_palette_color(pt, "bright_cyan", dp[14], &mut warnings),
-                    extract_palette_color(pt, "bright_white", dp[15], &mut warnings),
-                ]
-            } else {
-                color_defaults.palette
-            };
-
-            ColorConfig {
-                foreground,
-                background,
-                cursor,
-                palette,
-            }
-        } else {
-            color_defaults
-        };
-
-        // -------------------------------------------------------------------
         // Appearance — background_opacity from [appearance] or legacy [colors]
         // -------------------------------------------------------------------
 
         // Extract legacy background_opacity from [colors] (used as fallback)
+        let colors_section = get_section(&table, "colors", &mut warnings);
         let legacy_bg_opacity = colors_section
             .and_then(|ct| extract_f64(ct, "colors", "background_opacity", &mut warnings));
 
@@ -814,18 +634,6 @@ impl Config {
 
                     let icon = extract_string(profile_table, &section, "icon", &mut warnings);
 
-                    let badge_color =
-                        extract_string(profile_table, &section, "badge_color", &mut warnings)
-                            .and_then(|s| {
-                                HexColor::from_hex(&s).or_else(|| {
-                                    warnings.push(ConfigWarning::InvalidColor {
-                                        key: format!("{section}.badge_color"),
-                                        value: s,
-                                    });
-                                    None
-                                })
-                            });
-
                     let auto_switch = profile_table.get("auto_switch").and_then(|v| {
                         let auto_section = format!("{section}.auto_switch");
                         match v.as_table() {
@@ -864,7 +672,6 @@ impl Config {
                             working_directory,
                             context_tint,
                             icon,
-                            badge_color,
                             auto_switch,
                         },
                     );
@@ -896,7 +703,6 @@ impl Config {
                         .unwrap_or_else(|| profile_defaults.working_directory.clone()),
                     context_tint: legacy_context_tint.unwrap_or(profile_defaults.context_tint),
                     icon: None,
-                    badge_color: None,
                     auto_switch: None,
                 },
             );
@@ -911,7 +717,7 @@ impl Config {
             get_section(&table, "color_schemes", &mut warnings)
         {
             let mut map = HashMap::new();
-            let scheme_color_defaults = ColorConfig::default();
+            let scheme_color_defaults = ColorConfig::from_default_scheme();
             for (name, value) in cs_table {
                 if let Some(scheme_table) = value.as_table() {
                     let section = format!("color_schemes.{name}");
@@ -1059,7 +865,6 @@ impl Config {
 
         (
             Config {
-                colors,
                 appearance,
                 keybindings,
                 default_profile,
@@ -1115,8 +920,6 @@ bitflags::bitflags! {
     /// Flags indicating which config subsystems changed between two configs.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct ConfigChange: u32 {
-        /// Any color setting changed.
-        const COLORS        = 0b0000_0010;
         /// Keybinding overrides changed.
         const KEYBINDINGS   = 0b0000_0100;
         /// Profile definitions changed (including per-profile font/cursor/shell/scrollback).
@@ -1132,9 +935,6 @@ impl Config {
     /// Compare two configs and return which subsystems changed.
     pub fn diff(&self, other: &Config) -> ConfigChange {
         let mut changes = ConfigChange::empty();
-        if self.colors != other.colors {
-            changes |= ConfigChange::COLORS;
-        }
         if self.keybindings != other.keybindings {
             changes |= ConfigChange::KEYBINDINGS;
         }
@@ -1214,16 +1014,19 @@ impl Config {
         // Track whether we're inside a [profiles.*] section so we also skip
         // key=value lines belonging to it, not just the header.
         let mut in_profiles_section = false;
+        let mut in_colors_section = false;
         for line in existing_toml.lines() {
             let trimmed = line.trim();
 
             // Detect section headers
             if trimmed.starts_with('[') {
                 in_profiles_section = trimmed.starts_with("[profiles");
+                in_colors_section =
+                    trimmed == "[colors]" || trimmed.starts_with("[colors.");
             }
 
-            // Skip everything inside [profiles.*]
-            if in_profiles_section {
+            // Skip everything inside [profiles.*] or [colors]/[colors.*]
+            if in_profiles_section || in_colors_section {
                 continue;
             }
 
@@ -1351,11 +1154,6 @@ impl Config {
             // icon — write when present
             if let Some(ref icon) = profile.icon {
                 out.push_str(&format!("icon = \"{}\"\n", toml_escape(icon)));
-            }
-
-            // badge_color — write when present
-            if let Some(color) = profile.badge_color {
-                out.push_str(&format!("badge_color = \"{}\"\n", color.to_hex()));
             }
 
             // auto_switch — write when present
@@ -1655,7 +1453,7 @@ mod tests {
     #[test]
     fn profile_default_font_and_cursor() {
         let p = crate::profile::Profile::default();
-        assert_eq!(p.font_family, "CaskaydiaCove Nerd Font");
+        assert_eq!(p.font_family, "monospace");
         assert_eq!(p.font_size, 12.0);
         assert_eq!(p.cursor_style, CursorStyle::Bar);
         assert_eq!(p.scrollback_lines, DEFAULT_MAX_SCROLLBACK);
@@ -1671,7 +1469,6 @@ mod tests {
         // Empty TOML synthesizes a "default" profile from builtins
         assert!(warnings.is_empty());
         assert_eq!(cfg.default_profile, "default");
-        assert_eq!(cfg.colors, Config::default().colors);
         assert_eq!(cfg.appearance, Config::default().appearance);
         assert!(cfg.keybindings.is_empty());
         let def = cfg
@@ -1704,7 +1501,6 @@ mod tests {
             .expect("legacy font section should synthesize default profile");
         assert_eq!(def.font_family, "Fira Code");
         assert_eq!(def.font_size, 14.0);
-        assert_eq!(cfg.colors, Config::default().colors);
     }
 
     #[test]
@@ -1719,33 +1515,6 @@ mod tests {
         let (cfg, _) = Config::from_toml("[font]\nsize = 200.0");
         let def = cfg.profiles.get("default").expect("default profile");
         assert_eq!(def.font_size, 72.0);
-    }
-
-    #[test]
-    fn from_toml_invalid_color_warns_and_defaults() {
-        let (cfg, warnings) = Config::from_toml(
-            r##"
-            [colors]
-            foreground = "#xyz"
-        "##,
-        );
-        assert_eq!(cfg.colors.foreground, Config::default().colors.foreground);
-        assert!(warnings.iter().any(|w| matches!(
-            w,
-            ConfigWarning::InvalidColor { key, .. } if key == "colors.foreground"
-        )));
-    }
-
-    #[test]
-    fn from_toml_partial_palette_override() {
-        let (cfg, _) = Config::from_toml(
-            r##"
-            [colors.palette]
-            red = "#ff0000"
-        "##,
-        );
-        assert_eq!(cfg.colors.palette[1], HexColor { r: 255, g: 0, b: 0 });
-        assert_eq!(cfg.colors.palette[0], Config::default().colors.palette[0]);
     }
 
     #[test]
@@ -1992,7 +1761,6 @@ default_profile = "dev"
 color_scheme = "dracula"
 shell = "/bin/zsh"
 icon = "code-symbolic"
-badge_color = "#ff0000"
 
 [profiles.dev.auto_switch]
 cwd = ".*/Projects/.*"
@@ -2004,7 +1772,6 @@ cwd = ".*/Projects/.*"
         assert_eq!(dev.color_scheme, "dracula");
         assert_eq!(dev.shell, "/bin/zsh");
         assert_eq!(dev.icon.as_deref(), Some("code-symbolic"));
-        assert_eq!(dev.badge_color.expect("badge_color should exist").r, 0xff);
         let rules = dev.auto_switch.as_ref().expect("auto_switch should exist");
         assert_eq!(rules.cwd.as_deref(), Some(".*/Projects/.*"));
         assert!(rules.hostname.is_none());
@@ -2200,17 +1967,6 @@ bright_white = "#eff1f5"
             },
         );
         assert!(a.diff(&b).contains(ConfigChange::PROFILES));
-        assert!(!a.diff(&b).contains(ConfigChange::COLORS));
-    }
-
-    #[test]
-    fn diff_color_change() {
-        let a = Config::default();
-        let mut b = a.clone();
-        b.colors.foreground = HexColor { r: 0, g: 0, b: 0 };
-        let d = a.diff(&b);
-        assert!(d.contains(ConfigChange::COLORS));
-        assert!(!d.contains(ConfigChange::PROFILES));
     }
 
     #[test]
@@ -2271,7 +2027,6 @@ bright_white = "#eff1f5"
         b.appearance.background_opacity = 0.5;
         let d = a.diff(&b);
         assert!(d.contains(ConfigChange::APPEARANCE));
-        assert!(!d.contains(ConfigChange::COLORS));
         assert!(!d.contains(ConfigChange::KEYBINDINGS));
     }
 
@@ -2526,9 +2281,9 @@ mod proptests {
         }
 
         #[test]
-        fn diff_self_is_empty(r in 0u8..=255, g in 0u8..=255, b in 0u8..=255) {
+        fn diff_self_is_empty(opacity in 0.0f64..=1.0) {
             let mut cfg = Config::default();
-            cfg.colors.foreground = HexColor { r, g, b };
+            cfg.appearance.background_opacity = opacity;
             prop_assert_eq!(cfg.diff(&cfg), ConfigChange::empty());
         }
 

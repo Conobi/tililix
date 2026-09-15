@@ -119,7 +119,7 @@ fn resolve_default_scheme(config: &tililix_core::Config) -> tililix_core::ColorS
         .profiles
         .get(&config.default_profile)
         .map(|p| p.color_scheme.as_str())
-        .unwrap_or("aci");
+        .unwrap_or(tililix_core::DEFAULT_SCHEME);
     let (scheme, _) = tililix_core::resolve_color_scheme(scheme_name, &config.color_schemes);
     scheme.clone()
 }

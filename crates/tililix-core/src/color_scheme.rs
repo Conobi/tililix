@@ -12,6 +12,10 @@ use serde::Deserialize;
 
 use crate::config::HexColor;
 
+/// Slug of the built-in default color scheme (used by `Profile::default()` and
+/// as the ultimate fallback in `resolve_color_scheme`).
+pub const DEFAULT_SCHEME: &str = "tililix";
+
 /// A named terminal color scheme.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ColorScheme {
@@ -197,6 +201,10 @@ const BUNDLED_TOML: &[(&str, &str)] = &[
     ),
     ("tango", include_str!("../../../data/themes/tango.toml")),
     (
+        "tililix",
+        include_str!("../../../data/themes/tililix.toml"),
+    ),
+    (
         "tokyo-night",
         include_str!("../../../data/themes/tokyo-night.toml"),
     ),
@@ -321,8 +329,8 @@ mod tests {
     }
 
     #[test]
-    fn bundled_has_42_schemes() {
-        assert_eq!(bundled_color_schemes().len(), 42);
+    fn bundled_has_43_schemes() {
+        assert_eq!(bundled_color_schemes().len(), 43);
     }
 
     #[test]

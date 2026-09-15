@@ -19,7 +19,7 @@ pub mod types;
 pub mod window;
 pub mod workspace;
 
-pub use color_scheme::{featured_scheme_names, ColorScheme};
+pub use color_scheme::{featured_scheme_names, ColorScheme, DEFAULT_SCHEME};
 pub use config::{
     AppearanceConfig, ColorConfig, Config, ConfigChange, ConfigWarning, CursorStyle, HexColor,
     DEFAULT_CONTEXT_TINT, DEFAULT_MAX_SCROLLBACK,

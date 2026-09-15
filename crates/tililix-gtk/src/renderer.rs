@@ -11,42 +11,11 @@ use tililix_vt::cell::Color;
 use tililix_vt::ffi::GhosttyTerminal;
 use tililix_vt::{KittyGraphics, PlacementIterator, PlacementLayer, Screen};
 
-/// Default terminal foreground color (Aci).
-const DEFAULT_FG: (f64, f64, f64) = (
-    0xb4 as f64 / 255.0,
-    0xe1 as f64 / 255.0,
-    0xfd as f64 / 255.0,
-);
-/// Default terminal background color (Aci).
-const DEFAULT_BG: (f64, f64, f64) = (
-    0x0d as f64 / 255.0,
-    0x19 as f64 / 255.0,
-    0x26 as f64 / 255.0,
-);
-/// Default window background opacity (0.0 = fully transparent, 1.0 = opaque).
-const DEFAULT_BACKGROUND_ALPHA: f64 = 0.92;
-/// Cursor color (Aci).
-const CURSOR_COLOR: (f64, f64, f64) = (
-    0xb4 as f64 / 255.0,
-    0xe1 as f64 / 255.0,
-    0xfd as f64 / 255.0,
-);
-
-/// Returns the compile-time default background color as (r, g, b) in [0.0, 1.0].
-///
-/// This returns the initial constant, not the renderer's current color after
-/// `set_default_colors()`. Used for one-time startup CSS setup; hot-reload
-/// updates CSS directly via `ConfigWatcher` (Plan 3).
-pub fn default_background() -> (f64, f64, f64) {
-    DEFAULT_BG
-}
-
-/// Returns the compile-time default background opacity in [0.0, 1.0].
-///
-/// Same caveat as [`default_background`] — not affected by hot-reload.
-pub fn default_background_alpha() -> f64 {
-    DEFAULT_BACKGROUND_ALPHA
-}
+/// Transient initial colors — overwritten by `apply_profile_scheme` before
+/// the first frame renders.
+const INIT_FG: (f64, f64, f64) = (1.0, 1.0, 1.0);
+const INIT_BG: (f64, f64, f64) = (0.0, 0.0, 0.0);
+const INIT_CURSOR: (f64, f64, f64) = (1.0, 1.0, 1.0);
 
 /// Computes WCAG 2.0 relative luminance from linear sRGB components in [0.0, 1.0].
 ///
@@ -153,9 +122,9 @@ impl TerminalRenderer {
             cell_width,
             cell_height,
             image_cache: HashMap::new(),
-            default_fg: DEFAULT_FG,
-            default_bg: DEFAULT_BG,
-            cursor_color: CURSOR_COLOR,
+            default_fg: INIT_FG,
+            default_bg: INIT_BG,
+            cursor_color: INIT_CURSOR,
         }
     }
 

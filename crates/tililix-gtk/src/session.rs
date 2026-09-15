@@ -1314,8 +1314,6 @@ impl SessionWidget {
             .map(|app| app.config())
             .unwrap_or_default();
 
-        let has_profiles = profile_name.is_some() || !config.profiles.is_empty();
-
         let (profile, profile_warnings) =
             tililix_core::resolve_profile(profile_name, &config.default_profile, &config.profiles);
         for w in &profile_warnings {
@@ -1335,14 +1333,12 @@ impl SessionWidget {
 
         let terminal = TerminalWidget::new();
 
-        if has_profiles {
-            let (scheme, scheme_warnings) =
-                tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
-            for w in &scheme_warnings {
-                log::warn!("color scheme resolution: {w:?}");
-            }
-            terminal.apply_profile_scheme(scheme);
+        let (scheme, scheme_warnings) =
+            tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
+        for w in &scheme_warnings {
+            log::warn!("color scheme resolution: {w:?}");
         }
+        terminal.apply_profile_scheme(scheme);
 
         let exit_id = self.connect_shell_exit(&terminal, pane_id);
         self.connect_focus_sync(&terminal, pane_id);
@@ -2211,7 +2207,7 @@ impl SessionWidget {
                         .profiles
                         .get(&config.default_profile)
                         .map(|p| p.color_scheme.clone())
-                        .unwrap_or_else(|| "aci".to_string())
+                        .unwrap_or_else(|| tililix_core::DEFAULT_SCHEME.to_string())
                 })
         };
 
@@ -2912,18 +2908,6 @@ impl SessionWidget {
     /// last pane has been detached.
     pub(crate) fn has_live_panes(&self) -> bool {
         !self.imp().terminals.borrow().is_empty()
-    }
-
-    /// Calls `f` on every live terminal widget in this session.
-    ///
-    /// The terminal registry is snapshotted before iteration so no `RefCell`
-    /// guard outlives any callback invocation.
-    pub(crate) fn for_each_terminal(&self, f: &mut impl FnMut(&TerminalWidget)) {
-        let terminals: Vec<TerminalWidget> =
-            self.imp().terminals.borrow().values().cloned().collect();
-        for tw in &terminals {
-            f(tw);
-        }
     }
 
     /// Calls `f` on every live terminal widget with its pane ID.
@@ -4460,13 +4444,10 @@ mod tests {
         let terminal = session
             .terminal_for(pane)
             .expect("the seed pane's terminal");
-        let colors = app.config().colors.clone();
-        terminal.apply_color_config(
-            colors.foreground.to_f64(),
-            colors.background.to_f64(),
-            colors.cursor.to_f64(),
-            &colors,
-        );
+        let config = app.config();
+        let (profile, _) = tililix_core::resolve_profile(None, &config.default_profile, &config.profiles);
+        let (scheme, _) = tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
+        terminal.apply_profile_scheme(scheme);
 
         session.show_terminal_context_popover(pane, 10.0, 10.0);
         pump(200);
@@ -4518,13 +4499,10 @@ mod tests {
         let terminal = session
             .terminal_for(pane)
             .expect("the focused pane's terminal");
-        let colors = app.config().colors.clone();
-        terminal.apply_color_config(
-            colors.foreground.to_f64(),
-            colors.background.to_f64(),
-            colors.cursor.to_f64(),
-            &colors,
-        );
+        let config = app.config();
+        let (profile, _) = tililix_core::resolve_profile(None, &config.default_profile, &config.profiles);
+        let (scheme, _) = tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
+        terminal.apply_profile_scheme(scheme);
 
         session.show_terminal_context_popover(pane, 10.0, 10.0);
         pump(200);

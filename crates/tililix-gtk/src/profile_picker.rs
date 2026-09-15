@@ -211,9 +211,9 @@ fn refresh_picker_list(
         let scheme_name = profiles
             .get(name)
             .map(|p| p.color_scheme.as_str())
-            .unwrap_or("aci");
+            .unwrap_or(tililix_core::DEFAULT_SCHEME);
         let (scheme, _) = tililix_core::resolve_color_scheme(scheme_name, color_schemes);
-        let row = build_profile_row(name, name == indicated, &scheme);
+        let row = build_profile_row(name, name == indicated, scheme);
         list_box.append(&row);
     }
 

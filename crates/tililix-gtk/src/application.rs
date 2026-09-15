@@ -149,7 +149,7 @@ pub(crate) fn is_default_profile_dark(config: &tililix_core::Config) -> bool {
         .profiles
         .get(&config.default_profile)
         .map(|p| p.color_scheme.as_str())
-        .unwrap_or("aci");
+        .unwrap_or(tililix_core::DEFAULT_SCHEME);
     let (scheme, _) = tililix_core::resolve_color_scheme(scheme_name, &config.color_schemes);
     let (r, g, b) = scheme.background.to_f64();
     crate::renderer::is_dark_background(r, g, b)
@@ -569,7 +569,9 @@ mod imp {
 
             // Drive dark/light mode from the default profile's color scheme
             // so the preferences dialog matches the terminal.
-            let (bg_r, bg_g, bg_b) = initial_config.colors.background.to_f64();
+            let (profile, _) = tililix_core::resolve_profile(None, &initial_config.default_profile, &initial_config.profiles);
+            let (scheme, _) = tililix_core::resolve_color_scheme(&profile.color_scheme, &initial_config.color_schemes);
+            let (bg_r, bg_g, bg_b) = scheme.background.to_f64();
             let style_manager = libadwaita::StyleManager::for_display(&display);
             style_manager.set_color_scheme(super::default_profile_color_scheme(&initial_config));
             log::info!(
@@ -590,7 +592,7 @@ mod imp {
                 .profiles
                 .get(&initial_config.default_profile)
                 .map(|p| p.color_scheme.as_str())
-                .unwrap_or("aci");
+                .unwrap_or(tililix_core::DEFAULT_SCHEME);
             css.load_from_string(&build_chrome_css(
                 bg_r,
                 bg_g,
@@ -1067,10 +1069,6 @@ impl Application {
             crate::keybinds::reload_keybinds(&config.keybindings);
         }
 
-        if changes.contains(tililix_core::ConfigChange::COLORS) {
-            self.apply_color_changes(config);
-        }
-
         // The appearance keys are the context indicators — the frame and the
         // background tint — and both are drawn by the same pass, so a repaint
         // is the whole of applying them. Without this the values only took
@@ -1084,18 +1082,8 @@ impl Application {
         if changes.contains(tililix_core::ConfigChange::PROFILES)
             || changes.contains(tililix_core::ConfigChange::COLOR_SCHEMES)
         {
-            if let Some(display) = gdk4::Display::default() {
-                let style_manager = libadwaita::StyleManager::for_display(&display);
-                style_manager.set_color_scheme(default_profile_color_scheme(config));
-            }
-        }
+            self.apply_color_changes(config);
 
-        if changes.contains(tililix_core::ConfigChange::PROFILES)
-            || changes.contains(tililix_core::ConfigChange::COLOR_SCHEMES)
-            || changes.contains(tililix_core::ConfigChange::COLORS)
-        {
-            // Force-apply all profile settings (scheme + font + cursor) to
-            // every pane, including overlay wrapper CSS class updates.
             let ws = self.workspace();
             let ws = ws.borrow();
             for session in &self.session_widgets_snapshot() {
@@ -1110,15 +1098,12 @@ impl Application {
         }
     }
 
-    /// Applies color config changes to the window CSS and all terminal renderers.
-    ///
-    /// Updates the global CSS provider (background color + opacity), adjusts
-    /// the libadwaita color scheme (dark/light), and pushes new default colors
-    /// and palette overrides to every live terminal widget.
+    /// Updates the window chrome CSS from the default profile's scheme.
     fn apply_color_changes(&self, config: &tililix_core::Config) {
-        // Update the application CSS provider with new background color/opacity.
         if let Some(ref css) = *self.imp().css_provider.borrow() {
-            let (bg_r, bg_g, bg_b) = config.colors.background.to_f64();
+            let (profile, _) = tililix_core::resolve_profile(None, &config.default_profile, &config.profiles);
+            let (scheme, _) = tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
+            let (bg_r, bg_g, bg_b) = scheme.background.to_f64();
 
             if let Some(display) = gdk4::Display::default() {
                 let style_manager = libadwaita::StyleManager::for_display(&display);
@@ -1129,7 +1114,7 @@ impl Application {
                 .profiles
                 .get(&config.default_profile)
                 .map(|p| p.color_scheme.as_str())
-                .unwrap_or("aci");
+                .unwrap_or(tililix_core::DEFAULT_SCHEME);
             css.load_from_string(&build_chrome_css(
                 bg_r,
                 bg_g,
@@ -1139,39 +1124,7 @@ impl Application {
                 default_scheme,
             ));
         }
-
-        // Update each terminal's renderer colors and palette overrides.
-        let fg = config.colors.foreground.to_f64();
-        let bg = config.colors.background.to_f64();
-        let cursor = config.colors.cursor.to_f64();
-
-        self.for_each_terminal(|tw| {
-            tw.apply_color_config(fg, bg, cursor, &config.colors);
-        });
     }
-
-    /// Re-resolves and re-applies profiles for all terminals.
-    ///
-    /// Called when `ConfigChange::PROFILES` or `ConfigChange::COLOR_SCHEMES` is
-    /// set. For each live terminal, looks up its profile from the workspace
-    /// model, resolves the profile and color scheme, and applies the scheme.
-    /// Terminals without a profile assignment and no profiles defined in
-    /// config are skipped — their colors come from the global `[colors]`
-    /// section, handled by `apply_color_changes`.
-    /// Iterates all live terminal widgets across all sessions.
-    fn for_each_terminal(&self, mut f: impl FnMut(&crate::terminal_widget::TerminalWidget)) {
-        let sessions: Vec<crate::session::SessionWidget> = self
-            .imp()
-            .session_widgets
-            .borrow()
-            .values()
-            .cloned()
-            .collect();
-        for session_widget in &sessions {
-            session_widget.for_each_terminal(&mut f);
-        }
-    }
-
     /// Updates the global chrome CSS and dark/light mode for the focused pane.
     ///
     /// Sets the libadwaita color scheme (dark/light) based on the focused

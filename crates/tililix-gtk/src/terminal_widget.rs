@@ -233,23 +233,11 @@ mod imp {
                 pty_log: RefCell::new(None),
                 pty_buffer: Arc::new(Mutex::new(Vec::new())),
                 pty_callback_pending: Arc::new(AtomicBool::new(false)),
-                config_font_family: RefCell::new("CaskaydiaCove Nerd Font".to_string()),
+                config_font_family: RefCell::new("monospace".to_string()),
                 config_font_size: Cell::new(12.0),
-                config_fg: Cell::new((
-                    0xb4 as f64 / 255.0,
-                    0xe1 as f64 / 255.0,
-                    0xfd as f64 / 255.0,
-                )),
-                config_bg: Cell::new((
-                    0x0d as f64 / 255.0,
-                    0x19 as f64 / 255.0,
-                    0x26 as f64 / 255.0,
-                )),
-                config_cursor_color: Cell::new((
-                    0xb4 as f64 / 255.0,
-                    0xe1 as f64 / 255.0,
-                    0xfd as f64 / 255.0,
-                )),
+                config_fg: Cell::new((1.0, 1.0, 1.0)),
+                config_bg: Cell::new((0.0, 0.0, 0.0)),
+                config_cursor_color: Cell::new((1.0, 1.0, 1.0)),
                 scroll_adjustment: gtk4::Adjustment::new(0.0, 0.0, 0.0, 1.0, 0.0, 0.0),
                 is_programmatic_scroll: Cell::new(false),
                 is_user_dragging: Cell::new(false),
@@ -329,12 +317,6 @@ mod imp {
                 install_png_decoder();
             });
 
-            // Read config from Application for terminal creation settings.
-            let config = gio::Application::default()
-                .and_then(|app| app.downcast::<crate::application::Application>().ok())
-                .map(|app| app.config())
-                .unwrap_or_default();
-
             // Read per-profile overrides seeded by create_terminal().
             let defaults = tililix_core::Profile::default();
             let font_family = PROFILE_FONT_FAMILY
@@ -350,12 +332,11 @@ mod imp {
                 .with(|s| s.borrow_mut().take())
                 .unwrap_or(defaults.scrollback_lines);
 
-            // Store font/color values for the lazy renderer creation.
+            // Store font values for the lazy renderer creation.
+            // Colors are transient — overwritten by apply_profile_scheme
+            // in create_terminal before any frame renders.
             *self.config_font_family.borrow_mut() = font_family;
             self.config_font_size.set(font_size);
-            self.config_fg.set(config.colors.foreground.to_f64());
-            self.config_bg.set(config.colors.background.to_f64());
-            self.config_cursor_color.set(config.colors.cursor.to_f64());
 
             // --- Create the VT terminal ---
             let mut terminal = Terminal::new(INITIAL_ROWS, INITIAL_COLS, scrollback)
@@ -368,26 +349,8 @@ mod imp {
             let cursor_escape = format!("\x1b[{} q", cursor_style.decscusr_param());
             terminal.feed(cursor_escape.as_bytes());
 
-            // Set default fg/bg overrides and the 16 ANSI palette colors.
-            // Indices 16-255 stay as the standard xterm 256-color cube,
-            // matching VTE-based terminals like Tilix.
-            {
-                terminal.set_default_color_overrides(
-                    Some((
-                        config.colors.foreground.r,
-                        config.colors.foreground.g,
-                        config.colors.foreground.b,
-                    )),
-                    Some((
-                        config.colors.background.r,
-                        config.colors.background.g,
-                        config.colors.background.b,
-                    )),
-                );
-                for (i, hex) in config.colors.palette.iter().enumerate() {
-                    terminal.set_palette_override(i as u8, Some((hex.r, hex.g, hex.b)));
-                }
-            }
+            // VT color overrides are set by apply_profile_scheme in
+            // create_terminal, which always runs before the first frame.
 
             // --- Create the placement iterator for Kitty graphics rendering ---
             *self.placement_iter.borrow_mut() = PlacementIterator::new().ok();
@@ -2148,11 +2111,6 @@ impl TerminalWidget {
     }
 
     /// Updates the renderer's default colors and sets VT palette overrides.
-    ///
-    /// Called by the config hot-reload pipeline when `ConfigChange::COLORS` is set.
-    /// Updates the renderer's foreground, background, and cursor colors, then
-    /// generates the full 256-color palette via CIELAB interpolation and feeds
-    /// it to the VT terminal engine.
     pub(crate) fn apply_color_config(
         &self,
         fg: (f64, f64, f64),
