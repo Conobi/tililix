@@ -174,7 +174,7 @@ mod imp {
         /// Whether an idle callback is already scheduled to drain `pty_buffer`.
         pty_callback_pending: Arc<AtomicBool>,
         /// Config font family for renderer creation on first draw.
-        config_font_family: RefCell<String>,
+        pub(super) config_font_family: RefCell<String>,
         /// Config font size for renderer creation on first draw.
         config_font_size: Cell<f64>,
         /// Config default foreground color for renderer creation on first draw.
@@ -2005,6 +2005,11 @@ impl TerminalWidget {
     /// Returns the most recent OSC window title, or empty if none was set.
     pub fn current_title(&self) -> String {
         self.imp().current_title.borrow().clone()
+    }
+
+    /// Returns the Pango font family configured for this terminal.
+    pub(crate) fn font_family(&self) -> String {
+        self.imp().config_font_family.borrow().clone()
     }
 
     /// Returns the scroll adjustment for use by an external scrollbar widget.

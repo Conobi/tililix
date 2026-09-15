@@ -1148,6 +1148,7 @@ impl Window {
             &config.default_profile,
             &indicated,
             anchor,
+            &config.color_schemes,
             dots_profile,
             on_choice,
         )
@@ -1473,6 +1474,7 @@ impl Window {
         stops: &[crate::application::GradientStop],
         opacity: f64,
         zone_fg: [bool; 3],
+        focused_scheme: &str,
     ) {
         let imp = self.imp();
         let pop_fg = self
@@ -1480,13 +1482,8 @@ impl Window {
             .and_downcast::<crate::application::Application>()
             .map(|app| {
                 let config = app.config();
-                let scheme_name = config
-                    .profiles
-                    .get(&config.default_profile)
-                    .map(|p| p.color_scheme.as_str())
-                    .unwrap_or("aci");
                 let (scheme, _) =
-                    tililix_core::resolve_color_scheme(scheme_name, &config.color_schemes);
+                    tililix_core::resolve_color_scheme(focused_scheme, &config.color_schemes);
                 let (r, g, b) = scheme.foreground.to_f64();
                 format!(
                     "rgb({},{},{})",
@@ -2148,7 +2145,7 @@ mod tests {
             b: 1.0,
             position: 50.0,
         };
-        window.update_gradient(&[white], 1.0, [false, false, false]);
+        window.update_gradient(&[white], 1.0, [false, false, false], "aci");
         pump(300);
 
         let tab_bar = window.tab_bar().expect("the window has a tab bar");

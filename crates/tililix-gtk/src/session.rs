@@ -31,6 +31,8 @@ mod imp {
         pub(super) dragging_pane: Cell<Option<PaneId>>,
         /// Registry mapping each pane ID to its header maximize/restore button.
         pub(super) zoom_buttons: RefCell<HashMap<PaneId, gtk4::Button>>,
+        /// Registry mapping each pane ID to its header title label.
+        pub(super) header_labels: RefCell<HashMap<PaneId, gtk4::Label>>,
         /// Registry mapping each pane ID to its context badge DrawingArea.
         pub(super) badges: RefCell<HashMap<PaneId, gtk4::DrawingArea>>,
         /// Registry mapping each pane ID to its context border DrawingArea.
@@ -87,6 +89,7 @@ mod imp {
                 next_pane_number: Cell::new(1),
                 dragging_pane: Cell::new(None),
                 zoom_buttons: RefCell::new(HashMap::new()),
+                header_labels: RefCell::new(HashMap::new()),
                 badges: RefCell::new(HashMap::new()),
                 borders: RefCell::new(HashMap::new()),
                 signal_ids: RefCell::new(HashMap::new()),
@@ -308,6 +311,21 @@ mod imp {
             });
             session_group.add_action(&action_toggle_zoom);
 
+            let action_session_profile = gio::SimpleAction::new_stateful(
+                "profile",
+                Some(&String::static_variant_type()),
+                &String::new().to_variant(),
+            );
+            let w = widget.downgrade();
+            action_session_profile.connect_activate(move |_, param| {
+                let Some(s) = w.upgrade() else { return };
+                let Some(name) = param.and_then(|v| v.get::<String>()) else {
+                    return;
+                };
+                s.switch_session_profile(&name);
+            });
+            session_group.add_action(&action_session_profile);
+
             widget.insert_action_group("session", Some(&session_group));
             *self.session_actions.borrow_mut() = Some(session_group);
 
@@ -453,6 +471,15 @@ pub(crate) const SESSION_CSS_PREFIX: &str = "tililix-s-";
 
 /// Height of the context rule along a pane's top edge, in pixels.
 const CONTEXT_RULE_HEIGHT: f64 = 3.0;
+
+/// Sets the header label's font family to match the pane's terminal profile.
+fn apply_header_font(label: &gtk4::Label, font_family: &str) {
+    let mut fd = pango::FontDescription::new();
+    fd.set_family(font_family);
+    let attrs = pango::AttrList::new();
+    attrs.insert(pango::AttrFontDesc::new(&fd));
+    label.set_attributes(Some(&attrs));
+}
 
 /// The CSS class scoping one pane's own rules, derived from its id.
 ///
@@ -1049,9 +1076,14 @@ impl SessionWidget {
                 .and_then(|leaf| leaf.profile.clone())
         };
         let effective = leaf_profile.unwrap_or_else(|| app.config().default_profile);
+        let variant = effective.to_variant();
         let group = self.imp().terminal_actions.borrow().clone();
         if let Some(action) = group.and_then(|g| g.lookup_action("profile")) {
-            action.change_state(&effective.to_variant());
+            action.change_state(&variant);
+        }
+        let group = self.imp().session_actions.borrow().clone();
+        if let Some(action) = group.and_then(|g| g.lookup_action("profile")) {
+            action.change_state(&variant);
         }
     }
 
@@ -1098,6 +1130,41 @@ impl SessionWidget {
                 }
             }
             Err(e) => log::warn!("switch-profile: model refused: {e}"),
+        }
+    }
+
+    /// Applies a profile to every pane in this session.
+    fn switch_session_profile(&self, profile_name: &str) {
+        let Some(app) = gio::Application::default()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok())
+        else {
+            return;
+        };
+        let Some(sid) = self.session_id() else {
+            return;
+        };
+        let summary = app.workspace().borrow_mut().set_session_profile(
+            sid,
+            Some(profile_name.to_string()),
+        );
+        match summary {
+            Ok(summary) => {
+                for &(_, pane_id) in &summary.reprofile {
+                    if let Some(terminal) = self.terminal_for(pane_id) {
+                        terminal.set_manual_override(true);
+                    }
+                }
+                crate::reconcile::apply(&app, &summary);
+            }
+            Err(tililix_core::OpError::NoOp) => {
+                for pane_id in self.registered_pane_ids() {
+                    if let Some(terminal) = self.terminal_for(pane_id) {
+                        terminal.set_manual_override(true);
+                    }
+                }
+                self.sync_profile_action_state(self.focused_pane());
+            }
+            Err(e) => log::warn!("switch-session-profile: model refused: {e}"),
         }
     }
 
@@ -1288,7 +1355,7 @@ impl SessionWidget {
             .borrow_mut()
             .insert(pane_id, terminal.clone());
         let scheme_slug = profile.color_scheme.clone();
-        self.create_pane_wrapper(pane_id, &terminal);
+        self.create_pane_wrapper(pane_id, &terminal, &profile.font_family);
         if let Some(wrapper) = self.wrapper_for(pane_id) {
             wrapper.add_css_class(&format!("scheme-{scheme_slug}"));
         }
@@ -1346,6 +1413,9 @@ impl SessionWidget {
             terminal.apply_font_config(&profile.font_family, profile.font_size);
             terminal.apply_cursor_config(profile.cursor_style);
         }
+        if let Some(label) = self.imp().header_labels.borrow().get(&pane_id) {
+            apply_header_font(label, &profile.font_family);
+        }
         true
     }
 
@@ -1391,7 +1461,12 @@ impl SessionWidget {
     ///
     /// The wrapper is stored in the pane_wrappers registry and is the widget
     /// that gets parented to Paned containers (not the terminal directly).
-    fn create_pane_wrapper(&self, pane_id: PaneId, terminal: &TerminalWidget) -> gtk4::Overlay {
+    fn create_pane_wrapper(
+        &self,
+        pane_id: PaneId,
+        terminal: &TerminalWidget,
+        font_family: &str,
+    ) -> gtk4::Overlay {
         let imp = self.imp();
         let overlay = gtk4::Overlay::new();
         overlay.set_child(Some(terminal));
@@ -1408,6 +1483,7 @@ impl SessionWidget {
         header_label.set_margin_start(8);
         header_label.set_ellipsize(pango::EllipsizeMode::End);
         header_label.set_hexpand(true);
+        apply_header_font(&header_label, font_family);
 
         // -- Right-side buttons (maximize + close) --
         let btn_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 2);
@@ -1915,6 +1991,9 @@ impl SessionWidget {
 
         overlay.add_css_class(&pane_css_class(pane_id));
         imp.wrappers.borrow_mut().insert(pane_id, overlay.clone());
+        imp.header_labels
+            .borrow_mut()
+            .insert(pane_id, header_label.clone());
         imp.badges.borrow_mut().insert(pane_id, badge.clone());
         imp.borders.borrow_mut().insert(pane_id, border_da);
         imp.zoom_buttons
@@ -2148,7 +2227,7 @@ impl SessionWidget {
             })
             .and_then(|w| w.downcast::<crate::window::Window>().ok());
         if let Some(window) = window {
-            window.update_gradient(&stops, opacity, zone_fg);
+            window.update_gradient(&stops, opacity, zone_fg, &focused_scheme_name);
         }
     }
 
@@ -2633,6 +2712,7 @@ impl SessionWidget {
             &profile,
             active_spec,
             &profile_names,
+            "terminal.profile",
             on_dot_click,
             on_fixed,
         );
@@ -2735,6 +2815,7 @@ impl SessionWidget {
             &profile,
             active,
             &profile_names,
+            "session.profile",
             on_dot,
             on_fixed,
         );
@@ -3452,7 +3533,8 @@ impl SessionWidget {
         imp.terminals.borrow_mut().insert(pane_id, terminal.clone());
         imp.signal_ids.borrow_mut().insert(pane_id, vec![exit_id]);
 
-        self.create_pane_wrapper(pane_id, &terminal)
+        let font_family = terminal.font_family();
+        self.create_pane_wrapper(pane_id, &terminal, &font_family)
     }
 
     /// Reparent-**out** primitive: lifts a pane's terminal out of this session,
@@ -3474,6 +3556,7 @@ impl SessionWidget {
         // Absence means nothing to lift.
         let terminal = imp.terminals.borrow_mut().remove(&pane_id)?;
         let wrapper = imp.wrappers.borrow_mut().remove(&pane_id);
+        imp.header_labels.borrow_mut().remove(&pane_id);
         imp.badges.borrow_mut().remove(&pane_id);
         imp.borders.borrow_mut().remove(&pane_id);
         imp.zoom_buttons.borrow_mut().remove(&pane_id);
@@ -3752,6 +3835,7 @@ impl SessionWidget {
         imp.terminals.borrow_mut().clear();
         imp.wrappers.borrow_mut().clear();
         imp.signal_ids.borrow_mut().clear();
+        imp.header_labels.borrow_mut().clear();
         imp.badges.borrow_mut().clear();
         imp.borders.borrow_mut().clear();
         imp.zoom_buttons.borrow_mut().clear();

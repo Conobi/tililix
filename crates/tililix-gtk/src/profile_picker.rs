@@ -1,34 +1,30 @@
 //! Profile creation picker popover.
 //!
-//! A sorted profile list with a context-colour arming row and a gear button
-//! that opens the Preferences dialog. Choosing a profile row hands the name
-//! and the armed colour to one callback and closes the popover.
+//! Context-colour dots at the top, then a sorted profile list with color
+//! scheme swatches. Choosing a profile row hands the name and the armed
+//! colour to one callback and closes the popover.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use gtk4::prelude::*;
-use tililix_core::Profile;
+use tililix_core::{ColorScheme, Profile};
 
-/// Builds the creation picker: a sorted profile list (the profile a plain
-/// click would have used is marked with a check) above a separated arming
-/// row of context dots, a "no colour" affordance and the settings gear.
+/// Builds the creation picker: context-colour dots on top, then a sorted
+/// profile list with color scheme swatches.
 ///
 /// `indicated_profile` is the profile creation would resolve to on its own —
 /// the global default for a new tab, the parent pane's profile for a split.
 ///
-/// Clicking a dot only *arms* a colour (toggling the same dot, or clicking
-/// the "no colour" affordance, disarms it) and re-renders the row with the
-/// selection ring; nothing is created. Clicking a profile row calls
-/// `on_choice(name, armed_context)` and closes. The dots are harmonized
-/// against `dots_profile` (the focused pane's scheme, or the global colours
-/// when no pane is live).
+/// Clicking a dot arms a colour (toggling the same dot disarms it);
+/// clicking a profile row calls `on_choice(name, armed_context)` and closes.
 pub fn build_creation_picker(
     profiles: &HashMap<String, Profile>,
     _default_profile: &str,
     indicated_profile: &str,
     anchor: &impl IsA<gtk4::Widget>,
+    color_schemes: &HashMap<String, ColorScheme>,
     dots_profile: tililix_core::context::SchemeColorProfile,
     on_choice: impl Fn(String, Option<tililix_core::context::ContextTag>) + 'static,
 ) -> gtk4::Popover {
@@ -37,14 +33,10 @@ pub fn build_creation_picker(
     let popover = gtk4::Popover::new();
     popover.set_autohide(true);
     popover.set_parent(anchor.as_ref());
-    // Unparent on close to avoid leaking a hidden popover per hold.
     popover.connect_closed(|p| {
         p.unparent();
     });
 
-    let state = Rc::new(RefCell::new(PickerState {
-        profiles: profiles.clone(),
-    }));
     let armed: Rc<RefCell<Option<ContextTag>>> = Rc::new(RefCell::new(None));
 
     let on_select = {
@@ -54,7 +46,14 @@ pub fn build_creation_picker(
             on_choice(name, tag);
         }
     };
-    let page = build_picker_page(&state, &popover, indicated_profile, on_select);
+
+    let page = build_picker_page(
+        profiles,
+        color_schemes,
+        &popover,
+        indicated_profile,
+        on_select,
+    );
 
     render_arming_row(&page.dot_slot, &Rc::new(dots_profile), &armed);
 
@@ -62,15 +61,11 @@ pub fn build_creation_picker(
     popover
 }
 
-/// Renders the arming row into `slot`: the harmonized context dots followed
-/// by the "no colour" affordance, both reflecting `armed`.
+/// Renders the arming row into `slot`: the harmonized context dots reflecting
+/// `armed`.
 ///
-/// A dot click writes `armed` and re-renders; the same dot again, or the
-/// "no colour" affordance, clears it. Nothing here creates anything — the
-/// profile row is the only commit.
-///
-/// The buttons are descendants of `slot`, so every closure captures it
-/// weakly: a strong capture would be a reference cycle outliving the popover.
+/// A dot click writes `armed` and re-renders; the same dot again clears it.
+/// Nothing here creates anything — the profile row is the only commit.
 fn render_arming_row(
     slot: &gtk4::Box,
     profile: &Rc<tililix_core::context::SchemeColorProfile>,
@@ -81,7 +76,6 @@ fn render_arming_row(
     while let Some(child) = slot.first_child() {
         slot.remove(&child);
     }
-    // The borrow ends here, before any widget is built or any handler runs.
     let active = armed.borrow().as_ref().map(|t| t.color.clone());
 
     let weak_slot = slot.downgrade();
@@ -128,103 +122,49 @@ fn render_arming_row(
             rerender();
         }
     };
-    // This row is torn down and rebuilt on every click, so the reader below
-    // only ever has to report the armed colour of the row it belongs to.
     let active_now: crate::context_menu::ActiveSpec = {
         let armed = armed.clone();
         Rc::new(move || armed.borrow().as_ref().map(|t| t.color.clone()))
     };
     let dots = crate::context_menu::build_dot_menu(profile, active_now, on_click, on_fixed);
     slot.append(&dots);
-
-    let clear = {
-        let armed = armed.clone();
-        let rerender = rerender;
-        move || {
-            *armed.borrow_mut() = None;
-            rerender();
-        }
-    };
-    slot.append(&build_no_colour_button(active.is_none(), clear));
-}
-
-/// Builds the "no colour" affordance: a crossed-out dot that clears the
-/// armed colour, ringed while nothing is armed so the disarmed state is as
-/// visible as an armed one.
-fn build_no_colour_button(is_active: bool, on_clear: impl Fn() + 'static) -> gtk4::Button {
-    let area = gtk4::DrawingArea::new();
-    area.set_content_width(12);
-    area.set_content_height(12);
-    area.set_draw_func(move |da, cr, width, height| {
-        let cx = width as f64 / 2.0;
-        let cy = height as f64 / 2.0;
-        let color = da.color();
-        cr.set_source_rgba(
-            color.red() as f64,
-            color.green() as f64,
-            color.blue() as f64,
-            0.7,
-        );
-        cr.set_line_width(1.0);
-        cr.arc(cx, cy, 4.0, 0.0, 2.0 * std::f64::consts::PI);
-        let _ = cr.stroke();
-        // The slash, drawn corner to corner across the circle.
-        let d = 4.0 * std::f64::consts::FRAC_1_SQRT_2;
-        cr.move_to(cx - d, cy + d);
-        cr.line_to(cx + d, cy - d);
-        let _ = cr.stroke();
-        if is_active {
-            cr.arc(cx, cy, 5.5, 0.0, 2.0 * std::f64::consts::PI);
-            let _ = cr.stroke();
-        }
-    });
-
-    let button = gtk4::Button::new();
-    button.set_child(Some(&area));
-    button.set_valign(gtk4::Align::Center);
-    button.add_css_class("flat");
-    button.add_css_class("circular");
-    button.add_css_class("context-none");
-    button.set_tooltip_text(Some("No color"));
-    button.update_property(&[gtk4::accessible::Property::Label("No color")]);
-    button.connect_clicked(move |_| on_clear());
-    button
-}
-
-/// Shared state for the picker view.
-struct PickerState {
-    /// Current profiles (cloned from config).
-    profiles: HashMap<String, Profile>,
 }
 
 /// The picker page widgets that callers keep hold of.
 struct PickerPage {
-    /// The page widget.
     page: gtk4::Box,
-    /// The empty slot in the bottom row where the arming row is rendered.
     dot_slot: gtk4::Box,
 }
 
-/// Builds the picker page: the profile list on top, then a separator, then a
-/// bottom row holding the arming row's slot and the settings gear.
-///
-/// `indicated` is the profile marked with a check — the one creation would
-/// have used without a choice. Clicking a profile name calls `on_select` and
-/// closes the popover; the gear opens the Preferences dialog.
+/// Builds the picker page: arming dot slot at the top, separator, then the
+/// profile list with scheme swatches.
 fn build_picker_page(
-    state: &Rc<RefCell<PickerState>>,
+    profiles: &HashMap<String, Profile>,
+    color_schemes: &HashMap<String, ColorScheme>,
     popover: &gtk4::Popover,
     indicated: &str,
     on_select: impl Fn(String) + 'static,
 ) -> PickerPage {
     let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
 
+    let dot_slot = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+    dot_slot.set_halign(gtk4::Align::Center);
+    dot_slot.set_valign(gtk4::Align::Center);
+    dot_slot.set_margin_top(4);
+    dot_slot.set_margin_bottom(4);
+    dot_slot.set_margin_start(4);
+    dot_slot.set_margin_end(4);
+    vbox.append(&dot_slot);
+
+    let separator = gtk4::Separator::new(gtk4::Orientation::Horizontal);
+    vbox.append(&separator);
+
     let list_box = gtk4::ListBox::new();
     list_box.set_selection_mode(gtk4::SelectionMode::None);
     list_box.add_css_class("boxed-list");
 
     let sorted_names = Rc::new(RefCell::new(Vec::<String>::new()));
-    refresh_picker_list(&list_box, &state.borrow(), &sorted_names, indicated);
+    refresh_picker_list(&list_box, profiles, color_schemes, &sorted_names, indicated);
 
     let popover_weak = popover.downgrade();
     let names_ref = Rc::clone(&sorted_names);
@@ -239,47 +179,12 @@ fn build_picker_page(
         }
     });
 
-    vbox.append(&list_box);
-
-    let separator = gtk4::Separator::new(gtk4::Orientation::Horizontal);
-    separator.set_margin_top(4);
-    vbox.append(&separator);
-
-    let bottom_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
-    bottom_row.set_margin_top(4);
-    bottom_row.set_margin_bottom(4);
-    bottom_row.set_margin_start(4);
-    bottom_row.set_margin_end(4);
-
-    let dot_slot = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
-    dot_slot.set_valign(gtk4::Align::Center);
-    bottom_row.append(&dot_slot);
-
-    let spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
-    bottom_row.append(&spacer);
-
-    let gear_button = gtk4::Button::from_icon_name("emblem-system-symbolic");
-    gear_button.add_css_class("flat");
-    gear_button.set_valign(gtk4::Align::Center);
-    gear_button.set_tooltip_text(Some("Preferences"));
-    gear_button.update_property(&[gtk4::accessible::Property::Label("Preferences")]);
-    let popover_weak2 = popover.downgrade();
-    gear_button.connect_clicked(move |btn| {
-        if let Some(p) = popover_weak2.upgrade() {
-            p.popdown();
-        }
-        if let Some(app) = btn
-            .root()
-            .and_then(|r| r.downcast::<gtk4::Window>().ok())
-            .and_then(|w| w.application())
-        {
-            app.activate_action("preferences", None);
-        }
-    });
-
-    bottom_row.append(&gear_button);
-    vbox.append(&bottom_row);
+    let scrolled = gtk4::ScrolledWindow::new();
+    scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+    scrolled.set_max_content_height(300);
+    scrolled.set_propagate_natural_height(true);
+    scrolled.set_child(Some(&list_box));
+    vbox.append(&scrolled);
 
     PickerPage {
         page: vbox,
@@ -288,13 +193,10 @@ fn build_picker_page(
 }
 
 /// Refreshes the picker list rows from current state.
-///
-/// Clears existing rows and rebuilds from the state's profiles, checking the
-/// row named by `indicated`. Updates the shared sorted-names vector so the
-/// row-activated handler maps indices correctly.
 fn refresh_picker_list(
     list_box: &gtk4::ListBox,
-    state: &PickerState,
+    profiles: &HashMap<String, Profile>,
+    color_schemes: &HashMap<String, ColorScheme>,
     sorted_names: &Rc<RefCell<Vec<String>>>,
     indicated: &str,
 ) {
@@ -302,23 +204,29 @@ fn refresh_picker_list(
         list_box.remove(&row);
     }
 
-    let mut names: Vec<String> = state.profiles.keys().cloned().collect();
+    let mut names: Vec<String> = profiles.keys().cloned().collect();
     names.sort();
 
     for name in &names {
-        let row = build_profile_row(name, name == indicated);
+        let scheme_name = profiles
+            .get(name)
+            .map(|p| p.color_scheme.as_str())
+            .unwrap_or("aci");
+        let (scheme, _) = tililix_core::resolve_color_scheme(scheme_name, color_schemes);
+        let row = build_profile_row(name, name == indicated, &scheme);
         list_box.append(&row);
     }
 
     *sorted_names.borrow_mut() = names;
 }
 
-/// Builds a single picker-page profile row: the name on the left and, when
-/// `is_indicated`, the check marking the profile creation would use anyway.
-///
-/// The row carries the profile name as its accessible name so the AT-SPI
-/// harness can address it without reading the label child.
-fn build_profile_row(name: &str, is_indicated: bool) -> gtk4::ListBoxRow {
+/// Builds a single profile row: name on the left, optional check mark, and
+/// a color scheme swatch on the right.
+fn build_profile_row(
+    name: &str,
+    is_indicated: bool,
+    scheme: &tililix_core::ColorScheme,
+) -> gtk4::ListBoxRow {
     let hbox = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     hbox.set_margin_start(8);
     hbox.set_margin_end(8);
@@ -338,9 +246,68 @@ fn build_profile_row(name: &str, is_indicated: bool) -> gtk4::ListBoxRow {
         hbox.append(&check);
     }
 
+    let swatch = build_scheme_swatch(scheme);
+    hbox.append(&swatch);
+
     let row = gtk4::ListBoxRow::new();
     row.set_child(Some(&hbox));
     row.set_activatable(true);
     row.update_property(&[gtk4::accessible::Property::Label(name)]);
     row
+}
+
+/// Draws a color scheme swatch: 8 palette dots on a rounded rectangle
+/// filled with the scheme's background color.
+fn build_scheme_swatch(scheme: &tililix_core::ColorScheme) -> gtk4::DrawingArea {
+    let bg = scheme.background.to_f64();
+    let palette: Vec<(f64, f64, f64)> = scheme.palette[0..8].iter().map(|c| c.to_f64()).collect();
+
+    let swatch = gtk4::DrawingArea::new();
+    swatch.set_content_width(60);
+    swatch.set_content_height(14);
+    swatch.set_valign(gtk4::Align::Center);
+    swatch.set_draw_func(move |_da, cr, w, h| {
+        let w = w as f64;
+        let h = h as f64;
+        let radius = 3.0;
+        cr.new_sub_path();
+        cr.arc(w - radius, radius, radius, -std::f64::consts::FRAC_PI_2, 0.0);
+        cr.arc(
+            w - radius,
+            h - radius,
+            radius,
+            0.0,
+            std::f64::consts::FRAC_PI_2,
+        );
+        cr.arc(
+            radius,
+            h - radius,
+            radius,
+            std::f64::consts::FRAC_PI_2,
+            std::f64::consts::PI,
+        );
+        cr.arc(
+            radius,
+            radius,
+            radius,
+            std::f64::consts::PI,
+            3.0 * std::f64::consts::FRAC_PI_2,
+        );
+        cr.close_path();
+        cr.set_source_rgb(bg.0, bg.1, bg.2);
+        let _ = cr.fill_preserve();
+        cr.set_source_rgba(0.5, 0.5, 0.5, 0.3);
+        cr.set_line_width(0.5);
+        let _ = cr.stroke();
+        let dot_r = 2.0;
+        let dot_y = h / 2.0;
+        let spacing = (w - 4.0) / 8.0;
+        for (i, &(r, g, b)) in palette.iter().enumerate() {
+            let x = (i as f64 * spacing) + spacing / 2.0 + 2.0;
+            cr.arc(x, dot_y, dot_r, 0.0, 2.0 * std::f64::consts::PI);
+            cr.set_source_rgb(r, g, b);
+            let _ = cr.fill();
+        }
+    });
+    swatch
 }

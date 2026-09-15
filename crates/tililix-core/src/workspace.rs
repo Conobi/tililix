@@ -242,6 +242,38 @@ impl Workspace {
         })
     }
 
+    /// Sets the profile for every leaf pane in a session.
+    pub fn set_session_profile(
+        &mut self,
+        session: SessionId,
+        profile: Option<String>,
+    ) -> Result<ChangeSummary, OpError> {
+        let s = self
+            .sessions
+            .get_mut(&session)
+            .ok_or(OpError::UnknownSession(session))?;
+        let profile = crate::session_model::normalize_profile(profile);
+        let panes = s.layout.leaves();
+        let mut changed = Vec::new();
+        for pane in &panes {
+            if let Some(leaf) = s.layout.find_leaf(*pane) {
+                if leaf.profile != profile {
+                    changed.push(*pane);
+                }
+            }
+        }
+        if changed.is_empty() {
+            return Err(OpError::NoOp);
+        }
+        for pane in &changed {
+            s.layout.set_profile(*pane, profile.clone());
+        }
+        Ok(ChangeSummary {
+            reprofile: changed.into_iter().map(|p| (session, p)).collect(),
+            ..Default::default()
+        })
+    }
+
     /// Sets the divider ratio of the split that **separates** `first_leaf`
     /// from `second_leaf` to `ratio` (proportion allocated to the split's
     /// `first` child), clamped to the model's `[0.1, 0.9]` range.

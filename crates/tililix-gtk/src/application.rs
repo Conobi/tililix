@@ -295,6 +295,10 @@ fn build_chrome_css(
          window.{win} headerbar, window.{win} headerbar:backdrop {{ background: none; color: {fg}; }} \
          window.{win} headerbar button {{ color: {fg}; }} \
          window.{win} headerbar .title {{ color: {fg}; }} \
+         window.{win} windowcontrols button {{ \
+             background: none; \
+             box-shadow: none; \
+         }} \
          window.{win} tabbar > .box {{ background: none; box-shadow: none; }} \
          window.{win} toolbarview > .top-bar:backdrop > windowhandle {{ \
              filter: opacity(0.85); \

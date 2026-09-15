@@ -250,6 +250,7 @@ pub fn build_chrome_popover(
     profile: &SchemeColorProfile,
     active: ActiveSpec,
     profile_names: &[String],
+    profile_action: &str,
     on_dot_click: impl Fn(usize) + Clone + 'static,
     on_fixed: impl Fn(u8, u8, u8) + Clone + 'static,
 ) -> gtk4::PopoverMenu {
@@ -268,7 +269,7 @@ pub fn build_chrome_popover(
         let profile_menu = gio::Menu::new();
         for name in profile_names {
             let item = gio::MenuItem::new(Some(name), None);
-            item.set_action_and_target_value(Some("terminal.profile"), Some(&name.to_variant()));
+            item.set_action_and_target_value(Some(profile_action), Some(&name.to_variant()));
             profile_menu.append_item(&item);
         }
         menu.append_submenu(Some("Profile"), &profile_menu);
