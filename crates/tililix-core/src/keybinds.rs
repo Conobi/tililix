@@ -673,6 +673,320 @@ pub fn canonical_mode(action: &str) -> ConsumptionMode {
 }
 
 // ---------------------------------------------------------------------------
+// ActionSection / ActionMeta — display metadata for shortcuts UI
+// ---------------------------------------------------------------------------
+
+/// Grouping category for a keybind action in a shortcuts window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionSection {
+    /// Per-pane terminal actions (copy, paste, close).
+    Terminal,
+    /// Within-session layout actions (split, focus, resize, zoom).
+    Session,
+    /// Tab and window management.
+    Window,
+}
+
+impl ActionSection {
+    /// Display name for this section in a shortcuts window.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Terminal => "Terminal",
+            Self::Session => "Session",
+            Self::Window => "Window",
+        }
+    }
+}
+
+/// Human-readable metadata for a bindable action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionMeta {
+    /// Short label shown next to the key combo (e.g. "Split Right").
+    pub label: &'static str,
+    /// Which section this action belongs to in a grouped shortcuts view.
+    pub section: ActionSection,
+    /// Sort position within the section (lower = earlier).
+    pub display_order: u16,
+}
+
+/// Returns the full action-name → metadata map for all default-bound actions.
+///
+/// This registry is the single source of display labels and section groupings
+/// consumed by the shortcuts window. It is deliberately separate from
+/// [`KeybindTable`] so that metadata and binding logic evolve independently.
+pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
+    let mut m = HashMap::new();
+
+    let t = ActionSection::Terminal;
+    let s = ActionSection::Session;
+    let w = ActionSection::Window;
+
+    // Terminal
+    m.insert(
+        "terminal.copy",
+        ActionMeta {
+            label: "Copy",
+            section: t,
+            display_order: 0,
+        },
+    );
+    m.insert(
+        "terminal.paste",
+        ActionMeta {
+            label: "Paste",
+            section: t,
+            display_order: 1,
+        },
+    );
+    m.insert(
+        "terminal.close",
+        ActionMeta {
+            label: "Close Terminal",
+            section: t,
+            display_order: 2,
+        },
+    );
+
+    // Session — splits
+    m.insert(
+        "session.add-right",
+        ActionMeta {
+            label: "Split Right",
+            section: s,
+            display_order: 0,
+        },
+    );
+    m.insert(
+        "session.add-down",
+        ActionMeta {
+            label: "Split Down",
+            section: s,
+            display_order: 1,
+        },
+    );
+    m.insert(
+        "session.add-auto",
+        ActionMeta {
+            label: "Split Auto",
+            section: s,
+            display_order: 2,
+        },
+    );
+
+    // Session — zoom
+    m.insert(
+        "session.toggle-zoom",
+        ActionMeta {
+            label: "Toggle Zoom",
+            section: s,
+            display_order: 3,
+        },
+    );
+
+    // Session — focus navigation
+    m.insert(
+        "session.focus-up",
+        ActionMeta {
+            label: "Focus Up",
+            section: s,
+            display_order: 10,
+        },
+    );
+    m.insert(
+        "session.focus-down",
+        ActionMeta {
+            label: "Focus Down",
+            section: s,
+            display_order: 11,
+        },
+    );
+    m.insert(
+        "session.focus-left",
+        ActionMeta {
+            label: "Focus Left",
+            section: s,
+            display_order: 12,
+        },
+    );
+    m.insert(
+        "session.focus-right",
+        ActionMeta {
+            label: "Focus Right",
+            section: s,
+            display_order: 13,
+        },
+    );
+
+    // Session — resize
+    m.insert(
+        "session.resize-terminal-up",
+        ActionMeta {
+            label: "Resize Up",
+            section: s,
+            display_order: 20,
+        },
+    );
+    m.insert(
+        "session.resize-terminal-down",
+        ActionMeta {
+            label: "Resize Down",
+            section: s,
+            display_order: 21,
+        },
+    );
+    m.insert(
+        "session.resize-terminal-left",
+        ActionMeta {
+            label: "Resize Left",
+            section: s,
+            display_order: 22,
+        },
+    );
+    m.insert(
+        "session.resize-terminal-right",
+        ActionMeta {
+            label: "Resize Right",
+            section: s,
+            display_order: 23,
+        },
+    );
+
+    // Window — session management
+    m.insert(
+        "win.new-session",
+        ActionMeta {
+            label: "New Session",
+            section: w,
+            display_order: 0,
+        },
+    );
+    m.insert(
+        "win.close-session",
+        ActionMeta {
+            label: "Close Session",
+            section: w,
+            display_order: 1,
+        },
+    );
+    m.insert(
+        "win.next-session",
+        ActionMeta {
+            label: "Next Session",
+            section: w,
+            display_order: 2,
+        },
+    );
+    m.insert(
+        "win.prev-session",
+        ActionMeta {
+            label: "Previous Session",
+            section: w,
+            display_order: 3,
+        },
+    );
+    m.insert(
+        "win.first-session",
+        ActionMeta {
+            label: "First Session",
+            section: w,
+            display_order: 4,
+        },
+    );
+    m.insert(
+        "win.last-session",
+        ActionMeta {
+            label: "Last Session",
+            section: w,
+            display_order: 5,
+        },
+    );
+    m.insert(
+        "win.toggle-overview",
+        ActionMeta {
+            label: "Toggle Overview",
+            section: w,
+            display_order: 6,
+        },
+    );
+
+    // Window — direct session switching
+    m.insert(
+        "win.switch-session-1",
+        ActionMeta {
+            label: "Switch to Session 1",
+            section: w,
+            display_order: 10,
+        },
+    );
+    m.insert(
+        "win.switch-session-2",
+        ActionMeta {
+            label: "Switch to Session 2",
+            section: w,
+            display_order: 11,
+        },
+    );
+    m.insert(
+        "win.switch-session-3",
+        ActionMeta {
+            label: "Switch to Session 3",
+            section: w,
+            display_order: 12,
+        },
+    );
+    m.insert(
+        "win.switch-session-4",
+        ActionMeta {
+            label: "Switch to Session 4",
+            section: w,
+            display_order: 13,
+        },
+    );
+    m.insert(
+        "win.switch-session-5",
+        ActionMeta {
+            label: "Switch to Session 5",
+            section: w,
+            display_order: 14,
+        },
+    );
+    m.insert(
+        "win.switch-session-6",
+        ActionMeta {
+            label: "Switch to Session 6",
+            section: w,
+            display_order: 15,
+        },
+    );
+    m.insert(
+        "win.switch-session-7",
+        ActionMeta {
+            label: "Switch to Session 7",
+            section: w,
+            display_order: 16,
+        },
+    );
+    m.insert(
+        "win.switch-session-8",
+        ActionMeta {
+            label: "Switch to Session 8",
+            section: w,
+            display_order: 17,
+        },
+    );
+    m.insert(
+        "win.switch-session-9",
+        ActionMeta {
+            label: "Switch to Session 9",
+            section: w,
+            display_order: 18,
+        },
+    );
+
+    m
+}
+
+// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
@@ -904,6 +1218,19 @@ mod tests {
         table.rebuild_with_overrides(&new_overrides);
         let bound = table.lookup(&combo).expect("new override should be bound");
         assert_eq!(bound.action, "another.action");
+    }
+
+    #[test]
+    fn action_registry_covers_defaults() {
+        let table = KeybindTable::defaults();
+        let registry = action_registry();
+        for (_combo, bound) in table.iter() {
+            assert!(
+                registry.contains_key(bound.action.as_str()),
+                "action {:?} is bound in defaults but missing from action_registry",
+                bound.action
+            );
+        }
     }
 }
 

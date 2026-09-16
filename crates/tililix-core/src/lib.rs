@@ -31,8 +31,8 @@ pub use context::{
 pub use ids::{IdSource, SessionId, WindowId};
 pub use key_repeat::{KeyRepeatState, RepeatAction};
 pub use keybinds::{
-    canonical_mode, BoundAction, ConsumptionMode, Key, KeyCombo, KeyModifiers, KeybindTable,
-    NamedKey,
+    action_registry, canonical_mode, ActionMeta, ActionSection, BoundAction, ConsumptionMode, Key,
+    KeyCombo, KeyModifiers, KeybindTable, NamedKey,
 };
 pub use profile::{
     resolve_color_scheme, resolve_profile, AutoSwitchRules, CompiledAutoSwitchRules, Profile,
