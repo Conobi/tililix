@@ -171,3 +171,159 @@ fn gdk_keyval_to_key(keyval: GdkKey) -> Key {
         _ => Key::Char('\0'),
     }
 }
+
+/// Converts a [`KeyCombo`] to GTK accelerator format (e.g. `"<Ctrl><Shift>c"`).
+///
+/// Used by the shortcuts window to display keybindings. Returns an empty
+/// string for the `'\0'` sentinel (unknown keys).
+pub(crate) fn to_gtk_accelerator(combo: &KeyCombo) -> String {
+    let mut result = String::new();
+
+    if combo.mods.contains(KeyModifiers::CTRL) {
+        result.push_str("<Ctrl>");
+    }
+    if combo.mods.contains(KeyModifiers::SHIFT) {
+        result.push_str("<Shift>");
+    }
+    if combo.mods.contains(KeyModifiers::ALT) {
+        result.push_str("<Alt>");
+    }
+    if combo.mods.contains(KeyModifiers::SUPER) {
+        result.push_str("<Super>");
+    }
+
+    match combo.key {
+        Key::Char('\0') => return String::new(),
+        Key::Char(' ') => result.push_str("space"),
+        Key::Char('+') => result.push_str("plus"),
+        Key::Char(c) => result.push(c),
+        Key::Named(named) => result.push_str(named_key_to_gtk(named)),
+    }
+
+    result
+}
+
+/// Maps a [`NamedKey`] to its GTK accelerator string.
+///
+/// `NamedKey` is `#[non_exhaustive]`, so this match needs a wildcard arm even
+/// though every current variant is covered; adding a variant in `tililix-core`
+/// without updating this function panics here instead of silently rendering
+/// an incomplete accelerator.
+fn named_key_to_gtk(key: NamedKey) -> &'static str {
+    match key {
+        NamedKey::Tab => "Tab",
+        NamedKey::IsoLeftTab => "ISO_Left_Tab",
+        NamedKey::Escape => "Escape",
+        NamedKey::Return => "Return",
+        NamedKey::Backspace => "BackSpace",
+        NamedKey::Delete => "Delete",
+        NamedKey::Insert => "Insert",
+        NamedKey::Home => "Home",
+        NamedKey::End => "End",
+        NamedKey::PageUp => "Page_Up",
+        NamedKey::PageDown => "Page_Down",
+        NamedKey::Up => "Up",
+        NamedKey::Down => "Down",
+        NamedKey::Left => "Left",
+        NamedKey::Right => "Right",
+        NamedKey::F1 => "F1",
+        NamedKey::F2 => "F2",
+        NamedKey::F3 => "F3",
+        NamedKey::F4 => "F4",
+        NamedKey::F5 => "F5",
+        NamedKey::F6 => "F6",
+        NamedKey::F7 => "F7",
+        NamedKey::F8 => "F8",
+        NamedKey::F9 => "F9",
+        NamedKey::F10 => "F10",
+        NamedKey::F11 => "F11",
+        NamedKey::F12 => "F12",
+        _ => unreachable!("all NamedKey variants are covered above"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accelerator_ctrl_shift_c() {
+        let combo = KeyCombo {
+            key: Key::Char('c'),
+            mods: KeyModifiers::CTRL | KeyModifiers::SHIFT,
+        };
+        assert_eq!(to_gtk_accelerator(&combo), "<Ctrl><Shift>c");
+    }
+
+    #[test]
+    fn accelerator_alt_arrow() {
+        let combo = KeyCombo {
+            key: Key::Named(NamedKey::Up),
+            mods: KeyModifiers::ALT,
+        };
+        assert_eq!(to_gtk_accelerator(&combo), "<Alt>Up");
+    }
+
+    #[test]
+    fn accelerator_f12_no_mods() {
+        let combo = KeyCombo {
+            key: Key::Named(NamedKey::F12),
+            mods: KeyModifiers::NONE,
+        };
+        assert_eq!(to_gtk_accelerator(&combo), "F12");
+    }
+
+    #[test]
+    fn accelerator_space() {
+        let combo = KeyCombo {
+            key: Key::Char(' '),
+            mods: KeyModifiers::CTRL,
+        };
+        assert_eq!(to_gtk_accelerator(&combo), "<Ctrl>space");
+    }
+
+    #[test]
+    fn accelerator_plus() {
+        let combo = KeyCombo {
+            key: Key::Char('+'),
+            mods: KeyModifiers::CTRL,
+        };
+        assert_eq!(to_gtk_accelerator(&combo), "<Ctrl>plus");
+    }
+
+    #[test]
+    fn accelerator_sentinel_returns_empty() {
+        let combo = KeyCombo {
+            key: Key::Char('\0'),
+            mods: KeyModifiers::CTRL,
+        };
+        assert_eq!(to_gtk_accelerator(&combo), "");
+    }
+
+    #[test]
+    fn accelerator_page_up() {
+        let combo = KeyCombo {
+            key: Key::Named(NamedKey::PageUp),
+            mods: KeyModifiers::CTRL,
+        };
+        assert_eq!(to_gtk_accelerator(&combo), "<Ctrl>Page_Up");
+    }
+
+    #[test]
+    fn accelerator_iso_left_tab() {
+        let combo = KeyCombo {
+            key: Key::Named(NamedKey::IsoLeftTab),
+            mods: KeyModifiers::CTRL | KeyModifiers::SHIFT,
+        };
+        assert_eq!(to_gtk_accelerator(&combo), "<Ctrl><Shift>ISO_Left_Tab");
+    }
+
+    #[test]
+    fn accelerator_bare_char() {
+        let combo = KeyCombo {
+            key: Key::Char('x'),
+            mods: KeyModifiers::NONE,
+        };
+        assert_eq!(to_gtk_accelerator(&combo), "x");
+    }
+}
