@@ -1184,6 +1184,9 @@ impl Config {
 
 impl Config {
     /// Add a new named profile. Rejects empty names and duplicates.
+    ///
+    /// If no valid default profile exists yet, the new profile becomes
+    /// the default automatically.
     pub fn add_profile(
         &mut self,
         name: String,
@@ -1195,8 +1198,12 @@ impl Config {
         if self.profiles.contains_key(&name) {
             return Err(format!("profile \"{name}\" already exists"));
         }
+        let adopt_as_default = !self.profiles.contains_key(&self.default_profile);
         self.profiles.insert(name.clone(), profile);
-        self.profile_order.push(name);
+        self.profile_order.push(name.clone());
+        if adopt_as_default {
+            self.default_profile = name;
+        }
         Ok(())
     }
 
@@ -2230,13 +2237,18 @@ bright_white = "#eff1f5"
         let name = cfg.unique_profile_name("Profile");
         cfg.add_profile(name.clone(), default).unwrap();
 
-        let toml_str =
-            Config::write_profiles_to_toml("", &cfg.default_profile, &cfg.profile_order, &cfg.profiles);
+        assert_eq!(cfg.default_profile, name, "first profile becomes default");
+
+        let toml_str = Config::write_profiles_to_toml(
+            "",
+            &cfg.default_profile,
+            &cfg.profile_order,
+            &cfg.profiles,
+        );
         let (parsed, warnings) = Config::from_toml(&toml_str);
-        // "default" profile doesn't exist in the map, so from_toml warns
-        // and falls back to the first profile — expected on first install.
-        assert_eq!(warnings.len(), 1);
-        assert!(parsed.profiles.contains_key(&name), "profile must survive roundtrip");
+        assert!(warnings.is_empty(), "clean roundtrip: {warnings:?}");
+        assert!(parsed.profiles.contains_key(&name));
+        assert_eq!(parsed.default_profile, name);
         assert_eq!(
             parsed.profiles.get(&name).unwrap().color_scheme,
             crate::color_scheme::DEFAULT_SCHEME
