@@ -501,6 +501,7 @@ mod tests {
                 &test_profile(),
                 no_active(),
                 &[],
+                "terminal.profile",
                 |_| {},
                 |_, _, _| {},
             );
