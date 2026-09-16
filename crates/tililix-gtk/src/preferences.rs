@@ -1060,6 +1060,19 @@ fn build_profile_editor(
     toolbar.add_top_bar(&header);
     toolbar.set_content(Some(&prefs_page));
 
+    // Ctrl+S triggers Apply.
+    let shortcut = gtk4::Shortcut::new(
+        gtk4::ShortcutTrigger::parse_string("<Ctrl>s"),
+        Some(gtk4::CallbackAction::new(move |_, _| {
+            subpage_apply.emit_clicked();
+            glib::Propagation::Stop
+        })),
+    );
+    let ctrl = gtk4::ShortcutController::new();
+    ctrl.set_scope(gtk4::ShortcutScope::Local);
+    ctrl.add_shortcut(shortcut);
+    toolbar.add_controller(ctrl);
+
     adw::NavigationPage::new(&toolbar, profile_name)
 }
 
