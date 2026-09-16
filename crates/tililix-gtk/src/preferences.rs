@@ -1,15 +1,64 @@
-//! Preferences dialog built on AdwPreferencesDialog.
+//! Preferences dialog with deferred-apply.
 //!
-//! Presents a three-page dialog (Profiles, General, Keybindings) that
-//! reads from and instant-applies changes to the live `Config`. The dialog
-//! is created fresh each invocation — no persistent widget state.
+//! Composes the same widget tree as `AdwPreferencesDialog` — an `AdwDialog`
+//! with NavigationView, BreakpointBin, ViewStack, and ViewSwitcher — plus
+//! an Apply button in the header bar. Field edits stay local to a draft
+//! `Config` until Apply; closing without Apply discards.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
+
+/// Shared mutable state for the deferred-apply dialog.
+///
+/// All field handlers mutate `config` freely. `commit()` replays workspace
+/// renames and pushes the draft to the live app in one shot.
+struct DraftState {
+    config: RefCell<tililix_core::Config>,
+    dirty: Cell<bool>,
+    renames: RefCell<Vec<(String, String)>>,
+    apply_buttons: RefCell<Vec<gtk4::Button>>,
+}
+
+impl DraftState {
+    fn new(config: tililix_core::Config) -> Rc<Self> {
+        Rc::new(Self {
+            config: RefCell::new(config),
+            dirty: Cell::new(false),
+            renames: RefCell::new(Vec::new()),
+            apply_buttons: RefCell::new(Vec::new()),
+        })
+    }
+
+    fn mark_dirty(&self) {
+        self.dirty.set(true);
+        for btn in self.apply_buttons.borrow().iter() {
+            btn.set_sensitive(true);
+        }
+    }
+
+    fn register_apply_button(&self, btn: &gtk4::Button) {
+        btn.set_sensitive(self.dirty.get());
+        self.apply_buttons.borrow_mut().push(btn.clone());
+    }
+
+    /// Replays workspace renames, commits the draft, resets dirty state.
+    fn commit(&self, app: &crate::application::Application) {
+        let config = self.config.borrow().clone();
+        for (old, new) in self.renames.borrow().iter() {
+            let _ = app.workspace().borrow_mut().rename_profile(old, new);
+        }
+        app.apply_and_persist_config(config);
+        self.dirty.set(false);
+        self.renames.borrow_mut().clear();
+        for btn in self.apply_buttons.borrow().iter() {
+            btn.set_sensitive(false);
+        }
+    }
+}
 
 /// Derives dialog CSS colors from a color scheme's background and foreground.
 ///
@@ -109,6 +158,9 @@ fn build_dialog_css(scheme: &tililix_core::ColorScheme) -> String {
          dialog.preferences headerbar button, \
          dialog.preferences headerbar .title {{ \
              color: {base_fg}; \
+         }} \
+         dialog.preferences headerbar button.suggested-action {{ \
+             color: var(--accent-fg-color); \
          }}",
     )
 }
@@ -131,54 +183,8 @@ pub(crate) fn show_preferences(window: &crate::window::Window) {
         .and_downcast::<crate::application::Application>()
         .expect("window always belongs to an Application");
     let config = app.config();
-
-    let dialog = adw::PreferencesDialog::new();
-
-    // Override the dialog's theme custom properties with colors derived
-    // from the default profile's color scheme.
-    let css = Rc::new(gtk4::CssProvider::new());
-    let scheme = resolve_default_scheme(&config);
-    css.load_from_string(&build_dialog_css(&scheme));
-    let display = gtk4::prelude::WidgetExt::display(window.upcast_ref::<gtk4::Widget>());
-    gtk4::style_context_add_provider_for_display(
-        &display,
-        css.as_ref(),
-        gtk4::STYLE_PROVIDER_PRIORITY_USER + 2,
-    );
-
-    dialog.add(&build_profiles_page(&app, &config, &dialog, &css));
-    dialog.add(&build_general_page(&app, &config));
-    dialog.add(&build_keybindings_page());
-
-    // Remove the dialog-specific provider when the dialog closes.
-    let display_weak = display.downgrade();
-    let css_close = Rc::clone(&css);
-    dialog.connect_closed(move |_| {
-        if let Some(display) = display_weak.upgrade() {
-            gtk4::style_context_remove_provider_for_display(&display, css_close.as_ref());
-        }
-    });
-
-    dialog.present(Some(window));
-}
-
-/// Applies a mutation to a named profile and persists the change.
-fn update_profile_field(
-    profile_name: &str,
-    mutate: impl FnOnce(&mut tililix_core::Profile),
-) -> bool {
-    let Some(app) = gtk4::gio::Application::default()
-        .and_then(|a| a.downcast::<crate::application::Application>().ok())
-    else {
-        return false;
-    };
-    let mut config = app.config();
-    let Some(profile) = config.profiles.get_mut(profile_name) else {
-        return false;
-    };
-    mutate(profile);
-    app.apply_and_persist_config(config);
-    true
+    let draft = DraftState::new(config);
+    show_preferences_from_draft(window, &draft, None);
 }
 
 /// Collects all available color scheme names (bundled + user-defined), sorted.
@@ -193,13 +199,146 @@ fn build_scheme_name_list(config: &tililix_core::Config) -> Vec<String> {
     sorted
 }
 
+/// Builds and presents a preferences dialog from an existing draft.
+///
+/// Replicates the `AdwPreferencesDialog` widget tree with an Apply button
+/// in the header bar. `navigate_to_profile` auto-pushes a profile editor
+/// subpage after open (used after add/clone).
+fn show_preferences_from_draft(
+    window: &crate::window::Window,
+    draft: &Rc<DraftState>,
+    navigate_to_profile: Option<&str>,
+) {
+    let app: crate::application::Application = window
+        .application()
+        .and_downcast::<crate::application::Application>()
+        .expect("window always belongs to an Application");
+
+    let dialog = adw::Dialog::new();
+    dialog.set_title("Preferences");
+    dialog.set_content_width(640);
+    dialog.set_content_height(700);
+    dialog.add_css_class("preferences");
+
+    // CSS override from the default profile's color scheme.
+    let css = Rc::new(gtk4::CssProvider::new());
+    {
+        let config = draft.config.borrow();
+        let scheme = resolve_default_scheme(&config);
+        css.load_from_string(&build_dialog_css(&scheme));
+    }
+    let display = gtk4::prelude::WidgetExt::display(window.upcast_ref::<gtk4::Widget>());
+    gtk4::style_context_add_provider_for_display(
+        &display,
+        css.as_ref(),
+        gtk4::STYLE_PROVIDER_PRIORITY_USER + 2,
+    );
+
+    let toast_overlay = adw::ToastOverlay::new();
+    let nav = adw::NavigationView::new();
+
+    // ── Pages ──────────────────────────────────────────────────────
+    let pages_stack = adw::ViewStack::new();
+
+    let profiles_page = build_profiles_page(&app, draft, &nav, &dialog, &css);
+    let vsp = pages_stack.add_titled(&profiles_page, Some("profiles"), "Profiles");
+    vsp.set_icon_name(Some("system-users-symbolic"));
+
+    let general_page = build_general_page(&app, draft);
+    let vsp = pages_stack.add_titled(&general_page, Some("general"), "General");
+    vsp.set_icon_name(Some("preferences-system-symbolic"));
+
+    let keybindings_page = build_keybindings_page();
+    let vsp = pages_stack.add_titled(&keybindings_page, Some("keybindings"), "Keybindings");
+    vsp.set_icon_name(Some("preferences-desktop-keyboard-symbolic"));
+
+    // ── Header bar ─────────────────────────────────────────────────
+    let header = adw::HeaderBar::new();
+    header.set_centering_policy(adw::CenteringPolicy::Strict);
+
+    // Title: stack switches between ViewSwitcher (wide) and WindowTitle (narrow).
+    let title_stack = gtk4::Stack::new();
+    title_stack.set_transition_type(gtk4::StackTransitionType::Crossfade);
+
+    let switcher = adw::ViewSwitcher::new();
+    switcher.set_stack(Some(&pages_stack));
+    switcher.set_policy(adw::ViewSwitcherPolicy::Wide);
+    title_stack.add_named(&switcher, Some("wide"));
+
+    let title_label = adw::WindowTitle::new("Preferences", "");
+    title_stack.add_named(&title_label, Some("narrow"));
+    title_stack.set_visible_child_name("wide");
+
+    header.set_title_widget(Some(&title_stack));
+
+    // ── Inner toolbar (pages + bottom switcher bar) ────────────────
+    let inner_toolbar = adw::ToolbarView::new();
+    inner_toolbar.set_content(Some(&pages_stack));
+
+    let bottom_bar = adw::ViewSwitcherBar::new();
+    bottom_bar.set_stack(Some(&pages_stack));
+    bottom_bar.set_reveal(false);
+    inner_toolbar.add_bottom_bar(&bottom_bar);
+
+    // ── Outer toolbar (header + inner) ─────────────────────────────
+    let outer_toolbar = adw::ToolbarView::new();
+    outer_toolbar.add_top_bar(&header);
+    outer_toolbar.set_content(Some(&inner_toolbar));
+
+    // ── Responsive breakpoint (≤600sp → bottom bar mode) ──────────
+    let breakpoint_bin = adw::BreakpointBin::new();
+    breakpoint_bin.set_child(Some(&outer_toolbar));
+
+    let condition = adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        600.0,
+        adw::LengthUnit::Sp,
+    );
+    let breakpoint = adw::Breakpoint::new(condition);
+    breakpoint.add_setter(
+        &title_stack,
+        "visible-child-name",
+        Some(&"narrow".to_value()),
+    );
+    breakpoint.add_setter(&bottom_bar, "reveal", Some(&true.to_value()));
+    breakpoint_bin.add_breakpoint(breakpoint);
+
+    // ── Navigation ─────────────────────────────────────────────────
+    let main_page = adw::NavigationPage::new(&breakpoint_bin, "Preferences");
+    nav.push(&main_page);
+
+    if let Some(profile_name) = navigate_to_profile {
+        let config = draft.config.borrow().clone();
+        let subpage = build_profile_editor(
+            profile_name, &config, &app, draft, &nav, &dialog,
+        );
+        nav.push(&subpage);
+    }
+
+    toast_overlay.set_child(Some(&nav));
+    dialog.set_child(Some(&toast_overlay));
+
+    let display_weak = display.downgrade();
+    let css_close = Rc::clone(&css);
+    dialog.connect_closed(move |_| {
+        if let Some(display) = display_weak.upgrade() {
+            gtk4::style_context_remove_provider_for_display(&display, css_close.as_ref());
+        }
+    });
+
+    dialog.present(Some(window));
+}
+
 /// Builds the Profiles page listing all configured profiles.
 fn build_profiles_page(
     app: &crate::application::Application,
-    config: &tililix_core::Config,
-    dialog: &adw::PreferencesDialog,
+    draft: &Rc<DraftState>,
+    nav: &adw::NavigationView,
+    dialog: &adw::Dialog,
     dialog_css: &Rc<gtk4::CssProvider>,
 ) -> adw::PreferencesPage {
+    let config = draft.config.borrow().clone();
+
     let page = adw::PreferencesPage::builder()
         .title("Profiles")
         .icon_name("system-users-symbolic")
@@ -252,20 +391,23 @@ fn build_profiles_page(
         }));
         {
             let profile_name_star = name.clone();
-            let dialog_weak_star = dialog.downgrade();
-            let app_ref = app.clone();
             let stars = Rc::clone(&star_buttons);
-            let css_ref = Rc::clone(dialog_css);
+            let draft_star = Rc::clone(draft);
+            let app_star = app.downgrade();
+            let css_star = Rc::clone(dialog_css);
             star_btn.connect_clicked(move |_btn| {
-                let mut cfg = app_ref.config();
-                if cfg.set_default_profile(&profile_name_star).is_ok() {
-                    app_ref.apply_and_persist_config(cfg.clone());
+                let Some(app) = app_star.upgrade() else {
+                    return;
+                };
+                let mut live = app.config();
+                if live.set_default_profile(&profile_name_star).is_ok() {
+                    app.apply_and_persist_config(live.clone());
+                    draft_star.config.borrow_mut().default_profile =
+                        profile_name_star.clone();
 
-                    // Reload dialog CSS for the new default profile's scheme.
-                    let scheme = resolve_default_scheme(&cfg);
-                    css_ref.load_from_string(&build_dialog_css(&scheme));
+                    let scheme = resolve_default_scheme(&live);
+                    css_star.load_from_string(&build_dialog_css(&scheme));
 
-                    // Update all star icons in-place.
                     for (btn_name, btn) in stars.borrow().iter() {
                         if *btn_name == profile_name_star {
                             btn.set_icon_name("starred-symbolic");
@@ -274,14 +416,6 @@ fn build_profiles_page(
                             btn.set_icon_name("non-starred-symbolic");
                             btn.set_tooltip_text(Some("Set as default"));
                         }
-                    }
-                    if let Some(dlg) = dialog_weak_star.upgrade() {
-                        let toast = adw::Toast::new(&format!(
-                            "\"{}\" is now the default profile",
-                            profile_name_star
-                        ));
-                        toast.set_timeout(2);
-                        dlg.add_toast(toast);
                     }
                 }
             });
@@ -372,16 +506,28 @@ fn build_profiles_page(
         row.add_suffix(&palette_strip);
         row.add_suffix(&chevron);
 
+        let nav_weak = nav.downgrade();
         let dialog_weak = dialog.downgrade();
-        let profile_name = name.clone();
+        let draft_row = Rc::clone(draft);
         let app_clone = app.clone();
+        let profile_name = name.clone();
         row.connect_activated(move |_| {
-            let Some(dialog) = dialog_weak.upgrade() else {
+            let Some(nav) = nav_weak.upgrade() else {
                 return;
             };
-            let config = app_clone.config();
-            let subpage = build_profile_editor(&profile_name, &config, &dialog);
-            dialog.push_subpage(&subpage);
+            let Some(dlg) = dialog_weak.upgrade() else {
+                return;
+            };
+            let config = draft_row.config.borrow().clone();
+            let subpage = build_profile_editor(
+                &profile_name,
+                &config,
+                &app_clone,
+                &draft_row,
+                &nav,
+                &dlg,
+            );
+            nav.push(&subpage);
         });
 
         group.add(&row);
@@ -395,28 +541,31 @@ fn build_profiles_page(
         .build();
     add_btn.add_css_class("pill");
 
-    let app_weak = app.downgrade();
+    let draft_add = Rc::clone(draft);
     let dialog_weak = dialog.downgrade();
+    let app_weak = app.downgrade();
     add_btn.connect_clicked(move |_| {
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        let mut config = app.config();
-        let default = config
-            .profiles
-            .get(&config.default_profile)
-            .cloned()
-            .unwrap_or_default();
-        let name = config.unique_profile_name("Profile");
-        if config.add_profile(name, default).is_ok() {
-            app.apply_and_persist_config(config);
+        let new_name;
+        {
+            let mut cfg = draft_add.config.borrow_mut();
+            let default = cfg
+                .profiles
+                .get(&cfg.default_profile)
+                .cloned()
+                .unwrap_or_default();
+            new_name = cfg.unique_profile_name("Profile");
+            let _ = cfg.add_profile(new_name.clone(), default);
         }
+        draft_add.mark_dirty();
         if let Some(dlg) = dialog_weak.upgrade() {
             dlg.close();
         }
         if let Some(win) = app.active_window() {
             if let Some(win) = win.downcast_ref::<crate::window::Window>() {
-                show_preferences(win);
+                show_preferences_from_draft(win, &draft_add, Some(&new_name));
             }
         }
     });
@@ -426,11 +575,15 @@ fn build_profiles_page(
     page
 }
 
-/// Builds a profile editor subpage with grouped settings and instant-apply.
+/// Builds a profile editor subpage with grouped settings and deferred-apply.
+#[allow(clippy::too_many_arguments)]
 fn build_profile_editor(
     profile_name: &str,
     config: &tililix_core::Config,
-    dialog: &adw::PreferencesDialog,
+    app: &crate::application::Application,
+    draft: &Rc<DraftState>,
+    nav: &adw::NavigationView,
+    dialog: &adw::Dialog,
 ) -> adw::NavigationPage {
     let profile = config
         .profiles
@@ -451,37 +604,31 @@ fn build_profile_editor(
 
     {
         let current_name = Rc::clone(&current_name);
-        let dialog_weak = dialog.downgrade();
-        name_row.connect_apply(move |row| {
+        let draft_name = Rc::clone(draft);
+        let nav_weak = nav.downgrade();
+        let original_name = profile_name.to_string();
+        name_row.connect_changed(move |row| {
             let new_name = row.text().trim().to_string();
             let old_name = current_name.borrow().clone();
             if new_name.is_empty() || new_name == old_name {
-                row.set_text(&old_name);
                 return;
             }
-            let Some(app) = gtk4::gio::Application::default()
-                .and_then(|a| a.downcast::<crate::application::Application>().ok())
-            else {
-                return;
-            };
-            let mut cfg = app.config();
-            if cfg.rename_profile_config(&old_name, &new_name).is_err() {
-                log::warn!("profile rename failed: {old_name} -> {new_name}");
-                row.set_text(&old_name);
-                return;
+            {
+                let mut cfg = draft_name.config.borrow_mut();
+                if cfg.rename_profile_config(&old_name, &new_name).is_err() {
+                    return;
+                }
             }
-            let _ = app
-                .workspace()
-                .borrow_mut()
-                .rename_profile(&old_name, &new_name);
-            app.apply_and_persist_config(cfg);
+            // Collapse renames: only track original→current.
+            let mut renames = draft_name.renames.borrow_mut();
+            renames.retain(|(old, _)| *old != original_name);
+            renames.push((original_name.clone(), new_name.clone()));
+            drop(renames);
             *current_name.borrow_mut() = new_name.clone();
-            if let Some(dlg) = dialog_weak.upgrade() {
-                if let Some(nav_page) = dlg.visible_page().and_then(|w| {
-                    w.ancestor(adw::NavigationPage::static_type())
-                        .and_then(|a| a.downcast::<adw::NavigationPage>().ok())
-                }) {
-                    nav_page.set_title(&new_name);
+            draft_name.mark_dirty();
+            if let Some(nav) = nav_weak.upgrade() {
+                if let Some(page) = nav.visible_page() {
+                    page.set_title(&new_name);
                 }
             }
         });
@@ -514,16 +661,18 @@ fn build_profile_editor(
 
     {
         let current_name = Rc::clone(&current_name);
+        let draft_font = Rc::clone(draft);
         font_btn.connect_font_desc_notify(move |btn| {
             let name = current_name.borrow().clone();
             if let Some(desc) = btn.font_desc() {
                 let family = desc.family().map(|f| f.to_string()).unwrap_or_default();
                 let size = desc.size() as f64 / gtk4::pango::SCALE as f64;
                 if !family.is_empty() && size > 0.0 {
-                    update_profile_field(&name, |p| {
+                    if let Some(p) = draft_font.config.borrow_mut().profiles.get_mut(&name) {
                         p.font_family = family;
                         p.font_size = size;
-                    });
+                    }
+                    draft_font.mark_dirty();
                 }
             }
         });
@@ -642,12 +791,15 @@ fn build_profile_editor(
     {
         let current_name = Rc::clone(&current_name);
         let scheme_names_clone = scheme_names.clone();
+        let draft_scheme = Rc::clone(draft);
         scheme_row.connect_selected_notify(move |row| {
             let idx = row.selected() as usize;
             if let Some(scheme) = scheme_names_clone.get(idx) {
                 let name = current_name.borrow().clone();
-                let scheme = scheme.clone();
-                update_profile_field(&name, |p| p.color_scheme = scheme);
+                if let Some(p) = draft_scheme.config.borrow_mut().profiles.get_mut(&name) {
+                    p.color_scheme = scheme.clone();
+                }
+                draft_scheme.mark_dirty();
             }
         });
     }
@@ -671,6 +823,7 @@ fn build_profile_editor(
 
     {
         let current_name = Rc::clone(&current_name);
+        let draft_cursor = Rc::clone(draft);
         cursor_row.connect_selected_notify(move |row| {
             let style = match row.selected() {
                 0 => tililix_core::CursorStyle::Block,
@@ -678,7 +831,10 @@ fn build_profile_editor(
                 _ => tililix_core::CursorStyle::Bar,
             };
             let name = current_name.borrow().clone();
-            update_profile_field(&name, |p| p.cursor_style = style);
+            if let Some(p) = draft_cursor.config.borrow_mut().profiles.get_mut(&name) {
+                p.cursor_style = style;
+            }
+            draft_cursor.mark_dirty();
         });
     }
 
@@ -701,10 +857,13 @@ fn build_profile_editor(
 
     {
         let current_name = Rc::clone(&current_name);
+        let draft_tint = Rc::clone(draft);
         tint_scale.connect_value_changed(move |s| {
             let name = current_name.borrow().clone();
-            let val = s.value() as f32;
-            update_profile_field(&name, |p| p.context_tint = val);
+            if let Some(p) = draft_tint.config.borrow_mut().profiles.get_mut(&name) {
+                p.context_tint = s.value() as f32;
+            }
+            draft_tint.mark_dirty();
         });
     }
 
@@ -723,10 +882,14 @@ fn build_profile_editor(
 
     {
         let current_name = Rc::clone(&current_name);
-        shell_row.connect_apply(move |row| {
+        let draft_shell = Rc::clone(draft);
+        shell_row.connect_changed(move |row| {
             let name = current_name.borrow().clone();
             let cmd = row.text().to_string();
-            update_profile_field(&name, |p| p.shell = cmd);
+            if let Some(p) = draft_shell.config.borrow_mut().profiles.get_mut(&name) {
+                p.shell = cmd;
+            }
+            draft_shell.mark_dirty();
         });
     }
 
@@ -739,10 +902,14 @@ fn build_profile_editor(
 
     {
         let current_name = Rc::clone(&current_name);
-        cwd_row.connect_apply(move |row| {
+        let draft_cwd = Rc::clone(draft);
+        cwd_row.connect_changed(move |row| {
             let name = current_name.borrow().clone();
             let dir = row.text().to_string();
-            update_profile_field(&name, |p| p.working_directory = dir);
+            if let Some(p) = draft_cwd.config.borrow_mut().profiles.get_mut(&name) {
+                p.working_directory = dir;
+            }
+            draft_cwd.mark_dirty();
         });
     }
 
@@ -766,10 +933,13 @@ fn build_profile_editor(
 
     {
         let current_name = Rc::clone(&current_name);
+        let draft_scroll = Rc::clone(draft);
         scrollback_row.connect_value_notify(move |row| {
             let name = current_name.borrow().clone();
-            let lines = row.value() as usize;
-            update_profile_field(&name, |p| p.scrollback_lines = lines);
+            if let Some(p) = draft_scroll.config.borrow_mut().profiles.get_mut(&name) {
+                p.scrollback_lines = row.value() as usize;
+            }
+            draft_scroll.mark_dirty();
         });
     }
 
@@ -790,29 +960,31 @@ fn build_profile_editor(
 
     {
         let current_name = Rc::clone(&current_name);
+        let draft_clone = Rc::clone(draft);
         let dialog_weak = dialog.downgrade();
+        let app_clone = app.clone();
         clone_btn.connect_clicked(move |_| {
             let old_name = current_name.borrow().clone();
-            let Some(app) = gtk4::gio::Application::default()
-                .and_then(|a| a.downcast::<crate::application::Application>().ok())
-            else {
-                return;
-            };
-            let mut cfg = app.config();
-            let new_name = match cfg.clone_profile(&old_name) {
-                Ok(n) => n,
-                Err(e) => {
-                    log::warn!("clone profile failed: {e}");
-                    return;
+            let new_name;
+            {
+                let mut cfg = draft_clone.config.borrow_mut();
+                new_name = match cfg.clone_profile(&old_name) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        log::warn!("clone profile failed: {e}");
+                        return;
+                    }
+                };
+            }
+            draft_clone.mark_dirty();
+            if let Some(dlg) = dialog_weak.upgrade() {
+                dlg.close();
+            }
+            if let Some(win) = app_clone.active_window() {
+                if let Some(win) = win.downcast_ref::<crate::window::Window>() {
+                    show_preferences_from_draft(win, &draft_clone, Some(&new_name));
                 }
-            };
-            app.apply_and_persist_config(cfg.clone());
-            let Some(dlg) = dialog_weak.upgrade() else {
-                return;
-            };
-            dlg.pop_subpage();
-            let subpage = build_profile_editor(&new_name, &cfg, &dlg);
-            dlg.push_subpage(&subpage);
+            }
         });
     }
 
@@ -827,24 +999,29 @@ fn build_profile_editor(
 
     {
         let current_name = Rc::clone(&current_name);
+        let draft_del = Rc::clone(draft);
         let dialog_weak = dialog.downgrade();
+        let app_del = app.clone();
         delete_btn.connect_clicked(move |_| {
             let name = current_name.borrow().clone();
-            let Some(app) = gtk4::gio::Application::default()
-                .and_then(|a| a.downcast::<crate::application::Application>().ok())
-            else {
-                return;
-            };
-            let mut cfg = app.config();
-            let default = cfg.default_profile.clone();
-            let _ = app.workspace().borrow_mut().rename_profile(&name, &default);
-            if cfg.delete_profile(&name).is_err() {
-                log::warn!("delete profile failed: {name}");
-                return;
+            {
+                let mut cfg = draft_del.config.borrow_mut();
+                let default = cfg.default_profile.clone();
+                if cfg.delete_profile(&name).is_err() {
+                    log::warn!("delete profile failed: {name}");
+                    return;
+                }
+                // Reassign workspace panes from the deleted profile to the default.
+                draft_del.renames.borrow_mut().push((name.clone(), default));
             }
-            app.apply_and_persist_config(cfg);
+            draft_del.mark_dirty();
             if let Some(dlg) = dialog_weak.upgrade() {
-                dlg.pop_subpage();
+                dlg.close();
+            }
+            if let Some(win) = app_del.active_window() {
+                if let Some(win) = win.downcast_ref::<crate::window::Window>() {
+                    show_preferences_from_draft(win, &draft_del, None);
+                }
             }
         });
     }
@@ -857,6 +1034,29 @@ fn build_profile_editor(
     let toolbar = adw::ToolbarView::new();
     let header = adw::HeaderBar::new();
     header.set_show_end_title_buttons(false);
+
+    // Apply button on the subpage header.
+    let subpage_apply = gtk4::Button::with_label("Apply");
+    subpage_apply.add_css_class("suggested-action");
+    draft.register_apply_button(&subpage_apply);
+    {
+        let draft_c = Rc::clone(draft);
+        let app_c = app.clone();
+        let dialog_weak = dialog.downgrade();
+        subpage_apply.connect_clicked(move |_| {
+            draft_c.commit(&app_c);
+            if let Some(dlg) = dialog_weak.upgrade() {
+                dlg.close();
+            }
+            if let Some(win) = app_c.active_window() {
+                if let Some(win) = win.downcast_ref::<crate::window::Window>() {
+                    show_preferences(win);
+                }
+            }
+        });
+    }
+    header.pack_end(&subpage_apply);
+
     toolbar.add_top_bar(&header);
     toolbar.set_content(Some(&prefs_page));
 
@@ -864,10 +1064,15 @@ fn build_profile_editor(
 }
 
 /// Builds the General page with window-level settings.
+///
+/// General settings are instant-apply (only 2 global fields). The draft is
+/// kept in sync so a later profile Apply doesn't revert them.
 fn build_general_page(
     app: &crate::application::Application,
-    config: &tililix_core::Config,
+    draft: &Rc<DraftState>,
 ) -> adw::PreferencesPage {
+    let config = draft.config.borrow().clone();
+
     let page = adw::PreferencesPage::builder()
         .title("General")
         .icon_name("preferences-system-symbolic")
@@ -892,15 +1097,19 @@ fn build_general_page(
     scale.set_increments(0.01, 0.1);
     scale.set_value(config.appearance.background_opacity);
 
-    let app_weak = app.downgrade();
-    scale.connect_value_changed(move |s| {
-        let Some(app) = app_weak.upgrade() else {
-            return;
-        };
-        let mut config = app.config();
-        config.appearance.background_opacity = s.value();
-        app.apply_and_persist_config(config);
-    });
+    {
+        let app_weak = app.downgrade();
+        let draft_sync = Rc::clone(draft);
+        scale.connect_value_changed(move |s| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            let mut config = app.config();
+            config.appearance.background_opacity = s.value();
+            app.apply_and_persist_config(config);
+            draft_sync.config.borrow_mut().appearance.background_opacity = s.value();
+        });
+    }
 
     opacity_row.add_suffix(&scale);
     window_group.add(&opacity_row);
@@ -919,15 +1128,19 @@ fn build_general_page(
         .active(config.appearance.context_border)
         .build();
 
-    let app_weak2 = app.downgrade();
-    border_row.connect_active_notify(move |row| {
-        let Some(app) = app_weak2.upgrade() else {
-            return;
-        };
-        let mut config = app.config();
-        config.appearance.context_border = row.is_active();
-        app.apply_and_persist_config(config);
-    });
+    {
+        let app_weak = app.downgrade();
+        let draft_sync = Rc::clone(draft);
+        border_row.connect_active_notify(move |row| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            let mut config = app.config();
+            config.appearance.context_border = row.is_active();
+            app.apply_and_persist_config(config);
+            draft_sync.config.borrow_mut().appearance.context_border = row.is_active();
+        });
+    }
 
     context_group.add(&border_row);
     page.add(&context_group);
