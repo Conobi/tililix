@@ -78,8 +78,7 @@ mod imp {
         /// reconciler's own `close_page` calls so a model-originated close
         /// never re-enters the user-close path.
         pub(super) close_page_handler: RefCell<Option<glib::SignalHandlerId>>,
-        /// The header's main menu button, the anchor for the profile
-        /// settings popover opened by `win.profiles`.
+        /// The header's main menu button.
         pub(super) menu_button: RefCell<Option<gtk4::MenuButton>>,
         /// Nesting depth of `close_page_silently`: while an outer call holds
         /// the handler id out of its cell (with the signal blocked), a
@@ -354,7 +353,6 @@ mod imp {
             let section1 = gio::Menu::new();
             section1.append(Some("New Session"), Some("win.new-session"));
             section1.append(Some("New Window"), Some("app.new-window"));
-            section1.append(Some("Profiles…"), Some("win.profiles"));
             menu.append_section(None, &section1);
             let section2 = gio::Menu::new();
             let prefs_item = gio::MenuItem::new(Some("Preferences"), Some("app.preferences"));
@@ -858,14 +856,6 @@ mod imp {
             });
             win_actions.add_action(&action_last);
 
-            let action_profiles = gio::SimpleAction::new("profiles", None);
-            let w = window.downgrade();
-            action_profiles.connect_activate(move |_, _| {
-                let Some(window) = w.upgrade() else { return };
-                crate::preferences::show_preferences(&window);
-            });
-            win_actions.add_action(&action_profiles);
-
             for n in 1..=9i32 {
                 let name = format!("switch-session-{n}");
                 let action = gio::SimpleAction::new(&name, None);
@@ -1140,8 +1130,12 @@ impl Window {
             .and_then(|s| s.terminal_for(s.focused_pane()))
             .and_then(|t| t.scheme_color_profile())
             .unwrap_or_else(|| {
-                let (profile, _) = tililix_core::resolve_profile(None, &config.default_profile, &config.profiles);
-                let (scheme, _) = tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
+                let (profile, _) =
+                    tililix_core::resolve_profile(None, &config.default_profile, &config.profiles);
+                let (scheme, _) = tililix_core::resolve_color_scheme(
+                    &profile.color_scheme,
+                    &config.color_schemes,
+                );
                 tililix_core::context::SchemeColorProfile::from_scheme(scheme)
             });
         let indicated = indicated_profile.unwrap_or_else(|| config.default_profile.clone());
@@ -2147,7 +2141,12 @@ mod tests {
             b: 1.0,
             position: 50.0,
         };
-        window.update_gradient(&[white], 1.0, [false, false, false], tililix_core::DEFAULT_SCHEME);
+        window.update_gradient(
+            &[white],
+            1.0,
+            [false, false, false],
+            tililix_core::DEFAULT_SCHEME,
+        );
         pump(300);
 
         let tab_bar = window.tab_bar().expect("the window has a tab bar");

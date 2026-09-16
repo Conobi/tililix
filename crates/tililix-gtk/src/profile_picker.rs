@@ -183,6 +183,7 @@ fn build_picker_page(
     scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
     scrolled.set_max_content_height(300);
     scrolled.set_propagate_natural_height(true);
+    scrolled.set_margin_top(8);
     scrolled.set_child(Some(&list_box));
     vbox.append(&scrolled);
 
@@ -271,7 +272,13 @@ fn build_scheme_swatch(scheme: &tililix_core::ColorScheme) -> gtk4::DrawingArea 
         let h = h as f64;
         let radius = 3.0;
         cr.new_sub_path();
-        cr.arc(w - radius, radius, radius, -std::f64::consts::FRAC_PI_2, 0.0);
+        cr.arc(
+            w - radius,
+            radius,
+            radius,
+            -std::f64::consts::FRAC_PI_2,
+            0.0,
+        );
         cr.arc(
             w - radius,
             h - radius,
