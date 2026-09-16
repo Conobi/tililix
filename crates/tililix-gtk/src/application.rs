@@ -569,8 +569,15 @@ mod imp {
 
             // Drive dark/light mode from the default profile's color scheme
             // so the preferences dialog matches the terminal.
-            let (profile, _) = tililix_core::resolve_profile(None, &initial_config.default_profile, &initial_config.profiles);
-            let (scheme, _) = tililix_core::resolve_color_scheme(&profile.color_scheme, &initial_config.color_schemes);
+            let (profile, _) = tililix_core::resolve_profile(
+                None,
+                &initial_config.default_profile,
+                &initial_config.profiles,
+            );
+            let (scheme, _) = tililix_core::resolve_color_scheme(
+                &profile.color_scheme,
+                &initial_config.color_schemes,
+            );
             let (bg_r, bg_g, bg_b) = scheme.background.to_f64();
             let style_manager = libadwaita::StyleManager::for_display(&display);
             style_manager.set_color_scheme(super::default_profile_color_scheme(&initial_config));
@@ -717,8 +724,14 @@ mod imp {
             app.add_action(&action_prefs);
 
             let action_shortcuts = gio::SimpleAction::new("shortcuts", None);
+            let app_weak = app.downgrade();
             action_shortcuts.connect_activate(move |_, _| {
-                log::info!("keyboard shortcuts action (not yet implemented)");
+                let Some(app) = app_weak.upgrade() else {
+                    return;
+                };
+                if let Some(win) = app.active_window() {
+                    crate::shortcuts_window::show_shortcuts_dialog(&win);
+                }
             });
             app.add_action(&action_shortcuts);
 
@@ -1101,8 +1114,10 @@ impl Application {
     /// Updates the window chrome CSS from the default profile's scheme.
     fn apply_color_changes(&self, config: &tililix_core::Config) {
         if let Some(ref css) = *self.imp().css_provider.borrow() {
-            let (profile, _) = tililix_core::resolve_profile(None, &config.default_profile, &config.profiles);
-            let (scheme, _) = tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
+            let (profile, _) =
+                tililix_core::resolve_profile(None, &config.default_profile, &config.profiles);
+            let (scheme, _) =
+                tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
             let (bg_r, bg_g, bg_b) = scheme.background.to_f64();
 
             if let Some(display) = gdk4::Display::default() {

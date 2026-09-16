@@ -1,19 +1,45 @@
-//! Keyboard shortcuts window built from the live keybind table.
+//! Keyboard shortcuts dialog built from the live keybind table.
 
 use std::collections::HashMap;
 
+use gtk4::prelude::*;
+use libadwaita as adw;
+use libadwaita::prelude::*;
 use tililix_core::{action_registry, ActionSection, Key};
 
-/// Builds and returns a `ShortcutsWindow` reflecting the current keybind state.
+/// Builds and presents a keyboard shortcuts dialog on `parent`.
 ///
-/// Groups shortcuts by section (Terminal, Session, Window) with logical
-/// ordering via `display_order`. Multi-combo actions are shown on a single
-/// row. Alt+1..9 session switching is collapsed into one representative row.
-pub(crate) fn build_shortcuts_window() -> gtk4::ShortcutsWindow {
+/// Uses `adw::Dialog` for consistent styling with the preferences dialog,
+/// and `gtk4::ShortcutLabel` for key-cap rendering. Groups shortcuts by
+/// section (Terminal, Session, Window) with logical ordering via
+/// `display_order`. Alt+1..9 collapsed into one representative row.
+pub(crate) fn show_shortcuts_dialog(parent: &impl IsA<gtk4::Widget>) {
+    // Apply profile color scheme CSS, matching the preferences dialog.
+    let app = parent
+        .as_ref()
+        .root()
+        .and_then(|r| r.downcast::<gtk4::Window>().ok())
+        .and_then(|w| w.application())
+        .and_downcast::<crate::application::Application>();
+    if let Some(ref app) = app {
+        let config = app.config();
+        let scheme = crate::preferences::resolve_default_scheme(&config);
+        let css = gtk4::CssProvider::new();
+        css.load_from_string(&crate::preferences::build_dialog_css_for_class(
+            &scheme,
+            "shortcuts",
+        ));
+        let display = gtk4::prelude::WidgetExt::display(parent.as_ref());
+        gtk4::style_context_add_provider_for_display(
+            &display,
+            &css,
+            gtk4::STYLE_PROVIDER_PRIORITY_USER + 2,
+        );
+    }
+
     let registry = action_registry();
     let keybinds = crate::keybinds::keybinds();
 
-    // Collect combos per action, skipping sentinel keys.
     let mut combos_by_action: HashMap<String, Vec<String>> = HashMap::new();
     for (combo, bound) in keybinds.iter() {
         if combo.key == Key::Char('\0') {
@@ -28,13 +54,11 @@ pub(crate) fn build_shortcuts_window() -> gtk4::ShortcutsWindow {
             .or_default()
             .push(accel);
     }
-    // Release the mutex before building widgets.
     drop(keybinds);
 
-    // Build sorted entries per section.
     struct Entry {
         label: &'static str,
-        accelerator: String,
+        accelerators: Vec<String>,
         display_order: u16,
     }
 
@@ -42,23 +66,20 @@ pub(crate) fn build_shortcuts_window() -> gtk4::ShortcutsWindow {
     let mut session_entries: Vec<Entry> = Vec::new();
     let mut window_entries: Vec<Entry> = Vec::new();
 
-    // Track whether we've already added the collapsed Alt+digit row.
     let mut alt_digit_added = false;
 
     for (action, meta) in &registry {
-        // Collapse win.switch-session-N into a single representative row.
         if action.starts_with("win.switch-session-") {
             if alt_digit_added {
                 continue;
             }
-            // Find the first bound session-switch action as representative.
             let representative = (1..=9)
                 .map(|n| format!("win.switch-session-{n}"))
                 .find_map(|a| combos_by_action.get(&a).and_then(|v| v.first().cloned()));
-            if let Some(accelerator) = representative {
+            if let Some(accel) = representative {
                 window_entries.push(Entry {
                     label: "Switch to Session 1\u{2013}9",
-                    accelerator,
+                    accelerators: vec![accel],
                     display_order: 10,
                 });
             }
@@ -69,7 +90,6 @@ pub(crate) fn build_shortcuts_window() -> gtk4::ShortcutsWindow {
         let Some(accels) = combos_by_action.get(*action) else {
             continue;
         };
-        let accelerator = accels.join(" ");
 
         let entries = match meta.section {
             ActionSection::Terminal => &mut terminal_entries,
@@ -78,7 +98,7 @@ pub(crate) fn build_shortcuts_window() -> gtk4::ShortcutsWindow {
         };
         entries.push(Entry {
             label: meta.label,
-            accelerator,
+            accelerators: accels.clone(),
             display_order: meta.display_order,
         });
     }
@@ -87,33 +107,51 @@ pub(crate) fn build_shortcuts_window() -> gtk4::ShortcutsWindow {
     session_entries.sort_by_key(|e| e.display_order);
     window_entries.sort_by_key(|e| e.display_order);
 
-    // Build widget tree.
-    let section = gtk4::ShortcutsSection::builder()
-        .section_name("shortcuts")
-        .title("Keyboard Shortcuts")
-        .build();
+    let page = adw::PreferencesPage::new();
 
-    let add_group = |section: &gtk4::ShortcutsSection, title: &str, entries: &[Entry]| {
+    let add_group = |page: &adw::PreferencesPage, title: &str, entries: &[Entry]| {
         if entries.is_empty() {
             return;
         }
-        let group = gtk4::ShortcutsGroup::builder().title(title).build();
+        let group = adw::PreferencesGroup::builder().title(title).build();
         for entry in entries {
-            let shortcut = gtk4::ShortcutsShortcut::builder()
-                .shortcut_type(gtk4::ShortcutType::Accelerator)
+            let row = adw::ActionRow::builder()
                 .title(entry.label)
-                .accelerator(&entry.accelerator)
+                .activatable(false)
                 .build();
-            group.add_shortcut(&shortcut);
+            let suffix_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+            suffix_box.set_valign(gtk4::Align::Center);
+            for accel in &entry.accelerators {
+                let shortcut_label = gtk4::ShortcutLabel::new(accel);
+                suffix_box.append(&shortcut_label);
+            }
+            row.add_suffix(&suffix_box);
+            group.add(&row);
         }
-        section.add_group(&group);
+        page.add(&group);
     };
 
-    add_group(&section, "Terminal", &terminal_entries);
-    add_group(&section, "Session", &session_entries);
-    add_group(&section, "Window", &window_entries);
+    add_group(&page, "Terminal", &terminal_entries);
+    add_group(&page, "Session", &session_entries);
+    add_group(&page, "Window", &window_entries);
 
-    let window = gtk4::ShortcutsWindow::builder().build();
-    window.add_section(&section);
-    window
+    let scrolled = gtk4::ScrolledWindow::new();
+    scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+    scrolled.set_child(Some(&page));
+    scrolled.set_vexpand(true);
+
+    let header = adw::HeaderBar::new();
+    header.set_centering_policy(adw::CenteringPolicy::Strict);
+
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&header);
+    toolbar.set_content(Some(&scrolled));
+
+    let dialog = adw::Dialog::new();
+    dialog.set_title("Keyboard Shortcuts");
+    dialog.set_content_width(500);
+    dialog.set_content_height(600);
+    dialog.add_css_class("shortcuts");
+    dialog.set_child(Some(&toolbar));
+    dialog.present(Some(parent));
 }

@@ -65,12 +65,19 @@ impl DraftState {
 /// GTK4 `@` named colors in user CSS providers don't dynamically follow
 /// `StyleManager::set_color_scheme`, so we compute concrete values from the
 /// default profile's color scheme — matching the terminal's own chrome.
-fn build_dialog_css(scheme: &tililix_core::ColorScheme) -> String {
+pub(crate) fn build_dialog_css(scheme: &tililix_core::ColorScheme) -> String {
+    build_dialog_css_for_class(scheme, "preferences")
+}
+
+/// Derives dialog CSS colors from a color scheme, scoped to the given CSS class.
+pub(crate) fn build_dialog_css_for_class(
+    scheme: &tililix_core::ColorScheme,
+    css_class: &str,
+) -> String {
     let (br, bg, bb) = scheme.background.to_f64();
     let (fr, fg, fb) = scheme.foreground.to_f64();
     let dark = crate::renderer::is_dark_background(br, bg, bb);
 
-    // Shift a color toward white (dark bg) or black (light bg) by `amount`.
     fn shift(c: f64, lighten: bool, amount: f64) -> f64 {
         if lighten {
             (c + amount).min(1.0)
@@ -125,8 +132,9 @@ fn build_dialog_css(scheme: &tililix_core::ColorScheme) -> String {
         rgba(0.0, 0.0, 0.0, 0.07)
     };
 
+    let sel = format!("dialog.{css_class}");
     format!(
-        "dialog.preferences {{ \
+        "{sel} {{ \
              --window-bg-color: {base_bg}; \
              --window-fg-color: {base_fg}; \
              --view-bg-color: {view_bg}; \
@@ -147,26 +155,26 @@ fn build_dialog_css(scheme: &tililix_core::ColorScheme) -> String {
              --popover-fg-color: {base_fg}; \
              color: {base_fg}; \
          }} \
-         dialog.preferences sheet.background {{ \
+         {sel} sheet.background {{ \
              background-color: {dialog_bg}; \
          }} \
-         dialog.preferences headerbar, \
-         dialog.preferences headerbar:backdrop {{ \
+         {sel} headerbar, \
+         {sel} headerbar:backdrop {{ \
              background: {headerbar_bg}; \
              color: {base_fg}; \
          }} \
-         dialog.preferences headerbar button, \
-         dialog.preferences headerbar .title {{ \
+         {sel} headerbar button, \
+         {sel} headerbar .title {{ \
              color: {base_fg}; \
          }} \
-         dialog.preferences headerbar button.suggested-action {{ \
+         {sel} headerbar button.suggested-action {{ \
              color: var(--accent-fg-color); \
          }}",
     )
 }
 
 /// Resolves the default profile's color scheme.
-fn resolve_default_scheme(config: &tililix_core::Config) -> tililix_core::ColorScheme {
+pub(crate) fn resolve_default_scheme(config: &tililix_core::Config) -> tililix_core::ColorScheme {
     let scheme_name = config
         .profiles
         .get(&config.default_profile)
@@ -309,9 +317,7 @@ fn show_preferences_from_draft(
 
     if let Some(profile_name) = navigate_to_profile {
         let config = draft.config.borrow().clone();
-        let subpage = build_profile_editor(
-            profile_name, &config, &app, draft, &nav, &dialog,
-        );
+        let subpage = build_profile_editor(profile_name, &config, &app, draft, &nav, &dialog);
         nav.push(&subpage);
     }
 
@@ -402,8 +408,7 @@ fn build_profiles_page(
                 let mut live = app.config();
                 if live.set_default_profile(&profile_name_star).is_ok() {
                     app.apply_and_persist_config(live.clone());
-                    draft_star.config.borrow_mut().default_profile =
-                        profile_name_star.clone();
+                    draft_star.config.borrow_mut().default_profile = profile_name_star.clone();
 
                     let scheme = resolve_default_scheme(&live);
                     css_star.load_from_string(&build_dialog_css(&scheme));
@@ -519,14 +524,8 @@ fn build_profiles_page(
                 return;
             };
             let config = draft_row.config.borrow().clone();
-            let subpage = build_profile_editor(
-                &profile_name,
-                &config,
-                &app_clone,
-                &draft_row,
-                &nav,
-                &dlg,
-            );
+            let subpage =
+                build_profile_editor(&profile_name, &config, &app_clone, &draft_row, &nav, &dlg);
             nav.push(&subpage);
         });
 

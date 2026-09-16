@@ -14,6 +14,7 @@ mod profile_picker;
 mod reconcile;
 pub mod renderer;
 mod session;
+mod shortcuts_window;
 mod tab_bar;
 mod terminal_widget;
 #[cfg(test)]
