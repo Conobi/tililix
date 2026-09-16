@@ -1094,7 +1094,10 @@ impl Config {
                 Some(p) => p,
                 None => continue,
             };
-            out.push_str(&format!("\n[profiles.{}]\n", toml_escape(name)));
+            out.push_str(&format!(
+                "\n[profiles.\"{}\"]\n",
+                toml_escape(name)
+            ));
 
             // color_scheme — always write
             out.push_str(&format!(
@@ -2215,8 +2218,30 @@ bright_white = "#eff1f5"
     }
 
     // -----------------------------------------------------------------------
-    // Profile order roundtrip via TOML
+    // Profile roundtrip via TOML
     // -----------------------------------------------------------------------
+
+    #[test]
+    fn fresh_install_profile_roundtrip() {
+        let mut cfg = Config::default();
+        assert!(cfg.profiles.is_empty());
+
+        let default = crate::profile::Profile::default();
+        let name = cfg.unique_profile_name("Profile");
+        cfg.add_profile(name.clone(), default).unwrap();
+
+        let toml_str =
+            Config::write_profiles_to_toml("", &cfg.default_profile, &cfg.profile_order, &cfg.profiles);
+        let (parsed, warnings) = Config::from_toml(&toml_str);
+        // "default" profile doesn't exist in the map, so from_toml warns
+        // and falls back to the first profile — expected on first install.
+        assert_eq!(warnings.len(), 1);
+        assert!(parsed.profiles.contains_key(&name), "profile must survive roundtrip");
+        assert_eq!(
+            parsed.profiles.get(&name).unwrap().color_scheme,
+            crate::color_scheme::DEFAULT_SCHEME
+        );
+    }
 
     #[test]
     fn profile_order_roundtrip_toml() {
@@ -2252,6 +2277,39 @@ bright_white = "#eff1f5"
         assert_eq!(cfg2.profile_order, vec!["bravo", "alpha"]);
         assert_eq!(cfg2.profiles.get("bravo").unwrap().color_scheme, "dracula");
         assert_eq!(cfg2.profiles.get("alpha").unwrap().color_scheme, "nord");
+    }
+
+    #[test]
+    fn profile_names_with_spaces_roundtrip() {
+        let mut cfg = Config::default();
+        cfg.add_profile(
+            "My Profile".to_string(),
+            crate::profile::Profile::default(),
+        )
+        .unwrap();
+        cfg.default_profile = "My Profile".to_string();
+        cfg.add_profile(
+            "Profile 2".to_string(),
+            crate::profile::Profile {
+                color_scheme: "nord".to_string(),
+                ..crate::profile::Profile::default()
+            },
+        )
+        .unwrap();
+
+        let toml_str = Config::write_profiles_to_toml(
+            "",
+            &cfg.default_profile,
+            &cfg.profile_order,
+            &cfg.profiles,
+        );
+        let (parsed, warnings) = Config::from_toml(&toml_str);
+        assert!(warnings.is_empty(), "roundtrip warnings: {warnings:?}");
+        assert!(parsed.profiles.contains_key("My Profile"));
+        assert_eq!(
+            parsed.profiles.get("Profile 2").unwrap().color_scheme,
+            "nord"
+        );
     }
 }
 
