@@ -1143,10 +1143,10 @@ impl SessionWidget {
         let Some(sid) = self.session_id() else {
             return;
         };
-        let summary = app.workspace().borrow_mut().set_session_profile(
-            sid,
-            Some(profile_name.to_string()),
-        );
+        let summary = app
+            .workspace()
+            .borrow_mut()
+            .set_session_profile(sid, Some(profile_name.to_string()));
         match summary {
             Ok(summary) => {
                 for &(_, pane_id) in &summary.reprofile {
@@ -4445,8 +4445,10 @@ mod tests {
             .terminal_for(pane)
             .expect("the seed pane's terminal");
         let config = app.config();
-        let (profile, _) = tililix_core::resolve_profile(None, &config.default_profile, &config.profiles);
-        let (scheme, _) = tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
+        let (profile, _) =
+            tililix_core::resolve_profile(None, &config.default_profile, &config.profiles);
+        let (scheme, _) =
+            tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
         terminal.apply_profile_scheme(scheme);
 
         session.show_terminal_context_popover(pane, 10.0, 10.0);
@@ -4500,8 +4502,10 @@ mod tests {
             .terminal_for(pane)
             .expect("the focused pane's terminal");
         let config = app.config();
-        let (profile, _) = tililix_core::resolve_profile(None, &config.default_profile, &config.profiles);
-        let (scheme, _) = tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
+        let (profile, _) =
+            tililix_core::resolve_profile(None, &config.default_profile, &config.profiles);
+        let (scheme, _) =
+            tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
         terminal.apply_profile_scheme(scheme);
 
         session.show_terminal_context_popover(pane, 10.0, 10.0);

@@ -1021,8 +1021,7 @@ impl Config {
             // Detect section headers
             if trimmed.starts_with('[') {
                 in_profiles_section = trimmed.starts_with("[profiles");
-                in_colors_section =
-                    trimmed == "[colors]" || trimmed.starts_with("[colors.");
+                in_colors_section = trimmed == "[colors]" || trimmed.starts_with("[colors.");
             }
 
             // Skip everything inside [profiles.*] or [colors]/[colors.*]
@@ -1094,10 +1093,7 @@ impl Config {
                 Some(p) => p,
                 None => continue,
             };
-            out.push_str(&format!(
-                "\n[profiles.\"{}\"]\n",
-                toml_escape(name)
-            ));
+            out.push_str(&format!("\n[profiles.\"{}\"]\n", toml_escape(name)));
 
             // color_scheme — always write
             out.push_str(&format!(
@@ -2294,11 +2290,8 @@ bright_white = "#eff1f5"
     #[test]
     fn profile_names_with_spaces_roundtrip() {
         let mut cfg = Config::default();
-        cfg.add_profile(
-            "My Profile".to_string(),
-            crate::profile::Profile::default(),
-        )
-        .unwrap();
+        cfg.add_profile("My Profile".to_string(), crate::profile::Profile::default())
+            .unwrap();
         cfg.default_profile = "My Profile".to_string();
         cfg.add_profile(
             "Profile 2".to_string(),

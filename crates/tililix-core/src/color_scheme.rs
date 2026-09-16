@@ -200,10 +200,7 @@ const BUNDLED_TOML: &[(&str, &str)] = &[
         include_str!("../../../data/themes/synthwave-84.toml"),
     ),
     ("tango", include_str!("../../../data/themes/tango.toml")),
-    (
-        "tililix",
-        include_str!("../../../data/themes/tililix.toml"),
-    ),
+    ("tililix", include_str!("../../../data/themes/tililix.toml")),
     (
         "tokyo-night",
         include_str!("../../../data/themes/tokyo-night.toml"),

@@ -198,7 +198,10 @@ pub fn resolve_color_scheme<'a>(
     warnings.push(ConfigWarning::InvalidValue {
         section: "color_schemes".to_string(),
         key: scheme_name.to_string(),
-        message: format!("color scheme \"{scheme_name}\" not found, using {}", crate::color_scheme::DEFAULT_SCHEME),
+        message: format!(
+            "color scheme \"{scheme_name}\" not found, using {}",
+            crate::color_scheme::DEFAULT_SCHEME
+        ),
     });
 
     let fallback = bundled_color_schemes()
