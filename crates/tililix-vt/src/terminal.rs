@@ -659,6 +659,25 @@ impl Terminal {
                 );
             }
 
+            // Skip clean rows — their Screen data is still valid.
+            // Must bypass cell loop, padding loop, wrap-flag extraction,
+            // AND dirty-flag clear. The dirty flag is already false for
+            // skipped rows, so no clearing is needed.
+            if !cache.screen_dirty && cache.screen.generation() > 0 {
+                let mut row_dirty: bool = true;
+                let dirty_rc = unsafe {
+                    ffi::ghostty_render_state_row_get(
+                        self.row_iter,
+                        ffi::GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY,
+                        &mut row_dirty as *mut bool as *mut c_void,
+                    )
+                };
+                if dirty_rc == ffi::GHOSTTY_SUCCESS && !row_dirty {
+                    row_idx += 1;
+                    continue;
+                }
+            }
+
             let mut col_idx: usize = 0;
 
             while unsafe { ffi::ghostty_render_state_row_cells_next(self.row_cells) } {
