@@ -951,7 +951,7 @@ mod imp {
             let num_cols = cells.len();
             let col = col.min(num_cols.saturating_sub(1));
 
-            let char_at = |c: usize| -> char { cells[c].grapheme.chars().next().unwrap_or(' ') };
+            let char_at = |c: usize| -> char { cells[c].c };
 
             if !is_word_char(char_at(col)) {
                 return Some(((row, col), (row, col)));
@@ -1187,7 +1187,7 @@ mod imp {
                     };
 
                     for col in col_begin..=col_end {
-                        result.push_str(&screen.cell(row, col).grapheme);
+                        screen.cell(row, col).write_grapheme(&mut result);
                     }
 
                     // Trim trailing whitespace from the row.
@@ -1787,19 +1787,23 @@ mod imp {
         }
     }
 
-    /// Extract the text content of a single screen row.
+    /// Extract the text content of a single screen row, along with
+    /// cumulative byte offsets for URL column mapping.
     ///
-    /// Concatenates each cell's grapheme across all columns and trims trailing
-    /// whitespace. Each cell contributes exactly one character position, so the
-    /// byte offset of column `c` equals the sum of grapheme byte lengths for
-    /// columns `0..c`.
-    fn extract_row_text(screen: &Screen, row: usize) -> String {
+    /// Returns `(text, byte_offsets)` where `byte_offsets[col]` is the
+    /// byte offset in `text` where column `col` starts.
+    fn extract_row_text_with_offsets(screen: &Screen, row: usize) -> (String, Vec<usize>) {
         let cells = screen.row(row);
         let mut text = String::with_capacity(cells.len());
+        let mut offsets = Vec::with_capacity(cells.len() + 1);
         for cell in cells {
-            text.push_str(&cell.grapheme);
+            offsets.push(text.len());
+            cell.write_grapheme(&mut text);
         }
-        text.trim_end().to_string()
+        offsets.push(text.len());
+        let trimmed_len = text.trim_end().len();
+        text.truncate(trimmed_len);
+        (text, offsets)
     }
 
     impl TerminalWidget {
@@ -1837,16 +1841,12 @@ mod imp {
                 if grid_row >= screen.rows() {
                     None
                 } else {
-                    let row_text = extract_row_text(screen, grid_row);
+                    let (row_text, offsets) = extract_row_text_with_offsets(screen, grid_row);
                     let urls = url_detector::detect_urls(&row_text);
 
-                    // Find the URL whose byte range covers the cursor column.
-                    // Each cell's grapheme contributes its byte length, so we
-                    // convert byte offsets to column indices.
-                    let cells = screen.row(grid_row);
                     urls.into_iter().find_map(|url_match| {
-                        let start_col = byte_offset_to_col(cells, url_match.start);
-                        let end_col = byte_offset_to_col(cells, url_match.end);
+                        let start_col = byte_offset_to_col(&offsets, url_match.start);
+                        let end_col = byte_offset_to_col(&offsets, url_match.end);
                         if grid_col >= start_col && grid_col < end_col {
                             Some(HoveredUrl {
                                 row: grid_row,
@@ -1902,17 +1902,12 @@ mod imp {
 
     /// Convert a byte offset in a row's text to a column index.
     ///
-    /// Walks the cells' graphemes, summing byte lengths until the target
-    /// byte offset is reached. Returns the column index.
-    fn byte_offset_to_col(cells: &[tililix_vt::Cell], byte_offset: usize) -> usize {
-        let mut bytes = 0;
-        for (col, cell) in cells.iter().enumerate() {
-            if bytes >= byte_offset {
-                return col;
-            }
-            bytes += cell.grapheme.len();
+    /// Uses the precomputed byte-offset vector from `extract_row_text_with_offsets`.
+    fn byte_offset_to_col(offsets: &[usize], byte_offset: usize) -> usize {
+        match offsets.binary_search(&byte_offset) {
+            Ok(col) => col,
+            Err(col) => col.saturating_sub(1),
         }
-        cells.len()
     }
 }
 

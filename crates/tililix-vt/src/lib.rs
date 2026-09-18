@@ -20,7 +20,7 @@
 //! let mut term = Terminal::new(24, 80, 10_000).expect("terminal creation");
 //! term.feed(b"Hello, world!");
 //! let screen = term.screen();
-//! assert_eq!(screen.cell(0, 0).grapheme, "H");
+//! assert_eq!(screen.cell(0, 0).c, 'H');
 //! ```
 
 pub mod ffi;
@@ -31,7 +31,7 @@ pub mod kitty_graphics;
 pub mod screen;
 pub mod terminal;
 
-pub use cell::{Cell, CellAttributes, Color};
+pub use cell::{Cell, CellAttributes, CellFlags, Color};
 pub use input::{
     encode_focus, Key, KeyAction, KeyEncoder, Modifiers, MouseAction, MouseButton, MouseEncoder,
 };
@@ -74,11 +74,11 @@ mod tests {
         assert_eq!(col, 5, "cursor col after 'Hello'");
 
         // First cell should be 'H'.
-        assert_eq!(screen.cell(0, 0).grapheme, "H");
-        assert_eq!(screen.cell(0, 1).grapheme, "e");
-        assert_eq!(screen.cell(0, 2).grapheme, "l");
-        assert_eq!(screen.cell(0, 3).grapheme, "l");
-        assert_eq!(screen.cell(0, 4).grapheme, "o");
+        assert_eq!(screen.cell(0, 0).c, 'H');
+        assert_eq!(screen.cell(0, 1).c, 'e');
+        assert_eq!(screen.cell(0, 2).c, 'l');
+        assert_eq!(screen.cell(0, 3).c, 'l');
+        assert_eq!(screen.cell(0, 4).c, 'o');
     }
 
     /// When the cursor's row is scrolled out of the visible viewport (up into
@@ -130,7 +130,7 @@ mod tests {
 
         let screen = term.screen();
         let cell = screen.cell(0, 0);
-        assert_eq!(cell.grapheme, "X");
+        assert_eq!(cell.c, 'X');
 
         match cell.attrs.fg {
             Color::Rgb(r, g, b) => {
@@ -167,7 +167,7 @@ mod tests {
         // After reset, the screen should be empty.
         term.reset();
         let screen = term.screen();
-        assert_eq!(screen.cell(0, 0).grapheme, " ");
+        assert_eq!(screen.cell(0, 0).c, ' ');
     }
 
     /// Verify bold attribute via SGR.
@@ -179,7 +179,7 @@ mod tests {
 
         let screen = term.screen();
         let cell = screen.cell(0, 0);
-        assert_eq!(cell.grapheme, "B");
+        assert_eq!(cell.c, 'B');
         assert!(cell.attrs.bold, "expected bold attribute");
     }
 
@@ -282,7 +282,7 @@ mod tests {
             let mut non_empty = 0;
             for row in 0..screen.rows() {
                 for col in 0..screen.cols() {
-                    if screen.cell(row, col).grapheme.trim() != "" {
+                    if screen.cell(row, col).has_text() {
                         non_empty += 1;
                         break;
                     }
@@ -343,5 +343,12 @@ mod tests {
         term.set_palette_override(16, Some((255, 0, 0)));
         // Index 255 is way beyond — also a no-op.
         term.set_palette_override(255, Some((0, 255, 0)));
+    }
+
+    /// Verify the compact Cell struct fits within the 32-byte budget.
+    #[test]
+    fn cell_size_within_budget() {
+        let size = std::mem::size_of::<Cell>();
+        assert!(size <= 32, "Cell should be <= 32 bytes, got {size}");
     }
 }

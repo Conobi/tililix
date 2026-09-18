@@ -7,7 +7,9 @@
 use std::cell::UnsafeCell;
 use std::os::raw::c_void;
 
-use crate::cell::{CellAttributes, Color};
+use unicode_width::UnicodeWidthChar;
+
+use crate::cell::{CellAttributes, CellFlags, Color};
 use crate::ffi;
 use crate::screen::Screen;
 use crate::VtError;
@@ -59,7 +61,7 @@ struct Cache {
 /// let mut term = Terminal::new(24, 80, 10_000).expect("terminal creation");
 /// term.feed(b"Hello, world!");
 /// let screen = term.screen();
-/// assert_eq!(screen.cell(0, 0).grapheme, "H");
+/// assert_eq!(screen.cell(0, 0).c, 'H');
 /// ```
 pub struct Terminal {
     handle: ffi::GhosttyTerminal,
@@ -639,7 +641,7 @@ impl Terminal {
         }
 
         let mut row_idx: usize = 0;
-        let mut grapheme_buf = String::with_capacity(16);
+        let mut grapheme_buf: Vec<char> = Vec::with_capacity(16);
 
         while unsafe { ffi::ghostty_render_state_row_iterator_next(self.row_iter) } {
             if row_idx >= num_rows {
@@ -673,6 +675,39 @@ impl Terminal {
                     );
                 }
 
+                // Detect wide character via C API raw cell.
+                let mut cell_flags = CellFlags::empty();
+                let mut raw_cell: ffi::GhosttyCell = 0;
+                let raw_ok = unsafe {
+                    ffi::ghostty_render_state_row_cells_get(
+                        self.row_cells,
+                        ffi::GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW,
+                        &mut raw_cell as *mut ffi::GhosttyCell as *mut c_void,
+                    )
+                };
+                if raw_ok == ffi::GHOSTTY_SUCCESS && raw_cell != 0 {
+                    let mut wide_value: i32 = 0;
+                    let wide_ok = unsafe {
+                        ffi::ghostty_cell_get(
+                            raw_cell,
+                            ffi::GHOSTTY_CELL_DATA_WIDE,
+                            &mut wide_value as *mut i32 as *mut c_void,
+                        )
+                    };
+                    if wide_ok == ffi::GHOSTTY_SUCCESS {
+                        match wide_value {
+                            ffi::GHOSTTY_CELL_WIDE_WIDE => {
+                                cell_flags = cell_flags | CellFlags::WIDE_CHAR;
+                            }
+                            ffi::GHOSTTY_CELL_WIDE_SPACER_TAIL
+                            | ffi::GHOSTTY_CELL_WIDE_SPACER_HEAD => {
+                                cell_flags = cell_flags | CellFlags::WIDE_CHAR_SPACER;
+                            }
+                            _ => {} // NARROW or unknown
+                        }
+                    }
+                }
+
                 if grapheme_len == 0 {
                     // Empty cell: resolve background color from style.
                     let mut style = ffi::GhosttyStyle::init_sized();
@@ -702,13 +737,23 @@ impl Terminal {
                         Color::Default
                     };
 
+                    let spacer_char = if cell_flags.contains(CellFlags::WIDE_CHAR_SPACER) {
+                        '\0'
+                    } else {
+                        ' '
+                    };
                     let attrs = CellAttributes {
                         bg,
                         ..CellAttributes::default()
                     };
-                    cache
-                        .screen
-                        .update_cell_in_place(row_idx, col_idx, " ", attrs);
+                    cache.screen.update_cell(
+                        row_idx,
+                        col_idx,
+                        spacer_char,
+                        cell_flags,
+                        attrs,
+                        None,
+                    );
                     col_idx += 1;
                     continue;
                 }
@@ -724,17 +769,44 @@ impl Terminal {
                     );
                 }
 
-                grapheme_buf.clear();
-                for &cp in &codepoints[..len] {
-                    if let Some(ch) = char::from_u32(cp) {
-                        grapheme_buf.push(ch);
-                    }
-                }
-                let grapheme_str = if grapheme_buf.is_empty() {
-                    " "
+                // Build the cell's char + extra from codepoints.
+                let (primary_char, extra): (char, Option<std::sync::Arc<Vec<char>>>) = if len == 1 {
+                    // ASCII fast-path: skip char::from_u32 for ASCII.
+                    let cp = codepoints[0];
+                    let ch = if cp < 128 {
+                        cp as u8 as char
+                    } else {
+                        char::from_u32(cp).unwrap_or(' ')
+                    };
+                    (ch, None)
                 } else {
-                    &grapheme_buf
+                    // Multi-codepoint grapheme.
+                    grapheme_buf.clear();
+                    for &cp in &codepoints[..len] {
+                        if let Some(ch) = char::from_u32(cp) {
+                            grapheme_buf.push(ch);
+                        }
+                    }
+                    if grapheme_buf.is_empty() {
+                        (' ', None)
+                    } else if grapheme_buf.len() == 1 {
+                        (grapheme_buf[0], None)
+                    } else {
+                        let first = grapheme_buf[0];
+                        let arc = std::sync::Arc::new(grapheme_buf.clone());
+                        cell_flags = cell_flags | CellFlags::HAS_EXTRA;
+                        (first, Some(arc))
+                    }
                 };
+
+                // Apply unicode-width fallback for wide-char detection when
+                // the C API didn't report it (e.g. raw_cell was 0).
+                if !cell_flags.contains(CellFlags::WIDE_CHAR)
+                    && !cell_flags.contains(CellFlags::WIDE_CHAR_SPACER)
+                    && primary_char.width() == Some(2)
+                {
+                    cell_flags = cell_flags | CellFlags::WIDE_CHAR;
+                }
 
                 // Get style.
                 let mut style = ffi::GhosttyStyle::init_sized();
@@ -747,8 +819,7 @@ impl Terminal {
                 }
 
                 // Bold-is-bright: remap palette indices 0-7 to 8-15 when
-                // bold is set, matching VTE-based terminal behavior (Tilix,
-                // GNOME Terminal). Only affects the 8 standard ANSI colors.
+                // bold is set, matching VTE-based terminal behavior.
                 let fg_color = if style.bold
                     && style.fg_color.tag == ffi::GhosttyStyleColorTag::Palette
                     && (unsafe { style.fg_color.value.palette }) < 8
@@ -798,15 +869,20 @@ impl Terminal {
 
                 cache
                     .screen
-                    .update_cell_in_place(row_idx, col_idx, grapheme_str, attrs);
+                    .update_cell(row_idx, col_idx, primary_char, cell_flags, attrs, extra);
                 col_idx += 1;
             }
 
             // Pad remaining columns.
             while col_idx < num_cols {
-                cache
-                    .screen
-                    .update_cell_in_place(row_idx, col_idx, " ", CellAttributes::default());
+                cache.screen.update_cell(
+                    row_idx,
+                    col_idx,
+                    ' ',
+                    CellFlags::empty(),
+                    CellAttributes::default(),
+                    None,
+                );
                 col_idx += 1;
             }
 
@@ -838,9 +914,14 @@ impl Terminal {
         // Pad remaining rows.
         while row_idx < num_rows {
             for col in 0..num_cols {
-                cache
-                    .screen
-                    .update_cell_in_place(row_idx, col, " ", CellAttributes::default());
+                cache.screen.update_cell(
+                    row_idx,
+                    col,
+                    ' ',
+                    CellFlags::empty(),
+                    CellAttributes::default(),
+                    None,
+                );
             }
             row_idx += 1;
         }

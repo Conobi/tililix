@@ -11,6 +11,7 @@ links = "ghostty_vt"
 [dependencies]
 thiserror = { workspace = true }
 png = { workspace = true }
+unicode-width = "0.2"
 
 [dev-dependencies]
 criterion = { workspace = true }

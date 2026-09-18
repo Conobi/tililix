@@ -1,8 +1,10 @@
 //! Terminal cell and attribute types.
 //!
-//! Defines the data model for individual terminal cells, including their
-//! character content, foreground/background colors, and style flags
-//! (bold, italic, underline, etc.).
+//! Defines the data model for individual terminal cells using a compact
+//! representation: a single `char` for the primary codepoint plus an
+//! overflow `Arc<[char]>` for rare multi-codepoint grapheme clusters.
+
+use std::sync::Arc;
 
 /// A color value for terminal cells.
 ///
@@ -42,53 +44,110 @@ pub struct CellAttributes {
     pub dim: bool,
 }
 
+/// Bitflags for cell-level rendering hints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CellFlags(u8);
+
+impl CellFlags {
+    /// This cell's glyph spans 2 columns.
+    pub const WIDE_CHAR: Self = Self(1 << 0);
+    /// Trailing column of a wide char; skip in rendering.
+    pub const WIDE_CHAR_SPACER: Self = Self(1 << 1);
+    /// Multi-codepoint grapheme; read full cluster from `extra`.
+    pub const HAS_EXTRA: Self = Self(1 << 2);
+
+    /// Empty flags (no bits set).
+    pub const fn empty() -> Self {
+        Self(0)
+    }
+
+    /// Whether all bits in `other` are set in `self`.
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// Set all bits in `other`.
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+impl std::ops::BitOr for CellFlags {
+    type Output = Self;
+    fn bitor(self, rhs: Self) -> Self {
+        Self(self.0 | rhs.0)
+    }
+}
+
 /// A single cell in the terminal grid.
 ///
-/// Each cell holds a grapheme cluster (the visible character or
-/// characters) and its visual attributes.
+/// Stores a primary codepoint inline (4 bytes) and overflows
+/// multi-codepoint grapheme clusters to a shared `Arc<[char]>`.
+/// Over 99% of cells use only the inline `c` field.
 #[derive(Debug, Clone)]
 pub struct Cell {
-    /// The grapheme cluster displayed in this cell.
-    pub grapheme: String,
+    /// Primary Unicode scalar value. Space for blank cells, '\0' for spacers.
+    pub c: char,
+    /// Rendering hint flags (wide char, spacer, multi-codepoint).
+    pub flags: CellFlags,
     /// Visual attributes (colors, bold, italic, etc.).
     pub attrs: CellAttributes,
+    /// Full grapheme cluster for multi-codepoint cells. `None` for >99% of cells.
+    pub extra: Option<Arc<Vec<char>>>,
 }
 
 impl Default for Cell {
     fn default() -> Self {
         Self {
-            grapheme: " ".to_string(),
+            c: ' ',
+            flags: CellFlags::empty(),
             attrs: CellAttributes::default(),
+            extra: None,
         }
     }
 }
 
 impl Cell {
-    /// Update this cell's grapheme in-place, reusing the existing `String`
-    /// heap allocation when the new value fits within the current capacity.
+    /// Push this cell's grapheme into a reusable buffer.
     ///
-    /// Returns `true` if the grapheme actually changed.
-    #[inline]
-    pub fn update_grapheme(&mut self, new_grapheme: &str) -> bool {
-        if self.grapheme == new_grapheme {
-            return false;
+    /// The caller clears the buffer between cells. Avoids per-cell
+    /// allocation in the rendering hot path.
+    pub fn write_grapheme(&self, buf: &mut String) {
+        if self.flags.contains(CellFlags::HAS_EXTRA) {
+            if let Some(ref extra) = self.extra {
+                for &ch in extra.iter() {
+                    buf.push(ch);
+                }
+                return;
+            }
         }
-        self.grapheme.clear();
-        self.grapheme.push_str(new_grapheme);
-        true
+        if self.c != '\0' {
+            buf.push(self.c);
+        }
     }
 
-    /// Update this cell in-place from new grapheme + attrs, reusing the
-    /// existing `String` allocation when possible.
-    ///
-    /// Returns `true` if anything changed.
+    /// Whether this cell has visible text content.
+    pub fn has_text(&self) -> bool {
+        (self.c != '\0' && self.c != ' ') || self.flags.contains(CellFlags::HAS_EXTRA)
+    }
+
+    /// Update this cell in-place. Returns `true` if anything changed.
     #[inline]
-    pub fn update_in_place(&mut self, new_grapheme: &str, new_attrs: CellAttributes) -> bool {
-        let grapheme_changed = self.update_grapheme(new_grapheme);
-        let attrs_changed = self.attrs != new_attrs;
-        if attrs_changed {
-            self.attrs = new_attrs;
+    pub fn update(
+        &mut self,
+        c: char,
+        flags: CellFlags,
+        attrs: CellAttributes,
+        extra: Option<Arc<Vec<char>>>,
+    ) -> bool {
+        let changed =
+            self.c != c || self.flags != flags || self.attrs != attrs || self.extra != extra;
+        if changed {
+            self.c = c;
+            self.flags = flags;
+            self.attrs = attrs;
+            self.extra = extra;
         }
-        grapheme_changed || attrs_changed
+        changed
     }
 }

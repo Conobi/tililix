@@ -323,14 +323,19 @@ impl TerminalRenderer {
         ch: f64,
         max_width: f64,
     ) {
+        let mut grapheme_buf = String::with_capacity(8);
         for (col, cell) in cells.iter().enumerate() {
             let x = col as f64 * cw;
             if x > max_width {
                 break;
             }
 
-            let grapheme = &cell.grapheme;
-            if grapheme == " " && !cell.attrs.underline && !cell.attrs.strikethrough {
+            // Skip spacer cells (trailing column of a wide character).
+            if cell.flags.contains(tililix_vt::CellFlags::WIDE_CHAR_SPACER) {
+                continue;
+            }
+
+            if !cell.has_text() && !cell.attrs.underline && !cell.attrs.strikethrough {
                 continue;
             }
 
@@ -347,8 +352,10 @@ impl TerminalRenderer {
             let alpha = if cell.attrs.dim { 0.5 } else { 1.0 };
 
             // Draw text or block element.
-            if grapheme != " " {
-                if let Some(block_rect) = block_element_rect(grapheme, x, y, cw, ch) {
+            if cell.has_text() {
+                grapheme_buf.clear();
+                cell.write_grapheme(&mut grapheme_buf);
+                if let Some(block_rect) = block_element_rect(&grapheme_buf, x, y, cw, ch) {
                     ctx.set_source_rgba(fr, fg, fb, alpha);
                     ctx.rectangle(block_rect.0, block_rect.1, block_rect.2, block_rect.3);
                     if let Err(e) = ctx.fill() {
@@ -356,7 +363,7 @@ impl TerminalRenderer {
                     }
                 } else {
                     layout.set_font_description(Some(font));
-                    layout.set_text(grapheme);
+                    layout.set_text(&grapheme_buf);
 
                     ctx.set_source_rgba(fr, fg, fb, alpha);
                     ctx.move_to(x, y);
@@ -476,11 +483,13 @@ impl TerminalRenderer {
 
                 // Redraw the character under the cursor in the background color.
                 let cell = screen.cell(row, col);
-                if cell.grapheme != " " {
+                if cell.has_text() {
                     let (bg_r, bg_g, bg_b) = color_to_f64(&cell.attrs.bg, self.default_bg);
                     ctx.set_source_rgb(bg_r, bg_g, bg_b);
                     layout.set_font_description(Some(&self.font_regular));
-                    layout.set_text(&cell.grapheme);
+                    let mut cursor_buf = String::with_capacity(4);
+                    cell.write_grapheme(&mut cursor_buf);
+                    layout.set_text(&cursor_buf);
                     ctx.move_to(cx, cy);
                     pangocairo::functions::show_layout(ctx, layout);
                 }
