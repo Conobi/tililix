@@ -219,6 +219,7 @@ impl TerminalRenderer {
 
         let dim = 1.0 - params.bg_dim;
 
+        // Invalidate if bg_dim changed (focus/unfocus).
         let layout = pango::Layout::new(pango_ctx);
         let cw = self.cell_width;
         let ch = self.cell_height;
@@ -228,6 +229,7 @@ impl TerminalRenderer {
             if y > params.height {
                 break;
             }
+
             let cells = screen.row(row);
 
             // Pass 1: backgrounds (run-length merged).
@@ -312,6 +314,11 @@ impl TerminalRenderer {
     }
 
     /// Render foreground text and decorations for a row.
+    ///
+    /// Draws each cell at its exact grid position to avoid sub-pixel drift
+    /// between Pango's natural glyph advance and the rounded cell width.
+    /// Font descriptions are cached across cells — `set_font_description()`
+    /// is only called when the bold/italic variant actually changes.
     #[allow(clippy::too_many_arguments)]
     fn render_row_text(
         &self,
@@ -324,6 +331,8 @@ impl TerminalRenderer {
         max_width: f64,
     ) {
         let mut grapheme_buf = String::with_capacity(8);
+        let mut current_font_variant: u8 = 255; // sentinel: no font set yet
+
         for (col, cell) in cells.iter().enumerate() {
             let x = col as f64 * cw;
             if x > max_width {
@@ -339,13 +348,23 @@ impl TerminalRenderer {
                 continue;
             }
 
-            // Select font variant.
-            let font = match (cell.attrs.bold, cell.attrs.italic) {
-                (false, false) => &self.font_regular,
-                (true, false) => &self.font_bold,
-                (false, true) => &self.font_italic,
-                (true, true) => &self.font_bold_italic,
+            // Select font variant, caching across cells.
+            let variant = match (cell.attrs.bold, cell.attrs.italic) {
+                (false, false) => 0u8,
+                (true, false) => 1,
+                (false, true) => 2,
+                (true, true) => 3,
             };
+            if variant != current_font_variant {
+                let font = match variant {
+                    0 => &self.font_regular,
+                    1 => &self.font_bold,
+                    2 => &self.font_italic,
+                    _ => &self.font_bold_italic,
+                };
+                layout.set_font_description(Some(font));
+                current_font_variant = variant;
+            }
 
             // Set foreground color.
             let (fr, fg, fb) = color_to_f64(&cell.attrs.fg, self.default_fg);
@@ -362,9 +381,7 @@ impl TerminalRenderer {
                         log::warn!("block element fill failed: {e}");
                     }
                 } else {
-                    layout.set_font_description(Some(font));
                     layout.set_text(&grapheme_buf);
-
                     ctx.set_source_rgba(fr, fg, fb, alpha);
                     ctx.move_to(x, y);
                     pangocairo::functions::show_layout(ctx, layout);
