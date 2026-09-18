@@ -92,13 +92,21 @@ unsafe impl Send for Terminal {}
 impl Terminal {
     /// Create a new terminal with the given dimensions and scrollback limit.
     ///
-    /// Returns an error if any libghostty-vt allocation fails.
+    /// `max_scrollback` is in **lines**. Internally converted to bytes for
+    /// the libghostty-vt C API, which sizes scrollback storage in bytes.
     pub fn new(rows: usize, cols: usize, max_scrollback: usize) -> Result<Self, VtError> {
         let mut handle: ffi::GhosttyTerminal = std::ptr::null_mut();
+        // libghostty-vt's max_scrollback is in bytes, not lines. Ghostty
+        // stores rows in fixed-size pages (standard: 215×215 cells, each
+        // cell packed as u64). A standard page is ~400 KB for ~215 rows,
+        // giving ~2 KB/row effective cost. We use 2048 bytes/row as a
+        // safe estimate that accounts for per-page overhead (styles,
+        // grapheme storage, hyperlinks, alignment padding).
+        let scrollback_bytes = max_scrollback.saturating_mul(2048);
         let opts = ffi::GhosttyTerminalOptions {
             cols: cols as u16,
             rows: rows as u16,
-            max_scrollback,
+            max_scrollback: scrollback_bytes,
         };
         let rc = unsafe { ffi::ghostty_terminal_new(std::ptr::null(), &mut handle, opts) };
         if rc != ffi::GHOSTTY_SUCCESS {
