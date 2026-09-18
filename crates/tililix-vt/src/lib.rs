@@ -400,6 +400,28 @@ mod tests {
         assert_eq!(buf, "e\u{0301}");
     }
 
+    /// A long grapheme cluster (many combining marks) must not crash or
+    /// corrupt memory. This exercises the dynamically-sized codepoints buffer
+    /// in sync_screen — a fixed [u32; 16] would overflow with >16 codepoints.
+    #[test]
+    fn long_grapheme_cluster_no_overflow() {
+        let mut term = Terminal::new(24, 80, 100).expect("terminal creation should succeed");
+        // Build a base character followed by 20 combining acute accents (U+0301).
+        // This is a single grapheme cluster with 21 codepoints — well beyond 16.
+        let mut zalgo = String::from("a");
+        for _ in 0..20 {
+            zalgo.push('\u{0301}');
+        }
+        term.feed(zalgo.as_bytes());
+        let screen = term.screen();
+        let cell = screen.cell(0, 0);
+        assert_eq!(cell.c, 'a', "base character should be 'a'");
+        // The cell should have captured the full grapheme (or at least not crashed).
+        let mut buf = String::new();
+        cell.write_grapheme(&mut buf);
+        assert!(buf.starts_with('a'), "grapheme should start with 'a'");
+    }
+
     /// Cell::write_grapheme produces the correct output for single chars.
     #[test]
     fn write_grapheme_single_char() {

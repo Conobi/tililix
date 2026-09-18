@@ -642,6 +642,7 @@ impl Terminal {
 
         let mut row_idx: usize = 0;
         let mut grapheme_buf: Vec<char> = Vec::with_capacity(16);
+        let mut codepoints_buf: Vec<u32> = Vec::with_capacity(16);
 
         while unsafe { ffi::ghostty_render_state_row_iterator_next(self.row_iter) } {
             if row_idx >= num_rows {
@@ -758,21 +759,24 @@ impl Terminal {
                     continue;
                 }
 
-                // Get grapheme codepoints.
-                let mut codepoints = [0u32; 16];
-                let len = (grapheme_len as usize).min(16);
+                // Get grapheme codepoints. The buffer must be at least
+                // `grapheme_len` elements — the C API writes unconditionally
+                // with no bounds check.
+                let len = grapheme_len as usize;
+                codepoints_buf.clear();
+                codepoints_buf.resize(len, 0);
                 unsafe {
                     ffi::ghostty_render_state_row_cells_get(
                         self.row_cells,
                         ffi::GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_BUF,
-                        codepoints.as_mut_ptr() as *mut c_void,
+                        codepoints_buf.as_mut_ptr() as *mut c_void,
                     );
                 }
 
                 // Build the cell's char + extra from codepoints.
                 let (primary_char, extra): (char, Option<std::sync::Arc<Vec<char>>>) = if len == 1 {
                     // ASCII fast-path: skip char::from_u32 for ASCII.
-                    let cp = codepoints[0];
+                    let cp = codepoints_buf[0];
                     let ch = if cp < 128 {
                         cp as u8 as char
                     } else {
@@ -782,7 +786,7 @@ impl Terminal {
                 } else {
                     // Multi-codepoint grapheme.
                     grapheme_buf.clear();
-                    for &cp in &codepoints[..len] {
+                    for &cp in &codepoints_buf {
                         if let Some(ch) = char::from_u32(cp) {
                             grapheme_buf.push(ch);
                         }
