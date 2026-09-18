@@ -13,6 +13,7 @@ mod preferences;
 mod profile_picker;
 mod reconcile;
 pub mod renderer;
+mod runtime;
 mod session;
 mod shortcuts_window;
 mod tab_bar;

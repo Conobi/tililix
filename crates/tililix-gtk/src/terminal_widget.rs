@@ -118,8 +118,12 @@ mod imp {
         pty_write_tx: RefCell<Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>>,
         /// Input encoder for translating GDK key/mouse events to VT sequences.
         input: RefCell<Option<GhosttyInput>>,
-        /// The tokio runtime for async PTY I/O tasks.
-        runtime: RefCell<Option<tokio::runtime::Runtime>>,
+        /// Handle to the shared tokio runtime for spawning PTY I/O tasks.
+        runtime_handle: tokio::runtime::Handle,
+        /// Abort handles for PTY tasks spawned on the shared runtime.
+        ///
+        /// Aborted in `dispose()` to stop I/O tasks when the terminal closes.
+        abort_handles: RefCell<Vec<tokio::task::AbortHandle>>,
         /// Grid position `(row, col)` where the current drag selection began.
         selection_start: RefCell<Option<(usize, usize)>>,
         /// Grid position `(row, col)` where the current drag selection ends.
@@ -214,7 +218,8 @@ mod imp {
                 pty_process: RefCell::new(None),
                 pty_write_tx: RefCell::new(None),
                 input: RefCell::new(None),
-                runtime: RefCell::new(None),
+                runtime_handle: crate::runtime::shared_runtime().handle().clone(),
+                abort_handles: RefCell::new(Vec::new()),
                 selection_start: RefCell::new(None),
                 selection_end: RefCell::new(None),
                 hovered_url: RefCell::new(None),
@@ -303,12 +308,8 @@ mod imp {
 
             let widget = self.obj();
 
-            // --- Create the tokio runtime for async PTY I/O ---
-            let runtime = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(1)
-                .enable_all()
-                .build()
-                .expect("tokio runtime creation should succeed");
+            // --- Shared tokio runtime handle for async PTY I/O ---
+            let handle = self.runtime_handle.clone();
 
             // --- Install the PNG decoder (process-global, once) ---
             use std::sync::Once;
@@ -360,7 +361,7 @@ mod imp {
 
             // --- Spawn the PTY ---
             // Enter the tokio runtime context so AsyncFd registration works.
-            let _guard = runtime.enter();
+            let _guard = handle.enter();
             let profile_shell = PROFILE_SHELL.with(|s| s.borrow_mut().take());
             let profile_cwd = PROFILE_CWD.with(|s| s.borrow_mut().take());
 
@@ -382,7 +383,7 @@ mod imp {
                 tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
 
             // Spawn the PTY write task.
-            runtime.spawn(async move {
+            let write_task = handle.spawn(async move {
                 while let Some(data) = pty_write_rx.recv().await {
                     if let Err(e) = pty_writer.write_all(&data).await {
                         log::warn!("PTY write error: {e}");
@@ -391,6 +392,9 @@ mod imp {
                 }
                 log::debug!("PTY write task exiting");
             });
+            self.abort_handles
+                .borrow_mut()
+                .push(write_task.abort_handle());
 
             // --- PTY reader task: reads output and dispatches to GTK main thread ---
             // Uses a shared buffer so that multiple PTY reads are coalesced
@@ -402,7 +406,7 @@ mod imp {
             let pty_pending = self.pty_callback_pending.clone();
             let weak_for_eof: glib::SendWeakRef<super::TerminalWidget> =
                 glib::SendWeakRef::from(widget.downgrade());
-            runtime.spawn(async move {
+            let read_task = handle.spawn(async move {
                 let mut buf = [0u8; 8192];
                 loop {
                     match pty_reader.read(&mut buf).await {
@@ -519,6 +523,9 @@ mod imp {
                     widget.emit_by_name::<()>("shell-exited", &[]);
                 });
             });
+            self.abort_handles
+                .borrow_mut()
+                .push(read_task.abort_handle());
 
             // --- Create the inner DrawingArea ---
             let da = gtk4::DrawingArea::new();
@@ -653,8 +660,6 @@ mod imp {
             *self.pty_process.borrow_mut() = Some(pty_process);
             *self.pty_write_tx.borrow_mut() = Some(pty_write_tx);
             *self.input.borrow_mut() = Some(input);
-            *self.runtime.borrow_mut() = Some(runtime);
-
             // Make this widget focusable so it can receive keyboard events.
             widget.set_focusable(true);
             widget.set_hexpand(true);
@@ -679,8 +684,11 @@ mod imp {
             self.pty_write_tx.borrow_mut().take();
             self.pty_process.borrow_mut().take();
 
-            // Drop runtime (cancels tokio tasks).
-            self.runtime.borrow_mut().take();
+            // Abort PTY I/O tasks on the shared runtime.
+            for handle in self.abort_handles.borrow().iter() {
+                handle.abort();
+            }
+            self.abort_handles.borrow_mut().clear();
 
             // Drop VT state.
             self.input.borrow_mut().take();
