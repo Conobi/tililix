@@ -2,7 +2,9 @@
 //!
 //! Defines the data model for individual terminal cells using a compact
 //! representation: a single `char` for the primary codepoint plus an
-//! overflow `Arc<[char]>` for rare multi-codepoint grapheme clusters.
+//! overflow `Arc<Vec<char>>` for rare multi-codepoint grapheme clusters.
+//! (`Arc<Vec<char>>` is a thin pointer (8 bytes) vs `Arc<[char]>` which is
+//! a fat pointer (16 bytes), keeping `Cell` at ≤32 bytes.)
 
 use std::sync::Arc;
 
@@ -82,7 +84,7 @@ impl std::ops::BitOr for CellFlags {
 /// A single cell in the terminal grid.
 ///
 /// Stores a primary codepoint inline (4 bytes) and overflows
-/// multi-codepoint grapheme clusters to a shared `Arc<[char]>`.
+/// multi-codepoint grapheme clusters to a shared `Arc<Vec<char>>`.
 /// Over 99% of cells use only the inline `c` field.
 #[derive(Debug, Clone)]
 pub struct Cell {

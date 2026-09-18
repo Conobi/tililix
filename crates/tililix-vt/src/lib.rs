@@ -351,4 +351,81 @@ mod tests {
         let size = std::mem::size_of::<Cell>();
         assert!(size <= 32, "Cell should be <= 32 bytes, got {size}");
     }
+
+    /// CJK wide characters should set WIDE_CHAR on the first column
+    /// and WIDE_CHAR_SPACER on the trailing column.
+    #[test]
+    fn wide_char_cjk_flags() {
+        let mut term = Terminal::new(24, 80, 100).expect("terminal creation should succeed");
+        // Feed a CJK character (中, U+4E2D, East Asian Wide).
+        term.feed("中".as_bytes());
+        let screen = term.screen();
+        let first = screen.cell(0, 0);
+        assert_eq!(first.c, '中');
+        assert!(
+            first.flags.contains(CellFlags::WIDE_CHAR),
+            "first column should have WIDE_CHAR flag"
+        );
+        let spacer = screen.cell(0, 1);
+        assert!(
+            spacer.flags.contains(CellFlags::WIDE_CHAR_SPACER),
+            "second column should have WIDE_CHAR_SPACER flag"
+        );
+        assert_eq!(spacer.c, '\0', "spacer cell should have null char");
+    }
+
+    /// Multi-codepoint grapheme clusters (combining marks) should set
+    /// HAS_EXTRA and round-trip correctly through write_grapheme.
+    #[test]
+    fn multi_codepoint_grapheme_extra() {
+        let mut term = Terminal::new(24, 80, 100).expect("terminal creation should succeed");
+        // Feed 'e' followed by combining acute accent (U+0301) → 'é'.
+        term.feed("e\u{0301}".as_bytes());
+        let screen = term.screen();
+        let cell = screen.cell(0, 0);
+        // The primary char is 'e' (base character).
+        assert_eq!(cell.c, 'e');
+        // HAS_EXTRA should be set for the combining sequence.
+        assert!(
+            cell.flags.contains(CellFlags::HAS_EXTRA),
+            "combining sequence should set HAS_EXTRA"
+        );
+        assert!(
+            cell.extra.is_some(),
+            "extra should contain the full cluster"
+        );
+        // write_grapheme should produce the full combining sequence.
+        let mut buf = String::new();
+        cell.write_grapheme(&mut buf);
+        assert_eq!(buf, "e\u{0301}");
+    }
+
+    /// Cell::write_grapheme produces the correct output for single chars.
+    #[test]
+    fn write_grapheme_single_char() {
+        let cell = Cell {
+            c: 'A',
+            flags: CellFlags::empty(),
+            attrs: cell::CellAttributes::default(),
+            extra: None,
+        };
+        let mut buf = String::new();
+        cell.write_grapheme(&mut buf);
+        assert_eq!(buf, "A");
+    }
+
+    /// Cell::has_text returns false for blanks and spacers.
+    #[test]
+    fn has_text_blank_and_spacer() {
+        let blank = Cell::default();
+        assert!(!blank.has_text(), "blank cell should not have text");
+
+        let spacer = Cell {
+            c: '\0',
+            flags: CellFlags::WIDE_CHAR_SPACER,
+            attrs: cell::CellAttributes::default(),
+            extra: None,
+        };
+        assert!(!spacer.has_text(), "spacer cell should not have text");
+    }
 }
