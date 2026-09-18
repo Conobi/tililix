@@ -191,7 +191,7 @@ pub struct GhosttyTerminalOptions {
     pub cols: u16,
     /// Terminal height in cells.
     pub rows: u16,
-    /// Maximum number of lines to keep in scrollback history.
+    /// Maximum scrollback storage in bytes (not lines).
     pub max_scrollback: usize,
 }
 

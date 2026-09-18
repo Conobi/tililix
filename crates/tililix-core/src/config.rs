@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
 
-/// Default maximum scrollback lines, matching the previous hardcoded value.
-pub const DEFAULT_MAX_SCROLLBACK: usize = 10_000;
+/// Default maximum scrollback lines.
+pub const DEFAULT_MAX_SCROLLBACK: usize = 100_000;
 
 /// Default context tint strength for profiles.
 pub const DEFAULT_CONTEXT_TINT: f32 = 0.30;

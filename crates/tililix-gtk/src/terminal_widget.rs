@@ -187,6 +187,10 @@ mod imp {
         config_bg: Cell<(f64, f64, f64)>,
         /// Config cursor color for renderer creation on first draw.
         config_cursor_color: Cell<(f64, f64, f64)>,
+        /// Config scrollback lines for terminal recreation on first draw.
+        config_scrollback: Cell<usize>,
+        /// Config cursor style DECSCUSR param for terminal recreation on first draw.
+        config_cursor_style: Cell<u8>,
         /// GtkAdjustment driving the scrollbar, synced from terminal.scrollbar_state().
         pub(super) scroll_adjustment: gtk4::Adjustment,
         /// True while programmatically updating the adjustment (suppresses value-changed handler).
@@ -243,6 +247,8 @@ mod imp {
                 config_fg: Cell::new((1.0, 1.0, 1.0)),
                 config_bg: Cell::new((0.0, 0.0, 0.0)),
                 config_cursor_color: Cell::new((1.0, 1.0, 1.0)),
+                config_scrollback: Cell::new(tililix_core::config::DEFAULT_MAX_SCROLLBACK),
+                config_cursor_style: Cell::new(0),
                 scroll_adjustment: gtk4::Adjustment::new(0.0, 0.0, 0.0, 1.0, 0.0, 0.0),
                 is_programmatic_scroll: Cell::new(false),
                 is_user_dragging: Cell::new(false),
@@ -338,6 +344,8 @@ mod imp {
             // in create_terminal before any frame renders.
             *self.config_font_family.borrow_mut() = font_family;
             self.config_font_size.set(font_size);
+            self.config_scrollback.set(scrollback);
+            self.config_cursor_style.set(cursor_style.decscusr_param());
 
             // --- Create the VT terminal ---
             let mut terminal = Terminal::new(INITIAL_ROWS, INITIAL_COLS, scrollback)
@@ -574,13 +582,41 @@ mod imp {
                 if first_draw {
                     let (rows, cols) = renderer.grid_size(f64::from(width), f64::from(height));
                     if rows > 0 && cols > 0 {
-                        terminal.resize(rows, cols);
+                        // Recreate the terminal at the actual widget dimensions
+                        // so the scrollback byte budget is computed for the real
+                        // column count, not the placeholder INITIAL_COLS.
+                        let scrollback = imp.config_scrollback.get();
+                        let cursor_param = imp.config_cursor_style.get();
+                        match Terminal::new(rows, cols, scrollback) {
+                            Ok(mut new_term) => {
+                                enable_kitty_graphics(new_term.raw_handle(), 64 * 1024 * 1024);
+                                let cursor_escape = format!("\x1b[{cursor_param} q");
+                                new_term.feed(cursor_escape.as_bytes());
+                                // Re-apply color overrides from the stored config.
+                                if let Some(ref colors) = *imp.base_colors.borrow() {
+                                    new_term.set_default_color_overrides(
+                                        Some((colors.foreground.r, colors.foreground.g, colors.foreground.b)),
+                                        Some((colors.background.r, colors.background.g, colors.background.b)),
+                                    );
+                                    for (i, hex) in colors.palette.iter().enumerate() {
+                                        new_term.set_palette_override(i as u8, Some((hex.r, hex.g, hex.b)));
+                                    }
+                                }
+                                *terminal = new_term;
+                                log::debug!(
+                                    "terminal recreated at {cols}x{rows} for correct scrollback budget",
+                                );
+                            }
+                            Err(e) => {
+                                log::warn!("failed to recreate terminal at real size: {e}, falling back to resize");
+                                terminal.resize(rows, cols);
+                            }
+                        }
                         let pty_ref = imp.pty_process.borrow();
                         if let Some(pty) = pty_ref.as_ref() {
                             let _ =
                                 pty.resize(cols as u16, rows as u16, width as u16, height as u16);
                         }
-                        log::debug!("initial resize on first draw: {}x{} cells", cols, rows);
                     }
                     terminal
                         .set_cell_size(renderer.cell_width() as u32, renderer.cell_height() as u32);
@@ -1279,17 +1315,14 @@ mod imp {
                         | gdk4::Key::Num_Lock
                 );
 
-                // Get the raw terminal handle. Snap viewport to bottom only
-                // for non-modifier keys — bare Alt/Ctrl/Shift must not
-                // disrupt scrollback reading.
+                // Get the raw terminal handle. Do NOT snap the viewport
+                // yet — the keybind resolver must run first so actions
+                // like copy read the correct scrollback content.
                 let raw_handle = {
                     let mut terminal_ref = imp.terminal.borrow_mut();
                     let Some(terminal) = terminal_ref.as_mut() else {
                         return glib::Propagation::Proceed;
                     };
-                    if !is_modifier {
-                        terminal.scroll_viewport_bottom();
-                    }
 
                     // Keep cursor visible during typing without restarting
                     // the GLib timer source on every keypress.
@@ -1301,13 +1334,10 @@ mod imp {
                     terminal.raw_handle()
                 };
 
-                if !is_modifier {
-                    imp.sync_adjustment_from_terminal();
-                }
-
-                // Keybind resolver runs BEFORE clearing the selection so that
-                // performable actions like copy can read it. The selection is
-                // cleared after the resolver for unbound non-modifier keys.
+                // Keybind resolver runs BEFORE snapping to bottom and
+                // BEFORE clearing the selection, so that performable
+                // actions like copy can read the current viewport and
+                // selection state.
                 let combo = crate::keybinds::key_combo_from_gdk(keyval, state);
                 // NOTE: The MutexGuard is held during try_perform_action dispatch.
                 // Action handlers must never re-enter keybinds() or reload_keybinds()
@@ -1328,6 +1358,16 @@ mod imp {
                             }
                         }
                     }
+                }
+
+                // Snap viewport to bottom for non-modifier, non-bound keys
+                // (actual typing). This runs AFTER the keybind resolver so
+                // that actions like copy work correctly while scrolled.
+                if !is_modifier {
+                    if let Some(terminal) = imp.terminal.borrow_mut().as_mut() {
+                        terminal.scroll_viewport_bottom();
+                    }
+                    imp.sync_adjustment_from_terminal();
                 }
 
                 if !is_modifier {

@@ -450,4 +450,68 @@ mod tests {
         };
         assert!(!spacer.has_text(), "spacer cell should not have text");
     }
+
+    /// Binary-search the minimum byte budget at each column width, then
+    /// verify `scrollback_lines_to_bytes` always meets or exceeds it.
+    #[test]
+    fn scrollback_byte_budget_calibration() {
+        let rows = 24_usize;
+        let configured_lines = 10_000_usize;
+        let feed_lines = configured_lines + rows + 50_000;
+        let line_data = "x\n".repeat(feed_lines);
+
+        eprintln!("\n--- binary-search minimum byte budget per width ---");
+        let mut worst_ratio: f64 = 0.0;
+
+        for &cols in &[80, 88, 100, 120, 160, 200, 215, 250, 300] {
+            let raw_row = 8 + cols * 8;
+
+            // Binary search: smallest budget giving >= configured_lines
+            let mut lo: usize = 1;
+            let mut hi: usize = 100_000_000;
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                let mut t = Terminal::new_with_byte_budget(rows, cols, mid).unwrap();
+                t.feed(line_data.as_bytes());
+                if t.scrollback_rows() >= configured_lines {
+                    hi = mid;
+                } else {
+                    lo = mid + 1;
+                }
+            }
+            let min_budget = lo;
+            let ratio = min_budget as f64 / (configured_lines as f64 * raw_row as f64);
+            if ratio > worst_ratio {
+                worst_ratio = ratio;
+            }
+            eprintln!(
+                "cols={cols:>3}  raw_row={raw_row:>5}  min_budget={min_budget:>10}  \
+                 ratio={ratio:.4}x",
+            );
+        }
+        eprintln!("worst ratio: {worst_ratio:.4}x");
+
+        // Verify the formula covers all widths
+        eprintln!("\n--- verifying scrollback_lines_to_bytes ---");
+        for &cols in &[80, 88, 100, 120, 160, 200, 215, 250, 300] {
+            let mut term = Terminal::new(rows, cols, configured_lines).unwrap();
+            term.feed(line_data.as_bytes());
+            let sb = term.scrollback_rows();
+            let budget = crate::terminal::scrollback_lines_to_bytes(configured_lines, cols, rows);
+            eprintln!(
+                "cols={cols:>3}  budget={budget:>10} ({:.1} MiB)  actual={sb}  delta={:+}",
+                budget as f64 / 1_048_576.0,
+                sb as isize - configured_lines as isize,
+            );
+            assert!(
+                sb >= configured_lines,
+                "cols={cols}: scrollback {sb} < configured {configured_lines}",
+            );
+            // Over-provision should be under 15% (page granularity + multiplier headroom)
+            assert!(
+                sb <= configured_lines + configured_lines * 15 / 100,
+                "cols={cols}: scrollback {sb} over-provisions by more than 15%",
+            );
+        }
+    }
 }

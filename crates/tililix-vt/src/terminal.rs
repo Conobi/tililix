@@ -95,14 +95,18 @@ impl Terminal {
     /// `max_scrollback` is in **lines**. Internally converted to bytes for
     /// the libghostty-vt C API, which sizes scrollback storage in bytes.
     pub fn new(rows: usize, cols: usize, max_scrollback: usize) -> Result<Self, VtError> {
+        let scrollback_bytes = scrollback_lines_to_bytes(max_scrollback, cols, rows);
+        Self::new_with_byte_budget(rows, cols, scrollback_bytes)
+    }
+
+    /// Create a terminal with an explicit byte budget (bypasses line-to-byte
+    /// conversion). Exposed as `pub(crate)` for calibration tests.
+    pub(crate) fn new_with_byte_budget(
+        rows: usize,
+        cols: usize,
+        scrollback_bytes: usize,
+    ) -> Result<Self, VtError> {
         let mut handle: ffi::GhosttyTerminal = std::ptr::null_mut();
-        // libghostty-vt's max_scrollback is in bytes, not lines. Ghostty
-        // stores rows in fixed-size pages (standard: 215×215 cells, each
-        // cell packed as u64). A standard page is ~400 KB for ~215 rows,
-        // giving ~2 KB/row effective cost. We use 2048 bytes/row as a
-        // safe estimate that accounts for per-page overhead (styles,
-        // grapheme storage, hyperlinks, alignment padding).
-        let scrollback_bytes = max_scrollback.saturating_mul(2048);
         let opts = ffi::GhosttyTerminalOptions {
             cols: cols as u16,
             rows: rows as u16,
@@ -978,6 +982,38 @@ impl Drop for Terminal {
             ffi::ghostty_terminal_free(self.handle);
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Scrollback byte-budget calculation
+// ---------------------------------------------------------------------------
+
+/// Convert a scrollback line count to the byte budget Ghostty's C API expects.
+///
+/// Each row costs `8 + cols*8` bytes of grid data (Row + Cells, both packed
+/// u64). Per-page metadata (styles, graphemes, hyperlinks, alignment) adds
+/// overhead measured via binary search across 80–300 cols:
+///
+///   cols  overhead
+///    80   1.717x  (worst — small grid, proportionally more metadata)
+///    88   1.645x
+///   120   1.634x
+///   200   1.603x
+///   300   1.605x
+///
+/// We use 7/4 (1.75x) to cover the worst case with a small margin.
+/// Ghostty allocates in 512 KiB pages so some over-provision (~2–5%) is
+/// inherent to page granularity.
+pub(crate) fn scrollback_lines_to_bytes(lines: usize, cols: usize, _rows: usize) -> usize {
+    if lines == 0 {
+        return 0;
+    }
+    let cols = cols.max(1);
+    let raw_row_bytes = 8_usize.saturating_add(cols.saturating_mul(8));
+    lines
+        .saturating_mul(raw_row_bytes)
+        .saturating_mul(7)
+        / 4
 }
 
 // ---------------------------------------------------------------------------
