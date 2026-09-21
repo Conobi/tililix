@@ -80,6 +80,14 @@ mod imp {
     /// A selection range as `(start, end)` grid positions.
     type SelectionRange = (GridPos, GridPos);
 
+    /// Granularity of the active selection drag.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum SelectionGranularity {
+        Char,
+        Word,
+        Line,
+    }
+
     /// Test whether a character is a "word" character for double-click selection.
     ///
     /// Matches VTE/Tilix behavior: alphanumeric characters plus the default
@@ -138,11 +146,16 @@ mod imp {
         cursor_blink_source: RefCell<Option<glib::SourceId>>,
         /// Timestamp of the last keypress, used to suppress cursor blink during typing.
         last_keypress_time: Cell<Option<std::time::Instant>>,
-        /// Click count from the most recent `GestureClick::pressed` event.
-        ///
-        /// Used to prevent `GestureDrag` from overwriting multi-click
-        /// selections (word on double-click, line on triple-click).
-        click_count: Cell<i32>,
+        /// True while the primary button is held and a selection drag is active.
+        is_selecting: Cell<bool>,
+        /// Granularity set at press time (char, word, or line).
+        selection_granularity: Cell<SelectionGranularity>,
+        /// Timer that auto-scrolls the viewport while dragging a selection
+        /// past the top or bottom edge. Speed increases with distance.
+        selection_scroll_source: RefCell<Option<glib::SourceId>>,
+        /// Cached (direction, distance_rows) for the current auto-scroll.
+        /// Only restart the timer when this changes.
+        selection_scroll_state: Cell<(isize, usize)>,
         /// Whether the terminal widget currently has keyboard focus.
         has_focus: Cell<bool>,
         /// The most recent OSC title, if any.
@@ -231,7 +244,10 @@ mod imp {
                 cursor_blink_visible: Cell::new(true),
                 cursor_blink_source: RefCell::new(None),
                 last_keypress_time: Cell::new(None),
-                click_count: Cell::new(0i32),
+                is_selecting: Cell::new(false),
+                selection_granularity: Cell::new(SelectionGranularity::Char),
+                selection_scroll_source: RefCell::new(None),
+                selection_scroll_state: Cell::new((0, 0)),
                 has_focus: Cell::new(false),
                 current_title: RefCell::new(String::new()),
                 last_mouse_pos: Cell::new((0.0, 0.0)),
@@ -648,12 +664,37 @@ mod imp {
                 let (_total, viewport_top, _len) = terminal.scrollbar_state();
                 let screen = terminal.screen();
 
-                // Build selection range from the widget's selection state.
+                // Convert absolute selection to viewport-relative, clipping
+                // to the visible region. Hide if entirely off-screen.
                 let selection = {
                     let start = imp.selection_start.borrow();
                     let end = imp.selection_end.borrow();
+                    let vp = viewport_top as usize;
+                    let vp_end = vp + terminal.rows();
                     match (*start, *end) {
-                        (Some(s), Some(e)) => Some((s, e)),
+                        (Some((sr, sc)), Some((er, ec))) => {
+                            // Normalize so s <= e
+                            let (sr, sc, er, ec) = if (sr, sc) <= (er, ec) {
+                                (sr, sc, er, ec)
+                            } else {
+                                (er, ec, sr, sc)
+                            };
+                            // Entirely above or below viewport → no selection
+                            if er < vp || sr >= vp_end {
+                                None
+                            } else {
+                                // Clip to viewport bounds
+                                let vis_sr = sr.saturating_sub(vp);
+                                let vis_er = er.saturating_sub(vp).min(terminal.rows().saturating_sub(1));
+                                let vis_sc = if sr < vp { 0 } else { sc };
+                                let vis_ec = if er >= vp_end {
+                                    terminal.cols().saturating_sub(1)
+                                } else {
+                                    ec
+                                };
+                                Some(((vis_sr, vis_sc), (vis_er, vis_ec)))
+                            }
+                        }
                         _ => None,
                     }
                 };
@@ -751,10 +792,20 @@ mod imp {
     }
 
     impl TerminalWidget {
-        /// Convert pixel coordinates to a grid `(row, col)` position.
+        /// Current viewport offset in rows (0 = at bottom / no scrollback visible).
+        fn viewport_offset(&self) -> usize {
+            let terminal_ref = self.terminal.borrow();
+            let Some(terminal) = terminal_ref.as_ref() else {
+                return 0;
+            };
+            let (_total, offset, _len) = terminal.scrollbar_state();
+            offset as usize
+        }
+
+        /// Convert pixel coordinates to an **absolute** grid position
+        /// `(absolute_row, col)` where `absolute_row = viewport_offset + viewport_row`.
         ///
         /// Returns `None` if the renderer has not yet been created.
-        /// The result is clamped to the terminal grid bounds.
         fn pixel_to_grid(&self, x: f64, y: f64) -> Option<(usize, usize)> {
             let renderer_ref = self.renderer.borrow();
             let renderer = renderer_ref.as_ref()?;
@@ -771,9 +822,11 @@ mod imp {
             let max_col = terminal.cols().saturating_sub(1);
 
             let col = (x / cw).max(0.0) as usize;
-            let row = (y / ch).max(0.0) as usize;
+            let viewport_row = (y / ch).max(0.0) as usize;
+            let (_total, offset, _len) = terminal.scrollbar_state();
+            let abs_row = offset as usize + viewport_row.min(max_row);
 
-            Some((row.min(max_row), col.min(max_col)))
+            Some((abs_row, col.min(max_col)))
         }
 
         /// Start or restart the cursor blink timer.
@@ -972,25 +1025,30 @@ mod imp {
             true
         }
 
-        /// Return the word boundaries at `(row, col)` as `(start, end)` grid positions.
+        /// Return the word boundaries at an **absolute** `(row, col)` position.
         ///
-        /// If the cell is not a word character, returns the single cell.
+        /// Converts to viewport-relative internally. Returns absolute positions.
         /// Returns `None` if the terminal or screen is unavailable.
-        fn word_bounds_at(&self, row: usize, col: usize) -> Option<SelectionRange> {
+        fn word_bounds_at(&self, abs_row: usize, col: usize) -> Option<SelectionRange> {
             let terminal_ref = self.terminal.borrow();
             let terminal = terminal_ref.as_ref()?;
             let screen = terminal.screen();
-            if row >= screen.rows() {
+            let vp = {
+                let (_total, offset, _len) = terminal.scrollbar_state();
+                offset as usize
+            };
+            let vp_row = abs_row.saturating_sub(vp);
+            if vp_row >= screen.rows() {
                 return None;
             }
-            let cells = screen.row(row);
+            let cells = screen.row(vp_row);
             let num_cols = cells.len();
             let col = col.min(num_cols.saturating_sub(1));
 
             let char_at = |c: usize| -> char { cells[c].c };
 
             if !is_word_char(char_at(col)) {
-                return Some(((row, col), (row, col)));
+                return Some(((abs_row, col), (abs_row, col)));
             }
 
             let mut start_col = col;
@@ -1002,16 +1060,32 @@ mod imp {
                 end_col += 1;
             }
 
-            Some(((row, start_col), (row, end_col)))
+            Some(((abs_row, start_col), (abs_row, end_col)))
         }
 
         /// Select the word at the given grid position.
         ///
-        /// Scans left and right from `(row, col)` using [`is_word_char`] to
-        /// find word boundaries, then sets the selection range, stores the
-        /// anchor for drag extension, and redraws.
-        fn select_word(&self, row: usize, col: usize) {
-            let Some((start, end)) = self.word_bounds_at(row, col) else {
+        /// If the cell is empty or whitespace, selects the entire line
+        /// instead (matching Tilix/VTE behavior).
+        fn select_word(&self, abs_row: usize, col: usize) {
+            let vp = self.viewport_offset();
+            let vp_row = abs_row.saturating_sub(vp);
+            let is_empty = self
+                .terminal
+                .borrow()
+                .as_ref()
+                .and_then(|t| {
+                    let cells = t.screen().row(vp_row);
+                    cells.get(col).map(|cell| cell.c == '\0' || cell.c == ' ')
+                })
+                .unwrap_or(true);
+
+            if is_empty {
+                self.select_line(abs_row);
+                return;
+            }
+
+            let Some((start, end)) = self.word_bounds_at(abs_row, col) else {
                 return;
             };
             *self.selection_start.borrow_mut() = Some(start);
@@ -1024,18 +1098,15 @@ mod imp {
         ///
         /// Stores the anchor for drag extension (triple-click-drag selects
         /// line-by-line).
-        fn select_line(&self, row: usize) {
+        fn select_line(&self, abs_row: usize) {
             let terminal_ref = self.terminal.borrow();
             let Some(terminal) = terminal_ref.as_ref() else {
                 return;
             };
             let screen = terminal.screen();
-            if row >= screen.rows() {
-                return;
-            }
             let last_col = screen.cols().saturating_sub(1);
-            let start = (row, 0);
-            let end = (row, last_col);
+            let start = (abs_row, 0);
+            let end = (abs_row, last_col);
             *self.selection_start.borrow_mut() = Some(start);
             *self.selection_end.borrow_mut() = Some(end);
             *self.selection_anchor.borrow_mut() = Some((start, end));
@@ -1089,6 +1160,95 @@ mod imp {
             *self.selection_anchor.borrow_mut() = None;
             if had_selection {
                 self.queue_draw();
+            }
+        }
+
+        /// Stop the selection auto-scroll timer if running.
+        fn stop_selection_scroll(&self) {
+            if let Some(id) = self.selection_scroll_source.borrow_mut().take() {
+                id.remove();
+            }
+            self.selection_scroll_state.set((0, 0));
+        }
+
+        /// Start or update the selection auto-scroll timer.
+        ///
+        /// Fixed 30ms interval, scroll amount = distance_rows per tick.
+        /// Only restarts when direction changes; distance is read live
+        /// from `selection_scroll_state` each tick.
+        fn start_selection_scroll(&self, direction: isize, distance_rows: usize) {
+            let distance_rows = distance_rows.max(1);
+            let prev = self.selection_scroll_state.get();
+            self.selection_scroll_state.set((direction, distance_rows));
+
+            // Only restart the timer when direction changes.
+            if prev.0 == direction && self.selection_scroll_source.borrow().is_some() {
+                return;
+            }
+            self.stop_selection_scroll();
+            self.selection_scroll_state.set((direction, distance_rows));
+
+            let weak = self.obj().downgrade();
+            let granularity = self.selection_granularity.get();
+            let source_id = glib::timeout_add_local(
+                std::time::Duration::from_millis(30),
+                move || {
+                    let Some(widget) = weak.upgrade() else {
+                        return glib::ControlFlow::Break;
+                    };
+                    let imp = widget.imp();
+                    if !imp.is_selecting.get() {
+                        return glib::ControlFlow::Break;
+                    }
+
+                    let (dir, dist) = imp.selection_scroll_state.get();
+                    let scroll_amount = (dist as isize).max(1) * dir.signum();
+
+                    let (cols, rows, vp) = {
+                        let mut terminal_ref = imp.terminal.borrow_mut();
+                        let Some(terminal) = terminal_ref.as_mut() else {
+                            return glib::ControlFlow::Break;
+                        };
+                        terminal.scroll_viewport_delta(scroll_amount);
+                        let cols = terminal.cols();
+                        let rows = terminal.rows();
+                        let (_total, offset, _len) = terminal.scrollbar_state();
+                        (cols, rows, offset as usize)
+                    };
+
+                    imp.sync_adjustment_from_terminal();
+                    imp.extend_selection_to_edge(dir, granularity, vp, rows, cols);
+                    imp.queue_draw();
+                    glib::ControlFlow::Continue
+                },
+            );
+            *self.selection_scroll_source.borrow_mut() = Some(source_id);
+        }
+
+        /// Extend the selection to the viewport edge in the given direction.
+        fn extend_selection_to_edge(
+            &self,
+            direction: isize,
+            granularity: SelectionGranularity,
+            vp: usize,
+            rows: usize,
+            cols: usize,
+        ) {
+            let (edge_row, edge_col) = if direction < 0 {
+                (vp, 0)
+            } else {
+                (vp + rows.saturating_sub(1), cols.saturating_sub(1))
+            };
+            match granularity {
+                SelectionGranularity::Char => {
+                    *self.selection_end.borrow_mut() = Some((edge_row, edge_col));
+                }
+                SelectionGranularity::Word => {
+                    self.extend_multiclick_selection(edge_row, edge_col, 2);
+                }
+                SelectionGranularity::Line => {
+                    self.extend_multiclick_selection(edge_row, edge_col, 3);
+                }
             }
         }
 
@@ -1191,7 +1351,7 @@ mod imp {
                 };
 
                 // Normalize so start <= end (reading order).
-                let (start_row, start_col, end_row, end_col) = if s <= e {
+                let (abs_start_row, start_col, abs_end_row, end_col) = if s <= e {
                     (s.0, s.1, e.0, e.1)
                 } else {
                     (e.0, e.1, s.0, s.1)
@@ -1203,10 +1363,12 @@ mod imp {
                 };
                 let screen = terminal.screen();
 
+                // Convert absolute rows to viewport-relative for screen access.
+                let vp = self.viewport_offset();
                 let num_rows = screen.rows();
                 let num_cols = screen.cols();
-                let start_row = start_row.min(num_rows.saturating_sub(1));
-                let end_row = end_row.min(num_rows.saturating_sub(1));
+                let start_row = abs_start_row.saturating_sub(vp).min(num_rows.saturating_sub(1));
+                let end_row = abs_end_row.saturating_sub(vp).min(num_rows.saturating_sub(1));
                 let start_col = start_col.min(num_cols.saturating_sub(1));
                 let end_col = end_col.min(num_cols.saturating_sub(1));
 
@@ -1605,47 +1767,50 @@ mod imp {
                     return;
                 }
 
-                imp.click_count.set(n_press);
-
-                // Double-click: select the word under the cursor.
-                if n_press == 2 {
-                    if let Some((row, col)) = imp.pixel_to_grid(x, y) {
-                        imp.select_word(row, col);
-                    }
+                if gdk_button != gdk4::BUTTON_PRIMARY {
                     return;
                 }
 
-                // Triple-click: select the entire line.
-                if n_press >= 3 {
-                    if let Some((row, _col)) = imp.pixel_to_grid(x, y) {
-                        imp.select_line(row);
-                    }
+                widget.grab_focus();
+
+                let Some(pos) = imp.pixel_to_grid(x, y) else {
                     return;
-                }
+                };
 
-                // Single click: Ctrl+Click opens URL.
-                let ctrl_held = modifier.contains(gdk4::ModifierType::CONTROL_MASK);
-
-                if ctrl_held {
-                    let hovered = imp.hovered_url.borrow();
-                    if let Some(hovered) = hovered.as_ref() {
-                        let url = &hovered.url;
-
-                        // SECURITY: only open URLs with whitelisted schemes.
-                        let scheme_ok = SAFE_SCHEMES
-                            .iter()
-                            .any(|s| url.to_lowercase().starts_with(s));
-
-                        if scheme_ok {
-                            log::info!("opening URL: {url}");
-                            match std::process::Command::new("xdg-open").arg(url).spawn() {
-                                Ok(_) => {}
-                                Err(e) => log::warn!("failed to open URL with xdg-open: {e}"),
+                if n_press == 1 {
+                    // Ctrl+Click opens URL — don't start selection.
+                    if modifier.contains(gdk4::ModifierType::CONTROL_MASK) {
+                        let hovered = imp.hovered_url.borrow();
+                        if let Some(hovered) = hovered.as_ref() {
+                            let url = &hovered.url;
+                            let scheme_ok = SAFE_SCHEMES
+                                .iter()
+                                .any(|s| url.to_lowercase().starts_with(s));
+                            if scheme_ok {
+                                log::info!("opening URL: {url}");
+                                match std::process::Command::new("xdg-open").arg(url).spawn() {
+                                    Ok(_) => {}
+                                    Err(e) => log::warn!("failed to open URL with xdg-open: {e}"),
+                                }
+                            } else {
+                                log::warn!("refusing to open URL with disallowed scheme: {url}");
                             }
-                        } else {
-                            log::warn!("refusing to open URL with disallowed scheme: {url}");
                         }
+                        return;
                     }
+
+                    imp.clear_selection();
+                    *imp.selection_start.borrow_mut() = Some(pos);
+                    imp.is_selecting.set(true);
+                    imp.selection_granularity.set(SelectionGranularity::Char);
+                } else if n_press == 2 {
+                    imp.select_word(pos.0, pos.1);
+                    imp.is_selecting.set(true);
+                    imp.selection_granularity.set(SelectionGranularity::Word);
+                } else {
+                    imp.select_line(pos.0);
+                    imp.is_selecting.set(true);
+                    imp.selection_granularity.set(SelectionGranularity::Line);
                 }
             });
 
@@ -1669,132 +1834,85 @@ mod imp {
                     y,
                     modifier,
                 );
-            });
-            // --- Mouse drag (text selection) ---
-            let drag_gesture = gtk4::GestureDrag::new();
-            drag_gesture.set_button(gdk4::BUTTON_PRIMARY);
 
-            // Group the click and drag gestures so they cooperate on the
-            // same event sequence. Without this, GestureDrag claims the
-            // sequence on press and denies GestureClick, which breaks
-            // double-click word selection and triple-click line selection.
-            click_gesture.group_with(&drag_gesture);
+                // Stop selection tracking and auto-scroll. Release never clears selection.
+                imp.is_selecting.set(false);
+                imp.stop_selection_scroll();
+            });
             widget.add_controller(click_gesture);
 
-            let weak_drag_begin = widget.downgrade();
-            drag_gesture.connect_drag_begin(move |_gesture, x, y| {
-                let Some(widget) = weak_drag_begin.upgrade() else {
-                    return;
-                };
-                widget.grab_focus();
-                let imp = widget.imp();
-
-                let is_tracking = imp
-                    .terminal
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|t| t.is_mouse_tracking());
-                if is_tracking {
-                    return;
-                }
-
-                // Multi-click selections (word/line) are handled by
-                // GestureClick — don't let drag_begin overwrite them.
-                if imp.click_count.get() > 1 {
-                    return;
-                }
-
-                if let Some(pos) = imp.pixel_to_grid(x, y) {
-                    *imp.selection_start.borrow_mut() = Some(pos);
-                    *imp.selection_end.borrow_mut() = None;
-                    imp.queue_draw();
-                }
-            });
-
-            let weak_drag_update = widget.downgrade();
-            drag_gesture.connect_drag_update(move |gesture, offset_x, offset_y| {
-                let Some(widget) = weak_drag_update.upgrade() else {
-                    return;
-                };
-                let imp = widget.imp();
-                let Some((start_x, start_y)) = gesture.start_point() else {
-                    return;
-                };
-                let new_x = start_x + offset_x;
-                let new_y = start_y + offset_y;
-
-                let modifier = gesture
-                    .current_event()
-                    .map(|ev| ev.modifier_state())
-                    .unwrap_or(gdk4::ModifierType::empty());
-
-                if imp.forward_mouse_motion(new_x, new_y, modifier) {
-                    return;
-                }
-
-                let Some((row, col)) = imp.pixel_to_grid(new_x, new_y) else {
-                    return;
-                };
-
-                let cc = imp.click_count.get();
-                if cc > 1 {
-                    imp.extend_multiclick_selection(row, col, cc);
-                } else {
-                    *imp.selection_end.borrow_mut() = Some((row, col));
-                    imp.queue_draw();
-                }
-            });
-
-            let weak_drag_end = widget.downgrade();
-            drag_gesture.connect_drag_end(move |gesture, offset_x, offset_y| {
-                let Some(widget) = weak_drag_end.upgrade() else {
-                    return;
-                };
-                let imp = widget.imp();
-
-                let is_tracking = imp
-                    .terminal
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|t| t.is_mouse_tracking());
-                if is_tracking {
-                    return;
-                }
-
-                let Some((start_x, start_y)) = gesture.start_point() else {
-                    return;
-                };
-                let new_x = start_x + offset_x;
-                let new_y = start_y + offset_y;
-                let Some((row, col)) = imp.pixel_to_grid(new_x, new_y) else {
-                    return;
-                };
-
-                let cc = imp.click_count.get();
-                if cc > 1 {
-                    imp.extend_multiclick_selection(row, col, cc);
-                } else {
-                    let start = *imp.selection_start.borrow();
-                    if start == Some((row, col)) {
-                        imp.clear_selection();
-                    } else {
-                        *imp.selection_end.borrow_mut() = Some((row, col));
-                        imp.queue_draw();
-                    }
-                }
-            });
-
-            widget.add_controller(drag_gesture);
-
-            // --- Mouse motion (URL hover tracking) ---
+            // --- Mouse motion (URL hover + selection drag) ---
             let motion_controller = gtk4::EventControllerMotion::new();
             let weak_widget = widget.downgrade();
-            motion_controller.connect_motion(move |_ctrl, x, y| {
+            motion_controller.connect_motion(move |ctrl, x, y| {
                 let Some(widget) = weak_widget.upgrade() else {
                     return;
                 };
                 let imp = widget.imp();
                 imp.last_mouse_pos.set((x, y));
+
+                // Forward motion to PTY when mouse tracking is active.
+                let modifier = ctrl
+                    .current_event()
+                    .map(|ev| ev.modifier_state())
+                    .unwrap_or(gdk4::ModifierType::empty());
+                if imp.forward_mouse_motion(x, y, modifier) {
+                    return;
+                }
+
+                // Extend selection while the primary button is held.
+                if imp.is_selecting.get() {
+                    let (widget_height, cell_height) = {
+                        let da_ref = imp.drawing_area.borrow();
+                        let r = imp.renderer.borrow();
+                        (
+                            da_ref.as_ref().map(|da| da.height() as f64).unwrap_or(0.0),
+                            r.as_ref().map(|r| r.cell_height()).unwrap_or(16.0),
+                        )
+                    };
+
+                    if y < 0.0 {
+                        let distance = ((-y) / cell_height).max(1.0) as usize;
+                        imp.start_selection_scroll(-1, distance);
+                        // Also extend selection to the edge immediately.
+                        let granularity = imp.selection_granularity.get();
+                        let vp = imp.viewport_offset();
+                        let (rows, cols) = {
+                            let t = imp.terminal.borrow();
+                            t.as_ref().map(|t| (t.rows(), t.cols())).unwrap_or((0, 0))
+                        };
+                        imp.extend_selection_to_edge(-1, granularity, vp, rows, cols);
+                        imp.queue_draw();
+                    } else if y > widget_height {
+                        let distance = ((y - widget_height) / cell_height).max(1.0) as usize;
+                        imp.start_selection_scroll(1, distance);
+                        let granularity = imp.selection_granularity.get();
+                        let vp = imp.viewport_offset();
+                        let (rows, cols) = {
+                            let t = imp.terminal.borrow();
+                            t.as_ref().map(|t| (t.rows(), t.cols())).unwrap_or((0, 0))
+                        };
+                        imp.extend_selection_to_edge(1, granularity, vp, rows, cols);
+                        imp.queue_draw();
+                    } else {
+                        imp.stop_selection_scroll();
+                        if let Some((row, col)) = imp.pixel_to_grid(x, y) {
+                            match imp.selection_granularity.get() {
+                                SelectionGranularity::Char => {
+                                    *imp.selection_end.borrow_mut() = Some((row, col));
+                                    imp.queue_draw();
+                                }
+                                SelectionGranularity::Word => {
+                                    imp.extend_multiclick_selection(row, col, 2);
+                                }
+                                SelectionGranularity::Line => {
+                                    imp.extend_multiclick_selection(row, col, 3);
+                                }
+                            }
+                        }
+                    }
+                }
+
                 imp.update_hovered_url(x, y);
             });
             widget.add_controller(motion_controller);
