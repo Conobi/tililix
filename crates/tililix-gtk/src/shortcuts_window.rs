@@ -24,12 +24,15 @@ pub(crate) fn show_shortcuts_dialog(parent: &impl IsA<gtk4::Widget>) {
     if let Some(ref app) = app {
         let config = app.config();
         let scheme = crate::preferences::resolve_default_scheme(&config);
+        let display = gtk4::prelude::WidgetExt::display(parent.as_ref());
+        let (accent_bg, accent_fg) = crate::preferences::dialog_accent_colors(&scheme);
         let css = gtk4::CssProvider::new();
         css.load_from_string(&crate::preferences::build_dialog_css_for_class(
             &scheme,
             "shortcuts",
+            &accent_bg,
+            &accent_fg,
         ));
-        let display = gtk4::prelude::WidgetExt::display(parent.as_ref());
         gtk4::style_context_add_provider_for_display(
             &display,
             &css,

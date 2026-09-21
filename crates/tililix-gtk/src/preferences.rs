@@ -60,19 +60,43 @@ impl DraftState {
     }
 }
 
+/// Derives accent bg/fg colors from the color scheme's cursor color.
+///
+/// The cursor is the terminal scheme's natural accent — already chosen to
+/// contrast with the background in each scheme. Text color is picked from
+/// the cursor's own luminance so contrast holds on both dark and light schemes.
+pub(crate) fn dialog_accent_colors(scheme: &tililix_core::ColorScheme) -> (String, String) {
+    let (cr, cg, cb) = scheme.cursor.to_f64();
+    let accent_bg = format!(
+        "rgb({},{},{})",
+        (cr * 255.0) as u8,
+        (cg * 255.0) as u8,
+        (cb * 255.0) as u8,
+    );
+    let lum = crate::renderer::relative_luminance(cr, cg, cb);
+    let accent_fg = if lum < 0.4 { "white" } else { "rgba(0,0,0,0.8)" }.to_string();
+    (accent_bg, accent_fg)
+}
+
 /// Derives dialog CSS colors from a color scheme's background and foreground.
 ///
 /// GTK4 `@` named colors in user CSS providers don't dynamically follow
 /// `StyleManager::set_color_scheme`, so we compute concrete values from the
 /// default profile's color scheme — matching the terminal's own chrome.
-pub(crate) fn build_dialog_css(scheme: &tililix_core::ColorScheme) -> String {
-    build_dialog_css_for_class(scheme, "preferences")
+pub(crate) fn build_dialog_css(
+    scheme: &tililix_core::ColorScheme,
+    accent_bg: &str,
+    accent_fg: &str,
+) -> String {
+    build_dialog_css_for_class(scheme, "preferences", accent_bg, accent_fg)
 }
 
 /// Derives dialog CSS colors from a color scheme, scoped to the given CSS class.
 pub(crate) fn build_dialog_css_for_class(
     scheme: &tililix_core::ColorScheme,
     css_class: &str,
+    accent_bg: &str,
+    accent_fg: &str,
 ) -> String {
     let (br, bg, bb) = scheme.background.to_f64();
     let (fr, fg, fb) = scheme.foreground.to_f64();
@@ -168,7 +192,11 @@ pub(crate) fn build_dialog_css_for_class(
              color: {base_fg}; \
          }} \
          {sel} headerbar button.suggested-action {{ \
-             color: var(--accent-fg-color); \
+             background-color: {accent_bg}; \
+             color: {accent_fg}; \
+         }} \
+         {sel} headerbar button.suggested-action:disabled {{ \
+             opacity: 0.5; \
          }}",
     )
 }
@@ -229,13 +257,14 @@ fn show_preferences_from_draft(
     dialog.add_css_class("preferences");
 
     // CSS override from the default profile's color scheme.
+    let display = gtk4::prelude::WidgetExt::display(window.upcast_ref::<gtk4::Widget>());
     let css = Rc::new(gtk4::CssProvider::new());
     {
         let config = draft.config.borrow();
         let scheme = resolve_default_scheme(&config);
-        css.load_from_string(&build_dialog_css(&scheme));
+        let (accent_bg, accent_fg) = dialog_accent_colors(&scheme);
+        css.load_from_string(&build_dialog_css(&scheme, &accent_bg, &accent_fg));
     }
-    let display = gtk4::prelude::WidgetExt::display(window.upcast_ref::<gtk4::Widget>());
     gtk4::style_context_add_provider_for_display(
         &display,
         css.as_ref(),
@@ -411,7 +440,8 @@ fn build_profiles_page(
                     draft_star.config.borrow_mut().default_profile = profile_name_star.clone();
 
                     let scheme = resolve_default_scheme(&live);
-                    css_star.load_from_string(&build_dialog_css(&scheme));
+                    let (accent_bg, accent_fg) = dialog_accent_colors(&scheme);
+                    css_star.load_from_string(&build_dialog_css(&scheme, &accent_bg, &accent_fg));
 
                     for (btn_name, btn) in stars.borrow().iter() {
                         if *btn_name == profile_name_star {
