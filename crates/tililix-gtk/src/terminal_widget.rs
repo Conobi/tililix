@@ -204,6 +204,10 @@ mod imp {
         config_scrollback: Cell<usize>,
         /// Config cursor style DECSCUSR param for terminal recreation on first draw.
         config_cursor_style: Cell<u8>,
+        /// Cached unfocused text opacity from appearance config.
+        pub(super) config_unfocused_text_opacity: Cell<f64>,
+        /// Cached unfocused text desaturation from appearance config.
+        pub(super) config_unfocused_text_desaturation: Cell<f64>,
         /// GtkAdjustment driving the scrollbar, synced from terminal.scrollbar_state().
         pub(super) scroll_adjustment: gtk4::Adjustment,
         /// True while programmatically updating the adjustment (suppresses value-changed handler).
@@ -265,6 +269,8 @@ mod imp {
                 config_cursor_color: Cell::new((1.0, 1.0, 1.0)),
                 config_scrollback: Cell::new(tililix_core::config::DEFAULT_MAX_SCROLLBACK),
                 config_cursor_style: Cell::new(0),
+                config_unfocused_text_opacity: Cell::new(0.6),
+                config_unfocused_text_desaturation: Cell::new(0.3),
                 scroll_adjustment: gtk4::Adjustment::new(0.0, 0.0, 0.0, 1.0, 0.0, 0.0),
                 is_programmatic_scroll: Cell::new(false),
                 is_user_dragging: Cell::new(false),
@@ -717,7 +723,8 @@ mod imp {
                     selection,
                     hovered_url,
                     viewport_top,
-                    bg_dim: if focused { 0.0 } else { 0.15 },
+                    text_opacity: if focused { 1.0 } else { imp.config_unfocused_text_opacity.get() },
+                    text_desaturation: if focused { 0.0 } else { imp.config_unfocused_text_desaturation.get() },
                 };
 
                 let raw_handle = terminal.raw_handle();
@@ -1190,9 +1197,8 @@ mod imp {
 
             let weak = self.obj().downgrade();
             let granularity = self.selection_granularity.get();
-            let source_id = glib::timeout_add_local(
-                std::time::Duration::from_millis(30),
-                move || {
+            let source_id =
+                glib::timeout_add_local(std::time::Duration::from_millis(30), move || {
                     let Some(widget) = weak.upgrade() else {
                         return glib::ControlFlow::Break;
                     };
@@ -1220,8 +1226,7 @@ mod imp {
                     imp.extend_selection_to_edge(dir, granularity, vp, rows, cols);
                     imp.queue_draw();
                     glib::ControlFlow::Continue
-                },
-            );
+                });
             *self.selection_scroll_source.borrow_mut() = Some(source_id);
         }
 
@@ -1367,8 +1372,12 @@ mod imp {
                 let vp = self.viewport_offset();
                 let num_rows = screen.rows();
                 let num_cols = screen.cols();
-                let start_row = abs_start_row.saturating_sub(vp).min(num_rows.saturating_sub(1));
-                let end_row = abs_end_row.saturating_sub(vp).min(num_rows.saturating_sub(1));
+                let start_row = abs_start_row
+                    .saturating_sub(vp)
+                    .min(num_rows.saturating_sub(1));
+                let end_row = abs_end_row
+                    .saturating_sub(vp)
+                    .min(num_rows.saturating_sub(1));
                 let start_col = start_col.min(num_cols.saturating_sub(1));
                 let end_col = end_col.min(num_cols.saturating_sub(1));
 
@@ -2343,6 +2352,14 @@ impl TerminalWidget {
         if let Some(ref mut t) = *self.imp().terminal.borrow_mut() {
             t.feed(escape.as_bytes());
         }
+    }
+
+    /// Updates appearance settings for unfocused pane rendering.
+    pub(crate) fn apply_appearance_config(&self, opacity: f64, desaturation: f64) {
+        let imp = self.imp();
+        imp.config_unfocused_text_opacity.set(opacity);
+        imp.config_unfocused_text_desaturation.set(desaturation);
+        self.queue_draw();
     }
 
     /// Applies a color scheme from a resolved profile.

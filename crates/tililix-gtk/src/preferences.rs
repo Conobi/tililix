@@ -89,7 +89,12 @@ pub(crate) fn dialog_accent_colors(scheme: &tililix_core::ColorScheme) -> (Strin
         (cb * 255.0) as u8,
     );
     let lum = crate::renderer::relative_luminance(cr, cg, cb);
-    let accent_fg = if lum < 0.4 { "white" } else { "rgba(0,0,0,0.8)" }.to_string();
+    let accent_fg = if lum < 0.4 {
+        "white"
+    } else {
+        "rgba(0,0,0,0.8)"
+    }
+    .to_string();
     (accent_bg, accent_fg)
 }
 
@@ -361,8 +366,7 @@ fn show_preferences_from_draft(
 
     if let Some(profile_name) = navigate_to_profile {
         let config = draft.config.borrow().clone();
-        let subpage =
-            build_profile_editor(profile_name, &config, &app, draft, &nav, &dialog, &css);
+        let subpage = build_profile_editor(profile_name, &config, &app, draft, &nav, &dialog, &css);
         nav.push(&subpage);
     }
 
@@ -1196,6 +1200,87 @@ fn build_general_page(
     opacity_row.add_suffix(&scale);
     window_group.add(&opacity_row);
     page.add(&window_group);
+
+    // --- Unfocused Panes group ---
+    let unfocused_group = adw::PreferencesGroup::builder()
+        .title("Unfocused Panes")
+        .description("How inactive panes appear when another pane is focused.")
+        .build();
+
+    let text_opacity_row = adw::ActionRow::builder()
+        .title("Text Opacity")
+        .subtitle("How visible text is in unfocused panes.")
+        .build();
+
+    let opacity_scale = gtk4::Scale::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .width_request(200)
+        .draw_value(true)
+        .value_pos(gtk4::PositionType::Right)
+        .build();
+    opacity_scale.set_range(0.0, 1.0);
+    opacity_scale.set_increments(0.01, 0.1);
+    opacity_scale.set_value(config.appearance.unfocused_text_opacity);
+    strip_scroll_controller(&opacity_scale);
+
+    {
+        let app_weak = app.downgrade();
+        let draft_sync = Rc::clone(draft);
+        opacity_scale.connect_value_changed(move |s| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            let mut config = app.config();
+            config.appearance.unfocused_text_opacity = s.value();
+            app.apply_and_persist_config(config);
+            draft_sync
+                .config
+                .borrow_mut()
+                .appearance
+                .unfocused_text_opacity = s.value();
+        });
+    }
+
+    text_opacity_row.add_suffix(&opacity_scale);
+    unfocused_group.add(&text_opacity_row);
+
+    let desat_row = adw::ActionRow::builder()
+        .title("Text Desaturation")
+        .subtitle("How much color to remove from unfocused panes.")
+        .build();
+
+    let desat_scale = gtk4::Scale::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .width_request(200)
+        .draw_value(true)
+        .value_pos(gtk4::PositionType::Right)
+        .build();
+    desat_scale.set_range(0.0, 1.0);
+    desat_scale.set_increments(0.01, 0.1);
+    desat_scale.set_value(config.appearance.unfocused_text_desaturation);
+    strip_scroll_controller(&desat_scale);
+
+    {
+        let app_weak = app.downgrade();
+        let draft_sync = Rc::clone(draft);
+        desat_scale.connect_value_changed(move |s| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            let mut config = app.config();
+            config.appearance.unfocused_text_desaturation = s.value();
+            app.apply_and_persist_config(config);
+            draft_sync
+                .config
+                .borrow_mut()
+                .appearance
+                .unfocused_text_desaturation = s.value();
+        });
+    }
+
+    desat_row.add_suffix(&desat_scale);
+    unfocused_group.add(&desat_row);
+    page.add(&unfocused_group);
 
     // --- Context Indicators group ---
     let context_group = adw::PreferencesGroup::builder()

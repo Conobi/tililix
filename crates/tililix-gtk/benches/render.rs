@@ -98,10 +98,9 @@ fn render_benchmarks(c: &mut Criterion) {
                     selection: None,
                     hovered_url: None,
                     viewport_top: 0,
-                    // Benchmark the ordinary path: a focused pane draws no dim
-                    // overlay, matching `bg_dim: if focused { 0.0 } else { 0.15 }`
-                    // in the terminal widget's draw function.
-                    bg_dim: 0.0,
+                    // Benchmark the focused-pane path (no unfocused effects).
+                    text_opacity: 1.0,
+                    text_desaturation: 0.0,
                 };
 
                 renderer.render(

@@ -39,6 +39,32 @@ pub fn is_dark_background(r: f64, g: f64, b: f64) -> bool {
     relative_luminance(r, g, b) < 0.179
 }
 
+/// Applies unfocused-pane foreground effects: desaturation + opacity.
+///
+/// Desaturation blends each channel toward its WCAG luminance gray.
+/// Opacity multiplies the alpha channel. Both use guard checks so
+/// focused panes (desaturation=0.0, opacity=1.0) cost nothing.
+#[inline]
+fn apply_unfocused_effects(
+    mut r: f64,
+    mut g: f64,
+    mut b: f64,
+    mut a: f64,
+    desaturation: f64,
+    opacity: f64,
+) -> (f64, f64, f64, f64) {
+    if desaturation > 0.0 {
+        let gray = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        r += (gray - r) * desaturation;
+        g += (gray - g) * desaturation;
+        b += (gray - b) * desaturation;
+    }
+    if opacity < 1.0 {
+        a *= opacity;
+    }
+    (r, g, b, a)
+}
+
 /// Selection highlight color (semi-transparent blue).
 const SELECTION_COLOR: (f64, f64, f64, f64) = (0.4, 0.6, 1.0, 0.3);
 
@@ -68,9 +94,10 @@ pub struct RenderParams {
     pub hovered_url: Option<(usize, usize, usize)>,
     /// Absolute scrollback row at the top of the visible viewport.
     pub viewport_top: u64,
-    /// Background dimming factor for unfocused panes (0.0 = no dim, 1.0 = black).
-    /// Only affects background colors, not foreground text.
-    pub bg_dim: f64,
+    /// Text opacity for unfocused panes (1.0 = fully opaque, no effect).
+    pub text_opacity: f64,
+    /// Desaturation strength for unfocused panes (0.0 = full color, no effect).
+    pub text_desaturation: f64,
 }
 
 /// Cached rendering state reused across frames.
@@ -207,19 +234,6 @@ impl TerminalRenderer {
         }
         ctx.set_operator(cairo::Operator::Over);
 
-        // Unfocused panes get a dark overlay to dim the window background
-        // visible through this transparent surface.
-        if params.bg_dim > 0.0 {
-            ctx.set_source_rgba(0.0, 0.0, 0.0, params.bg_dim);
-            ctx.rectangle(0.0, 0.0, params.width, params.height);
-            if let Err(e) = ctx.fill() {
-                log::warn!("dim overlay failed: {e}");
-            }
-        }
-
-        let dim = 1.0 - params.bg_dim;
-
-        // Invalidate if bg_dim changed (focus/unfocus).
         let layout = pango::Layout::new(pango_ctx);
         let cw = self.cell_width;
         let ch = self.cell_height;
@@ -233,10 +247,20 @@ impl TerminalRenderer {
             let cells = screen.row(row);
 
             // Pass 1: backgrounds (run-length merged).
-            self.render_row_backgrounds(ctx, cells, y, cw, ch, params.width, dim);
+            self.render_row_backgrounds(ctx, cells, y, cw, ch, params.width);
 
             // Pass 2: foreground text + decorations.
-            self.render_row_text(ctx, &layout, cells, y, cw, ch, params.width);
+            self.render_row_text(
+                ctx,
+                &layout,
+                cells,
+                y,
+                cw,
+                ch,
+                params.width,
+                params.text_opacity,
+                params.text_desaturation,
+            );
         }
 
         // Render Kitty graphics image placements via libghostty.
@@ -266,7 +290,6 @@ impl TerminalRenderer {
     }
 
     /// Render background colors for a row with run-length merging.
-    #[allow(clippy::too_many_arguments)]
     fn render_row_backgrounds(
         &self,
         ctx: &cairo::Context,
@@ -275,7 +298,6 @@ impl TerminalRenderer {
         cw: f64,
         ch: f64,
         max_width: f64,
-        dim: f64,
     ) {
         let mut col = 0;
         while col < cells.len() {
@@ -302,7 +324,7 @@ impl TerminalRenderer {
                 }
 
                 let run_len = col - run_start;
-                ctx.set_source_rgb(cr * dim, cg * dim, cb * dim);
+                ctx.set_source_rgb(cr, cg, cb);
                 ctx.rectangle(run_start as f64 * cw, y, run_len as f64 * cw, ch);
                 if let Err(e) = ctx.fill() {
                     log::warn!("bg fill failed: {e}");
@@ -329,6 +351,8 @@ impl TerminalRenderer {
         cw: f64,
         ch: f64,
         max_width: f64,
+        text_opacity: f64,
+        text_desaturation: f64,
     ) {
         let mut grapheme_buf = String::with_capacity(8);
         let mut current_font_variant: u8 = 255; // sentinel: no font set yet
@@ -366,9 +390,11 @@ impl TerminalRenderer {
                 current_font_variant = variant;
             }
 
-            // Set foreground color.
+            // Set foreground color with unfocused-pane effects.
             let (fr, fg, fb) = color_to_f64(&cell.attrs.fg, self.default_fg);
             let alpha = if cell.attrs.dim { 0.5 } else { 1.0 };
+            let (fr, fg, fb, alpha) =
+                apply_unfocused_effects(fr, fg, fb, alpha, text_desaturation, text_opacity);
 
             // Draw text or block element.
             if cell.has_text() {
@@ -487,8 +513,15 @@ impl TerminalRenderer {
         let cx = col as f64 * cw;
         let cy = row as f64 * ch;
         let (cr, cg, cb) = self.cursor_color;
-
-        ctx.set_source_rgb(cr, cg, cb);
+        let (cr, cg, cb, cursor_alpha) = apply_unfocused_effects(
+            cr,
+            cg,
+            cb,
+            1.0,
+            params.text_desaturation,
+            params.text_opacity,
+        );
+        ctx.set_source_rgba(cr, cg, cb, cursor_alpha);
 
         match style {
             CursorStyle::Block => {

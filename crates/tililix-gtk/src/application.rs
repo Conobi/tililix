@@ -1089,6 +1089,7 @@ impl Application {
         if changes.contains(tililix_core::ConfigChange::APPEARANCE) {
             for session in &self.session_widgets_snapshot() {
                 session.update_context_visuals();
+                session.apply_appearance_to_terminals(&config.appearance);
             }
         }
 

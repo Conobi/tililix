@@ -1359,6 +1359,11 @@ impl SessionWidget {
         self.recompute_header_gradient();
         self.update_context_visuals();
 
+        terminal.apply_appearance_config(
+            config.appearance.unfocused_text_opacity,
+            config.appearance.unfocused_text_desaturation,
+        );
+
         terminal
     }
 
@@ -2224,6 +2229,17 @@ impl SessionWidget {
             .and_then(|w| w.downcast::<crate::window::Window>().ok());
         if let Some(window) = window {
             window.update_gradient(&stops, opacity, zone_fg, &focused_scheme_name);
+        }
+    }
+
+    /// Pushes appearance config to all terminal widgets in this session.
+    pub(crate) fn apply_appearance_to_terminals(&self, config: &tililix_core::AppearanceConfig) {
+        let terminals = self.imp().terminals.borrow();
+        for terminal in terminals.values() {
+            terminal.apply_appearance_config(
+                config.unfocused_text_opacity,
+                config.unfocused_text_desaturation,
+            );
         }
     }
 
