@@ -10,6 +10,21 @@ use std::rc::Rc;
 
 use gtk4::prelude::*;
 use libadwaita as adw;
+
+/// Removes the built-in scroll controller from a Scale so scroll events
+/// propagate to the parent ScrolledWindow instead of adjusting the slider.
+fn strip_scroll_controller(widget: &gtk4::Scale) {
+    let list = widget.observe_controllers();
+    for i in 0..list.n_items() {
+        if let Some(ctrl) = list
+            .item(i)
+            .and_then(|o| o.downcast::<gtk4::EventControllerScroll>().ok())
+        {
+            widget.remove_controller(&ctrl);
+            break;
+        }
+    }
+}
 use libadwaita::prelude::*;
 
 /// Shared mutable state for the deferred-apply dialog.
@@ -883,6 +898,7 @@ fn build_profile_editor(
     tint_scale.set_range(0.0, 1.0);
     tint_scale.set_increments(0.05, 0.1);
     tint_scale.set_value(f64::from(profile.context_tint));
+    strip_scroll_controller(&tint_scale);
 
     {
         let current_name = Rc::clone(&current_name);
@@ -959,6 +975,7 @@ fn build_profile_editor(
     let scrollback_row = adw::SpinRow::new(Some(&scrollback_adj), 1.0, 0);
     scrollback_row.set_title("Scrollback Lines");
     scrollback_row.set_subtitle("Lines of history kept in memory. 0 for unlimited.");
+    scrollback_row.set_numeric(true);
 
     {
         let current_name = Rc::clone(&current_name);
@@ -969,6 +986,12 @@ fn build_profile_editor(
                 p.scrollback_lines = row.value() as usize;
             }
             draft_scroll.mark_dirty();
+        });
+    }
+    {
+        let draft_edit = Rc::clone(draft);
+        scrollback_row.connect_changed(move |_| {
+            draft_edit.mark_dirty();
         });
     }
 
@@ -1138,6 +1161,7 @@ fn build_general_page(
     scale.set_range(0.0, 1.0);
     scale.set_increments(0.01, 0.1);
     scale.set_value(config.appearance.background_opacity);
+    strip_scroll_controller(&scale);
 
     {
         let app_weak = app.downgrade();
