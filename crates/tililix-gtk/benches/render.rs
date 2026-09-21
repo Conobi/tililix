@@ -99,7 +99,7 @@ fn render_benchmarks(c: &mut Criterion) {
                     hovered_url: None,
                     viewport_top: 0,
                     // Benchmark the focused-pane path (no unfocused effects).
-                    text_opacity: 1.0,
+                    text_transparency: 0.0,
                     text_desaturation: 0.0,
                 };
 

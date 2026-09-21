@@ -140,8 +140,8 @@ pub struct AppearanceConfig {
     pub context_border: bool,
     /// Background opacity in `[0.0, 1.0]`.
     pub background_opacity: f64,
-    /// Text opacity for unfocused panes in `[0.0, 1.0]` (1.0 = fully opaque).
-    pub unfocused_text_opacity: f64,
+    /// Text transparency for unfocused panes in `[0.0, 1.0]` (0.0 = fully opaque).
+    pub unfocused_text_transparency: f64,
     /// Desaturation strength for unfocused panes in `[0.0, 1.0]` (0.0 = full color).
     pub unfocused_text_desaturation: f64,
 }
@@ -152,8 +152,8 @@ impl Default for AppearanceConfig {
         Self {
             context_border: true,
             background_opacity: 0.92,
-            unfocused_text_opacity: 0.6,
-            unfocused_text_desaturation: 0.3,
+            unfocused_text_transparency: 0.1,
+            unfocused_text_desaturation: 0.5,
         }
     }
 }
@@ -520,9 +520,14 @@ impl Config {
                 .and_then(|at| extract_bool(at, "appearance", "context_border", &mut warnings))
                 .unwrap_or(appearance_defaults.context_border);
 
-            let unfocused_text_opacity = appearance_section
+            let unfocused_text_transparency = appearance_section
                 .and_then(|at| {
-                    extract_f64(at, "appearance", "unfocused_text_opacity", &mut warnings)
+                    extract_f64(
+                        at,
+                        "appearance",
+                        "unfocused_text_transparency",
+                        &mut warnings,
+                    )
                 })
                 .map(|o| o.clamp(0.0, 1.0))
                 .and_then(|o| {
@@ -531,13 +536,13 @@ impl Config {
                     } else {
                         warnings.push(ConfigWarning::InvalidValue {
                             section: "appearance".to_string(),
-                            key: "unfocused_text_opacity".to_string(),
+                            key: "unfocused_text_transparency".to_string(),
                             message: "value must be finite (not NaN or infinity)".to_string(),
                         });
                         None
                     }
                 })
-                .unwrap_or(appearance_defaults.unfocused_text_opacity);
+                .unwrap_or(appearance_defaults.unfocused_text_transparency);
 
             let unfocused_text_desaturation = appearance_section
                 .and_then(|at| {
@@ -566,7 +571,7 @@ impl Config {
             AppearanceConfig {
                 context_border,
                 background_opacity: bg_opacity,
-                unfocused_text_opacity,
+                unfocused_text_transparency,
                 unfocused_text_desaturation,
             }
         };
@@ -2279,31 +2284,31 @@ bright_white = "#eff1f5"
     fn parse_unfocused_text_appearance() {
         let toml = r#"
 [appearance]
-unfocused_text_opacity = 0.4
+unfocused_text_transparency = 0.4
 unfocused_text_desaturation = 0.8
 "#;
         let (config, warnings) = Config::from_toml(toml);
         assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
-        assert!((config.appearance.unfocused_text_opacity - 0.4).abs() < f64::EPSILON);
+        assert!((config.appearance.unfocused_text_transparency - 0.4).abs() < f64::EPSILON);
         assert!((config.appearance.unfocused_text_desaturation - 0.8).abs() < f64::EPSILON);
     }
 
     #[test]
     fn unfocused_text_defaults() {
         let config = Config::default();
-        assert!((config.appearance.unfocused_text_opacity - 0.6).abs() < f64::EPSILON);
-        assert!((config.appearance.unfocused_text_desaturation - 0.3).abs() < f64::EPSILON);
+        assert!((config.appearance.unfocused_text_transparency - 0.1).abs() < f64::EPSILON);
+        assert!((config.appearance.unfocused_text_desaturation - 0.5).abs() < f64::EPSILON);
     }
 
     #[test]
     fn unfocused_text_clamped() {
         let toml = r#"
 [appearance]
-unfocused_text_opacity = 1.5
+unfocused_text_transparency = 1.5
 unfocused_text_desaturation = -0.3
 "#;
         let (config, _warnings) = Config::from_toml(toml);
-        assert!((config.appearance.unfocused_text_opacity - 1.0).abs() < f64::EPSILON);
+        assert!((config.appearance.unfocused_text_transparency - 1.0).abs() < f64::EPSILON);
         assert!(config.appearance.unfocused_text_desaturation.abs() < f64::EPSILON);
     }
 
@@ -2311,7 +2316,7 @@ unfocused_text_desaturation = -0.3
     fn diff_unfocused_text_change() {
         let a = Config::default();
         let mut b = a.clone();
-        b.appearance.unfocused_text_opacity = 0.5;
+        b.appearance.unfocused_text_transparency = 0.5;
         assert!(a.diff(&b).contains(ConfigChange::APPEARANCE));
     }
 

@@ -1360,7 +1360,7 @@ impl SessionWidget {
         self.update_context_visuals();
 
         terminal.apply_appearance_config(
-            config.appearance.unfocused_text_opacity,
+            config.appearance.unfocused_text_transparency,
             config.appearance.unfocused_text_desaturation,
         );
 
@@ -2237,7 +2237,7 @@ impl SessionWidget {
         let terminals = self.imp().terminals.borrow();
         for terminal in terminals.values() {
             terminal.apply_appearance_config(
-                config.unfocused_text_opacity,
+                config.unfocused_text_transparency,
                 config.unfocused_text_desaturation,
             );
         }

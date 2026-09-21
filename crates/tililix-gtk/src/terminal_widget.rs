@@ -204,8 +204,8 @@ mod imp {
         config_scrollback: Cell<usize>,
         /// Config cursor style DECSCUSR param for terminal recreation on first draw.
         config_cursor_style: Cell<u8>,
-        /// Cached unfocused text opacity from appearance config.
-        pub(super) config_unfocused_text_opacity: Cell<f64>,
+        /// Cached unfocused text transparency from appearance config.
+        pub(super) config_unfocused_text_transparency: Cell<f64>,
         /// Cached unfocused text desaturation from appearance config.
         pub(super) config_unfocused_text_desaturation: Cell<f64>,
         /// GtkAdjustment driving the scrollbar, synced from terminal.scrollbar_state().
@@ -269,8 +269,8 @@ mod imp {
                 config_cursor_color: Cell::new((1.0, 1.0, 1.0)),
                 config_scrollback: Cell::new(tililix_core::config::DEFAULT_MAX_SCROLLBACK),
                 config_cursor_style: Cell::new(0),
-                config_unfocused_text_opacity: Cell::new(0.6),
-                config_unfocused_text_desaturation: Cell::new(0.3),
+                config_unfocused_text_transparency: Cell::new(0.1),
+                config_unfocused_text_desaturation: Cell::new(0.5),
                 scroll_adjustment: gtk4::Adjustment::new(0.0, 0.0, 0.0, 1.0, 0.0, 0.0),
                 is_programmatic_scroll: Cell::new(false),
                 is_user_dragging: Cell::new(false),
@@ -723,7 +723,7 @@ mod imp {
                     selection,
                     hovered_url,
                     viewport_top,
-                    text_opacity: if focused { 1.0 } else { imp.config_unfocused_text_opacity.get() },
+                    text_transparency: if focused { 0.0 } else { imp.config_unfocused_text_transparency.get() },
                     text_desaturation: if focused { 0.0 } else { imp.config_unfocused_text_desaturation.get() },
                 };
 
@@ -2355,9 +2355,9 @@ impl TerminalWidget {
     }
 
     /// Updates appearance settings for unfocused pane rendering.
-    pub(crate) fn apply_appearance_config(&self, opacity: f64, desaturation: f64) {
+    pub(crate) fn apply_appearance_config(&self, transparency: f64, desaturation: f64) {
         let imp = self.imp();
-        imp.config_unfocused_text_opacity.set(opacity);
+        imp.config_unfocused_text_transparency.set(transparency);
         imp.config_unfocused_text_desaturation.set(desaturation);
         self.queue_draw();
     }

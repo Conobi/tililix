@@ -39,11 +39,15 @@ pub fn is_dark_background(r: f64, g: f64, b: f64) -> bool {
     relative_luminance(r, g, b) < 0.179
 }
 
-/// Applies unfocused-pane foreground effects: desaturation + opacity.
+/// Minimum opacity before switching to redacted mode.
+const REDACT_THRESHOLD: f64 = 0.2;
+
+/// Applies unfocused-pane foreground effects: desaturation + transparency.
 ///
 /// Desaturation blends each channel toward its WCAG luminance gray.
-/// Opacity multiplies the alpha channel. Both use guard checks so
-/// focused panes (desaturation=0.0, opacity=1.0) cost nothing.
+/// Transparency reduces the alpha channel. When the resulting opacity
+/// drops below [`REDACT_THRESHOLD`], the function signals redacted mode:
+/// the caller should draw a colored block instead of text.
 #[inline]
 fn apply_unfocused_effects(
     mut r: f64,
@@ -51,18 +55,22 @@ fn apply_unfocused_effects(
     mut b: f64,
     mut a: f64,
     desaturation: f64,
-    opacity: f64,
-) -> (f64, f64, f64, f64) {
+    transparency: f64,
+) -> (f64, f64, f64, f64, bool) {
     if desaturation > 0.0 {
         let gray = 0.2126 * r + 0.7152 * g + 0.0722 * b;
         r += (gray - r) * desaturation;
         g += (gray - g) * desaturation;
         b += (gray - b) * desaturation;
     }
-    if opacity < 1.0 {
+    if transparency > 0.0 {
+        let opacity = 1.0 - transparency;
+        if opacity < REDACT_THRESHOLD {
+            return (r, g, b, REDACT_THRESHOLD, true);
+        }
         a *= opacity;
     }
-    (r, g, b, a)
+    (r, g, b, a, false)
 }
 
 /// Selection highlight color (semi-transparent blue).
@@ -94,8 +102,8 @@ pub struct RenderParams {
     pub hovered_url: Option<(usize, usize, usize)>,
     /// Absolute scrollback row at the top of the visible viewport.
     pub viewport_top: u64,
-    /// Text opacity for unfocused panes (1.0 = fully opaque, no effect).
-    pub text_opacity: f64,
+    /// Text transparency for unfocused panes (0.0 = fully opaque, no effect).
+    pub text_transparency: f64,
     /// Desaturation strength for unfocused panes (0.0 = full color, no effect).
     pub text_desaturation: f64,
 }
@@ -247,7 +255,16 @@ impl TerminalRenderer {
             let cells = screen.row(row);
 
             // Pass 1: backgrounds (run-length merged).
-            self.render_row_backgrounds(ctx, cells, y, cw, ch, params.width);
+            self.render_row_backgrounds(
+                ctx,
+                cells,
+                y,
+                cw,
+                ch,
+                params.width,
+                params.text_transparency,
+                params.text_desaturation,
+            );
 
             // Pass 2: foreground text + decorations.
             self.render_row_text(
@@ -258,7 +275,7 @@ impl TerminalRenderer {
                 cw,
                 ch,
                 params.width,
-                params.text_opacity,
+                params.text_transparency,
                 params.text_desaturation,
             );
         }
@@ -289,7 +306,11 @@ impl TerminalRenderer {
         }
     }
 
-    /// Render background colors for a row with run-length merging.
+    /// Render explicit cell background colors for a row with run-length merging.
+    ///
+    /// Only affects cells with explicit `Color::Rgb` backgrounds (ANSI SGR
+    /// sequences). The terminal's default background is untouched.
+    #[allow(clippy::too_many_arguments)]
     fn render_row_backgrounds(
         &self,
         ctx: &cairo::Context,
@@ -298,6 +319,8 @@ impl TerminalRenderer {
         cw: f64,
         ch: f64,
         max_width: f64,
+        text_transparency: f64,
+        text_desaturation: f64,
     ) {
         let mut col = 0;
         while col < cells.len() {
@@ -323,8 +346,10 @@ impl TerminalRenderer {
                     break;
                 }
 
+                let (cr, cg, cb, alpha, _redacted) =
+                    apply_unfocused_effects(cr, cg, cb, 1.0, text_desaturation, text_transparency);
                 let run_len = col - run_start;
-                ctx.set_source_rgb(cr, cg, cb);
+                ctx.set_source_rgba(cr, cg, cb, alpha);
                 ctx.rectangle(run_start as f64 * cw, y, run_len as f64 * cw, ch);
                 if let Err(e) = ctx.fill() {
                     log::warn!("bg fill failed: {e}");
@@ -351,7 +376,7 @@ impl TerminalRenderer {
         cw: f64,
         ch: f64,
         max_width: f64,
-        text_opacity: f64,
+        text_transparency: f64,
         text_desaturation: f64,
     ) {
         let mut grapheme_buf = String::with_capacity(8);
@@ -393,8 +418,20 @@ impl TerminalRenderer {
             // Set foreground color with unfocused-pane effects.
             let (fr, fg, fb) = color_to_f64(&cell.attrs.fg, self.default_fg);
             let alpha = if cell.attrs.dim { 0.5 } else { 1.0 };
-            let (fr, fg, fb, alpha) =
-                apply_unfocused_effects(fr, fg, fb, alpha, text_desaturation, text_opacity);
+            let (fr, fg, fb, alpha, redacted) =
+                apply_unfocused_effects(fr, fg, fb, alpha, text_desaturation, text_transparency);
+
+            if redacted {
+                // Redacted mode: fill the cell with fg color at low alpha.
+                if cell.has_text() {
+                    ctx.set_source_rgba(fr, fg, fb, alpha);
+                    ctx.rectangle(x, y, cw, ch);
+                    if let Err(e) = ctx.fill() {
+                        log::warn!("redacted fill failed: {e}");
+                    }
+                }
+                continue;
+            }
 
             // Draw text or block element.
             if cell.has_text() {
@@ -513,13 +550,13 @@ impl TerminalRenderer {
         let cx = col as f64 * cw;
         let cy = row as f64 * ch;
         let (cr, cg, cb) = self.cursor_color;
-        let (cr, cg, cb, cursor_alpha) = apply_unfocused_effects(
+        let (cr, cg, cb, cursor_alpha, _redacted) = apply_unfocused_effects(
             cr,
             cg,
             cb,
             1.0,
             params.text_desaturation,
-            params.text_opacity,
+            params.text_transparency,
         );
         ctx.set_source_rgba(cr, cg, cb, cursor_alpha);
 

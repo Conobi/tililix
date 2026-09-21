@@ -1207,9 +1207,9 @@ fn build_general_page(
         .description("How inactive panes appear when another pane is focused.")
         .build();
 
-    let text_opacity_row = adw::ActionRow::builder()
-        .title("Text Opacity")
-        .subtitle("How visible text is in unfocused panes.")
+    let text_transparency_row = adw::ActionRow::builder()
+        .title("Text Transparency")
+        .subtitle("How transparent text is in unfocused panes.")
         .build();
 
     let opacity_scale = gtk4::Scale::builder()
@@ -1220,7 +1220,7 @@ fn build_general_page(
         .build();
     opacity_scale.set_range(0.0, 1.0);
     opacity_scale.set_increments(0.01, 0.1);
-    opacity_scale.set_value(config.appearance.unfocused_text_opacity);
+    opacity_scale.set_value(config.appearance.unfocused_text_transparency);
     strip_scroll_controller(&opacity_scale);
 
     {
@@ -1231,18 +1231,18 @@ fn build_general_page(
                 return;
             };
             let mut config = app.config();
-            config.appearance.unfocused_text_opacity = s.value();
+            config.appearance.unfocused_text_transparency = s.value();
             app.apply_and_persist_config(config);
             draft_sync
                 .config
                 .borrow_mut()
                 .appearance
-                .unfocused_text_opacity = s.value();
+                .unfocused_text_transparency = s.value();
         });
     }
 
-    text_opacity_row.add_suffix(&opacity_scale);
-    unfocused_group.add(&text_opacity_row);
+    text_transparency_row.add_suffix(&opacity_scale);
+    unfocused_group.add(&text_transparency_row);
 
     let desat_row = adw::ActionRow::builder()
         .title("Text Desaturation")
