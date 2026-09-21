@@ -361,7 +361,8 @@ fn show_preferences_from_draft(
 
     if let Some(profile_name) = navigate_to_profile {
         let config = draft.config.borrow().clone();
-        let subpage = build_profile_editor(profile_name, &config, &app, draft, &nav, &dialog);
+        let subpage =
+            build_profile_editor(profile_name, &config, &app, draft, &nav, &dialog, &css);
         nav.push(&subpage);
     }
 
@@ -558,6 +559,7 @@ fn build_profiles_page(
 
         let nav_weak = nav.downgrade();
         let dialog_weak = dialog.downgrade();
+        let css_row = Rc::clone(dialog_css);
         let draft_row = Rc::clone(draft);
         let app_clone = app.clone();
         let profile_name = name.clone();
@@ -569,8 +571,15 @@ fn build_profiles_page(
                 return;
             };
             let config = draft_row.config.borrow().clone();
-            let subpage =
-                build_profile_editor(&profile_name, &config, &app_clone, &draft_row, &nav, &dlg);
+            let subpage = build_profile_editor(
+                &profile_name,
+                &config,
+                &app_clone,
+                &draft_row,
+                &nav,
+                &dlg,
+                &css_row,
+            );
             nav.push(&subpage);
         });
 
@@ -628,6 +637,7 @@ fn build_profile_editor(
     draft: &Rc<DraftState>,
     nav: &adw::NavigationView,
     dialog: &adw::Dialog,
+    dialog_css: &Rc<gtk4::CssProvider>,
 ) -> adw::NavigationPage {
     let profile = config
         .profiles
@@ -1094,17 +1104,12 @@ fn build_profile_editor(
     {
         let draft_c = Rc::clone(draft);
         let app_c = app.clone();
-        let dialog_weak = dialog.downgrade();
+        let css_apply = Rc::clone(dialog_css);
         subpage_apply.connect_clicked(move |_| {
             draft_c.commit(&app_c);
-            if let Some(dlg) = dialog_weak.upgrade() {
-                dlg.close();
-            }
-            if let Some(win) = app_c.active_window() {
-                if let Some(win) = win.downcast_ref::<crate::window::Window>() {
-                    show_preferences(win);
-                }
-            }
+            let scheme = resolve_default_scheme(&app_c.config());
+            let (accent_bg, accent_fg) = dialog_accent_colors(&scheme);
+            css_apply.load_from_string(&build_dialog_css(&scheme, &accent_bg, &accent_fg));
         });
     }
     header.pack_end(&subpage_apply);
@@ -1112,18 +1117,29 @@ fn build_profile_editor(
     toolbar.add_top_bar(&header);
     toolbar.set_content(Some(&prefs_page));
 
-    // Ctrl+S triggers Apply.
-    let shortcut = gtk4::Shortcut::new(
+    // Ctrl+S and Return trigger Apply.
+    let apply_for_enter = subpage_apply.clone();
+    let ctrl_s = gtk4::Shortcut::new(
         gtk4::ShortcutTrigger::parse_string("<Ctrl>s"),
         Some(gtk4::CallbackAction::new(move |_, _| {
             subpage_apply.emit_clicked();
             glib::Propagation::Stop
         })),
     );
-    let ctrl = gtk4::ShortcutController::new();
-    ctrl.set_scope(gtk4::ShortcutScope::Local);
-    ctrl.add_shortcut(shortcut);
-    toolbar.add_controller(ctrl);
+    let enter = gtk4::Shortcut::new(
+        gtk4::ShortcutTrigger::parse_string("Return"),
+        Some(gtk4::CallbackAction::new(move |_, _| {
+            if apply_for_enter.is_sensitive() {
+                apply_for_enter.emit_clicked();
+            }
+            glib::Propagation::Stop
+        })),
+    );
+    let sc = gtk4::ShortcutController::new();
+    sc.set_scope(gtk4::ShortcutScope::Local);
+    sc.add_shortcut(ctrl_s);
+    sc.add_shortcut(enter);
+    toolbar.add_controller(sc);
 
     adw::NavigationPage::new(&toolbar, profile_name)
 }
