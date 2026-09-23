@@ -1459,10 +1459,27 @@ mod imp {
 
                 if is_unsafe {
                     Self::show_paste_confirmation(&widget, text.to_string(), bracketed);
-                } else {
-                    let encoded = tililix_vt::paste::encode(&text, bracketed);
-                    imp.send_pty_bytes(encoded);
+                    return;
                 }
+
+                if tililix_vt::paste::is_privileged_paste(&text) {
+                    let dismissed = widget
+                        .ancestor(crate::session::SessionWidget::static_type())
+                        .and_downcast_ref::<crate::session::SessionWidget>()
+                        .is_some_and(|s| s.imp().sudo_paste_dismissed.get());
+
+                    if !dismissed {
+                        Self::show_privileged_paste_confirmation(
+                            &widget,
+                            text.to_string(),
+                            bracketed,
+                        );
+                        return;
+                    }
+                }
+
+                let encoded = tililix_vt::paste::encode(&text, bracketed);
+                imp.send_pty_bytes(encoded);
             });
         }
 
@@ -1474,10 +1491,30 @@ mod imp {
         ) {
             use libadwaita::prelude::{AdwDialogExt, AlertDialogExt};
 
-            let preview = Self::truncate_paste_preview(&text);
+            let dialog = libadwaita::AlertDialog::new(
+                Some("Confirm Paste"),
+                Some("This content may be unsafe to paste. Review it before proceeding."),
+            );
 
-            let dialog =
-                libadwaita::AlertDialog::new(Some("Confirm Paste"), Some(&preview));
+            let preview_label = gtk4::Label::new(Some(&text));
+            preview_label.set_wrap(true);
+            preview_label.set_xalign(0.0);
+            preview_label.set_selectable(true);
+            preview_label.add_css_class("monospace");
+            preview_label.add_css_class("dim-label");
+
+            let scrolled = gtk4::ScrolledWindow::new();
+            scrolled.set_child(Some(&preview_label));
+            scrolled.set_max_content_height(200);
+            scrolled.set_propagate_natural_height(true);
+            scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+
+            let frame = gtk4::Frame::new(None);
+            frame.set_child(Some(&scrolled));
+            frame.set_margin_start(12);
+            frame.set_margin_end(12);
+            dialog.set_extra_child(Some(&frame));
+
             dialog.add_response("cancel", "Cancel");
             dialog.add_response("paste", "Paste");
             dialog.set_default_response(Some("cancel"));
@@ -1503,28 +1540,77 @@ mod imp {
             dialog.present(Some(widget));
         }
 
-        /// Truncate paste text for the confirmation dialog preview.
-        fn truncate_paste_preview(text: &str) -> String {
-            const MAX_LINES: usize = 6;
-            const MAX_CHARS: usize = 500;
+        /// Show a confirmation dialog for pastes containing privilege escalation commands.
+        fn show_privileged_paste_confirmation(
+            widget: &super::TerminalWidget,
+            text: String,
+            bracketed: bool,
+        ) {
+            use libadwaita::prelude::{AdwDialogExt, AlertDialogExt};
 
-            let truncated: String = text.chars().take(MAX_CHARS).collect();
-            let char_truncated = truncated.len() < text.len();
+            let dialog = libadwaita::AlertDialog::new(
+                Some("Administrative Access"),
+                Some(
+                    "This command is asking for administrative access to your computer. \
+                     Copying commands from the internet can be dangerous.\n\n\
+                     Be sure you understand what each part of this command does.",
+                ),
+            );
 
-            let lines: Vec<&str> = truncated.lines().take(MAX_LINES + 1).collect();
-            let line_truncated = lines.len() > MAX_LINES;
+            let preview_label = gtk4::Label::new(Some(&text));
+            preview_label.set_wrap(true);
+            preview_label.set_xalign(0.0);
+            preview_label.set_selectable(true);
+            preview_label.add_css_class("monospace");
+            preview_label.add_css_class("dim-label");
 
-            let result: String = if line_truncated {
-                lines[..MAX_LINES].join("\n")
-            } else {
-                lines.join("\n")
-            };
+            let scrolled = gtk4::ScrolledWindow::new();
+            scrolled.set_child(Some(&preview_label));
+            scrolled.set_max_content_height(200);
+            scrolled.set_propagate_natural_height(true);
+            scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
 
-            if char_truncated || line_truncated {
-                format!("{result}\n…")
-            } else {
-                result
-            }
+            let frame = gtk4::Frame::new(None);
+            frame.set_child(Some(&scrolled));
+            frame.set_margin_start(12);
+            frame.set_margin_end(12);
+            dialog.set_extra_child(Some(&frame));
+
+            dialog.add_response("cancel", "Don't Paste");
+            dialog.add_response("paste", "Paste Anyway");
+            dialog.set_default_response(Some("cancel"));
+            dialog.set_close_response("cancel");
+            dialog.set_response_appearance(
+                "paste",
+                libadwaita::ResponseAppearance::Destructive,
+            );
+
+            let weak = widget.downgrade();
+            dialog.connect_response(None, move |_, response| {
+                if response != "paste" {
+                    return;
+                }
+                let Some(widget) = weak.upgrade() else {
+                    return;
+                };
+
+                if let Some(session) =
+                    widget.ancestor(crate::session::SessionWidget::static_type())
+                {
+                    session
+                        .downcast_ref::<crate::session::SessionWidget>()
+                        .unwrap()
+                        .imp()
+                        .sudo_paste_dismissed
+                        .set(true);
+                }
+
+                let imp = widget.imp();
+                let encoded = tililix_vt::paste::encode(&text, bracketed);
+                imp.send_pty_bytes(encoded);
+            });
+
+            dialog.present(Some(widget));
         }
 
         /// Attaches event controllers for keyboard, scroll, drag, and motion.

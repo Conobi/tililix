@@ -15,6 +15,15 @@ pub fn has_end_marker(text: &str) -> bool {
         .any(|w| w == b"\x1b[201~")
 }
 
+/// Check if paste data contains a privilege escalation command and a newline.
+///
+/// Returns true when both conditions are met — matching Tilix's approach
+/// where a bare `sudo` without a newline is harmless (no auto-execute).
+pub fn is_privileged_paste(text: &str) -> bool {
+    const COMMANDS: &[&str] = &["sudo", "doas", "pkexec"];
+    text.contains('\n') && COMMANDS.iter().any(|cmd| text.contains(cmd))
+}
+
 /// Encode paste data for PTY output, sanitizing dangerous control bytes.
 ///
 /// Copies the input into a mutable buffer (the C API modifies data in place),
@@ -155,5 +164,29 @@ mod tests {
     fn encode_empty_non_bracketed() {
         let result = encode("", false);
         assert!(result.is_empty());
+    }
+
+    #[test]
+    fn privileged_paste_sudo_with_newline() {
+        assert!(is_privileged_paste("sudo apt update\n"));
+        assert!(is_privileged_paste("echo hi\nsudo rm -rf /\n"));
+    }
+
+    #[test]
+    fn privileged_paste_doas_pkexec() {
+        assert!(is_privileged_paste("doas pacman -S foo\n"));
+        assert!(is_privileged_paste("pkexec visudo\n"));
+    }
+
+    #[test]
+    fn privileged_paste_no_newline_is_safe() {
+        assert!(!is_privileged_paste("sudo apt update"));
+        assert!(!is_privileged_paste("doas ls"));
+    }
+
+    #[test]
+    fn privileged_paste_no_command_is_safe() {
+        assert!(!is_privileged_paste("echo hello\nworld\n"));
+        assert!(!is_privileged_paste("ls -la\n"));
     }
 }

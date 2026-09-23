@@ -78,6 +78,9 @@ mod imp {
         /// The `terminal.*` action group, re-inserted on popovers anchored
         /// outside this widget (title, tab).
         pub(super) terminal_actions: RefCell<Option<gio::SimpleActionGroup>>,
+        /// Suppresses the privileged-paste warning for this session after
+        /// the user has confirmed once.
+        pub(crate) sudo_paste_dismissed: Cell<bool>,
     }
 
     impl Default for SessionWidget {
@@ -109,6 +112,7 @@ mod imp {
                 ),
                 session_actions: RefCell::new(None),
                 terminal_actions: RefCell::new(None),
+                sudo_paste_dismissed: Cell::new(false),
             }
         }
     }
