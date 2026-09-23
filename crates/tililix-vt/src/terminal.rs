@@ -527,6 +527,19 @@ impl Terminal {
         enabled
     }
 
+    /// Check if bracketed paste mode (DECSET 2004) is active.
+    pub fn is_bracketed_paste(&self) -> bool {
+        let mut enabled: bool = false;
+        unsafe {
+            ffi::ghostty_terminal_mode_get(
+                self.handle,
+                ffi::GHOSTTY_MODE_BRACKETED_PASTE,
+                &mut enabled,
+            );
+        }
+        enabled
+    }
+
     /// Check if any mouse tracking mode is active.
     pub fn is_mouse_tracking(&self) -> bool {
         let mut tracking: bool = false;
@@ -1010,10 +1023,7 @@ pub(crate) fn scrollback_lines_to_bytes(lines: usize, cols: usize, _rows: usize)
     }
     let cols = cols.max(1);
     let raw_row_bytes = 8_usize.saturating_add(cols.saturating_mul(8));
-    lines
-        .saturating_mul(raw_row_bytes)
-        .saturating_mul(7)
-        / 4
+    lines.saturating_mul(raw_row_bytes).saturating_mul(7) / 4
 }
 
 // ---------------------------------------------------------------------------

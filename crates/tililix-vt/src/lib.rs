@@ -515,4 +515,32 @@ mod tests {
             );
         }
     }
+
+    /// A fresh terminal should not have bracketed paste mode enabled.
+    #[test]
+    fn bracketed_paste_default_off() {
+        let term = Terminal::new(24, 80, 10_000).expect("terminal creation should succeed");
+        assert!(!term.is_bracketed_paste());
+    }
+
+    /// Sending DECSET 2004 should enable bracketed paste mode.
+    #[test]
+    fn bracketed_paste_enable_via_decset() {
+        let mut term = Terminal::new(24, 80, 10_000).expect("terminal creation should succeed");
+        term.feed(b"\x1b[?2004h");
+        let _ = term.screen();
+        assert!(term.is_bracketed_paste());
+    }
+
+    /// Sending DECRST 2004 should disable bracketed paste mode.
+    #[test]
+    fn bracketed_paste_disable_via_decrst() {
+        let mut term = Terminal::new(24, 80, 10_000).expect("terminal creation should succeed");
+        term.feed(b"\x1b[?2004h");
+        let _ = term.screen();
+        assert!(term.is_bracketed_paste());
+        term.feed(b"\x1b[?2004l");
+        let _ = term.screen();
+        assert!(!term.is_bracketed_paste());
+    }
 }
