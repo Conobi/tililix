@@ -1449,7 +1449,7 @@ mod imp {
                     .terminal
                     .borrow()
                     .as_ref()
-                    .map_or(false, |t| t.is_bracketed_paste());
+                    .is_some_and(|t| t.is_bracketed_paste());
 
                 let is_unsafe = if bracketed {
                     tililix_vt::paste::has_end_marker(&text)

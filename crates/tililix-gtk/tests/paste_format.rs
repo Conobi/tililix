@@ -1,73 +1,83 @@
-//! Paste format verification tests.
+//! Paste sanitization verification tests.
 //!
-//! Verifies that the clipboard paste path wraps text in bracketed paste
-//! sequences. These tests check the byte format directly — no display
-//! server needed.
-//!
-//! Without bracketed paste (`\x1b[200~`...`\x1b[201~`), shells interpret
-//! each newline as Enter and execute each line as a separate command.
+//! Exercises the real `tililix_vt::paste` API to verify encoding,
+//! sanitization, and safety checks. No display server needed.
 
-const BRACKET_OPEN: &[u8] = b"\x1b[200~";
-const BRACKET_CLOSE: &[u8] = b"\x1b[201~";
-
-/// Build a bracketed paste payload from text, matching the implementation
-/// in terminal_widget.rs paste_from_clipboard.
-fn build_paste_bytes(text: &str) -> Vec<u8> {
-    let mut paste_bytes = Vec::with_capacity(text.len() + 12);
-    paste_bytes.extend_from_slice(BRACKET_OPEN);
-    paste_bytes.extend_from_slice(text.as_bytes());
-    paste_bytes.extend_from_slice(BRACKET_CLOSE);
-    paste_bytes
+#[test]
+fn bracketed_encode_wraps_safe_text() {
+    let result = tililix_vt::paste::encode("hello world", true);
+    assert!(result.starts_with(b"\x1b[200~"), "should start with bracket open");
+    assert!(result.ends_with(b"\x1b[201~"), "should end with bracket close");
+    let inner = &result[6..result.len() - 6];
+    assert_eq!(inner, b"hello world");
 }
 
 #[test]
-fn single_line_paste_has_brackets() {
-    let bytes = build_paste_bytes("hello world");
-    assert!(bytes.starts_with(BRACKET_OPEN));
-    assert!(bytes.ends_with(BRACKET_CLOSE));
-    assert_eq!(bytes, b"\x1b[200~hello world\x1b[201~".to_vec());
+fn non_bracketed_replaces_newlines() {
+    let result = tililix_vt::paste::encode("line1\nline2\nline3", false);
+    assert!(!result.starts_with(b"\x1b[200~"), "should not wrap in brackets");
+    assert_eq!(result, b"line1\rline2\rline3");
 }
 
 #[test]
-fn multiline_paste_has_brackets() {
-    let bytes = build_paste_bytes("line1\nline2\nline3");
-    assert!(bytes.starts_with(BRACKET_OPEN));
-    assert!(bytes.ends_with(BRACKET_CLOSE));
-    let inner = &bytes[BRACKET_OPEN.len()..bytes.len() - BRACKET_CLOSE.len()];
-    assert_eq!(inner, b"line1\nline2\nline3");
+fn encode_strips_esc_byte() {
+    let result = tililix_vt::paste::encode("before\x1bafter", true);
+    let inner = &result[6..result.len() - 6];
+    assert_eq!(inner, b"before after", "ESC should be replaced with space");
 }
 
 #[test]
-fn empty_paste_still_has_brackets() {
-    let bytes = build_paste_bytes("");
-    assert_eq!(bytes.len(), BRACKET_OPEN.len() + BRACKET_CLOSE.len());
-    assert!(bytes.starts_with(BRACKET_OPEN));
-    assert!(bytes.ends_with(BRACKET_CLOSE));
+fn encode_strips_nul_byte() {
+    let result = tililix_vt::paste::encode("a\x00b", true);
+    let inner = &result[6..result.len() - 6];
+    assert_eq!(inner, b"a b", "NUL should be replaced with space");
 }
 
 #[test]
-fn paste_with_special_chars_preserved() {
-    let text = "echo \"hello $USER\" && ls -la | grep 'test'";
-    let bytes = build_paste_bytes(text);
-    let inner = &bytes[BRACKET_OPEN.len()..bytes.len() - BRACKET_CLOSE.len()];
-    assert_eq!(inner, text.as_bytes());
+fn encode_strips_ctrl_c() {
+    let result = tililix_vt::paste::encode("a\x03b", true);
+    let inner = &result[6..result.len() - 6];
+    assert_eq!(inner, b"a b", "Ctrl+C should be replaced with space");
 }
 
-/// This test demonstrates what the old (broken) paste looked like.
-/// Without bracketed paste, the raw text goes directly to the shell,
-/// and newlines are interpreted as Enter keypresses.
 #[test]
-fn raw_paste_without_brackets_is_wrong() {
-    let text = "line1\nline2";
-    let raw_bytes = text.as_bytes();
-    let bracketed_bytes = build_paste_bytes(text);
+fn is_safe_rejects_newline() {
+    assert!(!tililix_vt::paste::is_safe("hello\nworld"));
+}
 
-    // Raw paste is just the text bytes — no escape sequences.
-    assert!(!raw_bytes.starts_with(BRACKET_OPEN));
+#[test]
+fn is_safe_rejects_end_marker() {
+    assert!(!tililix_vt::paste::is_safe("hello\x1b[201~world"));
+}
 
-    // Bracketed paste wraps the text.
-    assert!(bracketed_bytes.starts_with(BRACKET_OPEN));
+#[test]
+fn is_safe_accepts_clean_text() {
+    assert!(tililix_vt::paste::is_safe("hello world"));
+}
 
-    // They should be different — the old code sent raw_bytes.
-    assert_ne!(raw_bytes.to_vec(), bracketed_bytes);
+#[test]
+fn has_end_marker_detects_embedded_marker() {
+    assert!(tililix_vt::paste::has_end_marker("foo\x1b[201~bar"));
+}
+
+#[test]
+fn has_end_marker_false_for_clean_text() {
+    assert!(!tililix_vt::paste::has_end_marker("just text"));
+}
+
+#[test]
+fn has_end_marker_false_for_newlines_only() {
+    assert!(!tililix_vt::paste::has_end_marker("line1\nline2"));
+}
+
+#[test]
+fn empty_bracketed_produces_empty_brackets() {
+    let result = tililix_vt::paste::encode("", true);
+    assert_eq!(result, b"\x1b[200~\x1b[201~");
+}
+
+#[test]
+fn empty_non_bracketed_is_empty() {
+    let result = tililix_vt::paste::encode("", false);
+    assert!(result.is_empty());
 }
