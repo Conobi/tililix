@@ -1420,9 +1420,9 @@ mod imp {
 
         /// Paste text from the system clipboard into the PTY.
         ///
-        /// Reads clipboard text asynchronously and sends it to the PTY
-        /// write channel. Uses `SendWeakRef` to safely cross the async
-        /// boundary.
+        /// Sanitizes dangerous control bytes via libghostty-vt, respects
+        /// bracketed paste mode (DECSET 2004), and shows a confirmation
+        /// dialog when the paste content is unsafe.
         pub(crate) fn paste_from_clipboard(&self, widget: &super::TerminalWidget) {
             let clipboard = widget.clipboard();
             let weak: glib::SendWeakRef<super::TerminalWidget> =
@@ -1445,16 +1445,86 @@ mod imp {
                 };
                 let imp = widget.imp();
 
-                // Wrap pasted text in bracketed paste sequences so the
-                // shell treats the entire input as a single paste rather
-                // than executing each line individually.
-                let mut paste_bytes = Vec::with_capacity(text.len() + 12);
-                paste_bytes.extend_from_slice(b"\x1b[200~");
-                paste_bytes.extend_from_slice(text.as_bytes());
-                paste_bytes.extend_from_slice(b"\x1b[201~");
+                let bracketed = imp
+                    .terminal
+                    .borrow()
+                    .as_ref()
+                    .map_or(false, |t| t.is_bracketed_paste());
 
-                imp.send_pty_bytes(paste_bytes);
+                let is_unsafe = if bracketed {
+                    tililix_vt::paste::has_end_marker(&text)
+                } else {
+                    !tililix_vt::paste::is_safe(&text)
+                };
+
+                if is_unsafe {
+                    Self::show_paste_confirmation(&widget, text.to_string(), bracketed);
+                } else {
+                    let encoded = tililix_vt::paste::encode(&text, bracketed);
+                    imp.send_pty_bytes(encoded);
+                }
             });
+        }
+
+        /// Show a confirmation dialog for unsafe paste content.
+        fn show_paste_confirmation(
+            widget: &super::TerminalWidget,
+            text: String,
+            bracketed: bool,
+        ) {
+            use libadwaita::prelude::{AdwDialogExt, AlertDialogExt};
+
+            let preview = Self::truncate_paste_preview(&text);
+
+            let dialog =
+                libadwaita::AlertDialog::new(Some("Confirm Paste"), Some(&preview));
+            dialog.add_response("cancel", "Cancel");
+            dialog.add_response("paste", "Paste");
+            dialog.set_default_response(Some("cancel"));
+            dialog.set_close_response("cancel");
+            dialog.set_response_appearance(
+                "paste",
+                libadwaita::ResponseAppearance::Destructive,
+            );
+
+            let weak = widget.downgrade();
+            dialog.connect_response(None, move |_, response| {
+                if response != "paste" {
+                    return;
+                }
+                let Some(widget) = weak.upgrade() else {
+                    return;
+                };
+                let imp = widget.imp();
+                let encoded = tililix_vt::paste::encode(&text, bracketed);
+                imp.send_pty_bytes(encoded);
+            });
+
+            dialog.present(Some(widget));
+        }
+
+        /// Truncate paste text for the confirmation dialog preview.
+        fn truncate_paste_preview(text: &str) -> String {
+            const MAX_LINES: usize = 6;
+            const MAX_CHARS: usize = 500;
+
+            let truncated: String = text.chars().take(MAX_CHARS).collect();
+            let char_truncated = truncated.len() < text.len();
+
+            let lines: Vec<&str> = truncated.lines().take(MAX_LINES + 1).collect();
+            let line_truncated = lines.len() > MAX_LINES;
+
+            let result: String = if line_truncated {
+                lines[..MAX_LINES].join("\n")
+            } else {
+                lines.join("\n")
+            };
+
+            if char_truncated || line_truncated {
+                format!("{result}\n…")
+            } else {
+                result
+            }
         }
 
         /// Attaches event controllers for keyboard, scroll, drag, and motion.
