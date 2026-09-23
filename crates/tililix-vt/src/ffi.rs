@@ -11,7 +11,7 @@
 
 #![allow(non_camel_case_types, dead_code)]
 
-use std::os::raw::c_void;
+use std::os::raw::{c_char, c_void};
 
 // ---------------------------------------------------------------------------
 // Result type
@@ -512,6 +512,9 @@ pub const fn ghostty_mode_new(value: u16, ansi: bool) -> GhosttyMode {
 
 /// Focus reporting mode (DECSET 1004).
 pub const GHOSTTY_MODE_FOCUS_EVENT: GhosttyMode = ghostty_mode_new(1004, false);
+
+/// Bracketed paste mode (DECSET 2004).
+pub const GHOSTTY_MODE_BRACKETED_PASTE: GhosttyMode = ghostty_mode_new(2004, false);
 
 // ---------------------------------------------------------------------------
 // Focus types
@@ -1356,5 +1359,17 @@ extern "C" {
         image: GhosttyKittyGraphicsImage,
         terminal: GhosttyTerminal,
         out_info: *mut GhosttyKittyGraphicsPlacementRenderInfo,
+    ) -> GhosttyResult;
+
+    // Paste utilities
+    pub fn ghostty_paste_is_safe(data: *const c_char, len: usize) -> bool;
+
+    pub fn ghostty_paste_encode(
+        data: *mut c_char,
+        data_len: usize,
+        bracketed: bool,
+        buf: *mut c_char,
+        buf_len: usize,
+        out_written: *mut usize,
     ) -> GhosttyResult;
 }
