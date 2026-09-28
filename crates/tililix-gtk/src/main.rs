@@ -9,6 +9,7 @@ mod context_menu;
 mod dnd;
 pub mod input;
 mod keybinds;
+mod logging;
 mod preferences;
 mod profile_picker;
 mod reconcile;
@@ -26,11 +27,11 @@ use gio::prelude::*;
 
 /// Entry point for the Tililix terminal emulator.
 ///
-/// Initialises `env_logger`, constructs the application, and runs
+/// Installs the unified logger, constructs the application, and runs
 /// the GLib main loop. CLI arguments are forwarded to GApplication
 /// for standard handling (e.g. `--help`, remote activation).
 fn main() -> glib::ExitCode {
-    env_logger::init();
+    logging::init();
     log::info!("starting Tililix");
 
     // Register bundled SVG icons (compiled into the binary by build.rs).
