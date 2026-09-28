@@ -10,7 +10,7 @@ use std::fmt::{self, Write as _};
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
 use log::{Level, LevelFilter};
-use tililix_vt::log_bridge::sanitize_target_segment;
+use tililix_vt::log_bridge::{sanitize_target_segment, LossyBytes};
 
 // ---------------------------------------------------------------------------
 // Escaping
@@ -374,6 +374,135 @@ pub fn map_glib_domain(domain: Option<&[u8]>) -> Cow<'static, str> {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Journal
+// ---------------------------------------------------------------------------
+
+/// `SYSLOG_IDENTIFIER` of every journal entry we write.
+pub const SYSLOG_IDENTIFIER: &str = "tililix";
+
+/// The only journal fields we ever write; key names are static, never
+/// derived from record content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum JournalKey {
+    Message,
+    Priority,
+    Target,
+    SyslogIdentifier,
+    GlibDomain,
+    CodeFile,
+    CodeLine,
+    CodeFunc,
+    CodeModule,
+}
+
+impl JournalKey {
+    /// Every key, in emission order.
+    pub const ALL: [JournalKey; 9] = [
+        JournalKey::Message,
+        JournalKey::Priority,
+        JournalKey::Target,
+        JournalKey::SyslogIdentifier,
+        JournalKey::GlibDomain,
+        JournalKey::CodeFile,
+        JournalKey::CodeLine,
+        JournalKey::CodeFunc,
+        JournalKey::CodeModule,
+    ];
+
+    /// The journald field name (upper-case, as `journalctl -o verbose` shows it).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            JournalKey::Message => "MESSAGE",
+            JournalKey::Priority => "PRIORITY",
+            JournalKey::Target => "TARGET",
+            JournalKey::SyslogIdentifier => "SYSLOG_IDENTIFIER",
+            JournalKey::GlibDomain => "GLIB_DOMAIN",
+            JournalKey::CodeFile => "CODE_FILE",
+            JournalKey::CodeLine => "CODE_LINE",
+            JournalKey::CodeFunc => "CODE_FUNC",
+            JournalKey::CodeModule => "CODE_MODULE",
+        }
+    }
+}
+
+/// A record as the journal sink sees it, unescaped; `None` means "not
+/// known" and omits the matching field. `func` and `glib_domain` are raw
+/// GLib bytes, rendered lossily here.
+#[derive(Debug, Clone, Copy)]
+pub struct JournalRecord<'a> {
+    pub level: Level,
+    pub target: &'a str,
+    pub message: &'a str,
+    pub file: Option<&'a str>,
+    pub line: Option<u32>,
+    pub func: Option<&'a [u8]>,
+    pub glib_domain: Option<&'a [u8]>,
+    pub module_path: Option<&'a str>,
+}
+
+/// `escape_message(input)` as an owned field value.
+fn escaped_bytes(input: &str) -> Cow<'static, [u8]> {
+    let mut out = String::with_capacity(input.len());
+    escape_message(input, &mut out);
+    Cow::Owned(out.into_bytes())
+}
+
+/// The journal fields of `record`, every value escaped and valid UTF-8.
+///
+/// Keys come out in [`JournalKey::ALL`] order, each at most once.
+/// `MESSAGE`, `PRIORITY`, `TARGET` and `SYSLOG_IDENTIFIER` are always
+/// present; `GLIB_DOMAIN` only for a non-empty domain, the `CODE_*` fields
+/// only when known. `MESSAGE` is capped at [`MESSAGE_BYTE_CAP`] input bytes
+/// (with a ` [… truncated N bytes]` marker) and keeps its LFs, so a
+/// multi-line message stays one entry.
+pub fn journal_fields(record: &JournalRecord<'_>) -> Vec<(JournalKey, Cow<'static, [u8]>)> {
+    let (capped, cut) = cap16k(record.message);
+    let mut message = String::with_capacity(capped.len());
+    escape_message_journal(trim_trailing_lf(capped), &mut message);
+    if cut > 0 {
+        let _ = write!(message, " [… truncated {cut} bytes]");
+    }
+    let mut fields = vec![
+        (JournalKey::Message, Cow::Owned(message.into_bytes())),
+        (
+            JournalKey::Priority,
+            Cow::Owned(journal_priority(record.level).to_string().into_bytes()),
+        ),
+        (
+            JournalKey::Target,
+            Cow::Owned(token_escape(record.target).into_bytes()),
+        ),
+        (
+            JournalKey::SyslogIdentifier,
+            Cow::Borrowed(SYSLOG_IDENTIFIER.as_bytes()),
+        ),
+    ];
+    if let Some(domain) = record.glib_domain.filter(|d| !d.is_empty()) {
+        let domain = token_escape(&LossyBytes(domain).to_string());
+        fields.push((JournalKey::GlibDomain, Cow::Owned(domain.into_bytes())));
+    }
+    if let Some(file) = record.file {
+        fields.push((JournalKey::CodeFile, escaped_bytes(file)));
+    }
+    if let Some(line) = record.line {
+        fields.push((
+            JournalKey::CodeLine,
+            Cow::Owned(line.to_string().into_bytes()),
+        ));
+    }
+    if let Some(func) = record.func {
+        fields.push((
+            JournalKey::CodeFunc,
+            escaped_bytes(&LossyBytes(func).to_string()),
+        ));
+    }
+    if let Some(module) = record.module_path {
+        fields.push((JournalKey::CodeModule, escaped_bytes(module)));
+    }
+    fields
 }
 
 #[cfg(test)]
@@ -1056,6 +1185,444 @@ mod tests {
         #[test]
         fn trim_trailing_lf_never_ends_with_lf(input in tricky_string(64)) {
             prop_assert!(!trim_trailing_lf(&input).ends_with('\n'));
+        }
+    }
+
+    fn field<'a>(
+        fields: &'a [(JournalKey, Cow<'static, [u8]>)],
+        key: JournalKey,
+    ) -> Option<&'a str> {
+        fields
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| std::str::from_utf8(v).expect("journal values are UTF-8"))
+    }
+
+    fn keys(fields: &[(JournalKey, Cow<'static, [u8]>)]) -> Vec<JournalKey> {
+        fields.iter().map(|(k, _)| *k).collect()
+    }
+
+    fn bare_record(message: &str) -> JournalRecord<'_> {
+        JournalRecord {
+            level: Level::Info,
+            target: "t",
+            message,
+            file: None,
+            line: None,
+            func: None,
+            glib_domain: None,
+            module_path: None,
+        }
+    }
+
+    #[test]
+    fn journal_fields_for_rust_record() {
+        let fields = journal_fields(&JournalRecord {
+            level: Level::Warn,
+            target: "tililix::config_watcher",
+            message: "failed to watch",
+            file: Some("crates/tililix-gtk/src/config_watcher.rs"),
+            line: Some(42),
+            func: None,
+            glib_domain: None,
+            module_path: Some("tililix::config_watcher"),
+        });
+        assert_eq!(
+            keys(&fields),
+            [
+                JournalKey::Message,
+                JournalKey::Priority,
+                JournalKey::Target,
+                JournalKey::SyslogIdentifier,
+                JournalKey::CodeFile,
+                JournalKey::CodeLine,
+                JournalKey::CodeModule
+            ]
+        );
+        assert_eq!(field(&fields, JournalKey::Message), Some("failed to watch"));
+        assert_eq!(field(&fields, JournalKey::Priority), Some("4"));
+        assert_eq!(
+            field(&fields, JournalKey::Target),
+            Some("tililix::config_watcher")
+        );
+        assert_eq!(
+            field(&fields, JournalKey::SyslogIdentifier),
+            Some("tililix")
+        );
+        assert_eq!(
+            field(&fields, JournalKey::CodeFile),
+            Some("crates/tililix-gtk/src/config_watcher.rs")
+        );
+        assert_eq!(field(&fields, JournalKey::CodeLine), Some("42"));
+        assert_eq!(
+            field(&fields, JournalKey::CodeModule),
+            Some("tililix::config_watcher")
+        );
+    }
+
+    #[test]
+    fn journal_fields_for_glib_structured_record() {
+        let fields = journal_fields(&JournalRecord {
+            level: Level::Warn,
+            target: "gdk",
+            message: "forged\nPRIORITY=0",
+            file: Some("../gtk/gdk/gdkvulkancontext.c"),
+            line: Some(1939),
+            func: Some(b"gdk_vulkan_debug_report"),
+            glib_domain: Some(b"Gdk"),
+            module_path: None,
+        });
+        assert_eq!(
+            keys(&fields),
+            [
+                JournalKey::Message,
+                JournalKey::Priority,
+                JournalKey::Target,
+                JournalKey::SyslogIdentifier,
+                JournalKey::GlibDomain,
+                JournalKey::CodeFile,
+                JournalKey::CodeLine,
+                JournalKey::CodeFunc
+            ]
+        );
+        assert_eq!(
+            field(&fields, JournalKey::Message),
+            Some("forged\nPRIORITY=0")
+        );
+        assert_eq!(field(&fields, JournalKey::Priority), Some("4"));
+        assert_eq!(field(&fields, JournalKey::GlibDomain), Some("Gdk"));
+        assert_eq!(
+            field(&fields, JournalKey::CodeFunc),
+            Some("gdk_vulkan_debug_report")
+        );
+    }
+
+    #[test]
+    fn journal_fields_for_glib_old_api_record() {
+        let fields = journal_fields(&JournalRecord {
+            level: Level::Error,
+            target: "adwaita",
+            message: "bad\x1b",
+            file: None,
+            line: None,
+            func: None,
+            glib_domain: Some(b"Adwaita \xff"),
+            module_path: None,
+        });
+        assert_eq!(
+            keys(&fields),
+            [
+                JournalKey::Message,
+                JournalKey::Priority,
+                JournalKey::Target,
+                JournalKey::SyslogIdentifier,
+                JournalKey::GlibDomain
+            ]
+        );
+        assert_eq!(field(&fields, JournalKey::Message), Some("bad\\x1b"));
+        assert_eq!(field(&fields, JournalKey::Priority), Some("3"));
+        assert_eq!(
+            field(&fields, JournalKey::GlibDomain),
+            Some("Adwaita_\\xff")
+        );
+    }
+
+    #[test]
+    fn journal_fields_for_ghostty_record() {
+        let fields = journal_fields(&JournalRecord {
+            level: Level::Debug,
+            target: "ghostty::stream",
+            message: "unknown cursor shape: \u{202e}x",
+            file: None,
+            line: None,
+            func: None,
+            glib_domain: None,
+            module_path: None,
+        });
+        assert_eq!(
+            keys(&fields),
+            [
+                JournalKey::Message,
+                JournalKey::Priority,
+                JournalKey::Target,
+                JournalKey::SyslogIdentifier
+            ]
+        );
+        assert_eq!(
+            field(&fields, JournalKey::Message),
+            Some("unknown cursor shape: \\u{202e}x")
+        );
+        assert_eq!(field(&fields, JournalKey::Priority), Some("7"));
+        assert_eq!(field(&fields, JournalKey::Target), Some("ghostty::stream"));
+    }
+
+    /// Only the text path strips `::imp`; the journal keeps the real target
+    /// so `journalctl TARGET=…` matches what the code logged under.
+    #[test]
+    fn journal_target_keeps_imp_suffix() {
+        let fields = journal_fields(&JournalRecord {
+            target: "tililix::terminal_widget::imp",
+            ..bare_record("m")
+        });
+        assert_eq!(
+            field(&fields, JournalKey::Target),
+            Some("tililix::terminal_widget::imp")
+        );
+    }
+
+    #[test]
+    fn journal_message_keeps_newlines_escapes_esc() {
+        let fields = journal_fields(&bare_record("a\nb\x1bc\n\n"));
+        assert_eq!(field(&fields, JournalKey::Message), Some("a\nb\\x1bc"));
+    }
+
+    /// Hostile values in the optional fields, an empty GLib domain, a
+    /// whitespace-only target, and a message past the byte cap — expected
+    /// strings written out by hand.
+    #[test]
+    fn journal_fields_hostile_examples() {
+        let fields = journal_fields(&JournalRecord {
+            level: Level::Trace,
+            target: " \t",
+            message: "ok",
+            file: Some("src/a\rb\u{202e}.rs"),
+            line: Some(0),
+            func: Some(b"f\x1b[31m\xc3"),
+            glib_domain: Some(b""),
+            module_path: Some("m\u{2028}n"),
+        });
+        assert_eq!(field(&fields, JournalKey::Priority), Some("7"));
+        assert_eq!(field(&fields, JournalKey::Target), Some("__"));
+        assert_eq!(field(&fields, JournalKey::GlibDomain), None);
+        assert_eq!(
+            field(&fields, JournalKey::CodeFile),
+            Some("src/a\\rb\\u{202e}.rs")
+        );
+        assert_eq!(field(&fields, JournalKey::CodeLine), Some("0"));
+        assert_eq!(
+            field(&fields, JournalKey::CodeFunc),
+            Some("f\\x1b[31m\\xc3")
+        );
+        assert_eq!(field(&fields, JournalKey::CodeModule), Some("m\\u{2028}n"));
+
+        let empty_target = journal_fields(&JournalRecord {
+            target: "",
+            ..bare_record("")
+        });
+        assert_eq!(field(&empty_target, JournalKey::Target), Some("-"));
+        assert_eq!(field(&empty_target, JournalKey::Message), Some(""));
+
+        let huge = format!("{}\n\n", "x".repeat(MESSAGE_BYTE_CAP + 6));
+        let fields = journal_fields(&bare_record(&huge));
+        let expected = format!("{} [… truncated 8 bytes]", "x".repeat(MESSAGE_BYTE_CAP));
+        assert_eq!(field(&fields, JournalKey::Message), Some(expected.as_str()));
+    }
+
+    #[test]
+    fn journal_key_names() {
+        let names: Vec<&str> = JournalKey::ALL.iter().map(|k| k.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "MESSAGE",
+                "PRIORITY",
+                "TARGET",
+                "SYSLOG_IDENTIFIER",
+                "GLIB_DOMAIN",
+                "CODE_FILE",
+                "CODE_LINE",
+                "CODE_FUNC",
+                "CODE_MODULE"
+            ]
+        );
+    }
+
+    /// `PRIORITY` digits, restated from the spec table rather than read
+    /// from `journal_priority`.
+    fn priority_oracle(level: Level) -> &'static str {
+        match level {
+            Level::Error => "3",
+            Level::Warn => "4",
+            Level::Info => "6",
+            Level::Debug | Level::Trace => "7",
+        }
+    }
+
+    /// Lossy UTF-8 rendering (`\xNN` per invalid byte), written against
+    /// `std::str::from_utf8` rather than `LossyBytes`.
+    fn lossy_oracle(mut bytes: &[u8]) -> String {
+        let mut out = String::new();
+        loop {
+            match std::str::from_utf8(bytes) {
+                Ok(valid) => {
+                    out.push_str(valid);
+                    return out;
+                }
+                Err(err) => {
+                    let (valid, rest) = bytes.split_at(err.valid_up_to());
+                    out.push_str(std::str::from_utf8(valid).expect("valid prefix"));
+                    let bad = err.error_len().unwrap_or(rest.len());
+                    for byte in &rest[..bad] {
+                        out.push_str(&format!("\\x{byte:02x}"));
+                    }
+                    bytes = &rest[bad..];
+                }
+            }
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    struct OwnedRecord {
+        level: Level,
+        target: String,
+        message: String,
+        file: Option<String>,
+        line: Option<u32>,
+        func: Option<Vec<u8>>,
+        glib_domain: Option<Vec<u8>>,
+        module_path: Option<String>,
+    }
+
+    impl OwnedRecord {
+        fn borrow(&self) -> JournalRecord<'_> {
+            JournalRecord {
+                level: self.level,
+                target: &self.target,
+                message: &self.message,
+                file: self.file.as_deref(),
+                line: self.line,
+                func: self.func.as_deref(),
+                glib_domain: self.glib_domain.as_deref(),
+                module_path: self.module_path.as_deref(),
+            }
+        }
+    }
+
+    /// Raw bytes: pure noise, or tricky text (controls, bidi, CR) as bytes.
+    fn hostile_bytes() -> impl Strategy<Value = Vec<u8>> {
+        prop_oneof![
+            proptest::collection::vec(any::<u8>(), 0..24),
+            tricky_string(24).prop_map(String::into_bytes),
+        ]
+    }
+
+    /// Every field hostile and every optional field independently absent:
+    /// messages short, many-line, near and far past the byte cap; file names
+    /// that were non-UTF-8 upstream (rendered lossy, as the GTK side does).
+    fn any_record() -> impl Strategy<Value = OwnedRecord> {
+        let file = prop_oneof![
+            tricky_string(24),
+            hostile_bytes().prop_map(|b| LossyBytes(&b).to_string()),
+        ];
+        let domain = prop_oneof![any_domain_bytes(), hostile_bytes()];
+        (
+            any_level(),
+            tricky_string(24),
+            prop_oneof![3 => any_message(), 1 => near_cap_string()],
+            proptest::option::of(file),
+            proptest::option::of(any::<u32>()),
+            proptest::option::of(hostile_bytes()),
+            proptest::option::of(domain),
+            proptest::option::of(tricky_string(24)),
+        )
+            .prop_map(
+                |(level, target, message, file, line, func, glib_domain, module_path)| {
+                    OwnedRecord {
+                        level,
+                        target,
+                        message,
+                        file,
+                        line,
+                        func,
+                        glib_domain,
+                        module_path,
+                    }
+                },
+            )
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(cases()))]
+
+        /// Also pins emission order: keys appear in `JournalKey::ALL` order.
+        #[test]
+        fn journal_fields_have_fixed_key_set(record in any_record()) {
+            let fields = journal_fields(&record.borrow());
+            let keys = keys(&fields);
+            for required in [
+                JournalKey::Message,
+                JournalKey::Priority,
+                JournalKey::Target,
+                JournalKey::SyslogIdentifier,
+            ] {
+                prop_assert_eq!(keys.iter().filter(|&&k| k == required).count(), 1, "{:?}", required);
+            }
+            let in_order: Vec<JournalKey> =
+                JournalKey::ALL.iter().copied().filter(|k| keys.contains(k)).collect();
+            prop_assert_eq!(&in_order, &keys);
+        }
+
+        #[test]
+        fn journal_values_are_escaped(record in any_record()) {
+            let fields = journal_fields(&record.borrow());
+            for (key, value) in &fields {
+                let text = std::str::from_utf8(value).expect("journal values are UTF-8");
+                let lf_allowed = *key == JournalKey::Message;
+                prop_assert!(
+                    !text.chars().any(|c| forbidden(c) && !(lf_allowed && c == '\n')),
+                    "{key:?}: {text:?}"
+                );
+            }
+            let (capped, cut) = cap16k(&record.message);
+            let mut expected = String::new();
+            escape_message_journal(trim_trailing_lf(capped), &mut expected);
+            if cut > 0 {
+                expected.push_str(&format!(" [… truncated {cut} bytes]"));
+            }
+            prop_assert_eq!(field(&fields, JournalKey::Message), Some(expected.as_str()));
+        }
+
+        /// Every value against its table formula; lossy decoding and
+        /// priorities come from test-side oracles.
+        #[test]
+        fn journal_values_match_table(record in any_record()) {
+            let fields = journal_fields(&record.borrow());
+            prop_assert_eq!(field(&fields, JournalKey::Priority), Some(priority_oracle(record.level)));
+            let target = field(&fields, JournalKey::Target).expect("TARGET");
+            prop_assert_eq!(target, token_escape(&record.target));
+            prop_assert!(!target.is_empty() && !target.contains(char::is_whitespace));
+            prop_assert_eq!(field(&fields, JournalKey::SyslogIdentifier), Some("tililix"));
+            if let Some(domain) = field(&fields, JournalKey::GlibDomain) {
+                let raw = record.glib_domain.as_deref().expect("domain known");
+                prop_assert_eq!(domain, token_escape(&lossy_oracle(raw)));
+                prop_assert!(!domain.contains(char::is_whitespace));
+            }
+            if let Some(file) = field(&fields, JournalKey::CodeFile) {
+                prop_assert_eq!(file, escaped(record.file.as_deref().expect("file known")));
+            }
+            if let Some(func) = field(&fields, JournalKey::CodeFunc) {
+                let raw = record.func.as_deref().expect("func known");
+                prop_assert_eq!(func, escaped(&lossy_oracle(raw)));
+            }
+            if let Some(module) = field(&fields, JournalKey::CodeModule) {
+                let raw = record.module_path.as_deref().expect("module known");
+                prop_assert_eq!(module, escaped(raw));
+            }
+        }
+
+        #[test]
+        fn journal_optional_fields_present_iff_known(record in any_record()) {
+            let fields = journal_fields(&record.borrow());
+            let known_domain = record.glib_domain.as_ref().is_some_and(|d| !d.is_empty());
+            prop_assert_eq!(field(&fields, JournalKey::GlibDomain).is_some(), known_domain);
+            prop_assert_eq!(field(&fields, JournalKey::CodeFile).is_some(), record.file.is_some());
+            prop_assert_eq!(field(&fields, JournalKey::CodeFunc).is_some(), record.func.is_some());
+            prop_assert_eq!(
+                field(&fields, JournalKey::CodeModule).is_some(),
+                record.module_path.is_some()
+            );
+            let line = record.line.map(|l| l.to_string());
+            prop_assert_eq!(field(&fields, JournalKey::CodeLine), line.as_deref());
         }
     }
 }
