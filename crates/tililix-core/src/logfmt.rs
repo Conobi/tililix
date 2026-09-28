@@ -5,12 +5,15 @@
 //! line or a journal entry contains lives here so it can be property-tested.
 
 use std::borrow::Cow;
+use std::ffi::OsStr;
 use std::fmt::{self, Write as _};
 
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
 use log::{Level, LevelFilter};
 use tililix_vt::log_bridge::{sanitize_target_segment, LossyBytes};
+
+pub use env_filter::Filter;
 
 // ---------------------------------------------------------------------------
 // Escaping
@@ -505,11 +508,76 @@ pub fn journal_fields(record: &JournalRecord<'_>) -> Vec<(JournalKey, Cow<'stati
     fields
 }
 
+// ---------------------------------------------------------------------------
+// Filter and output selection
+// ---------------------------------------------------------------------------
+
+/// Filter used when `RUST_LOG` is unset or unusable.
+///
+/// The `ghostty::*=error` directives quiet the libghostty-vt scopes whose
+/// messages are driven by bytes a program writes to the terminal. They are
+/// prefixes: `ghostty::osc` also covers `ghostty::osc_color`. `tililix`
+/// covers every `tililix_*` crate the same way.
+pub const DEFAULT_FILTER: &str = "warn,tililix=info,ghostty::parser=error,ghostty::stream=error,ghostty::osc=error,ghostty::kitty=error,ghostty::terminal_apc=error,ghostty::terminal_dcs=error,ghostty::terminal_tmux=error,ghostty::simd_base64=error";
+
+const NON_UTF8_WARNING: &str = "RUST_LOG is not valid UTF-8; using default filter";
+const NO_DIRECTIVES_WARNING: &str =
+    "RUST_LOG has no level directives; using default filter (regex part ignored)";
+
+/// Builds through `try_parse`; `Builder::parse` would `eprintln!` errors.
+fn build_filter(spec: &str) -> Result<Filter, env_filter::ParseError> {
+    Ok(env_filter::Builder::new().try_parse(spec)?.build())
+}
+
+fn default_filter() -> Filter {
+    build_filter(DEFAULT_FILTER).expect("DEFAULT_FILTER is a valid filter spec")
+}
+
+/// True when every comma-separated piece before the first `/` is blank.
+fn has_no_directives(spec: &str) -> bool {
+    let directives = spec.split_once('/').map_or(spec, |(before, _)| before);
+    directives.split(',').all(|piece| piece.trim().is_empty())
+}
+
+/// The filter for a raw `RUST_LOG`, the spec it came from, and at most one
+/// warning to log once the logger is up.
+///
+/// Pure: the caller reads the environment. A usable spec replaces
+/// [`DEFAULT_FILTER`] outright. Unusable input falls back to the default,
+/// checked in this order: blank (silent), not UTF-8, no level directive
+/// (any `/regex` is dropped), `try_parse` error. A spec without directives
+/// never reaches `env_filter`, whose fallback for that case is a silent
+/// global `error`.
+pub fn effective_filter(raw: Option<&OsStr>) -> (Filter, Cow<'static, str>, Option<String>) {
+    let fallback =
+        |warning: Option<String>| (default_filter(), Cow::Borrowed(DEFAULT_FILTER), warning);
+    let Some(raw) = raw else {
+        return fallback(None);
+    };
+    let Some(spec) = raw.to_str() else {
+        return fallback(Some(NON_UTF8_WARNING.to_owned()));
+    };
+    if spec.trim().is_empty() {
+        return fallback(None);
+    }
+    if has_no_directives(spec) {
+        return fallback(Some(NO_DIRECTIVES_WARNING.to_owned()));
+    }
+    match build_filter(spec) {
+        Ok(filter) => (filter, Cow::Owned(spec.to_owned()), None),
+        Err(err) => fallback(Some(format!(
+            "ignoring invalid RUST_LOG ({err}); using default filter"
+        ))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use log::{Metadata, Record};
     use proptest::prelude::*;
     use regex::Regex;
+    use std::os::unix::ffi::OsStrExt;
     use std::sync::LazyLock;
 
     /// 10 000 cases by default; `PROPTEST_CASES` overrides it (the mutation
@@ -1435,6 +1503,148 @@ mod tests {
                 "CODE_MODULE"
             ]
         );
+    }
+
+    const NO_DIRECTIVES: &str =
+        "RUST_LOG has no level directives; using default filter (regex part ignored)";
+
+    fn enabled(filter: &Filter, level: Level, target: &str) -> bool {
+        filter.enabled(&Metadata::builder().level(level).target(target).build())
+    }
+
+    fn default_debug() -> String {
+        format!("{:?}", effective_filter(None).0)
+    }
+
+    #[test]
+    fn effective_filter_default() {
+        for raw in [None, Some(""), Some("   \t")] {
+            let (filter, spec, warning) = effective_filter(raw.map(OsStr::new));
+            assert_eq!(spec, DEFAULT_FILTER, "{raw:?}");
+            assert_eq!(warning, None, "{raw:?}");
+            assert_eq!(format!("{filter:?}"), default_debug());
+        }
+    }
+
+    #[test]
+    fn effective_filter_non_utf8_warns() {
+        let (filter, spec, warning) = effective_filter(Some(OsStr::from_bytes(b"warn,\xff")));
+        assert_eq!(spec, DEFAULT_FILTER);
+        assert_eq!(
+            warning.as_deref(),
+            Some("RUST_LOG is not valid UTF-8; using default filter")
+        );
+        assert_eq!(format!("{filter:?}"), default_debug());
+    }
+
+    #[test]
+    fn effective_filter_invalid_warns() {
+        for raw in ["warn,foo=loud", "info/a/b", "a=b=c", "info/("] {
+            let (filter, spec, warning) = effective_filter(Some(OsStr::new(raw)));
+            assert_eq!(spec, DEFAULT_FILTER, "{raw}");
+            let warning = warning.expect("an invalid spec warns");
+            assert!(
+                warning.starts_with("ignoring invalid RUST_LOG ("),
+                "{warning}"
+            );
+            assert!(warning.ends_with("); using default filter"), "{warning}");
+            assert_eq!(format!("{filter:?}"), default_debug(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn effective_filter_no_directives_warns() {
+        for raw in ["/foo", "/(", ",", " , ", " , /x", ",/a/b"] {
+            let (filter, spec, warning) = effective_filter(Some(OsStr::new(raw)));
+            assert_eq!(spec, DEFAULT_FILTER, "{raw}");
+            assert_eq!(warning.as_deref(), Some(NO_DIRECTIVES), "{raw}");
+            assert_eq!(
+                format!("{filter:?}"),
+                default_debug(),
+                "{raw}: the regex must be dropped"
+            );
+        }
+    }
+
+    #[test]
+    fn effective_filter_regex_applies() {
+        let (filter, spec, warning) = effective_filter(Some(OsStr::new("info/keep")));
+        assert_eq!(spec, "info/keep");
+        assert_eq!(warning, None);
+        let matches = |msg: &str| {
+            filter.matches(
+                &Record::builder()
+                    .level(Level::Info)
+                    .target("t")
+                    .args(format_args!("{msg}"))
+                    .build(),
+            )
+        };
+        assert!(matches("keep me"));
+        assert!(!matches("drop me"));
+    }
+
+    /// A user spec replaces the default rather than merging into it.
+    #[test]
+    fn effective_filter_user_spec_replaces_default() {
+        let (filter, spec, warning) = effective_filter(Some(OsStr::new("gtk=debug")));
+        assert_eq!(spec, "gtk=debug");
+        assert_eq!(warning, None);
+        assert!(enabled(&filter, Level::Debug, "gtk"));
+        assert!(!enabled(&filter, Level::Error, "tililix_gtk"));
+        assert!(!enabled(&filter, Level::Error, "ghostty::terminal"));
+    }
+
+    #[test]
+    fn default_filter_quiets_program_scopes() {
+        let (filter, _, _) = effective_filter(None);
+        for quiet in [
+            "ghostty::stream_terminal",
+            "ghostty::osc",
+            "ghostty::osc_color",
+            "ghostty::simd_base64",
+            "ghostty::parser",
+            "ghostty::kitty",
+            "ghostty::terminal_apc",
+            "ghostty::terminal_dcs",
+            "ghostty::terminal_tmux",
+        ] {
+            assert!(
+                !enabled(&filter, Level::Warn, quiet),
+                "{quiet} must be quiet at warn"
+            );
+            assert!(
+                enabled(&filter, Level::Error, quiet),
+                "{quiet} still shows errors"
+            );
+        }
+        for loud in ["ghostty::terminal", "ghostty::terminal_c", "ghostty::os"] {
+            assert!(
+                enabled(&filter, Level::Warn, loud),
+                "{loud} must show warnings"
+            );
+            assert!(!enabled(&filter, Level::Info, loud), "{loud} info is off");
+        }
+        for ours in ["tililix", "tililix_gtk", "tililix_vt::paste"] {
+            assert!(enabled(&filter, Level::Info, ours), "{ours} info is on");
+            assert!(!enabled(&filter, Level::Debug, ours), "{ours} debug is off");
+        }
+        assert!(enabled(&filter, Level::Warn, "gtk"));
+        assert!(!enabled(&filter, Level::Info, "gtk"));
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(cases()))]
+
+        #[test]
+        fn zero_directive_specs_detected(
+            spec in prop_oneof!["[ ,\t]{0,6},[ ,\t]{0,6}(/.{0,8})?", "[ \t]{0,6}/.{0,8}"]
+        ) {
+            let (filter, used, warning) = effective_filter(Some(OsStr::new(&spec)));
+            prop_assert_eq!(used.as_ref(), DEFAULT_FILTER);
+            prop_assert_eq!(warning.as_deref(), Some(NO_DIRECTIVES));
+            prop_assert_eq!(format!("{filter:?}"), default_debug());
+        }
     }
 
     /// `PRIORITY` digits, restated from the spec table rather than read
