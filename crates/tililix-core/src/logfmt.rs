@@ -6,7 +6,7 @@
 
 use std::fmt::Write as _;
 
-use log::Level;
+use log::{Level, LevelFilter};
 
 // ---------------------------------------------------------------------------
 // Escaping
@@ -205,6 +205,25 @@ pub fn level_label(level: Level) -> &'static str {
     }
 }
 
+/// `(print_anyway, self_abort)` for a GLib message.
+///
+/// A fatal message is printed whatever `RUST_LOG` says. We abort ourselves
+/// only for structured messages: for old-API ones `g_logv` already aborts
+/// after the writer returns.
+pub fn fatal_decision(sev: GlibSeverity, old_api: bool, mask: FatalMask) -> (bool, bool) {
+    let print_anyway = mask.contains(sev) || sev == GlibSeverity::Error;
+    (print_anyway, print_anyway && !old_api)
+}
+
+/// Whether the GLib writer can return before reading any field.
+///
+/// Invariant: never `true` for a message that must be printed regardless of
+/// the level filter — `sev` in `mask`, or `sev == GlibSeverity::Error`.
+pub fn writer_fast_path_drops(sev: GlibSeverity, max_level: LevelFilter, mask: FatalMask) -> bool {
+    let (print_anyway, _) = fatal_decision(sev, false, mask);
+    glib_to_log_level(sev) > max_level && !print_anyway
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -372,6 +391,77 @@ mod tests {
         }
         let bits: Vec<u32> = GlibSeverity::ALL.iter().map(|s| s.bit()).collect();
         assert_eq!(bits, [1 << 2, 1 << 3, 1 << 4, 1 << 5, 1 << 6, 1 << 7]);
+    }
+
+    #[test]
+    fn fatal_decision_truth_table() {
+        for sev in GlibSeverity::ALL {
+            for old_api in [false, true] {
+                for subset in 0u32..64 {
+                    let mask = FatalMask(subset << 2);
+                    let print_anyway = mask.0 & sev.bit() != 0 || sev == GlibSeverity::Error;
+                    assert_eq!(
+                        fatal_decision(sev, old_api, mask),
+                        (print_anyway, print_anyway && !old_api),
+                        "{sev:?} old_api={old_api} mask={:#x}",
+                        mask.0
+                    );
+                }
+            }
+        }
+    }
+
+    fn any_level_filter() -> impl Strategy<Value = LevelFilter> {
+        proptest::sample::select(vec![
+            LevelFilter::Off,
+            LevelFilter::Error,
+            LevelFilter::Warn,
+            LevelFilter::Info,
+            LevelFilter::Debug,
+            LevelFilter::Trace,
+        ])
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(cases()))]
+
+        #[test]
+        fn fast_path_never_drops_print_anyway(
+            sev in proptest::sample::select(GlibSeverity::ALL.to_vec()),
+            max in any_level_filter(),
+            mask in any::<u32>(),
+        ) {
+            let mask = FatalMask(mask);
+            if writer_fast_path_drops(sev, max, mask) {
+                prop_assert!(!fatal_decision(sev, false, mask).0);
+                prop_assert!(!fatal_decision(sev, true, mask).0);
+            }
+        }
+    }
+
+    #[test]
+    fn fast_path_examples() {
+        let warn = LevelFilter::Warn;
+        assert!(writer_fast_path_drops(
+            GlibSeverity::Debug,
+            warn,
+            FatalMask(0)
+        ));
+        assert!(!writer_fast_path_drops(
+            GlibSeverity::Warning,
+            warn,
+            FatalMask(0)
+        ));
+        assert!(!writer_fast_path_drops(
+            GlibSeverity::Warning,
+            LevelFilter::Off,
+            FatalMask(glib_level_bits::WARNING)
+        ));
+        assert!(!writer_fast_path_drops(
+            GlibSeverity::Error,
+            LevelFilter::Off,
+            FatalMask(0)
+        ));
     }
 
     /// Exhaustively checks every Unicode scalar against `forbidden`, which is
