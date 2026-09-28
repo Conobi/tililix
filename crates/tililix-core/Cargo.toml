@@ -17,6 +17,9 @@ thiserror = { workspace = true }
 bitflags = { workspace = true }
 hct-cam16 = { workspace = true }
 regex = { workspace = true }
+log = { workspace = true }
+env_filter = { workspace = true }
+jiff = { workspace = true }
 
 [dev-dependencies]
 proptest = "1"

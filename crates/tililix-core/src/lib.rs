@@ -10,6 +10,7 @@ pub mod context;
 pub mod ids;
 pub mod key_repeat;
 pub mod keybinds;
+pub mod logfmt;
 #[allow(dead_code)]
 pub mod palette;
 pub mod profile;
