@@ -571,6 +571,14 @@ pub fn effective_filter(raw: Option<&OsStr>) -> (Filter, Cow<'static, str>, Opti
     }
 }
 
+/// Whether `JOURNAL_STREAM` names exactly the `(dev, ino)` of our stderr.
+///
+/// An inherited `JOURNAL_STREAM` whose stderr was redirected elsewhere does
+/// not match, so text output is chosen.
+pub fn journal_stream_matches(journal_stream: Option<&str>, dev: u64, ino: u64) -> bool {
+    journal_stream.is_some_and(|value| value == format!("{dev}:{ino}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1631,6 +1639,74 @@ mod tests {
         }
         assert!(enabled(&filter, Level::Warn, "gtk"));
         assert!(!enabled(&filter, Level::Info, "gtk"));
+    }
+
+    #[test]
+    fn journal_stream_parse_examples() {
+        assert!(journal_stream_matches(Some("8:12345"), 8, 12345));
+        for other in [
+            None,
+            Some(""),
+            Some("8:12346"),
+            Some(" 8:12345"),
+            Some("8:12345\n"),
+            Some("08:12345"),
+            Some("8:12345:1"),
+            Some("0x8:12345"),
+            Some("812345"),
+            Some(":12345"),
+            Some("8:"),
+            Some("a:12345"),
+            Some("8:b"),
+            Some("+8:12345"),
+            Some("8:+12345"),
+            Some("-8:12345"),
+            Some("8:-12345"),
+            Some("18446744073709551616:12345"),
+            Some("8:18446744073709551616"),
+        ] {
+            assert!(!journal_stream_matches(other, 8, 12345), "{other:?}");
+        }
+    }
+
+    /// Malformed `JOURNAL_STREAM` shapes — no separator, non-digit halves, a
+    /// signed prefix, an overflowing decimal run, an extra colon, or stray
+    /// whitespace — mixed with well-formed `"dev:ino"` pairs so the
+    /// generator also produces occasional matches.
+    fn journal_stream_strategy() -> impl Strategy<Value = Option<String>> {
+        let dev_ino = || (any::<u64>(), any::<u64>());
+        let malformed = prop_oneof![
+            Just(String::new()),
+            "[0-9]{1,25}",
+            "[a-zA-Z]{1,6}:[a-zA-Z]{1,6}",
+            "[+-][0-9]{1,5}:[0-9]{1,5}",
+            "[0-9]{1,5}:[+-][0-9]{1,5}",
+            "[0-9]{20,25}:[0-9]{1,5}",
+            "[0-9]{1,5}:[0-9]{20,25}",
+            dev_ino().prop_map(|(d, i)| format!("{d}:{i}:{d}")),
+            dev_ino().prop_map(|(d, i)| format!(" {d}:{i}")),
+            dev_ino().prop_map(|(d, i)| format!("{d}:{i}\n")),
+        ];
+        let well_formed = dev_ino().prop_map(|(d, i)| format!("{d}:{i}"));
+        proptest::option::of(prop_oneof![3 => malformed, 1 => well_formed])
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(cases()))]
+
+        /// The predicate is exact-string equality against `"dev:ino"`, for
+        /// any input, including malformed shapes that resemble but do not
+        /// parse as a `(dev, ino)` pair — the implementation never parses
+        /// `journal_stream` at all, so it cannot panic on it.
+        #[test]
+        fn journal_stream_matches_agrees_with_oracle(
+            journal_stream in journal_stream_strategy(),
+            dev in any::<u64>(),
+            ino in any::<u64>(),
+        ) {
+            let expected = journal_stream.as_deref() == Some(format!("{dev}:{ino}").as_str());
+            prop_assert_eq!(journal_stream_matches(journal_stream.as_deref(), dev, ino), expected);
+        }
     }
 
     proptest! {
