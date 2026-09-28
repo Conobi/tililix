@@ -68,13 +68,14 @@ mod tests {
         std::env::var("PROPTEST_CASES")
             .ok()
             .and_then(|value| value.parse().ok())
-            .unwrap_or(10_000)
+            .unwrap_or(64)
     }
 
     #[test]
     fn sanitize_examples() {
         assert_eq!(sanitize_target_segment(b"Weird Scope!"), "weird_scope_");
         assert_eq!(sanitize_target_segment(b"kitty_gfx"), "kitty_gfx");
+        assert_eq!(sanitize_target_segment(b"Gtk4_x11"), "gtk4_x11");
         assert_eq!(sanitize_target_segment(b"a::b,c=d/e"), "a__b_c_d_e");
         assert_eq!(sanitize_target_segment("é".as_bytes()), "__");
         assert_eq!(

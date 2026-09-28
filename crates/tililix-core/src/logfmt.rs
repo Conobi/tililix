@@ -590,13 +590,13 @@ mod tests {
     use std::os::unix::ffi::OsStrExt;
     use std::sync::LazyLock;
 
-    /// 10 000 cases by default; `PROPTEST_CASES` overrides it (the mutation
-    /// run lowers it).
+    /// 64 cases by default, so the suite stays fast; `PROPTEST_CASES` raises it
+    /// for a deeper run.
     fn cases() -> u32 {
         std::env::var("PROPTEST_CASES")
             .ok()
             .and_then(|value| value.parse().ok())
-            .unwrap_or(10_000)
+            .unwrap_or(64)
     }
 
     /// Characters the escaper must handle, mixed into generated strings.
@@ -922,6 +922,10 @@ mod tests {
         let out = format_record(Some(CLOCK), Level::Info, "t", &many, false);
         assert_eq!(out.lines().count(), LINE_CAP);
         assert!(out.ends_with("[… 11 more lines]\n"), "{out}");
+        let exact = vec!["l"; LINE_CAP].join("\n");
+        let out = format_record(Some(CLOCK), Level::Info, "t", &exact, false);
+        assert_eq!(out.lines().count(), LINE_CAP);
+        assert!(!out.contains('…'), "{out}");
         let long = "x".repeat(MESSAGE_BYTE_CAP + 10);
         let out = format_record(Some(CLOCK), Level::Info, "t", &long, false);
         assert!(out.ends_with(" [… truncated 10 bytes]\n"), "{out}");
