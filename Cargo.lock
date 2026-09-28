@@ -1764,6 +1764,7 @@ name = "tililix-core"
 version = "0.1.0-dev"
 dependencies = [
  "bitflags 2.13.1",
+ "criterion",
  "env_filter",
  "hct-cam16",
  "jiff",
