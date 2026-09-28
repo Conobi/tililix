@@ -28,6 +28,7 @@ pub mod ffi;
 pub mod cell;
 pub mod input;
 pub mod kitty_graphics;
+pub mod log_bridge;
 pub mod paste;
 pub mod screen;
 pub mod terminal;

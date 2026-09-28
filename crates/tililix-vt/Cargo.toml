@@ -17,6 +17,7 @@ unicode-width = "0.2"
 [dev-dependencies]
 criterion = { workspace = true }
 libc = "0.2"
+proptest = "1"
 
 [[bench]]
 name = "vt_parse"
