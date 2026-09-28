@@ -6,6 +6,8 @@
 
 use std::fmt::Write as _;
 
+use log::Level;
+
 // ---------------------------------------------------------------------------
 // Escaping
 // ---------------------------------------------------------------------------
@@ -103,6 +105,104 @@ pub fn cap16k(msg: &str) -> (&str, usize) {
 /// `msg` without its trailing `\n`s; a trailing `\r` is kept (and escaped later).
 pub fn trim_trailing_lf(msg: &str) -> &str {
     msg.trim_end_matches('\n')
+}
+
+// ---------------------------------------------------------------------------
+// Levels
+// ---------------------------------------------------------------------------
+
+/// Mirrors of GLib's `G_LOG_LEVEL_*` bits, so this crate stays GLib-free.
+pub mod glib_level_bits {
+    /// `G_LOG_LEVEL_ERROR`.
+    pub const ERROR: u32 = 1 << 2;
+    /// `G_LOG_LEVEL_CRITICAL`.
+    pub const CRITICAL: u32 = 1 << 3;
+    /// `G_LOG_LEVEL_WARNING`.
+    pub const WARNING: u32 = 1 << 4;
+    /// `G_LOG_LEVEL_MESSAGE`.
+    pub const MESSAGE: u32 = 1 << 5;
+    /// `G_LOG_LEVEL_INFO`.
+    pub const INFO: u32 = 1 << 6;
+    /// `G_LOG_LEVEL_DEBUG`.
+    pub const DEBUG: u32 = 1 << 7;
+}
+
+/// GLib's six log levels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GlibSeverity {
+    Error,
+    Critical,
+    Warning,
+    Message,
+    Info,
+    Debug,
+}
+
+impl GlibSeverity {
+    /// Every severity, most severe first.
+    pub const ALL: [GlibSeverity; 6] = [
+        GlibSeverity::Error,
+        GlibSeverity::Critical,
+        GlibSeverity::Warning,
+        GlibSeverity::Message,
+        GlibSeverity::Info,
+        GlibSeverity::Debug,
+    ];
+
+    /// This severity's `G_LOG_LEVEL_*` bit.
+    pub fn bit(self) -> u32 {
+        match self {
+            GlibSeverity::Error => glib_level_bits::ERROR,
+            GlibSeverity::Critical => glib_level_bits::CRITICAL,
+            GlibSeverity::Warning => glib_level_bits::WARNING,
+            GlibSeverity::Message => glib_level_bits::MESSAGE,
+            GlibSeverity::Info => glib_level_bits::INFO,
+            GlibSeverity::Debug => glib_level_bits::DEBUG,
+        }
+    }
+}
+
+/// GLib's always-fatal mask, as read once at startup.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FatalMask(pub u32);
+
+impl FatalMask {
+    /// Whether `sev`'s bit is set.
+    pub fn contains(self, sev: GlibSeverity) -> bool {
+        self.0 & sev.bit() != 0
+    }
+}
+
+/// `MESSAGE` maps to `Warn`: GLib always shows it, and GTK uses it for its
+/// last words before `_exit(1)`.
+pub fn glib_to_log_level(sev: GlibSeverity) -> Level {
+    match sev {
+        GlibSeverity::Error | GlibSeverity::Critical => Level::Error,
+        GlibSeverity::Warning | GlibSeverity::Message => Level::Warn,
+        GlibSeverity::Info => Level::Info,
+        GlibSeverity::Debug => Level::Debug,
+    }
+}
+
+/// The syslog `PRIORITY` digit for `level`.
+pub fn journal_priority(level: Level) -> u8 {
+    match level {
+        Level::Error => 3,
+        Level::Warn => 4,
+        Level::Info => 6,
+        Level::Debug | Level::Trace => 7,
+    }
+}
+
+/// The five-column level label of a text record.
+pub fn level_label(level: Level) -> &'static str {
+    match level {
+        Level::Error => "ERROR",
+        Level::Warn => "WARN ",
+        Level::Info => "INFO ",
+        Level::Debug => "DEBUG",
+        Level::Trace => "TRACE",
+    }
 }
 
 #[cfg(test)]
@@ -238,6 +338,40 @@ mod tests {
         assert_eq!((kept.len(), cut), (MESSAGE_BYTE_CAP - 1, 2));
         assert_eq!(trim_trailing_lf("a\r\n\n"), "a\r");
         assert_eq!(trim_trailing_lf("\n"), "");
+    }
+
+    #[test]
+    fn label_and_priority_agree() {
+        let glib = [
+            (GlibSeverity::Error, Level::Error, "ERROR", 3),
+            (GlibSeverity::Critical, Level::Error, "ERROR", 3),
+            (GlibSeverity::Warning, Level::Warn, "WARN ", 4),
+            (GlibSeverity::Message, Level::Warn, "WARN ", 4),
+            (GlibSeverity::Info, Level::Info, "INFO ", 6),
+            (GlibSeverity::Debug, Level::Debug, "DEBUG", 7),
+        ];
+        for (sev, level, label, priority) in glib {
+            assert_eq!(glib_to_log_level(sev), level, "{sev:?}");
+            assert_eq!(level_label(glib_to_log_level(sev)), label, "{sev:?}");
+            assert_eq!(
+                journal_priority(glib_to_log_level(sev)),
+                priority,
+                "{sev:?}"
+            );
+        }
+        let rust = [
+            (Level::Error, "ERROR", 3),
+            (Level::Warn, "WARN ", 4),
+            (Level::Info, "INFO ", 6),
+            (Level::Debug, "DEBUG", 7),
+            (Level::Trace, "TRACE", 7),
+        ];
+        for (level, label, priority) in rust {
+            assert_eq!(level_label(level), label);
+            assert_eq!(journal_priority(level), priority);
+        }
+        let bits: Vec<u32> = GlibSeverity::ALL.iter().map(|s| s.bit()).collect();
+        assert_eq!(bits, [1 << 2, 1 << 3, 1 << 4, 1 << 5, 1 << 6, 1 << 7]);
     }
 
     /// Exhaustively checks every Unicode scalar against `forbidden`, which is
