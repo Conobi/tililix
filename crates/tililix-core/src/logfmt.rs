@@ -517,8 +517,10 @@ pub fn journal_fields(record: &JournalRecord<'_>) -> Vec<(JournalKey, Cow<'stati
 /// The `ghostty::*=error` directives quiet the libghostty-vt scopes whose
 /// messages are driven by bytes a program writes to the terminal. They are
 /// prefixes: `ghostty::osc` also covers `ghostty::osc_color`. `tililix`
-/// covers every `tililix_*` crate the same way.
-pub const DEFAULT_FILTER: &str = "warn,tililix=info,ghostty::parser=error,ghostty::stream=error,ghostty::osc=error,ghostty::kitty=error,ghostty::terminal_apc=error,ghostty::terminal_dcs=error,ghostty::terminal_tmux=error,ghostty::simd_base64=error";
+/// covers every `tililix_*` crate the same way. The unscoped `ghostty`
+/// target also logs program-triggerable warnings, so it is held at error
+/// while `ghostty::` (longest match wins) keeps the scoped targets at warn.
+pub const DEFAULT_FILTER: &str = "warn,tililix=info,ghostty=error,ghostty::=warn,ghostty::parser=error,ghostty::stream=error,ghostty::osc=error,ghostty::kitty=error,ghostty::terminal_apc=error,ghostty::terminal_dcs=error,ghostty::terminal_tmux=error,ghostty::simd_base64=error";
 
 const NON_UTF8_WARNING: &str = "RUST_LOG is not valid UTF-8; using default filter";
 const NO_DIRECTIVES_WARNING: &str =
@@ -1639,6 +1641,18 @@ mod tests {
         }
         assert!(enabled(&filter, Level::Warn, "gtk"));
         assert!(!enabled(&filter, Level::Info, "gtk"));
+
+        // The unscoped `ghostty` target carries program-triggerable
+        // warnings; quieting it must not leak into the scoped targets.
+        assert!(!enabled(&filter, Level::Warn, "ghostty"));
+        assert!(enabled(&filter, Level::Error, "ghostty"));
+        assert!(enabled(&filter, Level::Warn, "ghostty::terminal"));
+        assert!(enabled(&filter, Level::Warn, "ghostty::terminal_c"));
+        assert!(!enabled(&filter, Level::Warn, "ghostty::osc"));
+
+        // The ghostty rate-limit summary is Tililix's own diagnostic; it
+        // must survive the ghostty quieting or rate limiting goes silent.
+        assert!(enabled(&filter, Level::Warn, "tililix_vt::log_bridge"));
     }
 
     #[test]
