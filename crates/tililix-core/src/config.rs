@@ -2156,8 +2156,10 @@ bright_white = "#eff1f5"
     #[test]
     fn clone_profile_creates_copy() {
         let mut cfg = Config::default();
-        let mut p = crate::profile::Profile::default();
-        p.font_size = 20.0;
+        let p = crate::profile::Profile {
+            font_size: 20.0,
+            ..Default::default()
+        };
         cfg.add_profile("source".to_string(), p).unwrap();
         let new_name = cfg.clone_profile("source").unwrap();
         assert!(cfg.profiles.contains_key(&new_name));
@@ -2353,8 +2355,10 @@ unfocused_text_desaturation = -0.3
 
     #[test]
     fn profile_order_roundtrip_toml() {
-        let mut cfg = Config::default();
-        cfg.default_profile = "alpha".to_string();
+        let mut cfg = Config {
+            default_profile: "alpha".to_string(),
+            ..Default::default()
+        };
         cfg.add_profile(
             "bravo".to_string(),
             crate::profile::Profile {

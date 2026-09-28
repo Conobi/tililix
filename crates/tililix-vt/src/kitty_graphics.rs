@@ -324,7 +324,7 @@ impl KittyGraphics {
 fn rgb_to_rgba(rgb: &[u8]) -> Vec<u8> {
     let pixel_count = rgb.len() / 3;
     let mut rgba = Vec::with_capacity(pixel_count * 4);
-    for chunk in rgb.chunks_exact(3) {
+    for chunk in rgb.as_chunks::<3>().0 {
         rgba.push(chunk[0]);
         rgba.push(chunk[1]);
         rgba.push(chunk[2]);

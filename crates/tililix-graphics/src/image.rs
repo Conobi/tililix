@@ -119,7 +119,12 @@ pub fn rgba_to_cairo_argb32(data: &[u8], width: u32, height: u32) -> Result<Vec<
 
     let mut output = vec![0u8; expected];
 
-    for (src_pixel, dst_pixel) in data.chunks_exact(4).zip(output.chunks_exact_mut(4)) {
+    for (src_pixel, dst_pixel) in data
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(output.as_chunks_mut::<4>().0)
+    {
         let r = src_pixel[0] as u16;
         let g = src_pixel[1] as u16;
         let b = src_pixel[2] as u16;
@@ -165,7 +170,12 @@ pub fn rgb24_to_cairo_argb32(data: &[u8], width: u32, height: u32) -> Result<Vec
     let pixel_count = (width as usize) * (height as usize);
     let mut output = vec![0u8; pixel_count * 4];
 
-    for (src_pixel, dst_pixel) in data.chunks_exact(3).zip(output.chunks_exact_mut(4)) {
+    for (src_pixel, dst_pixel) in data
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(output.as_chunks_mut::<4>().0)
+    {
         let r = src_pixel[0];
         let g = src_pixel[1];
         let b = src_pixel[2];
