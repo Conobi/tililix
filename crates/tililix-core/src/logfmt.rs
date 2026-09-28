@@ -78,6 +78,33 @@ pub fn display_target(target: &str) -> String {
     token_escape(target.strip_suffix("::imp").unwrap_or(target))
 }
 
+// ---------------------------------------------------------------------------
+// Caps
+// ---------------------------------------------------------------------------
+
+/// Largest number of message bytes formatted per record.
+pub const MESSAGE_BYTE_CAP: usize = 16_384;
+/// Largest number of lines one text record occupies.
+pub const LINE_CAP: usize = 50;
+
+/// The longest prefix of at most [`MESSAGE_BYTE_CAP`] bytes ending on a char
+/// boundary, and how many bytes were cut.
+pub fn cap16k(msg: &str) -> (&str, usize) {
+    if msg.len() <= MESSAGE_BYTE_CAP {
+        return (msg, 0);
+    }
+    let mut end = MESSAGE_BYTE_CAP;
+    while !msg.is_char_boundary(end) {
+        end -= 1;
+    }
+    (&msg[..end], msg.len() - end)
+}
+
+/// `msg` without its trailing `\n`s; a trailing `\r` is kept (and escaped later).
+pub fn trim_trailing_lf(msg: &str) -> &str {
+    msg.trim_end_matches('\n')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,6 +157,29 @@ mod tests {
         .prop_map(String::from_iter)
     }
 
+    /// Strings whose byte length straddles [`MESSAGE_BYTE_CAP`], built from
+    /// an ASCII filler plus a tail mixing 1–4 byte chars, so the cut point
+    /// often lands mid-character rather than neatly between chars.
+    fn near_cap_string() -> impl Strategy<Value = String> {
+        let tail_char = prop_oneof![
+            4 => Just('a'),
+            2 => Just('é'),
+            2 => Just('€'),
+            1 => Just('😀'),
+        ];
+        proptest::collection::vec(tail_char, 0..48).prop_map(|tail| {
+            let mut s = "a".repeat(MESSAGE_BYTE_CAP - 24);
+            s.extend(tail);
+            s
+        })
+    }
+
+    /// A tricky-but-`\n`-free body, for building inputs with a controlled
+    /// run of trailing newlines on top.
+    fn body_no_trailing_lf() -> impl Strategy<Value = String> {
+        tricky_string(32).prop_map(|s| s.trim_end_matches('\n').to_owned())
+    }
+
     /// C0, DEL, C1 (all `char::is_control`) plus the escaped bidi set.
     fn forbidden(c: char) -> bool {
         c.is_control()
@@ -176,6 +226,18 @@ mod tests {
         );
         assert_eq!(display_target("::imp"), "-");
         assert_eq!(display_target("gtk"), "gtk");
+    }
+
+    #[test]
+    fn cap_examples() {
+        assert_eq!(cap16k("short"), ("short", 0));
+        let exact = "a".repeat(MESSAGE_BYTE_CAP);
+        assert_eq!(cap16k(&exact), (exact.as_str(), 0));
+        let over = format!("{}é", "a".repeat(MESSAGE_BYTE_CAP - 1));
+        let (kept, cut) = cap16k(&over);
+        assert_eq!((kept.len(), cut), (MESSAGE_BYTE_CAP - 1, 2));
+        assert_eq!(trim_trailing_lf("a\r\n\n"), "a\r");
+        assert_eq!(trim_trailing_lf("\n"), "");
     }
 
     /// Exhaustively checks every Unicode scalar against `forbidden`, which is
@@ -243,6 +305,37 @@ mod tests {
                     "{token:?}"
                 );
             }
+        }
+
+        #[test]
+        fn cap16k_respects_byte_boundary(msg in near_cap_string()) {
+            let (kept, cut) = cap16k(&msg);
+            prop_assert!(kept.len() <= MESSAGE_BYTE_CAP);
+            prop_assert_eq!(kept.len() + cut, msg.len());
+            prop_assert!(msg.starts_with(kept));
+            if msg.len() <= MESSAGE_BYTE_CAP {
+                prop_assert_eq!(cut, 0);
+                prop_assert_eq!(kept, msg.as_str());
+            } else {
+                // `kept` is maximal: the next char (if any) would not fit.
+                if let Some(next) = msg[kept.len()..].chars().next() {
+                    prop_assert!(kept.len() + next.len_utf8() > MESSAGE_BYTE_CAP);
+                }
+            }
+        }
+
+        #[test]
+        fn trim_trailing_lf_strips_exactly_the_trailing_run(
+            body in body_no_trailing_lf(),
+            lf_count in 0usize..20,
+        ) {
+            let input = format!("{body}{}", "\n".repeat(lf_count));
+            prop_assert_eq!(trim_trailing_lf(&input), body.as_str());
+        }
+
+        #[test]
+        fn trim_trailing_lf_never_ends_with_lf(input in tricky_string(64)) {
+            prop_assert!(!trim_trailing_lf(&input).ends_with('\n'));
         }
     }
 }
