@@ -1,6 +1,7 @@
 //! Bridge from libghostty-vt's log callback to the Rust `log` facade.
 
 use std::borrow::Cow;
+use std::fmt;
 
 /// Longest target segment kept, in bytes.
 pub const TARGET_SEGMENT_CAP: usize = 64;
@@ -37,6 +38,25 @@ pub fn ghostty_target(scope: &[u8]) -> Cow<'static, str> {
     }
 }
 
+/// Displays bytes as UTF-8, rendering each invalid byte as the text `\xNN`.
+///
+/// Valid UTF-8 passes through unchanged. The `\xNN` text is ordinary
+/// printable output, so the logger's escaping leaves it as is.
+#[derive(Debug, Clone, Copy)]
+pub struct LossyBytes<'a>(pub &'a [u8]);
+
+impl fmt::Display for LossyBytes<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for chunk in self.0.utf8_chunks() {
+            f.write_str(chunk.valid())?;
+            for byte in chunk.invalid() {
+                write!(f, "\\x{byte:02x}")?;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -70,6 +90,15 @@ mod tests {
         assert_eq!(ghostty_target(b"Weird Scope!"), "ghostty::weird_scope_");
     }
 
+    #[test]
+    fn lossy_bytes_examples() {
+        assert_eq!(LossyBytes(b"plain").to_string(), "plain");
+        assert_eq!(LossyBytes(b"a\xc3").to_string(), "a\\xc3");
+        assert_eq!(LossyBytes(b"\xa9b").to_string(), "\\xa9b");
+        assert_eq!(LossyBytes("é".as_bytes()).to_string(), "é");
+        assert_eq!(LossyBytes(b"").to_string(), "");
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(cases()))]
 
@@ -86,6 +115,19 @@ mod tests {
                     "{target}"
                 );
             }
+        }
+
+        #[test]
+        fn lossy_bytes_identity_on_utf8(
+            bytes in proptest::collection::vec(any::<u8>(), 0..200),
+            text in any::<String>(),
+        ) {
+            let shown = LossyBytes(&bytes).to_string();
+            prop_assert!(std::str::from_utf8(shown.as_bytes()).is_ok());
+            if let Ok(valid) = std::str::from_utf8(&bytes) {
+                prop_assert_eq!(shown.as_str(), valid);
+            }
+            prop_assert_eq!(LossyBytes(text.as_bytes()).to_string(), text);
         }
     }
 }
