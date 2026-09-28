@@ -260,10 +260,96 @@ pub fn wall_clock(ts: Timestamp, tz: &TimeZone) -> WallClock {
     }
 }
 
+/// Clock column of a record formatted without a clock.
+const NO_CLOCK: &str = "--:--:--.---";
+const SGR_RESET: &str = "\x1b[0m";
+
+fn label_sgr(level: Level) -> &'static str {
+    match level {
+        Level::Error => "\x1b[1;31m",
+        Level::Warn => "\x1b[33m",
+        Level::Info => "\x1b[32m",
+        Level::Debug => "\x1b[34m",
+        Level::Trace => "\x1b[36m",
+    }
+}
+
+/// Colours the label's word only, so its padding stays plain.
+fn push_label(out: &mut String, level: Level, colour: bool) {
+    let label = level_label(level);
+    if !colour {
+        out.push_str(label);
+        return;
+    }
+    let word = label.trim_end();
+    out.push_str(label_sgr(level));
+    out.push_str(word);
+    out.push_str(SGR_RESET);
+    out.push_str(&label[word.len()..]);
+}
+
+/// One text record, newline-terminated: `HH:MM:SS.mmm LEVEL TARGET message`.
+///
+/// The message is capped to [`MESSAGE_BYTE_CAP`] bytes, stripped of trailing
+/// LFs, split on `\n` only and escaped line by line. Continuation lines are
+/// indented with spaces to the message column, and a record never exceeds
+/// [`LINE_CAP`] lines. Nothing a message contains can start a line that looks
+/// like a new record. With `colour`, only the level label gets SGR codes.
+pub fn format_record(
+    clock: Option<WallClock>,
+    level: Level,
+    target: &str,
+    msg: &str,
+    colour: bool,
+) -> String {
+    let (capped, cut) = cap16k(msg);
+    let lines: Vec<&str> = trim_trailing_lf(capped).split('\n').collect();
+    let clock = clock.map_or_else(|| NO_CLOCK.to_owned(), |c| c.to_string());
+    let target = display_target(target);
+    let indent = " ".repeat(clock.len() + level_label(level).len() + target.chars().count() + 3);
+
+    let mut out = String::with_capacity(capped.len() + indent.len() + 32);
+    out.push_str(&clock);
+    out.push(' ');
+    push_label(&mut out, level, colour);
+    out.push(' ');
+    out.push_str(&target);
+    out.push(' ');
+
+    let shown = if lines.len() <= LINE_CAP {
+        lines.len()
+    } else {
+        LINE_CAP - 1
+    };
+    for (i, line) in lines.iter().take(shown).enumerate() {
+        if i > 0 {
+            out.push('\n');
+            out.push_str(&indent);
+        }
+        escape_message(line, &mut out);
+    }
+    if lines.len() > LINE_CAP {
+        let hidden = lines.len() - shown;
+        out.push('\n');
+        out.push_str(&indent);
+        if cut > 0 {
+            let _ = write!(out, "[… {hidden} more lines, {cut} bytes truncated]");
+        } else {
+            let _ = write!(out, "[… {hidden} more lines]");
+        }
+    } else if cut > 0 {
+        let _ = write!(out, " [… truncated {cut} bytes]");
+    }
+    out.push('\n');
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use proptest::prelude::*;
+    use regex::Regex;
+    use std::sync::LazyLock;
 
     /// 10 000 cases by default; `PROPTEST_CASES` overrides it (the mutation
     /// run lowers it).
@@ -512,6 +598,224 @@ mod tests {
             wall_clock(early, &TimeZone::UTC).to_string(),
             "01:02:03.004"
         );
+    }
+
+    /// Strings long enough to hit the byte and line caps.
+    fn long_string() -> impl Strategy<Value = String> {
+        (tricky_string(48), 0usize..900).prop_map(|(unit, times)| unit.repeat(times))
+    }
+
+    /// Short pieces joined by `\n`, straddling [`LINE_CAP`] cheaply.
+    fn many_lines() -> impl Strategy<Value = String> {
+        proptest::collection::vec(tricky_string(8), 0..120).prop_map(|lines| lines.join("\n"))
+    }
+
+    /// Short tricky text, many-line text, or text past the byte cap.
+    fn any_message() -> impl Strategy<Value = String> {
+        prop_oneof![tricky_string(64), many_lines(), long_string()]
+    }
+
+    fn any_level() -> impl Strategy<Value = Level> {
+        proptest::sample::select(vec![
+            Level::Error,
+            Level::Warn,
+            Level::Info,
+            Level::Debug,
+            Level::Trace,
+        ])
+    }
+
+    fn any_clock() -> impl Strategy<Value = Option<WallClock>> {
+        proptest::option::of((0u8..24, 0u8..60, 0u8..60, 0u16..1000).prop_map(
+            |(hour, minute, second, millis)| WallClock {
+                hour,
+                minute,
+                second,
+                millis,
+            },
+        ))
+    }
+
+    static LINE_START: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(\d\d:\d\d:\d\d\.\d{3}|--:--:--\.---) |^ ").expect("regex"));
+    static HEAD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(\d\d:\d\d:\d\d\.\d{3}|--:--:--\.---) (ERROR|WARN |INFO |DEBUG|TRACE) \S+ ")
+            .expect("regex")
+    });
+    static SGR: LazyLock<Regex> = LazyLock::new(|| Regex::new("\x1b\\[[0-9;]*m").expect("regex"));
+
+    const CLOCK: WallClock = WallClock {
+        hour: 11,
+        minute: 35,
+        second: 6,
+        millis: 848,
+    };
+
+    #[test]
+    fn format_record_examples() {
+        assert_eq!(
+            format_record(Some(CLOCK), Level::Warn, "gdk", "Broken accounting", false),
+            "11:35:06.848 WARN  gdk Broken accounting\n"
+        );
+        assert_eq!(
+            format_record(None, Level::Info, "tililix::config_watcher::imp", "", false),
+            "--:--:--.--- INFO  tililix::config_watcher \n"
+        );
+        assert_eq!(
+            format_record(
+                Some(CLOCK),
+                Level::Error,
+                "x",
+                "one\n12:00:00.000 ERROR forged\n",
+                false
+            ),
+            "11:35:06.848 ERROR x one\n                     12:00:00.000 ERROR forged\n"
+        );
+        assert_eq!(
+            format_record(Some(CLOCK), Level::Debug, "a b", "\x1b[2J", true),
+            "11:35:06.848 \x1b[34mDEBUG\x1b[0m a_b \\x1b[2J\n"
+        );
+    }
+
+    #[test]
+    fn format_record_caps_examples() {
+        let many = vec!["l"; 60].join("\n");
+        let out = format_record(Some(CLOCK), Level::Info, "t", &many, false);
+        assert_eq!(out.lines().count(), LINE_CAP);
+        assert!(out.ends_with("[… 11 more lines]\n"), "{out}");
+        let long = "x".repeat(MESSAGE_BYTE_CAP + 10);
+        let out = format_record(Some(CLOCK), Level::Info, "t", &long, false);
+        assert!(out.ends_with(" [… truncated 10 bytes]\n"), "{out}");
+        let both = format!("{many}{}", "y".repeat(MESSAGE_BYTE_CAP));
+        let out = format_record(Some(CLOCK), Level::Info, "t", &both, false);
+        assert!(
+            out.ends_with("[… 11 more lines, 119 bytes truncated]\n"),
+            "{out}"
+        );
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(cases()))]
+
+        #[test]
+        fn every_text_line_is_head_or_continuation(
+            clock in any_clock(),
+            level in any_level(),
+            target in tricky_string(24),
+            msg in any_message(),
+            colour in any::<bool>(),
+        ) {
+            let out = format_record(clock, level, &target, &msg, colour);
+            prop_assert!(out.ends_with('\n'));
+            for line in out.lines() {
+                prop_assert!(LINE_START.is_match(line), "{line:?}");
+            }
+        }
+
+        /// **escaped-output-has-no-control-chars**, at the record level: LF
+        /// only ends lines, and nothing else escapes the escaper.
+        #[test]
+        fn record_escaped_output_has_no_control_chars(
+            clock in any_clock(),
+            level in any_level(),
+            target in tricky_string(24),
+            msg in any_message(),
+        ) {
+            let out = format_record(clock, level, &target, &msg, false);
+            let body = out.strip_suffix('\n').expect("newline-terminated");
+            prop_assert!(!body.split('\n').any(|line| line.chars().any(forbidden)), "{out:?}");
+        }
+
+        #[test]
+        fn text_head_has_fixed_layout(
+            clock in any_clock(),
+            level in any_level(),
+            target in tricky_string(24),
+            msg in any_message(),
+        ) {
+            let out = format_record(clock, level, &target, &msg, false);
+            let first = out.lines().next().expect("at least one line");
+            prop_assert!(HEAD.is_match(first), "{first:?}");
+        }
+
+        #[test]
+        fn colour_only_adds_sgr(
+            clock in any_clock(),
+            level in any_level(),
+            target in tricky_string(24),
+            msg in any_message(),
+        ) {
+            let plain = format_record(clock, level, &target, &msg, false);
+            let coloured = format_record(clock, level, &target, &msg, true);
+            prop_assert_eq!(SGR.replace_all(&coloured, ""), plain);
+        }
+
+        /// Oracle built without `format_record`'s helpers: one output line
+        /// per input piece up to the line cap, each exactly the prefix or a
+        /// full-width indent followed by the escaped piece, markers last.
+        #[test]
+        fn text_lines_follow_input_structure(
+            clock in any_clock(),
+            level in any_level(),
+            target in tricky_string(24),
+            msg in any_message(),
+        ) {
+            let (capped, cut) = cap16k(&msg);
+            let pieces: Vec<&str> = trim_trailing_lf(capped).split('\n').collect();
+            let out = format_record(clock, level, &target, &msg, false);
+            let body = out.strip_suffix('\n').expect("newline-terminated");
+            let lines: Vec<&str> = body.split('\n').collect();
+            prop_assert_eq!(lines.len(), pieces.len().min(LINE_CAP));
+
+            let clock = clock.map_or_else(
+                || "--:--:--.---".to_owned(),
+                |c| format!("{:02}:{:02}:{:02}.{:03}", c.hour, c.minute, c.second, c.millis),
+            );
+            let prefix = format!("{clock} {} {} ", level_label(level), display_target(&target));
+            let indent = " ".repeat(prefix.chars().count());
+            let line_capped = pieces.len() > LINE_CAP;
+            for (i, line) in lines.iter().enumerate() {
+                let lead = if i == 0 { prefix.as_str() } else { indent.as_str() };
+                let rest = line.strip_prefix(lead);
+                prop_assert!(rest.is_some(), "line {i} lacks {lead:?}: {line:?}");
+                let rest = rest.expect("checked above");
+                let last = i + 1 == lines.len();
+                if line_capped && last {
+                    let hidden = pieces.len() - (LINE_CAP - 1);
+                    let marker = if cut > 0 {
+                        format!("[… {hidden} more lines, {cut} bytes truncated]")
+                    } else {
+                        format!("[… {hidden} more lines]")
+                    };
+                    prop_assert_eq!(rest, marker.as_str());
+                    continue;
+                }
+                let piece = escaped(pieces[i]);
+                if last && cut > 0 {
+                    prop_assert_eq!(rest, format!("{piece} [… truncated {cut} bytes]"));
+                } else {
+                    prop_assert_eq!(rest, piece.as_str());
+                }
+            }
+        }
+
+        #[test]
+        fn format_respects_caps(level in any_level(), msg in any_message()) {
+            let (kept, cut) = cap16k(&msg);
+            prop_assert!(kept.len() <= MESSAGE_BYTE_CAP);
+            prop_assert_eq!(kept.len() + cut, msg.len());
+            prop_assert!(msg.starts_with(kept));
+            let out = format_record(Some(CLOCK), level, "t", &msg, false);
+            prop_assert!(out.lines().count() <= LINE_CAP);
+            if cut > 0 {
+                let last = out.lines().last().expect("at least one line");
+                prop_assert!(
+                    last.ends_with(&format!(" [… truncated {cut} bytes]"))
+                        || last.ends_with(&format!(", {cut} bytes truncated]")),
+                    "{last:?}"
+                );
+            }
+        }
     }
 
     /// Midnight, a DST transition instant (and the millisecond before it),
