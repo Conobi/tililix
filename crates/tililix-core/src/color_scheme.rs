@@ -282,26 +282,31 @@ pub fn parse_scheme_toml(slug: &str, toml_str: &str) -> Option<ColorScheme> {
     })
 }
 
+/// Parses bundled `(slug, toml)` pairs, skipping and warning about broken ones.
+///
+/// Public only so the logging integration test can feed it a broken entry.
+#[doc(hidden)]
+pub fn load_bundled(entries: &[(&str, &str)]) -> HashMap<String, ColorScheme> {
+    let mut map = HashMap::with_capacity(entries.len());
+    for &(slug, toml_src) in entries {
+        match parse_scheme_toml(slug, toml_src) {
+            Some(scheme) => {
+                map.insert(slug.to_string(), scheme);
+            }
+            None => log::warn!("failed to parse bundled theme \"{slug}\""),
+        }
+    }
+    map
+}
+
 /// Returns all bundled color schemes, keyed by slug.
 ///
 /// Initialized once via `LazyLock`. Each embedded TOML theme file is parsed
 /// on first access. User-defined schemes in `config.toml` override bundled
 /// ones with the same name.
 pub fn bundled_color_schemes() -> &'static HashMap<String, ColorScheme> {
-    static BUNDLED: LazyLock<HashMap<String, ColorScheme>> = LazyLock::new(|| {
-        let mut map = HashMap::with_capacity(BUNDLED_TOML.len());
-        for &(slug, toml_src) in BUNDLED_TOML {
-            match parse_scheme_toml(slug, toml_src) {
-                Some(scheme) => {
-                    map.insert(slug.to_string(), scheme);
-                }
-                None => {
-                    eprintln!("warning: failed to parse bundled theme \"{slug}\"");
-                }
-            }
-        }
-        map
-    });
+    static BUNDLED: LazyLock<HashMap<String, ColorScheme>> =
+        LazyLock::new(|| load_bundled(BUNDLED_TOML));
     &BUNDLED
 }
 
