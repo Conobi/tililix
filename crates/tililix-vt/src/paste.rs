@@ -10,9 +10,7 @@ pub fn is_safe(text: &str) -> bool {
 
 /// Check if paste data contains the bracketed paste end marker (`ESC[201~`).
 pub fn has_end_marker(text: &str) -> bool {
-    text.as_bytes()
-        .windows(6)
-        .any(|w| w == b"\x1b[201~")
+    text.as_bytes().windows(6).any(|w| w == b"\x1b[201~")
 }
 
 /// Check if paste data contains a privilege escalation command and a newline.

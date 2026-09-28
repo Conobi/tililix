@@ -1484,11 +1484,7 @@ mod imp {
         }
 
         /// Show a confirmation dialog for unsafe paste content.
-        fn show_paste_confirmation(
-            widget: &super::TerminalWidget,
-            text: String,
-            bracketed: bool,
-        ) {
+        fn show_paste_confirmation(widget: &super::TerminalWidget, text: String, bracketed: bool) {
             use libadwaita::prelude::{AdwDialogExt, AlertDialogExt};
 
             let dialog = libadwaita::AlertDialog::new(
@@ -1519,10 +1515,7 @@ mod imp {
             dialog.add_response("paste", "Paste");
             dialog.set_default_response(Some("cancel"));
             dialog.set_close_response("cancel");
-            dialog.set_response_appearance(
-                "paste",
-                libadwaita::ResponseAppearance::Destructive,
-            );
+            dialog.set_response_appearance("paste", libadwaita::ResponseAppearance::Destructive);
 
             let weak = widget.downgrade();
             dialog.connect_response(None, move |_, response| {
@@ -1580,10 +1573,7 @@ mod imp {
             dialog.add_response("paste", "Paste Anyway");
             dialog.set_default_response(Some("cancel"));
             dialog.set_close_response("cancel");
-            dialog.set_response_appearance(
-                "paste",
-                libadwaita::ResponseAppearance::Destructive,
-            );
+            dialog.set_response_appearance("paste", libadwaita::ResponseAppearance::Destructive);
 
             let weak = widget.downgrade();
             dialog.connect_response(None, move |_, response| {
@@ -1594,8 +1584,7 @@ mod imp {
                     return;
                 };
 
-                if let Some(session) =
-                    widget.ancestor(crate::session::SessionWidget::static_type())
+                if let Some(session) = widget.ancestor(crate::session::SessionWidget::static_type())
                 {
                     session
                         .downcast_ref::<crate::session::SessionWidget>()

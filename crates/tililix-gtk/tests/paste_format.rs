@@ -6,8 +6,14 @@
 #[test]
 fn bracketed_encode_wraps_safe_text() {
     let result = tililix_vt::paste::encode("hello world", true);
-    assert!(result.starts_with(b"\x1b[200~"), "should start with bracket open");
-    assert!(result.ends_with(b"\x1b[201~"), "should end with bracket close");
+    assert!(
+        result.starts_with(b"\x1b[200~"),
+        "should start with bracket open"
+    );
+    assert!(
+        result.ends_with(b"\x1b[201~"),
+        "should end with bracket close"
+    );
     let inner = &result[6..result.len() - 6];
     assert_eq!(inner, b"hello world");
 }
@@ -15,7 +21,10 @@ fn bracketed_encode_wraps_safe_text() {
 #[test]
 fn non_bracketed_replaces_newlines() {
     let result = tililix_vt::paste::encode("line1\nline2\nline3", false);
-    assert!(!result.starts_with(b"\x1b[200~"), "should not wrap in brackets");
+    assert!(
+        !result.starts_with(b"\x1b[200~"),
+        "should not wrap in brackets"
+    );
     assert_eq!(result, b"line1\rline2\rline3");
 }
 
