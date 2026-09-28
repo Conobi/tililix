@@ -4,11 +4,13 @@
 //! stream and GLib's field plumbing; everything that decides what a text
 //! line or a journal entry contains lives here so it can be property-tested.
 
+use std::borrow::Cow;
 use std::fmt::{self, Write as _};
 
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
 use log::{Level, LevelFilter};
+use tililix_vt::log_bridge::sanitize_target_segment;
 
 // ---------------------------------------------------------------------------
 // Escaping
@@ -342,6 +344,36 @@ pub fn format_record(
     }
     out.push('\n');
     out
+}
+
+// ---------------------------------------------------------------------------
+// Targets
+// ---------------------------------------------------------------------------
+
+/// The `log` target for a GLib domain.
+///
+/// No domain maps to `glib::nodomain`; `GLib-GIO` and `GLib-GObject` get
+/// short names; anything else is sanitised. A domain that would land in our
+/// own `tililix*` or `ghostty*` namespace gets a `glib::` prefix instead.
+///
+/// Callers can rely on the result: only `[a-z0-9_]` bytes plus the fixed
+/// `glib::` prefix (never introduced by the input itself), at most 70 bytes
+/// long, and never starting with `tililix` or `ghostty` — so a crafted
+/// domain can never spoof one of our own log namespaces.
+pub fn map_glib_domain(domain: Option<&[u8]>) -> Cow<'static, str> {
+    match domain {
+        None | Some(b"") => Cow::Borrowed("glib::nodomain"),
+        Some(b"GLib-GIO") => Cow::Borrowed("gio"),
+        Some(b"GLib-GObject") => Cow::Borrowed("gobject"),
+        Some(raw) => {
+            let segment = sanitize_target_segment(raw);
+            if segment.starts_with("tililix") || segment.starts_with("ghostty") {
+                Cow::Owned(format!("glib::{segment}"))
+            } else {
+                segment
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -692,6 +724,77 @@ mod tests {
             out.ends_with("[… 11 more lines, 119 bytes truncated]\n"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn map_glib_domain_examples() {
+        assert_eq!(map_glib_domain(None), "glib::nodomain");
+        assert_eq!(map_glib_domain(Some(b"")), "glib::nodomain");
+        assert_eq!(map_glib_domain(Some(b"GLib-GIO")), "gio");
+        assert_eq!(map_glib_domain(Some(b"GLib-GObject")), "gobject");
+        assert_eq!(map_glib_domain(Some(b"Gtk")), "gtk");
+        assert_eq!(map_glib_domain(Some(b"Adwaita")), "adwaita");
+        assert_eq!(map_glib_domain(Some(b"GLib")), "glib");
+        assert_eq!(map_glib_domain(Some(b"Tililix")), "glib::tililix");
+        assert_eq!(map_glib_domain(Some(b"ghostty::x")), "glib::ghostty__x");
+        assert_eq!(map_glib_domain(Some(b"\xff")), "_");
+    }
+
+    #[test]
+    fn map_glib_domain_prefix_guard_and_length_bound() {
+        assert_eq!(map_glib_domain(None), "glib::nodomain");
+        assert_eq!(
+            map_glib_domain(Some(&[b"tililix".as_slice(), &[b'x'; 100]].concat())).len(),
+            70
+        );
+        assert_eq!(
+            map_glib_domain(Some(&[b"ghostty".as_slice(), &[b'x'; 100]].concat())).len(),
+            70
+        );
+    }
+
+    static SAFE_DIRECTIVE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new("^[a-z0-9_:]+$").expect("regex"));
+
+    /// Domain bytes covering pure noise, the known GLib/GTK/Pango domain
+    /// names, and `tililix`/`ghostty`-prefixed strings (mixed case) with a
+    /// random suffix — so `map_glib_domain`'s prefix guard and 70-byte bound
+    /// get exercised deliberately, not left to chance from pure randomness.
+    fn any_domain_bytes() -> impl Strategy<Value = Vec<u8>> {
+        let random_bytes = proptest::collection::vec(any::<u8>(), 0..120);
+        let known = prop_oneof![
+            Just(b"GLib-GIO".to_vec()),
+            Just(b"GLib-GObject".to_vec()),
+            Just(b"Gtk".to_vec()),
+            Just(b"Adwaita".to_vec()),
+            Just(b"GLib".to_vec()),
+            Just(b"Pango".to_vec()),
+            Just(b"".to_vec()),
+        ];
+        let adversarial_prefix = prop_oneof![
+            Just(b"tililix".to_vec()),
+            Just(b"TILILIX".to_vec()),
+            Just(b"ghostty".to_vec()),
+            Just(b"GhOsTtY".to_vec()),
+        ];
+        let adversarial = (
+            adversarial_prefix,
+            proptest::collection::vec(any::<u8>(), 0..120),
+        )
+            .prop_map(|(prefix, suffix)| [prefix.as_slice(), suffix.as_slice()].concat());
+        prop_oneof![random_bytes, known, adversarial]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(cases()))]
+
+        #[test]
+        fn domain_target_is_safe_directive(domain in proptest::option::of(any_domain_bytes())) {
+            let target = map_glib_domain(domain.as_deref());
+            prop_assert!(SAFE_DIRECTIVE.is_match(&target), "{target:?}");
+            prop_assert!(target.len() <= 70);
+            prop_assert!(!target.starts_with("tililix") && !target.starts_with("ghostty"));
+        }
     }
 
     proptest! {
