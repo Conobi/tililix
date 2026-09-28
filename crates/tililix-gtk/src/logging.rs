@@ -1,6 +1,6 @@
-//! One log format for everything the process prints: Rust `log` records and
-//! GLib/GTK/Adwaita messages go through the same filter (`RUST_LOG`) and the
-//! same formatter. When stderr is the systemd journal, records become native
+//! One log format for everything the process prints: Rust `log` records,
+//! libghostty-vt's internal logs and GLib/GTK/Adwaita messages go through
+//! the same filter (`RUST_LOG`) and the same formatter. When stderr is the systemd journal, records become native
 //! journal entries instead of text lines.
 
 use std::cell::Cell;
@@ -68,6 +68,10 @@ pub fn init() {
         return;
     }
     log::set_max_level(max_level);
+
+    if !tililix_vt::log_bridge::install() {
+        log::warn!("libghostty-vt refused the log callback; its messages are dropped");
+    }
 
     let mask = FatalMask(fatal_mask().bits());
     glib::log_set_writer_func(move |level, fields| glib_writer(level, fields, mask));

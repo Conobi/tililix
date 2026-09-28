@@ -57,6 +57,28 @@ impl fmt::Display for LossyBytes<'_> {
     }
 }
 
+/// Log one libghostty-vt message through the `log` facade, as target
+/// `ghostty` or `ghostty::<scope>`. Messages over 2048 bytes arrive in
+/// several chunks and are logged as several records.
+pub fn forward(level: std::os::raw::c_int, scope: &[u8], message: &[u8]) {
+    let level = match level {
+        0 => log::Level::Error,
+        1 => log::Level::Warn,
+        2 => log::Level::Info,
+        _ => log::Level::Debug,
+    };
+    let target = ghostty_target(scope);
+    if log::log_enabled!(target: &target, level) {
+        log::log!(target: &target, level, "{}", LossyBytes(message));
+    }
+}
+
+/// Install [`forward`] as libghostty-vt's log callback; call once at
+/// startup, after the logger and before any terminal is created.
+pub fn install() -> bool {
+    crate::ffi::install_log_callback()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

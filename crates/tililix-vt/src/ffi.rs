@@ -787,6 +787,8 @@ pub const GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_SHARED_MEM: i32 = 18;
 
 // Sys option for PNG decoder.
 pub const GHOSTTY_SYS_OPT_DECODE_PNG: i32 = 1;
+// Sys option for the log callback.
+pub const GHOSTTY_SYS_OPT_LOG: i32 = 2;
 
 /// Combined rendering geometry for a Kitty graphics placement.
 #[repr(C)]
@@ -1372,4 +1374,43 @@ extern "C" {
         buf_len: usize,
         out_written: *mut usize,
     ) -> GhosttyResult;
+}
+
+/// Route libghostty-vt's internal logs to [`crate::log_bridge::forward`].
+///
+/// libghostty-vt keeps the callback in an unsynchronised global, so call
+/// this once, before any `Terminal` exists. Returns `false` if the library
+/// refused the callback.
+pub fn install_log_callback() -> bool {
+    // SAFETY: `log_trampoline` is a `'static` fn matching `GhosttySysLogFn`.
+    unsafe {
+        ghostty_sys_set(GHOSTTY_SYS_OPT_LOG, log_trampoline as *const c_void) == GHOSTTY_SUCCESS
+    }
+}
+
+unsafe extern "C" fn log_trampoline(
+    _userdata: *mut c_void,
+    level: std::os::raw::c_int,
+    scope: *const u8,
+    scope_len: usize,
+    message: *const u8,
+    message_len: usize,
+) {
+    // SAFETY: the library guarantees both buffers are valid for the call.
+    let (scope, message) =
+        unsafe { (raw_slice(scope, scope_len), raw_slice(message, message_len)) };
+    crate::log_bridge::forward(level, scope, message);
+}
+
+/// A borrowed byte slice from a C pointer, empty for null or zero length.
+///
+/// # Safety
+/// A non-null `ptr` must point to `len` readable bytes for `'a`.
+unsafe fn raw_slice<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
+    if ptr.is_null() || len == 0 {
+        &[]
+    } else {
+        // SAFETY: upheld by the caller.
+        unsafe { std::slice::from_raw_parts(ptr, len) }
+    }
 }
