@@ -4,8 +4,10 @@
 //! stream and GLib's field plumbing; everything that decides what a text
 //! line or a journal entry contains lives here so it can be property-tested.
 
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 
+use jiff::tz::TimeZone;
+use jiff::Timestamp;
 use log::{Level, LevelFilter};
 
 // ---------------------------------------------------------------------------
@@ -222,6 +224,40 @@ pub fn fatal_decision(sev: GlibSeverity, old_api: bool, mask: FatalMask) -> (boo
 pub fn writer_fast_path_drops(sev: GlibSeverity, max_level: LevelFilter, mask: FatalMask) -> bool {
     let (print_anyway, _) = fatal_decision(sev, false, mask);
     glib_to_log_level(sev) > max_level && !print_anyway
+}
+
+// ---------------------------------------------------------------------------
+// Text records
+// ---------------------------------------------------------------------------
+
+/// Local wall-clock time of a record, to the millisecond.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WallClock {
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+    pub millis: u16,
+}
+
+impl fmt::Display for WallClock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{:02}:{:02}:{:02}.{:03}",
+            self.hour, self.minute, self.second, self.millis
+        )
+    }
+}
+
+/// `ts` in `tz`; milliseconds are truncated, never rounded.
+pub fn wall_clock(ts: Timestamp, tz: &TimeZone) -> WallClock {
+    let local = tz.to_datetime(ts);
+    WallClock {
+        hour: local.hour().unsigned_abs(),
+        minute: local.minute().unsigned_abs(),
+        second: local.second().unsigned_abs(),
+        millis: (local.subsec_nanosecond() / 1_000_000).unsigned_abs() as u16,
+    }
 }
 
 #[cfg(test)]
@@ -462,6 +498,59 @@ mod tests {
             LevelFilter::Off,
             FatalMask(0)
         ));
+    }
+
+    #[test]
+    fn wall_clock_truncates_and_pads() {
+        let cet = TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").expect("valid POSIX TZ");
+        let winter: Timestamp = "2026-01-15T12:00:00.123999Z".parse().expect("timestamp");
+        let summer: Timestamp = "2026-07-15T12:00:00.999Z".parse().expect("timestamp");
+        let early: Timestamp = "2026-07-15T01:02:03.004Z".parse().expect("timestamp");
+        assert_eq!(wall_clock(winter, &cet).to_string(), "13:00:00.123");
+        assert_eq!(wall_clock(summer, &cet).to_string(), "14:00:00.999");
+        assert_eq!(
+            wall_clock(early, &TimeZone::UTC).to_string(),
+            "01:02:03.004"
+        );
+    }
+
+    /// Midnight, a DST transition instant (and the millisecond before it),
+    /// a pre-1970 sub-second instant, and the last millisecond of a day —
+    /// each expected string is worked out from the calendar/TZ rules
+    /// independently of `wall_clock`, not derived by calling it.
+    #[test]
+    fn wall_clock_edge_cases() {
+        // (a) Midnight, UTC.
+        let midnight: Timestamp = "2026-06-01T00:00:00Z".parse().expect("timestamp");
+        assert_eq!(
+            wall_clock(midnight, &TimeZone::UTC).to_string(),
+            "00:00:00.000"
+        );
+
+        // (b) CET -> CEST spring-forward, 2026-03-29: POSIX rule `M3.5.0`
+        // (last Sunday of March, default 02:00 local standard time) puts
+        // the jump at 01:00 UTC, 02:00 CET -> 03:00 CEST.
+        let cet = TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").expect("valid POSIX TZ");
+        let at_transition: Timestamp = "2026-03-29T01:00:00Z".parse().expect("timestamp");
+        let just_before: Timestamp = "2026-03-29T00:59:59.999Z".parse().expect("timestamp");
+        assert_eq!(wall_clock(at_transition, &cet).to_string(), "03:00:00.000");
+        assert_eq!(wall_clock(just_before, &cet).to_string(), "01:59:59.999");
+
+        // (c) One millisecond before the Unix epoch: 1969-12-31T23:59:59.999Z.
+        // Catches truncation-toward-zero bugs, where a negative instant's
+        // sub-second part would come out negative (or wrap) instead of 999.
+        let pre_epoch = Timestamp::from_millisecond(-1).expect("valid timestamp");
+        assert_eq!(
+            wall_clock(pre_epoch, &TimeZone::UTC).to_string(),
+            "23:59:59.999"
+        );
+
+        // (d) The last millisecond of a day must not roll over to the next.
+        let end_of_day: Timestamp = "2026-06-01T23:59:59.999Z".parse().expect("timestamp");
+        assert_eq!(
+            wall_clock(end_of_day, &TimeZone::UTC).to_string(),
+            "23:59:59.999"
+        );
     }
 
     /// Exhaustively checks every Unicode scalar against `forbidden`, which is
