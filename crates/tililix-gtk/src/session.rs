@@ -3061,7 +3061,10 @@ impl SessionWidget {
         let handler_id = terminal.connect_local("title-changed", false, move |values| {
             let title = values[1].get::<String>().unwrap_or_default();
             if let Some(session) = weak.upgrade() {
-                session.emit_by_name::<()>("focused-title-changed", &[&title]);
+                session.emit_by_name::<()>(
+                    "focused-title-changed",
+                    &[&session.effective_title(&title)],
+                );
             }
             None
         });
@@ -3070,19 +3073,39 @@ impl SessionWidget {
         *imp.focused_title_signal.borrow_mut() = Some((obj, handler_id));
 
         // Emit current title immediately.
-        let title = terminal.current_title();
+        let title = self.effective_title(&terminal.current_title());
         self.emit_by_name::<()>("focused-title-changed", &[&title]);
     }
 
-    /// Returns the focused terminal's current title, or empty string.
+    /// Returns the session's effective title: its custom title, else the
+    /// focused terminal's title (empty if none).
     pub(crate) fn focused_title(&self) -> String {
         let imp = self.imp();
         let focused = imp.model.borrow().focused();
-        imp.terminals
+        let auto = imp
+            .terminals
             .borrow()
             .get(&focused)
             .map(|t| t.current_title())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        self.effective_title(&auto)
+    }
+
+    /// The title to show for this session: the model's custom title
+    /// (`tililix --title`) if set, else `auto` (the focused terminal's title).
+    ///
+    /// Uses `try_borrow`: a title signal can fire while a model op holds the
+    /// workspace mutably, and then the auto title is the safe answer.
+    pub(crate) fn effective_title(&self, auto: &str) -> String {
+        let custom = self.session_id().and_then(|sid| {
+            let app = gio::Application::default()?
+                .downcast::<crate::application::Application>()
+                .ok()?;
+            let ws = app.workspace();
+            let ws = ws.try_borrow().ok()?;
+            ws.session(sid).and_then(|s| s.meta.custom_title.clone())
+        });
+        custom.unwrap_or_else(|| auto.to_owned())
     }
 
     /// The pane the model shows alone (`session.zoomed`), if any.

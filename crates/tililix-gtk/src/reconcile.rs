@@ -19,7 +19,7 @@ pub(crate) enum ReconcileStep {
     RelayoutSession(SessionId),
     /// Reconcile a window's tab membership, order, and `active`.
     RestripWindow(WindowId),
-    /// Recompute a session's effective title (no-op until title overrides land).
+    /// Re-emit a session's effective title (custom or automatic).
     Retitle(SessionId),
     /// Update context badge + border visuals for a session.
     RecontextSession(SessionId),
@@ -215,6 +215,15 @@ impl Drop for ApplyGuard<'_> {
     }
 }
 
+/// Re-emits the session's effective title so its tab and the header pick up a
+/// changed custom title.
+fn retitle_session(app: &Application, sid: SessionId) {
+    if let Some(session) = app.session_widget(sid) {
+        let title = session.focused_title();
+        session.emit_by_name::<()>("focused-title-changed", &[&title]);
+    }
+}
+
 /// Applies a `ChangeSummary` to the GTK view, resolving ids to widgets and
 /// reparenting live terminals. Runs the steps `plan_reconcile` orders, then a
 /// single workspace-membership orphan sweep that reaps closed panes. Holds no
@@ -228,7 +237,7 @@ pub(crate) fn apply(app: &Application, summary: &ChangeSummary) {
             ReconcileStep::CreateSession(sid) => create_session(app, sid),
             ReconcileStep::RelayoutSession(sid) => relayout_session(app, sid),
             ReconcileStep::RestripWindow(wid) => restrip_window(app, wid),
-            ReconcileStep::Retitle(_sid) => { /* title overrides land in a later phase. */ }
+            ReconcileStep::Retitle(sid) => retitle_session(app, sid),
             ReconcileStep::RecontextSession(sid) => recontext_session(app, sid),
             ReconcileStep::ReprofilePane(sid, pid) => reprofile_pane(app, sid, pid),
             ReconcileStep::RecontextPane(sid, pid) => recontext_pane(app, sid, pid),
@@ -277,7 +286,7 @@ pub(crate) fn apply_graft(
             ReconcileStep::RelayoutSession(sid) => relayout_session(app, sid),
             // The source window belongs to the transport; never restrip it here.
             ReconcileStep::RestripWindow(_wid) => {}
-            ReconcileStep::Retitle(_sid) => { /* title overrides land in a later phase. */ }
+            ReconcileStep::Retitle(sid) => retitle_session(app, sid),
             ReconcileStep::RecontextSession(sid) => recontext_session(app, sid),
             ReconcileStep::ReprofilePane(sid, pid) => reprofile_pane(app, sid, pid),
             ReconcileStep::RecontextPane(sid, pid) => recontext_pane(app, sid, pid),
@@ -343,7 +352,7 @@ pub(crate) fn apply_tear_off(
             ReconcileStep::CreateSession(sid) => create_session(app, sid), // none expected, but safe
             ReconcileStep::RelayoutSession(sid) => relayout_session(app, sid), // none expected
             ReconcileStep::RestripWindow(wid) => restrip_window(app, wid), // fixes the source strip
-            ReconcileStep::Retitle(_sid) => {}
+            ReconcileStep::Retitle(sid) => retitle_session(app, sid),
             ReconcileStep::RecontextSession(sid) => recontext_session(app, sid),
             ReconcileStep::ReprofilePane(sid, pid) => reprofile_pane(app, sid, pid),
             ReconcileStep::RecontextPane(sid, pid) => recontext_pane(app, sid, pid),
