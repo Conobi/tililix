@@ -39,10 +39,11 @@ pub fn check(path: &Path, source: ConfigSource) -> (Vec<String>, u8) {
         }
     }
 }
-/// The listing for `what`, or `None` for `panes`, which only a running instance can answer.
+/// The listing for `what`, or `None` for `panes` and `tabs`, which only a
+/// running instance can answer.
 pub fn list(config: &Config, what: ListWhat, json: bool) -> Option<String> {
     match what {
-        ListWhat::Panes => None,
+        ListWhat::Panes | ListWhat::Tabs => None,
         ListWhat::Profiles => Some(list_profiles(config, json)),
         ListWhat::Schemes => Some(list_schemes(config, json)),
         ListWhat::Keys => Some(list_keys(config, json)),
@@ -260,8 +261,9 @@ mod tests {
     }
 
     #[test]
-    fn panes_are_not_an_offline_listing() {
+    fn panes_and_tabs_are_not_offline_listings() {
         assert_eq!(list(&Config::default(), ListWhat::Panes, false), None);
+        assert_eq!(list(&Config::default(), ListWhat::Tabs, true), None);
     }
 
     #[test]

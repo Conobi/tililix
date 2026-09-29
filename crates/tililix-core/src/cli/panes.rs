@@ -1,6 +1,7 @@
-//! The `list panes` document: built by the instance, rendered by the client.
+//! The `list panes` document: built by the instance, rendered by the client,
+//! which also derives `list tabs` from it.
 //!
-//! The JSON form is `--json`'s output and is unstable in v1 (no schema promise).
+//! The JSON forms are `--json`'s output and are unstable in v1 (no schema promise).
 
 use serde::{Deserialize, Serialize};
 
@@ -38,6 +39,38 @@ pub struct PaneEntry {
     pub maximized: bool,
 }
 
+/// One tab of `list tabs --json`: the tab rows of every window, flattened.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabRow {
+    pub window: u32,
+    pub window_active: bool,
+    pub tab: u32,
+    pub title: String,
+    /// The tab shown in its window.
+    pub active: bool,
+    pub panes: usize,
+    /// The number of the pane with the tab's focus.
+    pub focused_pane: Option<u32>,
+}
+
+/// Every tab of `list`, in window then tab order.
+pub fn tab_rows(list: &PaneList) -> Vec<TabRow> {
+    list.windows
+        .iter()
+        .flat_map(|window| {
+            window.tabs.iter().map(|tab| TabRow {
+                window: window.number,
+                window_active: window.active,
+                tab: tab.number,
+                title: tab.title.clone(),
+                active: tab.active,
+                panes: tab.panes.len(),
+                focused_pane: tab.panes.iter().find(|p| p.focused).map(|p| p.pane),
+            })
+        })
+        .collect()
+}
+
 /// A title for inside `"…"`: backslashes and quotes are backslash-escaped
 /// first, so a title cannot fake the end of its quotes or an escape.
 fn quoted(title: &str) -> String {
@@ -70,6 +103,35 @@ pub fn render(list: &PaneList) -> String {
                     mark(pane.maximized, "  maximized")
                 );
             }
+        }
+    }
+    out
+}
+
+/// The human `list tabs` text: `render` without the pane rows, each tab
+/// with its pane count and focused pane.
+pub fn render_tabs(list: &PaneList) -> String {
+    let mut out = String::new();
+    for window in &list.windows {
+        out += &format!(
+            "window {}{}\n",
+            window.number,
+            if window.active { " (active)" } else { "" }
+        );
+        for tab in &window.tabs {
+            let count = tab.panes.len();
+            let focused = tab
+                .panes
+                .iter()
+                .find(|p| p.focused)
+                .map_or_else(String::new, |p| format!(", pane {} focused", p.pane));
+            out += &format!(
+                "  tab {} \"{}\"{}  {count} pane{}{focused}\n",
+                tab.number,
+                quoted(&tab.title),
+                if tab.active { " (active)" } else { "" },
+                if count == 1 { "" } else { "s" },
+            );
         }
     }
     out
@@ -113,6 +175,58 @@ mod tests {
             render(&sample("logs")),
             "window 1 (active)\n  tab 1 \"logs\" (active)\n    pane 3 (focused)  profile Default\n    pane 5            profile Ops  maximized\n"
         );
+    }
+
+    #[test]
+    fn tabs_output_has_no_pane_rows() {
+        let mut list = sample("logs");
+        list.windows[0].tabs.push(TabEntry {
+            number: 2,
+            title: "zsh".into(),
+            active: false,
+            panes: vec![PaneEntry {
+                pane: 7,
+                focused: true,
+                profile: "Default".into(),
+                maximized: false,
+            }],
+        });
+        assert_eq!(
+            render_tabs(&list),
+            "window 1 (active)\n  tab 1 \"logs\" (active)  2 panes, pane 3 focused\n  tab 2 \"zsh\"  1 pane, pane 7 focused\n"
+        );
+        assert!(render_tabs(&sample("\x1b[2J")).contains("tab 1 \"\\x1b[2J\""));
+    }
+
+    #[test]
+    fn tab_rows_flatten_every_window() {
+        let mut list = sample("logs");
+        list.windows.push(WindowEntry {
+            number: 2,
+            active: false,
+            tabs: vec![TabEntry {
+                number: 1,
+                title: "b".into(),
+                active: true,
+                panes: Vec::new(),
+            }],
+        });
+        let rows = tab_rows(&list);
+        assert_eq!(
+            rows[0],
+            TabRow {
+                window: 1,
+                window_active: true,
+                tab: 1,
+                title: "logs".into(),
+                active: true,
+                panes: 2,
+                focused_pane: Some(3),
+            }
+        );
+        assert_eq!((rows[1].window, rows[1].tab, rows[1].panes), (2, 1, 0));
+        assert_eq!(rows[1].focused_pane, None);
+        assert_eq!(rows.len(), 2);
     }
 
     #[test]

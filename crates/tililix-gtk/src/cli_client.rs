@@ -7,9 +7,9 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use glib::prelude::*;
-use tililix_core::cli::panes::{render, PaneList};
+use tililix_core::cli::panes::{render, render_tabs, tab_rows, PaneList};
 use tililix_core::cli::request::ERROR_PREFIX;
-use tililix_core::cli::{wire_name, Invocation, SpawnOpts};
+use tililix_core::cli::{wire_name, Invocation, ListWhat, SpawnOpts};
 
 use crate::cli_server::INTERFACE;
 
@@ -211,8 +211,8 @@ enum Output {
     Nothing,
     /// The new pane's number and a newline (`tab`, `split`).
     PaneNumber,
-    /// The pane list, as JSON or as the human tree.
-    PaneList { json: bool },
+    /// The pane list, as JSON or as the human tree; `tabs` without the panes.
+    PaneList { tabs: bool, json: bool },
 }
 
 impl Output {
@@ -225,14 +225,22 @@ impl Output {
                 .get::<u32>()
                 .map(|n| format!("{n}\n"))
                 .ok_or_else(|| CallError::Failed("the reply carries no pane number".into())),
-            Output::PaneList { json } => {
+            Output::PaneList { tabs, json } => {
                 let document = reply.child_value(0).str().unwrap_or_default().to_owned();
-                if json {
+                if json && !tabs {
                     return Ok(format!("{document}\n"));
                 }
                 let list: PaneList = serde_json::from_str(&document)
                     .map_err(|e| CallError::Failed(format!("unreadable pane list: {e}")))?;
-                Ok(render(&list))
+                Ok(match (tabs, json) {
+                    (true, true) => format!(
+                        "{}\n",
+                        serde_json::to_string(&tab_rows(&list))
+                            .map_err(|e| CallError::Failed(e.to_string()))?
+                    ),
+                    (true, false) => render_tabs(&list),
+                    _ => render(&list),
+                })
             }
         }
     }
@@ -291,9 +299,14 @@ fn to_call(invocation: Invocation) -> Result<(&'static str, glib::Variant, Outpu
             tuple(vec![target.wire().to_variant()]),
             Output::Nothing,
         ),
-        Invocation::List { json, .. } => {
-            ("ListPanes", tuple(Vec::new()), Output::PaneList { json })
-        }
+        Invocation::List { what, json } => (
+            "ListPanes",
+            tuple(Vec::new()),
+            Output::PaneList {
+                tabs: what == ListWhat::Tabs,
+                json,
+            },
+        ),
         Invocation::Open(_) | Invocation::Check => {
             return Err(CallError::Failed(
                 "not a command for a running instance".into(),

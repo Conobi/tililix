@@ -88,11 +88,12 @@ pub enum CloseWhat {
     Window,
 }
 
-/// What `list` lists; only `panes` needs a running instance.
+/// What `list` lists; only `panes` and `tabs` need a running instance.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
 pub enum ListWhat {
     #[default]
     Panes,
+    Tabs,
     Profiles,
     Schemes,
     Keys,
@@ -275,7 +276,7 @@ const VERBS: &[VerbSpec] = &[
     },
     VerbSpec {
         name: "list",
-        about: "List panes, profiles, colour schemes, or key bindings",
+        about: "List panes, tabs, profiles, colour schemes, or key bindings",
         flags: &["json"],
         group: "Inspect",
     },
@@ -695,6 +696,20 @@ mod tests {
             },
         );
         case(
+            &["list", "tabs"],
+            Invocation::List {
+                what: ListWhat::Tabs,
+                json: false,
+            },
+        );
+        case(
+            &["list", "tabs", "--json"],
+            Invocation::List {
+                what: ListWhat::Tabs,
+                json: true,
+            },
+        );
+        case(
             &["list", "keys", "--json"],
             Invocation::List {
                 what: ListWhat::Keys,
@@ -846,6 +861,7 @@ mod tests {
             assert_eq!(usage(words).code, 0, "{words:?}");
         }
         assert!(usage(&["help", "split"]).text.contains("down"));
+        assert!(usage(&["help", "list"]).text.contains("tabs"));
         assert!(usage(&["--help"])
             .text
             .contains("tililix split right -- ssh build-box"));

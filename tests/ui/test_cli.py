@@ -183,6 +183,23 @@ def test_list_json_matches_the_workspace(app):
     assert "(focused)" in human and "profile default" in human
 
 
+def test_list_tabs_counts_panes_per_tab(app):
+    """`list tabs` has one line per tab, no pane rows; `--json` is one flat row per tab."""
+    first = _keeper(_panes(app))
+    new = int(_cli(app, "split", "--pane", str(first)).stdout)
+    tab = int(_cli(app, "tab", "--pane", str(first)).stdout)
+    rows = json.loads(_cli(app, "list", "tabs", "--json").stdout)
+    assert [(r["window"], r["tab"], r["active"], r["panes"], r["focused_pane"]) for r in rows] == [
+        (1, 1, False, 2, new),
+        (1, 2, True, 1, tab),
+    ]
+    human = _cli(app, "list", "tabs").stdout.splitlines()
+    assert human[0] == "window 1 (active)"
+    assert human[1].endswith(f"  2 panes, pane {new} focused")
+    assert human[2].endswith(f"(active)  1 pane, pane {tab} focused")
+    assert len(human) == 3
+
+
 def test_a_script_builds_a_layout_by_number(app):
     """The documented scripting pattern: ids from split feed later --pane targets."""
     first = _keeper(_panes(app))
