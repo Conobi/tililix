@@ -6,6 +6,7 @@ use std::path::Path;
 
 use serde_json::json;
 
+use super::style::{Paint, DIM, GOOD, STRONG};
 use super::ListWhat;
 use crate::config::{Config, ConfigWarning};
 use crate::keybinds::{action_registry, ActionSection, KeybindTable};
@@ -41,12 +42,12 @@ pub fn check(path: &Path, source: ConfigSource) -> (Vec<String>, u8) {
 }
 /// The listing for `what`, or `None` for `panes` and `tabs`, which only a
 /// running instance can answer.
-pub fn list(config: &Config, what: ListWhat, json: bool) -> Option<String> {
+pub fn list(config: &Config, what: ListWhat, json: bool, paint: Paint) -> Option<String> {
     match what {
         ListWhat::Panes | ListWhat::Tabs => None,
-        ListWhat::Profiles => Some(list_profiles(config, json)),
-        ListWhat::Schemes => Some(list_schemes(config, json)),
-        ListWhat::Keys => Some(list_keys(config, json)),
+        ListWhat::Profiles => Some(list_profiles(config, json, paint)),
+        ListWhat::Schemes => Some(list_schemes(config, json, paint)),
+        ListWhat::Keys => Some(list_keys(config, json, paint)),
     }
 }
 
@@ -76,7 +77,7 @@ pub fn escape_controls(s: &str) -> String {
 }
 
 /// One name per line, the default one marked; or `[{name, default}]`.
-fn list_profiles(config: &Config, json: bool) -> String {
+fn list_profiles(config: &Config, json: bool, paint: Paint) -> String {
     let names = profile_names(config);
     if json {
         let rows: Vec<_> = names
@@ -89,17 +90,17 @@ fn list_profiles(config: &Config, json: bool) -> String {
         .iter()
         .map(|n| {
             let mark = if *n == config.default_profile {
-                "  (default)"
+                format!("  {}", paint.paint(GOOD, "(default)"))
             } else {
-                ""
+                String::new()
             };
-            format!("{}{mark}\n", escape_controls(n))
+            format!("{}{mark}\n", paint.paint(STRONG, escape_controls(n)))
         })
         .collect()
 }
 
 /// Bundled and user schemes, sorted, one per line; or a JSON array of names.
-fn list_schemes(config: &Config, json: bool) -> String {
+fn list_schemes(config: &Config, json: bool, paint: Paint) -> String {
     let mut names: Vec<&str> = crate::color_scheme::bundled_color_schemes()
         .keys()
         .chain(config.color_schemes.keys())
@@ -112,13 +113,13 @@ fn list_schemes(config: &Config, json: bool) -> String {
     }
     names
         .iter()
-        .map(|n| format!("{}\n", escape_controls(n)))
+        .map(|n| format!("{}\n", paint.paint(STRONG, escape_controls(n))))
         .collect()
 }
 
 /// The effective bindings (defaults plus config overrides) grouped like the
 /// shortcuts window: `KEYS  ACTION  LABEL`; or `[{keys, action, label}]`.
-fn list_keys(config: &Config, json: bool) -> String {
+fn list_keys(config: &Config, json: bool, paint: Paint) -> String {
     let mut table = KeybindTable::defaults();
     table.apply_config_overrides(&config.keybindings);
     let registry = action_registry();
@@ -145,12 +146,22 @@ fn list_keys(config: &Config, json: bool) -> String {
     }
     rows.iter()
         .map(|(_, _, action, keys, label)| {
-            let line = format!(
-                "{:<24}{:<32}{label}",
-                escape_controls(keys),
-                escape_controls(action)
-            );
-            format!("{}\n", line.trim_end())
+            // Padded on the plain width, so styles do not shift the columns.
+            let (keys, action) = (escape_controls(keys), escape_controls(action));
+            let pad =
+                |text: &str, width: usize| " ".repeat(width.saturating_sub(text.chars().count()));
+            let line = if label.is_empty() {
+                format!("{}{}{action}", paint.paint(STRONG, &keys), pad(&keys, 24))
+            } else {
+                format!(
+                    "{}{}{action}{}{}",
+                    paint.paint(STRONG, &keys),
+                    pad(&keys, 24),
+                    pad(&action, 32),
+                    paint.paint(DIM, label)
+                )
+            };
+            format!("{line}\n")
         })
         .collect()
 }
@@ -219,11 +230,11 @@ mod tests {
     #[test]
     fn profiles_include_the_builtin_default() {
         assert_eq!(
-            list(&Config::default(), ListWhat::Profiles, false).as_deref(),
+            list(&Config::default(), ListWhat::Profiles, false, Paint::PLAIN).as_deref(),
             Some("default  (default)\n")
         );
         let json: serde_json::Value = serde_json::from_str(
-            &list(&Config::default(), ListWhat::Profiles, true).expect("offline"),
+            &list(&Config::default(), ListWhat::Profiles, true, Paint::PLAIN).expect("offline"),
         )
         .expect("json");
         assert_eq!(
@@ -234,7 +245,7 @@ mod tests {
 
     #[test]
     fn schemes_include_the_bundled_default() {
-        let out = list(&Config::default(), ListWhat::Schemes, true).expect("offline");
+        let out = list(&Config::default(), ListWhat::Schemes, true, Paint::PLAIN).expect("offline");
         let names: Vec<String> = serde_json::from_str(&out).expect("json array");
         assert!(names
             .iter()
@@ -247,7 +258,7 @@ mod tests {
         config
             .keybindings
             .insert("ctrl+shift+y".into(), "terminal.paste".into());
-        let out = list(&config, ListWhat::Keys, false).expect("offline");
+        let out = list(&config, ListWhat::Keys, false, Paint::PLAIN).expect("offline");
         assert!(
             out.lines()
                 .any(|l| l.starts_with("ctrl+shift+c") && l.contains("terminal.copy")),
@@ -262,8 +273,27 @@ mod tests {
 
     #[test]
     fn panes_and_tabs_are_not_offline_listings() {
-        assert_eq!(list(&Config::default(), ListWhat::Panes, false), None);
-        assert_eq!(list(&Config::default(), ListWhat::Tabs, true), None);
+        assert_eq!(
+            list(&Config::default(), ListWhat::Panes, false, Paint::PLAIN),
+            None
+        );
+        assert_eq!(
+            list(&Config::default(), ListWhat::Tabs, true, Paint::PLAIN),
+            None
+        );
+    }
+
+    #[test]
+    fn json_is_never_painted_and_text_is_only_when_asked() {
+        let colour = Paint::new(true);
+        for what in [ListWhat::Profiles, ListWhat::Schemes, ListWhat::Keys] {
+            let json = list(&Config::default(), what, true, colour).expect("offline");
+            assert!(!json.contains('\x1b'), "{what:?}");
+            let plain = list(&Config::default(), what, false, Paint::PLAIN).expect("offline");
+            assert!(!plain.contains('\x1b'), "{what:?}");
+        }
+        let keys = list(&Config::default(), ListWhat::Keys, false, colour).expect("offline");
+        assert!(keys.starts_with("\x1b[1m"), "{keys}");
     }
 
     #[test]

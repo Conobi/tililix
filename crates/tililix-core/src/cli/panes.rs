@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::offline::escape_controls;
+use super::style::{Paint, DIM, GOOD, STRONG, TITLE, WARNING};
 
 /// Every window in model order; `active` marks the most recently active one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,30 +78,56 @@ fn quoted(title: &str) -> String {
     escape_controls(&title.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+/// ` (label)` in the state-marker style when `on`, else nothing.
+fn marker(paint: Paint, on: bool, label: &str) -> String {
+    if on {
+        format!(" {}", paint.paint(GOOD, format!("({label})")))
+    } else {
+        String::new()
+    }
+}
+
+/// `window N (active)`, the head of a window's block.
+fn window_line(paint: Paint, window: &WindowEntry) -> String {
+    format!(
+        "{}{}\n",
+        paint.paint(STRONG, format!("window {}", window.number)),
+        marker(paint, window.active, "active")
+    )
+}
+
+/// `tab N "title" (active)`, without the newline.
+fn tab_head(paint: Paint, tab: &TabEntry) -> String {
+    format!(
+        "{} \"{}\"{}",
+        paint.paint(STRONG, format!("tab {}", tab.number)),
+        paint.paint(TITLE, quoted(&tab.title)),
+        marker(paint, tab.active, "active")
+    )
+}
+
 /// The human `list panes` text. Every string has its control characters
 /// escaped, so listing cannot write escape sequences to the caller's terminal.
-pub fn render(list: &PaneList) -> String {
-    let mark = |on: bool, text: &'static str| if on { text } else { "" };
+pub fn render(list: &PaneList, paint: Paint) -> String {
     let mut out = String::new();
     for window in &list.windows {
-        out += &format!(
-            "window {}{}\n",
-            window.number,
-            mark(window.active, " (active)")
-        );
+        out += &window_line(paint, window);
         for tab in &window.tabs {
-            out += &format!(
-                "  tab {} \"{}\"{}\n",
-                tab.number,
-                quoted(&tab.title),
-                mark(tab.active, " (active)")
-            );
+            out += &format!("  {}\n", tab_head(paint, tab));
             for pane in &tab.panes {
-                let head = format!("pane {}{}", pane.pane, mark(pane.focused, " (focused)"));
+                // Padded on the plain width, so styles do not shift the column.
+                let head = format!("pane {}", pane.pane);
+                let focused = if pane.focused { " (focused)" } else { "" };
+                let pad = " ".repeat(18usize.saturating_sub(head.len() + focused.len()));
+                let maximized = if pane.maximized {
+                    format!("  {}", paint.paint(WARNING, "maximized"))
+                } else {
+                    String::new()
+                };
                 out += &format!(
-                    "    {head:<18}profile {}{}\n",
-                    escape_controls(&pane.profile),
-                    mark(pane.maximized, "  maximized")
+                    "    {head}{}{pad}{}{maximized}\n",
+                    marker(paint, pane.focused, "focused"),
+                    paint.paint(DIM, format!("profile {}", escape_controls(&pane.profile))),
                 );
             }
         }
@@ -110,14 +137,10 @@ pub fn render(list: &PaneList) -> String {
 
 /// The human `list tabs` text: `render` without the pane rows, each tab
 /// with its pane count and focused pane.
-pub fn render_tabs(list: &PaneList) -> String {
+pub fn render_tabs(list: &PaneList, paint: Paint) -> String {
     let mut out = String::new();
     for window in &list.windows {
-        out += &format!(
-            "window {}{}\n",
-            window.number,
-            if window.active { " (active)" } else { "" }
-        );
+        out += &window_line(paint, window);
         for tab in &window.tabs {
             let count = tab.panes.len();
             let focused = tab
@@ -125,12 +148,11 @@ pub fn render_tabs(list: &PaneList) -> String {
                 .iter()
                 .find(|p| p.focused)
                 .map_or_else(String::new, |p| format!(", pane {} focused", p.pane));
+            let summary = format!("{count} pane{}{focused}", if count == 1 { "" } else { "s" });
             out += &format!(
-                "  tab {} \"{}\"{}  {count} pane{}{focused}\n",
-                tab.number,
-                quoted(&tab.title),
-                if tab.active { " (active)" } else { "" },
-                if count == 1 { "" } else { "s" },
+                "  {}  {}\n",
+                tab_head(paint, tab),
+                paint.paint(DIM, summary)
             );
         }
     }
@@ -172,7 +194,7 @@ mod tests {
     #[test]
     fn human_output_matches_the_documented_layout() {
         assert_eq!(
-            render(&sample("logs")),
+            render(&sample("logs"), Paint::PLAIN),
             "window 1 (active)\n  tab 1 \"logs\" (active)\n    pane 3 (focused)  profile Default\n    pane 5            profile Ops  maximized\n"
         );
     }
@@ -192,10 +214,10 @@ mod tests {
             }],
         });
         assert_eq!(
-            render_tabs(&list),
+            render_tabs(&list, Paint::PLAIN),
             "window 1 (active)\n  tab 1 \"logs\" (active)  2 panes, pane 3 focused\n  tab 2 \"zsh\"  1 pane, pane 7 focused\n"
         );
-        assert!(render_tabs(&sample("\x1b[2J")).contains("tab 1 \"\\x1b[2J\""));
+        assert!(render_tabs(&sample("\x1b[2J"), Paint::PLAIN).contains("tab 1 \"\\x1b[2J\""));
     }
 
     #[test]
@@ -230,13 +252,41 @@ mod tests {
     }
 
     #[test]
+    fn colour_keeps_the_columns_and_marks_the_states() {
+        let plain = render(&sample("logs"), Paint::PLAIN);
+        let styled = render(&sample("logs"), Paint::new(true));
+        let strip = |s: &str| {
+            let mut out = String::new();
+            let mut chars = s.chars();
+            while let Some(c) = chars.next() {
+                if c == '\x1b' {
+                    chars.by_ref().find(|c| *c == 'm');
+                } else {
+                    out.push(c);
+                }
+            }
+            out
+        };
+        assert_eq!(strip(&styled), plain);
+        assert!(
+            styled.contains("\x1b[1m\x1b[32m(focused)\x1b[0m"),
+            "{styled}"
+        );
+        assert!(styled.contains("\x1b[2mprofile Ops\x1b[0m"), "{styled}");
+        assert_eq!(
+            strip(&render_tabs(&sample("logs"), Paint::new(true))),
+            render_tabs(&sample("logs"), Paint::PLAIN)
+        );
+    }
+
+    #[test]
     fn titles_cannot_inject_escape_sequences() {
-        assert!(render(&sample("\x1b[2J")).contains("tab 1 \"\\x1b[2J\""));
+        assert!(render(&sample("\x1b[2J"), Paint::PLAIN).contains("tab 1 \"\\x1b[2J\""));
     }
 
     #[test]
     fn quotes_and_backslashes_in_titles_are_escaped() {
-        assert!(render(&sample(r#"a"b\x1b"#)).contains(r#"tab 1 "a\"b\\x1b""#));
+        assert!(render(&sample(r#"a"b\x1b"#), Paint::PLAIN).contains(r#"tab 1 "a\"b\\x1b""#));
     }
 
     #[test]

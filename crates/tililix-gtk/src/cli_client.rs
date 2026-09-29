@@ -2,6 +2,7 @@
 //!
 //! No GTK here: a verb never initialises GTK or starts the GUI.
 
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -9,6 +10,7 @@ use std::time::Duration;
 use glib::prelude::*;
 use tililix_core::cli::panes::{render, render_tabs, tab_rows, PaneList};
 use tililix_core::cli::request::ERROR_PREFIX;
+use tililix_core::cli::style::{self, Paint};
 use tililix_core::cli::{wire_name, Invocation, ListWhat, SpawnOpts};
 
 use crate::cli_server::INTERFACE;
@@ -40,6 +42,24 @@ pub(crate) fn encode_opts(opts: &SpawnOpts, caller_cwd: Option<&Path>) -> glib::
     dict.end()
 }
 
+/// Styling for a stream: on for a terminal, unless `NO_COLOR` is set.
+fn paint_for(is_terminal: bool) -> Paint {
+    Paint::new(style::enabled(
+        is_terminal,
+        std::env::var_os("NO_COLOR").as_deref(),
+    ))
+}
+
+/// Styling for what we print on stdout.
+pub(crate) fn stdout_paint() -> Paint {
+    paint_for(std::io::stdout().is_terminal())
+}
+
+/// Styling for what we print on stderr.
+pub(crate) fn stderr_paint() -> Paint {
+    paint_for(std::io::stderr().is_terminal())
+}
+
 /// How a call failed, which decides the exit code.
 #[derive(Debug)]
 pub(crate) enum CallError {
@@ -57,11 +77,11 @@ impl CallError {
     pub(crate) fn report(&self) -> ExitCode {
         match self {
             CallError::NotRunning | CallError::NotReady => {
-                eprintln!("error: Tililix is not running");
+                eprintln!("{}", stderr_paint().error("Tililix is not running"));
                 ExitCode::from(3)
             }
             CallError::Failed(message) => {
-                eprintln!("error: {message}");
+                eprintln!("{}", stderr_paint().error(message));
                 ExitCode::from(1)
             }
         }
@@ -238,8 +258,8 @@ impl Output {
                         serde_json::to_string(&tab_rows(&list))
                             .map_err(|e| CallError::Failed(e.to_string()))?
                     ),
-                    (true, false) => render_tabs(&list),
-                    _ => render(&list),
+                    (true, false) => render_tabs(&list, stdout_paint()),
+                    _ => render(&list, stdout_paint()),
                 })
             }
         }

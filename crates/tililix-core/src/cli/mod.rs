@@ -9,6 +9,7 @@
 pub mod offline;
 pub mod panes;
 pub mod request;
+pub mod style;
 
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
@@ -19,6 +20,7 @@ use clap::parser::ValueSource;
 use clap::{Arg, ArgAction, ArgMatches, Command, ValueEnum};
 
 use crate::child_env::PANE_VAR;
+use style::{Paint, HEADING, HINT, LITERAL};
 
 /// What a new pane runs and where. Unset fields are resolved by the instance
 /// (profile inheritance, the profile's directory, the caller's directory).
@@ -162,19 +164,36 @@ pub fn from_wire<T: ValueEnum>(name: &str) -> Option<T> {
 }
 
 /// A parse that ends the process: help or version (`code` 0, print on stdout)
-/// or a usage error (`code` 2, print on stderr). `text` ends with a newline.
+/// or a usage error (`code` 2, print on stderr). `text` and `styled` (the same
+/// with ANSI styles, for a terminal) end with a newline.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Usage {
     pub text: String,
+    pub styled: String,
     pub code: u8,
 }
 
 impl Usage {
     /// A usage error: `error: <message>`, exit 2.
     fn error(message: impl std::fmt::Display) -> Self {
+        Self::failure(|paint| format!("{}\n", paint.error(&message)))
+    }
+
+    /// A usage error (exit 2) rendered by `render` both plain and styled.
+    fn failure(render: impl Fn(Paint) -> String) -> Self {
         Usage {
-            text: format!("error: {message}\n"),
+            text: render(Paint::PLAIN),
+            styled: render(Paint::new(true)),
             code: 2,
+        }
+    }
+
+    /// The text to print with `paint`: styled when colour is on.
+    pub fn output(&self, paint: Paint) -> &str {
+        if paint.is_on() {
+            &self.styled
+        } else {
+            &self.text
         }
     }
 }
@@ -288,20 +307,20 @@ const VERBS: &[VerbSpec] = &[
     },
 ];
 
-/// Shown under every top-level help.
-const AFTER_HELP: &str = "\
-Examples:
+/// Shown under every top-level help: the help ends with the examples (exit
+/// codes are documented, not repeated here). Help text carries its ANSI
+/// styles; clap strips them when it renders plain text.
+fn after_help() -> String {
+    let heading = |text: &str| Paint::new(true).paint(HEADING, text);
+    format!(
+        "{}
   tililix --cwd ~/src
   tililix split right -- ssh build-box
   tililix tab --cwd ~/src --title logs -e journalctl -f
-  tililix list keys
-
-Exit codes:
-  0  success
-  1  the request failed (no such pane or profile, bad directory, command not found,
-     config errors)
-  2  usage error
-  3  Tililix is not running";
+  tililix list keys",
+        heading("Examples:"),
+    )
+}
 
 /// Flags that take a separate value: a `-e` or `--` right after one is that value.
 const VALUE_FLAGS: &[&str] = &["--cwd", "--profile", "--title", "--pane"];
@@ -372,25 +391,59 @@ fn positional(verb: &str) -> Option<Arg> {
 }
 
 /// Examples shown in a verb's own help.
-fn verb_examples(verb: &str) -> Option<&'static str> {
-    match verb {
-        "tab" => Some("Example:\n  tililix tab --cwd ~/src --title logs -e journalctl -f"),
-        "split" => Some("Example:\n  tililix split right -- ssh build-box"),
-        _ => None,
-    }
+fn verb_examples(verb: &str) -> Option<String> {
+    let example = match verb {
+        "tab" => "tililix tab --cwd ~/src --title logs -e journalctl -f",
+        "split" => "tililix split right -- ssh build-box",
+        _ => return None,
+    };
+    Some(format!(
+        "{}\n  {example}",
+        Paint::new(true).paint(HEADING, "Example:")
+    ))
 }
 
 /// The top-level help: commands grouped by what they do, then the options.
 fn root_template() -> String {
+    let paint = Paint::new(true);
+    let command = |name: &str, about: &str| {
+        // Padded outside the styles so the columns line up either way.
+        let pad = " ".repeat(10usize.saturating_sub(name.len()));
+        format!("  {}{pad}{about}\n", paint.paint(LITERAL, name))
+    };
     let mut out = String::from("{about}\n\n{usage-heading} {usage}\n");
     for group in GROUPS {
-        out.push_str(&format!("\n{group}:\n"));
+        out.push_str(&format!(
+            "\n{}\n",
+            paint.paint(HEADING, format!("{group}:"))
+        ));
         for verb in VERBS.iter().filter(|v| v.group == *group) {
-            out.push_str(&format!("  {:<8} {}\n", verb.name, verb.about));
+            out.push_str(&command(verb.name, verb.about));
         }
     }
-    out.push_str("  help     Show help for a command\n\nOptions:\n{options}{after-help}");
+    out.push_str(&command("help", "Show help for a command"));
+    out.push_str(&format!(
+        "\n{}\n{{options}}{{after-help}}",
+        paint.paint(HEADING, "Options:")
+    ));
     out
+}
+
+/// The top-level usage lines, styled like clap's own.
+fn root_usage() -> String {
+    let paint = Paint::new(true);
+    let line = |args: &str| {
+        format!(
+            "{} {}",
+            paint.paint(LITERAL, "tililix"),
+            paint.paint(style::PLACEHOLDER, args)
+        )
+    };
+    format!(
+        "{}\n       {}",
+        line("[OPTIONS] [-e CMD [ARGS]...]"),
+        line("<COMMAND> [OPTIONS]")
+    )
 }
 
 /// The whole grammar.
@@ -417,9 +470,10 @@ fn command() -> Command {
     Command::new("tililix")
         .version(env!("CARGO_PKG_VERSION"))
         .about("Opens a new Tililix window. If Tililix is already running, the window opens there.")
-        .override_usage("tililix [OPTIONS] [-e CMD [ARGS]...]\n       tililix <COMMAND> [OPTIONS]")
+        .override_usage(root_usage())
         .help_template(root_template())
-        .after_help(AFTER_HELP)
+        .after_help(after_help())
+        .styles(style::clap_styles())
         .disable_help_flag(true)
         .disable_version_flag(true)
         .args_override_self(true)
@@ -582,20 +636,36 @@ fn parse_target(value: &str) -> Option<Target> {
 fn clap_usage(err: clap::Error) -> Usage {
     if err.kind() == ErrorKind::InvalidSubcommand {
         if let Some(ContextValue::String(name)) = err.get(ContextKind::InvalidSubcommand) {
-            let hint = match err.get(ContextKind::SuggestedSubcommand) {
-                Some(ContextValue::Strings(similar)) if !similar.is_empty() => {
-                    format!("tip: a similar command exists: '{}'", similar[0])
-                }
-                _ => format!("hint: to run a program, use: tililix -e {name}"),
+            let similar = match err.get(ContextKind::SuggestedSubcommand) {
+                Some(ContextValue::Strings(similar)) => similar.first().cloned(),
+                _ => None,
             };
-            return Usage {
-                text: format!("error: unknown command '{name}'\n\n{hint}\n"),
-                code: 2,
-            };
+            return Usage::failure(|paint| {
+                let hint = match &similar {
+                    Some(verb) => format!(
+                        "{} a similar command exists: '{}'",
+                        paint.paint(HINT, "tip:"),
+                        paint.paint(LITERAL, verb)
+                    ),
+                    None => format!(
+                        "{} to run a program, use: {}",
+                        paint.paint(HINT, "hint:"),
+                        paint.paint(LITERAL, format!("tililix -e {name}"))
+                    ),
+                };
+                let name = paint.paint(style::WARNING, name.as_str());
+                format!(
+                    "{}\n\n{hint}\n",
+                    paint.error(format!("unknown command '{name}'"))
+                )
+            });
         }
     }
+    let rendered = err.render();
+    let styled = rendered.ansi().to_string();
     Usage {
-        text: err.render().to_string(),
+        text: rendered.to_string(),
+        styled,
         code: if err.use_stderr() { 2 } else { 0 },
     }
 }
@@ -862,9 +932,12 @@ mod tests {
         }
         assert!(usage(&["help", "split"]).text.contains("down"));
         assert!(usage(&["help", "list"]).text.contains("tabs"));
-        assert!(usage(&["--help"])
-            .text
-            .contains("tililix split right -- ssh build-box"));
+        let root = usage(&["--help"]).text;
+        assert!(
+            root.trim_end().ends_with("tililix list keys"),
+            "the help ends with the examples: {root}"
+        );
+        assert!(!root.contains("Exit codes"), "{root}");
     }
 
     #[test]
@@ -896,6 +969,44 @@ mod tests {
         assert_eq!(wire_name(SplitDir::Right), "right");
         assert_eq!(from_wire::<CloseWhat>("tab"), Some(CloseWhat::Tab));
         assert_eq!(from_wire::<FocusDir>("self"), None);
+    }
+
+    #[test]
+    fn help_and_errors_are_plain_in_text_and_styled_in_styled() {
+        for words in [
+            &["--help"][..],
+            &["help", "split"],
+            &["xyzzy"],
+            &["split", "--title", "x"],
+            &["split", "--nope"],
+        ] {
+            let u = usage(words);
+            assert!(!u.text.contains('\x1b'), "{words:?}: {}", u.text);
+            assert!(u.styled.contains('\x1b'), "{words:?}: {}", u.styled);
+            assert_eq!(u.output(Paint::PLAIN), u.text);
+        }
+        let root = usage(&["--help"]);
+        assert!(
+            root.text.contains("\nMove around:\n  focus     Focus"),
+            "{}",
+            root.text
+        );
+        assert!(
+            root.styled.contains("\x1b[1m\x1b[32mMove around:"),
+            "{}",
+            root.styled
+        );
+        assert!(
+            root.styled.contains("\x1b[1m\x1b[36mmaximize\x1b[0m"),
+            "{}",
+            root.styled
+        );
+        let error = usage(&["split", "--title", "x"]);
+        assert!(
+            error.styled.starts_with("\x1b[1m\x1b[31merror:\x1b[0m "),
+            "{}",
+            error.styled
+        );
     }
 
     #[test]

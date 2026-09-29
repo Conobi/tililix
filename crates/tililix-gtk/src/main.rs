@@ -46,13 +46,15 @@ fn main() -> ExitCode {
     match invocation {
         Invocation::Open(opts) => launch(opts),
         Invocation::Check => check(),
-        Invocation::List { what, json } => match offline::list(&offline_config(), what, json) {
-            Some(out) => {
-                print!("{out}");
-                ExitCode::SUCCESS
+        Invocation::List { what, json } => {
+            match offline::list(&offline_config(), what, json, cli_client::stdout_paint()) {
+                Some(out) => {
+                    print!("{out}");
+                    ExitCode::SUCCESS
+                }
+                None => online(Invocation::List { what, json }),
             }
-            None => online(Invocation::List { what, json }),
-        },
+        }
         other => online(other),
     }
 }
@@ -65,9 +67,9 @@ fn online(invocation: Invocation) -> ExitCode {
 /// Prints help or version on stdout (exit 0), or a usage error on stderr (exit 2).
 fn print_usage(usage: &cli::Usage) -> ExitCode {
     if usage.code == 0 {
-        print!("{}", usage.text);
+        print!("{}", usage.output(cli_client::stdout_paint()));
     } else {
-        eprint!("{}", usage.text);
+        eprint!("{}", usage.output(cli_client::stderr_paint()));
     }
     ExitCode::from(usage.code)
 }
@@ -125,7 +127,8 @@ fn launch(mut opts: SpawnOpts) -> ExitCode {
     };
     let app = application::Application::new(flags);
     if let Err(e) = app.register(None::<&gio::Cancellable>) {
-        eprintln!("error: cannot start Tililix: {e}");
+        let message = format!("cannot start Tililix: {e}");
+        eprintln!("{}", cli_client::stderr_paint().error(message));
         return ExitCode::from(1);
     }
     if let (true, Some(bus)) = (app.is_remote(), bus.as_ref()) {
@@ -146,7 +149,7 @@ fn launch(mut opts: SpawnOpts) -> ExitCode {
     match cli_ops::prepare(&app, &opts, here.as_deref(), None) {
         Ok(request) => app.set_startup_request(request),
         Err(e) => {
-            eprintln!("error: {e}");
+            eprintln!("{}", cli_client::stderr_paint().error(e));
             return ExitCode::from(1);
         }
     }
