@@ -2077,7 +2077,7 @@ mod tests {
     fn close_page_silently_is_reentrant() {
         crate::test_display::init_test_display();
         libadwaita::init().expect("adw init");
-        let app = crate::application::Application::new();
+        let app = crate::application::Application::default();
         let window = Window::new_empty(&app);
         let view = window.tab_view().clone();
         let first = view.append(&gtk4::Box::new(gtk4::Orientation::Vertical, 0));
@@ -2126,7 +2126,7 @@ mod tests {
         libadwaita::StyleManager::for_display(&display)
             .set_color_scheme(libadwaita::ColorScheme::ForceDark);
 
-        let app = crate::application::Application::new();
+        let app = crate::application::Application::default();
         let window = Window::new_empty(&app);
         window
             .tab_view()

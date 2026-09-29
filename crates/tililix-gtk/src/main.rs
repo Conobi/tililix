@@ -4,6 +4,7 @@
 //! creates the [`Application`], and hands control to the GLib main loop.
 
 mod application;
+mod cli_ops;
 mod config_watcher;
 mod context_menu;
 mod dnd;
@@ -39,6 +40,6 @@ fn main() -> glib::ExitCode {
     gio::resources_register_include!("tililix.gresource")
         .expect("failed to register bundled resources");
 
-    let app = application::Application::new();
+    let app = application::Application::new(gio::ApplicationFlags::FLAGS_NONE);
     app.run()
 }

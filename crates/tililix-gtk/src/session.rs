@@ -1305,7 +1305,8 @@ impl SessionWidget {
     ///
     /// When `profile_name` is `Some`, the named profile's shell, directory, and
     /// colour scheme apply; when `None`, the config's `default_profile` does.
-    /// The child is resolved here, before the widget (and its fork) exists.
+    /// The child is resolved here, before the widget (and its fork) exists,
+    /// unless a CLI request already validated and stashed one for `pane_id`.
     ///
     /// Also creates a [`gtk4::Overlay`] wrapper via [`create_pane_wrapper`].
     pub(crate) fn create_terminal(
@@ -1313,10 +1314,9 @@ impl SessionWidget {
         pane_id: PaneId,
         profile_name: Option<&str>,
     ) -> TerminalWidget {
-        let config = gio::Application::default()
-            .and_then(|app| app.downcast::<crate::application::Application>().ok())
-            .map(|app| app.config())
-            .unwrap_or_default();
+        let app = gio::Application::default()
+            .and_then(|app| app.downcast::<crate::application::Application>().ok());
+        let config = app.as_ref().map(|app| app.config()).unwrap_or_default();
 
         let (profile, profile_warnings) =
             tililix_core::resolve_profile(profile_name, &config.default_profile, &config.profiles);
@@ -1324,7 +1324,11 @@ impl SessionWidget {
             log::warn!("profile resolution: {w}");
         }
 
-        crate::terminal_widget::set_pending_launch(crate::pane_launch::for_profile(profile), None);
+        let launch = app
+            .as_ref()
+            .and_then(|app| app.take_launch(pane_id))
+            .unwrap_or_else(|| crate::pane_launch::for_profile(profile));
+        crate::terminal_widget::set_pending_launch(launch, None);
         crate::terminal_widget::set_profile_font_family(Some(profile.font_family.clone()));
         crate::terminal_widget::set_profile_font_size(Some(profile.font_size));
         crate::terminal_widget::set_profile_cursor_style(Some(profile.cursor_style));
@@ -4265,8 +4269,8 @@ mod tests {
         crate::test_display::init_test_display();
         libadwaita::init().expect("adw init");
 
-        let app = crate::application::Application::new();
-        app.build_initial_ui();
+        let app = crate::application::Application::default();
+        crate::cli_ops::open_window(&app, None);
         pump(300);
 
         let sid = {

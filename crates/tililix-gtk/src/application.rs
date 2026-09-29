@@ -489,6 +489,13 @@ pub(crate) fn build_gradient_css(
     )
 }
 
+/// The D-Bus application id: `TILILIX_APP_ID` (test isolation; inherited by
+/// panes, so verbs run inside a test instance reach that instance) or
+/// `dev.tililix.Tililix`.
+pub(crate) fn app_id() -> String {
+    std::env::var("TILILIX_APP_ID").unwrap_or_else(|_| "dev.tililix.Tililix".to_string())
+}
+
 mod imp {
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
@@ -513,7 +520,7 @@ mod imp {
     /// every window on a re-activation).
     #[derive(Default)]
     pub struct Application {
-        /// The single source of truth, seeded once by `build_initial_ui`.
+        /// The single source of truth, seeded once by `seed_workspace`.
         pub(super) workspace: RefCell<Option<Rc<RefCell<tililix_core::Workspace>>>>,
         /// Registry resolving a `SessionId` to its live session tab widget.
         pub(super) session_widgets: RefCell<HashMap<SessionId, crate::session::SessionWidget>>,
@@ -540,6 +547,11 @@ mod imp {
         /// Cancelled and replaced on every call to `schedule_config_write()` so
         /// rapid consecutive profile edits coalesce into a single disk write.
         pub(super) write_timer: Cell<Option<glib::SourceId>>,
+        /// Launches validated by the CLI, keyed by the pane they are for;
+        /// `create_terminal` takes them. A pane without one runs its profile's shell.
+        pub(super) pending_launches: RefCell<HashMap<tililix_core::PaneId, tililix_pty::Launch>>,
+        /// The request bare `tililix` validated before `run`; the first `activate` opens it.
+        pub(super) startup_request: RefCell<Option<crate::cli_ops::NewPane>>,
     }
 
     #[glib::object_subclass]
@@ -790,21 +802,11 @@ mod imp {
         fn activate(&self) {
             self.parent_activate();
 
-            let app = self.obj();
-            // `FLAGS_NONE` fires `activate` on every launch of this
-            // single-instance app. Seed the `Workspace` exactly once (guarded on
-            // the `Option` field); a later activation opens a new window rather
-            // than re-seeding and orphaning every existing window.
-            if self.workspace.borrow().is_none() {
-                app.build_initial_ui();
-            } else {
-                let summary = app
-                    .workspace()
-                    .borrow_mut()
-                    .new_window()
-                    .expect("new_window never refuses");
-                crate::reconcile::apply(&app, &summary);
-            }
+            // Every activation opens a window: the first seeds the workspace
+            // (with bare `tililix`'s validated request, if any); a later one,
+            // e.g. a desktop launcher's `Activate`, adds a default window.
+            let request = self.startup_request.borrow_mut().take();
+            crate::cli_ops::open_window(&self.obj(), request);
         }
     }
 
@@ -827,24 +829,37 @@ glib::wrapper! {
 }
 
 impl Application {
-    /// Creates the application singleton.
-    ///
-    /// The D-Bus application ID defaults to `dev.tililix.Tililix` but
-    /// can be overridden via the `TILILIX_APP_ID` environment variable
-    /// for test isolation. Uses default (single-instance) flags.
-    pub fn new() -> Self {
-        let app_id =
-            std::env::var("TILILIX_APP_ID").unwrap_or_else(|_| "dev.tililix.Tililix".to_string());
+    /// Creates the application with `flags`: `FLAGS_NONE` for the usual single
+    /// instance, `NON_UNIQUE` when there is no session bus to be unique on.
+    pub fn new(flags: gio::ApplicationFlags) -> Self {
         Object::builder()
-            .property("application-id", &app_id)
-            .property("flags", gio::ApplicationFlags::FLAGS_NONE)
+            .property("application-id", app_id())
+            .property("flags", flags)
             .build()
+    }
+
+    /// Queues `launch` as what `pane` runs; `create_terminal` takes it when the pane is built.
+    pub(crate) fn stash_launch(&self, pane: tililix_core::PaneId, launch: tililix_pty::Launch) {
+        self.imp()
+            .pending_launches
+            .borrow_mut()
+            .insert(pane, launch);
+    }
+
+    /// Takes the launch a CLI request queued for `pane`, if any.
+    pub(crate) fn take_launch(&self, pane: tililix_core::PaneId) -> Option<tililix_pty::Launch> {
+        self.imp().pending_launches.borrow_mut().remove(&pane)
+    }
+
+    /// Keeps bare `tililix`'s validated request for the first `activate`.
+    pub(crate) fn set_startup_request(&self, request: crate::cli_ops::NewPane) {
+        *self.imp().startup_request.borrow_mut() = Some(request);
     }
 
     /// Returns the shared workspace model.
     ///
     /// Clones the `Rc` handle out of the cell so no `RefCell` borrow of the
-    /// registry outlives the call. Panics if invoked before `build_initial_ui`
+    /// registry outlives the call. Panics if invoked before `seed_workspace`
     /// seeds the workspace — an unreachable ordering, since every gesture runs
     /// after the first `activate`.
     pub(crate) fn workspace(&self) -> std::rc::Rc<std::cell::RefCell<tililix_core::Workspace>> {
@@ -852,7 +867,7 @@ impl Application {
             .workspace
             .borrow()
             .clone()
-            .expect("workspace is seeded by build_initial_ui before any op")
+            .expect("workspace is seeded by seed_workspace before any op")
     }
 
     /// Returns a clone of the current config.
@@ -1172,37 +1187,28 @@ impl Application {
         }
     }
 
-    /// Seeds the workspace and builds the first window, tab, and pane.
-    ///
-    /// Called once, on the first `activate` (guarded on the `workspace` field
-    /// being `None`). Constructs a fresh [`tililix_core::Workspace`], stores it
-    /// as the singleton, and reconciles its initial window+session into the view.
-    /// A second `activate` must **not** re-seed — it opens a new window via the
-    /// `new_window` op instead, or every existing window would be orphaned.
-    pub(crate) fn build_initial_ui(&self) {
-        let ws = std::rc::Rc::new(std::cell::RefCell::new(tililix_core::Workspace::new(
-            tililix_core::IdSource::random(),
-        )));
-        *self.imp().workspace.borrow_mut() = Some(ws.clone());
-
-        // Read the seed ids, then drop the borrow before reconciling.
-        let (wid, sid) = {
-            let ws = ws.borrow();
-            let w = &ws.windows()[0];
-            (w.id, w.sessions[0])
-        };
+    /// Seeds the workspace on first use and returns the summary that builds its
+    /// first window, or `None` once seeded — a second activation must never
+    /// re-seed, or every open window would be orphaned.
+    pub(crate) fn seed_workspace(&self) -> Option<tililix_core::ChangeSummary> {
+        if self.imp().workspace.borrow().is_some() {
+            return None;
+        }
+        let ws = tililix_core::Workspace::new(tililix_core::IdSource::random());
+        let first = &ws.windows()[0];
         let summary = tililix_core::ChangeSummary {
-            created_windows: vec![wid],
-            created_sessions: vec![sid],
+            created_windows: vec![first.id],
+            created_sessions: vec![first.sessions[0]],
             ..Default::default()
         };
-        crate::reconcile::apply(self, &summary);
+        *self.imp().workspace.borrow_mut() = Some(std::rc::Rc::new(std::cell::RefCell::new(ws)));
+        Some(summary)
     }
 }
 
 impl Default for Application {
     fn default() -> Self {
-        Self::new()
+        Self::new(gio::ApplicationFlags::FLAGS_NONE)
     }
 }
 
