@@ -235,6 +235,44 @@ pub enum ConfigWarning {
     },
 }
 
+impl fmt::Display for ConfigWarning {
+    /// One plain line per problem, as `tililix check` prints it.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ConfigWarning::InvalidToml {
+                line,
+                column,
+                message,
+            } => {
+                write!(f, "config.toml:{line}:{column}: {message}")
+            }
+            ConfigWarning::InvalidValue {
+                section,
+                key,
+                message,
+            } => {
+                write!(f, "[{section}] {key}: {message}")
+            }
+            ConfigWarning::InvalidColor { key, value } => {
+                write!(f, "{key}: invalid colour '{value}', expected #rrggbb")
+            }
+            ConfigWarning::InvalidKeybinding { combo, message } => {
+                write!(f, "[keybindings] {combo}: {message}")
+            }
+            ConfigWarning::DeprecatedSection { section, message } => {
+                write!(f, "[{section}] is deprecated: {message}")
+            }
+        }
+    }
+}
+
+impl ConfigWarning {
+    /// Whether `check` fails on this warning: everything but a deprecation notice.
+    pub fn is_error(&self) -> bool {
+        !matches!(self, ConfigWarning::DeprecatedSection { .. })
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Per-field extraction helpers (private)
 // ---------------------------------------------------------------------------

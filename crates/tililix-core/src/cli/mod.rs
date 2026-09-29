@@ -6,6 +6,7 @@
 //! off by hand before clap runs, so the program's argv reaches `execve`
 //! verbatim, flags included.
 
+pub mod offline;
 pub mod request;
 
 use std::ffi::{OsStr, OsString};

@@ -1321,7 +1321,7 @@ impl SessionWidget {
         let (profile, profile_warnings) =
             tililix_core::resolve_profile(profile_name, &config.default_profile, &config.profiles);
         for w in &profile_warnings {
-            log::warn!("profile resolution: {w:?}");
+            log::warn!("profile resolution: {w}");
         }
 
         crate::terminal_widget::set_pending_launch(crate::pane_launch::for_profile(profile), None);
@@ -1335,7 +1335,7 @@ impl SessionWidget {
         let (scheme, scheme_warnings) =
             tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
         for w in &scheme_warnings {
-            log::warn!("color scheme resolution: {w:?}");
+            log::warn!("color scheme resolution: {w}");
         }
         terminal.apply_profile_scheme(scheme);
 
@@ -1386,7 +1386,7 @@ impl SessionWidget {
         let (profile, warnings) =
             tililix_core::resolve_profile(profile_name, &config.default_profile, &config.profiles);
         for w in &warnings {
-            log::warn!("profile resolution: {w:?}");
+            log::warn!("profile resolution: {w}");
         }
         let class = format!("scheme-{}", profile.color_scheme);
         let Some(wrapper) = self.wrapper_for(pane_id) else {
@@ -1398,7 +1398,7 @@ impl SessionWidget {
         let (scheme, scheme_warnings) =
             tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
         for w in &scheme_warnings {
-            log::warn!("color scheme resolution: {w:?}");
+            log::warn!("color scheme resolution: {w}");
         }
         let kept: Vec<String> = wrapper
             .css_classes()

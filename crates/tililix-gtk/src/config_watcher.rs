@@ -41,7 +41,7 @@ pub fn load_config_file(path: &std::path::Path) -> Option<(Config, Vec<ConfigWar
         Ok(contents) => {
             let (config, warnings) = Config::from_toml(&contents);
             for w in &warnings {
-                log::warn!("config: {w:?}");
+                log::warn!("config: {w}");
             }
             Some((config, warnings))
         }
