@@ -51,7 +51,7 @@ pub(crate) fn encode_focus_opts(tab: Option<u32>) -> glib::Variant {
     dict.end()
 }
 
-/// Styling for a stream: on for a terminal, unless `NO_COLOR` is set.
+/// Styling for a stream: on for a terminal, unless `NO_COLOR` is non-empty.
 fn paint_for(is_terminal: bool) -> Paint {
     Paint::new(style::enabled(
         is_terminal,

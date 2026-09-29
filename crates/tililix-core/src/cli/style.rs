@@ -43,7 +43,7 @@ pub fn clap_styles() -> Styles {
 }
 
 /// Whether to colour a stream: only a terminal, and only while `NO_COLOR` is
-/// unset or empty (no-color.org).
+/// unset or empty (no-color.org). The CLI and the logger both decide here.
 pub fn enabled(is_terminal: bool, no_color: Option<&OsStr>) -> bool {
     is_terminal && no_color.is_none_or(OsStr::is_empty)
 }

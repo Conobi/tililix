@@ -13,6 +13,7 @@ use glib::{LogField, LogLevel, LogLevels, LogWriterOutput};
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
 use log::{Level, Log, Metadata, Record};
+use tililix_core::cli::style;
 use tililix_core::logfmt::{self, FatalMask, Filter, GlibSeverity, JournalKey, JournalRecord};
 
 static LOGGER: OnceLock<Logger> = OnceLock::new();
@@ -61,7 +62,10 @@ pub fn init() {
     let logger = LOGGER.get_or_init(|| Logger {
         filter,
         journal: stderr_is_journal(),
-        colour: std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none(),
+        colour: style::enabled(
+            std::io::stderr().is_terminal(),
+            std::env::var_os("NO_COLOR").as_deref(),
+        ),
         tz,
     });
     if log::set_logger(logger).is_err() {
