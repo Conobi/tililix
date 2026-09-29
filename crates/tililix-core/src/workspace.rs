@@ -365,6 +365,19 @@ impl Workspace {
         out
     }
 
+    /// The window and session holding `pane`, or `None` if no session lists it.
+    pub fn locate_pane(&self, pane: PaneId) -> Option<(WindowId, SessionId)> {
+        let session = self
+            .sessions
+            .values()
+            .find(|s| s.layout.find_leaf(pane).is_some())?;
+        let window = self
+            .windows
+            .iter()
+            .find(|w| w.sessions.contains(&session.id))?;
+        Some((window.id, session.id))
+    }
+
     /// The index of a window by id, or `None`.
     fn window_index(&self, id: WindowId) -> Option<usize> {
         self.windows.iter().position(|w| w.id == id)
@@ -1282,6 +1295,22 @@ mod tests {
         ContextTag {
             color: ContextColorSpec::Harmonized { hue, chroma: 48.0 },
         }
+    }
+
+    #[test]
+    fn locate_pane_finds_the_window_and_session_until_closed() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let (w, s) = (ws.windows()[0].id, ws.windows()[0].sessions[0]);
+        let p = ws.session(s).expect("seed session").layout.focused();
+        assert_eq!(ws.locate_pane(p), Some((w, s)));
+        let (_, q) = ws
+            .split_pane(s, p, SplitDirection::Horizontal, None)
+            .expect("split")
+            .new_pane
+            .expect("a split mints a pane");
+        assert_eq!(ws.locate_pane(q), Some((w, s)));
+        ws.close_pane(s, q).expect("close");
+        assert_eq!(ws.locate_pane(q), None);
     }
 
     /// A tag with a NaN hue — never storable.

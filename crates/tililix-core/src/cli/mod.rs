@@ -7,6 +7,7 @@
 //! verbatim, flags included.
 
 pub mod offline;
+pub mod panes;
 pub mod request;
 
 use std::ffi::{OsStr, OsString};
@@ -143,6 +144,20 @@ impl Invocation {
             Invocation::Check => "check",
         }
     }
+}
+
+/// The wire (D-Bus) name of a positional value: its command-line spelling.
+pub fn wire_name<T: ValueEnum>(value: T) -> String {
+    value
+        .to_possible_value()
+        .expect("no variant is skipped")
+        .get_name()
+        .to_owned()
+}
+
+/// Parses a wire name back into its value; `None` for anything else.
+pub fn from_wire<T: ValueEnum>(name: &str) -> Option<T> {
+    T::from_str(name, false).ok()
 }
 
 /// A parse that ends the process: help or version (`code` 0, print on stdout)
@@ -847,6 +862,13 @@ mod tests {
         );
         let zoom = usage(&["zoom", "--help"]).text;
         assert!(!zoom.contains("--cwd") && !zoom.contains("-e <"), "{zoom}");
+    }
+
+    #[test]
+    fn wire_names_are_the_command_line_spellings() {
+        assert_eq!(wire_name(SplitDir::Right), "right");
+        assert_eq!(from_wire::<CloseWhat>("tab"), Some(CloseWhat::Tab));
+        assert_eq!(from_wire::<FocusDir>("self"), None);
     }
 
     #[test]
