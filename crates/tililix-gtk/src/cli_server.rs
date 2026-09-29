@@ -38,6 +38,7 @@ const XML: &str = r#"<node>
     <method name="Focus">
       <arg type="u" name="target" direction="in"/>
       <arg type="s" name="dir" direction="in"/>
+      <arg type="a{sv}" name="opts" direction="in"/>
     </method>
     <method name="Close">
       <arg type="u" name="target" direction="in"/>
@@ -125,7 +126,17 @@ fn dispatch(
                 crate::cli_ops::split(app, target()?, &word(1)?, &opts, caller_cwd.as_deref())?;
             Ok((pane,).to_variant())
         }
-        "Focus" => crate::cli_ops::focus(app, target()?, &word(1)?).map(|()| done()),
+        "Focus" => {
+            let dir = word(1)?;
+            match decode_focus_opts(&params.child_value(2))? {
+                None => crate::cli_ops::focus(app, target()?, &dir),
+                Some(_) if dir != "self" => Err(CliError::InvalidArgs(
+                    "a tab and a direction cannot be combined".into(),
+                )),
+                Some(tab) => crate::cli_ops::focus_tab(app, target()?, tab),
+            }
+            .map(|()| done())
+        }
         "Close" => crate::cli_ops::close(app, target()?, &word(1)?).map(|()| done()),
         "Maximize" => crate::cli_ops::maximize(app, target()?).map(|()| done()),
         "ListPanes" => {
@@ -174,6 +185,30 @@ pub(crate) fn decode_opts(
         }
     }
     Ok((opts, caller_cwd))
+}
+
+/// Decodes `Focus`'s `a{sv}` options: only `tab` (`u`, 1 or more), the
+/// 1-based position of a tab in the target's window.
+pub(crate) fn decode_focus_opts(dict: &glib::Variant) -> Result<Option<u32>, CliError> {
+    let mut tab = None;
+    for entry in dict.iter() {
+        let key = entry.child_value(0).str().unwrap_or_default().to_owned();
+        let value = entry
+            .child_value(1)
+            .as_variant()
+            .ok_or_else(|| CliError::InvalidArgs(format!("option '{key}' is not a variant")))?;
+        match (key.as_str(), value.get::<u32>()) {
+            ("tab", Some(0)) => return Err(CliError::InvalidArgs("tab numbers start at 1".into())),
+            ("tab", Some(n)) => tab = Some(n),
+            (key, _) => {
+                return Err(CliError::InvalidArgs(format!(
+                    "unexpected option '{key}' of type {}",
+                    value.type_()
+                )))
+            }
+        }
+    }
+    Ok(tab)
 }
 
 /// Decodes an `ay` byte string: one trailing NUL (GLib's bytestring
@@ -256,6 +291,36 @@ mod tests {
             decode_opts(&dict.end(), true),
             Err(CliError::InvalidArgs(_))
         ));
+    }
+
+    #[test]
+    fn focus_opts_take_only_a_positive_u32_tab() {
+        let dict = |key: &str, value: glib::Variant| {
+            let dict = glib::VariantDict::new(None);
+            dict.insert_value(key, &value);
+            decode_focus_opts(&dict.end())
+        };
+        assert_eq!(
+            decode_focus_opts(&glib::VariantDict::new(None).end()),
+            Ok(None)
+        );
+        assert_eq!(dict("tab", 2u32.to_variant()), Ok(Some(2)));
+        for (key, value) in [
+            ("tab", 0u32.to_variant()),
+            ("tab", 2i32.to_variant()),
+            ("tab", "2".to_variant()),
+            ("tab", 2u64.to_variant()),
+            ("window", 1u32.to_variant()),
+        ] {
+            assert!(
+                matches!(dict(key, value.clone()), Err(CliError::InvalidArgs(_))),
+                "{key} = {value}"
+            );
+        }
+        let encoded = crate::cli_client::encode_focus_opts(Some(3));
+        assert_eq!(decode_focus_opts(&encoded), Ok(Some(3)));
+        let encoded = crate::cli_client::encode_focus_opts(None);
+        assert_eq!(decode_focus_opts(&encoded), Ok(None));
     }
 
     #[test]

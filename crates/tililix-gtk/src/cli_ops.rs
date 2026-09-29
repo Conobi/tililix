@@ -9,7 +9,7 @@ use std::path::Path;
 use gtk4::prelude::*;
 use tililix_core::cli::offline::profile_names;
 use tililix_core::cli::panes::{PaneEntry, PaneList, TabEntry, WindowEntry};
-use tililix_core::cli::request::{clean_title, CliError};
+use tililix_core::cli::request::{clean_title, tab_at, CliError};
 use tililix_core::cli::{from_wire, CloseWhat, FocusDir, SpawnOpts, SplitDir};
 use tililix_core::{
     ChangeSummary, Config, Direction, OpError, PaneId, SessionId, SplitDirection, WindowId,
@@ -364,6 +364,35 @@ pub(crate) fn focus(app: &Application, target: u32, dir: &str) -> Result<(), Cli
         Err(e) => return Err(refused(e)),
     }
     land(app, at.window, at.session);
+    Ok(())
+}
+
+/// `tililix focus --tab N`: activates tab `n` (1-based, strip order) of the
+/// target's window, whose own focused pane gets the focus, and presents the window.
+pub(crate) fn focus_tab(app: &Application, target: u32, n: u32) -> Result<(), CliError> {
+    let at = locate(app, target)?;
+    let (session, pane) = {
+        let ws = app.workspace();
+        let ws = ws.borrow();
+        let tabs = &ws
+            .window(at.window)
+            .ok_or(CliError::NoSuchPane(target))?
+            .sessions;
+        let session = tab_at(tabs, n)?;
+        let pane = ws
+            .session(session)
+            .ok_or(CliError::NoSuchTab(n))?
+            .layout
+            .focused();
+        (session, pane)
+    };
+    let tab = Located {
+        window: at.window,
+        session,
+        pane,
+    };
+    bring_to_front(app, &tab);
+    land(app, tab.window, tab.session);
     Ok(())
 }
 

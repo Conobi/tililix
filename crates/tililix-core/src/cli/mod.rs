@@ -115,9 +115,12 @@ pub enum Invocation {
         dir: Option<SplitDir>,
         spawn: SpawnOpts,
     },
+    /// At most one of `dir` and `tab` is set; neither focuses the target itself.
     Focus {
         target: Target,
         dir: Option<FocusDir>,
+        /// A tab of the target's window, by 1-based position (as Alt+N and `list tabs`).
+        tab: Option<u32>,
     },
     Close {
         target: Target,
@@ -240,6 +243,11 @@ const FLAGS: &[Flag] = &[
                it started with, so pass --pane explicitly inside tmux.",
     },
     Flag {
+        id: "tab",
+        spelling: "--tab",
+        help: "Focus tab N of the target pane's window, counted from 1 as in `list tabs`",
+    },
+    Flag {
         id: "json",
         spelling: "--json",
         help: "Print machine-readable output (list only; format may change in v1)",
@@ -283,8 +291,8 @@ const VERBS: &[VerbSpec] = &[
     },
     VerbSpec {
         name: "focus",
-        about: "Focus a neighbouring pane, or the target pane itself",
-        flags: &["pane"],
+        about: "Focus a neighbouring pane, a tab, or the target pane itself",
+        flags: &["pane", "tab"],
         group: "Move around",
     },
     VerbSpec {
@@ -323,7 +331,7 @@ fn after_help() -> String {
 }
 
 /// Flags that take a separate value: a `-e` or `--` right after one is that value.
-const VALUE_FLAGS: &[&str] = &["--cwd", "--profile", "--title", "--pane"];
+const VALUE_FLAGS: &[&str] = &["--cwd", "--profile", "--title", "--pane", "--tab"];
 
 /// The clap argument for `flag`, hidden when the command does not use it.
 fn flag_arg(flag: &Flag, used: bool) -> Arg {
@@ -349,6 +357,7 @@ fn flag_arg(flag: &Flag, used: bool) -> Arg {
             .long("title")
             .value_name("TEXT")
             .allow_hyphen_values(true),
+        "tab" => arg.long("tab").value_name("N").allow_hyphen_values(true),
         _ => arg.long(flag.id).value_name("ID").allow_hyphen_values(true),
     }
 }
@@ -395,6 +404,7 @@ fn verb_examples(verb: &str) -> Option<String> {
     let example = match verb {
         "tab" => "tililix tab --cwd ~/src --title logs -e journalctl -f",
         "split" => "tililix split right -- ssh build-box",
+        "focus" => "tililix focus --tab 2",
         _ => return None,
     };
     Some(format!(
@@ -550,10 +560,18 @@ pub fn parse(args: Vec<OsString>, env_pane: Option<&OsStr>) -> Result<Invocation
             dir: sub.get_one("positional").copied(),
             spawn,
         },
-        "focus" => Invocation::Focus {
-            target: target()?,
-            dir: sub.get_one("positional").copied(),
-        },
+        "focus" => {
+            let dir = sub.get_one("positional").copied();
+            let tab = string("tab").map(|n| parse_tab(&n)).transpose()?;
+            if dir.is_some() && tab.is_some() {
+                return Err(Usage::error("focus takes a direction or --tab, not both"));
+            }
+            Invocation::Focus {
+                target: target()?,
+                dir,
+                tab,
+            }
+        }
         "close" => Invocation::Close {
             target: target()?,
             what: sub.get_one("positional").copied().unwrap_or_default(),
@@ -616,19 +634,29 @@ fn resolve_target(flag: Option<&str>, env_pane: Option<&OsStr>) -> Result<Target
     }
 }
 
-/// `focused` or a positive decimal pane number (digits only: no sign, no names yet).
+/// `focused` or a pane number (see [`positive`]).
 fn parse_target(value: &str) -> Option<Target> {
     if value == "focused" {
         return Some(Target::Focused);
     }
+    positive(value).map(Target::Pane)
+}
+
+/// A `--tab` value (see [`positive`]).
+fn parse_tab(value: &str) -> Result<u32, Usage> {
+    positive(value).ok_or_else(|| {
+        Usage::error(format!(
+            "invalid tab '{value}': expected a tab number, 1 or more"
+        ))
+    })
+}
+
+/// A decimal number of at least 1, digits only: no sign, no spaces.
+fn positive(value: &str) -> Option<u32> {
     if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    value
-        .parse::<u32>()
-        .ok()
-        .filter(|n| *n > 0)
-        .map(Target::Pane)
+    value.parse::<u32>().ok().filter(|n| *n > 0)
 }
 
 /// Turns a clap error into our output: help and version pass through; an
@@ -734,6 +762,7 @@ mod tests {
             Invocation::Focus {
                 target: t,
                 dir: None,
+                tab: None,
             },
         );
         case(
@@ -741,6 +770,15 @@ mod tests {
             Invocation::Focus {
                 target: t,
                 dir: Some(FocusDir::Left),
+                tab: None,
+            },
+        );
+        case(
+            &["focus", "--tab", "2"],
+            Invocation::Focus {
+                target: t,
+                dir: None,
+                tab: Some(2),
             },
         );
         case(
@@ -923,6 +961,78 @@ mod tests {
             assert_eq!(u.code, 2, "{words:?}");
             assert!(u.text.contains("is not used by"), "{}", u.text);
         }
+    }
+
+    #[test]
+    fn focus_tab_takes_a_number_from_one() {
+        let focus = |target, tab| Invocation::Focus {
+            target,
+            dir: None,
+            tab: Some(tab),
+        };
+        assert_eq!(ok(&["focus", "--tab=3"]), focus(Target::Pane(4), 3));
+        assert_eq!(
+            ok(&["--tab", "1", "focus", "--pane", "focused"]),
+            focus(Target::Focused, 1)
+        );
+        assert_eq!(
+            ok(&["focus", "--tab", "1", "--tab", "5"]),
+            focus(Target::Pane(4), 5)
+        );
+        for bad in ["0", "-1", "+2", "two", "", " 2", "99999999999"] {
+            let u = usage(&["focus", "--tab", bad]);
+            assert_eq!(u.code, 2, "{bad:?}");
+            assert!(
+                u.text.contains(&format!("invalid tab '{bad}'")),
+                "{bad:?}: {}",
+                u.text
+            );
+        }
+        assert_eq!(usage(&["focus", "--tab"]).code, 2, "a value is required");
+    }
+
+    #[test]
+    fn focus_tab_and_a_direction_are_exclusive() {
+        for words in [
+            &["focus", "left", "--tab", "2"][..],
+            &["focus", "--tab", "2", "up"],
+        ] {
+            let u = usage(words);
+            assert_eq!(u.code, 2, "{words:?}");
+            assert!(
+                u.text
+                    .contains("focus takes a direction or --tab, not both"),
+                "{}",
+                u.text
+            );
+        }
+    }
+
+    #[test]
+    fn tab_is_only_for_focus() {
+        for (words, verb) in [
+            (&["tab", "--tab", "2"][..], "tab"),
+            (&["split", "--tab", "2"], "split"),
+            (&["maximize", "--tab", "2"], "maximize"),
+            (&["list", "--tab", "1"], "list"),
+            (&["--tab", "2"], "tililix"),
+        ] {
+            let u = usage(words);
+            assert_eq!(u.code, 2, "{words:?}");
+            assert!(
+                u.text.contains(&format!("--tab is not used by '{verb}'")),
+                "{}",
+                u.text
+            );
+        }
+    }
+
+    #[test]
+    fn focus_help_shows_tab_and_its_example() {
+        let focus = usage(&["help", "focus"]).text;
+        assert!(focus.contains("--tab <N>"), "{focus}");
+        assert!(focus.contains("tililix focus --tab 2"), "{focus}");
+        assert!(!usage(&["help", "split"]).text.contains("--tab"));
     }
 
     #[test]

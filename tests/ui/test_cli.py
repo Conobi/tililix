@@ -224,6 +224,26 @@ def test_a_script_builds_a_layout_by_number(app):
     assert f"error: no pane to the left of {first}" in result.stderr
 
 
+def test_focus_tab_switches_by_position(app):
+    """`focus --tab N` from a pane in another tab activates tab N of that window."""
+    first = _keeper(_panes(app))
+    other = _cli(app, "tab", "--pane", str(first)).stdout.strip()
+
+    def active():
+        return [t["active"] for t in _layout(app)["windows"][0]["tabs"]]
+
+    assert active() == [False, True]
+    result = _cli(app, "focus", "--tab", "1", env_extra={"TILILIX_PANE": other})
+    assert result.returncode == 0, result.stderr
+    _stays(lambda: active() == [True, False])
+    assert _layout(app)["windows"][0]["tabs"][0]["panes"][0]["focused"]
+    before = _layout(app)
+    missing = _cli(app, "focus", "--tab", "9", env_extra={"TILILIX_PANE": other})
+    assert missing.returncode == 1
+    assert "error: no tab 9 in this window" in missing.stderr
+    assert _layout(app) == before
+
+
 def test_maximize_then_close_a_pane_by_number(app):
     """Numbers target panes; a closed pane's number is gone for good."""
     new = _cli(app, "split", "down", "--pane", "focused").stdout.strip()

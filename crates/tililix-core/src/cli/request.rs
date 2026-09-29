@@ -25,6 +25,8 @@ pub enum CliError {
     NoSuchPane(u32),
     #[error("no profile named '{0}'")]
     NoSuchProfile(String),
+    #[error("no tab {0} in this window")]
+    NoSuchTab(u32),
     #[error("no pane {} {pane}", .dir.phrase())]
     NoNeighbour { pane: u32, dir: FocusDir },
     #[error("not a directory: {}", .0.display())]
@@ -47,6 +49,7 @@ impl CliError {
         let variant = match self {
             CliError::NoSuchPane(_) => "NoSuchPane",
             CliError::NoSuchProfile(_) => "NoSuchProfile",
+            CliError::NoSuchTab(_) => "NoSuchTab",
             CliError::NoNeighbour { .. } => "NoNeighbour",
             CliError::BadCwd(_) => "BadCwd",
             CliError::CommandNotFound(_) => "CommandNotFound",
@@ -77,6 +80,15 @@ pub fn check_argv(argv: &[OsString]) -> Result<(), CliError> {
     Ok(())
 }
 
+/// The tab at 1-based position `n` of a window's tabs, in strip order.
+pub fn tab_at<T: Copy>(tabs: &[T], n: u32) -> Result<T, CliError> {
+    let index = usize::try_from(n)
+        .ok()
+        .and_then(|n| n.checked_sub(1))
+        .ok_or_else(|| CliError::InvalidArgs("tab numbers start at 1".into()))?;
+    tabs.get(index).copied().ok_or(CliError::NoSuchTab(n))
+}
+
 /// Strips C0/C1 control characters from a caller's title (it will be drawn
 /// and listed) after checking its length in Unicode scalar values.
 pub fn clean_title(title: &str) -> Result<String, CliError> {
@@ -104,6 +116,23 @@ mod tests {
         assert_eq!(
             CliError::NoSuchProfile("X".into()).to_string(),
             "no profile named 'X'"
+        );
+    }
+
+    #[test]
+    fn tabs_are_counted_from_one() {
+        let tabs = ['a', 'b'];
+        assert_eq!(tab_at(&tabs, 1), Ok('a'));
+        assert_eq!(tab_at(&tabs, 2), Ok('b'));
+        assert_eq!(tab_at(&tabs, 3), Err(CliError::NoSuchTab(3)));
+        assert!(matches!(tab_at(&tabs, 0), Err(CliError::InvalidArgs(_))));
+        assert_eq!(
+            CliError::NoSuchTab(9).to_string(),
+            "no tab 9 in this window"
+        );
+        assert_eq!(
+            CliError::NoSuchTab(9).dbus_name(),
+            "dev.tililix.Tililix.Error.NoSuchTab"
         );
     }
 

@@ -42,6 +42,15 @@ pub(crate) fn encode_opts(opts: &SpawnOpts, caller_cwd: Option<&Path>) -> glib::
     dict.end()
 }
 
+/// The `a{sv}` options of `Focus`: `tab` (`u`) when a tab is asked for.
+pub(crate) fn encode_focus_opts(tab: Option<u32>) -> glib::Variant {
+    let dict = glib::VariantDict::new(None);
+    if let Some(tab) = tab {
+        dict.insert_value("tab", &tab.to_variant());
+    }
+    dict.end()
+}
+
 /// Styling for a stream: on for a terminal, unless `NO_COLOR` is set.
 fn paint_for(is_terminal: bool) -> Paint {
     Paint::new(style::enabled(
@@ -298,11 +307,15 @@ fn to_call(invocation: Invocation) -> Result<(&'static str, glib::Variant, Outpu
                 Output::PaneNumber,
             )
         }
-        Invocation::Focus { target, dir } => {
+        Invocation::Focus { target, dir, tab } => {
             let dir = dir.map_or_else(|| "self".to_owned(), wire_name);
             (
                 "Focus",
-                tuple(vec![target.wire().to_variant(), dir.to_variant()]),
+                tuple(vec![
+                    target.wire().to_variant(),
+                    dir.to_variant(),
+                    encode_focus_opts(tab),
+                ]),
                 Output::Nothing,
             )
         }
