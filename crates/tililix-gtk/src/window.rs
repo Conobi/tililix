@@ -45,10 +45,6 @@ mod imp {
         pub(super) title_widget: RefCell<Option<adw::WindowTitle>>,
         /// Signal handler tracking the active session's focused-title-changed.
         pub(super) title_signal: RefCell<Option<(glib::Object, glib::SignalHandlerId)>>,
-        /// Split-horizontal toolbar button (sensitivity tracks maximize state).
-        pub(super) split_h_btn: RefCell<Option<gtk4::Button>>,
-        /// Split-vertical toolbar button (sensitivity tracks maximize state).
-        pub(super) split_v_btn: RefCell<Option<gtk4::Button>>,
         /// Transparent surface over the content area that receives session
         /// drops. Inert unless a session drag is in flight.
         pub(super) drop_surface: RefCell<Option<gtk4::DrawingArea>>,
@@ -93,8 +89,6 @@ mod imp {
                 tab_bar: RefCell::new(None),
                 title_widget: RefCell::new(None),
                 title_signal: RefCell::new(None),
-                split_h_btn: RefCell::new(None),
-                split_v_btn: RefCell::new(None),
                 drop_surface: RefCell::new(None),
                 drop_surface_state: RefCell::new(None),
                 window_id: Cell::new(None),
@@ -389,8 +383,6 @@ mod imp {
             // Store references.
             *self.tab_bar.borrow_mut() = Some(tab_bar.clone());
             *self.title_widget.borrow_mut() = Some(title_widget);
-            *self.split_h_btn.borrow_mut() = Some(split_h_btn);
-            *self.split_v_btn.borrow_mut() = Some(split_v_btn);
 
             // Settle the header for the starting state. `tabs-revealed` is
             // already false and stays false for the first session, so its
@@ -1285,8 +1277,7 @@ impl Window {
     }
 
     /// The `restrip` active-session hook: from the model's `active`,
-    /// re-wires the title signal, sets split-button sensitivity from
-    /// `active.maximized`, paints the single-session title mark from
+    /// re-wires the title signal, paints the single-session title mark from
     /// `active.context` (harmonized against its first leaf's scheme),
     /// recomputes the header gradient, and queues the gated focus grab.
     pub(crate) fn refresh_active_session(&self, app: &crate::application::Application) {
@@ -1296,19 +1287,16 @@ impl Window {
         let active = {
             let ws = app.workspace();
             let ws = ws.borrow();
-            ws.window(wid).and_then(|w| {
-                ws.session(w.active)
-                    .map(|s| (s.id, s.maximized.is_some(), s.layout.focused()))
-            })
+            ws.window(wid)
+                .and_then(|w| ws.session(w.active).map(|s| (s.id, s.layout.focused())))
         };
-        let Some((sid, maximized, focused)) = active else {
+        let Some((sid, focused)) = active else {
             return;
         };
         let Some(session) = app.session_widget(sid) else {
             return;
         };
         self.wire_active_session_title(&session);
-        self.set_split_sensitive(!maximized);
         self.refresh_title_mark(app);
         session.recompute_header_gradient();
         crate::reconcile::queue_focus_grab(app, sid, focused);
@@ -1567,20 +1555,6 @@ impl Window {
             let (r, g, b) = crate::application::sample_stops(&stops, centre / width * 100.0);
             Some(crate::renderer::is_dark_background(r, g, b))
         });
-    }
-
-    /// Sets both header split buttons' sensitivity. Each handle is cloned out
-    /// of its cell before `set_sensitive`, so no borrow is live in a GTK call.
-    pub(crate) fn set_split_sensitive(&self, sensitive: bool) {
-        let imp = self.imp();
-        let split_h_btn = imp.split_h_btn.borrow().clone();
-        if let Some(btn) = split_h_btn {
-            btn.set_sensitive(sensitive);
-        }
-        let split_v_btn = imp.split_v_btn.borrow().clone();
-        if let Some(btn) = split_v_btn {
-            btn.set_sensitive(sensitive);
-        }
     }
 
     /// Arms or disarms this window's session drop surface.

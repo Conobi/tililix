@@ -152,6 +152,10 @@ pub enum OpError {
     /// exceptions.
     #[error("session {0:?} is maximized; its layout is frozen")]
     Maximized(SessionId),
+    /// Maximizing the only pane of a session would change nothing visible
+    /// and leave nothing to restore to.
+    #[error("session {0:?} has only one pane")]
+    OnlyPane(SessionId),
     /// `rename_profile`'s `new` argument was blank after trim.
     #[error("profile name is blank")]
     InvalidProfileName,
@@ -440,9 +444,9 @@ impl Workspace {
     /// Splits `pane` in `session`, adding one new leaf (`ids.new_pane()`)
     /// adjacent to it. An add, not a move — conservation does not apply.
     ///
-    /// Refused with `Maximized` while the session is maximized. The new leaf has
-    /// `context: None` and the trimmed `profile`, inheriting the parent's
-    /// when blank/`None`.
+    /// A maximized session is restored first (`remaximize`), so a split is
+    /// never refused for it. The new leaf has `context: None` and the trimmed
+    /// `profile`, inheriting the parent's when blank/`None`.
     pub fn split_pane(
         &mut self,
         session: SessionId,
@@ -459,20 +463,20 @@ impl Workspace {
         if !session_ref.layout.leaves().contains(&pane) {
             return Err(OpError::UnknownPane(pane));
         }
-        if session_ref.maximized.is_some() {
-            return Err(OpError::Maximized(session));
-        }
         let new_id = self.ids.new_pane();
-        let id = self
+        let s = self
             .sessions
             .get_mut(&session)
-            .expect("presence checked above")
+            .expect("presence checked above");
+        let restored = s.maximized.take().is_some();
+        let id = s
             .layout
             .split_with_id(pane, direction, new_id, profile)
             .expect("target is a present leaf, validated above");
         Ok(ChangeSummary {
             new_pane: Some((session, id)),
             relayout: vec![session],
+            remaximize: if restored { vec![session] } else { vec![] },
             ..Default::default()
         })
     }
@@ -516,9 +520,9 @@ impl Workspace {
     }
 
     /// Maximizes `pane` in `session`: `maximized = Some(pane)` and focus moves to it.
-    /// Retargeting from another maximized pane is one op; a single-pane session
-    /// may maximize (visually identical). `NoOp` if already maximized on `pane`.
-    /// Structure is untouched.
+    /// Retargeting from another maximized pane is one op. `OnlyPane` for a
+    /// single-pane session; `NoOp` if already maximized on `pane`. Structure is
+    /// untouched.
     pub fn maximize_pane(
         &mut self,
         session: SessionId,
@@ -533,6 +537,9 @@ impl Workspace {
         }
         if s.maximized == Some(pane) {
             return Err(OpError::NoOp);
+        }
+        if s.layout.leaves().len() < 2 {
+            return Err(OpError::OnlyPane(session));
         }
         s.maximized = Some(pane);
         s.layout.set_focus(pane);
@@ -559,7 +566,7 @@ impl Workspace {
     }
 
     /// `unmaximize` if `pane` is the maximized pane, else `maximize_pane` (maximize or
-    /// retarget). Never `NoOp` with valid ids.
+    /// retarget). Never `NoOp` with valid ids; `OnlyPane` for a single-pane session.
     pub fn toggle_maximize(
         &mut self,
         session: SessionId,
@@ -1708,6 +1715,14 @@ mod tests {
         );
     }
 
+    /// Maximizes the sole pane of a session, a state `maximize_pane` refuses
+    /// to create: the ops that meet it anyway stay defensive about it.
+    fn force_sole_maximized(ws: &mut Workspace, session: SessionId, pane: PaneId) {
+        let s = ws.sessions.get_mut(&session).unwrap();
+        s.maximized = Some(pane);
+        s.layout.set_focus(pane);
+    }
+
     /// One window, one session with leaves `[a, b]`, focused `b`.
     fn two_pane_workspace() -> (Workspace, SessionId, PaneId, PaneId) {
         let mut ws = Workspace::new(IdSource::counter());
@@ -1753,12 +1768,15 @@ mod tests {
     }
 
     #[test]
-    fn maximize_pane_on_a_single_pane_session_is_allowed() {
+    fn maximize_pane_on_a_single_pane_session_is_refused_without_mutation() {
         let mut ws = Workspace::new(IdSource::counter());
         let s0 = ws.windows()[0].sessions[0];
         let a = ws.session(s0).unwrap().layout.focused();
-        assert_eq!(ws.maximize_pane(s0, a).unwrap().remaximize, vec![s0]);
-        assert_eq!(ws.session(s0).unwrap().maximized, Some(a));
+        let before = ws.clone();
+        assert_eq!(ws.maximize_pane(s0, a), Err(OpError::OnlyPane(s0)));
+        assert_eq!(ws.toggle_maximize(s0, a), Err(OpError::OnlyPane(s0)));
+        assert!(ws.structurally_eq(&before));
+        assert_eq!(ws.session(s0).unwrap().maximized, None);
     }
 
     #[test]
@@ -1893,29 +1911,51 @@ mod tests {
     }
 
     #[test]
-    fn split_pane_refused_while_maximized_without_mutation_or_allocator_advance() {
+    fn split_pane_while_maximized_restores_the_layout_then_splits() {
         let (mut ws, s0, a, b) = two_pane_workspace();
+        ws.maximize_pane(s0, a).unwrap();
+        let split = ws
+            .split_pane(s0, a, SplitDirection::Vertical, None)
+            .unwrap();
+        let (_, new) = split.new_pane.unwrap();
+        assert_eq!(split.remaximize, vec![s0], "the restore is reported");
+        assert_eq!(split.relayout, vec![s0]);
+        let session = ws.session(s0).unwrap();
+        assert_eq!(session.maximized, None);
+        assert_eq!(session.layout.leaves(), vec![a, new, b]);
+
+        // A hidden pane may be split too: same restore.
+        ws.maximize_pane(s0, a).unwrap();
+        let split = ws
+            .split_pane(s0, b, SplitDirection::Vertical, None)
+            .unwrap();
+        assert_eq!(split.remaximize, vec![s0]);
+        assert_eq!(ws.session(s0).unwrap().maximized, None);
+    }
+
+    #[test]
+    fn split_pane_unknown_pane_leaves_a_maximized_session_alone() {
+        let (mut ws, s0, a, _b) = two_pane_workspace();
         ws.maximize_pane(s0, a).unwrap();
         let before = ws.clone();
         let ids_before = serde_json::to_string(&ws.ids).unwrap();
-        assert_eq!(
-            ws.split_pane(s0, a, SplitDirection::Vertical, None),
-            Err(OpError::Maximized(s0)),
-            "splitting the maximized pane is refused"
-        );
-        assert_eq!(
-            ws.split_pane(s0, b, SplitDirection::Vertical, None),
-            Err(OpError::Maximized(s0)),
-            "splitting a hidden pane is refused"
-        );
-        assert!(ws.structurally_eq(&before));
-        assert_eq!(serde_json::to_string(&ws.ids).unwrap(), ids_before);
         let fake = PaneId(uuid::Uuid::new_v4());
         assert_eq!(
             ws.split_pane(s0, fake, SplitDirection::Vertical, None),
-            Err(OpError::UnknownPane(fake)),
-            "Maximized only when every id is valid"
+            Err(OpError::UnknownPane(fake))
         );
+        assert!(ws.structurally_eq(&before));
+        assert_eq!(ws.session(s0).unwrap().maximized, Some(a));
+        assert_eq!(serde_json::to_string(&ws.ids).unwrap(), ids_before);
+    }
+
+    #[test]
+    fn split_pane_without_maximize_reports_no_remaximize() {
+        let (mut ws, s0, a, _b) = two_pane_workspace();
+        let split = ws
+            .split_pane(s0, a, SplitDirection::Vertical, None)
+            .unwrap();
+        assert!(split.remaximize.is_empty());
     }
 
     #[test]
@@ -2026,7 +2066,7 @@ mod tests {
         let w = ws.windows()[0].id;
         let s0 = ws.windows()[0].sessions[0];
         let a = ws.session(s0).unwrap().layout.focused();
-        ws.maximize_pane(s0, a).unwrap();
+        force_sole_maximized(&mut ws, s0, a);
         let summary = ws.close_pane(s0, a).expect("close last leaf");
         assert_eq!(summary.removed_sessions, vec![s0]);
         assert_eq!(summary.removed_windows, vec![w]);
@@ -2568,7 +2608,7 @@ mod tests {
     #[test]
     fn graft_onto_a_maximized_target_is_refused_before_any_mutation() {
         let (mut ws, _w, s0, s1, _a, _b, c) = two_session_workspace();
-        ws.maximize_pane(s1, c).unwrap();
+        force_sole_maximized(&mut ws, s1, c);
         let before = ws.clone();
         assert_eq!(
             ws.graft_session_into_pane(s0, s1, c, DragQuadrant::Right),
@@ -2877,7 +2917,7 @@ mod tests {
     #[test]
     fn move_pane_to_session_maximize_rules() {
         let (mut ws, _w, s0, s1, a, b, c) = two_session_workspace();
-        ws.maximize_pane(s1, c).unwrap();
+        force_sole_maximized(&mut ws, s1, c);
         let before = ws.clone();
         assert_eq!(
             ws.move_pane_to_session(s0, a, s1, c, DragQuadrant::Right),
@@ -2963,7 +3003,7 @@ mod tests {
         let created = ws.new_window().unwrap();
         let (w1, s1) = (created.created_windows[0], created.created_sessions[0]);
         let c = ws.session(s1).unwrap().layout.focused();
-        ws.maximize_pane(s1, c).unwrap();
+        force_sole_maximized(&mut ws, s1, c);
         let summary = ws
             .move_pane_to_session(s1, c, s0, a, DragQuadrant::Bottom)
             .expect("maximized sole leaf may leave; source dissolves");
@@ -4659,7 +4699,8 @@ mod tests {
     /// from what the maximize gate lets that op do: nothing may reshape it,
     /// except the ops that may carry the maximized pane itself out of the
     /// session (`shape − {z}`) and `ClosePane`, which may remove the maximized
-    /// pane or any hidden one (`shape − {p}` for every leaf `p`).
+    /// pane or any hidden one (`shape − {p}` for every leaf `p`). A split is
+    /// not in this list: it restores the session first (checked separately).
     fn permitted_shapes(layout: &PanedModel, maximized: PaneId, op: &GenOp) -> Vec<Shape> {
         let mut out = vec![layout.shape()];
         match op {
@@ -4703,8 +4744,17 @@ mod tests {
                     prop_assert!(pre.structurally_eq(&post), "a Maximized refusal mutates nothing");
                 }
                 Err(_) => {}
-                Ok(_) => {
+                Ok(summary) => {
                     for (sid, shapes) in frozen {
+                        if summary.new_pane.is_some_and(|(split, _)| split == sid) {
+                            let after = post.session(sid).expect("a split removes no session");
+                            prop_assert_eq!(after.maximized, None, "a split restores the layout first");
+                            prop_assert_eq!(
+                                after.layout.leaves().len(),
+                                pre.session(sid).expect("present").layout.leaves().len() + 1
+                            );
+                            continue;
+                        }
                         if let Some(after) = post.session(sid) {
                             prop_assert!(
                                 shapes.contains(&after.layout.shape()),

@@ -228,8 +228,8 @@ fn land(app: &Application, window: WindowId, session: SessionId) {
     }
 }
 
-/// Refuses a layout change or a focus move away from the maximized pane of a
-/// maximized tab, before the verb has changed anything.
+/// Refuses a focus move away from the maximized pane of a maximized tab,
+/// before the verb has changed anything.
 fn check_not_maximized(
     app: &Application,
     at: &Located,
@@ -252,6 +252,7 @@ fn refused(error: OpError) -> CliError {
         OpError::Maximized(_) => {
             CliError::Refused("the pane's tab is maximized; restore it first".into())
         }
+        OpError::OnlyPane(_) => CliError::Refused("only one pane in this tab".into()),
         other => CliError::Refused(other.to_string()),
     }
 }
@@ -314,7 +315,6 @@ pub(crate) fn split(
         .session_widget(at.session)
         .filter(|s| s.terminal_for(at.pane).is_some())
         .ok_or(CliError::NoSuchPane(target))?;
-    check_not_maximized(app, &at, None)?;
     bring_to_front(app, &at);
     let direction = match dir {
         Some(SplitDir::Right) => SplitDirection::Horizontal,

@@ -295,19 +295,39 @@ def _layout(app):
 
 
 def test_a_failed_verb_changes_nothing(app):
-    """A split refused on a maximized tab does not switch tabs first."""
+    """A focus refused on a maximized tab does not switch tabs first."""
     p1 = _keeper(_panes(app))
     b = int(_cli(app, "split", "--pane", str(p1)).stdout)
     assert _cli(app, "maximize", "--pane", str(b)).returncode == 0
     assert _cli(app, "tab", "--pane", str(b)).returncode == 0
     before = _layout(app)
-    result = _cli(app, "split", "--pane", str(b))
-    assert result.returncode == 1
+    result = _cli(app, "focus", "--pane", str(p1))
+    assert result.returncode == 1, "p1 is hidden while b is maximized"
     assert "maximized" in result.stderr
     assert _layout(app) == before
-    assert _cli(app, "focus", "--pane", str(p1)).returncode == 1, "p1 is hidden while b is maximized"
+
+
+def test_maximize_a_lone_pane_is_refused(app):
+    """A single-pane tab has nothing to maximize over: exit 1, nothing changes."""
+    before = _layout(app)
+    result = _cli(app, "maximize", "--pane", "focused")
+    assert result.returncode == 1
+    assert result.stderr == "error: only one pane in this tab\n"
     assert _layout(app) == before
 
+
+def test_split_of_a_maximized_pane_restores_the_layout(app):
+    """Splitting a maximized pane restores its tab first, so the tab never gets stuck."""
+    p1 = _keeper(_panes(app))
+    b = int(_cli(app, "split", "--pane", str(p1)).stdout)
+    assert _cli(app, "maximize", "--pane", str(b)).returncode == 0
+    result = _cli(app, "split", "down", "--pane", str(b))
+    assert result.returncode == 0, result.stderr
+    new = int(result.stdout)
+    panes = _panes(app)["windows"][0]["tabs"][0]["panes"]
+    assert [p["pane"] for p in panes] == [p1, b, new]
+    assert [p["maximized"] for p in panes] == [False, False, False]
+    assert [p["focused"] for p in panes] == [False, False, True]
 
 def test_enter_that_moves_focus_does_not_repeat_in_the_origin_pane(app, tmp_path):
     """Enter on a focus-moving verb must not leave the origin pane repeating Enter.

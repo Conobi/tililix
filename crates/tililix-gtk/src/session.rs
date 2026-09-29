@@ -936,10 +936,9 @@ impl SessionWidget {
     /// the split pane's profile); nothing is spawned or styled from
     /// `new_pane` here.
     ///
-    /// Does nothing -- spawning no shell -- if the focused pane has no live
-    /// widget, which is the case for a session awaiting a transferred pane, or
-    /// if the model refuses because the session is maximized (logged at debug
-    /// level).
+    /// A maximized session is restored before the split. Does nothing --
+    /// spawning no shell -- if the focused pane has no live widget, which is
+    /// the case for a session awaiting a transferred pane.
     pub fn split_focused(&self, direction: SplitDirection, profile_name: Option<&str>) {
         self.split_focused_with(direction, profile_name, None)
     }
@@ -957,14 +956,10 @@ impl SessionWidget {
         profile_name: Option<&str>,
         context: Option<tililix_core::context::ContextTag>,
     ) {
-        match self.split_pane_at(self.focused_pane(), direction, profile_name, context, None) {
-            Ok(_) => {}
-            // A maximized session is layout-frozen: the refusal is expected, the
-            // gesture stays visibly un-applied, no widget is touched.
-            Err(tililix_core::OpError::Maximized(_)) => {
-                log::debug!("split_focused_with: session is maximized; split refused")
-            }
-            Err(e) => log::warn!("split_focused_with: split refused: {e}"),
+        if let Err(e) =
+            self.split_pane_at(self.focused_pane(), direction, profile_name, context, None)
+        {
+            log::warn!("split_focused_with: split refused: {e}");
         }
     }
 
@@ -978,7 +973,7 @@ impl SessionWidget {
     ///
     /// # Errors
     ///
-    /// The model's refusal (`Maximized`, `UnknownPane`), or `UnknownPane` when
+    /// The model's refusal (`UnknownPane`), or `UnknownPane` when
     /// `pane` has no live widget here: a session awaiting a transferred pane
     /// has a placeholder-only model that the op would happily split.
     pub(crate) fn split_pane_at(
@@ -3320,7 +3315,8 @@ impl SessionWidget {
     }
 
     /// Toggles the model's maximize on `pane_id` (`Workspace::toggle_maximize`) and
-    /// applies the summary; the `remaximize` step does every widget write.
+    /// applies the summary; the `remaximize` step does every widget write. A
+    /// lone pane has nothing to maximize over, so the toggle does nothing there.
     pub(crate) fn toggle_maximize(&self, pane_id: PaneId) {
         let Some(sid) = self.session_id() else {
             log::error!("toggle_maximize: session has no model id");
@@ -3335,6 +3331,9 @@ impl SessionWidget {
         let summary = app.workspace().borrow_mut().toggle_maximize(sid, pane_id);
         match summary {
             Ok(summary) => crate::reconcile::apply(&app, &summary),
+            Err(tililix_core::OpError::OnlyPane(_)) => {
+                log::debug!("toggle_maximize: only one pane; nothing to maximize")
+            }
             Err(e) => log::warn!("toggle_maximize: model refused: {e}"),
         }
     }

@@ -1,4 +1,4 @@
-"""Maximize scenarios: visibility, focus and refusals driven by the model's maximize.
+"""Maximize scenarios: visibility, focus and refusals driven by the model's maximized pane.
 
 GTK4 removes a hidden widget from the accessibility tree, so a maximized
 session exposes only its maximized pane there; the hidden panes are read from
@@ -106,17 +106,25 @@ def test_maximize_hides_sibling_and_unmaximize_restores(app, atspi):
     _unmaximize(app, atspi, 2)
 
 
-def test_split_refused_while_maximized(app, atspi):
-    """A split in a maximized session is refused: the leaf count stays put."""
+def test_split_while_maximized_restores_then_splits(app, atspi):
+    """A split in a maximized session restores the layout, then adds the pane."""
     _split(app, atspi, 2)
     _maximize(app, atspi, 2)
     app.send_keys(KEYBINDS["session.add-right"])
+    atspi.wait_for(
+        lambda: len(atspi.showing_terminal_panes()) == 3 and _model_state(app)[:2] == (3, None),
+        msg="three panes showing, model restored",
+    )
+
+
+def test_maximize_a_lone_pane_does_nothing(app, atspi):
+    """The toggle on a single-pane tab changes nothing, so nothing can get stuck."""
+    before = _model_state(app)
+    assert before[:2] == (1, None)
+    app.send_keys(KEYBINDS["session.toggle-maximize"])
     time.sleep(0.7)
-    leaves, maximized, _ = _model_state(app)
-    assert leaves == 2, "split must be refused while maximized"
-    assert maximized is not None, "still maximized after the refused split"
-    assert len(atspi.showing_terminal_panes()) == 1
-    _unmaximize(app, atspi, 2)
+    assert _model_state(app) == before
+    _split(app, atspi, 2)
 
 
 def test_focus_cannot_leave_maximized_pane(app, atspi):
