@@ -4,6 +4,7 @@ import itertools
 import os
 import signal
 import subprocess
+import tempfile
 import time
 
 import gi
@@ -14,9 +15,19 @@ from .actions import send_keys, type_text
 
 _instance_counter = itertools.count()
 
+# One directory per test run for the instances' stderr, so a crash leaves its
+# panic message behind instead of looking like a silent disappearance.
+LOG_DIR = os.environ.get("TILILIX_UI_LOG_DIR") or tempfile.mkdtemp(prefix="tililix-ui-")
+
 
 class TililixApp:
-    """Manages a Tililix subprocess for testing."""
+    """Manages a Tililix subprocess for testing.
+
+    Every started instance is listed in ``started`` and writes its stderr to
+    ``log_path``; the conftest report hook prints the tail on failure.
+    """
+
+    started = []
 
     def __init__(self, binary=None):
         self.binary = binary or os.environ.get(
@@ -29,6 +40,8 @@ class TililixApp:
         self._window_action_group = None
         self.window_id = None
         self.extra_env = {}
+        self.log_path = os.path.join(LOG_DIR, f"{self.app_id}.log")
+        self._log = None
 
     def start(self, timeout=10.0):
         """Launch Tililix and wait for its D-Bus name to appear."""
@@ -37,12 +50,14 @@ class TililixApp:
         env["GDK_BACKEND"] = "x11"
         env.update(self.extra_env)
 
+        self._log = open(self.log_path, "w")
         self.process = subprocess.Popen(
             [self.binary],
             env=env,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=self._log,
         )
+        TililixApp.started.append(self)
 
         deadline = time.monotonic() + timeout
         bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
@@ -161,6 +176,21 @@ class TililixApp:
         self.process = None
         self._action_group = None
         self._window_action_group = None
+        if self._log is not None:
+            self._log.close()
+            self._log = None
+
+    def log_tail(self, lines=40):
+        """The last ``lines`` lines of the instance's stderr, with its exit status."""
+        try:
+            with open(self.log_path, errors="replace") as f:
+                tail = "".join(f.readlines()[-lines:])
+        except OSError:
+            return ""
+        status = "running" if self.is_running else "stopped"
+        if self.process is not None and self.process.poll() is not None:
+            status = f"exited with {self.process.returncode}"
+        return f"[{self.log_path}, {status}]\n{tail}"
 
     @property
     def is_running(self):

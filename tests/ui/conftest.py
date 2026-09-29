@@ -7,6 +7,18 @@ from helpers.atspi import AtSpiHelper
 from helpers.actions import KEYBINDS
 
 
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """On a failure, attach the stderr tail of every instance started so far."""
+    outcome = yield
+    report = outcome.get_result()
+    if report.failed:
+        for instance in TililixApp.started:
+            tail = instance.log_tail()
+            if tail:
+                report.sections.append((f"tililix stderr ({instance.app_id})", tail))
+
+
 @pytest.fixture(scope="session")
 def app():
     """Launch Tililix once for the entire test session."""
