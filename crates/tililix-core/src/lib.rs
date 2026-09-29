@@ -15,6 +15,7 @@ pub mod keybinds;
 pub mod logfmt;
 #[allow(dead_code)]
 pub mod palette;
+pub mod pane_numbers;
 pub mod profile;
 pub mod session;
 pub mod session_model;
@@ -37,6 +38,7 @@ pub use keybinds::{
     action_registry, canonical_mode, ActionMeta, ActionSection, BoundAction, ConsumptionMode, Key,
     KeyCombo, KeyModifiers, KeybindTable, NamedKey,
 };
+pub use pane_numbers::PaneNumbers;
 pub use profile::{
     resolve_color_scheme, resolve_profile, AutoSwitchRules, CompiledAutoSwitchRules, Profile,
 };
