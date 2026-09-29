@@ -6,6 +6,8 @@
 //! off by hand before clap runs, so the program's argv reaches `execve`
 //! verbatim, flags included.
 
+pub mod request;
+
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
