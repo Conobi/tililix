@@ -215,7 +215,9 @@ const FLAGS: &[Flag] = &[
     Flag {
         id: "pane",
         spelling: "--pane",
-        help: "Target pane: a pane id, or `focused` (default: the pane you are in)",
+        help: "Target pane: a pane id, or `focused` (default: the pane you are in,\n\
+               from $TILILIX_PANE). A reattached tmux session keeps the TILILIX_PANE\n\
+               it started with, so pass --pane explicitly inside tmux.",
     },
     Flag {
         id: "json",
@@ -862,6 +864,12 @@ mod tests {
         );
         let zoom = usage(&["zoom", "--help"]).text;
         assert!(!zoom.contains("--cwd") && !zoom.contains("-e <"), "{zoom}");
+    }
+
+    #[test]
+    fn pane_help_warns_about_stale_ids_inside_tmux() {
+        let zoom = usage(&["zoom", "--help"]).text;
+        assert!(zoom.contains("tmux"), "{zoom}");
     }
 
     #[test]
