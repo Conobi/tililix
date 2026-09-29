@@ -552,6 +552,8 @@ mod imp {
         pub(super) pending_launches: RefCell<HashMap<tililix_core::PaneId, tililix_pty::Launch>>,
         /// The request bare `tililix` validated before `run`; the first `activate` opens it.
         pub(super) startup_request: RefCell<Option<crate::cli_ops::NewPane>>,
+        /// The `Cli1` registration on GApplication's connection while registered.
+        pub(super) cli_registration: RefCell<Option<gio::RegistrationId>>,
     }
 
     #[glib::object_subclass]
@@ -807,6 +809,27 @@ mod imp {
             // e.g. a desktop launcher's `Activate`, adds a default window.
             let request = self.startup_request.borrow_mut().take();
             crate::cli_ops::open_window(&self.obj(), request);
+        }
+
+        fn dbus_register(
+            &self,
+            connection: &gio::DBusConnection,
+            object_path: &str,
+        ) -> Result<(), glib::Error> {
+            self.parent_dbus_register(connection, object_path)?;
+            let id = crate::cli_server::register(&self.obj(), connection, object_path)?;
+            *self.cli_registration.borrow_mut() = Some(id);
+            Ok(())
+        }
+
+        fn dbus_unregister(&self, connection: &gio::DBusConnection, object_path: &str) {
+            let registration = self.cli_registration.borrow_mut().take();
+            if let Some(id) = registration {
+                if let Err(e) = connection.unregister_object(id) {
+                    log::warn!("could not unregister Cli1: {e}");
+                }
+            }
+            self.parent_dbus_unregister(connection, object_path);
         }
     }
 

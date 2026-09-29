@@ -1,0 +1,205 @@
+//! The server half of `dev.tililix.Tililix.Cli1`, exported on GApplication's
+//! own connection at the application object path.
+//!
+//! Calls run on the GTK main thread. Every argument is untrusted: any
+//! same-user peer can call, not only our client.
+
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
+use std::path::PathBuf;
+
+use glib::prelude::*;
+use tililix_core::cli::request::CliError;
+use tililix_core::cli::SpawnOpts;
+
+use crate::application::Application;
+
+/// The interface name.
+pub(crate) const INTERFACE: &str = "dev.tililix.Tililix.Cli1";
+
+/// Introspection data; GDBus rejects calls whose argument types do not match it.
+const XML: &str = r#"<node>
+  <interface name="dev.tililix.Tililix.Cli1">
+    <method name="OpenWindow">
+      <arg type="a{sv}" name="opts" direction="in"/>
+      <arg type="u" name="pane" direction="out"/>
+    </method>
+  </interface>
+</node>"#;
+
+/// Exports `Cli1` for `app` at `object_path` on `connection`.
+///
+/// # Errors
+///
+/// The GLib error when the path already has this interface.
+pub(crate) fn register(
+    app: &Application,
+    connection: &gio::DBusConnection,
+    object_path: &str,
+) -> Result<gio::RegistrationId, glib::Error> {
+    let info = gio::DBusNodeInfo::for_xml(XML)?
+        .lookup_interface(INTERFACE)
+        .expect("the XML declares the interface");
+    let app = app.downgrade();
+    connection
+        .register_object(object_path, &info)
+        .method_call(move |_, _, _, _, method, params, invocation| {
+            let result = match app.upgrade() {
+                Some(app) => dispatch(&app, method, &params),
+                None => Err(CliError::Refused("Tililix is shutting down".into())),
+            };
+            match result {
+                Ok(reply) => invocation.return_value(Some(&reply)),
+                Err(e) => invocation.return_dbus_error(&e.dbus_name(), &e.to_string()),
+            }
+        })
+        .build()
+}
+
+/// Runs one method and builds its reply tuple.
+fn dispatch(
+    app: &Application,
+    method: &str,
+    params: &glib::Variant,
+) -> Result<glib::Variant, CliError> {
+    match method {
+        "OpenWindow" => {
+            let (opts, caller_cwd) = decode_opts(&params.child_value(0), true)?;
+            let request = crate::cli_ops::prepare(app, &opts, caller_cwd.as_deref(), None)?;
+            crate::cli_ops::open_window(app, Some(request));
+            // Pane numbers arrive with the pane verbs; until then 0 means "none".
+            Ok((0u32,).to_variant())
+        }
+        other => Err(CliError::InvalidArgs(format!("unknown method {other}"))),
+    }
+}
+
+/// Decodes an `a{sv}` options dict: `argv` (`aay`), `cwd` and `caller_cwd`
+/// (`ay`), `profile` and `title` (`s`; `title` only when `allow_title`).
+/// Any other key or type is `InvalidArgs`. Returns the options and the
+/// caller's cwd.
+pub(crate) fn decode_opts(
+    dict: &glib::Variant,
+    allow_title: bool,
+) -> Result<(SpawnOpts, Option<PathBuf>), CliError> {
+    let mut opts = SpawnOpts::default();
+    let mut caller_cwd = None;
+    for entry in dict.iter() {
+        let key = entry.child_value(0).str().unwrap_or_default().to_owned();
+        let value = entry
+            .child_value(1)
+            .as_variant()
+            .ok_or_else(|| CliError::InvalidArgs(format!("option '{key}' is not a variant")))?;
+        match (key.as_str(), value.type_().as_str()) {
+            ("argv", "aay") => {
+                opts.argv = Some(
+                    value
+                        .iter()
+                        .map(|arg| bytes(&arg))
+                        .collect::<Result<_, _>>()?,
+                )
+            }
+            ("cwd", "ay") => opts.cwd = Some(PathBuf::from(bytes(&value)?)),
+            ("caller_cwd", "ay") => caller_cwd = Some(PathBuf::from(bytes(&value)?)),
+            ("profile", "s") => opts.profile = value.str().map(str::to_owned),
+            ("title", "s") if allow_title => opts.title = value.str().map(str::to_owned),
+            (key, ty) => {
+                return Err(CliError::InvalidArgs(format!(
+                    "unexpected option '{key}' of type {ty}"
+                )))
+            }
+        }
+    }
+    Ok((opts, caller_cwd))
+}
+
+/// Decodes an `ay` byte string: one trailing NUL (GLib's bytestring
+/// convention) is dropped, any other NUL is refused.
+fn bytes(value: &glib::Variant) -> Result<OsString, CliError> {
+    let raw = value
+        .fixed_array::<u8>()
+        .map_err(|_| CliError::InvalidArgs("expected a byte string".into()))?;
+    let raw = raw.strip_suffix(&[0]).unwrap_or(raw);
+    if raw.contains(&0) {
+        return Err(CliError::InvalidArgs(
+            "NUL byte inside a byte string".into(),
+        ));
+    }
+    Ok(OsString::from_vec(raw.to_vec()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::ffi::OsStringExt;
+    use std::path::Path;
+
+    #[test]
+    fn opts_round_trip_through_the_wire_format() {
+        let opts = SpawnOpts {
+            argv: Some(vec![
+                OsString::from("vim"),
+                OsString::from_vec(vec![b'f', 0xff]),
+            ]),
+            cwd: Some(PathBuf::from("/tmp")),
+            profile: Some("Ops".into()),
+            title: Some("logs".into()),
+        };
+        let wire = crate::cli_client::encode_opts(&opts, Some(Path::new("/home")));
+        let (back, caller) = decode_opts(&wire, true).expect("decodes");
+        assert_eq!(back, opts);
+        assert_eq!(caller.as_deref(), Some(Path::new("/home")));
+    }
+
+    #[test]
+    fn a_title_where_none_applies_is_invalid() {
+        let opts = SpawnOpts {
+            title: Some("x".into()),
+            ..SpawnOpts::default()
+        };
+        let wire = crate::cli_client::encode_opts(&opts, None);
+        assert!(matches!(
+            decode_opts(&wire, false),
+            Err(CliError::InvalidArgs(_))
+        ));
+    }
+
+    #[test]
+    fn unknown_keys_wrong_types_and_interior_nul_are_invalid() {
+        let dict = glib::VariantDict::new(None);
+        dict.insert_value("env", &"x".to_variant());
+        assert!(matches!(
+            decode_opts(&dict.end(), true),
+            Err(CliError::InvalidArgs(_))
+        ));
+
+        let dict = glib::VariantDict::new(None);
+        dict.insert_value("cwd", &"/tmp".to_variant());
+        assert!(
+            matches!(
+                decode_opts(&dict.end(), true),
+                Err(CliError::InvalidArgs(_))
+            ),
+            "cwd must be ay"
+        );
+
+        let dict = glib::VariantDict::new(None);
+        let nul = glib::Variant::array_from_fixed_array(b"a\0b\0".as_slice());
+        dict.insert_value(
+            "argv",
+            &glib::Variant::array_from_iter_with_type(glib::VariantTy::BYTE_STRING, [nul]),
+        );
+        assert!(matches!(
+            decode_opts(&dict.end(), true),
+            Err(CliError::InvalidArgs(_))
+        ));
+    }
+
+    #[test]
+    fn object_path_follows_gapplication() {
+        assert_eq!(
+            crate::cli_client::object_path("dev.tililix.Tililix.Test-1"),
+            "/dev/tililix/Tililix/Test_1"
+        );
+    }
+}
