@@ -188,7 +188,12 @@ def test_a_script_builds_a_layout_by_number(app):
     first = _keeper(_panes(app))
     a = _cli(app, "split", "right", "--pane", "focused").stdout.strip()
     b = _cli(app, "split", "down", "--pane", a, "-e", "sleep", "60").stdout.strip()
+    # A new tab takes the window; focusing `a` must bring its tab back and
+    # keep the focus on `a`, not on the pane the tab last had focused.
+    assert _cli(app, "tab", "--pane", b).returncode == 0
     assert _cli(app, "focus", "--pane", a).returncode == 0
+    time.sleep(0.5)
+    assert [t["active"] for t in _panes(app)["windows"][0]["tabs"]] == [True, False]
     panes = _panes(app)["windows"][0]["tabs"][0]["panes"]
     assert [(p["pane"], p["focused"]) for p in panes] == [
         (first, False),
@@ -232,3 +237,73 @@ def test_a_verb_without_an_instance_exits_3(app):
     )
     assert result.returncode == 3
     assert "error: Tililix is not running" in result.stderr
+
+
+def _window_panes(listed, index):
+    """(pane, focused) pairs of a window's active tab."""
+    tab = next(t for t in listed["windows"][index]["tabs"] if t["active"])
+    return [(p["pane"], p["focused"]) for p in tab["panes"]]
+
+
+def _two_windows(app):
+    """Window 1 with panes (p1, a), window 2 with (w3, w4), window 2 active and w4 focused."""
+    p1 = _keeper(_panes(app))
+    a = int(_cli(app, "split", "right", "--pane", str(p1)).stdout)
+    assert _cli(app, "-e", "sleep", "300").returncode == 0
+    _wait(lambda: len(_panes(app)["windows"]) == 2, msg="the second window")
+    w3 = _panes(app)["windows"][1]["tabs"][0]["panes"][0]["pane"]
+    w4 = int(_cli(app, "split", "right", "--pane", str(w3), "-e", "sleep", "300").stdout)
+    time.sleep(0.5)
+    return p1, a, w3, w4
+
+
+def _stays(predicate, seconds=1.5):
+    """`predicate` holds now and still holds after `seconds` (a late focus-in would undo it)."""
+    assert predicate(), "right after the verb"
+    time.sleep(seconds)
+    assert predicate(), f"{seconds}s later"
+
+
+def test_focus_moves_across_windows(app):
+    """Focusing a pane in another window lands and stays on that pane."""
+    p1, a, w3, w4 = _two_windows(app)
+    assert _cli(app, "focus", "--pane", str(p1)).returncode == 0
+    _stays(lambda: _window_panes(_panes(app), 0) == [(p1, True), (a, False)])
+    assert _cli(app, "focus", "--pane", str(w3)).returncode == 0
+    _stays(lambda: _window_panes(_panes(app), 1) == [(w3, True), (w4, False)])
+    listed = _panes(app)
+    assert [w["active"] for w in listed["windows"]] == [False, True]
+
+
+def test_split_in_another_window_focuses_the_new_pane(app):
+    """A split in a background window focuses the new pane there, not the old one."""
+    p1, a, w3, w4 = _two_windows(app)
+    new = int(_cli(app, "split", "down", "--pane", str(p1)).stdout)
+    _stays(lambda: _window_panes(_panes(app), 0) == [(p1, False), (new, True), (a, False)])
+    zoomed = _cli(app, "zoom", "--pane", str(w3))
+    assert zoomed.returncode == 0
+    _stays(lambda: _window_panes(_panes(app), 1) == [(w3, True), (w4, False)])
+
+
+def _layout(app):
+    """`list --json` without tab titles (a shell may retitle its tab at any time)."""
+    listed = _panes(app)
+    for window in listed["windows"]:
+        for tab in window["tabs"]:
+            tab.pop("title")
+    return listed
+
+
+def test_a_failed_verb_changes_nothing(app):
+    """A split refused on a zoomed tab does not switch tabs first."""
+    p1 = _keeper(_panes(app))
+    b = int(_cli(app, "split", "--pane", str(p1)).stdout)
+    assert _cli(app, "zoom", "--pane", str(b)).returncode == 0
+    assert _cli(app, "tab", "--pane", str(b)).returncode == 0
+    before = _layout(app)
+    result = _cli(app, "split", "--pane", str(b))
+    assert result.returncode == 1
+    assert "zoomed" in result.stderr
+    assert _layout(app) == before
+    assert _cli(app, "focus", "--pane", str(p1)).returncode == 1, "p1 is hidden by the zoom"
+    assert _layout(app) == before
