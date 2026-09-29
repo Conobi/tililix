@@ -268,38 +268,108 @@ pub fn wall_clock(ts: Timestamp, tz: &TimeZone) -> WallClock {
 /// Clock column of a record formatted without a clock.
 const NO_CLOCK: &str = "--:--:--.---";
 const SGR_RESET: &str = "\x1b[0m";
+const SGR_DIM: &str = "\x1b[2m";
+const SGR_NUMBER: &str = "\x1b[1;36m";
+const SGR_STRING: &str = "\x1b[32m";
 
+/// Level colours after Python rich's `RichHandler`, except WARN is yellow.
 fn label_sgr(level: Level) -> &'static str {
     match level {
         Level::Error => "\x1b[1;31m",
         Level::Warn => "\x1b[33m",
-        Level::Info => "\x1b[32m",
-        Level::Debug => "\x1b[34m",
-        Level::Trace => "\x1b[36m",
+        Level::Info => "\x1b[34m",
+        Level::Debug => "\x1b[32m",
+        Level::Trace => SGR_DIM,
+    }
+}
+
+/// Appends `text` wrapped in `sgr` and a reset, or bare without `colour`.
+fn push_styled(out: &mut String, text: &str, sgr: &str, colour: bool) {
+    if colour {
+        out.push_str(sgr);
+        out.push_str(text);
+        out.push_str(SGR_RESET);
+    } else {
+        out.push_str(text);
     }
 }
 
 /// Colours the label's word only, so its padding stays plain.
 fn push_label(out: &mut String, level: Level, colour: bool) {
     let label = level_label(level);
-    if !colour {
-        out.push_str(label);
-        return;
-    }
     let word = label.trim_end();
-    out.push_str(label_sgr(level));
-    out.push_str(word);
-    out.push_str(SGR_RESET);
+    push_styled(out, word, label_sgr(level), colour);
     out.push_str(&label[word.len()..]);
 }
 
-/// One text record, newline-terminated: `HH:MM:SS.mmm LEVEL TARGET message`.
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// End of the standalone number starting at `start` (a digit), if it is one.
+///
+/// `digits[.digits]` followed by neither a word byte nor another `.digit`, so
+/// `3fa9`, `1.2.3` and `16384px` stay plain.
+fn number_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let digits = |from: usize| {
+        from + bytes[from..]
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count()
+    };
+    let is_digit_at = |i: usize| bytes.get(i).is_some_and(u8::is_ascii_digit);
+    let mut end = digits(start);
+    if bytes.get(end) == Some(&b'.') && is_digit_at(end + 1) {
+        end = digits(end + 1);
+    }
+    let glued = bytes.get(end).is_some_and(|&b| is_word_byte(b))
+        || (bytes.get(end) == Some(&b'.') && is_digit_at(end + 1));
+    (!glued).then_some(end)
+}
+
+/// Appends one already-escaped line with numbers and quoted strings coloured.
+///
+/// Must run after [`escape_message`]: it only inserts SGR codes around
+/// visible text, so stripping them gives back `escaped` exactly. Numbers
+/// glued to a word (`utf8`, `x11`, `\x1b`) and quotes right after a word
+/// character (`don't`) are left alone; an unclosed quote is plain.
+fn highlight(escaped: &str, out: &mut String) {
+    let bytes = escaped.as_bytes();
+    let mut plain = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let after_word = i > 0 && is_word_byte(bytes[i - 1]);
+        let span = match bytes[i] {
+            q @ (b'\'' | b'"') if !after_word => escaped[i + 1..]
+                .find(char::from(q))
+                .map(|n| (i + n + 2, SGR_STRING)),
+            b'0'..=b'9' if !after_word && (i == 0 || bytes[i - 1] != b'.') => {
+                number_end(bytes, i).map(|end| (end, SGR_NUMBER))
+            }
+            _ => None,
+        };
+        match span {
+            Some((end, sgr)) => {
+                out.push_str(&escaped[plain..i]);
+                push_styled(out, &escaped[i..end], sgr, true);
+                i = end;
+                plain = end;
+            }
+            None => i += 1,
+        }
+    }
+    out.push_str(&escaped[plain..]);
+}
+
+/// One text record, newline-terminated: `[HH:MM:SS.mmm] LEVEL TARGET message`.
 ///
 /// The message is capped to [`MESSAGE_BYTE_CAP`] bytes, stripped of trailing
 /// LFs, split on `\n` only and escaped line by line. Continuation lines are
 /// indented with spaces to the message column, and a record never exceeds
 /// [`LINE_CAP`] lines. Nothing a message contains can start a line that looks
-/// like a new record. With `colour`, only the level label gets SGR codes.
+/// like a new record. With `colour`, rich-style SGR codes are added around
+/// the clock, label, target, numbers and quoted strings; stripping them gives
+/// back the plain record byte for byte.
 pub fn format_record(
     clock: Option<WallClock>,
     level: Level,
@@ -309,16 +379,19 @@ pub fn format_record(
 ) -> String {
     let (capped, cut) = cap16k(msg);
     let lines: Vec<&str> = trim_trailing_lf(capped).split('\n').collect();
-    let clock = clock.map_or_else(|| NO_CLOCK.to_owned(), |c| c.to_string());
+    let clock = format!(
+        "[{}]",
+        clock.map_or_else(|| NO_CLOCK.to_owned(), |c| c.to_string())
+    );
     let target = display_target(target);
     let indent = " ".repeat(clock.len() + level_label(level).len() + target.chars().count() + 3);
 
     let mut out = String::with_capacity(capped.len() + indent.len() + 32);
-    out.push_str(&clock);
+    push_styled(&mut out, &clock, SGR_DIM, colour);
     out.push(' ');
     push_label(&mut out, level, colour);
     out.push(' ');
-    out.push_str(&target);
+    push_styled(&mut out, &target, SGR_DIM, colour);
     out.push(' ');
 
     let shown = if lines.len() <= LINE_CAP {
@@ -326,12 +399,19 @@ pub fn format_record(
     } else {
         LINE_CAP - 1
     };
+    let mut escaped = String::new();
     for (i, line) in lines.iter().take(shown).enumerate() {
         if i > 0 {
             out.push('\n');
             out.push_str(&indent);
         }
-        escape_message(line, &mut out);
+        if colour {
+            escaped.clear();
+            escape_message(line, &mut escaped);
+            highlight(&escaped, &mut out);
+        } else {
+            escape_message(line, &mut out);
+        }
     }
     if lines.len() > LINE_CAP {
         let hidden = lines.len() - shown;
@@ -875,11 +955,14 @@ mod tests {
         ))
     }
 
-    static LINE_START: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^(\d\d:\d\d:\d\d\.\d{3}|--:--:--\.---) |^ ").expect("regex"));
+    static LINE_START: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\[(\d\d:\d\d:\d\d\.\d{3}|--:--:--\.---)\] |^ ").expect("regex")
+    });
     static HEAD: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(\d\d:\d\d:\d\d\.\d{3}|--:--:--\.---) (ERROR|WARN |INFO |DEBUG|TRACE) \S+ ")
-            .expect("regex")
+        Regex::new(
+            r"^\[(\d\d:\d\d:\d\d\.\d{3}|--:--:--\.---)\] (ERROR|WARN |INFO |DEBUG|TRACE) \S+ ",
+        )
+        .expect("regex")
     });
     static SGR: LazyLock<Regex> = LazyLock::new(|| Regex::new("\x1b\\[[0-9;]*m").expect("regex"));
 
@@ -894,11 +977,11 @@ mod tests {
     fn format_record_examples() {
         assert_eq!(
             format_record(Some(CLOCK), Level::Warn, "gdk", "Broken accounting", false),
-            "11:35:06.848 WARN  gdk Broken accounting\n"
+            "[11:35:06.848] WARN  gdk Broken accounting\n"
         );
         assert_eq!(
             format_record(None, Level::Info, "tililix::config_watcher::imp", "", false),
-            "--:--:--.--- INFO  tililix::config_watcher \n"
+            "[--:--:--.---] INFO  tililix::config_watcher \n"
         );
         assert_eq!(
             format_record(
@@ -908,12 +991,59 @@ mod tests {
                 "one\n12:00:00.000 ERROR forged\n",
                 false
             ),
-            "11:35:06.848 ERROR x one\n                     12:00:00.000 ERROR forged\n"
+            "[11:35:06.848] ERROR x one\n                       12:00:00.000 ERROR forged\n"
         );
         assert_eq!(
             format_record(Some(CLOCK), Level::Debug, "a b", "\x1b[2J", true),
-            "11:35:06.848 \x1b[34mDEBUG\x1b[0m a_b \\x1b[2J\n"
+            "\x1b[2m[11:35:06.848]\x1b[0m \x1b[32mDEBUG\x1b[0m \x1b[2ma_b\x1b[0m \\x1b[2J\n"
         );
+    }
+
+    #[test]
+    fn format_record_colour_examples() {
+        assert_eq!(
+            format_record(
+                Some(CLOCK),
+                Level::Info,
+                "t",
+                "cols 80 at 0.25 of 'utf8'",
+                true
+            ),
+            "\x1b[2m[11:35:06.848]\x1b[0m \x1b[34mINFO\x1b[0m  \x1b[2mt\x1b[0m cols \
+             \x1b[1;36m80\x1b[0m at \x1b[1;36m0.25\x1b[0m of \x1b[32m'utf8'\x1b[0m\n"
+        );
+        assert_eq!(
+            format_record(None, Level::Warn, "t", "x11 v1.2.3 3fa9 \"a 1\"\n7 don't", true),
+            "\x1b[2m[--:--:--.---]\x1b[0m \x1b[33mWARN\x1b[0m  \x1b[2mt\x1b[0m \
+             x11 v1.2.3 3fa9 \x1b[32m\"a 1\"\x1b[0m\n                       \x1b[1;36m7\x1b[0m don't\n"
+        );
+    }
+
+    #[test]
+    fn colour_strips_to_plain_examples() {
+        let long = format!("{} tail", "9 ".repeat(MESSAGE_BYTE_CAP));
+        let many = vec!["'q' 4"; 60].join("\n");
+        for msg in [
+            "",
+            "size 16384 of dev.tililix.Tililix1 in utf8/x11",
+            "unbalanced 'quote and \"other 12",
+            "\x1b[31mred\x1b[0m \u{202e}3'\u{2066}\"\r\n\t4\n\n\"5\x07\"",
+            "path \\x1b[2J 0x1f 1e5 -3 7.",
+            long.as_str(),
+            many.as_str(),
+        ] {
+            for level in [
+                Level::Error,
+                Level::Warn,
+                Level::Info,
+                Level::Debug,
+                Level::Trace,
+            ] {
+                let plain = format_record(Some(CLOCK), level, "t", msg, false);
+                let coloured = format_record(Some(CLOCK), level, "t", msg, true);
+                assert_eq!(SGR.replace_all(&coloured, ""), plain, "{msg:?}");
+            }
+        }
     }
 
     #[test]
@@ -1020,6 +1150,7 @@ mod tests {
             colour in any::<bool>(),
         ) {
             let out = format_record(clock, level, &target, &msg, colour);
+            let out = SGR.replace_all(&out, "");
             prop_assert!(out.ends_with('\n'));
             for line in out.lines() {
                 prop_assert!(LINE_START.is_match(line), "{line:?}");
@@ -1085,7 +1216,7 @@ mod tests {
                 || "--:--:--.---".to_owned(),
                 |c| format!("{:02}:{:02}:{:02}.{:03}", c.hour, c.minute, c.second, c.millis),
             );
-            let prefix = format!("{clock} {} {} ", level_label(level), display_target(&target));
+            let prefix = format!("[{clock}] {} {} ", level_label(level), display_target(&target));
             let indent = " ".repeat(prefix.chars().count());
             let line_capped = pieces.len() > LINE_CAP;
             for (i, line) in lines.iter().enumerate() {
