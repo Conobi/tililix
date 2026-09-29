@@ -307,3 +307,32 @@ def test_a_failed_verb_changes_nothing(app):
     assert _layout(app) == before
     assert _cli(app, "focus", "--pane", str(p1)).returncode == 1, "p1 is hidden by the zoom"
     assert _layout(app) == before
+
+
+def test_enter_that_moves_focus_does_not_repeat_in_the_origin_pane(app, tmp_path):
+    """Enter on a focus-moving verb must not leave the origin pane repeating Enter.
+
+    The key press arms the origin pane's fallback repeat; the verb moves the
+    focus before the key is released, so the release reaches the new pane.
+    The origin pane then runs `cat`, which records any Enter it still gets.
+    """
+    keeper = _keeper(_panes(app))
+    assert _cli(app, "focus", "--pane", str(keeper)).returncode == 0
+    time.sleep(0.5)
+    out = tmp_path / "origin.out"
+    out.write_text("")
+    app.type_text(f"{shlex.quote(app.binary)} split right >/dev/null; cat > {shlex.quote(str(out))}")
+    # No server-side auto-repeat: only the pane's own fallback may repeat.
+    subprocess.run(["xset", "r", "off"], check=True, timeout=5)
+    subprocess.run(["xdotool", "keydown", "Return"], check=True, timeout=5)
+    try:
+        _wait(
+            lambda: [p["focused"] for p in _panes(app)["windows"][0]["tabs"][0]["panes"]]
+            == [False, True],
+            msg="the split to take the focus while Enter is held",
+        )
+    finally:
+        subprocess.run(["xdotool", "keyup", "Return"], check=True, timeout=5)
+        subprocess.run(["xset", "r", "on"], check=True, timeout=5)
+    time.sleep(1.5)
+    assert out.read_text() == "", "the origin pane kept receiving Enter"

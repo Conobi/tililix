@@ -68,6 +68,20 @@ impl KeyRepeatState {
         }
     }
 
+    /// Drop the active repeat because the widget lost keyboard focus.
+    ///
+    /// The held key's release goes to whichever widget has the focus now,
+    /// so `on_release` would never run here and the fallback timer would
+    /// repeat forever. Returns `CancelTimer` when a key was active.
+    pub fn on_focus_lost(&mut self) -> RepeatAction {
+        if self.active_keycode.is_some() {
+            self.clear();
+            RepeatAction::CancelTimer
+        } else {
+            RepeatAction::NoOp
+        }
+    }
+
     /// Return the currently active keycode, if any.
     pub fn active_keycode(&self) -> Option<u32> {
         self.active_keycode
@@ -162,6 +176,22 @@ mod tests {
         let action = state.on_release(KEY_A);
         assert_eq!(action, RepeatAction::NoOp);
         assert_eq!(state.active_keycode(), None);
+    }
+
+    #[test]
+    fn focus_lost_while_armed_cancels_and_forgets_the_key() {
+        let mut state = KeyRepeatState::new();
+        state.arm(KEY_A, vec![b'\r']);
+        assert_eq!(state.on_focus_lost(), RepeatAction::CancelTimer);
+        assert_eq!(state.active_keycode(), None);
+        // The late release (delivered here after focus returns) is harmless.
+        assert_eq!(state.on_release(KEY_A), RepeatAction::NoOp);
+    }
+
+    #[test]
+    fn focus_lost_without_a_key_is_noop() {
+        let mut state = KeyRepeatState::new();
+        assert_eq!(state.on_focus_lost(), RepeatAction::NoOp);
     }
 
     #[test]

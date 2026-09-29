@@ -755,8 +755,9 @@ mod imp {
         }
 
         fn dispose(&self) {
-            // Stop blink timer.
+            // Stop blink and fallback key repeat timers.
             self.stop_cursor_blink();
+            self.cancel_repeat_timer();
 
             // Drop PTY process first (kills child).
             self.pty_write_tx.borrow_mut().take();
@@ -2084,6 +2085,12 @@ mod imp {
                 };
                 let imp = widget.imp();
                 imp.has_focus.set(false);
+                // A key held while the focus moves away (Enter on a command
+                // that focuses another pane) is released elsewhere.
+                let action = imp.key_repeat.borrow_mut().on_focus_lost();
+                if matches!(action, tililix_core::RepeatAction::CancelTimer) {
+                    imp.cancel_repeat_timer();
+                }
                 imp.stop_cursor_blink();
                 imp.queue_draw();
             });
