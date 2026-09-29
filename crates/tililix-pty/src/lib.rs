@@ -26,9 +26,11 @@
 //! ```
 
 mod io;
+mod launch;
 mod spawn;
 
 pub use io::{AsyncPtyReader, AsyncPtyWriter};
+pub use launch::{default_shell, Launch};
 pub use spawn::PtyProcess;
 
 use std::os::unix::io::BorrowedFd;
@@ -63,6 +65,18 @@ pub enum PtyError {
     /// Write to PTY failed.
     #[error("PTY write failed: {0}")]
     Write(std::io::Error),
+
+    /// The program is not an executable file on `PATH` or under the cwd (or argv was empty).
+    #[error("command not found: {}", .0.to_string_lossy())]
+    CommandNotFound(std::ffi::OsString),
+
+    /// The working directory does not exist or is not a directory.
+    #[error("not a directory: {}", .0.display())]
+    BadCwd(std::path::PathBuf),
+
+    /// A program path, argument, directory or environment entry holds a NUL byte.
+    #[error("{0} contains a NUL byte")]
+    Nul(&'static str),
 }
 
 /// Spawns a shell in a new PTY and returns async I/O handles.

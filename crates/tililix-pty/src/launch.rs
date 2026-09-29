@@ -1,0 +1,171 @@
+//! Programs resolved before `fork`.
+//!
+//! A [`Launch`] only exists for an executable that was found and a directory
+//! that exists, so "command not found" and a bad directory are errors the
+//! caller sees, never a pane that dies with status 127 and never a `chdir`
+//! failure silently ignored in the child.
+
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use crate::PtyError;
+
+/// Search path when the process has no `PATH`, as glibc's `execvp` assumes.
+const DEFAULT_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
+
+/// What a pane runs: an executable `program`, the `argv` it receives
+/// (`argv[0]` included), and the directory it starts in.
+///
+/// Invariant: when built, `program` was an executable regular file and `cwd`
+/// a directory. The filesystem can still change before the fork; the child
+/// then reports the failure on the PTY (see `ffi::forkpty_execve`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
+    program: PathBuf,
+    argv: Vec<OsString>,
+    cwd: PathBuf,
+}
+
+impl Launch {
+    /// Runs `argv` verbatim in `cwd`. `argv[0]` is looked up like a shell
+    /// would: containing a `/` it resolves against `cwd`, otherwise on this
+    /// process's `PATH` (relative `PATH` entries are skipped).
+    ///
+    /// # Errors
+    ///
+    /// [`PtyError::BadCwd`] if `cwd` is not a directory; [`PtyError::CommandNotFound`]
+    /// if `argv` is empty or `argv[0]` is not an executable file.
+    pub fn command(argv: &[OsString], cwd: &Path) -> Result<Self, PtyError> {
+        check_dir(cwd)?;
+        let name = argv
+            .first()
+            .ok_or_else(|| PtyError::CommandNotFound(OsString::new()))?;
+        Ok(Self {
+            program: resolve(name, cwd)?,
+            argv: argv.to_vec(),
+            cwd: cwd.to_path_buf(),
+        })
+    }
+
+    /// Runs `shell` as a login shell (`argv[0]` is `-` plus its file name) in `cwd`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Launch::command`].
+    pub fn login_shell(shell: &OsStr, cwd: &Path) -> Result<Self, PtyError> {
+        check_dir(cwd)?;
+        let program = resolve(shell, cwd)?;
+        let mut argv0 = OsString::from("-");
+        argv0.push(program.file_name().unwrap_or(shell));
+        Ok(Self {
+            program,
+            argv: vec![argv0],
+            cwd: cwd.to_path_buf(),
+        })
+    }
+
+    /// The resolved executable passed to `execve`.
+    pub fn program(&self) -> &Path {
+        &self.program
+    }
+
+    /// The argument vector, `argv[0]` included, exactly as the child sees it.
+    pub fn argv(&self) -> &[OsString] {
+        &self.argv
+    }
+
+    /// The directory the child starts in.
+    pub fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+}
+
+/// `$SHELL` when set and non-empty, else `/bin/sh`.
+pub fn default_shell() -> OsString {
+    std::env::var_os("SHELL")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| OsString::from("/bin/sh"))
+}
+
+/// Refuses a `cwd` that is not an existing directory.
+fn check_dir(cwd: &Path) -> Result<(), PtyError> {
+    if cwd.is_dir() {
+        Ok(())
+    } else {
+        Err(PtyError::BadCwd(cwd.to_path_buf()))
+    }
+}
+
+/// Finds `program`: against `cwd` if it contains a `/`, else on `PATH`.
+fn resolve(program: &OsStr, cwd: &Path) -> Result<PathBuf, PtyError> {
+    let not_found = || PtyError::CommandNotFound(program.to_os_string());
+    if program.is_empty() {
+        return Err(not_found());
+    }
+    if program.as_bytes().contains(&b'/') {
+        let path = cwd.join(program);
+        return if is_executable(&path) {
+            Ok(path)
+        } else {
+            Err(not_found())
+        };
+    }
+    let search = std::env::var_os("PATH").unwrap_or_else(|| OsString::from(DEFAULT_PATH));
+    std::env::split_paths(&search)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(program))
+        .find(|path| is_executable(path))
+        .ok_or_else(not_found)
+}
+
+/// A regular file (after symlinks) with at least one execute bit.
+fn is_executable(path: &Path) -> bool {
+    path.metadata()
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bare_name_resolves_on_path_and_keeps_argv_verbatim() {
+        let launch =
+            Launch::command(&["sh".into(), "-c".into()], Path::new("/")).expect("sh is on PATH");
+        assert!(launch.program().is_absolute());
+        assert!(launch.program().ends_with("sh"));
+        assert_eq!(
+            launch.argv().to_vec(),
+            vec![OsString::from("sh"), OsString::from("-c")]
+        );
+    }
+
+    #[test]
+    fn a_name_with_a_slash_resolves_against_the_cwd() {
+        let launch = Launch::command(&["bin/sh".into()], Path::new("/")).expect("/bin/sh exists");
+        assert_eq!(launch.program(), Path::new("/bin/sh"));
+    }
+
+    #[test]
+    fn an_unknown_command_fails_before_fork() {
+        let err = Launch::command(&["tililix-no-such-command".into()], Path::new("/"))
+            .expect_err("no such command");
+        assert!(matches!(err, PtyError::CommandNotFound(ref c) if c == "tililix-no-such-command"));
+    }
+
+    #[test]
+    fn a_missing_directory_is_refused() {
+        let err = Launch::command(&["sh".into()], Path::new("/nonexistent/tililix"))
+            .expect_err("bad cwd");
+        assert!(matches!(err, PtyError::BadCwd(_)));
+    }
+
+    #[test]
+    fn a_login_shell_gets_a_dash_prefixed_argv0() {
+        let launch =
+            Launch::login_shell(OsStr::new("/bin/sh"), Path::new("/")).expect("/bin/sh exists");
+        assert_eq!(launch.argv().to_vec(), vec![OsString::from("-sh")]);
+    }
+}
