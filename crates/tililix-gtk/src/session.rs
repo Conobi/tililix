@@ -945,9 +945,8 @@ impl SessionWidget {
     }
 
     /// Splits the focused pane with `profile_name`, then — when `context` is
-    /// `Some` — tags the minted pane (`summary.new_pane`) with
-    /// `set_pane_context`. Both summaries are merged and applied once; nothing
-    /// is spawned or styled here. Refusals are logged as in `split_focused`.
+    /// `Some` — tags the new pane with it. Refusals are logged as in
+    /// `split_focused`.
     ///
     /// The scope rule: a split adds a pane to an existing session, so a context
     /// picked here stays at **pane** scope. Creating a tab instead creates a
@@ -958,59 +957,73 @@ impl SessionWidget {
         profile_name: Option<&str>,
         context: Option<tililix_core::context::ContextTag>,
     ) {
-        // The focused pane comes from the projection (still the live view
-        // focus); a session awaiting a transferred pane has a placeholder-only
-        // model, which the op would happily split, so guard before it runs.
-        let focused_id = self.imp().model.borrow().focused();
-        if self.wrapper_for(focused_id).is_none() {
-            log::warn!("split_focused_with: wrapper not found for pane {focused_id}");
-            return;
-        }
-        let Some(app) = gio::Application::default()
-            .and_then(|a| a.downcast::<crate::application::Application>().ok())
-        else {
-            log::warn!("split_focused_with: no application instance");
-            return;
-        };
-        let Some(sid) = self.session_id() else {
-            log::warn!("split_focused_with: session has no workspace id");
-            return;
-        };
-        // Resolve profile: explicit name → parent pane's profile → default.
-        // Always pass an explicit name so changing the default later doesn't
-        // retroactively reassign existing panes.
-        let effective_profile = profile_name.map(String::from).or_else(|| {
-            self.focused_pane_profile()
-                .or_else(|| Some(app.config().default_profile.clone()))
-        });
-
-        let result = {
-            let ws = app.workspace();
-            let mut ws = ws.borrow_mut();
-            ws.split_pane(sid, focused_id, direction, effective_profile)
-                .map(|split| {
-                    let mut parts = vec![split.clone()];
-                    if let (Some(tag), Some((s, p))) = (context, split.new_pane) {
-                        match ws.set_pane_context(s, p, Some(tag)) {
-                            Ok(ctx) => parts.push(ctx),
-                            Err(e) => log::warn!("split_focused_with: context refused: {e}"),
-                        }
-                    }
-                    parts
-                })
-        };
-        match result {
-            Ok(parts) => {
-                let merged = crate::reconcile::merge_summaries(&parts);
-                crate::reconcile::apply(&app, &merged);
-            }
+        match self.split_pane_at(self.focused_pane(), direction, profile_name, context, None) {
+            Ok(_) => {}
             // A zoomed session is layout-frozen: the refusal is expected, the
             // gesture stays visibly un-applied, no widget is touched.
             Err(tililix_core::OpError::Zoomed(_)) => {
                 log::debug!("split_focused_with: session is zoomed; split refused")
             }
-            Err(e) => log::warn!("split_focused_with: workspace refused the split: {e}"),
+            Err(e) => log::warn!("split_focused_with: split refused: {e}"),
         }
+    }
+
+    /// Splits `pane` through the model, applies the result, and returns the
+    /// new pane.
+    ///
+    /// Profile: `profile_name`, else the split pane's, else the default; it is
+    /// always stored explicitly so a later default change does not follow the
+    /// pane. `context` tags the new pane; `launch` (a validated CLI request) is
+    /// what it runs instead of its profile's shell.
+    ///
+    /// # Errors
+    ///
+    /// The model's refusal (`Zoomed`, `UnknownPane`), or `UnknownPane` when
+    /// `pane` has no live widget here: a session awaiting a transferred pane
+    /// has a placeholder-only model that the op would happily split.
+    pub(crate) fn split_pane_at(
+        &self,
+        pane: PaneId,
+        direction: SplitDirection,
+        profile_name: Option<&str>,
+        context: Option<tililix_core::context::ContextTag>,
+        launch: Option<tililix_pty::Launch>,
+    ) -> Result<PaneId, tililix_core::OpError> {
+        let unknown = tililix_core::OpError::UnknownPane(pane);
+        if self.wrapper_for(pane).is_none() {
+            return Err(unknown);
+        }
+        let Some(app) = gio::Application::default()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok())
+        else {
+            return Err(unknown);
+        };
+        let Some(sid) = self.session_id() else {
+            return Err(unknown);
+        };
+        let effective_profile = profile_name
+            .map(String::from)
+            .or_else(|| self.pane_profile(pane))
+            .or_else(|| Some(app.config().default_profile.clone()));
+        let (parts, new_pane) = {
+            let ws = app.workspace();
+            let mut ws = ws.borrow_mut();
+            let split = ws.split_pane(sid, pane, direction, effective_profile)?;
+            let (_, new_pane) = split.new_pane.expect("a split mints a pane");
+            let mut parts = vec![split];
+            if let Some(tag) = context {
+                match ws.set_pane_context(sid, new_pane, Some(tag)) {
+                    Ok(ctx) => parts.push(ctx),
+                    Err(e) => log::warn!("split_pane_at: context refused: {e}"),
+                }
+            }
+            (parts, new_pane)
+        };
+        if let Some(launch) = launch {
+            app.stash_launch(new_pane, launch);
+        }
+        crate::reconcile::apply(&app, &crate::reconcile::merge_summaries(&parts));
+        Ok(new_pane)
     }
 
     /// Closes the pane with the given ID.
@@ -1196,15 +1209,16 @@ impl SessionWidget {
         }
     }
 
-    /// Moves focus to the nearest pane in the given spatial direction, through
-    /// the model. The neighbour is computed on the projection (kept in sync by
-    /// the reconciler); the focus write is `focus_pane`.
+    /// The nearest pane in `dir` from `pane`, computed on the projection
+    /// (which the reconciler keeps level with the model).
+    pub(crate) fn neighbour(&self, pane: PaneId, dir: Direction) -> Option<PaneId> {
+        self.imp().model.borrow().neighbor(pane, dir)
+    }
+
+    /// Moves focus to the nearest pane in `dir` from the focused one, through
+    /// the model (`focus_pane`).
     pub fn focus_direction(&self, dir: Direction) {
-        let target = {
-            let model = self.imp().model.borrow();
-            model.neighbor(model.focused(), dir)
-        };
-        if let Some(target) = target {
+        if let Some(target) = self.neighbour(self.focused_pane(), dir) {
             self.request_focus(target);
         }
     }
@@ -1276,28 +1290,20 @@ impl SessionWidget {
         }
     }
 
-    /// Splits the focused pane using an aspect-ratio heuristic.
-    ///
-    /// Wider-than-tall panes split horizontally, taller-than-wide split
-    /// vertically. Square panes split horizontally.
-    ///
-    /// When `profile_name` is `Some`, the new pane uses the named profile
-    /// instead of inheriting the focused pane's profile.
-    pub fn split_auto(&self, profile_name: Option<&str>) {
-        let imp = self.imp();
+    /// The split direction for `pane` by aspect ratio: wider-or-square panes
+    /// split right, taller ones down (right when the pane has no widget).
+    pub(crate) fn auto_direction(&self, pane: PaneId) -> SplitDirection {
+        let terminal = self.imp().terminals.borrow().get(&pane).cloned();
+        match terminal {
+            Some(t) if t.width() < t.height() => SplitDirection::Vertical,
+            _ => SplitDirection::Horizontal,
+        }
+    }
 
-        let focused = imp.model.borrow().focused();
-        let terminal = imp.terminals.borrow().get(&focused).cloned();
-        let direction = if let Some(terminal) = terminal {
-            if terminal.width() >= terminal.height() {
-                SplitDirection::Horizontal
-            } else {
-                SplitDirection::Vertical
-            }
-        } else {
-            SplitDirection::Horizontal
-        };
-        self.split_focused(direction, profile_name);
+    /// Splits the focused pane along its longer side; `profile_name` as in
+    /// [`Self::split_focused`].
+    pub fn split_auto(&self, profile_name: Option<&str>) {
+        self.split_focused(self.auto_direction(self.focused_pane()), profile_name);
     }
 
     /// Creates a new [`TerminalWidget`], connects its shell-exited signal
@@ -2900,23 +2906,23 @@ impl SessionWidget {
         self.imp().model.borrow().focused()
     }
 
-    /// Returns the profile override of the focused pane, if it has one.
-    ///
-    /// Read from the workspace rather than the projection because that is
-    /// what a split inherits from: `Workspace::split_pane` with no explicit
-    /// profile gives the new leaf the parent leaf's `profile`, and `None`
-    /// there means the global default.
-    pub(crate) fn focused_pane_profile(&self) -> Option<String> {
+    /// The profile override of `pane`, read from the workspace because that
+    /// is what a split inherits (`None` there means the default profile).
+    pub(crate) fn pane_profile(&self, pane: PaneId) -> Option<String> {
         let app = gio::Application::default()
             .and_then(|a| a.downcast::<crate::application::Application>().ok())?;
         let sid = self.session_id()?;
-        let focused = self.focused_pane();
         // The borrow ends with the expression; nothing GTK runs inside it.
         let ws = app.workspace();
         let ws = ws.borrow();
         ws.session(sid)
-            .and_then(|s| s.layout.find_leaf(focused))
+            .and_then(|s| s.layout.find_leaf(pane))
             .and_then(|leaf| leaf.profile.clone())
+    }
+
+    /// The profile override of the focused pane, if it has one.
+    pub(crate) fn focused_pane_profile(&self) -> Option<String> {
+        self.pane_profile(self.focused_pane())
     }
 
     /// Returns the number of terminal panes in this session.
