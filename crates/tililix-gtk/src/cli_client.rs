@@ -7,8 +7,9 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use glib::prelude::*;
+use tililix_core::cli::panes::{render, PaneList};
 use tililix_core::cli::request::ERROR_PREFIX;
-use tililix_core::cli::SpawnOpts;
+use tililix_core::cli::{wire_name, Invocation, SpawnOpts};
 
 use crate::cli_server::INTERFACE;
 
@@ -184,6 +185,121 @@ pub(crate) fn open_window(bus: &gio::DBusConnection, mut opts: SpawnOpts) -> Exi
         Ok(_) => ExitCode::SUCCESS,
         Err(e) => e.report(),
     }
+}
+
+/// Runs a verb against the running instance and prints its result on stdout.
+/// An instance still starting up is retried like [`open_window`].
+pub(crate) fn run(invocation: Invocation) -> ExitCode {
+    let result = session_bus().and_then(|bus| {
+        let (method, params, output) = to_call(invocation)?;
+        until_ready(|| call(&bus, method, &params), READY_TRIES, READY_PAUSE)
+            .and_then(|reply| output.print(&reply))
+    });
+    match result {
+        Ok(out) => {
+            print!("{out}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => e.report(),
+    }
+}
+
+/// What a verb prints from its reply.
+#[derive(Debug, Clone, Copy)]
+enum Output {
+    /// Nothing (`focus`, `close`, `zoom`).
+    Nothing,
+    /// The new pane's number and a newline (`tab`, `split`).
+    PaneNumber,
+    /// The pane list, as JSON or as the human tree.
+    PaneList { json: bool },
+}
+
+impl Output {
+    /// The text to print for `reply`.
+    fn print(self, reply: &glib::Variant) -> Result<String, CallError> {
+        match self {
+            Output::Nothing => Ok(String::new()),
+            Output::PaneNumber => reply
+                .child_value(0)
+                .get::<u32>()
+                .map(|n| format!("{n}\n"))
+                .ok_or_else(|| CallError::Failed("the reply carries no pane number".into())),
+            Output::PaneList { json } => {
+                let document = reply.child_value(0).str().unwrap_or_default().to_owned();
+                if json {
+                    return Ok(format!("{document}\n"));
+                }
+                let list: PaneList = serde_json::from_str(&document)
+                    .map_err(|e| CallError::Failed(format!("unreadable pane list: {e}")))?;
+                Ok(render(&list))
+            }
+        }
+    }
+}
+
+/// A D-Bus argument tuple.
+fn tuple(children: Vec<glib::Variant>) -> glib::Variant {
+    glib::Variant::tuple_from_iter(children)
+}
+
+/// The method, arguments and output of a verb. A relative `--cwd` is made
+/// absolute here, against the caller's directory.
+fn to_call(invocation: Invocation) -> Result<(&'static str, glib::Variant, Output), CallError> {
+    Ok(match invocation {
+        Invocation::Tab { target, mut spawn } => {
+            let here = absolutize(&mut spawn)?;
+            let opts = encode_opts(&spawn, here.as_deref());
+            (
+                "NewTab",
+                tuple(vec![target.wire().to_variant(), opts]),
+                Output::PaneNumber,
+            )
+        }
+        Invocation::Split {
+            target,
+            dir,
+            mut spawn,
+        } => {
+            let here = absolutize(&mut spawn)?;
+            let dir = dir.map_or_else(|| "auto".to_owned(), wire_name);
+            let opts = encode_opts(&spawn, here.as_deref());
+            (
+                "Split",
+                tuple(vec![target.wire().to_variant(), dir.to_variant(), opts]),
+                Output::PaneNumber,
+            )
+        }
+        Invocation::Focus { target, dir } => {
+            let dir = dir.map_or_else(|| "self".to_owned(), wire_name);
+            (
+                "Focus",
+                tuple(vec![target.wire().to_variant(), dir.to_variant()]),
+                Output::Nothing,
+            )
+        }
+        Invocation::Close { target, what } => (
+            "Close",
+            tuple(vec![
+                target.wire().to_variant(),
+                wire_name(what).to_variant(),
+            ]),
+            Output::Nothing,
+        ),
+        Invocation::Zoom { target } => (
+            "Zoom",
+            tuple(vec![target.wire().to_variant()]),
+            Output::Nothing,
+        ),
+        Invocation::List { json, .. } => {
+            ("ListPanes", tuple(Vec::new()), Output::PaneList { json })
+        }
+        Invocation::Open(_) | Invocation::Check => {
+            return Err(CallError::Failed(
+                "not a command for a running instance".into(),
+            ))
+        }
+    })
 }
 
 #[cfg(test)]

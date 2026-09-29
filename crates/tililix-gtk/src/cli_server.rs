@@ -24,6 +24,31 @@ const XML: &str = r#"<node>
       <arg type="a{sv}" name="opts" direction="in"/>
       <arg type="u" name="pane" direction="out"/>
     </method>
+    <method name="NewTab">
+      <arg type="u" name="target" direction="in"/>
+      <arg type="a{sv}" name="opts" direction="in"/>
+      <arg type="u" name="pane" direction="out"/>
+    </method>
+    <method name="Split">
+      <arg type="u" name="target" direction="in"/>
+      <arg type="s" name="dir" direction="in"/>
+      <arg type="a{sv}" name="opts" direction="in"/>
+      <arg type="u" name="pane" direction="out"/>
+    </method>
+    <method name="Focus">
+      <arg type="u" name="target" direction="in"/>
+      <arg type="s" name="dir" direction="in"/>
+    </method>
+    <method name="Close">
+      <arg type="u" name="target" direction="in"/>
+      <arg type="s" name="what" direction="in"/>
+    </method>
+    <method name="Zoom">
+      <arg type="u" name="target" direction="in"/>
+    </method>
+    <method name="ListPanes">
+      <arg type="s" name="json" direction="out"/>
+    </method>
   </interface>
 </node>"#;
 
@@ -56,18 +81,57 @@ pub(crate) fn register(
         .build()
 }
 
-/// Runs one method and builds its reply tuple.
+/// Runs one method and builds its reply tuple. Pane target `0` means the
+/// focused pane; before the first window exists only `OpenWindow` can succeed
+/// (`Cli1` is exported in `startup`, before `activate` seeds the workspace).
 fn dispatch(
     app: &Application,
     method: &str,
     params: &glib::Variant,
 ) -> Result<glib::Variant, CliError> {
+    if method != "OpenWindow" && !app.is_seeded() {
+        return Err(CliError::Refused("Tililix has no window yet".into()));
+    }
+    // GDBus checked the signature against `XML`, so the children exist.
+    let target = || {
+        params
+            .child_value(0)
+            .get::<u32>()
+            .ok_or_else(|| CliError::InvalidArgs("the target must be a u32".into()))
+    };
+    let word = |i: usize| {
+        params
+            .child_value(i)
+            .str()
+            .map(str::to_owned)
+            .ok_or_else(|| CliError::InvalidArgs("expected a string".into()))
+    };
+    let done = || ().to_variant();
     match method {
         "OpenWindow" => {
             let (opts, caller_cwd) = decode_opts(&params.child_value(0), true)?;
             let request = crate::cli_ops::prepare(app, &opts, caller_cwd.as_deref(), None)?;
             let pane = crate::cli_ops::open_window(app, Some(request));
             Ok((crate::cli_ops::number_of(app, pane)?,).to_variant())
+        }
+        "NewTab" => {
+            let (opts, caller_cwd) = decode_opts(&params.child_value(1), true)?;
+            let pane = crate::cli_ops::new_tab(app, target()?, &opts, caller_cwd.as_deref())?;
+            Ok((pane,).to_variant())
+        }
+        "Split" => {
+            let (opts, caller_cwd) = decode_opts(&params.child_value(2), false)?;
+            let pane =
+                crate::cli_ops::split(app, target()?, &word(1)?, &opts, caller_cwd.as_deref())?;
+            Ok((pane,).to_variant())
+        }
+        "Focus" => crate::cli_ops::focus(app, target()?, &word(1)?).map(|()| done()),
+        "Close" => crate::cli_ops::close(app, target()?, &word(1)?).map(|()| done()),
+        "Zoom" => crate::cli_ops::zoom(app, target()?).map(|()| done()),
+        "ListPanes" => {
+            let json = serde_json::to_string(&crate::cli_ops::list_panes(app))
+                .map_err(|e| CliError::Refused(e.to_string()))?;
+            Ok((json,).to_variant())
         }
         other => Err(CliError::InvalidArgs(format!("unknown method {other}"))),
     }

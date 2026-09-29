@@ -57,10 +57,9 @@ fn main() -> ExitCode {
     }
 }
 
-/// Runs a verb that needs a running instance.
+/// Runs a verb that needs a running instance; none (or no session bus) → exit 3.
 fn online(invocation: Invocation) -> ExitCode {
-    eprintln!("error: '{}' is not implemented yet", invocation.verb());
-    ExitCode::from(1)
+    cli_client::run(invocation)
 }
 
 /// Prints help or version on stdout (exit 0), or a usage error on stderr (exit 2).
