@@ -1,7 +1,9 @@
 //! Tililix — a tiling terminal emulator for Linux.
 //!
-//! GTK4/libadwaita application entry point. Initialises logging,
-//! creates the [`Application`], and hands control to the GLib main loop.
+//! Entry point. The command line is parsed before any GTK or D-Bus code runs:
+//! help, version and usage errors exit at once, offline verbs read the config
+//! file and print, and bare `tililix` forwards to a running instance or
+//! becomes one.
 
 mod application;
 mod cli_client;
@@ -27,21 +29,128 @@ mod terminal_widget;
 mod test_display;
 pub mod url_detector;
 mod window;
+
+use std::process::ExitCode;
+
 use gio::prelude::*;
+use tililix_core::cli::offline::{self, ConfigSource};
+use tililix_core::cli::{self, Invocation, SpawnOpts};
 
-/// Entry point for the Tililix terminal emulator.
+/// Parses argv, then dispatches: usage, offline verb, bare launch, or online verb.
+fn main() -> ExitCode {
+    let pane = std::env::var_os(tililix_core::child_env::PANE_VAR);
+    let invocation = match cli::parse(std::env::args_os().collect(), pane.as_deref()) {
+        Ok(invocation) => invocation,
+        Err(usage) => return print_usage(&usage),
+    };
+    match invocation {
+        Invocation::Open(opts) => launch(opts),
+        Invocation::Check => check(),
+        Invocation::List { what, json } => match offline::list(&offline_config(), what, json) {
+            Some(out) => {
+                print!("{out}");
+                ExitCode::SUCCESS
+            }
+            None => online(Invocation::List { what, json }),
+        },
+        other => online(other),
+    }
+}
+
+/// Runs a verb that needs a running instance.
+fn online(invocation: Invocation) -> ExitCode {
+    eprintln!("error: '{}' is not implemented yet", invocation.verb());
+    ExitCode::from(1)
+}
+
+/// Prints help or version on stdout (exit 0), or a usage error on stderr (exit 2).
+fn print_usage(usage: &cli::Usage) -> ExitCode {
+    if usage.code == 0 {
+        print!("{}", usage.text);
+    } else {
+        eprint!("{}", usage.text);
+    }
+    ExitCode::from(usage.code)
+}
+
+/// Reads the config file for the offline verbs, without logging anything.
+fn config_source() -> ConfigSource {
+    match std::fs::read(config_watcher::config_path()) {
+        Ok(bytes) => String::from_utf8(bytes).map_or_else(
+            |_| ConfigSource::Unreadable("not valid UTF-8".into()),
+            ConfigSource::Text,
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => ConfigSource::Missing,
+        Err(e) => ConfigSource::Unreadable(e.to_string()),
+    }
+}
+
+/// The config as the instance would load it (defaults when absent or unreadable).
+fn offline_config() -> tililix_core::Config {
+    match config_source() {
+        ConfigSource::Text(text) => tililix_core::Config::from_toml(&text).0,
+        ConfigSource::Missing | ConfigSource::Unreadable(_) => tililix_core::Config::default(),
+    }
+}
+
+/// `tililix check`: problems on stderr, exit 1 on any error.
+fn check() -> ExitCode {
+    let (lines, code) = offline::check(&config_watcher::config_path(), config_source());
+    for line in lines {
+        eprintln!("{line}");
+    }
+    ExitCode::from(code)
+}
+
+/// Bare `tililix`: forwards to a running instance, or becomes the instance.
 ///
-/// Installs the unified logger, constructs the application, and runs
-/// the GLib main loop. CLI arguments are forwarded to GApplication
-/// for standard handling (e.g. `--help`, remote activation).
-fn main() -> glib::ExitCode {
+/// A running instance (its name has an owner) gets the request over a plain
+/// bus connection with `OpenWindow`; no `Application` is built for that. No
+/// session bus → a standalone `NON_UNIQUE` instance (verbs then exit 3).
+/// Otherwise `register()` picks one primary even when two start at once; the
+/// loser forwards like any client. The primary validates
+/// the request before any window exists (failure → exit 1), then runs with
+/// only `argv[0]` so GOption never sees, or strips, our arguments.
+fn launch(mut opts: SpawnOpts) -> ExitCode {
     logging::init();
-    log::info!("starting Tililix");
-
-    // Register bundled SVG icons (compiled into the binary by build.rs).
     gio::resources_register_include!("tililix.gresource")
         .expect("failed to register bundled resources");
 
-    let app = application::Application::new(gio::ApplicationFlags::FLAGS_NONE);
-    app.run()
+    let bus = cli_client::session_bus().ok();
+    if let Some(bus) = bus.as_ref().filter(|bus| cli_client::instance_running(bus)) {
+        return cli_client::open_window(bus, opts);
+    }
+    let flags = match bus {
+        Some(_) => gio::ApplicationFlags::FLAGS_NONE,
+        None => gio::ApplicationFlags::NON_UNIQUE,
+    };
+    let app = application::Application::new(flags);
+    if let Err(e) = app.register(None::<&gio::Cancellable>) {
+        eprintln!("error: cannot start Tililix: {e}");
+        return ExitCode::from(1);
+    }
+    if let (true, Some(bus)) = (app.is_remote(), bus.as_ref()) {
+        // Another launch became primary between the owner check and
+        // `register()`. `startup` never ran here, so this process exported
+        // nothing of ours; forward like any client. Dropping a registered
+        // GApplication that never ran makes GLib warn on stderr, and the
+        // process exits right away, so its finalizer is skipped.
+        let code = cli_client::open_window(bus, opts);
+        std::mem::forget(app);
+        return code;
+    }
+
+    let here = match cli_client::absolutize(&mut opts) {
+        Ok(here) => here,
+        Err(e) => return e.report(),
+    };
+    match cli_ops::prepare(&app, &opts, here.as_deref(), None) {
+        Ok(request) => app.set_startup_request(request),
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(1);
+        }
+    }
+    let code = app.run_with_args(&["tililix"]).value();
+    ExitCode::from(u8::try_from(code).unwrap_or(1))
 }

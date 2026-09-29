@@ -552,7 +552,8 @@ mod imp {
         pub(super) pending_launches: RefCell<HashMap<tililix_core::PaneId, tililix_pty::Launch>>,
         /// The request bare `tililix` validated before `run`; the first `activate` opens it.
         pub(super) startup_request: RefCell<Option<crate::cli_ops::NewPane>>,
-        /// The `Cli1` registration on GApplication's connection while registered.
+        /// The `Cli1` registration on GApplication's connection, made in the
+        /// primary's `startup` and dropped in `dbus_unregister`.
         pub(super) cli_registration: RefCell<Option<gio::RegistrationId>>,
     }
 
@@ -568,6 +569,17 @@ mod imp {
     impl ApplicationImpl for Application {
         fn startup(&self) {
             self.parent_startup();
+
+            // `startup` runs only in the primary instance, so `Cli1` is never
+            // exported by a process that merely forwards or lost the race.
+            let app = self.obj();
+            if let (Some(connection), Some(path)) = (app.dbus_connection(), app.dbus_object_path())
+            {
+                match crate::cli_server::register(&app, &connection, &path) {
+                    Ok(id) => *self.cli_registration.borrow_mut() = Some(id),
+                    Err(e) => log::warn!("could not export Cli1: {e}"),
+                }
+            }
 
             let display = gdk4::Display::default().expect("display should exist");
 
@@ -809,17 +821,6 @@ mod imp {
             // e.g. a desktop launcher's `Activate`, adds a default window.
             let request = self.startup_request.borrow_mut().take();
             crate::cli_ops::open_window(&self.obj(), request);
-        }
-
-        fn dbus_register(
-            &self,
-            connection: &gio::DBusConnection,
-            object_path: &str,
-        ) -> Result<(), glib::Error> {
-            self.parent_dbus_register(connection, object_path)?;
-            let id = crate::cli_server::register(&self.obj(), connection, object_path)?;
-            *self.cli_registration.borrow_mut() = Some(id);
-            Ok(())
         }
 
         fn dbus_unregister(&self, connection: &gio::DBusConnection, object_path: &str) {

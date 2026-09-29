@@ -24,10 +24,11 @@ def _window_count(app):
     return len(app.dump_workspace()["windows"])
 
 
-def _tab_titles(atspi):
-    """Accessible names of every tab in every window."""
+def _shows_title(atspi, title):
+    """Whether any window shows `title` (a lone tab has no tab bar, so this
+    looks for the header's title label rather than a page tab)."""
     atspi._app = None
-    return [t.get_name() or "" for t in atspi.find_all_by_role("page_tab")]
+    return atspi.find_by_name(title) is not None
 
 
 def test_bare_tililix_forwards_a_titled_window(app, atspi):
@@ -36,7 +37,7 @@ def test_bare_tililix_forwards_a_titled_window(app, atspi):
     assert result.returncode == 0, result.stderr
     assert result.stdout == ""
     atspi.wait_for(lambda: _window_count(app) == 2, timeout=3.0, msg="the forwarded window")
-    atspi.wait_for(lambda: "cli-window" in _tab_titles(atspi), timeout=3.0, msg="its custom title")
+    atspi.wait_for(lambda: _shows_title(atspi, "cli-window"), timeout=3.0, msg="its custom title")
     # `sleep 3` exits, closing the only pane and so the window.
     atspi.wait_for(lambda: _window_count(app) == 1, timeout=6.0, msg="the window to close with its program")
 
