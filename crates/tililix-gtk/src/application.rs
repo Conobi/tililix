@@ -555,6 +555,9 @@ mod imp {
         /// The `Cli1` registration on GApplication's connection, made in the
         /// primary's `startup` and dropped in `dbus_unregister`.
         pub(super) cli_registration: RefCell<Option<gio::RegistrationId>>,
+        /// Public pane numbers. The model is the source of truth: numbers are
+        /// released after each reconcile, never on widget drop.
+        pub(super) pane_numbers: RefCell<tililix_core::PaneNumbers>,
     }
 
     #[glib::object_subclass]
@@ -873,6 +876,33 @@ impl Application {
     /// Takes the launch a CLI request queued for `pane`, if any.
     pub(crate) fn take_launch(&self, pane: tililix_core::PaneId) -> Option<tililix_pty::Launch> {
         self.imp().pending_launches.borrow_mut().remove(&pane)
+    }
+
+    /// Whether the workspace exists yet (the first activation seeds it).
+    pub(crate) fn is_seeded(&self) -> bool {
+        self.imp().workspace.borrow().is_some()
+    }
+
+    /// Numbers `pane` if it has no number yet. Called before its child is
+    /// forked, so the child can be told its number (`TILILIX_PANE`).
+    pub(crate) fn assign_pane_number(&self, pane: tililix_core::PaneId) -> u32 {
+        self.imp().pane_numbers.borrow_mut().assign(pane)
+    }
+
+    /// The public number of `pane`; `None` once the model dropped it.
+    pub(crate) fn pane_number(&self, pane: tililix_core::PaneId) -> Option<u32> {
+        self.imp().pane_numbers.borrow().number(pane)
+    }
+
+    /// The live pane with public number `n`.
+    pub(crate) fn pane_for_number(&self, n: u32) -> Option<tililix_core::PaneId> {
+        self.imp().pane_numbers.borrow().resolve(n)
+    }
+
+    /// Releases the numbers of panes the model no longer holds.
+    pub(crate) fn release_pane_numbers(&self) {
+        let live = self.workspace().borrow().pane_ids();
+        self.imp().pane_numbers.borrow_mut().retain(&live);
     }
 
     /// Keeps bare `tililix`'s validated request for the first `activate`.

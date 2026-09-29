@@ -90,6 +90,13 @@ pub(crate) fn open_window(app: &Application, request: Option<NewPane>) -> PaneId
     pane
 }
 
+/// The number of a pane this call created; `create_terminal` assigned it
+/// during the reconcile, so its absence means no terminal was built.
+pub(crate) fn number_of(app: &Application, pane: PaneId) -> Result<u32, CliError> {
+    app.pane_number(pane)
+        .ok_or_else(|| CliError::Refused("the new pane got no terminal".into()))
+}
+
 /// Gives a pane that has no terminal yet its request: profile and title in the
 /// model, launch stashed for `create_terminal`. Returns the summaries to merge.
 pub(crate) fn dress_new_pane(

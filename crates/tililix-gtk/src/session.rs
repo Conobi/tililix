@@ -1307,6 +1307,9 @@ impl SessionWidget {
     /// colour scheme apply; when `None`, the config's `default_profile` does.
     /// The child is resolved here, before the widget (and its fork) exists,
     /// unless a CLI request already validated and stashed one for `pane_id`.
+    /// The pane's public number is assigned here too, so the child gets it
+    /// as `TILILIX_PANE`: every creation path (window, tab, split, restore,
+    /// graft of a fresh id) goes through this function.
     ///
     /// Also creates a [`gtk4::Overlay`] wrapper via [`create_pane_wrapper`].
     pub(crate) fn create_terminal(
@@ -1328,7 +1331,8 @@ impl SessionWidget {
             .as_ref()
             .and_then(|app| app.take_launch(pane_id))
             .unwrap_or_else(|| crate::pane_launch::for_profile(profile));
-        crate::terminal_widget::set_pending_launch(launch, None);
+        let number = app.as_ref().map(|app| app.assign_pane_number(pane_id));
+        crate::terminal_widget::set_pending_launch(launch, number);
         crate::terminal_widget::set_profile_font_family(Some(profile.font_family.clone()));
         crate::terminal_widget::set_profile_font_size(Some(profile.font_size));
         crate::terminal_widget::set_profile_cursor_style(Some(profile.cursor_style));

@@ -66,9 +66,8 @@ fn dispatch(
         "OpenWindow" => {
             let (opts, caller_cwd) = decode_opts(&params.child_value(0), true)?;
             let request = crate::cli_ops::prepare(app, &opts, caller_cwd.as_deref(), None)?;
-            crate::cli_ops::open_window(app, Some(request));
-            // Pane numbers arrive with the pane verbs; until then 0 means "none".
-            Ok((0u32,).to_variant())
+            let pane = crate::cli_ops::open_window(app, Some(request));
+            Ok((crate::cli_ops::number_of(app, pane)?,).to_variant())
         }
         other => Err(CliError::InvalidArgs(format!("unknown method {other}"))),
     }

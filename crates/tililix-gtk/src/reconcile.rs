@@ -226,7 +226,8 @@ fn retitle_session(app: &Application, sid: SessionId) {
 
 /// Applies a `ChangeSummary` to the GTK view, resolving ids to widgets and
 /// reparenting live terminals. Runs the steps `plan_reconcile` orders, then a
-/// single workspace-membership orphan sweep that reaps closed panes. Holds no
+/// single workspace-membership orphan sweep that reaps closed panes and a
+/// release of the public numbers of panes the model dropped. Holds no
 /// `workspace`/registry borrow across a GTK call. Holds the `applying` guard
 /// for its whole duration.
 pub(crate) fn apply(app: &Application, summary: &ChangeSummary) {
@@ -248,6 +249,7 @@ pub(crate) fn apply(app: &Application, summary: &ChangeSummary) {
         }
     }
     orphan_sweep(app, summary);
+    app.release_pane_numbers();
 }
 
 /// Applies a graft `ChangeSummary` whose source session is owned by the
@@ -271,7 +273,8 @@ pub(crate) fn apply(app: &Application, summary: &ChangeSummary) {
 ///
 /// The orphan sweep finds nothing to reap for a graft — every source pane is
 /// now live under `target` ⇒ present in `pane_ids()` — so it cannot destroy a
-/// grafted shell. Holds no `workspace`/registry borrow across a GTK call.
+/// grafted shell. Pane numbers are released as in [`apply`]; grafted panes
+/// keep theirs. Holds no `workspace`/registry borrow across a GTK call.
 /// Holds the `applying` guard for its whole duration.
 pub(crate) fn apply_graft(
     app: &Application,
@@ -306,6 +309,7 @@ pub(crate) fn apply_graft(
         }
     }
     orphan_sweep(app, summary);
+    app.release_pane_numbers();
 }
 
 /// Applies a tear-off summary to a window libadwaita has **already created**.
@@ -326,9 +330,9 @@ pub(crate) fn apply_graft(
 ///   `active` after the tab left.
 ///
 /// The closing [`orphan_sweep`] reaps nothing: the torn-off session still exists
-/// in the model, so every one of its panes stays live in `pane_ids()`. Holds no
-/// `workspace`/registry borrow across a GTK call. Holds the `applying` guard
-/// for its whole duration.
+/// in the model, so every one of its panes stays live in `pane_ids()` and
+/// keeps its public number. Holds no `workspace`/registry borrow across a GTK
+/// call. Holds the `applying` guard for its whole duration.
 pub(crate) fn apply_tear_off(
     app: &Application,
     summary: &ChangeSummary,
@@ -363,6 +367,7 @@ pub(crate) fn apply_tear_off(
         }
     }
     orphan_sweep(app, summary);
+    app.release_pane_numbers();
 }
 
 /// Whether `sid` is the `active` tab of the window that holds it.
