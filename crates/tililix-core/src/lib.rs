@@ -5,6 +5,7 @@
 //! tree, action constants, and common type definitions. No GTK dependency.
 
 pub mod child_env;
+pub mod cli;
 pub mod color_scheme;
 pub mod config;
 pub mod context;

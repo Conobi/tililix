@@ -1752,6 +1752,7 @@ name = "tililix-core"
 version = "0.1.0-dev"
 dependencies = [
  "bitflags 2.13.1",
+ "clap",
  "criterion",
  "env_filter",
  "hct-cam16",
@@ -1784,7 +1785,6 @@ name = "tililix-gtk"
 version = "0.1.0-dev"
 dependencies = [
  "cairo-rs",
- "clap",
  "criterion",
  "dirs",
  "gdk4",
