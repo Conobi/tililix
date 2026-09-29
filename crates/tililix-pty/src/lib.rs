@@ -1,30 +1,28 @@
 //! PTY spawn and async I/O for Tililix.
 //!
-//! Handles shell process spawning via `forkpty`, asynchronous read/write
+//! Handles pane process spawning via `forkpty` + `execve`, asynchronous read/write
 //! loops using tokio, and terminal resize via `TIOCSWINSZ` ioctl. No
 //! terminal emulation or GTK code lives here.
 //!
 //! # Quick start
 //!
 //! ```no_run
-//! use tililix_pty::spawn_pty;
+//! use tililix_pty::{spawn_pty, Launch};
 //!
 //! # async fn example() -> Result<(), tililix_pty::PtyError> {
-//! let (process, reader, writer) = spawn_pty(80, 24, 0, 0, None, None)?;
+//! let launch = Launch::command(&["/bin/sh".into()], std::path::Path::new("/"))?;
+//! let env: Vec<_> = std::env::vars_os().collect();
+//! let (process, reader, writer) = spawn_pty(&launch, &env, 80, 24, 0, 0)?;
 //!
-//! // Read output from the shell
 //! let mut buf = [0u8; 4096];
 //! let n = reader.read(&mut buf).await?;
-//!
-//! // Write input to the shell
 //! writer.write_all(b"echo hello\n").await?;
-//!
-//! // Resize the terminal (with pixel dimensions)
 //! process.resize(120, 40, 960, 600)?;
 //! # Ok(())
 //! # }
 //! ```
 
+mod ffi;
 mod io;
 mod launch;
 mod spawn;
@@ -79,71 +77,31 @@ pub enum PtyError {
     Nul(&'static str),
 }
 
-/// Spawns a shell in a new PTY and returns async I/O handles.
+/// Spawns `launch` in a new PTY of `cols` x `rows` (pixel size `x_pixels` x
+/// `y_pixels`) with exactly `env` as its environment, and returns async I/O handles.
 ///
-/// This is the primary entry point for the crate. It:
-/// 1. Calls `forkpty` to create a PTY pair and fork a child process
-/// 2. Execs the given `shell` (or the user's default from `$SHELL`,
-///    falling back to `/bin/sh`)
-/// 3. Sets the initial terminal size to `cols` x `rows` with pixel dimensions
-/// 4. If `cwd` is `Some`, changes to that directory before exec
-/// 5. Wraps the master fd in async reader/writer handles for tokio
-///
-/// Returns a tuple of `(PtyProcess, AsyncPtyReader, AsyncPtyWriter)`.
+/// Program resolution and the directory check already happened when `launch`
+/// was built; here every string is encoded before the fork, so nothing is
+/// allocated or `setenv`'d in the child.
 ///
 /// # Errors
 ///
-/// Returns [`PtyError`] if spawning fails or if async fd registration fails.
-///
-/// # Example
-///
-/// ```no_run
-/// # async fn run() -> Result<(), tililix_pty::PtyError> {
-/// let (pty, reader, writer) = tililix_pty::spawn_pty(80, 24, 0, 0, None, None)?;
-/// println!("Shell PID: {}", pty.child_pid());
-/// # Ok(())
-/// # }
-/// ```
+/// [`PtyError::Nul`], [`PtyError::ForkPty`], or [`PtyError::AsyncFd`].
 pub fn spawn_pty(
-    cols: u16,
-    rows: u16,
-    x_pixels: u16,
-    y_pixels: u16,
-    shell: Option<&str>,
-    cwd: Option<&std::path::Path>,
-) -> Result<(PtyProcess, AsyncPtyReader, AsyncPtyWriter), PtyError> {
-    let process = spawn::spawn_shell(cols, rows, x_pixels, y_pixels, shell, cwd)?;
-    wrap_process_with_async_io(process)
-}
-
-/// Spawns a specific command in a new PTY and returns async I/O handles.
-///
-/// Unlike [`spawn_pty`], this runs an arbitrary program instead of the
-/// user's shell. Useful for running specific commands or for testing.
-///
-/// # Errors
-///
-/// Returns [`PtyError`] if spawning fails or if async fd registration fails.
-///
-/// # Example
-///
-/// ```no_run
-/// # async fn run() -> Result<(), tililix_pty::PtyError> {
-/// let (pty, reader, writer) = tililix_pty::spawn_command_pty(
-///     "/bin/sh", &["--norc"], 80, 24, 0, 0,
-/// )?;
-/// # Ok(())
-/// # }
-/// ```
-pub fn spawn_command_pty(
-    program: &str,
-    args: &[&str],
+    launch: &Launch,
+    env: &[(std::ffi::OsString, std::ffi::OsString)],
     cols: u16,
     rows: u16,
     x_pixels: u16,
     y_pixels: u16,
 ) -> Result<(PtyProcess, AsyncPtyReader, AsyncPtyWriter), PtyError> {
-    let process = spawn::spawn_command(program, args, cols, rows, x_pixels, y_pixels)?;
+    let size = libc::winsize {
+        ws_row: rows,
+        ws_col: cols,
+        ws_xpixel: x_pixels,
+        ws_ypixel: y_pixels,
+    };
+    let process = spawn::spawn(launch, env, size)?;
     wrap_process_with_async_io(process)
 }
 
@@ -178,16 +136,64 @@ mod tests {
     use std::time::Duration;
     use tokio::time::timeout;
 
-    /// Spawns `/bin/sh --norc` in a PTY with the given dimensions.
-    ///
-    /// Uses a minimal POSIX shell to avoid loading user RC files (zsh/bash
-    /// startup), which makes tests fast and deterministic. Pixel dimensions
-    /// are set to zero for tests.
+    /// Spawns `/bin/sh` (no rc files) in `/` with this process's environment.
     fn spawn_test_shell(
         cols: u16,
         rows: u16,
     ) -> Result<(PtyProcess, AsyncPtyReader, AsyncPtyWriter), PtyError> {
-        spawn_command_pty("/bin/sh", &[], cols, rows, 0, 0)
+        let launch = Launch::command(&["/bin/sh".into()], std::path::Path::new("/"))?;
+        let env: Vec<_> = std::env::vars_os().collect();
+        spawn_pty(&launch, &env, cols, rows, 0, 0)
+    }
+
+    /// Reads until EOF (the child exited and the PTY hung up) or `dur` elapses.
+    async fn read_to_end(reader: &AsyncPtyReader, dur: Duration) -> String {
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4096];
+        let _ = timeout(dur, async {
+            while let Ok(n) = reader.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                out.extend_from_slice(&buf[..n]);
+            }
+        })
+        .await;
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    /// The child sees exactly the environment it was given: nothing inherited, nothing added.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn child_gets_exactly_the_given_env() {
+        let launch =
+            Launch::command(&["env".into()], std::path::Path::new("/")).expect("env is on PATH");
+        let env: Vec<(std::ffi::OsString, std::ffi::OsString)> = vec![
+            ("TILILIX_A".into(), "1".into()),
+            ("TILILIX_B".into(), "two words".into()),
+        ];
+        let (_process, reader, _writer) =
+            spawn_pty(&launch, &env, 80, 24, 0, 0).expect("spawn env");
+        let out = read_to_end(&reader, Duration::from_secs(5)).await;
+        let mut lines: Vec<&str> = out
+            .lines()
+            .map(str::trim_end)
+            .filter(|l| !l.is_empty())
+            .collect();
+        lines.sort_unstable();
+        assert_eq!(lines, ["TILILIX_A=1", "TILILIX_B=two words"]);
+    }
+
+    /// A NUL byte is refused while encoding, before any process exists.
+    #[test]
+    fn a_nul_byte_fails_before_fork() {
+        use std::os::unix::ffi::OsStringExt;
+        let argv = ["sh".into(), std::ffi::OsString::from_vec(b"a\0b".to_vec())];
+        let launch = Launch::command(&argv, std::path::Path::new("/")).expect("sh resolves");
+        let result = spawn_pty(&launch, &[], 80, 24, 0, 0);
+        assert!(
+            matches!(result, Err(PtyError::Nul(_))),
+            "NUL in argv must be refused"
+        );
     }
 
     /// Reads from the PTY until `needle` is found in the accumulated output,

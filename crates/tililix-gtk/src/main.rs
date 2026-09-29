@@ -10,6 +10,7 @@ mod dnd;
 pub mod input;
 mod keybinds;
 mod logging;
+mod pane_launch;
 mod preferences;
 mod profile_picker;
 mod reconcile;

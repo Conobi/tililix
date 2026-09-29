@@ -43,14 +43,9 @@ mod imp {
     use crate::url_detector;
 
     thread_local! {
-        /// Profile shell override, consumed by `constructed()`.
-        ///
-        /// Set by `SessionWidget::create_terminal` before calling
-        /// `TerminalWidget::new()`, cleared immediately after. Mirrors
-        /// the `SKIP_INITIAL_PANE` pattern in session.rs.
-        pub(crate) static PROFILE_SHELL: StdRefCell<Option<String>> = const { StdRefCell::new(None) };
-        /// Profile working directory override, consumed by `constructed()`.
-        pub(crate) static PROFILE_CWD: StdRefCell<Option<String>> = const { StdRefCell::new(None) };
+        /// What the next terminal's child runs and the pane number exported to
+        /// it, consumed by `constructed()`. Set by `SessionWidget::create_terminal`.
+        pub(crate) static PENDING_LAUNCH: StdRefCell<Option<(tililix_pty::Launch, Option<u32>)>> = const { StdRefCell::new(None) };
         /// Profile font family, consumed by `constructed()`.
         pub(crate) static PROFILE_FONT_FAMILY: StdRefCell<Option<String>> = const { StdRefCell::new(None) };
         /// Profile font size, consumed by `constructed()`.
@@ -392,18 +387,17 @@ mod imp {
             // --- Spawn the PTY ---
             // Enter the tokio runtime context so AsyncFd registration works.
             let _guard = handle.enter();
-            let profile_shell = PROFILE_SHELL.with(|s| s.borrow_mut().take());
-            let profile_cwd = PROFILE_CWD.with(|s| s.borrow_mut().take());
-
-            let shell_override = profile_shell.filter(|s| !s.is_empty());
-            let cwd_override = profile_cwd.filter(|s| !s.is_empty());
+            let (launch, pane_number) = PENDING_LAUNCH
+                .with(|s| s.borrow_mut().take())
+                .expect("create_terminal seeds the launch before TerminalWidget::new");
+            let env = tililix_core::child_env::child_env(std::env::vars_os(), pane_number);
             let (pty_process, pty_reader, pty_writer) = tililix_pty::spawn_pty(
+                &launch,
+                &env,
                 INITIAL_COLS as u16,
                 INITIAL_ROWS as u16,
                 0,
                 0,
-                shell_override.as_deref(),
-                cwd_override.as_deref().map(std::path::Path::new),
             )
             .expect("PTY spawn should succeed");
             log::info!("PTY spawned, child PID = {}", pty_process.child_pid());
@@ -2227,18 +2221,13 @@ use glib::subclass::types::ObjectSubclassIsExt;
 use glib::Object;
 use gtk4::prelude::{AccessibleExtManual, WidgetExt};
 
-/// Sets the profile shell override consumed by the next `TerminalWidget::new()`.
+/// Sets what the next `TerminalWidget::new()` spawns, and the pane number
+/// exported to it as `TILILIX_PANE` (`None` exports none).
 ///
-/// Must be called on the GTK main thread before construction; the value is
-/// consumed (taken) during `constructed()`. Mirrors the `SKIP_INITIAL_PANE`
-/// thread-local pattern in session.rs.
-pub(crate) fn set_profile_shell(shell: Option<String>) {
-    imp::PROFILE_SHELL.with(|s| *s.borrow_mut() = shell);
-}
-
-/// Sets the profile working directory override consumed by the next `TerminalWidget::new()`.
-pub(crate) fn set_profile_cwd(cwd: Option<String>) {
-    imp::PROFILE_CWD.with(|s| *s.borrow_mut() = cwd);
+/// Call on the GTK main thread right before construction: `constructed()`
+/// takes the value and panics if it is missing.
+pub(crate) fn set_pending_launch(launch: tililix_pty::Launch, pane_number: Option<u32>) {
+    imp::PENDING_LAUNCH.with(|s| *s.borrow_mut() = Some((launch, pane_number)));
 }
 
 /// Sets the profile font family consumed by the next `TerminalWidget::new()`.

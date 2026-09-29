@@ -1303,9 +1303,9 @@ impl SessionWidget {
     /// Creates a new [`TerminalWidget`], connects its shell-exited signal
     /// and click-to-focus controller, and registers it in the terminal registry.
     ///
-    /// When `profile_name` is `Some`, the named profile's shell, cwd, and color
-    /// scheme override the global defaults. When `None`, the config's
-    /// `default_profile` is used.
+    /// When `profile_name` is `Some`, the named profile's shell, directory, and
+    /// colour scheme apply; when `None`, the config's `default_profile` does.
+    /// The child is resolved here, before the widget (and its fork) exists.
     ///
     /// Also creates a [`gtk4::Overlay`] wrapper via [`create_pane_wrapper`].
     pub(crate) fn create_terminal(
@@ -1324,12 +1324,7 @@ impl SessionWidget {
             log::warn!("profile resolution: {w:?}");
         }
 
-        if !profile.shell.is_empty() {
-            crate::terminal_widget::set_profile_shell(Some(profile.shell.clone()));
-        }
-        if !profile.working_directory.is_empty() {
-            crate::terminal_widget::set_profile_cwd(Some(profile.working_directory.clone()));
-        }
+        crate::terminal_widget::set_pending_launch(crate::pane_launch::for_profile(profile), None);
         crate::terminal_widget::set_profile_font_family(Some(profile.font_family.clone()));
         crate::terminal_widget::set_profile_font_size(Some(profile.font_size));
         crate::terminal_widget::set_profile_cursor_style(Some(profile.cursor_style));
