@@ -35,7 +35,7 @@ pub struct PaneEntry {
     pub pane: u32,
     pub focused: bool,
     pub profile: String,
-    pub zoomed: bool,
+    pub maximized: bool,
 }
 
 /// A title for inside `"…"`: backslashes and quotes are backslash-escaped
@@ -67,7 +67,7 @@ pub fn render(list: &PaneList) -> String {
                 out += &format!(
                     "    {head:<18}profile {}{}\n",
                     escape_controls(&pane.profile),
-                    mark(pane.zoomed, "  zoomed")
+                    mark(pane.maximized, "  maximized")
                 );
             }
         }
@@ -93,13 +93,13 @@ mod tests {
                             pane: 3,
                             focused: true,
                             profile: "Default".into(),
-                            zoomed: false,
+                            maximized: false,
                         },
                         PaneEntry {
                             pane: 5,
                             focused: false,
                             profile: "Ops".into(),
-                            zoomed: true,
+                            maximized: true,
                         },
                     ],
                 }],
@@ -111,7 +111,7 @@ mod tests {
     fn human_output_matches_the_documented_layout() {
         assert_eq!(
             render(&sample("logs")),
-            "window 1 (active)\n  tab 1 \"logs\" (active)\n    pane 3 (focused)  profile Default\n    pane 5            profile Ops  zoomed\n"
+            "window 1 (active)\n  tab 1 \"logs\" (active)\n    pane 3 (focused)  profile Default\n    pane 5            profile Ops  maximized\n"
         );
     }
 

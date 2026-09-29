@@ -228,16 +228,20 @@ fn land(app: &Application, window: WindowId, session: SessionId) {
     }
 }
 
-/// Refuses a layout change or a focus move away from the zoomed pane of a
-/// zoomed tab, before the verb has changed anything.
-fn check_not_zoomed(app: &Application, at: &Located, keep: Option<PaneId>) -> Result<(), CliError> {
-    let zoomed = app
+/// Refuses a layout change or a focus move away from the maximized pane of a
+/// maximized tab, before the verb has changed anything.
+fn check_not_maximized(
+    app: &Application,
+    at: &Located,
+    keep: Option<PaneId>,
+) -> Result<(), CliError> {
+    let maximized = app
         .workspace()
         .borrow()
         .session(at.session)
-        .and_then(|s| s.zoomed);
-    match zoomed {
-        Some(z) if keep != Some(z) => Err(refused(OpError::Zoomed(at.session))),
+        .and_then(|s| s.maximized);
+    match maximized {
+        Some(z) if keep != Some(z) => Err(refused(OpError::Maximized(at.session))),
         _ => Ok(()),
     }
 }
@@ -245,7 +249,9 @@ fn check_not_zoomed(app: &Application, at: &Located, keep: Option<PaneId>) -> Re
 /// A model refusal as the client sees it (`Refused` carries the reason).
 fn refused(error: OpError) -> CliError {
     match error {
-        OpError::Zoomed(_) => CliError::Refused("the pane's tab is zoomed; unzoom it first".into()),
+        OpError::Maximized(_) => {
+            CliError::Refused("the pane's tab is maximized; restore it first".into())
+        }
         other => CliError::Refused(other.to_string()),
     }
 }
@@ -308,7 +314,7 @@ pub(crate) fn split(
         .session_widget(at.session)
         .filter(|s| s.terminal_for(at.pane).is_some())
         .ok_or(CliError::NoSuchPane(target))?;
-    check_not_zoomed(app, &at, None)?;
+    check_not_maximized(app, &at, None)?;
     bring_to_front(app, &at);
     let direction = match dir {
         Some(SplitDir::Right) => SplitDirection::Horizontal,
@@ -349,7 +355,7 @@ pub(crate) fn focus(app: &Application, target: u32, dir: &str) -> Result<(), Cli
                 dir: d,
             })?,
     };
-    check_not_zoomed(app, &at, Some(to))?;
+    check_not_maximized(app, &at, Some(to))?;
     bring_to_front(app, &at);
     let result = app.workspace().borrow_mut().focus_pane(at.session, to);
     match result {
@@ -398,14 +404,14 @@ pub(crate) fn close(app: &Application, target: u32, what: &str) -> Result<(), Cl
     Ok(())
 }
 
-/// `tililix zoom`: toggles zoom on the target; its tab becomes active and the window is presented.
-pub(crate) fn zoom(app: &Application, target: u32) -> Result<(), CliError> {
+/// `tililix maximize`: toggles maximize on the target; its tab becomes active and the window is presented.
+pub(crate) fn maximize(app: &Application, target: u32) -> Result<(), CliError> {
     let at = locate(app, target)?;
     // The op runs first so a refusal leaves the tabs as they were.
     let summary = app
         .workspace()
         .borrow_mut()
-        .toggle_zoom(at.session, at.pane)
+        .toggle_maximize(at.session, at.pane)
         .map_err(refused)?;
     bring_to_front(app, &at);
     crate::reconcile::apply(app, &summary);
@@ -443,7 +449,7 @@ pub(crate) fn list_panes(app: &Application) -> PaneList {
                         .profile
                         .clone()
                         .unwrap_or_else(|| default_profile.clone()),
-                    zoomed: session.zoomed == Some(pane),
+                    maximized: session.maximized == Some(pane),
                 })
             })
             .collect();

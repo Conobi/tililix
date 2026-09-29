@@ -12,7 +12,7 @@ KEYBINDS = {
     "session.focus-up": "alt+Up",
     "session.focus-down": "alt+Down",
     "terminal.close": "ctrl+shift+w",
-    "session.toggle-zoom": "ctrl+shift+x",
+    "session.toggle-maximize": "ctrl+shift+x",
 }
 
 

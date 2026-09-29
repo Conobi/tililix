@@ -43,7 +43,7 @@ const XML: &str = r#"<node>
       <arg type="u" name="target" direction="in"/>
       <arg type="s" name="what" direction="in"/>
     </method>
-    <method name="Zoom">
+    <method name="Maximize">
       <arg type="u" name="target" direction="in"/>
     </method>
     <method name="ListPanes">
@@ -127,7 +127,7 @@ fn dispatch(
         }
         "Focus" => crate::cli_ops::focus(app, target()?, &word(1)?).map(|()| done()),
         "Close" => crate::cli_ops::close(app, target()?, &word(1)?).map(|()| done()),
-        "Zoom" => crate::cli_ops::zoom(app, target()?).map(|()| done()),
+        "Maximize" => crate::cli_ops::maximize(app, target()?).map(|()| done()),
         "ListPanes" => {
             let json = serde_json::to_string(&crate::cli_ops::list_panes(app))
                 .map_err(|e| CliError::Refused(e.to_string()))?;

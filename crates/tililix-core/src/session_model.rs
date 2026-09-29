@@ -70,7 +70,7 @@ pub enum RemoveLeafError {
 
 /// The split structure of a tree — which node is a split, its direction, the
 /// left/right nesting, and the leaf ids in tree order — ignoring `focused`,
-/// every `ratio`, and every leaf attribute. The projection the zoom gate's
+/// every `ratio`, and every leaf attribute. The projection the maximize gate's
 /// "layout-frozen" statement is made in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Shape {
@@ -311,7 +311,7 @@ impl PanedModel {
     }
 
     /// Whether two models have the same `Shape` — the coarser comparator used
-    /// by the zoom gate: focus, ratios and leaf attributes are ignored.
+    /// by the maximize gate: focus, ratios and leaf attributes are ignored.
     pub fn shape_eq(&self, other: &PanedModel) -> bool {
         self.shape() == other.shape()
     }

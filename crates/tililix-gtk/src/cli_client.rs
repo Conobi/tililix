@@ -207,7 +207,7 @@ pub(crate) fn run(invocation: Invocation) -> ExitCode {
 /// What a verb prints from its reply.
 #[derive(Debug, Clone, Copy)]
 enum Output {
-    /// Nothing (`focus`, `close`, `zoom`).
+    /// Nothing (`focus`, `close`, `maximize`).
     Nothing,
     /// The new pane's number and a newline (`tab`, `split`).
     PaneNumber,
@@ -286,8 +286,8 @@ fn to_call(invocation: Invocation) -> Result<(&'static str, glib::Variant, Outpu
             ]),
             Output::Nothing,
         ),
-        Invocation::Zoom { target } => (
-            "Zoom",
+        Invocation::Maximize { target } => (
+            "Maximize",
             tuple(vec![target.wire().to_variant()]),
             Output::Nothing,
         ),

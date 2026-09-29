@@ -30,7 +30,7 @@ mod imp {
         /// The pane ID currently being dragged, if any.
         pub(super) dragging_pane: Cell<Option<PaneId>>,
         /// Registry mapping each pane ID to its header maximize/restore button.
-        pub(super) zoom_buttons: RefCell<HashMap<PaneId, gtk4::Button>>,
+        pub(super) maximize_buttons: RefCell<HashMap<PaneId, gtk4::Button>>,
         /// Registry mapping each pane ID to its header title label.
         pub(super) header_labels: RefCell<HashMap<PaneId, gtk4::Label>>,
         /// Registry mapping each pane ID to its context badge DrawingArea.
@@ -91,7 +91,7 @@ mod imp {
                 wrappers: RefCell::new(HashMap::new()),
                 next_pane_number: Cell::new(1),
                 dragging_pane: Cell::new(None),
-                zoom_buttons: RefCell::new(HashMap::new()),
+                maximize_buttons: RefCell::new(HashMap::new()),
                 header_labels: RefCell::new(HashMap::new()),
                 badges: RefCell::new(HashMap::new()),
                 borders: RefCell::new(HashMap::new()),
@@ -304,16 +304,16 @@ mod imp {
             });
             session_group.add_action(&action_add_auto);
 
-            // Zoom toggle on the focused pane.
+            // Maximize toggle on the focused pane.
             let w = widget.downgrade();
-            let action_toggle_zoom = gio::SimpleAction::new("toggle-zoom", None);
-            action_toggle_zoom.connect_activate(move |_, _| {
+            let action_toggle_maximize = gio::SimpleAction::new("toggle-maximize", None);
+            action_toggle_maximize.connect_activate(move |_, _| {
                 if let Some(s) = w.upgrade() {
                     let focused = s.focused_pane();
-                    s.toggle_zoom(focused);
+                    s.toggle_maximize(focused);
                 }
             });
-            session_group.add_action(&action_toggle_zoom);
+            session_group.add_action(&action_toggle_maximize);
 
             let action_session_profile = gio::SimpleAction::new_stateful(
                 "profile",
@@ -799,7 +799,7 @@ pub(crate) fn find_terminal(pane_id: PaneId) -> Option<(SessionWidget, TerminalW
 /// owns the ratio" true by construction rather than by timing.
 ///
 /// A paned inside a hidden subtree — every split of a session relaid out while
-/// it is zoomed — is never allocated, so the poll would spin forever at full
+/// it is maximized — is never allocated, so the poll would spin forever at full
 /// CPU. Such a paned is left to `map`: the poll stops and re-arms itself from
 /// a one-shot `map` handler, which is exactly when an allocation becomes
 /// possible again.
@@ -842,7 +842,7 @@ fn poll_paned_position(paned: &gtk4::Paned, ratio: f64, settled: Rc<Cell<bool>>)
 /// Re-arms the position poll the next time the paned is mapped, once.
 ///
 /// The handler disconnects itself before re-polling, so a later unmap/map
-/// cycle (another zoom) cannot stack handlers on the same widget.
+/// cycle (another maximize) cannot stack handlers on the same widget.
 fn apply_paned_position_on_map(paned: &gtk4::Paned, ratio: f64, settled: Rc<Cell<bool>>) {
     let handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::new(RefCell::new(None));
     let slot = handler.clone();
@@ -938,7 +938,7 @@ impl SessionWidget {
     ///
     /// Does nothing -- spawning no shell -- if the focused pane has no live
     /// widget, which is the case for a session awaiting a transferred pane, or
-    /// if the model refuses because the session is zoomed (logged at debug
+    /// if the model refuses because the session is maximized (logged at debug
     /// level).
     pub fn split_focused(&self, direction: SplitDirection, profile_name: Option<&str>) {
         self.split_focused_with(direction, profile_name, None)
@@ -959,10 +959,10 @@ impl SessionWidget {
     ) {
         match self.split_pane_at(self.focused_pane(), direction, profile_name, context, None) {
             Ok(_) => {}
-            // A zoomed session is layout-frozen: the refusal is expected, the
+            // A maximized session is layout-frozen: the refusal is expected, the
             // gesture stays visibly un-applied, no widget is touched.
-            Err(tililix_core::OpError::Zoomed(_)) => {
-                log::debug!("split_focused_with: session is zoomed; split refused")
+            Err(tililix_core::OpError::Maximized(_)) => {
+                log::debug!("split_focused_with: session is maximized; split refused")
             }
             Err(e) => log::warn!("split_focused_with: split refused: {e}"),
         }
@@ -978,7 +978,7 @@ impl SessionWidget {
     ///
     /// # Errors
     ///
-    /// The model's refusal (`Zoomed`, `UnknownPane`), or `UnknownPane` when
+    /// The model's refusal (`Maximized`, `UnknownPane`), or `UnknownPane` when
     /// `pane` has no live widget here: a session awaiting a transferred pane
     /// has a placeholder-only model that the op would happily split.
     pub(crate) fn split_pane_at(
@@ -1033,7 +1033,7 @@ impl SessionWidget {
     /// and the returned `ChangeSummary` is applied by the reconciler — its orphan
     /// sweep reaps the closed pane's shell, and a last-pane removal tears the tab
     /// (and window) down. Same call for hidden and visible panes; a hidden pane
-    /// closed under zoom keeps or auto-clears the zoom per the model. A pane or
+    /// closed under maximize keeps or auto-clears the maximized state per the model. A pane or
     /// session the model no longer lists (a queued shell-exit landing after a
     /// user close) is already gone and is ignored. Logs an error and no-ops if
     /// the session has no model id. The `workspace` borrow is dropped before
@@ -1186,7 +1186,7 @@ impl SessionWidget {
     }
 
     /// Asks the model to focus `target` (`Workspace::focus_pane`) and applies
-    /// the summary. `NoOp` is success; `Zoomed` (hidden target) is a logged
+    /// the summary. `NoOp` is success; `Maximized` (hidden target) is a logged
     /// refusal that changes nothing.
     pub(crate) fn request_focus(&self, target: PaneId) {
         let Some(app) = gio::Application::default()
@@ -1202,8 +1202,8 @@ impl SessionWidget {
         match result {
             Ok(summary) => crate::reconcile::apply(&app, &summary),
             Err(tililix_core::OpError::NoOp) => {}
-            Err(tililix_core::OpError::Zoomed(_)) => {
-                log::debug!("request_focus: {target} is hidden by zoom; refused")
+            Err(tililix_core::OpError::Maximized(_)) => {
+                log::debug!("request_focus: {target} is hidden by maximize; refused")
             }
             Err(e) => log::warn!("request_focus: focus_pane refused: {e}"),
         }
@@ -1716,12 +1716,12 @@ impl SessionWidget {
             }
         });
 
-        // -- Connect maximize button (zoom is model state; the icon follows
-        //    `session.zoomed` via the rezoom step) --
+        // -- Connect maximize button (maximize is model state; the icon follows
+        //    `session.maximized` via the remaximize step) --
         let weak_session = self.downgrade();
         maximize_btn.connect_clicked(move |_| {
             if let Some(session) = weak_session.upgrade() {
-                session.toggle_zoom(pane_id);
+                session.toggle_maximize(pane_id);
             }
         });
 
@@ -1878,8 +1878,8 @@ impl SessionWidget {
                         };
                         match result {
                             Ok(summary) => crate::reconcile::apply(&app, &summary),
-                            Err(tililix_core::OpError::Zoomed(_)) => {
-                                log::debug!("detach: pane {pane_id} is hidden by zoom; refused")
+                            Err(tililix_core::OpError::Maximized(_)) => {
+                                log::debug!("detach: pane {pane_id} is hidden by maximize; refused")
                             }
                             Err(tililix_core::OpError::NoOp) => {
                                 log::debug!("detach: nothing to move for pane {pane_id}")
@@ -2010,7 +2010,7 @@ impl SessionWidget {
             .insert(pane_id, header_label.clone());
         imp.badges.borrow_mut().insert(pane_id, badge.clone());
         imp.borders.borrow_mut().insert(pane_id, border_da);
-        imp.zoom_buttons
+        imp.maximize_buttons
             .borrow_mut()
             .insert(pane_id, maximize_btn.clone());
         overlay
@@ -2124,11 +2124,11 @@ impl SessionWidget {
         let opacity = config.appearance.background_opacity;
 
         let imp = self.imp();
-        let maximized = self.zoomed_pane();
+        let maximized = self.maximized_pane();
         let model = imp.model.borrow();
         let focused_id = model.focused();
 
-        // When a pane is zoomed, only that pane is visible — flat color.
+        // When a pane is maximized, only that pane is visible — flat color.
         let top_panes = if let Some(max_id) = maximized {
             vec![tililix_core::TopEdgePane {
                 pane_id: max_id,
@@ -2992,8 +2992,8 @@ impl SessionWidget {
 
     /// View→model: a terminal took keyboard focus. Returns early while a
     /// reconcile applies (its own queued grab); otherwise calls `focus_pane`
-    /// and applies the summary. `NoOp` is ignored; `Zoomed` (a hidden pane
-    /// somehow took focus) queues the grab back onto `session.zoomed` — the
+    /// and applies the summary. `NoOp` is ignored; `Maximized` (a hidden pane
+    /// somehow took focus) queues the grab back onto `session.maximized` — the
     /// one sanctioned handler-side widget write, routed through the gate.
     pub(crate) fn on_terminal_focus_in(&self, pane_id: PaneId) {
         let Some(app) = gio::Application::default()
@@ -3012,8 +3012,8 @@ impl SessionWidget {
         match result {
             Ok(summary) => crate::reconcile::apply(&app, &summary),
             Err(tililix_core::OpError::NoOp) => {}
-            Err(tililix_core::OpError::Zoomed(_)) => {
-                if let Some(z) = self.zoomed_pane() {
+            Err(tililix_core::OpError::Maximized(_)) => {
+                if let Some(z) = self.maximized_pane() {
                     crate::reconcile::queue_focus_grab(&app, sid, z);
                 }
             }
@@ -3118,20 +3118,20 @@ impl SessionWidget {
         custom.unwrap_or_else(|| auto.to_owned())
     }
 
-    /// The pane the model shows alone (`session.zoomed`), if any.
-    pub(crate) fn zoomed_pane(&self) -> Option<PaneId> {
+    /// The pane the model shows alone (`session.maximized`), if any.
+    pub(crate) fn maximized_pane(&self) -> Option<PaneId> {
         let sid = self.session_id()?;
         let app = gio::Application::default()?
             .downcast::<crate::application::Application>()
             .ok()?;
         let ws = app.workspace();
         let ws = ws.borrow();
-        ws.session(sid).and_then(|s| s.zoomed)
+        ws.session(sid).and_then(|s| s.maximized)
     }
 
-    /// Whether the model says this session is zoomed.
-    pub(crate) fn is_zoomed(&self) -> bool {
-        self.zoomed_pane().is_some()
+    /// Whether the model says this session is maximized.
+    pub(crate) fn is_maximized(&self) -> bool {
+        self.maximized_pane().is_some()
     }
 
     /// Sets the session's ordinal number (used for tab title fallback).
@@ -3319,11 +3319,11 @@ impl SessionWidget {
         }
     }
 
-    /// Toggles the model's zoom on `pane_id` (`Workspace::toggle_zoom`) and
-    /// applies the summary; the `rezoom` step does every widget write.
-    pub(crate) fn toggle_zoom(&self, pane_id: PaneId) {
+    /// Toggles the model's maximize on `pane_id` (`Workspace::toggle_maximize`) and
+    /// applies the summary; the `remaximize` step does every widget write.
+    pub(crate) fn toggle_maximize(&self, pane_id: PaneId) {
         let Some(sid) = self.session_id() else {
-            log::error!("toggle_zoom: session has no model id");
+            log::error!("toggle_maximize: session has no model id");
             return;
         };
         let Some(app) = gio::Application::default()
@@ -3332,24 +3332,24 @@ impl SessionWidget {
             return;
         };
         // Borrow dropped at the semicolon, before `apply` re-enters GTK.
-        let summary = app.workspace().borrow_mut().toggle_zoom(sid, pane_id);
+        let summary = app.workspace().borrow_mut().toggle_maximize(sid, pane_id);
         match summary {
             Ok(summary) => crate::reconcile::apply(&app, &summary),
-            Err(e) => log::warn!("toggle_zoom: model refused: {e}"),
+            Err(e) => log::warn!("toggle_maximize: model refused: {e}"),
         }
     }
 
-    /// Applies wrapper visibility and focusability from the model's `zoomed`
-    /// (the `rezoom` rule; also relayout steps (a) and (c)).
+    /// Applies wrapper visibility and focusability from the model's `maximized`
+    /// (the `remaximize` rule; also relayout steps (a) and (c)).
     ///
     /// First every wrapper and `GtkPaned` in the tree is made visible and
     /// every wrapper/terminal focusable (an adopted wrapper may arrive hidden
-    /// from a zoomed source). Then, for `Some(z)`, the sibling at every
+    /// from a maximized source). Then, for `Some(z)`, the sibling at every
     /// ancestor `GtkPaned` of `z` is hidden and every wrapper other than `z`'s
     /// — and the terminal inside it — gets `can-focus = false`, so keyboard
     /// traversal and stray grabs cannot land on a hidden pane. Idempotent.
     /// Registries are snapshotted before any widget call.
-    pub(crate) fn apply_zoom_visibility(&self, zoomed: Option<PaneId>) {
+    pub(crate) fn apply_maximize_visibility(&self, maximized: Option<PaneId>) {
         let imp = self.imp();
         let wrappers: Vec<(PaneId, gtk4::Overlay)> = imp
             .wrappers
@@ -3374,7 +3374,7 @@ impl SessionWidget {
             terminal.set_can_focus(true);
         }
 
-        let Some(z) = zoomed else {
+        let Some(z) = maximized else {
             return;
         };
         let Some(wrapper) = wrappers
@@ -3382,7 +3382,7 @@ impl SessionWidget {
             .find(|(id, _)| *id == z)
             .map(|(_, w)| w.clone())
         else {
-            log::warn!("apply_zoom_visibility: zoomed pane {z} has no wrapper");
+            log::warn!("apply_maximize_visibility: maximized pane {z} has no wrapper");
             return;
         };
         let stop: gtk4::Widget = self.upcast_ref::<gtk4::Widget>().clone();
@@ -3432,17 +3432,17 @@ impl SessionWidget {
         }
     }
 
-    /// Sets every header maximize button's icon and tooltip from `zoomed`.
-    pub(crate) fn refresh_zoom_buttons(&self, zoomed: Option<PaneId>) {
+    /// Sets every header maximize button's icon and tooltip from `maximized`.
+    pub(crate) fn refresh_maximize_buttons(&self, maximized: Option<PaneId>) {
         let buttons: Vec<(PaneId, gtk4::Button)> = self
             .imp()
-            .zoom_buttons
+            .maximize_buttons
             .borrow()
             .iter()
             .map(|(&id, b)| (id, b.clone()))
             .collect();
         for (id, button) in &buttons {
-            if zoomed == Some(*id) {
+            if maximized == Some(*id) {
                 button.set_icon_name("tililix-fullscreen-exit-symbolic");
                 button.set_tooltip_text(Some("Restore"));
             } else {
@@ -3482,8 +3482,8 @@ impl SessionWidget {
                         crate::reconcile::apply(&app, &summary);
                         return true;
                     }
-                    Err(tililix_core::OpError::Zoomed(_)) => {
-                        log::debug!("move_pane_here: session is zoomed; move refused");
+                    Err(tililix_core::OpError::Maximized(_)) => {
+                        log::debug!("move_pane_here: session is maximized; move refused");
                         return false;
                     }
                     Err(e) => {
@@ -3501,7 +3501,7 @@ impl SessionWidget {
     /// through the single `Workspace::move_pane_to_session` op (a drop on a
     /// pane in another window targets that window's session). The leaf
     /// arrives with its profile and pane context; a dissolved source pushes
-    /// its session context down. Every precondition — zoom included — is
+    /// its session context down. Every precondition — maximize included — is
     /// checked by the op before it mutates. Returns whether the move happened.
     pub(crate) fn move_pane_here_from(
         &self,
@@ -3529,8 +3529,8 @@ impl SessionWidget {
                 crate::reconcile::apply(&app, &summary);
                 true
             }
-            Err(tililix_core::OpError::Zoomed(sid)) => {
-                log::debug!("move_pane_here_from: session {sid:?} is zoomed; drop refused");
+            Err(tililix_core::OpError::Maximized(sid)) => {
+                log::debug!("move_pane_here_from: session {sid:?} is maximized; drop refused");
                 false
             }
             Err(e) => {
@@ -3595,7 +3595,7 @@ impl SessionWidget {
         imp.header_labels.borrow_mut().remove(&pane_id);
         imp.badges.borrow_mut().remove(&pane_id);
         imp.borders.borrow_mut().remove(&pane_id);
-        imp.zoom_buttons.borrow_mut().remove(&pane_id);
+        imp.maximize_buttons.borrow_mut().remove(&pane_id);
 
         // Drop the focused-title handler if it points at this terminal.
         let terminal_obj: glib::Object = terminal.clone().upcast();
@@ -3797,14 +3797,14 @@ impl SessionWidget {
                     // The one place a ratio is written from the view. Skipped
                     // while a reconcile applies, before the model's own ratio
                     // has been written to this paned (until then the position
-                    // is GTK's guess, not a drag), and while zoomed (hiding a
+                    // is GTK's guess, not a drag), and while maximized (hiding a
                     // sibling fires a bogus position).
                     let Some(app) = gio::Application::default()
                         .and_then(|a| a.downcast::<crate::application::Application>().ok())
                     else {
                         return;
                     };
-                    if !settled.get() || app.is_applying() || session.is_zoomed() {
+                    if !settled.get() || app.is_applying() || session.is_maximized() {
                         return;
                     }
                     let size = paned_span(paned);
@@ -3874,7 +3874,7 @@ impl SessionWidget {
         imp.header_labels.borrow_mut().clear();
         imp.badges.borrow_mut().clear();
         imp.borders.borrow_mut().clear();
-        imp.zoom_buttons.borrow_mut().clear();
+        imp.maximize_buttons.borrow_mut().clear();
     }
 }
 
@@ -4062,7 +4062,7 @@ mod tests {
     }
 
     /// A paned that can never be allocated — one rebuilt inside a hidden
-    /// subtree, which is what a relayout under zoom produces — must not leave
+    /// subtree, which is what a relayout under maximize produces — must not leave
     /// an idle source polling for a size that will never come. The poll has to
     /// stop and hand off to `map`.
     #[test]

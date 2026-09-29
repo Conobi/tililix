@@ -113,7 +113,7 @@ def _wait(predicate, timeout=5.0, msg=""):
 
 @pytest.fixture(autouse=True)
 def reset_state(app):
-    """Back to one window, one tab, one unzoomed pane, through the CLI."""
+    """Back to one window, one tab, one unmaximized pane, through the CLI."""
     yield
     listed = _panes(app)
     keeper = _keeper(listed)
@@ -123,8 +123,8 @@ def reset_state(app):
         if pane != keeper:
             _cli(app, "close", "--pane", str(pane))
     _wait(lambda: _all_panes(_panes(app)) == [keeper], msg="the reset to one pane")
-    if _panes(app)["windows"][0]["tabs"][0]["panes"][0]["zoomed"]:
-        _cli(app, "zoom", "--pane", str(keeper))
+    if _panes(app)["windows"][0]["tabs"][0]["panes"][0]["maximized"]:
+        _cli(app, "maximize", "--pane", str(keeper))
 
 
 def _leaf_count(node):
@@ -207,15 +207,15 @@ def test_a_script_builds_a_layout_by_number(app):
     assert f"error: no pane to the left of {first}" in result.stderr
 
 
-def test_zoom_then_close_a_pane_by_number(app):
+def test_maximize_then_close_a_pane_by_number(app):
     """Numbers target panes; a closed pane's number is gone for good."""
     new = _cli(app, "split", "down", "--pane", "focused").stdout.strip()
-    assert _cli(app, "zoom", "--pane", new).returncode == 0
-    zoomed = [p["zoomed"] for p in _panes(app)["windows"][0]["tabs"][0]["panes"]]
-    assert zoomed == [False, True]
+    assert _cli(app, "maximize", "--pane", new).returncode == 0
+    maximized = [p["maximized"] for p in _panes(app)["windows"][0]["tabs"][0]["panes"]]
+    assert maximized == [False, True]
     assert _cli(app, "close", "--pane", new).returncode == 0
     _wait(lambda: int(new) not in _all_panes(_panes(app)), msg="the pane to close")
-    result = _cli(app, "zoom", "--pane", new)
+    result = _cli(app, "maximize", "--pane", new)
     assert result.returncode == 1
     assert f"error: no pane {new}" in result.stderr
     again = _cli(app, "split", "--pane", "focused").stdout.strip()
@@ -224,16 +224,16 @@ def test_zoom_then_close_a_pane_by_number(app):
 
 def test_targeting_errors_exit_2(app):
     """Outside a pane a verb needs --pane; a malformed id is a usage error."""
-    result = _cli(app, "zoom")
+    result = _cli(app, "maximize")
     assert result.returncode == 2
     assert "error: not inside a Tililix pane; pass --pane ID or --pane focused" in result.stderr
-    assert _cli(app, "zoom", "--pane", "abc").returncode == 2
+    assert _cli(app, "maximize", "--pane", "abc").returncode == 2
 
 
 def test_a_verb_without_an_instance_exits_3(app):
     """No owner for the bus name: exit 3, and nothing is started."""
     result = _cli(
-        app, "zoom", "--pane", "1", env_extra={"TILILIX_APP_ID": "dev.tililix.Tililix.Nobody"}
+        app, "maximize", "--pane", "1", env_extra={"TILILIX_APP_ID": "dev.tililix.Tililix.Nobody"}
     )
     assert result.returncode == 3
     assert "error: Tililix is not running" in result.stderr
@@ -280,8 +280,8 @@ def test_split_in_another_window_focuses_the_new_pane(app):
     p1, a, w3, w4 = _two_windows(app)
     new = int(_cli(app, "split", "down", "--pane", str(p1)).stdout)
     _stays(lambda: _window_panes(_panes(app), 0) == [(p1, False), (new, True), (a, False)])
-    zoomed = _cli(app, "zoom", "--pane", str(w3))
-    assert zoomed.returncode == 0
+    maximized = _cli(app, "maximize", "--pane", str(w3))
+    assert maximized.returncode == 0
     _stays(lambda: _window_panes(_panes(app), 1) == [(w3, True), (w4, False)])
 
 
@@ -295,17 +295,17 @@ def _layout(app):
 
 
 def test_a_failed_verb_changes_nothing(app):
-    """A split refused on a zoomed tab does not switch tabs first."""
+    """A split refused on a maximized tab does not switch tabs first."""
     p1 = _keeper(_panes(app))
     b = int(_cli(app, "split", "--pane", str(p1)).stdout)
-    assert _cli(app, "zoom", "--pane", str(b)).returncode == 0
+    assert _cli(app, "maximize", "--pane", str(b)).returncode == 0
     assert _cli(app, "tab", "--pane", str(b)).returncode == 0
     before = _layout(app)
     result = _cli(app, "split", "--pane", str(b))
     assert result.returncode == 1
-    assert "zoomed" in result.stderr
+    assert "maximized" in result.stderr
     assert _layout(app) == before
-    assert _cli(app, "focus", "--pane", str(p1)).returncode == 1, "p1 is hidden by the zoom"
+    assert _cli(app, "focus", "--pane", str(p1)).returncode == 1, "p1 is hidden while b is maximized"
     assert _layout(app) == before
 
 

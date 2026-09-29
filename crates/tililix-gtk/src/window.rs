@@ -1286,7 +1286,7 @@ impl Window {
 
     /// The `restrip` active-session hook: from the model's `active`,
     /// re-wires the title signal, sets split-button sensitivity from
-    /// `active.zoomed`, paints the single-session title mark from
+    /// `active.maximized`, paints the single-session title mark from
     /// `active.context` (harmonized against its first leaf's scheme),
     /// recomputes the header gradient, and queues the gated focus grab.
     pub(crate) fn refresh_active_session(&self, app: &crate::application::Application) {
@@ -1298,17 +1298,17 @@ impl Window {
             let ws = ws.borrow();
             ws.window(wid).and_then(|w| {
                 ws.session(w.active)
-                    .map(|s| (s.id, s.zoomed.is_some(), s.layout.focused()))
+                    .map(|s| (s.id, s.maximized.is_some(), s.layout.focused()))
             })
         };
-        let Some((sid, zoomed, focused)) = active else {
+        let Some((sid, maximized, focused)) = active else {
             return;
         };
         let Some(session) = app.session_widget(sid) else {
             return;
         };
         self.wire_active_session_title(&session);
-        self.set_split_sensitive(!zoomed);
+        self.set_split_sensitive(!maximized);
         self.refresh_title_mark(app);
         session.recompute_header_gradient();
         crate::reconcile::queue_focus_grab(app, sid, focused);

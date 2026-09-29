@@ -29,8 +29,8 @@ pub(crate) enum ReconcileStep {
     RecontextPane(SessionId, PaneId),
     /// Queue the focus grab for `layout.focused` and refresh focus visuals.
     RefocusSession(SessionId),
-    /// Re-apply wrapper visibility and focusability from `session.zoomed`.
-    RezoomSession(SessionId),
+    /// Re-apply wrapper visibility and focusability from `session.maximized`.
+    RemaximizeSession(SessionId),
     /// Tear a session tab down (terminals already reparented on a move).
     RemoveSession(SessionId),
     /// Tear a window down.
@@ -45,8 +45,8 @@ pub(crate) enum ReconcileStep {
 /// reparented into its new home before any teardown could destroy it) →
 /// restrips → retitles → reprofiles (a pane's scheme settles before any
 /// context pass, since context colours harmonize against that scheme) →
-/// session recontexts → pane recontexts → refocuses → rezooms (focus and
-/// zoom act on the final structural and visual tree; rezoom is the last
+/// session recontexts → pane recontexts → refocuses → remaximizes (focus and
+/// maximize act on the final structural and visual tree; remaximize is the last
 /// visibility write) → removes (sessions before windows) — removes last so a
 /// terminal moved *out* of a session is reparented by some relayout before any
 /// teardown runs.
@@ -91,7 +91,12 @@ pub(crate) fn plan_reconcile(s: &ChangeSummary) -> Vec<ReconcileStep> {
             .map(|(sid, pid)| ReconcileStep::RecontextPane(sid, pid)),
     );
     steps.extend(s.refocus.iter().copied().map(ReconcileStep::RefocusSession));
-    steps.extend(s.rezoom.iter().copied().map(ReconcileStep::RezoomSession));
+    steps.extend(
+        s.remaximize
+            .iter()
+            .copied()
+            .map(ReconcileStep::RemaximizeSession),
+    );
     steps.extend(
         s.removed_sessions
             .iter()
@@ -128,7 +133,7 @@ pub(crate) fn merge_summaries(parts: &[ChangeSummary]) -> ChangeSummary {
     let mut recontext: Vec<SessionId> = Vec::new();
     let mut recontext_panes: Vec<(SessionId, PaneId)> = Vec::new();
     let mut reprofile: Vec<(SessionId, PaneId)> = Vec::new();
-    let mut rezoom: Vec<SessionId> = Vec::new();
+    let mut remaximize: Vec<SessionId> = Vec::new();
     let mut refocus: Vec<SessionId> = Vec::new();
     for p in parts {
         created_windows.extend(&p.created_windows);
@@ -141,7 +146,7 @@ pub(crate) fn merge_summaries(parts: &[ChangeSummary]) -> ChangeSummary {
         recontext.extend(&p.recontext);
         recontext_panes.extend(&p.recontext_panes);
         reprofile.extend(&p.reprofile);
-        rezoom.extend(&p.rezoom);
+        remaximize.extend(&p.remaximize);
         refocus.extend(&p.refocus);
     }
     // Removal unions computed *before* the set-difference: the drop rules key
@@ -185,7 +190,7 @@ pub(crate) fn merge_summaries(parts: &[ChangeSummary]) -> ChangeSummary {
         recontext: dedup(recontext.into_iter().filter(keep_session).collect()),
         recontext_panes: dedup(recontext_panes.into_iter().filter(keep_pane).collect()),
         reprofile: dedup(reprofile.into_iter().filter(keep_pane).collect()),
-        rezoom: dedup(rezoom.into_iter().filter(keep_session).collect()),
+        remaximize: dedup(remaximize.into_iter().filter(keep_session).collect()),
         refocus: dedup(refocus.into_iter().filter(keep_session).collect()),
         new_pane,
     }
@@ -243,7 +248,7 @@ pub(crate) fn apply(app: &Application, summary: &ChangeSummary) {
             ReconcileStep::ReprofilePane(sid, pid) => reprofile_pane(app, sid, pid),
             ReconcileStep::RecontextPane(sid, pid) => recontext_pane(app, sid, pid),
             ReconcileStep::RefocusSession(sid) => refocus_session(app, sid),
-            ReconcileStep::RezoomSession(sid) => rezoom_session(app, sid),
+            ReconcileStep::RemaximizeSession(sid) => remaximize_session(app, sid),
             ReconcileStep::RemoveSession(sid) => remove_session(app, sid),
             ReconcileStep::RemoveWindow(wid) => remove_window(app, wid),
         }
@@ -294,7 +299,7 @@ pub(crate) fn apply_graft(
             ReconcileStep::ReprofilePane(sid, pid) => reprofile_pane(app, sid, pid),
             ReconcileStep::RecontextPane(sid, pid) => recontext_pane(app, sid, pid),
             ReconcileStep::RefocusSession(sid) => refocus_session(app, sid),
-            ReconcileStep::RezoomSession(sid) => rezoom_session(app, sid),
+            ReconcileStep::RemaximizeSession(sid) => remaximize_session(app, sid),
             ReconcileStep::RemoveSession(sid) => {
                 if sid == transport_owned_source {
                     // Drop only the registry entry — the husk keeps the emptied
@@ -361,7 +366,7 @@ pub(crate) fn apply_tear_off(
             ReconcileStep::ReprofilePane(sid, pid) => reprofile_pane(app, sid, pid),
             ReconcileStep::RecontextPane(sid, pid) => recontext_pane(app, sid, pid),
             ReconcileStep::RefocusSession(sid) => refocus_session(app, sid),
-            ReconcileStep::RezoomSession(sid) => rezoom_session(app, sid),
+            ReconcileStep::RemaximizeSession(sid) => remaximize_session(app, sid),
             ReconcileStep::RemoveSession(sid) => remove_session(app, sid),
             ReconcileStep::RemoveWindow(wid) => remove_window(app, wid),
         }
@@ -529,8 +534,8 @@ fn relayout_session(app: &Application, sid: SessionId) {
     widget.reconcile_layout(&session.layout);
     widget.ensure_pane_schemes(&session.layout);
     widget.update_context_visuals();
-    widget.apply_zoom_visibility(session.zoomed);
-    widget.refresh_zoom_buttons(session.zoomed);
+    widget.apply_maximize_visibility(session.maximized);
+    widget.refresh_maximize_buttons(session.maximized);
     queue_focus_grab(app, sid, session.layout.focused());
 }
 
@@ -664,19 +669,19 @@ fn refocus_session(app: &Application, sid: SessionId) {
     queue_focus_grab(app, sid, session.layout.focused());
 }
 
-/// Re-applies wrapper visibility, focusability and the zoom-button icons
-/// from `session.zoomed`, re-syncs the affected terminals' allocation (and so
+/// Re-applies wrapper visibility, focusability and the maximize-button icons
+/// from `session.maximized`, re-syncs the affected terminals' allocation (and so
 /// their PTY size), and queues the gated focus grab.
-fn rezoom_session(app: &Application, sid: SessionId) {
-    let Some((widget, session)) = step_session(app, "rezoom", sid) else {
+fn remaximize_session(app: &Application, sid: SessionId) {
+    let Some((widget, session)) = step_session(app, "remaximize", sid) else {
         return;
     };
     widget.sync_projection(&session.layout);
-    widget.apply_zoom_visibility(session.zoomed);
-    widget.refresh_zoom_buttons(session.zoomed);
+    widget.apply_maximize_visibility(session.maximized);
+    widget.refresh_maximize_buttons(session.maximized);
     // The now-alone (or newly restored) terminals get a fresh allocation, which
     // re-runs their resize sync and the PTY resize.
-    match session.zoomed {
+    match session.maximized {
         Some(z) => {
             if let Some(terminal) = widget.terminal_for(z) {
                 terminal.force_repaint();
@@ -826,9 +831,9 @@ mod tests {
     #[test]
     fn steps_are_ordered_per_spec() {
         // creates → relayout → restrip → retitle → reprofile → recontext →
-        // recontext_panes → refocus → rezoom → removes. Profiles settle before
+        // recontext_panes → refocus → remaximize → removes. Profiles settle before
         // every context pass (colours harmonize against a scheme); focus and
-        // zoom act on the final tree; removes stay last so moved terminals are
+        // maximize act on the final tree; removes stay last so moved terminals are
         // reparented before any teardown.
         let summary = ChangeSummary {
             created_windows: vec![wid(1)],
@@ -840,7 +845,7 @@ mod tests {
             recontext: vec![sid(8)],
             recontext_panes: vec![(sid(10), pid(2))],
             refocus: vec![sid(11)],
-            rezoom: vec![sid(12)],
+            remaximize: vec![sid(12)],
             removed_sessions: vec![sid(6)],
             removed_windows: vec![wid(7)],
             ..Default::default()
@@ -856,7 +861,7 @@ mod tests {
         let recontext = at(|s| matches!(s, ReconcileStep::RecontextSession(_)));
         let recontext_pane = at(|s| matches!(s, ReconcileStep::RecontextPane(..)));
         let refocus = at(|s| matches!(s, ReconcileStep::RefocusSession(_)));
-        let rezoom = at(|s| matches!(s, ReconcileStep::RezoomSession(_)));
+        let remaximize = at(|s| matches!(s, ReconcileStep::RemaximizeSession(_)));
         let rem_ses = at(|s| matches!(s, ReconcileStep::RemoveSession(_)));
         let rem_win = at(|s| matches!(s, ReconcileStep::RemoveWindow(_)));
         assert!(create_win < create_ses, "windows before their sessions");
@@ -879,9 +884,12 @@ mod tests {
             recontext_pane < refocus,
             "focus acts on the final visual tree"
         );
-        assert!(refocus < rezoom, "rezoom is the last visibility write");
         assert!(
-            rezoom < rem_ses,
+            refocus < remaximize,
+            "remaximize is the last visibility write"
+        );
+        assert!(
+            remaximize < rem_ses,
             "removes come last so moved terminals reparent first"
         );
         assert!(rem_ses < rem_win, "sessions torn down before their window");
@@ -893,7 +901,7 @@ mod tests {
         let a = ChangeSummary {
             recontext_panes: vec![(sid(1), pid(1))],
             reprofile: vec![(sid(1), pid(1))],
-            rezoom: vec![sid(1)],
+            remaximize: vec![sid(1)],
             refocus: vec![sid(1)],
             ..Default::default()
         };
@@ -901,7 +909,7 @@ mod tests {
         let m = merge_summaries(&[a, b]);
         assert_eq!(m.recontext_panes, vec![(sid(1), pid(1))]);
         assert_eq!(m.reprofile, vec![(sid(1), pid(1))]);
-        assert_eq!(m.rezoom, vec![sid(1)]);
+        assert_eq!(m.remaximize, vec![sid(1)]);
         assert_eq!(m.refocus, vec![sid(1)]);
     }
 
@@ -919,7 +927,7 @@ mod tests {
             recontext: vec![sid(1)],
             recontext_panes: vec![(sid(1), pid(10)), (sid(2), pid(20))],
             reprofile: vec![(sid(1), pid(10))],
-            rezoom: vec![sid(1)],
+            remaximize: vec![sid(1)],
             refocus: vec![sid(1), sid(2)],
             restrip: vec![wid(5), wid(6)],
             ..Default::default()
@@ -937,7 +945,7 @@ mod tests {
         assert!(m.recontext.is_empty());
         assert_eq!(m.recontext_panes, vec![(sid(2), pid(20))]);
         assert!(m.reprofile.is_empty());
-        assert!(m.rezoom.is_empty());
+        assert!(m.remaximize.is_empty());
         assert_eq!(m.refocus, vec![sid(2)]);
         assert_eq!(m.restrip, vec![wid(6)]);
         assert_eq!(m.removed_windows, vec![wid(5)], "a real removal survives");

@@ -226,6 +226,15 @@ pub enum ConfigWarning {
         /// Description of the parsing error.
         message: String,
     },
+    /// A keybinding names a renamed action; it is bound under the new name.
+    DeprecatedAction {
+        /// The combo string as written in the file.
+        combo: String,
+        /// The action name as written in the file.
+        old: String,
+        /// The name the binding now uses.
+        new: String,
+    },
     /// A legacy TOML section was consumed and migrated into profiles.
     DeprecatedSection {
         /// Section name (e.g. "font", "terminal", "shell").
@@ -259,6 +268,12 @@ impl fmt::Display for ConfigWarning {
             ConfigWarning::InvalidKeybinding { combo, message } => {
                 write!(f, "[keybindings] {combo}: {message}")
             }
+            ConfigWarning::DeprecatedAction { combo, old, new } => {
+                write!(
+                    f,
+                    "[keybindings] {combo}: \"{old}\" is deprecated, use \"{new}\""
+                )
+            }
             ConfigWarning::DeprecatedSection { section, message } => {
                 write!(f, "[{section}] is deprecated: {message}")
             }
@@ -269,7 +284,10 @@ impl fmt::Display for ConfigWarning {
 impl ConfigWarning {
     /// Whether `check` fails on this warning: everything but a deprecation notice.
     pub fn is_error(&self) -> bool {
-        !matches!(self, ConfigWarning::DeprecatedSection { .. })
+        !matches!(
+            self,
+            ConfigWarning::DeprecatedSection { .. } | ConfigWarning::DeprecatedAction { .. }
+        )
     }
 }
 
@@ -976,7 +994,9 @@ impl Config {
     /// via [`crate::keybinds::KeyCombo::from_config_str`]; invalid combos are
     /// dropped and a [`ConfigWarning::InvalidKeybinding`] is emitted.
     /// Valid combos are stored under their canonical form from
-    /// [`crate::keybinds::KeyCombo::to_config_str`].
+    /// [`crate::keybinds::KeyCombo::to_config_str`]. An action listed in
+    /// [`crate::keybinds::RENAMED_ACTIONS`] is stored under its new name, with
+    /// a [`ConfigWarning::DeprecatedAction`].
     fn validate_keybindings(
         raw: HashMap<String, String>,
         warnings: &mut Vec<ConfigWarning>,
@@ -984,9 +1004,19 @@ impl Config {
         use crate::keybinds::KeyCombo;
 
         let mut validated = HashMap::new();
-        for (combo_str, action) in raw {
+        for (combo_str, mut action) in raw {
             match KeyCombo::from_config_str(&combo_str) {
                 Some(combo) => {
+                    if let Some(&(_, new)) = crate::keybinds::RENAMED_ACTIONS
+                        .iter()
+                        .find(|(old, _)| *old == action)
+                    {
+                        warnings.push(ConfigWarning::DeprecatedAction {
+                            combo: combo_str.clone(),
+                            old: std::mem::replace(&mut action, new.to_string()),
+                            new: new.to_string(),
+                        });
+                    }
                     let canonical = combo.to_config_str();
                     if validated.contains_key(&canonical) {
                         warnings.push(ConfigWarning::InvalidKeybinding {
@@ -1735,6 +1765,27 @@ mod tests {
         assert!(warnings
             .iter()
             .any(|w| matches!(w, ConfigWarning::InvalidValue { key, .. } if key == "size")));
+    }
+
+    #[test]
+    fn from_toml_renamed_action_binds_the_new_name_with_a_deprecation() {
+        let (cfg, warnings) = Config::from_toml(
+            r#"
+            [keybindings]
+            "ctrl+shift+m" = "session.toggle-zoom"
+        "#,
+        );
+        assert_eq!(
+            cfg.keybindings.get("ctrl+shift+m").map(String::as_str),
+            Some("session.toggle-maximize")
+        );
+        assert_eq!(warnings.len(), 1);
+        assert!(!warnings[0].is_error(), "a rename never fails `check`");
+        assert_eq!(
+            warnings[0].to_string(),
+            "[keybindings] ctrl+shift+m: \"session.toggle-zoom\" is deprecated, \
+             use \"session.toggle-maximize\""
+        );
     }
 
     #[test]

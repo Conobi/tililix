@@ -448,7 +448,7 @@ pub(crate) fn setup_pane_drop_target(tab_bar: &adw::TabBar) {
             // A refusal is reported to GDK as a rejected drop (no `finish`,
             // `false`) so the drag returns the pane to its source instead of
             // pretending a move happened — mirroring `move_pane_here_from`.
-            // A zoomed session refusing is ordinary; anything else is a
+            // A maximized session refusing is ordinary; anything else is a
             // registry/model mismatch worth a warning.
             return match summary {
                 Ok(summary) => {
@@ -457,8 +457,8 @@ pub(crate) fn setup_pane_drop_target(tab_bar: &adw::TabBar) {
                     drop.finish(gdk4::DragAction::MOVE);
                     true
                 }
-                Err(OpError::Zoomed(sid)) => {
-                    log::debug!("tab bar drop: session {sid:?} is zoomed; drop refused");
+                Err(OpError::Maximized(sid)) => {
+                    log::debug!("tab bar drop: session {sid:?} is maximized; drop refused");
                     false
                 }
                 Err(e) => {

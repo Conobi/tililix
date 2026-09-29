@@ -24,7 +24,7 @@ def app():
     """Launch Tililix once for the entire test session."""
     application = TililixApp()
     # The debug workspace dump lets scenarios read model state that the
-    # accessibility tree cannot show (a zoomed session's hidden panes).
+    # accessibility tree cannot show (a maximized session's hidden panes).
     application.extra_env = {"TILILIX_DEBUG": "1"}
     application.start()
     yield application

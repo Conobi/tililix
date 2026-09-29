@@ -56,6 +56,10 @@ impl BitAnd for KeyModifiers {
     }
 }
 
+/// Old action names still accepted in `[keybindings]`, as `(old, new)`;
+/// a config naming the old one binds the new one and gets a deprecation warning.
+pub const RENAMED_ACTIONS: &[(&str, &str)] = &[("session.toggle-zoom", "session.toggle-maximize")];
+
 // ---------------------------------------------------------------------------
 // NamedKey
 // ---------------------------------------------------------------------------
@@ -444,13 +448,13 @@ impl KeybindTable {
             consumed,
         );
 
-        // Zoom (Tilix: "Maximize terminal", Ctrl+Shift+X).
+        // Maximize (Tilix: "Maximize terminal", Ctrl+Shift+X).
         table.bind(
             KeyCombo {
                 key: Key::Char('x'),
                 mods: KeyModifiers::CTRL | KeyModifiers::SHIFT,
             },
-            "session.toggle-zoom",
+            "session.toggle-maximize",
             consumed,
         );
 
@@ -681,7 +685,7 @@ pub fn canonical_mode(action: &str) -> ConsumptionMode {
 pub enum ActionSection {
     /// Per-pane terminal actions (copy, paste, close).
     Terminal,
-    /// Within-session layout actions (split, focus, resize, zoom).
+    /// Within-session layout actions (split, focus, resize, maximize).
     Session,
     /// Tab and window management.
     Window,
@@ -773,11 +777,11 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
         },
     );
 
-    // Session — zoom
+    // Session — maximize
     m.insert(
-        "session.toggle-zoom",
+        "session.toggle-maximize",
         ActionMeta {
-            label: "Toggle Zoom",
+            label: "Toggle Maximize",
             section: s,
             display_order: 3,
         },
@@ -997,7 +1001,7 @@ mod tests {
     #[test]
     fn defaults_contains_expected_count() {
         let table = KeybindTable::defaults();
-        // 3 terminal + 3 session-split + 1 zoom + 4 focus + 4 resize
+        // 3 terminal + 3 session-split + 1 maximize + 4 focus + 4 resize
         // + 3 win-mgmt + 6 tab-nav + 9 alt-digit = 33
         // (Ctrl+Tab & Ctrl+PageDown both map to win.next-session but are
         // separate combos, so duplicates only push the count up.)
@@ -1021,14 +1025,14 @@ mod tests {
     }
 
     #[test]
-    fn toggle_zoom_is_bound_to_ctrl_shift_x() {
+    fn toggle_maximize_is_bound_to_ctrl_shift_x() {
         let table = KeybindTable::defaults();
         let combo = KeyCombo {
             key: Key::Char('x'),
             mods: KeyModifiers::CTRL | KeyModifiers::SHIFT,
         };
         let bound = table.lookup(&combo).expect("Ctrl+Shift+X should be bound");
-        assert_eq!(bound.action, "session.toggle-zoom");
+        assert_eq!(bound.action, "session.toggle-maximize");
         assert_eq!(bound.mode, ConsumptionMode::Consumed);
     }
 

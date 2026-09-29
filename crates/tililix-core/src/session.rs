@@ -33,7 +33,7 @@ impl SessionMetadata {
 }
 
 /// A session pairs a GTK-free pane layout with its metadata, grouping context
-/// and zoom target.
+/// and maximize target.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     /// This session's stable identifier.
@@ -46,22 +46,22 @@ pub struct Session {
     /// context. `None` = no session-wide indicator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<ContextTag>,
-    /// The pane shown alone while the session is zoomed. Always a live leaf
+    /// The pane shown alone while the session is maximized. Always a live leaf
     /// of `layout` and always the focused leaf. Declared last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub zoomed: Option<PaneId>,
+    pub maximized: Option<PaneId>,
 }
 
 impl Session {
     /// Creates a session with the given id and layout, default metadata, no
-    /// context and no zoom.
+    /// context and no maximized pane.
     pub fn new(id: SessionId, layout: PanedModel) -> Self {
         Self {
             id,
             layout,
             meta: SessionMetadata::default(),
             context: None,
-            zoomed: None,
+            maximized: None,
         }
     }
 }
@@ -137,10 +137,10 @@ mod tests {
     }
 
     #[test]
-    fn session_new_starts_unzoomed() {
+    fn session_new_starts_unmaximized() {
         let layout = PanedModel::with_root(PaneId(uuid::Uuid::from_u128(30)));
         let s = Session::new(SessionId(uuid::Uuid::from_u128(31)), layout);
-        assert_eq!(s.zoomed, None);
+        assert_eq!(s.maximized, None);
     }
 
     #[test]
@@ -161,12 +161,12 @@ mod tests {
         });
         assert_eq!(
             json, expected,
-            "no `context`, no `zoomed`, no leaf `context` key"
+            "no `context`, no `maximized`, no leaf `context` key"
         );
     }
 
     #[test]
-    fn old_format_session_file_loads_with_zoomed_and_leaf_context_defaulting_to_none() {
+    fn old_format_session_file_loads_with_maximized_and_leaf_context_defaulting_to_none() {
         let json = r#"{
             "id": "00000000-0000-0000-0000-000000000051",
             "layout": {
@@ -180,24 +180,24 @@ mod tests {
             "meta": { "custom_title": null }
         }"#;
         let s: Session = serde_json::from_str(json).unwrap();
-        assert_eq!(s.zoomed, None);
+        assert_eq!(s.maximized, None);
         assert_eq!(s.context, None);
         assert!(s.layout.leaf_refs().iter().all(|l| l.context.is_none()));
         assert_eq!(s.layout.pane_count(), 2);
     }
 
     #[test]
-    fn session_zoomed_round_trips() {
+    fn session_maximized_round_trips() {
         let pane = PaneId(uuid::Uuid::from_u128(60));
         let mut s = Session::new(
             SessionId(uuid::Uuid::from_u128(61)),
             PanedModel::with_root(pane),
         );
-        s.zoomed = Some(pane);
+        s.maximized = Some(pane);
         let json = serde_json::to_string(&s).unwrap();
-        assert!(json.contains("\"zoomed\""));
+        assert!(json.contains("\"maximized\""));
         let back: Session = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.zoomed, Some(pane));
+        assert_eq!(back.maximized, Some(pane));
         assert_eq!(back, s);
     }
 }

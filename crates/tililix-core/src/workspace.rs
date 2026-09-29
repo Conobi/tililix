@@ -42,9 +42,9 @@ pub struct ChangeSummary {
     pub recontext_panes: Vec<(SessionId, PaneId)>,
     /// Exactly these leaves' `profile` changed.
     pub reprofile: Vec<(SessionId, PaneId)>,
-    /// These sessions' `zoomed` changed (to `Some` or to `None`); `focused`
+    /// These sessions' `maximized` changed (to `Some` or to `None`); `focused`
     /// may have too.
-    pub rezoom: Vec<SessionId>,
+    pub remaximize: Vec<SessionId>,
     /// These sessions' `layout.focused` changed with no structural change.
     pub refocus: Vec<SessionId>,
     /// The pane a split minted, with the session that owns it.
@@ -148,10 +148,10 @@ pub enum OpError {
     /// The grafted subtree failed validation.
     #[error("subtree failed graft validation")]
     InvalidSubtree,
-    /// The session is zoomed and the op is not among the zoom-gate
+    /// The session is maximized and the op is not among the maximize-gate
     /// exceptions.
-    #[error("session {0:?} is zoomed; its layout is frozen")]
-    Zoomed(SessionId),
+    #[error("session {0:?} is maximized; its layout is frozen")]
+    Maximized(SessionId),
     /// `rename_profile`'s `new` argument was blank after trim.
     #[error("profile name is blank")]
     InvalidProfileName,
@@ -289,8 +289,8 @@ impl Workspace {
     /// fight the drag. It is the next relayout — which rebuilds every divider
     /// from the model — that consumes what this stores.
     ///
-    /// Deliberately **not zoom-gated**, unlike the structural ops: a zoomed
-    /// session hides its dividers, so a ratio change is invisible while zoomed
+    /// Deliberately **not maximize-gated**, unlike the structural ops: a maximized
+    /// session hides its dividers, so a ratio change is invisible while maximized
     /// and cannot contradict what the user sees.
     ///
     /// Refusals (each mutating nothing): `UnknownSession`, `UnknownPane` for
@@ -413,7 +413,7 @@ impl Workspace {
     ///
     /// The initial pane is `TerminalLeaf::with_profile(id, profile)`
     /// (trimmed; blank → `None`), `context: None`; the session starts with
-    /// `context: None, zoomed: None`. When the profile is `Some`, the
+    /// `context: None, maximized: None`. When the profile is `Some`, the
     /// reconciler spawns the shell under that named profile; when `None`,
     /// the global `default_profile` is used.
     pub fn new_session_in_window(
@@ -440,7 +440,7 @@ impl Workspace {
     /// Splits `pane` in `session`, adding one new leaf (`ids.new_pane()`)
     /// adjacent to it. An add, not a move — conservation does not apply.
     ///
-    /// Refused with `Zoomed` while the session is zoomed. The new leaf has
+    /// Refused with `Maximized` while the session is maximized. The new leaf has
     /// `context: None` and the trimmed `profile`, inheriting the parent's
     /// when blank/`None`.
     pub fn split_pane(
@@ -459,8 +459,8 @@ impl Workspace {
         if !session_ref.layout.leaves().contains(&pane) {
             return Err(OpError::UnknownPane(pane));
         }
-        if session_ref.zoomed.is_some() {
-            return Err(OpError::Zoomed(session));
+        if session_ref.maximized.is_some() {
+            return Err(OpError::Maximized(session));
         }
         let new_id = self.ids.new_pane();
         let id = self
@@ -479,7 +479,7 @@ impl Workspace {
 
     /// Repositions `source` next to `target` within `session`. Delegates to
     /// `PanedModel::move_pane`. Refuses (no mutation) on `source == target`
-    /// (`SelfTarget`), an unknown id, or a zoomed session (`Zoomed`). The
+    /// (`SelfTarget`), an unknown id, or a maximized session (`Maximized`). The
     /// moved leaf keeps its attributes.
     pub fn move_pane_within(
         &mut self,
@@ -501,8 +501,8 @@ impl Workspace {
         if s.layout.find(target).is_none() {
             return Err(OpError::UnknownPane(target));
         }
-        if s.zoomed.is_some() {
-            return Err(OpError::Zoomed(session));
+        if s.maximized.is_some() {
+            return Err(OpError::Maximized(session));
         }
         let moved = s.layout.move_pane(source, target, quadrant);
         debug_assert!(
@@ -515,11 +515,11 @@ impl Workspace {
         })
     }
 
-    /// Zooms `pane` in `session`: `zoomed = Some(pane)` and focus moves to it.
-    /// Retargeting from another zoomed pane is one op; a single-pane session
-    /// may zoom (visually identical). `NoOp` if already zoomed on `pane`.
+    /// Maximizes `pane` in `session`: `maximized = Some(pane)` and focus moves to it.
+    /// Retargeting from another maximized pane is one op; a single-pane session
+    /// may maximize (visually identical). `NoOp` if already maximized on `pane`.
     /// Structure is untouched.
-    pub fn zoom_pane(
+    pub fn maximize_pane(
         &mut self,
         session: SessionId,
         pane: PaneId,
@@ -531,36 +531,36 @@ impl Workspace {
         if s.layout.find(pane).is_none() {
             return Err(OpError::UnknownPane(pane));
         }
-        if s.zoomed == Some(pane) {
+        if s.maximized == Some(pane) {
             return Err(OpError::NoOp);
         }
-        s.zoomed = Some(pane);
+        s.maximized = Some(pane);
         s.layout.set_focus(pane);
         Ok(ChangeSummary {
-            rezoom: vec![session],
+            remaximize: vec![session],
             ..Default::default()
         })
     }
 
-    /// Clears the session's zoom; focus is unchanged. `NoOp` if not zoomed.
-    pub fn unzoom(&mut self, session: SessionId) -> Result<ChangeSummary, OpError> {
+    /// Clears the session's maximize; focus is unchanged. `NoOp` if not maximized.
+    pub fn unmaximize(&mut self, session: SessionId) -> Result<ChangeSummary, OpError> {
         let s = self
             .sessions
             .get_mut(&session)
             .ok_or(OpError::UnknownSession(session))?;
-        if s.zoomed.is_none() {
+        if s.maximized.is_none() {
             return Err(OpError::NoOp);
         }
-        s.zoomed = None;
+        s.maximized = None;
         Ok(ChangeSummary {
-            rezoom: vec![session],
+            remaximize: vec![session],
             ..Default::default()
         })
     }
 
-    /// `unzoom` if `pane` is the zoomed pane, else `zoom_pane` (zoom or
+    /// `unmaximize` if `pane` is the maximized pane, else `maximize_pane` (maximize or
     /// retarget). Never `NoOp` with valid ids.
-    pub fn toggle_zoom(
+    pub fn toggle_maximize(
         &mut self,
         session: SessionId,
         pane: PaneId,
@@ -572,16 +572,16 @@ impl Workspace {
         if s.layout.find(pane).is_none() {
             return Err(OpError::UnknownPane(pane));
         }
-        if s.zoomed == Some(pane) {
-            self.unzoom(session)
+        if s.maximized == Some(pane) {
+            self.unmaximize(session)
         } else {
-            self.zoom_pane(session, pane)
+            self.maximize_pane(session, pane)
         }
     }
 
     /// Moves the session's focus to `pane` with no structural change. While
-    /// zoomed, only the zoomed pane may hold focus: another target is
-    /// `Zoomed(session)`; the zoomed pane itself (already focused) is `NoOp`.
+    /// maximized, only the maximized pane may hold focus: another target is
+    /// `Maximized(session)`; the maximized pane itself (already focused) is `NoOp`.
     pub fn focus_pane(
         &mut self,
         session: SessionId,
@@ -594,8 +594,8 @@ impl Workspace {
         if s.layout.find(pane).is_none() {
             return Err(OpError::UnknownPane(pane));
         }
-        if s.zoomed.is_some_and(|z| z != pane) {
-            return Err(OpError::Zoomed(session));
+        if s.maximized.is_some_and(|z| z != pane) {
+            return Err(OpError::Maximized(session));
         }
         if s.layout.focused() == pane {
             return Err(OpError::NoOp);
@@ -636,8 +636,8 @@ impl Workspace {
     /// tab — active reassigned per the active-tab rule, or the window removed if
     /// now empty). Conservation holds over the pane ids handed in.
     ///
-    /// Refused with `Zoomed(target)` while the target is zoomed; a zoomed
-    /// source dissolves and its zoom is discarded. Before the graft every leaf
+    /// Refused with `Maximized(target)` while the target is maximized; a maximized
+    /// source dissolves and its maximized state is discarded. Before the graft every leaf
     /// of `source` whose context is `None` receives `source.context`
     /// (push-down); leaves keep their own. Leaf profiles are normalized on
     /// entry.
@@ -662,8 +662,8 @@ impl Workspace {
             if target.layout.find(target_pane).is_none() {
                 return Err(OpError::UnknownPane(target_pane));
             }
-            if target.zoomed.is_some() {
-                return Err(OpError::Zoomed(target_session));
+            if target.maximized.is_some() {
+                return Err(OpError::Maximized(target_session));
             }
             let src = self
                 .sessions
@@ -726,11 +726,11 @@ impl Workspace {
     }
 
     /// Tears `pane` (a leaf) out of `session` into a new single-pane session
-    /// (`context: None, zoomed: None`) inserted into `dest_window` at clamped
+    /// (`context: None, maximized: None`) inserted into `dest_window` at clamped
     /// `index`, made active. The leaf travels as a struct (id, profile and
     /// pane context conserved); an inherited session context stays behind.
-    /// Refuses a sole leaf (`NoOp`) and a hidden pane of a zoomed session
-    /// (`Zoomed`); tearing off the zoomed pane un-zooms the source (`rezoom`).
+    /// Refuses a sole leaf (`NoOp`) and a hidden pane of a maximized session
+    /// (`Maximized`); tearing off the maximized pane un-maximizes the source (`remaximize`).
     pub fn tear_off_pane_to_new_session(
         &mut self,
         session: SessionId,
@@ -748,8 +748,8 @@ impl Workspace {
         let dest_widx = self
             .window_index(dest_window)
             .ok_or(OpError::UnknownWindow(dest_window))?;
-        if s.zoomed.is_some_and(|z| z != pane) {
-            return Err(OpError::Zoomed(session));
+        if s.maximized.is_some_and(|z| z != pane) {
+            return Err(OpError::Maximized(session));
         }
         if s.layout.pane_count() < 2 {
             return Err(OpError::NoOp);
@@ -769,9 +769,9 @@ impl Workspace {
                 .layout
                 .remove_leaf(pane)
                 .expect("pane is present and not the sole leaf");
-            if s.zoomed == Some(pane) {
-                s.zoomed = None;
-                summary.rezoom.push(session);
+            if s.maximized == Some(pane) {
+                s.maximized = None;
+                summary.remaximize.push(session);
             }
             leaf
         };
@@ -787,10 +787,10 @@ impl Workspace {
     }
 
     /// Tears `pane` (a leaf) out of `session` into a fresh single-pane
-    /// session (`context: None, zoomed: None`) in a fresh window (that
+    /// session (`context: None, maximized: None`) in a fresh window (that
     /// session active). The leaf travels as a struct. Refuses a sole leaf
-    /// (`NoOp`, as the tab-bar tear-off) and a hidden pane of a zoomed
-    /// session (`Zoomed`); tearing off the zoomed pane un-zooms the source.
+    /// (`NoOp`, as the tab-bar tear-off) and a hidden pane of a maximized
+    /// session (`Maximized`); tearing off the maximized pane un-maximizes the source.
     pub fn tear_off_pane_to_new_window(
         &mut self,
         session: SessionId,
@@ -803,8 +803,8 @@ impl Workspace {
         if s.layout.find(pane).is_none() {
             return Err(OpError::UnknownPane(pane));
         }
-        if s.zoomed.is_some_and(|z| z != pane) {
-            return Err(OpError::Zoomed(session));
+        if s.maximized.is_some_and(|z| z != pane) {
+            return Err(OpError::Maximized(session));
         }
         if s.layout.pane_count() < 2 {
             return Err(OpError::NoOp);
@@ -825,9 +825,9 @@ impl Workspace {
                 .layout
                 .remove_leaf(pane)
                 .expect("pane is present and not the sole leaf");
-            if s.zoomed == Some(pane) {
-                s.zoomed = None;
-                summary.rezoom.push(session);
+            if s.maximized == Some(pane) {
+                s.maximized = None;
+                summary.remaximize.push(session);
             }
             leaf
         };
@@ -851,10 +851,10 @@ impl Workspace {
     /// struct. Preconditions, all checked before any mutation: both sessions
     /// known; `source != target_session` (`SelfTarget`); `pane` a leaf of
     /// `source` and `target_pane` a leaf of the target (`UnknownPane`);
-    /// target not zoomed (`Zoomed(target)`); source not zoomed on another
-    /// pane (`Zoomed(source)`). Moving the zoomed pane un-zooms the source.
+    /// target not maximized (`Maximized(target)`); source not maximized on another
+    /// pane (`Maximized(source)`). Moving the maximized pane un-maximizes the source.
     /// When `pane` is the source's sole leaf the source **dissolves**: its
-    /// context is pushed down into the leaf if the leaf has none, its zoom is
+    /// context is pushed down into the leaf if the leaf has none, its maximized state is
     /// discarded, and the window cascade is that of `close_session`.
     pub fn move_pane_to_session(
         &mut self,
@@ -881,11 +881,11 @@ impl Workspace {
         if tgt.layout.find(target_pane).is_none() {
             return Err(OpError::UnknownPane(target_pane));
         }
-        if tgt.zoomed.is_some() {
-            return Err(OpError::Zoomed(target_session));
+        if tgt.maximized.is_some() {
+            return Err(OpError::Maximized(target_session));
         }
-        if src.zoomed.is_some_and(|z| z != pane) {
-            return Err(OpError::Zoomed(source));
+        if src.maximized.is_some_and(|z| z != pane) {
+            return Err(OpError::Maximized(source));
         }
         let dissolving = src.layout.pane_count() == 1;
 
@@ -913,9 +913,9 @@ impl Workspace {
                 .layout
                 .remove_leaf(pane)
                 .expect("pane is present and not the sole leaf");
-            if s.zoomed == Some(pane) {
-                s.zoomed = None;
-                summary.rezoom.push(source);
+            if s.maximized == Some(pane) {
+                s.maximized = None;
+                summary.remaximize.push(source);
             }
             summary.relayout.push(source);
             leaf
@@ -943,8 +943,8 @@ impl Workspace {
     /// reassigned per the active-tab reassignment rule, or source window removed
     /// if now empty) and inserts it (clamp `[0, len]`), made active.
     ///
-    /// Never zoom-gated; the session travels intact (`layout`, `meta`,
-    /// `context`, `zoomed`); emits no `relayout`.
+    /// Never maximize-gated; the session travels intact (`layout`, `meta`,
+    /// `context`, `maximized`); emits no `relayout`.
     pub fn move_session_to_window(
         &mut self,
         session: SessionId,
@@ -1000,8 +1000,8 @@ impl Workspace {
     /// already is its window's only tab. This is the gesture that maps to
     /// libadwaita's real `create-window`.
     ///
-    /// Never zoom-gated; the session travels intact (`layout`, `meta`,
-    /// `context`, `zoomed`); emits no `relayout`.
+    /// Never maximize-gated; the session travels intact (`layout`, `meta`,
+    /// `context`, `maximized`); emits no `relayout`.
     pub fn tear_off_session_to_new_window(
         &mut self,
         session: SessionId,
@@ -1036,9 +1036,9 @@ impl Workspace {
     /// reassignment rule, or the window removed if now empty; an empty workspace
     /// is the quit state).
     ///
-    /// Never zoom-gated. If `pane` was the zoomed pane, or the close leaves
-    /// the zoomed pane alone, the session un-zooms (`rezoom`). A last-leaf
-    /// close removes the session (no `rezoom`).
+    /// Never maximize-gated. If `pane` was the maximized pane, or the close leaves
+    /// the maximized pane alone, the session un-maximizes (`remaximize`). A last-leaf
+    /// close removes the session (no `remaximize`).
     pub fn close_pane(
         &mut self,
         session: SessionId,
@@ -1058,12 +1058,12 @@ impl Workspace {
                 relayout: vec![session],
                 ..Default::default()
             };
-            // Exception 1 of the zoom gate: closing the zoomed pane un-zooms;
-            // closing a hidden pane keeps the zoom unless the zoomed pane is
-            // now alone (auto-unzoom). Only a real change emits `rezoom`.
-            if s.zoomed.is_some() && (s.zoomed == Some(pane) || s.layout.pane_count() == 1) {
-                s.zoomed = None;
-                summary.rezoom.push(session);
+            // Exception 1 of the maximize gate: closing the maximized pane un-maximizes;
+            // closing a hidden pane keeps the maximized state unless the maximized pane is
+            // now alone (auto-unmaximize). Only a real change emits `remaximize`.
+            if s.maximized.is_some() && (s.maximized == Some(pane) || s.layout.pane_count() == 1) {
+                s.maximized = None;
+                summary.remaximize.push(session);
             }
             // Losing the pane that disagreed can leave the survivors in
             // agreement, and one colour on every pane is a session colour.
@@ -1249,7 +1249,7 @@ impl Workspace {
 
     /// Structural equality: window order, and for each window its `sessions`
     /// order + `active`; and for each session its layout (`structurally_eq`,
-    /// focus and leaf contexts included), metadata, context and zoomed.
+    /// focus and leaf contexts included), metadata, context and maximized.
     /// Allocator state is excluded.
     /// This is the "did not change" comparator the property harness uses for
     /// the no-mutation guarantee.
@@ -1271,7 +1271,7 @@ impl Workspace {
                     if !sa.layout.structurally_eq(&sb.layout)
                         || sa.meta != sb.meta
                         || sa.context != sb.context
-                        || sa.zoomed != sb.zoomed
+                        || sa.maximized != sb.maximized
                     {
                         return false;
                     }
@@ -1466,7 +1466,7 @@ mod tests {
     }
 
     #[test]
-    fn resize_split_is_not_zoom_gated_and_leaves_other_sessions_alone() {
+    fn resize_split_is_not_maximize_gated_and_leaves_other_sessions_alone() {
         let mut ws = Workspace::new(IdSource::counter());
         let (s0, a, b) = split_once(&mut ws, SplitDirection::Horizontal);
 
@@ -1483,11 +1483,15 @@ mod tests {
             .expect("new pane")
             .1;
 
-        ws.zoom_pane(s0, b).expect("zoom");
+        ws.maximize_pane(s0, b).expect("maximize");
         ws.resize_split(s0, a, b, 0.25)
-            .expect("a ratio change is invisible while zoomed, so it is allowed");
+            .expect("a ratio change is invisible while maximized, so it is allowed");
         assert_eq!(ratio_of(&ws, s0, a, b), 0.25);
-        assert_eq!(ws.session(s0).unwrap().zoomed, Some(b), "zoom untouched");
+        assert_eq!(
+            ws.session(s0).unwrap().maximized,
+            Some(b),
+            "maximize untouched"
+        );
         assert_eq!(ratio_of(&ws, other, oa, ob), 0.5, "other session untouched");
     }
 
@@ -1504,7 +1508,7 @@ mod tests {
         assert!(s.recontext.is_empty());
         assert!(s.recontext_panes.is_empty());
         assert!(s.reprofile.is_empty());
-        assert!(s.rezoom.is_empty());
+        assert!(s.remaximize.is_empty());
         assert!(s.refocus.is_empty());
         assert_eq!(s.new_pane, None);
     }
@@ -1534,7 +1538,7 @@ mod tests {
         assert!(!OpError::NoOp.to_string().is_empty());
         assert!(!OpError::InvalidSubtree.to_string().is_empty());
         let sid = SessionId(uuid::Uuid::from_u128(5));
-        assert!(OpError::Zoomed(sid).to_string().contains("zoomed"));
+        assert!(OpError::Maximized(sid).to_string().contains("maximized"));
         assert!(!OpError::InvalidProfileName.to_string().is_empty());
         assert!(!OpError::InvalidContext.to_string().is_empty());
     }
@@ -1719,83 +1723,101 @@ mod tests {
     }
 
     #[test]
-    fn zoom_pane_sets_zoomed_and_focus_and_reports_rezoom() {
+    fn maximize_pane_sets_maximized_and_focus_and_reports_remaximize() {
         let (mut ws, s0, a, b) = two_pane_workspace();
         assert_eq!(ws.session(s0).unwrap().layout.focused(), b);
-        let summary = ws.zoom_pane(s0, a).expect("zoom");
-        assert_eq!(summary.rezoom, vec![s0]);
+        let summary = ws.maximize_pane(s0, a).expect("maximize");
+        assert_eq!(summary.remaximize, vec![s0]);
         assert!(summary.refocus.is_empty() && summary.relayout.is_empty());
         let s = ws.session(s0).unwrap();
-        assert_eq!(s.zoomed, Some(a));
-        assert_eq!(s.layout.focused(), a, "zoom_pane focuses the zoomed pane");
+        assert_eq!(s.maximized, Some(a));
+        assert_eq!(
+            s.layout.focused(),
+            a,
+            "maximize_pane focuses the maximized pane"
+        );
         assert_eq!(s.layout.pane_count(), 2, "structure untouched");
     }
 
     #[test]
-    fn zoom_pane_retargets_in_one_op_and_same_target_is_noop() {
+    fn maximize_pane_retargets_in_one_op_and_same_target_is_noop() {
         let (mut ws, s0, a, b) = two_pane_workspace();
-        ws.zoom_pane(s0, a).unwrap();
+        ws.maximize_pane(s0, a).unwrap();
         let before = ws.clone();
-        assert_eq!(ws.zoom_pane(s0, a), Err(OpError::NoOp));
+        assert_eq!(ws.maximize_pane(s0, a), Err(OpError::NoOp));
         assert!(ws.structurally_eq(&before));
-        let summary = ws.zoom_pane(s0, b).expect("retarget");
-        assert_eq!(summary.rezoom, vec![s0]);
-        assert_eq!(ws.session(s0).unwrap().zoomed, Some(b));
+        let summary = ws.maximize_pane(s0, b).expect("retarget");
+        assert_eq!(summary.remaximize, vec![s0]);
+        assert_eq!(ws.session(s0).unwrap().maximized, Some(b));
         assert_eq!(ws.session(s0).unwrap().layout.focused(), b);
     }
 
     #[test]
-    fn zoom_pane_on_a_single_pane_session_is_allowed() {
+    fn maximize_pane_on_a_single_pane_session_is_allowed() {
         let mut ws = Workspace::new(IdSource::counter());
         let s0 = ws.windows()[0].sessions[0];
         let a = ws.session(s0).unwrap().layout.focused();
-        assert_eq!(ws.zoom_pane(s0, a).unwrap().rezoom, vec![s0]);
-        assert_eq!(ws.session(s0).unwrap().zoomed, Some(a));
+        assert_eq!(ws.maximize_pane(s0, a).unwrap().remaximize, vec![s0]);
+        assert_eq!(ws.session(s0).unwrap().maximized, Some(a));
     }
 
     #[test]
-    fn zoom_pane_on_a_leaf_of_another_session_is_unknown_pane() {
+    fn maximize_pane_on_a_leaf_of_another_session_is_unknown_pane() {
         let (mut ws, s0, a, _b) = two_pane_workspace();
         let w = ws.windows()[0].id;
         let s1 = ws
             .new_session_in_window(w, 1, None)
             .unwrap()
             .created_sessions[0];
-        assert_eq!(ws.zoom_pane(s1, a), Err(OpError::UnknownPane(a)));
-        assert_eq!(ws.session(s1).unwrap().zoomed, None);
-        assert_eq!(ws.session(s0).unwrap().zoomed, None);
+        assert_eq!(ws.maximize_pane(s1, a), Err(OpError::UnknownPane(a)));
+        assert_eq!(ws.session(s1).unwrap().maximized, None);
+        assert_eq!(ws.session(s0).unwrap().maximized, None);
         let fake = SessionId(uuid::Uuid::new_v4());
-        assert_eq!(ws.zoom_pane(fake, a), Err(OpError::UnknownSession(fake)));
+        assert_eq!(
+            ws.maximize_pane(fake, a),
+            Err(OpError::UnknownSession(fake))
+        );
     }
 
     #[test]
-    fn unzoom_clears_and_keeps_focus_and_noops_when_not_zoomed() {
+    fn unmaximize_clears_and_keeps_focus_and_noops_when_not_maximized() {
         let (mut ws, s0, a, _b) = two_pane_workspace();
-        assert_eq!(ws.unzoom(s0), Err(OpError::NoOp));
-        ws.zoom_pane(s0, a).unwrap();
-        let summary = ws.unzoom(s0).expect("unzoom");
-        assert_eq!(summary.rezoom, vec![s0]);
-        assert_eq!(ws.session(s0).unwrap().zoomed, None);
+        assert_eq!(ws.unmaximize(s0), Err(OpError::NoOp));
+        ws.maximize_pane(s0, a).unwrap();
+        let summary = ws.unmaximize(s0).expect("unmaximize");
+        assert_eq!(summary.remaximize, vec![s0]);
+        assert_eq!(ws.session(s0).unwrap().maximized, None);
         assert_eq!(
             ws.session(s0).unwrap().layout.focused(),
             a,
             "focus unchanged"
         );
         let fake = SessionId(uuid::Uuid::new_v4());
-        assert_eq!(ws.unzoom(fake), Err(OpError::UnknownSession(fake)));
+        assert_eq!(ws.unmaximize(fake), Err(OpError::UnknownSession(fake)));
     }
 
     #[test]
-    fn toggle_zoom_never_noops_with_valid_ids() {
+    fn toggle_maximize_never_noops_with_valid_ids() {
         let (mut ws, s0, a, b) = two_pane_workspace();
-        assert_eq!(ws.toggle_zoom(s0, a).unwrap().rezoom, vec![s0]);
-        assert_eq!(ws.session(s0).unwrap().zoomed, Some(a));
-        assert_eq!(ws.toggle_zoom(s0, b).unwrap().rezoom, vec![s0], "retargets");
-        assert_eq!(ws.session(s0).unwrap().zoomed, Some(b));
-        assert_eq!(ws.toggle_zoom(s0, b).unwrap().rezoom, vec![s0], "un-zooms");
-        assert_eq!(ws.session(s0).unwrap().zoomed, None);
+        assert_eq!(ws.toggle_maximize(s0, a).unwrap().remaximize, vec![s0]);
+        assert_eq!(ws.session(s0).unwrap().maximized, Some(a));
+        assert_eq!(
+            ws.toggle_maximize(s0, b).unwrap().remaximize,
+            vec![s0],
+            "retargets"
+        );
+        assert_eq!(ws.session(s0).unwrap().maximized, Some(b));
+        assert_eq!(
+            ws.toggle_maximize(s0, b).unwrap().remaximize,
+            vec![s0],
+            "un-maximizes"
+        );
+        assert_eq!(ws.session(s0).unwrap().maximized, None);
         let fake = PaneId(uuid::Uuid::new_v4());
-        assert_eq!(ws.toggle_zoom(s0, fake), Err(OpError::UnknownPane(fake)));
+        assert_eq!(
+            ws.toggle_maximize(s0, fake),
+            Err(OpError::UnknownPane(fake))
+        );
     }
 
     #[test]
@@ -1817,18 +1839,18 @@ mod tests {
     }
 
     #[test]
-    fn focus_pane_while_zoomed_refuses_hidden_panes_and_noops_on_the_zoomed_one() {
+    fn focus_pane_while_maximized_refuses_hidden_panes_and_noops_on_the_maximized_one() {
         let (mut ws, s0, a, b) = two_pane_workspace();
-        ws.zoom_pane(s0, a).unwrap();
+        ws.maximize_pane(s0, a).unwrap();
         let before = ws.clone();
-        assert_eq!(ws.focus_pane(s0, b), Err(OpError::Zoomed(s0)));
+        assert_eq!(ws.focus_pane(s0, b), Err(OpError::Maximized(s0)));
         assert!(ws.structurally_eq(&before));
         assert_eq!(ws.focus_pane(s0, a), Err(OpError::NoOp));
         let fake = PaneId(uuid::Uuid::new_v4());
         assert_eq!(
             ws.focus_pane(s0, fake),
             Err(OpError::UnknownPane(fake)),
-            "Zoomed is reported only when every id is valid"
+            "Maximized is reported only when every id is valid"
         );
     }
 
@@ -1871,19 +1893,19 @@ mod tests {
     }
 
     #[test]
-    fn split_pane_refused_while_zoomed_without_mutation_or_allocator_advance() {
+    fn split_pane_refused_while_maximized_without_mutation_or_allocator_advance() {
         let (mut ws, s0, a, b) = two_pane_workspace();
-        ws.zoom_pane(s0, a).unwrap();
+        ws.maximize_pane(s0, a).unwrap();
         let before = ws.clone();
         let ids_before = serde_json::to_string(&ws.ids).unwrap();
         assert_eq!(
             ws.split_pane(s0, a, SplitDirection::Vertical, None),
-            Err(OpError::Zoomed(s0)),
-            "splitting the zoomed pane is refused"
+            Err(OpError::Maximized(s0)),
+            "splitting the maximized pane is refused"
         );
         assert_eq!(
             ws.split_pane(s0, b, SplitDirection::Vertical, None),
-            Err(OpError::Zoomed(s0)),
+            Err(OpError::Maximized(s0)),
             "splitting a hidden pane is refused"
         );
         assert!(ws.structurally_eq(&before));
@@ -1892,23 +1914,23 @@ mod tests {
         assert_eq!(
             ws.split_pane(s0, fake, SplitDirection::Vertical, None),
             Err(OpError::UnknownPane(fake)),
-            "Zoomed only when every id is valid"
+            "Maximized only when every id is valid"
         );
     }
 
     #[test]
-    fn move_pane_within_refused_while_zoomed() {
+    fn move_pane_within_refused_while_maximized() {
         let (mut ws, s0, a, b) = two_pane_workspace();
-        ws.zoom_pane(s0, a).unwrap();
+        ws.maximize_pane(s0, a).unwrap();
         let before = ws.clone();
         assert_eq!(
             ws.move_pane_within(s0, a, b, DragQuadrant::Right),
-            Err(OpError::Zoomed(s0))
+            Err(OpError::Maximized(s0))
         );
         assert_eq!(
             ws.move_pane_within(s0, a, a, DragQuadrant::Right),
             Err(OpError::SelfTarget),
-            "SelfTarget is an id check and precedes Zoomed"
+            "SelfTarget is an id check and precedes Maximized"
         );
         assert!(ws.structurally_eq(&before));
     }
@@ -1925,7 +1947,7 @@ mod tests {
     }
 
     #[test]
-    fn ops_on_other_sessions_are_never_zoom_gated() {
+    fn ops_on_other_sessions_are_never_maximize_gated() {
         let (mut ws, s0, a, _b) = two_pane_workspace();
         let w = ws.windows()[0].id;
         let s1 = ws
@@ -1933,7 +1955,7 @@ mod tests {
             .unwrap()
             .created_sessions[0];
         let p1 = ws.session(s1).unwrap().layout.focused();
-        ws.zoom_pane(s0, a).unwrap();
+        ws.maximize_pane(s0, a).unwrap();
         assert!(ws
             .split_pane(s1, p1, SplitDirection::Horizontal, None)
             .is_ok());
@@ -1945,9 +1967,9 @@ mod tests {
         assert!(ws.set_session_context(s0, Some(ctx_tag(25.0))).is_ok());
         assert!(ws.activate_session(w, s0).is_ok());
         assert_eq!(
-            ws.session(s0).unwrap().zoomed,
+            ws.session(s0).unwrap().maximized,
             Some(a),
-            "zoom survives all of it"
+            "maximize survives all of it"
         );
     }
 
@@ -1964,51 +1986,54 @@ mod tests {
     }
 
     #[test]
-    fn close_zoomed_pane_with_siblings_unzooms_and_reports_rezoom() {
+    fn close_maximized_pane_with_siblings_unmaximizes_and_reports_remaximize() {
         let (mut ws, s0, a, _b, _c) = three_pane_workspace();
-        ws.zoom_pane(s0, a).unwrap();
+        ws.maximize_pane(s0, a).unwrap();
         let summary = ws.close_pane(s0, a).expect("close z");
         assert_eq!(summary.relayout, vec![s0]);
-        assert_eq!(summary.rezoom, vec![s0]);
-        assert_eq!(ws.session(s0).unwrap().zoomed, None);
+        assert_eq!(summary.remaximize, vec![s0]);
+        assert_eq!(ws.session(s0).unwrap().maximized, None);
         assert_eq!(ws.session(s0).unwrap().layout.pane_count(), 2);
     }
 
     #[test]
-    fn close_hidden_pane_keeps_zoom_when_two_or_more_leaves_remain() {
+    fn close_hidden_pane_keeps_maximize_when_two_or_more_leaves_remain() {
         let (mut ws, s0, a, b, c) = three_pane_workspace();
-        ws.zoom_pane(s0, a).unwrap();
+        ws.maximize_pane(s0, a).unwrap();
         let summary = ws.close_pane(s0, b).expect("close hidden");
         assert_eq!(summary.relayout, vec![s0]);
-        assert!(summary.rezoom.is_empty(), "zoom unchanged");
+        assert!(summary.remaximize.is_empty(), "maximize unchanged");
         let s = ws.session(s0).unwrap();
-        assert_eq!(s.zoomed, Some(a));
+        assert_eq!(s.maximized, Some(a));
         assert_eq!(s.layout.focused(), a, "focus stays on z");
         assert_eq!(s.layout.leaves(), vec![a, c]);
     }
 
     #[test]
-    fn close_last_hidden_pane_auto_unzooms() {
+    fn close_last_hidden_pane_auto_unmaximizes() {
         let (mut ws, s0, a, b) = two_pane_workspace();
-        ws.zoom_pane(s0, a).unwrap();
+        ws.maximize_pane(s0, a).unwrap();
         let summary = ws.close_pane(s0, b).expect("close the only hidden pane");
         assert_eq!(summary.relayout, vec![s0]);
-        assert_eq!(summary.rezoom, vec![s0], "auto-unzoom is reported");
-        assert_eq!(ws.session(s0).unwrap().zoomed, None);
+        assert_eq!(summary.remaximize, vec![s0], "auto-unmaximize is reported");
+        assert_eq!(ws.session(s0).unwrap().maximized, None);
         assert_eq!(ws.session(s0).unwrap().layout.leaves(), vec![a]);
     }
 
     #[test]
-    fn close_zoomed_last_leaf_removes_the_session_without_rezoom() {
+    fn close_maximized_last_leaf_removes_the_session_without_remaximize() {
         let mut ws = Workspace::new(IdSource::counter());
         let w = ws.windows()[0].id;
         let s0 = ws.windows()[0].sessions[0];
         let a = ws.session(s0).unwrap().layout.focused();
-        ws.zoom_pane(s0, a).unwrap();
+        ws.maximize_pane(s0, a).unwrap();
         let summary = ws.close_pane(s0, a).expect("close last leaf");
         assert_eq!(summary.removed_sessions, vec![s0]);
         assert_eq!(summary.removed_windows, vec![w]);
-        assert!(summary.rezoom.is_empty(), "the session no longer exists");
+        assert!(
+            summary.remaximize.is_empty(),
+            "the session no longer exists"
+        );
         assert!(ws.session(s0).is_none());
     }
 
@@ -2155,7 +2180,7 @@ mod tests {
         assert_eq!(leaf.profile, None, "blank → None");
         assert_eq!(leaf.context, None);
         assert_eq!(s.context, None);
-        assert_eq!(s.zoomed, None);
+        assert_eq!(s.maximized, None);
         let s2 = ws
             .new_session_in_window(w, 2, Some(" ops ".to_string()))
             .unwrap()
@@ -2541,28 +2566,28 @@ mod tests {
     }
 
     #[test]
-    fn graft_onto_a_zoomed_target_is_refused_before_any_mutation() {
+    fn graft_onto_a_maximized_target_is_refused_before_any_mutation() {
         let (mut ws, _w, s0, s1, _a, _b, c) = two_session_workspace();
-        ws.zoom_pane(s1, c).unwrap();
+        ws.maximize_pane(s1, c).unwrap();
         let before = ws.clone();
         assert_eq!(
             ws.graft_session_into_pane(s0, s1, c, DragQuadrant::Right),
-            Err(OpError::Zoomed(s1))
+            Err(OpError::Maximized(s1))
         );
         assert!(ws.structurally_eq(&before));
         assert!(ws.session(s0).is_some(), "no stray removal");
     }
 
     #[test]
-    fn graft_from_a_zoomed_source_is_allowed_and_discards_its_zoom() {
+    fn graft_from_a_maximized_source_is_allowed_and_discards_its_maximize() {
         let (mut ws, _w, s0, s1, a, b, c) = two_session_workspace();
-        ws.zoom_pane(s0, a).unwrap();
+        ws.maximize_pane(s0, a).unwrap();
         let summary = ws
             .graft_session_into_pane(s0, s1, c, DragQuadrant::Right)
-            .expect("zoomed source dissolves");
-        assert!(summary.rezoom.is_empty());
+            .expect("maximized source dissolves");
+        assert!(summary.remaximize.is_empty());
         let t = ws.session(s1).unwrap();
-        assert_eq!(t.zoomed, None);
+        assert_eq!(t.maximized, None);
         assert_eq!(sorted(t.layout.leaves()), sorted(vec![a, b, c]));
     }
 
@@ -2623,7 +2648,7 @@ mod tests {
             .expect("tear off")
             .created_sessions[0];
         let n = ws.session(ns).unwrap();
-        assert_eq!(n.zoomed, None);
+        assert_eq!(n.maximized, None);
         let leaf = n.layout.find_leaf(b).unwrap();
         assert_eq!(leaf.profile.as_deref(), Some("dev"));
         // The colour travels with the pane, and in a session of one pane that
@@ -2657,35 +2682,35 @@ mod tests {
     }
 
     #[test]
-    fn tear_off_zoomed_pane_unzooms_source_and_reports_rezoom() {
+    fn tear_off_maximized_pane_unmaximizes_source_and_reports_remaximize() {
         let (mut ws, s0, a, b) = two_pane_workspace();
         let w = ws.windows()[0].id;
-        ws.zoom_pane(s0, b).unwrap();
+        ws.maximize_pane(s0, b).unwrap();
         let summary = ws
             .tear_off_pane_to_new_session(s0, b, w, 1)
             .expect("tear off z");
         assert_eq!(summary.relayout, vec![s0]);
-        assert_eq!(summary.rezoom, vec![s0]);
+        assert_eq!(summary.remaximize, vec![s0]);
         assert_eq!(summary.restrip, vec![w]);
-        assert_eq!(ws.session(s0).unwrap().zoomed, None);
+        assert_eq!(ws.session(s0).unwrap().maximized, None);
         assert_eq!(ws.session(s0).unwrap().layout.focused(), a);
         let ns = summary.created_sessions[0];
         assert_eq!(
-            ws.session(ns).unwrap().zoomed,
+            ws.session(ns).unwrap().maximized,
             None,
-            "new session un-zoomed"
+            "new session un-maximized"
         );
     }
 
     #[test]
-    fn tear_off_hidden_pane_is_refused_while_zoomed() {
+    fn tear_off_hidden_pane_is_refused_while_maximized() {
         let (mut ws, s0, a, b) = two_pane_workspace();
         let w = ws.windows()[0].id;
-        ws.zoom_pane(s0, a).unwrap();
+        ws.maximize_pane(s0, a).unwrap();
         let before = ws.clone();
         assert_eq!(
             ws.tear_off_pane_to_new_session(s0, b, w, 1),
-            Err(OpError::Zoomed(s0))
+            Err(OpError::Maximized(s0))
         );
         assert!(ws.structurally_eq(&before));
         assert_eq!(
@@ -2696,7 +2721,7 @@ mod tests {
         assert_eq!(
             ws.tear_off_pane_to_new_session(s0, b, fake_w, 1),
             Err(OpError::UnknownWindow(fake_w)),
-            "id checks precede Zoomed"
+            "id checks precede Maximized"
         );
     }
 
@@ -2728,13 +2753,13 @@ mod tests {
             summary.restrip.is_empty(),
             "the created window is copied whole"
         );
-        assert!(summary.rezoom.is_empty());
+        assert!(summary.remaximize.is_empty());
         let (nw, ns) = (summary.created_windows[0], summary.created_sessions[0]);
         assert_eq!(ws.window(nw).unwrap().sessions, vec![ns]);
         assert_eq!(ws.window(nw).unwrap().active, ns);
         assert_eq!(ws.window(w0).unwrap().sessions, vec![s0]);
         let n = ws.session(ns).unwrap();
-        assert_eq!(n.zoomed, None);
+        assert_eq!(n.maximized, None);
         assert_eq!(n.layout.leaves(), vec![b]);
         assert_eq!(
             n.layout.find_leaf(b).unwrap().profile.as_deref(),
@@ -2762,20 +2787,20 @@ mod tests {
     }
 
     #[test]
-    fn tear_off_pane_to_new_window_zoom_rules() {
+    fn tear_off_pane_to_new_window_maximize_rules() {
         let (mut ws, s0, a, b) = two_pane_workspace();
-        ws.zoom_pane(s0, a).unwrap();
+        ws.maximize_pane(s0, a).unwrap();
         let before = ws.clone();
         assert_eq!(
             ws.tear_off_pane_to_new_window(s0, b),
-            Err(OpError::Zoomed(s0))
+            Err(OpError::Maximized(s0))
         );
         assert!(ws.structurally_eq(&before));
         let summary = ws.tear_off_pane_to_new_window(s0, a).expect("z may leave");
-        assert_eq!(summary.rezoom, vec![s0]);
-        assert_eq!(ws.session(s0).unwrap().zoomed, None);
+        assert_eq!(summary.remaximize, vec![s0]);
+        assert_eq!(ws.session(s0).unwrap().maximized, None);
         let ns = summary.created_sessions[0];
-        assert_eq!(ws.session(ns).unwrap().zoomed, None);
+        assert_eq!(ws.session(ns).unwrap().maximized, None);
         let fake = PaneId(uuid::Uuid::new_v4());
         assert_eq!(
             ws.tear_off_pane_to_new_window(s0, fake),
@@ -2799,7 +2824,7 @@ mod tests {
             .move_pane_to_session(s0, b, s1, c, DragQuadrant::Right)
             .expect("move");
         assert_eq!(sorted(summary.relayout.clone()), sorted(vec![s0, s1]));
-        assert!(summary.removed_sessions.is_empty() && summary.rezoom.is_empty());
+        assert!(summary.removed_sessions.is_empty() && summary.remaximize.is_empty());
         assert_eq!(ws.session(s0).unwrap().layout.leaves(), vec![a]);
         let t = ws.session(s1).unwrap();
         assert_eq!(t.layout.leaves(), vec![c, b]);
@@ -2850,32 +2875,32 @@ mod tests {
     }
 
     #[test]
-    fn move_pane_to_session_zoom_rules() {
+    fn move_pane_to_session_maximize_rules() {
         let (mut ws, _w, s0, s1, a, b, c) = two_session_workspace();
-        ws.zoom_pane(s1, c).unwrap();
+        ws.maximize_pane(s1, c).unwrap();
         let before = ws.clone();
         assert_eq!(
             ws.move_pane_to_session(s0, a, s1, c, DragQuadrant::Right),
-            Err(OpError::Zoomed(s1)),
-            "zoomed target"
+            Err(OpError::Maximized(s1)),
+            "maximized target"
         );
         assert!(ws.structurally_eq(&before));
-        ws.unzoom(s1).unwrap();
-        ws.zoom_pane(s0, a).unwrap();
+        ws.unmaximize(s1).unwrap();
+        ws.maximize_pane(s0, a).unwrap();
         let before = ws.clone();
         assert_eq!(
             ws.move_pane_to_session(s0, b, s1, c, DragQuadrant::Right),
-            Err(OpError::Zoomed(s0)),
+            Err(OpError::Maximized(s0)),
             "hidden pane may not leave"
         );
         assert!(ws.structurally_eq(&before));
         let summary = ws
             .move_pane_to_session(s0, a, s1, c, DragQuadrant::Right)
-            .expect("the zoomed pane may leave");
-        assert_eq!(summary.rezoom, vec![s0]);
-        assert_eq!(ws.session(s0).unwrap().zoomed, None);
+            .expect("the maximized pane may leave");
+        assert_eq!(summary.remaximize, vec![s0]);
+        assert_eq!(ws.session(s0).unwrap().maximized, None);
         assert_eq!(ws.session(s0).unwrap().layout.leaves(), vec![b]);
-        assert_eq!(ws.session(s1).unwrap().zoomed, None);
+        assert_eq!(ws.session(s1).unwrap().maximized, None);
     }
 
     #[test]
@@ -2894,7 +2919,7 @@ mod tests {
             "no relayout for a removed session"
         );
         assert_eq!(summary.restrip, vec![w], "window survives with s0");
-        assert!(summary.removed_windows.is_empty() && summary.rezoom.is_empty());
+        assert!(summary.removed_windows.is_empty() && summary.remaximize.is_empty());
         assert!(ws.session(s1).is_none());
         assert_eq!(ws.window(w).unwrap().sessions, vec![s0]);
         assert_eq!(ws.window(w).unwrap().active, s0);
@@ -2938,15 +2963,15 @@ mod tests {
         let created = ws.new_window().unwrap();
         let (w1, s1) = (created.created_windows[0], created.created_sessions[0]);
         let c = ws.session(s1).unwrap().layout.focused();
-        ws.zoom_pane(s1, c).unwrap();
+        ws.maximize_pane(s1, c).unwrap();
         let summary = ws
             .move_pane_to_session(s1, c, s0, a, DragQuadrant::Bottom)
-            .expect("zoomed sole leaf may leave; source dissolves");
+            .expect("maximized sole leaf may leave; source dissolves");
         assert_eq!(summary.removed_sessions, vec![s1]);
         assert_eq!(summary.removed_windows, vec![w1]);
-        assert!(summary.rezoom.is_empty(), "the source no longer exists");
+        assert!(summary.remaximize.is_empty(), "the source no longer exists");
         assert!(ws.window(w1).is_none());
-        assert_eq!(ws.session(s0).unwrap().zoomed, None);
+        assert_eq!(ws.session(s0).unwrap().maximized, None);
         assert_eq!(ws.windows().len(), 1);
     }
 
@@ -3065,7 +3090,7 @@ mod tests {
         let (w1, sn) = (created.created_windows[0], created.created_sessions[0]);
         ws.set_session_context(s0, Some(ctx_tag(25.0))).unwrap();
         ws.set_pane_profile(s0, a, Some("dev".to_string())).unwrap();
-        ws.zoom_pane(s0, a).unwrap();
+        ws.maximize_pane(s0, a).unwrap();
         ws.set_custom_title(s0, Some("t".to_string())).unwrap();
         let before = ws.session(s0).unwrap().clone();
 
@@ -3074,7 +3099,7 @@ mod tests {
             .expect("cross-window move");
         assert!(
             summary.relayout.is_empty()
-                && summary.rezoom.is_empty()
+                && summary.remaximize.is_empty()
                 && summary.recontext.is_empty()
         );
         assert_eq!(summary.removed_windows, vec![w0], "lone session emptied w0");
@@ -3082,17 +3107,17 @@ mod tests {
         assert!(after.layout.structurally_eq(&before.layout));
         assert_eq!(after.meta, before.meta);
         assert_eq!(after.context, before.context);
-        assert_eq!(after.zoomed, before.zoomed);
+        assert_eq!(after.maximized, before.maximized);
 
         let s1 = ws
             .new_session_in_window(w1, 0, None)
             .unwrap()
             .created_sessions[0];
         let summary = ws.tear_off_session_to_new_window(s0).expect("tear off");
-        assert!(summary.relayout.is_empty() && summary.rezoom.is_empty());
+        assert!(summary.relayout.is_empty() && summary.remaximize.is_empty());
         let after = ws.session(s0).unwrap();
         assert!(after.layout.structurally_eq(&before.layout));
-        assert_eq!(after.zoomed, Some(a));
+        assert_eq!(after.maximized, Some(a));
         assert_eq!(after.context, Some(ctx_tag(25.0)));
         assert_eq!(ws.window(w1).unwrap().sessions, vec![s1, sn]);
     }
@@ -3241,8 +3266,8 @@ mod tests {
         let mut f = base.clone();
         let sid = f.windows[0].sessions[0];
         let pane = f.session(sid).unwrap().layout.focused();
-        f.sessions.get_mut(&sid).unwrap().zoomed = Some(pane);
-        assert!(!base.structurally_eq(&f), "zoomed change detected");
+        f.sessions.get_mut(&sid).unwrap().maximized = Some(pane);
+        assert!(!base.structurally_eq(&f), "maximized change detected");
 
         let mut g = base.clone();
         let sid = g.windows[0].sessions[0];
@@ -3266,16 +3291,16 @@ mod tests {
         ws.set_session_context(s0, Some(ctx_tag(25.0))).unwrap();
         ws.set_pane_context(s0, b, Some(ctx_tag(145.0))).unwrap();
         ws.set_pane_profile(s0, a, Some("dev".to_string())).unwrap();
-        ws.zoom_pane(s0, b).unwrap();
+        ws.maximize_pane(s0, b).unwrap();
         ws.activate_session(w, s0).unwrap();
         ws.set_custom_title(s1, Some("t".to_string())).unwrap();
         let json = serde_json::to_string(&ws).expect("serialize");
         let back: Workspace = serde_json::from_str(&json).expect("deserialize");
         assert!(
             ws.structurally_eq(&back),
-            "serde must preserve structure, zoom and contexts"
+            "serde must preserve structure, maximize and contexts"
         );
-        assert_eq!(back.session(s0).unwrap().zoomed, Some(b));
+        assert_eq!(back.session(s0).unwrap().maximized, Some(b));
         assert_eq!(
             back.session(s0)
                 .unwrap()
@@ -3555,9 +3580,9 @@ mod tests {
         SetSessionContext(usize, u8),
         SetPaneProfile(usize, usize, u8),
         RenameProfile(u8, u8),
-        Zoom(usize, usize),
-        Unzoom(usize),
-        ToggleZoom(usize, usize),
+        Maximize(usize, usize),
+        Unmaximize(usize),
+        ToggleMaximize(usize, usize),
         FocusPane(usize, usize),
         MovePaneToSession(usize, usize, usize, usize, DragQuadrant),
         TearOffPaneToNewWindow(usize, usize),
@@ -3597,7 +3622,7 @@ mod tests {
     fn arb_op() -> impl Strategy<Value = GenOp> {
         // Weights bias generation toward growth so the folded workspace reaches
         // the multi-window / multi-session / multi-pane shapes that exercise
-        // graft, cross-session moves, tear-offs and the zoom gate. Close ops
+        // graft, cross-session moves, tear-offs and the maximize gate. Close ops
         // keep a small non-zero weight so refusals and cascades stay covered.
         prop_oneof![
             4 => Just(GenOp::NewWindow),
@@ -3621,9 +3646,9 @@ mod tests {
             2 => (0usize..6, any::<u8>()).prop_map(|(s, c)| GenOp::SetSessionContext(s, c)),
             2 => (0usize..6, 0usize..6, any::<u8>()).prop_map(|(s, p, n)| GenOp::SetPaneProfile(s, p, n)),
             1 => (any::<u8>(), any::<u8>()).prop_map(|(o, n)| GenOp::RenameProfile(o, n)),
-            3 => (0usize..6, 0usize..6).prop_map(|(s, p)| GenOp::Zoom(s, p)),
-            1 => (0usize..6).prop_map(GenOp::Unzoom),
-            1 => (0usize..6, 0usize..6).prop_map(|(s, p)| GenOp::ToggleZoom(s, p)),
+            3 => (0usize..6, 0usize..6).prop_map(|(s, p)| GenOp::Maximize(s, p)),
+            1 => (0usize..6).prop_map(GenOp::Unmaximize),
+            1 => (0usize..6, 0usize..6).prop_map(|(s, p)| GenOp::ToggleMaximize(s, p)),
             2 => (0usize..6, 0usize..6).prop_map(|(s, p)| GenOp::FocusPane(s, p)),
             2 => (0usize..6, 0usize..6, 0usize..6, 0usize..6, arb_quadrant())
                 .prop_map(|(a, p, b, tp, q)| GenOp::MovePaneToSession(a, p, b, tp, q)),
@@ -3749,19 +3774,19 @@ mod tests {
                 PROFILE_VOCAB[usize::from(o % 4)],
                 PROFILE_VOCAB[usize::from(n % 4)],
             ),
-            GenOp::Zoom(s, p) => {
+            GenOp::Maximize(s, p) => {
                 let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
                 let pane = pick(&leaves_of(ws, sid), p).ok_or(OpError::NoOp)?;
-                ws.zoom_pane(sid, pane)
+                ws.maximize_pane(sid, pane)
             }
-            GenOp::Unzoom(s) => {
+            GenOp::Unmaximize(s) => {
                 let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
-                ws.unzoom(sid)
+                ws.unmaximize(sid)
             }
-            GenOp::ToggleZoom(s, p) => {
+            GenOp::ToggleMaximize(s, p) => {
                 let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
                 let pane = pick(&leaves_of(ws, sid), p).ok_or(OpError::NoOp)?;
-                ws.toggle_zoom(sid, pane)
+                ws.toggle_maximize(sid, pane)
             }
             GenOp::FocusPane(s, p) => {
                 let sid = pick(&sids, s).ok_or(OpError::NoOp)?;
@@ -3792,7 +3817,7 @@ mod tests {
     /// resolved: the named source/target session(s), and every session of a
     /// named *existing* window (`TearOffSession`/`TearOffPaneToNewWindow`
     /// create theirs). `RenameProfile` rewrites leaf profiles only, so it
-    /// touches no session's zoom or focus and resolves to nothing here.
+    /// touches no session's maximize or focus and resolves to nothing here.
     fn resolved_sessions(ws: &Workspace, op: &GenOp) -> Vec<SessionId> {
         let sids = ws.session_ids();
         let wids: Vec<WindowId> = ws.windows().iter().map(|w| w.id).collect();
@@ -3815,9 +3840,9 @@ mod tests {
             | GenOp::SetPaneContext(s, ..)
             | GenOp::SetSessionContext(s, _)
             | GenOp::SetPaneProfile(s, ..)
-            | GenOp::Zoom(s, _)
-            | GenOp::Unzoom(s)
-            | GenOp::ToggleZoom(s, _)
+            | GenOp::Maximize(s, _)
+            | GenOp::Unmaximize(s)
+            | GenOp::ToggleMaximize(s, _)
             | GenOp::FocusPane(s, _)
             | GenOp::TearOffPaneToNewWindow(s, _) => one(s),
             GenOp::Graft(a, b, ..) | GenOp::MovePaneToSession(a, _, b, ..) => {
@@ -3939,7 +3964,7 @@ mod tests {
     }
 
     /// Asserts every structural invariant of the 2026-07-27 set plus
-    /// zoom-target-is-live-leaf, zoomed-pane-is-focused, context-is-finite,
+    /// maximize-target-is-live-leaf, maximized-pane-is-focused, context-is-finite,
     /// no-blank-profile-name, no-nil-or-duplicate-pane-id, unique-window-id
     /// and session-key-matches-id. Tolerates zero windows (the valid quit
     /// state).
@@ -4010,12 +4035,12 @@ mod tests {
         let mut pane_ids: HashSet<PaneId> = HashSet::new();
         for s in ws.session_ids() {
             let sess = ws.session(s).expect("listed");
-            if let Some(z) = sess.zoomed {
+            if let Some(z) = sess.maximized {
                 assert!(
                     sess.layout.find(z).is_some(),
-                    "zoom-target-is-live-leaf: {z}"
+                    "maximize-target-is-live-leaf: {z}"
                 );
-                assert_eq!(sess.layout.focused(), z, "zoomed-pane-is-focused");
+                assert_eq!(sess.layout.focused(), z, "maximized-pane-is-focused");
             }
             if let Some(c) = &sess.context {
                 assert!(c.color.is_finite(), "context-is-finite (session {s:?})");
@@ -4063,20 +4088,20 @@ mod tests {
         let (base, s0, a, b) = two_pane_workspace();
         assert!(!invariants_violated(&base));
 
-        let mut zoom_dangling = base.clone();
-        zoom_dangling.sessions.get_mut(&s0).unwrap().zoomed =
+        let mut maximize_dangling = base.clone();
+        maximize_dangling.sessions.get_mut(&s0).unwrap().maximized =
             Some(PaneId(uuid::Uuid::from_u128(999)));
         assert!(
-            invariants_violated(&zoom_dangling),
-            "zoom-target-is-live-leaf"
+            invariants_violated(&maximize_dangling),
+            "maximize-target-is-live-leaf"
         );
 
-        let mut zoom_unfocused = base.clone();
-        zoom_unfocused.sessions.get_mut(&s0).unwrap().zoomed = Some(a);
+        let mut maximize_unfocused = base.clone();
+        maximize_unfocused.sessions.get_mut(&s0).unwrap().maximized = Some(a);
         assert_eq!(base.session(s0).unwrap().layout.focused(), b);
         assert!(
-            invariants_violated(&zoom_unfocused),
-            "zoomed-pane-is-focused"
+            invariants_violated(&maximize_unfocused),
+            "maximized-pane-is-focused"
         );
 
         let mut blank = base.clone();
@@ -4164,7 +4189,7 @@ mod tests {
     ///
     /// Mirror rules: `recontext` copies the session context and every leaf
     /// context; `recontext_panes`/`reprofile` copy that leaf's attribute;
-    /// `rezoom` copies `zoomed` and `focused`; `refocus` copies `focused`;
+    /// `remaximize` copies `maximized` and `focused`; `refocus` copies `focused`;
     /// `created_windows` copies the whole `Window`; `new_pane` is not applied
     /// (the leaf arrives through `relayout`).
     fn apply_summary(mirror: &mut Workspace, post: &Workspace, s: &ChangeSummary) {
@@ -4224,9 +4249,9 @@ mod tests {
                 }
             }
         }
-        for sid in &s.rezoom {
+        for sid in &s.remaximize {
             if let (Some(dst), Some(src)) = (mirror.sessions.get_mut(sid), post.sessions.get(sid)) {
-                dst.zoomed = src.zoomed;
+                dst.maximized = src.maximized;
                 dst.layout.set_focus(src.layout.focused());
             }
         }
@@ -4543,7 +4568,7 @@ mod tests {
                 );
             }
 
-            // And nothing structural moved: same trees, same focus, same zoom.
+            // And nothing structural moved: same trees, same focus, same maximized pane.
             for id in pre.session_ids() {
                 let (a, b) = (pre.session(id), post.session(id));
                 let (Some(a), Some(b)) = (a, b) else {
@@ -4551,7 +4576,7 @@ mod tests {
                 };
                 prop_assert!(a.layout.shape_eq(&b.layout), "the tree itself is untouched");
                 prop_assert_eq!(a.layout.focused(), b.layout.focused());
-                prop_assert_eq!(a.zoomed, b.zoomed);
+                prop_assert_eq!(a.maximized, b.maximized);
                 prop_assert_eq!(&a.meta, &b.meta);
             }
         }
@@ -4581,7 +4606,7 @@ mod tests {
         #![proptest_config(ProptestConfig::with_cases(128))]
 
         #[test]
-        fn zoom_is_session_local(
+        fn maximize_is_session_local(
             setup in prop::collection::vec(arb_op(), 0..24),
             op in arb_op(),
         ) {
@@ -4596,7 +4621,7 @@ mod tests {
                 let Some(after) = post.session(before.id) else {
                     continue;
                 };
-                prop_assert_eq!(after.zoomed, before.zoomed, "zoomed of untouched {:?}", before.id);
+                prop_assert_eq!(after.maximized, before.maximized, "maximized of untouched {:?}", before.id);
                 prop_assert_eq!(
                     after.layout.focused(),
                     before.layout.focused(),
@@ -4604,18 +4629,18 @@ mod tests {
                     before.id
                 );
             }
-            if ok && matches!(op, GenOp::Zoom(..) | GenOp::Unzoom(_) | GenOp::ToggleZoom(..)) {
+            if ok && matches!(op, GenOp::Maximize(..) | GenOp::Unmaximize(_) | GenOp::ToggleMaximize(..)) {
                 let &[sid] = touched.as_slice() else {
-                    return Err(TestCaseError::fail("a zoom op names exactly one session"));
+                    return Err(TestCaseError::fail("a maximize op names exactly one session"));
                 };
-                let after = post.session(sid).expect("zoom ops never remove sessions");
+                let after = post.session(sid).expect("maximize ops never remove sessions");
                 let mut expected = pre.clone();
                 let e = expected.sessions.get_mut(&sid).expect("present");
-                e.zoomed = after.zoomed;
+                e.maximized = after.maximized;
                 e.layout.set_focus(after.layout.focused());
                 prop_assert!(
                     expected.structurally_eq(&post),
-                    "zoom ops change only zoomed and focused of their own session"
+                    "maximize ops change only maximized and focused of their own session"
                 );
             }
         }
@@ -4630,17 +4655,17 @@ mod tests {
         minus.remove_leaf(leaf).ok().map(|_| minus.shape())
     }
 
-    /// The shapes a session zoomed on `zoomed` may take after `op`, derived
-    /// from what the zoom gate lets that op do: nothing may reshape it,
-    /// except the ops that may carry the zoomed pane itself out of the
-    /// session (`shape − {z}`) and `ClosePane`, which may remove the zoomed
+    /// The shapes a session maximized on `maximized` may take after `op`, derived
+    /// from what the maximize gate lets that op do: nothing may reshape it,
+    /// except the ops that may carry the maximized pane itself out of the
+    /// session (`shape − {z}`) and `ClosePane`, which may remove the maximized
     /// pane or any hidden one (`shape − {p}` for every leaf `p`).
-    fn permitted_shapes(layout: &PanedModel, zoomed: PaneId, op: &GenOp) -> Vec<Shape> {
+    fn permitted_shapes(layout: &PanedModel, maximized: PaneId, op: &GenOp) -> Vec<Shape> {
         let mut out = vec![layout.shape()];
         match op {
             GenOp::TearOffPane(..)
             | GenOp::TearOffPaneToNewWindow(..)
-            | GenOp::MovePaneToSession(..) => out.extend(shape_minus(layout, zoomed)),
+            | GenOp::MovePaneToSession(..) => out.extend(shape_minus(layout, maximized)),
             GenOp::ClosePane(..) => out.extend(
                 layout
                     .leaves()
@@ -4656,7 +4681,7 @@ mod tests {
         #![proptest_config(ProptestConfig::with_cases(128))]
 
         #[test]
-        fn zoomed_session_layout_frozen(
+        fn maximized_session_layout_frozen(
             setup in prop::collection::vec(arb_op(), 0..24),
             op in arb_op(),
         ) {
@@ -4665,17 +4690,17 @@ mod tests {
             let frozen: Vec<(SessionId, Vec<Shape>)> = pre
                 .sessions()
                 .filter_map(|s| {
-                    s.zoomed
+                    s.maximized
                         .map(|z| (s.id, permitted_shapes(&s.layout, z, &op)))
                 })
                 .collect();
             match apply(&mut post, &op) {
-                Err(OpError::Zoomed(sid)) => {
+                Err(OpError::Maximized(sid)) => {
                     prop_assert!(
-                        pre.session(sid).is_some_and(|s| s.zoomed.is_some()),
-                        "Zoomed names a session that was zoomed"
+                        pre.session(sid).is_some_and(|s| s.maximized.is_some()),
+                        "Maximized names a session that was maximized"
                     );
-                    prop_assert!(pre.structurally_eq(&post), "a Zoomed refusal mutates nothing");
+                    prop_assert!(pre.structurally_eq(&post), "a Maximized refusal mutates nothing");
                 }
                 Err(_) => {}
                 Ok(_) => {

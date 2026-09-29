@@ -120,7 +120,7 @@ pub enum Invocation {
         target: Target,
         what: CloseWhat,
     },
-    Zoom {
+    Maximize {
         target: Target,
     },
     List {
@@ -139,7 +139,7 @@ impl Invocation {
             Invocation::Split { .. } => "split",
             Invocation::Focus { .. } => "focus",
             Invocation::Close { .. } => "close",
-            Invocation::Zoom { .. } => "zoom",
+            Invocation::Maximize { .. } => "maximize",
             Invocation::List { .. } => "list",
             Invocation::Check => "check",
         }
@@ -268,8 +268,8 @@ const VERBS: &[VerbSpec] = &[
         group: "Move around",
     },
     VerbSpec {
-        name: "zoom",
-        about: "Zoom the target pane in or out",
+        name: "maximize",
+        about: "Maximize the target pane, or restore its tab",
         flags: &["pane"],
         group: "Move around",
     },
@@ -503,7 +503,7 @@ pub fn parse(args: Vec<OsString>, env_pane: Option<&OsStr>) -> Result<Invocation
             target: target()?,
             what: sub.get_one("positional").copied().unwrap_or_default(),
         },
-        "zoom" => Invocation::Zoom { target: target()? },
+        "maximize" => Invocation::Maximize { target: target()? },
         "list" => Invocation::List {
             what: sub.get_one("positional").copied().unwrap_or_default(),
             json: levels.iter().any(|m| m.get_flag("json")),
@@ -686,7 +686,7 @@ mod tests {
                 what: CloseWhat::Window,
             },
         );
-        case(&["zoom"], Invocation::Zoom { target: t });
+        case(&["maximize"], Invocation::Maximize { target: t });
         case(
             &["list"],
             Invocation::List {
@@ -787,9 +787,9 @@ mod tests {
             u.text
         );
         for words in [
-            &["zoom", "--pane", "abc"][..],
-            &["zoom", "--pane", "0"],
-            &["zoom", "--pane", "+3"],
+            &["maximize", "--pane", "abc"][..],
+            &["maximize", "--pane", "0"],
+            &["maximize", "--pane", "+3"],
         ] {
             assert_eq!(usage(words).code, 2, "{words:?}");
         }
@@ -798,20 +798,20 @@ mod tests {
     #[test]
     fn pane_goes_before_or_after_the_verb_last_one_wins() {
         assert_eq!(
-            ok(&["--pane", "7", "zoom"]),
-            Invocation::Zoom {
+            ok(&["--pane", "7", "maximize"]),
+            Invocation::Maximize {
                 target: Target::Pane(7)
             }
         );
         assert_eq!(
-            ok(&["zoom", "--pane=focused"]),
-            Invocation::Zoom {
+            ok(&["maximize", "--pane=focused"]),
+            Invocation::Maximize {
                 target: Target::Focused
             }
         );
         assert_eq!(
-            ok(&["zoom", "--pane", "2", "--pane", "3"]),
-            Invocation::Zoom {
+            ok(&["maximize", "--pane", "2", "--pane", "3"]),
+            Invocation::Maximize {
                 target: Target::Pane(3)
             }
         );
@@ -819,7 +819,7 @@ mod tests {
 
     #[test]
     fn a_pane_verb_outside_a_pane_needs_pane() {
-        let u = parse(args(&["zoom"]), None).expect_err("no target");
+        let u = parse(args(&["maximize"]), None).expect_err("no target");
         assert_eq!(u.code, 2);
         assert!(u
             .text
@@ -831,7 +831,7 @@ mod tests {
         for words in [
             &["--pane", "3"][..],
             &["split", "--title", "x"],
-            &["zoom", "--json"],
+            &["maximize", "--json"],
             &["check", "--cwd", "/"],
         ] {
             let u = usage(words);
@@ -862,14 +862,17 @@ mod tests {
             !split.contains("--title") && !split.contains("--json"),
             "{split}"
         );
-        let zoom = usage(&["zoom", "--help"]).text;
-        assert!(!zoom.contains("--cwd") && !zoom.contains("-e <"), "{zoom}");
+        let maximize = usage(&["maximize", "--help"]).text;
+        assert!(
+            !maximize.contains("--cwd") && !maximize.contains("-e <"),
+            "{maximize}"
+        );
     }
 
     #[test]
     fn pane_help_warns_about_stale_ids_inside_tmux() {
-        let zoom = usage(&["zoom", "--help"]).text;
-        assert!(zoom.contains("tmux"), "{zoom}");
+        let maximize = usage(&["maximize", "--help"]).text;
+        assert!(maximize.contains("tmux"), "{maximize}");
     }
 
     #[test]

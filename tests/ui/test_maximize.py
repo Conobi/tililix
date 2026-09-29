@@ -1,7 +1,7 @@
-"""Zoom scenarios: visibility, focus and refusals driven by the model's zoom.
+"""Maximize scenarios: visibility, focus and refusals driven by the model's maximize.
 
-GTK4 removes a hidden widget from the accessibility tree, so a zoomed
-session exposes only its zoomed pane there; the hidden panes are read from
+GTK4 removes a hidden widget from the accessibility tree, so a maximized
+session exposes only its maximized pane there; the hidden panes are read from
 the model through `app.dump_workspace()` (TILILIX_DEBUG builds).
 """
 
@@ -10,7 +10,7 @@ import time
 from helpers.actions import KEYBINDS
 
 # The hidden pane's shell exits this long after the line is typed, leaving
-# room to re-focus, split and zoom before it goes.
+# room to re-focus, split and maximize before it goes.
 _EXIT_LINE = "sleep 4; exit"
 
 
@@ -29,11 +29,11 @@ def _leaf_count(node):
 
 
 def _model_state(app):
-    """(leaf count, zoomed pane id or None, focused pane id) of the active session."""
+    """(leaf count, maximized pane id or None, focused pane id) of the active session."""
     session = _active_session(app)
     return (
         _leaf_count(session["layout"]["root"]),
-        session.get("zoomed"),
+        session.get("maximized"),
         session["layout"]["focused"],
     )
 
@@ -47,30 +47,30 @@ def _split(app, atspi, expected):
     )
 
 
-def _zoomed_alone(app, atspi, total):
-    """True when one pane shows and the model holds `total` leaves, zoomed."""
+def _maximized_alone(app, atspi, total):
+    """True when one pane shows and the model holds `total` leaves, maximized."""
     if len(atspi.showing_terminal_panes()) != 1:
         return False
-    leaves, zoomed, _ = _model_state(app)
-    return leaves == total and zoomed is not None
+    leaves, maximized, _ = _model_state(app)
+    return leaves == total and maximized is not None
 
 
-def _zoom(app, atspi, total):
-    """Toggle zoom on and wait until only the zoomed pane of `total` shows."""
-    app.send_keys(KEYBINDS["session.toggle-zoom"])
+def _maximize(app, atspi, total):
+    """Toggle maximize on and wait until only the maximized pane of `total` shows."""
+    app.send_keys(KEYBINDS["session.toggle-maximize"])
     atspi.wait_for(
-        lambda: _zoomed_alone(app, atspi, total),
-        msg="exactly one pane showing after zoom, model zoomed",
+        lambda: _maximized_alone(app, atspi, total),
+        msg="exactly one pane showing after maximize, model maximized",
     )
 
 
-def _unzoom(app, atspi, showing):
-    """Toggle zoom off and wait until `showing` panes show and the model agrees."""
-    app.send_keys(KEYBINDS["session.toggle-zoom"])
+def _unmaximize(app, atspi, showing):
+    """Toggle maximize off and wait until `showing` panes show and the model agrees."""
+    app.send_keys(KEYBINDS["session.toggle-maximize"])
     atspi.wait_for(
         lambda: len(atspi.showing_terminal_panes()) == showing
         and _model_state(app)[1] is None,
-        msg=f"{showing} panes showing after unzoom, model un-zoomed",
+        msg=f"{showing} panes showing after unmaximize, model un-maximized",
     )
 
 
@@ -99,98 +99,98 @@ def _arm_exit_in_left_pane(app, atspi):
     atspi.wait_for(lambda: _focused_name(atspi) == right, msg="right pane focused")
 
 
-def test_zoom_hides_sibling_and_unzoom_restores(app, atspi):
-    """Zooming shows only the focused pane; toggling again restores both."""
+def test_maximize_hides_sibling_and_unmaximize_restores(app, atspi):
+    """Maximizing shows only the focused pane; toggling again restores both."""
     _split(app, atspi, 2)
-    _zoom(app, atspi, 2)
-    _unzoom(app, atspi, 2)
+    _maximize(app, atspi, 2)
+    _unmaximize(app, atspi, 2)
 
 
-def test_split_refused_while_zoomed(app, atspi):
-    """A split in a zoomed session is refused: the leaf count stays put."""
+def test_split_refused_while_maximized(app, atspi):
+    """A split in a maximized session is refused: the leaf count stays put."""
     _split(app, atspi, 2)
-    _zoom(app, atspi, 2)
+    _maximize(app, atspi, 2)
     app.send_keys(KEYBINDS["session.add-right"])
     time.sleep(0.7)
-    leaves, zoomed, _ = _model_state(app)
-    assert leaves == 2, "split must be refused while zoomed"
-    assert zoomed is not None, "still zoomed after the refused split"
+    leaves, maximized, _ = _model_state(app)
+    assert leaves == 2, "split must be refused while maximized"
+    assert maximized is not None, "still maximized after the refused split"
     assert len(atspi.showing_terminal_panes()) == 1
-    _unzoom(app, atspi, 2)
+    _unmaximize(app, atspi, 2)
 
 
-def test_focus_cannot_leave_zoomed_pane(app, atspi):
-    """Alt+Left while zoomed leaves focus on the zoomed pane."""
+def test_focus_cannot_leave_maximized_pane(app, atspi):
+    """Alt+Left while maximized leaves focus on the maximized pane."""
     _split(app, atspi, 2)
-    _zoom(app, atspi, 2)
+    _maximize(app, atspi, 2)
     app.send_keys(KEYBINDS["session.focus-left"])
     time.sleep(0.7)
     showing = atspi.showing_terminal_panes()
     assert len(showing) == 1
-    assert atspi.is_focused(showing[0]), "focus must stay on the zoomed pane"
-    _, zoomed, focused = _model_state(app)
-    assert focused == zoomed, "the model's focus stays on the zoomed pane"
-    _unzoom(app, atspi, 2)
+    assert atspi.is_focused(showing[0]), "focus must stay on the maximized pane"
+    _, maximized, focused = _model_state(app)
+    assert focused == maximized, "the model's focus stays on the maximized pane"
+    _unmaximize(app, atspi, 2)
 
 
-def test_close_zoomed_pane_unzooms(app, atspi):
-    """Closing the zoomed pane leaves the sibling showing and un-zoomed."""
+def test_close_maximized_pane_unmaximizes(app, atspi):
+    """Closing the maximized pane leaves the sibling showing and un-maximized."""
     _split(app, atspi, 2)
-    _zoom(app, atspi, 2)
+    _maximize(app, atspi, 2)
     app.send_keys(KEYBINDS["terminal.close"])
     atspi.wait_for(
         lambda: len(atspi.showing_terminal_panes()) == 1 and _model_state(app)[:2] == (1, None),
-        msg="one un-zoomed pane left",
+        msg="one un-maximized pane left",
     )
-    # Un-zoomed: a split is accepted again and both panes show.
+    # Un-maximized: a split is accepted again and both panes show.
     _split(app, atspi, 2)
     assert len(atspi.showing_terminal_panes()) == 2
 
 
-def test_hidden_pane_exit_keeps_zoom(app, atspi):
-    """A shell exiting in a hidden pane closes it; the zoom is kept (3 panes)."""
+def test_hidden_pane_exit_keeps_maximize(app, atspi):
+    """A shell exiting in a hidden pane closes it; the tab stays maximized (3 panes)."""
     _split(app, atspi, 2)
     _arm_exit_in_left_pane(app, atspi)
     _split(app, atspi, 3)
-    _zoom(app, atspi, 3)
+    _maximize(app, atspi, 3)
     atspi.wait_for(
         lambda: _model_state(app)[0] == 2,
         timeout=8.0,
         msg="hidden pane to close after its shell exits",
     )
-    leaves, zoomed, _ = _model_state(app)
-    assert zoomed is not None, "zoom kept after a hidden pane closed"
-    assert len(atspi.showing_terminal_panes()) == 1, "zoom kept: sibling stays hidden"
-    _unzoom(app, atspi, 2)
+    leaves, maximized, _ = _model_state(app)
+    assert maximized is not None, "maximize kept after a hidden pane closed"
+    assert len(atspi.showing_terminal_panes()) == 1, "maximize kept: sibling stays hidden"
+    _unmaximize(app, atspi, 2)
 
 
-def test_last_hidden_pane_exit_auto_unzooms(app, atspi):
-    """When the only hidden pane exits, the session auto-unzooms (split accepted)."""
+def test_last_hidden_pane_exit_auto_unmaximizes(app, atspi):
+    """When the only hidden pane exits, the session auto-unmaximizes (split accepted)."""
     _split(app, atspi, 2)
     _arm_exit_in_left_pane(app, atspi)
-    _zoom(app, atspi, 2)
+    _maximize(app, atspi, 2)
     atspi.wait_for(
         lambda: _model_state(app)[:2] == (1, None),
         timeout=8.0,
-        msg="hidden pane to close and the session to auto-unzoom",
+        msg="hidden pane to close and the session to auto-unmaximize",
     )
     _split(app, atspi, 2)
-    assert len(atspi.showing_terminal_panes()) == 2, "auto-unzoomed: split accepted"
+    assert len(atspi.showing_terminal_panes()) == 2, "auto-unmaximized: split accepted"
 
 
-def test_tab_switch_keeps_zoom(app, atspi):
-    """Switching tabs away and back keeps the session zoomed and focused on z."""
+def test_tab_switch_keeps_maximize(app, atspi):
+    """Switching tabs away and back keeps the session maximized and focused on z."""
     _split(app, atspi, 2)
-    _zoom(app, atspi, 2)
+    _maximize(app, atspi, 2)
     app.activate_action("win.new-session")
     atspi.wait_for(lambda: atspi.count_by_role("page_tab") == 2, msg="second tab")
     app.activate_action("win.switch-session-1")
     atspi.wait_for(
-        lambda: _zoomed_alone(app, atspi, 2),
-        msg="zoomed pane alone after switching back",
+        lambda: _maximized_alone(app, atspi, 2),
+        msg="maximized pane alone after switching back",
     )
     atspi.wait_for(
         lambda: atspi.is_focused(atspi.showing_terminal_panes()[0]),
-        msg="zoomed pane focused after switching back",
+        msg="maximized pane focused after switching back",
     )
-    _unzoom(app, atspi, 2)
+    _unmaximize(app, atspi, 2)
