@@ -6,7 +6,7 @@ use std::path::Path;
 
 use serde_json::json;
 
-use super::style::{Paint, DIM, GOOD, STRONG};
+use super::style::{Paint, DIM, ERROR, GOOD, STRONG, WARNING};
 use super::ListWhat;
 use crate::config::{Config, ConfigWarning};
 use crate::keybinds::{action_registry, ActionSection, KeybindTable};
@@ -21,23 +21,90 @@ pub enum ConfigSource {
     Text(String),
 }
 
-/// Runs `tililix check`: the lines to print on stderr and the exit code —
-/// 1 if any problem is not a deprecation notice, else 0.
-pub fn check(path: &Path, source: ConfigSource) -> (Vec<String>, u8) {
-    match source {
-        ConfigSource::Missing => (
-            vec![format!(
-                "no config file at {}; using defaults",
-                path.display()
-            )],
-            0,
-        ),
-        ConfigSource::Unreadable(reason) => (vec![format!("{}: {reason}", path.display())], 1),
-        ConfigSource::Text(text) => {
-            let (_, warnings) = Config::from_toml(&text);
-            let code = u8::from(warnings.iter().any(ConfigWarning::is_error));
-            (warnings.iter().map(ToString::to_string).collect(), code)
+/// What `tililix check` prints: one line per problem (for stderr), then a
+/// verdict line (stdout on success, stderr on failure), and the exit code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckReport {
+    pub problems: Vec<String>,
+    pub verdict: String,
+    /// 1 if any problem is an error (not a deprecation notice), else 0.
+    pub code: u8,
+}
+
+/// `path` for display, with the home directory shown as `~` and control
+/// characters escaped.
+pub fn display_path(path: &Path, home: Option<&Path>) -> String {
+    let shown = match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) if home.is_some_and(|h| h != Path::new("/")) => {
+            Path::new("~").join(rest).display().to_string()
         }
+        _ => path.display().to_string(),
+    };
+    escape_controls(&shown)
+}
+
+/// `n thing` or `n things`.
+fn count(n: usize, thing: &str) -> String {
+    format!("{n} {thing}{}", if n == 1 { "" } else { "s" })
+}
+
+/// Runs `tililix check` on the config at `path` (already shown by
+/// [`display_path`]). `problems` is painted with `err`; the verdict with
+/// `err` when it fails, `out` otherwise.
+pub fn check(path: &str, source: ConfigSource, out: Paint, err: Paint) -> CheckReport {
+    let text = match source {
+        ConfigSource::Missing => {
+            return CheckReport {
+                problems: Vec::new(),
+                verdict: format!("{path}: not found, using defaults"),
+                code: 0,
+            }
+        }
+        ConfigSource::Unreadable(reason) => {
+            return CheckReport {
+                problems: vec![err.error(format!("cannot read {path}: {reason}"))],
+                verdict: format!("{path}: {}", err.paint(ERROR, count(1, "error"))),
+                code: 1,
+            }
+        }
+        ConfigSource::Text(text) => text,
+    };
+    let (config, warnings) = Config::from_toml(&text);
+    let (errors, notices): (Vec<_>, Vec<_>) =
+        warnings.iter().partition(|w| ConfigWarning::is_error(w));
+    let problems = errors
+        .iter()
+        .map(|e| err.error(e))
+        .chain(
+            notices
+                .iter()
+                .map(|w| format!("{} {w}", err.paint(WARNING, "warning:"))),
+        )
+        .collect();
+    let (verdict, code) = if !errors.is_empty() {
+        let mut summary = count(errors.len(), "error");
+        if !notices.is_empty() {
+            summary += &format!(", {}", count(notices.len(), "warning"));
+        }
+        (format!("{path}: {}", err.paint(ERROR, summary)), 1)
+    } else if !notices.is_empty() {
+        let warned = out.paint(WARNING, count(notices.len(), "warning"));
+        (
+            format!("{path}: {} with {warned}", out.paint(GOOD, "OK")),
+            0,
+        )
+    } else {
+        let summary = format!(
+            "{}, {}",
+            count(profile_names(&config).len(), "profile"),
+            count(config.color_schemes.len(), "custom scheme")
+        );
+        (format!("{path}: {} ({summary})", out.paint(GOOD, "OK")), 0)
+    };
+    CheckReport {
+        problems,
+        verdict,
+        code,
     }
 }
 /// The listing for `what`, or `None` for `panes` and `tabs`, which only a
@@ -179,52 +246,125 @@ fn section_rank(section: ActionSection) -> usize {
 mod tests {
     use super::*;
 
-    fn check_text(text: &str) -> (Vec<String>, u8) {
+    const PATH: &str = "~/.config/tililix/config.toml";
+
+    fn check_text(text: &str) -> CheckReport {
         check(
-            Path::new("/c/config.toml"),
+            PATH,
             ConfigSource::Text(text.to_owned()),
+            Paint::PLAIN,
+            Paint::PLAIN,
         )
     }
 
     #[test]
+    fn a_clean_file_says_ok_with_a_summary() {
+        let report = check_text(concat!(
+            "default_profile = \"work\"\n[profiles.work]\n[profiles.ops]\n",
+            "[color_schemes.mine]\nforeground = \"#ffffff\"\n"
+        ));
+        assert_eq!(report.problems, Vec::<String>::new());
+        assert_eq!(
+            report.verdict,
+            format!("{PATH}: OK (2 profiles, 1 custom scheme)")
+        );
+        assert_eq!(report.code, 0);
+    }
+
+    #[test]
     fn deprecations_alone_print_but_pass() {
-        let (lines, code) = check_text("[font]\nfamily = \"Fira Code\"\n");
-        assert_eq!(code, 0);
+        let report = check_text("[font]\nfamily = \"Fira Code\"\n");
+        assert_eq!(report.code, 0);
         assert!(
-            lines.iter().any(|l| l.starts_with("[font] is deprecated")),
-            "{lines:?}"
+            report.problems[0].starts_with("warning: [font] is deprecated"),
+            "{report:?}"
+        );
+        assert_eq!(
+            report.verdict,
+            format!(
+                "{PATH}: OK with {}",
+                count(report.problems.len(), "warning")
+            )
         );
     }
 
     #[test]
     fn an_invalid_colour_fails() {
-        let (lines, code) = check_text("[color_schemes.mine]\nforeground = \"nothex\"\n");
-        assert_eq!(code, 1);
-        assert!(lines.iter().any(|l| l.contains("nothex")), "{lines:?}");
+        let report = check_text("[color_schemes.mine]\nforeground = \"nothex\"\n");
+        assert_eq!(report.code, 1);
+        assert!(
+            report.problems[0].starts_with("error: ") && report.problems[0].contains("nothex"),
+            "{report:?}"
+        );
+        assert_eq!(report.verdict, format!("{PATH}: 1 error"));
+    }
+
+    #[test]
+    fn errors_and_warnings_are_both_counted() {
+        let report = check_text("[font]\nfamily = \"x\"\n[color_schemes.m]\nforeground = \"no\"\n");
+        assert_eq!(report.code, 1);
+        assert!(
+            report.verdict.starts_with(&format!("{PATH}: 1 error, ")),
+            "{report:?}"
+        );
+        assert!(report.problems[0].starts_with("error: "), "errors first");
     }
 
     #[test]
     fn a_syntax_error_names_file_line_and_column() {
-        let (lines, code) = check_text("a = \n");
-        assert_eq!(code, 1);
-        assert!(lines[0].starts_with("config.toml:1:"), "{lines:?}");
+        let report = check_text("a = \n");
+        assert_eq!(report.code, 1);
+        assert!(
+            report.problems[0].starts_with("error: config.toml:1:"),
+            "{report:?}"
+        );
     }
 
     #[test]
     fn a_missing_file_passes_and_an_unreadable_one_fails() {
-        let (lines, code) = check(Path::new("/c/config.toml"), ConfigSource::Missing);
+        let missing = check(PATH, ConfigSource::Missing, Paint::PLAIN, Paint::PLAIN);
         assert_eq!(
-            (lines, code),
-            (
-                vec!["no config file at /c/config.toml; using defaults".to_owned()],
-                0
-            )
+            missing.verdict,
+            format!("{PATH}: not found, using defaults")
         );
-        let (_, code) = check(
-            Path::new("/c/config.toml"),
+        assert_eq!((missing.problems.len(), missing.code), (0, 0));
+        let unreadable = check(
+            PATH,
             ConfigSource::Unreadable("not valid UTF-8".into()),
+            Paint::PLAIN,
+            Paint::PLAIN,
         );
-        assert_eq!(code, 1);
+        assert_eq!(unreadable.code, 1);
+        assert_eq!(
+            unreadable.problems,
+            vec![format!("error: cannot read {PATH}: not valid UTF-8")]
+        );
+    }
+
+    #[test]
+    fn the_verdict_is_coloured_only_when_asked() {
+        let report = check("p", ConfigSource::Missing, Paint::PLAIN, Paint::PLAIN);
+        assert!(!report.verdict.contains('\x1b'));
+        let ok = check(
+            "p",
+            ConfigSource::Text(String::new()),
+            Paint::new(true),
+            Paint::PLAIN,
+        );
+        assert!(ok.verdict.contains("\x1b[1m\x1b[32mOK\x1b[0m"), "{ok:?}");
+    }
+
+    #[test]
+    fn the_home_directory_shows_as_a_tilde() {
+        let home = Some(Path::new("/srv/me"));
+        assert_eq!(
+            display_path(Path::new("/srv/me/.config/tililix/config.toml"), home),
+            "~/.config/tililix/config.toml"
+        );
+        assert_eq!(display_path(Path::new("/etc/x"), home), "/etc/x");
+        assert_eq!(display_path(Path::new("/srv/mex/x"), home), "/srv/mex/x");
+        assert_eq!(display_path(Path::new("/x"), Some(Path::new("/"))), "/x");
+        assert_eq!(display_path(Path::new("/x"), None), "/x");
     }
 
     #[test]

@@ -94,13 +94,26 @@ fn offline_config() -> tililix_core::Config {
     }
 }
 
-/// `tililix check`: problems on stderr, exit 1 on any error.
+/// `tililix check`: problems on stderr, then the verdict (stdout when the
+/// file passes, stderr when it fails); exit 1 on any error.
 fn check() -> ExitCode {
-    let (lines, code) = offline::check(&config_watcher::config_path(), config_source());
-    for line in lines {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let path = offline::display_path(&config_watcher::config_path(), home.as_deref());
+    let report = offline::check(
+        &path,
+        config_source(),
+        cli_client::stdout_paint(),
+        cli_client::stderr_paint(),
+    );
+    for line in &report.problems {
         eprintln!("{line}");
     }
-    ExitCode::from(code)
+    if report.code == 0 {
+        println!("{}", report.verdict);
+    } else {
+        eprintln!("{}", report.verdict);
+    }
+    ExitCode::from(report.code)
 }
 
 /// Bare `tililix`: forwards to a running instance, or becomes the instance.
