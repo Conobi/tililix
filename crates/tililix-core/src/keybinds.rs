@@ -58,7 +58,37 @@ impl BitAnd for KeyModifiers {
 
 /// Old action names still accepted in `[keybindings]`, as `(old, new)`;
 /// a config naming the old one binds the new one and gets a deprecation warning.
-pub const RENAMED_ACTIONS: &[(&str, &str)] = &[("session.toggle-zoom", "session.toggle-maximize")];
+/// Each old name maps straight to its current name, never to another old one.
+pub const RENAMED_ACTIONS: &[(&str, &str)] = &[
+    ("session.toggle-zoom", "tab.toggle-maximize"),
+    ("session.toggle-maximize", "tab.toggle-maximize"),
+    ("session.add-right", "pane.split-right"),
+    ("session.add-down", "pane.split-down"),
+    ("session.add-auto", "pane.split-auto"),
+    ("session.focus-up", "pane.focus-up"),
+    ("session.focus-down", "pane.focus-down"),
+    ("session.focus-left", "pane.focus-left"),
+    ("session.focus-right", "pane.focus-right"),
+    ("session.resize-terminal-up", "pane.resize-up"),
+    ("session.resize-terminal-down", "pane.resize-down"),
+    ("session.resize-terminal-left", "pane.resize-left"),
+    ("session.resize-terminal-right", "pane.resize-right"),
+    ("win.new-session", "win.new-tab"),
+    ("win.close-session", "win.close-tab"),
+    ("win.next-session", "win.next-tab"),
+    ("win.prev-session", "win.prev-tab"),
+    ("win.first-session", "win.first-tab"),
+    ("win.last-session", "win.last-tab"),
+    ("win.switch-session-1", "win.switch-tab-1"),
+    ("win.switch-session-2", "win.switch-tab-2"),
+    ("win.switch-session-3", "win.switch-tab-3"),
+    ("win.switch-session-4", "win.switch-tab-4"),
+    ("win.switch-session-5", "win.switch-tab-5"),
+    ("win.switch-session-6", "win.switch-tab-6"),
+    ("win.switch-session-7", "win.switch-tab-7"),
+    ("win.switch-session-8", "win.switch-tab-8"),
+    ("win.switch-session-9", "win.switch-tab-9"),
+];
 
 // ---------------------------------------------------------------------------
 // NamedKey
@@ -422,13 +452,13 @@ impl KeybindTable {
             "terminal.close",
             consumed,
         );
-        // -- Session (split / focus / resize) -----------------------------------
+        // -- Pane (split / focus / resize) and tab maximize -------------------
         table.bind(
             KeyCombo {
                 key: Key::Char('r'),
                 mods: KeyModifiers::CTRL | KeyModifiers::ALT,
             },
-            "session.add-right",
+            "pane.split-right",
             consumed,
         );
         table.bind(
@@ -436,7 +466,7 @@ impl KeybindTable {
                 key: Key::Char('d'),
                 mods: KeyModifiers::CTRL | KeyModifiers::ALT,
             },
-            "session.add-down",
+            "pane.split-down",
             consumed,
         );
         table.bind(
@@ -444,7 +474,7 @@ impl KeybindTable {
                 key: Key::Char('a'),
                 mods: KeyModifiers::CTRL | KeyModifiers::ALT,
             },
-            "session.add-auto",
+            "pane.split-auto",
             consumed,
         );
 
@@ -454,7 +484,7 @@ impl KeybindTable {
                 key: Key::Char('x'),
                 mods: KeyModifiers::CTRL | KeyModifiers::SHIFT,
             },
-            "session.toggle-maximize",
+            "tab.toggle-maximize",
             consumed,
         );
 
@@ -464,7 +494,7 @@ impl KeybindTable {
                 key: Key::Named(NamedKey::Up),
                 mods: KeyModifiers::ALT,
             },
-            "session.focus-up",
+            "pane.focus-up",
             consumed,
         );
         table.bind(
@@ -472,7 +502,7 @@ impl KeybindTable {
                 key: Key::Named(NamedKey::Down),
                 mods: KeyModifiers::ALT,
             },
-            "session.focus-down",
+            "pane.focus-down",
             consumed,
         );
         table.bind(
@@ -480,7 +510,7 @@ impl KeybindTable {
                 key: Key::Named(NamedKey::Left),
                 mods: KeyModifiers::ALT,
             },
-            "session.focus-left",
+            "pane.focus-left",
             consumed,
         );
         table.bind(
@@ -488,7 +518,7 @@ impl KeybindTable {
                 key: Key::Named(NamedKey::Right),
                 mods: KeyModifiers::ALT,
             },
-            "session.focus-right",
+            "pane.focus-right",
             consumed,
         );
 
@@ -498,7 +528,7 @@ impl KeybindTable {
                 key: Key::Named(NamedKey::Up),
                 mods: KeyModifiers::SHIFT | KeyModifiers::ALT,
             },
-            "session.resize-terminal-up",
+            "pane.resize-up",
             consumed,
         );
         table.bind(
@@ -506,7 +536,7 @@ impl KeybindTable {
                 key: Key::Named(NamedKey::Down),
                 mods: KeyModifiers::SHIFT | KeyModifiers::ALT,
             },
-            "session.resize-terminal-down",
+            "pane.resize-down",
             consumed,
         );
         table.bind(
@@ -514,7 +544,7 @@ impl KeybindTable {
                 key: Key::Named(NamedKey::Left),
                 mods: KeyModifiers::SHIFT | KeyModifiers::ALT,
             },
-            "session.resize-terminal-left",
+            "pane.resize-left",
             consumed,
         );
         table.bind(
@@ -522,17 +552,17 @@ impl KeybindTable {
                 key: Key::Named(NamedKey::Right),
                 mods: KeyModifiers::SHIFT | KeyModifiers::ALT,
             },
-            "session.resize-terminal-right",
+            "pane.resize-right",
             consumed,
         );
 
-        // -- Window / session management ----------------------------------------
+        // -- Tab management -----------------------------------------------------
         table.bind(
             KeyCombo {
                 key: Key::Char('t'),
                 mods: KeyModifiers::CTRL | KeyModifiers::SHIFT,
             },
-            "win.new-session",
+            "win.new-tab",
             consumed,
         );
         table.bind(
@@ -540,7 +570,7 @@ impl KeybindTable {
                 key: Key::Char('q'),
                 mods: KeyModifiers::CTRL | KeyModifiers::SHIFT,
             },
-            "win.close-session",
+            "win.close-tab",
             consumed,
         );
         table.bind(
@@ -556,7 +586,7 @@ impl KeybindTable {
                 key: Key::Named(NamedKey::Tab),
                 mods: KeyModifiers::CTRL,
             },
-            "win.next-session",
+            "win.next-tab",
             consumed,
         );
         table.bind(
@@ -564,7 +594,7 @@ impl KeybindTable {
                 key: Key::Named(NamedKey::IsoLeftTab),
                 mods: KeyModifiers::CTRL | KeyModifiers::SHIFT,
             },
-            "win.prev-session",
+            "win.prev-tab",
             consumed,
         );
         table.bind(
@@ -572,7 +602,7 @@ impl KeybindTable {
                 key: Key::Named(NamedKey::PageUp),
                 mods: KeyModifiers::CTRL,
             },
-            "win.prev-session",
+            "win.prev-tab",
             consumed,
         );
         table.bind(
@@ -580,7 +610,7 @@ impl KeybindTable {
                 key: Key::Named(NamedKey::PageDown),
                 mods: KeyModifiers::CTRL,
             },
-            "win.next-session",
+            "win.next-tab",
             consumed,
         );
         table.bind(
@@ -588,7 +618,7 @@ impl KeybindTable {
                 key: Key::Named(NamedKey::Home),
                 mods: KeyModifiers::CTRL,
             },
-            "win.first-session",
+            "win.first-tab",
             consumed,
         );
         table.bind(
@@ -596,23 +626,23 @@ impl KeybindTable {
                 key: Key::Named(NamedKey::End),
                 mods: KeyModifiers::CTRL,
             },
-            "win.last-session",
+            "win.last-tab",
             consumed,
         );
 
-        // Alt+1..9 → win.switch-session-N
+        // Alt+1..9 → win.switch-tab-N
         for digit in 1u8..=9 {
             let ch = char::from(b'0' + digit);
             let action = match digit {
-                1 => "win.switch-session-1",
-                2 => "win.switch-session-2",
-                3 => "win.switch-session-3",
-                4 => "win.switch-session-4",
-                5 => "win.switch-session-5",
-                6 => "win.switch-session-6",
-                7 => "win.switch-session-7",
-                8 => "win.switch-session-8",
-                9 => "win.switch-session-9",
+                1 => "win.switch-tab-1",
+                2 => "win.switch-tab-2",
+                3 => "win.switch-tab-3",
+                4 => "win.switch-tab-4",
+                5 => "win.switch-tab-5",
+                6 => "win.switch-tab-6",
+                7 => "win.switch-tab-7",
+                8 => "win.switch-tab-8",
+                9 => "win.switch-tab-9",
                 _ => unreachable!(),
             };
             table.bind(
@@ -685,10 +715,10 @@ pub fn canonical_mode(action: &str) -> ConsumptionMode {
 pub enum ActionSection {
     /// Per-pane terminal actions (copy, paste, close).
     Terminal,
-    /// Within-session layout actions (split, focus, resize, maximize).
-    Session,
-    /// Tab and window management.
-    Window,
+    /// Pane layout actions (split, focus, resize).
+    Pane,
+    /// Tab management (create, close, switch, overview, maximize).
+    Tab,
 }
 
 impl ActionSection {
@@ -696,8 +726,8 @@ impl ActionSection {
     pub fn label(self) -> &'static str {
         match self {
             Self::Terminal => "Terminal",
-            Self::Session => "Session",
-            Self::Window => "Window",
+            Self::Pane => "Pane",
+            Self::Tab => "Tab",
         }
     }
 }
@@ -722,8 +752,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     let mut m = HashMap::new();
 
     let t = ActionSection::Terminal;
-    let s = ActionSection::Session;
-    let w = ActionSection::Window;
+    let p = ActionSection::Pane;
+    let tab = ActionSection::Tab;
 
     // Terminal
     m.insert(
@@ -751,156 +781,146 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
         },
     );
 
-    // Session — splits
+    // Pane — splits
     m.insert(
-        "session.add-right",
+        "pane.split-right",
         ActionMeta {
             label: "Split Right",
-            section: s,
+            section: p,
             display_order: 0,
         },
     );
     m.insert(
-        "session.add-down",
+        "pane.split-down",
         ActionMeta {
             label: "Split Down",
-            section: s,
+            section: p,
             display_order: 1,
         },
     );
     m.insert(
-        "session.add-auto",
+        "pane.split-auto",
         ActionMeta {
             label: "Split Auto",
-            section: s,
+            section: p,
             display_order: 2,
         },
     );
 
-    // Session — maximize
+    // Pane — focus navigation
     m.insert(
-        "session.toggle-maximize",
-        ActionMeta {
-            label: "Toggle Maximize",
-            section: s,
-            display_order: 3,
-        },
-    );
-
-    // Session — focus navigation
-    m.insert(
-        "session.focus-up",
+        "pane.focus-up",
         ActionMeta {
             label: "Focus Up",
-            section: s,
+            section: p,
             display_order: 10,
         },
     );
     m.insert(
-        "session.focus-down",
+        "pane.focus-down",
         ActionMeta {
             label: "Focus Down",
-            section: s,
+            section: p,
             display_order: 11,
         },
     );
     m.insert(
-        "session.focus-left",
+        "pane.focus-left",
         ActionMeta {
             label: "Focus Left",
-            section: s,
+            section: p,
             display_order: 12,
         },
     );
     m.insert(
-        "session.focus-right",
+        "pane.focus-right",
         ActionMeta {
             label: "Focus Right",
-            section: s,
+            section: p,
             display_order: 13,
         },
     );
 
-    // Session — resize
+    // Pane — resize
     m.insert(
-        "session.resize-terminal-up",
+        "pane.resize-up",
         ActionMeta {
             label: "Resize Up",
-            section: s,
+            section: p,
             display_order: 20,
         },
     );
     m.insert(
-        "session.resize-terminal-down",
+        "pane.resize-down",
         ActionMeta {
             label: "Resize Down",
-            section: s,
+            section: p,
             display_order: 21,
         },
     );
     m.insert(
-        "session.resize-terminal-left",
+        "pane.resize-left",
         ActionMeta {
             label: "Resize Left",
-            section: s,
+            section: p,
             display_order: 22,
         },
     );
     m.insert(
-        "session.resize-terminal-right",
+        "pane.resize-right",
         ActionMeta {
             label: "Resize Right",
-            section: s,
+            section: p,
             display_order: 23,
         },
     );
 
-    // Window — session management
+    // Tab — management
     m.insert(
-        "win.new-session",
+        "win.new-tab",
         ActionMeta {
             label: "New Session",
-            section: w,
+            section: tab,
             display_order: 0,
         },
     );
     m.insert(
-        "win.close-session",
+        "win.close-tab",
         ActionMeta {
             label: "Close Session",
-            section: w,
+            section: tab,
             display_order: 1,
         },
     );
     m.insert(
-        "win.next-session",
+        "win.next-tab",
         ActionMeta {
             label: "Next Session",
-            section: w,
+            section: tab,
             display_order: 2,
         },
     );
     m.insert(
-        "win.prev-session",
+        "win.prev-tab",
         ActionMeta {
             label: "Previous Session",
-            section: w,
+            section: tab,
             display_order: 3,
         },
     );
     m.insert(
-        "win.first-session",
+        "win.first-tab",
         ActionMeta {
             label: "First Session",
-            section: w,
+            section: tab,
             display_order: 4,
         },
     );
     m.insert(
-        "win.last-session",
+        "win.last-tab",
         ActionMeta {
             label: "Last Session",
-            section: w,
+            section: tab,
             display_order: 5,
         },
     );
@@ -908,81 +928,89 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
         "win.toggle-overview",
         ActionMeta {
             label: "Toggle Overview",
-            section: w,
+            section: tab,
             display_order: 6,
         },
     );
-
-    // Window — direct session switching
     m.insert(
-        "win.switch-session-1",
+        "tab.toggle-maximize",
+        ActionMeta {
+            label: "Toggle Maximize",
+            section: tab,
+            display_order: 7,
+        },
+    );
+
+    // Tab — direct switching
+    m.insert(
+        "win.switch-tab-1",
         ActionMeta {
             label: "Switch to Session 1",
-            section: w,
+            section: tab,
             display_order: 10,
         },
     );
     m.insert(
-        "win.switch-session-2",
+        "win.switch-tab-2",
         ActionMeta {
             label: "Switch to Session 2",
-            section: w,
+            section: tab,
             display_order: 11,
         },
     );
     m.insert(
-        "win.switch-session-3",
+        "win.switch-tab-3",
         ActionMeta {
             label: "Switch to Session 3",
-            section: w,
+            section: tab,
             display_order: 12,
         },
     );
     m.insert(
-        "win.switch-session-4",
+        "win.switch-tab-4",
         ActionMeta {
             label: "Switch to Session 4",
-            section: w,
+            section: tab,
             display_order: 13,
         },
     );
     m.insert(
-        "win.switch-session-5",
+        "win.switch-tab-5",
         ActionMeta {
             label: "Switch to Session 5",
-            section: w,
+            section: tab,
             display_order: 14,
         },
     );
     m.insert(
-        "win.switch-session-6",
+        "win.switch-tab-6",
         ActionMeta {
             label: "Switch to Session 6",
-            section: w,
+            section: tab,
             display_order: 15,
         },
     );
     m.insert(
-        "win.switch-session-7",
+        "win.switch-tab-7",
         ActionMeta {
             label: "Switch to Session 7",
-            section: w,
+            section: tab,
             display_order: 16,
         },
     );
     m.insert(
-        "win.switch-session-8",
+        "win.switch-tab-8",
         ActionMeta {
             label: "Switch to Session 8",
-            section: w,
+            section: tab,
             display_order: 17,
         },
     );
     m.insert(
-        "win.switch-session-9",
+        "win.switch-tab-9",
         ActionMeta {
             label: "Switch to Session 9",
-            section: w,
+            section: tab,
             display_order: 18,
         },
     );
@@ -1001,15 +1029,24 @@ mod tests {
     #[test]
     fn defaults_contains_expected_count() {
         let table = KeybindTable::defaults();
-        // 3 terminal + 3 session-split + 1 maximize + 4 focus + 4 resize
+        // 3 terminal + 3 split + 1 maximize + 4 focus + 4 resize
         // + 3 win-mgmt + 6 tab-nav + 9 alt-digit = 33
-        // (Ctrl+Tab & Ctrl+PageDown both map to win.next-session but are
+        // (Ctrl+Tab & Ctrl+PageDown both map to win.next-tab but are
         // separate combos, so duplicates only push the count up.)
         assert!(
             table.bindings.len() >= 33,
             "expected at least 33 default bindings, got {}",
             table.bindings.len()
         );
+    }
+
+    #[test]
+    fn renamed_actions_map_straight_to_current_actions() {
+        let registry = action_registry();
+        for &(old, new) in RENAMED_ACTIONS {
+            assert!(registry.contains_key(new), "{old} -> {new}: not an action");
+            assert!(!registry.contains_key(old), "{old} is still an action");
+        }
     }
 
     #[test]
@@ -1020,7 +1057,7 @@ mod tests {
             mods: KeyModifiers::CTRL | KeyModifiers::ALT,
         };
         let bound = table.lookup(&combo).expect("Ctrl+Alt+R should be bound");
-        assert_eq!(bound.action, "session.add-right");
+        assert_eq!(bound.action, "pane.split-right");
         assert_eq!(bound.mode, ConsumptionMode::Consumed);
     }
 
@@ -1032,7 +1069,7 @@ mod tests {
             mods: KeyModifiers::CTRL | KeyModifiers::SHIFT,
         };
         let bound = table.lookup(&combo).expect("Ctrl+Shift+X should be bound");
-        assert_eq!(bound.action, "session.toggle-maximize");
+        assert_eq!(bound.action, "tab.toggle-maximize");
         assert_eq!(bound.mode, ConsumptionMode::Consumed);
     }
 
@@ -1117,15 +1154,15 @@ mod tests {
                 mods: KeyModifiers::ALT,
             };
             let expected_action = match digit {
-                1 => "win.switch-session-1",
-                2 => "win.switch-session-2",
-                3 => "win.switch-session-3",
-                4 => "win.switch-session-4",
-                5 => "win.switch-session-5",
-                6 => "win.switch-session-6",
-                7 => "win.switch-session-7",
-                8 => "win.switch-session-8",
-                9 => "win.switch-session-9",
+                1 => "win.switch-tab-1",
+                2 => "win.switch-tab-2",
+                3 => "win.switch-tab-3",
+                4 => "win.switch-tab-4",
+                5 => "win.switch-tab-5",
+                6 => "win.switch-tab-6",
+                7 => "win.switch-tab-7",
+                8 => "win.switch-tab-8",
+                9 => "win.switch-tab-9",
                 _ => unreachable!(),
             };
             let bound = table

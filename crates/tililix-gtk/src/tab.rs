@@ -1,4 +1,4 @@
-//! Session widget that manages a tree of terminal panes.
+//! Tab widget that manages a tree of terminal panes.
 //!
 //! Wraps a [`PanedModel`] from `tililix-core` and maintains a parallel
 //! registry of live GTK [`TerminalWidget`] instances. Provides split, close,
@@ -13,12 +13,12 @@ mod imp {
     use gtk4::prelude::*;
     use gtk4::subclass::prelude::*;
 
-    use tililix_core::{Direction, PaneId, PanedModel, SessionId, SplitDirection};
+    use tililix_core::{Direction, PaneId, PanedModel, SplitDirection, TabId};
 
     use crate::terminal_widget::TerminalWidget;
 
-    /// Inner implementation for [`super::SessionWidget`].
-    pub struct SessionWidget {
+    /// Inner implementation for [`super::TabWidget`].
+    pub struct TabWidget {
         /// The logical tree model tracking pane layout.
         pub(super) model: RefCell<PanedModel>,
         /// Registry mapping each pane ID to its live GTK widget.
@@ -38,52 +38,55 @@ mod imp {
         /// Registry mapping each pane ID to its context border DrawingArea.
         pub(super) borders: RefCell<HashMap<PaneId, gtk4::DrawingArea>>,
         /// Signal handler IDs for each pane's terminal signals.
-        /// Stored so they can be disconnected during cross-session transfer.
+        /// Stored so they can be disconnected during cross-tab transfer.
         pub(super) signal_ids: RefCell<HashMap<PaneId, Vec<glib::SignalHandlerId>>>,
         /// Signal handler tracking the focused terminal's title-changed signal.
         /// Stores (source GObject, handler ID) for disconnect on focus change.
         pub(super) focused_title_signal: RefCell<Option<(glib::Object, glib::SignalHandlerId)>>,
-        /// The session's ordinal number (set by Window::create_session).
-        pub(super) session_number: Cell<u32>,
+        /// The tab's ordinal number (set by Window::create_tab).
+        pub(super) tab_number: Cell<u32>,
         /// The `Workspace` id this tab renders, once registered by the reconciler.
-        pub(super) session_id: Cell<Option<SessionId>>,
-        /// Per-session CSS provider for the session-wide context indicator
-        /// (frame outline + tab tint); empty when the session has no context.
+        pub(super) tab_id: Cell<Option<TabId>>,
+        /// Per-tab CSS provider for the tab-wide context indicator
+        /// (frame outline + tab tint); empty when the tab has no context.
         pub(super) context_css: gtk4::CssProvider,
-        /// Provider carrying the per-pane background tints of this session.
+        /// Provider carrying the per-pane background tints of this tab.
         /// Separate from `context_css` because it is keyed on panes, not on
-        /// the session, and is rebuilt on a different trigger.
+        /// the tab, and is rebuilt on a different trigger.
         pub(super) tint_css: gtk4::CssProvider,
         /// The CSS last loaded into `tint_css`, so an unchanged tint neither
         /// re-parses the provider nor invalidates every widget on the display.
         pub(super) tint_css_text: RefCell<String>,
-        /// Unique CSS class scoping this session's indicator rules.
+        /// Unique CSS class scoping this tab's indicator rules.
         pub(super) css_class: String,
         /// The CSS last loaded into `context_css`. A restrip repaints the
-        /// indicator of every session in the window on every tab switch, and
+        /// indicator of every tab in the window on every tab switch, and
         /// re-parsing an unchanged stylesheet on a display-attached provider
         /// invalidates the style of every widget on the display.
         pub(super) indicator_css: RefCell<String>,
         /// The badge colours (with fractions scaled to milli-units for
         /// exact comparison) last written to the tab page's icon, and
-        /// whether that write landed (an unrooted session has no page yet,
+        /// whether that write landed (an unrooted tab has no page yet,
         /// so the write has to be retried rather than cached as done).
         #[allow(clippy::type_complexity)]
         pub(super) indicator_colors: RefCell<Vec<((u8, u8, u8), u16)>>,
         /// Whether `indicator_colors` was actually applied to a page icon.
         pub(super) indicator_badge_applied: Cell<bool>,
-        /// The `session.*` action group, re-inserted on popovers anchored
+        /// The `pane.*` action group, re-inserted on popovers anchored
         /// outside this widget (title, tab).
-        pub(super) session_actions: RefCell<Option<gio::SimpleActionGroup>>,
+        pub(super) pane_actions: RefCell<Option<gio::SimpleActionGroup>>,
+        /// The `tab.*` action group, re-inserted on popovers anchored
+        /// outside this widget (title, tab).
+        pub(super) tab_actions: RefCell<Option<gio::SimpleActionGroup>>,
         /// The `terminal.*` action group, re-inserted on popovers anchored
         /// outside this widget (title, tab).
         pub(super) terminal_actions: RefCell<Option<gio::SimpleActionGroup>>,
-        /// Suppresses the privileged-paste warning for this session after
+        /// Suppresses the privileged-paste warning for this tab after
         /// the user has confirmed once.
         pub(crate) sudo_paste_dismissed: Cell<bool>,
     }
 
-    impl Default for SessionWidget {
+    impl Default for TabWidget {
         fn default() -> Self {
             Self {
                 model: RefCell::new(PanedModel::new()),
@@ -97,8 +100,8 @@ mod imp {
                 borders: RefCell::new(HashMap::new()),
                 signal_ids: RefCell::new(HashMap::new()),
                 focused_title_signal: RefCell::new(None),
-                session_number: Cell::new(0),
-                session_id: Cell::new(None),
+                tab_number: Cell::new(0),
+                tab_id: Cell::new(None),
                 context_css: gtk4::CssProvider::new(),
                 tint_css: gtk4::CssProvider::new(),
                 tint_css_text: RefCell::new(String::new()),
@@ -107,10 +110,11 @@ mod imp {
                 indicator_badge_applied: Cell::new(false),
                 css_class: format!(
                     "{}{}",
-                    super::SESSION_CSS_PREFIX,
-                    super::NEXT_SESSION_CSS_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    super::TAB_CSS_PREFIX,
+                    super::NEXT_TAB_CSS_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                 ),
-                session_actions: RefCell::new(None),
+                pane_actions: RefCell::new(None),
+                tab_actions: RefCell::new(None),
                 terminal_actions: RefCell::new(None),
                 sudo_paste_dismissed: Cell::new(false),
             }
@@ -118,20 +122,20 @@ mod imp {
     }
 
     #[glib::object_subclass]
-    impl ObjectSubclass for SessionWidget {
-        const NAME: &'static str = "TililixSessionWidget";
-        type Type = super::SessionWidget;
+    impl ObjectSubclass for TabWidget {
+        const NAME: &'static str = "TililixTabWidget";
+        type Type = super::TabWidget;
         type ParentType = gtk4::Widget;
 
         fn class_init(klass: &mut Self::Class) {
             klass.set_layout_manager_type::<gtk4::BinLayout>();
-            // Named so the indicator frame can be scoped to the session area
-            // (`session.<cls>`): the tab carrying the same class keeps tint only.
-            klass.set_css_name("session");
+            // Named so the indicator frame can be scoped to the tab area
+            // (`tab.<cls>`): the tab carrying the same class keeps tint only.
+            klass.set_css_name("tab");
         }
     }
 
-    impl ObjectImpl for SessionWidget {
+    impl ObjectImpl for TabWidget {
         fn signals() -> &'static [glib::subclass::Signal] {
             static SIGNALS: std::sync::OnceLock<Vec<glib::subclass::Signal>> =
                 std::sync::OnceLock::new();
@@ -169,7 +173,7 @@ mod imp {
             let initial_id = model.focused();
             *self.model.borrow_mut() = model;
 
-            // A session created to receive a transferred pane starts empty:
+            // A tab created to receive a transferred pane starts empty:
             // the reconciler installs panes from the workspace layout.
             if !super::SKIP_INITIAL_PANE.get() {
                 let terminal = widget.create_terminal(initial_id, None);
@@ -182,26 +186,26 @@ mod imp {
                 widget.update_pane_accessible_indices();
             }
 
-            // --- Session action group ---
-            let session_group = gio::SimpleActionGroup::new();
+            // --- Pane action group (split, focus, resize) ---
+            let pane_group = gio::SimpleActionGroup::new();
 
-            let action_add_right = gio::SimpleAction::new("add-right", None);
+            let action_split_right = gio::SimpleAction::new("split-right", None);
             let w = widget.downgrade();
-            action_add_right.connect_activate(move |_, _| {
+            action_split_right.connect_activate(move |_, _| {
                 if let Some(s) = w.upgrade() {
                     s.split_focused(SplitDirection::Horizontal, None);
                 }
             });
-            session_group.add_action(&action_add_right);
+            pane_group.add_action(&action_split_right);
 
-            let action_add_down = gio::SimpleAction::new("add-down", None);
+            let action_split_down = gio::SimpleAction::new("split-down", None);
             let w = widget.downgrade();
-            action_add_down.connect_activate(move |_, _| {
+            action_split_down.connect_activate(move |_, _| {
                 if let Some(s) = w.upgrade() {
                     s.split_focused(SplitDirection::Vertical, None);
                 }
             });
-            session_group.add_action(&action_add_down);
+            pane_group.add_action(&action_split_down);
 
             let action_focus_up = gio::SimpleAction::new("focus-up", None);
             let w = widget.downgrade();
@@ -210,7 +214,7 @@ mod imp {
                     s.focus_direction(Direction::Up);
                 }
             });
-            session_group.add_action(&action_focus_up);
+            pane_group.add_action(&action_focus_up);
 
             let action_focus_down = gio::SimpleAction::new("focus-down", None);
             let w = widget.downgrade();
@@ -219,7 +223,7 @@ mod imp {
                     s.focus_direction(Direction::Down);
                 }
             });
-            session_group.add_action(&action_focus_down);
+            pane_group.add_action(&action_focus_down);
 
             let action_focus_left = gio::SimpleAction::new("focus-left", None);
             let w = widget.downgrade();
@@ -228,7 +232,7 @@ mod imp {
                     s.focus_direction(Direction::Left);
                 }
             });
-            session_group.add_action(&action_focus_left);
+            pane_group.add_action(&action_focus_left);
 
             let action_focus_right = gio::SimpleAction::new("focus-right", None);
             let w = widget.downgrade();
@@ -237,7 +241,7 @@ mod imp {
                     s.focus_direction(Direction::Right);
                 }
             });
-            session_group.add_action(&action_focus_right);
+            pane_group.add_action(&action_focus_right);
 
             let action_focus_next = gio::SimpleAction::new("focus-next", None);
             let w = widget.downgrade();
@@ -246,7 +250,7 @@ mod imp {
                     s.focus_next();
                 }
             });
-            session_group.add_action(&action_focus_next);
+            pane_group.add_action(&action_focus_next);
 
             let action_focus_prev = gio::SimpleAction::new("focus-prev", None);
             let w = widget.downgrade();
@@ -255,54 +259,60 @@ mod imp {
                     s.focus_prev();
                 }
             });
-            session_group.add_action(&action_focus_prev);
+            pane_group.add_action(&action_focus_prev);
 
             // Resize actions
             let w = widget.downgrade();
-            let action_resize_up = gio::SimpleAction::new("resize-terminal-up", None);
+            let action_resize_up = gio::SimpleAction::new("resize-up", None);
             action_resize_up.connect_activate(move |_, _| {
                 if let Some(s) = w.upgrade() {
                     s.resize_direction(Direction::Up);
                 }
             });
-            session_group.add_action(&action_resize_up);
+            pane_group.add_action(&action_resize_up);
 
             let w = widget.downgrade();
-            let action_resize_down = gio::SimpleAction::new("resize-terminal-down", None);
+            let action_resize_down = gio::SimpleAction::new("resize-down", None);
             action_resize_down.connect_activate(move |_, _| {
                 if let Some(s) = w.upgrade() {
                     s.resize_direction(Direction::Down);
                 }
             });
-            session_group.add_action(&action_resize_down);
+            pane_group.add_action(&action_resize_down);
 
             let w = widget.downgrade();
-            let action_resize_left = gio::SimpleAction::new("resize-terminal-left", None);
+            let action_resize_left = gio::SimpleAction::new("resize-left", None);
             action_resize_left.connect_activate(move |_, _| {
                 if let Some(s) = w.upgrade() {
                     s.resize_direction(Direction::Left);
                 }
             });
-            session_group.add_action(&action_resize_left);
+            pane_group.add_action(&action_resize_left);
 
             let w = widget.downgrade();
-            let action_resize_right = gio::SimpleAction::new("resize-terminal-right", None);
+            let action_resize_right = gio::SimpleAction::new("resize-right", None);
             action_resize_right.connect_activate(move |_, _| {
                 if let Some(s) = w.upgrade() {
                     s.resize_direction(Direction::Right);
                 }
             });
-            session_group.add_action(&action_resize_right);
+            pane_group.add_action(&action_resize_right);
 
             // Auto-split action
             let w = widget.downgrade();
-            let action_add_auto = gio::SimpleAction::new("add-auto", None);
-            action_add_auto.connect_activate(move |_, _| {
+            let action_split_auto = gio::SimpleAction::new("split-auto", None);
+            action_split_auto.connect_activate(move |_, _| {
                 if let Some(s) = w.upgrade() {
                     s.split_auto(None);
                 }
             });
-            session_group.add_action(&action_add_auto);
+            pane_group.add_action(&action_split_auto);
+
+            widget.insert_action_group("pane", Some(&pane_group));
+            *self.pane_actions.borrow_mut() = Some(pane_group);
+
+            // --- Tab action group (maximize, tab-wide profile) ---
+            let tab_group = gio::SimpleActionGroup::new();
 
             // Maximize toggle on the focused pane.
             let w = widget.downgrade();
@@ -313,25 +323,25 @@ mod imp {
                     s.toggle_maximize(focused);
                 }
             });
-            session_group.add_action(&action_toggle_maximize);
+            tab_group.add_action(&action_toggle_maximize);
 
-            let action_session_profile = gio::SimpleAction::new_stateful(
+            let action_tab_profile = gio::SimpleAction::new_stateful(
                 "profile",
                 Some(&String::static_variant_type()),
                 &String::new().to_variant(),
             );
             let w = widget.downgrade();
-            action_session_profile.connect_activate(move |_, param| {
+            action_tab_profile.connect_activate(move |_, param| {
                 let Some(s) = w.upgrade() else { return };
                 let Some(name) = param.and_then(|v| v.get::<String>()) else {
                     return;
                 };
-                s.switch_session_profile(&name);
+                s.switch_tab_profile(&name);
             });
-            session_group.add_action(&action_session_profile);
+            tab_group.add_action(&action_tab_profile);
 
-            widget.insert_action_group("session", Some(&session_group));
-            *self.session_actions.borrow_mut() = Some(session_group);
+            widget.insert_action_group("tab", Some(&tab_group));
+            *self.tab_actions.borrow_mut() = Some(tab_group);
 
             // --- Terminal action group ---
             let terminal_group = gio::SimpleActionGroup::new();
@@ -422,10 +432,10 @@ mod imp {
         }
     }
 
-    impl WidgetImpl for SessionWidget {}
+    impl WidgetImpl for TabWidget {}
 
-    impl SessionWidget {
-        /// Unregisters this session's indicator `CssProvider` from the
+    impl TabWidget {
+        /// Unregisters this tab's indicator `CssProvider` from the
         /// display. Idempotent (GTK ignores a provider it does not hold), so
         /// `tear_down` and `dispose` may both call it.
         pub(super) fn remove_indicator_provider(&self) {
@@ -458,20 +468,20 @@ thread_local! {
     /// Set by [`DragSource::connect_drag_begin`], read by
     /// [`DropTargetAsync::connect_drop`], cleared by
     /// [`DragSource::connect_drag_end`]. Thread-local because all DnD
-    /// happens on the main GTK thread and cross-session drops need a
-    /// shared location visible to all sessions.
+    /// happens on the main GTK thread and cross-tab drops need a
+    /// shared location visible to all tabs.
     static DRAGGING_PANE_GLOBAL: Cell<Option<PaneId>> = const { Cell::new(None) };
 
-    /// When true, `SessionWidget::constructed` skips creating the initial pane.
+    /// When true, `TabWidget::constructed` skips creating the initial pane.
     ///
-    /// Set by [`SessionWidget::new_empty`] and cleared immediately after, so a
-    /// session built to receive a transferred pane does not spawn a shell only
-    /// to kill it. Mirrors `window::SKIP_INITIAL_SESSION`.
+    /// Set by [`TabWidget::new_empty`] and cleared immediately after, so a
+    /// tab built to receive a transferred pane does not spawn a shell only
+    /// to kill it. Mirrors `window::SKIP_INITIAL_TAB`.
     static SKIP_INITIAL_PANE: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Prefix of the per-session CSS class that scopes its indicator rules.
-pub(crate) const SESSION_CSS_PREFIX: &str = "tililix-s-";
+/// Prefix of the per-tab CSS class that scopes its indicator rules.
+pub(crate) const TAB_CSS_PREFIX: &str = "tililix-t-";
 
 /// Height of the context rule along a pane's top edge, in pixels.
 const CONTEXT_RULE_HEIGHT: f64 = 3.0;
@@ -547,8 +557,8 @@ fn badge_texture(colors: &[((u8, u8, u8), f64)]) -> gdk4::MemoryTexture {
     )
 }
 
-/// Counter for unique per-session CSS class names.
-static NEXT_SESSION_CSS_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+/// Counter for unique per-tab CSS class names.
+static NEXT_TAB_CSS_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 
 /// Returns the pane ID currently being dragged, if any.
 ///
@@ -594,16 +604,16 @@ const RESIZE_STEP: f64 = 0.05;
 /// Pane header height in pixels (min-height + padding from CSS).
 const HEADER_HEIGHT: i32 = 34;
 
-/// Name tagging the session's focus-sync `EventControllerFocus` on a terminal.
+/// Name tagging the tab's focus-sync `EventControllerFocus` on a terminal.
 ///
 /// A terminal carries two `EventControllerFocus`es: its own (added at
 /// construction, drives cursor/dim rendering and belongs to the terminal for
-/// life) and this one (added per session by `connect_focus_sync`, captures the
-/// session and must be stripped when the pane moves). Detach matches on this
-/// name so it strips only the session's controller and leaves the terminal's
+/// life) and this one (added per tab by `connect_focus_sync`, captures the
+/// tab and must be stripped when the pane moves). Detach matches on this
+/// name so it strips only the tab's controller and leaves the terminal's
 /// render one intact — otherwise a moved pane keeps keyboard focus but renders
 /// permanently unfocused.
-const SESSION_FOCUS_SYNC_NAME: &str = "tililix-session-focus-sync";
+const TAB_FOCUS_SYNC_NAME: &str = "tililix-tab-focus-sync";
 
 /// Releases `child` from whatever holds it, the way that parent requires.
 ///
@@ -711,11 +721,11 @@ fn context_write_callbacks(
     (on_dot, on_fixed)
 }
 
-/// Finds the window and session that own a given pane ID.
+/// Finds the window and tab that own a given pane ID.
 ///
 /// Walks all windows in the GApplication, iterating each window's tab
-/// view pages to find the session containing the pane.
-pub(crate) fn find_pane_source(pane_id: PaneId) -> Option<(crate::window::Window, SessionWidget)> {
+/// view pages to find the tab containing the pane.
+pub(crate) fn find_pane_source(pane_id: PaneId) -> Option<(crate::window::Window, TabWidget)> {
     let app = gio::Application::default()?;
     let gtk_app = app.downcast::<gtk4::Application>().ok()?;
     for window in gtk_app.windows() {
@@ -726,31 +736,31 @@ pub(crate) fn find_pane_source(pane_id: PaneId) -> Option<(crate::window::Window
         for i in 0..tab_view.n_pages() {
             let page = tab_view.nth_page(i);
             let child = page.child();
-            let Some(session) = child.downcast_ref::<SessionWidget>() else {
+            let Some(tab) = child.downcast_ref::<TabWidget>() else {
                 continue;
             };
-            if session.has_pane(pane_id) {
-                return Some((window.clone(), session.clone()));
+            if tab.has_pane(pane_id) {
+                return Some((window.clone(), tab.clone()));
             }
         }
     }
     None
 }
 
-/// Finds the session and live terminal widget for a pane, by the **session
+/// Finds the tab and live terminal widget for a pane, by the **tab
 /// registry** — never the GTK page tree, never the model projection.
 ///
 /// This is the global live-terminal index the reconcile locates panes with. It
-/// walks every registered [`SessionWidget`] (the `Application`'s
-/// `SessionId → SessionWidget` map) and returns the first whose `terminals`
+/// walks every registered [`TabWidget`] (the `Application`'s
+/// `TabId → TabWidget` map) and returns the first whose `terminals`
 /// registry holds `pane_id`.
 ///
 /// Registry-based on two counts, each load-bearing:
 /// - It reads `terminals`, not the `model` projection (`has_pane`), so it finds
 ///   a terminal even while a sibling relayout has already rewritten that
-///   session's projection to exclude the moving pane. A projection lookup would
+///   tab's projection to exclude the moving pane. A projection lookup would
 ///   miss the still-live widget and spawn a duplicate shell.
-/// - It iterates the session registry, not `gtk_app.windows() → tab_view` pages,
+/// - It iterates the tab registry, not `gtk_app.windows() → tab_view` pages,
 ///   so it finds a **graft source whose page libadwaita has detached for the
 ///   duration of a tab drag** (the husk re-attaches it only at `create-window`,
 ///   which fires *after* the drop handler's reconcile has already run). Walking
@@ -759,19 +769,19 @@ pub(crate) fn find_pane_source(pane_id: PaneId) -> Option<(crate::window::Window
 ///
 /// Order-independent for the same reasons. The registry is complete for the sole
 /// caller ([`Self::build_reconciled`]): a reconcile only runs for registered
-/// sessions, and their graft sources are registered too; a genuinely new pane
-/// from `split_pane` is in no registered session's `terminals` map, so this
+/// tabs, and their graft sources are registered too; a genuinely new pane
+/// from `split_pane` is in no registered tab's `terminals` map, so this
 /// returns `None` and the caller spawns a real new shell.
-pub(crate) fn find_terminal(pane_id: PaneId) -> Option<(SessionWidget, TerminalWidget)> {
+pub(crate) fn find_terminal(pane_id: PaneId) -> Option<(TabWidget, TerminalWidget)> {
     let app = gio::Application::default()?
         .downcast::<crate::application::Application>()
         .ok()?;
-    // `session_widgets_snapshot` clones the handles out, so no registry borrow is
+    // `tab_widgets_snapshot` clones the handles out, so no registry borrow is
     // held here; each `terminals` borrow ends on the `.cloned()` line below.
-    for session in app.session_widgets_snapshot() {
-        let terminal = session.imp().terminals.borrow().get(&pane_id).cloned();
+    for tab in app.tab_widgets_snapshot() {
+        let terminal = tab.imp().terminals.borrow().get(&pane_id).cloned();
         if let Some(terminal) = terminal {
-            return Some((session, terminal));
+            return Some((tab, terminal));
         }
     }
     None
@@ -798,7 +808,7 @@ pub(crate) fn find_terminal(pane_id: PaneId) -> Option<(SessionWidget, TerminalW
 /// invariant, not on a reproduction — but the guard is what makes "the model
 /// owns the ratio" true by construction rather than by timing.
 ///
-/// A paned inside a hidden subtree — every split of a session relaid out while
+/// A paned inside a hidden subtree — every split of a tab relaid out while
 /// it is maximized — is never allocated, so the poll would spin forever at full
 /// CPU. Such a paned is left to `map`: the poll stops and re-arms itself from
 /// a one-shot `map` handler, which is exactly when an allocation becomes
@@ -865,7 +875,7 @@ fn paned_span(paned: &gtk4::Paned) -> i32 {
     }
 }
 
-/// Builds a `GtkPaned` configured the way every split in this session uses it.
+/// Builds a `GtkPaned` configured the way every split in this tab uses it.
 ///
 /// Non-shrinking children, a wide handle, and expanding in both directions —
 /// the five settings each split, graft, move, and reconcile path applied inline
@@ -897,26 +907,26 @@ glib::wrapper! {
     /// Owns a [`PanedModel`] that tracks the logical tree layout and a
     /// registry of live [`TerminalWidget`] instances. All pane lifecycle
     /// operations (split, close, navigate) go through this widget.
-    pub struct SessionWidget(ObjectSubclass<imp::SessionWidget>)
+    pub struct TabWidget(ObjectSubclass<imp::TabWidget>)
         @extends gtk4::Widget;
 }
 
-impl SessionWidget {
-    /// Creates a new session widget with a single terminal pane.
+impl TabWidget {
+    /// Creates a new tab widget with a single terminal pane.
     pub fn new() -> Self {
         Object::builder().build()
     }
 
-    /// Creates a session with no initial pane.
+    /// Creates a tab with no initial pane.
     ///
     /// The model still carries a placeholder root ID, which the reconciler
     /// replaces when it installs the workspace layout. Used when a pane is
     /// about to be moved in, so no shell is spawned only to be killed.
     pub(crate) fn new_empty() -> Self {
         SKIP_INITIAL_PANE.set(true);
-        let session: Self = Object::builder().build();
+        let tab: Self = Object::builder().build();
         SKIP_INITIAL_PANE.set(false);
-        session
+        tab
     }
 
     /// Splits the currently focused pane in the given direction.
@@ -925,7 +935,7 @@ impl SessionWidget {
     ///
     /// Routes the split through the [`tililix_core::Workspace`] op and applies
     /// the returned `ChangeSummary` with the reconciler, which rebuilds this
-    /// session's `GtkPaned` tree (reparenting the existing pane's terminal, so
+    /// tab's `GtkPaned` tree (reparenting the existing pane's terminal, so
     /// its shell survives) and spawns a fresh shell for the new leaf.
     ///
     /// When `profile_name` is `Some`, the new pane uses the named profile
@@ -936,9 +946,9 @@ impl SessionWidget {
     /// the split pane's profile); nothing is spawned or styled from
     /// `new_pane` here.
     ///
-    /// A maximized session is restored before the split. Does nothing --
+    /// A maximized tab is restored before the split. Does nothing --
     /// spawning no shell -- if the focused pane has no live widget, which is
-    /// the case for a session awaiting a transferred pane.
+    /// the case for a tab awaiting a transferred pane.
     pub fn split_focused(&self, direction: SplitDirection, profile_name: Option<&str>) {
         self.split_focused_with(direction, profile_name, None)
     }
@@ -947,9 +957,9 @@ impl SessionWidget {
     /// `Some` — tags the new pane with it. Refusals are logged as in
     /// `split_focused`.
     ///
-    /// The scope rule: a split adds a pane to an existing session, so a context
+    /// The scope rule: a split adds a pane to an existing tab, so a context
     /// picked here stays at **pane** scope. Creating a tab instead creates a
-    /// whole session, and colours it — see `Window::create_session_with`.
+    /// whole tab, and colours it — see `Window::create_tab_with`.
     pub(crate) fn split_focused_with(
         &self,
         direction: SplitDirection,
@@ -974,7 +984,7 @@ impl SessionWidget {
     /// # Errors
     ///
     /// The model's refusal (`UnknownPane`), or `UnknownPane` when
-    /// `pane` has no live widget here: a session awaiting a transferred pane
+    /// `pane` has no live widget here: a tab awaiting a transferred pane
     /// has a placeholder-only model that the op would happily split.
     pub(crate) fn split_pane_at(
         &self,
@@ -993,7 +1003,7 @@ impl SessionWidget {
         else {
             return Err(unknown);
         };
-        let Some(sid) = self.session_id() else {
+        let Some(tid) = self.tab_id() else {
             return Err(unknown);
         };
         let effective_profile = profile_name
@@ -1003,11 +1013,11 @@ impl SessionWidget {
         let (parts, new_pane) = {
             let ws = app.workspace();
             let mut ws = ws.borrow_mut();
-            let split = ws.split_pane(sid, pane, direction, effective_profile)?;
+            let split = ws.split_pane(tid, pane, direction, effective_profile)?;
             let (_, new_pane) = split.new_pane.expect("a split mints a pane");
             let mut parts = vec![split];
             if let Some(tag) = context {
-                match ws.set_pane_context(sid, new_pane, Some(tag)) {
+                match ws.set_pane_context(tid, new_pane, Some(tag)) {
                     Ok(ctx) => parts.push(ctx),
                     Err(e) => log::warn!("split_pane_at: context refused: {e}"),
                 }
@@ -1024,25 +1034,25 @@ impl SessionWidget {
     /// Closes the pane with the given ID.
     ///
     /// Routes through the [`tililix_core::Workspace`]: `close_pane` collapses
-    /// the split (a non-last pane) or removes the whole session (its last pane),
+    /// the split (a non-last pane) or removes the whole tab (its last pane),
     /// and the returned `ChangeSummary` is applied by the reconciler — its orphan
     /// sweep reaps the closed pane's shell, and a last-pane removal tears the tab
     /// (and window) down. Same call for hidden and visible panes; a hidden pane
     /// closed under maximize keeps or auto-clears the maximized state per the model. A pane or
-    /// session the model no longer lists (a queued shell-exit landing after a
+    /// tab the model no longer lists (a queued shell-exit landing after a
     /// user close) is already gone and is ignored. Logs an error and no-ops if
-    /// the session has no model id. The `workspace` borrow is dropped before
+    /// the tab has no model id. The `workspace` borrow is dropped before
     /// `apply` re-enters GTK.
     pub fn close_pane(&self, pane_id: PaneId) {
-        if let Some(sid) = self.session_id() {
+        if let Some(tid) = self.tab_id() {
             if let Some(app) = gio::Application::default()
                 .and_then(|a| a.downcast::<crate::application::Application>().ok())
             {
-                let summary = app.workspace().borrow_mut().close_pane(sid, pane_id);
+                let summary = app.workspace().borrow_mut().close_pane(tid, pane_id);
                 match summary {
                     Ok(summary) => crate::reconcile::apply(&app, &summary),
                     Err(tililix_core::OpError::UnknownPane(_))
-                    | Err(tililix_core::OpError::UnknownSession(_)) => {
+                    | Err(tililix_core::OpError::UnknownTab(_)) => {
                         log::debug!("close_pane: {pane_id} already gone; ignoring")
                     }
                     Err(e) => log::warn!("close_pane: workspace refused: {e}"),
@@ -1050,7 +1060,7 @@ impl SessionWidget {
                 return;
             }
         }
-        log::error!("close_pane: session has no model id, ignoring close for {pane_id}");
+        log::error!("close_pane: tab has no model id, ignoring close for {pane_id}");
     }
 
     /// Closes the currently focused pane.
@@ -1077,13 +1087,13 @@ impl SessionWidget {
         else {
             return;
         };
-        let Some(sid) = self.session_id() else {
+        let Some(tid) = self.tab_id() else {
             return;
         };
         let leaf_profile = {
             let ws = app.workspace();
             let ws = ws.borrow();
-            ws.session(sid)
+            ws.tab(tid)
                 .and_then(|s| s.layout.find_leaf(pane_id))
                 .and_then(|leaf| leaf.profile.clone())
         };
@@ -1093,7 +1103,7 @@ impl SessionWidget {
         if let Some(action) = group.and_then(|g| g.lookup_action("profile")) {
             action.change_state(&variant);
         }
-        let group = self.imp().session_actions.borrow().clone();
+        let group = self.imp().tab_actions.borrow().clone();
         if let Some(action) = group.and_then(|g| g.lookup_action("profile")) {
             action.change_state(&variant);
         }
@@ -1111,13 +1121,13 @@ impl SessionWidget {
             log::warn!("switch-profile: no application instance");
             return;
         };
-        let Some(sid) = self.session_id() else {
-            log::warn!("switch-profile: session has no workspace id");
+        let Some(tid) = self.tab_id() else {
+            log::warn!("switch-profile: tab has no workspace id");
             return;
         };
         // Borrow dropped at the semicolon, before `apply` re-enters GTK.
         let summary = app.workspace().borrow_mut().set_pane_profile(
-            sid,
+            tid,
             pane_id,
             Some(profile_name.to_string()),
         );
@@ -1145,20 +1155,20 @@ impl SessionWidget {
         }
     }
 
-    /// Applies a profile to every pane in this session.
-    fn switch_session_profile(&self, profile_name: &str) {
+    /// Applies a profile to every pane in this tab.
+    fn switch_tab_profile(&self, profile_name: &str) {
         let Some(app) = gio::Application::default()
             .and_then(|a| a.downcast::<crate::application::Application>().ok())
         else {
             return;
         };
-        let Some(sid) = self.session_id() else {
+        let Some(tid) = self.tab_id() else {
             return;
         };
         let summary = app
             .workspace()
             .borrow_mut()
-            .set_session_profile(sid, Some(profile_name.to_string()));
+            .set_tab_profile(tid, Some(profile_name.to_string()));
         match summary {
             Ok(summary) => {
                 for &(_, pane_id) in &summary.reprofile {
@@ -1176,7 +1186,7 @@ impl SessionWidget {
                 }
                 self.sync_profile_action_state(self.focused_pane());
             }
-            Err(e) => log::warn!("switch-session-profile: model refused: {e}"),
+            Err(e) => log::warn!("switch-tab-profile: model refused: {e}"),
         }
     }
 
@@ -1189,11 +1199,11 @@ impl SessionWidget {
         else {
             return;
         };
-        let Some(sid) = self.session_id() else {
+        let Some(tid) = self.tab_id() else {
             return;
         };
         // Borrow dropped at the semicolon, before `apply` re-enters GTK.
-        let result = app.workspace().borrow_mut().focus_pane(sid, target);
+        let result = app.workspace().borrow_mut().focus_pane(tid, target);
         match result {
             Ok(summary) => crate::reconcile::apply(&app, &summary),
             Err(tililix_core::OpError::NoOp) => {}
@@ -1678,12 +1688,12 @@ impl SessionWidget {
         }
 
         // -- Connect context-menu-requested signal (right-click on terminal area) --
-        let weak_session = self.downgrade();
+        let weak_tab = self.downgrade();
         let ctx_menu_id = terminal.connect_local("context-menu-requested", false, move |values| {
             let x = values[1].get::<f64>().unwrap_or(0.0);
             let y = values[2].get::<f64>().unwrap_or(0.0);
-            if let Some(session) = weak_session.upgrade() {
-                session.show_terminal_context_popover(pane_id, x, y);
+            if let Some(tab) = weak_tab.upgrade() {
+                tab.show_terminal_context_popover(pane_id, x, y);
             }
             None
         });
@@ -1695,7 +1705,7 @@ impl SessionWidget {
         // Reflect the terminal's current title immediately instead of leaving the
         // "Terminal N" placeholder. A freshly-spawned shell has no title yet (the
         // placeholder stands until its first OSC update), but an adopted pane —
-        // torn off into a new tab/window or grafted across sessions — carries a
+        // torn off into a new tab/window or grafted across tabs — carries a
         // shell that already set one, and its new header would otherwise stay on
         // the placeholder until the next update.
         let current_title = terminal.current_title();
@@ -1704,19 +1714,19 @@ impl SessionWidget {
         }
 
         // -- Connect close button --
-        let weak_session = self.downgrade();
+        let weak_tab = self.downgrade();
         close_btn.connect_clicked(move |_| {
-            if let Some(session) = weak_session.upgrade() {
-                session.close_pane(pane_id);
+            if let Some(tab) = weak_tab.upgrade() {
+                tab.close_pane(pane_id);
             }
         });
 
         // -- Connect maximize button (maximize is model state; the icon follows
-        //    `session.maximized` via the remaximize step) --
-        let weak_session = self.downgrade();
+        //    `tab.maximized` via the remaximize step) --
+        let weak_tab = self.downgrade();
         maximize_btn.connect_clicked(move |_| {
-            if let Some(session) = weak_session.upgrade() {
-                session.toggle_maximize(pane_id);
+            if let Some(tab) = weak_tab.upgrade() {
+                tab.toggle_maximize(pane_id);
             }
         });
 
@@ -1731,15 +1741,15 @@ impl SessionWidget {
         // so this only matters for unfocused panes.
         let ht = hide_timeout.clone();
         let rw = revealer_weak.clone();
-        let weak_session_motion = self.downgrade();
+        let weak_tab_motion = self.downgrade();
         motion.connect_motion(move |_ctrl, _x, _y| {
             let Some(revealer) = rw.upgrade() else {
                 return;
             };
-            let Some(session) = weak_session_motion.upgrade() else {
+            let Some(tab) = weak_tab_motion.upgrade() else {
                 return;
             };
-            if session.imp().model.borrow().pane_count() < 2 {
+            if tab.imp().model.borrow().pane_count() < 2 {
                 return;
             }
             if let Some(id) = ht.take() {
@@ -1789,16 +1799,16 @@ impl SessionWidget {
             Some(gdk4::ContentProvider::for_bytes(PANE_DND_MIME, &bytes))
         });
 
-        let weak_session = self.downgrade();
+        let weak_tab = self.downgrade();
         let terminal_weak = terminal.downgrade();
         drag_source.connect_drag_begin(move |src, _drag| {
             DRAGGING_PANE_GLOBAL.set(Some(pane_id));
-            // Single-session windows hide their tab bar and would otherwise
+            // Single-tab windows hide their tab bar and would otherwise
             // offer no drop target. `None`: the source window is included,
             // because a pane may legitimately be dropped on its own bar.
             crate::dnd::force_tab_bars_visible(true, None);
-            if let Some(session) = weak_session.upgrade() {
-                session.imp().dragging_pane.set(Some(pane_id));
+            if let Some(tab) = weak_tab.upgrade() {
+                tab.imp().dragging_pane.set(Some(pane_id));
             }
             if let Some(term) = terminal_weak.upgrade() {
                 let paintable = gtk4::WidgetPaintable::new(Some(&term));
@@ -1806,16 +1816,16 @@ impl SessionWidget {
             }
         });
 
-        let weak_session = self.downgrade();
+        let weak_tab = self.downgrade();
         drag_source.connect_drag_end(move |_src, _drag, _delete| {
             crate::dnd::force_tab_bars_visible(false, None);
             DRAGGING_PANE_GLOBAL.set(None);
-            if let Some(session) = weak_session.upgrade() {
-                session.imp().dragging_pane.set(None);
+            if let Some(tab) = weak_tab.upgrade() {
+                tab.imp().dragging_pane.set(None);
             }
         });
 
-        let weak_session = self.downgrade();
+        let weak_tab = self.downgrade();
         drag_source.connect_drag_cancel(move |_src, _drag, reason| {
             // Restored ahead of the match, not inside the tear-off arm: that
             // arm defers to an idle callback riddled with early returns, so a
@@ -1825,9 +1835,9 @@ impl SessionWidget {
             crate::dnd::force_tab_bars_visible(false, None);
             match reason {
                 gdk4::DragCancelReason::NoTarget | gdk4::DragCancelReason::Error => {
-                    let weak = weak_session.clone();
+                    let weak = weak_tab.clone();
                     glib::idle_add_local_once(move || {
-                        let Some(session) = weak.upgrade() else {
+                        let Some(tab) = weak.upgrade() else {
                             return;
                         };
                         let Some(app) = gio::Application::default()
@@ -1836,23 +1846,23 @@ impl SessionWidget {
                             log::error!("detach: no application instance; leaving pane {pane_id}");
                             return;
                         };
-                        let Some(src_sid) = session.session_id() else {
-                            log::error!("detach: session has no model id; leaving pane {pane_id}");
+                        let Some(src_tid) = tab.tab_id() else {
+                            log::error!("detach: tab has no model id; leaving pane {pane_id}");
                             return;
                         };
                         // The detach gesture dispatches through
-                        // `PaneDropOutcome::resolve(false, live)`: `MoveSession` →
-                        // `tear_off_session_to_new_window`, `NewSession` →
+                        // `PaneDropOutcome::resolve(false, live)`: `MoveTab` →
+                        // `tear_off_tab_to_new_window`, `NewTab` →
                         // `tear_off_pane_to_new_window`, `Inert` → nothing. The
                         // reconcile builds a real window (`created_windows`), and
-                        // either creates the new session and reparents the live
+                        // either creates the new tab and reparents the live
                         // terminal in, or transfers the whole page.
                         //
                         // Same resolver as the tab-bar drop, with `same_window =
-                        // false`: a sole leaf moves its whole session out, a
-                        // multi-leaf session tears the pane off.
-                        let live = if session.has_live_panes() {
-                            session.pane_count()
+                        // false`: a sole leaf moves its whole tab out, a
+                        // multi-leaf tab tears the pane off.
+                        let live = if tab.has_live_panes() {
+                            tab.pane_count()
                         } else {
                             0
                         };
@@ -1863,11 +1873,11 @@ impl SessionWidget {
                             let mut ws = ws.borrow_mut();
                             match outcome {
                                 tililix_core::PaneDropOutcome::Inert => return,
-                                tililix_core::PaneDropOutcome::MoveSession => {
-                                    ws.tear_off_session_to_new_window(src_sid)
+                                tililix_core::PaneDropOutcome::MoveTab => {
+                                    ws.tear_off_tab_to_new_window(src_tid)
                                 }
-                                tililix_core::PaneDropOutcome::NewSession => {
-                                    ws.tear_off_pane_to_new_window(src_sid, pane_id)
+                                tililix_core::PaneDropOutcome::NewTab => {
+                                    ws.tear_off_pane_to_new_window(src_tid, pane_id)
                                 }
                             }
                         };
@@ -1893,13 +1903,13 @@ impl SessionWidget {
         // -- Right-click context menu on the pane header --
         let right_click = gtk4::GestureClick::new();
         right_click.set_button(gdk4::BUTTON_SECONDARY);
-        let weak_session = self.downgrade();
+        let weak_tab = self.downgrade();
         right_click.connect_pressed(move |gesture, _n_press, x, y| {
             gesture.set_state(gtk4::EventSequenceState::Claimed);
-            let Some(session) = weak_session.upgrade() else {
+            let Some(tab) = weak_tab.upgrade() else {
                 return;
             };
-            session.show_chrome_context_popover(pane_id, x, y);
+            tab.show_chrome_context_popover(pane_id, x, y);
         });
         header_box.add_controller(right_click);
 
@@ -1914,12 +1924,12 @@ impl SessionWidget {
 
         let ds = drop_state.clone();
         let dz = drop_zone.downgrade();
-        let weak_session = self.downgrade();
+        let weak_tab = self.downgrade();
         drop_target.connect_drag_motion(move |_target, _drop, x, y| {
-            let Some(session) = weak_session.upgrade() else {
+            let Some(tab) = weak_tab.upgrade() else {
                 return gdk4::DragAction::empty();
             };
-            if session.imp().dragging_pane.get() == Some(pane_id) {
+            if tab.imp().dragging_pane.get() == Some(pane_id) {
                 return gdk4::DragAction::empty();
             }
             let Some(dz_widget) = dz.upgrade() else {
@@ -1953,7 +1963,7 @@ impl SessionWidget {
 
         let ds = drop_state;
         let dz = drop_zone.downgrade();
-        let weak_session = self.downgrade();
+        let weak_tab = self.downgrade();
         drop_target.connect_drop(move |_target, drop, x, y| {
             ds.active.set(false);
             if let Some(dz_widget) = dz.upgrade() {
@@ -1966,10 +1976,10 @@ impl SessionWidget {
             if source_id == pane_id {
                 return false;
             }
-            let Some(session) = weak_session.upgrade() else {
+            let Some(tab) = weak_tab.upgrade() else {
                 return false;
             };
-            let Some(target_wrapper) = session.wrapper_for(pane_id) else {
+            let Some(target_wrapper) = tab.wrapper_for(pane_id) else {
                 return false;
             };
             let w = target_wrapper.width() as f64;
@@ -1979,14 +1989,14 @@ impl SessionWidget {
             }
             let quadrant = DragQuadrant::from_position(x, y, w, h);
 
-            let moved = if session.has_pane(source_id) {
-                log::info!("same-session drop: {source_id} → {pane_id} ({quadrant:?})");
-                session.move_pane_here(source_id, pane_id, quadrant)
-            } else if let Some((_, src_session)) = find_pane_source(source_id) {
-                log::info!("cross-session drop: {source_id} → {pane_id} ({quadrant:?})");
-                session.move_pane_here_from(&src_session, source_id, pane_id, quadrant)
+            let moved = if tab.has_pane(source_id) {
+                log::info!("same-tab drop: {source_id} → {pane_id} ({quadrant:?})");
+                tab.move_pane_here(source_id, pane_id, quadrant)
+            } else if let Some((_, src_tab)) = find_pane_source(source_id) {
+                log::info!("cross-tab drop: {source_id} → {pane_id} ({quadrant:?})");
+                tab.move_pane_here_from(&src_tab, source_id, pane_id, quadrant)
             } else {
-                log::warn!("drop: source pane {source_id} not found in any session");
+                log::warn!("drop: source pane {source_id} not found in any tab");
                 false
             };
             if !moved {
@@ -2016,7 +2026,7 @@ impl SessionWidget {
         self.imp().wrappers.borrow().get(&pane_id).cloned()
     }
 
-    /// Returns the live terminal for a pane, if this session holds one.
+    /// Returns the live terminal for a pane, if this tab holds one.
     pub(crate) fn terminal_for(&self, pane_id: PaneId) -> Option<TerminalWidget> {
         self.imp().terminals.borrow().get(&pane_id).cloned()
     }
@@ -2067,13 +2077,13 @@ impl SessionWidget {
         else {
             return base;
         };
-        let Some(sid) = self.session_id() else {
+        let Some(tid) = self.tab_id() else {
             return base;
         };
         let spec = {
             let ws = app.workspace();
             let ws = ws.borrow();
-            ws.session(sid)
+            ws.tab(tid)
                 .and_then(|s| s.resolve_context(pane_id))
                 .and_then(|resolved| resolved.color().cloned())
         };
@@ -2087,7 +2097,7 @@ impl SessionWidget {
         let name = {
             let ws = app.workspace();
             let ws = ws.borrow();
-            ws.session(sid)
+            ws.tab(tid)
                 .and_then(|s| s.layout.find_leaf(pane_id))
                 .and_then(|leaf| leaf.profile.clone())
         };
@@ -2240,7 +2250,7 @@ impl SessionWidget {
         }
     }
 
-    /// Pushes appearance config to all terminal widgets in this session.
+    /// Pushes appearance config to all terminal widgets in this tab.
     pub(crate) fn apply_appearance_to_terminals(&self, config: &tililix_core::AppearanceConfig) {
         let terminals = self.imp().terminals.borrow();
         for terminal in terminals.values() {
@@ -2251,11 +2261,11 @@ impl SessionWidget {
         }
     }
 
-    /// Updates every context visual of this session in one pass over
-    /// `Session::context_view()` (the `recontext` rule): per pane, badge +
+    /// Updates every context visual of this tab in one pass over
+    /// `Tab::context_view()` (the `recontext` rule): per pane, badge +
     /// border are visible only for a `Pane(_)`-scoped context (harmonized
-    /// against that pane's scheme); `Session(_)` and `Unset` hide them. The
-    /// session-wide indicator is painted from `view.session` against the first
+    /// against that pane's scheme); `Tab(_)` and `Unset` hide them. The
+    /// tab-wide indicator is painted from `view.tab` against the first
     /// leaf in tree order. Idempotent; the workspace borrow ends before any
     /// widget call.
     pub(crate) fn update_context_visuals(&self) {
@@ -2264,16 +2274,16 @@ impl SessionWidget {
         else {
             return;
         };
-        let Some(sid) = self.session_id() else {
+        let Some(tid) = self.tab_id() else {
             return;
         };
         let panes = {
             let ws = app.workspace();
             let ws = ws.borrow();
-            let Some(session) = ws.session(sid) else {
+            let Some(tab) = ws.tab(tid) else {
                 return;
             };
-            let view = session.context_view();
+            let view = tab.context_view();
             #[allow(clippy::type_complexity)]
             let panes: Vec<(
                 PaneId,
@@ -2289,7 +2299,7 @@ impl SessionWidget {
                     };
                     // Two different questions: what this pane owns (badge and
                     // frame, which mark a pane that differs) and what it shows
-                    // (the tint, which follows the session's colour too).
+                    // (the tint, which follows the tab's colour too).
                     (*id, own, resolved.color().cloned())
                 })
                 .collect();
@@ -2304,28 +2314,28 @@ impl SessionWidget {
         let distribution = {
             let ws = app.workspace();
             let ws = ws.borrow();
-            ws.session(sid)
+            ws.tab(tid)
                 .map(|s| s.color_distribution())
                 .unwrap_or_default()
         };
-        self.paint_session_indicator(&distribution, first_leaf);
+        self.paint_tab_indicator(&distribution, first_leaf);
         // The header is built from the top-edge panes' backgrounds, and those
         // just changed: a context assignment moves the chrome above the pane
         // as well as the pane.
         self.recompute_header_gradient();
     }
 
-    /// Repaints the context tint of every pane of this session.
+    /// Repaints the context tint of every pane of this tab.
     ///
     /// The painted tint is a function of two inputs that move independently:
-    /// the colour a pane shows (which changes when it, or its session, is
+    /// the colour a pane shows (which changes when it, or its tab, is
     /// tagged) and the background its scheme asks for (which changes when its
     /// profile does). Either one moving alone leaves the tint stale — a pane
     /// re-tagged but still wearing its old colour, or a pane switched to a
     /// light scheme but still wearing a tint mixed from the dark one it left.
     /// So every path that moves either input comes through here.
     ///
-    /// The whole session is rebuilt rather than the one pane that moved,
+    /// The whole tab is rebuilt rather than the one pane that moved,
     /// because the rules live in a single stylesheet keyed by pane class;
     /// [`Self::paint_pane_tints`] then skips the reload when the text is
     /// unchanged, so a no-op call costs a string build and nothing more.
@@ -2335,7 +2345,7 @@ impl SessionWidget {
         else {
             return;
         };
-        let Some(sid) = self.session_id() else {
+        let Some(tid) = self.tab_id() else {
             return;
         };
         let config = app.config();
@@ -2345,15 +2355,14 @@ impl SessionWidget {
         let shown: Vec<(PaneId, Option<tililix_core::context::ContextColorSpec>, f32)> = {
             let ws = app.workspace();
             let ws = ws.borrow();
-            let Some(session) = ws.session(sid) else {
+            let Some(tab) = ws.tab(tid) else {
                 return;
             };
-            session
-                .context_view()
+            tab.context_view()
                 .panes
                 .iter()
                 .map(|(id, resolved)| {
-                    let name = session
+                    let name = tab
                         .layout
                         .find_leaf(*id)
                         .and_then(|leaf| leaf.profile.clone());
@@ -2369,8 +2378,8 @@ impl SessionWidget {
         self.paint_pane_tints(&shown, config.appearance.background_opacity);
     }
 
-    /// Re-resolves one pane's badge/border and repaints the session's pane
-    /// tints (the `recontext_panes` rule); the session-wide indicator is
+    /// Re-resolves one pane's badge/border and repaints the tab's pane
+    /// tints (the `recontext_panes` rule); the tab-wide indicator is
     /// untouched.
     ///
     /// The tint and the header gradient go with the badge: all three are
@@ -2383,17 +2392,17 @@ impl SessionWidget {
         else {
             return;
         };
-        let Some(sid) = self.session_id() else {
+        let Some(tid) = self.tab_id() else {
             return;
         };
         let (own, shown) = {
             let ws = app.workspace();
             let ws = ws.borrow();
-            match ws.session(sid).and_then(|s| s.resolve_context(pane_id)) {
+            match ws.tab(tid).and_then(|s| s.resolve_context(pane_id)) {
                 Some(tililix_core::context::ResolvedContext::Pane(spec)) => {
                     (Some(spec.clone()), Some(spec.clone()))
                 }
-                Some(tililix_core::context::ResolvedContext::Session(spec)) => {
+                Some(tililix_core::context::ResolvedContext::Tab(spec)) => {
                     (None, Some(spec.clone()))
                 }
                 _ => (None, None),
@@ -2413,7 +2422,7 @@ impl SessionWidget {
     ///
     /// The two answer different questions. `own` is the pane's own colour, and
     /// drives the badge: it marks a pane that differs from its neighbours.
-    /// `shown` is what the pane displays, its session's colour included, and
+    /// `shown` is what the pane displays, its tab's colour included, and
     /// drives the rule along its top edge — every pane carrying a context gets
     /// one, the same way every pane carrying a context is tinted. The rule is
     /// also gated by `appearance.context_border`.
@@ -2471,12 +2480,12 @@ impl SessionWidget {
         }
     }
 
-    /// Repaints the background of every pane of this session from the colour
+    /// Repaints the background of every pane of this tab from the colour
     /// it displays.
     ///
     /// The entries are `(pane, resolved context, tint strength)`: the
     /// *resolved* context, not
-    /// the pane's own, because a pane inheriting its session's colour is showing
+    /// the pane's own, because a pane inheriting its tab's colour is showing
     /// that colour and is tinted by it. Only the badge and the frame stay
     /// pane-scoped — those exist to mark a pane that differs from its
     /// neighbours.
@@ -2484,7 +2493,7 @@ impl SessionWidget {
     /// A pane's background is painted by CSS rather than by the renderer (the
     /// renderer leaves default cells alone so the window's opacity shows
     /// through), so the tint is a stylesheet rule keyed on a per-pane class. The
-    /// whole session's rules are rebuilt in one string and skipped when
+    /// whole tab's rules are rebuilt in one string and skipped when
     /// unchanged: re-parsing a display-attached provider invalidates the style
     /// of every widget on the display.
     fn paint_pane_tints(
@@ -2525,14 +2534,14 @@ impl SessionWidget {
         *imp.tint_css_text.borrow_mut() = css;
     }
 
-    /// Paints the session-wide indicator: the tab tint and the tab badge, from
-    /// `colors` (a session's colour distribution, as fractions summing to 1)
+    /// Paints the tab-wide indicator: the tab tint and the tab badge, from
+    /// `colors` (a tab's colour distribution, as fractions summing to 1)
     /// harmonized against `first_leaf`'s scheme; clears both when `colors` is
     /// empty (or the first leaf has no terminal yet — the next relayout
     /// repaints). A single colour paints a solid tint and badge; more than one
     /// paints a proportional gradient of both.
     ///
-    /// There is deliberately nothing drawn around the session area itself. It
+    /// There is deliberately nothing drawn around the tab area itself. It
     /// used to carry a 2px outline, which read as a heavy frame around the
     /// whole window and competed with the two indicators that replaced it: the
     /// panes are tinted, and the header above them takes the same tinted colour
@@ -2540,7 +2549,7 @@ impl SessionWidget {
     ///
     /// Both the stylesheet and the tab badge are cached: an unchanged
     /// indicator neither re-parses the provider nor rewrites the page icon.
-    fn paint_session_indicator(
+    fn paint_tab_indicator(
         &self,
         colors: &[(tililix_core::context::ContextColorSpec, f64)],
         first_leaf: Option<PaneId>,
@@ -2599,7 +2608,7 @@ impl SessionWidget {
             }
         };
         // Both writes are skipped when nothing changed: this runs for every
-        // session of a window on every restrip, i.e. on every tab switch.
+        // tab of a window on every restrip, i.e. on every tab switch.
         let css_changed = *imp.indicator_css.borrow() != css;
         if css_changed {
             imp.context_css.load_from_string(&css);
@@ -2635,28 +2644,28 @@ impl SessionWidget {
         }
     }
 
-    /// Repaints the session-wide indicator from the model (the session's
+    /// Repaints the tab-wide indicator from the model (the tab's
     /// colour distribution across its tagged panes, harmonized against the
-    /// first leaf in tree order). Used by `restrip` for every session of a
+    /// first leaf in tree order). Used by `restrip` for every tab of a
     /// window.
-    pub(crate) fn update_session_indicator(&self) {
+    pub(crate) fn update_tab_indicator(&self) {
         let Some(app) = gio::Application::default()
             .and_then(|a| a.downcast::<crate::application::Application>().ok())
         else {
             return;
         };
-        let Some(sid) = self.session_id() else {
+        let Some(tid) = self.tab_id() else {
             return;
         };
         let (distribution, first_leaf) = {
             let ws = app.workspace();
             let ws = ws.borrow();
-            match ws.session(sid) {
+            match ws.tab(tid) {
                 Some(s) => (s.color_distribution(), s.layout.leaves().first().copied()),
                 None => return,
             }
         };
-        self.paint_session_indicator(&distribution, first_leaf);
+        self.paint_tab_indicator(&distribution, first_leaf);
     }
 
     /// Shows a terminal-area right-click popover for the given pane.
@@ -2749,7 +2758,7 @@ impl SessionWidget {
     }
 
     /// Popover parts for **pane scope**: the pane's own scheme profile, a live
-    /// read of its own context (`Pane(_)` only — an inherited session colour
+    /// read of its own context (`Pane(_)` only — an inherited tab colour
     /// shows no active dot), and callbacks that write `set_pane_context`.
     ///
     /// The context is returned as a reader rather than a value because the
@@ -2768,25 +2777,25 @@ impl SessionWidget {
     )> {
         let app = gio::Application::default()
             .and_then(|a| a.downcast::<crate::application::Application>().ok())?;
-        let sid = self.session_id()?;
+        let tid = self.tab_id()?;
         let profile = self.terminal_for(pane_id)?.scheme_color_profile()?;
         let app_weak = app.downgrade();
         let active: crate::context_menu::ActiveSpec = Rc::new(move || {
             let app = app_weak.upgrade()?;
             let ws = app.workspace();
             let ws = ws.borrow();
-            ws.session(sid)?.resolve_context(pane_id)?.color().cloned()
+            ws.tab(tid)?.resolve_context(pane_id)?.color().cloned()
         });
-        let write: ContextWrite = Rc::new(move |ws, tag| ws.set_pane_context(sid, pane_id, tag));
+        let write: ContextWrite = Rc::new(move |ws, tag| ws.set_pane_context(tid, pane_id, tag));
         let (on_dot, on_fixed) = context_write_callbacks(&app, active.clone(), write);
         Some((profile, active, on_dot, on_fixed))
     }
 
-    /// Popover parts for **session scope**: the first leaf's scheme profile
-    /// (the indicator's harmonization reference), `session.context`, and
-    /// callbacks that write `set_session_context` (absorbing pane contexts).
+    /// Popover parts for **tab scope**: the first leaf's scheme profile
+    /// (the indicator's harmonization reference), `tab.context`, and
+    /// callbacks that write `set_tab_context` (absorbing pane contexts).
     #[allow(clippy::type_complexity)]
-    fn session_context_popover_parts(
+    fn tab_context_popover_parts(
         &self,
     ) -> Option<(
         tililix_core::context::SchemeColorProfile,
@@ -2796,11 +2805,11 @@ impl SessionWidget {
     )> {
         let app = gio::Application::default()
             .and_then(|a| a.downcast::<crate::application::Application>().ok())?;
-        let sid = self.session_id()?;
+        let tid = self.tab_id()?;
         let first_leaf = {
             let ws = app.workspace();
             let ws = ws.borrow();
-            ws.session(sid)?.layout.leaves().first().copied()?
+            ws.tab(tid)?.layout.leaves().first().copied()?
         };
         let profile = self.terminal_for(first_leaf)?.scheme_color_profile()?;
         let app_weak = app.downgrade();
@@ -2808,24 +2817,24 @@ impl SessionWidget {
             let app = app_weak.upgrade()?;
             let ws = app.workspace();
             let ws = ws.borrow();
-            ws.session(sid)?.context.as_ref().map(|c| c.color.clone())
+            ws.tab(tid)?.context.as_ref().map(|c| c.color.clone())
         });
-        let write: ContextWrite = Rc::new(move |ws, tag| ws.set_session_context(sid, tag));
+        let write: ContextWrite = Rc::new(move |ws, tag| ws.set_tab_context(tid, tag));
         let (on_dot, on_fixed) = context_write_callbacks(&app, active.clone(), write);
         Some((profile, active, on_dot, on_fixed))
     }
 
-    /// Shows the session-scope chrome popover (dots + Split/Close) anchored to
-    /// `anchor` at the given click coordinates. The session's action groups
+    /// Shows the tab-scope chrome popover (dots + Split/Close) anchored to
+    /// `anchor` at the given click coordinates. The tab's action groups
     /// are inserted on the popover so the menu items resolve outside the
-    /// session's widget subtree.
-    pub(crate) fn show_session_context_popover(
+    /// tab's widget subtree.
+    pub(crate) fn show_tab_context_popover(
         &self,
         anchor: &impl IsA<gtk4::Widget>,
         click_x: f64,
         click_y: f64,
     ) {
-        let Some((profile, active, on_dot, on_fixed)) = self.session_context_popover_parts() else {
+        let Some((profile, active, on_dot, on_fixed)) = self.tab_context_popover_parts() else {
             return;
         };
         self.sync_profile_action_state(self.focused_pane());
@@ -2835,7 +2844,7 @@ impl SessionWidget {
             &profile,
             active,
             &profile_names,
-            "session.profile",
+            "tab.profile",
             on_dot,
             on_fixed,
         );
@@ -2851,17 +2860,19 @@ impl SessionWidget {
         popover.popup();
     }
 
-    /// Inserts this session's `session` and `terminal` action groups directly
+    /// Inserts this tab's `pane`, `tab` and `terminal` action groups directly
     /// on `popover`.
     ///
     /// A `PopoverMenu` resolves its items' action names by walking up from its
-    /// parent, so a popover anchored outside the session's subtree (the window
+    /// parent, so a popover anchored outside the tab's subtree (the window
     /// title, a tab) would never reach them. Inserting them on the popover
     /// itself makes every context surface resolve identically, and keeps the
     /// pane-anchored ones working across the reparenting a graft performs.
     fn attach_action_groups(&self, popover: &gtk4::PopoverMenu) {
-        let session_actions = self.imp().session_actions.borrow().clone();
-        popover.insert_action_group("session", session_actions.as_ref());
+        let pane_actions = self.imp().pane_actions.borrow().clone();
+        popover.insert_action_group("pane", pane_actions.as_ref());
+        let tab_actions = self.imp().tab_actions.borrow().clone();
+        popover.insert_action_group("tab", tab_actions.as_ref());
         let terminal_actions = self.imp().terminal_actions.borrow().clone();
         popover.insert_action_group("terminal", terminal_actions.as_ref());
     }
@@ -2875,7 +2886,7 @@ impl SessionWidget {
     fn refocus_terminal_on_close(&self, popover: &impl IsA<gtk4::Popover>) {
         let weak = self.downgrade();
         popover.connect_closed(move |_| {
-            let Some(session) = weak.upgrade() else {
+            let Some(tab) = weak.upgrade() else {
                 return;
             };
             let Some(app) = gio::Application::default()
@@ -2883,15 +2894,15 @@ impl SessionWidget {
             else {
                 return;
             };
-            let Some(sid) = session.session_id() else {
+            let Some(tid) = tab.tab_id() else {
                 return;
             };
-            let focused = session.focused_pane();
-            crate::reconcile::queue_focus_grab(&app, sid, focused);
+            let focused = tab.focused_pane();
+            crate::reconcile::queue_focus_grab(&app, tid, focused);
         });
     }
 
-    /// Returns true if this session contains the given pane ID.
+    /// Returns true if this tab contains the given pane ID.
     pub(crate) fn has_pane(&self, pane_id: PaneId) -> bool {
         self.imp().model.borrow().find(pane_id).is_some()
     }
@@ -2906,11 +2917,11 @@ impl SessionWidget {
     pub(crate) fn pane_profile(&self, pane: PaneId) -> Option<String> {
         let app = gio::Application::default()
             .and_then(|a| a.downcast::<crate::application::Application>().ok())?;
-        let sid = self.session_id()?;
+        let tid = self.tab_id()?;
         // The borrow ends with the expression; nothing GTK runs inside it.
         let ws = app.workspace();
         let ws = ws.borrow();
-        ws.session(sid)
+        ws.tab(tid)
             .and_then(|s| s.layout.find_leaf(pane))
             .and_then(|leaf| leaf.profile.clone())
     }
@@ -2920,15 +2931,15 @@ impl SessionWidget {
         self.pane_profile(self.focused_pane())
     }
 
-    /// Returns the number of terminal panes in this session.
+    /// Returns the number of terminal panes in this tab.
     pub(crate) fn pane_count(&self) -> usize {
         self.imp().model.borrow().pane_count()
     }
 
-    /// Returns true if this session still holds at least one live terminal.
+    /// Returns true if this tab still holds at least one live terminal.
     ///
     /// Reads the terminal registry, not [`Self::pane_count`]: the model always
-    /// has a root node, so `pane_count()` returns 1 even for a session whose
+    /// has a root node, so `pane_count()` returns 1 even for a tab whose
     /// last pane has been detached.
     pub(crate) fn has_live_panes(&self) -> bool {
         !self.imp().terminals.borrow().is_empty()
@@ -2964,7 +2975,7 @@ impl SessionWidget {
     /// always reach the model, even when it lands during a reconcile (the
     /// `applying` guard is clear again at idle), so it is deferred, never
     /// dropped. Returns the [`glib::SignalHandlerId`] so it can be stored for
-    /// later disconnection during cross-session pane transfer.
+    /// later disconnection during cross-tab pane transfer.
     fn connect_shell_exit(
         &self,
         terminal: &TerminalWidget,
@@ -2977,8 +2988,8 @@ impl SessionWidget {
             // even when it lands during a reconcile (the guard is clear at idle).
             let weak = weak.clone();
             glib::idle_add_local_once(move || {
-                if let Some(session) = weak.upgrade() {
-                    session.close_pane(pane_id);
+                if let Some(tab) = weak.upgrade() {
+                    tab.close_pane(pane_id);
                 }
             });
             None
@@ -2988,7 +2999,7 @@ impl SessionWidget {
     /// View→model: a terminal took keyboard focus. Returns early while a
     /// reconcile applies (its own queued grab); otherwise calls `focus_pane`
     /// and applies the summary. `NoOp` is ignored; `Maximized` (a hidden pane
-    /// somehow took focus) queues the grab back onto `session.maximized` — the
+    /// somehow took focus) queues the grab back onto `tab.maximized` — the
     /// one sanctioned handler-side widget write, routed through the gate.
     pub(crate) fn on_terminal_focus_in(&self, pane_id: PaneId) {
         let Some(app) = gio::Application::default()
@@ -2999,17 +3010,17 @@ impl SessionWidget {
         if app.is_applying() {
             return;
         }
-        let Some(sid) = self.session_id() else {
+        let Some(tid) = self.tab_id() else {
             return;
         };
         // Borrow dropped at the semicolon, before `apply` re-enters GTK.
-        let result = app.workspace().borrow_mut().focus_pane(sid, pane_id);
+        let result = app.workspace().borrow_mut().focus_pane(tid, pane_id);
         match result {
             Ok(summary) => crate::reconcile::apply(&app, &summary),
             Err(tililix_core::OpError::NoOp) => {}
             Err(tililix_core::OpError::Maximized(_)) => {
                 if let Some(z) = self.maximized_pane() {
-                    crate::reconcile::queue_focus_grab(&app, sid, z);
+                    crate::reconcile::queue_focus_grab(&app, tid, z);
                 }
             }
             Err(e) => log::debug!("focus-in: focus_pane refused: {e}"),
@@ -3025,13 +3036,13 @@ impl SessionWidget {
     ///   the controller, not on the terminal).
     fn connect_focus_sync(&self, terminal: &TerminalWidget, pane_id: PaneId) {
         let focus_ctrl = gtk4::EventControllerFocus::new();
-        // Tagged so detach can strip this session-owned controller without
+        // Tagged so detach can strip this tab-owned controller without
         // also stripping the terminal's own render-focus controller.
-        focus_ctrl.set_name(Some(SESSION_FOCUS_SYNC_NAME));
+        focus_ctrl.set_name(Some(TAB_FOCUS_SYNC_NAME));
         let weak = self.downgrade();
         focus_ctrl.connect_enter(move |_| {
-            if let Some(session) = weak.upgrade() {
-                session.on_terminal_focus_in(pane_id);
+            if let Some(tab) = weak.upgrade() {
+                tab.on_terminal_focus_in(pane_id);
             }
         });
         terminal.add_controller(focus_ctrl);
@@ -3065,11 +3076,8 @@ impl SessionWidget {
         let weak = self.downgrade();
         let handler_id = terminal.connect_local("title-changed", false, move |values| {
             let title = values[1].get::<String>().unwrap_or_default();
-            if let Some(session) = weak.upgrade() {
-                session.emit_by_name::<()>(
-                    "focused-title-changed",
-                    &[&session.effective_title(&title)],
-                );
+            if let Some(tab) = weak.upgrade() {
+                tab.emit_by_name::<()>("focused-title-changed", &[&tab.effective_title(&title)]);
             }
             None
         });
@@ -3082,7 +3090,7 @@ impl SessionWidget {
         self.emit_by_name::<()>("focused-title-changed", &[&title]);
     }
 
-    /// Returns the session's effective title: its custom title, else the
+    /// Returns the tab's effective title: its custom title, else the
     /// focused terminal's title (empty if none).
     pub(crate) fn focused_title(&self) -> String {
         let imp = self.imp();
@@ -3096,63 +3104,63 @@ impl SessionWidget {
         self.effective_title(&auto)
     }
 
-    /// The title to show for this session: the model's custom title
+    /// The title to show for this tab: the model's custom title
     /// (`tililix --title`) if set, else `auto` (the focused terminal's title).
     ///
     /// Uses `try_borrow`: a title signal can fire while a model op holds the
     /// workspace mutably, and then the auto title is the safe answer.
     pub(crate) fn effective_title(&self, auto: &str) -> String {
-        let custom = self.session_id().and_then(|sid| {
+        let custom = self.tab_id().and_then(|tid| {
             let app = gio::Application::default()?
                 .downcast::<crate::application::Application>()
                 .ok()?;
             let ws = app.workspace();
             let ws = ws.try_borrow().ok()?;
-            ws.session(sid).and_then(|s| s.meta.custom_title.clone())
+            ws.tab(tid).and_then(|s| s.meta.custom_title.clone())
         });
         custom.unwrap_or_else(|| auto.to_owned())
     }
 
-    /// The pane the model shows alone (`session.maximized`), if any.
+    /// The pane the model shows alone (`tab.maximized`), if any.
     pub(crate) fn maximized_pane(&self) -> Option<PaneId> {
-        let sid = self.session_id()?;
+        let tid = self.tab_id()?;
         let app = gio::Application::default()?
             .downcast::<crate::application::Application>()
             .ok()?;
         let ws = app.workspace();
         let ws = ws.borrow();
-        ws.session(sid).and_then(|s| s.maximized)
+        ws.tab(tid).and_then(|s| s.maximized)
     }
 
-    /// Whether the model says this session is maximized.
+    /// Whether the model says this tab is maximized.
     pub(crate) fn is_maximized(&self) -> bool {
         self.maximized_pane().is_some()
     }
 
-    /// Sets the session's ordinal number (used for tab title fallback).
-    pub(crate) fn set_session_number(&self, n: u32) {
-        self.imp().session_number.set(n);
+    /// Sets the tab's ordinal number (used for tab title fallback).
+    pub(crate) fn set_tab_number(&self, n: u32) {
+        self.imp().tab_number.set(n);
     }
 
-    /// Returns the session's ordinal number.
-    pub(crate) fn session_number(&self) -> u32 {
-        self.imp().session_number.get()
+    /// Returns the tab's ordinal number.
+    pub(crate) fn tab_number(&self) -> u32 {
+        self.imp().tab_number.get()
     }
 
-    /// The CSS class scoping this session's indicator rules (also applied to
+    /// The CSS class scoping this tab's indicator rules (also applied to
     /// its `AdwTab` by the tab bar).
     pub(crate) fn css_class(&self) -> String {
         self.imp().css_class.clone()
     }
 
     /// Returns the `Workspace` id this tab renders, if it has been registered.
-    pub(crate) fn session_id(&self) -> Option<tililix_core::SessionId> {
-        self.imp().session_id.get()
+    pub(crate) fn tab_id(&self) -> Option<tililix_core::TabId> {
+        self.imp().tab_id.get()
     }
 
     /// Tags this tab with the `Workspace` id it renders.
-    pub(crate) fn set_session_id(&self, id: tililix_core::SessionId) {
-        self.imp().session_id.set(Some(id));
+    pub(crate) fn set_tab_id(&self, id: tililix_core::TabId) {
+        self.imp().tab_id.set(Some(id));
     }
 
     /// Overwrites the GTK projection of the pane tree from the workspace's
@@ -3318,8 +3326,8 @@ impl SessionWidget {
     /// applies the summary; the `remaximize` step does every widget write. A
     /// lone pane has nothing to maximize over, so the toggle does nothing there.
     pub(crate) fn toggle_maximize(&self, pane_id: PaneId) {
-        let Some(sid) = self.session_id() else {
-            log::error!("toggle_maximize: session has no model id");
+        let Some(tid) = self.tab_id() else {
+            log::error!("toggle_maximize: tab has no model id");
             return;
         };
         let Some(app) = gio::Application::default()
@@ -3328,7 +3336,7 @@ impl SessionWidget {
             return;
         };
         // Borrow dropped at the semicolon, before `apply` re-enters GTK.
-        let summary = app.workspace().borrow_mut().toggle_maximize(sid, pane_id);
+        let summary = app.workspace().borrow_mut().toggle_maximize(tid, pane_id);
         match summary {
             Ok(summary) => crate::reconcile::apply(&app, &summary),
             Err(tililix_core::OpError::OnlyPane(_)) => {
@@ -3451,15 +3459,15 @@ impl SessionWidget {
         }
     }
 
-    /// Repositions a pane already in this session next to `target`.
+    /// Repositions a pane already in this tab next to `target`.
     ///
     /// Routes through [`tililix_core::Workspace::move_pane_within`] and applies
     /// the returned summary (the reconcile rebuilds the tree, reusing the live
     /// terminals). A model refusal (`source == target`, an unknown id, or a
-    /// single-pane session — none reachable from the drop guard, which rejects a
+    /// single-pane tab — none reachable from the drop guard, which rejects a
     /// self-drop and only enters here when both panes live in this multi-leaf
-    /// session) is a genuine no-op and is only logged. Logs an error and no-ops
-    /// if the session has no model id. The `workspace` borrow is dropped before
+    /// tab) is a genuine no-op and is only logged. Logs an error and no-ops
+    /// if the tab has no model id. The `workspace` borrow is dropped before
     /// `apply` re-enters GTK. Returns whether the move happened.
     pub(crate) fn move_pane_here(
         &self,
@@ -3467,7 +3475,7 @@ impl SessionWidget {
         target_id: PaneId,
         quadrant: DragQuadrant,
     ) -> bool {
-        if let Some(sid) = self.session_id() {
+        if let Some(tid) = self.tab_id() {
             if let Some(app) = gio::Application::default()
                 .and_then(|a| a.downcast::<crate::application::Application>().ok())
             {
@@ -3475,14 +3483,14 @@ impl SessionWidget {
                 let summary = app
                     .workspace()
                     .borrow_mut()
-                    .move_pane_within(sid, source_id, target_id, quadrant);
+                    .move_pane_within(tid, source_id, target_id, quadrant);
                 match summary {
                     Ok(summary) => {
                         crate::reconcile::apply(&app, &summary);
                         return true;
                     }
                     Err(tililix_core::OpError::Maximized(_)) => {
-                        log::debug!("move_pane_here: session is maximized; move refused");
+                        log::debug!("move_pane_here: tab is maximized; move refused");
                         return false;
                     }
                     Err(e) => {
@@ -3492,44 +3500,44 @@ impl SessionWidget {
                 }
             }
         }
-        log::error!("move_pane_here: session has no model id, ignoring pane move");
+        log::error!("move_pane_here: tab has no model id, ignoring pane move");
         false
     }
 
-    /// Moves a pane out of another session next to `target_id` in this session
-    /// through the single `Workspace::move_pane_to_session` op (a drop on a
-    /// pane in another window targets that window's session). The leaf
+    /// Moves a pane out of another tab next to `target_id` in this tab
+    /// through the single `Workspace::move_pane_to_tab` op (a drop on a
+    /// pane in another window targets that window's tab). The leaf
     /// arrives with its profile and pane context; a dissolved source pushes
-    /// its session context down. Every precondition — maximize included — is
+    /// its tab context down. Every precondition — maximize included — is
     /// checked by the op before it mutates. Returns whether the move happened.
     pub(crate) fn move_pane_here_from(
         &self,
-        src_session: &SessionWidget,
+        src_tab: &TabWidget,
         source_id: PaneId,
         target_id: PaneId,
         quadrant: DragQuadrant,
     ) -> bool {
-        let (Some(app), Some(src_sid), Some(dst_sid)) = (
+        let (Some(app), Some(src_tid), Some(dst_tid)) = (
             gio::Application::default()
                 .and_then(|a| a.downcast::<crate::application::Application>().ok()),
-            src_session.session_id(),
-            self.session_id(),
+            src_tab.tab_id(),
+            self.tab_id(),
         ) else {
-            log::error!("move_pane_here_from: a session has no model id; ignoring drop");
+            log::error!("move_pane_here_from: a tab has no model id; ignoring drop");
             return false;
         };
         // Borrow dropped at the semicolon, before `apply` re-enters GTK.
         let summary = app
             .workspace()
             .borrow_mut()
-            .move_pane_to_session(src_sid, source_id, dst_sid, target_id, quadrant);
+            .move_pane_to_tab(src_tid, source_id, dst_tid, target_id, quadrant);
         match summary {
             Ok(summary) => {
                 crate::reconcile::apply(&app, &summary);
                 true
             }
-            Err(tililix_core::OpError::Maximized(sid)) => {
-                log::debug!("move_pane_here_from: session {sid:?} is maximized; drop refused");
+            Err(tililix_core::OpError::Maximized(tid)) => {
+                log::debug!("move_pane_here_from: tab {tid:?} is maximized; drop refused");
                 false
             }
             Err(e) => {
@@ -3539,7 +3547,7 @@ impl SessionWidget {
         }
     }
 
-    /// Returns every pane id this session currently holds a live terminal for.
+    /// Returns every pane id this tab currently holds a live terminal for.
     ///
     /// Snapshots the terminal registry (the authoritative live set), so the
     /// orphan sweep can compare against the whole workspace's `pane_ids()`
@@ -3551,10 +3559,10 @@ impl SessionWidget {
     /// Reparent-**in** primitive: registers an externally-owned terminal under
     /// `pane_id` and returns its fresh wrapper.
     ///
-    /// Connects this session's `shell-exited`/`focus-sync`, inserts into the
+    /// Connects this tab's `shell-exited`/`focus-sync`, inserts into the
     /// terminal and signal registries, and builds a wrapper via
     /// `create_pane_wrapper` (which also registers the wrapper and pushes its
-    /// title handler). Used both for a terminal arriving from another session
+    /// title handler). Used both for a terminal arriving from another tab
     /// and, via `create_terminal`, for a freshly-spawned pane. Each `RefCell`
     /// guard is dropped before the next re-entrant GTK call.
     pub(crate) fn adopt_terminal(
@@ -3572,7 +3580,7 @@ impl SessionWidget {
         self.create_pane_wrapper(pane_id, &terminal, &font_family)
     }
 
-    /// Reparent-**out** primitive: lifts a pane's terminal out of this session,
+    /// Reparent-**out** primitive: lifts a pane's terminal out of this tab,
     /// returning it (the last reference to a live shell) so the caller owes it a
     /// home.
     ///
@@ -3581,7 +3589,7 @@ impl SessionWidget {
     /// Each `RefCell` guard is dropped before the next re-entrant GTK call:
     /// remove from `terminals` (returning `None` if absent), remove the wrapper,
     /// disconnect the focused-title handler if it points here, disconnect the stored signal
-    /// handlers, then strip **only** the session's own `SESSION_FOCUS_SYNC_NAME`
+    /// handlers, then strip **only** the tab's own `TAB_FOCUS_SYNC_NAME`
     /// `EventControllerFocus` (never the terminal's render controller, never a
     /// libadwaita controller), and finally detach the emptied wrapper from the
     /// widget tree.
@@ -3609,16 +3617,16 @@ impl SessionWidget {
             }
         }
 
-        // Strip only the session's own focus-sync controller, matched by name.
+        // Strip only the tab's own focus-sync controller, matched by name.
         let controllers = terminal.observe_controllers();
         let mut to_remove = Vec::new();
         for i in 0..controllers.n_items() {
             if let Some(ctrl) = controllers.item(i) {
-                let is_session_focus = ctrl
+                let is_tab_focus = ctrl
                     .downcast_ref::<gtk4::EventControllerFocus>()
                     .and_then(|f| f.name())
-                    .is_some_and(|n| n == SESSION_FOCUS_SYNC_NAME);
-                if is_session_focus {
+                    .is_some_and(|n| n == TAB_FOCUS_SYNC_NAME);
+                if is_tab_focus {
                     to_remove.push(
                         ctrl.downcast::<gtk4::EventController>()
                             .expect("downcast to EventController"),
@@ -3652,12 +3660,12 @@ impl SessionWidget {
     /// a `PaneId` proven absent from `workspace.pane_ids()` (a genuine close).
     pub(crate) fn drop_pane(&self, pane_id: PaneId) {
         if self.lift_terminal(pane_id).is_none() {
-            log::warn!("drop_pane: pane {pane_id} not registered in this session");
+            log::warn!("drop_pane: pane {pane_id} not registered in this tab");
         }
         // The lifted terminal falls out of scope here, reaping the shell.
     }
 
-    /// Rebuilds this session's `GtkPaned` tree from `layout`, reparenting live
+    /// Rebuilds this tab's `GtkPaned` tree from `layout`, reparenting live
     /// terminals rather than rebuilding them (a rebuild would kill a shell).
     ///
     /// `layout` is an owned clone the caller took while holding the `workspace`
@@ -3710,14 +3718,14 @@ impl SessionWidget {
         self.update_pane_accessible_indices();
     }
 
-    /// Forces a re-layout of this session and a repaint of all its terminals.
+    /// Forces a re-layout of this tab and a repaint of all its terminals.
     ///
-    /// A freshly-created session tab (a pane torn off into a new tab or window)
+    /// A freshly-created tab (a pane torn off into a new tab or window)
     /// is reconciled before GTK has allocated its page a size, so an adopted
     /// terminal's drawing area lands at `0x0` and — with its one-shot first-draw
     /// size-sync already spent — never repaints on its own. Calling this on the
     /// next idle, once the page has been allocated, re-measures the tree and
-    /// nudges every terminal to repaint. Harmless on an already-sized session.
+    /// nudges every terminal to repaint. Harmless on an already-sized tab.
     pub(crate) fn force_repaint_all(&self) {
         self.queue_resize();
         for terminal in self.imp().terminals.borrow().values() {
@@ -3728,9 +3736,9 @@ impl SessionWidget {
     /// Recursively builds a `GtkPaned`/wrapper tree from a model node, locating
     /// every terminal by the **live registry** (never the projection).
     ///
-    /// A terminal already live in this session is reused (its shell preserved);
+    /// A terminal already live in this tab is reused (its shell preserved);
     /// one live elsewhere in the workspace is lifted from its source and adopted
-    /// here (the cross-session reparent); one live nowhere is a fresh id whose
+    /// here (the cross-tab reparent); one live nowhere is a fresh id whose
     /// shell is spawned. The identity `debug_assert!` pins that a reused pane
     /// keeps its exact `TerminalWidget`.
     fn build_reconciled(
@@ -3750,7 +3758,7 @@ impl SessionWidget {
                         "reused pane {id} kept its terminal identity"
                     );
                     Some(wrapper.clone().upcast())
-                } else if let Some((src, _)) = crate::session::find_terminal(*id) {
+                } else if let Some((src, _)) = crate::tab::find_terminal(*id) {
                     if src == *self {
                         // In `terminals` but not `wrappers` — a registry desync.
                         log::warn!("build_reconciled: pane {id} live in self but has no wrapper");
@@ -3788,9 +3796,9 @@ impl SessionWidget {
                 // Only a horizontal divider can move the top-edge gradient; a
                 // vertical split's ratio does not enter `top_edge_panes`.
                 let repaints_gradient = *direction == SplitDirection::Horizontal;
-                let session_weak = self.downgrade();
+                let tab_weak = self.downgrade();
                 paned.connect_notify_local(Some("position"), move |paned, _| {
-                    let Some(session) = session_weak.upgrade() else {
+                    let Some(tab) = tab_weak.upgrade() else {
                         return;
                     };
                     // The one place a ratio is written from the view. Skipped
@@ -3803,7 +3811,7 @@ impl SessionWidget {
                     else {
                         return;
                     };
-                    if !settled.get() || app.is_applying() || session.is_maximized() {
+                    if !settled.get() || app.is_applying() || tab.is_maximized() {
                         return;
                     }
                     let size = paned_span(paned);
@@ -3811,7 +3819,7 @@ impl SessionWidget {
                         return;
                     }
                     let ratio = (paned.position() as f64 / size as f64).clamp(0.1, 0.9);
-                    if let Some(sid) = session.session_id() {
+                    if let Some(tid) = tab.tab_id() {
                         // The model owns the ratio; the projection is kept
                         // level with it so the next relayout — which rebuilds
                         // every divider from the model — restores exactly
@@ -3819,14 +3827,13 @@ impl SessionWidget {
                         let result = app
                             .workspace()
                             .borrow_mut()
-                            .resize_split(sid, boundary.0, boundary.1, ratio);
+                            .resize_split(tid, boundary.0, boundary.1, ratio);
                         match result {
                             // Empty summary by construction: the widget is
                             // already at this position, so there is no view
                             // work to apply.
                             Ok(_) => {
-                                session
-                                    .imp()
+                                tab.imp()
                                     .model
                                     .borrow_mut()
                                     .resize_between(boundary.0, boundary.1, ratio);
@@ -3836,7 +3843,7 @@ impl SessionWidget {
                         }
                     }
                     if repaints_gradient {
-                        session.recompute_header_gradient();
+                        tab.recompute_header_gradient();
                     }
                 });
 
@@ -3845,11 +3852,11 @@ impl SessionWidget {
         }
     }
 
-    /// Tears this session down for a genuine *close* (never a move).
+    /// Tears this tab down for a genuine *close* (never a move).
     ///
     /// Disconnects the focused-title handler, unparents every child, and clears
     /// the registries — dropping the terminals closes their shells via
-    /// `PtyProcess::Drop`. A *moved* session's terminals were already `lift`ed,
+    /// `PtyProcess::Drop`. A *moved* tab's terminals were already `lift`ed,
     /// so its registries are empty by the time a real close reaches here.
     pub(crate) fn tear_down(&self) {
         let imp = self.imp();
@@ -3877,7 +3884,7 @@ impl SessionWidget {
     }
 }
 
-impl Default for SessionWidget {
+impl Default for TabWidget {
     fn default() -> Self {
         Self::new()
     }
@@ -4045,7 +4052,7 @@ mod tests {
 
     /// The pane-less construction flag must be strictly scoped: set for one
     /// construction, cleared immediately. A leaked `true` would silently give
-    /// every subsequent session no terminal at all.
+    /// every subsequent tab no terminal at all.
     #[test]
     fn skip_initial_pane_flag_is_scoped() {
         assert!(!SKIP_INITIAL_PANE.get(), "flag must be false at rest");
@@ -4165,17 +4172,17 @@ mod tests {
         );
     }
 
-    /// Disposing a session widget must unregister its indicator provider from
+    /// Disposing a tab widget must unregister its indicator provider from
     /// the display, on every disposal path (a graft source's widget is
     /// disposed by the tab-transport husk without `tear_down`).
     ///
-    /// Observed through the cascade: a probe rule loaded into the session's
-    /// provider sizes a probe widget while the session lives and stops doing
+    /// Observed through the cascade: a probe rule loaded into the tab's
+    /// provider sizes a probe widget while the tab lives and stops doing
     /// so once it is disposed. The second probe is a fresh widget because an
     /// unrooted widget's cached style is not invalidated by provider removal.
     #[test]
-    #[ignore = "needs a display; run alone via scripts/gtk-test.sh disposing_a_session_unregisters_its_indicator_provider"]
-    fn disposing_a_session_unregisters_its_indicator_provider() {
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh disposing_a_tab_unregisters_its_indicator_provider"]
+    fn disposing_a_tab_unregisters_its_indicator_provider() {
         crate::test_display::init_test_display();
         libadwaita::init().expect("adw init");
 
@@ -4187,20 +4194,19 @@ mod tests {
             minimum
         };
 
-        let session = SessionWidget::new_empty();
-        session
-            .imp()
+        let tab = TabWidget::new_empty();
+        tab.imp()
             .context_css
             .load_from_string(&format!(".{PROBE_CLASS} {{ min-width: 123px; }}"));
         assert_eq!(
             measure_probe(),
             123,
-            "the provider is registered on the display while the session lives"
+            "the provider is registered on the display while the tab lives"
         );
 
         // The test holds the only strong reference: dropping it finalizes
         // the widget, which runs `dispose`.
-        drop(session);
+        drop(tab);
 
         assert_eq!(
             measure_probe(),
@@ -4261,42 +4267,39 @@ mod tests {
         None
     }
 
-    /// Where the session's outermost divider sits, as a fraction of the span
+    /// Where the tab's outermost divider sits, as a fraction of the span
     /// it slides along. Panics if there is no divider or it is unallocated.
-    fn divider_fraction(session: &SessionWidget) -> f64 {
-        let paned = first_paned(session.upcast_ref::<gtk4::Widget>()).expect("a divider");
+    fn divider_fraction(tab: &TabWidget) -> f64 {
+        let paned = first_paned(tab.upcast_ref::<gtk4::Widget>()).expect("a divider");
         let span = paned_span(&paned);
         assert!(span > 0, "the paned must be allocated");
         paned.position() as f64 / span as f64
     }
 
-    /// Drags the session's outermost divider to `fraction` of its span, the
+    /// Drags the tab's outermost divider to `fraction` of its span, the
     /// way GTK does it — writing `position` on the live `GtkPaned`.
-    fn drag_divider(session: &SessionWidget, fraction: f64) {
-        let paned = first_paned(session.upcast_ref::<gtk4::Widget>()).expect("a divider");
+    fn drag_divider(tab: &TabWidget, fraction: f64) {
+        let paned = first_paned(tab.upcast_ref::<gtk4::Widget>()).expect("a divider");
         let span = paned_span(&paned);
         assert!(span > 0, "the paned must be allocated before the drag");
         paned.set_position((span as f64 * fraction) as i32);
     }
 
-    /// The ratio the workspace stores on the session's root split.
-    fn root_ratio(
-        app: &crate::application::Application,
-        sid: tililix_core::SessionId,
-    ) -> Option<f64> {
+    /// The ratio the workspace stores on the tab's root split.
+    fn root_ratio(app: &crate::application::Application, tid: tililix_core::TabId) -> Option<f64> {
         let ws = app.workspace();
         let ws = ws.borrow();
-        match ws.session(sid)?.layout.root() {
+        match ws.tab(tid)?.layout.root() {
             PaneNode::Split { ratio, .. } => Some(*ratio),
             PaneNode::Terminal(_) => None,
         }
     }
 
-    /// Builds a one-window, one-session app and returns it with its session.
+    /// Builds a one-window, one-tab app and returns it with its tab.
     fn seeded_app() -> (
         crate::application::Application,
-        tililix_core::SessionId,
-        SessionWidget,
+        tililix_core::TabId,
+        TabWidget,
     ) {
         crate::test_display::init_test_display();
         libadwaita::init().expect("adw init");
@@ -4305,13 +4308,13 @@ mod tests {
         crate::cli_ops::open_window(&app, None);
         pump(300);
 
-        let sid = {
+        let tid = {
             let ws = app.workspace();
             let ws = ws.borrow();
-            ws.windows()[0].sessions[0]
+            ws.windows()[0].tabs[0]
         };
-        let session = app.session_widget(sid).expect("seed session widget");
-        (app, sid, session)
+        let tab = app.tab_widget(tid).expect("seed tab widget");
+        (app, tid, tab)
     }
 
     /// A divider the user dragged off-centre must stay where they put it when
@@ -4321,30 +4324,30 @@ mod tests {
     /// divider has to come back from it. Asserting both ends pins the whole
     /// round trip rather than either half of it.
     fn dragged_divider_survives_a_later_split(direction: SplitDirection) {
-        let (app, sid, session) = seeded_app();
+        let (app, tid, tab) = seeded_app();
 
         // Two panes, so there is one divider.
-        session.split_focused(direction, None);
+        tab.split_focused(direction, None);
         pump(400);
-        drag_divider(&session, 0.75);
+        drag_divider(&tab, 0.75);
         pump(200);
 
-        let stored = root_ratio(&app, sid).expect("a root split");
+        let stored = root_ratio(&app, tid).expect("a root split");
         assert!(
             (stored - 0.75).abs() < 0.05,
             "the drag stored {stored}; it must reach the model, not just the widget"
         );
 
         // Splitting the *other* pane must not disturb this divider.
-        session.split_focused(SplitDirection::Horizontal, None);
+        tab.split_focused(SplitDirection::Horizontal, None);
         pump(500);
 
-        let stored = root_ratio(&app, sid).expect("a root split");
+        let stored = root_ratio(&app, tid).expect("a root split");
         assert!(
             (stored - 0.75).abs() < 0.05,
             "a split elsewhere rewrote the dragged ratio to {stored}"
         );
-        let observed = divider_fraction(&session);
+        let observed = divider_fraction(&tab);
         assert!(
             (observed - 0.75).abs() < 0.05,
             "the rebuilt divider sits at {observed}, not where it was dragged (0.75)"
@@ -4368,17 +4371,17 @@ mod tests {
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_dragged_divider_survives_a_later_close"]
     fn a_dragged_divider_survives_a_later_close() {
-        let (app, sid, session) = seeded_app();
+        let (app, tid, tab) = seeded_app();
 
         // A | (B / C), with the root divider dragged off-centre.
-        session.split_focused(SplitDirection::Horizontal, None);
+        tab.split_focused(SplitDirection::Horizontal, None);
         pump(300);
-        session.split_focused(SplitDirection::Vertical, None);
+        tab.split_focused(SplitDirection::Vertical, None);
         pump(400);
-        drag_divider(&session, 0.75);
+        drag_divider(&tab, 0.75);
         pump(200);
         assert!(
-            (root_ratio(&app, sid).expect("a root split") - 0.75).abs() < 0.05,
+            (root_ratio(&app, tid).expect("a root split") - 0.75).abs() < 0.05,
             "the drag must reach the model"
         );
 
@@ -4386,17 +4389,17 @@ mod tests {
         let doomed = {
             let ws = app.workspace();
             let ws = ws.borrow();
-            ws.session(sid).expect("session").layout.focused()
+            ws.tab(tid).expect("tab").layout.focused()
         };
-        session.close_pane(doomed);
+        tab.close_pane(doomed);
         pump(500);
 
-        let stored = root_ratio(&app, sid).expect("a root split");
+        let stored = root_ratio(&app, tid).expect("a root split");
         assert!(
             (stored - 0.75).abs() < 0.05,
             "a close elsewhere rewrote the dragged ratio to {stored}"
         );
-        let observed = divider_fraction(&session);
+        let observed = divider_fraction(&tab);
         assert!(
             (observed - 0.75).abs() < 0.05,
             "the rebuilt divider sits at {observed}, not where it was dragged (0.75)"
@@ -4409,27 +4412,27 @@ mod tests {
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_drag_between_two_nested_splits_reaches_the_model"]
     fn a_drag_between_two_nested_splits_reaches_the_model() {
-        let (app, sid, session) = seeded_app();
+        let (app, tid, tab) = seeded_app();
 
         // (A / D) | (B / C): the root divider has a split on either side.
         let first_pane = {
             let ws = app.workspace();
             let ws = ws.borrow();
-            ws.session(sid).expect("session").layout.focused()
+            ws.tab(tid).expect("tab").layout.focused()
         };
-        session.split_focused(SplitDirection::Horizontal, None);
+        tab.split_focused(SplitDirection::Horizontal, None);
         pump(300);
-        session.split_focused(SplitDirection::Vertical, None);
+        tab.split_focused(SplitDirection::Vertical, None);
         pump(300);
-        session.request_focus(first_pane);
+        tab.request_focus(first_pane);
         pump(100);
-        session.split_focused(SplitDirection::Vertical, None);
+        tab.split_focused(SplitDirection::Vertical, None);
         pump(400);
 
-        drag_divider(&session, 0.75);
+        drag_divider(&tab, 0.75);
         pump(200);
 
-        let stored = root_ratio(&app, sid).expect("a root split");
+        let stored = root_ratio(&app, tid).expect("a root split");
         assert!(
             (stored - 0.75).abs() < 0.05,
             "the root divider drag stored {stored}, not 0.75"
@@ -4470,31 +4473,29 @@ mod tests {
     /// the pane, in the real widget tree the application builds.
     ///
     /// The unit tests in `context_menu` pin the popover's own action lookup;
-    /// this one pins the wiring end to end — that the popover the session
-    /// anchors on a pane wrapper really does reach the session's action group
+    /// this one pins the wiring end to end — that the popover the tab
+    /// anchors on a pane wrapper really does reach the tab's action group
     /// and really does mutate the workspace.
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_terminal_popover_really_splits_a_pane"]
     fn the_terminal_popover_really_splits_a_pane() {
-        let (app, sid, session) = seeded_app();
+        let (app, tid, tab) = seeded_app();
 
         let pane = {
             let ws = app.workspace();
             let ws = ws.borrow();
-            ws.session(sid).expect("seed session").layout.focused()
+            ws.tab(tid).expect("seed tab").layout.focused()
         };
         let leaves_before = {
             let ws = app.workspace();
             let ws = ws.borrow();
-            ws.session(sid).expect("session").layout.leaves().len()
+            ws.tab(tid).expect("tab").layout.leaves().len()
         };
-        assert_eq!(leaves_before, 1, "the seed session starts with one pane");
+        assert_eq!(leaves_before, 1, "the seed tab starts with one pane");
 
         // The popover harmonizes its dots against the pane's scheme profile,
         // which only exists once a scheme has been applied to the terminal.
-        let terminal = session
-            .terminal_for(pane)
-            .expect("the seed pane's terminal");
+        let terminal = tab.terminal_for(pane).expect("the seed pane's terminal");
         let config = app.config();
         let (profile, _) =
             tililix_core::resolve_profile(None, &config.default_profile, &config.profiles);
@@ -4502,11 +4503,11 @@ mod tests {
             tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
         terminal.apply_profile_scheme(scheme);
 
-        session.show_terminal_context_popover(pane, 10.0, 10.0);
+        tab.show_terminal_context_popover(pane, 10.0, 10.0);
         pump(200);
 
-        let popover = first_popover_menu(session.upcast_ref::<gtk4::Widget>())
-            .expect("the right-click popover is parented in the session subtree");
+        let popover = first_popover_menu(tab.upcast_ref::<gtk4::Widget>())
+            .expect("the right-click popover is parented in the tab subtree");
         let item = menu_item_labelled(popover.upcast_ref::<gtk4::Widget>(), "Split Right")
             .expect("the popover offers Split Right");
         assert!(item.is_sensitive(), "Split Right must be sensitive");
@@ -4516,7 +4517,7 @@ mod tests {
         let leaves_after = {
             let ws = app.workspace();
             let ws = ws.borrow();
-            ws.session(sid).expect("session").layout.leaves().len()
+            ws.tab(tid).expect("tab").layout.leaves().len()
         };
         assert_eq!(
             leaves_after, 2,
@@ -4534,24 +4535,22 @@ mod tests {
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_second_click_on_a_dot_clears_the_pane_context"]
     fn a_second_click_on_a_dot_clears_the_pane_context() {
-        let (app, sid, session) = seeded_app();
+        let (app, tid, tab) = seeded_app();
 
-        // Two panes, so a pane-scoped colour stays pane-scoped: in a session of
-        // one pane the model folds the colour up onto the session, which is
-        // correct but tests a different thing (see `normalize_session_contexts`).
-        session.split_focused(SplitDirection::Horizontal, None);
+        // Two panes, so a pane-scoped colour stays pane-scoped: in a tab of
+        // one pane the model folds the colour up onto the tab, which is
+        // correct but tests a different thing (see `normalize_tab_contexts`).
+        tab.split_focused(SplitDirection::Horizontal, None);
         pump(400);
         let pane = {
             let ws = app.workspace();
             let ws = ws.borrow();
-            ws.session(sid).expect("seed session").layout.focused()
+            ws.tab(tid).expect("seed tab").layout.focused()
         };
 
         // The dots are harmonized against the pane's scheme profile, which only
         // exists once a scheme has been applied.
-        let terminal = session
-            .terminal_for(pane)
-            .expect("the focused pane's terminal");
+        let terminal = tab.terminal_for(pane).expect("the focused pane's terminal");
         let config = app.config();
         let (profile, _) =
             tililix_core::resolve_profile(None, &config.default_profile, &config.profiles);
@@ -4559,21 +4558,21 @@ mod tests {
             tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
         terminal.apply_profile_scheme(scheme);
 
-        session.show_terminal_context_popover(pane, 10.0, 10.0);
+        tab.show_terminal_context_popover(pane, 10.0, 10.0);
         pump(200);
 
-        let popover = first_popover_menu(session.upcast_ref::<gtk4::Widget>())
-            .expect("the right-click popover is parented in the session subtree");
+        let popover = first_popover_menu(tab.upcast_ref::<gtk4::Widget>())
+            .expect("the right-click popover is parented in the tab subtree");
         let dot = first_context_dot(popover.upcast_ref::<gtk4::Widget>())
             .expect("the popover carries the dot row");
 
-        // What the pane *shows*, not where the colour is stored: a session of
-        // one pane keeps the colour on the session, since the two say the same
-        // thing (see `normalize_session_contexts` in tililix-core).
+        // What the pane *shows*, not where the colour is stored: a tab of
+        // one pane keeps the colour on the tab, since the two say the same
+        // thing (see `normalize_tab_contexts` in tililix-core).
         let context_of_pane = |app: &crate::application::Application| {
             let ws = app.workspace();
             let ws = ws.borrow();
-            ws.session(sid).and_then(|s| {
+            ws.tab(tid).and_then(|s| {
                 s.layout
                     .find_leaf(pane)
                     .and_then(|l| l.context.clone())
@@ -4622,8 +4621,8 @@ mod tests {
 
     /// The `rgba(...)` triple the tint stylesheet currently paints `pane` with,
     /// or `None` when it carries no rule for that pane.
-    fn tint_rgb(session: &SessionWidget, pane: PaneId) -> Option<(u8, u8, u8)> {
-        let css = session.imp().tint_css_text.borrow().clone();
+    fn tint_rgb(tab: &TabWidget, pane: PaneId) -> Option<(u8, u8, u8)> {
+        let css = tab.imp().tint_css_text.borrow().clone();
         let head = format!(".{} {{ background: rgba(", pane_css_class(pane));
         let rest = css.split(&head).nth(1)?;
         let numbers: Vec<u8> = rest
@@ -4641,9 +4640,8 @@ mod tests {
 
     /// Gives `pane`'s terminal a scheme, the way pane creation and a profile
     /// switch both do, so it has a base background to tint.
-    fn dress_pane(session: &SessionWidget, pane: PaneId, scheme: &tililix_core::ColorScheme) {
-        session
-            .terminal_for(pane)
+    fn dress_pane(tab: &TabWidget, pane: PaneId, scheme: &tililix_core::ColorScheme) {
+        tab.terminal_for(pane)
             .expect("the pane's terminal")
             .apply_profile_scheme(scheme);
     }
@@ -4656,30 +4654,30 @@ mod tests {
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_retagged_pane_repaints_its_background"]
     fn a_retagged_pane_repaints_its_background() {
-        let (app, sid, session) = seeded_app();
+        let (app, tid, tab) = seeded_app();
 
         // Two panes, so a pane-scoped colour stays pane-scoped rather than
-        // folding up onto the session.
-        session.split_focused(SplitDirection::Horizontal, None);
+        // folding up onto the tab.
+        tab.split_focused(SplitDirection::Horizontal, None);
         pump(400);
         let pane = {
             let ws = app.workspace();
             let ws = ws.borrow();
-            ws.session(sid).expect("seed session").layout.focused()
+            ws.tab(tid).expect("seed tab").layout.focused()
         };
         let config = app.config();
         let (scheme, _) = tililix_core::resolve_color_scheme("gruvbox-dark", &config.color_schemes);
-        dress_pane(&session, pane, scheme);
+        dress_pane(&tab, pane, scheme);
 
         let tag = |hue: f32| {
             {
                 let ws = app.workspace();
                 let mut ws = ws.borrow_mut();
-                ws.set_pane_context(sid, pane, Some(context_tag(hue)))
+                ws.set_pane_context(tid, pane, Some(context_tag(hue)))
                     .expect("the tag is a real change");
             }
-            session.update_pane_context_visual(pane);
-            tint_rgb(&session, pane).expect("a tagged pane is painted with its tint")
+            tab.update_pane_context_visual(pane);
+            tint_rgb(&tab, pane).expect("a tagged pane is painted with its tint")
         };
 
         let red = tag(25.0);
@@ -4695,32 +4693,32 @@ mod tests {
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_tagged_pane_retints_when_its_scheme_changes"]
     fn a_tagged_pane_retints_when_its_scheme_changes() {
-        let (app, sid, session) = seeded_app();
+        let (app, tid, tab) = seeded_app();
 
-        session.split_focused(SplitDirection::Horizontal, None);
+        tab.split_focused(SplitDirection::Horizontal, None);
         pump(400);
         let pane = {
             let ws = app.workspace();
             let ws = ws.borrow();
-            ws.session(sid).expect("seed session").layout.focused()
+            ws.tab(tid).expect("seed tab").layout.focused()
         };
         let config = app.config();
         let (dark, _) = tililix_core::resolve_color_scheme("gruvbox-dark", &config.color_schemes);
         let (light, _) =
             tililix_core::resolve_color_scheme("solarized-light", &config.color_schemes);
-        dress_pane(&session, pane, dark);
+        dress_pane(&tab, pane, dark);
         {
             let ws = app.workspace();
             let mut ws = ws.borrow_mut();
-            ws.set_pane_context(sid, pane, Some(context_tag(325.0)))
+            ws.set_pane_context(tid, pane, Some(context_tag(325.0)))
                 .expect("the tag is a real change");
         }
-        session.update_pane_context_visual(pane);
-        let on_dark = tint_rgb(&session, pane).expect("a tagged pane is painted with its tint");
+        tab.update_pane_context_visual(pane);
+        let on_dark = tint_rgb(&tab, pane).expect("a tagged pane is painted with its tint");
 
-        dress_pane(&session, pane, light);
-        session.update_pane_context_visual(pane);
-        let on_light = tint_rgb(&session, pane).expect("the tint survives the scheme change");
+        dress_pane(&tab, pane, light);
+        tab.update_pane_context_visual(pane);
+        let on_light = tint_rgb(&tab, pane).expect("the tint survives the scheme change");
 
         let luma =
             |(r, g, b): (u8, u8, u8)| 0.2126 * r as f64 + 0.7152 * g as f64 + 0.0722 * b as f64;
@@ -4741,22 +4739,22 @@ mod tests {
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh lifting_a_pane_clears_its_slot_in_the_divider"]
     fn lifting_a_pane_clears_its_slot_in_the_divider() {
-        let (app, sid, session) = seeded_app();
+        let (app, tid, tab) = seeded_app();
 
-        session.split_focused(SplitDirection::Horizontal, None);
+        tab.split_focused(SplitDirection::Horizontal, None);
         pump(400);
         let panes = {
             let ws = app.workspace();
             let ws = ws.borrow();
-            ws.session(sid).expect("seed session").layout.leaves()
+            ws.tab(tid).expect("seed tab").layout.leaves()
         };
         assert_eq!(panes.len(), 2, "the split must have produced two panes");
 
-        let paned = first_paned(session.upcast_ref::<gtk4::Widget>()).expect("a divider");
+        let paned = first_paned(tab.upcast_ref::<gtk4::Widget>()).expect("a divider");
         // Held for the length of the test, so a wrapper the fix fails to
         // release stays alive and the assertion reads a live pointer rather
         // than the freed memory this test exists to prevent.
-        let wrapper = session.wrapper_for(panes[0]).expect("the pane's wrapper");
+        let wrapper = tab.wrapper_for(panes[0]).expect("the pane's wrapper");
         assert!(
             paned
                 .start_child()
@@ -4764,9 +4762,7 @@ mod tests {
             "the first pane's wrapper starts as the divider's start child"
         );
 
-        session
-            .lift_terminal(panes[0])
-            .expect("the pane is live here");
+        tab.lift_terminal(panes[0]).expect("the pane is live here");
 
         assert!(
             paned.start_child().is_none(),
@@ -4776,39 +4772,39 @@ mod tests {
         assert!(wrapper.parent().is_none(), "the wrapper is out of the tree");
     }
 
-    /// A session with two differently-tagged panes must show a gradient
+    /// A tab with two differently-tagged panes must show a gradient
     /// tint on its tab, not a blank indicator.
     #[test]
-    #[ignore = "needs a display; run alone via scripts/gtk-test.sh mixed_context_session_shows_gradient_tab_tint"]
-    fn mixed_context_session_shows_gradient_tab_tint() {
-        let (app, sid, session) = seeded_app();
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh mixed_context_tab_shows_gradient_tab_tint"]
+    fn mixed_context_tab_shows_gradient_tab_tint() {
+        let (app, tid, tab) = seeded_app();
 
-        session.split_focused(SplitDirection::Horizontal, None);
+        tab.split_focused(SplitDirection::Horizontal, None);
         pump(400);
         let panes = {
             let ws = app.workspace();
             let ws = ws.borrow();
-            ws.session(sid).expect("seed session").layout.leaves()
+            ws.tab(tid).expect("seed tab").layout.leaves()
         };
         assert_eq!(panes.len(), 2);
 
         let config = app.config();
         let (scheme, _) = tililix_core::resolve_color_scheme("gruvbox-dark", &config.color_schemes);
-        dress_pane(&session, panes[0], scheme);
-        dress_pane(&session, panes[1], scheme);
+        dress_pane(&tab, panes[0], scheme);
+        dress_pane(&tab, panes[1], scheme);
 
         // Tag the two panes with different colors.
         {
             let ws = app.workspace();
             let mut ws = ws.borrow_mut();
-            ws.set_pane_context(sid, panes[0], Some(context_tag(25.0)))
+            ws.set_pane_context(tid, panes[0], Some(context_tag(25.0)))
                 .expect("first tag");
-            ws.set_pane_context(sid, panes[1], Some(context_tag(235.0)))
+            ws.set_pane_context(tid, panes[1], Some(context_tag(235.0)))
                 .expect("second tag");
         }
-        session.update_context_visuals();
+        tab.update_context_visuals();
 
-        let css = session.imp().indicator_css.borrow().clone();
+        let css = tab.imp().indicator_css.borrow().clone();
         assert!(
             css.contains("linear-gradient(45deg,"),
             "mixed pane contexts must produce a gradient tab tint; got: {css}"

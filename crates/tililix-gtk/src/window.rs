@@ -1,8 +1,8 @@
 //! Main application window for Tililix.
 //!
-//! Hosts an [`adw::TabView`] for multi-session support, wrapped in an
+//! Hosts an [`adw::TabView`] for multi-tab support, wrapped in an
 //! [`adw::TabOverview`] that provides a full-screen thumbnail grid as the
-//! session switcher. A single header bar holds split buttons, a native
+//! tab switcher. A single header bar holds split buttons, a native
 //! [`adw::TabBar`] with per-tab color injection, and CSD controls.
 
 use std::cell::Cell;
@@ -10,16 +10,16 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-/// Globally unique session counter for cross-window identification.
-pub(crate) static NEXT_SESSION_NUMBER: AtomicU32 = AtomicU32::new(1);
+/// Globally unique tab counter for cross-window identification.
+pub(crate) static NEXT_TAB_NUMBER: AtomicU32 = AtomicU32::new(1);
 
 /// Counter for unique per-window CSS class names.
 static NEXT_WINDOW_CSS_ID: AtomicU32 = AtomicU32::new(1);
 
 thread_local! {
-    /// When true, Window::constructed() skips create_session().
+    /// When true, Window::constructed() skips create_tab().
     /// Set by new_empty(), cleared immediately after construction.
-    static SKIP_INITIAL_SESSION: Cell<bool> = const { Cell::new(false) };
+    static SKIP_INITIAL_TAB: Cell<bool> = const { Cell::new(false) };
 }
 
 mod imp {
@@ -37,16 +37,16 @@ mod imp {
 
     /// Inner implementation for [`super::Window`].
     pub struct Window {
-        /// The tab view holding session pages.
+        /// The tab view holding tab pages.
         pub(super) tab_view: adw::TabView,
         /// The native Adwaita tab bar.
         pub(super) tab_bar: RefCell<Option<adw::TabBar>>,
-        /// The window title widget (visible only with a single session).
+        /// The window title widget (visible only with a single tab).
         pub(super) title_widget: RefCell<Option<adw::WindowTitle>>,
-        /// Signal handler tracking the active session's focused-title-changed.
+        /// Signal handler tracking the active tab's focused-title-changed.
         pub(super) title_signal: RefCell<Option<(glib::Object, glib::SignalHandlerId)>>,
-        /// Transparent surface over the content area that receives session
-        /// drops. Inert unless a session drag is in flight.
+        /// Transparent surface over the content area that receives tab
+        /// drops. Inert unless a tab drag is in flight.
         pub(super) drop_surface: RefCell<Option<gtk4::DrawingArea>>,
         /// Highlight state shared with the drop surface's draw/motion closures.
         pub(super) drop_surface_state: RefCell<Option<Rc<crate::dnd::SurfaceState>>>,
@@ -63,9 +63,9 @@ mod imp {
         /// clock, so overlapping triggers do not stack callbacks.
         pub(super) tab_fg_armed: Cell<bool>,
         /// Horizontal box holding the title mark and the title widget; shown
-        /// only while the tab bar is hidden (single session).
+        /// only while the tab bar is hidden (single tab).
         pub(super) title_box: RefCell<Option<gtk4::Box>>,
-        /// The single-session context mark (a coloured dot before the title).
+        /// The single-tab context mark (a coloured dot before the title).
         pub(super) title_mark: RefCell<Option<gtk4::DrawingArea>>,
         /// Color distribution read by the title mark's draw function.
         #[allow(clippy::type_complexity)]
@@ -151,10 +151,8 @@ mod imp {
             split_v_btn.connect_clicked(move |_| {
                 if let Some(tv) = tv_weak.upgrade() {
                     if let Some(page) = tv.selected_page() {
-                        if let Some(session) =
-                            page.child().downcast_ref::<crate::session::SessionWidget>()
-                        {
-                            session.split_focused(tililix_core::SplitDirection::Vertical, None);
+                        if let Some(tab) = page.child().downcast_ref::<crate::tab::TabWidget>() {
+                            tab.split_focused(tililix_core::SplitDirection::Vertical, None);
                         }
                     }
                 }
@@ -164,10 +162,8 @@ mod imp {
             split_h_btn.connect_clicked(move |_| {
                 if let Some(tv) = tv_weak.upgrade() {
                     if let Some(page) = tv.selected_page() {
-                        if let Some(session) =
-                            page.child().downcast_ref::<crate::session::SessionWidget>()
-                        {
-                            session.split_focused(tililix_core::SplitDirection::Horizontal, None);
+                        if let Some(tab) = page.child().downcast_ref::<crate::tab::TabWidget>() {
+                            tab.split_focused(tililix_core::SplitDirection::Horizontal, None);
                         }
                     }
                 }
@@ -177,7 +173,7 @@ mod imp {
             let plus_btn = gtk4::Button::from_icon_name("tililix-new-window-symbolic");
             plus_btn.set_tooltip_text(Some("New Session"));
             plus_btn.add_css_class("flat");
-            plus_btn.set_action_name(Some("win.new-session"));
+            plus_btn.set_action_name(Some("win.new-tab"));
 
             plus_btn.update_property(&[gtk4::accessible::Property::Label("New Session")]);
             split_v_btn.update_property(&[gtk4::accessible::Property::Label("Split Vertically")]);
@@ -189,11 +185,11 @@ mod imp {
             super::install_hold_to_pick(&plus_btn, move |btn| {
                 let Some(window) = w.upgrade() else { return };
                 let w_inner = window.downgrade();
-                // A new tab is a new session: it resolves to the global
+                // A new tab has no panes yet: it resolves to the global
                 // default profile, so that is the row the picker checks.
                 window.show_creation_picker(btn, None, move |name, tag| {
                     if let Some(win) = w_inner.upgrade() {
-                        win.create_session_with(Some(&name), tag);
+                        win.create_tab_with(Some(&name), tag);
                     }
                 });
             });
@@ -207,13 +203,10 @@ mod imp {
                     let w_inner = window.downgrade();
                     // A split inherits the focused pane's profile, so that is
                     // the row the picker checks — not the global default.
-                    let inherited = window
-                        .selected_session()
-                        .and_then(|s| s.focused_pane_profile());
+                    let inherited = window.selected_tab().and_then(|s| s.focused_pane_profile());
                     window.show_creation_picker(btn, inherited, move |name, tag| {
-                        if let Some(session) = w_inner.upgrade().and_then(|w| w.selected_session())
-                        {
-                            session.split_focused_with(direction, Some(&name), tag);
+                        if let Some(tab) = w_inner.upgrade().and_then(|w| w.selected_tab()) {
+                            tab.split_focused_with(direction, Some(&name), tag);
                         }
                     });
                 });
@@ -235,11 +228,11 @@ mod imp {
 
             bar.append(&start_box);
 
-            // -- Center: native adw::TabBar (2+ sessions) OR window title
-            //    (single session). Only one of the two is visible at a time;
+            // -- Center: native adw::TabBar (2+ tabs) OR window title
+            //    (single tab). Only one of the two is visible at a time;
             //    both expand to fill the middle of the header. --
             //
-            // `autohide` is what makes a single-session window a valid drop
+            // `autohide` is what makes a single-tab window a valid drop
             // target: libadwaita reveals the bar when the view has 2+ tabs,
             // has pinned tabs, *or a tab is being transferred*. Hiding the
             // bar by hand instead would remove the drop target entirely.
@@ -252,7 +245,7 @@ mod imp {
 
             let title_widget = adw::WindowTitle::new("Tililix", "");
 
-            // Right-click on the single-session title → session-scope popover.
+            // Right-click on the single-tab title → tab-scope popover.
             {
                 let right_click = gtk4::GestureClick::new();
                 right_click.set_button(gdk4::BUTTON_SECONDARY);
@@ -261,9 +254,9 @@ mod imp {
                 right_click.connect_pressed(move |gesture, _n_press, x, y| {
                     gesture.set_state(gtk4::EventSequenceState::Claimed);
                     let Some(window) = w.upgrade() else { return };
-                    if let Some(session) = window.selected_session() {
+                    if let Some(tab) = window.selected_tab() {
                         if let Some(title) = title_weak.upgrade() {
-                            session.show_session_context_popover(&title, x, y);
+                            tab.show_tab_context_popover(&title, x, y);
                         }
                     }
                 });
@@ -272,8 +265,8 @@ mod imp {
 
             bar.append(&tab_bar);
 
-            // Single-session context mark: a dot before the title, painted from
-            // the active session's context by the active-session hook.
+            // Single-tab context mark: a dot before the title, painted from
+            // the active tab's context by the active-tab hook.
             let title_mark = gtk4::DrawingArea::new();
             title_mark.set_content_width(12);
             title_mark.set_content_height(12);
@@ -317,7 +310,7 @@ mod imp {
 
             // The box expands to hold the centre of the header, but is aligned
             // rather than filled: the title doubles as the drag handle for a
-            // lone session, and only its own extent should stop the
+            // lone tab, and only its own extent should stop the
             // surrounding header from moving the window.
             let title_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
             title_box.set_hexpand(true);
@@ -329,9 +322,9 @@ mod imp {
             *self.title_box.borrow_mut() = Some(title_box);
             *self.title_mark.borrow_mut() = Some(title_mark);
 
-            // A session dropped here from another window arrives through
+            // A tab dropped here from another window arrives through
             // libadwaita's extra-drop-target channel.
-            crate::dnd::setup_session_drop_target(&tab_bar);
+            crate::dnd::setup_tab_drop_target(&tab_bar);
 
             // Added last so it runs first: GTK runs drop controllers
             // last-added-first, and this one is the broader matcher.
@@ -345,7 +338,7 @@ mod imp {
 
             let menu = gio::Menu::new();
             let section1 = gio::Menu::new();
-            section1.append(Some("New Session"), Some("win.new-session"));
+            section1.append(Some("New Session"), Some("win.new-tab"));
             section1.append(Some("New Window"), Some("app.new-window"));
             menu.append_section(None, &section1);
             let section2 = gio::Menu::new();
@@ -376,16 +369,16 @@ mod imp {
             let handle = gtk4::WindowHandle::new();
             handle.set_child(Some(&bar));
 
-            // The title is the grab point for a lone session, which has no
+            // The title is the grab point for a lone tab, which has no
             // tab to drag.
-            crate::dnd::install_session_drag_handle(&title_widget, &window);
+            crate::dnd::install_tab_drag_handle(&title_widget, &window);
 
             // Store references.
             *self.tab_bar.borrow_mut() = Some(tab_bar.clone());
             *self.title_widget.borrow_mut() = Some(title_widget);
 
             // Settle the header for the starting state. `tabs-revealed` is
-            // already false and stays false for the first session, so its
+            // already false and stays false for the first tab, so its
             // notify never fires and cannot do this first pass.
             window.update_header_content();
 
@@ -393,12 +386,12 @@ mod imp {
             let toolbar_view = adw::ToolbarView::new();
             toolbar_view.add_top_bar(&handle);
 
-            // The session drop surface sits *outside* any page, deliberately.
+            // The tab drop surface sits *outside* any page, deliberately.
             // libadwaita makes every page's content untargetable for the whole
             // duration of a tab drag, so a drop target inside a pane is pruned
             // from hit-testing and never sees the drag at all.
             let (drop_surface, drop_target, surface_state) =
-                crate::dnd::create_session_drop_surface(&window);
+                crate::dnd::create_tab_drop_surface(&window);
             let content_overlay = gtk4::Overlay::new();
             content_overlay.set_child(Some(tab_view));
             content_overlay.add_overlay(&drop_surface);
@@ -428,43 +421,43 @@ mod imp {
             let w = window.downgrade();
             tab_overview.connect_create_tab(move |_overview| {
                 let window = w.upgrade().expect("window should exist during create-tab");
-                window.create_session(None)
+                window.create_tab(None)
             });
 
             // --- Signal: close-page (confirm closure, routed through the model) ---
             //
             // libadwaita fires this as a confirmation with the page still
-            // attached. For a registered session: complete the page removal
-            // (`close_page_finish`), then drive `Workspace::close_session` +
+            // attached. For a registered tab: complete the page removal
+            // (`close_page_finish`), then drive `Workspace::close_tab` +
             // reconcile under the origin guard, so the reconcile's teardown does
             // not `close_page` the now-removed page again and loop.
             //
             // A model-originated last-pane / window close goes through
             // `close_page_silently`, which blocks this handler by id so the
             // default class handler alone completes it. Should such a close
-            // still land here (a session already gone from the workspace), it
+            // still land here (a tab already gone from the workspace), it
             // is simply completed, never routed a second time. An unregistered
-            // legacy session is completed directly.
+            // legacy tab is completed directly.
             let close_page_id = tab_view.connect_close_page(move |tab_view, page| {
-                let sid = page
+                let tid = page
                     .child()
-                    .downcast_ref::<crate::session::SessionWidget>()
-                    .and_then(|s| s.session_id());
+                    .downcast_ref::<crate::tab::TabWidget>()
+                    .and_then(|s| s.tab_id());
                 let app = gio::Application::default()
                     .and_then(|a| a.downcast::<crate::application::Application>().ok());
-                match (sid, app) {
-                    (Some(sid), Some(app)) => {
+                match (tid, app) {
+                    (Some(tid), Some(app)) => {
                         // Borrow scoped to this line: still authoritative?
-                        let still_live = app.workspace().borrow().session(sid).is_some();
+                        let still_live = app.workspace().borrow().tab(tid).is_some();
                         tab_view.close_page_finish(page, true);
                         if still_live {
-                            app.set_closing_from_ui(Some(sid));
+                            app.set_closing_from_ui(Some(tid));
                             // Borrow dropped at the semicolon, before `apply`.
-                            let summary = app.workspace().borrow_mut().close_session(sid);
+                            let summary = app.workspace().borrow_mut().close_tab(tid);
                             match summary {
                                 Ok(summary) => crate::reconcile::apply(&app, &summary),
                                 Err(e) => {
-                                    log::warn!("close-page: workspace refused close_session: {e}")
+                                    log::warn!("close-page: workspace refused close_tab: {e}")
                                 }
                             }
                             app.set_closing_from_ui(None);
@@ -478,10 +471,10 @@ mod imp {
             });
             *self.close_page_handler.borrow_mut() = Some(close_page_id);
 
-            // --- Signals: window outlives its last session? ---
+            // --- Signals: window outlives its last tab? ---
             //
             // Both handlers are needed.  Closing a tab drops `n-pages`
-            // directly, but a session leaving for another window does not:
+            // directly, but a tab leaving for another window does not:
             // the page detaches (taking `n-pages` to zero mid-transfer,
             // when closing is unsafe) and the transfer only ends once the
             // *other* view has taken it.  `is-transferring-page` is notified
@@ -560,7 +553,7 @@ mod imp {
             //
             // libadwaita calls this for a genuine tear-off *and* for a page
             // whose drop we consumed ourselves — it has no way to know the
-            // session was emptied into a pane elsewhere, and re-homes the husk
+            // tab was emptied into a pane elsewhere, and re-homes the husk
             // regardless. Refusing is not an option: the page must be attached
             // somewhere or `transfer_count` never returns to zero, wedging
             // `close_if_empty` process-wide, and a NULL return is a critical.
@@ -581,26 +574,22 @@ mod imp {
                     let Some(window) = w.upgrade() else {
                         return;
                     };
-                    if window.has_live_session() {
+                    if window.has_live_tab() {
                         // libadwaita has already transferred the torn-off
-                        // session's page (its SessionWidget, carrying its
-                        // SessionId) into this window. Drive the model so it
+                        // tab's page (its TabWidget, carrying its
+                        // TabId) into this window. Drive the model so it
                         // records the move, register this window under the id
                         // the tear-off minted, and restrip the source.
                         let app = window
                             .application()
                             .and_then(|a| a.downcast::<crate::application::Application>().ok());
-                        let sid = window
+                        let tid = window
                             .tab_view()
                             .selected_page()
-                            .and_then(|page| {
-                                page.child()
-                                    .downcast::<crate::session::SessionWidget>()
-                                    .ok()
-                            })
-                            .and_then(|s| s.session_id());
-                        match (sid, app) {
-                            (Some(sid), Some(app)) => {
+                            .and_then(|page| page.child().downcast::<crate::tab::TabWidget>().ok())
+                            .and_then(|s| s.tab_id());
+                        match (tid, app) {
+                            (Some(tid), Some(app)) => {
                                 if app.is_applying() {
                                     // Never fired by the reconciler in practice;
                                     // guarded for symmetry. libadwaita requires
@@ -612,10 +601,8 @@ mod imp {
                                 }
                                 // Borrow dropped at the semicolon, before
                                 // `apply_tear_off` re-enters GTK.
-                                let result = app
-                                    .workspace()
-                                    .borrow_mut()
-                                    .tear_off_session_to_new_window(sid);
+                                let result =
+                                    app.workspace().borrow_mut().tear_off_tab_to_new_window(tid);
                                 match result {
                                     Ok(summary) => {
                                         crate::reconcile::apply_tear_off(&app, &summary, &window);
@@ -623,7 +610,7 @@ mod imp {
                                     }
                                     Err(e) => {
                                         // The source somehow held a single tab
-                                        // (NoOp), or the session is unknown.
+                                        // (NoOp), or the tab is unknown.
                                         // Present libadwaita's window as-is —
                                         // preserving the user's tab rather than
                                         // crashing or dropping the page — and
@@ -638,7 +625,7 @@ mod imp {
                             }
                             _ => {
                                 log::error!(
-                                    "tab tear-off: session has no model id, \
+                                    "tab tear-off: tab has no model id, \
                                      presenting the window as-is"
                                 );
                                 window.present();
@@ -663,7 +650,7 @@ mod imp {
                     // re-resolves the source page, so it skips this
                     // now-destroyed view. When the model refactor removes the
                     // husk path, this present()/destroy() dance goes with it.
-                    log::info!("discarding the husk window of an emptied session");
+                    log::info!("discarding the husk window of an emptied tab");
                     window.present();
                     window.destroy();
                 });
@@ -671,12 +658,12 @@ mod imp {
                 Some(new_window.tab_view().clone())
             });
 
-            // --- Signal: selected-page → activate_session (view→model) ---
+            // --- Signal: selected-page → activate_tab (view→model) ---
             //
             // Returns early while a reconcile applies (its own idle-queued
             // `set_selected_page`); the hook the resulting `restrip` runs does
             // the title/sensitivity/gradient work. `NoOp` (already active) and
-            // `UnknownSession` (a page mid-transfer the model does not list
+            // `UnknownTab` (a page mid-transfer the model does not list
             // here yet) and `UnknownWindow` (a window already dropped from the
             // model, its close in flight) are ignored.
             let w = window.downgrade();
@@ -694,21 +681,21 @@ mod imp {
                 let Some(wid) = window.window_id() else {
                     return;
                 };
-                let Some(sid) = tv
+                let Some(tid) = tv
                     .selected_page()
-                    .and_then(|p| p.child().downcast::<crate::session::SessionWidget>().ok())
-                    .and_then(|s| s.session_id())
+                    .and_then(|p| p.child().downcast::<crate::tab::TabWidget>().ok())
+                    .and_then(|s| s.tab_id())
                 else {
                     return;
                 };
                 // Borrow dropped at the semicolon, before `apply`.
-                let summary = app.workspace().borrow_mut().activate_session(wid, sid);
+                let summary = app.workspace().borrow_mut().activate_tab(wid, tid);
                 match summary {
                     Ok(summary) => crate::reconcile::apply(&app, &summary),
                     Err(tililix_core::OpError::NoOp)
-                    | Err(tililix_core::OpError::UnknownSession(_))
+                    | Err(tililix_core::OpError::UnknownTab(_))
                     | Err(tililix_core::OpError::UnknownWindow(_)) => {}
-                    Err(e) => log::warn!("selected-page: activate_session refused: {e}"),
+                    Err(e) => log::warn!("selected-page: activate_tab refused: {e}"),
                 }
             });
 
@@ -787,27 +774,27 @@ mod imp {
             });
             win_actions.add_action(&action_overview);
 
-            let action_new_session = gio::SimpleAction::new("new-session", None);
+            let action_new_tab = gio::SimpleAction::new("new-tab", None);
             let w = window.downgrade();
-            action_new_session.connect_activate(move |_, _| {
+            action_new_tab.connect_activate(move |_, _| {
                 if let Some(window) = w.upgrade() {
-                    window.create_session(None);
+                    window.create_tab(None);
                 }
             });
-            win_actions.add_action(&action_new_session);
+            win_actions.add_action(&action_new_tab);
 
-            let action_close_session = gio::SimpleAction::new("close-session", None);
+            let action_close_tab = gio::SimpleAction::new("close-tab", None);
             let tv = tab_view.downgrade();
-            action_close_session.connect_activate(move |_, _| {
+            action_close_tab.connect_activate(move |_, _| {
                 if let Some(tv) = tv.upgrade() {
                     if let Some(page) = tv.selected_page() {
                         tv.close_page(&page);
                     }
                 }
             });
-            win_actions.add_action(&action_close_session);
+            win_actions.add_action(&action_close_tab);
 
-            let action_next = gio::SimpleAction::new("next-session", None);
+            let action_next = gio::SimpleAction::new("next-tab", None);
             let tv = tab_view.downgrade();
             action_next.connect_activate(move |_, _| {
                 if let Some(tv) = tv.upgrade() {
@@ -816,7 +803,7 @@ mod imp {
             });
             win_actions.add_action(&action_next);
 
-            let action_prev = gio::SimpleAction::new("prev-session", None);
+            let action_prev = gio::SimpleAction::new("prev-tab", None);
             let tv = tab_view.downgrade();
             action_prev.connect_activate(move |_, _| {
                 if let Some(tv) = tv.upgrade() {
@@ -825,7 +812,7 @@ mod imp {
             });
             win_actions.add_action(&action_prev);
 
-            let action_first = gio::SimpleAction::new("first-session", None);
+            let action_first = gio::SimpleAction::new("first-tab", None);
             let tv = tab_view.downgrade();
             action_first.connect_activate(move |_, _| {
                 if let Some(tv) = tv.upgrade() {
@@ -836,7 +823,7 @@ mod imp {
             });
             win_actions.add_action(&action_first);
 
-            let action_last = gio::SimpleAction::new("last-session", None);
+            let action_last = gio::SimpleAction::new("last-tab", None);
             let tv = tab_view.downgrade();
             action_last.connect_activate(move |_, _| {
                 if let Some(tv) = tv.upgrade() {
@@ -849,7 +836,7 @@ mod imp {
             win_actions.add_action(&action_last);
 
             for n in 1..=9i32 {
-                let name = format!("switch-session-{n}");
+                let name = format!("switch-tab-{n}");
                 let action = gio::SimpleAction::new(&name, None);
                 let tv = tab_view.downgrade();
                 action.connect_activate(move |_, _| {
@@ -889,9 +876,9 @@ mod imp {
             );
             *self.gradient_css.borrow_mut() = Some(gradient_css);
 
-            // --- Create the initial session (skipped for new_empty) ---
-            if !super::SKIP_INITIAL_SESSION.get() {
-                window.create_session(None);
+            // --- Create the initial tab (skipped for new_empty) ---
+            if !super::SKIP_INITIAL_TAB.get() {
+                window.create_tab(None);
             }
         }
     }
@@ -972,7 +959,7 @@ fn disable_content_tab_drop_targets(tab_view: &adw::TabView) {
 glib::wrapper! {
     /// The main Tililix application window.
     ///
-    /// Hosts an [`adw::TabView`] for multi-session support with a thumbnail
+    /// Hosts an [`adw::TabView`] for multi-tab support with a thumbnail
     /// overview accessible via the header bar or F12.
     pub struct Window(ObjectSubclass<imp::Window>)
         @extends adw::ApplicationWindow, gtk4::ApplicationWindow,
@@ -986,14 +973,14 @@ impl Window {
         Object::builder().property("application", app).build()
     }
 
-    /// Creates a new window without an initial session.
+    /// Creates a new window without an initial tab.
     ///
     /// Used by tab tear-off (`connect_create_window`) to avoid spawning
     /// and immediately killing a shell process.
     pub fn new_empty(app: &crate::application::Application) -> Self {
-        SKIP_INITIAL_SESSION.set(true);
+        SKIP_INITIAL_TAB.set(true);
         let window: Self = Object::builder().property("application", app).build();
-        SKIP_INITIAL_SESSION.set(false);
+        SKIP_INITIAL_TAB.set(false);
         window
     }
 
@@ -1048,15 +1035,15 @@ impl Window {
         self.imp().window_id.set(Some(id));
     }
 
-    /// Creates a session with `profile_name`, then — when `context` is `Some`
-    /// — tags the **session** with `set_session_context`. Both summaries are
+    /// Creates a tab with `profile_name`, then — when `context` is `Some`
+    /// — tags the **tab** with `set_tab_context`. Both summaries are
     /// merged and applied once.
     ///
-    /// The scope rule: a new tab *is* a new session, so a context picked while
-    /// creating one colours the session (its tab badge and title mark). Only a
-    /// split, which adds a pane to an existing session, colours at pane scope
-    /// — see `SessionWidget::split_focused_with`.
-    pub(crate) fn create_session_with(
+    /// The scope rule: a new tab *is* a new tab, so a context picked while
+    /// creating one colours the tab (its badge and title mark). Only a
+    /// split, which adds a pane to an existing tab, colours at pane scope
+    /// — see `TabWidget::split_focused_with`.
+    pub(crate) fn create_tab_with(
         &self,
         profile_name: Option<&str>,
         context: Option<tililix_core::context::ContextTag>,
@@ -1079,16 +1066,16 @@ impl Window {
         let parts = {
             let ws = app.workspace();
             let mut ws = ws.borrow_mut();
-            let Ok(created) = ws.new_session_in_window(wid, index, effective_profile) else {
-                log::warn!("create_session_with: unknown window {wid:?}");
+            let Ok(created) = ws.new_tab_in_window(wid, index, effective_profile) else {
+                log::warn!("create_tab_with: unknown window {wid:?}");
                 return;
             };
             let mut parts = vec![created.clone()];
-            let target = created.created_sessions.first().copied();
-            if let (Some(tag), Some(sid)) = (context, target) {
-                match ws.set_session_context(sid, Some(tag)) {
+            let target = created.created_tabs.first().copied();
+            if let (Some(tag), Some(tid)) = (context, target) {
+                match ws.set_tab_context(tid, Some(tag)) {
                     Ok(ctx) => parts.push(ctx),
-                    Err(e) => log::warn!("create_session_with: context refused: {e}"),
+                    Err(e) => log::warn!("create_tab_with: context refused: {e}"),
                 }
             }
             parts
@@ -1098,7 +1085,7 @@ impl Window {
     }
 
     /// Opens the creation picker anchored to `anchor`, its dots harmonized
-    /// against the selected session's focused pane (or the global colours).
+    /// against the selected tab's focused pane (or the global colours).
     ///
     /// `indicated_profile` is the profile creation would resolve to without a
     /// choice — the caller passes the focused pane's inherited profile for a
@@ -1118,7 +1105,7 @@ impl Window {
         };
         let config = app.config();
         let dots_profile = self
-            .selected_session()
+            .selected_tab()
             .and_then(|s| s.terminal_for(s.focused_pane()))
             .and_then(|t| t.scheme_color_profile())
             .unwrap_or_else(|| {
@@ -1143,18 +1130,18 @@ impl Window {
         .popup();
     }
 
-    /// Creates a new session, routing through the workspace model when possible.
+    /// Creates a new tab, routing through the workspace model when possible.
     ///
-    /// Creates a new session tab via the [`tililix_core::Workspace`] model.
+    /// Creates a new tab via the [`tililix_core::Workspace`] model.
     ///
-    /// Runs `new_session_in_window` and applies the returned summary: the
+    /// Runs `new_tab_in_window` and applies the returned summary: the
     /// reconcile appends the tab, builds its single-pane layout (a fresh
     /// shell), and queues its selection to idle. Returns the new
-    /// [`adw::TabPage`], resolved from the created session's widget.
+    /// [`adw::TabPage`], resolved from the created tab's widget.
     ///
     /// When `profile_name` is `Some`, the initial pane uses the named profile
     /// instead of the global default.
-    pub fn create_session(&self, profile_name: Option<&str>) -> adw::TabPage {
+    pub fn create_tab(&self, profile_name: Option<&str>) -> adw::TabPage {
         let wid = self
             .window_id()
             .expect("every window is registered with the Workspace");
@@ -1167,36 +1154,36 @@ impl Window {
         let summary = app
             .workspace()
             .borrow_mut()
-            .new_session_in_window(wid, index, profile_name.map(String::from))
-            .expect("new_session_in_window refuses only an unknown window");
-        let sid = summary
-            .created_sessions
+            .new_tab_in_window(wid, index, profile_name.map(String::from))
+            .expect("new_tab_in_window refuses only an unknown window");
+        let tid = summary
+            .created_tabs
             .first()
             .copied()
-            .expect("new_session_in_window creates exactly one session");
+            .expect("new_tab_in_window creates exactly one tab");
         crate::reconcile::apply(&app, &summary);
-        let session = app
-            .session_widget(sid)
-            .expect("the reconcile registered the new session");
-        page_of_view(&self.imp().tab_view, session.upcast_ref::<gtk4::Widget>())
-            .expect("the reconcile appended the new session's page")
+        let tab = app
+            .tab_widget(tid)
+            .expect("the reconcile registered the new tab");
+        page_of_view(&self.imp().tab_view, tab.upcast_ref::<gtk4::Widget>())
+            .expect("the reconcile appended the new tab's page")
     }
 
-    /// Keeps a tab page's title tracking its own session's focused OSC title, for
-    /// the life of that session and regardless of which tab is selected.
+    /// Keeps a tab page's title tracking its own tab's focused OSC title, for
+    /// the life of that tab and regardless of which tab is selected.
     ///
     /// The window's single `title_signal` only follows the *selected* page, so a
     /// background tab created in a burst would never catch its shell's
-    /// late-arriving OSC title and would stay stranded on its `Session {n}`
-    /// fallback. This per-session handler — connected once when the tab is built,
-    /// freed with the session — gives every tab a listener that survives
-    /// deselection. It seeds from any title the session already has (an adopted
+    /// late-arriving OSC title and would stay stranded on its `Tab {n}`
+    /// fallback. This per-tab handler — connected once when the tab is built,
+    /// freed with the tab — gives every tab a listener that survives
+    /// deselection. It seeds from any title the tab already has (an adopted
     /// pane arrives with one; a freshly spawned shell has none yet).
-    fn bind_page_title(&self, page: &adw::TabPage, session: &crate::session::SessionWidget) {
-        let fallback = format!("Session {}", session.session_number());
+    fn bind_page_title(&self, page: &adw::TabPage, tab: &crate::tab::TabWidget) {
+        let fallback = format!("Session {}", tab.tab_number());
         let page_weak = page.downgrade();
         let fallback_for_handler = fallback.clone();
-        session.connect_local("focused-title-changed", false, move |values| {
+        tab.connect_local("focused-title-changed", false, move |values| {
             let title = values[1].get::<String>().unwrap_or_default();
             if let Some(page) = page_weak.upgrade() {
                 page.set_title(if title.is_empty() {
@@ -1208,23 +1195,23 @@ impl Window {
             None
         });
 
-        let title = session.focused_title();
+        let title = tab.focused_title();
         if !title.is_empty() {
             page.set_title(&title);
         }
     }
 
-    /// Wires the **model's active** session's `focused-title-changed` signal
+    /// Wires the **model's active** tab's `focused-title-changed` signal
     /// to its page title and the header subtitle.
     ///
-    /// Disconnects from the previously wired session, connects to `session`,
+    /// Disconnects from the previously wired tab, connects to `tab`,
     /// and immediately sets the current title on the tab page.
     ///
     /// The old handler is taken out in a statement of its own. An `if let`
     /// would keep the `RefMut` alive across `disconnect`, and this now sits on
     /// the pane-transfer path, where that GObject call runs deep inside a
     /// chain of glib callbacks that abort instead of unwinding on panic.
-    pub(crate) fn wire_active_session_title(&self, session: &crate::session::SessionWidget) {
+    pub(crate) fn wire_active_tab_title(&self, tab: &crate::tab::TabWidget) {
         let imp = self.imp();
 
         // Disconnect old handler.
@@ -1233,19 +1220,19 @@ impl Window {
             old_obj.disconnect(old_id);
         }
 
-        let Some(page) = page_of_view(&imp.tab_view, session.upcast_ref::<gtk4::Widget>()) else {
+        let Some(page) = page_of_view(&imp.tab_view, tab.upcast_ref::<gtk4::Widget>()) else {
             return; // the page is still in flight; the next restrip re-wires it
         };
-        let session = session.clone();
+        let tab = tab.clone();
 
-        let fallback = format!("Session {}", session.session_number());
+        let fallback = format!("Session {}", tab.tab_number());
 
         // Connect to focused-title-changed → update tab page title + the
-        // single-session header title.
+        // single-tab header title.
         let page_weak = page.downgrade();
         let fallback_clone = fallback.clone();
         let title_weak = imp.title_widget.borrow().as_ref().map(|w| w.downgrade());
-        let handler_id = session.connect_local("focused-title-changed", false, move |values| {
+        let handler_id = tab.connect_local("focused-title-changed", false, move |values| {
             let title = values[1].get::<String>().unwrap_or_default();
             if let Some(page) = page_weak.upgrade() {
                 if title.is_empty() {
@@ -1260,11 +1247,11 @@ impl Window {
             None
         });
 
-        let obj: glib::Object = session.clone().upcast();
+        let obj: glib::Object = tab.clone().upcast();
         *imp.title_signal.borrow_mut() = Some((obj, handler_id));
 
         // Immediately set the current title.
-        let title = session.focused_title();
+        let title = tab.focused_title();
         if title.is_empty() {
             page.set_title(&fallback);
         } else {
@@ -1276,11 +1263,11 @@ impl Window {
         }
     }
 
-    /// The `restrip` active-session hook: from the model's `active`,
-    /// re-wires the title signal, paints the single-session title mark from
+    /// The `restrip` active-tab hook: from the model's `active`,
+    /// re-wires the title signal, paints the single-tab title mark from
     /// `active.context` (harmonized against its first leaf's scheme),
     /// recomputes the header gradient, and queues the gated focus grab.
-    pub(crate) fn refresh_active_session(&self, app: &crate::application::Application) {
+    pub(crate) fn refresh_active_tab(&self, app: &crate::application::Application) {
         let Some(wid) = self.window_id() else {
             return;
         };
@@ -1288,35 +1275,35 @@ impl Window {
             let ws = app.workspace();
             let ws = ws.borrow();
             ws.window(wid)
-                .and_then(|w| ws.session(w.active).map(|s| (s.id, s.layout.focused())))
+                .and_then(|w| ws.tab(w.active).map(|s| (s.id, s.layout.focused())))
         };
-        let Some((sid, focused)) = active else {
+        let Some((tid, focused)) = active else {
             return;
         };
-        let Some(session) = app.session_widget(sid) else {
+        let Some(tab) = app.tab_widget(tid) else {
             return;
         };
-        self.wire_active_session_title(&session);
+        self.wire_active_tab_title(&tab);
         self.refresh_title_mark(app);
-        session.recompute_header_gradient();
-        crate::reconcile::queue_focus_grab(app, sid, focused);
+        tab.recompute_header_gradient();
+        crate::reconcile::queue_focus_grab(app, tid, focused);
     }
 
-    /// Repaints the single-session title mark from the model: the active
-    /// session's `context` harmonized against its first leaf's scheme, or
-    /// hidden when that session has no context. Part of the active-session
+    /// Repaints the single-tab title mark from the model: the active
+    /// tab's `context` harmonized against its first leaf's scheme, or
+    /// hidden when that tab has no context. Part of the active-tab
     /// hook, and run on its own by the `recontext` and `reprofile` steps —
-    /// the mark is window-owned, so a session-context write that touches no
+    /// the mark is window-owned, so a tab-context write that touches no
     /// tab strip would otherwise leave it stale.
     pub(crate) fn refresh_title_mark(&self, app: &crate::application::Application) {
         let Some(wid) = self.window_id() else {
             return;
         };
-        let (sid, distribution, first_leaf) = {
+        let (tid, distribution, first_leaf) = {
             let ws = app.workspace();
             let ws = ws.borrow();
             let Some(w) = ws.window(wid) else { return };
-            let Some(s) = ws.session(w.active) else {
+            let Some(s) = ws.tab(w.active) else {
                 return;
             };
             (
@@ -1325,11 +1312,11 @@ impl Window {
                 s.layout.leaves().first().copied(),
             )
         };
-        let Some(session) = app.session_widget(sid) else {
+        let Some(tab) = app.tab_widget(tid) else {
             return;
         };
         let profile = first_leaf
-            .and_then(|id| session.terminal_for(id))
+            .and_then(|id| tab.terminal_for(id))
             .and_then(|tw| tw.scheme_color_profile());
         let resolved: Vec<((u8, u8, u8), f64)> = match profile {
             Some(profile) => distribution
@@ -1341,11 +1328,11 @@ impl Window {
         self.set_title_mark(&resolved);
     }
 
-    /// Closes the window once its last session has left.
+    /// Closes the window once its last tab has left.
     ///
     /// Guarded on `is-transferring-page`, which is not paranoia: libadwaita
     /// detaches a page from its view for the *entire* duration of a native
-    /// tab drag, so a window showing a single session reports zero pages the
+    /// tab drag, so a window showing a single tab reports zero pages the
     /// moment its tab is picked up. Closing on the page count alone would
     /// destroy the window — and the page in flight — as the drag began.
     ///
@@ -1368,7 +1355,7 @@ impl Window {
             };
             let view = &window.imp().tab_view;
             if view.n_pages() == 0 && !view.is_transferring_page() {
-                log::info!("window has no sessions left, closing");
+                log::info!("window has no tabs left, closing");
                 // Drop the window from the registry so it does not pin a
                 // destroyed widget; the model side (if the window is registered)
                 // is already handled by whichever op emptied it.
@@ -1385,28 +1372,28 @@ impl Window {
         });
     }
 
-    /// Returns true if any page holds a session with at least one live pane.
+    /// Returns true if any page holds a tab with at least one live pane.
     ///
-    /// Reads each session's terminal registry, not `pane_count()`: the model
-    /// always has a root node, so `pane_count()` reports 1 even for a session
+    /// Reads each tab's terminal registry, not `pane_count()`: the model
+    /// always has a root node, so `pane_count()` reports 1 even for a tab
     /// whose last pane has been detached.
-    pub(crate) fn has_live_session(&self) -> bool {
+    pub(crate) fn has_live_tab(&self) -> bool {
         let view = &self.imp().tab_view;
         (0..view.n_pages()).any(|i| {
             view.nth_page(i)
                 .child()
-                .downcast_ref::<crate::session::SessionWidget>()
+                .downcast_ref::<crate::tab::TabWidget>()
                 .is_some_and(|s| s.has_live_panes())
         })
     }
 
     /// Shows the window title only while the tab bar is hidden.
     ///
-    /// With one session, tabs add no value, so a centered window title takes
+    /// With one tab, tabs add no value, so a centered window title takes
     /// the header instead — matching the standard single-tab header. Which of
     /// the two applies is decided from the actual tab count plus transfer
-    /// state: the bar takes the header for 2+ sessions and, crucially, for the
-    /// duration of a tab transfer, so a single-session window can still be
+    /// state: the bar takes the header for 2+ tabs and, crucially, for the
+    /// duration of a tab transfer, so a single-tab window can still be
     /// dropped onto. The title simply yields whenever the bar takes the header.
     /// Computing this from the count + transfer state rather than the autohide
     /// reveal flag is deliberate — the flag can stay stuck "revealed" after a
@@ -1429,7 +1416,7 @@ impl Window {
         }
     }
 
-    /// Shows the single-session context mark in `rgb`, or hides it for `None`.
+    /// Shows the single-tab context mark in `rgb`, or hides it for `None`.
     pub(crate) fn set_title_mark(&self, colors: &[((u8, u8, u8), f64)]) {
         let imp = self.imp();
         let mark = imp.title_mark.borrow().clone();
@@ -1557,7 +1544,7 @@ impl Window {
         });
     }
 
-    /// Arms or disarms this window's session drop surface.
+    /// Arms or disarms this window's tab drop surface.
     ///
     /// Inert at rest so it cannot swallow pane drags, clicks or scrolling.
     pub(crate) fn set_drop_surface_active(&self, active: bool) {
@@ -1572,21 +1559,21 @@ impl Window {
         }
     }
 
-    /// Returns the session shown by the selected page, if any.
-    pub(crate) fn selected_session(&self) -> Option<crate::session::SessionWidget> {
+    /// Returns the tab shown by the selected page, if any.
+    pub(crate) fn selected_tab(&self) -> Option<crate::tab::TabWidget> {
         self.imp()
             .tab_view
             .selected_page()?
             .child()
-            .downcast::<crate::session::SessionWidget>()
+            .downcast::<crate::tab::TabWidget>()
             .ok()
     }
 
-    /// Selects `session`'s page unless it is already the selected page — the
+    /// Selects `tab`'s page unless it is already the selected page — the
     /// "write only on difference" half of the idle-write rule.
-    pub(crate) fn select_session_page_if_needed(&self, session: &crate::session::SessionWidget) {
+    pub(crate) fn select_tab_page_if_needed(&self, tab: &crate::tab::TabWidget) {
         let tab_view = self.imp().tab_view.clone();
-        let Some(page) = page_of_view(&tab_view, session.upcast_ref::<gtk4::Widget>()) else {
+        let Some(page) = page_of_view(&tab_view, tab.upcast_ref::<gtk4::Widget>()) else {
             return;
         };
         if tab_view.selected_page().as_ref() != Some(&page) {
@@ -1594,41 +1581,41 @@ impl Window {
         }
     }
 
-    /// Builds, registers, and appends an empty session tab under `sid`.
+    /// Builds, registers, and appends an empty tab under `tid`.
     ///
-    /// No shell is spawned — the following `relayout_session` installs the
-    /// panes from `workspace.session(sid).layout`. The page is not selected
+    /// No shell is spawned — the following `relayout_tab` installs the
+    /// panes from `workspace.tab(tid).layout`. The page is not selected
     /// here; the reconcile queues the selection of the model's `active`. It is
-    /// titled with its `Session {n}` fallback until a pane lands. Returns the
+    /// titled with its `Tab {n}` fallback until a pane lands. Returns the
     /// new page.
-    pub(crate) fn append_registered_session(
+    pub(crate) fn append_registered_tab(
         &self,
         app: &crate::application::Application,
-        sid: tililix_core::SessionId,
+        tid: tililix_core::TabId,
     ) -> adw::TabPage {
         let imp = self.imp();
-        let n = NEXT_SESSION_NUMBER.fetch_add(1, Ordering::Relaxed);
+        let n = NEXT_TAB_NUMBER.fetch_add(1, Ordering::Relaxed);
 
-        let session = crate::session::SessionWidget::new_empty();
-        session.set_session_id(sid);
-        session.set_session_number(n);
-        app.register_session(sid, &session);
+        let tab = crate::tab::TabWidget::new_empty();
+        tab.set_tab_id(tid);
+        tab.set_tab_number(n);
+        app.register_tab(tid, &tab);
 
-        let page = imp.tab_view.append(&session);
+        let page = imp.tab_view.append(&tab);
         page.set_title(&format!("Session {n}"));
-        self.bind_page_title(&page, &session);
+        self.bind_page_title(&page, &tab);
         page
     }
 
     /// Mirrors a native libadwaita cross-window tab transfer into the model.
     ///
     /// A page can arrive in this view three ways: our own reconcile
-    /// (`transfer_page`), a fresh `create_session`, or a user's native tab drag
+    /// (`transfer_page`), a fresh `create_tab`, or a user's native tab drag
     /// from another window. Only the last leaves the model stale, and it is
     /// distinguished structurally: for the first two the model already lists this
-    /// session under this window (the op ran before the GTK move), so the ownership
-    /// check below short-circuits; only a native transfer finds the session still
-    /// owned by a *different* window. In that case `move_session_to_window` brings
+    /// tab under this window (the op ran before the GTK move), so the ownership
+    /// check below short-circuits; only a native transfer finds the tab still
+    /// owned by a *different* window. In that case `move_tab_to_window` brings
     /// the model to match what libadwaita already did on screen, and a deferred
     /// reconcile (see below) settles both windows' tab order, `active`, and
     /// headers — a no-op for page placement, since the page is already in place.
@@ -1646,28 +1633,24 @@ impl Window {
         let Some(dest_wid) = self.window_id() else {
             return; // a legacy/unregistered window is not model-owned
         };
-        let Some(session) = page
-            .child()
-            .downcast::<crate::session::SessionWidget>()
-            .ok()
-        else {
+        let Some(tab) = page.child().downcast::<crate::tab::TabWidget>().ok() else {
             return;
         };
-        let Some(sid) = session.session_id() else {
-            return; // an unregistered session is not model-owned
+        let Some(tid) = tab.tab_id() else {
+            return; // an unregistered tab is not model-owned
         };
 
-        // Which window does the model currently believe owns this session?
+        // Which window does the model currently believe owns this tab?
         let model_owner = {
             let ws = app.workspace();
             let ws = ws.borrow();
             ws.windows()
                 .iter()
-                .find(|win| win.sessions.contains(&sid))
+                .find(|win| win.tabs.contains(&tid))
                 .map(|win| win.id)
         };
         match model_owner {
-            // Model already agrees the session lives here: our reconcile or a fresh
+            // Model already agrees the tab lives here: our reconcile or a fresh
             // create — nothing to sync.
             Some(owner) if owner == dest_wid => return,
             // Not model-owned at all: leave it alone.
@@ -1683,12 +1666,12 @@ impl Window {
         let summary = {
             let ws = app.workspace();
             let mut ws = ws.borrow_mut();
-            ws.move_session_to_window(sid, dest_wid, index)
+            ws.move_tab_to_window(tid, dest_wid, index)
         };
         let summary = match summary {
             Ok(summary) => summary,
             Err(e) => {
-                log::warn!("sync_native_transfer: move_session_to_window refused: {e}");
+                log::warn!("sync_native_transfer: move_tab_to_window refused: {e}");
                 return;
             }
         };
@@ -1704,11 +1687,11 @@ impl Window {
         let app = app.clone();
         glib::idle_add_local_once(move || {
             crate::reconcile::apply(&app, &summary);
-            // The session widget travelled intact with libadwaita's transfer_page,
+            // The tab widget travelled intact with libadwaita's transfer_page,
             // but its terminals' DrawingAreas have been reparented without a
             // size allocation in the new view. Force a repaint so every pane
             // re-measures and redraws in its new container.
-            if let Some(sw) = app.session_widget(sid) {
+            if let Some(sw) = app.tab_widget(tid) {
                 sw.force_repaint_all();
             }
         });
@@ -1719,7 +1702,7 @@ impl Window {
     /// Fires on every `page-reordered`. Programmatic reorders from the
     /// reconciler's own restrip run under the `applying` guard and return
     /// early; for any that slip through the model already holds the correct
-    /// order, so `move_session_to_window` returns `NoOp` and no mutation
+    /// order, so `move_tab_to_window` returns `NoOp` and no mutation
     /// occurs. Only a user-initiated drag actually updates the model.
     /// No reconcile is applied: GTK's tab strip is already in its final state.
     fn sync_native_reorder(&self, page: &adw::TabPage, position: i32) {
@@ -1735,38 +1718,34 @@ impl Window {
         let Some(wid) = self.window_id() else {
             return;
         };
-        let Some(session) = page
-            .child()
-            .downcast::<crate::session::SessionWidget>()
-            .ok()
-        else {
+        let Some(tab) = page.child().downcast::<crate::tab::TabWidget>().ok() else {
             return;
         };
-        let Some(sid) = session.session_id() else {
+        let Some(tid) = tab.tab_id() else {
             return;
         };
 
         let result = {
             let ws = app.workspace();
             let mut ws = ws.borrow_mut();
-            ws.move_session_to_window(sid, wid, position.max(0) as usize)
+            ws.move_tab_to_window(tid, wid, position.max(0) as usize)
         };
         match result {
             Ok(_) => {}
             Err(tililix_core::OpError::NoOp) => {}
             Err(e) => {
-                log::warn!("sync_native_reorder: move_session_to_window refused: {e}");
+                log::warn!("sync_native_reorder: move_tab_to_window refused: {e}");
             }
         }
     }
 
     /// Reconciles this window's tab strip to match `model_window`.
     ///
-    /// Makes the `TabView`'s pages match the model's session order and
+    /// Makes the `TabView`'s pages match the model's tab order and
     /// membership, then queues the selection of `active` to idle (the
-    /// idle-write rule). A session whose page lives in another
+    /// idle-write rule). A tab whose page lives in another
     /// window's view is moved here whole via `transfer_page` (used by
-    /// cross-window whole-session moves); a page already here is reordered in
+    /// cross-window whole-tab moves); a page already here is reordered in
     /// place. No page is destroyed here — a page absent from this window belongs
     /// to another window's strip. No `RefCell` borrow is held across a GTK call.
     pub(crate) fn reconcile_tab_strip(
@@ -1776,14 +1755,14 @@ impl Window {
     ) {
         let tab_view = self.imp().tab_view.clone();
 
-        for (target_idx, sid) in model_window.sessions.iter().enumerate() {
-            let Some(session) = app.session_widget(*sid) else {
+        for (target_idx, tid) in model_window.tabs.iter().enumerate() {
+            let Some(tab) = app.tab_widget(*tid) else {
                 log::debug!(
-                    "reconcile_tab_strip: session {sid:?} has no registered widget yet (a later CreateSession step appends it)"
+                    "reconcile_tab_strip: tab {tid:?} has no registered widget yet (a later CreateTab step appends it)"
                 );
                 continue;
             };
-            let widget = session.upcast_ref::<gtk4::Widget>().clone();
+            let widget = tab.upcast_ref::<gtk4::Widget>().clone();
 
             if let Some(page) = page_of_view(&tab_view, &widget) {
                 if tab_view.page_position(&page) != target_idx as i32 {
@@ -1796,7 +1775,7 @@ impl Window {
                 source_view.transfer_page(&page, &tab_view, dest);
                 continue;
             }
-            log::warn!("reconcile_tab_strip: no page found for a model session");
+            log::warn!("reconcile_tab_strip: no page found for a model tab");
         }
 
         crate::reconcile::queue_select_page(app, model_window.id, model_window.active);
@@ -1969,7 +1948,7 @@ pub(crate) fn find_page_owner(widget: &gtk4::Widget) -> Option<(Window, adw::Tab
 }
 
 /// Finds the `TabView` and page hosting `widget` across every application
-/// window, so a session's page can be located in whichever window holds it.
+/// window, so a tab's page can be located in whichever window holds it.
 pub(crate) fn find_page_in_any_view(widget: &gtk4::Widget) -> Option<(adw::TabView, adw::TabPage)> {
     let app = gio::Application::default()?
         .downcast::<gtk4::Application>()

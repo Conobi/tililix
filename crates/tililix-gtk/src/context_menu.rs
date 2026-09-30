@@ -169,7 +169,7 @@ pub fn build_dot_menu(
 ///
 /// The teardown must not happen *inside* the `closed` handler, though: a menu
 /// item pops the popover down **before** its action fires, and a `PopoverMenu`
-/// resolves `terminal.*` / `session.*` names by walking the widget hierarchy up
+/// resolves `terminal.*` / `tab.*` names by walking the widget hierarchy up
 /// from its parent. Unparenting synchronously severs that chain mid-click, so
 /// the action lookup finds nothing and the item silently does nothing — while
 /// still rendering sensitive and focusable. Deferring the unparent to an idle
@@ -214,8 +214,8 @@ pub fn build_terminal_popover(
     menu.append_section(None, &clipboard);
 
     let splits = gio::Menu::new();
-    splits.append(Some("Split Right"), Some("session.add-right"));
-    splits.append(Some("Split Down"), Some("session.add-down"));
+    splits.append(Some("Split Right"), Some("pane.split-right"));
+    splits.append(Some("Split Down"), Some("pane.split-down"));
     menu.append_section(None, &splits);
 
     if !profile_names.is_empty() {
@@ -261,8 +261,8 @@ pub fn build_chrome_popover(
     menu.append_item(&custom_item);
 
     let splits = gio::Menu::new();
-    splits.append(Some("Split Right"), Some("session.add-right"));
-    splits.append(Some("Split Down"), Some("session.add-down"));
+    splits.append(Some("Split Right"), Some("pane.split-right"));
+    splits.append(Some("Split Down"), Some("pane.split-down"));
     menu.append_section(None, &splits);
 
     if !profile_names.is_empty() {
@@ -336,8 +336,8 @@ mod tests {
     /// Records which action names fired, and with what string target.
     type Log = Rc<RefCell<Vec<(String, Option<String>)>>>;
 
-    /// Builds a parent widget carrying the same `session` / `terminal` action
-    /// groups the session widget installs, and returns the activation log.
+    /// Builds a parent widget carrying the same `pane` / `terminal` action
+    /// groups the tab widget installs, and returns the activation log.
     fn parent_with_actions() -> (gtk4::Box, Log) {
         let log: Log = Rc::new(RefCell::new(Vec::new()));
         let anchor = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
@@ -350,9 +350,9 @@ mod tests {
             group.add_action(&action);
         };
 
-        let session_group = gio::SimpleActionGroup::new();
-        add(&session_group, "session", "add-right");
-        add(&session_group, "session", "add-down");
+        let pane_group = gio::SimpleActionGroup::new();
+        add(&pane_group, "pane", "split-right");
+        add(&pane_group, "pane", "split-down");
 
         let terminal_group = gio::SimpleActionGroup::new();
         add(&terminal_group, "terminal", "copy");
@@ -372,7 +372,7 @@ mod tests {
         });
         terminal_group.add_action(&profile);
 
-        anchor.insert_action_group("session", Some(&session_group));
+        anchor.insert_action_group("pane", Some(&pane_group));
         anchor.insert_action_group("terminal", Some(&terminal_group));
         (anchor, log)
     }
@@ -447,8 +447,8 @@ mod tests {
             vec![
                 "terminal.copy",
                 "terminal.paste",
-                "session.add-right",
-                "session.add-down",
+                "pane.split-right",
+                "pane.split-down",
                 "terminal.close",
             ]
         );
@@ -517,7 +517,7 @@ mod tests {
                 .iter()
                 .map(|(n, _)| n.as_str())
                 .collect::<Vec<_>>(),
-            vec!["session.add-right", "session.add-down", "terminal.close"]
+            vec!["pane.split-right", "pane.split-down", "terminal.close"]
         );
     }
 

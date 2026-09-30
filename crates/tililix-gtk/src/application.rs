@@ -283,7 +283,7 @@ fn build_chrome_css(
          window.{win} tabbar tab {{ \
              background-color: color-mix(in srgb, currentColor 4%, transparent); \
          }} \
-         window.{win} tabbar tabbox.single-tab tab {{ background-color: transparent; }} \
+         window.{win} tabbar tabbox.single-tab {{ background-color: transparent; }} \
          window.{win} tabbar tab:selected {{ \
              background-color: color-mix(in srgb, currentColor 18%, transparent); \
              box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 35%, transparent); \
@@ -291,7 +291,7 @@ fn build_chrome_css(
          window.{win} tabbar tab:selected:hover {{ \
              background-color: color-mix(in srgb, currentColor 22%, transparent); \
          }} \
-         window.{win} tabbar tabbox.single-tab tab:selected {{ box-shadow: none; }} \
+         window.{win} tabbar tabbox.single-tab:selected {{ box-shadow: none; }} \
          window.{win} headerbar, window.{win} headerbar:backdrop {{ background: none; color: {fg}; }} \
          window.{win} headerbar button {{ color: {fg}; }} \
          window.{win} headerbar .title {{ color: {fg}; }} \
@@ -509,7 +509,7 @@ mod imp {
     use libadwaita::prelude::AdwDialogExt;
     use libadwaita::subclass::prelude::*;
 
-    use tililix_core::{SessionId, WindowId};
+    use tililix_core::{TabId, WindowId};
 
     /// Inner implementation for [`super::Application`].
     ///
@@ -522,8 +522,8 @@ mod imp {
     pub struct Application {
         /// The single source of truth, seeded once by `seed_workspace`.
         pub(super) workspace: RefCell<Option<Rc<RefCell<tililix_core::Workspace>>>>,
-        /// Registry resolving a `SessionId` to its live session tab widget.
-        pub(super) session_widgets: RefCell<HashMap<SessionId, crate::session::SessionWidget>>,
+        /// Registry resolving a `TabId` to its live tab widget.
+        pub(super) tab_widgets: RefCell<HashMap<TabId, crate::tab::TabWidget>>,
         /// Registry resolving a `WindowId` to its live window widget.
         pub(super) windows_by_id: RefCell<HashMap<WindowId, crate::window::Window>>,
         /// The current parsed configuration (hot-reloadable).
@@ -532,13 +532,13 @@ mod imp {
         pub(super) config_watcher: RefCell<Option<crate::config_watcher::ConfigWatcher>>,
         /// The window CSS provider, stored for hot-reload color updates.
         pub(super) css_provider: RefCell<Option<gtk4::CssProvider>>,
-        /// Origin guard for a close in flight: set to the `SessionId` whose page
+        /// Origin guard for a close in flight: set to the `TabId` whose page
         /// libadwaita's user tab-close is already removing (via
-        /// `close_page_finish`), so the reconcile's session teardown does **not**
+        /// `close_page_finish`), so the reconcile's tab teardown does **not**
         /// `close_page` it a second time and loop. `None` for a model-originated
         /// removal (last pane closed, window emptied), where the reconcile owns
         /// closing the page.
-        pub(super) closing_from_ui: Cell<Option<SessionId>>,
+        pub(super) closing_from_ui: Cell<Option<TabId>>,
         /// The reconcile re-entrancy guard: set while a reconcile is applying,
         /// so view→model handlers (`focus-in`, `selected-page`, paned position,
         /// `page-attached`, `page-reordered`) return early.
@@ -931,29 +931,22 @@ impl Application {
         self.imp().config.borrow().clone()
     }
 
-    /// Registers a session tab widget under its `SessionId`.
-    pub(crate) fn register_session(
-        &self,
-        id: tililix_core::SessionId,
-        widget: &crate::session::SessionWidget,
-    ) {
+    /// Registers a tab widget under its `TabId`.
+    pub(crate) fn register_tab(&self, id: tililix_core::TabId, widget: &crate::tab::TabWidget) {
         self.imp()
-            .session_widgets
+            .tab_widgets
             .borrow_mut()
             .insert(id, widget.clone());
     }
 
-    /// Drops a session tab widget from the registry.
-    pub(crate) fn unregister_session(&self, id: tililix_core::SessionId) {
-        self.imp().session_widgets.borrow_mut().remove(&id);
+    /// Drops a tab widget from the registry.
+    pub(crate) fn unregister_tab(&self, id: tililix_core::TabId) {
+        self.imp().tab_widgets.borrow_mut().remove(&id);
     }
 
-    /// Resolves a `SessionId` to a clone of its live session widget, if any.
-    pub(crate) fn session_widget(
-        &self,
-        id: tililix_core::SessionId,
-    ) -> Option<crate::session::SessionWidget> {
-        self.imp().session_widgets.borrow().get(&id).cloned()
+    /// Resolves a `TabId` to a clone of its live tab widget, if any.
+    pub(crate) fn tab_widget(&self, id: tililix_core::TabId) -> Option<crate::tab::TabWidget> {
+        self.imp().tab_widgets.borrow().get(&id).cloned()
     }
 
     /// Registers a window widget under its `WindowId`.
@@ -975,16 +968,16 @@ impl Application {
 
     /// Sets (or clears) the origin guard for a close in flight.
     ///
-    /// Pass `Some(sid)` before letting libadwaita complete a user tab-close of
-    /// `sid`'s page, so the reconcile's session teardown skips `close_page`;
+    /// Pass `Some(tid)` before letting libadwaita complete a user tab-close of
+    /// `tid`'s page, so the reconcile's tab teardown skips `close_page`;
     /// clear it (`None`) once the reconcile has run.
-    pub(crate) fn set_closing_from_ui(&self, session: Option<tililix_core::SessionId>) {
-        self.imp().closing_from_ui.set(session);
+    pub(crate) fn set_closing_from_ui(&self, tab: Option<tililix_core::TabId>) {
+        self.imp().closing_from_ui.set(tab);
     }
 
-    /// Returns the session whose page a user tab-close is already removing, if
-    /// any. The reconcile's `remove_session` skips `close_page` for a match.
-    pub(crate) fn closing_from_ui(&self) -> Option<tililix_core::SessionId> {
+    /// Returns the tab whose page a user tab-close is already removing, if
+    /// any. The reconcile's `remove_tab` skips `close_page` for a match.
+    pub(crate) fn closing_from_ui(&self) -> Option<tililix_core::TabId> {
         self.imp().closing_from_ui.get()
     }
 
@@ -1007,16 +1000,11 @@ impl Application {
         self.imp().windows_by_id.borrow().get(&id).cloned()
     }
 
-    /// Snapshots every registered session widget (clones the handles out) so the
+    /// Snapshots every registered tab widget (clones the handles out) so the
     /// orphan sweep can iterate them without holding the registry borrow across
     /// a `drop_pane` GTK call.
-    pub(crate) fn session_widgets_snapshot(&self) -> Vec<crate::session::SessionWidget> {
-        self.imp()
-            .session_widgets
-            .borrow()
-            .values()
-            .cloned()
-            .collect()
+    pub(crate) fn tab_widgets_snapshot(&self) -> Vec<crate::tab::TabWidget> {
+        self.imp().tab_widgets.borrow().values().cloned().collect()
     }
 
     /// Re-reads the config file, diffs against current, and applies changes.
@@ -1154,11 +1142,11 @@ impl Application {
         // The appearance keys are the context indicators — the frame and the
         // background tint — and both are drawn by the same pass, so a repaint
         // is the whole of applying them. Without this the values only took
-        // effect the next time something else happened to repaint a session.
+        // effect the next time something else happened to repaint a tab.
         if changes.contains(tililix_core::ConfigChange::APPEARANCE) {
-            for session in &self.session_widgets_snapshot() {
-                session.update_context_visuals();
-                session.apply_appearance_to_terminals(&config.appearance);
+            for tab in &self.tab_widgets_snapshot() {
+                tab.update_context_visuals();
+                tab.apply_appearance_to_terminals(&config.appearance);
             }
         }
 
@@ -1169,14 +1157,14 @@ impl Application {
 
             let ws = self.workspace();
             let ws = ws.borrow();
-            for session in &self.session_widgets_snapshot() {
-                if let Some(sid) = session.session_id() {
-                    if let Some(model_session) = ws.session(sid) {
-                        session.force_apply_profiles(&model_session.layout);
+            for tab in &self.tab_widgets_snapshot() {
+                if let Some(tid) = tab.tab_id() {
+                    if let Some(model_tab) = ws.tab(tid) {
+                        tab.force_apply_profiles(&model_tab.layout);
                     }
                 }
-                session.recompute_header_gradient();
-                session.update_context_visuals();
+                tab.recompute_header_gradient();
+                tab.update_context_visuals();
             }
         }
     }
@@ -1252,7 +1240,7 @@ impl Application {
         let first = &ws.windows()[0];
         let summary = tililix_core::ChangeSummary {
             created_windows: vec![first.id],
-            created_sessions: vec![first.sessions[0]],
+            created_tabs: vec![first.tabs[0]],
             ..Default::default()
         };
         *self.imp().workspace.borrow_mut() = Some(std::rc::Rc::new(std::cell::RefCell::new(ws)));

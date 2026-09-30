@@ -1,4 +1,4 @@
-//! Binary tree model for tiling terminal session layouts.
+//! Binary tree model for tiling terminal tab layouts.
 
 use crate::context::ContextTag;
 use crate::types::{Direction, DragQuadrant, PaneId, SplitDirection};
@@ -18,7 +18,7 @@ pub struct TerminalLeaf {
     /// trimmed, never blank.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
-    /// Pane-level context. `None` = fall through to the session context at
+    /// Pane-level context. `None` = fall through to the tab context at
     /// resolution. Declared last so an all-`None` leaf serializes exactly as
     /// before this field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -219,7 +219,7 @@ impl PaneNode {
     }
 }
 
-/// Binary tree model for a tiling terminal session layout.
+/// Binary tree model for a tiling terminal tab layout.
 ///
 /// Manages the tree of splits and terminal panes, tracks focus, and provides
 /// operations for splitting, closing, swapping, resizing, and navigating panes.
@@ -489,7 +489,7 @@ impl PanedModel {
 
     /// Consumes a single-leaf tree, yielding its leaf. `Err(self)` hands the
     /// model back untouched when it holds more than one leaf. Used only by the
-    /// dissolving case of `Workspace::move_pane_to_session`.
+    /// dissolving case of `Workspace::move_pane_to_tab`.
     pub fn into_sole_leaf(self) -> Result<TerminalLeaf, PanedModel> {
         match self.root {
             PaneNode::Terminal(leaf) => Ok(leaf),
@@ -575,7 +575,7 @@ impl PanedModel {
     /// Returns whether [`Self::insert_subtree`] would accept this graft.
     ///
     /// Lets a caller check before performing the destructive work of emptying
-    /// the source session, so a refusal costs nothing. Refuses on the same
+    /// the source tab, so a refusal costs nothing. Refuses on the same
     /// grounds as `insert_subtree`, including a `PaneId::nil()` leaf.
     pub fn can_insert_subtree(&self, subtree: &PaneNode, target: PaneId) -> bool {
         self.validate_subtree(subtree, target)
@@ -2698,7 +2698,7 @@ mod tests {
     }
 
     /// Simulates detach-to-new-window: close pane from source model,
-    /// create a fresh model with `with_root(pane_id)` as the new session.
+    /// create a fresh model with `with_root(pane_id)` as the new tab.
     #[test]
     fn detach_to_new_window_model_round_trip() {
         let a = pid();
@@ -2710,7 +2710,7 @@ mod tests {
         assert_eq!(src.pane_count(), 1);
         assert!(!src.leaves().contains(&b));
 
-        // Create new session with b as root.
+        // Create new tab with b as root.
         let dst = PanedModel::with_root(b);
         assert_eq!(dst.pane_count(), 1);
         assert_eq!(dst.focused(), b);
@@ -2726,12 +2726,12 @@ mod tests {
         let model = PanedModel::with_root(a);
 
         // Can't close the last pane via model — model always has a root.
-        // The session layer checks terminals.borrow().is_empty() instead.
+        // The tab layer checks terminals.borrow().is_empty() instead.
         assert_eq!(model.pane_count(), 1);
         assert!(model.find(a).is_some());
     }
 
-    /// `pane_count()` cannot answer "does this session still hold panes?" —
+    /// `pane_count()` cannot answer "does this tab still hold panes?" —
     /// the model always has a root. Anything asking that must consult the
     /// GTK-layer terminal registry instead. This pins the trap.
     #[test]
@@ -3226,7 +3226,7 @@ mod tests {
     }
 
     /// Detaching every pane of one model and grafting into another must
-    /// conserve the union of both leaf sets — the cross-session invariant.
+    /// conserve the union of both leaf sets — the cross-tab invariant.
     #[test]
     fn detach_then_graft_round_trip_conserves_every_pane() {
         for donor in shape_family() {

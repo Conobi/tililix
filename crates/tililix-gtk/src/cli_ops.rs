@@ -12,7 +12,7 @@ use tililix_core::cli::panes::{PaneEntry, PaneList, TabEntry, WindowEntry};
 use tililix_core::cli::request::{clean_title, tab_at, CliError};
 use tililix_core::cli::{from_wire, CloseWhat, FocusDir, SpawnOpts, SplitDir};
 use tililix_core::{
-    ChangeSummary, Config, Direction, OpError, PaneId, SessionId, SplitDirection, WindowId,
+    ChangeSummary, Config, Direction, OpError, PaneId, SplitDirection, TabId, WindowId,
 };
 use tililix_pty::Launch;
 
@@ -75,20 +75,20 @@ pub(crate) fn open_window(app: &Application, request: Option<NewPane>) -> PaneId
             .new_window()
             .expect("new_window never refuses")
     });
-    let sid = *created
-        .created_sessions
+    let tid = *created
+        .created_tabs
         .first()
-        .expect("a new window holds a new session");
+        .expect("a new window holds a new tab");
     let pane = app
         .workspace()
         .borrow()
-        .session(sid)
-        .expect("the session was just created")
+        .tab(tid)
+        .expect("the tab was just created")
         .layout
         .focused();
     let mut parts = vec![created];
     if let Some(request) = request {
-        parts.extend(dress_new_pane(app, sid, pane, request));
+        parts.extend(dress_new_pane(app, tid, pane, request));
     }
     crate::reconcile::apply(app, &crate::reconcile::merge_summaries(&parts));
     pane
@@ -105,7 +105,7 @@ pub(crate) fn number_of(app: &Application, pane: PaneId) -> Result<u32, CliError
 /// model, launch stashed for `create_terminal`. Returns the summaries to merge.
 pub(crate) fn dress_new_pane(
     app: &Application,
-    sid: SessionId,
+    tid: TabId,
     pane: PaneId,
     request: NewPane,
 ) -> Vec<ChangeSummary> {
@@ -114,9 +114,9 @@ pub(crate) fn dress_new_pane(
         let ws = app.workspace();
         let mut ws = ws.borrow_mut();
         // `NoOp` (already that profile) needs no re-render, so it is dropped.
-        parts.extend(ws.set_pane_profile(sid, pane, Some(request.profile)).ok());
+        parts.extend(ws.set_pane_profile(tid, pane, Some(request.profile)).ok());
         if let Some(title) = request.title {
-            parts.extend(ws.set_custom_title(sid, Some(title)).ok());
+            parts.extend(ws.set_custom_title(tid, Some(title)).ok());
         }
     }
     app.stash_launch(pane, request.launch);
@@ -127,7 +127,7 @@ pub(crate) fn dress_new_pane(
 #[derive(Debug, Clone, Copy)]
 struct Located {
     window: WindowId,
-    session: SessionId,
+    tab: TabId,
     pane: PaneId,
 }
 
@@ -138,16 +138,12 @@ fn locate(app: &Application, target: u32) -> Result<Located, CliError> {
         0 => focused_pane(app)?,
         n => app.pane_for_number(n).ok_or(CliError::NoSuchPane(n))?,
     };
-    let (window, session) = app
+    let (window, tab) = app
         .workspace()
         .borrow()
         .locate_pane(pane)
         .ok_or(CliError::NoSuchPane(target))?;
-    Ok(Located {
-        window,
-        session,
-        pane,
-    })
+    Ok(Located { window, tab, pane })
 }
 
 /// The most recently active Tililix window. GTK orders its window list by
@@ -166,18 +162,14 @@ fn focused_pane(app: &Application) -> Result<PaneId, CliError> {
     let ws = app.workspace();
     let ws = ws.borrow();
     let active = ws.window(wid).ok_or_else(none)?.active;
-    Ok(ws.session(active).ok_or_else(none)?.layout.focused())
+    Ok(ws.tab(active).ok_or_else(none)?.layout.focused())
 }
 
 /// The target's profile override, which a new tab or split inherits without `--profile`.
 fn inherited_profile(app: &Application, at: &Located) -> Option<String> {
     let ws = app.workspace();
     let ws = ws.borrow();
-    ws.session(at.session)?
-        .layout
-        .find_leaf(at.pane)?
-        .profile
-        .clone()
+    ws.tab(at.tab)?.layout.find_leaf(at.pane)?.profile.clone()
 }
 
 /// Makes the target's tab the active one in its window (nothing to do if it already is).
@@ -187,25 +179,21 @@ fn inherited_profile(app: &Application, at: &Located) -> Option<String> {
 /// handler writes that pane back into the model. Done later, that would undo
 /// the focus the verb is about to set.
 fn bring_to_front(app: &Application, at: &Located) {
-    let summary = app
-        .workspace()
-        .borrow_mut()
-        .activate_session(at.window, at.session);
+    let summary = app.workspace().borrow_mut().activate_tab(at.window, at.tab);
     if let Ok(summary) = summary {
         crate::reconcile::apply(app, &summary);
     }
-    select_page(app, at.window, at.session);
+    select_page(app, at.window, at.tab);
 }
 
-/// Selects `session`'s page in `window` now (see [`bring_to_front`]).
-fn select_page(app: &Application, window: WindowId, session: SessionId) {
-    if let (Some(window), Some(session)) = (app.window_widget(window), app.session_widget(session))
-    {
-        window.select_session_page_if_needed(&session);
+/// Selects `tab`'s page in `window` now (see [`bring_to_front`]).
+fn select_page(app: &Application, window: WindowId, tab: TabId) {
+    if let (Some(window), Some(tab)) = (app.window_widget(window), app.tab_widget(tab)) {
+        window.select_tab_page_if_needed(&tab);
     }
 }
 
-/// Gives keyboard focus to the pane the model focuses in `session`, then
+/// Gives keyboard focus to the pane the model focuses in `tab`, then
 /// raises `window`.
 ///
 /// The grab is synchronous and comes first: it makes that terminal the
@@ -213,13 +201,13 @@ fn select_page(app: &Application, window: WindowId, session: SessionId) {
 /// reconcile's idle grab would come too late: the window's previous focus
 /// widget would get the focus-in first and write its own pane back into the
 /// model, and the idle grab, seeing the model changed, would stand down.
-fn land(app: &Application, window: WindowId, session: SessionId) {
+fn land(app: &Application, window: WindowId, tab: TabId) {
     let focused = app
         .workspace()
         .borrow()
-        .session(session)
+        .tab(tab)
         .map(|s| s.layout.focused());
-    let terminal = focused.and_then(|pane| app.session_widget(session)?.terminal_for(pane));
+    let terminal = focused.and_then(|pane| app.tab_widget(tab)?.terminal_for(pane));
     if let Some(terminal) = terminal {
         terminal.grab_focus();
     }
@@ -238,10 +226,10 @@ fn check_not_maximized(
     let maximized = app
         .workspace()
         .borrow()
-        .session(at.session)
+        .tab(at.tab)
         .and_then(|s| s.maximized);
     match maximized {
-        Some(z) if keep != Some(z) => Err(refused(OpError::Maximized(at.session))),
+        Some(z) if keep != Some(z) => Err(refused(OpError::Maximized(at.tab))),
         _ => Ok(()),
     }
 }
@@ -267,28 +255,28 @@ pub(crate) fn new_tab(
 ) -> Result<u32, CliError> {
     let at = locate(app, target)?;
     let request = prepare(app, opts, caller_cwd, inherited_profile(app, &at))?;
-    let (created, sid, pane) = {
+    let (created, tid, pane) = {
         let ws = app.workspace();
         let mut ws = ws.borrow_mut();
         let index = ws
             .window(at.window)
-            .and_then(|w| w.sessions.iter().position(|s| *s == at.session))
+            .and_then(|w| w.tabs.iter().position(|s| *s == at.tab))
             .map_or(0, |i| i + 1);
         let created = ws
-            .new_session_in_window(at.window, index, None)
+            .new_tab_in_window(at.window, index, None)
             .map_err(refused)?;
-        let sid = *created
-            .created_sessions
+        let tid = *created
+            .created_tabs
             .first()
-            .expect("a new tab is a new session");
-        let pane = ws.session(sid).expect("just created").layout.focused();
-        (created, sid, pane)
+            .expect("the op creates exactly one tab");
+        let pane = ws.tab(tid).expect("just created").layout.focused();
+        (created, tid, pane)
     };
     let mut parts = vec![created];
-    parts.extend(dress_new_pane(app, sid, pane, request));
+    parts.extend(dress_new_pane(app, tid, pane, request));
     crate::reconcile::apply(app, &crate::reconcile::merge_summaries(&parts));
-    select_page(app, at.window, sid);
-    land(app, at.window, sid);
+    select_page(app, at.window, tid);
+    land(app, at.window, tid);
     number_of(app, pane)
 }
 
@@ -311,17 +299,17 @@ pub(crate) fn split(
         };
     let at = locate(app, target)?;
     let request = prepare(app, opts, caller_cwd, inherited_profile(app, &at))?;
-    let session = app
-        .session_widget(at.session)
+    let tab = app
+        .tab_widget(at.tab)
         .filter(|s| s.terminal_for(at.pane).is_some())
         .ok_or(CliError::NoSuchPane(target))?;
     bring_to_front(app, &at);
     let direction = match dir {
         Some(SplitDir::Right) => SplitDirection::Horizontal,
         Some(SplitDir::Down) => SplitDirection::Vertical,
-        None => session.auto_direction(at.pane),
+        None => tab.auto_direction(at.pane),
     };
-    let pane = session
+    let pane = tab
         .split_pane_at(
             at.pane,
             direction,
@@ -330,7 +318,7 @@ pub(crate) fn split(
             Some(request.launch),
         )
         .map_err(refused)?;
-    land(app, at.window, at.session);
+    land(app, at.window, at.tab);
     number_of(app, pane)
 }
 
@@ -348,7 +336,7 @@ pub(crate) fn focus(app: &Application, target: u32, dir: &str) -> Result<(), Cli
     let to = match dir {
         None => at.pane,
         Some(d) => app
-            .session_widget(at.session)
+            .tab_widget(at.tab)
             .and_then(|s| s.neighbour(at.pane, direction(d)))
             .ok_or(CliError::NoNeighbour {
                 pane: app.pane_number(at.pane).unwrap_or(target),
@@ -357,13 +345,13 @@ pub(crate) fn focus(app: &Application, target: u32, dir: &str) -> Result<(), Cli
     };
     check_not_maximized(app, &at, Some(to))?;
     bring_to_front(app, &at);
-    let result = app.workspace().borrow_mut().focus_pane(at.session, to);
+    let result = app.workspace().borrow_mut().focus_pane(at.tab, to);
     match result {
         Ok(summary) => crate::reconcile::apply(app, &summary),
         Err(OpError::NoOp) => {}
         Err(e) => return Err(refused(e)),
     }
-    land(app, at.window, at.session);
+    land(app, at.window, at.tab);
     Ok(())
 }
 
@@ -371,28 +359,24 @@ pub(crate) fn focus(app: &Application, target: u32, dir: &str) -> Result<(), Cli
 /// target's window, whose own focused pane gets the focus, and presents the window.
 pub(crate) fn focus_tab(app: &Application, target: u32, n: u32) -> Result<(), CliError> {
     let at = locate(app, target)?;
-    let (session, pane) = {
+    let (tab, pane) = {
         let ws = app.workspace();
         let ws = ws.borrow();
         let tabs = &ws
             .window(at.window)
             .ok_or(CliError::NoSuchPane(target))?
-            .sessions;
-        let session = tab_at(tabs, n)?;
-        let pane = ws
-            .session(session)
-            .ok_or(CliError::NoSuchTab(n))?
-            .layout
-            .focused();
-        (session, pane)
+            .tabs;
+        let tab = tab_at(tabs, n)?;
+        let pane = ws.tab(tab).ok_or(CliError::NoSuchTab(n))?.layout.focused();
+        (tab, pane)
     };
-    let tab = Located {
+    let dest = Located {
         window: at.window,
-        session,
+        tab,
         pane,
     };
-    bring_to_front(app, &tab);
-    land(app, tab.window, tab.session);
+    bring_to_front(app, &dest);
+    land(app, dest.window, dest.tab);
     Ok(())
 }
 
@@ -420,8 +404,8 @@ pub(crate) fn close(app: &Application, target: u32, what: &str) -> Result<(), Cl
             let ws = app.workspace();
             let mut ws = ws.borrow_mut();
             match what {
-                CloseWhat::Pane => ws.close_pane(at.session, at.pane),
-                CloseWhat::Tab => ws.close_session(at.session),
+                CloseWhat::Pane => ws.close_pane(at.tab, at.pane),
+                CloseWhat::Tab => ws.close_tab(at.tab),
                 CloseWhat::Window => ws.close_window(at.window),
             }
         };
@@ -440,11 +424,11 @@ pub(crate) fn maximize(app: &Application, target: u32) -> Result<(), CliError> {
     let summary = app
         .workspace()
         .borrow_mut()
-        .toggle_maximize(at.session, at.pane)
+        .toggle_maximize(at.tab, at.pane)
         .map_err(refused)?;
     bring_to_front(app, &at);
     crate::reconcile::apply(app, &summary);
-    land(app, at.window, at.session);
+    land(app, at.window, at.tab);
     Ok(())
 }
 
@@ -454,37 +438,37 @@ pub(crate) fn list_panes(app: &Application) -> PaneList {
     let active = active_window(app);
     let default_profile = app.config().default_profile;
     // Titles come from the widgets: read them before borrowing the model.
-    let titles: std::collections::HashMap<SessionId, String> = app
+    let titles: std::collections::HashMap<TabId, String> = app
         .workspace()
         .borrow()
-        .session_ids()
+        .tab_ids()
         .into_iter()
-        .map(|sid| (sid, tab_title(app, sid)))
+        .map(|tid| (tid, tab_title(app, tid)))
         .collect();
     let ws = app.workspace();
     let ws = ws.borrow();
-    let tab = |sid: SessionId, number: u32, active: bool| {
-        let session = ws.session(sid)?;
-        let panes = session
+    let tab = |tid: TabId, number: u32, active: bool| {
+        let tab = ws.tab(tid)?;
+        let panes = tab
             .layout
             .leaves()
             .into_iter()
             .filter_map(|pane| {
-                let leaf = session.layout.find_leaf(pane)?;
+                let leaf = tab.layout.find_leaf(pane)?;
                 Some(PaneEntry {
                     pane: app.pane_number(pane)?,
-                    focused: session.layout.focused() == pane,
+                    focused: tab.layout.focused() == pane,
                     profile: leaf
                         .profile
                         .clone()
                         .unwrap_or_else(|| default_profile.clone()),
-                    maximized: session.maximized == Some(pane),
+                    maximized: tab.maximized == Some(pane),
                 })
             })
             .collect();
         Some(TabEntry {
             number,
-            title: titles.get(&sid).cloned().unwrap_or_default(),
+            title: titles.get(&tid).cloned().unwrap_or_default(),
             active,
             panes,
         })
@@ -497,10 +481,10 @@ pub(crate) fn list_panes(app: &Application) -> PaneList {
             number,
             active: Some(window.id) == active,
             tabs: window
-                .sessions
+                .tabs
                 .iter()
                 .zip(1u32..)
-                .filter_map(|(sid, n)| tab(*sid, n, window.active == *sid))
+                .filter_map(|(tid, n)| tab(*tid, n, window.active == *tid))
                 .collect(),
         })
         .collect();
@@ -508,13 +492,13 @@ pub(crate) fn list_panes(app: &Application) -> PaneList {
 }
 
 /// The title a tab shows: custom, else the focused terminal's, else "Session N".
-fn tab_title(app: &Application, sid: SessionId) -> String {
-    let Some(widget) = app.session_widget(sid) else {
+fn tab_title(app: &Application, tid: TabId) -> String {
+    let Some(widget) = app.tab_widget(tid) else {
         return String::new();
     };
     let title = widget.focused_title();
     if title.is_empty() {
-        format!("Session {}", widget.session_number())
+        format!("Session {}", widget.tab_number())
     } else {
         title
     }

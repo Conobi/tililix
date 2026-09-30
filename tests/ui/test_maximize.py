@@ -1,7 +1,7 @@
 """Maximize scenarios: visibility, focus and refusals driven by the model's maximized pane.
 
 GTK4 removes a hidden widget from the accessibility tree, so a maximized
-session exposes only its maximized pane there; the hidden panes are read from
+tab exposes only its maximized pane there; the hidden panes are read from
 the model through `app.dump_workspace()` (TILILIX_DEBUG builds).
 """
 
@@ -14,11 +14,11 @@ from helpers.actions import KEYBINDS
 _EXIT_LINE = "sleep 4; exit"
 
 
-def _active_session(app):
-    """The model session shown by the first window."""
+def _active_tab(app):
+    """The model tab shown by the first window."""
     ws = app.dump_workspace()
     active = ws["windows"][0]["active"]
-    return ws["sessions"][active]
+    return ws["tabs"][active]
 
 
 def _leaf_count(node):
@@ -29,18 +29,18 @@ def _leaf_count(node):
 
 
 def _model_state(app):
-    """(leaf count, maximized pane id or None, focused pane id) of the active session."""
-    session = _active_session(app)
+    """(leaf count, maximized pane id or None, focused pane id) of the active tab."""
+    tab = _active_tab(app)
     return (
-        _leaf_count(session["layout"]["root"]),
-        session.get("maximized"),
-        session["layout"]["focused"],
+        _leaf_count(tab["layout"]["root"]),
+        tab.get("maximized"),
+        tab["layout"]["focused"],
     )
 
 
 def _split(app, atspi, expected):
     """Split right and wait until `expected` terminal panes are in the tree."""
-    app.send_keys(KEYBINDS["session.add-right"])
+    app.send_keys(KEYBINDS["pane.split-right"])
     atspi.wait_for(
         lambda: len(atspi.terminal_panes()) == expected,
         msg=f"pane count to reach {expected}",
@@ -57,7 +57,7 @@ def _maximized_alone(app, atspi, total):
 
 def _maximize(app, atspi, total):
     """Toggle maximize on and wait until only the maximized pane of `total` shows."""
-    app.send_keys(KEYBINDS["session.toggle-maximize"])
+    app.send_keys(KEYBINDS["tab.toggle-maximize"])
     atspi.wait_for(
         lambda: _maximized_alone(app, atspi, total),
         msg="exactly one pane showing after maximize, model maximized",
@@ -66,7 +66,7 @@ def _maximize(app, atspi, total):
 
 def _unmaximize(app, atspi, showing):
     """Toggle maximize off and wait until `showing` panes show and the model agrees."""
-    app.send_keys(KEYBINDS["session.toggle-maximize"])
+    app.send_keys(KEYBINDS["tab.toggle-maximize"])
     atspi.wait_for(
         lambda: len(atspi.showing_terminal_panes()) == showing
         and _model_state(app)[1] is None,
@@ -89,13 +89,13 @@ def _arm_exit_in_left_pane(app, atspi):
     """
     right = _focused_name(atspi)
     assert right is not None, "the new pane has focus after the split"
-    app.send_keys(KEYBINDS["session.focus-left"])
+    app.send_keys(KEYBINDS["pane.focus-left"])
     atspi.wait_for(
         lambda: _focused_name(atspi) not in (None, right),
         msg="left pane focused",
     )
     app.run_shell_line(_EXIT_LINE)
-    app.send_keys(KEYBINDS["session.focus-right"])
+    app.send_keys(KEYBINDS["pane.focus-right"])
     atspi.wait_for(lambda: _focused_name(atspi) == right, msg="right pane focused")
 
 
@@ -107,10 +107,10 @@ def test_maximize_hides_sibling_and_unmaximize_restores(app, atspi):
 
 
 def test_split_while_maximized_restores_then_splits(app, atspi):
-    """A split in a maximized session restores the layout, then adds the pane."""
+    """A split in a maximized tab restores the layout, then adds the pane."""
     _split(app, atspi, 2)
     _maximize(app, atspi, 2)
-    app.send_keys(KEYBINDS["session.add-right"])
+    app.send_keys(KEYBINDS["pane.split-right"])
     atspi.wait_for(
         lambda: len(atspi.showing_terminal_panes()) == 3 and _model_state(app)[:2] == (3, None),
         msg="three panes showing, model restored",
@@ -121,7 +121,7 @@ def test_maximize_a_lone_pane_does_nothing(app, atspi):
     """The toggle on a single-pane tab changes nothing, so nothing can get stuck."""
     before = _model_state(app)
     assert before[:2] == (1, None)
-    app.send_keys(KEYBINDS["session.toggle-maximize"])
+    app.send_keys(KEYBINDS["tab.toggle-maximize"])
     time.sleep(0.7)
     assert _model_state(app) == before
     _split(app, atspi, 2)
@@ -131,7 +131,7 @@ def test_focus_cannot_leave_maximized_pane(app, atspi):
     """Alt+Left while maximized leaves focus on the maximized pane."""
     _split(app, atspi, 2)
     _maximize(app, atspi, 2)
-    app.send_keys(KEYBINDS["session.focus-left"])
+    app.send_keys(KEYBINDS["pane.focus-left"])
     time.sleep(0.7)
     showing = atspi.showing_terminal_panes()
     assert len(showing) == 1
@@ -173,26 +173,26 @@ def test_hidden_pane_exit_keeps_maximize(app, atspi):
 
 
 def test_last_hidden_pane_exit_auto_unmaximizes(app, atspi):
-    """When the only hidden pane exits, the session auto-unmaximizes (split accepted)."""
+    """When the only hidden pane exits, the tab auto-unmaximizes (split accepted)."""
     _split(app, atspi, 2)
     _arm_exit_in_left_pane(app, atspi)
     _maximize(app, atspi, 2)
     atspi.wait_for(
         lambda: _model_state(app)[:2] == (1, None),
         timeout=8.0,
-        msg="hidden pane to close and the session to auto-unmaximize",
+        msg="hidden pane to close and the tab to auto-unmaximize",
     )
     _split(app, atspi, 2)
     assert len(atspi.showing_terminal_panes()) == 2, "auto-unmaximized: split accepted"
 
 
 def test_tab_switch_keeps_maximize(app, atspi):
-    """Switching tabs away and back keeps the session maximized and focused on z."""
+    """Switching tabs away and back keeps the tab maximized and focused on z."""
     _split(app, atspi, 2)
     _maximize(app, atspi, 2)
-    app.activate_action("win.new-session")
+    app.activate_action("win.new-tab")
     atspi.wait_for(lambda: atspi.count_by_role("page_tab") == 2, msg="second tab")
-    app.activate_action("win.switch-session-1")
+    app.activate_action("win.switch-tab-1")
     atspi.wait_for(
         lambda: _maximized_alone(app, atspi, 2),
         msg="maximized pane alone after switching back",

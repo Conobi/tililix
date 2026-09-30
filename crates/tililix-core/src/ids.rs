@@ -1,6 +1,6 @@
-//! Injectable id allocation and the session/window id newtypes.
+//! Injectable id allocation and the tab/window id newtypes.
 //!
-//! Ids are newtypes so a `SessionId` can never be used where a `WindowId` is
+//! Ids are newtypes so a `TabId` can never be used where a `WindowId` is
 //! meant. Allocation is injectable: production points [`IdSource`] at
 //! `Uuid::new_v4`; tests use a monotonic counter for reproducible, shrinkable
 //! property runs. Pane ids are a transparent newtype too, minted through the
@@ -11,11 +11,11 @@ use std::fmt;
 use std::str::FromStr;
 use uuid::Uuid;
 
-/// A session identifier. Serializes transparently as its inner uuid so it can
+/// A tab identifier. Serializes transparently as its inner uuid so it can
 /// key a JSON object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct SessionId(pub Uuid);
+pub struct TabId(pub Uuid);
 
 /// A window identifier. Serializes transparently as its inner uuid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -58,7 +58,7 @@ impl FromStr for PaneId {
     }
 }
 
-/// The injectable allocator for every fresh pane, session, and window id.
+/// The injectable allocator for every fresh pane, tab, and window id.
 ///
 /// `Random` yields `Uuid::new_v4` (production). `Counter` yields a strictly
 /// monotonic sequence of `Uuid::from_u128` values (tests), starting at 1 so the
@@ -100,9 +100,9 @@ impl IdSource {
         PaneId(self.next())
     }
 
-    /// Allocates a fresh session id.
-    pub fn new_session(&mut self) -> SessionId {
-        SessionId(self.next())
+    /// Allocates a fresh tab id.
+    pub fn new_tab(&mut self) -> TabId {
+        TabId(self.next())
     }
 
     /// Allocates a fresh window id.
@@ -120,7 +120,7 @@ mod tests {
         let mut ids = IdSource::counter();
         let p1 = ids.new_pane();
         let p2 = ids.new_pane();
-        let s1 = ids.new_session();
+        let s1 = ids.new_tab();
         let w1 = ids.new_window();
         let set: std::collections::HashSet<uuid::Uuid> =
             [p1.0, p2.0, s1.0, w1.0].into_iter().collect();
@@ -139,14 +139,14 @@ mod tests {
 
     #[test]
     fn ids_serde_roundtrip_is_transparent() {
-        let sid = SessionId(uuid::Uuid::from_u128(7));
-        let json = serde_json::to_string(&sid).expect("serialize");
+        let tid = TabId(uuid::Uuid::from_u128(7));
+        let json = serde_json::to_string(&tid).expect("serialize");
         assert_eq!(
             json, "\"00000000-0000-0000-0000-000000000007\"",
             "a transparent newtype serializes as the bare uuid string"
         );
-        let back: SessionId = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(back, sid);
+        let back: TabId = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, tid);
     }
 
     #[test]

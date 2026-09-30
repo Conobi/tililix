@@ -11,7 +11,7 @@ use tililix_core::{action_registry, ActionSection, Key};
 ///
 /// Uses `adw::Dialog` for consistent styling with the preferences dialog,
 /// and `gtk4::ShortcutLabel` for key-cap rendering. Groups shortcuts by
-/// section (Terminal, Session, Window) with logical ordering via
+/// section (Terminal, Pane, Tab) with logical ordering via
 /// `display_order`. Alt+1..9 collapsed into one representative row.
 pub(crate) fn show_shortcuts_dialog(parent: &impl IsA<gtk4::Widget>) {
     // Apply profile color scheme CSS, matching the preferences dialog.
@@ -66,21 +66,21 @@ pub(crate) fn show_shortcuts_dialog(parent: &impl IsA<gtk4::Widget>) {
     }
 
     let mut terminal_entries: Vec<Entry> = Vec::new();
-    let mut session_entries: Vec<Entry> = Vec::new();
-    let mut window_entries: Vec<Entry> = Vec::new();
+    let mut pane_entries: Vec<Entry> = Vec::new();
+    let mut tab_entries: Vec<Entry> = Vec::new();
 
     let mut alt_digit_added = false;
 
     for (action, meta) in &registry {
-        if action.starts_with("win.switch-session-") {
+        if action.starts_with("win.switch-tab-") {
             if alt_digit_added {
                 continue;
             }
             let representative = (1..=9)
-                .map(|n| format!("win.switch-session-{n}"))
+                .map(|n| format!("win.switch-tab-{n}"))
                 .find_map(|a| combos_by_action.get(&a).and_then(|v| v.first().cloned()));
             if let Some(accel) = representative {
-                window_entries.push(Entry {
+                tab_entries.push(Entry {
                     label: "Switch to Session 1\u{2013}9",
                     accelerators: vec![accel],
                     display_order: 10,
@@ -96,8 +96,8 @@ pub(crate) fn show_shortcuts_dialog(parent: &impl IsA<gtk4::Widget>) {
 
         let entries = match meta.section {
             ActionSection::Terminal => &mut terminal_entries,
-            ActionSection::Session => &mut session_entries,
-            ActionSection::Window => &mut window_entries,
+            ActionSection::Pane => &mut pane_entries,
+            ActionSection::Tab => &mut tab_entries,
         };
         entries.push(Entry {
             label: meta.label,
@@ -107,8 +107,8 @@ pub(crate) fn show_shortcuts_dialog(parent: &impl IsA<gtk4::Widget>) {
     }
 
     terminal_entries.sort_by_key(|e| e.display_order);
-    session_entries.sort_by_key(|e| e.display_order);
-    window_entries.sort_by_key(|e| e.display_order);
+    pane_entries.sort_by_key(|e| e.display_order);
+    tab_entries.sort_by_key(|e| e.display_order);
 
     let page = adw::PreferencesPage::new();
 
@@ -135,8 +135,8 @@ pub(crate) fn show_shortcuts_dialog(parent: &impl IsA<gtk4::Widget>) {
     };
 
     add_group(&page, "Terminal", &terminal_entries);
-    add_group(&page, "Session", &session_entries);
-    add_group(&page, "Window", &window_entries);
+    add_group(&page, "Pane", &pane_entries);
+    add_group(&page, "Tab", &tab_entries);
 
     let scrolled = gtk4::ScrolledWindow::new();
     scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);

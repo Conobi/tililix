@@ -24,7 +24,7 @@ def app():
     """Launch Tililix once for the entire test session."""
     application = TililixApp()
     # The debug workspace dump lets scenarios read model state that the
-    # accessibility tree cannot show (a maximized session's hidden panes).
+    # accessibility tree cannot show (a maximized tab's hidden panes).
     application.extra_env = {"TILILIX_DEBUG": "1"}
     application.start()
     yield application
@@ -78,7 +78,7 @@ def reset_state(app, atspi):
             if len(tabs) <= 1:
                 break
             count_before = len(tabs)
-            app.activate_action("win.close-session")
+            app.activate_action("win.close-tab")
             atspi.wait_for(
                 lambda: atspi.count_by_role("page_tab") < count_before,
                 timeout=2.0,

@@ -11,7 +11,7 @@ def _count_terminal_panes(atspi):
 
 def test_new_pane_gets_focus(app, atspi):
     """After splitting, the new pane has focus."""
-    app.send_keys(KEYBINDS["session.add-right"])
+    app.send_keys(KEYBINDS["pane.split-right"])
     atspi.wait_for(lambda: _count_terminal_panes(atspi) == 2)
 
     groups = atspi.find_all_by_role("grouping")
@@ -25,10 +25,10 @@ def test_new_pane_gets_focus(app, atspi):
 
 def test_focus_left(app, atspi):
     """Alt+Left moves focus to the left pane."""
-    app.send_keys(KEYBINDS["session.add-right"])
+    app.send_keys(KEYBINDS["pane.split-right"])
     atspi.wait_for(lambda: _count_terminal_panes(atspi) == 2)
 
-    app.send_keys(KEYBINDS["session.focus-left"])
+    app.send_keys(KEYBINDS["pane.focus-left"])
 
     def left_pane_focused():
         groups = atspi.find_all_by_role("grouping")

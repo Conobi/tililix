@@ -1,8 +1,8 @@
 //! Per-tab context tint for adw::TabBar.
 //!
 //! Walks the internal widget tree to find `AdwTab` widgets and applies the
-//! session's CSS class to each, so its context tint follows the model
-//! (the session's own provider carries the rule). This relies on
+//! CSS class of the `TabWidget` each one shows, so its context tint follows
+//! the model (the `TabWidget`'s own provider carries the rule). This relies on
 //! `AdwTabBar`'s internal structure — classes are re-applied on every tab
 //! mutation to stay in sync.
 
@@ -30,13 +30,13 @@ fn collect_tabs(widget: &gtk4::Widget, tabs: &mut Vec<gtk4::Widget>) {
     }
 }
 
-/// Tags a single `AdwTab` with the CSS class of the session it displays, so
-/// the session's own provider (see `SessionWidget::css_class`) tints it from
-/// `session.context`. Resolved through the tab's `page` property, so it stays
+/// Tags a single `AdwTab` with the CSS class of the `TabWidget` it displays,
+/// so that widget's own provider (see `TabWidget::css_class`) tints it from
+/// `Tab::context`. Resolved through the `AdwTab`'s `page` property, so it stays
 /// correct while `AdwTabBox` shuffles children during a reorder drag.
 fn apply_color(tab_widget: &gtk4::Widget) {
     for class in tab_widget.css_classes() {
-        if class.starts_with(crate::session::SESSION_CSS_PREFIX) {
+        if class.starts_with(crate::tab::TAB_CSS_PREFIX) {
             tab_widget.remove_css_class(&class);
         }
     }
@@ -49,8 +49,8 @@ fn apply_color(tab_widget: &gtk4::Widget) {
     let Some(page) = tab_widget.property::<Option<adw::TabPage>>("page") else {
         return;
     };
-    if let Some(session) = page.child().downcast_ref::<crate::session::SessionWidget>() {
-        tab_widget.add_css_class(&session.css_class());
+    if let Some(tab) = page.child().downcast_ref::<crate::tab::TabWidget>() {
+        tab_widget.add_css_class(&tab.css_class());
     }
 }
 
@@ -112,26 +112,26 @@ pub(crate) fn connect_scroll_signal(tab_bar: &adw::TabBar, on_scroll: impl Fn() 
 /// stack duplicate handlers.
 const COLOR_HOOK_KEY: &str = "tililix-color-hook";
 
-/// Attaches the right-click gesture that opens the session-scope context
-/// popover on a tab. Resolved through the tab's `page` property at click
-/// time, so it follows whichever session the recycled tab shows.
+/// Attaches the right-click gesture that opens the tab-scope context
+/// popover on an `AdwTab`. Resolved through its `page` property at click
+/// time, so it follows whichever `TabWidget` the recycled `AdwTab` shows.
 fn install_tab_context_gesture(tab_widget: &gtk4::Widget) {
     let gesture = gtk4::GestureClick::new();
     gesture.set_button(gdk4::BUTTON_SECONDARY);
     let tab_weak = tab_widget.downgrade();
     gesture.connect_pressed(move |gesture, _n_press, x, y| {
         gesture.set_state(gtk4::EventSequenceState::Claimed);
-        let Some(tab) = tab_weak.upgrade() else {
+        let Some(adw_tab) = tab_weak.upgrade() else {
             return;
         };
-        if tab.find_property("page").is_none() {
+        if adw_tab.find_property("page").is_none() {
             return;
         }
-        let Some(page) = tab.property::<Option<adw::TabPage>>("page") else {
+        let Some(page) = adw_tab.property::<Option<adw::TabPage>>("page") else {
             return;
         };
-        if let Some(session) = page.child().downcast_ref::<crate::session::SessionWidget>() {
-            session.show_session_context_popover(&tab, x, y);
+        if let Some(tab) = page.child().downcast_ref::<crate::tab::TabWidget>() {
+            tab.show_tab_context_popover(&adw_tab, x, y);
         }
     });
     tab_widget.add_controller(gesture);
@@ -142,7 +142,7 @@ fn install_tab_context_gesture(tab_widget: &gtk4::Widget) {
 ///
 /// libadwaita recycles `AdwTab` widgets across pages rather than creating
 /// one per page, so each tab is subscribed to `notify::page` — after that
-/// a tab repaints itself whenever it changes session, with no bar-wide
+/// a tab repaints itself whenever it changes page, with no bar-wide
 /// pass and no dependence on ordering.
 pub(crate) fn apply_tab_colors(tab_bar: &adw::TabBar) {
     for tab_widget in find_adw_tabs(tab_bar.upcast_ref()) {
@@ -160,7 +160,7 @@ pub(crate) fn apply_tab_colors(tab_bar: &adw::TabBar) {
         };
         if first_seen {
             tab_widget.connect_notify_local(Some("page"), |w, _| apply_color(w));
-            // Right-click on a tab → session-scope context popover.
+            // Right-click on a tab → tab-scope context popover.
             install_tab_context_gesture(&tab_widget);
         }
     }
@@ -188,11 +188,11 @@ pub(crate) fn connect_color_signals(tab_bar: &adw::TabBar, tab_view: &adw::TabVi
 mod tests {
     use std::sync::atomic::Ordering;
 
-    /// Global session counter must produce unique values.
+    /// Global tab counter must produce unique values.
     #[test]
-    fn global_session_counter_is_unique() {
-        let a = crate::window::NEXT_SESSION_NUMBER.fetch_add(1, Ordering::Relaxed);
-        let b = crate::window::NEXT_SESSION_NUMBER.fetch_add(1, Ordering::Relaxed);
+    fn global_tab_counter_is_unique() {
+        let a = crate::window::NEXT_TAB_NUMBER.fetch_add(1, Ordering::Relaxed);
+        let b = crate::window::NEXT_TAB_NUMBER.fetch_add(1, Ordering::Relaxed);
         assert_ne!(a, b);
         assert_eq!(b, a + 1);
     }

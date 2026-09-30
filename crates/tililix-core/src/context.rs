@@ -2,8 +2,8 @@
 
 use crate::color_scheme::ColorScheme;
 use crate::config::HexColor;
-use crate::session::Session;
-use crate::session_model::TerminalLeaf;
+use crate::paned_model::TerminalLeaf;
+use crate::tab::Tab;
 use crate::types::PaneId;
 use hct_cam16::Hct;
 use serde::{Deserialize, Serialize};
@@ -135,8 +135,8 @@ impl ContextColorSpec {
     }
 }
 
-/// A wayfinding tag: a colour that says what a pane or session is *for*.
-/// Attachable at pane level (independent) or session level (grouping).
+/// A wayfinding tag: a colour that says what a pane or tab is *for*.
+/// Attachable at pane level (independent) or tab level (grouping).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContextTag {
     /// The colour — a harmonized seed or a fixed override.
@@ -146,11 +146,11 @@ pub struct ContextTag {
 /// A pane's effective context, tagged with where it came from.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ResolvedContext<'a> {
-    /// Neither the pane nor its session has a context.
+    /// Neither the pane nor its tab has a context.
     Unset,
-    /// Inherited from the session (the pane's own is `None`).
-    Session(&'a ContextColorSpec),
-    /// The pane's own context (shadows the session's, if any).
+    /// Inherited from the tab (the pane's own is `None`).
+    Tab(&'a ContextColorSpec),
+    /// The pane's own context (shadows the tab's, if any).
     Pane(&'a ContextColorSpec),
 }
 
@@ -159,35 +159,32 @@ impl<'a> ResolvedContext<'a> {
     pub fn color(self) -> Option<&'a ContextColorSpec> {
         match self {
             ResolvedContext::Unset => None,
-            ResolvedContext::Session(spec) | ResolvedContext::Pane(spec) => Some(spec),
+            ResolvedContext::Tab(spec) | ResolvedContext::Pane(spec) => Some(spec),
         }
     }
 }
 
-/// One pass over a session: what to draw at session level and for every pane.
+/// One pass over a tab: what to draw at tab level and for every pane.
 #[derive(Debug, Clone, PartialEq)]
-pub struct SessionContextView<'a> {
-    /// The session-wide indicator to draw (`None` = none). Equals
-    /// `session.context`'s colour.
-    pub session: Option<&'a ContextColorSpec>,
+pub struct TabContextView<'a> {
+    /// The tab-wide indicator to draw (`None` = none). Equals
+    /// `tab.context`'s colour.
+    pub tab: Option<&'a ContextColorSpec>,
     /// Every leaf in depth-first (tree) order with its resolved context.
     pub panes: Vec<(PaneId, ResolvedContext<'a>)>,
 }
 
-/// `leaf.context ?? session` — the single resolution rule.
-fn resolve_leaf<'a>(
-    leaf: &'a TerminalLeaf,
-    session: Option<&'a ContextTag>,
-) -> ResolvedContext<'a> {
-    match (&leaf.context, session) {
+/// `leaf.context ?? tab` — the single resolution rule.
+fn resolve_leaf<'a>(leaf: &'a TerminalLeaf, tab: Option<&'a ContextTag>) -> ResolvedContext<'a> {
+    match (&leaf.context, tab) {
         (Some(own), _) => ResolvedContext::Pane(&own.color),
-        (None, Some(inherited)) => ResolvedContext::Session(&inherited.color),
+        (None, Some(inherited)) => ResolvedContext::Tab(&inherited.color),
         (None, None) => ResolvedContext::Unset,
     }
 }
 
 /// Whether two colour specs count as "the same colour" for
-/// [`Session::color_distribution`] bucketing.
+/// [`Tab::color_distribution`] bucketing.
 ///
 /// `Harmonized` colours group when their hues sit within 1.0 degree of each
 /// other and their chroma bits match exactly — close enough that they read
@@ -213,7 +210,7 @@ fn same_color_group(a: &ContextColorSpec, b: &ContextColorSpec) -> bool {
     }
 }
 
-/// The hue used to order a colour spec in [`Session::color_distribution`]:
+/// The hue used to order a colour spec in [`Tab::color_distribution`]:
 /// the seed hue for `Harmonized`, or the hue derived from the literal RGB
 /// for `Fixed`.
 fn hue_of(spec: &ContextColorSpec) -> f32 {
@@ -223,18 +220,18 @@ fn hue_of(spec: &ContextColorSpec) -> f32 {
     }
 }
 
-impl Session {
+impl Tab {
     /// `pane.context ?? self.context`. The outer `None` iff `pane` is not a
-    /// leaf of this session.
+    /// leaf of this tab.
     pub fn resolve_context(&self, pane: PaneId) -> Option<ResolvedContext<'_>> {
         let leaf = self.layout.find_leaf(pane)?;
         Some(resolve_leaf(leaf, self.context.as_ref()))
     }
 
-    /// The single-pass view over the session and every pane; never fails.
-    pub fn context_view(&self) -> SessionContextView<'_> {
-        SessionContextView {
-            session: self.context.as_ref().map(|c| &c.color),
+    /// The single-pass view over the tab and every pane; never fails.
+    pub fn context_view(&self) -> TabContextView<'_> {
+        TabContextView {
+            tab: self.context.as_ref().map(|c| &c.color),
             panes: self
                 .layout
                 .leaf_refs()
@@ -245,9 +242,9 @@ impl Session {
     }
 
     /// The colour distribution across tagged panes, for a multi-colour
-    /// session indicator.
+    /// tab indicator.
     ///
-    /// Untagged panes are excluded entirely (an all-untagged session returns
+    /// Untagged panes are excluded entirely (an all-untagged tab returns
     /// an empty vec rather than dividing by zero). Panes are grouped by
     /// [`same_color_group`] — near-identical `Harmonized` hues count as one
     /// colour — and the result is sorted by descending pane count, then by
@@ -523,9 +520,9 @@ pub fn tinted_background(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ids::SessionId;
-    use crate::session::Session;
-    use crate::session_model::PanedModel;
+    use crate::ids::TabId;
+    use crate::paned_model::PanedModel;
+    use crate::tab::Tab;
     use crate::types::{PaneId, SplitDirection};
 
     fn tag(hue: f32) -> ContextTag {
@@ -534,35 +531,28 @@ mod tests {
         }
     }
 
-    /// A two-pane session `[p0, p1]` with no contexts anywhere.
-    fn two_pane_session() -> (Session, PaneId, PaneId) {
+    /// A two-pane tab `[p0, p1]` with no contexts anywhere.
+    fn two_pane_tab() -> (Tab, PaneId, PaneId) {
         let p0 = PaneId(uuid::Uuid::from_u128(1));
         let p1 = PaneId(uuid::Uuid::from_u128(2));
         let mut layout = PanedModel::with_root(p0);
         layout
             .split_with_id(p0, SplitDirection::Horizontal, p1, None)
             .unwrap();
-        (
-            Session::new(SessionId(uuid::Uuid::from_u128(9)), layout),
-            p0,
-            p1,
-        )
+        (Tab::new(TabId(uuid::Uuid::from_u128(9)), layout), p0, p1)
     }
 
     #[test]
     fn resolve_context_truth_table() {
-        let (mut s, p0, _p1) = two_pane_session();
+        let (mut s, p0, _p1) = two_pane_tab();
         assert_eq!(s.resolve_context(p0), Some(ResolvedContext::Unset));
 
         s.context = Some(tag(25.0));
-        let session_spec = ContextColorSpec::Harmonized {
+        let tab_spec = ContextColorSpec::Harmonized {
             hue: 25.0,
             chroma: 48.0,
         };
-        assert_eq!(
-            s.resolve_context(p0),
-            Some(ResolvedContext::Session(&session_spec))
-        );
+        assert_eq!(s.resolve_context(p0), Some(ResolvedContext::Tab(&tab_spec)));
 
         s.layout.set_context(p0, Some(tag(145.0)));
         let pane_spec = ContextColorSpec::Harmonized {
@@ -572,7 +562,7 @@ mod tests {
         assert_eq!(
             s.resolve_context(p0),
             Some(ResolvedContext::Pane(&pane_spec)),
-            "pane context shadows the session's"
+            "pane context shadows the tab's"
         );
 
         s.context = None;
@@ -591,9 +581,9 @@ mod tests {
 
     #[test]
     fn context_view_is_one_pass_in_tree_order() {
-        let (mut s, p0, p1) = two_pane_session();
+        let (mut s, p0, p1) = two_pane_tab();
         let empty = s.context_view();
-        assert_eq!(empty.session, None);
+        assert_eq!(empty.tab, None);
         assert_eq!(
             empty.panes,
             vec![(p0, ResolvedContext::Unset), (p1, ResolvedContext::Unset)]
@@ -602,7 +592,7 @@ mod tests {
         s.context = Some(tag(25.0));
         s.layout.set_context(p1, Some(tag(145.0)));
         let view = s.context_view();
-        let session_spec = ContextColorSpec::Harmonized {
+        let tab_spec = ContextColorSpec::Harmonized {
             hue: 25.0,
             chroma: 48.0,
         };
@@ -610,11 +600,11 @@ mod tests {
             hue: 145.0,
             chroma: 48.0,
         };
-        assert_eq!(view.session, Some(&session_spec));
+        assert_eq!(view.tab, Some(&tab_spec));
         assert_eq!(
             view.panes,
             vec![
-                (p0, ResolvedContext::Session(&session_spec)),
+                (p0, ResolvedContext::Tab(&tab_spec)),
                 (p1, ResolvedContext::Pane(&pane_spec)),
             ]
         );
@@ -627,7 +617,7 @@ mod tests {
             chroma: 48.0,
         };
         assert_eq!(ResolvedContext::Unset.color(), None);
-        assert_eq!(ResolvedContext::Session(&spec).color(), Some(&spec));
+        assert_eq!(ResolvedContext::Tab(&spec).color(), Some(&spec));
         assert_eq!(ResolvedContext::Pane(&spec).color(), Some(&spec));
     }
 
@@ -1180,19 +1170,19 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Task 1: Session::color_distribution
+    // Task 1: Tab::color_distribution
     // -----------------------------------------------------------------------
 
-    /// Builds a session with `n` panes, an optional session-level context,
+    /// Builds a tab with `n` panes, an optional tab-level context,
     /// and one context slot per pane (`pane_ctxs[i]` for pane `i`; `None`
-    /// leaves that pane untagged). Returns the session and its pane ids in
+    /// leaves that pane untagged). Returns the tab and its pane ids in
     /// tree order.
-    fn session_with_panes(
+    fn tab_with_panes(
         n: usize,
-        session_ctx: Option<ContextTag>,
+        tab_ctx: Option<ContextTag>,
         pane_ctxs: Vec<Option<ContextTag>>,
-    ) -> (Session, Vec<PaneId>) {
-        assert!(n >= 1, "a session needs at least one pane");
+    ) -> (Tab, Vec<PaneId>) {
+        assert!(n >= 1, "a tab needs at least one pane");
         assert_eq!(pane_ctxs.len(), n, "one context slot per pane");
 
         let ids: Vec<PaneId> = (0..n as u128)
@@ -1208,15 +1198,15 @@ mod tests {
             layout.set_context(id, ctx);
         }
 
-        let mut session = Session::new(SessionId(uuid::Uuid::from_u128(9999)), layout);
-        session.context = session_ctx;
-        (session, ids)
+        let mut tab = Tab::new(TabId(uuid::Uuid::from_u128(9999)), layout);
+        tab.context = tab_ctx;
+        (tab, ids)
     }
 
     #[test]
     fn color_distribution_no_tags() {
-        let (session, _ids) = session_with_panes(3, None, vec![None, None, None]);
-        assert_eq!(session.color_distribution(), Vec::new());
+        let (tab, _ids) = tab_with_panes(3, None, vec![None, None, None]);
+        assert_eq!(tab.color_distribution(), Vec::new());
     }
 
     #[test]
@@ -1225,7 +1215,7 @@ mod tests {
             hue: 25.0,
             chroma: 48.0,
         };
-        let (session, _ids) = session_with_panes(
+        let (tab, _ids) = tab_with_panes(
             3,
             None,
             vec![
@@ -1236,7 +1226,7 @@ mod tests {
                 None,
             ],
         );
-        assert_eq!(session.color_distribution(), vec![(spec, 1.0)]);
+        assert_eq!(tab.color_distribution(), vec![(spec, 1.0)]);
     }
 
     #[test]
@@ -1245,7 +1235,7 @@ mod tests {
             hue: 145.0,
             chroma: 48.0,
         };
-        let (session, _ids) = session_with_panes(
+        let (tab, _ids) = tab_with_panes(
             2,
             None,
             vec![
@@ -1257,7 +1247,7 @@ mod tests {
                 }),
             ],
         );
-        assert_eq!(session.color_distribution(), vec![(spec, 1.0)]);
+        assert_eq!(tab.color_distribution(), vec![(spec, 1.0)]);
     }
 
     #[test]
@@ -1270,7 +1260,7 @@ mod tests {
             hue: 235.0,
             chroma: 48.0,
         };
-        let (session, _ids) = session_with_panes(
+        let (tab, _ids) = tab_with_panes(
             3,
             None,
             vec![
@@ -1285,7 +1275,7 @@ mod tests {
                 }),
             ],
         );
-        let dist = session.color_distribution();
+        let dist = tab.color_distribution();
         assert_eq!(dist.len(), 2, "expected exactly two colour groups");
         assert_eq!(dist[0].0, rose, "the majority colour sorts first");
         assert!(
@@ -1302,19 +1292,19 @@ mod tests {
     }
 
     #[test]
-    fn color_distribution_session_context_is_single() {
+    fn color_distribution_tab_context_is_single() {
         let spec = ContextColorSpec::Harmonized {
             hue: 85.0,
             chroma: 48.0,
         };
-        let (session, _ids) = session_with_panes(
+        let (tab, _ids) = tab_with_panes(
             3,
             Some(ContextTag {
                 color: spec.clone(),
             }),
             vec![None, None, None],
         );
-        assert_eq!(session.color_distribution(), vec![(spec, 1.0)]);
+        assert_eq!(tab.color_distribution(), vec![(spec, 1.0)]);
     }
 
     #[test]
@@ -1324,7 +1314,7 @@ mod tests {
             hue: 200.0,
             chroma: 48.0,
         };
-        let (session, _ids) = session_with_panes(
+        let (tab, _ids) = tab_with_panes(
             2,
             None,
             vec![
@@ -1334,7 +1324,7 @@ mod tests {
                 }),
             ],
         );
-        let dist = session.color_distribution();
+        let dist = tab.color_distribution();
         assert_eq!(dist.len(), 2, "expected exactly two colour groups");
         assert_eq!(
             dist[0].0, red,

@@ -16,9 +16,9 @@ pub mod logfmt;
 #[allow(dead_code)]
 pub mod palette;
 pub mod pane_numbers;
+pub mod paned_model;
 pub mod profile;
-pub mod session;
-pub mod session_model;
+pub mod tab;
 pub mod types;
 pub mod window;
 pub mod workspace;
@@ -29,21 +29,21 @@ pub use config::{
     DEFAULT_CONTEXT_TINT, DEFAULT_MAX_SCROLLBACK,
 };
 pub use context::{
-    ContextColorSpec, ContextSeed, ContextTag, ResolvedContext, SchemeColorProfile,
-    SessionContextView, CONTEXT_SEEDS,
+    ContextColorSpec, ContextSeed, ContextTag, ResolvedContext, SchemeColorProfile, TabContextView,
+    CONTEXT_SEEDS,
 };
-pub use ids::{IdSource, SessionId, WindowId};
+pub use ids::{IdSource, TabId, WindowId};
 pub use key_repeat::{KeyRepeatState, RepeatAction};
 pub use keybinds::{
     action_registry, canonical_mode, ActionMeta, ActionSection, BoundAction, ConsumptionMode, Key,
     KeyCombo, KeyModifiers, KeybindTable, NamedKey,
 };
 pub use pane_numbers::PaneNumbers;
+pub use paned_model::{PaneNode, PanedModel, RemoveLeafError, Shape, TerminalLeaf, TopEdgePane};
 pub use profile::{
     resolve_color_scheme, resolve_profile, AutoSwitchRules, CompiledAutoSwitchRules, Profile,
 };
-pub use session::{Session, SessionMetadata};
-pub use session_model::{PaneNode, PanedModel, RemoveLeafError, Shape, TerminalLeaf, TopEdgePane};
+pub use tab::{Tab, TabMetadata};
 pub use types::{
     hit_test_panes, Direction, DragQuadrant, HeaderMode, PaneDropOutcome, PaneId, PaneRect,
     SplitDirection,

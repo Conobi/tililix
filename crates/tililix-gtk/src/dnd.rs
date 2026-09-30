@@ -1,7 +1,7 @@
-//! Drag-and-drop infrastructure for pane and session rearrangement.
+//! Drag-and-drop infrastructure for pane and tab rearrangement.
 //!
-//! Provides drop zone overlay drawing for the SessionWidget's pane wrappers,
-//! and the transport for dragging a whole session between windows.
+//! Provides drop zone overlay drawing for the TabWidget's pane wrappers,
+//! and the transport for dragging a whole tab between windows.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -10,36 +10,36 @@ use tililix_core::{DragQuadrant, OpError, PaneDropOutcome, PaneId};
 use gtk4::prelude::*;
 use libadwaita as adw;
 
-/// Payload identifying the session being dragged, by its ordinal number.
+/// Payload identifying the tab being dragged, by its ordinal number.
 ///
 /// A dedicated boxed type rather than a MIME string: `AdwTabBar`'s extra
 /// drop target is typed on `GType`, not on content formats. Being its own
 /// type also means no other drop target — least of all a terminal, which
 /// would happily swallow text — can mistake this for something it wants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, glib::Boxed)]
-#[boxed_type(name = "TililixSessionDrag")]
-pub(crate) struct SessionDrag(pub(crate) u32);
+#[boxed_type(name = "TililixTabDrag")]
+pub(crate) struct TabDrag(pub(crate) u32);
 
 thread_local! {
-    /// The session number currently being dragged from a window title.
+    /// The tab number currently being dragged from a window title.
     ///
     /// A tab drag identifies its source through the `AdwTabPage` it carries,
     /// but a `DropTarget`'s motion callback is handed no value — so the one
-    /// refusal rule that needs the source's identity during motion (a session
+    /// refusal rule that needs the source's identity during motion (a tab
     /// dropped onto one of its own panes) reads it from here instead. Mirrors
-    /// `session::DRAGGING_PANE_GLOBAL`.
-    static DRAGGING_SESSION_GLOBAL: Cell<Option<u32>> = const { Cell::new(None) };
+    /// `tab::DRAGGING_PANE_GLOBAL`.
+    static DRAGGING_TAB_GLOBAL: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
-/// Returns the session number currently being dragged by its window title.
-pub(crate) fn dragging_session_global() -> Option<u32> {
-    DRAGGING_SESSION_GLOBAL.get()
+/// Returns the tab number currently being dragged by its window title.
+pub(crate) fn dragging_tab_global() -> Option<u32> {
+    DRAGGING_TAB_GLOBAL.get()
 }
 
-/// Switches every window's session drop surface on or off.
+/// Switches every window's tab drop surface on or off.
 ///
 /// The surface is inert at rest so it cannot swallow pane drags or clicks.
-pub(crate) fn set_session_drop_surfaces_active(active: bool) {
+pub(crate) fn set_tab_drop_surfaces_active(active: bool) {
     let Some(app) =
         gio::Application::default().and_then(|a| a.downcast::<gtk4::Application>().ok())
     else {
@@ -53,11 +53,11 @@ pub(crate) fn set_session_drop_surfaces_active(active: bool) {
     }
 }
 
-/// Locates the tab view and page hosting a given session number.
+/// Locates the tab view and page hosting a given tab number.
 ///
 /// Searches every window of the running application, so it resolves a
-/// session dragged out of a *different* window than the drop target.
-fn find_session_page(session_number: u32) -> Option<(adw::TabView, adw::TabPage)> {
+/// tab dragged out of a *different* window than the drop target.
+fn find_tab_page(tab_number: u32) -> Option<(adw::TabView, adw::TabPage)> {
     let app = gio::Application::default()?
         .downcast::<gtk4::Application>()
         .ok()?;
@@ -69,8 +69,8 @@ fn find_session_page(session_number: u32) -> Option<(adw::TabView, adw::TabPage)
         let view = window.tab_view().clone();
         for i in 0..view.n_pages() {
             let page = view.nth_page(i);
-            if let Some(session) = page.child().downcast_ref::<crate::session::SessionWidget>() {
-                if session.session_number() == session_number {
+            if let Some(tab) = page.child().downcast_ref::<crate::tab::TabWidget>() {
+                if tab.tab_number() == tab_number {
                     return Some((view, page));
                 }
             }
@@ -81,16 +81,16 @@ fn find_session_page(session_number: u32) -> Option<(adw::TabView, adw::TabPage)
 
 /// Forces every other window's tab bar visible, or restores automatic hiding.
 ///
-/// A window showing a single session normally hides its tab bar, which would
+/// A window showing a single tab normally hides its tab bar, which would
 /// leave it with no drop target at all. libadwaita reveals the bar by itself
 /// during *its own* tab transfers, but cannot know about ours, so the reveal
 /// is driven manually for the duration of the drag.
 ///
-/// `skip` omits one window. A session drag passes its source window: revealing
+/// `skip` omits one window. A tab drag passes its source window: revealing
 /// that bar would hide the title the drag started on, yanking the grab point
 /// out from under the pointer and blanking the drag icon painted from it. A
 /// pane drag passes `None` — its icon comes from the terminal, and skipping
-/// would leave a single-session window unable to receive its own panes.
+/// would leave a single-tab window unable to receive its own panes.
 pub(crate) fn force_tab_bars_visible(visible: bool, skip: Option<&crate::window::Window>) {
     let Some(app) =
         gio::Application::default().and_then(|a| a.downcast::<gtk4::Application>().ok())
@@ -112,15 +112,15 @@ pub(crate) fn force_tab_bars_visible(visible: bool, skip: Option<&crate::window:
     }
 }
 
-/// Installs the drag handle that lets a lone session be dragged to another
+/// Installs the drag handle that lets a lone tab be dragged to another
 /// window.
 ///
-/// With one session the tab bar is hidden and the window title stands in
+/// With one tab the tab bar is hidden and the window title stands in
 /// for it, so the title becomes the grab point. The source is attached to
 /// the title widget rather than the header box because a `GtkWindowHandle`
 /// runs its own drag gesture: whichever region this covers stops moving
 /// the window, so it is kept to the title's own (centered) extent.
-pub(crate) fn install_session_drag_handle(
+pub(crate) fn install_tab_drag_handle(
     title_widget: &adw::WindowTitle,
     window: &crate::window::Window,
 ) {
@@ -131,12 +131,9 @@ pub(crate) fn install_session_drag_handle(
     drag_source.connect_prepare(move |_src, _x, _y| {
         let window = win_weak.upgrade()?;
         let page = window.tab_view().selected_page()?;
-        let session = page
-            .child()
-            .downcast::<crate::session::SessionWidget>()
-            .ok()?;
+        let tab = page.child().downcast::<crate::tab::TabWidget>().ok()?;
         Some(gdk4::ContentProvider::for_value(
-            &SessionDrag(session.session_number()).to_value(),
+            &TabDrag(tab.tab_number()).to_value(),
         ))
     });
 
@@ -150,24 +147,23 @@ pub(crate) fn install_session_drag_handle(
         if let Some(window) = win_weak.upgrade() {
             force_tab_bars_visible(true, Some(&window));
             if let Some(page) = window.tab_view().selected_page() {
-                if let Some(session) = page.child().downcast_ref::<crate::session::SessionWidget>()
-                {
-                    DRAGGING_SESSION_GLOBAL.set(Some(session.session_number()));
+                if let Some(tab) = page.child().downcast_ref::<crate::tab::TabWidget>() {
+                    DRAGGING_TAB_GLOBAL.set(Some(tab.tab_number()));
                 }
             }
-            set_session_drop_surfaces_active(true);
+            set_tab_drop_surfaces_active(true);
         }
     });
 
     drag_source.connect_drag_end(move |_src, _drag, _delete| {
-        DRAGGING_SESSION_GLOBAL.set(None);
-        set_session_drop_surfaces_active(false);
+        DRAGGING_TAB_GLOBAL.set(None);
+        set_tab_drop_surfaces_active(false);
         force_tab_bars_visible(false, None);
     });
 
     drag_source.connect_drag_cancel(move |_src, _drag, _reason| {
-        DRAGGING_SESSION_GLOBAL.set(None);
-        set_session_drop_surfaces_active(false);
+        DRAGGING_TAB_GLOBAL.set(None);
+        set_tab_drop_surfaces_active(false);
         force_tab_bars_visible(false, None);
         false
     });
@@ -175,7 +171,7 @@ pub(crate) fn install_session_drag_handle(
     title_widget.add_controller(drag_source);
 }
 
-/// Teaches a tab bar to accept a session dragged from another window.
+/// Teaches a tab bar to accept a tab dragged from another window.
 ///
 /// A plain `GtkDropTarget` on the bar itself, deliberately *not*
 /// libadwaita's extra-drop-target hook. That hook attaches per tab, so it
@@ -189,45 +185,45 @@ pub(crate) fn install_session_drag_handle(
 /// drop target honours only drags it started itself, recognised by a
 /// private origin marker on the `GdkDrag`.
 ///
-/// The drop routes the whole-session move through the [`Workspace`]: it runs
-/// `move_session_to_window` and applies the summary, whose `RestripWindow(dest)`
+/// The drop routes the whole-tab move through the [`Workspace`]: it runs
+/// `move_tab_to_window` and applies the summary, whose `RestripWindow(dest)`
 /// physically transfers the page via `reconcile_tab_strip`. It deliberately does
 /// **not** also `transfer_page` — that would move the page twice. A same-window
 /// drop (`OpError::NoOp`) is accepted as a handled no-op. An unregistered
-/// session or an id-less window is refused with an error log.
+/// tab or an id-less window is refused with an error log.
 ///
 /// [`Workspace`]: tililix_core::Workspace
-pub(crate) fn setup_session_drop_target(tab_bar: &adw::TabBar) {
-    let drop_target = gtk4::DropTarget::new(SessionDrag::static_type(), gdk4::DragAction::MOVE);
+pub(crate) fn setup_tab_drop_target(tab_bar: &adw::TabBar) {
+    let drop_target = gtk4::DropTarget::new(TabDrag::static_type(), gdk4::DragAction::MOVE);
 
     let bar_weak = tab_bar.downgrade();
     drop_target.connect_drop(move |_target, value, _x, _y| {
-        let Ok(SessionDrag(session_number)) = value.get::<SessionDrag>() else {
+        let Ok(TabDrag(tab_number)) = value.get::<TabDrag>() else {
             return false;
         };
         let Some(target_view) = bar_weak.upgrade().and_then(|bar| bar.view()) else {
             return false;
         };
-        let Some((source_view, source_page)) = find_session_page(session_number) else {
+        let Some((source_view, source_page)) = find_tab_page(tab_number) else {
             return false;
         };
-        // Dropping a session back onto its own window is a no-op, but still
+        // Dropping a tab back onto its own window is a no-op, but still
         // counts as handled so it doesn't read as a failed drag.
         if source_view == target_view {
             return true;
         }
 
-        // Registered path: route the whole-session move through the `Workspace`
+        // Registered path: route the whole-tab move through the `Workspace`
         // so the reconcile owns the physical page transfer. When the source
-        // session, the destination window, and the app all resolve, drive
-        // `move_session_to_window` and let the summary's `RestripWindow(dest)`
+        // tab, the destination window, and the app all resolve, drive
+        // `move_tab_to_window` and let the summary's `RestripWindow(dest)`
         // move the page via `reconcile_tab_strip`. Calling `transfer_page` here
         // as well would double-move it.
-        if let (Some(src_sid), Some(dst_window_id), Some(app)) = (
+        if let (Some(src_tid), Some(dst_window_id), Some(app)) = (
             source_page
                 .child()
-                .downcast_ref::<crate::session::SessionWidget>()
-                .and_then(|s| s.session_id()),
+                .downcast_ref::<crate::tab::TabWidget>()
+                .and_then(|s| s.tab_id()),
             target_view
                 .ancestor(crate::window::Window::static_type())
                 .and_then(|w| w.downcast::<crate::window::Window>().ok())
@@ -241,7 +237,7 @@ pub(crate) fn setup_session_drop_target(tab_bar: &adw::TabBar) {
             let summary =
                 app.workspace()
                     .borrow_mut()
-                    .move_session_to_window(src_sid, dst_window_id, index);
+                    .move_tab_to_window(src_tid, dst_window_id, index);
             match summary {
                 Ok(summary) => {
                     crate::reconcile::apply(&app, &summary);
@@ -251,13 +247,13 @@ pub(crate) fn setup_session_drop_target(tab_bar: &adw::TabBar) {
                 Err(OpError::NoOp) => return true,
                 // Any other refusal means the drop cannot proceed.
                 Err(e) => {
-                    log::error!("session drop: move_session_to_window refused ({e}); drop refused");
+                    log::error!("tab drop: move_tab_to_window refused ({e}); drop refused");
                     return false;
                 }
             }
         }
 
-        log::error!("session drop: neither session nor window is registered; drop refused");
+        log::error!("tab drop: neither tab nor window is registered; drop refused");
         false
     });
 
@@ -274,7 +270,7 @@ enum PaneDropRefusal {
     NoDrag,
     /// The tab bar is not inside a Tililix window.
     NoWindow,
-    /// The dragged pane belongs to no session of any window.
+    /// The dragged pane belongs to no tab of any window.
     UnknownSource(PaneId),
 }
 
@@ -284,8 +280,8 @@ struct PaneDropPlan {
     source_id: PaneId,
     /// The window whose tab bar is under the cursor.
     drop_window: crate::window::Window,
-    /// The session the pane currently lives in.
-    src_session: crate::session::SessionWidget,
+    /// The tab the pane currently lives in.
+    src_tab: crate::tab::TabWidget,
     /// What the drop should do.
     outcome: PaneDropOutcome,
 }
@@ -300,26 +296,26 @@ struct PaneDropPlan {
 /// would flood. The drop handler names the refusal it got instead.
 ///
 /// The pane count handed to [`PaneDropOutcome::resolve`] is answered by the
-/// source session's terminal registry, not by its tree. `pane_count()` counts
+/// source tab's terminal registry, not by its tree. `pane_count()` counts
 /// the leaves of a tree whose root always exists, so it never returns zero and
-/// cannot tell a live session apart from one whose terminals have all gone;
-/// [`SessionWidget::has_live_panes`] reads the registry, which is the side that
-/// can actually be empty. Reporting zero for an emptied session is what makes
+/// cannot tell a live tab apart from one whose terminals have all gone;
+/// [`TabWidget::has_live_panes`] reads the registry, which is the side that
+/// can actually be empty. Reporting zero for an emptied tab is what makes
 /// `resolve`'s degenerate arm reachable, and stops a pane being grafted out of
-/// a session that no longer holds it.
+/// a tab that no longer holds it.
 ///
-/// [`SessionWidget::has_live_panes`]: crate::session::SessionWidget::has_live_panes
+/// [`TabWidget::has_live_panes`]: crate::tab::TabWidget::has_live_panes
 fn resolve_pane_drop(bar: &adw::TabBar) -> Result<PaneDropPlan, PaneDropRefusal> {
-    let source_id = crate::session::dragging_pane_global().ok_or(PaneDropRefusal::NoDrag)?;
+    let source_id = crate::tab::dragging_pane_global().ok_or(PaneDropRefusal::NoDrag)?;
     let drop_window = bar
         .ancestor(crate::window::Window::static_type())
         .and_then(|w| w.downcast::<crate::window::Window>().ok())
         .ok_or(PaneDropRefusal::NoWindow)?;
-    let (src_window, src_session) = crate::session::find_pane_source(source_id)
-        .ok_or(PaneDropRefusal::UnknownSource(source_id))?;
+    let (src_window, src_tab) =
+        crate::tab::find_pane_source(source_id).ok_or(PaneDropRefusal::UnknownSource(source_id))?;
 
-    let live_pane_count = if src_session.has_live_panes() {
-        src_session.pane_count()
+    let live_pane_count = if src_tab.has_live_panes() {
+        src_tab.pane_count()
     } else {
         0
     };
@@ -328,17 +324,17 @@ fn resolve_pane_drop(bar: &adw::TabBar) -> Result<PaneDropPlan, PaneDropRefusal>
     Ok(PaneDropPlan {
         source_id,
         drop_window,
-        src_session,
+        src_tab,
         outcome,
     })
 }
 
-/// Teaches a tab bar to accept a pane dragged out of a session.
+/// Teaches a tab bar to accept a pane dragged out of a tab.
 ///
-/// The pane becomes a session of its own, appended to this window's tab strip.
+/// The pane becomes a tab of its own, appended to this window's tab strip.
 /// `AdwTabBox` exposes no public mapping from an x coordinate to an insertion
-/// index, so the position is always the end — matching `create_session` and
-/// the session drop above.
+/// index, so the position is always the end — matching `create_tab` and
+/// the tab drop above.
 ///
 /// A drop that would achieve nothing is refused while the pointer is still
 /// moving, not after the button comes up, so the cursor shows "no drop" instead
@@ -348,11 +344,11 @@ fn resolve_pane_drop(bar: &adw::TabBar) -> Result<PaneDropPlan, PaneDropRefusal>
 /// path is itself guarded by `pane_count() <= 1`, exactly the case refused
 /// here.
 ///
-/// Must be added to the bar *after* [`setup_session_drop_target`]. GTK runs
+/// Must be added to the bar *after* [`setup_tab_drop_target`]. GTK runs
 /// controllers last-added-first and stops at the first one that claims the
 /// event, and this target is the broader matcher of the two.
 pub(crate) fn setup_pane_drop_target(tab_bar: &adw::TabBar) {
-    let formats = gdk4::ContentFormats::new(&[crate::session::PANE_DND_MIME]);
+    let formats = gdk4::ContentFormats::new(&[crate::tab::PANE_DND_MIME]);
     let drop_target = gtk4::DropTargetAsync::new(Some(formats), gdk4::DragAction::MOVE);
 
     let bar_weak = tab_bar.downgrade();
@@ -381,14 +377,14 @@ pub(crate) fn setup_pane_drop_target(tab_bar: &adw::TabBar) {
             }
             Err(PaneDropRefusal::NoWindow) => return false,
             Err(PaneDropRefusal::UnknownSource(source_id)) => {
-                log::warn!("tab bar drop: source pane {source_id} not found in any session");
+                log::warn!("tab bar drop: source pane {source_id} not found in any tab");
                 return false;
             }
         };
         let PaneDropPlan {
             source_id,
             drop_window,
-            src_session,
+            src_tab,
             outcome,
         } = plan;
 
@@ -401,17 +397,17 @@ pub(crate) fn setup_pane_drop_target(tab_bar: &adw::TabBar) {
             // future caller wiring the drop without the motion guard.
             //
             // Two very different situations share this outcome, and only one
-            // of them is ordinary. Say which, or the day a session is found
+            // of them is ordinary. Say which, or the day a tab is found
             // holding a pane it has no terminal for the log will claim
             // everything was fine.
-            if !src_session.has_live_panes() {
+            if !src_tab.has_live_panes() {
                 log::warn!(
-                    "tab bar drop: source session of {source_id} has no live terminals \
+                    "tab bar drop: source tab of {source_id} has no live terminals \
                      though its tree still lists the pane — refusing"
                 );
             } else {
                 log::info!(
-                    "tab bar drop: {source_id} would rebuild its own session in place, ignoring"
+                    "tab bar drop: {source_id} would rebuild its own tab in place, ignoring"
                 );
             }
             drop.finish(gdk4::DragAction::MOVE);
@@ -419,14 +415,14 @@ pub(crate) fn setup_pane_drop_target(tab_bar: &adw::TabBar) {
         }
 
         // Registered path: route through the `Workspace` so the reconcile owns
-        // the widget tree. A session with ≥2 panes tears the pane off into a new
-        // session (`NewSession`); a sole pane dropped on another window moves the
-        // whole session there (`MoveSession`). In neither case is the pane
+        // the widget tree. A tab with ≥2 panes tears the pane off into a new
+        // tab (`NewTab`); a sole pane dropped on another window moves the
+        // whole tab there (`MoveTab`). In neither case is the pane
         // detached by hand — that would strand its shell — the reconcile moves
-        // the terminal (tear-off reparents it; a whole-session move transfers its
+        // the terminal (tear-off reparents it; a whole-tab move transfers its
         // page intact).
-        if let (Some(src_sid), Some(drop_window_id), Some(app)) = (
-            src_session.session_id(),
+        if let (Some(src_tid), Some(drop_window_id), Some(app)) = (
+            src_tab.tab_id(),
             drop_window.window_id(),
             gio::Application::default()
                 .and_then(|a| a.downcast::<crate::application::Application>().ok()),
@@ -438,17 +434,15 @@ pub(crate) fn setup_pane_drop_target(tab_bar: &adw::TabBar) {
                 let ws = app.workspace();
                 let mut ws = ws.borrow_mut();
                 match outcome {
-                    PaneDropOutcome::MoveSession => {
-                        ws.move_session_to_window(src_sid, drop_window_id, end)
-                    }
+                    PaneDropOutcome::MoveTab => ws.move_tab_to_window(src_tid, drop_window_id, end),
                     // `Inert` is handled above; a ≥2-pane drop is a tear-off.
-                    _ => ws.tear_off_pane_to_new_session(src_sid, source_id, drop_window_id, end),
+                    _ => ws.tear_off_pane_to_new_tab(src_tid, source_id, drop_window_id, end),
                 }
             };
             // A refusal is reported to GDK as a rejected drop (no `finish`,
             // `false`) so the drag returns the pane to its source instead of
             // pretending a move happened — mirroring `move_pane_here_from`.
-            // A maximized session refusing is ordinary; anything else is a
+            // A maximized tab refusing is ordinary; anything else is a
             // registry/model mismatch worth a warning.
             return match summary {
                 Ok(summary) => {
@@ -457,8 +451,8 @@ pub(crate) fn setup_pane_drop_target(tab_bar: &adw::TabBar) {
                     drop.finish(gdk4::DragAction::MOVE);
                     true
                 }
-                Err(OpError::Maximized(sid)) => {
-                    log::debug!("tab bar drop: session {sid:?} is maximized; drop refused");
+                Err(OpError::Maximized(tid)) => {
+                    log::debug!("tab bar drop: tab {tid:?} is maximized; drop refused");
                     false
                 }
                 Err(e) => {
@@ -475,11 +469,11 @@ pub(crate) fn setup_pane_drop_target(tab_bar: &adw::TabBar) {
     tab_bar.add_controller(drop_target);
 }
 
-/// Highlight state for a window's session drop surface.
+/// Highlight state for a window's tab drop surface.
 ///
 /// Held by the surface's draw/motion closures and by the owning `Window`
 /// (which clears it when a drag ends), so it is RETURNED from
-/// [`create_session_drop_surface`] and stored on the window — mirroring
+/// [`create_tab_drop_surface`] and stored on the window — mirroring
 /// [`DropZoneState`], never attached to the widget via qdata.
 pub(crate) struct SurfaceState {
     pub active: Cell<bool>,
@@ -497,7 +491,7 @@ impl Default for SurfaceState {
     }
 }
 
-/// Builds the transparent surface that receives session drops, its drop
+/// Builds the transparent surface that receives tab drops, its drop
 /// target, and the shared highlight state (returned so the window can clear
 /// it — no widget qdata, no `unsafe`).
 ///
@@ -506,7 +500,7 @@ impl Default for SurfaceState {
 /// the cursor by scanning wrapper rectangles rather than by GTK hit-testing,
 /// because hit-testing is exactly what libadwaita disables for page content
 /// during a transfer.
-pub(crate) fn create_session_drop_surface(
+pub(crate) fn create_tab_drop_surface(
     window: &crate::window::Window,
 ) -> (gtk4::DrawingArea, gtk4::DropTarget, Rc<SurfaceState>) {
     let surface = gtk4::DrawingArea::new();
@@ -534,7 +528,7 @@ pub(crate) fn create_session_drop_surface(
     });
 
     let target = gtk4::DropTarget::new(glib::Type::INVALID, gdk4::DragAction::MOVE);
-    target.set_types(&[adw::TabPage::static_type(), SessionDrag::static_type()]);
+    target.set_types(&[adw::TabPage::static_type(), TabDrag::static_type()]);
 
     let motion_state = state.clone();
     let motion_surface = surface.downgrade();
@@ -545,7 +539,7 @@ pub(crate) fn create_session_drop_surface(
             return gdk4::DragAction::empty();
         };
         match resolve_drop(&window, &surface, x, y) {
-            Some((_session, _pane, rect, quadrant)) => {
+            Some((_tab, _pane, rect, quadrant)) => {
                 motion_state.active.set(true);
                 motion_state.rect.set(rect);
                 motion_state.quadrant.set(quadrant);
@@ -580,33 +574,33 @@ pub(crate) fn create_session_drop_surface(
         drop_state.active.set(false);
         surface.queue_draw();
 
-        let Some((target_session, target_pane, _rect, quadrant)) =
+        let Some((target_tab, target_pane, _rect, quadrant)) =
             resolve_drop(&window, &surface, x, y)
         else {
             return false;
         };
-        let Some(source_session) = source_session_from(value) else {
+        let Some(source_tab) = source_tab_from(value) else {
             return false;
         };
-        if source_session == target_session {
+        if source_tab == target_tab {
             return false;
         }
 
-        // Route the graft through the `Workspace` model. Both sessions must
+        // Route the graft through the `Workspace` model. Both tabs must
         // carry a registered id; if either is missing or the model op refuses
         // (e.g. a raced `UnknownPane`), the drop is declined.
         let grafted = match (
-            source_session.session_id(),
-            target_session.session_id(),
+            source_tab.tab_id(),
+            target_tab.tab_id(),
             gio::Application::default()
                 .and_then(|a| a.downcast::<crate::application::Application>().ok()),
         ) {
-            (Some(src_sid), Some(tgt_sid), Some(app)) => {
+            (Some(src_tid), Some(tgt_tid), Some(app)) => {
                 // Borrow dropped at the semicolon, before `apply_graft` re-enters
                 // GTK.
-                let result = app.workspace().borrow_mut().graft_session_into_pane(
-                    src_sid,
-                    tgt_sid,
+                let result = app.workspace().borrow_mut().graft_tab_into_pane(
+                    src_tid,
+                    tgt_tid,
                     target_pane,
                     quadrant,
                 );
@@ -614,20 +608,20 @@ pub(crate) fn create_session_drop_surface(
                     Ok(summary) => {
                         // The reconcile empties the source (reparents its
                         // terminals into the target) and drops it from
-                        // bookkeeping, but leaves the emptied `SessionWidget`
+                        // bookkeeping, but leaves the emptied `TabWidget`
                         // alive and parented — the husk / `close_page` idle owns
                         // disposal.
-                        crate::reconcile::apply_graft(&app, &summary, src_sid);
+                        crate::reconcile::apply_graft(&app, &summary, src_tid);
                         true
                     }
                     Err(err) => {
-                        log::error!("session drop: graft op refused ({err}); drop refused");
+                        log::error!("tab drop: graft op refused ({err}); drop refused");
                         false
                     }
                 }
             }
             _ => {
-                log::error!("session drop: a session or window is not registered; drop refused");
+                log::error!("tab drop: a tab or window is not registered; drop refused");
                 return false;
             }
         };
@@ -644,13 +638,13 @@ pub(crate) fn create_session_drop_surface(
         // Re-resolve the page *inside* the idle rather than closing a handle
         // captured now: if the husk's idle ran first and destroyed it (the
         // typical FIFO order — it is scheduled during the drag, this one only
-        // at drop), the page is already gone and `find_session_page` returns
+        // at drop), the page is already gone and `find_tab_page` returns
         // None, so `close_page` never touches a destroyed view. Interim, tied
         // to the husk path — see GTK #8098 and the note in `window.rs`; the
         // model refactor that removes the husk removes this guard too.
-        let source_number = source_session.session_number();
+        let source_number = source_tab.tab_number();
         glib::idle_add_local_once(move || {
-            if let Some((view, page)) = find_session_page(source_number) {
+            if let Some((view, page)) = find_tab_page(source_number) {
                 view.close_page(&page);
             }
         });
@@ -669,39 +663,33 @@ fn resolve_drop(
     x: f64,
     y: f64,
 ) -> Option<(
-    crate::session::SessionWidget,
+    crate::tab::TabWidget,
     tililix_core::PaneId,
     (f64, f64, f64, f64),
     DragQuadrant,
 )> {
-    let session = window.selected_session()?;
+    let tab = window.selected_tab()?;
 
-    // A session dropped onto one of its own panes has no meaning: the target
+    // A tab dropped onto one of its own panes has no meaning: the target
     // sits inside the tree being grafted.
-    if dragging_session_global() == Some(session.session_number()) {
+    if dragging_tab_global() == Some(tab.tab_number()) {
         return None;
     }
 
-    let rects = session.pane_rects(surface.upcast_ref::<gtk4::Widget>());
+    let rects = tab.pane_rects(surface.upcast_ref::<gtk4::Widget>());
     let (pane, quadrant) = tililix_core::hit_test_panes(&rects, x, y)?;
     let r = rects.iter().find(|r| r.id == pane)?;
-    Some((session, pane, (r.x, r.y, r.width, r.height), quadrant))
+    Some((tab, pane, (r.x, r.y, r.width, r.height), quadrant))
 }
 
-/// Extracts the source session from either session drag payload.
-fn source_session_from(value: &glib::Value) -> Option<crate::session::SessionWidget> {
+/// Extracts the source tab from either tab drag payload.
+fn source_tab_from(value: &glib::Value) -> Option<crate::tab::TabWidget> {
     if let Ok(page) = value.get::<adw::TabPage>() {
-        return page
-            .child()
-            .downcast::<crate::session::SessionWidget>()
-            .ok();
+        return page.child().downcast::<crate::tab::TabWidget>().ok();
     }
-    if let Ok(SessionDrag(number)) = value.get::<SessionDrag>() {
-        let (_view, page) = find_session_page(number)?;
-        return page
-            .child()
-            .downcast::<crate::session::SessionWidget>()
-            .ok();
+    if let Ok(TabDrag(number)) = value.get::<TabDrag>() {
+        let (_view, page) = find_tab_page(number)?;
+        return page.child().downcast::<crate::tab::TabWidget>().ok();
     }
     None
 }
@@ -772,21 +760,21 @@ pub(crate) fn create_drop_zone_overlay() -> (gtk4::DrawingArea, Rc<DropZoneState
 mod tests {
     use super::*;
 
-    /// The dragged-session thread-local must follow set → get → clear, so a
-    /// pane can tell whether the session being dragged is its own.
+    /// The dragged-tab thread-local must follow set → get → clear, so a
+    /// pane can tell whether the tab being dragged is its own.
     #[test]
-    fn dragging_session_global_lifecycle() {
-        DRAGGING_SESSION_GLOBAL.set(None);
-        assert_eq!(dragging_session_global(), None);
+    fn dragging_tab_global_lifecycle() {
+        DRAGGING_TAB_GLOBAL.set(None);
+        assert_eq!(dragging_tab_global(), None);
 
-        DRAGGING_SESSION_GLOBAL.set(Some(7));
-        assert_eq!(dragging_session_global(), Some(7));
+        DRAGGING_TAB_GLOBAL.set(Some(7));
+        assert_eq!(dragging_tab_global(), Some(7));
 
-        DRAGGING_SESSION_GLOBAL.set(None);
+        DRAGGING_TAB_GLOBAL.set(None);
         assert_eq!(
-            dragging_session_global(),
+            dragging_tab_global(),
             None,
-            "a stale value would refuse every later drop onto that session"
+            "a stale value would refuse every later drop onto that tab"
         );
     }
 
@@ -795,47 +783,46 @@ mod tests {
     /// Both payloads come from the real content providers rather than being
     /// spelled out here. What matters is what the drag sources actually put on
     /// the wire, and a payload rebuilt by hand would go on answering yes long
-    /// after the production one changed — a session drag that started
+    /// after the production one changed — a tab drag that started
     /// advertising a mime type would break arbitration silently.
     ///
     /// `ContentFormats::match_` is `gdk_content_formats_match`, the predicate
     /// GTK itself uses to decide whether a target wants a drop.
     #[test]
     fn tab_bar_drop_payloads_are_disjoint() {
-        // Exactly as `session::create_pane_wrapper` and
-        // `install_session_drag_handle` build them.
+        // Exactly as `tab::create_pane_wrapper` and
+        // `install_tab_drag_handle` build them.
         let pane_payload = gdk4::ContentProvider::for_bytes(
-            crate::session::PANE_DND_MIME,
+            crate::tab::PANE_DND_MIME,
             &glib::Bytes::from_static(b"1"),
         )
         .formats();
-        let session_payload =
-            gdk4::ContentProvider::for_value(&SessionDrag(1).to_value()).formats();
+        let tab_payload = gdk4::ContentProvider::for_value(&TabDrag(1).to_value()).formats();
 
         // The formats each target is built from: a mime type for the pane
-        // target (`DropTargetAsync`), a GType for the session one
+        // target (`DropTargetAsync`), a GType for the tab one
         // (`DropTarget`). The controllers themselves cannot be constructed
         // here — every `gtk4` constructor demands an initialized main thread,
         // which demands a display.
-        let pane_target = gdk4::ContentFormats::new(&[crate::session::PANE_DND_MIME]);
-        let session_target = gdk4::ContentFormats::for_type(SessionDrag::static_type());
+        let pane_target = gdk4::ContentFormats::new(&[crate::tab::PANE_DND_MIME]);
+        let tab_target = gdk4::ContentFormats::for_type(TabDrag::static_type());
 
         assert!(
             pane_payload.match_(&pane_target),
             "the pane drag must still match the pane target, or no pane drops at all"
         );
         assert!(
-            session_payload.contains_type(SessionDrag::static_type()),
-            "the session drag must still carry its GType, or no session drops at all"
+            tab_payload.contains_type(TabDrag::static_type()),
+            "the tab drag must still carry its GType, or no tab drops at all"
         );
         assert!(
-            !session_payload.match_(&pane_target),
-            "a session drag must not match the pane target, which is added last \
+            !tab_payload.match_(&pane_target),
+            "a tab drag must not match the pane target, which is added last \
              and would therefore claim the drop first"
         );
         assert!(
-            !pane_payload.match_(&session_target),
-            "a pane drag must not match the session target"
+            !pane_payload.match_(&tab_target),
+            "a pane drag must not match the tab target"
         );
     }
 }

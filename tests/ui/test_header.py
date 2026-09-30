@@ -10,7 +10,7 @@ def _count_terminal_panes(atspi):
 
 
 def test_single_pane_no_header(app, atspi):
-    """A single-pane session has no visible pane headers."""
+    """A single-pane tab has no visible pane headers."""
     toolbars = atspi.find_all_by_role("tool_bar")
     showing = [
         t
@@ -22,7 +22,7 @@ def test_single_pane_no_header(app, atspi):
 
 def test_split_shows_headers(app, atspi):
     """Splitting shows pane headers on both panes."""
-    app.send_keys(KEYBINDS["session.add-right"])
+    app.send_keys(KEYBINDS["pane.split-right"])
     atspi.wait_for(lambda: _count_terminal_panes(atspi) == 2)
 
     toolbars = atspi.find_all_by_role("tool_bar")
@@ -32,7 +32,7 @@ def test_split_shows_headers(app, atspi):
 
 def test_close_split_hides_header(app, atspi):
     """Closing the split hides pane headers."""
-    app.send_keys(KEYBINDS["session.add-right"])
+    app.send_keys(KEYBINDS["pane.split-right"])
     atspi.wait_for(lambda: _count_terminal_panes(atspi) == 2)
 
     app.send_keys(KEYBINDS["terminal.close"])

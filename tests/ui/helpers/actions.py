@@ -4,15 +4,15 @@ import subprocess
 import time
 
 KEYBINDS = {
-    "session.add-right": "ctrl+alt+r",
-    "session.add-down": "ctrl+alt+d",
-    "session.add-auto": "ctrl+alt+a",
-    "session.focus-left": "alt+Left",
-    "session.focus-right": "alt+Right",
-    "session.focus-up": "alt+Up",
-    "session.focus-down": "alt+Down",
+    "pane.split-right": "ctrl+alt+r",
+    "pane.split-down": "ctrl+alt+d",
+    "pane.split-auto": "ctrl+alt+a",
+    "pane.focus-left": "alt+Left",
+    "pane.focus-right": "alt+Right",
+    "pane.focus-up": "alt+Up",
+    "pane.focus-down": "alt+Down",
     "terminal.close": "ctrl+shift+w",
-    "session.toggle-maximize": "ctrl+shift+x",
+    "tab.toggle-maximize": "ctrl+shift+x",
 }
 
 

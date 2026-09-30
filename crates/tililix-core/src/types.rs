@@ -95,22 +95,22 @@ impl DragQuadrant {
 
 /// What dropping a pane onto a tab bar should do.
 ///
-/// Three outcomes, chosen from how many panes the source session holds and
+/// Three outcomes, chosen from how many panes the source tab holds and
 /// whether the drop landed on the pane's own window:
-/// - a session with **≥2 panes** → tear the pane off into a session of its own
-///   (`NewSession`);
-/// - a **sole pane** dropped on **another** window → move the whole session
-///   there intact (`MoveSession`), since a lone pane *is* its session and cannot
+/// - a tab with **≥2 panes** → tear the pane off into a tab of its own
+///   (`NewTab`);
+/// - a **sole pane** dropped on **another** window → move the whole tab
+///   there intact (`MoveTab`), since a lone pane *is* its tab and cannot
 ///   be torn off without emptying the source;
 /// - a **sole pane** dropped on **its own** window (or a degenerate zero count)
 ///   → `Inert`: detaching and rebuilding it in place changes nothing the user
-///   can see except the session's ordinal and therefore its tab colour.
+///   can see except the tab's ordinal and therefore its colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaneDropOutcome {
-    /// Detach the pane and give it a session of its own.
-    NewSession,
-    /// Move the pane's whole (single-pane) session to the drop window.
-    MoveSession,
+    /// Detach the pane and give it a tab of its own.
+    NewTab,
+    /// Move the pane's whole (single-pane) tab to the drop window.
+    MoveTab,
     /// Do nothing, but report the drop as handled so it does not read as a
     /// failed drag.
     Inert,
@@ -121,10 +121,10 @@ impl PaneDropOutcome {
     ///
     /// `same_window` is whether the pane's current window is the one whose tab
     /// bar received the drop. `source_pane_count` is how many panes the pane's
-    /// session holds, including itself. A count of zero is degenerate — the
+    /// tab holds, including itself. A count of zero is degenerate — the
     /// registry and model disagree — and is refused rather than acted on. A sole
-    /// pane cannot be torn off (that would empty its session), so it is `Inert`
-    /// on its own window and a whole-session `MoveSession` across windows.
+    /// pane cannot be torn off (that would empty its tab), so it is `Inert`
+    /// on its own window and a whole-tab `MoveTab` across windows.
     pub fn resolve(same_window: bool, source_pane_count: usize) -> Self {
         if source_pane_count == 0 {
             return Self::Inert;
@@ -133,17 +133,17 @@ impl PaneDropOutcome {
             return if same_window {
                 Self::Inert
             } else {
-                Self::MoveSession
+                Self::MoveTab
             };
         }
-        Self::NewSession
+        Self::NewTab
     }
 }
 
 /// Which of the two mutually-exclusive centre widgets a window's header shows.
 ///
-/// A window with multiple sessions (or a tab transfer in progress) shows the
-/// tab bar; a lone-session window shows a draggable title.  The two are never
+/// A window with multiple tabs (or a tab transfer in progress) shows the
+/// tab bar; a lone-tab window shows a draggable title.  The two are never
 /// visible at the same time — exactly one expands to fill the header's centre.
 ///
 /// The GTK layer derives this from `AdwTabBar::is_tabs_revealed()` via
@@ -314,41 +314,29 @@ mod tests {
         assert_eq!(
             PaneDropOutcome::resolve(true, 1),
             PaneDropOutcome::Inert,
-            "rebuilding a session's only pane in its own window changes nothing"
+            "rebuilding a tab's only pane in its own window changes nothing"
         );
     }
 
     #[test]
-    fn pane_drop_same_window_multi_pane_creates_session() {
-        assert_eq!(
-            PaneDropOutcome::resolve(true, 2),
-            PaneDropOutcome::NewSession
-        );
-        assert_eq!(
-            PaneDropOutcome::resolve(true, 5),
-            PaneDropOutcome::NewSession
-        );
+    fn pane_drop_same_window_multi_pane_creates_tab() {
+        assert_eq!(PaneDropOutcome::resolve(true, 2), PaneDropOutcome::NewTab);
+        assert_eq!(PaneDropOutcome::resolve(true, 5), PaneDropOutcome::NewTab);
     }
 
     #[test]
-    fn pane_drop_other_window_lone_pane_moves_the_session() {
+    fn pane_drop_other_window_lone_pane_moves_the_tab() {
         assert_eq!(
             PaneDropOutcome::resolve(false, 1),
-            PaneDropOutcome::MoveSession,
-            "a sole pane cannot be torn off; across windows it moves its whole session"
+            PaneDropOutcome::MoveTab,
+            "a sole pane cannot be torn off; across windows it moves its whole tab"
         );
     }
 
     #[test]
-    fn pane_drop_other_window_multi_pane_creates_session() {
-        assert_eq!(
-            PaneDropOutcome::resolve(false, 2),
-            PaneDropOutcome::NewSession
-        );
-        assert_eq!(
-            PaneDropOutcome::resolve(false, 4),
-            PaneDropOutcome::NewSession
-        );
+    fn pane_drop_other_window_multi_pane_creates_tab() {
+        assert_eq!(PaneDropOutcome::resolve(false, 2), PaneDropOutcome::NewTab);
+        assert_eq!(PaneDropOutcome::resolve(false, 4), PaneDropOutcome::NewTab);
     }
 
     #[test]
@@ -356,7 +344,7 @@ mod tests {
         assert_eq!(
             PaneDropOutcome::resolve(true, 0),
             PaneDropOutcome::Inert,
-            "a session reporting no panes is degenerate; refuse rather than act"
+            "a tab reporting no panes is degenerate; refuse rather than act"
         );
         assert_eq!(PaneDropOutcome::resolve(false, 0), PaneDropOutcome::Inert);
     }

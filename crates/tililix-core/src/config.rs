@@ -1777,15 +1777,37 @@ mod tests {
         );
         assert_eq!(
             cfg.keybindings.get("ctrl+shift+m").map(String::as_str),
-            Some("session.toggle-maximize")
+            Some("tab.toggle-maximize")
         );
         assert_eq!(warnings.len(), 1);
         assert!(!warnings[0].is_error(), "a rename never fails `check`");
         assert_eq!(
             warnings[0].to_string(),
             "[keybindings] ctrl+shift+m: \"session.toggle-zoom\" is deprecated, \
-             use \"session.toggle-maximize\""
+             use \"tab.toggle-maximize\""
         );
+    }
+
+    #[test]
+    fn from_toml_every_renamed_action_binds_its_new_name_with_a_deprecation() {
+        for &(old, new) in crate::keybinds::RENAMED_ACTIONS {
+            let (cfg, warnings) =
+                Config::from_toml(&format!("[keybindings]\n\"ctrl+shift+m\" = \"{old}\"\n"));
+            assert_eq!(
+                cfg.keybindings.get("ctrl+shift+m").map(String::as_str),
+                Some(new),
+                "{old}"
+            );
+            assert_eq!(
+                warnings,
+                vec![ConfigWarning::DeprecatedAction {
+                    combo: "ctrl+shift+m".into(),
+                    old: old.into(),
+                    new: new.into(),
+                }],
+                "{old}"
+            );
+        }
     }
 
     #[test]

@@ -44,7 +44,7 @@ mod imp {
 
     thread_local! {
         /// What the next terminal's child runs and the pane number exported to
-        /// it, consumed by `constructed()`. Set by `SessionWidget::create_terminal`.
+        /// it, consumed by `constructed()`. Set by `TabWidget::create_terminal`.
         pub(crate) static PENDING_LAUNCH: StdRefCell<Option<(tililix_pty::Launch, Option<u32>)>> = const { StdRefCell::new(None) };
         /// Profile font family, consumed by `constructed()`.
         pub(crate) static PROFILE_FONT_FAMILY: StdRefCell<Option<String>> = const { StdRefCell::new(None) };
@@ -748,7 +748,7 @@ mod imp {
             // Start cursor blink timer (default cursor is blinking bar).
             self.start_cursor_blink();
 
-            // Set an initial fallback accessible label. The owning session
+            // Set an initial fallback accessible label. The owning tab
             // updates this with a numbered value once the pane's position
             // in the layout is known (see `set_accessible_index`).
             widget.update_property(&[gtk4::accessible::Property::Label("Terminal pane")]);
@@ -1459,8 +1459,8 @@ mod imp {
 
                 if tililix_vt::paste::is_privileged_paste(&text) {
                     let dismissed = widget
-                        .ancestor(crate::session::SessionWidget::static_type())
-                        .and_downcast_ref::<crate::session::SessionWidget>()
+                        .ancestor(crate::tab::TabWidget::static_type())
+                        .and_downcast_ref::<crate::tab::TabWidget>()
                         .is_some_and(|s| s.imp().sudo_paste_dismissed.get());
 
                     if !dismissed {
@@ -1579,10 +1579,8 @@ mod imp {
                     return;
                 };
 
-                if let Some(session) = widget.ancestor(crate::session::SessionWidget::static_type())
-                {
-                    session
-                        .downcast_ref::<crate::session::SessionWidget>()
+                if let Some(tab) = widget.ancestor(crate::tab::TabWidget::static_type()) {
+                    tab.downcast_ref::<crate::tab::TabWidget>()
                         .unwrap()
                         .imp()
                         .sudo_paste_dismissed
@@ -1910,7 +1908,7 @@ mod imp {
                 }
 
                 // Right-click when the program is NOT tracking the mouse:
-                // emit a signal so the session can show the context popover.
+                // emit a signal so the tab can show the context popover.
                 if gdk_button == gdk4::BUTTON_SECONDARY {
                     widget.emit_by_name::<()>("context-menu-requested", &[&x, &y]);
                     return;
@@ -2340,7 +2338,7 @@ impl TerminalWidget {
 
     /// Forces the inner drawing area to re-measure and repaint.
     ///
-    /// A terminal adopted into a freshly-created session tab (a pane torn off
+    /// A terminal adopted into a freshly-created tab (a pane torn off
     /// into a new tab or window) is reparented while that tab is not yet
     /// realized, and its one-shot `first_draw` size-sync is already spent, so it
     /// keeps a stale allocation and never repaints on its own once the page
@@ -2507,7 +2505,7 @@ impl TerminalWidget {
     ///
     /// Builds the renderer colors and full 256-color palette from the
     /// scheme, then pushes them to the terminal and renderer. Called by
-    /// session terminal creation and manual profile switching.
+    /// tab terminal creation and manual profile switching.
     pub(crate) fn apply_profile_scheme(&self, scheme: &tililix_core::ColorScheme) {
         let fg = scheme.foreground.to_f64();
         let bg = scheme.background.to_f64();

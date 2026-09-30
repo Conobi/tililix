@@ -1,4 +1,4 @@
-"""Context scope scenarios: one session-wide indicator vs per-pane badges.
+"""Context scope scenarios: one tab-wide indicator vs per-pane badges.
 
 Two harness facts shape these scenarios: the dot popover stays open after a
 pick (a second right-click would only dismiss it, so Escape closes it
@@ -74,18 +74,18 @@ def _selected_tab_label(atspi):
     return None
 
 
-def test_session_context_shows_title_mark_not_badges(app, atspi):
-    """A session-scope context draws the title mark and no pane badge."""
-    app.send_keys(KEYBINDS["session.add-right"])
+def test_tab_context_shows_title_mark_not_badges(app, atspi):
+    """A tab-scope context draws the title mark and no pane badge."""
+    app.send_keys(KEYBINDS["pane.split-right"])
     atspi.wait_for(lambda: len(atspi.terminal_panes()) == 2)
     atspi.wait_for(lambda: _title_label(atspi) is not None, msg="window title")
     atspi.click_node(_title_label(atspi), button=3)
     _pick_dot(app, atspi)
     atspi.wait_for(
         lambda: len(_showing_images(atspi, "Session context mark")) == 1,
-        msg="session context mark showing",
+        msg="tab context mark showing",
     )
-    assert _badges_under_hover(atspi) == 0, "no pane badge for session scope"
+    assert _badges_under_hover(atspi) == 0, "no pane badge for tab scope"
     # Toggle off so later tests start clean.
     atspi.click_node(_title_label(atspi), button=3)
     _pick_dot(app, atspi)
@@ -95,9 +95,9 @@ def test_session_context_shows_title_mark_not_badges(app, atspi):
     )
 
 
-def test_session_context_badges_its_tab(app, atspi):
-    """With two tabs, a session-scope context adds one badge icon to its tab."""
-    app.activate_action("win.new-session")
+def test_tab_context_badges_its_tab(app, atspi):
+    """With two tabs, a tab-scope context adds one badge icon to its tab."""
+    app.activate_action("win.new-tab")
     atspi.wait_for(lambda: atspi.count_by_role("page_tab") == 2, msg="second tab")
     atspi.wait_for(lambda: _selected_tab_label(atspi) is not None, msg="tab title label")
     baseline = len(_unnamed_showing_images(atspi))
@@ -118,8 +118,8 @@ def test_session_context_badges_its_tab(app, atspi):
 
 
 def test_pane_context_shows_badge_not_title_mark(app, atspi):
-    """A pane-scope context draws that pane's badge and no session indicator."""
-    app.send_keys(KEYBINDS["session.add-right"])
+    """A pane-scope context draws that pane's badge and no tab indicator."""
+    app.send_keys(KEYBINDS["pane.split-right"])
     atspi.wait_for(lambda: len(atspi.terminal_panes()) == 2)
     target = atspi.focused_terminal_pane() or atspi.showing_terminal_panes()[0]
     atspi.click_node(target, button=3)
@@ -129,4 +129,4 @@ def test_pane_context_shows_badge_not_title_mark(app, atspi):
         timeout=4.0,
         msg="exactly one pane badge showing",
     )
-    assert _showing_images(atspi, "Session context mark") == [], "no session indicator"
+    assert _showing_images(atspi, "Session context mark") == [], "no tab indicator"

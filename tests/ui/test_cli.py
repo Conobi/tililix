@@ -173,10 +173,10 @@ def test_list_json_matches_the_workspace(app):
     assert len(listed["windows"]) == len(ws["windows"])
     for window, model in zip(listed["windows"], ws["windows"]):
         assert [t["active"] for t in window["tabs"]] == [
-            sid == model["active"] for sid in model["sessions"]
+            tid == model["active"] for tid in model["tabs"]
         ]
         assert [len(t["panes"]) for t in window["tabs"]] == [
-            _leaf_count(ws["sessions"][sid]["layout"]["root"]) for sid in model["sessions"]
+            _leaf_count(ws["tabs"][tid]["layout"]["root"]) for tid in model["tabs"]
         ]
     human = _cli(app, "list").stdout
     assert human.startswith("window 1 (active)\n  tab 1 ")

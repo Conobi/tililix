@@ -1,7 +1,7 @@
 """Profile entry points: hold-to-pick, chosen profile in the model, CRUD round trip.
 
 Runs its own Tililix instance with a two-profile config and TILILIX_DEBUG set
-(the shared session instance has no profiles and no debug action).
+(the shared session-scoped instance has no profiles and no debug action).
 """
 
 import time
@@ -97,7 +97,7 @@ def test_hold_opens_picker_and_profile_lands_in_model(profile_app):
     )
 
 
-def test_short_click_still_creates_a_session(profile_app):
+def test_short_click_still_creates_a_tab(profile_app):
     """A plain click on '+' is a click, not a hold: no picker, one new tab."""
     app, atspi, _ = profile_app
     plus = atspi.find_button("New Session")
@@ -129,11 +129,11 @@ def test_profiles_crud_create_and_delete_round_trip(profile_app):
     )
 
 
-def _session_contexts(workspace_json):
-    """Every session's `context` value in the dumped workspace, by session id."""
+def _tab_contexts(workspace_json):
+    """Every tab's `context` value in the dumped workspace, by tab id."""
     return {
-        sid: session.get("context")
-        for sid, session in workspace_json["sessions"].items()
+        tid: tab.get("context")
+        for tid, tab in workspace_json["tabs"].items()
     }
 
 
@@ -168,10 +168,10 @@ def _pick_dot_in_picker(app, atspi, name="Rose"):
     time.sleep(0.5)
 
 
-def test_creation_picker_colours_the_session_not_the_pane(profile_app):
-    """A new tab created from the picker with a dot is a session-scope context."""
+def test_creation_picker_colours_the_tab_not_the_pane(profile_app):
+    """A new tab created from the picker with a dot is a tab-scope context."""
     app, atspi, _ = profile_app
-    before = _session_contexts(app.dump_workspace())
+    before = _tab_contexts(app.dump_workspace())
     assert all(c is None for c in before.values()), "no context at rest"
 
     plus = atspi.find_button("New Session")
@@ -182,18 +182,18 @@ def test_creation_picker_colours_the_session_not_the_pane(profile_app):
     atspi.click_node(atspi.find_by_name("work"))
     _wait_for_settled_tab_count(atspi, 2)
 
-    def new_session_is_tagged():
-        contexts = _session_contexts(app.dump_workspace())
+    def new_tab_is_tagged():
+        contexts = _tab_contexts(app.dump_workspace())
         new_ids = set(contexts) - set(before)
         return len(new_ids) == 1 and contexts[new_ids.pop()] is not None
 
     atspi.wait_for(
-        new_session_is_tagged,
+        new_tab_is_tagged,
         timeout=3.0,
-        msg="the new tab's session carries the picked context",
+        msg="the new tab carries the picked context",
     )
     assert all(c is None for c in _leaf_contexts(app.dump_workspace())), (
-        "a new tab is a new session: nothing is tagged at pane scope"
+        "the picked context is tab-wide: nothing is tagged at pane scope"
     )
 
 
@@ -214,8 +214,8 @@ def test_split_from_the_picker_colours_the_new_pane(profile_app):
         msg="exactly the new leaf carries the picked context",
     )
     assert all(
-        c is None for c in _session_contexts(app.dump_workspace()).values()
-    ), "a split never colours the whole session"
+        c is None for c in _tab_contexts(app.dump_workspace()).values()
+    ), "a split never colours the whole tab"
 
 
 @pytest.mark.xfail(
@@ -237,7 +237,7 @@ def test_profile_submenu_switches_only_the_clicked_pane(profile_app):
     its own header plus one item per profile, sorted (`default`, `work`).
     """
     app, atspi, _ = profile_app
-    app.send_keys(KEYBINDS["session.add-right"])
+    app.send_keys(KEYBINDS["pane.split-right"])
     atspi.wait_for(lambda: len(atspi.terminal_panes()) == 2, msg="a second pane")
     assert _leaf_profiles(app.dump_workspace()) == [], "no pane carries a profile yet"
 

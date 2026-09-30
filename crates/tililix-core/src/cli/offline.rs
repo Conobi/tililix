@@ -237,8 +237,8 @@ fn list_keys(config: &Config, json: bool, paint: Paint) -> String {
 fn section_rank(section: ActionSection) -> usize {
     match section {
         ActionSection::Terminal => 0,
-        ActionSection::Session => 1,
-        ActionSection::Window => 2,
+        ActionSection::Pane => 1,
+        ActionSection::Tab => 2,
     }
 }
 
@@ -407,6 +407,24 @@ mod tests {
         assert!(
             out.lines()
                 .any(|l| l.starts_with("ctrl+shift+y") && l.contains("terminal.paste")),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn keys_show_only_current_action_names() {
+        let (config, _) =
+            Config::from_toml("[keybindings]\n\"ctrl+shift+m\" = \"session.toggle-zoom\"\n");
+        let out = list(&config, ListWhat::Keys, false, Paint::PLAIN).expect("offline");
+        for (old, _) in crate::keybinds::RENAMED_ACTIONS {
+            assert!(
+                !out.split_whitespace().any(|word| word == *old),
+                "{old} listed:\n{out}"
+            );
+        }
+        assert!(
+            out.lines()
+                .any(|l| l.starts_with("ctrl+shift+m") && l.contains("tab.toggle-maximize")),
             "{out}"
         );
     }

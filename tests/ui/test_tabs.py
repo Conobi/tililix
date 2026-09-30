@@ -7,10 +7,10 @@ def test_initial_single_tab(app, atspi):
     assert len(tabs) >= 1, f"Expected at least 1 tab, got {len(tabs)}"
 
 
-def test_new_session_adds_tab(app, atspi):
-    """Creating a new session adds a tab to the tab bar."""
+def test_new_tab_adds_tab(app, atspi):
+    """Creating a new tab adds a tab to the tab bar."""
     initial = atspi.count_by_role("page_tab")
-    app.activate_action("win.new-session")
+    app.activate_action("win.new-tab")
     atspi.wait_for(
         lambda: atspi.count_by_role("page_tab") == initial + 1,
         msg=f"tab count to increase from {initial}",

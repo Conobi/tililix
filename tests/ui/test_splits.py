@@ -11,7 +11,7 @@ def _count_terminal_panes(atspi):
 
 def test_split_right_creates_pane(app, atspi):
     """Splitting right produces two terminal panes."""
-    app.send_keys(KEYBINDS["session.add-right"])
+    app.send_keys(KEYBINDS["pane.split-right"])
     atspi.wait_for(
         lambda: _count_terminal_panes(atspi) == 2,
         msg="pane count to reach 2 after split-right",
@@ -20,7 +20,7 @@ def test_split_right_creates_pane(app, atspi):
 
 def test_split_down_creates_pane(app, atspi):
     """Splitting down produces two terminal panes."""
-    app.send_keys(KEYBINDS["session.add-down"])
+    app.send_keys(KEYBINDS["pane.split-down"])
     atspi.wait_for(
         lambda: _count_terminal_panes(atspi) == 2,
         msg="pane count to reach 2 after split-down",
@@ -29,7 +29,7 @@ def test_split_down_creates_pane(app, atspi):
 
 def test_close_pane_returns_single(app, atspi):
     """Closing one pane of a split returns to a single pane."""
-    app.send_keys(KEYBINDS["session.add-right"])
+    app.send_keys(KEYBINDS["pane.split-right"])
     atspi.wait_for(lambda: _count_terminal_panes(atspi) == 2)
 
     app.send_keys(KEYBINDS["terminal.close"])
@@ -43,7 +43,7 @@ def test_nested_splits(app, atspi):
     """Three splits produce four terminal panes."""
     for i in range(3):
         expected = i + 2
-        app.send_keys(KEYBINDS["session.add-right"])
+        app.send_keys(KEYBINDS["pane.split-right"])
         atspi.wait_for(
             lambda e=expected: _count_terminal_panes(atspi) == e,
             msg=f"pane count to reach {expected} after split {i + 1}",
