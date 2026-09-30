@@ -129,9 +129,9 @@ mod imp {
 
         fn class_init(klass: &mut Self::Class) {
             klass.set_layout_manager_type::<gtk4::BinLayout>();
-            // Named so the indicator frame can be scoped to the tab area
-            // (`tab.<cls>`): the tab carrying the same class keeps tint only.
-            klass.set_css_name("tab");
+            // Not `tab`: that is AdwTab's node name, so a `tab` rule meant
+            // for the tab bar would also style the pane area.
+            klass.set_css_name("tililix-tab");
         }
     }
 
