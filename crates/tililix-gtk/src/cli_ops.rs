@@ -9,7 +9,7 @@ use std::path::Path;
 use gtk4::prelude::*;
 use tililix_core::cli::offline::profile_names;
 use tililix_core::cli::panes::{PaneEntry, PaneList, TabEntry, WindowEntry};
-use tililix_core::cli::request::{clean_title, tab_at, CliError};
+use tililix_core::cli::request::{checked_title, tab_at, CliError};
 use tililix_core::cli::{from_wire, CloseWhat, FocusDir, SpawnOpts, SplitDir};
 use tililix_core::{
     ChangeSummary, Config, Direction, OpError, PaneId, SplitDirection, TabId, WindowId,
@@ -23,7 +23,7 @@ use crate::application::Application;
 pub(crate) struct NewPane {
     /// Always explicit, so a later change of the default profile does not follow the pane.
     pub(crate) profile: String,
-    /// Control-stripped custom tab title.
+    /// Custom tab title, checked against the tab title rules.
     pub(crate) title: Option<String>,
     pub(crate) launch: Launch,
 }
@@ -57,7 +57,12 @@ pub(crate) fn prepare_with(
         Some(name) => name.clone(),
         None => inherited.unwrap_or_else(|| config.default_profile.clone()),
     };
-    let title = opts.title.as_deref().map(clean_title).transpose()?;
+    let title = opts
+        .title
+        .as_deref()
+        .map(checked_title)
+        .transpose()?
+        .flatten();
     let launch = crate::pane_launch::for_request(config, &profile, opts, caller_cwd)?;
     Ok(NewPane {
         profile,
@@ -380,6 +385,37 @@ pub(crate) fn focus_tab(app: &Application, target: u32, n: u32) -> Result<(), Cl
     Ok(())
 }
 
+/// `tililix rename`: sets (`Some`) or clears (`None`) the custom title of the
+/// target's tab, or of tab `tab` (1-based, strip order) of the target's window.
+/// Focus and the active tab are left alone.
+pub(crate) fn rename(
+    app: &Application,
+    target: u32,
+    tab: Option<u32>,
+    title: Option<String>,
+) -> Result<(), CliError> {
+    let at = locate(app, target)?;
+    let tid = match tab {
+        None => at.tab,
+        Some(n) => {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            let tabs = &ws
+                .window(at.window)
+                .ok_or(CliError::NoSuchPane(target))?
+                .tabs;
+            tab_at(tabs, n)?
+        }
+    };
+    let summary = app
+        .workspace()
+        .borrow_mut()
+        .set_custom_title(tid, title)
+        .map_err(refused)?;
+    crate::reconcile::apply(app, &summary);
+    Ok(())
+}
+
 /// The layout direction for a CLI focus direction.
 fn direction(dir: FocusDir) -> Direction {
     match dir {
@@ -541,13 +577,19 @@ mod tests {
     }
 
     #[test]
-    fn titles_are_cleaned_on_receipt() {
-        let opts = SpawnOpts {
-            title: Some("lo\x1bgs".into()),
+    fn titles_are_checked_on_receipt() {
+        let with_title = |title: &str| SpawnOpts {
+            title: Some(title.into()),
             ..SpawnOpts::default()
         };
-        let got =
-            prepare_with(&Config::default(), &opts, Some(Path::new("/")), None).expect("valid");
+        let prepare = |opts| prepare_with(&Config::default(), &opts, Some(Path::new("/")), None);
+        assert!(matches!(
+            prepare(with_title("lo\x1bgs")),
+            Err(CliError::InvalidArgs(_))
+        ));
+        let got = prepare(with_title(" logs ")).expect("valid");
         assert_eq!(got.title.as_deref(), Some("logs"));
+        let got = prepare(with_title("  ")).expect("valid");
+        assert_eq!(got.title, None, "blank sets no title");
     }
 }

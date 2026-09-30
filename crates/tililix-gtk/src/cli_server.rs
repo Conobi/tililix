@@ -9,7 +9,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
 use glib::prelude::*;
-use tililix_core::cli::request::CliError;
+use tililix_core::cli::request::{checked_title, CliError};
 use tililix_core::cli::SpawnOpts;
 
 use crate::application::Application;
@@ -46,6 +46,10 @@ const XML: &str = r#"<node>
     </method>
     <method name="Maximize">
       <arg type="u" name="target" direction="in"/>
+    </method>
+    <method name="Rename">
+      <arg type="u" name="target" direction="in"/>
+      <arg type="a{sv}" name="opts" direction="in"/>
     </method>
     <method name="ListPanes">
       <arg type="s" name="json" direction="out"/>
@@ -139,6 +143,10 @@ fn dispatch(
         }
         "Close" => crate::cli_ops::close(app, target()?, &word(1)?).map(|()| done()),
         "Maximize" => crate::cli_ops::maximize(app, target()?).map(|()| done()),
+        "Rename" => {
+            let (tab, title) = decode_rename_opts(&params.child_value(1))?;
+            crate::cli_ops::rename(app, target()?, tab, title).map(|()| done())
+        }
         "ListPanes" => {
             let json = serde_json::to_string(&crate::cli_ops::list_panes(app))
                 .map_err(|e| CliError::Refused(e.to_string()))?;
@@ -209,6 +217,38 @@ pub(crate) fn decode_focus_opts(dict: &glib::Variant) -> Result<Option<u32>, Cli
         }
     }
     Ok(tab)
+}
+
+/// Decodes `Rename`'s `a{sv}` options: `tab` (`u`, 1 or more) picks a tab of
+/// the target's window instead of the target's own; `title` (`s`) is checked
+/// again against the tab title rules, and a missing or blank one clears.
+pub(crate) fn decode_rename_opts(
+    dict: &glib::Variant,
+) -> Result<(Option<u32>, Option<String>), CliError> {
+    let mut tab = None;
+    let mut title = None;
+    for entry in dict.iter() {
+        let key = entry.child_value(0).str().unwrap_or_default().to_owned();
+        let value = entry
+            .child_value(1)
+            .as_variant()
+            .ok_or_else(|| CliError::InvalidArgs(format!("option '{key}' is not a variant")))?;
+        match (key.as_str(), value.type_().as_str()) {
+            ("tab", "u") => match value.get::<u32>() {
+                Some(0) | None => {
+                    return Err(CliError::InvalidArgs("tab numbers start at 1".into()))
+                }
+                n => tab = n,
+            },
+            ("title", "s") => title = checked_title(value.str().unwrap_or_default())?,
+            (key, ty) => {
+                return Err(CliError::InvalidArgs(format!(
+                    "unexpected option '{key}' of type {ty}"
+                )))
+            }
+        }
+    }
+    Ok((tab, title))
 }
 
 /// Decodes an `ay` byte string: one trailing NUL (GLib's bytestring
@@ -321,6 +361,46 @@ mod tests {
         assert_eq!(decode_focus_opts(&encoded), Ok(Some(3)));
         let encoded = crate::cli_client::encode_focus_opts(None);
         assert_eq!(decode_focus_opts(&encoded), Ok(None));
+    }
+
+    #[test]
+    fn rename_opts_take_a_positive_tab_and_a_checked_title() {
+        let decode = |pairs: &[(&str, glib::Variant)]| {
+            let dict = glib::VariantDict::new(None);
+            for (key, value) in pairs {
+                dict.insert_value(key, value);
+            }
+            decode_rename_opts(&dict.end())
+        };
+        assert_eq!(decode(&[]), Ok((None, None)));
+        assert_eq!(
+            decode(&[("tab", 2u32.to_variant()), ("title", " logs ".to_variant())]),
+            Ok((Some(2), Some("logs".into())))
+        );
+        assert_eq!(decode(&[("title", "  ".to_variant())]), Ok((None, None)));
+        for (key, value) in [
+            ("tab", 0u32.to_variant()),
+            ("tab", 2i32.to_variant()),
+            ("title", "a\x1bb".to_variant()),
+            ("title", "a".repeat(129).to_variant()),
+            ("title", 1u32.to_variant()),
+            ("pane", 1u32.to_variant()),
+        ] {
+            assert!(
+                matches!(
+                    decode(&[(key, value.clone())]),
+                    Err(CliError::InvalidArgs(_))
+                ),
+                "{key} = {value}"
+            );
+        }
+        let encoded = crate::cli_client::encode_rename_opts(Some(3), Some("x"));
+        assert_eq!(
+            decode_rename_opts(&encoded),
+            Ok((Some(3), Some("x".into())))
+        );
+        let encoded = crate::cli_client::encode_rename_opts(None, None);
+        assert_eq!(decode_rename_opts(&encoded), Ok((None, None)));
     }
 
     #[test]

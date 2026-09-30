@@ -51,6 +51,19 @@ pub(crate) fn encode_focus_opts(tab: Option<u32>) -> glib::Variant {
     dict.end()
 }
 
+/// The `a{sv}` options of `Rename`: `tab` (`u`) and `title` (`s`) when set;
+/// no `title` clears it.
+pub(crate) fn encode_rename_opts(tab: Option<u32>, title: Option<&str>) -> glib::Variant {
+    let dict = glib::VariantDict::new(None);
+    if let Some(tab) = tab {
+        dict.insert_value("tab", &tab.to_variant());
+    }
+    if let Some(title) = title {
+        dict.insert_value("title", &title.to_variant());
+    }
+    dict.end()
+}
+
 /// Styling for a stream: on for a terminal, unless `NO_COLOR` is non-empty.
 fn paint_for(is_terminal: bool) -> Paint {
     Paint::new(style::enabled(
@@ -236,7 +249,7 @@ pub(crate) fn run(invocation: Invocation) -> ExitCode {
 /// What a verb prints from its reply.
 #[derive(Debug, Clone, Copy)]
 enum Output {
-    /// Nothing (`focus`, `close`, `maximize`).
+    /// Nothing (`focus`, `close`, `maximize`, `rename`).
     Nothing,
     /// The new pane's number and a newline (`tab`, `split`).
     PaneNumber,
@@ -330,6 +343,14 @@ fn to_call(invocation: Invocation) -> Result<(&'static str, glib::Variant, Outpu
         Invocation::Maximize { target } => (
             "Maximize",
             tuple(vec![target.wire().to_variant()]),
+            Output::Nothing,
+        ),
+        Invocation::Rename { target, tab, title } => (
+            "Rename",
+            tuple(vec![
+                target.wire().to_variant(),
+                encode_rename_opts(tab, title.as_deref()),
+            ]),
             Output::Nothing,
         ),
         Invocation::List { what, json } => (

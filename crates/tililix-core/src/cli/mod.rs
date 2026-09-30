@@ -129,6 +129,14 @@ pub enum Invocation {
     Maximize {
         target: Target,
     },
+    /// Sets or clears (`title: None`) the custom title of the target's tab,
+    /// or of tab `tab` (1-based) of the target's window.
+    Rename {
+        target: Target,
+        tab: Option<u32>,
+        /// Already checked with [`crate::tab::check_title`]: trimmed, never blank.
+        title: Option<String>,
+    },
     List {
         what: ListWhat,
         json: bool,
@@ -146,6 +154,7 @@ impl Invocation {
             Invocation::Focus { .. } => "focus",
             Invocation::Close { .. } => "close",
             Invocation::Maximize { .. } => "maximize",
+            Invocation::Rename { .. } => "rename",
             Invocation::List { .. } => "list",
             Invocation::Check => "check",
         }
@@ -236,6 +245,11 @@ const FLAGS: &[Flag] = &[
         help: "Set the tab title (window and tab only)",
     },
     Flag {
+        id: "clear",
+        spelling: "--clear",
+        help: "Remove the custom title: the tab shows its focused pane's title again",
+    },
+    Flag {
         id: "pane",
         spelling: "--pane",
         help: "Target pane: a pane id, or `focused` (default: the pane you are in,\n\
@@ -245,7 +259,7 @@ const FLAGS: &[Flag] = &[
     Flag {
         id: "tab",
         spelling: "--tab",
-        help: "Focus tab N of the target pane's window, counted from 1 as in `list tabs`",
+        help: "Act on tab N of the target pane's window, counted from 1 as in `list tabs`",
     },
     Flag {
         id: "json",
@@ -267,7 +281,12 @@ struct VerbSpec {
 }
 
 /// Help-index groups, in order.
-const GROUPS: &[&str] = &["Open and close terminals", "Move around", "Inspect"];
+const GROUPS: &[&str] = &[
+    "Open and close terminals",
+    "Move around",
+    "Name tabs",
+    "Inspect",
+];
 
 /// Every verb, in help order.
 const VERBS: &[VerbSpec] = &[
@@ -300,6 +319,12 @@ const VERBS: &[VerbSpec] = &[
         about: "Maximize the target pane, or restore its tab",
         flags: &["pane"],
         group: "Move around",
+    },
+    VerbSpec {
+        name: "rename",
+        about: "Rename the target pane's tab, or restore its automatic title",
+        flags: &["pane", "tab", "clear"],
+        group: "Name tabs",
     },
     VerbSpec {
         name: "list",
@@ -343,7 +368,7 @@ fn flag_arg(flag: &Flag, used: bool) -> Arg {
             .value_names(["CMD", "ARGS"])
             .num_args(1..)
             .value_parser(clap::value_parser!(OsString)),
-        "json" => arg.long("json").action(ArgAction::SetTrue),
+        "json" | "clear" => arg.long(flag.id).action(ArgAction::SetTrue),
         "cwd" => arg
             .long("cwd")
             .value_name("DIR")
@@ -390,6 +415,11 @@ fn positional(verb: &str) -> Option<Arg> {
                 .value_name("WHAT")
                 .value_parser(EnumValueParser::<CloseWhat>::new()),
         ),
+        "rename" => Some(
+            arg("The new title (surrounding spaces are dropped; at most 128 characters)")
+                .value_name("TITLE")
+                .allow_hyphen_values(true),
+        ),
         "list" => Some(
             arg("What to list (default: panes)")
                 .value_name("WHAT")
@@ -405,6 +435,7 @@ fn verb_examples(verb: &str) -> Option<String> {
         "tab" => "tililix tab --cwd ~/src --title logs -e journalctl -f",
         "split" => "tililix split right -- ssh build-box",
         "focus" => "tililix focus --tab 2",
+        "rename" => "tililix rename --tab 2 'build logs'",
         _ => return None,
     };
     Some(format!(
@@ -545,7 +576,10 @@ pub fn parse(args: Vec<OsString>, env_pane: Option<&OsStr>) -> Result<Invocation
         argv: exec,
         cwd: last("cwd").and_then(|m| m.get_one::<PathBuf>("cwd").cloned()),
         profile: string("profile"),
-        title: string("title"),
+        title: string("title")
+            .map(|t| title_arg(&t))
+            .transpose()?
+            .flatten(),
     };
     let pane = string("pane");
     let target = || resolve_target(pane.as_deref(), env_pane);
@@ -577,6 +611,29 @@ pub fn parse(args: Vec<OsString>, env_pane: Option<&OsStr>) -> Result<Invocation
             what: sub.get_one("positional").copied().unwrap_or_default(),
         },
         "maximize" => Invocation::Maximize { target: target()? },
+        "rename" => {
+            let title = sub.get_one::<String>("positional");
+            let clear = levels.iter().any(|m| given(m, "clear"));
+            let title = match (title, clear) {
+                (Some(_), true) => {
+                    return Err(Usage::error("rename takes a TITLE or --clear, not both"))
+                }
+                (None, false) => {
+                    return Err(Usage::error(
+                        "rename needs a TITLE, or --clear to restore the automatic title",
+                    ))
+                }
+                (None, true) => None,
+                (Some(title), false) => Some(title_arg(title)?.ok_or_else(|| {
+                    Usage::error("the title is blank; use --clear to restore the automatic title")
+                })?),
+            };
+            Invocation::Rename {
+                target: target()?,
+                tab: string("tab").map(|n| parse_tab(&n)).transpose()?,
+                title,
+            }
+        }
         "list" => Invocation::List {
             what: sub.get_one("positional").copied().unwrap_or_default(),
             json: levels.iter().any(|m| m.get_flag("json")),
@@ -640,6 +697,11 @@ fn parse_target(value: &str) -> Option<Target> {
         return Some(Target::Focused);
     }
     positive(value).map(Target::Pane)
+}
+
+/// A title under [`crate::tab::check_title`]'s rules; `None` when blank.
+fn title_arg(title: &str) -> Result<Option<String>, Usage> {
+    crate::tab::check_title(title).map_err(Usage::error)
 }
 
 /// A `--tab` value (see [`positive`]).
@@ -1009,7 +1071,7 @@ mod tests {
     }
 
     #[test]
-    fn tab_is_only_for_focus() {
+    fn tab_is_only_for_focus_and_rename() {
         for (words, verb) in [
             (&["tab", "--tab", "2"][..], "tab"),
             (&["split", "--tab", "2"], "split"),
@@ -1025,6 +1087,133 @@ mod tests {
                 u.text
             );
         }
+    }
+
+    fn rename(tab: Option<u32>, title: Option<&str>) -> Invocation {
+        Invocation::Rename {
+            target: Target::Pane(4),
+            tab,
+            title: title.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn rename_sets_or_clears_the_title() {
+        assert_eq!(ok(&["rename", "logs"]), rename(None, Some("logs")));
+        assert_eq!(
+            ok(&["rename", "  build logs "]),
+            rename(None, Some("build logs"))
+        );
+        assert_eq!(ok(&["rename", "--clear"]), rename(None, None));
+        assert_eq!(
+            ok(&["rename", "--tab", "2", "x"]),
+            rename(Some(2), Some("x"))
+        );
+        assert_eq!(ok(&["rename", "x", "--tab=3"]), rename(Some(3), Some("x")));
+        assert_eq!(ok(&["--clear", "rename"]), rename(None, None));
+        assert_eq!(ok(&["rename", "-x-"]), rename(None, Some("-x-")));
+        assert_eq!(
+            ok(&["rename", "x", "--pane", "focused"]),
+            Invocation::Rename {
+                target: Target::Focused,
+                tab: None,
+                title: Some("x".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn rename_takes_exactly_one_of_title_and_clear() {
+        for (words, message) in [
+            (&["rename"][..], "rename needs a TITLE, or --clear"),
+            (&["rename", "x", "--clear"], "not both"),
+            (&["rename", "--clear", "x"], "not both"),
+            (&["rename", "   "], "the title is blank; use --clear"),
+            (&["rename", ""], "the title is blank; use --clear"),
+        ] {
+            let u = usage(words);
+            assert_eq!(u.code, 2, "{words:?}");
+            assert!(u.text.contains(message), "{words:?}: {}", u.text);
+        }
+        assert_eq!(usage(&["rename", "a", "b"]).code, 2, "one TITLE only");
+    }
+
+    #[test]
+    fn rename_refuses_control_characters_and_long_titles() {
+        let long = "a".repeat(crate::tab::MAX_TITLE_CHARS + 1);
+        for (title, message) in [
+            ("a\x1b]0;x\x07", "control characters"),
+            ("a\nb", "control characters"),
+            (long.as_str(), "longer than 128 characters"),
+        ] {
+            let u = usage(&["rename", title]);
+            assert_eq!(u.code, 2, "{title:?}");
+            assert!(u.text.contains(message), "{title:?}: {}", u.text);
+        }
+        let at_limit = "é".repeat(crate::tab::MAX_TITLE_CHARS);
+        assert_eq!(ok(&["rename", &at_limit]), rename(None, Some(&at_limit)));
+    }
+
+    #[test]
+    fn rename_checks_its_tab_and_pane_like_the_other_verbs() {
+        assert_eq!(usage(&["rename", "x", "--tab", "0"]).code, 2);
+        let u = parse(args(&["rename", "x"]), None).expect_err("no target");
+        assert!(u.text.contains("not inside a Tililix pane"), "{}", u.text);
+    }
+
+    #[test]
+    fn clear_is_only_for_rename() {
+        for (words, verb) in [
+            (&["tab", "--clear"][..], "tab"),
+            (&["focus", "--clear"], "focus"),
+            (&["--clear"], "tililix"),
+        ] {
+            let u = usage(words);
+            assert!(
+                u.text.contains(&format!("--clear is not used by '{verb}'")),
+                "{}",
+                u.text
+            );
+        }
+        assert!(usage(&["rename", "x", "--title", "y"])
+            .text
+            .contains("--title is not used by 'rename'"));
+    }
+
+    #[test]
+    fn creation_titles_follow_the_same_rules() {
+        let tab = |title: Option<&str>| Invocation::Tab {
+            target: Target::Pane(4),
+            spawn: SpawnOpts {
+                title: title.map(str::to_owned),
+                ..SpawnOpts::default()
+            },
+        };
+        assert_eq!(ok(&["tab", "--title", " logs "]), tab(Some("logs")));
+        assert_eq!(
+            ok(&["tab", "--title", "  "]),
+            tab(None),
+            "blank sets no title"
+        );
+        assert_eq!(usage(&["tab", "--title", "a\x1bb"]).code, 2);
+        assert_eq!(usage(&["--title", &"a".repeat(129)]).code, 2);
+    }
+
+    #[test]
+    fn rename_help_shows_its_flags_and_example() {
+        let help = usage(&["help", "rename"]).text;
+        for part in [
+            "[TITLE]",
+            "--clear",
+            "--tab <N>",
+            "--pane",
+            "tililix rename --tab 2",
+        ] {
+            assert!(help.contains(part), "{part}: {help}");
+        }
+        assert!(!help.contains("--cwd"), "{help}");
+        let root = usage(&["--help"]).text;
+        assert!(root.contains("\nName tabs:\n  rename    Rename"), "{root}");
     }
 
     #[test]

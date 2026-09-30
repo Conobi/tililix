@@ -6,6 +6,37 @@ use crate::paned_model::PanedModel;
 use crate::types::PaneId;
 use serde::{Deserialize, Serialize};
 
+/// Longest tab title, in Unicode scalar values (not bytes).
+pub const MAX_TITLE_CHARS: usize = 128;
+
+/// Why a typed tab title was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum TitleError {
+    #[error("the title contains control characters")]
+    Control,
+    #[error("the title is longer than {MAX_TITLE_CHARS} characters")]
+    TooLong,
+}
+
+/// Applies the tab title rules shared by the CLI, D-Bus and the rename
+/// popover: trimmed, blank means "clear the title" (`None`), control
+/// characters refused (they would be drawn or leak escape sequences into
+/// `list`), at most [`MAX_TITLE_CHARS`] characters after trimming.
+///
+/// # Errors
+///
+/// [`TitleError`] when the trimmed title breaks a rule.
+pub fn check_title(raw: &str) -> Result<Option<String>, TitleError> {
+    let title = raw.trim();
+    if title.chars().any(char::is_control) {
+        return Err(TitleError::Control);
+    }
+    if title.chars().count() > MAX_TITLE_CHARS {
+        return Err(TitleError::TooLong);
+    }
+    Ok((!title.is_empty()).then(|| title.to_owned()))
+}
+
 /// Per-tab attributes, following the override pattern
 /// `effective = override ?? default`. `custom_title` is the first field; a
 /// future `theme_override` slots in identically.
@@ -72,6 +103,48 @@ mod tests {
     use crate::ids::TabId;
     use crate::paned_model::PanedModel;
     use crate::types::PaneId;
+
+    #[test]
+    fn titles_are_trimmed_and_blank_means_clear() {
+        assert_eq!(check_title("  logs \t"), Ok(Some("logs".into())));
+        assert_eq!(check_title(""), Ok(None));
+        assert_eq!(
+            check_title(" \n\t "),
+            Ok(None),
+            "trimmed before the control check"
+        );
+        assert_eq!(
+            check_title("a b"),
+            Ok(Some("a b".into())),
+            "inner spaces kept"
+        );
+    }
+
+    #[test]
+    fn titles_refuse_control_characters() {
+        for bad in [
+            "lo\x1b]0;x\x07gs",
+            "a\nb",
+            "a\tb",
+            "x\u{9b}y",
+            "x\u{7f}",
+            "x\0",
+        ] {
+            assert_eq!(check_title(bad), Err(TitleError::Control), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn titles_are_limited_in_characters_not_bytes() {
+        let at_limit = "é".repeat(MAX_TITLE_CHARS);
+        assert_eq!(check_title(&at_limit), Ok(Some(at_limit.clone())));
+        assert_eq!(
+            check_title(&"a".repeat(MAX_TITLE_CHARS + 1)),
+            Err(TitleError::TooLong)
+        );
+        let padded = format!("  {}  ", "a".repeat(MAX_TITLE_CHARS));
+        assert!(check_title(&padded).is_ok(), "padding does not count");
+    }
 
     #[test]
     fn metadata_defaults_to_no_custom_title() {

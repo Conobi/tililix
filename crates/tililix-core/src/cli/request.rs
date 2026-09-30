@@ -13,8 +13,6 @@ use super::FocusDir;
 pub const MAX_ARGV_ENTRIES: usize = 4096;
 /// Most bytes a program argv may hold in total.
 pub const MAX_ARGV_BYTES: usize = 128 * 1024;
-/// Longest custom title, in Unicode scalar values.
-pub const MAX_TITLE_CHARS: usize = 256;
 /// Prefix of every error name `Cli1` returns.
 pub const ERROR_PREFIX: &str = "dev.tililix.Tililix.Error.";
 
@@ -89,15 +87,10 @@ pub fn tab_at<T: Copy>(tabs: &[T], n: u32) -> Result<T, CliError> {
     tabs.get(index).copied().ok_or(CliError::NoSuchTab(n))
 }
 
-/// Strips C0/C1 control characters from a caller's title (it will be drawn
-/// and listed) after checking its length in Unicode scalar values.
-pub fn clean_title(title: &str) -> Result<String, CliError> {
-    if title.chars().count() > MAX_TITLE_CHARS {
-        return Err(CliError::InvalidArgs(format!(
-            "title is longer than {MAX_TITLE_CHARS} characters"
-        )));
-    }
-    Ok(title.chars().filter(|c| !c.is_control()).collect())
+/// A caller's tab title under [`crate::tab::check_title`]'s rules; `None`
+/// (blank) clears the title.
+pub fn checked_title(title: &str) -> Result<Option<String>, CliError> {
+    crate::tab::check_title(title).map_err(|e| CliError::InvalidArgs(e.to_string()))
 }
 #[cfg(test)]
 mod tests {
@@ -146,15 +139,14 @@ mod tests {
     }
 
     #[test]
-    fn titles_lose_controls_and_have_a_length_limit() {
+    fn titles_follow_the_tab_title_rules() {
+        assert_eq!(checked_title(" logs "), Ok(Some("logs".into())));
+        assert_eq!(checked_title("  "), Ok(None));
         assert_eq!(
-            clean_title("lo\x1b]0;x\x07gs\u{9b}").expect("valid"),
-            "lo]0;xgs"
+            checked_title("lo\x1bgs"),
+            Err(CliError::InvalidArgs(
+                "the title contains control characters".into()
+            ))
         );
-        assert!(
-            clean_title(&"é".repeat(MAX_TITLE_CHARS)).is_ok(),
-            "counted in chars, not bytes"
-        );
-        assert!(clean_title(&"a".repeat(MAX_TITLE_CHARS + 1)).is_err());
     }
 }

@@ -43,7 +43,7 @@ pub use paned_model::{PaneNode, PanedModel, RemoveLeafError, Shape, TerminalLeaf
 pub use profile::{
     resolve_color_scheme, resolve_profile, AutoSwitchRules, CompiledAutoSwitchRules, Profile,
 };
-pub use tab::{Tab, TabMetadata};
+pub use tab::{check_title, Tab, TabMetadata, TitleError, MAX_TITLE_CHARS};
 pub use types::{
     hit_test_panes, Direction, DragQuadrant, HeaderMode, PaneDropOutcome, PaneId, PaneRect,
     SplitDirection,
