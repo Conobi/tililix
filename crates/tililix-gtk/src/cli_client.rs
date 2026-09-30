@@ -381,7 +381,10 @@ fn to_call(invocation: Invocation) -> Result<(&'static str, glib::Variant, Outpu
                 json,
             },
         ),
-        Invocation::Open(_) | Invocation::Check | Invocation::Completions { .. } => {
+        Invocation::Open(_)
+        | Invocation::Check
+        | Invocation::Completions { .. }
+        | Invocation::Man => {
             return Err(CallError::Failed(
                 "not a command for a running instance".into(),
             ))

@@ -21,6 +21,7 @@ log = { workspace = true }
 env_filter = { workspace = true }
 jiff = { workspace = true }
 clap = { workspace = true }
+clap_mangen = { workspace = true }
 
 [dev-dependencies]
 proptest = "1"

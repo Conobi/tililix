@@ -52,6 +52,10 @@ fn main() -> ExitCode {
         Invocation::Open(opts) => launch(opts),
         Invocation::Check => check(),
         Invocation::Completions { shell } => completion::print_registration(shell),
+        Invocation::Man => {
+            print!("{}", cli::man::render());
+            ExitCode::SUCCESS
+        }
         Invocation::List { what, json } => {
             match offline::list(&offline_config(), what, json, cli_client::stdout_paint()) {
                 Some(out) => {

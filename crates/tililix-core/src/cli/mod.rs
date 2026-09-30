@@ -6,6 +6,7 @@
 //! off by hand before clap runs, so the program's argv reaches `execve`
 //! verbatim, flags included.
 
+pub mod man;
 pub mod offline;
 pub mod panes;
 pub mod request;
@@ -154,6 +155,8 @@ pub enum Invocation {
     Completions {
         shell: Shell,
     },
+    /// Print the man page.
+    Man,
 }
 
 impl Invocation {
@@ -170,6 +173,7 @@ impl Invocation {
             Invocation::List { .. } => "list",
             Invocation::Check => "check",
             Invocation::Completions { .. } => "completions",
+            Invocation::Man => "man",
         }
     }
 }
@@ -285,12 +289,12 @@ const FLAGS: &[Flag] = &[
 const OPEN_FLAGS: &[&str] = &["cwd", "profile", "title", "exec"];
 
 /// A verb: its name, its line in the help index, the flags it uses, and its
-/// help-index group.
+/// help-index group (`None`: hidden from the help and the man page).
 struct VerbSpec {
     name: &'static str,
     about: &'static str,
     flags: &'static [&'static str],
-    group: &'static str,
+    group: Option<&'static str>,
 }
 
 /// Help-index groups, in order.
@@ -311,55 +315,61 @@ const VERBS: &[VerbSpec] = &[
         name: "tab",
         about: "Open a new tab next to the target pane and print its pane id",
         flags: &["pane", "cwd", "profile", "title", "exec"],
-        group: "Open and close terminals",
+        group: Some("Open and close terminals"),
     },
     VerbSpec {
         name: "split",
         about: "Split the target pane (right, down, or automatic) and print the new pane id",
         flags: &["pane", "cwd", "profile", "exec"],
-        group: "Open and close terminals",
+        group: Some("Open and close terminals"),
     },
     VerbSpec {
         name: "close",
         about: "Close the target pane, its tab, or its window",
         flags: &["pane"],
-        group: "Open and close terminals",
+        group: Some("Open and close terminals"),
     },
     VerbSpec {
         name: "focus",
         about: "Focus a neighbouring pane, a tab, or the target pane itself",
         flags: &["pane", "tab"],
-        group: "Move around",
+        group: Some("Move around"),
     },
     VerbSpec {
         name: "maximize",
         about: "Maximize the target pane, or restore its tab",
         flags: &["pane"],
-        group: "Move around",
+        group: Some("Move around"),
     },
     VerbSpec {
         name: "rename",
         about: "Rename the target pane's tab, or restore its automatic title",
         flags: &["pane", "tab", "clear"],
-        group: "Name tabs",
+        group: Some("Name tabs"),
     },
     VerbSpec {
         name: "list",
         about: "List panes, tabs, profiles, colour schemes, or key bindings",
         flags: &["json"],
-        group: "Inspect",
+        group: Some("Inspect"),
     },
     VerbSpec {
         name: "check",
         about: "Check config.toml and report problems",
         flags: &[],
-        group: "Inspect",
+        group: Some("Inspect"),
     },
     VerbSpec {
         name: "completions",
         about: "Print the completion script for bash, zsh or fish",
         flags: &[],
-        group: "Shell integration",
+        group: Some("Shell integration"),
+    },
+    VerbSpec {
+        name: "man",
+        about: "Print the tililix(1) man page (roff)",
+        flags: &[],
+        group: None,
     },
 ];
 
@@ -367,16 +377,20 @@ const VERBS: &[VerbSpec] = &[
 /// codes are documented, not repeated here). Help text carries its ANSI
 /// styles; clap strips them when it renders plain text.
 fn after_help() -> String {
-    let heading = |text: &str| Paint::new(true).paint(HEADING, text);
-    format!(
-        "{}
-  tililix --cwd ~/src
-  tililix split right -- ssh build-box
-  tililix tab --cwd ~/src --title logs -e journalctl -f
-  tililix list keys",
-        heading("Examples:"),
-    )
+    let mut out = Paint::new(true).paint(HEADING, "Examples:");
+    for example in EXAMPLES {
+        out.push_str(&format!("\n  {example}"));
+    }
+    out
 }
+
+/// The examples of `tililix --help` and of the man page.
+const EXAMPLES: &[&str] = &[
+    "tililix --cwd ~/src",
+    "tililix split right -- ssh build-box",
+    "tililix tab --cwd ~/src --title logs -e journalctl -f",
+    "tililix list keys",
+];
 
 /// Flags that take a separate value: a `-e` or `--` right after one is that value.
 const VALUE_FLAGS: &[&str] = &["--cwd", "--profile", "--title", "--pane", "--tab"];
@@ -501,7 +515,7 @@ fn root_template() -> String {
             "\n{}\n",
             paint.paint(HEADING, format!("{group}:"))
         ));
-        for verb in VERBS.iter().filter(|v| v.group == *group) {
+        for verb in VERBS.iter().filter(|v| v.group == Some(*group)) {
             out.push_str(&command(verb.name, verb.about));
         }
         if *group == HELP_GROUP {
@@ -553,6 +567,7 @@ fn grammar(only_used: bool) -> Command {
         });
         let mut cmd = Command::new(verb.name)
             .about(verb.about)
+            .hide(verb.group.is_none())
             .disable_help_flag(true)
             .args_override_self(true)
             .args(flags)
@@ -702,6 +717,7 @@ pub fn parse(args: Vec<OsString>, env_pane: Option<&OsStr>) -> Result<Invocation
                     .expect("clap requires SHELL"),
             )?,
         },
+        "man" => Invocation::Man,
         _ => Invocation::Open(spawn),
     })
 }
@@ -1593,6 +1609,15 @@ mod tests {
             .expect("split")
             .get_arguments()
             .any(|a| a.get_long() == Some("title") && a.is_hide_set()));
+    }
+
+    #[test]
+    fn man_is_a_hidden_verb_without_flags() {
+        assert_eq!(ok(&["man"]), Invocation::Man);
+        assert!(!usage(&["--help"]).text.contains("man "));
+        let u = usage(&["man", "--pane", "1"]);
+        assert_eq!(u.code, 2);
+        assert!(u.text.contains("--pane is not used by 'man'"), "{}", u.text);
     }
 
     #[test]
