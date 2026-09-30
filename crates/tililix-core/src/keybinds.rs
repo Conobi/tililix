@@ -581,6 +581,15 @@ impl KeybindTable {
             "win.toggle-overview",
             consumed,
         );
+        // F2 renames, as in file managers (Tilix leaves it unbound).
+        table.bind(
+            KeyCombo {
+                key: Key::Named(NamedKey::F2),
+                mods: KeyModifiers::NONE,
+            },
+            "tab.rename",
+            consumed,
+        );
         table.bind(
             KeyCombo {
                 key: Key::Named(NamedKey::Tab),
@@ -717,7 +726,7 @@ pub enum ActionSection {
     Terminal,
     /// Pane layout actions (split, focus, resize).
     Pane,
-    /// Tab management (create, close, switch, overview, maximize).
+    /// Tab management (create, close, switch, overview, maximize, rename).
     Tab,
 }
 
@@ -940,6 +949,14 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
             display_order: 7,
         },
     );
+    m.insert(
+        "tab.rename",
+        ActionMeta {
+            label: "Rename Tab",
+            section: tab,
+            display_order: 8,
+        },
+    );
 
     // Tab — direct switching
     m.insert(
@@ -1071,6 +1088,22 @@ mod tests {
         let bound = table.lookup(&combo).expect("Ctrl+Shift+X should be bound");
         assert_eq!(bound.action, "tab.toggle-maximize");
         assert_eq!(bound.mode, ConsumptionMode::Consumed);
+    }
+
+    #[test]
+    fn rename_is_bound_to_f2_and_can_be_unbound() {
+        let f2 = KeyCombo::from_config_str("f2").expect("f2 parses");
+        let bound = KeybindTable::defaults()
+            .lookup(&f2)
+            .expect("F2 should be bound")
+            .clone();
+        assert_eq!(bound.action, "tab.rename");
+        assert_eq!(bound.mode, ConsumptionMode::Consumed);
+        assert_eq!(action_registry()["tab.rename"].label, "Rename Tab");
+
+        let mut table = KeybindTable::defaults();
+        table.apply_config_overrides(&HashMap::from([("f2".to_string(), String::new())]));
+        assert!(table.lookup(&f2).is_none(), "\"f2\" = \"\" unbinds it");
     }
 
     #[test]

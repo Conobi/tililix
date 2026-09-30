@@ -178,3 +178,127 @@ def test_a_forged_rename_call_is_checked_by_the_instance(app):
     assert result.returncode != 0
     assert "control characters" in result.stderr
     assert _custom_titles(app) == [None]
+
+
+def _entry(atspi):
+    """The rename popover's entry, if it is open."""
+    atspi._app = None
+    return atspi.find_by_name("Tab title")
+
+
+def _open_with_f2(app, atspi):
+    """F2 in the focused terminal opens the rename popover."""
+    atspi.wait_for(lambda: atspi.focused_terminal_pane() is not None, timeout=3.0,
+                   msg="a focused terminal")
+    app.send_keys("F2")
+    atspi.wait_for(lambda: _entry(atspi) is not None, timeout=3.0, msg="the rename popover")
+
+
+def _closes_and_refocuses(atspi):
+    """The popover goes away and the terminal gets the keyboard back."""
+    atspi.wait_for(lambda: _entry(atspi) is None, timeout=3.0, msg="the popover to close")
+    atspi.wait_for(lambda: atspi.focused_terminal_pane() is not None, timeout=3.0,
+                   msg="the focus back on the terminal")
+
+
+def test_f2_type_enter_renames_the_active_tab(app, atspi):
+    """F2 opens the popover with the title selected: typing replaces it, Enter applies."""
+    _two_tabs(app)
+    _open_with_f2(app, atspi)
+    app.type_text("from f2")
+    app.send_keys("Return")
+    _closes_and_refocuses(atspi)
+    assert _custom_titles(app) == [None, "from f2"]
+    atspi.wait_for(lambda: _page_tab_named(atspi, "from f2") is not None, timeout=3.0,
+                   msg="the page tab to show the new title")
+
+
+def test_f2_works_on_a_lone_tab(app, atspi):
+    """With the tab bar hidden the popover opens under the window title instead."""
+    assert len(_tabs(app)) == 1
+    _open_with_f2(app, atspi)
+    app.type_text("solo")
+    app.send_keys("Return")
+    _closes_and_refocuses(atspi)
+    assert _custom_titles(app) == ["solo"]
+
+
+def test_escape_leaves_the_title_unchanged(app, atspi):
+    """Escape cancels whatever was typed."""
+    first, _ = _two_tabs(app)
+    assert _cli(app, "rename", "keep me", "--tab", "2", "--pane", str(first)).returncode == 0
+    _open_with_f2(app, atspi)
+    app.type_text("discarded")
+    app.send_keys("Escape")
+    _closes_and_refocuses(atspi)
+    assert _custom_titles(app) == [None, "keep me"]
+
+
+def test_an_empty_entry_clears_the_title(app, atspi):
+    """Enter on an emptied entry restores the automatic title."""
+    first, _ = _two_tabs(app)
+    assert _cli(app, "rename", "temporary", "--tab", "2", "--pane", str(first)).returncode == 0
+    _open_with_f2(app, atspi)
+    app.send_keys("BackSpace")
+    app.send_keys("Return")
+    _closes_and_refocuses(atspi)
+    assert _custom_titles(app) == [None, None]
+
+
+def test_a_too_long_title_is_refused_inline(app, atspi):
+    """Past 128 characters the popover says why and Enter does nothing."""
+    _two_tabs(app)
+    _open_with_f2(app, atspi)
+    app.type_text("a" * 129, delay=0.3)
+    atspi.wait_for(lambda: atspi.find_by_name("At most 128 characters") is not None,
+                   timeout=3.0, msg="the inline error")
+    app.send_keys("Return")
+    time.sleep(0.3)
+    assert _entry(atspi) is not None, "Enter must not close the popover"
+    assert _custom_titles(app) == [None, None]
+    app.send_keys("Escape")
+    _closes_and_refocuses(atspi)
+
+
+def test_rename_tab_from_the_tab_menu(app, atspi):
+    """Right-click on a tab, "Rename Tab…", type, Enter: that tab is renamed."""
+    _two_tabs(app)
+    auto = _titles(app)[0]
+    atspi.wait_for(lambda: _page_tab_named(atspi, auto) is not None, timeout=3.0,
+                   msg="the first page tab")
+    atspi.click_node(_page_tab_named(atspi, auto), button=3)
+    items = []
+
+    def menu_items():
+        # GTK gives the menu's items no accessible name; "Rename Tab…" is the
+        # first one, in its own section right under the context dots.
+        atspi._app = None
+        items[:] = atspi.find_all_by_role("menu_item")
+        return len(items) >= 4
+
+    atspi.wait_for(menu_items, timeout=3.0, msg="the tab menu")
+    item = items[0]
+    atspi.click_node(item)
+    atspi.wait_for(lambda: _entry(atspi) is not None, timeout=3.0, msg="the rename popover")
+    app.type_text("from menu")
+    app.send_keys("Return")
+    _closes_and_refocuses(atspi)
+    assert _custom_titles(app)[0] == "from menu"
+
+
+def test_double_click_on_a_tab_opens_the_popover(app, atspi):
+    """A double-click on a tab opens the rename popover for that tab."""
+    _two_tabs(app)
+    auto = _titles(app)[0]
+    atspi.wait_for(lambda: _page_tab_named(atspi, auto) is not None, timeout=3.0,
+                   msg="the first page tab")
+    x, y = atspi.screen_center(_page_tab_named(atspi, auto))
+    subprocess.run(
+        ["xdotool", "mousemove", str(x), str(y), "click", "--repeat", "2", "--delay", "80", "1"],
+        check=True, timeout=5,
+    )
+    atspi.wait_for(lambda: _entry(atspi) is not None, timeout=3.0, msg="the rename popover")
+    app.type_text("double")
+    app.send_keys("Return")
+    _closes_and_refocuses(atspi)
+    assert _custom_titles(app)[0] == "double"

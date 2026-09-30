@@ -325,6 +325,16 @@ mod imp {
             });
             tab_group.add_action(&action_toggle_maximize);
 
+            // Rename popover, under this tab's place in the header.
+            let w = widget.downgrade();
+            let action_rename = gio::SimpleAction::new("rename", None);
+            action_rename.connect_activate(move |_, _| {
+                if let Some(s) = w.upgrade() {
+                    crate::tab_rename::open(&s, None);
+                }
+            });
+            tab_group.add_action(&action_rename);
+
             let action_tab_profile = gio::SimpleAction::new_stateful(
                 "profile",
                 Some(&String::static_variant_type()),
@@ -2824,10 +2834,10 @@ impl TabWidget {
         Some((profile, active, on_dot, on_fixed))
     }
 
-    /// Shows the tab-scope chrome popover (dots + Split/Close) anchored to
-    /// `anchor` at the given click coordinates. The tab's action groups
-    /// are inserted on the popover so the menu items resolve outside the
-    /// tab's widget subtree.
+    /// Shows the tab-scope chrome popover (dots, Rename Tab…, Split/Close)
+    /// anchored to `anchor` at the given click coordinates. The tab's action
+    /// groups are inserted on the popover so the menu items resolve outside
+    /// the tab's widget subtree.
     pub(crate) fn show_tab_context_popover(
         &self,
         anchor: &impl IsA<gtk4::Widget>,
@@ -2848,6 +2858,13 @@ impl TabWidget {
             on_dot,
             on_fixed,
         );
+        // Only the tab scope renames, so the item joins the shared chrome
+        // menu here, right under the context dots.
+        if let Some(menu) = popover.menu_model().and_downcast::<gio::Menu>() {
+            let rename = gio::Menu::new();
+            rename.append(Some("Rename Tab…"), Some("tab.rename"));
+            menu.insert_section(1, None, &rename);
+        }
         self.attach_action_groups(&popover);
         popover.set_halign(gtk4::Align::Start);
         popover.set_pointing_to(Some(&gdk4::Rectangle::new(

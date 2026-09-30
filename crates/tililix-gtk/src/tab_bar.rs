@@ -108,9 +108,30 @@ pub(crate) fn connect_scroll_signal(tab_bar: &adw::TabBar, on_scroll: impl Fn() 
 }
 
 /// Marker recording that a tab widget already has its `notify::page` hook
-/// and right-click gesture connected, so repeated bar-wide passes don't
+/// and click gestures connected, so repeated bar-wide passes don't
 /// stack duplicate handlers.
 const COLOR_HOOK_KEY: &str = "tililix-color-hook";
+
+/// The page an `AdwTab` shows right now; `None` while it is recycled.
+fn page_of(adw_tab: &gtk4::Widget) -> Option<adw::TabPage> {
+    adw_tab.find_property("page")?;
+    adw_tab.property::<Option<adw::TabPage>>("page")
+}
+
+/// The `TabWidget` an `AdwTab` shows right now.
+fn shown_tab(adw_tab: &gtk4::Widget) -> Option<crate::tab::TabWidget> {
+    page_of(adw_tab)?
+        .child()
+        .downcast::<crate::tab::TabWidget>()
+        .ok()
+}
+
+/// The `AdwTab` showing `page` in `tab_bar`, if the bar has built one.
+pub(crate) fn adw_tab_for(tab_bar: &adw::TabBar, page: &adw::TabPage) -> Option<gtk4::Widget> {
+    find_adw_tabs(tab_bar.upcast_ref())
+        .into_iter()
+        .find(|tab| page_of(tab).as_ref() == Some(page))
+}
 
 /// Attaches the right-click gesture that opens the tab-scope context
 /// popover on an `AdwTab`. Resolved through its `page` property at click
@@ -124,14 +145,30 @@ fn install_tab_context_gesture(tab_widget: &gtk4::Widget) {
         let Some(adw_tab) = tab_weak.upgrade() else {
             return;
         };
-        if adw_tab.find_property("page").is_none() {
+        if let Some(tab) = shown_tab(&adw_tab) {
+            tab.show_tab_context_popover(&adw_tab, x, y);
+        }
+    });
+    tab_widget.add_controller(gesture);
+}
+
+/// Attaches the double-click gesture that opens the rename popover under an
+/// `AdwTab`. A single click is left alone, so selecting and dragging a tab
+/// work as before.
+fn install_tab_rename_gesture(tab_widget: &gtk4::Widget) {
+    let gesture = gtk4::GestureClick::new();
+    gesture.set_button(gdk4::BUTTON_PRIMARY);
+    let tab_weak = tab_widget.downgrade();
+    gesture.connect_pressed(move |gesture, n_press, _, _| {
+        if n_press != 2 {
             return;
         }
-        let Some(page) = adw_tab.property::<Option<adw::TabPage>>("page") else {
+        gesture.set_state(gtk4::EventSequenceState::Claimed);
+        let Some(adw_tab) = tab_weak.upgrade() else {
             return;
         };
-        if let Some(tab) = page.child().downcast_ref::<crate::tab::TabWidget>() {
-            tab.show_tab_context_popover(&adw_tab, x, y);
+        if let Some(tab) = shown_tab(&adw_tab) {
+            crate::tab_rename::open(&tab, Some(adw_tab));
         }
     });
     tab_widget.add_controller(gesture);
@@ -160,8 +197,10 @@ pub(crate) fn apply_tab_colors(tab_bar: &adw::TabBar) {
         };
         if first_seen {
             tab_widget.connect_notify_local(Some("page"), |w, _| apply_color(w));
-            // Right-click on a tab → tab-scope context popover.
+            // Right-click on a tab → tab-scope context popover;
+            // double-click → rename popover.
             install_tab_context_gesture(&tab_widget);
+            install_tab_rename_gesture(&tab_widget);
         }
     }
 }

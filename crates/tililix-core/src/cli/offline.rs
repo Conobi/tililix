@@ -412,6 +412,17 @@ mod tests {
     }
 
     #[test]
+    fn keys_list_f2_as_rename_tab() {
+        let out = list(&Config::default(), ListWhat::Keys, false, Paint::PLAIN).expect("offline");
+        assert!(
+            out.lines().any(|l| l.starts_with("f2 ")
+                && l.contains("tab.rename")
+                && l.ends_with("Rename Tab")),
+            "{out}"
+        );
+    }
+
+    #[test]
     fn keys_show_only_current_action_names() {
         let (config, _) =
             Config::from_toml("[keybindings]\n\"ctrl+shift+m\" = \"session.toggle-zoom\"\n");

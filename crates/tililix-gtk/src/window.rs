@@ -1024,6 +1024,12 @@ impl Window {
         self.imp().tab_bar.borrow().clone()
     }
 
+    /// The header's title, shown in place of the tab bar while a lone tab
+    /// hides it.
+    pub(crate) fn title_widget(&self) -> Option<adw::WindowTitle> {
+        self.imp().title_widget.borrow().clone()
+    }
+
     /// Returns the `Workspace` id this window renders, if it has been registered.
     pub(crate) fn window_id(&self) -> Option<tililix_core::WindowId> {
         self.imp().window_id.get()

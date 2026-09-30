@@ -24,6 +24,7 @@ mod runtime;
 mod shortcuts_window;
 mod tab;
 mod tab_bar;
+mod tab_rename;
 mod terminal_widget;
 #[cfg(test)]
 mod test_display;
