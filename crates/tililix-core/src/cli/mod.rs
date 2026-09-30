@@ -14,10 +14,10 @@ pub mod style;
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
-use clap::builder::EnumValueParser;
+use clap::builder::{EnumValueParser, PossibleValue, StringValueParser, TypedValueParser};
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::parser::ValueSource;
-use clap::{Arg, ArgAction, ArgMatches, Command, ValueEnum};
+use clap::{Arg, ArgAction, ArgMatches, Command, ValueEnum, ValueHint};
 
 use crate::child_env::PANE_VAR;
 use style::{Paint, HEADING, HINT, LITERAL};
@@ -101,6 +101,14 @@ pub enum ListWhat {
     Keys,
 }
 
+/// A shell `completions` prints the script for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Shell {
+    Bash,
+    Zsh,
+    Fish,
+}
+
 /// One parsed command line: a plain request, no I/O done yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Invocation {
@@ -142,6 +150,10 @@ pub enum Invocation {
         json: bool,
     },
     Check,
+    /// Print the shell's completion registration script.
+    Completions {
+        shell: Shell,
+    },
 }
 
 impl Invocation {
@@ -157,6 +169,7 @@ impl Invocation {
             Invocation::Rename { .. } => "rename",
             Invocation::List { .. } => "list",
             Invocation::Check => "check",
+            Invocation::Completions { .. } => "completions",
         }
     }
 }
@@ -286,7 +299,11 @@ const GROUPS: &[&str] = &[
     "Move around",
     "Name tabs",
     "Inspect",
+    "Shell integration",
 ];
+
+/// The group clap's own `help` command is listed under.
+const HELP_GROUP: &str = "Inspect";
 
 /// Every verb, in help order.
 const VERBS: &[VerbSpec] = &[
@@ -338,6 +355,12 @@ const VERBS: &[VerbSpec] = &[
         flags: &[],
         group: "Inspect",
     },
+    VerbSpec {
+        name: "completions",
+        about: "Print the completion script for bash, zsh or fish",
+        flags: &[],
+        group: "Shell integration",
+    },
 ];
 
 /// Shown under every top-level help: the help ends with the examples (exit
@@ -367,11 +390,13 @@ fn flag_arg(flag: &Flag, used: bool) -> Arg {
             .short('e')
             .value_names(["CMD", "ARGS"])
             .num_args(1..)
+            .value_hint(ValueHint::CommandName)
             .value_parser(clap::value_parser!(OsString)),
         "json" | "clear" => arg.long(flag.id).action(ArgAction::SetTrue),
         "cwd" => arg
             .long("cwd")
             .value_name("DIR")
+            .value_hint(ValueHint::DirPath)
             .allow_hyphen_values(true)
             .value_parser(clap::value_parser!(PathBuf)),
         "profile" => arg
@@ -425,31 +450,49 @@ fn positional(verb: &str) -> Option<Arg> {
                 .value_name("WHAT")
                 .value_parser(EnumValueParser::<ListWhat>::new()),
         ),
+        "completions" => Some(
+            arg("The shell to print the script for")
+                .value_name("SHELL")
+                .required(true)
+                .value_parser(ShellParser),
+        ),
         _ => None,
     }
 }
 
 /// Examples shown in a verb's own help.
 fn verb_examples(verb: &str) -> Option<String> {
-    let example = match verb {
-        "tab" => "tililix tab --cwd ~/src --title logs -e journalctl -f",
-        "split" => "tililix split right -- ssh build-box",
-        "focus" => "tililix focus --tab 2",
-        "rename" => "tililix rename --tab 2 'build logs'",
+    let examples: &[&str] = match verb {
+        "tab" => &["tililix tab --cwd ~/src --title logs -e journalctl -f"],
+        "split" => &["tililix split right -- ssh build-box"],
+        "focus" => &["tililix focus --tab 2"],
+        "rename" => &["tililix rename --tab 2 'build logs'"],
+        "completions" => &[
+            "source <(tililix completions bash)     # in ~/.bashrc",
+            "source <(tililix completions zsh)      # in ~/.zshrc",
+            "tililix completions fish | source      # in ~/.config/fish/config.fish",
+        ],
         _ => return None,
     };
-    Some(format!(
-        "{}\n  {example}",
-        Paint::new(true).paint(HEADING, "Example:")
-    ))
+    let heading = if examples.len() == 1 {
+        "Example:"
+    } else {
+        "Examples:"
+    };
+    let mut out = Paint::new(true).paint(HEADING, heading);
+    for example in examples {
+        out.push_str(&format!("\n  {example}"));
+    }
+    Some(out)
 }
 
 /// The top-level help: commands grouped by what they do, then the options.
 fn root_template() -> String {
     let paint = Paint::new(true);
+    let width = VERBS.iter().map(|v| v.name.len()).max().unwrap_or(0) + 2;
     let command = |name: &str, about: &str| {
         // Padded outside the styles so the columns line up either way.
-        let pad = " ".repeat(10usize.saturating_sub(name.len()));
+        let pad = " ".repeat(width.saturating_sub(name.len()));
         format!("  {}{pad}{about}\n", paint.paint(LITERAL, name))
     };
     let mut out = String::from("{about}\n\n{usage-heading} {usage}\n");
@@ -461,8 +504,10 @@ fn root_template() -> String {
         for verb in VERBS.iter().filter(|v| v.group == *group) {
             out.push_str(&command(verb.name, verb.about));
         }
+        if *group == HELP_GROUP {
+            out.push_str(&command("help", "Show help for a command"));
+        }
     }
-    out.push_str(&command("help", "Show help for a command"));
     out.push_str(&format!(
         "\n{}\n{{options}}{{after-help}}",
         paint.paint(HEADING, "Options:")
@@ -487,18 +532,30 @@ fn root_usage() -> String {
     )
 }
 
-/// The whole grammar.
-fn command() -> Command {
+/// The whole grammar, as parsed and as shown in help. Every verb declares
+/// every flag (unused ones hidden) so a misplaced flag gets a precise error.
+pub fn command() -> Command {
+    grammar(false)
+}
+
+/// The grammar for shell completion: a verb declares only the flags it uses,
+/// so completion never offers a flag the verb would then refuse.
+pub fn completion_command() -> Command {
+    grammar(true)
+}
+
+/// The grammar, with each verb's unused flags hidden or, for `only_used`, left out.
+fn grammar(only_used: bool) -> Command {
     let verbs = VERBS.iter().map(|verb| {
+        let flags = FLAGS.iter().filter_map(|f| {
+            let used = verb.flags.contains(&f.id);
+            (used || !only_used).then(|| flag_arg(f, used))
+        });
         let mut cmd = Command::new(verb.name)
             .about(verb.about)
             .disable_help_flag(true)
             .args_override_self(true)
-            .args(
-                FLAGS
-                    .iter()
-                    .map(|f| flag_arg(f, verb.flags.contains(&f.id))),
-            )
+            .args(flags)
             .arg(help_arg());
         if let Some(arg) = positional(verb.name) {
             cmd = cmd.arg(arg);
@@ -639,8 +696,99 @@ pub fn parse(args: Vec<OsString>, env_pane: Option<&OsStr>) -> Result<Invocation
             json: levels.iter().any(|m| m.get_flag("json")),
         },
         "check" => Invocation::Check,
+        "completions" => Invocation::Completions {
+            shell: shell_arg(
+                sub.get_one::<String>("positional")
+                    .expect("clap requires SHELL"),
+            )?,
+        },
         _ => Invocation::Open(spawn),
     })
+}
+
+/// Takes any word, so an unknown shell reaches [`shell_arg`] and its
+/// suggestion, while help and completion still list the shells.
+#[derive(Clone)]
+struct ShellParser;
+
+impl TypedValueParser for ShellParser {
+    type Value = String;
+
+    fn parse_ref(
+        &self,
+        cmd: &Command,
+        arg: Option<&Arg>,
+        value: &OsStr,
+    ) -> Result<String, clap::Error> {
+        StringValueParser::new().parse_ref(cmd, arg, value)
+    }
+
+    fn possible_values(&self) -> Option<Box<dyn Iterator<Item = PossibleValue> + '_>> {
+        Some(Box::new(
+            Shell::value_variants()
+                .iter()
+                .filter_map(ValueEnum::to_possible_value),
+        ))
+    }
+}
+
+/// A shell name in any case; anything else is a usage error naming the
+/// closest shell (clap's own matcher misses transpositions like `zhs`).
+fn shell_arg(word: &str) -> Result<Shell, Usage> {
+    if let Ok(shell) = Shell::from_str(word, true) {
+        return Ok(shell);
+    }
+    let lower = word.to_lowercase();
+    let similar = Shell::value_variants()
+        .iter()
+        .map(|shell| wire_name(*shell))
+        .map(|name| (edit_distance(&lower, &name), name))
+        .filter(|(distance, _)| *distance <= 2)
+        .min_by_key(|(distance, _)| *distance)
+        .map(|(_, name)| name);
+    Err(Usage::failure(|paint| {
+        let hint = match &similar {
+            Some(name) => format!(
+                "{} a similar shell exists: '{}'",
+                paint.paint(HINT, "tip:"),
+                paint.paint(LITERAL, name)
+            ),
+            None => format!(
+                "{} the shells are bash, zsh and fish",
+                paint.paint(HINT, "hint:")
+            ),
+        };
+        let word = paint.paint(style::WARNING, word);
+        format!(
+            "{}\n\n{hint}\n",
+            paint.error(format!("unknown shell '{word}'"))
+        )
+    }))
+}
+
+/// Edits (insert, delete, substitute, swap two neighbours) from `a` to `b`.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in d[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            d[i][j] = (d[i - 1][j] + 1)
+                .min(d[i][j - 1] + 1)
+                .min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
+            }
+        }
+    }
+    d[a.len()][b.len()]
 }
 
 /// Whether the command line itself set `id` (not a default).
@@ -648,17 +796,29 @@ fn given(matches: &ArgMatches, id: &str) -> bool {
     matches.value_source(id) == Some(ValueSource::CommandLine)
 }
 
-/// Splits `args` at the first `-e` or `--` that is not a flag's value: clap
-/// parses what comes before, everything after is the program's argv.
+/// Splits `args` at [`exec_cut`]: clap parses what comes before, everything
+/// after is the program's argv.
 fn split_exec(args: Vec<OsString>) -> (Vec<OsString>, Option<Vec<OsString>>) {
+    match exec_cut(&args) {
+        Some(cut) => {
+            let mut head = args;
+            let tail = head.split_off(cut + 1);
+            head.pop();
+            (head, Some(tail))
+        }
+        None => (args, None),
+    }
+}
+
+/// The index of the first `-e` or `--` in `args` (`args[0]` is the program
+/// name) that is not a flag's value: every word after it belongs to the
+/// program `tililix` runs, never to `tililix` itself.
+pub fn exec_cut(args: &[OsString]) -> Option<usize> {
     let mut i = 1;
     while i < args.len() {
         let arg = args[i].as_os_str();
         if arg == "-e" || arg == "--" {
-            let mut head = args;
-            let tail = head.split_off(i + 1);
-            head.pop();
-            return (head, Some(tail));
+            return Some(i);
         }
         i += if VALUE_FLAGS.iter().any(|flag| arg == *flag) {
             2
@@ -666,7 +826,7 @@ fn split_exec(args: Vec<OsString>) -> (Vec<OsString>, Option<Vec<OsString>>) {
             1
         };
     }
-    (args, None)
+    None
 }
 
 /// `--pane` wins over a non-empty `$TILILIX_PANE`; neither is a usage error, never a guess.
@@ -722,8 +882,16 @@ fn positive(value: &str) -> Option<u32> {
 }
 
 /// Turns a clap error into our output: help and version pass through; an
-/// unknown command gets clap's "did you mean" or the `-e` hint.
+/// unknown command gets clap's "did you mean" or the `-e` hint; a missing
+/// shell names the shells.
 fn clap_usage(err: clap::Error) -> Usage {
+    if err.kind() == ErrorKind::MissingRequiredArgument {
+        if let Some(ContextValue::Strings(missing)) = err.get(ContextKind::InvalidArg) {
+            if missing.iter().any(|arg| arg == "<SHELL>") {
+                return Usage::error("completions needs a shell: bash, zsh or fish");
+            }
+        }
+    }
     if err.kind() == ErrorKind::InvalidSubcommand {
         if let Some(ContextValue::String(name)) = err.get(ContextKind::InvalidSubcommand) {
             let similar = match err.get(ContextKind::SuggestedSubcommand) {
@@ -1213,7 +1381,10 @@ mod tests {
         }
         assert!(!help.contains("--cwd"), "{help}");
         let root = usage(&["--help"]).text;
-        assert!(root.contains("\nName tabs:\n  rename    Rename"), "{root}");
+        assert!(
+            root.contains("\nName tabs:\n  rename       Rename"),
+            "{root}"
+        );
     }
 
     #[test]
@@ -1286,7 +1457,7 @@ mod tests {
         }
         let root = usage(&["--help"]);
         assert!(
-            root.text.contains("\nMove around:\n  focus     Focus"),
+            root.text.contains("\nMove around:\n  focus        Focus"),
             "{}",
             root.text
         );
@@ -1311,5 +1482,127 @@ mod tests {
     #[test]
     fn an_attached_exec_value_is_a_usage_error() {
         assert_eq!(usage(&["-evim"]).code, 2);
+    }
+
+    #[test]
+    fn completions_takes_one_of_three_shells_in_any_case() {
+        for (word, shell) in [
+            ("bash", Shell::Bash),
+            ("zsh", Shell::Zsh),
+            ("fish", Shell::Fish),
+            ("BASH", Shell::Bash),
+            ("Zsh", Shell::Zsh),
+        ] {
+            assert_eq!(
+                ok(&["completions", word]),
+                Invocation::Completions { shell },
+                "{word}"
+            );
+        }
+        assert_eq!(
+            parse(args(&["completions", "fish"]), None),
+            Ok(Invocation::Completions { shell: Shell::Fish }),
+            "no pane needed"
+        );
+    }
+
+    #[test]
+    fn completions_without_a_known_shell_is_a_usage_error() {
+        let u = usage(&["completions"]);
+        assert_eq!(u.code, 2);
+        assert!(
+            u.text
+                .contains("completions needs a shell: bash, zsh or fish"),
+            "{}",
+            u.text
+        );
+        for (bad, near) in [("zhs", "zsh"), ("bsah", "bash"), ("fihs", "fish")] {
+            let u = usage(&["completions", bad]);
+            assert_eq!(u.code, 2, "{bad}");
+            assert!(
+                u.text.contains(&format!("unknown shell '{bad}'")),
+                "{}",
+                u.text
+            );
+            assert!(
+                u.text
+                    .contains(&format!("tip: a similar shell exists: '{near}'")),
+                "{}",
+                u.text
+            );
+        }
+        let u = usage(&["completions", "powershell"]);
+        assert_eq!(u.code, 2);
+        assert!(
+            u.text.contains("hint: the shells are bash, zsh and fish"),
+            "{}",
+            u.text
+        );
+        assert_eq!(usage(&["completions", "bash", "zsh"]).code, 2);
+    }
+
+    #[test]
+    fn completions_uses_no_flags() {
+        for (words, flag) in [
+            (&["completions", "bash", "--pane", "3"][..], "--pane"),
+            (&["--json", "completions", "zsh"], "--json"),
+            (&["completions", "fish", "-e", "vim"], "-e"),
+        ] {
+            let u = usage(words);
+            assert_eq!(u.code, 2, "{words:?}");
+            assert!(
+                u.text
+                    .contains(&format!("{flag} is not used by 'completions'")),
+                "{}",
+                u.text
+            );
+        }
+    }
+
+    #[test]
+    fn completions_is_listed_in_the_help_index() {
+        let root = usage(&["--help"]).text;
+        assert!(
+            root.contains("\nShell integration:\n  completions  Print"),
+            "{root}"
+        );
+        let help = usage(&["help", "completions"]).text;
+        assert!(help.contains("<SHELL>"), "{help}");
+        assert!(help.contains("bash, zsh, fish"), "{help}");
+        assert!(help.contains("source <(tililix completions zsh)"), "{help}");
+    }
+
+    #[test]
+    fn the_completion_grammar_leaves_out_the_flags_a_verb_does_not_use() {
+        let mut cmd = completion_command();
+        cmd.build();
+        let longs = |verb: &str| -> Vec<String> {
+            cmd.find_subcommand(verb)
+                .expect("a verb")
+                .get_arguments()
+                .filter_map(|a| a.get_long().map(str::to_owned))
+                .collect()
+        };
+        assert_eq!(longs("split"), ["cwd", "profile", "pane", "help"]);
+        assert_eq!(longs("maximize"), ["pane", "help"]);
+        assert_eq!(longs("completions"), ["help"]);
+        let root: Vec<_> = cmd.get_arguments().filter_map(|a| a.get_long()).collect();
+        assert!(root.contains(&"pane") && root.contains(&"json"), "{root:?}");
+        assert!(command()
+            .find_subcommand("split")
+            .expect("split")
+            .get_arguments()
+            .any(|a| a.get_long() == Some("title") && a.is_hide_set()));
+    }
+
+    #[test]
+    fn exec_cut_skips_flag_values() {
+        let cut = |words: &[&str]| exec_cut(&args(words));
+        assert_eq!(cut(&["split", "-e", "vim"]), Some(2));
+        assert_eq!(cut(&["--", "ls"]), Some(1));
+        assert_eq!(cut(&["tab", "--title", "-e", "--", "x"]), Some(4));
+        assert_eq!(cut(&["--title=-e", "-e", "x"]), Some(2));
+        assert_eq!(cut(&["split", "right"]), None);
+        assert_eq!(cut(&["--pane", "--"]), None);
     }
 }

@@ -1,6 +1,7 @@
 //! Tililix — a tiling terminal emulator for Linux.
 //!
-//! Entry point. The command line is parsed before any GTK or D-Bus code runs:
+//! Entry point. A shell completion request (`COMPLETE=<shell>`) is answered
+//! first. Then the command line is parsed before any GTK or D-Bus code runs:
 //! help, version and usage errors exit at once, offline verbs read the config
 //! file and print, and bare `tililix` forwards to a running instance or
 //! becomes one.
@@ -9,6 +10,7 @@ mod application;
 mod cli_client;
 mod cli_ops;
 mod cli_server;
+mod completion;
 mod config_watcher;
 mod context_menu;
 mod dnd;
@@ -37,8 +39,10 @@ use gio::prelude::*;
 use tililix_core::cli::offline::{self, ConfigSource};
 use tililix_core::cli::{self, Invocation, SpawnOpts};
 
-/// Parses argv, then dispatches: usage, offline verb, bare launch, or online verb.
+/// Answers a completion request, or parses argv and dispatches: usage,
+/// offline verb, bare launch, or online verb.
 fn main() -> ExitCode {
+    completion::complete_if_asked();
     let pane = std::env::var_os(tililix_core::child_env::PANE_VAR);
     let invocation = match cli::parse(std::env::args_os().collect(), pane.as_deref()) {
         Ok(invocation) => invocation,
@@ -47,6 +51,7 @@ fn main() -> ExitCode {
     match invocation {
         Invocation::Open(opts) => launch(opts),
         Invocation::Check => check(),
+        Invocation::Completions { shell } => completion::print_registration(shell),
         Invocation::List { what, json } => {
             match offline::list(&offline_config(), what, json, cli_client::stdout_paint()) {
                 Some(out) => {

@@ -163,6 +163,16 @@ pub(crate) fn call(
     method: &str,
     params: &glib::Variant,
 ) -> Result<glib::Variant, CallError> {
+    call_within(bus, method, params, -1)
+}
+
+/// [`call`] that fails after `timeout_ms` (`-1`: the bus default, about 25 s).
+fn call_within(
+    bus: &gio::DBusConnection,
+    method: &str,
+    params: &glib::Variant,
+    timeout_ms: i32,
+) -> Result<glib::Variant, CallError> {
     let app_id = crate::application::app_id();
     bus.call_sync(
         Some(&app_id),
@@ -172,10 +182,20 @@ pub(crate) fn call(
         Some(params),
         None,
         gio::DBusCallFlags::NO_AUTO_START,
-        -1,
+        timeout_ms,
         None::<&gio::Cancellable>,
     )
     .map_err(classify)
+}
+
+/// The running instance's pane list, or `None` on any failure; no retry and
+/// no message, for callers that must stay quiet (shell completion). The
+/// call itself gives up after `timeout`; connecting to the bus is not bounded.
+pub(crate) fn list_panes(timeout: Duration) -> Option<PaneList> {
+    let bus = session_bus().ok()?;
+    let millis = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
+    let reply = call_within(&bus, "ListPanes", &tuple(Vec::new()), millis).ok()?;
+    serde_json::from_str(reply.child_value(0).str()?).ok()
 }
 
 /// Maps a failed call: nobody owns the name → `NotRunning`; an owner without
@@ -361,7 +381,7 @@ fn to_call(invocation: Invocation) -> Result<(&'static str, glib::Variant, Outpu
                 json,
             },
         ),
-        Invocation::Open(_) | Invocation::Check => {
+        Invocation::Open(_) | Invocation::Check | Invocation::Completions { .. } => {
             return Err(CallError::Failed(
                 "not a command for a running instance".into(),
             ))

@@ -276,6 +276,18 @@ def test_a_verb_without_an_instance_exits_3(app):
     assert "error: Tililix is not running" in result.stderr
 
 
+def test_pane_completion_lists_the_live_panes(app):
+    """Shell completion of `--pane` offers `focused`, then every pane of the instance."""
+    first = _keeper(_panes(app))
+    assert _cli(app, "split", "--pane", str(first)).returncode == 0
+    result = _cli(
+        app, "--", "tililix", "maximize", "--pane", "", env_extra={"COMPLETE": "fish"}
+    )
+    assert result.returncode == 0 and result.stderr == ""
+    offered = [line.split("\t")[0] for line in result.stdout.splitlines()]
+    assert offered == ["focused", *map(str, _all_panes(_panes(app)))]
+
+
 def _window_panes(listed, index):
     """(pane, focused) pairs of a window's active tab."""
     tab = next(t for t in listed["windows"][index]["tabs"] if t["active"])

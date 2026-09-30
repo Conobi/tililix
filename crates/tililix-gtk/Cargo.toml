@@ -35,6 +35,8 @@ uuid = { workspace = true }
 regex = { workspace = true }
 dirs = { workspace = true }
 thiserror = { workspace = true }
+clap = { workspace = true }
+clap_complete = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
