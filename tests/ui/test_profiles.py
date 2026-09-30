@@ -83,7 +83,7 @@ def _wait_for_settled_tab_count(atspi, expected):
 def test_hold_opens_picker_and_profile_lands_in_model(profile_app):
     """Holding '+' opens the picker; choosing 'work' creates a pane with that profile."""
     app, atspi, _ = profile_app
-    plus = atspi.find_button("New Session")
+    plus = atspi.find_button("New Tab")
     assert plus is not None
     x, y = atspi.screen_center(plus)
     app.hold_button(x, y)
@@ -100,7 +100,7 @@ def test_hold_opens_picker_and_profile_lands_in_model(profile_app):
 def test_short_click_still_creates_a_tab(profile_app):
     """A plain click on '+' is a click, not a hold: no picker, one new tab."""
     app, atspi, _ = profile_app
-    plus = atspi.find_button("New Session")
+    plus = atspi.find_button("New Tab")
     atspi.click_node(plus)
     _wait_for_settled_tab_count(atspi, 2)
     assert atspi.find_by_name("work") is None, "no picker for a short click"
@@ -174,7 +174,7 @@ def test_creation_picker_colours_the_tab_not_the_pane(profile_app):
     before = _tab_contexts(app.dump_workspace())
     assert all(c is None for c in before.values()), "no context at rest"
 
-    plus = atspi.find_button("New Session")
+    plus = atspi.find_button("New Tab")
     x, y = atspi.screen_center(plus)
     app.hold_button(x, y)
     _pick_dot_in_picker(app, atspi)
@@ -260,7 +260,7 @@ def test_renaming_a_profile_retags_the_panes_that_used_it(profile_app):
     """A rename in the CRUD editor follows through to every leaf on that name."""
     app, atspi, _ = profile_app
     # Give a pane the 'work' profile through the creation picker.
-    plus = atspi.find_button("New Session")
+    plus = atspi.find_button("New Tab")
     x, y = atspi.screen_center(plus)
     app.hold_button(x, y)
     atspi.wait_for(lambda: atspi.find_by_name("work") is not None, msg="picker row 'work'")

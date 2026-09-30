@@ -879,7 +879,7 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.new-tab",
         ActionMeta {
-            label: "New Session",
+            label: "New Tab",
             section: tab,
             display_order: 0,
         },
@@ -887,7 +887,7 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.close-tab",
         ActionMeta {
-            label: "Close Session",
+            label: "Close Tab",
             section: tab,
             display_order: 1,
         },
@@ -895,7 +895,7 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.next-tab",
         ActionMeta {
-            label: "Next Session",
+            label: "Next Tab",
             section: tab,
             display_order: 2,
         },
@@ -903,7 +903,7 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.prev-tab",
         ActionMeta {
-            label: "Previous Session",
+            label: "Previous Tab",
             section: tab,
             display_order: 3,
         },
@@ -911,7 +911,7 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.first-tab",
         ActionMeta {
-            label: "First Session",
+            label: "First Tab",
             section: tab,
             display_order: 4,
         },
@@ -919,7 +919,7 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.last-tab",
         ActionMeta {
-            label: "Last Session",
+            label: "Last Tab",
             section: tab,
             display_order: 5,
         },
@@ -945,7 +945,7 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.switch-tab-1",
         ActionMeta {
-            label: "Switch to Session 1",
+            label: "Switch to Tab 1",
             section: tab,
             display_order: 10,
         },
@@ -953,7 +953,7 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.switch-tab-2",
         ActionMeta {
-            label: "Switch to Session 2",
+            label: "Switch to Tab 2",
             section: tab,
             display_order: 11,
         },
@@ -961,7 +961,7 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.switch-tab-3",
         ActionMeta {
-            label: "Switch to Session 3",
+            label: "Switch to Tab 3",
             section: tab,
             display_order: 12,
         },
@@ -969,7 +969,7 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.switch-tab-4",
         ActionMeta {
-            label: "Switch to Session 4",
+            label: "Switch to Tab 4",
             section: tab,
             display_order: 13,
         },
@@ -977,7 +977,7 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.switch-tab-5",
         ActionMeta {
-            label: "Switch to Session 5",
+            label: "Switch to Tab 5",
             section: tab,
             display_order: 14,
         },
@@ -985,7 +985,7 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.switch-tab-6",
         ActionMeta {
-            label: "Switch to Session 6",
+            label: "Switch to Tab 6",
             section: tab,
             display_order: 15,
         },
@@ -993,7 +993,7 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.switch-tab-7",
         ActionMeta {
-            label: "Switch to Session 7",
+            label: "Switch to Tab 7",
             section: tab,
             display_order: 16,
         },
@@ -1001,7 +1001,7 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.switch-tab-8",
         ActionMeta {
-            label: "Switch to Session 8",
+            label: "Switch to Tab 8",
             section: tab,
             display_order: 17,
         },
@@ -1009,7 +1009,7 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.switch-tab-9",
         ActionMeta {
-            label: "Switch to Session 9",
+            label: "Switch to Tab 9",
             section: tab,
             display_order: 18,
         },

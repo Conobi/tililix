@@ -901,7 +901,7 @@ fn build_profile_editor(
     // Context Tint Strength — Fix #7: add subtitle.
     let tint_row = adw::ActionRow::builder()
         .title("Context Tint Strength")
-        .subtitle("How strongly a session color tints the background.")
+        .subtitle("How strongly a tab color tints the background.")
         .build();
     let tint_scale = gtk4::Scale::builder()
         .orientation(gtk4::Orientation::Horizontal)
@@ -1285,13 +1285,13 @@ fn build_general_page(
     // --- Context Indicators group ---
     let context_group = adw::PreferencesGroup::builder()
         .title("Context Indicators")
-        .description("Visual cues for session identity.")
+        .description("Visual cues for tab identity.")
         .build();
 
     // Fix #7: add subtitle.
     let border_row = adw::SwitchRow::builder()
         .title("Inner Border")
-        .subtitle("Colored line around panes with a session color.")
+        .subtitle("Colored line around panes with a tab color.")
         .active(config.appearance.context_border)
         .build();
 

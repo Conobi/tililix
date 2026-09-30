@@ -171,11 +171,11 @@ mod imp {
 
             // "+" button first, before the split buttons.
             let plus_btn = gtk4::Button::from_icon_name("tililix-new-window-symbolic");
-            plus_btn.set_tooltip_text(Some("New Session"));
+            plus_btn.set_tooltip_text(Some("New Tab"));
             plus_btn.add_css_class("flat");
             plus_btn.set_action_name(Some("win.new-tab"));
 
-            plus_btn.update_property(&[gtk4::accessible::Property::Label("New Session")]);
+            plus_btn.update_property(&[gtk4::accessible::Property::Label("New Tab")]);
             split_v_btn.update_property(&[gtk4::accessible::Property::Label("Split Vertically")]);
             split_h_btn.update_property(&[gtk4::accessible::Property::Label("Split Horizontally")]);
 
@@ -273,8 +273,7 @@ mod imp {
             title_mark.set_valign(gtk4::Align::Center);
             title_mark.set_visible(false);
             title_mark.set_accessible_role(gtk4::AccessibleRole::Img);
-            title_mark
-                .update_property(&[gtk4::accessible::Property::Label("Session context mark")]);
+            title_mark.update_property(&[gtk4::accessible::Property::Label("Tab context mark")]);
             let mark_colors = self.title_mark_colors.clone();
             title_mark.set_draw_func(move |_da, cr, width, height| {
                 let colors = mark_colors.borrow();
@@ -332,13 +331,13 @@ mod imp {
 
             // -- Right: overview, menu, CSD --
             let overview_btn = gtk4::Button::from_icon_name("tililix-grid-view-symbolic");
-            overview_btn.set_tooltip_text(Some("Session Overview"));
+            overview_btn.set_tooltip_text(Some("Tab Overview"));
             overview_btn.add_css_class("flat");
             overview_btn.set_action_name(Some("win.toggle-overview"));
 
             let menu = gio::Menu::new();
             let section1 = gio::Menu::new();
-            section1.append(Some("New Session"), Some("win.new-tab"));
+            section1.append(Some("New Tab"), Some("win.new-tab"));
             section1.append(Some("New Window"), Some("app.new-window"));
             menu.append_section(None, &section1);
             let section2 = gio::Menu::new();
@@ -1180,7 +1179,7 @@ impl Window {
     /// deselection. It seeds from any title the tab already has (an adopted
     /// pane arrives with one; a freshly spawned shell has none yet).
     fn bind_page_title(&self, page: &adw::TabPage, tab: &crate::tab::TabWidget) {
-        let fallback = format!("Session {}", tab.tab_number());
+        let fallback = format!("Tab {}", tab.tab_number());
         let page_weak = page.downgrade();
         let fallback_for_handler = fallback.clone();
         tab.connect_local("focused-title-changed", false, move |values| {
@@ -1225,7 +1224,7 @@ impl Window {
         };
         let tab = tab.clone();
 
-        let fallback = format!("Session {}", tab.tab_number());
+        let fallback = format!("Tab {}", tab.tab_number());
 
         // Connect to focused-title-changed → update tab page title + the
         // single-tab header title.
@@ -1602,7 +1601,7 @@ impl Window {
         app.register_tab(tid, &tab);
 
         let page = imp.tab_view.append(&tab);
-        page.set_title(&format!("Session {n}"));
+        page.set_title(&format!("Tab {n}"));
         self.bind_page_title(&page, &tab);
         page
     }

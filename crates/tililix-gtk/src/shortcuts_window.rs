@@ -81,7 +81,7 @@ pub(crate) fn show_shortcuts_dialog(parent: &impl IsA<gtk4::Widget>) {
                 .find_map(|a| combos_by_action.get(&a).and_then(|v| v.first().cloned()));
             if let Some(accel) = representative {
                 tab_entries.push(Entry {
-                    label: "Switch to Session 1\u{2013}9",
+                    label: "Switch to Tab 1\u{2013}9",
                     accelerators: vec![accel],
                     display_order: 10,
                 });

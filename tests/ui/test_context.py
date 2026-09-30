@@ -82,7 +82,7 @@ def test_tab_context_shows_title_mark_not_badges(app, atspi):
     atspi.click_node(_title_label(atspi), button=3)
     _pick_dot(app, atspi)
     atspi.wait_for(
-        lambda: len(_showing_images(atspi, "Session context mark")) == 1,
+        lambda: len(_showing_images(atspi, "Tab context mark")) == 1,
         msg="tab context mark showing",
     )
     assert _badges_under_hover(atspi) == 0, "no pane badge for tab scope"
@@ -90,7 +90,7 @@ def test_tab_context_shows_title_mark_not_badges(app, atspi):
     atspi.click_node(_title_label(atspi), button=3)
     _pick_dot(app, atspi)
     atspi.wait_for(
-        lambda: _showing_images(atspi, "Session context mark") == [],
+        lambda: _showing_images(atspi, "Tab context mark") == [],
         msg="mark hidden after toggle-off",
     )
 
@@ -129,4 +129,4 @@ def test_pane_context_shows_badge_not_title_mark(app, atspi):
         timeout=4.0,
         msg="exactly one pane badge showing",
     )
-    assert _showing_images(atspi, "Session context mark") == [], "no tab indicator"
+    assert _showing_images(atspi, "Tab context mark") == [], "no tab indicator"

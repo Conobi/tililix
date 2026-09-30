@@ -491,14 +491,14 @@ pub(crate) fn list_panes(app: &Application) -> PaneList {
     PaneList { windows }
 }
 
-/// The title a tab shows: custom, else the focused terminal's, else "Session N".
+/// The title a tab shows: custom, else the focused terminal's, else "Tab N".
 fn tab_title(app: &Application, tid: TabId) -> String {
     let Some(widget) = app.tab_widget(tid) else {
         return String::new();
     };
     let title = widget.focused_title();
     if title.is_empty() {
-        format!("Session {}", widget.tab_number())
+        format!("Tab {}", widget.tab_number())
     } else {
         title
     }
