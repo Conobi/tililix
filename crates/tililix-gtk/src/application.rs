@@ -111,38 +111,6 @@ pub(crate) struct GradientStop {
     pub position: f64,
 }
 
-/// Builds the global window chrome CSS (everything except the per-window gradient).
-///
-/// Overrides libadwaita named colors and CSS custom properties so the chrome
-/// (headerbar, tab bar, window controls) matches the terminal. The foreground
-/// is "white" or "black" based on WCAG luminance.
-///
-/// Everything that repaints the window from the terminal palette is scoped to
-/// [`crate::window::TILILIX_WINDOW_CLASS`]. Unscoped, `window { background:
-/// transparent }` also reaches the dialogs GTK opens on our behalf — the color
-/// chooser rendered see-through because of exactly that.
-///
-/// Popovers are the mirror image: they *are* inside a Tililix window, so they
-/// inherit `--window-fg-color` and end up painting menu text in the terminal's
-/// foreground instead of the system one. They are put back onto libadwaita's
-/// own popover colors here, because a menu is chrome and must stay legible
-/// under any color scheme.
-///
-/// The tab rules settle two inconsistencies of the stock stylesheet under our
-/// gradient: separators are hidden outright (libadwaita fades only the ones
-/// adjacent to the selected tab, so they appeared at some positions and not
-/// others), and the selected tab gets a stronger fill plus an outline, since
-/// the stock 10%-of-`currentColor` fill is invisible over a tinted tab.
-///
-/// Resting tabs get a wash of their own at half the strength of the hover
-/// state, which gives every tab an edge now that the separators are gone. It
-/// is keyed on `currentColor`, so it darkens a tab sitting on the light end of
-/// a gradient and lightens one on the dark end. The `:hover` and `:selected`
-/// rules are more specific and still win. A lone tab keeps no wash at all —
-/// there is nothing to tell it apart from.
-///
-/// Per-tab label colours are *not* here: they have to outrank the gradient
-/// provider's zone rule, so they live with it. See [`build_gradient_css`].
 /// Whether the default profile's color scheme has a dark background.
 pub(crate) fn is_default_profile_dark(config: &tililix_core::Config) -> bool {
     let scheme_name = config
@@ -164,14 +132,37 @@ fn default_profile_color_scheme(config: &tililix_core::Config) -> libadwaita::Co
     }
 }
 
-fn build_chrome_css(
-    focus_r: f64,
-    focus_g: f64,
-    focus_b: f64,
-    opacity: f64,
-    config: &tililix_core::Config,
-    popover_scheme_name: &str,
-) -> String {
+/// Builds the global window chrome CSS (everything except the per-window gradient).
+///
+/// Overrides libadwaita named colors and CSS custom properties so the chrome
+/// (headerbar, tab bar, window controls) matches the terminal. The foreground
+/// is "white" or "black" based on WCAG luminance.
+///
+/// Everything that repaints the window from the terminal palette is scoped to
+/// [`crate::window::TILILIX_WINDOW_CLASS`]. Unscoped, `window { background:
+/// transparent }` also reaches the dialogs GTK opens on our behalf — the color
+/// chooser rendered see-through because of exactly that.
+///
+/// Popovers are not styled here. This provider is shared by every window, so
+/// a popover palette written into it follows whichever window repainted last;
+/// each window themes its own popovers instead. See [`build_gradient_css`].
+///
+/// The tab rules settle two inconsistencies of the stock stylesheet under our
+/// gradient: separators are hidden outright (libadwaita fades only the ones
+/// adjacent to the selected tab, so they appeared at some positions and not
+/// others), and the selected tab gets a stronger fill plus an outline, since
+/// the stock 10%-of-`currentColor` fill is invisible over a tinted tab.
+///
+/// Resting tabs get a wash of their own at half the strength of the hover
+/// state, which gives every tab an edge now that the separators are gone. It
+/// is keyed on `currentColor`, so it darkens a tab sitting on the light end of
+/// a gradient and lightens one on the dark end. The `:hover` and `:selected`
+/// rules are more specific and still win. A lone tab keeps no wash at all —
+/// there is nothing to tell it apart from.
+///
+/// Per-tab label colours are *not* here either: they have to outrank the
+/// gradient provider's zone rule, so they live with it.
+fn build_chrome_css(focus_r: f64, focus_g: f64, focus_b: f64, opacity: f64) -> String {
     let dark = crate::renderer::is_dark_background(focus_r, focus_g, focus_b);
     let fg = if dark { "white" } else { "black" };
 
@@ -194,77 +185,6 @@ fn build_chrome_css(
         ));
     }
 
-    // Derive popover colors from the focused pane's color scheme.
-    let popover_css = {
-        let (scheme, _) =
-            tililix_core::resolve_color_scheme(popover_scheme_name, &config.color_schemes);
-        let (br, bg, bb) = scheme.background.to_f64();
-        let (fr, fg_c, fb) = scheme.foreground.to_f64();
-        let scheme_dark = crate::renderer::is_dark_background(br, bg, bb);
-        let shift = |c: f64, lighten: bool, amt: f64| -> f64 {
-            if lighten {
-                (c + amt).min(1.0)
-            } else {
-                (c - amt).max(0.0)
-            }
-        };
-        let rgb = |r: f64, g: f64, b: f64| -> String {
-            format!(
-                "rgb({},{},{})",
-                (r * 255.0) as u8,
-                (g * 255.0) as u8,
-                (b * 255.0) as u8
-            )
-        };
-        let pop_bg = rgb(
-            shift(br, scheme_dark, 0.06),
-            shift(bg, scheme_dark, 0.06),
-            shift(bb, scheme_dark, 0.06),
-        );
-        let pop_fg = rgb(fr, fg_c, fb);
-        let base_bg = rgb(br, bg, bb);
-        let view_bg = rgb(
-            shift(br, !scheme_dark, 0.02),
-            shift(bg, !scheme_dark, 0.02),
-            shift(bb, !scheme_dark, 0.02),
-        );
-        let card_bg = if scheme_dark {
-            "rgba(255,255,255,0.08)".to_string()
-        } else {
-            "rgba(255,255,255,0.8)".to_string()
-        };
-        let shade = if scheme_dark {
-            "rgba(0,0,0,0.36)"
-        } else {
-            "rgba(0,0,0,0.07)"
-        };
-        let w = crate::window::TILILIX_WINDOW_CLASS;
-        format!(
-            "window.{w} popover {{ \
-                 --window-bg-color: {base_bg}; \
-                 --window-fg-color: {pop_fg}; \
-                 --view-bg-color: {view_bg}; \
-                 --view-fg-color: {pop_fg}; \
-                 --dialog-bg-color: {pop_bg}; \
-                 --dialog-fg-color: {pop_fg}; \
-                 --card-bg-color: {card_bg}; \
-                 --card-fg-color: {pop_fg}; \
-                 --card-shade-color: {shade}; \
-                 --shade-color: {shade}; \
-                 --popover-bg-color: {pop_bg}; \
-                 --popover-fg-color: {pop_fg}; \
-                 color: {pop_fg}; \
-             }} \
-             window.{w} popover > contents, \
-             window.{w} popover > arrow {{ \
-                 background-color: {pop_bg}; \
-                 color: {pop_fg}; \
-             }} \
-             window.{w} popover > contents label, \
-             window.{w} popover > contents button {{ color: {pop_fg}; }}",
-        )
-    };
-
     let win = crate::window::TILILIX_WINDOW_CLASS;
 
     format!(
@@ -277,7 +197,6 @@ fn build_chrome_css(
              --headerbar-darker-shade-color: transparent; \
              --window-fg-color: {fg}; \
          }} \
-         {popover_css} \
          window.{win} tabbar tabbox > separator {{ opacity: 0; }} \
          window.{win} tabbar tab image {{ -gtk-icon-size: 12px; }} \
          window.{win} tabbar tab {{ \
@@ -370,17 +289,20 @@ pub(crate) fn sample_stops(stops: &[GradientStop], pct: f64) -> (f64, f64, f64) 
 /// Those `*` rules reach further than the header, though: a popover is
 /// parented to the widget it points at, so the menu opened from a tab is a CSS
 /// descendant of that tab and took the tab's label colour — black text on a
-/// dark menu whenever a light tab sat under a dark theme. A menu belongs to the
-/// system theme, not to the gradient it was opened over, so the last two rules
-/// hand the popover node the theme's own foreground and put everything inside
-/// it back to inheriting, which is what `color` does anywhere the header is not
-/// interfering.
+/// dark menu whenever a light tab sat under a dark theme. A menu wears the
+/// palette of `popover_scheme` (the window's focused pane), not the gradient it
+/// was opened over, so the popover rules hand the popover node that palette's
+/// foreground and put everything inside it back to inheriting.
+///
+/// The popover palette itself lives here, not in the display-wide chrome
+/// provider, so that each window's menus follow that window's focused pane.
+/// See [`build_popover_css`].
 pub(crate) fn build_gradient_css(
     stops: &[GradientStop],
     opacity: f64,
     css_class: &str,
     zone_fg: [bool; 3],
-    popover_fg: &str,
+    popover_scheme: &tililix_core::ColorScheme,
 ) -> String {
     let bg_rule = if stops.len() <= 1 {
         let (r, g, b) = if let Some(s) = stops.first() {
@@ -456,6 +378,8 @@ pub(crate) fn build_gradient_css(
     let [left_dark, center_dark, right_dark] = zone_fg;
     let on_dark = crate::tab_bar::TAB_ON_DARK_CLASS;
     let on_light = crate::tab_bar::TAB_ON_LIGHT_CLASS;
+    let popover_fg = css_rgb(popover_scheme.foreground.to_f64());
+    let popover_css = build_popover_css(css_class, popover_scheme);
     format!(
         ".{css_class} toolbarview > .top-bar {{ {bg_rule} }} \
          .{css_class} .toolbar-start, \
@@ -482,10 +406,91 @@ pub(crate) fn build_gradient_css(
          .{css_class} dialog .toolbar-center, \
          .{css_class} dialog .toolbar-center *, \
          .{css_class} dialog .toolbar-end, \
-         .{css_class} dialog .toolbar-end button {{ color: initial; }}",
+         .{css_class} dialog .toolbar-end button {{ color: initial; }} \
+         {popover_css}",
         fg(left_dark),
         fg(center_dark),
         fg(right_dark),
+    )
+}
+
+/// Formats an sRGB triple in `0.0..=1.0` as a CSS `rgb()` value.
+fn css_rgb((r, g, b): (f64, f64, f64)) -> String {
+    format!(
+        "rgb({},{},{})",
+        (r * 255.0) as u8,
+        (g * 255.0) as u8,
+        (b * 255.0) as u8
+    )
+}
+
+/// The popover palette for the window carrying `css_class`, derived from
+/// `scheme`.
+///
+/// Libadwaita colours a popover through `--popover-*` and the other named
+/// colour variables, but an inherited variable does not reach `popover >
+/// contents` once the theme has set it there, so the background and
+/// foreground are also set as direct properties on `contents` and `arrow`.
+///
+/// Keyed on the window's own class: every popover is parented somewhere inside
+/// its window, so `.<css_class> popover` reaches the same menus a
+/// `window.tililix-window popover` rule did, but only this window's.
+fn build_popover_css(css_class: &str, scheme: &tililix_core::ColorScheme) -> String {
+    let (br, bg, bb) = scheme.background.to_f64();
+    let dark = crate::renderer::is_dark_background(br, bg, bb);
+    let shift = |c: f64, lighten: bool, amt: f64| -> f64 {
+        if lighten {
+            (c + amt).min(1.0)
+        } else {
+            (c - amt).max(0.0)
+        }
+    };
+    let pop_bg = css_rgb((
+        shift(br, dark, 0.06),
+        shift(bg, dark, 0.06),
+        shift(bb, dark, 0.06),
+    ));
+    let pop_fg = css_rgb(scheme.foreground.to_f64());
+    let base_bg = css_rgb((br, bg, bb));
+    let view_bg = css_rgb((
+        shift(br, !dark, 0.02),
+        shift(bg, !dark, 0.02),
+        shift(bb, !dark, 0.02),
+    ));
+    let card_bg = if dark {
+        "rgba(255,255,255,0.08)"
+    } else {
+        "rgba(255,255,255,0.8)"
+    };
+    let shade = if dark {
+        "rgba(0,0,0,0.36)"
+    } else {
+        "rgba(0,0,0,0.07)"
+    };
+    let c = css_class;
+    format!(
+        ".{c} popover {{ \
+             --window-bg-color: {base_bg}; \
+             --window-fg-color: {pop_fg}; \
+             --view-bg-color: {view_bg}; \
+             --view-fg-color: {pop_fg}; \
+             --dialog-bg-color: {pop_bg}; \
+             --dialog-fg-color: {pop_fg}; \
+             --card-bg-color: {card_bg}; \
+             --card-fg-color: {pop_fg}; \
+             --card-shade-color: {shade}; \
+             --shade-color: {shade}; \
+             --popover-bg-color: {pop_bg}; \
+             --popover-fg-color: {pop_fg}; \
+             color: {pop_fg}; \
+         }} \
+         .{c} popover > contents, \
+         .{c} popover > arrow {{ \
+             background-color: {pop_bg}; \
+             color: {pop_fg}; \
+         }} \
+         .{c} popover > contents label, \
+         .{c} popover > contents button {{ color: {pop_fg}; }}",
     )
 }
 
@@ -624,19 +629,7 @@ mod imp {
             // inherits it by having no background of their own.
             let css = gtk4::CssProvider::new();
             let alpha = initial_config.appearance.background_opacity;
-            let default_scheme = initial_config
-                .profiles
-                .get(&initial_config.default_profile)
-                .map(|p| p.color_scheme.as_str())
-                .unwrap_or(tililix_core::DEFAULT_SCHEME);
-            css.load_from_string(&build_chrome_css(
-                bg_r,
-                bg_g,
-                bg_b,
-                alpha,
-                &initial_config,
-                default_scheme,
-            ));
+            css.load_from_string(&build_chrome_css(bg_r, bg_g, bg_b, alpha));
             gtk4::style_context_add_provider_for_display(
                 &display,
                 &css,
@@ -1183,33 +1176,21 @@ impl Application {
                 style_manager.set_color_scheme(default_profile_color_scheme(config));
             }
 
-            let default_scheme = config
-                .profiles
-                .get(&config.default_profile)
-                .map(|p| p.color_scheme.as_str())
-                .unwrap_or(tililix_core::DEFAULT_SCHEME);
             css.load_from_string(&build_chrome_css(
                 bg_r,
                 bg_g,
                 bg_b,
                 config.appearance.background_opacity,
-                config,
-                default_scheme,
             ));
         }
     }
-    /// Updates the global chrome CSS and dark/light mode for the focused pane.
+    /// Reloads the display-wide chrome CSS (foreground colors, scheme classes)
+    /// from the focused pane's background, and re-asserts the libadwaita
+    /// dark/light mode from the default profile.
     ///
-    /// Sets the libadwaita color scheme (dark/light) based on the focused
-    /// pane's background luminance, and reloads the global chrome CSS
-    /// (foreground colors, scheme classes). The per-window gradient is
-    /// handled separately by `Window::update_gradient`.
-    pub(crate) fn update_chrome_css(
-        &self,
-        focus_bg: &tililix_core::HexColor,
-        opacity: f64,
-        focus_scheme_name: &str,
-    ) {
+    /// The per-window gradient and popover palette are handled separately by
+    /// `Window::update_gradient`.
+    pub(crate) fn update_chrome_css(&self, focus_bg: &tililix_core::HexColor, opacity: f64) {
         if let Some(ref css) = *self.imp().css_provider.borrow() {
             let (fr, fg, fb) = focus_bg.to_f64();
 
@@ -1218,14 +1199,7 @@ impl Application {
                 style_manager.set_color_scheme(default_profile_color_scheme(&self.config()));
             }
 
-            css.load_from_string(&build_chrome_css(
-                fr,
-                fg,
-                fb,
-                opacity,
-                &self.config(),
-                focus_scheme_name,
-            ));
+            css.load_from_string(&build_chrome_css(fr, fg, fb, opacity));
         }
     }
 
@@ -1256,7 +1230,88 @@ impl Default for Application {
 
 #[cfg(test)]
 mod tests {
-    use super::{sample_stops, GradientStop};
+    use super::{build_chrome_css, build_gradient_css, sample_stops, GradientStop};
+
+    /// A scheme with the given background and foreground, `#rrggbb` each.
+    fn scheme(bg: &str, fg: &str) -> tililix_core::ColorScheme {
+        let no_user_schemes = std::collections::HashMap::new();
+        let (base, _) =
+            tililix_core::resolve_color_scheme(tililix_core::DEFAULT_SCHEME, &no_user_schemes);
+        tililix_core::ColorScheme {
+            background: tililix_core::HexColor::from_hex(bg).expect("valid hex"),
+            foreground: tililix_core::HexColor::from_hex(fg).expect("valid hex"),
+            ..base.clone()
+        }
+    }
+
+    /// The declarations of the first rule whose selector list contains
+    /// `selector`, or `None`.
+    fn rule_body<'a>(css: &'a str, selector: &str) -> Option<&'a str> {
+        let at = css.find(selector)?;
+        let open = at + css[at..].find('{')?;
+        let close = open + css[open..].find('}')?;
+        Some(&css[open + 1..close])
+    }
+
+    /// The display-wide chrome provider is shared by every window, so any
+    /// popover palette in it would leak the last-painted window's theme into
+    /// all the others.
+    #[test]
+    fn chrome_css_carries_no_popover_rules() {
+        for (r, g, b) in [(0.0, 0.0, 0.0), (1.0, 1.0, 1.0)] {
+            let css = build_chrome_css(r, g, b, 1.0);
+            assert!(
+                !css.contains("popover"),
+                "the shared chrome CSS must not style popovers: {css}"
+            );
+        }
+    }
+
+    /// A dark focused scheme gives this window's popovers a dark surface
+    /// and that scheme's light foreground, set directly on `contents`.
+    #[test]
+    fn gradient_css_themes_popovers_from_a_dark_scheme() {
+        let css = build_gradient_css(
+            &[],
+            1.0,
+            "tililix-w-7",
+            [true; 3],
+            &scheme("#101010", "#eeeeee"),
+        );
+        let body = rule_body(&css, ".tililix-w-7 popover > contents")
+            .expect("the window's popover contents are styled");
+        assert!(body.contains("background-color: rgb(31,31,31)"), "{body}");
+        assert!(body.contains("color: rgb(238,238,238)"), "{body}");
+        assert!(
+            !css.contains("window.tililix-window popover"),
+            "popover rules are keyed on the window's own class"
+        );
+    }
+
+    /// The inverse: a light focused scheme gives a light surface and the
+    /// scheme's dark foreground.
+    #[test]
+    fn gradient_css_themes_popovers_from_a_light_scheme() {
+        let css = build_gradient_css(
+            &[],
+            1.0,
+            "tililix-w-8",
+            [false; 3],
+            &scheme("#fafafa", "#202020"),
+        );
+        let body = rule_body(&css, ".tililix-w-8 popover > contents")
+            .expect("the window's popover contents are styled");
+        assert!(
+            body.contains("background-color: rgb(234,234,234)"),
+            "{body}"
+        );
+        assert!(body.contains("color: rgb(32,32,32)"), "{body}");
+        let vars = rule_body(&css, ".tililix-w-8 popover {").expect("popover variables");
+        assert!(
+            vars.contains("--popover-bg-color: rgb(234,234,234)"),
+            "{vars}"
+        );
+    }
 
     /// A stop list for `positions`, alternating black and white so every
     /// sample has an unambiguous expected value.

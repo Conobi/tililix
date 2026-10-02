@@ -1459,14 +1459,14 @@ impl Window {
         }
     }
 
-    /// Updates this window's header bar gradient.
-    ///
-    /// Loads a CSS rule into the per-window gradient provider so each
-    /// window can show an independent gradient.
-    /// Updates this window's header bar gradient and per-zone foreground colors.
+    /// Reloads this window's own CSS provider: header gradient, per-zone
+    /// foreground colors, and the palette of every popover in this window.
     ///
     /// `zone_fg`: `[left, center, right]` — `true` means dark background
     /// (use white text), `false` means light background (use black text).
+    /// `focused_scheme` is the color scheme slug of the window's focused pane;
+    /// user-defined schemes resolve through the app config, and a window not
+    /// yet attached to the app falls back to the bundled schemes.
     pub(crate) fn update_gradient(
         &self,
         stops: &[crate::application::GradientStop],
@@ -1475,29 +1475,19 @@ impl Window {
         focused_scheme: &str,
     ) {
         let imp = self.imp();
-        let pop_fg = self
+        let user_schemes = self
             .application()
             .and_downcast::<crate::application::Application>()
-            .map(|app| {
-                let config = app.config();
-                let (scheme, _) =
-                    tililix_core::resolve_color_scheme(focused_scheme, &config.color_schemes);
-                let (r, g, b) = scheme.foreground.to_f64();
-                format!(
-                    "rgb({},{},{})",
-                    (r * 255.0) as u8,
-                    (g * 255.0) as u8,
-                    (b * 255.0) as u8
-                )
-            })
-            .unwrap_or_else(|| "white".to_string());
+            .map(|app| app.config().color_schemes)
+            .unwrap_or_default();
+        let (scheme, _) = tililix_core::resolve_color_scheme(focused_scheme, &user_schemes);
         if let Some(ref css) = *imp.gradient_css.borrow() {
             css.load_from_string(&crate::application::build_gradient_css(
                 stops,
                 opacity,
                 &imp.gradient_css_class,
                 zone_fg,
-                &pop_fg,
+                scheme,
             ));
         }
         *imp.gradient_stops.borrow_mut() = stops.to_vec();

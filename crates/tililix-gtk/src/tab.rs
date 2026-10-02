@@ -2245,9 +2245,9 @@ impl TabWidget {
         };
 
         // Update global chrome CSS (dark/light mode).
-        app.update_chrome_css(&focus, opacity, &focused_scheme_name);
+        app.update_chrome_css(&focus, opacity);
 
-        // Update per-window gradient + zone foreground colors.
+        // Update per-window gradient, zone foreground and popover colors.
         let window = self
             .root()
             .and_then(|r| {
