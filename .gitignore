@@ -16,6 +16,10 @@ zig-out/
 
 # Internal planning docs
 docs/project-context.md
+docs/architecture.md
+docs/cli-runbook.md
+docs/test-strategy.md
+docs/git-workflow.md
 specs/
 plans/
 issues/
