@@ -661,7 +661,7 @@ type ContextWrite = Rc<
 >;
 
 /// Runs a context write under a short borrow and applies its summary. A
-/// `NoOp` (same colour clicked, or clearing an unset context) is success.
+/// `NoOp` (a write that changes nothing on screen) is success.
 fn commit_context_write(
     app: &crate::application::Application,
     write: &ContextWrite,
@@ -679,56 +679,22 @@ fn commit_context_write(
     }
 }
 
-/// Builds the dot-click and fixed-colour callbacks for a context popover.
+/// Adapts a context write into a dot menu's `on_change`.
 ///
-/// Clicking the dot that matches the context clears it (toggle-off). `active`
-/// is read at click time, not captured: a popover stays open across its own
-/// writes, so a captured value would make the second click on a colour re-apply
-/// it instead of removing it.
-fn context_write_callbacks(
+/// The menu has already resolved the toggle (re-clicking the shown colour
+/// passes `None`), so this only wraps the colour in a tag and commits it.
+fn context_writer(
     app: &crate::application::Application,
-    active: crate::context_menu::ActiveSpec,
     write: ContextWrite,
-) -> (
-    impl Fn(usize) + Clone + 'static,
-    impl Fn(u8, u8, u8) + Clone + 'static,
-) {
-    use tililix_core::context::{ContextColorSpec, ContextTag, CONTEXT_SEEDS};
+) -> impl Fn(Option<tililix_core::context::ContextColorSpec>) + Clone + 'static {
     let app_weak = app.downgrade();
-    let on_dot = {
-        let app_weak = app_weak.clone();
-        let write = write.clone();
-        move |seed_index: usize| {
-            let Some(app) = app_weak.upgrade() else {
-                return;
-            };
-            let seed = &CONTEXT_SEEDS[seed_index];
-            let is_toggle_off = active().is_some_and(|a| {
-                matches!(a, ContextColorSpec::Harmonized { hue, .. } if (hue - seed.hue).abs() < 1.0)
-            });
-            let tag = if is_toggle_off {
-                None
-            } else {
-                Some(ContextTag {
-                    color: ContextColorSpec::Harmonized {
-                        hue: seed.hue,
-                        chroma: seed.chroma,
-                    },
-                })
-            };
-            commit_context_write(&app, &write, tag);
-        }
-    };
-    let on_fixed = move |r: u8, g: u8, b: u8| {
+    move |spec| {
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        let tag = Some(ContextTag {
-            color: ContextColorSpec::Fixed(tililix_core::HexColor { r, g, b }),
-        });
+        let tag = spec.map(|color| tililix_core::context::ContextTag { color });
         commit_context_write(&app, &write, tag);
-    };
-    (on_dot, on_fixed)
+    }
 }
 
 /// Finds the window and tab that own a given pane ID.
@@ -2701,11 +2667,10 @@ impl TabWidget {
         let Some(wrapper) = self.wrapper_for(pane_id) else {
             return;
         };
-        let (profile, active_spec, on_dot_click, on_fixed) =
-            match self.pane_context_popover_parts(pane_id) {
-                Some(parts) => parts,
-                None => return,
-            };
+        let Some((profile, active_spec, on_change)) = self.pane_context_popover_parts(pane_id)
+        else {
+            return;
+        };
         let profile_names = sorted_profile_names();
 
         let popover = crate::context_menu::build_terminal_popover(
@@ -2713,8 +2678,7 @@ impl TabWidget {
             &profile,
             active_spec,
             &profile_names,
-            on_dot_click,
-            on_fixed,
+            on_change,
         );
         self.attach_action_groups(&popover);
         popover.set_halign(gtk4::Align::Start);
@@ -2745,11 +2709,10 @@ impl TabWidget {
         let Some(wrapper) = self.wrapper_for(pane_id) else {
             return;
         };
-        let (profile, active_spec, on_dot_click, on_fixed) =
-            match self.pane_context_popover_parts(pane_id) {
-                Some(parts) => parts,
-                None => return,
-            };
+        let Some((profile, active_spec, on_change)) = self.pane_context_popover_parts(pane_id)
+        else {
+            return;
+        };
         let profile_names = sorted_profile_names();
 
         let popover = crate::context_menu::build_chrome_popover(
@@ -2758,8 +2721,7 @@ impl TabWidget {
             active_spec,
             &profile_names,
             "terminal.profile",
-            on_dot_click,
-            on_fixed,
+            on_change,
         );
         self.attach_action_groups(&popover);
         popover.set_halign(gtk4::Align::Start);
@@ -2774,13 +2736,14 @@ impl TabWidget {
     }
 
     /// Popover parts for **pane scope**: the pane's own scheme profile, a live
-    /// read of its own context (`Pane(_)` only — an inherited tab colour
-    /// shows no active dot), and callbacks that write `set_pane_context`.
+    /// read of the colour the pane shows (its own or inherited from the tab),
+    /// and an `on_change` that writes `set_pane_context`.
     ///
     /// The context is returned as a reader rather than a value because the
     /// popover stays open across the writes it makes: both the selection ring
     /// and the toggle-off test have to see the context as it is now, not as it
-    /// was when the menu opened.
+    /// was when the menu opened. Clearing an inherited colour is resolved by
+    /// `set_pane_context` itself.
     #[allow(clippy::type_complexity)]
     fn pane_context_popover_parts(
         &self,
@@ -2788,8 +2751,7 @@ impl TabWidget {
     ) -> Option<(
         tililix_core::context::SchemeColorProfile,
         crate::context_menu::ActiveSpec,
-        impl Fn(usize) + Clone + 'static,
-        impl Fn(u8, u8, u8) + Clone + 'static,
+        impl Fn(Option<tililix_core::context::ContextColorSpec>) + Clone + 'static,
     )> {
         let app = gio::Application::default()
             .and_then(|a| a.downcast::<crate::application::Application>().ok())?;
@@ -2803,21 +2765,19 @@ impl TabWidget {
             ws.tab(tid)?.resolve_context(pane_id)?.color().cloned()
         });
         let write: ContextWrite = Rc::new(move |ws, tag| ws.set_pane_context(tid, pane_id, tag));
-        let (on_dot, on_fixed) = context_write_callbacks(&app, active.clone(), write);
-        Some((profile, active, on_dot, on_fixed))
+        Some((profile, active, context_writer(&app, write)))
     }
 
     /// Popover parts for **tab scope**: the first leaf's scheme profile
-    /// (the indicator's harmonization reference), `tab.context`, and
-    /// callbacks that write `set_tab_context` (absorbing pane contexts).
+    /// (the indicator's harmonization reference), `tab.context`, and an
+    /// `on_change` that writes `set_tab_context` (absorbing pane contexts).
     #[allow(clippy::type_complexity)]
     fn tab_context_popover_parts(
         &self,
     ) -> Option<(
         tililix_core::context::SchemeColorProfile,
         crate::context_menu::ActiveSpec,
-        impl Fn(usize) + Clone + 'static,
-        impl Fn(u8, u8, u8) + Clone + 'static,
+        impl Fn(Option<tililix_core::context::ContextColorSpec>) + Clone + 'static,
     )> {
         let app = gio::Application::default()
             .and_then(|a| a.downcast::<crate::application::Application>().ok())?;
@@ -2836,8 +2796,7 @@ impl TabWidget {
             ws.tab(tid)?.context.as_ref().map(|c| c.color.clone())
         });
         let write: ContextWrite = Rc::new(move |ws, tag| ws.set_tab_context(tid, tag));
-        let (on_dot, on_fixed) = context_write_callbacks(&app, active.clone(), write);
-        Some((profile, active, on_dot, on_fixed))
+        Some((profile, active, context_writer(&app, write)))
     }
 
     /// Shows the tab-scope chrome popover (dots, Rename Tab…, Split/Close)
@@ -2850,7 +2809,7 @@ impl TabWidget {
         click_x: f64,
         click_y: f64,
     ) {
-        let Some((profile, active, on_dot, on_fixed)) = self.tab_context_popover_parts() else {
+        let Some((profile, active, on_change)) = self.tab_context_popover_parts() else {
             return;
         };
         self.sync_profile_action_state(self.focused_pane());
@@ -2861,8 +2820,7 @@ impl TabWidget {
             active,
             &profile_names,
             "tab.profile",
-            on_dot,
-            on_fixed,
+            on_change,
         );
         // Only the tab scope renames, so the item joins the shared chrome
         // menu here, right under the context dots.
@@ -4558,13 +4516,27 @@ mod tests {
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_second_click_on_a_dot_clears_the_pane_context"]
     fn a_second_click_on_a_dot_clears_the_pane_context() {
-        let (app, tid, tab) = seeded_app();
+        // Two panes, so a pane-scoped colour stays pane-scoped.
+        second_click_on_a_dot_clears(true);
+    }
 
-        // Two panes, so a pane-scoped colour stays pane-scoped: in a tab of
-        // one pane the model folds the colour up onto the tab, which is
-        // correct but tests a different thing (see `normalize_tab_contexts`).
-        tab.split_focused(SplitDirection::Horizontal, None);
-        pump(400);
+    /// The same toggle in a tab of one pane, where the model stores the
+    /// pane's colour on the tab: the pane menu used to find nothing to clear
+    /// on the pane and silently kept the colour.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_second_click_on_a_dot_clears_the_only_pane_context"]
+    fn a_second_click_on_a_dot_clears_the_only_pane_context() {
+        second_click_on_a_dot_clears(false);
+    }
+
+    /// Body of the second-click tests: optionally splits, then clicks the
+    /// first dot of the focused pane's terminal popover twice.
+    fn second_click_on_a_dot_clears(split: bool) {
+        let (app, tid, tab) = seeded_app();
+        if split {
+            tab.split_focused(SplitDirection::Horizontal, None);
+            pump(400);
+        }
         let pane = {
             let ws = app.workspace();
             let ws = ws.borrow();

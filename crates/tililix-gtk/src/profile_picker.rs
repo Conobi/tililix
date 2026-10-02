@@ -17,7 +17,7 @@ use tililix_core::{ColorScheme, Profile};
 /// `indicated_profile` is the profile creation would resolve to on its own —
 /// the global default for a new tab, the parent pane's profile for a split.
 ///
-/// Clicking a dot arms a colour (toggling the same dot disarms it);
+/// Clicking a dot arms a colour (clicking the armed colour disarms it);
 /// clicking a profile row calls `on_choice(name, armed_context)` and closes.
 pub fn build_creation_picker(
     profiles: &HashMap<String, Profile>,
@@ -55,79 +55,36 @@ pub fn build_creation_picker(
         on_select,
     );
 
-    render_arming_row(&page.dot_slot, &Rc::new(dots_profile), &armed);
+    render_arming_row(&page.dot_slot, &dots_profile, &armed);
 
     popover.set_child(Some(&page.page));
     popover
 }
 
-/// Renders the arming row into `slot`: the harmonized context dots reflecting
-/// `armed`.
+/// Renders the arming row into `slot`: the context dots reflecting `armed`.
 ///
-/// A dot click writes `armed` and re-renders; the same dot again clears it.
-/// Nothing here creates anything — the profile row is the only commit.
+/// A pick writes `armed`; re-picking the armed colour disarms it. Nothing
+/// here creates anything — the profile row is the only commit.
 fn render_arming_row(
     slot: &gtk4::Box,
-    profile: &Rc<tililix_core::context::SchemeColorProfile>,
+    profile: &tililix_core::context::SchemeColorProfile,
     armed: &Rc<RefCell<Option<tililix_core::context::ContextTag>>>,
 ) {
-    use tililix_core::context::{ContextColorSpec, ContextTag, CONTEXT_SEEDS};
+    use tililix_core::context::{ContextColorSpec, ContextTag};
 
-    while let Some(child) = slot.first_child() {
-        slot.remove(&child);
-    }
-    let active = armed.borrow().as_ref().map(|t| t.color.clone());
-
-    let weak_slot = slot.downgrade();
-    let rerender = {
-        let slot = weak_slot.clone();
-        let profile = profile.clone();
-        let armed = armed.clone();
-        move || {
-            if let Some(slot) = slot.upgrade() {
-                render_arming_row(&slot, &profile, &armed);
-            }
-        }
-    };
-
-    let on_click = {
-        let armed = armed.clone();
-        let active = active.clone();
-        let rerender = rerender.clone();
-        move |seed_index: usize| {
-            let seed = &CONTEXT_SEEDS[seed_index];
-            let same = active.as_ref().is_some_and(|a| {
-                matches!(a, ContextColorSpec::Harmonized { hue, .. } if (*hue - seed.hue).abs() < 1.0)
-            });
-            *armed.borrow_mut() = if same {
-                None
-            } else {
-                Some(ContextTag {
-                    color: ContextColorSpec::Harmonized {
-                        hue: seed.hue,
-                        chroma: seed.chroma,
-                    },
-                })
-            };
-            rerender();
-        }
-    };
-    let on_fixed = {
-        let armed = armed.clone();
-        let rerender = rerender.clone();
-        move |r: u8, g: u8, b: u8| {
-            *armed.borrow_mut() = Some(ContextTag {
-                color: ContextColorSpec::Fixed(tililix_core::HexColor { r, g, b }),
-            });
-            rerender();
-        }
-    };
-    let active_now: crate::context_menu::ActiveSpec = {
+    let active: crate::context_menu::ActiveSpec = {
         let armed = armed.clone();
         Rc::new(move || armed.borrow().as_ref().map(|t| t.color.clone()))
     };
-    let dots = crate::context_menu::build_dot_menu(profile, active_now, on_click, on_fixed);
-    slot.append(&dots);
+    let on_change = {
+        let armed = armed.clone();
+        move |spec: Option<ContextColorSpec>| {
+            *armed.borrow_mut() = spec.map(|color| ContextTag { color });
+        }
+    };
+    slot.append(&crate::context_menu::build_dot_menu(
+        profile, active, on_change,
+    ));
 }
 
 /// The picker page widgets that callers keep hold of.

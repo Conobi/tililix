@@ -1,14 +1,19 @@
 //! Context dot menu widget and pane context popover.
 //!
-//! Provides [`build_dot_menu`] which renders a horizontal row of 12 colored
-//! dots for context color assignment. Each dot is harmonized against the
-//! active scheme's [`SchemeColorProfile`]. A trailing color-picker button
-//! opens a [`gtk4::ColorDialog`] for custom colors.
+//! Provides [`build_dot_menu`], the context colour row shared by every
+//! context menu: seed dots harmonized against the active scheme's
+//! [`SchemeColorProfile`], a swatch for an active custom colour, and a
+//! color-picker button that opens a [`gtk4::ColorDialog`].
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gtk4::prelude::*;
-use tililix_core::context::{ContextColorSpec, SchemeColorProfile, CONTEXT_SEEDS};
+use tililix_core::context::{toggle_context, ContextColorSpec, SchemeColorProfile, CONTEXT_SEEDS};
+use tililix_core::HexColor;
+
+/// Tooltip and accessible name of the active custom colour's swatch.
+pub const CUSTOM_SWATCH_LABEL: &str = "Custom color";
 
 /// Reads the context colour currently assigned to whatever the dot menu edits.
 ///
@@ -19,20 +24,23 @@ use tililix_core::context::{ContextColorSpec, SchemeColorProfile, CONTEXT_SEEDS}
 /// follow the model.
 pub type ActiveSpec = Rc<dyn Fn() -> Option<ContextColorSpec>>;
 
-/// Builds a horizontal row of 12 colored dot buttons for context assignment.
+/// Builds the context colour row: 13 seed dots, a swatch for the active
+/// custom colour, and a custom-colour picker button.
 ///
-/// Each dot is rendered in the seed hue harmonized against `profile`. The dot
-/// matching `active()` shows a selection ring, re-read on every draw. Clicking
-/// a dot calls `on_click(seed_index)` and then repaints the whole row, so
-/// selecting a colour — or clicking the selected one to clear it — is visible
-/// immediately instead of only after the popover is closed and reopened. A
-/// color picker button at the end opens a [`gtk4::ColorDialog`] and calls
-/// `on_fixed(r, g, b)`.
+/// Each seed dot is rendered harmonized against `profile`. A dot or the
+/// custom swatch, when clicked, calls `on_change` with
+/// [`toggle_context`]`(active(), clicked)`: re-clicking the colour already
+/// shown clears it. The ring marks whatever [`ContextColorSpec::same_choice`]
+/// matches, so ring and toggle cannot disagree. The custom swatch exists only
+/// while a `Fixed` colour is active (always ringed); the picker button opens a
+/// [`gtk4::ColorDialog`] whose result is set, never toggled.
+///
+/// Every click repaints the row, so a popover that stays open shows the new
+/// selection immediately.
 pub fn build_dot_menu(
     profile: &SchemeColorProfile,
     active: ActiveSpec,
-    on_click: impl Fn(usize) + Clone + 'static,
-    on_fixed: impl Fn(u8, u8, u8) + Clone + 'static,
+    on_change: impl Fn(Option<ContextColorSpec>) + Clone + 'static,
 ) -> gtk4::Box {
     let container = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     container.set_halign(gtk4::Align::Center);
@@ -44,22 +52,45 @@ pub fn build_dot_menu(
     let row1 = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
     let row2 = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
 
-    // Every dot repaints every other one on click: the ring moves off the old
-    // selection at the same moment it lands on the new one.
-    let dots: Rc<std::cell::RefCell<Vec<gtk4::DrawingArea>>> = Rc::new(std::cell::RefCell::new(
-        Vec::with_capacity(CONTEXT_SEEDS.len()),
-    ));
+    let custom_btn = custom_swatch(profile, active.clone());
 
-    // A custom colour clears whichever seed dot was ringed, so the row has to
-    // repaint on that path too — not just on a dot click.
-    let on_fixed = {
+    // Every click repaints every swatch: the ring moves off the old selection
+    // at the same moment it lands on the new one, and the custom swatch comes
+    // and goes with the custom colour.
+    let dots: Rc<RefCell<Vec<gtk4::DrawingArea>>> =
+        Rc::new(RefCell::new(Vec::with_capacity(CONTEXT_SEEDS.len())));
+    let repaint: Rc<dyn Fn()> = {
         let dots = dots.clone();
-        let inner = on_fixed;
-        move |r: u8, g: u8, b: u8| {
-            inner(r, g, b);
+        let active = active.clone();
+        let custom_btn = custom_btn.downgrade();
+        Rc::new(move || {
             for dot in dots.borrow().iter() {
                 dot.queue_draw();
             }
+            if let Some(btn) = custom_btn.upgrade() {
+                btn.set_visible(matches!(active(), Some(ContextColorSpec::Fixed(_))));
+                if let Some(child) = btn.child() {
+                    child.queue_draw();
+                }
+            }
+        })
+    };
+    repaint();
+
+    let pick = {
+        let active = active.clone();
+        let on_change = on_change.clone();
+        let repaint = repaint.clone();
+        move |clicked: ContextColorSpec| {
+            on_change(toggle_context(active().as_ref(), clicked));
+            repaint();
+        }
+    };
+    let set_fixed = {
+        let repaint = repaint.clone();
+        move |r: u8, g: u8, b: u8| {
+            on_change(Some(ContextColorSpec::Fixed(HexColor { r, g, b })));
+            repaint();
         }
     };
 
@@ -68,35 +99,16 @@ pub fn build_dot_menu(
             hue: seed.hue,
             chroma: seed.chroma,
         };
-        let (r, g, b) = profile.resolve_context_color(&spec);
+        let rgb = profile.resolve_context_color(&spec);
 
         let da = gtk4::DrawingArea::new();
         da.set_content_width(12);
         da.set_content_height(12);
-
         let active_for_draw = active.clone();
-        let seed_hue = seed.hue;
+        let spec_for_draw = spec.clone();
         da.set_draw_func(move |_da, cr, width, height| {
-            let cx = width as f64 / 2.0;
-            let cy = height as f64 / 2.0;
-            let dot_radius = 4.0;
-
-            cr.arc(cx, cy, dot_radius, 0.0, 2.0 * std::f64::consts::PI);
-            cr.set_source_rgb(r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0);
-            let _ = cr.fill();
-
-            let is_active = active_for_draw().is_some_and(|a| match a {
-                ContextColorSpec::Harmonized { hue, .. } => (hue - seed_hue).abs() < 1.0,
-                ContextColorSpec::Fixed(_) => false,
-            });
-            if is_active {
-                let lum = 0.299 * r as f64 + 0.587 * g as f64 + 0.114 * b as f64;
-                let ring = if lum > 128.0 { 0.0 } else { 1.0 };
-                cr.arc(cx, cy, 5.5, 0.0, 2.0 * std::f64::consts::PI);
-                cr.set_source_rgb(ring, ring, ring);
-                cr.set_line_width(1.0);
-                let _ = cr.stroke();
-            }
+            let ringed = active_for_draw().is_some_and(|a| a.same_choice(&spec_for_draw));
+            draw_swatch(cr, width, height, rgb, ringed);
         });
 
         let btn = gtk4::Button::new();
@@ -107,17 +119,11 @@ pub fn build_dot_menu(
         btn.set_tooltip_text(Some(seed.name));
         btn.update_property(&[gtk4::accessible::Property::Label(seed.name)]);
 
-        let cb = on_click.clone();
-        let dots_for_click = dots.clone();
-        btn.connect_clicked(move |_| {
-            cb(i);
-            for dot in dots_for_click.borrow().iter() {
-                dot.queue_draw();
-            }
-        });
+        let pick = pick.clone();
+        btn.connect_clicked(move |_| pick(spec.clone()));
 
         // Long-press on a dot opens the color picker.
-        let fixed_cb = on_fixed.clone();
+        let fixed_cb = set_fixed.clone();
         let gesture = gtk4::GestureLongPress::new();
         let btn_weak = btn.downgrade();
         gesture.connect_pressed(move |gesture, _x, _y| {
@@ -138,6 +144,18 @@ pub fn build_dot_menu(
         }
     }
 
+    {
+        let active = active.clone();
+        custom_btn.connect_clicked(move |_| {
+            // The swatch shows the active custom colour, so this re-click
+            // clears it through the same toggle as the seed dots.
+            if let Some(spec @ ContextColorSpec::Fixed(_)) = active() {
+                pick(spec);
+            }
+        });
+    }
+    row2.append(&custom_btn);
+
     let icon = gtk4::Image::from_icon_name("tililix-palette-symbolic");
     icon.set_pixel_size(16);
     let picker_btn = gtk4::Button::new();
@@ -147,9 +165,8 @@ pub fn build_dot_menu(
     picker_btn.add_css_class("context-picker");
     picker_btn.set_tooltip_text(Some("Pick custom color"));
     picker_btn.update_property(&[gtk4::accessible::Property::Label("Pick custom color")]);
-    let fixed_cb = on_fixed;
     picker_btn.connect_clicked(move |btn| {
-        show_color_chooser(btn, &fixed_cb);
+        show_color_chooser(btn, &set_fixed);
     });
     row2.append(&picker_btn);
 
@@ -157,6 +174,58 @@ pub fn build_dot_menu(
     container.append(&row2);
 
     container
+}
+
+/// The swatch showing the active custom colour, hidden until one is active.
+/// Its colour is read from `active` on every draw, like the seed dots' ring.
+fn custom_swatch(profile: &SchemeColorProfile, active: ActiveSpec) -> gtk4::Button {
+    let da = gtk4::DrawingArea::new();
+    da.set_content_width(12);
+    da.set_content_height(12);
+    let profile = profile.clone();
+    da.set_draw_func(move |_da, cr, width, height| {
+        if let Some(spec @ ContextColorSpec::Fixed(_)) = active() {
+            let rgb = profile.resolve_context_color(&spec);
+            draw_swatch(cr, width, height, rgb, true);
+        }
+    });
+
+    let btn = gtk4::Button::new();
+    btn.set_child(Some(&da));
+    btn.add_css_class("flat");
+    btn.add_css_class("circular");
+    btn.add_css_class("context-dot");
+    btn.add_css_class("context-custom");
+    btn.set_tooltip_text(Some(CUSTOM_SWATCH_LABEL));
+    btn.update_property(&[gtk4::accessible::Property::Label(CUSTOM_SWATCH_LABEL)]);
+    btn.set_visible(false);
+    btn
+}
+
+/// Paints one colour dot centred in a `width`×`height` area, with a contrast
+/// ring around it when `ringed` (black on light colours, white on dark).
+fn draw_swatch(
+    cr: &gtk4::cairo::Context,
+    width: i32,
+    height: i32,
+    (r, g, b): (u8, u8, u8),
+    ringed: bool,
+) {
+    let cx = width as f64 / 2.0;
+    let cy = height as f64 / 2.0;
+
+    cr.arc(cx, cy, 4.0, 0.0, 2.0 * std::f64::consts::PI);
+    cr.set_source_rgb(r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0);
+    let _ = cr.fill();
+
+    if ringed {
+        let lum = 0.299 * r as f64 + 0.587 * g as f64 + 0.114 * b as f64;
+        let ring = if lum > 128.0 { 0.0 } else { 1.0 };
+        cr.arc(cx, cy, 5.5, 0.0, 2.0 * std::f64::consts::PI);
+        cr.set_source_rgb(ring, ring, ring);
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
+    }
 }
 
 /// Parents `popover` to `parent` and schedules its unparenting for after it
@@ -199,8 +268,7 @@ pub fn build_terminal_popover(
     profile: &SchemeColorProfile,
     active: ActiveSpec,
     profile_names: &[String],
-    on_dot_click: impl Fn(usize) + Clone + 'static,
-    on_fixed: impl Fn(u8, u8, u8) + Clone + 'static,
+    on_change: impl Fn(Option<ContextColorSpec>) + Clone + 'static,
 ) -> gtk4::PopoverMenu {
     let menu = gio::Menu::new();
 
@@ -236,7 +304,7 @@ pub fn build_terminal_popover(
     popover.set_has_arrow(false);
     attach_transient(&popover, parent);
 
-    let dot_menu = build_dot_menu(profile, active, on_dot_click, on_fixed);
+    let dot_menu = build_dot_menu(profile, active, on_change);
     popover.add_child(&dot_menu, "dot-menu");
 
     popover
@@ -251,8 +319,7 @@ pub fn build_chrome_popover(
     active: ActiveSpec,
     profile_names: &[String],
     profile_action: &str,
-    on_dot_click: impl Fn(usize) + Clone + 'static,
-    on_fixed: impl Fn(u8, u8, u8) + Clone + 'static,
+    on_change: impl Fn(Option<ContextColorSpec>) + Clone + 'static,
 ) -> gtk4::PopoverMenu {
     let menu = gio::Menu::new();
 
@@ -283,7 +350,7 @@ pub fn build_chrome_popover(
     popover.set_has_arrow(false);
     attach_transient(&popover, parent);
 
-    let dot_menu = build_dot_menu(profile, active, on_dot_click, on_fixed);
+    let dot_menu = build_dot_menu(profile, active, on_change);
     popover.add_child(&dot_menu, "dot-menu");
 
     popover
@@ -324,7 +391,7 @@ fn show_color_chooser(anchor: &gtk4::Button, on_fixed: &(impl Fn(u8, u8, u8) + C
 
 #[cfg(test)]
 mod tests {
-    use std::cell::{Cell, RefCell};
+    use std::cell::RefCell;
     use std::rc::Rc;
 
     use super::*;
@@ -434,14 +501,8 @@ mod tests {
 
         let names = vec!["Dark".to_string(), "Light".to_string()];
         for label in ["Copy", "Paste", "Split Right", "Split Down", "Close Pane"] {
-            let popover = build_terminal_popover(
-                &anchor,
-                &test_profile(),
-                no_active(),
-                &names,
-                |_| {},
-                |_, _, _| {},
-            );
+            let popover =
+                build_terminal_popover(&anchor, &test_profile(), no_active(), &names, |_| {});
             window.present();
             popover.popup();
             settle();
@@ -475,14 +536,7 @@ mod tests {
         window.set_child(Some(&anchor));
 
         let names = vec!["Dark".to_string(), "Light".to_string()];
-        let popover = build_terminal_popover(
-            &anchor,
-            &test_profile(),
-            no_active(),
-            &names,
-            |_| {},
-            |_, _, _| {},
-        );
+        let popover = build_terminal_popover(&anchor, &test_profile(), no_active(), &names, |_| {});
         window.present();
         popover.popup();
         settle();
@@ -513,7 +567,6 @@ mod tests {
                 &[],
                 "terminal.profile",
                 |_| {},
-                |_, _, _| {},
             );
             window.present();
             popover.popup();
@@ -541,14 +594,7 @@ mod tests {
         let (anchor, _log) = parent_with_actions();
         window.set_child(Some(&anchor));
 
-        let popover = build_terminal_popover(
-            &anchor,
-            &test_profile(),
-            no_active(),
-            &[],
-            |_| {},
-            |_, _, _| {},
-        );
+        let popover = build_terminal_popover(&anchor, &test_profile(), no_active(), &[], |_| {});
         window.present();
         popover.popup();
         settle();
@@ -572,38 +618,81 @@ mod tests {
         let (anchor, _log) = parent_with_actions();
         window.set_child(Some(&anchor));
 
-        let picked = Rc::new(Cell::new(None));
+        let picked = Rc::new(RefCell::new(None));
         let sink = picked.clone();
-        let popover = build_terminal_popover(
-            &anchor,
-            &test_profile(),
-            no_active(),
-            &[],
-            move |i| sink.set(Some(i)),
-            |_, _, _| {},
-        );
+        let popover =
+            build_terminal_popover(&anchor, &test_profile(), no_active(), &[], move |spec| {
+                *sink.borrow_mut() = Some(spec)
+            });
         window.present();
         popover.popup();
         settle();
 
-        fn first_dot(root: &gtk4::Widget) -> Option<gtk4::Button> {
-            if root.has_css_class("context-dot") {
-                return root.clone().downcast::<gtk4::Button>().ok();
-            }
-            let mut child = root.first_child();
-            while let Some(c) = child {
-                if let Some(found) = first_dot(&c) {
-                    return Some(found);
-                }
-                child = c.next_sibling();
-            }
-            None
-        }
-
-        let dot = first_dot(popover.upcast_ref::<gtk4::Widget>()).expect("a dot button exists");
+        let dot = find_button(popover.upcast_ref::<gtk4::Widget>(), "context-dot")
+            .expect("a dot button exists");
         dot.emit_clicked();
         settle();
 
-        assert_eq!(picked.get(), Some(0), "the first dot reports seed index 0");
+        let first = &CONTEXT_SEEDS[0];
+        assert_eq!(
+            *picked.borrow(),
+            Some(Some(ContextColorSpec::Harmonized {
+                hue: first.hue,
+                chroma: first.chroma,
+            })),
+            "the first dot assigns the first seed"
+        );
+    }
+
+    /// The first button carrying CSS class `class` under `root`, depth-first.
+    fn find_button(root: &gtk4::Widget, class: &str) -> Option<gtk4::Button> {
+        if root.has_css_class(class) {
+            return root.clone().downcast::<gtk4::Button>().ok();
+        }
+        let mut child = root.first_child();
+        while let Some(c) = child {
+            if let Some(found) = find_button(&c, class) {
+                return Some(found);
+            }
+            child = c.next_sibling();
+        }
+        None
+    }
+
+    /// An active custom colour gets its own ringed swatch, and clicking it
+    /// clears the colour through the same toggle as the seed dots; with no
+    /// custom colour active the swatch is hidden.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_custom_swatch_clears_the_active_custom_colour"]
+    fn the_custom_swatch_clears_the_active_custom_colour() {
+        crate::test_display::init_test_display();
+        let window = gtk4::Window::new();
+        let custom = ContextColorSpec::Fixed(HexColor {
+            r: 10,
+            g: 200,
+            b: 30,
+        });
+        let current = Rc::new(RefCell::new(Some(custom)));
+        let active: ActiveSpec = {
+            let current = current.clone();
+            Rc::new(move || current.borrow().clone())
+        };
+        let sink = current.clone();
+        let row = build_dot_menu(&test_profile(), active, move |spec| {
+            *sink.borrow_mut() = spec
+        });
+        window.set_child(Some(&row));
+        window.present();
+        settle();
+
+        let swatch = find_button(row.upcast_ref::<gtk4::Widget>(), "context-custom")
+            .expect("the custom swatch exists");
+        assert!(swatch.is_visible(), "an active custom colour is shown");
+
+        swatch.emit_clicked();
+        settle();
+
+        assert_eq!(*current.borrow(), None, "re-clicking it clears it");
+        assert!(!swatch.is_visible(), "no custom colour, no swatch");
     }
 }

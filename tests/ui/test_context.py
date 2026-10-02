@@ -117,6 +117,29 @@ def test_tab_context_badges_its_tab(app, atspi):
     )
 
 
+def test_terminal_menu_clears_the_colour_of_a_one_pane_tab(app, atspi):
+    """Re-picking the shown dot from the terminal menu clears a one-pane tab.
+
+    The model stores a one-pane tab's colour on the tab, so the pane menu once
+    found nothing to clear on the pane and kept the colour.
+    """
+    atspi.wait_for(lambda: len(atspi.terminal_panes()) == 1, msg="one pane")
+    assert _showing_images(atspi, "Tab context mark") == [], "starts uncoloured"
+    pane = atspi.showing_terminal_panes()[0]
+    atspi.click_node(pane, button=3)
+    _pick_dot(app, atspi)
+    atspi.wait_for(
+        lambda: len(_showing_images(atspi, "Tab context mark")) == 1,
+        msg="the pane colour shows as the tab's",
+    )
+    atspi.click_node(atspi.showing_terminal_panes()[0], button=3)
+    _pick_dot(app, atspi)
+    atspi.wait_for(
+        lambda: _showing_images(atspi, "Tab context mark") == [],
+        msg="mark hidden after toggle-off from the terminal menu",
+    )
+
+
 def test_pane_context_shows_badge_not_title_mark(app, atspi):
     """A pane-scope context draws that pane's badge and no tab indicator."""
     app.send_keys(KEYBINDS["pane.split-right"])

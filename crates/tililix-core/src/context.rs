@@ -133,6 +133,41 @@ impl ContextColorSpec {
             ContextColorSpec::Fixed(_) => true,
         }
     }
+
+    /// Whether `self` and `other` are the same choice in a colour menu.
+    ///
+    /// Looser than `==` for `Harmonized`: only the hue identifies a dot (to
+    /// within 1°), so a stored tag whose chroma or hue drifted slightly still
+    /// rings, and re-clicks, the dot it came from. `Fixed` compares the RGB.
+    pub fn same_choice(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                ContextColorSpec::Harmonized { hue: a, .. },
+                ContextColorSpec::Harmonized { hue: b, .. },
+            ) => (a - b).abs() < 1.0,
+            (ContextColorSpec::Fixed(a), ContextColorSpec::Fixed(b)) => {
+                a.r == b.r && a.g == b.g && a.b == b.b
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The context a colour menu should write when `clicked` is picked while
+/// `active` is shown: clicking the colour already shown clears it (`None`),
+/// any other colour replaces it.
+///
+/// Every colour menu decides through this, and rings its selection with
+/// [`ContextColorSpec::same_choice`], so the ring and the toggle always agree.
+pub fn toggle_context(
+    active: Option<&ContextColorSpec>,
+    clicked: ContextColorSpec,
+) -> Option<ContextColorSpec> {
+    if active.is_some_and(|a| a.same_choice(&clicked)) {
+        None
+    } else {
+        Some(clicked)
+    }
 }
 
 /// A wayfinding tag: a colour that says what a pane or tab is *for*.
@@ -540,6 +575,52 @@ mod tests {
             .split_with_id(p0, SplitDirection::Horizontal, p1, None)
             .unwrap();
         (Tab::new(TabId(uuid::Uuid::from_u128(9)), layout), p0, p1)
+    }
+
+    fn fixed(r: u8, g: u8, b: u8) -> ContextColorSpec {
+        ContextColorSpec::Fixed(HexColor { r, g, b })
+    }
+
+    fn seed(hue: f32) -> ContextColorSpec {
+        ContextColorSpec::Harmonized { hue, chroma: 48.0 }
+    }
+
+    #[test]
+    fn toggle_context_clears_the_harmonized_colour_already_shown() {
+        assert_eq!(toggle_context(Some(&seed(25.0)), seed(25.0)), None);
+        // Only the hue identifies a dot.
+        let drifted = ContextColorSpec::Harmonized {
+            hue: 25.4,
+            chroma: 30.0,
+        };
+        assert_eq!(toggle_context(Some(&drifted), seed(25.0)), None);
+    }
+
+    #[test]
+    fn toggle_context_clears_the_fixed_colour_already_shown() {
+        assert_eq!(toggle_context(Some(&fixed(1, 2, 3)), fixed(1, 2, 3)), None);
+    }
+
+    #[test]
+    fn toggle_context_replaces_any_other_colour() {
+        assert_eq!(toggle_context(None, seed(25.0)), Some(seed(25.0)));
+        assert_eq!(
+            toggle_context(Some(&seed(145.0)), seed(25.0)),
+            Some(seed(25.0))
+        );
+        assert_eq!(
+            toggle_context(Some(&fixed(1, 2, 3)), fixed(1, 2, 4)),
+            Some(fixed(1, 2, 4))
+        );
+        // A custom colour never matches a dot, whatever its hue.
+        assert_eq!(
+            toggle_context(Some(&fixed(255, 0, 0)), seed(25.0)),
+            Some(seed(25.0))
+        );
+        assert_eq!(
+            toggle_context(Some(&seed(25.0)), fixed(255, 0, 0)),
+            Some(fixed(255, 0, 0))
+        );
     }
 
     #[test]

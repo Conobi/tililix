@@ -2230,7 +2230,6 @@ mod tests {
             &names,
             "tab.profile",
             |_| {},
-            |_, _, _| {},
         );
         if let Some(menu) = popover.menu_model().and_downcast::<gio::Menu>() {
             let rename = gio::Menu::new();
