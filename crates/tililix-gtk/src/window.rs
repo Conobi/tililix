@@ -2155,6 +2155,114 @@ mod tests {
         );
     }
 
+    /// A tab's context menu opens at its full height, with nothing to scroll.
+    ///
+    /// The menu sizes itself at `popup()`, before its section separators
+    /// exist, and only grows when its parent re-presents it on allocation.
+    /// Parented to the `AdwTab` it never grew, so it scrolled on any screen.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_tab_menu_opens_without_scrolling"]
+    fn a_tab_menu_opens_without_scrolling() {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let app = crate::application::Application::default();
+        let window = Window::new_empty(&app);
+        window.set_default_size(1000, 700);
+        // Two pages: the bar autohides with a single one.
+        for _ in 0..2 {
+            window
+                .tab_view()
+                .append(&gtk4::Box::new(gtk4::Orientation::Vertical, 0));
+        }
+        window.present();
+        pump(300);
+        // A light header over the bar puts black on everything under it; the
+        // menu must still take the (dark) focused scheme's light foreground.
+        let white = crate::application::GradientStop {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            position: 50.0,
+        };
+        window.update_gradient(
+            &[white],
+            1.0,
+            [false, false, false],
+            tililix_core::DEFAULT_SCHEME,
+        );
+        pump(100);
+
+        let tab_bar = window.tab_bar().expect("the window has a tab bar");
+        let adw_tab = crate::tab_bar::find_adw_tabs(tab_bar.upcast_ref())
+            .into_iter()
+            .next()
+            .expect("the page has a tab widget");
+        let (anchor, x, y) = crate::tab_bar::tab_popover_anchor(&adw_tab, 8.0, 8.0);
+        assert!(
+            anchor.is::<adw::TabBar>(),
+            "the menu is parented to the bar"
+        );
+
+        // Built as `TabWidget::show_tab_context_popover` builds it.
+        let no_user_schemes = std::collections::HashMap::new();
+        let (scheme, _) =
+            tililix_core::resolve_color_scheme(tililix_core::DEFAULT_SCHEME, &no_user_schemes);
+        let profile = tililix_core::context::SchemeColorProfile::from_scheme(scheme);
+        let active: crate::context_menu::ActiveSpec = Rc::new(|| None);
+        let names = ["Default".to_string(), "Other".to_string()];
+        let popover = crate::context_menu::build_chrome_popover(
+            &anchor,
+            &profile,
+            active,
+            &names,
+            "tab.profile",
+            |_| {},
+            |_, _, _| {},
+        );
+        if let Some(menu) = popover.menu_model().and_downcast::<gio::Menu>() {
+            let rename = gio::Menu::new();
+            rename.append(Some("Rename Tab…"), Some("tab.rename"));
+            menu.insert_section(1, None, &rename);
+        }
+        popover.set_halign(gtk4::Align::Start);
+        popover.set_pointing_to(Some(&gdk4::Rectangle::new(x as i32, y as i32, 1, 1)));
+        popover.popup();
+        pump(300);
+
+        let scroller = first_descendant::<gtk4::ScrolledWindow>(popover.upcast_ref())
+            .expect("a PopoverMenu scrolls its items in a ScrolledWindow");
+        let adj = scroller.vadjustment();
+        let (upper, page) = (adj.upper(), adj.page_size());
+        let item = first_label(popover.upcast_ref()).expect("the menu shows a label");
+        let c = item.color();
+        let luma = 0.2126 * c.red() + 0.7152 * c.green() + 0.0722 * c.blue();
+        popover.popdown();
+        pump(50);
+        assert!(
+            upper <= page + 0.5,
+            "the menu must open tall enough for its items: content {upper}px in a {page}px view"
+        );
+        assert!(
+            luma > 0.6,
+            "the menu text must follow the dark focused scheme, not the header; got luma {luma}"
+        );
+    }
+
+    /// The first `T` under `root`, depth-first, `root` included.
+    fn first_descendant<T: IsA<gtk4::Widget>>(root: &gtk4::Widget) -> Option<T> {
+        if let Some(found) = root.downcast_ref::<T>() {
+            return Some(found.clone());
+        }
+        let mut child = root.first_child();
+        while let Some(c) = child {
+            if let Some(found) = first_descendant::<T>(&c) {
+                return Some(found);
+            }
+            child = c.next_sibling();
+        }
+        None
+    }
+
     /// The first `GtkLabel` under `root`, depth-first.
     fn first_label(root: &gtk4::Widget) -> Option<gtk4::Label> {
         if let Some(label) = root.downcast_ref::<gtk4::Label>() {

@@ -2897,7 +2897,7 @@ impl TabWidget {
     /// Queues the gated focus grab for the model's focused pane when
     /// `popover` closes. A popover hands focus back to its parent's focus
     /// chain on popdown, and every context popover is parented to
-    /// non-focusable chrome (a wrapper overlay, the title, a tab), so GTK
+    /// non-focusable chrome (a wrapper overlay, the title, the tab bar), so GTK
     /// would otherwise strand keyboard focus on the next header button — and
     /// with it every keybind, which only the terminal's key controller sees.
     fn refocus_terminal_on_close(&self, popover: &impl IsA<gtk4::Popover>) {

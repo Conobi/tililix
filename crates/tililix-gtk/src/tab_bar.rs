@@ -133,6 +133,29 @@ pub(crate) fn adw_tab_for(tab_bar: &adw::TabBar, page: &adw::TabPage) -> Option<
         .find(|tab| page_of(tab).as_ref() == Some(page))
 }
 
+/// The widget a popover opened at `(x, y)` on `adw_tab` should be parented
+/// to, and that point in its coordinates.
+///
+/// A popover only resizes when its parent re-presents it on allocation.
+/// `AdwTab` never does, so a menu parented to it keeps the size it measured at
+/// `popup()` — before `GtkPopoverMenu` has added its section separators — and
+/// scrolls its last items however tall the screen is. `AdwTabBar` allocates
+/// through a layout that re-presents native children, which is also where
+/// libadwaita parents its own tab menu. Falls back to the tab itself when it
+/// is not inside a bar.
+pub(crate) fn tab_popover_anchor(
+    adw_tab: &gtk4::Widget,
+    x: f64,
+    y: f64,
+) -> (gtk4::Widget, f64, f64) {
+    let bar = adw_tab.ancestor(adw::TabBar::static_type());
+    let converted = bar.and_then(|bar| {
+        let point = adw_tab.compute_point(&bar, &gtk4::graphene::Point::new(x as f32, y as f32))?;
+        Some((bar, f64::from(point.x()), f64::from(point.y())))
+    });
+    converted.unwrap_or_else(|| (adw_tab.clone(), x, y))
+}
+
 /// Attaches the right-click gesture that opens the tab-scope context
 /// popover on an `AdwTab`. Resolved through its `page` property at click
 /// time, so it follows whichever `TabWidget` the recycled `AdwTab` shows.
@@ -146,7 +169,8 @@ fn install_tab_context_gesture(tab_widget: &gtk4::Widget) {
             return;
         };
         if let Some(tab) = shown_tab(&adw_tab) {
-            tab.show_tab_context_popover(&adw_tab, x, y);
+            let (anchor, x, y) = tab_popover_anchor(&adw_tab, x, y);
+            tab.show_tab_context_popover(&anchor, x, y);
         }
     });
     tab_widget.add_controller(gesture);
