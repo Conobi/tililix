@@ -292,11 +292,21 @@ pub fn build_chrome_popover(
 /// Opens a GTK [`ColorDialog`](gtk4::ColorDialog) and calls `on_fixed`
 /// with the chosen color's RGB components.
 fn show_color_chooser(anchor: &gtk4::Button, on_fixed: &(impl Fn(u8, u8, u8) + Clone + 'static)) {
-    let dialog = gtk4::ColorDialog::new();
-    let cb = on_fixed.clone();
     let window = anchor
         .root()
         .and_then(|r| r.downcast::<gtk4::Window>().ok());
+
+    // Pop down the ancestor popover before opening the dialog — a popover's
+    // autohide grab prevents the ColorDialog from receiving input otherwise.
+    if let Some(popover) = anchor
+        .ancestor(gtk4::Popover::static_type())
+        .and_then(|w| w.downcast::<gtk4::Popover>().ok())
+    {
+        popover.popdown();
+    }
+
+    let dialog = gtk4::ColorDialog::new();
+    let cb = on_fixed.clone();
     dialog.choose_rgba(
         window.as_ref(),
         None,
