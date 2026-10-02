@@ -1057,9 +1057,14 @@ impl Workspace {
         })
     }
 
-    /// Sets or clears the pane-level context of `pane` in `tab`. Refuses
-    /// a non-finite colour with `InvalidContext` and a same-value write
-    /// (bit-exact, `None`→`None` included) with `NoOp`. Nothing else changes.
+    /// Sets or clears the pane-level context of `pane` in `tab`, as the user
+    /// sees it. Refuses a non-finite colour with `InvalidContext` and a write
+    /// that changes nothing on screen with `NoOp`.
+    ///
+    /// Clearing a pane that only inherits the tab colour dissolves that colour
+    /// onto the other panes first, so the pane loses it and its siblings keep
+    /// theirs. Without this a one-pane tab, whose colour is always folded up
+    /// into the tab, could never be cleared from the pane menu.
     pub fn set_pane_context(
         &mut self,
         tab: TabId,
@@ -1070,6 +1075,18 @@ impl Workspace {
         let leaf = s.layout.find_leaf(pane).ok_or(OpError::UnknownPane(pane))?;
         if context.as_ref().is_some_and(|c| !c.color.is_finite()) {
             return Err(OpError::InvalidContext);
+        }
+        if context.is_none() && leaf.context.is_none() {
+            let Some(tab_tag) = s.context.take() else {
+                return Err(OpError::NoOp);
+            };
+            s.layout.fill_missing_contexts(&tab_tag);
+            s.layout.set_context(pane, None);
+            normalize_tab_contexts(s);
+            return Ok(ChangeSummary {
+                recontext: vec![tab],
+                ..Default::default()
+            });
         }
         if leaf.context == context {
             return Err(OpError::NoOp);
@@ -4794,6 +4811,48 @@ mod tests {
         let s = ws.tab(s0).expect("tab");
         assert_eq!(s.context, Some(ctx_tag(200.0)));
         assert_eq!(s.layout.find_leaf(only).expect("the pane").context, None);
+    }
+
+    /// Clearing the only pane of a coloured tab clears the tab: the colour is
+    /// stored on the tab, but the user cleared the pane that shows it.
+    #[test]
+    fn clearing_the_only_pane_clears_the_tab_colour() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].tabs[0];
+        let only = ws.tab(s0).expect("tab").layout.focused();
+        ws.set_pane_context(s0, only, Some(ctx_tag(200.0)))
+            .expect("colour");
+
+        let summary = ws.set_pane_context(s0, only, None).expect("clear");
+
+        assert_eq!(summary.recontext, vec![s0]);
+        let s = ws.tab(s0).expect("tab");
+        assert_eq!(s.context, None);
+        assert_eq!(s.layout.find_leaf(only).expect("the pane").context, None);
+    }
+
+    /// Clearing one pane of a folded tab colour clears that pane only; the
+    /// siblings keep showing the colour, now stated per pane.
+    #[test]
+    fn clearing_one_pane_of_a_tab_colour_keeps_the_siblings_coloured() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].tabs[0];
+        let panes = panes_of(&mut ws, s0, 3);
+        ws.set_tab_context(s0, Some(ctx_tag(10.0)))
+            .expect("tab colour");
+
+        let summary = ws.set_pane_context(s0, panes[1], None).expect("clear");
+
+        assert_eq!(summary.recontext, vec![s0]);
+        let s = ws.tab(s0).expect("tab");
+        assert_eq!(s.context, None);
+        assert_eq!(s.layout.find_leaf(panes[1]).expect("pane b").context, None);
+        for kept in [panes[0], panes[2]] {
+            assert_eq!(
+                s.layout.find_leaf(kept).expect("sibling").context,
+                Some(ctx_tag(10.0))
+            );
+        }
     }
 
     /// Closing the pane that disagreed leaves the rest in agreement, so the
