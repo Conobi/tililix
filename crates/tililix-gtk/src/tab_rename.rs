@@ -53,7 +53,7 @@ fn shown_title(tab: &TabWidget) -> String {
     }
 }
 
-/// The line shown under the entry while its text breaks a title rule.
+/// The entry's warning tooltip while its text breaks a title rule.
 fn error_text(error: TitleError) -> String {
     match error {
         TitleError::Control => "No control characters".into(),
@@ -61,10 +61,10 @@ fn error_text(error: TitleError) -> String {
     }
 }
 
-/// Builds and pops up the popover. Enter applies (blank clears the custom
-/// title) and does nothing while the text is invalid; Escape and a click
-/// elsewhere cancel. Enter on the untouched text changes nothing, so it never
-/// freezes an automatic title into a custom one.
+/// Builds and pops up the popover. Enter or a click elsewhere applies (blank
+/// clears the custom title); Enter does nothing while the text is invalid, and
+/// a click elsewhere drops invalid text. Escape cancels. The untouched text
+/// changes nothing, so it never freezes an automatic title into a custom one.
 fn show(tab: &TabWidget, anchor: &gtk4::Widget) {
     let Some(tid) = tab.tab_id() else {
         return;
@@ -75,51 +75,81 @@ fn show(tab: &TabWidget, anchor: &gtk4::Widget) {
         .width_chars(28)
         .build();
     entry.update_property(&[gtk4::accessible::Property::Label("Tab title")]);
-    // Always shown, empty while the text is valid: showing or hiding it
-    // resizes the popover, and an open popover resized under X11 was seen
-    // to close.
-    let error = gtk4::Label::builder().xalign(0.0).build();
-    error.add_css_class("error");
-    error.add_css_class("caption");
-    let content = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    // The error lives inside the entry (icon + tooltip), not on a line of its
+    // own, which would leave a gap under a valid title.
+    let content = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     content.append(&entry);
-    content.append(&error);
     let popover = gtk4::Popover::builder()
         .child(&content)
         .position(gtk4::PositionType::Bottom)
         .build();
     popover.set_parent(anchor);
 
-    entry.connect_changed(move |entry| match check_title(&entry.text()) {
-        Ok(_) => {
-            entry.remove_css_class("error");
-            error.set_text("");
+    // The icon slot always holds something (blank while the title is valid),
+    // so the warning appearing never resizes the open popover: a resize was
+    // seen to close it under X11.
+    let pos = gtk4::EntryIconPosition::Secondary;
+    let blank = gdk4::Paintable::new_empty(16, 16);
+    entry.set_icon_from_paintable(pos, Some(&blank));
+    entry.connect_changed(move |entry| {
+        let problem = check_title(&entry.text()).err().map(error_text);
+        entry.set_icon_tooltip_text(pos, problem.as_deref());
+        // Only on a change of state: resetting the icon on every keystroke
+        // was seen to stop Enter from activating.
+        if problem.is_some() == entry.has_css_class("error") {
+            return;
         }
-        Err(e) => {
+        let invalid = if problem.is_some() {
             entry.add_css_class("error");
-            error.set_text(&error_text(e));
+            entry.set_icon_from_icon_name(pos, Some("dialog-warning-symbolic"));
+            gtk4::AccessibleInvalidState::True
+        } else {
+            entry.remove_css_class("error");
+            entry.set_icon_from_paintable(pos, Some(&blank));
+            gtk4::AccessibleInvalidState::False
+        };
+        let state = [gtk4::accessible::State::Invalid(invalid)];
+        entry.update_state(&state);
+        // Screen readers see the entry's inner text widget, not the entry.
+        if let Some(text) = entry.delegate() {
+            text.update_state(&state);
         }
     });
     let popover_weak = popover.downgrade();
     entry.connect_activate(move |entry| {
-        let text = entry.text();
-        let Ok(title) = check_title(&text) else {
+        if check_title(&entry.text()).is_err() {
             return;
-        };
-        if text != current {
-            rename(tid, title);
         }
         if let Some(popover) = popover_weak.upgrade() {
             popover.popdown();
         }
     });
+    // Escape is the only way out that keeps the old title; it reaches the
+    // entry before the popover closes on it.
+    let cancelled = std::rc::Rc::new(std::cell::Cell::new(false));
+    let escape = gtk4::EventControllerKey::new();
+    let flag = cancelled.clone();
+    escape.connect_key_pressed(move |_, key, _, _| {
+        if key == gdk4::Key::Escape {
+            flag.set(true);
+        }
+        glib::Propagation::Proceed
+    });
+    entry.add_controller(escape);
 
     // Unparented on an idle, like the context popovers: `closed` fires while
     // GTK is still handling the event that closed it. The keyboard goes back
     // to the window's selected tab, which is not the renamed one when the
     // popover came from another tab's menu or double-click.
     let window = crate::window::find_page_owner(tab.upcast_ref()).map(|(w, _)| w.downgrade());
+    let entry_weak = entry.downgrade();
     popover.connect_closed(move |popover| {
+        let text = entry_weak.upgrade().map(|e| e.text());
+        if let Some(text) = text.filter(|t| !cancelled.get() && *t != current) {
+            if let Ok(title) = check_title(&text) {
+                rename(tid, title);
+            }
+        }
         let popover = popover.clone();
         glib::idle_add_local_once(move || {
             if popover.parent().is_some() {

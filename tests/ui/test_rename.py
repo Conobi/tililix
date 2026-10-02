@@ -9,7 +9,11 @@ import os
 import subprocess
 import time
 
+import gi
 import pytest
+
+gi.require_version("Atspi", "2.0")
+from gi.repository import Atspi  # noqa: E402
 
 from helpers.app import TililixApp
 from helpers.atspi import AtSpiHelper
@@ -234,6 +238,26 @@ def test_escape_leaves_the_title_unchanged(app, atspi):
     assert _custom_titles(app) == [None, "keep me"]
 
 
+def test_clicking_elsewhere_keeps_what_was_typed(app, atspi):
+    """A click outside the popover applies the typed title, like Enter."""
+    _two_tabs(app)
+    _open_with_f2(app, atspi)
+    app.type_text("clicked away")
+    atspi.click_node(atspi.terminal_panes()[0])
+    _closes_and_refocuses(atspi)
+    assert _custom_titles(app) == [None, "clicked away"]
+
+
+def test_clicking_elsewhere_drops_an_invalid_title(app, atspi):
+    """Text the rules refuse is dropped on a click outside, not applied."""
+    _two_tabs(app)
+    _open_with_f2(app, atspi)
+    app.type_text("a" * 129, delay=0.3)
+    atspi.click_node(atspi.terminal_panes()[0])
+    _closes_and_refocuses(atspi)
+    assert _custom_titles(app) == [None, None]
+
+
 def test_an_empty_entry_clears_the_title(app, atspi):
     """Enter on an emptied entry restores the automatic title."""
     first, _ = _two_tabs(app)
@@ -246,12 +270,18 @@ def test_an_empty_entry_clears_the_title(app, atspi):
 
 
 def test_a_too_long_title_is_refused_inline(app, atspi):
-    """Past 128 characters the popover says why and Enter does nothing."""
+    """Past 128 characters the entry says why and Enter does nothing."""
     _two_tabs(app)
     _open_with_f2(app, atspi)
     app.type_text("a" * 129, delay=0.3)
-    atspi.wait_for(lambda: atspi.find_by_name("At most 128 characters") is not None,
-                   timeout=3.0, msg="the inline error")
+    def flagged_invalid():
+        entry = _entry(atspi)
+        if entry is not None:
+            entry.clear_cache()
+        return entry is not None and entry.get_state_set().contains(
+            Atspi.StateType.INVALID_ENTRY)
+
+    atspi.wait_for(flagged_invalid, timeout=3.0, msg="the entry flagged invalid")
     app.send_keys("Return")
     time.sleep(0.3)
     assert _entry(atspi) is not None, "Enter must not close the popover"
@@ -302,3 +332,28 @@ def test_double_click_on_a_tab_opens_the_popover(app, atspi):
     app.send_keys("Return")
     _closes_and_refocuses(atspi)
     assert _custom_titles(app)[0] == "double"
+
+
+def test_double_click_on_the_single_tab_title_opens_the_popover(app, atspi):
+    """With one tab (no tab bar), a double-click on the window title renames it."""
+    pane = _tabs(app)[0]["focused_pane"]
+    assert _cli(app, "rename", "solo", "--pane", str(pane)).returncode == 0
+
+    def title_label():
+        atspi._app = None
+        # The collapsed tab bar keeps a label with the same name, far
+        # off-screen; the window title's is the one on screen.
+        return next((n for n in atspi.find_all_by_role("label")
+                     if n.get_name() == "solo" and atspi.screen_center(n)[1] >= 0), None)
+
+    atspi.wait_for(lambda: title_label() is not None, timeout=3.0, msg="the window title")
+    x, y = atspi.screen_center(title_label())
+    subprocess.run(
+        ["xdotool", "mousemove", str(x), str(y), "click", "--repeat", "2", "--delay", "80", "1"],
+        check=True, timeout=5,
+    )
+    atspi.wait_for(lambda: _entry(atspi) is not None, timeout=3.0, msg="the rename popover")
+    app.type_text("double")
+    app.send_keys("Return")
+    _closes_and_refocuses(atspi)
+    assert _custom_titles(app) == ["double"]

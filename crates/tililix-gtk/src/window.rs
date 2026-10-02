@@ -263,6 +263,28 @@ mod imp {
                 title_widget.add_controller(right_click);
             }
 
+            // Double-click on the single-tab title → rename popover, as on a
+            // tab in the bar. Claimed, so the header bar's own double-click
+            // (maximize the window) is left to its empty space.
+            {
+                let double_click = gtk4::GestureClick::new();
+                double_click.set_button(gdk4::BUTTON_PRIMARY);
+                let w = window.downgrade();
+                let title_weak = title_widget.downgrade();
+                double_click.connect_pressed(move |gesture, n_press, _, _| {
+                    if n_press != 2 {
+                        return;
+                    }
+                    gesture.set_state(gtk4::EventSequenceState::Claimed);
+                    let Some(window) = w.upgrade() else { return };
+                    if let (Some(tab), Some(title)) = (window.selected_tab(), title_weak.upgrade())
+                    {
+                        crate::tab_rename::open(&tab, Some(title.upcast()));
+                    }
+                });
+                title_widget.add_controller(double_click);
+            }
+
             bar.append(&tab_bar);
 
             // Single-tab context mark: a dot before the title, painted from
