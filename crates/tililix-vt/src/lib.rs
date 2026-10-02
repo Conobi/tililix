@@ -60,6 +60,22 @@ pub enum VtError {
 mod tests {
     use super::*;
 
+    /// The stored working directory round-trips (non-UTF-8 included), is
+    /// cleared by `None`, and is untouched by OSC 7, which libghostty-vt drops.
+    #[test]
+    fn pwd_round_trips_and_clears() {
+        use std::os::unix::ffi::OsStrExt;
+        let mut term = Terminal::new(24, 80, 1_000).expect("terminal creation should succeed");
+        assert_eq!(term.pwd(), None);
+        let dir = std::path::Path::new(std::ffi::OsStr::from_bytes(b"/tmp/caf\xc3\xa9 \xff"));
+        term.set_pwd(Some(dir));
+        assert_eq!(term.pwd().as_deref(), Some(dir));
+        term.feed(b"\x1b]7;file://localhost/elsewhere\x07");
+        assert_eq!(term.pwd().as_deref(), Some(dir));
+        term.set_pwd(None);
+        assert_eq!(term.pwd(), None);
+    }
+
     /// Feed "Hello" and verify cursor position and cell content.
     #[test]
     fn feed_hello_cursor_and_cells() {

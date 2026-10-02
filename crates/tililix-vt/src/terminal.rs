@@ -400,6 +400,25 @@ impl Terminal {
         &cache.title_buf
     }
 
+    /// The working directory last stored with [`Terminal::set_pwd`], if any.
+    ///
+    /// libghostty-vt only keeps the value; it does not act on OSC 7 itself.
+    pub fn pwd(&self) -> Option<std::path::PathBuf> {
+        use std::os::unix::ffi::OsStringExt;
+        let bytes = ffi::terminal_pwd(self.handle);
+        (!bytes.is_empty()).then(|| std::ffi::OsString::from_vec(bytes).into())
+    }
+
+    /// Stores (`Some`) or clears (`None`) the working directory; it then
+    /// travels with this terminal, e.g. across a pane move.
+    pub fn set_pwd(&mut self, pwd: Option<&std::path::Path>) {
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = pwd.map_or(&[][..], |p| p.as_os_str().as_bytes());
+        if !ffi::terminal_set_pwd(self.handle, bytes) {
+            log::warn!("libghostty-vt refused to store the working directory");
+        }
+    }
+
     /// Perform a full terminal reset (RIS).
     pub fn reset(&mut self) {
         unsafe {

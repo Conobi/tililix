@@ -217,6 +217,7 @@ pub const GHOSTTY_TERMINAL_DATA_CURSOR_VISIBLE: i32 = 7;
 pub const GHOSTTY_TERMINAL_DATA_SCROLLBAR: i32 = 9;
 pub const GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING: i32 = 11;
 pub const GHOSTTY_TERMINAL_DATA_TITLE: i32 = 12;
+pub const GHOSTTY_TERMINAL_DATA_PWD: i32 = 13;
 pub const GHOSTTY_TERMINAL_DATA_TOTAL_ROWS: i32 = 14;
 pub const GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS: i32 = 15;
 pub const GHOSTTY_TERMINAL_DATA_WIDTH_PX: i32 = 16;
@@ -230,6 +231,7 @@ pub const GHOSTTY_TERMINAL_OPT_XTVERSION: i32 = 4;
 pub const GHOSTTY_TERMINAL_OPT_TITLE_CHANGED: i32 = 5;
 pub const GHOSTTY_TERMINAL_OPT_SIZE: i32 = 6;
 pub const GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES: i32 = 8;
+pub const GHOSTTY_TERMINAL_OPT_PWD: i32 = 10;
 
 // Cell/row types.
 /// Opaque cell value (packed u64).
@@ -1414,5 +1416,50 @@ unsafe fn raw_slice<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
     } else {
         // SAFETY: upheld by the caller.
         unsafe { std::slice::from_raw_parts(ptr, len) }
+    }
+}
+
+/// The working directory stored in `terminal`, copied out; empty when unset.
+///
+/// `terminal` must be a live handle from `ghostty_terminal_new`; the
+/// [`crate::Terminal`] owning it guarantees that.
+pub(crate) fn terminal_pwd(terminal: GhosttyTerminal) -> Vec<u8> {
+    let mut gs = GhosttyString {
+        ptr: std::ptr::null(),
+        len: 0,
+    };
+    // SAFETY: `terminal` is live (caller contract) and `gs` is a valid out
+    // pointer of the type DATA_PWD writes.
+    let rc = unsafe {
+        ghostty_terminal_get(
+            terminal,
+            GHOSTTY_TERMINAL_DATA_PWD,
+            &mut gs as *mut GhosttyString as *mut c_void,
+        )
+    };
+    if rc != GHOSTTY_SUCCESS {
+        return Vec::new();
+    }
+    // SAFETY: the library returns a borrowed buffer valid until the next
+    // write or reset; it is copied before this function returns.
+    unsafe { raw_slice(gs.ptr, gs.len) }.to_vec()
+}
+
+/// Stores `pwd` in `terminal` (the library copies it); empty clears it.
+///
+/// `terminal` must be a live handle, as for [`terminal_pwd`].
+pub(crate) fn terminal_set_pwd(terminal: GhosttyTerminal, pwd: &[u8]) -> bool {
+    let gs = GhosttyString {
+        ptr: pwd.as_ptr(),
+        len: pwd.len(),
+    };
+    // SAFETY: `terminal` is live; `gs` points at `pwd`, which outlives the
+    // call, and OPT_PWD copies the bytes before returning.
+    unsafe {
+        ghostty_terminal_set(
+            terminal,
+            GHOSTTY_TERMINAL_OPT_PWD,
+            &gs as *const GhosttyString as *const c_void,
+        ) == GHOSTTY_SUCCESS
     }
 }
