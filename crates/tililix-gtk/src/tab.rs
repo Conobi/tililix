@@ -494,7 +494,7 @@ thread_local! {
 pub(crate) const TAB_CSS_PREFIX: &str = "tililix-t-";
 
 /// Height of the context rule along a pane's top edge, in pixels.
-const CONTEXT_RULE_HEIGHT: f64 = 3.0;
+const CONTEXT_RULE_HEIGHT: i32 = 3;
 
 /// Sets the header label's font family to match the pane's terminal profile.
 fn apply_header_font(label: &gtk4::Label, font_family: &str) {
@@ -613,6 +613,22 @@ const RESIZE_STEP: f64 = 0.05;
 
 /// Pane header height in pixels (min-height + padding from CSS).
 const HEADER_HEIGHT: i32 = 34;
+
+/// Top margin keeping a terminal's first row clear of what is drawn over it.
+///
+/// A multi-pane tab always reserves the header, so focus switches never
+/// resize a pane. A one-pane tab has no header but still draws the context
+/// rule at its top edge, so it reserves the rule's height only while the rule
+/// is shown.
+fn top_inset(multi_pane: bool, rule_visible: bool) -> i32 {
+    if multi_pane {
+        HEADER_HEIGHT
+    } else if rule_visible {
+        CONTEXT_RULE_HEIGHT
+    } else {
+        0
+    }
+}
 
 /// Name tagging the tab's focus-sync `EventControllerFocus` on a terminal.
 ///
@@ -1635,7 +1651,7 @@ impl TabWidget {
         border_da.set_draw_func(move |_da, cr, width, _height| {
             let (r, g, b) = brc.get();
             cr.set_source_rgb(r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0);
-            cr.rectangle(0.0, 0.0, width as f64, CONTEXT_RULE_HEIGHT);
+            cr.rectangle(0.0, 0.0, width as f64, CONTEXT_RULE_HEIGHT as f64);
             let _ = cr.fill();
         });
 
@@ -2460,6 +2476,28 @@ impl TabWidget {
                 None => border.set_visible(false),
             }
         }
+        self.sync_top_inset(pane_id);
+    }
+
+    /// Sets `pane_id`'s terminal top margin from [`top_inset`], reading the
+    /// tab's pane count and whether the pane's context rule is shown.
+    ///
+    /// Both the focus pass and the context repaint come through here, so the
+    /// margin follows the rule whichever of them moved last. No borrow is held
+    /// while the margin is set: a relayout can move focus, whose handler
+    /// borrows `model` mutably.
+    fn sync_top_inset(&self, pane_id: PaneId) {
+        let imp = self.imp();
+        let multi_pane = imp.model.borrow().pane_count() >= 2;
+        let rule_visible = imp
+            .borders
+            .borrow()
+            .get(&pane_id)
+            .is_some_and(|rule| rule.is_visible());
+        let terminal = imp.terminals.borrow().get(&pane_id).cloned();
+        if let Some(terminal) = terminal {
+            terminal.set_margin_top(top_inset(multi_pane, rule_visible));
+        }
     }
 
     /// Repaints the background of every pane of this tab from the colour
@@ -3161,8 +3199,8 @@ impl TabWidget {
     /// Updates focus indication by keeping the focused pane's header
     /// always visible and hiding unfocused pane headers.
     ///
-    /// The focused terminal gets a top margin equal to the header height
-    /// so the header doesn't obscure the first row of content.
+    /// Every terminal's top margin is re-derived through
+    /// [`Self::sync_top_inset`], since the pane count may just have changed.
     ///
     /// Every registry is read into owned values up front and no borrow is
     /// live once the first widget is touched. Revealing a header or changing
@@ -3182,12 +3220,7 @@ impl TabWidget {
             .iter()
             .map(|(&id, wrapper)| (id, wrapper.clone()))
             .collect();
-        let terminals: Vec<(PaneId, TerminalWidget)> = imp
-            .terminals
-            .borrow()
-            .iter()
-            .map(|(&id, terminal)| (id, terminal.clone()))
-            .collect();
+        let terminal_ids: Vec<PaneId> = imp.terminals.borrow().keys().copied().collect();
 
         // Toggle window CSS class for header bar dimming.
         if let Some(root) = self.root() {
@@ -3200,26 +3233,16 @@ impl TabWidget {
             }
         }
 
-        if !multi_pane {
-            // Single pane: hide all headers, remove margins.
-            for (_, wrapper) in &wrappers {
-                Self::set_revealer_state(wrapper, false);
-            }
-            for (_, terminal) in &terminals {
-                terminal.set_margin_top(0);
-            }
-            self.recompute_header_gradient();
-            return;
-        }
-
         for (id, wrapper) in &wrappers {
-            let is_focused = *id == focused_id;
+            // A single pane has no header at all.
+            let is_focused = multi_pane && *id == focused_id;
             Self::set_revealer_state(wrapper, is_focused);
-            Self::set_header_focused(wrapper, is_focused);
-            if let Some((_, terminal)) = terminals.iter().find(|(tid, _)| tid == id) {
-                // All panes reserve header space so focus switches never resize.
-                terminal.set_margin_top(HEADER_HEIGHT);
+            if multi_pane {
+                Self::set_header_focused(wrapper, is_focused);
             }
+        }
+        for id in terminal_ids {
+            self.sync_top_inset(id);
         }
         self.recompute_header_gradient();
     }
@@ -4765,6 +4788,58 @@ mod tests {
              unparent it a second time when it is disposed"
         );
         assert!(wrapper.parent().is_none(), "the wrapper is out of the tree");
+    }
+
+    /// In a one-pane tab the context rule is drawn over the terminal's top
+    /// edge, so the terminal must be pushed down by the rule's height while
+    /// the rule shows — and only then. A split reserves the header instead.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_context_rule_does_not_cover_the_first_row"]
+    fn the_context_rule_does_not_cover_the_first_row() {
+        let (app, tid, tab) = seeded_app();
+        assert!(
+            app.config().appearance.context_border,
+            "precondition: the context rule is enabled"
+        );
+        let only = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.tab(tid).expect("seed tab").layout.focused()
+        };
+        let config = app.config();
+        let (scheme, _) = tililix_core::resolve_color_scheme("gruvbox-dark", &config.color_schemes);
+        dress_pane(&tab, only, scheme);
+        let margin = |pane: PaneId| tab.terminal_for(pane).expect("terminal").margin_top();
+        let write = |tag: Option<tililix_core::context::ContextTag>| {
+            let summary = {
+                let ws = app.workspace();
+                let mut ws = ws.borrow_mut();
+                ws.set_pane_context(tid, only, tag).expect("context write")
+            };
+            crate::reconcile::apply(&app, &summary);
+            pump(200);
+        };
+
+        assert_eq!(margin(only), 0, "no colour, no rule, no inset");
+
+        write(Some(context_tag(25.0)));
+        assert_eq!(margin(only), CONTEXT_RULE_HEIGHT, "the rule's height");
+
+        write(None);
+        assert_eq!(margin(only), 0, "the rule is gone, so is the inset");
+
+        write(Some(context_tag(25.0)));
+        tab.split_focused(SplitDirection::Horizontal, None);
+        pump(400);
+        let panes = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.tab(tid).expect("seed tab").layout.leaves()
+        };
+        assert_eq!(panes.len(), 2);
+        for pane in panes {
+            assert_eq!(margin(pane), HEADER_HEIGHT, "a split reserves the header");
+        }
     }
 
     /// A tab with two differently-tagged panes must show a gradient
