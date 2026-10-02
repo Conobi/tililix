@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use tililix_core::CursorStyle;
 use tililix_vt::cell::Color;
 use tililix_vt::ffi::GhosttyTerminal;
-use tililix_vt::{KittyGraphics, PlacementIterator, PlacementLayer, Screen};
+use tililix_vt::{KittyGraphics, PlacementIterator, PlacementLayer, PlacementRenderInfo, Screen};
 
 /// Transient initial colors — overwritten by `apply_profile_scheme` before
 /// the first frame renders.
@@ -635,6 +635,11 @@ impl TerminalRenderer {
     }
 
     /// Render Kitty graphics placements from libghostty.
+    ///
+    /// Placements with degenerate geometry are skipped. If the context still
+    /// ends up in an error state, the remaining images are dropped for this
+    /// frame: a Cairo error is sticky and would otherwise also break the
+    /// selection and cursor drawn afterwards.
     fn render_kitty_placements(
         &mut self,
         ctx: &cairo::Context,
@@ -644,47 +649,98 @@ impl TerminalRenderer {
         ch: f64,
     ) {
         let cache = &mut self.image_cache;
+        let mut failed = false;
         gfx.for_each_placement(iter, PlacementLayer::All, |info, image| {
-            let dest_x = info.viewport_col as f64 * cw + info.x_offset as f64;
-            let dest_y = info.viewport_row as f64 * ch + info.y_offset as f64;
-            let dest_w = info.grid_cols as f64 * cw;
-            let dest_h = info.grid_rows as f64 * ch;
-
-            let src_w = info.source_width as usize;
-            let src_h = info.source_height as usize;
-
-            if src_w == 0 || src_h == 0 {
+            if failed {
                 return;
             }
-
+            let Some(geometry) = placement_geometry(info, cw, ch) else {
+                return;
+            };
             let surface = cache.entry(info.image_id).or_insert_with(|| {
                 rgba_to_cairo_surface(image.pixels, image.width as usize, image.height as usize)
             });
-
-            let scale_x = dest_w / src_w as f64;
-            let scale_y = dest_h / src_h as f64;
-
-            if ctx.save().is_err() {
-                return;
+            paint_placement(ctx, surface, &geometry);
+            if let Err(e) = ctx.status() {
+                log::warn!("kitty image drawing failed, skipping remaining images: {e}");
+                failed = true;
             }
-            ctx.translate(dest_x, dest_y);
-            ctx.scale(scale_x, scale_y);
-            // Offset into the source image for sub-image placements.
-            let src_offset_x = -(info.source_x as f64);
-            let src_offset_y = -(info.source_y as f64);
-            if ctx
-                .set_source_surface(surface, src_offset_x, src_offset_y)
-                .is_err()
-            {
-                let _ = ctx.restore();
-                return;
-            }
-            // Clip to the source rectangle so only the requested region paints.
-            ctx.rectangle(0.0, 0.0, src_w as f64, src_h as f64);
-            let _ = ctx.fill();
-            let _ = ctx.restore();
         });
     }
+}
+
+/// Where and how much to scale one Kitty image placement, in widget pixels.
+///
+/// Only built by [`placement_geometry`], which guarantees every value is
+/// finite and every size and scale strictly positive, so the Cairo
+/// transform derived from it is always invertible.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PlacementGeometry {
+    dest_x: f64,
+    dest_y: f64,
+    scale_x: f64,
+    scale_y: f64,
+    src_x: f64,
+    src_y: f64,
+    src_w: f64,
+    src_h: f64,
+}
+
+/// Computes the draw geometry of a placement, or `None` if it cannot be drawn.
+///
+/// Like Ghostty's renderer, the destination size is the placement's pixel
+/// size from libghostty (its own rows/cols scaling or the image's native
+/// size), and zero-sized placements are skipped. Non-finite or non-positive
+/// cell sizes are rejected too, since a zero scale makes the Cairo matrix
+/// singular and poisons the whole context.
+fn placement_geometry(info: &PlacementRenderInfo, cw: f64, ch: f64) -> Option<PlacementGeometry> {
+    let positive = |v: f64| v.is_finite() && v > 0.0;
+    if !positive(cw) || !positive(ch) {
+        return None;
+    }
+    let dest_w = f64::from(info.pixel_width);
+    let dest_h = f64::from(info.pixel_height);
+    let src_w = f64::from(info.source_width);
+    let src_h = f64::from(info.source_height);
+    if !positive(dest_w) || !positive(dest_h) || !positive(src_w) || !positive(src_h) {
+        return None;
+    }
+    let geometry = PlacementGeometry {
+        dest_x: f64::from(info.viewport_col) * cw + f64::from(info.x_offset),
+        dest_y: f64::from(info.viewport_row) * ch + f64::from(info.y_offset),
+        scale_x: dest_w / src_w,
+        scale_y: dest_h / src_h,
+        src_x: f64::from(info.source_x),
+        src_y: f64::from(info.source_y),
+        src_w,
+        src_h,
+    };
+    let finite = geometry.dest_x.is_finite() && geometry.dest_y.is_finite();
+    (finite && positive(geometry.scale_x) && positive(geometry.scale_y)).then_some(geometry)
+}
+
+/// Paints the source rectangle of `surface` at `geometry`, leaving the
+/// context's transform and source as they were.
+fn paint_placement(
+    ctx: &cairo::Context,
+    surface: &cairo::ImageSurface,
+    geometry: &PlacementGeometry,
+) {
+    if ctx.save().is_err() {
+        return;
+    }
+    ctx.translate(geometry.dest_x, geometry.dest_y);
+    ctx.scale(geometry.scale_x, geometry.scale_y);
+    // Offset into the source image for sub-image placements.
+    if ctx
+        .set_source_surface(surface, -geometry.src_x, -geometry.src_y)
+        .is_ok()
+    {
+        // Clip to the source rectangle so only the requested region paints.
+        ctx.rectangle(0.0, 0.0, geometry.src_w, geometry.src_h);
+        let _ = ctx.fill();
+    }
+    let _ = ctx.restore();
 }
 
 /// Measure cell dimensions using Pango font metrics.
@@ -811,5 +867,135 @@ fn block_element_rect(
         '▏' => Some((x, y, cw / 8.0, ch)),
         '▕' => Some((x + cw * 7.0 / 8.0, y, cw / 8.0, ch)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 4x2-pixel image placed at cell (1, 2), drawn at 8x4 px.
+    fn info() -> PlacementRenderInfo {
+        PlacementRenderInfo {
+            image_id: 1,
+            viewport_col: 2,
+            viewport_row: 1,
+            visible: true,
+            pixel_width: 8,
+            pixel_height: 4,
+            grid_cols: 1,
+            grid_rows: 1,
+            source_x: 0,
+            source_y: 0,
+            source_width: 4,
+            source_height: 2,
+            x_offset: 0,
+            y_offset: 0,
+        }
+    }
+
+    #[test]
+    fn geometry_scales_source_to_placement_pixel_size() {
+        let g = placement_geometry(&info(), 10.0, 20.0).expect("drawable placement");
+        assert_eq!((g.dest_x, g.dest_y), (20.0, 20.0));
+        assert_eq!((g.scale_x, g.scale_y), (2.0, 2.0));
+        assert_eq!((g.src_w, g.src_h), (4.0, 2.0));
+    }
+
+    #[test]
+    fn geometry_ignores_grid_size() {
+        // A 0x0 grid used to produce a zero scale; the pixel size governs.
+        let i = PlacementRenderInfo {
+            grid_cols: 0,
+            grid_rows: 0,
+            ..info()
+        };
+        assert!(placement_geometry(&i, 10.0, 20.0).is_some());
+    }
+
+    #[test]
+    fn geometry_rejects_zero_destination() {
+        for (w, h) in [(0, 4), (8, 0), (0, 0)] {
+            let i = PlacementRenderInfo {
+                pixel_width: w,
+                pixel_height: h,
+                ..info()
+            };
+            assert_eq!(placement_geometry(&i, 10.0, 20.0), None, "dest {w}x{h}");
+        }
+    }
+
+    #[test]
+    fn geometry_rejects_zero_source() {
+        for (w, h) in [(0, 2), (4, 0)] {
+            let i = PlacementRenderInfo {
+                source_width: w,
+                source_height: h,
+                ..info()
+            };
+            assert_eq!(placement_geometry(&i, 10.0, 20.0), None, "source {w}x{h}");
+        }
+    }
+
+    #[test]
+    fn geometry_rejects_bad_cell_size() {
+        for c in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(placement_geometry(&info(), c, 20.0), None, "cw {c}");
+            assert_eq!(placement_geometry(&info(), 10.0, c), None, "ch {c}");
+        }
+    }
+
+    /// Mirrors the per-placement path of `render_kitty_placements`.
+    fn draw(ctx: &cairo::Context, image: &cairo::ImageSurface, info: &PlacementRenderInfo) {
+        if let Some(g) = placement_geometry(info, 10.0, 20.0) {
+            paint_placement(ctx, image, &g);
+        }
+    }
+
+    #[test]
+    fn degenerate_placement_leaves_cairo_context_usable() {
+        let target =
+            cairo::ImageSurface::create(cairo::Format::ARgb32, 64, 64).expect("target surface");
+        let ctx = cairo::Context::new(&target).expect("cairo context");
+        let image = rgba_to_cairo_surface(&[255; 4 * 2 * 4], 4, 2);
+
+        let zero = PlacementRenderInfo {
+            pixel_width: 0,
+            pixel_height: 0,
+            ..info()
+        };
+        draw(&ctx, &image, &zero);
+        assert!(
+            ctx.status().is_ok(),
+            "zero-sized placement poisoned the context"
+        );
+
+        // What the cursor fill does right after images.
+        ctx.set_source_rgb(1.0, 0.0, 0.0);
+        ctx.rectangle(0.0, 0.0, 4.0, 4.0);
+        assert!(ctx.fill().is_ok());
+    }
+
+    #[test]
+    fn placement_paints_scaled_image() {
+        let mut target =
+            cairo::ImageSurface::create(cairo::Format::ARgb32, 64, 64).expect("target surface");
+        {
+            let ctx = cairo::Context::new(&target).expect("cairo context");
+            let image = rgba_to_cairo_surface(&[255; 4 * 2 * 4], 4, 2);
+            draw(&ctx, &image, &info());
+            assert!(ctx.status().is_ok());
+        }
+        target.flush();
+        let stride = target.stride() as usize;
+        let data = target.data().expect("surface data");
+        let alpha = |x: usize, y: usize| data[y * stride + x * 4 + 3];
+        // Drawn over x 20..28, y 20..24; edge pixels are filtered, so
+        // probe the interior and just outside.
+        assert_eq!(alpha(22, 21), 255);
+        assert_eq!(alpha(25, 22), 255);
+        assert_eq!(alpha(28, 21), 0);
+        assert_eq!(alpha(22, 24), 0);
+        assert_eq!(alpha(19, 21), 0);
     }
 }

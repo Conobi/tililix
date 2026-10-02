@@ -596,6 +596,11 @@ mod imp {
                 };
 
                 if first_draw {
+                    // Cell size goes first so any resize below sizes
+                    // libghostty's pixel dimensions with the real font.
+                    let cell_w = renderer.cell_width() as u32;
+                    let cell_h = renderer.cell_height() as u32;
+                    terminal.set_cell_size(cell_w, cell_h);
                     let (rows, cols) = renderer.grid_size(f64::from(width), f64::from(height));
                     if rows > 0 && cols > 0 {
                         // Recreate the terminal at the actual widget dimensions
@@ -605,6 +610,7 @@ mod imp {
                         let cursor_param = imp.config_cursor_style.get();
                         match Terminal::new(rows, cols, scrollback) {
                             Ok(mut new_term) => {
+                                new_term.set_cell_size(cell_w, cell_h);
                                 enable_kitty_graphics(new_term.raw_handle(), 64 * 1024 * 1024);
                                 let cursor_escape = format!("\x1b[{cursor_param} q");
                                 new_term.feed(cursor_escape.as_bytes());
@@ -634,8 +640,6 @@ mod imp {
                                 pty.resize(cols as u16, rows as u16, width as u16, height as u16);
                         }
                     }
-                    terminal
-                        .set_cell_size(renderer.cell_width() as u32, renderer.cell_height() as u32);
                 }
 
                 // Read cursor BEFORE screen to avoid aliasing issues with
@@ -1777,10 +1781,9 @@ mod imp {
                         return;
                     }
 
-                    // Resize the VT terminal and update cell pixel dimensions.
+                    // Update the cell size before resizing so libghostty's
+                    // pixel dimensions use the current font.
                     if let Some(terminal) = imp.terminal.borrow_mut().as_mut() {
-                        terminal.resize(rows, cols);
-                        log::debug!("resize: {}x{} px -> {}x{} cells", width, height, cols, rows);
                         let renderer_ref = imp.renderer.borrow();
                         if let Some(renderer) = renderer_ref.as_ref() {
                             terminal.set_cell_size(
@@ -1788,6 +1791,8 @@ mod imp {
                                 renderer.cell_height() as u32,
                             );
                         }
+                        terminal.resize(rows, cols);
+                        log::debug!("resize: {}x{} px -> {}x{} cells", width, height, cols, rows);
                     }
 
                     // Resize the PTY (sends SIGWINCH to child).
@@ -2401,8 +2406,8 @@ impl TerminalWidget {
             let rows = (height / new_size.1).max(1.0) as usize;
 
             if let Some(ref mut t) = *imp.terminal.borrow_mut() {
-                t.resize(rows, cols);
                 t.set_cell_size(new_size.0 as u32, new_size.1 as u32);
+                t.resize(rows, cols);
             }
 
             let resize_result = {

@@ -544,4 +544,44 @@ mod tests {
         let _ = term.screen();
         assert!(!term.is_bracketed_paste());
     }
+
+    /// libghostty must know the pixel size right after creation, before any
+    /// real resize: Kitty placements sized in cells are 0 px otherwise.
+    #[test]
+    fn set_cell_size_updates_libghostty_pixel_size() {
+        let mut term = Terminal::new(24, 80, 1_000).expect("terminal creation should succeed");
+        let (w, h) = term.pixel_size();
+        assert!(
+            w > 0 && h > 0,
+            "fresh terminal has a zero pixel size: {w}x{h}"
+        );
+
+        term.set_cell_size(10, 20);
+        assert_eq!(term.pixel_size(), (800, 480));
+
+        term.resize(30, 100);
+        assert_eq!(term.pixel_size(), (1000, 600));
+    }
+
+    /// A placement sized in cells must get a non-zero grid and pixel size
+    /// on a terminal that was never resized after creation.
+    #[test]
+    fn kitty_placement_sized_in_cells_has_pixel_size_without_resize() {
+        let mut term = Terminal::new(24, 80, 1_000).expect("terminal creation should succeed");
+        enable_kitty_graphics(term.raw_handle(), 1024 * 1024);
+        term.set_cell_size(10, 20);
+        // 1x1 RGBA pixel, placed over 4 columns x 2 rows, quiet mode.
+        term.feed(b"\x1b_Ga=T,f=32,s=1,v=1,c=4,r=2,i=7,q=2;AAAA/w==\x1b\\");
+        let _ = term.screen();
+
+        let gfx = KittyGraphics::from_terminal(term.raw_handle()).expect("kitty graphics storage");
+        let iter = PlacementIterator::new().expect("placement iterator");
+        let mut infos = Vec::new();
+        gfx.for_each_placement(&iter, PlacementLayer::All, |info, _| infos.push(*info));
+
+        assert_eq!(infos.len(), 1, "expected exactly one placement");
+        let info = infos[0];
+        assert_eq!((info.grid_cols, info.grid_rows), (4, 2));
+        assert_eq!((info.pixel_width, info.pixel_height), (40, 40));
+    }
 }

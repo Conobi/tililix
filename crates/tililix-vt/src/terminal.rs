@@ -196,7 +196,7 @@ impl Terminal {
             );
         }
 
-        Ok(Terminal {
+        let terminal = Terminal {
             handle,
             render_state,
             row_iter,
@@ -212,7 +212,29 @@ impl Terminal {
             palette_overrides: Box::new([None; 256]),
             fg_override: None,
             bg_override: None,
-        })
+        };
+        // libghostty starts with a 0x0 px terminal; Kitty image placements
+        // sized in rows/cols would then be 0 px. Sync the default cell size
+        // so the pixel dimensions are never zero.
+        terminal.ghostty_resize(cols, rows);
+        Ok(terminal)
+    }
+
+    /// Pushes `cols x rows` and the current cell size to libghostty.
+    ///
+    /// libghostty derives its pixel dimensions (used to size Kitty image
+    /// placements) from these values. With an unchanged grid this does not
+    /// reflow, but it re-sends an in-band size report when mode 2048 is on.
+    fn ghostty_resize(&self, cols: usize, rows: usize) {
+        unsafe {
+            ffi::ghostty_terminal_resize(
+                self.handle,
+                cols as u16,
+                rows as u16,
+                self.callback_state.cell_width,
+                self.callback_state.cell_height,
+            );
+        }
     }
 
     /// Feed raw bytes from the PTY into the terminal parser.
@@ -338,39 +360,12 @@ impl Terminal {
         if rows_shrink && cols_change {
             // Step 1: change rows first (keeps old cols, so no reflow).
             // This adjusts the cursor Y to fit the new row count.
-            unsafe {
-                ffi::ghostty_terminal_resize(
-                    self.handle,
-                    self.cols as u16,
-                    rows as u16,
-                    self.callback_state.cell_width,
-                    self.callback_state.cell_height,
-                );
-            }
+            self.ghostty_resize(self.cols, rows);
             self.callback_state.rows = rows as u16;
             self.rows = rows;
-
-            // Step 2: change cols (rows already correct, cursor Y is valid).
-            unsafe {
-                ffi::ghostty_terminal_resize(
-                    self.handle,
-                    cols as u16,
-                    rows as u16,
-                    self.callback_state.cell_width,
-                    self.callback_state.cell_height,
-                );
-            }
-        } else {
-            unsafe {
-                ffi::ghostty_terminal_resize(
-                    self.handle,
-                    cols as u16,
-                    rows as u16,
-                    self.callback_state.cell_width,
-                    self.callback_state.cell_height,
-                );
-            }
         }
+        // Step 2 of a split resize, or the whole resize otherwise.
+        self.ghostty_resize(cols, rows);
 
         self.rows = rows;
         self.cols = cols;
@@ -439,10 +434,37 @@ impl Terminal {
         self.cols
     }
 
-    /// Updates the cell pixel dimensions used for size report responses (CSI 14t/16t).
+    /// Sets the cell size in pixels for size reports (CSI 14t/16t) and
+    /// libghostty's pixel dimensions, which size Kitty image placements.
+    ///
+    /// Call it before [`Terminal::resize`] when both change, so the resize
+    /// uses the new cell size. A call with the current size is a no-op.
     pub fn set_cell_size(&mut self, width: u32, height: u32) {
+        if self.callback_state.cell_width == width && self.callback_state.cell_height == height {
+            return;
+        }
         self.callback_state.cell_width = width;
         self.callback_state.cell_height = height;
+        self.ghostty_resize(self.cols, self.rows);
+    }
+
+    /// Terminal size in pixels `(width, height)` as libghostty sees it.
+    pub fn pixel_size(&self) -> (u32, u32) {
+        let mut width: u32 = 0;
+        let mut height: u32 = 0;
+        unsafe {
+            ffi::ghostty_terminal_get(
+                self.handle,
+                ffi::GHOSTTY_TERMINAL_DATA_WIDTH_PX,
+                &mut width as *mut u32 as *mut c_void,
+            );
+            ffi::ghostty_terminal_get(
+                self.handle,
+                ffi::GHOSTTY_TERMINAL_DATA_HEIGHT_PX,
+                &mut height as *mut u32 as *mut c_void,
+            );
+        }
+        (width, height)
     }
 
     /// Set a palette color override by index (0-255).
