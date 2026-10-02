@@ -7,7 +7,7 @@
 
 use std::ffi::{CString, OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::io::{AsRawFd, OwnedFd, RawFd};
+use std::os::unix::io::{AsFd, AsRawFd, OwnedFd, RawFd};
 
 use crate::{Launch, PtyError};
 
@@ -55,6 +55,20 @@ impl PtyProcess {
         y_pixels: u16,
     ) -> Result<(), PtyError> {
         set_window_size(self.master_fd.as_raw_fd(), cols, rows, x_pixels, y_pixels)
+    }
+
+    /// The directory of the job running in the foreground on this PTY,
+    /// read from `/proc`; falls back to the child's own directory.
+    ///
+    /// `None` when neither can be read: the child exited, or the foreground
+    /// job belongs to another user (`sudo`). The result may name a directory
+    /// that has since been deleted (`" (deleted)"` suffix); callers must
+    /// check it still is one before using it.
+    pub fn cwd(&self) -> Option<std::path::PathBuf> {
+        let proc_cwd = |pid: libc::pid_t| std::fs::read_link(format!("/proc/{pid}/cwd")).ok();
+        crate::ffi::foreground_pgrp(self.master_fd.as_fd())
+            .and_then(proc_cwd)
+            .or_else(|| proc_cwd(self.child_pid))
     }
 
     /// Waits for the child process to exit, returning its exit status.
@@ -255,6 +269,30 @@ mod tests {
     /// `ESRCH` means the pid is gone: exited *and* reaped.
     fn pid_exists(pid: libc::pid_t) -> bool {
         unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    /// `cwd` follows a `cd` made after spawn (the child starts in `/`).
+    #[test]
+    fn cwd_follows_the_child_after_cd() {
+        let process = spawn_argv(&["/bin/sh", "-c", "cd /tmp && exec sleep 5"]);
+        let tmp = std::fs::canonicalize("/tmp").expect("/tmp exists");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while process.cwd().as_deref() != Some(tmp.as_path()) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "cwd stayed {:?}",
+                process.cwd()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// An exited, reaped child has no directory to report.
+    #[test]
+    fn cwd_is_none_once_the_child_is_gone() {
+        let process = spawn_argv(&["/bin/true"]);
+        process.wait().expect("child exits");
+        assert_eq!(process.cwd(), None);
     }
 
     /// Dropping a [`PtyProcess`] hangs up and reaps its child, so a shell whose

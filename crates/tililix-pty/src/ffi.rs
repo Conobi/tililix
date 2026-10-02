@@ -69,3 +69,11 @@ fn set_cloexec(fd: &OwnedFd) -> std::io::Result<()> {
         Err(std::io::Error::last_os_error())
     }
 }
+
+/// The foreground process group of the terminal whose master is `fd`, or
+/// `None` when there is none (e.g. the child exited) or `fd` is not a PTY.
+pub(crate) fn foreground_pgrp(fd: std::os::unix::io::BorrowedFd<'_>) -> Option<libc::pid_t> {
+    // SAFETY: tcgetpgrp only queries the terminal behind a valid, borrowed fd.
+    let pgrp = unsafe { libc::tcgetpgrp(fd.as_raw_fd()) };
+    (pgrp > 0).then_some(pgrp)
+}
