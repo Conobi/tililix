@@ -152,8 +152,8 @@ impl Default for AppearanceConfig {
         Self {
             context_border: true,
             background_opacity: 0.92,
-            unfocused_text_transparency: 0.1,
-            unfocused_text_desaturation: 0.5,
+            unfocused_text_transparency: 0.2,
+            unfocused_text_desaturation: 0.1,
         }
     }
 }
@@ -2409,8 +2409,8 @@ unfocused_text_desaturation = 0.8
     #[test]
     fn unfocused_text_defaults() {
         let config = Config::default();
-        assert!((config.appearance.unfocused_text_transparency - 0.1).abs() < f64::EPSILON);
-        assert!((config.appearance.unfocused_text_desaturation - 0.5).abs() < f64::EPSILON);
+        assert!((config.appearance.unfocused_text_transparency - 0.2).abs() < f64::EPSILON);
+        assert!((config.appearance.unfocused_text_desaturation - 0.1).abs() < f64::EPSILON);
     }
 
     #[test]
