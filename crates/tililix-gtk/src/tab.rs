@@ -1372,7 +1372,7 @@ impl TabWidget {
             wrapper.add_css_class(&format!("scheme-{scheme_slug}"));
         }
 
-        self.recompute_header_gradient();
+        self.refresh_window_chrome();
         self.update_context_visuals();
 
         terminal.apply_appearance_config(
@@ -1462,7 +1462,7 @@ impl TabWidget {
             }
         }
         if changed {
-            self.recompute_header_gradient();
+            self.refresh_window_chrome();
             // A scheme change moves the background the tint is mixed from, so
             // the painted tint is stale until this runs.
             self.repaint_pane_tints();
@@ -2111,21 +2111,33 @@ impl TabWidget {
         )
     }
 
-    /// Recomputes the header bar gradient from the current layout and schemes.
+    /// Asks the window holding this tab to rebuild its chrome.
     ///
-    /// Walks the pane tree to find top-edge panes, resolves each pane's color
-    /// scheme from its wrapper's CSS class, builds gradient stops at pane
-    /// midpoints, and updates the application's window CSS.
-    pub(crate) fn recompute_header_gradient(&self) {
-        let app = match gio::Application::default()
-            .and_then(|a| a.downcast::<crate::application::Application>().ok())
-        {
-            Some(a) => a,
-            None => return,
-        };
-        let config = app.config();
-        let opacity = config.appearance.background_opacity;
+    /// Tabs never paint the window themselves: the window reads its own
+    /// active tab, so calling this from a background tab is harmless (and a
+    /// no-op for a tab in no window).
+    pub(crate) fn refresh_window_chrome(&self) {
+        if let Some(window) = self.root().and_then(|root| {
+            root.upcast::<gtk4::Widget>()
+                .downcast::<crate::window::Window>()
+                .ok()
+        }) {
+            window.refresh_chrome();
+        }
+    }
 
+    /// What this tab would paint its window's chrome with, were it active.
+    ///
+    /// The gradient is built from the top-edge panes (two stops per pane, a
+    /// narrow blend at the seams; a maximized pane alone is a flat fill), each
+    /// pane's background read from its wrapper's scheme class with its context
+    /// tint. The header foreground follows the focused pane when it sits on the
+    /// top edge, otherwise the first top-edge pane; the popover palette follows
+    /// the focused pane's scheme wherever it sits.
+    pub(crate) fn window_chrome(
+        &self,
+        config: &tililix_core::Config,
+    ) -> crate::application::WindowChrome {
         let imp = self.imp();
         let maximized = self.maximized_pane();
         let model = imp.model.borrow();
@@ -2143,11 +2155,11 @@ impl TabWidget {
         };
         drop(model);
 
-        let mut stops = Vec::with_capacity(top_panes.len());
+        let mut stops = Vec::with_capacity(top_panes.len() * 2);
         let mut focus_bg = None;
 
         for tp in &top_panes {
-            let bg = self.resolve_pane_scheme_bg(tp.pane_id, &config);
+            let bg = self.resolve_pane_scheme_bg(tp.pane_id, config);
             let (r, g, b) = bg.to_f64();
             // Two stops per pane: solid center with a narrow blend at edges.
             const BLEND: f64 = 3.0;
@@ -2182,7 +2194,7 @@ impl TabWidget {
         let focus = focus_bg.unwrap_or_else(|| {
             top_panes
                 .first()
-                .map(|tp| self.resolve_pane_scheme_bg(tp.pane_id, &config))
+                .map(|tp| self.resolve_pane_scheme_bg(tp.pane_id, config))
                 .unwrap_or_else(|| {
                     let (profile, _) = tililix_core::resolve_profile(
                         None,
@@ -2196,16 +2208,17 @@ impl TabWidget {
                     scheme.background
                 })
         });
+        let (fr, fg, fb) = focus.to_f64();
 
-        // Compute per-zone foreground: which pane's color covers each
-        // toolbar section (left ~5%, center ~50%, right ~95%).
-        let zone_fg = [0.05_f64, 0.50, 0.95].map(|frac| {
+        // Which pane's color covers each toolbar section (left ~5%, center
+        // ~50%, right ~95%).
+        let zone_dark = [0.05_f64, 0.50, 0.95].map(|frac| {
             let pane = top_panes
                 .iter()
                 .find(|tp| frac >= tp.start && frac < tp.end)
                 .or(top_panes.last());
             if let Some(tp) = pane {
-                let bg = self.resolve_pane_scheme_bg(tp.pane_id, &config);
+                let bg = self.resolve_pane_scheme_bg(tp.pane_id, config);
                 let (r, g, b) = bg.to_f64();
                 crate::renderer::is_dark_background(r, g, b)
             } else {
@@ -2213,38 +2226,28 @@ impl TabWidget {
             }
         });
 
-        // Resolve the focused pane's color scheme for popover theming.
-        let focused_scheme_name = {
-            let focused = self.imp().model.borrow().focused();
-            self.wrapper_for(focused)
-                .and_then(|w| {
-                    w.css_classes()
-                        .iter()
-                        .find(|c| c.starts_with("scheme-"))
-                        .map(|c| c.strip_prefix("scheme-").unwrap_or(c).to_string())
-                })
-                .unwrap_or_else(|| {
-                    config
-                        .profiles
-                        .get(&config.default_profile)
-                        .map(|p| p.color_scheme.clone())
-                        .unwrap_or_else(|| tililix_core::DEFAULT_SCHEME.to_string())
-                })
-        };
-
-        // Update global chrome CSS (dark/light mode).
-        app.update_chrome_css(&focus, opacity);
-
-        // Update per-window gradient, zone foreground and popover colors.
-        let window = self
-            .root()
-            .and_then(|r| {
-                let w: Option<gtk4::Widget> = Some(r.upcast());
-                w
+        let focused_scheme_name = self
+            .wrapper_for(focused_id)
+            .and_then(|w| {
+                w.css_classes()
+                    .iter()
+                    .find_map(|c| c.strip_prefix("scheme-").map(str::to_string))
             })
-            .and_then(|w| w.downcast::<crate::window::Window>().ok());
-        if let Some(window) = window {
-            window.update_gradient(&stops, opacity, zone_fg, &focused_scheme_name);
+            .unwrap_or_else(|| {
+                config
+                    .profiles
+                    .get(&config.default_profile)
+                    .map(|p| p.color_scheme.clone())
+                    .unwrap_or_else(|| tililix_core::DEFAULT_SCHEME.to_string())
+            });
+        let (scheme, _) =
+            tililix_core::resolve_color_scheme(&focused_scheme_name, &config.color_schemes);
+
+        crate::application::WindowChrome {
+            stops,
+            zone_dark,
+            focus_dark: crate::renderer::is_dark_background(fr, fg, fb),
+            scheme: scheme.clone(),
         }
     }
 
@@ -2320,7 +2323,7 @@ impl TabWidget {
         // The header is built from the top-edge panes' backgrounds, and those
         // just changed: a context assignment moves the chrome above the pane
         // as well as the pane.
-        self.recompute_header_gradient();
+        self.refresh_window_chrome();
     }
 
     /// Repaints the context tint of every pane of this tab.
@@ -2412,7 +2415,7 @@ impl TabWidget {
         // The header is drawn from the backgrounds of the panes along the top
         // edge, tint included, so a re-tagged pane moves the chrome above it
         // too — without this the two meet at a seam.
-        self.recompute_header_gradient();
+        self.refresh_window_chrome();
     }
 
     /// Paints one pane's badge and context rule, both harmonized against the
@@ -3244,7 +3247,7 @@ impl TabWidget {
         for id in terminal_ids {
             self.sync_top_inset(id);
         }
-        self.recompute_header_gradient();
+        self.refresh_window_chrome();
     }
 
     /// Sets the revealer inside a pane wrapper to shown or hidden.
@@ -3847,7 +3850,7 @@ impl TabWidget {
                         }
                     }
                     if repaints_gradient {
-                        tab.recompute_header_gradient();
+                        tab.refresh_window_chrome();
                     }
                 });
 
@@ -4883,5 +4886,114 @@ mod tests {
             css.contains("50%"),
             "two equally-weighted panes must split at 50%; got: {css}"
         );
+    }
+
+    /// Each window's chrome comes from its own active tab's focused pane, in
+    /// whatever order refreshes run, and a background tab never repaints it.
+    ///
+    /// Two windows, one light and one dark, plus a dark tab sitting behind the
+    /// light window's active one: refreshing tab by tab in either order, then
+    /// with the background tab last (as a reload that walked tabs would), then
+    /// through the real reload path, must leave each window its own colours.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh each_window_wears_its_own_active_pane"]
+    fn each_window_wears_its_own_active_pane() {
+        let (app, light_tid, light_tab) = seeded_app();
+        let mut config = app.config();
+        for (name, scheme) in [("Light", "solarized-light"), ("Dark", "gruvbox-dark")] {
+            config.profiles.insert(
+                name.to_string(),
+                tililix_core::Profile {
+                    color_scheme: scheme.to_string(),
+                    ..Default::default()
+                },
+            );
+        }
+        app.set_config_for_test(config.clone());
+
+        crate::cli_ops::open_window(&app, None);
+        pump(300);
+        let (light_wid, dark_wid, dark_tid) = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            let windows = ws.windows();
+            (windows[0].id, windows[1].id, windows[1].tabs[0])
+        };
+        let created = app
+            .workspace()
+            .borrow_mut()
+            .new_tab_in_window(light_wid, 1, None)
+            .expect("a new tab in the light window");
+        let background_tid = created.created_tabs[0];
+        crate::reconcile::apply(&app, &created);
+        pump(300);
+        let reselect = app
+            .workspace()
+            .borrow_mut()
+            .activate_tab(light_wid, light_tid)
+            .expect("the first tab goes back to the front");
+        crate::reconcile::apply(&app, &reselect);
+        pump(300);
+
+        for (tid, profile) in [
+            (light_tid, "Light"),
+            (dark_tid, "Dark"),
+            (background_tid, "Dark"),
+        ] {
+            let summary = {
+                let ws = app.workspace();
+                let mut ws = ws.borrow_mut();
+                let pane = ws.tab(tid).expect("tab").layout.focused();
+                ws.set_pane_profile(tid, pane, Some(profile.to_string()))
+                    .expect("a real profile change")
+            };
+            crate::reconcile::apply(&app, &summary);
+        }
+        pump(300);
+
+        let light_window = app.window_widget(light_wid).expect("light window");
+        let dark_window = app.window_widget(dark_wid).expect("dark window");
+        let dark_tab = app.tab_widget(dark_tid).expect("dark tab");
+        let background_tab = app.tab_widget(background_tid).expect("background tab");
+        let fg_of = |slug: &str| {
+            let (scheme, _) = tililix_core::resolve_color_scheme(slug, &config.color_schemes);
+            crate::application::css_rgb(scheme.foreground.to_f64())
+        };
+        let (light_fg, dark_fg) = (fg_of("solarized-light"), fg_of("gruvbox-dark"));
+        let assert_own = |when: &str| {
+            let light = light_window.chrome_css_text();
+            let dark = dark_window.chrome_css_text();
+            assert!(
+                light.contains("--headerbar-fg-color: black")
+                    && light.contains(&format!("--popover-fg-color: {light_fg}")),
+                "{when}: the light window lost its own chrome: {light}"
+            );
+            assert!(
+                dark.contains("--headerbar-fg-color: white")
+                    && dark.contains(&format!("--popover-fg-color: {dark_fg}")),
+                "{when}: the dark window lost its own chrome: {dark}"
+            );
+        };
+        assert_own("after setup");
+
+        light_tab.refresh_window_chrome();
+        dark_tab.refresh_window_chrome();
+        assert_own("light then dark");
+        dark_tab.refresh_window_chrome();
+        light_tab.refresh_window_chrome();
+        assert_own("dark then light");
+
+        for tab in app.tab_widgets_snapshot() {
+            tab.refresh_window_chrome();
+        }
+        background_tab.refresh_window_chrome();
+        assert_own("a background tab refreshed last");
+
+        app.apply_config_changes(
+            &config,
+            tililix_core::ConfigChange::PROFILES | tililix_core::ConfigChange::COLOR_SCHEMES,
+        );
+        pump(300);
+        assert_own("after a config reload");
     }
 }

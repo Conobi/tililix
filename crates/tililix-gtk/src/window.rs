@@ -52,10 +52,14 @@ mod imp {
         pub(super) drop_surface_state: RefCell<Option<Rc<crate::dnd::SurfaceState>>>,
         /// The `Workspace` id this window renders, once registered by the reconciler.
         pub(super) window_id: Cell<Option<WindowId>>,
-        /// Per-window CSS provider for the header bar gradient.
-        pub(super) gradient_css: RefCell<Option<gtk4::CssProvider>>,
-        /// Unique CSS class scoping this window's gradient rule (e.g. `tililix-w-1`).
-        pub(super) gradient_css_class: String,
+        /// This window's own stylesheet: every colour derived from its
+        /// active tab's focused pane. Written only by `refresh_chrome`.
+        pub(super) chrome_css: RefCell<Option<gtk4::CssProvider>>,
+        /// The text last loaded into `chrome_css`, so a refresh that changes
+        /// nothing skips the restyle.
+        pub(super) chrome_css_text: RefCell<String>,
+        /// Unique CSS class scoping this window's stylesheet (e.g. `tililix-w-1`).
+        pub(super) chrome_css_class: String,
         /// The stops of the gradient currently painted behind the header, kept
         /// so each tab can be asked what colour sits underneath it.
         pub(super) gradient_stops: RefCell<Vec<crate::application::GradientStop>>,
@@ -92,8 +96,9 @@ mod imp {
                 drop_surface: RefCell::new(None),
                 drop_surface_state: RefCell::new(None),
                 window_id: Cell::new(None),
-                gradient_css: RefCell::new(None),
-                gradient_css_class: format!(
+                chrome_css: RefCell::new(None),
+                chrome_css_text: RefCell::new(String::new()),
+                chrome_css_class: format!(
                     "tililix-w-{}",
                     super::NEXT_WINDOW_CSS_ID.fetch_add(1, Ordering::Relaxed)
                 ),
@@ -690,6 +695,9 @@ mod imp {
             let w = window.downgrade();
             tab_view.connect_selected_page_notify(move |tv| {
                 let Some(window) = w.upgrade() else { return };
+                // The chrome follows the page on screen, whoever selected it:
+                // this fires for the reconcile's idle-queued selection too.
+                window.refresh_chrome();
                 let Some(app) = window
                     .application()
                     .and_then(|a| a.downcast::<crate::application::Application>().ok())
@@ -739,7 +747,7 @@ mod imp {
             // A tab's label colour is a function of where it sits, so it has to
             // be recomputed whenever the strip is re-laid out: tabs added,
             // removed or reordered, and the window resized. The gradient's own
-            // changes are covered by `update_gradient`.
+            // changes are covered by `apply_chrome`.
             for property in ["default-width", "maximized"] {
                 let w = window.downgrade();
                 window.connect_notify_local(Some(property), move |_, _| {
@@ -763,12 +771,14 @@ mod imp {
             let w = window.downgrade();
             tab_view.connect_page_attached(move |_, _, _| {
                 if let Some(window) = w.upgrade() {
+                    window.refresh_chrome();
                     window.queue_tab_foreground_refresh();
                 }
             });
             let w = window.downgrade();
             tab_view.connect_page_detached(move |_, _, _| {
                 if let Some(window) = w.upgrade() {
+                    window.refresh_chrome();
                     window.queue_tab_foreground_refresh();
                 }
             });
@@ -880,27 +890,25 @@ mod imp {
                 }
             }
 
-            // Per-window gradient CSS provider. Each window gets a unique
-            // CSS class (e.g. `.tililix-w-1`) so its gradient rule doesn't
-            // affect other windows even though the provider is display-global.
-            window.add_css_class(&self.gradient_css_class);
-            let gradient_css = gtk4::CssProvider::new();
-            let cls = &self.gradient_css_class;
-            gradient_css.load_from_string(&format!(
-                ".{cls} toolbarview > .top-bar {{ background-color: transparent; }} \
-                 .{cls} dialog toolbarview > .top-bar {{ background: initial; }}"
-            ));
+            // Per-window stylesheet. Each window gets a unique CSS class
+            // (e.g. `.tililix-w-1`) so its rules don't affect other windows
+            // even though the provider is display-global.
+            window.add_css_class(&self.chrome_css_class);
+            let chrome_css = gtk4::CssProvider::new();
             gtk4::style_context_add_provider_for_display(
                 &gdk4::Display::default().expect("display"),
-                &gradient_css,
+                &chrome_css,
                 gtk4::STYLE_PROVIDER_PRIORITY_USER + 1,
             );
-            *self.gradient_css.borrow_mut() = Some(gradient_css);
+            *self.chrome_css.borrow_mut() = Some(chrome_css);
 
             // --- Create the initial tab (skipped for new_empty) ---
             if !super::SKIP_INITIAL_TAB.get() {
                 window.create_tab(None);
             }
+            // Painted now, not on the first focus change: a window that is
+            // still waiting for its tab wears the default profile.
+            window.refresh_chrome();
         }
     }
 
@@ -1306,7 +1314,7 @@ impl Window {
     /// The `restrip` active-tab hook: from the model's `active`,
     /// re-wires the title signal, paints the single-tab title mark from
     /// `active.context` (harmonized against its first leaf's scheme),
-    /// recomputes the header gradient, and queues the gated focus grab.
+    /// refreshes the window chrome, and queues the gated focus grab.
     pub(crate) fn refresh_active_tab(&self, app: &crate::application::Application) {
         let Some(wid) = self.window_id() else {
             return;
@@ -1325,7 +1333,7 @@ impl Window {
         };
         self.wire_active_tab_title(&tab);
         self.refresh_title_mark(app);
-        tab.recompute_header_gradient();
+        self.refresh_chrome();
         crate::reconcile::queue_focus_grab(app, tid, focused);
     }
 
@@ -1472,39 +1480,56 @@ impl Window {
         }
     }
 
-    /// Reloads this window's own CSS provider: header gradient, per-zone
-    /// foreground colors, and the palette of every popover in this window.
+    /// Rebuilds this window's stylesheet from its active tab's focused pane.
     ///
-    /// `zone_fg`: `[left, center, right]` — `true` means dark background
-    /// (use white text), `false` means light background (use black text).
-    /// `focused_scheme` is the color scheme slug of the window's focused pane;
-    /// user-defined schemes resolve through the app config, and a window not
-    /// yet attached to the app falls back to the bundled schemes.
-    pub(crate) fn update_gradient(
-        &self,
-        stops: &[crate::application::GradientStop],
-        opacity: f64,
-        zone_fg: [bool; 3],
-        focused_scheme: &str,
-    ) {
-        let imp = self.imp();
-        let user_schemes = self
+    /// The single entry point for a window's scheme-derived colours (header
+    /// gradient and foreground, tab label zones, popover palette). It reads
+    /// the selected page itself rather than taking colours from a caller, so
+    /// it is idempotent and order-independent: any tab — even a background
+    /// one — may ask for a refresh, and the result is still this window's
+    /// active tab. A window with no tab wears the default profile.
+    pub(crate) fn refresh_chrome(&self) {
+        let config = self
             .application()
             .and_downcast::<crate::application::Application>()
-            .map(|app| app.config().color_schemes)
+            .or_else(|| {
+                gio::Application::default().and_downcast::<crate::application::Application>()
+            })
+            .map(|app| app.config())
             .unwrap_or_default();
-        let (scheme, _) = tililix_core::resolve_color_scheme(focused_scheme, &user_schemes);
-        if let Some(ref css) = *imp.gradient_css.borrow() {
-            css.load_from_string(&crate::application::build_gradient_css(
-                stops,
-                opacity,
-                &imp.gradient_css_class,
-                zone_fg,
-                scheme,
-            ));
+        let chrome = self
+            .imp()
+            .tab_view
+            .selected_page()
+            .and_then(|page| page.child().downcast::<crate::tab::TabWidget>().ok())
+            .map(|tab| tab.window_chrome(&config))
+            .unwrap_or_else(|| crate::application::WindowChrome::from_default_profile(&config));
+        self.apply_chrome(&chrome, config.appearance.background_opacity);
+    }
+
+    /// Loads `chrome` into this window's stylesheet, skipping the restyle
+    /// when the text is unchanged.
+    ///
+    /// Only `refresh_chrome` should call this outside tests: anything else
+    /// would paint colours that are not this window's active pane's.
+    pub(crate) fn apply_chrome(&self, chrome: &crate::application::WindowChrome, opacity: f64) {
+        let imp = self.imp();
+        let css = crate::application::build_window_css(chrome, opacity, &imp.chrome_css_class);
+        if *imp.chrome_css_text.borrow() == css {
+            return;
         }
-        *imp.gradient_stops.borrow_mut() = stops.to_vec();
+        if let Some(ref provider) = *imp.chrome_css.borrow() {
+            provider.load_from_string(&css);
+        }
+        *imp.chrome_css_text.borrow_mut() = css;
+        *imp.gradient_stops.borrow_mut() = chrome.stops.clone();
         self.queue_tab_foreground_refresh();
+    }
+
+    /// The stylesheet text this window currently wears.
+    #[cfg(test)]
+    pub(crate) fn chrome_css_text(&self) -> String {
+        self.imp().chrome_css_text.borrow().clone()
     }
 
     /// Recolours every tab label from the gradient underneath it, over the next
@@ -2124,11 +2149,17 @@ mod tests {
             b: 1.0,
             position: 50.0,
         };
-        window.update_gradient(
-            &[white],
+        let no_user_schemes = std::collections::HashMap::new();
+        let (default_scheme, _) =
+            tililix_core::resolve_color_scheme(tililix_core::DEFAULT_SCHEME, &no_user_schemes);
+        window.apply_chrome(
+            &crate::application::WindowChrome {
+                stops: vec![white],
+                zone_dark: [false; 3],
+                focus_dark: false,
+                scheme: default_scheme.clone(),
+            },
             1.0,
-            [false, false, false],
-            tililix_core::DEFAULT_SCHEME,
         );
         pump(300);
 
@@ -2197,11 +2228,17 @@ mod tests {
             b: 1.0,
             position: 50.0,
         };
-        window.update_gradient(
-            &[white],
+        let no_user_schemes = std::collections::HashMap::new();
+        let (default_scheme, _) =
+            tililix_core::resolve_color_scheme(tililix_core::DEFAULT_SCHEME, &no_user_schemes);
+        window.apply_chrome(
+            &crate::application::WindowChrome {
+                stops: vec![white],
+                zone_dark: [false; 3],
+                focus_dark: false,
+                scheme: default_scheme.clone(),
+            },
             1.0,
-            [false, false, false],
-            tililix_core::DEFAULT_SCHEME,
         );
         pump(100);
 

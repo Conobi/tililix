@@ -614,7 +614,7 @@ fn reprofile_pane(app: &Application, tid: TabId, pane: PaneId) {
     if tab.layout.focused() == pane {
         widget.sync_profile_action_state(pane);
     }
-    widget.recompute_header_gradient();
+    widget.refresh_window_chrome();
     widget.update_pane_context_visual(pane);
     if tab.layout.leaves().first() == Some(&pane) {
         // The tab-wide indicator is harmonized against the first leaf's
@@ -666,7 +666,7 @@ fn remaximize_tab(app: &Application, tid: TabId) {
         }
         None => widget.force_repaint_all(),
     }
-    widget.recompute_header_gradient();
+    widget.refresh_window_chrome();
     queue_focus_grab(app, tid, tab.layout.focused());
     if let Some(window) = window_of_tab(app, tid).and_then(|wid| app.window_widget(wid)) {
         window.refresh_active_tab(app);
