@@ -1158,6 +1158,24 @@ mod imp {
             self.selection_start.borrow().is_some() && self.selection_end.borrow().is_some()
         }
 
+        /// Snaps the viewport to the bottom and drops the selection, as any
+        /// key that reaches the shell does.
+        pub(crate) fn on_typing(&self) {
+            if let Some(terminal) = self.terminal.borrow_mut().as_mut() {
+                terminal.scroll_viewport_bottom();
+            }
+            self.sync_adjustment_from_terminal();
+            self.clear_selection();
+        }
+
+        /// Selects from `start` to `end` (absolute `(row, col)`), as a mouse
+        /// drag would.
+        #[cfg(test)]
+        pub(crate) fn set_selection(&self, start: (usize, usize), end: (usize, usize)) {
+            *self.selection_start.borrow_mut() = Some(start);
+            *self.selection_end.borrow_mut() = Some(end);
+        }
+
         /// Clear the active selection and request a redraw.
         fn clear_selection(&self) {
             let had_selection = self.selection_start.borrow().is_some();
@@ -1345,7 +1363,8 @@ mod imp {
         ///
         /// Extracts text from the terminal screen across the selection range,
         /// using `is_row_wrapped` to decide whether to insert newlines between
-        /// rows. Clears the selection after copying.
+        /// rows. The selection is kept, as in Ghostty's default
+        /// (`selection-clear-on-copy = false`).
         pub(crate) fn copy_selection_to_clipboard(&self, widget: &super::TerminalWidget) {
             let text = {
                 let start = self.selection_start.borrow();
@@ -1413,8 +1432,6 @@ mod imp {
                 widget.clipboard().set_text(&text);
                 log::debug!("copied {} bytes to clipboard", text.len());
             }
-
-            self.clear_selection();
         }
 
         /// Paste text from the system clipboard into the PTY.
@@ -1673,18 +1690,11 @@ mod imp {
                     }
                 }
 
-                // Snap viewport to bottom for non-modifier, non-bound keys
-                // (actual typing). This runs AFTER the keybind resolver so
-                // that actions like copy work correctly while scrolled.
+                // Non-modifier, non-bound keys are actual typing. This runs
+                // AFTER the keybind resolver so that actions like copy work
+                // correctly while scrolled and still see the selection.
                 if !is_modifier {
-                    if let Some(terminal) = imp.terminal.borrow_mut().as_mut() {
-                        terminal.scroll_viewport_bottom();
-                    }
-                    imp.sync_adjustment_from_terminal();
-                }
-
-                if !is_modifier {
-                    imp.clear_selection();
+                    imp.on_typing();
                 }
 
                 // Encode via the GhosttyInput pipeline.
@@ -2556,5 +2566,50 @@ impl TerminalWidget {
 impl Default for TerminalWidget {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A widget running `cat`, which prints nothing that could disturb the
+    /// selection under test.
+    fn quiet_widget() -> TerminalWidget {
+        let launch = tililix_pty::Launch::command(&["cat".into()], std::path::Path::new("/"))
+            .expect("cat is on PATH");
+        set_pending_launch(launch, None);
+        TerminalWidget::new()
+    }
+
+    /// Copying through the `terminal.copy` action must keep the selection,
+    /// like Ghostty's default `selection-clear-on-copy = false`.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh copy_keeps_selection"]
+    fn copy_keeps_selection() {
+        crate::test_display::init_test_display();
+        let widget = quiet_widget();
+        if let Some(terminal) = widget.imp().terminal.borrow_mut().as_mut() {
+            terminal.feed(b"hello");
+        }
+        widget.imp().set_selection((0, 0), (0, 4));
+
+        assert!(
+            widget.try_perform_action("terminal.copy"),
+            "copy should run"
+        );
+        assert!(widget.imp().has_selection(), "copy cleared the selection");
+    }
+
+    /// Typing still drops the selection; only copying keeps it.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh typing_clears_selection"]
+    fn typing_clears_selection() {
+        crate::test_display::init_test_display();
+        let widget = quiet_widget();
+        widget.imp().set_selection((0, 0), (0, 4));
+
+        widget.imp().on_typing();
+        assert!(!widget.imp().has_selection(), "typing kept the selection");
     }
 }
