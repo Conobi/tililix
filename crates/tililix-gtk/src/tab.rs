@@ -989,7 +989,8 @@ impl TabWidget {
     /// Profile: `profile_name`, else the split pane's, else the default; it is
     /// always stored explicitly so a later default change does not follow the
     /// pane. `context` tags the new pane; `launch` (a validated CLI request) is
-    /// what it runs instead of its profile's shell.
+    /// what it runs instead of its profile's shell, which otherwise starts in
+    /// `pane`'s current directory.
     ///
     /// # Errors
     ///
@@ -1020,6 +1021,7 @@ impl TabWidget {
             .map(String::from)
             .or_else(|| self.pane_profile(pane))
             .or_else(|| Some(app.config().default_profile.clone()));
+        let dir = self.terminal_for(pane).and_then(|t| t.current_dir());
         let (parts, new_pane) = {
             let ws = app.workspace();
             let mut ws = ws.borrow_mut();
@@ -1034,8 +1036,9 @@ impl TabWidget {
             }
             (parts, new_pane)
         };
-        if let Some(launch) = launch {
-            app.stash_launch(new_pane, launch);
+        match launch {
+            Some(launch) => app.stash_launch(new_pane, launch),
+            None => app.stash_dir(new_pane, dir),
         }
         crate::reconcile::apply(&app, &crate::reconcile::merge_summaries(&parts));
         Ok(new_pane)
@@ -1327,7 +1330,9 @@ impl TabWidget {
     /// When `profile_name` is `Some`, the named profile's shell, directory, and
     /// colour scheme apply; when `None`, the config's `default_profile` does.
     /// The child is resolved here, before the widget (and its fork) exists,
-    /// unless a CLI request already validated and stashed one for `pane_id`.
+    /// unless a CLI request already validated and stashed one for `pane_id`;
+    /// it starts in the directory stashed for `pane_id` (the pane it was
+    /// opened from) when that still exists.
     /// The pane's public number is assigned here too, so the child gets it
     /// as `TILILIX_PANE`: every creation path (window, tab, split, restore,
     /// graft of a fresh id) goes through this function.
@@ -1348,10 +1353,11 @@ impl TabWidget {
             log::warn!("profile resolution: {w}");
         }
 
+        let inherited = app.as_ref().and_then(|app| app.take_dir(pane_id));
         let launch = app
             .as_ref()
             .and_then(|app| app.take_launch(pane_id))
-            .unwrap_or_else(|| crate::pane_launch::for_profile(profile));
+            .unwrap_or_else(|| crate::pane_launch::for_profile(profile, inherited.as_deref()));
         let number = app.as_ref().map(|app| app.assign_pane_number(pane_id));
         crate::terminal_widget::set_pending_launch(launch, number);
         crate::terminal_widget::set_profile_font_family(Some(profile.font_family.clone()));

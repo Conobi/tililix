@@ -1052,6 +1052,13 @@ impl Window {
         self.imp().title_widget.borrow().clone()
     }
 
+    /// The current directory of the selected tab's focused pane, which a new
+    /// tab or window opened from here starts in.
+    pub(crate) fn focused_dir(&self) -> Option<std::path::PathBuf> {
+        let tab = self.selected_tab()?;
+        tab.terminal_for(tab.focused_pane())?.current_dir()
+    }
+
     /// Returns the `Workspace` id this window renders, if it has been registered.
     pub(crate) fn window_id(&self) -> Option<tililix_core::WindowId> {
         self.imp().window_id.get()
@@ -1085,6 +1092,7 @@ impl Window {
             return;
         };
         let index = self.imp().tab_view.n_pages() as usize;
+        let dir = self.focused_dir();
         // Always resolve an explicit profile so the pane doesn't follow
         // default-profile changes retroactively.
         let effective_profile = profile_name
@@ -1107,6 +1115,9 @@ impl Window {
             }
             parts
         };
+        if let Some(created) = parts.first() {
+            app.stash_dir_for_new_tab(created, dir);
+        }
         let merged = crate::reconcile::merge_summaries(&parts);
         crate::reconcile::apply(&app, &merged);
     }
@@ -1177,6 +1188,7 @@ impl Window {
             .and_then(|a| a.downcast::<crate::application::Application>().ok())
             .expect("a live window belongs to a Tililix application");
         let index = self.imp().tab_view.n_pages() as usize;
+        let dir = self.focused_dir();
         // The borrow is dropped at the semicolon, before `apply` re-enters GTK.
         let summary = app
             .workspace()
@@ -1188,6 +1200,7 @@ impl Window {
             .first()
             .copied()
             .expect("new_tab_in_window creates exactly one tab");
+        app.stash_dir_for_new_tab(&summary, dir);
         crate::reconcile::apply(&app, &summary);
         let tab = app
             .tab_widget(tid)
@@ -2286,5 +2299,57 @@ mod tests {
             ctx.iteration(false);
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+    }
+
+    /// A directory the shell reports with OSC 7 is where a split and then a
+    /// new tab opened from it start: their children's `/proc` cwd says so.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh splits_and_tabs_start_in_the_reported_directory"]
+    fn splits_and_tabs_start_in_the_reported_directory() {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let dir = std::env::temp_dir().join(format!("tililix osc7 {}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let dir = std::fs::canonicalize(&dir).expect("temp dir exists");
+        let url = format!(
+            "\x1b]7;file://localhost{}\x07",
+            dir.to_str().expect("utf-8 temp dir").replace(' ', "%20")
+        );
+
+        let app = crate::application::Application::default();
+        crate::cli_ops::open_window(&app, None);
+        pump(300);
+        let tid = app.workspace().borrow().windows()[0].tabs[0];
+        let tab = app.tab_widget(tid).expect("seed tab widget");
+        let window = tab
+            .root()
+            .and_then(|r| r.upcast::<gtk4::Widget>().downcast::<Window>().ok())
+            .expect("the seed tab's window");
+        let first = tab.terminal_for(tab.focused_pane()).expect("seed terminal");
+        // The scanner keeps state across reads, so split the report in two.
+        let (a, b) = url.as_bytes().split_at(5);
+        first.track_reported_dir(a);
+        first.track_reported_dir(b);
+        assert_eq!(first.current_dir().as_deref(), Some(dir.as_path()));
+
+        // A pane's child `chdir`s before `exec`, so its `/proc` cwd is
+        // right as soon as the reconcile has built it.
+        tab.split_focused(tililix_core::SplitDirection::Horizontal, None);
+        pump(300);
+        let split = tab
+            .terminal_for(tab.focused_pane())
+            .expect("split terminal");
+        assert!(!split.eq(&first), "focus moved to the new pane");
+        assert_eq!(split.child_dir().as_deref(), Some(dir.as_path()));
+
+        window.create_tab(None);
+        pump(300);
+        let new_tab = window.selected_tab().expect("the new tab");
+        let terminal = new_tab
+            .terminal_for(new_tab.focused_pane())
+            .expect("new tab terminal");
+        assert_eq!(terminal.child_dir().as_deref(), Some(dir.as_path()));
+
+        let _ = std::fs::remove_dir(&dir);
     }
 }

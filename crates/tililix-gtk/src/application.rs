@@ -555,6 +555,9 @@ mod imp {
         /// Launches validated by the CLI, keyed by the pane they are for;
         /// `create_terminal` takes them. A pane without one runs its profile's shell.
         pub(super) pending_launches: RefCell<HashMap<tililix_core::PaneId, tililix_pty::Launch>>,
+        /// Directories of the panes a new tab, split or window was opened
+        /// from, keyed by the new pane; `create_terminal` takes them.
+        pub(super) pending_dirs: RefCell<HashMap<tililix_core::PaneId, std::path::PathBuf>>,
         /// The request bare `tililix` validated before `run`; the first `activate` opens it.
         pub(super) startup_request: RefCell<Option<crate::cli_ops::NewPane>>,
         /// The `Cli1` registration on GApplication's connection, made in the
@@ -718,12 +721,15 @@ mod imp {
             let app_weak = app.downgrade();
             action_new_window.connect_activate(move |_, _| {
                 if let Some(app) = app_weak.upgrade() {
+                    // Read before the new window takes focus.
+                    let dir = app.focused_dir();
                     // Borrow dropped at the semicolon, before `apply` re-enters GTK.
                     let summary = app
                         .workspace()
                         .borrow_mut()
                         .new_window()
                         .expect("new_window never refuses");
+                    app.stash_dir_for_new_tab(&summary, dir);
                     crate::reconcile::apply(&app, &summary);
                 }
             });
@@ -869,6 +875,43 @@ impl Application {
     /// Takes the launch a CLI request queued for `pane`, if any.
     pub(crate) fn take_launch(&self, pane: tililix_core::PaneId) -> Option<tililix_pty::Launch> {
         self.imp().pending_launches.borrow_mut().remove(&pane)
+    }
+
+    /// Queues `dir` as where `pane` starts, unless a stashed launch overrides
+    /// it; `None` (no source pane, or its directory is unknown) queues nothing.
+    pub(crate) fn stash_dir(&self, pane: tililix_core::PaneId, dir: Option<std::path::PathBuf>) {
+        if let Some(dir) = dir {
+            self.imp().pending_dirs.borrow_mut().insert(pane, dir);
+        }
+    }
+
+    /// [`Self::stash_dir`] for the pane of the tab a model op just created.
+    pub(crate) fn stash_dir_for_new_tab(
+        &self,
+        created: &tililix_core::ChangeSummary,
+        dir: Option<std::path::PathBuf>,
+    ) {
+        let pane = created
+            .created_tabs
+            .first()
+            .and_then(|&tid| Some(self.workspace().borrow().tab(tid)?.layout.focused()));
+        if let Some(pane) = pane {
+            self.stash_dir(pane, dir);
+        }
+    }
+
+    /// Takes the directory queued for `pane`, if any.
+    pub(crate) fn take_dir(&self, pane: tililix_core::PaneId) -> Option<std::path::PathBuf> {
+        self.imp().pending_dirs.borrow_mut().remove(&pane)
+    }
+
+    /// The current directory of the focused pane in the most recently active
+    /// Tililix window (GTK lists windows by focus; dialogs are skipped).
+    pub(crate) fn focused_dir(&self) -> Option<std::path::PathBuf> {
+        gtk4::prelude::GtkApplicationExt::windows(self)
+            .into_iter()
+            .find_map(|w| w.downcast::<crate::window::Window>().ok())?
+            .focused_dir()
     }
 
     /// Whether the workspace exists yet (the first activation seeds it).

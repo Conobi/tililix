@@ -185,6 +185,9 @@ mod imp {
         pty_buffer: Arc<Mutex<Vec<u8>>>,
         /// Whether an idle callback is already scheduled to drain `pty_buffer`.
         pty_callback_pending: Arc<AtomicBool>,
+        /// Finds OSC 7 directory reports in PTY output, which libghostty-vt
+        /// drops; valid ones are stored in the terminal (`set_pwd`).
+        pub(super) osc7: RefCell<tililix_core::osc7::Scanner>,
         /// Config font family for renderer creation on first draw.
         pub(super) config_font_family: RefCell<String>,
         /// Config font size for renderer creation on first draw.
@@ -257,6 +260,7 @@ mod imp {
                 pty_log: RefCell::new(None),
                 pty_buffer: Arc::new(Mutex::new(Vec::new())),
                 pty_callback_pending: Arc::new(AtomicBool::new(false)),
+                osc7: RefCell::default(),
                 config_font_family: RefCell::new("monospace".to_string()),
                 config_font_size: Cell::new(12.0),
                 config_fg: Cell::new((1.0, 1.0, 1.0)),
@@ -468,6 +472,7 @@ mod imp {
                                         return;
                                     }
 
+                                    widget.track_reported_dir(&data);
                                     {
                                         let mut terminal_ref = imp.terminal.borrow_mut();
                                         if let Some(terminal) = terminal_ref.as_mut() {
@@ -624,6 +629,8 @@ mod imp {
                                         new_term.set_palette_override(i as u8, Some((hex.r, hex.g, hex.b)));
                                     }
                                 }
+                                // An OSC 7 seen before the first draw survives.
+                                new_term.set_pwd(terminal.pwd().as_deref());
                                 *terminal = new_term;
                                 log::debug!(
                                     "terminal recreated at {cols}x{rows} for correct scrollback budget",
@@ -2235,6 +2242,23 @@ mod imp {
             Err(col) => col.saturating_sub(1),
         }
     }
+
+    /// Stores a valid OSC 7 report in `terminal`, or clears it on an empty
+    /// one; remote or malformed reports leave the stored directory alone.
+    pub(super) fn apply_osc7(terminal: &mut Terminal, url: &[u8]) {
+        use tililix_core::osc7::{parse, PwdReport};
+        match parse(url, local_hostname()) {
+            Some(PwdReport::Set(dir)) => terminal.set_pwd(Some(&dir)),
+            Some(PwdReport::Clear) => terminal.set_pwd(None),
+            None => log::debug!("ignored OSC 7 report {:?}", String::from_utf8_lossy(url)),
+        }
+    }
+
+    /// This machine's host name, which a local OSC 7 report may carry; read once.
+    fn local_hostname() -> &'static str {
+        static HOST: OnceLock<String> = OnceLock::new();
+        HOST.get_or_init(|| glib::host_name().to_string())
+    }
 }
 
 use glib::subclass::types::ObjectSubclassIsExt;
@@ -2287,6 +2311,32 @@ impl TerminalWidget {
     /// Creates a new terminal widget with a PTY-backed terminal surface.
     pub fn new() -> Self {
         Object::builder().build()
+    }
+
+    /// Scans PTY output for OSC 7 and stores the last valid report in the
+    /// terminal, where [`Self::current_dir`] finds it.
+    pub(crate) fn track_reported_dir(&self, data: &[u8]) {
+        let imp = self.imp();
+        let Some(url) = imp.osc7.borrow_mut().feed(data) else {
+            return;
+        };
+        if let Some(terminal) = imp.terminal.borrow_mut().as_mut() {
+            imp::apply_osc7(terminal, &url);
+        }
+    }
+
+    /// The directory a pane opened from this one should start in: the
+    /// shell's last local OSC 7 report, else its foreground job's `/proc` cwd.
+    ///
+    /// May name a directory that no longer exists; callers check.
+    pub(crate) fn current_dir(&self) -> Option<std::path::PathBuf> {
+        let reported = self.imp().terminal.borrow().as_ref().and_then(|t| t.pwd());
+        reported.or_else(|| self.child_dir())
+    }
+
+    /// The `/proc` directory of the job in the foreground on this pane's PTY.
+    pub(crate) fn child_dir(&self) -> Option<std::path::PathBuf> {
+        self.imp().pty_process.borrow().as_ref()?.cwd()
     }
 
     /// Returns the most recent OSC window title, or empty if none was set.

@@ -21,22 +21,29 @@ pub(crate) fn shell_of(profile: &Profile) -> OsString {
     }
 }
 
-/// The login shell for a pane opened from the UI: the profile's shell in the
-/// profile's directory (an empty directory means this process's cwd).
+/// The login shell for a pane opened from the UI: the profile's shell, in
+/// `inherited` (the directory of the pane it was opened from), else the
+/// profile's directory, else this process's cwd, else `/`.
 ///
-/// Never fails, because a pane opened from the UI must get a shell: a shell or
-/// directory that cannot be used is logged and replaced by `/bin/sh` in the
-/// process cwd, then in `/`.
-pub(crate) fn for_profile(profile: &Profile) -> Launch {
-    let cwd = match profile.working_directory.as_str() {
-        "" => process_cwd(),
-        dir => PathBuf::from(dir),
-    };
+/// Never fails, because a pane opened from the UI must get a shell. A missing
+/// directory only moves the pane to the next one in that order; only a shell
+/// that cannot be found is replaced, by `/bin/sh`.
+pub(crate) fn for_profile(profile: &Profile, inherited: Option<&Path>) -> Launch {
+    let profile_dir =
+        (!profile.working_directory.is_empty()).then(|| Path::new(&profile.working_directory));
+    let process_cwd = std::env::current_dir().ok();
+    let cwd = tililix_core::spawn_dir::resolve(
+        None,
+        inherited,
+        profile_dir,
+        process_cwd.as_deref(),
+        Path::is_dir,
+    );
     let sh = OsStr::new("/bin/sh");
     Launch::login_shell(&shell_of(profile), &cwd)
         .or_else(|e| {
             log::warn!("pane shell: {e}; falling back to /bin/sh");
-            Launch::login_shell(sh, &process_cwd())
+            Launch::login_shell(sh, &cwd)
         })
         .or_else(|_| Launch::login_shell(sh, Path::new("/")))
         .expect("/bin/sh in / is always launchable")
@@ -92,7 +99,37 @@ mod tests {
             shell: "tililix-no-such-shell".into(),
             ..Profile::default()
         };
-        assert_eq!(for_profile(&profile).program(), Path::new("/bin/sh"));
+        assert_eq!(for_profile(&profile, None).program(), Path::new("/bin/sh"));
+    }
+
+    #[test]
+    fn the_source_panes_directory_beats_the_profiles() {
+        let profile = Profile {
+            shell: "/bin/sh".into(),
+            working_directory: "/tmp".into(),
+            ..Profile::default()
+        };
+        let launch = for_profile(&profile, Some(Path::new("/")));
+        assert_eq!(launch.cwd(), Path::new("/"));
+    }
+
+    /// `/usr/bin/env` stands in for a user's shell, distinguishable from the
+    /// `/bin/sh` fallback.
+    #[test]
+    fn a_missing_directory_never_costs_the_profile_shell() {
+        let profile = |dir: &str| Profile {
+            shell: "/usr/bin/env".into(),
+            working_directory: dir.into(),
+            ..Profile::default()
+        };
+        for inherited in ["/nonexistent/tililix-gone", "relative/dir"] {
+            let launch = for_profile(&profile("/tmp"), Some(Path::new(inherited)));
+            assert_eq!(launch.cwd(), Path::new("/tmp"), "{inherited}");
+            assert_eq!(launch.program(), Path::new("/usr/bin/env"), "{inherited}");
+        }
+        let launch = for_profile(&profile("/nonexistent/tililix-gone"), None);
+        assert!(launch.cwd().is_dir());
+        assert_eq!(launch.program(), Path::new("/usr/bin/env"));
     }
 
     #[test]
@@ -102,7 +139,7 @@ mod tests {
             working_directory: "/tmp".into(),
             ..Profile::default()
         };
-        let launch = for_profile(&profile);
+        let launch = for_profile(&profile, None);
         assert_eq!(launch.cwd(), Path::new("/tmp"));
         assert_eq!(launch.argv().to_vec(), vec![OsString::from("-sh")]);
     }
