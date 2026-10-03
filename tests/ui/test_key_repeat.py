@@ -1,9 +1,10 @@
 """Key repeat regression tests — run with a dedicated app instance.
 
 This module overrides the session-scoped reset_state fixture from conftest
-to avoid spawning a second Tililix instance. Under Xvfb without a window
-manager, xdotool key --window does not deliver events to GTK4's key
-controllers, so we rely on the single-window focus fallback instead.
+and starts its own Tililix, whose only profile runs a recorder instead of a
+shell: the recorder puts its terminal in raw mode and copies every byte the
+app writes to the PTY into a file. That observes the PTY stream in a release
+build, where the app's own TILILIX_PTY_LOG writer is compiled out.
 """
 
 import time
@@ -11,6 +12,19 @@ import time
 import pytest
 
 from helpers.app import TililixApp
+from helpers.atspi import AtSpiHelper
+
+# The fallback repeat timer fires 500 ms after a press, then every 33 ms.
+FALLBACK_REPEAT_DELAY = 0.5
+# How long a single keypress must stay a single byte: past the delay plus
+# several ticks, so a timer that survived the release has written by then.
+OBSERVATION_WINDOW = FALLBACK_REPEAT_DELAY + 0.3
+
+RECORDER = """\
+#!/bin/sh
+stty raw -echo
+exec cat > "{out}"
+"""
 
 
 @pytest.fixture(autouse=True)
@@ -21,18 +35,28 @@ def reset_state():
 
 @pytest.fixture
 def repeat_app(tmp_path):
-    """Launch a fresh Tililix with PTY write logging enabled."""
-    log_file = tmp_path / "pty.log"
+    """A Tililix whose pane runs the raw-mode recorder; yields (app, atspi, record path).
+
+    Ready once the recorder has created its file: by then `stty` has run, so
+    every later byte reaches the file unaltered and unbuffered.
+    """
+    record = tmp_path / "pty.bytes"
+    recorder = tmp_path / "recorder.sh"
+    recorder.write_text(RECORDER.format(out=record))
+    recorder.chmod(0o700)
+    config_dir = tmp_path / "tililix"
+    config_dir.mkdir()
+    (config_dir / "config.toml").write_text(
+        f'default_profile = "rec"\n\n[profiles.rec]\nshell = "{recorder}"\n'
+    )
     app = TililixApp()
-    app.extra_env = {"TILILIX_PTY_LOG": str(log_file)}
+    app.extra_env = {"XDG_CONFIG_HOME": str(tmp_path)}
     app.start()
-    # Clear window_id so send_keys uses the global fallback (no --window).
-    # GTK4 under Xvfb ignores synthetic key events sent via --window;
-    # the global path works because this is the only window on the display.
-    app.window_id = None
-    # Wait for the shell prompt to settle before testing.
-    time.sleep(1.0)
-    yield app, log_file
+    atspi = AtSpiHelper(app_name="tililix", pid=app.process.pid)
+    atspi.wait_for(lambda: atspi.focused_terminal_pane() is not None,
+                   timeout=10.0, msg="the terminal to take keyboard focus")
+    atspi.wait_for(record.exists, timeout=10.0, msg="the recorder to start")
+    yield app, atspi, record
     if app.is_running:
         app.stop()
 
@@ -40,22 +64,19 @@ def repeat_app(tmp_path):
 def test_single_keypress_no_runaway_repeat(repeat_app):
     """A single keypress must not trigger runaway fallback repeat.
 
-    The fallback repeat timer has a 500ms delay. If the key release
-    fails to cancel it, extra bytes appear in the PTY log after the
-    delay. We wait 800ms — well past the trigger point — and assert
-    only one byte was written.
+    If the key release fails to cancel the fallback timer, extra bytes
+    reach the PTY once its delay has passed. The byte is first awaited,
+    then the recording must stay unchanged through the observation window:
+    proving that nothing more arrives needs that window to elapse.
     """
-    app, log_file = repeat_app
-    # Truncate the log to ignore any startup shell output.
-    log_file.write_bytes(b"")
+    app, atspi, record = repeat_app
 
     app.send_keys("a", delay=0.0)
-    # Wait past the 500ms fallback delay + one 33ms tick.
-    time.sleep(0.8)
+    atspi.wait_for(lambda: record.read_bytes() != b"", msg="the keypress byte")
+    time.sleep(OBSERVATION_WINDOW)
 
-    logged = log_file.read_bytes()
-    assert len(logged) == 1, (
-        f"Expected 1 byte from single keypress, got {len(logged)}: {logged!r}. "
+    logged = record.read_bytes()
+    assert logged == b"a", (
+        f"Expected b'a' from a single keypress, got {logged!r}. "
         f"Fallback repeat timer likely fired after key release."
     )
-    assert logged == b"a", f"Expected b'a', got {logged!r}"
