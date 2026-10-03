@@ -42,7 +42,10 @@ export PYTEST
 
 cd "$ROOT/tests/ui" || fail "no tests/ui directory"
 
-exec xvfb-run -a dbus-run-session -- sh -c '
+# -d lets Xvfb claim a free display itself (-displayfd). The older -a guesses a
+# number from lock files, then runs the command on that display even when its
+# own Xvfb lost the race to a concurrent run, so two suites shared one screen.
+exec xvfb-run -d dbus-run-session -- sh -c '
   ADDR_FILE=$(mktemp)
   dbus-daemon --config-file='"$A11Y_CONF"' --print-address=3 --fork 3>"$ADDR_FILE"
   AT_SPI_BUS_ADDRESS=$(cat "$ADDR_FILE")

@@ -34,35 +34,26 @@ command -v Xvfb >/dev/null 2>&1 || {
   exit 2
 }
 
-# A private display, never the session's. Search from :90 upwards for a number
-# with no X socket and no lock file, then hold it for the whole run.
-pick_display() {
-  local n
-  for n in $(seq 90 119); do
-    if [ ! -e "/tmp/.X11-unix/X$n" ] && [ ! -e "/tmp/.X$n-lock" ]; then
-      echo "$n"
-      return 0
-    fi
-  done
-  return 1
-}
-
-DISPLAY_NUM="$(pick_display)" || {
-  echo "gtk-test: no free display number in :90-:119." >&2
-  exit 2
-}
-
-Xvfb ":$DISPLAY_NUM" -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
+# A private display, never the session's. Xvfb claims a free number itself and
+# reports it on -displayfd, so a concurrent run cannot land on the same display
+# (picking a number from lock files first could: the loser's Xvfb exited and
+# its tests ran on the winner's screen).
+DISPLAY_FILE="$(mktemp)"
+Xvfb -displayfd 3 -screen 0 1280x800x24 -nolisten tcp 3>"$DISPLAY_FILE" >/dev/null 2>&1 &
 XVFB_PID=$!
-cleanup() { kill "$XVFB_PID" 2>/dev/null || true; }
+cleanup() {
+  kill "$XVFB_PID" 2>/dev/null || true
+  rm -f "$DISPLAY_FILE"
+}
 trap cleanup EXIT
 
 for _ in $(seq 1 50); do
-  [ -e "/tmp/.X11-unix/X$DISPLAY_NUM" ] && break
+  [ -s "$DISPLAY_FILE" ] && break
   sleep 0.1
 done
-[ -e "/tmp/.X11-unix/X$DISPLAY_NUM" ] || {
-  echo "gtk-test: Xvfb failed to start on :$DISPLAY_NUM." >&2
+DISPLAY_NUM="$(tr -d '[:space:]' <"$DISPLAY_FILE")"
+[ -n "$DISPLAY_NUM" ] || {
+  echo "gtk-test: Xvfb failed to start." >&2
   exit 2
 }
 
