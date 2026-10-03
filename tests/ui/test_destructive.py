@@ -8,12 +8,20 @@ from helpers.actions import KEYBINDS
 
 
 @pytest.fixture
-def fresh_app():
-    """Launch a separate Tililix instance for destructive tests."""
+def fresh_app(tmp_path):
+    """A separate Tililix with default settings, ready for keys once its pane has the focus."""
     from helpers.app import TililixApp
+    from helpers.atspi import AtSpiHelper
 
     application = TililixApp()
+    application.extra_env = {"XDG_CONFIG_HOME": str(tmp_path)}
     application.start()
+    atspi = AtSpiHelper(app_name="tililix", pid=application.process.pid)
+    atspi.wait_for(
+        lambda: atspi.focused_terminal_pane() is not None,
+        timeout=5.0,
+        msg="the fresh instance's pane focused",
+    )
     yield application
     if application.is_running:
         application.stop()

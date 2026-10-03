@@ -82,15 +82,7 @@ class TililixApp:
                     self._window_action_group = Gio.DBusActionGroup.get(
                         bus, self.app_id, path + "/window/1"
                     )
-                    time.sleep(0.5)
-                    result = subprocess.run(
-                        ["xdotool", "search", "--pid", str(self.process.pid),
-                         "--name", "tililix"],
-                        capture_output=True, text=True, timeout=5,
-                    )
-                    wids = result.stdout.strip().split()
-                    if wids:
-                        self.window_id = wids[0]
+                    self._wait_for_window(deadline)
                     return
             except GLib.Error:
                 pass
@@ -99,19 +91,37 @@ class TililixApp:
             f"Tililix D-Bus name {self.app_id} did not appear within {timeout}s"
         )
 
+    def _wait_for_window(self, deadline):
+        """Wait until the process maps a window, then give it the keyboard focus.
+
+        The D-Bus name is taken before the window maps, and keys sent before
+        the window holds the X focus are lost, so `start` returns only once
+        both have happened.
+        """
+        while time.monotonic() < deadline:
+            wids = subprocess.run(
+                ["xdotool", "search", "--onlyvisible", "--pid", str(self.process.pid)],
+                capture_output=True, text=True, timeout=5,
+            ).stdout.split()
+            if wids:
+                self.window_id = self.focus_window()
+                return
+            time.sleep(0.1)
+        raise TimeoutError(f"Tililix {self.app_id} mapped no window")
+
     def activate_action(self, action_name, parameter=None):
-        """Activate a D-Bus-reachable action (win.* or app.*).
+        """Activate a D-Bus-reachable action (win.* or app.*) without waiting for its effect.
 
         GTK exports the application's actions at the app object path and
         the first window's actions at ``<app path>/window/1``; the prefix
-        picks the group.
+        picks the group. The call goes out on the same bus connection as
+        `dump_workspace`'s, so a dump taken afterwards already sees it.
         """
         if self._action_group is None:
             raise RuntimeError("App not started")
         prefix, _, short_name = action_name.rpartition(".")
         group = self._window_action_group if prefix == "win" else self._action_group
         group.activate_action(short_name, parameter)
-        time.sleep(0.15)
 
     def send_keys(self, key_string, delay=0.1):
         """Send keys via xdotool to the focused window.
@@ -142,7 +152,7 @@ class TililixApp:
         )
 
     def focus_window(self):
-        """Give this instance's largest X window the keyboard focus.
+        """Give this instance's largest X window the keyboard focus; returns its id.
 
         The test display has no window manager: when another instance's
         window closes, X reverts the focus to the root window, and this
@@ -164,10 +174,9 @@ class TililixApp:
             values = dict(line.split("=", 1) for line in geometry.split() if "=" in line)
             return int(values.get("WIDTH", 0)) * int(values.get("HEIGHT", 0))
 
-        subprocess.run(
-            ["xdotool", "windowfocus", "--sync", max(wids, key=area)],
-            check=True, timeout=5,
-        )
+        wid = max(wids, key=area)
+        subprocess.run(["xdotool", "windowfocus", "--sync", wid], check=True, timeout=5)
+        return wid
 
     def run_shell_line(self, line):
         """Type a shell line and press Return in the focused terminal."""
