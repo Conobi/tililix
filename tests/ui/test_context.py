@@ -62,16 +62,15 @@ def _badges_under_hover(atspi):
     return seen
 
 
-def _selected_tab_label(atspi):
-    """The showing title label of the second (selected) tab, or None."""
-    tabs = atspi.find_all_by_role("page_tab")
-    if len(tabs) < 2:
-        return None
-    tab_title = tabs[1].get_name() or ""
-    for label in atspi.find_all_by_role("label"):
-        if (label.get_name() or "") == tab_title and atspi.is_showing(label):
-            return label
-    return None
+def _selected_tab(atspi):
+    """The second (selected) tab in the tab bar, or None.
+
+    The tab itself is the click target, not its title label: libadwaita's
+    fading label is allocated at its full natural width, so a long title's
+    label reports a centre past the tab's end.
+    """
+    tabs = atspi.page_tabs()
+    return tabs[1] if len(tabs) >= 2 else None
 
 
 def test_tab_context_shows_title_mark_not_badges(app, atspi):
@@ -99,17 +98,15 @@ def test_tab_context_badges_its_tab(app, atspi):
     """With two tabs, a tab-scope context adds one badge icon to its tab."""
     app.activate_action("win.new-tab")
     atspi.wait_for(lambda: atspi.count_by_role("page_tab") == 2, msg="second tab")
-    atspi.wait_for(lambda: _selected_tab_label(atspi) is not None, msg="tab title label")
+    atspi.wait_tab_strip_settled()
     baseline = len(_unnamed_showing_images(atspi))
-    # page_tab nodes are the AdwTabView pages; the visible AdwTab sits above
-    # them in the header, so the second tab's title label is the click target.
-    atspi.click_node(_selected_tab_label(atspi), button=3)
+    atspi.click_node(_selected_tab(atspi), button=3)
     _pick_dot(app, atspi)
     atspi.wait_for(
         lambda: len(_unnamed_showing_images(atspi)) == baseline + 1,
         msg="one tab badge icon appears",
     )
-    atspi.click_node(_selected_tab_label(atspi), button=3)
+    atspi.click_node(_selected_tab(atspi), button=3)
     _pick_dot(app, atspi)
     atspi.wait_for(
         lambda: len(_unnamed_showing_images(atspi)) == baseline,
