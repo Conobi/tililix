@@ -1,9 +1,11 @@
 """Focus navigation tests.
 
-Panes are told apart by where they sit, not by name: the "Terminal pane N"
-numbers follow the panes' internal ids, which are random, so after a split
-the new pane is as likely to be number 1 as number 2.
+Panes are told apart by where they sit: the "Terminal pane N" names carry
+the CLI's pane numbers, which keep growing across the shared instance's
+tests, so no test can know a pane's number in advance.
 """
+
+import json
 
 import gi
 
@@ -39,6 +41,18 @@ def _split_right(app, atspi):
 def test_new_pane_gets_focus(app, atspi):
     """After splitting, the new pane has focus, and the old one no longer does."""
     _split_right(app, atspi)
+
+
+def test_pane_names_announce_the_cli_pane_numbers(app, atspi):
+    """Each pane's accessible name carries the number `tililix list` gives it."""
+    _split_right(app, atspi)
+    listed = app.cli("list", "--json")
+    assert listed.returncode == 0, listed.stderr
+    panes = json.loads(listed.stdout)["windows"][0]["tabs"][0]["panes"]
+    left, right = _left_and_right(atspi)
+    assert [left.get_name(), right.get_name()] == [
+        f"Terminal pane {p['pane']}" for p in panes
+    ]
 
 
 def test_focus_left(app, atspi):
