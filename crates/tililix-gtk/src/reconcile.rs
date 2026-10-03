@@ -702,18 +702,10 @@ fn orphan_sweep(app: &Application, summary: &ChangeSummary) {
             continue;
         };
         // `registered_pane_ids` ends its borrow before `drop_pane` re-enters GTK.
-        let mut reaped_any = false;
         for id in tab.registered_pane_ids() {
             if !live.contains(&id) {
                 tab.drop_pane(id);
-                reaped_any = true;
             }
-        }
-        // A reaped pane leaves a gap in the survivors' accessible numbering
-        // (`reconcile_layout`'s re-index ran before this sweep removed the
-        // orphan), so re-index whenever this tab actually lost a pane.
-        if reaped_any {
-            tab.update_pane_accessible_indices();
         }
     }
 }

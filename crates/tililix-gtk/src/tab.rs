@@ -183,7 +183,6 @@ mod imp {
                 wrapper.set_parent(&*widget);
                 terminal.grab_focus();
                 widget.rewire_title_signal(initial_id);
-                widget.update_pane_accessible_indices();
             }
 
             // --- Pane action group (split, focus, resize) ---
@@ -1316,7 +1315,8 @@ impl TabWidget {
     /// it starts in the directory stashed for `pane_id` (the pane it was
     /// opened from) when that still exists.
     /// The pane's public number is assigned here too, so the child gets it
-    /// as `TILILIX_PANE`: every creation path (window, tab, split, restore,
+    /// as `TILILIX_PANE` and screen readers hear it in the terminal's
+    /// accessible label: every creation path (window, tab, split, restore,
     /// graft of a fresh id) goes through this function.
     ///
     /// Also creates a [`gtk4::Overlay`] wrapper via [`create_pane_wrapper`].
@@ -3309,26 +3309,6 @@ impl TabWidget {
         }
     }
 
-    /// Re-indexes accessible labels on all terminal panes.
-    ///
-    /// Walks the terminal registry and assigns each terminal a 1-based
-    /// index via [`TerminalWidget::set_accessible_index`], so screen readers
-    /// announce "Terminal pane 1", "Terminal pane 2", etc. Called after any
-    /// operation that adds, removes, or reorders panes.
-    ///
-    /// The registry is a `HashMap<PaneId, TerminalWidget>`, whose iteration
-    /// order is not deterministic, so terminals are sorted by their `PaneId`
-    /// before indices are assigned — otherwise the same pane could announce a
-    /// different number on every call.
-    pub(crate) fn update_pane_accessible_indices(&self) {
-        let terminals = self.imp().terminals.borrow();
-        let mut sorted: Vec<_> = terminals.iter().collect();
-        sorted.sort_by_key(|(id, _)| **id);
-        for (i, (_, terminal)) in sorted.iter().enumerate() {
-            terminal.set_accessible_index((i + 1) as u32);
-        }
-    }
-
     /// Toggles the model's maximize on `pane_id` (`Workspace::toggle_maximize`) and
     /// applies the summary; the `remaximize` step does every widget write. A
     /// lone pane has nothing to maximize over, so the toggle does nothing there.
@@ -3722,7 +3702,6 @@ impl TabWidget {
         self.sync_projection(layout);
         self.refresh_focus_visuals(focused);
         self.update_header_visibility();
-        self.update_pane_accessible_indices();
     }
 
     /// Forces a re-layout of this tab and a repaint of all its terminals.
@@ -4444,6 +4423,67 @@ mod tests {
             (stored - 0.75).abs() < 0.05,
             "the root divider drag stored {stored}, not 0.75"
         );
+    }
+
+    /// Each pane's terminal, in the tab's layout order, with the number its
+    /// accessible label announces and the number the CLI knows it by.
+    fn announced_and_cli_numbers(
+        app: &crate::application::Application,
+        tid: tililix_core::TabId,
+        tab: &TabWidget,
+    ) -> Vec<(Option<u32>, Option<u32>)> {
+        let leaves = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.tab(tid).expect("tab").layout.leaves()
+        };
+        leaves
+            .into_iter()
+            .map(|pane| {
+                let terminal = tab.terminal_for(pane).expect("every leaf has a terminal");
+                (terminal.pane_number(), app.pane_number(pane))
+            })
+            .collect()
+    }
+
+    /// Screen readers must announce the number the CLI addresses a pane by,
+    /// and a pane must keep it when others come and go. Labels used to be
+    /// ranked by random pane ids, so a split's new right pane was "Terminal
+    /// pane 1" about half the time and a close renumbered the survivors.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh pane_labels_announce_the_cli_pane_numbers"]
+    fn pane_labels_announce_the_cli_pane_numbers() {
+        let (app, tid, tab) = seeded_app();
+
+        // A | (B / C), created in that order.
+        tab.split_focused(SplitDirection::Horizontal, None);
+        pump(300);
+        tab.split_focused(SplitDirection::Vertical, None);
+        pump(300);
+
+        let before = announced_and_cli_numbers(&app, tid, &tab);
+        assert_eq!(before.len(), 3);
+        for (announced, cli) in &before {
+            assert!(cli.is_some(), "every pane has a CLI number");
+            assert_eq!(announced, cli, "the label announces the CLI number");
+        }
+        let numbers: Vec<u32> = before.iter().filter_map(|(_, cli)| *cli).collect();
+        assert!(
+            numbers.windows(2).all(|w| w[0] < w[1]),
+            "panes created left to right read in increasing order: {numbers:?}"
+        );
+
+        // Closing the first pane leaves the survivors' numbers alone.
+        let first = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.tab(tid).expect("tab").layout.leaves()[0]
+        };
+        tab.close_pane(first);
+        pump(400);
+
+        let after = announced_and_cli_numbers(&app, tid, &tab);
+        assert_eq!(after, before[1..], "survivors keep their announced numbers");
     }
 
     /// The first `GtkPopoverMenu` in `root`'s subtree.

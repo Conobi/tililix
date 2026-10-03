@@ -226,6 +226,9 @@ mod imp {
         /// Kept so the tint can be recomputed, or removed, without the caller
         /// having to re-resolve the profile.
         pub(super) base_colors: RefCell<Option<tililix_core::ColorConfig>>,
+        /// The pane's public (CLI / `TILILIX_PANE`) number, fixed at
+        /// construction; `None` outside an application.
+        pub(super) pane_number: Cell<Option<u32>>,
     }
 
     impl Default for TerminalWidget {
@@ -277,6 +280,7 @@ mod imp {
                 manual_override: Cell::new(false),
                 scheme_color_profile: RefCell::new(None),
                 base_colors: RefCell::new(None),
+                pane_number: Cell::new(None),
             }
         }
     }
@@ -394,6 +398,7 @@ mod imp {
             let (launch, pane_number) = PENDING_LAUNCH
                 .with(|s| s.borrow_mut().take())
                 .expect("create_terminal seeds the launch before TerminalWidget::new");
+            self.pane_number.set(pane_number);
             let env = tililix_core::child_env::child_env(std::env::vars_os(), pane_number);
             let (pty_process, pty_reader, pty_writer) = tililix_pty::spawn_pty(
                 &launch,
@@ -759,10 +764,12 @@ mod imp {
             // Start cursor blink timer (default cursor is blinking bar).
             self.start_cursor_blink();
 
-            // Set an initial fallback accessible label. The owning tab
-            // updates this with a numbered value once the pane's position
-            // in the layout is known (see `set_accessible_index`).
-            widget.update_property(&[gtk4::accessible::Property::Label("Terminal pane")]);
+            // The label carries the pane's public number, the one the CLI
+            // lists and the shell sees as `TILILIX_PANE`. A pane keeps that
+            // number for life (moves between tabs keep the widget), so the
+            // label is set once here and never re-indexed.
+            let label = super::accessible_label(pane_number);
+            widget.update_property(&[gtk4::accessible::Property::Label(&label)]);
         }
 
         fn dispose(&self) {
@@ -2263,7 +2270,7 @@ mod imp {
 
 use glib::subclass::types::ObjectSubclassIsExt;
 use glib::Object;
-use gtk4::prelude::{AccessibleExtManual, WidgetExt};
+use gtk4::prelude::WidgetExt;
 
 /// Sets what the next `TerminalWidget::new()` spawns, and the pane number
 /// exported to it as `TILILIX_PANE` (`None` exports none).
@@ -2272,6 +2279,16 @@ use gtk4::prelude::{AccessibleExtManual, WidgetExt};
 /// takes the value and panics if it is missing.
 pub(crate) fn set_pending_launch(launch: tililix_pty::Launch, pane_number: Option<u32>) {
     imp::PENDING_LAUNCH.with(|s| *s.borrow_mut() = Some((launch, pane_number)));
+}
+
+/// What screen readers announce for a pane: "Terminal pane N" with its public
+/// number, so the spoken number is the one `tililix list` shows and the CLI
+/// accepts. Unnumbered (no application) panes are just "Terminal pane".
+fn accessible_label(pane_number: Option<u32>) -> String {
+    match pane_number {
+        Some(n) => format!("Terminal pane {n}"),
+        None => "Terminal pane".to_string(),
+    }
 }
 
 /// Sets the profile font family consumed by the next `TerminalWidget::new()`.
@@ -2418,10 +2435,12 @@ impl TerminalWidget {
         }
     }
 
-    /// Updates the accessible label to reflect the pane's position index.
-    pub fn set_accessible_index(&self, index: u32) {
-        let label = format!("Terminal pane {index}");
-        self.update_property(&[gtk4::accessible::Property::Label(&label)]);
+    /// The public pane number this terminal was built with, which its
+    /// accessible label announces; `None` when built outside an application.
+    /// Test-only: GTK offers no getter for an accessible label.
+    #[cfg(test)]
+    pub(crate) fn pane_number(&self) -> Option<u32> {
+        self.imp().pane_number.get()
     }
 
     /// Updates the renderer's font and resizes the terminal grid if cell dimensions changed.
@@ -2630,6 +2649,12 @@ mod tests {
             .expect("cat is on PATH");
         set_pending_launch(launch, None);
         TerminalWidget::new()
+    }
+
+    #[test]
+    fn the_accessible_label_names_the_public_pane_number() {
+        assert_eq!(accessible_label(Some(7)), "Terminal pane 7");
+        assert_eq!(accessible_label(None), "Terminal pane");
     }
 
     /// Copying through the `terminal.copy` action must keep the selection,
