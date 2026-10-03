@@ -384,6 +384,19 @@ fn show_preferences_from_draft(
     dialog.present(Some(window));
 }
 
+/// Makes Return in `row` press `apply` while edits are pending.
+///
+/// The editor's Return shortcut sits on the page and never sees a Return
+/// typed in an entry: the entry's own activate binding consumes it first.
+fn apply_on_entry_activated(row: &adw::EntryRow, apply: &gtk4::Button) {
+    let apply = apply.downgrade();
+    row.connect_entry_activated(move |_| {
+        if let Some(apply) = apply.upgrade().filter(|b| b.is_sensitive()) {
+            apply.emit_clicked();
+        }
+    });
+}
+
 /// Builds the Profiles page listing all configured profiles.
 fn build_profiles_page(
     app: &crate::application::Application,
@@ -1117,6 +1130,9 @@ fn build_profile_editor(
         });
     }
     header.pack_end(&subpage_apply);
+    for row in [&name_row, &shell_row, &cwd_row] {
+        apply_on_entry_activated(row, &subpage_apply);
+    }
 
     toolbar.add_top_bar(&header);
     toolbar.set_content(Some(&prefs_page));
@@ -1329,4 +1345,32 @@ fn build_keybindings_page() -> adw::PreferencesPage {
 
     page.add(&group);
     page
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Return in an entry row presses Apply only while it is enabled, i.e.
+    /// while the draft holds edits.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh return_in_an_entry_row_presses_an_enabled_apply"]
+    fn return_in_an_entry_row_presses_an_enabled_apply() {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let row = adw::EntryRow::new();
+        let apply = gtk4::Button::with_label("Apply");
+        let clicks = Rc::new(Cell::new(0u32));
+        let c = Rc::clone(&clicks);
+        apply.connect_clicked(move |_| c.set(c.get() + 1));
+        apply_on_entry_activated(&row, &apply);
+
+        apply.set_sensitive(false);
+        row.emit_by_name::<()>("entry-activated", &[]);
+        assert_eq!(clicks.get(), 0, "nothing to apply, nothing pressed");
+
+        apply.set_sensitive(true);
+        row.emit_by_name::<()>("entry-activated", &[]);
+        assert_eq!(clicks.get(), 1, "pending edits are applied");
+    }
 }
