@@ -137,11 +137,16 @@ def test_terminal_menu_clears_the_colour_of_a_one_pane_tab(app, atspi):
     )
 
 
-def test_pane_context_shows_badge_not_title_mark(app, atspi):
-    """A pane-scope context draws that pane's badge and no tab indicator."""
+def test_pane_context_badges_its_pane_and_marks_the_tab(app, atspi):
+    """A pane-scope context draws that pane's badge, and the tab mark shows it.
+
+    The single-tab title mark sums up the colours of the tab's panes, so one
+    coloured pane among two puts its colour there too.
+    """
     app.send_keys(KEYBINDS["pane.split-right"])
     atspi.wait_for(lambda: len(atspi.terminal_panes()) == 2)
     target = atspi.focused_terminal_pane() or atspi.showing_terminal_panes()[0]
+    target_name = target.get_name()
     atspi.click_node(target, button=3)
     _pick_dot(app, atspi)
     atspi.wait_for(
@@ -149,4 +154,15 @@ def test_pane_context_shows_badge_not_title_mark(app, atspi):
         timeout=4.0,
         msg="exactly one pane badge showing",
     )
-    assert _showing_images(atspi, "Tab context mark") == [], "no tab indicator"
+    atspi.wait_for(
+        lambda: len(_showing_images(atspi, "Tab context mark")) == 1,
+        msg="the tab mark showing the pane's colour",
+    )
+    # Toggle off so later tests start clean.
+    pane = next(p for p in atspi.terminal_panes() if p.get_name() == target_name)
+    atspi.click_node(pane, button=3)
+    _pick_dot(app, atspi)
+    atspi.wait_for(
+        lambda: _showing_images(atspi, "Tab context mark") == [],
+        msg="mark hidden after toggle-off",
+    )
