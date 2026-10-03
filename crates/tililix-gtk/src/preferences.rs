@@ -305,10 +305,6 @@ fn show_preferences_from_draft(
     let vsp = pages_stack.add_titled(&general_page, Some("general"), "General");
     vsp.set_icon_name(Some("preferences-system-symbolic"));
 
-    let keybindings_page = build_keybindings_page();
-    let vsp = pages_stack.add_titled(&keybindings_page, Some("keybindings"), "Keybindings");
-    vsp.set_icon_name(Some("preferences-desktop-keyboard-symbolic"));
-
     // ── Header bar ─────────────────────────────────────────────────
     let header = adw::HeaderBar::new();
     header.set_centering_policy(adw::CenteringPolicy::Strict);
@@ -1414,22 +1410,6 @@ fn build_general_page(
     context_group.add(&border_row);
     page.add(&context_group);
 
-    page
-}
-
-/// Builds the Keybindings page placeholder.
-fn build_keybindings_page() -> adw::PreferencesPage {
-    let page = adw::PreferencesPage::builder()
-        .title("Keybindings")
-        .icon_name("preferences-desktop-keyboard-symbolic")
-        .build();
-
-    let group = adw::PreferencesGroup::builder()
-        .title("Keybindings")
-        .description("Keybinding editor coming soon.")
-        .build();
-
-    page.add(&group);
     page
 }
 
