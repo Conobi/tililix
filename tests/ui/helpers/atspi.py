@@ -5,7 +5,7 @@ import time
 
 import gi
 gi.require_version("Atspi", "2.0")
-from gi.repository import Atspi
+from gi.repository import Atspi, GLib
 
 
 # GTK4 client-side decorations without a compositor: the toplevel's visible
@@ -230,6 +230,46 @@ class AtSpiHelper:
         assert action is not None, f"{node.get_name()} exposes no actions"
         action.do_action(index)
         time.sleep(0.15)
+
+    def page_tabs(self):
+        """The tab bar's visible tabs (AdwTab widgets), in strip order.
+
+        A one-tab window hides the bar, so it has none: count tabs through
+        the model, not through this.
+        """
+        return self.find_all_by_role("page_tab")
+
+    def wait_tab_strip_settled(self, timeout=3.0, still_polls=3):
+        """Wait until every page tab keeps the same geometry for `still_polls` reads.
+
+        A new tab slides in: the bar reveals itself and grows the tab from
+        nothing, so for a few frames the tab is unallocated or moving. Input
+        aimed at it then misses: a double-click splits into two single clicks,
+        and a popover anchored to it is placed off-screen and closed at once.
+        A tab that vanishes between two reads (one closing) counts as moving.
+        """
+        def geometry():
+            self._app = None
+            try:
+                return [
+                    (r.x, r.y, r.width, r.height)
+                    for r in (t.get_extents(Atspi.CoordType.WINDOW) for t in self.page_tabs())
+                ]
+            except GLib.Error:
+                return None
+
+        seen = []
+
+        def settled():
+            seen.append(geometry())
+            last = seen[-still_polls:]
+            return (
+                len(last) == still_polls
+                and last[0] is not None
+                and all(g == last[0] for g in last)
+            )
+
+        self.wait_for(settled, timeout=timeout, msg="the tab strip to stop moving")
 
     def wait_for(self, predicate, timeout=2.0, interval=0.1, msg=""):
         """Poll until predicate returns True or timeout expires."""

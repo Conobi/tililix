@@ -191,7 +191,12 @@ def _entry(atspi):
 
 
 def _open_with_f2(app, atspi):
-    """F2 in the focused terminal opens the rename popover."""
+    """F2 in the focused terminal opens the rename popover.
+
+    Waits for the tab strip to settle first: a popover anchored to a tab
+    still sliding in is placed off-screen and closes at once.
+    """
+    atspi.wait_tab_strip_settled()
     atspi.wait_for(lambda: atspi.focused_terminal_pane() is not None, timeout=3.0,
                    msg="a focused terminal")
     app.send_keys("F2")
@@ -296,6 +301,7 @@ def test_rename_tab_from_the_tab_menu(app, atspi):
     auto = _titles(app)[0]
     atspi.wait_for(lambda: _page_tab_named(atspi, auto) is not None, timeout=3.0,
                    msg="the first page tab")
+    atspi.wait_tab_strip_settled()
     atspi.click_node(_page_tab_named(atspi, auto), button=3)
     items = []
 
@@ -322,6 +328,7 @@ def test_double_click_on_a_tab_opens_the_popover(app, atspi):
     auto = _titles(app)[0]
     atspi.wait_for(lambda: _page_tab_named(atspi, auto) is not None, timeout=3.0,
                    msg="the first page tab")
+    atspi.wait_tab_strip_settled()
     x, y = atspi.screen_center(_page_tab_named(atspi, auto))
     subprocess.run(
         ["xdotool", "mousemove", str(x), str(y), "click", "--repeat", "2", "--delay", "80", "1"],
