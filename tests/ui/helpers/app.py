@@ -127,6 +127,48 @@ class TililixApp:
         """Type literal text into the focused window (XTEST path, see `send_keys`)."""
         type_text(text, delay)
 
+    def cli(self, *args, env_extra=None):
+        """Run the tililix binary against this instance; returns the CompletedProcess.
+
+        `TILILIX_PANE` is dropped so a suite started from inside a Tililix pane
+        does not leak that pane into the target.
+        """
+        env = os.environ.copy()
+        env["TILILIX_APP_ID"] = self.app_id
+        env.pop("TILILIX_PANE", None)
+        env.update(env_extra or {})
+        return subprocess.run(
+            [self.binary, *args], env=env, capture_output=True, text=True, timeout=10
+        )
+
+    def focus_window(self):
+        """Give this instance's largest X window the keyboard focus.
+
+        The test display has no window manager: when another instance's
+        window closes, X reverts the focus to the root window, and this
+        window stays inactive until something focuses it again. Keys then
+        reach it only while the pointer is over it, and no widget reports
+        FOCUSED. The caller waits for the app to notice (AT-SPI state).
+        """
+        wids = subprocess.run(
+            ["xdotool", "search", "--onlyvisible", "--pid", str(self.process.pid)],
+            capture_output=True, text=True, timeout=5,
+        ).stdout.split()
+        assert wids, f"no visible X window for pid {self.process.pid}"
+
+        def area(wid):
+            geometry = subprocess.run(
+                ["xdotool", "getwindowgeometry", "--shell", wid],
+                capture_output=True, text=True, timeout=5,
+            ).stdout
+            values = dict(line.split("=", 1) for line in geometry.split() if "=" in line)
+            return int(values.get("WIDTH", 0)) * int(values.get("HEIGHT", 0))
+
+        subprocess.run(
+            ["xdotool", "windowfocus", "--sync", max(wids, key=area)],
+            check=True, timeout=5,
+        )
+
     def run_shell_line(self, line):
         """Type a shell line and press Return in the focused terminal."""
         self.type_text(line)

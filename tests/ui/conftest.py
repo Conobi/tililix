@@ -1,10 +1,11 @@
 """Session-scoped pytest fixtures for Tililix UI tests."""
 
+import json
+
 import pytest
 
 from helpers.app import TililixApp
 from helpers.atspi import AtSpiHelper
-from helpers.actions import KEYBINDS
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -20,12 +21,19 @@ def pytest_runtest_makereport(item, call):
 
 
 @pytest.fixture(scope="session")
-def app():
-    """Launch Tililix once for the entire test session."""
+def app(tmp_path_factory):
+    """Launch Tililix once for the entire test session.
+
+    A private, empty XDG_CONFIG_HOME keeps the developer's config (key
+    bindings, profiles) out of the scenarios.
+    """
     application = TililixApp()
     # The debug workspace dump lets scenarios read model state that the
     # accessibility tree cannot show (a maximized tab's hidden panes).
-    application.extra_env = {"TILILIX_DEBUG": "1"}
+    application.extra_env = {
+        "XDG_CONFIG_HOME": str(tmp_path_factory.mktemp("xdg-config")),
+        "TILILIX_DEBUG": "1",
+    }
     application.start()
     yield application
     application.stop()
@@ -33,8 +41,11 @@ def app():
 
 @pytest.fixture(scope="session")
 def atspi(app):
-    """AT-SPI helper bound to the running Tililix instance."""
-    helper = AtSpiHelper(app_name="tililix")
+    """AT-SPI helper bound to the running Tililix instance.
+
+    Bound by process id: other tests start instances of their own beside it.
+    """
+    helper = AtSpiHelper(app_name="tililix", pid=app.process.pid)
     # The app registers on the a11y bus a moment after its D-Bus name
     # appears, so poll instead of looking once.
     helper.wait_for(
@@ -45,44 +56,60 @@ def atspi(app):
     return helper
 
 
+def _listed(app):
+    """`list --json` of the instance, parsed."""
+    result = app.cli("list", "--json")
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+def _reset_workspace(app, atspi):
+    """Leave one window holding one fresh tab with one pane, and return that pane.
+
+    A new tab is opened and every other tab and window closed through the
+    CLI, so nothing a test did survives: extra panes, a maximized pane
+    (whose siblings are absent from the accessibility tree), tab and pane
+    context colours, custom titles, popovers anchored in the old tab.
+    None of it depends on the keyboard focus, which a test may have lost.
+    """
+    listed = _listed(app)
+    keeper = listed["windows"][0]["tabs"][0]["panes"][0]["pane"]
+    created = app.cli("tab", "--pane", str(keeper))
+    assert created.returncode == 0, created.stderr
+    fresh = int(created.stdout)
+    for window in listed["windows"][1:]:
+        app.cli("close", "window", "--pane", str(window["tabs"][0]["panes"][0]["pane"]))
+    for tab in listed["windows"][0]["tabs"]:
+        app.cli("close", "tab", "--pane", str(tab["panes"][0]["pane"]))
+
+    def reset():
+        windows = _listed(app)["windows"]
+        return (
+            len(windows) == 1
+            and len(windows[0]["tabs"]) == 1
+            and [(p["pane"], p["maximized"]) for p in windows[0]["tabs"][0]["panes"]]
+            == [(fresh, False)]
+        )
+
+    atspi.wait_for(reset, timeout=5.0, msg="one window, one tab, one pane")
+    return fresh
+
+
 @pytest.fixture(autouse=True)
 def reset_state(app, atspi):
-    """Reset to single-pane, single-tab state between tests."""
-    yield
-    # Close extra panes until only one remains.
-    for _ in range(10):
-        try:
-            atspi._app = None
-            groups = atspi.find_all_by_role("grouping")
-            terminals = [g for g in groups if "Terminal pane" in (g.get_name() or "")]
-            if len(terminals) <= 1:
-                break
-            count_before = len(terminals)
-            app.send_keys(KEYBINDS["terminal.close"])
-            atspi.wait_for(
-                lambda: len([
-                    g for g in atspi.find_all_by_role("grouping")
-                    if "Terminal pane" in (g.get_name() or "")
-                ]) < count_before,
-                timeout=2.0,
-                msg="pane count to decrease after close",
-            )
-        except Exception:
-            break
+    """Start every test from one focused pane in one tab of one window.
 
-    # Close extra tabs until only one remains.
-    for _ in range(10):
-        try:
-            atspi._app = None
-            tabs = atspi.find_all_by_role("page_tab")
-            if len(tabs) <= 1:
-                break
-            count_before = len(tabs)
-            app.activate_action("win.close-tab")
-            atspi.wait_for(
-                lambda: atspi.count_by_role("page_tab") < count_before,
-                timeout=2.0,
-                msg="tab count to decrease after close",
-            )
-        except Exception:
-            break
+    Runs before the test rather than after it, so neither a failed test
+    nor another instance closing (which drops the X keyboard focus on a
+    display without a window manager) leaks into the next one. The reset
+    is verified on the model, then on what the window shows.
+    """
+    _reset_workspace(app, atspi)
+    app.focus_window()
+
+    def ready():
+        panes = atspi.terminal_panes()
+        return len(panes) == 1 and atspi.is_focused(panes[0]) and atspi.page_tabs() == []
+
+    atspi.wait_for(ready, timeout=5.0, msg="the lone pane focused, no tab bar")
+    yield
