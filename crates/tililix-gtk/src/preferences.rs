@@ -259,12 +259,12 @@ fn build_scheme_name_list(config: &tililix_core::Config) -> Vec<String> {
 ///
 /// Replicates the `AdwPreferencesDialog` widget tree with an Apply button
 /// in the header bar. `navigate_to_profile` auto-pushes a profile editor
-/// subpage after open (used after add/clone).
+/// subpage after open (used after add/clone). Returns the presented dialog.
 fn show_preferences_from_draft(
     window: &crate::window::Window,
     draft: &Rc<DraftState>,
     navigate_to_profile: Option<&str>,
-) {
+) -> adw::Dialog {
     let app: crate::application::Application = window
         .application()
         .and_downcast::<crate::application::Application>()
@@ -382,6 +382,7 @@ fn show_preferences_from_draft(
     });
 
     dialog.present(Some(window));
+    dialog
 }
 
 /// Makes Return in `row` press `apply` while edits are pending.
@@ -395,6 +396,106 @@ fn apply_on_entry_activated(row: &adw::EntryRow, apply: &gtk4::Button) {
             apply.emit_clicked();
         }
     });
+}
+
+/// Removes the profile the draft calls `draft_name` from both configs.
+///
+/// `live` gets only the deletion, under the profile's saved name (a staged
+/// rename is undone through `renames`), so the draft's other edits stay
+/// staged. The rename staged for the deleted profile is dropped. Nothing
+/// changes on error, e.g. for the default profile. Returns the saved name.
+fn delete_from_configs(
+    live: &mut tililix_core::Config,
+    draft: &mut tililix_core::Config,
+    renames: &mut Vec<(String, String)>,
+    draft_name: &str,
+) -> Result<String, String> {
+    let live_name = renames
+        .iter()
+        .find(|(_, new)| new == draft_name)
+        .map_or(draft_name, |(old, _)| old.as_str())
+        .to_string();
+    let mut next_live = live.clone();
+    next_live.delete_profile(&live_name)?;
+    let mut next_draft = draft.clone();
+    next_draft.delete_profile(draft_name)?;
+    *live = next_live;
+    *draft = next_draft;
+    renames.retain(|(_, new)| new != draft_name);
+    Ok(live_name)
+}
+
+/// Deletes `draft_name` from the live config and from the draft at once.
+///
+/// Panes on the deleted profile move to the default one. The rest of the
+/// draft stays staged for a later Apply.
+fn delete_profile_now(
+    app: &crate::application::Application,
+    draft: &DraftState,
+    draft_name: &str,
+) -> Result<(), String> {
+    let mut live = app.config();
+    let live_name = delete_from_configs(
+        &mut live,
+        &mut draft.config.borrow_mut(),
+        &mut draft.renames.borrow_mut(),
+        draft_name,
+    )?;
+    let _ = app
+        .workspace()
+        .borrow_mut()
+        .rename_profile(&live_name, &live.default_profile);
+    app.apply_and_persist_config(live);
+    Ok(())
+}
+
+/// An alert asking to delete profile `name`; cancel is the default.
+///
+/// Confirming deletes the profile at once through [`delete_profile_now`]
+/// and reopens the preferences on the profile list in place of `dialog`.
+fn confirm_profile_deletion(
+    app: &crate::application::Application,
+    draft: &Rc<DraftState>,
+    dialog: &adw::Dialog,
+    name: String,
+) -> adw::AlertDialog {
+    let alert = adw::AlertDialog::new(
+        Some("Delete Profile?"),
+        Some(&format!(
+            "\u{201c}{name}\u{201d} is deleted right away. Panes using it switch to the default profile."
+        )),
+    );
+    alert.add_response("cancel", "Cancel");
+    alert.add_response("delete", "Delete");
+    alert.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+    alert.set_default_response(Some("cancel"));
+    alert.set_close_response("cancel");
+
+    let app = app.clone();
+    let draft = Rc::clone(draft);
+    let dialog = dialog.downgrade();
+    alert.connect_response(None, move |_, response| {
+        if response != "delete" {
+            return;
+        }
+        if let Err(e) = delete_profile_now(&app, &draft, &name) {
+            log::warn!("delete profile {name} failed: {e}");
+            return;
+        }
+        let Some(dlg) = dialog.upgrade() else {
+            return;
+        };
+        // The window hosting the dialog, read before closing it detaches it.
+        let window = dlg
+            .root()
+            .and_then(|root| root.upcast::<gtk4::Widget>().downcast().ok())
+            .or_else(|| app.active_window().and_downcast());
+        dlg.close();
+        if let Some(window) = window {
+            show_preferences_from_draft(&window, &draft, None);
+        }
+    });
+    alert
 }
 
 /// Builds the Profiles page listing all configured profiles.
@@ -1081,27 +1182,12 @@ fn build_profile_editor(
         let draft_del = Rc::clone(draft);
         let dialog_weak = dialog.downgrade();
         let app_del = app.clone();
-        delete_btn.connect_clicked(move |_| {
+        delete_btn.connect_clicked(move |btn| {
+            let Some(dlg) = dialog_weak.upgrade() else {
+                return;
+            };
             let name = current_name.borrow().clone();
-            {
-                let mut cfg = draft_del.config.borrow_mut();
-                let default = cfg.default_profile.clone();
-                if cfg.delete_profile(&name).is_err() {
-                    log::warn!("delete profile failed: {name}");
-                    return;
-                }
-                // Reassign workspace panes from the deleted profile to the default.
-                draft_del.renames.borrow_mut().push((name.clone(), default));
-            }
-            draft_del.mark_dirty();
-            if let Some(dlg) = dialog_weak.upgrade() {
-                dlg.close();
-            }
-            if let Some(win) = app_del.active_window() {
-                if let Some(win) = win.downcast_ref::<crate::window::Window>() {
-                    show_preferences_from_draft(win, &draft_del, None);
-                }
-            }
+            confirm_profile_deletion(&app_del, &draft_del, &dlg, name).present(Some(btn));
         });
     }
 
@@ -1351,6 +1437,69 @@ fn build_keybindings_page() -> adw::PreferencesPage {
 mod tests {
     use super::*;
 
+    /// A config with profiles `default` (the default), `work` and `home`.
+    fn three_profiles() -> tililix_core::Config {
+        let mut config = tililix_core::Config::default();
+        for name in ["default", "work", "home"] {
+            config.profiles.remove(name);
+            config
+                .add_profile(name.to_string(), tililix_core::Profile::default())
+                .expect("a fresh profile name");
+        }
+        config.set_default_profile("default").expect("it exists");
+        config
+    }
+
+    #[test]
+    fn deleting_carries_only_the_deletion_to_the_live_config() {
+        let mut live = three_profiles();
+        let mut draft = live.clone();
+        draft.profiles.get_mut("home").expect("home").font_size = 30.0;
+        let mut renames = Vec::new();
+
+        let deleted = delete_from_configs(&mut live, &mut draft, &mut renames, "work");
+
+        assert_eq!(deleted.as_deref(), Ok("work"));
+        assert!(!live.profiles.contains_key("work"));
+        assert!(!draft.profiles.contains_key("work"));
+        assert_ne!(
+            live.profiles["home"].font_size, 30.0,
+            "staged edit not applied"
+        );
+        assert_eq!(draft.profiles["home"].font_size, 30.0, "staged edit kept");
+    }
+
+    #[test]
+    fn deleting_a_renamed_profile_removes_its_saved_name() {
+        let mut live = three_profiles();
+        let mut draft = live.clone();
+        draft
+            .rename_profile_config("work", "night")
+            .expect("free name");
+        let mut renames = vec![("work".to_string(), "night".to_string())];
+
+        let deleted = delete_from_configs(&mut live, &mut draft, &mut renames, "night");
+
+        assert_eq!(deleted.as_deref(), Ok("work"));
+        assert!(!live.profiles.contains_key("work"));
+        assert!(!draft.profiles.contains_key("night"));
+        assert!(renames.is_empty(), "no rename left for a deleted profile");
+    }
+
+    #[test]
+    fn the_default_profile_is_never_deleted() {
+        let mut live = three_profiles();
+        let mut draft = live.clone();
+        let default = live.default_profile.clone();
+        let (live_before, draft_before) = (live.clone(), draft.clone());
+
+        let deleted = delete_from_configs(&mut live, &mut draft, &mut Vec::new(), &default);
+
+        assert!(deleted.is_err());
+        assert_eq!(live.profiles.len(), live_before.profiles.len());
+        assert_eq!(draft.profiles.len(), draft_before.profiles.len());
+    }
+
     /// Return in an entry row presses Apply only while it is enabled, i.e.
     /// while the draft holds edits.
     #[test]
@@ -1372,5 +1521,102 @@ mod tests {
         apply.set_sensitive(true);
         row.emit_by_name::<()>("entry-activated", &[]);
         assert_eq!(clicks.get(), 1, "pending edits are applied");
+    }
+
+    /// The first [`adw::NavigationView`] under `root`.
+    fn find_nav(root: &gtk4::Widget) -> Option<adw::NavigationView> {
+        if let Some(nav) = root.downcast_ref::<adw::NavigationView>() {
+            return Some(nav.clone());
+        }
+        let mut child = root.first_child();
+        while let Some(c) = child {
+            if let Some(found) = find_nav(&c) {
+                return Some(found);
+            }
+            child = c.next_sibling();
+        }
+        None
+    }
+
+    /// Runs the default main context for about `ms` milliseconds.
+    fn pump(ms: u64) {
+        let ctx = glib::MainContext::default();
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        while std::time::Instant::now() < end {
+            ctx.iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// Confirming deletes the profile from the live config and the file at
+    /// once, leaves other staged edits staged, and reopens the profile list;
+    /// cancelling changes nothing.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_confirmed_deletion_is_saved_at_once"]
+    fn a_confirmed_deletion_is_saved_at_once() {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        // The app saves the config under XDG_CONFIG_HOME: keep it off the
+        // developer's own file.
+        let home = std::env::temp_dir().join(format!("tililix-prefs-{}", std::process::id()));
+        std::fs::create_dir_all(&home).expect("scratch config home");
+        std::env::set_var("XDG_CONFIG_HOME", &home);
+        let config_file = crate::config_watcher::config_path();
+        assert!(config_file.starts_with(&home));
+
+        let app = crate::application::Application::default();
+        let _ = app.seed_workspace();
+        app.set_config_for_test(three_profiles());
+        let window = crate::window::Window::new_empty(&app);
+        window.present();
+
+        let draft = DraftState::new(app.config());
+        draft
+            .config
+            .borrow_mut()
+            .profiles
+            .get_mut("home")
+            .expect("home")
+            .font_size = 30.0;
+        draft.mark_dirty();
+        let dialog = show_preferences_from_draft(&window, &draft, Some("work"));
+
+        let cancelled = confirm_profile_deletion(&app, &draft, &dialog, "work".to_string());
+        cancelled.emit_by_name::<()>("response", &[&"cancel"]);
+        assert!(
+            app.config().profiles.contains_key("work"),
+            "cancel keeps it"
+        );
+        assert!(draft.config.borrow().profiles.contains_key("work"));
+
+        let confirmed = confirm_profile_deletion(&app, &draft, &dialog, "work".to_string());
+        confirmed.emit_by_name::<()>("response", &[&"delete"]);
+        assert!(!app.config().profiles.contains_key("work"), "deleted live");
+        assert!(!draft.config.borrow().profiles.contains_key("work"));
+        assert_ne!(app.config().profiles["home"].font_size, 30.0);
+        assert_eq!(draft.config.borrow().profiles["home"].font_size, 30.0);
+        assert!(draft.dirty.get(), "the other edit is still pending");
+
+        let reopened = window.visible_dialog().expect("the preferences reopened");
+        assert_ne!(reopened, dialog, "a fresh dialog replaced the editor's");
+        let nav = find_nav(reopened.upcast_ref()).expect("its navigation view");
+        assert_eq!(
+            nav.visible_page().map(|p| p.title().to_string()).as_deref(),
+            Some("Preferences"),
+            "the profile list is shown"
+        );
+
+        // The write is debounced by 500 ms.
+        pump(800);
+        let saved = std::fs::read_to_string(&config_file).expect("config written");
+        let saved: toml::Table = saved.parse().expect("valid TOML");
+        let profiles = saved["profiles"].as_table().expect("profiles table");
+        assert!(!profiles.contains_key("work"), "deleted on disk");
+        assert!(profiles.contains_key("home"));
+        let home_size = profiles["home"].get("font_size").and_then(|v| v.as_float());
+        assert_ne!(home_size, Some(30.0), "the staged edit is not on disk");
+
+        reopened.force_close();
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
