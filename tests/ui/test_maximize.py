@@ -7,6 +7,11 @@ the model through `app.dump_workspace()` (TILILIX_DEBUG builds).
 
 import time
 
+import gi
+
+gi.require_version("Atspi", "2.0")
+from gi.repository import Atspi  # noqa: E402
+
 from helpers.actions import KEYBINDS
 
 # The hidden pane's shell exits this long after the line is typed, leaving
@@ -38,12 +43,37 @@ def _model_state(app):
     )
 
 
+def _rightmost_focused(atspi, expected):
+    """True when `expected` panes are laid out side by side and the rightmost has the focus.
+
+    A split's pane enters the tree before it is allocated and before the
+    focus moves to it; reading the focused pane then would name the old one.
+    """
+    panes = atspi.terminal_panes()
+    if len(panes) != expected:
+        return False
+    rects = [p.get_extents(Atspi.CoordType.WINDOW) for p in panes]
+    if any(r.width <= 0 for r in rects) or len({r.x for r in rects}) != expected:
+        return False
+    return atspi.is_focused(max(zip(rects, panes), key=lambda rp: rp[0].x)[1])
+
+
 def _split(app, atspi, expected):
-    """Split right and wait until `expected` terminal panes are in the tree."""
+    """Split right and wait until `expected` panes show and the new, rightmost one has the focus.
+
+    Keybinds reach only a focused terminal, so the key goes out once a pane
+    has the focus. After a pane closes the survivor gets it back from an
+    idle callback; when it never does, this fails naming that, rather than
+    as a split that did not happen.
+    """
+    atspi.wait_for(
+        lambda: atspi.focused_terminal_pane() is not None,
+        msg="a terminal focused before splitting",
+    )
     app.send_keys(KEYBINDS["pane.split-right"])
     atspi.wait_for(
-        lambda: len(atspi.terminal_panes()) == expected,
-        msg=f"pane count to reach {expected}",
+        lambda: _rightmost_focused(atspi, expected),
+        msg=f"{expected} panes, the new one focused",
     )
 
 
@@ -131,14 +161,14 @@ def test_focus_cannot_leave_maximized_pane(app, atspi):
     """Alt+Left while maximized leaves focus on the maximized pane."""
     _split(app, atspi, 2)
     _maximize(app, atspi, 2)
+    _, maximized, _ = _model_state(app)
+    name = _focused_name(atspi)
     app.send_keys(KEYBINDS["pane.focus-left"])
-    time.sleep(0.7)
-    showing = atspi.showing_terminal_panes()
-    assert len(showing) == 1
-    assert atspi.is_focused(showing[0]), "focus must stay on the maximized pane"
-    _, maximized, focused = _model_state(app)
-    assert focused == maximized, "the model's focus stays on the maximized pane"
+    # Keys are handled in order: once the toggle that follows has
+    # restored the layout, the refused Alt+Left has been handled too.
     _unmaximize(app, atspi, 2)
+    assert _model_state(app)[2] == maximized, "the model's focus stayed on the maximized pane"
+    atspi.wait_for(lambda: _focused_name(atspi) == name, msg="focus still on the maximized pane")
 
 
 def test_close_maximized_pane_unmaximizes(app, atspi):
