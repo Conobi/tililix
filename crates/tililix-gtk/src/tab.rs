@@ -5036,4 +5036,74 @@ mod tests {
         pump(300);
         assert_own("after a config reload");
     }
+
+    /// The pane left alone when a maximized tab's only hidden sibling closes
+    /// must keep the window's keyboard focus.
+    ///
+    /// The close re-parents the survivor's wrapper out of its `GtkPaned`, and
+    /// GTK answers an unparent around the focus widget by deferring a focus
+    /// move to the next frame's after-paint, leaving the old focus widget in
+    /// place until then. The close runs from an after-paint handler here, and
+    /// a frame clock never paints while it is dispatching a frame, so the
+    /// queued focus grab deterministically runs before that deferred move —
+    /// the ordering a real shell exit only hits when a frame was just drawn.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_lone_survivor_keeps_focus_when_its_hidden_sibling_closes"]
+    fn a_lone_survivor_keeps_focus_when_its_hidden_sibling_closes() {
+        let (app, tid, tab) = seeded_app();
+        let hidden = tab.focused_pane();
+        tab.split_focused(SplitDirection::Horizontal, None);
+        pump(400);
+        let survivor = tab.focused_pane();
+        assert_ne!(survivor, hidden, "the split focuses its new pane");
+        tab.toggle_maximize(survivor);
+        pump(300);
+
+        let terminal = tab.terminal_for(survivor).expect("the survivor's terminal");
+        let window = tab
+            .root()
+            .and_downcast::<gtk4::Window>()
+            .expect("the tab is in a window");
+        assert_eq!(
+            GtkWindowExt::focus(&window).as_ref(),
+            Some(terminal.upcast_ref::<gtk4::Widget>()),
+            "the maximized pane holds the focus before the close"
+        );
+
+        let clock = tab.frame_clock().expect("a realized tab has a frame clock");
+        let closed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let handler = {
+            let (tab, closed) = (tab.clone(), closed.clone());
+            clock.connect_after_paint(move |_| {
+                if !closed.replace(true) {
+                    tab.close_pane(hidden);
+                    // Runs the queued idles, focus grab included, before the
+                    // next frame can.
+                    let ctx = glib::MainContext::default();
+                    for _ in 0..50 {
+                        ctx.iteration(false);
+                    }
+                }
+            })
+        };
+        tab.queue_draw();
+        pump(500);
+        clock.disconnect(handler);
+        assert!(closed.get(), "a frame was painted, so the close ran");
+
+        let (panes, maximized) = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            let t = ws.tab(tid).expect("tab");
+            (t.layout.pane_count(), t.maximized)
+        };
+        assert_eq!((panes, maximized), (1, None), "the tab auto-unmaximized");
+        let focus = GtkWindowExt::focus(&window);
+        assert_eq!(
+            focus.as_ref(),
+            Some(terminal.upcast_ref::<gtk4::Widget>()),
+            "the survivor lost the focus to {:?}",
+            focus.as_ref().map(|w| w.type_().name())
+        );
+    }
 }

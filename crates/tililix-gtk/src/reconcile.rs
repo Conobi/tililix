@@ -377,11 +377,17 @@ fn window_of_tab(app: &Application, tid: TabId) -> Option<WindowId> {
 ///
 /// Nothing is queued unless `tid` is its window's `active` tab. The idle
 /// closure captures ids only; when it runs it re-reads the model (the gate,
-/// and that `pane` is still `layout.focused`), releases the borrow, and grabs
-/// only if the terminal is not already the focus widget. A background tab
-/// never steals focus, and a tab that lost `active` between queue and idle
-/// does not either. The handler the grab fires then finds the guard clear and
-/// its `focus_pane` is a `NoOp`.
+/// and that `pane` is still `layout.focused`), releases the borrow, and grabs.
+/// A background tab never steals focus, and a tab that lost `active` between
+/// queue and idle does not either. The handler the grab fires then finds the
+/// guard clear and its `focus_pane` is a `NoOp`.
+///
+/// The grab is unconditional, even when the terminal already is the focus
+/// widget: a relayout that re-parents the focused terminal leaves GTK's focus
+/// widget pointing at it but schedules a focus move for the next after-paint,
+/// which hands focus to some other widget. Only a grab on the current focus
+/// widget cancels that pending move (and it is otherwise a no-op), so skipping
+/// it would strand the keyboard focus whenever this idle beats the frame.
 pub(crate) fn queue_focus_grab(app: &Application, tid: TabId, pane: PaneId) {
     if !tab_is_active(app, tid) {
         log::debug!("focus grab for {tid:?}/{pane} skipped: not the active tab");
@@ -404,9 +410,7 @@ pub(crate) fn queue_focus_grab(app: &Application, tid: TabId, pane: PaneId) {
         let Some(terminal) = tab.terminal_for(pane) else {
             return;
         };
-        if !terminal.is_focus() {
-            terminal.grab_focus();
-        }
+        terminal.grab_focus();
     });
 }
 
