@@ -1,10 +1,11 @@
-"""Profile entry points: hold-to-pick, chosen profile in the model, CRUD round trip.
+"""Profile entry points: hold-to-pick, chosen profile in the model, preferences CRUD.
 
 Runs its own Tililix instance with a two-profile config and TILILIX_DEBUG set
 (the shared session-scoped instance has no profiles and no debug action).
 """
 
 import time
+import tomllib
 
 import pytest
 
@@ -40,7 +41,9 @@ def profile_app(tmp_path):
     app.start()
     atspi = AtSpiHelper(app_name="tililix", pid=app.process.pid)
     atspi.wait_for(lambda: atspi.find_app() is not None, timeout=10.0, msg="app in AT-SPI")
-    time.sleep(0.5)
+    # Input aimed at a window that is not mapped and focused yet is lost.
+    atspi.wait_for(lambda: atspi.focused_terminal_pane() is not None,
+                   timeout=10.0, msg="the window mapped with a focused terminal")
     yield app, atspi, config_dir / "config.toml"
     if app.is_running:
         app.stop()
@@ -106,26 +109,87 @@ def test_short_click_still_creates_a_tab(profile_app):
     assert atspi.find_by_name("work") is None, "no picker for a short click"
 
 
+def _showing_button(atspi, name):
+    """The SHOWING push button named `name`, or None.
+
+    Adding or deleting a profile closes the preferences dialog and opens a
+    new one, so a closing dialog's buttons can linger in the tree.
+    """
+    for b in atspi.find_all_by_role("push_button"):
+        if (b.get_name() or "") == name and atspi.is_showing(b):
+            return b
+    return None
+
+
+def _showing_row(atspi, title):
+    """The SHOWING preferences list row titled `title`, or None."""
+    for row in atspi.find_all_by_role("list_item"):
+        if (row.get_name() or "") == title and atspi.is_showing(row):
+            return row
+    return None
+
+
+def _saved_profiles(config_path):
+    """Profile names in the config file on disk, or an empty set mid-write.
+
+    The app rewrites the file in place, so a read can see it truncated or
+    half written; that never counts as a profile being gone.
+    """
+    try:
+        with open(config_path, "rb") as f:
+            return set(tomllib.load(f).get("profiles", {}))
+    except tomllib.TOMLDecodeError:
+        return set()
+
+
+def _saved_without(config_path, name):
+    """Whether the complete config on disk no longer lists profile `name`."""
+    saved = _saved_profiles(config_path)
+    return "default" in saved and name not in saved
+
+
 def test_profiles_crud_create_and_delete_round_trip(profile_app):
-    """win.profiles opens the settings; New then Delete persist to disk."""
+    """Preferences: an applied Add Profile, then a confirmed Delete Profile, reach disk.
+
+    Edits are staged until Apply; a deletion is saved as soon as it is
+    confirmed and returns to the profile list. Cancelling it keeps the profile.
+    """
     app, atspi, config_path = profile_app
-    app.activate_action("win.profiles")
-    atspi.wait_for(lambda: atspi.find_button("+ New") is not None, msg="settings view")
-    atspi.do_action(atspi.find_button("+ New"))
-    atspi.wait_for(lambda: atspi.find_by_name("profile-1") is not None, msg="new row")
+    app.activate_action("app.preferences")
+    atspi.wait_for(lambda: _showing_button(atspi, "Add Profile") is not None,
+                   msg="the preferences' profile list")
+    atspi.do_action(_showing_button(atspi, "Add Profile"))
+    atspi.wait_for(lambda: _showing_button(atspi, "Delete Profile") is not None,
+                   msg="the new profile's editor")
+    atspi.do_action(_showing_button(atspi, "Apply"))
     atspi.wait_for(
-        lambda: "[profiles.profile-1]" in config_path.read_text(),
+        lambda: "Profile" in _saved_profiles(config_path),
         timeout=3.0,
-        msg="profile-1 written back",
+        msg="the new profile written back",
     )
-    atspi.click_node(atspi.find_by_name("profile-1"))
-    atspi.wait_for(lambda: atspi.find_button("Delete") is not None)
-    atspi.do_action(atspi.find_button("Delete"))
-    atspi.wait_for(lambda: atspi.find_by_name("profile-1") is None, msg="row removed")
+
+    atspi.do_action(_showing_button(atspi, "Delete Profile"))
+    atspi.wait_for(lambda: _showing_button(atspi, "Cancel") is not None,
+                   msg="the deletion confirmation")
+    atspi.do_action(_showing_button(atspi, "Cancel"))
+    atspi.wait_for(lambda: _showing_button(atspi, "Cancel") is None,
+                   msg="the confirmation dismissed")
+    assert "Profile" in _saved_profiles(config_path), "a cancelled deletion keeps it"
+
+    atspi.do_action(_showing_button(atspi, "Delete Profile"))
+    atspi.wait_for(lambda: _showing_button(atspi, "Delete") is not None,
+                   msg="the deletion confirmation")
+    atspi.do_action(_showing_button(atspi, "Delete"))
     atspi.wait_for(
-        lambda: "[profiles.profile-1]" not in config_path.read_text(),
+        lambda: _showing_button(atspi, "Delete Profile") is None
+        and _showing_row(atspi, "work") is not None,
+        msg="back on the profile list",
+    )
+    assert _showing_row(atspi, "Profile") is None, "the deleted profile's row is gone"
+    atspi.wait_for(
+        lambda: _saved_without(config_path, "Profile"),
         timeout=3.0,
-        msg="profile-1 removed from disk",
+        msg="the deleted profile removed from disk",
     )
 
 
@@ -272,10 +336,11 @@ def test_renaming_a_profile_retags_the_panes_that_used_it(profile_app):
         msg="a leaf on 'work'",
     )
 
-    app.activate_action("win.profiles")
-    atspi.wait_for(lambda: atspi.find_by_name("work") is not None, msg="the 'work' row")
-    atspi.click_node(atspi.find_by_name("work"))
-    atspi.wait_for(lambda: atspi.find_button("Delete") is not None, msg="editor open")
+    app.activate_action("app.preferences")
+    atspi.wait_for(lambda: _showing_row(atspi, "work") is not None, msg="the 'work' row")
+    atspi.click_node(_showing_row(atspi, "work"))
+    atspi.wait_for(lambda: _showing_button(atspi, "Delete Profile") is not None,
+                   msg="editor open")
     entries = [e for e in atspi.find_all_by_role("text") if atspi.is_showing(e)]
     assert entries, "the editor's Name entry"
     atspi.click_node(entries[0])
