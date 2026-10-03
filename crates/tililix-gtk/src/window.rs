@@ -1338,9 +1338,10 @@ impl Window {
     }
 
     /// Repaints the single-tab title mark from the model: the active
-    /// tab's `context` harmonized against its first leaf's scheme, or
-    /// hidden when that tab has no context. Part of the active-tab
-    /// hook, and run on its own by the `recontext` and `reprofile` steps —
+    /// tab's colored panes, each color weighted by its share of them and
+    /// harmonized against the first leaf's scheme, or hidden when no pane
+    /// is colored. Part of the active-tab hook, and run on its own by the
+    /// `recontext` and `reprofile` steps —
     /// the mark is window-owned, so a tab-context write that touches no
     /// tab strip would otherwise leave it stale.
     pub(crate) fn refresh_title_mark(&self, app: &crate::application::Application) {
