@@ -210,6 +210,7 @@ pub const GHOSTTY_TERMINAL_DATA_TOTAL_ROWS: i32 = 14;
 pub const GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS: i32 = 15;
 pub const GHOSTTY_TERMINAL_DATA_WIDTH_PX: i32 = 16;
 pub const GHOSTTY_TERMINAL_DATA_HEIGHT_PX: i32 = 17;
+pub const GHOSTTY_TERMINAL_DATA_SCROLLBACK_MAX_BYTES: i32 = 34;
 pub const GHOSTTY_TERMINAL_DATA_MODE: i32 = 37;
 
 // Terminal option types for ghostty_terminal_set().
@@ -1508,27 +1509,37 @@ pub(crate) fn render_state_colors(
 mod tests {
     use super::*;
 
-    /// `ghostty_terminal_new` takes cols and rows by value. A stale binding
-    /// still links but sizes the grid from whatever lands in the registers.
+    /// `ghostty_terminal_new` takes cols and rows by value, and scrollback
+    /// is an option set afterwards. A stale binding still links but sizes
+    /// the grid from whatever lands in the registers and loses the limit.
     #[test]
-    fn ffi_terminal_new_uses_requested_grid() {
+    fn ffi_terminal_new_uses_requested_grid_and_scrollback() {
         let handle = terminal_new(80, 24, 100_000).expect("terminal creation");
-        let (mut cols, mut rows) = (0u16, 0u16);
+        let (mut cols, mut rows, mut max_bytes) = (0u16, 0u16, 0usize);
         // SAFETY: `handle` is live until the free below; DATA_COLS/ROWS
-        // write one `uint16_t` each.
-        unsafe {
-            ghostty_terminal_get(
-                handle,
-                GHOSTTY_TERMINAL_DATA_COLS,
-                &mut cols as *mut u16 as *mut c_void,
-            );
-            ghostty_terminal_get(
-                handle,
-                GHOSTTY_TERMINAL_DATA_ROWS,
-                &mut rows as *mut u16 as *mut c_void,
-            );
+        // write one `uint16_t` each, DATA_SCROLLBACK_MAX_BYTES one `size_t`.
+        let rcs = unsafe {
+            let rcs = [
+                ghostty_terminal_get(
+                    handle,
+                    GHOSTTY_TERMINAL_DATA_COLS,
+                    &mut cols as *mut u16 as *mut c_void,
+                ),
+                ghostty_terminal_get(
+                    handle,
+                    GHOSTTY_TERMINAL_DATA_ROWS,
+                    &mut rows as *mut u16 as *mut c_void,
+                ),
+                ghostty_terminal_get(
+                    handle,
+                    GHOSTTY_TERMINAL_DATA_SCROLLBACK_MAX_BYTES,
+                    &mut max_bytes as *mut usize as *mut c_void,
+                ),
+            ];
             ghostty_terminal_free(handle);
-        }
-        assert_eq!((cols, rows), (80, 24));
+            rcs
+        };
+        assert_eq!(rcs, [GHOSTTY_SUCCESS; 3]);
+        assert_eq!((cols, rows, max_bytes), (80, 24, 100_000));
     }
 }

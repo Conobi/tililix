@@ -54,6 +54,10 @@ pub enum VtError {
     /// A libghostty-vt encoding function failed.
     #[error("{0} failed with code {1}")]
     EncodeFailed(&'static str, i32),
+
+    /// Rows and columns must each be in `1..=u16::MAX`.
+    #[error("terminal size {rows}x{cols} is outside 1..=65535")]
+    InvalidSize { rows: usize, cols: usize },
 }
 
 #[cfg(test)]
@@ -86,6 +90,24 @@ mod tests {
         term.feed(b"\x1b]7;file://elsewhere.example/etc\x07");
         term.feed(b"\x1b]9;9;/etc\x07");
         assert_eq!(term.pwd().as_deref(), Some(dir));
+    }
+
+    /// Grid sizes outside libghostty-vt's `uint16_t` range (or zero) are
+    /// refused instead of wrapping to a different size.
+    #[test]
+    fn new_rejects_sizes_outside_u16() {
+        let too_big = usize::from(u16::MAX) + 1;
+        for (rows, cols) in [(24, too_big), (too_big, 80), (0, 80), (24, 0)] {
+            assert!(
+                matches!(
+                    Terminal::new(rows, cols, 100),
+                    Err(VtError::InvalidSize { .. })
+                ),
+                "{rows}x{cols} should be refused"
+            );
+        }
+        let edge = Terminal::new(1, usize::from(u16::MAX), 0).expect("u16::MAX cols fits");
+        assert_eq!(edge.cols(), usize::from(u16::MAX));
     }
 
     /// Feed "Hello" and verify cursor position and cell content.

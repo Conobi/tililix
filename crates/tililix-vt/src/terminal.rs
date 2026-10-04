@@ -109,7 +109,11 @@ impl Terminal {
         cols: usize,
         scrollback_bytes: usize,
     ) -> Result<Self, VtError> {
-        let handle = ffi::terminal_new(cols as u16, rows as u16, scrollback_bytes)
+        let grid_dim = |n: usize| u16::try_from(n).ok().filter(|&n| n > 0);
+        let (Some(cols16), Some(rows16)) = (grid_dim(cols), grid_dim(rows)) else {
+            return Err(VtError::InvalidSize { rows, cols });
+        };
+        let handle = ffi::terminal_new(cols16, rows16, scrollback_bytes)
             .map_err(|(step, rc)| VtError::InitFailed(step, rc))?;
 
         let mut render_state: ffi::GhosttyRenderState = std::ptr::null_mut();
@@ -145,8 +149,8 @@ impl Terminal {
         let callback_state = Box::new(CallbackState {
             events: Vec::new(),
             write_pty_buf: Vec::new(),
-            cols: cols as u16,
-            rows: rows as u16,
+            cols: cols16,
+            rows: rows16,
             cell_width: DEFAULT_CELL_WIDTH,
             cell_height: DEFAULT_CELL_HEIGHT,
         });
