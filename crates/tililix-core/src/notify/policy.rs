@@ -114,6 +114,7 @@ mod tests {
                             bell,
                             desktop,
                             progress,
+                            ..Default::default()
                         };
                         let enabled = match kind {
                             EventKind::Notification => desktop,

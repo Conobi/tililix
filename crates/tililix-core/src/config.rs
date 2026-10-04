@@ -463,8 +463,23 @@ fn parse_notifications(
             })
         })
         .unwrap_or(defaults.bell);
+    let sound = extract_string(table, section, "sound", warnings)
+        .and_then(|raw| {
+            crate::notify::NotificationSound::from_config_str(&raw).or_else(|| {
+                warnings.push(ConfigWarning::InvalidValue {
+                    section: section.to_string(),
+                    key: "sound".to_string(),
+                    message: format!(
+                        "\"{raw}\" is not system, none, or an absolute path to a .oga, .ogg, .wav, .flac or .mp3 file"
+                    ),
+                });
+                None
+            })
+        })
+        .unwrap_or_default();
     crate::notify::NotificationSettings {
         bell,
+        sound,
         desktop: extract_bool(table, section, "desktop", warnings).unwrap_or(defaults.desktop),
         progress: extract_bool(table, section, "progress", warnings).unwrap_or(defaults.progress),
     }
@@ -776,7 +791,7 @@ impl Config {
 
                     let notifications_section = format!("{section}.notifications");
                     let notifications = match profile_table.get("notifications") {
-                        None => profile_defaults.notifications,
+                        None => profile_defaults.notifications.clone(),
                         Some(v) => match v.as_table() {
                             Some(nt) => {
                                 parse_notifications(nt, &notifications_section, &mut warnings)
@@ -787,7 +802,7 @@ impl Config {
                                     key: String::new(),
                                     message: format!("expected a table, got {}", toml_type_name(v)),
                                 });
-                                profile_defaults.notifications
+                                profile_defaults.notifications.clone()
                             }
                         },
                     };
@@ -835,7 +850,7 @@ impl Config {
                         .unwrap_or_else(|| profile_defaults.working_directory.clone()),
                     context_tint: legacy_context_tint.unwrap_or(profile_defaults.context_tint),
                     icon: None,
-                    notifications: profile_defaults.notifications,
+                    notifications: profile_defaults.notifications.clone(),
                 },
             );
             map
@@ -1072,7 +1087,7 @@ bitflags::bitflags! {
         const COLOR_SCHEMES = 0b1000_0000;
         /// Global appearance settings changed (opacity, context border).
         const APPEARANCE    = 0b0001_0000_0000;
-        /// A profile's notification settings changed (bell mode, desktop, progress).
+        /// A profile's notification settings changed (bell mode, desktop, progress, sound).
         const NOTIFICATIONS = 0b0010_0000_0000;
     }
 }
@@ -1127,7 +1142,7 @@ fn notifications_by_profile(
 ) -> HashMap<&str, crate::notify::NotificationSettings> {
     profiles
         .iter()
-        .map(|(name, p)| (name.as_str(), p.notifications))
+        .map(|(name, p)| (name.as_str(), p.notifications.clone()))
         .collect()
 }
 
@@ -1351,6 +1366,12 @@ impl Config {
                 }
                 if notifications.progress != defaults.progress {
                     out.push_str(&format!("progress = {}\n", notifications.progress));
+                }
+                if notifications.sound != defaults.sound {
+                    out.push_str(&format!(
+                        "sound = \"{}\"\n",
+                        toml_escape(&notifications.sound.to_config_string())
+                    ));
                 }
             }
         }
@@ -2628,16 +2649,14 @@ unfocused_text_desaturation = -0.3
             sound = "system"
             "#,
         );
-        assert!(
-            warnings.is_empty(),
-            "sound is ignored silently: {warnings:?}"
-        );
+        assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(
             cfg.profiles["dev"].notifications,
             NotificationSettings {
                 bell: BellMode::Visual,
                 desktop: false,
-                progress: false
+                progress: false,
+                ..Default::default()
             }
         );
     }
@@ -2661,7 +2680,7 @@ unfocused_text_desaturation = -0.3
         let (cfg, warnings) = Config::from_toml(
             "[profiles.dev.notifications]\nbell = \"loud\"\ndesktop = \"yes\"\nprogress = true",
         );
-        let n = cfg.profiles["dev"].notifications;
+        let n = &cfg.profiles["dev"].notifications;
         assert_eq!(
             (n.bell, n.desktop, n.progress),
             (BellMode::System, true, true)
@@ -2687,6 +2706,7 @@ unfocused_text_desaturation = -0.3
                 bell: BellMode::Off,
                 desktop: true,
                 progress: false,
+                ..Default::default()
             },
             ..crate::profile::Profile::default()
         };
@@ -2716,6 +2736,85 @@ unfocused_text_desaturation = -0.3
             parsed.profiles["Quiet One"].notifications,
             cfg.profiles["Quiet One"].notifications
         );
+    }
+
+    #[test]
+    fn notification_sound_parses_each_spelling() {
+        use crate::notify::NotificationSound;
+        let parse = |raw: &str| {
+            let (cfg, warnings) = Config::from_toml(&format!(
+                "default_profile = \"dev\"\n[profiles.dev.notifications]\nsound = '{raw}'"
+            ));
+            (cfg.profiles["dev"].notifications.sound.clone(), warnings)
+        };
+        assert_eq!(parse("system"), (NotificationSound::System, vec![]));
+        assert_eq!(parse("none"), (NotificationSound::Off, vec![]));
+        assert_eq!(
+            parse("/srv/u/ding.OGA"),
+            (NotificationSound::File("/srv/u/ding.OGA".into()), vec![])
+        );
+        for bad in ["System", "ding.ogg", "/srv/u/ding.exe", "/srv/u/ding", ""] {
+            let (sound, warnings) = parse(bad);
+            assert_eq!(sound, NotificationSound::System, "{bad:?}");
+            assert!(
+                warnings.iter().any(|w| matches!(w,
+                    ConfigWarning::InvalidValue { section, key, .. }
+                        if section == "profiles.dev.notifications" && key == "sound")),
+                "{bad:?}: {warnings:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn notification_sound_round_trips_through_the_writer() {
+        use crate::notify::NotificationSound;
+        for sound in [
+            NotificationSound::Off,
+            NotificationSound::File("/srv/u/My \"Sounds\"/ding\\1.wav".into()),
+        ] {
+            let mut cfg = Config::default();
+            let profile = crate::profile::Profile {
+                notifications: NotificationSettings {
+                    sound: sound.clone(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            cfg.add_profile("p".to_string(), profile).unwrap();
+            let text = Config::write_profiles_to_toml(
+                "",
+                &cfg.default_profile,
+                &cfg.profile_order,
+                &cfg.profiles,
+            );
+            let (parsed, warnings) = Config::from_toml(&text);
+            assert!(warnings.is_empty(), "{warnings:?}\n{text}");
+            assert_eq!(parsed.profiles["p"].notifications.sound, sound, "{text}");
+        }
+        let defaults = Config::default();
+        let text = Config::write_profiles_to_toml(
+            "",
+            &defaults.default_profile,
+            &defaults.profile_order,
+            &defaults.profiles,
+        );
+        assert!(
+            !text.contains("sound ="),
+            "the system sound is the default and is not written"
+        );
+    }
+
+    #[test]
+    fn a_hand_written_sound_survives_a_config_write() {
+        let (cfg, _) =
+            Config::from_toml("[profiles.dev.notifications]\nsound = \"/srv/u/ding.ogg\"");
+        let text = Config::write_profiles_to_toml(
+            "[profiles.dev.notifications]\nsound = \"/srv/u/ding.ogg\"\n",
+            &cfg.default_profile,
+            &cfg.profile_order,
+            &cfg.profiles,
+        );
+        assert!(text.contains("sound = \"/srv/u/ding.ogg\""), "{text}");
     }
 
     #[test]

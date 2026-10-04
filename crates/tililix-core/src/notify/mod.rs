@@ -16,8 +16,14 @@ use crate::PaneId;
 mod policy;
 mod rate;
 mod sanitize;
+pub mod sound;
 pub mod sound_theme;
 mod state;
+
+pub use sound::{
+    has_sound_file_shape, route_sound, LocalSound, NotificationSound, ServerSound, SoundHint,
+    SoundRoute, MAX_SOUND_FILE_BYTES, SOUND_FILE_EXTENSIONS,
+};
 
 pub use policy::{escalate, EventKind, Surfaces};
 pub use rate::{DEDUPE_WINDOW, MIN_DELIVERY_INTERVAL};
@@ -69,13 +75,15 @@ impl BellMode {
 
 /// Per-profile switches, `[profiles.<name>.notifications]`. Read from the
 /// pane's current profile at event time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotificationSettings {
     pub bell: BellMode,
     /// OSC 9/777 notifications on every surface, not only desktop pop-ups.
     pub desktop: bool,
     /// OSC 9;4 progress indicators.
     pub progress: bool,
+    /// The desktop notification's sound.
+    pub sound: NotificationSound,
 }
 
 impl Default for NotificationSettings {
@@ -85,6 +93,7 @@ impl Default for NotificationSettings {
             bell: BellMode::System,
             desktop: true,
             progress: true,
+            sound: NotificationSound::System,
         }
     }
 }

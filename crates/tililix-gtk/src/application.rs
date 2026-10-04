@@ -1013,6 +1013,7 @@ impl Application {
         tililix_core::resolve_profile(profile, &config.default_profile, &config.profiles)
             .0
             .notifications
+            .clone()
     }
 
     /// Releases the numbers of panes the model no longer holds.
