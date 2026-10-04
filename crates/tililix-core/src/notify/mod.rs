@@ -16,6 +16,7 @@ use crate::PaneId;
 mod policy;
 mod rate;
 mod sanitize;
+pub mod sound_theme;
 mod state;
 
 pub use policy::{escalate, EventKind, Surfaces};
