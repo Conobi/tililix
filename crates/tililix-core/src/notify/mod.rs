@@ -14,9 +14,13 @@
 use crate::PaneId;
 
 mod policy;
+// Crate-internal until the per-pane notifier state consumes it.
+#[cfg_attr(not(test), expect(dead_code))]
+mod rate;
 mod sanitize;
 
 pub use policy::{escalate, EventKind, Surfaces};
+pub use rate::{DEDUPE_WINDOW, MIN_DELIVERY_INTERVAL};
 pub use sanitize::{
     attribution_label, desktop_summary, sanitize, toast_title, truncate_graphemes, Sanitized,
     MAX_BODY_GRAPHEMES, MAX_BODY_LINES, MAX_LABEL_GRAPHEMES, MAX_SUMMARY_GRAPHEMES,
