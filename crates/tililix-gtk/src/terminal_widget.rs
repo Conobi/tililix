@@ -198,10 +198,6 @@ mod imp {
         config_bg: Cell<(f64, f64, f64)>,
         /// Config cursor color for renderer creation on first draw.
         config_cursor_color: Cell<(f64, f64, f64)>,
-        /// Config scrollback lines for terminal recreation on first draw.
-        config_scrollback: Cell<usize>,
-        /// Config cursor style DECSCUSR param for terminal recreation on first draw.
-        config_cursor_style: Cell<u8>,
         /// Cached unfocused text transparency from appearance config.
         pub(super) config_unfocused_text_transparency: Cell<f64>,
         /// Cached unfocused text desaturation from appearance config.
@@ -263,8 +259,6 @@ mod imp {
                 config_fg: Cell::new((1.0, 1.0, 1.0)),
                 config_bg: Cell::new((0.0, 0.0, 0.0)),
                 config_cursor_color: Cell::new((1.0, 1.0, 1.0)),
-                config_scrollback: Cell::new(tililix_core::config::DEFAULT_MAX_SCROLLBACK),
-                config_cursor_style: Cell::new(0),
                 config_unfocused_text_transparency: Cell::new(0.2),
                 config_unfocused_text_desaturation: Cell::new(0.1),
                 scroll_adjustment: gtk4::Adjustment::new(0.0, 0.0, 0.0, 1.0, 0.0, 0.0),
@@ -362,8 +356,6 @@ mod imp {
             // in create_terminal before any frame renders.
             *self.config_font_family.borrow_mut() = font_family;
             self.config_font_size.set(font_size);
-            self.config_scrollback.set(scrollback);
-            self.config_cursor_style.set(cursor_style.decscusr_param());
 
             // --- Create the VT terminal ---
             let mut terminal = Terminal::new(INITIAL_ROWS, INITIAL_COLS, scrollback)
@@ -609,39 +601,8 @@ mod imp {
                     terminal.set_cell_size(cell_w, cell_h);
                     let (rows, cols) = renderer.grid_size(f64::from(width), f64::from(height));
                     if rows > 0 && cols > 0 {
-                        // Recreate the terminal at the actual widget dimensions
-                        // instead of reflowing from the placeholder INITIAL_COLS.
-                        let scrollback = imp.config_scrollback.get();
-                        let cursor_param = imp.config_cursor_style.get();
-                        match Terminal::new(rows, cols, scrollback) {
-                            Ok(mut new_term) => {
-                                new_term.set_cell_size(cell_w, cell_h);
-                                enable_kitty_graphics(new_term.raw_handle(), 64 * 1024 * 1024);
-                                let cursor_escape = format!("\x1b[{cursor_param} q");
-                                new_term.feed(cursor_escape.as_bytes());
-                                // Re-apply color overrides from the stored config.
-                                if let Some(ref colors) = *imp.base_colors.borrow() {
-                                    new_term.set_default_color_overrides(
-                                        Some((colors.foreground.r, colors.foreground.g, colors.foreground.b)),
-                                        Some((colors.background.r, colors.background.g, colors.background.b)),
-                                    );
-                                    for (i, hex) in colors.palette.iter().enumerate() {
-                                        new_term.set_palette_override(i as u8, Some((hex.r, hex.g, hex.b)));
-                                    }
-                                }
-                                // An OSC 7 seen before the first draw survives.
-                                new_term.set_pwd(terminal.pwd().as_deref());
-                                *terminal = new_term;
-                                log::debug!(
-                                    "terminal recreated at {cols}x{rows}",
-                                );
-                            }
-                            Err(e) => {
-                                log::warn!("failed to recreate terminal at real size: {e}, falling back to resize");
-                                if let Err(e) = terminal.resize(rows, cols) {
-                                    log::warn!("first-draw resize to {cols}x{rows} failed: {e}");
-                                }
-                            }
+                        if let Err(e) = terminal.resize(rows, cols) {
+                            log::warn!("first-draw resize to {cols}x{rows} failed: {e}");
                         }
                         let pty_ref = imp.pty_process.borrow();
                         if let Some(pty) = pty_ref.as_ref() {
@@ -698,7 +659,8 @@ mod imp {
                             } else {
                                 // Clip to viewport bounds
                                 let vis_sr = sr.saturating_sub(vp);
-                                let vis_er = er.saturating_sub(vp).min(terminal.rows().saturating_sub(1));
+                                let vis_er =
+                                    er.saturating_sub(vp).min(terminal.rows().saturating_sub(1));
                                 let vis_sc = if sr < vp { 0 } else { sc };
                                 let vis_ec = if er >= vp_end {
                                     terminal.cols().saturating_sub(1)
@@ -730,8 +692,16 @@ mod imp {
                     selection,
                     hovered_url,
                     viewport_top,
-                    text_transparency: if focused { 0.0 } else { imp.config_unfocused_text_transparency.get() },
-                    text_desaturation: if focused { 0.0 } else { imp.config_unfocused_text_desaturation.get() },
+                    text_transparency: if focused {
+                        0.0
+                    } else {
+                        imp.config_unfocused_text_transparency.get()
+                    },
+                    text_desaturation: if focused {
+                        0.0
+                    } else {
+                        imp.config_unfocused_text_desaturation.get()
+                    },
                 };
 
                 let raw_handle = terminal.raw_handle();
