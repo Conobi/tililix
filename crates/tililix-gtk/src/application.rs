@@ -1562,4 +1562,14 @@ mod tests {
         assert_eq!(sample_stops(&s, 0.0).0, 0.5);
         assert_eq!(sample_stops(&s, 100.0).0, 0.5);
     }
+
+    #[test]
+    fn the_desktop_entry_declares_notifications() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../data/{}.desktop", tililix_core::APP_ID));
+        let desktop = std::fs::read_to_string(path).expect("desktop entry");
+        assert!(desktop
+            .lines()
+            .any(|l| l == "X-GNOME-UsesNotifications=true"));
+    }
 }

@@ -16,7 +16,7 @@ pub(crate) mod urgency;
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gtk4::prelude::*;
@@ -87,6 +87,30 @@ pub(crate) fn is_sandboxed(
     flatpak_info || set(flatpak_id) || set(snap)
 }
 
+/// Whether `<data dir>/applications/<app_id>.desktop` exists in any of `dirs`.
+pub(crate) fn desktop_entry_installed(
+    app_id: &str,
+    dirs: &[PathBuf],
+    exists: &dyn Fn(&Path) -> bool,
+) -> bool {
+    let file = format!("{app_id}.desktop");
+    dirs.iter()
+        .any(|dir| exists(&dir.join("applications").join(&file)))
+}
+
+/// GNOME Shell silently drops the notifications of an app whose desktop
+/// entry it cannot find, so say so once at startup.
+fn warn_if_desktop_entry_missing(app_id: &str) {
+    let mut dirs = vec![glib::user_data_dir()];
+    dirs.extend(glib::system_data_dirs());
+    if !desktop_entry_installed(app_id, &dirs, &|p| p.is_file()) {
+        log::warn!(
+            "no {app_id}.desktop in $XDG_DATA_HOME or $XDG_DATA_DIRS: GNOME Shell will drop \
+             desktop notifications (from a source checkout, run scripts/install-desktop-file.sh)"
+        );
+    }
+}
+
 enum Backend {
     InAppOnly,
     Gio(gnotification::GioSink),
@@ -142,6 +166,7 @@ pub(crate) struct DesktopNotifier {
 /// watches the bus for notification services coming and going. Call once
 /// the application is registered (it needs the bus connection).
 pub(crate) fn install(app: &Application) {
+    warn_if_desktop_entry_missing(&crate::application::app_id());
     let sandboxed = is_sandboxed(
         Path::new("/.flatpak-info").exists(),
         std::env::var_os("FLATPAK_ID").as_deref(),
@@ -569,5 +594,28 @@ mod tests {
             !is_sandboxed(false, s(""), s("")),
             "empty variables do not count"
         );
+    }
+
+    #[test]
+    fn the_desktop_entry_is_looked_up_in_every_data_dir() {
+        let dirs = [PathBuf::from("/xdg-data-home"), PathBuf::from("/usr/share")];
+        let only = |found: &'static str| move |p: &Path| p == Path::new(found);
+        let id = "bi.cono.tililix.Tililix";
+        assert!(desktop_entry_installed(
+            id,
+            &dirs,
+            &only("/usr/share/applications/bi.cono.tililix.Tililix.desktop")
+        ));
+        assert!(desktop_entry_installed(
+            id,
+            &dirs,
+            &only("/xdg-data-home/applications/bi.cono.tililix.Tililix.desktop")
+        ));
+        assert!(!desktop_entry_installed(
+            id,
+            &dirs,
+            &only("/usr/share/applications/tililix.desktop")
+        ));
+        assert!(!desktop_entry_installed(id, &[], &|_| true));
     }
 }

@@ -11,3 +11,4 @@ Terminal=false
 Categories=System;TerminalEmulator;
 StartupNotify=true
 StartupWMClass=bi.cono.tililix.Tililix
+X-GNOME-UsesNotifications=true
