@@ -846,4 +846,24 @@ mod tests {
             "a bell in the focused pane marks nothing"
         );
     }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh an_open_overview_backgrounds_the_pane_and_toasts_above_it"]
+    fn an_open_overview_backgrounds_the_pane_and_toasts_above_it() {
+        let (app, wid, tid) = seeded_app();
+        let window = app.window_widget(wid).expect("window");
+        let (toasts, overview) = window.toast_host_and_overview();
+        overview.set_open(true);
+        pump(100);
+        let pane = app.tab_widget(tid).expect("tab").focused_pane();
+
+        on_desktop_notification(&app, pane, "build", "done");
+        pump(50);
+        assert!(live_toast(&app, pane), "an open overview hides every pane");
+        assert!(page_of(&app, tid).needs_attention());
+        assert!(
+            overview.is_ancestor(&toasts),
+            "toasts render above the overview, not under it"
+        );
+    }
 }

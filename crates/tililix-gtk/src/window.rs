@@ -431,11 +431,7 @@ mod imp {
             *self.drop_surface.borrow_mut() = Some(drop_surface);
             *self.drop_surface_state.borrow_mut() = Some(surface_state);
 
-            // Toasts float over the panes and the tab drop surface, under the header.
-            let toast_overlay = adw::ToastOverlay::new();
-            toast_overlay.set_child(Some(&content_overlay));
-            toolbar_view.set_content(Some(&toast_overlay));
-            *self.toast_overlay.borrow_mut() = Some(toast_overlay);
+            toolbar_view.set_content(Some(&content_overlay));
 
             // === Tab overview: wraps everything, provides thumbnail grid ===
             let tab_overview = adw::TabOverview::new();
@@ -444,7 +440,12 @@ mod imp {
             tab_overview.set_enable_new_tab(true);
             tab_overview.set_enable_search(true);
 
-            window.set_content(Some(&tab_overview));
+            // Toasts float over everything, the open overview included: an
+            // open overview hides every pane, so it is when toasts matter.
+            let toast_overlay = adw::ToastOverlay::new();
+            toast_overlay.set_child(Some(&tab_overview));
+            window.set_content(Some(&toast_overlay));
+            *self.toast_overlay.borrow_mut() = Some(toast_overlay);
             *self.tab_overview.borrow_mut() = Some(tab_overview.clone());
 
             // A pane's visibility depends on these three. Attention is
@@ -1657,6 +1658,22 @@ impl Window {
             .borrow()
             .as_ref()
             .is_some_and(|o| o.is_open())
+    }
+
+    /// The toast host and the tab overview, for display tests.
+    #[cfg(test)]
+    pub(crate) fn toast_host_and_overview(&self) -> (adw::ToastOverlay, adw::TabOverview) {
+        let imp = self.imp();
+        (
+            imp.toast_overlay
+                .borrow()
+                .clone()
+                .expect("built in constructed"),
+            imp.tab_overview
+                .borrow()
+                .clone()
+                .expect("built in constructed"),
+        )
     }
 
     /// Closes the tab overview if it is open.
