@@ -32,6 +32,7 @@ jiff = { workspace = true, features = ["tz-system", "tzdb-zoneinfo"] }
 uuid = { workspace = true }
 regex = { workspace = true }
 dirs = { workspace = true }
+thiserror = { workspace = true }
 clap = { workspace = true }
 clap_complete = { workspace = true }
 
