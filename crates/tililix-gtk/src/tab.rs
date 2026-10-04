@@ -3204,6 +3204,12 @@ impl TabWidget {
         *self.imp().notify_indicator.borrow_mut() = Some((page.downgrade(), indicator));
     }
 
+    /// Drops the cached indicator, so the next render rewrites the page even
+    /// when the status is unchanged (its pie depends on the accent colour).
+    pub(crate) fn forget_notify_indicator(&self) {
+        self.imp().notify_indicator.borrow_mut().take();
+    }
+
     /// `pane`'s status widgets, for display tests.
     #[cfg(test)]
     pub(crate) fn pane_status_widgets(

@@ -300,6 +300,7 @@ pub(crate) fn apply_tab_indicator(page: &adw::TabPage, indicator: &TabIndicator)
     page.set_needs_attention(indicator.needs_attention);
 }
 
+/// The pie is drawn in the user's accent colour, read when it is drawn.
 fn indicator_gicon(icon: &IndicatorIcon) -> gio::Icon {
     let themed = |name: &str| gio::ThemedIcon::new(name).upcast::<gio::Icon>();
     match icon {
@@ -309,15 +310,32 @@ fn indicator_gicon(icon: &IndicatorIcon) -> gio::Icon {
         IndicatorIcon::Attention(AttentionKind::Bell) => themed("tililix-bell-symbolic"),
         IndicatorIcon::Error => themed("tililix-progress-error-symbolic"),
         IndicatorIcon::Paused => themed("tililix-progress-paused-symbolic"),
-        IndicatorIcon::Pie(p) => pie_texture(Some(*p)).upcast(),
-        IndicatorIcon::Indeterminate => pie_texture(None).upcast(),
+        IndicatorIcon::Pie(p) => pie_texture(Some(*p), &accent()).upcast(),
+        IndicatorIcon::Indeterminate => pie_texture(None, &accent()).upcast(),
     }
 }
 
-/// A faint disc with `percent` filled clockwise from 12 o'clock, or a
-/// quarter arc for indeterminate progress. `GdkTexture` implements
-/// `GIcon`, so the texture is the icon.
-fn pie_texture(percent: Option<u8>) -> gdk4::MemoryTexture {
+/// The user's accent colour (system accent, or the app's own override).
+fn accent() -> gdk4::RGBA {
+    adw::StyleManager::default().accent_color_rgba()
+}
+
+/// A faint disc with `percent` filled clockwise from 12 o'clock in
+/// `accent`, or a quarter arc for indeterminate progress. `GdkTexture`
+/// implements `GIcon`, so the texture is the icon.
+fn pie_texture(percent: Option<u8>, accent: &gdk4::RGBA) -> gdk4::MemoryTexture {
+    let (data, stride) = pie_pixels(percent, accent);
+    gdk4::MemoryTexture::new(
+        PIE_SIZE,
+        PIE_SIZE,
+        gdk4::MemoryFormat::B8g8r8a8Premultiplied,
+        &glib::Bytes::from_owned(data),
+        stride,
+    )
+}
+
+/// The pie's BGRA premultiplied pixels and their stride.
+fn pie_pixels(percent: Option<u8>, accent: &gdk4::RGBA) -> (Vec<u8>, usize) {
     let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, PIE_SIZE, PIE_SIZE)
         .expect("a 16x16 image surface always allocates");
     {
@@ -328,8 +346,12 @@ fn pie_texture(percent: Option<u8>) -> gdk4::MemoryTexture {
         cr.arc(c, c, r, 0.0, std::f64::consts::TAU);
         cr.set_source_rgba(0.5, 0.5, 0.5, 0.35);
         let _ = cr.fill();
-        // Adwaita blue 3: legible on both light and dark tab bars.
-        cr.set_source_rgb(0.21, 0.52, 0.89);
+        cr.set_source_rgba(
+            f64::from(accent.red()),
+            f64::from(accent.green()),
+            f64::from(accent.blue()),
+            f64::from(accent.alpha()),
+        );
         match percent {
             Some(p) => {
                 let sweep = std::f64::consts::TAU * f64::from(p.min(100)) / 100.0;
@@ -352,13 +374,7 @@ fn pie_texture(percent: Option<u8>) -> gdk4::MemoryTexture {
     let data = surface
         .data()
         .expect("the only cairo context was dropped above");
-    gdk4::MemoryTexture::new(
-        PIE_SIZE,
-        PIE_SIZE,
-        gdk4::MemoryFormat::B8g8r8a8Premultiplied,
-        &glib::Bytes::from(&data[..]),
-        stride,
-    )
+    (data.to_vec(), stride)
 }
 
 #[cfg(test)]
@@ -416,5 +432,14 @@ mod tests {
             tab_indicator(&TabStatus::default()),
             TabIndicator::default()
         );
+    }
+
+    #[test]
+    fn the_pie_is_filled_with_the_given_accent() {
+        let red = gdk4::RGBA::new(1.0, 0.0, 0.0, 1.0);
+        let (pixels, stride) = pie_pixels(Some(100), &red);
+        // Inside the disc, just below 12 o'clock: BGRA premultiplied.
+        let at = 4 * stride + 8 * 4;
+        assert_eq!(&pixels[at..at + 4], &[0, 0, 255, 255]);
     }
 }

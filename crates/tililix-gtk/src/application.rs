@@ -836,6 +836,7 @@ mod imp {
             });
             app.add_action(&action_about);
             crate::notifications::install_focus_action(&app);
+            crate::notifications::follow_style(&app);
 
             // Debug introspection for the UI harness: activating refreshes the
             // action's string state with the workspace serialized as JSON.

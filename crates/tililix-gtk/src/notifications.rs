@@ -225,6 +225,25 @@ pub(crate) fn resync_default() {
     }
 }
 
+/// Repaints the tab indicators when the accent colour or dark mode
+/// changes: the progress pie is drawn in the accent colour.
+pub(crate) fn follow_style(app: &Application) {
+    let style = adw::StyleManager::default();
+    let repaint = {
+        let weak = app.downgrade();
+        move |_: &adw::StyleManager| {
+            if let Some(app) = weak.upgrade() {
+                for tab in app.tab_widgets_snapshot() {
+                    tab.forget_notify_indicator();
+                }
+                refresh_indicators(&app);
+            }
+        }
+    };
+    style.connect_accent_color_rgba_notify(repaint.clone());
+    style.connect_dark_notify(repaint);
+}
+
 /// Registers `app.focus-pane` (parameter `s`, see [`focus_pane_from_target`]).
 pub(crate) fn install_focus_action(app: &Application) {
     let action = gio::SimpleAction::new("focus-pane", Some(glib::VariantTy::STRING));
@@ -895,5 +914,28 @@ mod tests {
         crate::reconcile::apply(&app, &back);
         pump(300);
         assert!(!bar.pulsing(), "hiding the bar stops the pulse");
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_pie_repaints_when_the_style_changes"]
+    fn the_pie_repaints_when_the_style_changes() {
+        let (app, wid, first) = seeded_app();
+        follow_style(&app);
+        let (bg, pane) = with_background_tab(&app, wid, first);
+        on_progress(&app, pane, ProgressState::Set(40));
+        pump(50);
+        let page = page_of(&app, bg);
+        let before = page.indicator_icon().expect("a pie");
+
+        let style = adw::StyleManager::default();
+        style.set_color_scheme(if style.is_dark() {
+            adw::ColorScheme::ForceLight
+        } else {
+            adw::ColorScheme::ForceDark
+        });
+        pump(50);
+        let after = page.indicator_icon().expect("still a pie");
+        assert_ne!(before, after, "a style change redraws the pie");
+        assert_eq!(page.indicator_tooltip().as_str(), "40%");
     }
 }
