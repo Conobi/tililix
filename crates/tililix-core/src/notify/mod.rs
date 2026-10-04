@@ -13,8 +13,10 @@
 
 use crate::PaneId;
 
+mod policy;
 mod sanitize;
 
+pub use policy::{escalate, EventKind, Surfaces};
 pub use sanitize::{
     attribution_label, desktop_summary, sanitize, toast_title, truncate_graphemes, Sanitized,
     MAX_BODY_GRAPHEMES, MAX_BODY_LINES, MAX_LABEL_GRAPHEMES, MAX_SUMMARY_GRAPHEMES,
