@@ -1588,7 +1588,7 @@ pub(crate) fn render_state_colors(
 /// Owner of a terminal's [`CallbackState`], whose address is the terminal's
 /// `OPT_USERDATA`.
 ///
-/// Created with `Box::into_raw` and freed only on drop: a `Box` field would
+/// Created with `Box::leak` and freed only on drop: a `Box` field would
 /// be retagged as unique each time the `Terminal` moves, invalidating the
 /// pointer libghostty-vt holds. Every access, from Rust or a trampoline,
 /// goes through `&CallbackState` (its fields are `Cell`s), so no `&mut`
