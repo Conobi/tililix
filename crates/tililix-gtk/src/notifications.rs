@@ -866,4 +866,34 @@ mod tests {
             "toasts render above the overview, not under it"
         );
     }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_indeterminate_pulse_runs_only_while_the_bar_is_mapped"]
+    fn the_indeterminate_pulse_runs_only_while_the_bar_is_mapped() {
+        let (app, wid, first) = seeded_app();
+        let (bg, pane) = with_background_tab(&app, wid, first);
+        on_progress(&app, pane, ProgressState::Indeterminate);
+        pump(50);
+        let bar = widgets(&app, bg, pane);
+        assert!(bar.progress_shown().is_some());
+        assert!(!bar.pulsing(), "a background tab's bar does not pulse");
+
+        let front = app
+            .workspace()
+            .borrow_mut()
+            .activate_tab(wid, bg)
+            .expect("bg to the front");
+        crate::reconcile::apply(&app, &front);
+        pump(300);
+        assert!(bar.pulsing(), "a shown bar pulses");
+
+        let back = app
+            .workspace()
+            .borrow_mut()
+            .activate_tab(wid, first)
+            .expect("first back to the front");
+        crate::reconcile::apply(&app, &back);
+        pump(300);
+        assert!(!bar.pulsing(), "hiding the bar stops the pulse");
+    }
 }

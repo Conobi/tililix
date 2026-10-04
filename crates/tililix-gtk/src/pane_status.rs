@@ -5,8 +5,8 @@
 //! header. Progress is a thin bar along the pane's top edge. The visual bell
 //! is a short translucent flash over the pane.
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use gtk4::prelude::*;
@@ -35,10 +35,36 @@ struct Inner {
     flash: gtk4::Box,
     header: gtk4::Box,
     wrapper: gtk4::Overlay,
+    /// Runs only while the bar shows indeterminate progress and is mapped.
     pulse: RefCell<Option<glib::SourceId>>,
+    /// The bar shows indeterminate progress (whether or not it is mapped).
+    indeterminate: Cell<bool>,
     /// Shared with the flash timeout, which clears it when it fires.
     flash_timer: Rc<RefCell<Option<glib::SourceId>>>,
     shown: RefCell<Option<PaneStatus>>,
+}
+
+impl Inner {
+    /// Starts pulsing the bar, unless it already pulses.
+    fn start_pulse(&self) {
+        if self.pulse.borrow().is_some() {
+            return;
+        }
+        let weak = self.progress.downgrade();
+        let id = glib::timeout_add_local(PULSE, move || {
+            if let Some(bar) = weak.upgrade() {
+                bar.pulse();
+            }
+            glib::ControlFlow::Continue
+        });
+        *self.pulse.borrow_mut() = Some(id);
+    }
+
+    fn stop_pulse(&self) {
+        if let Some(id) = self.pulse.take() {
+            id.remove();
+        }
+    }
 }
 
 impl Drop for Inner {
@@ -83,16 +109,31 @@ impl PaneStatusWidgets {
         flash.set_visible(false);
         wrapper.add_overlay(&flash);
 
-        Self(Rc::new(Inner {
+        let inner = Rc::new(Inner {
             icon,
             progress,
             flash,
             header: header.clone(),
             wrapper: wrapper.clone(),
             pulse: RefCell::new(None),
+            indeterminate: Cell::new(false),
             flash_timer: Rc::new(RefCell::new(None)),
             shown: RefCell::new(None),
-        }))
+        });
+        // A hidden bar (background tab, unmapped window) does not pulse.
+        let weak: Weak<Inner> = Rc::downgrade(&inner);
+        inner.progress.connect_map(move |_| {
+            if let Some(inner) = weak.upgrade().filter(|i| i.indeterminate.get()) {
+                inner.start_pulse();
+            }
+        });
+        let weak: Weak<Inner> = Rc::downgrade(&inner);
+        inner.progress.connect_unmap(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.stop_pulse();
+            }
+        });
+        Self(inner)
     }
 
     /// Shows `status`. Does nothing when it is what is already shown.
@@ -147,9 +188,10 @@ impl PaneStatusWidgets {
 
     fn render_progress(&self, progress: Option<ProgressState>) {
         let bar = &self.0.progress;
-        if let Some(id) = self.0.pulse.take() {
-            id.remove();
-        }
+        self.0.stop_pulse();
+        self.0
+            .indeterminate
+            .set(progress == Some(ProgressState::Indeterminate));
         bar.remove_css_class("error");
         bar.remove_css_class("paused");
         let fraction =
@@ -168,18 +210,12 @@ impl PaneStatusWidgets {
                 bar.add_css_class("paused");
                 bar.set_fraction(fraction(p, 0.0));
             }
-            Some(ProgressState::Indeterminate) => {
-                let weak = bar.downgrade();
-                let id = glib::timeout_add_local(PULSE, move || {
-                    if let Some(bar) = weak.upgrade() {
-                        bar.pulse();
-                    }
-                    glib::ControlFlow::Continue
-                });
-                *self.0.pulse.borrow_mut() = Some(id);
-            }
+            Some(ProgressState::Indeterminate) => {}
         }
         bar.set_visible(true);
+        if self.0.indeterminate.get() && bar.is_mapped() {
+            self.0.start_pulse();
+        }
     }
 
     /// Whether the highlight is shown.
@@ -195,6 +231,12 @@ impl PaneStatusWidgets {
             .progress
             .is_visible()
             .then(|| self.0.progress.fraction())
+    }
+
+    /// Whether the indeterminate pulse timer is running.
+    #[cfg(test)]
+    pub(crate) fn pulsing(&self) -> bool {
+        self.0.pulse.borrow().is_some()
     }
 
     /// Whether the visual bell is showing.
