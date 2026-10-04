@@ -88,6 +88,8 @@ declare -a RUN_NAME=()
 for target in "${TARGETS[@]}"; do
   while read -r name; do
     [ -n "$name" ] || continue
+    # The D-Bus tests need a private bus: scripts/bus-test.sh runs them.
+    [[ "$name" == *bus_tests::* ]] && continue
     if [ -n "$FILTER" ] && [[ "$name" != *"$FILTER"* ]]; then
       continue
     fi
