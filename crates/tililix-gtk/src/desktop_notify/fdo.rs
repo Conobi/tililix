@@ -203,7 +203,14 @@ impl FdoClient {
     /// Closes the pane's notification, live or in flight.
     pub(crate) fn withdraw(&self, pane: PaneId) {
         self.slots.borrow_mut().remove(&pane);
-        for (id, _) in self.issued.borrow_mut().extract_if(|_, i| i.pane == pane) {
+        // Collected first: `issued` stays unborrowed while calls go out.
+        let ids: Vec<u32> = self
+            .issued
+            .borrow_mut()
+            .extract_if(|_, i| i.pane == pane)
+            .map(|(id, _)| id)
+            .collect();
+        for id in ids {
             self.close(id);
         }
     }
@@ -212,7 +219,8 @@ impl FdoClient {
     /// shutdown, after which the main loop never runs again.
     pub(crate) fn withdraw_all(&self) {
         self.slots.borrow_mut().clear();
-        for (id, _) in self.issued.borrow_mut().drain() {
+        let ids: Vec<u32> = self.issued.borrow_mut().drain().map(|(id, _)| id).collect();
+        for id in ids {
             self.close(id);
         }
         if let Err(e) = self.connection.flush_sync(gio::Cancellable::NONE) {
@@ -933,6 +941,22 @@ mod tests {
                 let mut closed = h.server.closed_ids();
                 closed.sort_unstable();
                 assert_eq!(closed, [a, b]);
+                assert!(h.client.issued.borrow().is_empty());
+            });
+        }
+
+        #[test]
+        #[ignore = "needs a private bus; run via scripts/bus-test.sh"]
+        fn withdraw_closes_only_that_panes_notification() {
+            run(&["actions"], |h| {
+                let a = h.post_live(pane(1));
+                let b = h.post_live(pane(2));
+                h.client.withdraw(pane(1));
+                assert!(h.pump_until(|| !h.server.closed_ids().is_empty()));
+                h.settle(100);
+                assert_eq!(h.server.closed_ids(), [a]);
+                let issued: Vec<u32> = h.client.issued.borrow().keys().copied().collect();
+                assert_eq!(issued, [b]);
             });
         }
 
