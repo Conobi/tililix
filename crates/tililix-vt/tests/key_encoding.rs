@@ -62,12 +62,7 @@ struct TestHarness {
 impl TestHarness {
     fn new() -> Self {
         let mut terminal: ffi::GhosttyTerminal = std::ptr::null_mut();
-        let opts = ffi::GhosttyTerminalOptions {
-            cols: 80,
-            rows: 24,
-            max_scrollback: 1000,
-        };
-        let rc = unsafe { ffi::ghostty_terminal_new(std::ptr::null(), &mut terminal, opts) };
+        let rc = unsafe { ffi::ghostty_terminal_new(std::ptr::null(), &mut terminal, 80, 24) };
         assert_eq!(rc, ffi::GHOSTTY_SUCCESS);
 
         let mut encoder: ffi::GhosttyKeyEncoder = std::ptr::null_mut();

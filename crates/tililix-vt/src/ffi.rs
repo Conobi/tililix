@@ -183,18 +183,6 @@ impl GhosttyStyle {
 // Terminal types
 // ---------------------------------------------------------------------------
 
-/// Terminal initialization options.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct GhosttyTerminalOptions {
-    /// Terminal width in cells.
-    pub cols: u16,
-    /// Terminal height in cells.
-    pub rows: u16,
-    /// Maximum scrollback storage in bytes (not lines).
-    pub max_scrollback: usize,
-}
-
 /// Scrollbar state for the terminal viewport.
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -222,6 +210,7 @@ pub const GHOSTTY_TERMINAL_DATA_TOTAL_ROWS: i32 = 14;
 pub const GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS: i32 = 15;
 pub const GHOSTTY_TERMINAL_DATA_WIDTH_PX: i32 = 16;
 pub const GHOSTTY_TERMINAL_DATA_HEIGHT_PX: i32 = 17;
+pub const GHOSTTY_TERMINAL_DATA_MODE: i32 = 37;
 
 // Terminal option types for ghostty_terminal_set().
 pub const GHOSTTY_TERMINAL_OPT_USERDATA: i32 = 0;
@@ -232,6 +221,9 @@ pub const GHOSTTY_TERMINAL_OPT_TITLE_CHANGED: i32 = 5;
 pub const GHOSTTY_TERMINAL_OPT_SIZE: i32 = 6;
 pub const GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES: i32 = 8;
 pub const GHOSTTY_TERMINAL_OPT_PWD: i32 = 10;
+pub const GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES: i32 = 27;
+pub const GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION: i32 = 29;
+pub const GHOSTTY_TERMINAL_OPT_PROGRESS_REPORT: i32 = 30;
 
 // Cell/row types.
 /// Opaque cell value (packed u64).
@@ -268,6 +260,7 @@ pub const GHOSTTY_RENDER_STATE_DATA_COLOR_CURSOR: i32 = 7;
 pub const GHOSTTY_RENDER_STATE_DATA_COLOR_CURSOR_HAS_VALUE: i32 = 8;
 pub const GHOSTTY_RENDER_STATE_DATA_CURSOR_VISUAL_STYLE: i32 = 10;
 pub const GHOSTTY_RENDER_STATE_DATA_CURSOR_BLINKING: i32 = 12;
+pub const GHOSTTY_RENDER_STATE_DATA_COLORS: i32 = 19;
 
 // Cursor visual style enum values (returned by CURSOR_VISUAL_STYLE).
 pub const GHOSTTY_CURSOR_STYLE_BAR: i32 = 0;
@@ -519,6 +512,15 @@ pub const GHOSTTY_MODE_FOCUS_EVENT: GhosttyMode = ghostty_mode_new(1004, false);
 
 /// Bracketed paste mode (DECSET 2004).
 pub const GHOSTTY_MODE_BRACKETED_PASTE: GhosttyMode = ghostty_mode_new(2004, false);
+
+/// A mode and its value, as `GHOSTTY_TERMINAL_DATA_MODE` reads it
+/// (`mode` in, `value` out). Frozen layout upstream.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GhosttyTerminalModeConfig {
+    pub mode: GhosttyMode,
+    pub value: bool,
+}
 
 // ---------------------------------------------------------------------------
 // Focus types
@@ -1036,10 +1038,13 @@ pub type GhosttyTerminalTitleChangedFn =
 
 extern "C" {
     // Terminal lifecycle
+    /// `cols` and `rows` must be non-zero; scrollback is set afterwards
+    /// with `GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES` (default 10 000 bytes).
     pub fn ghostty_terminal_new(
         allocator: *const c_void,
         terminal: *mut GhosttyTerminal,
-        options: GhosttyTerminalOptions,
+        cols: u16,
+        rows: u16,
     ) -> GhosttyResult;
 
     pub fn ghostty_terminal_free(terminal: GhosttyTerminal);
@@ -1078,18 +1083,6 @@ extern "C" {
         terminal: GhosttyTerminal,
         behavior: GhosttyTerminalScrollViewport,
     );
-
-    pub fn ghostty_terminal_mode_get(
-        terminal: GhosttyTerminal,
-        mode: GhosttyMode,
-        out_value: *mut bool,
-    ) -> GhosttyResult;
-
-    pub fn ghostty_terminal_mode_set(
-        terminal: GhosttyTerminal,
-        mode: GhosttyMode,
-        value: bool,
-    ) -> GhosttyResult;
 
     // Grid reference
     pub fn ghostty_grid_ref_cell(
@@ -1137,11 +1130,6 @@ extern "C" {
         state: GhosttyRenderState,
         option: i32,
         value: *const c_void,
-    ) -> GhosttyResult;
-
-    pub fn ghostty_render_state_colors_get(
-        state: GhosttyRenderState,
-        out_colors: *mut GhosttyRenderStateColors,
     ) -> GhosttyResult;
 
     // Row iterator
@@ -1445,21 +1433,102 @@ pub(crate) fn terminal_pwd(terminal: GhosttyTerminal) -> Vec<u8> {
     unsafe { raw_slice(gs.ptr, gs.len) }.to_vec()
 }
 
-/// Stores `pwd` in `terminal` (the library copies it); empty clears it.
+/// Current value of `mode`, or `None` if libghostty-vt does not know the mode.
 ///
-/// `terminal` must be a live handle, as for [`terminal_pwd`].
-pub(crate) fn terminal_set_pwd(terminal: GhosttyTerminal, pwd: &[u8]) -> bool {
-    let gs = GhosttyString {
-        ptr: pwd.as_ptr(),
-        len: pwd.len(),
-    };
-    // SAFETY: `terminal` is live; `gs` points at `pwd`, which outlives the
-    // call, and OPT_PWD copies the bytes before returning.
-    unsafe {
-        ghostty_terminal_set(
+/// `terminal` must be a live handle from `ghostty_terminal_new`; the
+/// [`crate::Terminal`] owning it guarantees that.
+pub(crate) fn terminal_mode(terminal: GhosttyTerminal, mode: GhosttyMode) -> Option<bool> {
+    let mut config = GhosttyTerminalModeConfig { mode, value: false };
+    // SAFETY: `terminal` is live (caller contract); DATA_MODE reads `mode`
+    // and writes `value` of the `GhosttyTerminalModeConfig` it is given.
+    let rc = unsafe {
+        ghostty_terminal_get(
             terminal,
-            GHOSTTY_TERMINAL_OPT_PWD,
-            &gs as *const GhosttyString as *const c_void,
+            GHOSTTY_TERMINAL_DATA_MODE,
+            &mut config as *mut GhosttyTerminalModeConfig as *mut c_void,
+        )
+    };
+    (rc == GHOSTTY_SUCCESS).then_some(config.value)
+}
+
+/// Creates a terminal with primary-screen scrollback capped at
+/// `scrollback_bytes` (0 disables it); the caller owns the handle and frees it
+/// with `ghostty_terminal_free` (see `Drop for crate::Terminal`).
+///
+/// `cols` and `rows` must be non-zero. Pruning is page-granular, so the
+/// effective cap is within one page (~400 KB) of `scrollback_bytes`. On
+/// failure, returns the failing step and its result code; nothing leaks.
+pub(crate) fn terminal_new(
+    cols: u16,
+    rows: u16,
+    scrollback_bytes: usize,
+) -> Result<GhosttyTerminal, (&'static str, GhosttyResult)> {
+    let mut handle: GhosttyTerminal = std::ptr::null_mut();
+    // SAFETY: a null allocator selects the default; `handle` is a valid out
+    // pointer.
+    let rc = unsafe { ghostty_terminal_new(std::ptr::null(), &mut handle, cols, rows) };
+    if rc != GHOSTTY_SUCCESS {
+        return Err(("ghostty_terminal_new", rc));
+    }
+    // SAFETY: `handle` is live; the option reads one `size_t` through the
+    // pointer during the call.
+    let rc = unsafe {
+        ghostty_terminal_set(
+            handle,
+            GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES,
+            &scrollback_bytes as *const usize as *const c_void,
+        )
+    };
+    if rc != GHOSTTY_SUCCESS {
+        // SAFETY: `handle` came from `ghostty_terminal_new` and is not used again.
+        unsafe { ghostty_terminal_free(handle) };
+        return Err(("scrollback_max_bytes", rc));
+    }
+    Ok(handle)
+}
+
+/// Copies the render state's colors into `out`, which must come from
+/// [`GhosttyRenderStateColors::init_sized`]. `state` must be live.
+pub(crate) fn render_state_colors(
+    state: GhosttyRenderState,
+    out: &mut GhosttyRenderStateColors,
+) -> bool {
+    // SAFETY: `state` is live (owned by `crate::Terminal`); `out` is a sized
+    // struct whose `size` field the library checks before writing.
+    unsafe {
+        ghostty_render_state_get(
+            state,
+            GHOSTTY_RENDER_STATE_DATA_COLORS,
+            out as *mut GhosttyRenderStateColors as *mut c_void,
         ) == GHOSTTY_SUCCESS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `ghostty_terminal_new` takes cols and rows by value. A stale binding
+    /// still links but sizes the grid from whatever lands in the registers.
+    #[test]
+    fn ffi_terminal_new_uses_requested_grid() {
+        let handle = terminal_new(80, 24, 100_000).expect("terminal creation");
+        let (mut cols, mut rows) = (0u16, 0u16);
+        // SAFETY: `handle` is live until the free below; DATA_COLS/ROWS
+        // write one `uint16_t` each.
+        unsafe {
+            ghostty_terminal_get(
+                handle,
+                GHOSTTY_TERMINAL_DATA_COLS,
+                &mut cols as *mut u16 as *mut c_void,
+            );
+            ghostty_terminal_get(
+                handle,
+                GHOSTTY_TERMINAL_DATA_ROWS,
+                &mut rows as *mut u16 as *mut c_void,
+            );
+            ghostty_terminal_free(handle);
+        }
+        assert_eq!((cols, rows), (80, 24));
     }
 }

@@ -83,6 +83,9 @@ pub struct Terminal {
     fg_override: Option<(u8, u8, u8)>,
     /// Rust-side default background override, used when a cell has no explicit bg.
     bg_override: Option<(u8, u8, u8)>,
+    /// Working directory set by the embedder. libghostty-vt's own pwd is not
+    /// used: OSC 7 and OSC 9;9 overwrite it with raw, unvalidated URLs.
+    pwd: Option<std::path::PathBuf>,
 }
 
 // Safety: Terminal is not Sync (UnsafeCell prevents that), but it is safe
@@ -106,16 +109,8 @@ impl Terminal {
         cols: usize,
         scrollback_bytes: usize,
     ) -> Result<Self, VtError> {
-        let mut handle: ffi::GhosttyTerminal = std::ptr::null_mut();
-        let opts = ffi::GhosttyTerminalOptions {
-            cols: cols as u16,
-            rows: rows as u16,
-            max_scrollback: scrollback_bytes,
-        };
-        let rc = unsafe { ffi::ghostty_terminal_new(std::ptr::null(), &mut handle, opts) };
-        if rc != ffi::GHOSTTY_SUCCESS {
-            return Err(VtError::InitFailed("ghostty_terminal_new", rc));
-        }
+        let handle = ffi::terminal_new(cols as u16, rows as u16, scrollback_bytes)
+            .map_err(|(step, rc)| VtError::InitFailed(step, rc))?;
 
         let mut render_state: ffi::GhosttyRenderState = std::ptr::null_mut();
         let rc = unsafe { ffi::ghostty_render_state_new(std::ptr::null(), &mut render_state) };
@@ -212,6 +207,7 @@ impl Terminal {
             palette_overrides: Box::new([None; 256]),
             fg_override: None,
             bg_override: None,
+            pwd: None,
         };
         // libghostty starts with a 0x0 px terminal; Kitty image placements
         // sized in rows/cols would then be 0 px. Sync the default cell size
@@ -402,21 +398,18 @@ impl Terminal {
 
     /// The working directory last stored with [`Terminal::set_pwd`], if any.
     ///
-    /// libghostty-vt only keeps the value; it does not act on OSC 7 itself.
+    /// Independent of OSC 7 / OSC 9;9: callers validate those reports
+    /// themselves and store the result here.
     pub fn pwd(&self) -> Option<std::path::PathBuf> {
-        use std::os::unix::ffi::OsStringExt;
-        let bytes = ffi::terminal_pwd(self.handle);
-        (!bytes.is_empty()).then(|| std::ffi::OsString::from_vec(bytes).into())
+        self.pwd.clone()
     }
 
-    /// Stores (`Some`) or clears (`None`) the working directory; it then
-    /// travels with this terminal, e.g. across a pane move.
+    /// Stores (`Some`) or clears (`None` or an empty path) the working
+    /// directory; it then travels with this terminal, e.g. across a pane move.
     pub fn set_pwd(&mut self, pwd: Option<&std::path::Path>) {
-        use std::os::unix::ffi::OsStrExt;
-        let bytes = pwd.map_or(&[][..], |p| p.as_os_str().as_bytes());
-        if !ffi::terminal_set_pwd(self.handle, bytes) {
-            log::warn!("libghostty-vt refused to store the working directory");
-        }
+        self.pwd = pwd
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(std::path::Path::to_path_buf);
     }
 
     /// Perform a full terminal reset (RIS).
@@ -557,28 +550,12 @@ impl Terminal {
 
     /// Check if focus reporting mode (DECSET 1004) is active.
     pub fn is_focus_reporting(&self) -> bool {
-        let mut enabled: bool = false;
-        unsafe {
-            ffi::ghostty_terminal_mode_get(
-                self.handle,
-                ffi::GHOSTTY_MODE_FOCUS_EVENT,
-                &mut enabled,
-            );
-        }
-        enabled
+        ffi::terminal_mode(self.handle, ffi::GHOSTTY_MODE_FOCUS_EVENT).unwrap_or(false)
     }
 
     /// Check if bracketed paste mode (DECSET 2004) is active.
     pub fn is_bracketed_paste(&self) -> bool {
-        let mut enabled: bool = false;
-        unsafe {
-            ffi::ghostty_terminal_mode_get(
-                self.handle,
-                ffi::GHOSTTY_MODE_BRACKETED_PASTE,
-                &mut enabled,
-            );
-        }
-        enabled
+        ffi::terminal_mode(self.handle, ffi::GHOSTTY_MODE_BRACKETED_PASTE).unwrap_or(false)
     }
 
     /// Check if any mouse tracking mode is active.
@@ -665,8 +642,7 @@ impl Terminal {
 
         // Get colors from render state, then apply Rust-side overrides.
         let mut colors = ffi::GhosttyRenderStateColors::init_sized();
-        let rc = unsafe { ffi::ghostty_render_state_colors_get(self.render_state, &mut colors) };
-        if rc != ffi::GHOSTTY_SUCCESS {
+        if !ffi::render_state_colors(self.render_state, &mut colors) {
             return;
         }
         if let Some((r, g, b)) = self.fg_override {
@@ -1049,22 +1025,21 @@ impl Drop for Terminal {
 /// overhead measured via binary search across 80–300 cols:
 ///
 ///   cols  overhead
-///    80   1.717x  (worst — small grid, proportionally more metadata)
-///    88   1.645x
-///   120   1.634x
-///   200   1.603x
-///   300   1.605x
+///    80   1.115x
+///   100   1.143x  (worst)
+///   120   1.120x
+///   200   1.098x
+///   300   1.100x
 ///
-/// We use 7/4 (1.75x) to cover the worst case with a small margin.
-/// Ghostty allocates in 512 KiB pages so some over-provision (~2–5%) is
-/// inherent to page granularity.
+/// We use 19/16 (1.1875x) to cover the worst case with a small margin.
+/// Pruning is page-granular, so some over-provision (~3–10%) is inherent.
 pub(crate) fn scrollback_lines_to_bytes(lines: usize, cols: usize, _rows: usize) -> usize {
     if lines == 0 {
         return 0;
     }
     let cols = cols.max(1);
     let raw_row_bytes = 8_usize.saturating_add(cols.saturating_mul(8));
-    lines.saturating_mul(raw_row_bytes).saturating_mul(7) / 4
+    lines.saturating_mul(raw_row_bytes).saturating_mul(19) / 16
 }
 
 // ---------------------------------------------------------------------------

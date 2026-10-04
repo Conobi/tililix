@@ -37,7 +37,7 @@ fn main() {
 
     let status = cmd
         .status()
-        .expect("Failed to run zig build. Is Zig 0.15.2 installed and on PATH?");
+        .expect("Failed to run zig build. Is Zig 0.16 installed and on PATH?");
 
     if !status.success() {
         panic!("zig build failed with exit code: {:?}", status.code());
@@ -56,6 +56,7 @@ fn main() {
     println!("cargo:rerun-if-changed=ghostty/src");
     println!("cargo:rerun-if-changed=ghostty/build.zig");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=ZIG_PATH");
 
     let include_dir = ghostty_dir.join("include");
     println!("cargo:include={}", include_dir.display());
@@ -149,11 +150,14 @@ fn find_target_profile_dir(out_dir: &std::path::Path) -> Option<PathBuf> {
     None
 }
 
-/// Find the Zig 0.15.2 compiler binary.
+/// Zig release series libghostty-vt's `build.zig.zon` requires
+/// (`minimum_zig_version = "0.16.0"`).
+const ZIG_SERIES: &str = "0.16.";
+
+/// Finds a Zig 0.16.x compiler: `ZIG_PATH`, the local install, then `PATH`.
 ///
-/// Checks ZIG_PATH env var first, then known local install paths,
-/// then system PATH. Verifies the found binary is version 0.15.x
-/// to prevent silent breakage from Zig 0.16+.
+/// Other versions are skipped rather than tried: Ghostty's build rejects
+/// older ones, and Zig breaks its build API between minor releases.
 fn find_zig() -> String {
     let home = env::var("HOME").unwrap_or_default();
 
@@ -164,7 +168,7 @@ fn find_zig() -> String {
     }
 
     candidates.extend([
-        format!("{home}/.local/zig-x86_64-linux-0.15.2/zig"),
+        format!("{home}/.local/zig-x86_64-linux-0.16.0/zig"),
         format!("{home}/.local/bin/zig"),
         "/usr/local/bin/zig".to_string(),
         "zig".to_string(),
@@ -175,16 +179,16 @@ fn find_zig() -> String {
             if output.status.success() {
                 let version = String::from_utf8_lossy(&output.stdout);
                 let version = version.trim();
-                if version.starts_with("0.15.") {
+                if version.starts_with(ZIG_SERIES) {
                     return candidate.clone();
                 }
-                eprintln!("build.rs: skipping {candidate} (version {version}, need 0.15.x)");
+                eprintln!("build.rs: skipping {candidate} (version {version}, need {ZIG_SERIES}x)");
             }
         }
     }
 
     panic!(
-        "Zig 0.15.2 not found. libghostty-vt requires Zig 0.15.x (0.16+ has breaking changes). \
+        "Zig 0.16.x not found. libghostty-vt's build.zig.zon requires Zig 0.16.0. \
          Install from https://ziglang.org/download/ or set ZIG_PATH."
     );
 }

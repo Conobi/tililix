@@ -61,7 +61,7 @@ mod tests {
     use super::*;
 
     /// The stored working directory round-trips (non-UTF-8 included), is
-    /// cleared by `None`, and is untouched by OSC 7, which libghostty-vt drops.
+    /// cleared by `None`, and is untouched by OSC 7.
     #[test]
     fn pwd_round_trips_and_clears() {
         use std::os::unix::ffi::OsStrExt;
@@ -74,6 +74,18 @@ mod tests {
         assert_eq!(term.pwd().as_deref(), Some(dir));
         term.set_pwd(None);
         assert_eq!(term.pwd(), None);
+    }
+
+    /// libghostty-vt now stores OSC 7 and ConEmu OSC 9;9 payloads raw (a URL,
+    /// possibly remote); neither may replace the validated directory.
+    #[test]
+    fn pwd_ignores_osc7_and_osc9_9() {
+        let mut term = Terminal::new(24, 80, 1_000).expect("terminal creation should succeed");
+        let dir = std::path::Path::new("/tmp");
+        term.set_pwd(Some(dir));
+        term.feed(b"\x1b]7;file://elsewhere.example/etc\x07");
+        term.feed(b"\x1b]9;9;/etc\x07");
+        assert_eq!(term.pwd().as_deref(), Some(dir));
     }
 
     /// Feed "Hello" and verify cursor position and cell content.
