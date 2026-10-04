@@ -38,14 +38,28 @@ command -v Xvfb >/dev/null 2>&1 || {
 # reports it on -displayfd, so a concurrent run cannot land on the same display
 # (picking a number from lock files first could: the loser's Xvfb exited and
 # its tests ran on the winner's screen).
+# Its output is kept so that a display server dying mid-run (every later test
+# then fails at once) leaves evidence.
 DISPLAY_FILE="$(mktemp)"
-Xvfb -displayfd 3 -screen 0 1280x800x24 -nolisten tcp 3>"$DISPLAY_FILE" >/dev/null 2>&1 &
+XVFB_LOG="$(mktemp)"
+Xvfb -displayfd 3 -screen 0 1280x800x24 -nolisten tcp 3>"$DISPLAY_FILE" >"$XVFB_LOG" 2>&1 &
 XVFB_PID=$!
 cleanup() {
   kill "$XVFB_PID" 2>/dev/null || true
-  rm -f "$DISPLAY_FILE"
+  rm -f "$DISPLAY_FILE" "$XVFB_LOG"
 }
 trap cleanup EXIT
+
+# Prints whether Xvfb is gone and the end of its log; called on failure.
+xvfb_report() {
+  if ! kill -0 "$XVFB_PID" 2>/dev/null; then
+    local status=0
+    wait "$XVFB_PID" 2>/dev/null || status=$?
+    echo "gtk-test: Xvfb exited (status $status)." >&2
+  fi
+  echo "gtk-test: last lines of the Xvfb log:" >&2
+  tail -n 40 "$XVFB_LOG" | sed 's/^/      /' >&2
+}
 
 for _ in $(seq 1 50); do
   [ -s "$DISPLAY_FILE" ] && break
@@ -54,6 +68,7 @@ done
 DISPLAY_NUM="$(tr -d '[:space:]' <"$DISPLAY_FILE")"
 [ -n "$DISPLAY_NUM" ] || {
   echo "gtk-test: Xvfb failed to start." >&2
+  xvfb_report
   exit 2
 }
 
@@ -103,6 +118,7 @@ for i in $(seq 0 $((total - 1))); do
   else
     echo FAILED
     sed -n '1,40p' "$log" | sed 's/^/      /'
+    kill -0 "$XVFB_PID" 2>/dev/null || echo "      (Xvfb is no longer running)"
     failed+=("cargo test -p tililix-gtk $target -- --ignored --exact $name")
   fi
 done
@@ -115,5 +131,6 @@ if [ ${#failed[@]} -gt 0 ]; then
     echo "  $f"
   done
   echo "(re-run any of the above under this script's environment)"
+  xvfb_report
   exit 1
 fi

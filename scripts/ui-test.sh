@@ -42,10 +42,18 @@ export PYTEST
 
 cd "$ROOT/tests/ui" || fail "no tests/ui directory"
 
+# Xvfb's output goes to a log instead of /dev/null, so a display server dying
+# mid-run leaves evidence. xvfb-run truncates that file when it cleans up, so
+# the log is shown from inside, while the display still exists.
+XVFB_LOG="$(mktemp)"
+trap 'rm -f "$XVFB_LOG"' EXIT
+export XVFB_LOG
+
 # -d lets Xvfb claim a free display itself (-displayfd). The older -a guesses a
 # number from lock files, then runs the command on that display even when its
 # own Xvfb lost the race to a concurrent run, so two suites shared one screen.
-exec xvfb-run -d dbus-run-session -- sh -c '
+rc=0
+xvfb-run -d -e "$XVFB_LOG" dbus-run-session -- sh -c '
   ADDR_FILE=$(mktemp)
   dbus-daemon --config-file='"$A11Y_CONF"' --print-address=3 --fork 3>"$ADDR_FILE"
   AT_SPI_BUS_ADDRESS=$(cat "$ADDR_FILE")
@@ -56,5 +64,13 @@ exec xvfb-run -d dbus-run-session -- sh -c '
   "$PYTEST" "$@"
   rc=$?
   kill %1 2>/dev/null
+  if [ $rc -ne 0 ]; then
+    if command -v xdpyinfo >/dev/null 2>&1 && ! xdpyinfo >/dev/null 2>&1; then
+      echo "ui-test: Xvfb exited." >&2
+    fi
+    echo "ui-test: last lines of the Xvfb log:" >&2
+    tail -n 40 "$XVFB_LOG" | sed "s/^/      /" >&2
+  fi
   exit $rc
-' -- "$@"
+' -- "$@" || rc=$?
+exit $rc
