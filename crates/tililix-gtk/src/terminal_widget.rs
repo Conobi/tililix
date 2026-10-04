@@ -214,12 +214,6 @@ mod imp {
         pub(super) is_user_dragging: Cell<bool>,
         /// Weak reference to the scrollbar widget for visibility toggling.
         pub(super) scrollbar_widget: RefCell<Option<glib::WeakRef<gtk4::Scrollbar>>>,
-        /// True when the user manually switched this pane's profile.
-        ///
-        /// While set, auto-switch rules (Plan 3) skip this pane.
-        /// Not serialized — transient per-widget state.
-        #[allow(dead_code)]
-        pub(super) manual_override: Cell<bool>,
         /// Cached color profile for context color harmonization.
         pub(super) scheme_color_profile: RefCell<Option<tililix_core::context::SchemeColorProfile>>,
         /// The colours this pane's scheme asks for, before any context tint.
@@ -277,7 +271,6 @@ mod imp {
                 is_programmatic_scroll: Cell::new(false),
                 is_user_dragging: Cell::new(false),
                 scrollbar_widget: RefCell::new(None),
-                manual_override: Cell::new(false),
                 scheme_color_profile: RefCell::new(None),
                 base_colors: RefCell::new(None),
                 pane_number: Cell::new(None),
@@ -2640,18 +2633,6 @@ impl TerminalWidget {
     /// Returns the cached SchemeColorProfile for context color harmonization.
     pub(crate) fn scheme_color_profile(&self) -> Option<tililix_core::context::SchemeColorProfile> {
         self.imp().scheme_color_profile.borrow().clone()
-    }
-
-    /// Returns whether this terminal has a manual profile override.
-    #[allow(dead_code)]
-    pub(crate) fn has_manual_override(&self) -> bool {
-        self.imp().manual_override.get()
-    }
-
-    /// Sets the manual profile override flag.
-    #[allow(dead_code)]
-    pub(crate) fn set_manual_override(&self, val: bool) {
-        self.imp().manual_override.set(val);
     }
 }
 

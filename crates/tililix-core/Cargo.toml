@@ -15,7 +15,6 @@ uuid = { workspace = true }
 thiserror = { workspace = true }
 bitflags = { workspace = true }
 hct-cam16 = { workspace = true }
-regex = { workspace = true }
 log = { workspace = true }
 env_filter = { workspace = true }
 jiff = { workspace = true }
@@ -23,6 +22,7 @@ clap = { workspace = true }
 clap_mangen = { workspace = true }
 
 [dev-dependencies]
+regex = { workspace = true }
 proptest = "1"
 criterion = { workspace = true }
 

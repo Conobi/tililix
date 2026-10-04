@@ -1104,9 +1104,7 @@ impl TabWidget {
     }
 
     /// Switches `pane_id`'s profile through `Workspace::set_pane_profile` and
-    /// applies the summary (the `reprofile` step re-resolves the scheme). On
-    /// success (or a `NoOp`, same profile) marks the terminal as manually
-    /// overridden so auto-switch leaves it alone; a refused write does not.
+    /// applies the summary (the `reprofile` step re-resolves the scheme).
     /// `pane_id` need not be focused.
     pub(crate) fn switch_pane_profile(&self, pane_id: PaneId, profile_name: &str) {
         let Some(app) = gio::Application::default()
@@ -1125,19 +1123,9 @@ impl TabWidget {
             pane_id,
             Some(profile_name.to_string()),
         );
-        // Only an accepted write (or an already-equal one) marks the terminal
-        // as manually overridden; a refused set leaves auto-switch armed.
         match summary {
-            Ok(summary) => {
-                if let Some(terminal) = self.terminal_for(pane_id) {
-                    terminal.set_manual_override(true);
-                }
-                crate::reconcile::apply(&app, &summary);
-            }
+            Ok(summary) => crate::reconcile::apply(&app, &summary),
             Err(tililix_core::OpError::NoOp) => {
-                if let Some(terminal) = self.terminal_for(pane_id) {
-                    terminal.set_manual_override(true);
-                }
                 // No `reprofile` step runs for a same-value write, so the
                 // radio state is re-read from the model here.
                 let focused = self.imp().model.borrow().focused();
@@ -1164,22 +1152,8 @@ impl TabWidget {
             .borrow_mut()
             .set_tab_profile(tid, Some(profile_name.to_string()));
         match summary {
-            Ok(summary) => {
-                for &(_, pane_id) in &summary.reprofile {
-                    if let Some(terminal) = self.terminal_for(pane_id) {
-                        terminal.set_manual_override(true);
-                    }
-                }
-                crate::reconcile::apply(&app, &summary);
-            }
-            Err(tililix_core::OpError::NoOp) => {
-                for pane_id in self.registered_pane_ids() {
-                    if let Some(terminal) = self.terminal_for(pane_id) {
-                        terminal.set_manual_override(true);
-                    }
-                }
-                self.sync_profile_action_state(self.focused_pane());
-            }
+            Ok(summary) => crate::reconcile::apply(&app, &summary),
+            Err(tililix_core::OpError::NoOp) => self.sync_profile_action_state(self.focused_pane()),
             Err(e) => log::warn!("switch-tab-profile: model refused: {e}"),
         }
     }

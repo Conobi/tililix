@@ -1,8 +1,7 @@
-//! Profile and auto-switch rule definitions.
+//! Profile definitions and resolution.
 //!
 //! A profile is a named set of per-terminal settings: color scheme
-//! reference, shell, icon, badge. Auto-switch rules use regex patterns
-//! to match against OSC 7 data (hostname, username, CWD).
+//! reference, shell, icon, badge.
 
 use std::collections::HashMap;
 
@@ -33,8 +32,6 @@ pub struct Profile {
     pub scrollback_lines: usize,
     /// Icon name from icon theme (shown in tab header).
     pub icon: Option<String>,
-    /// Auto-switch rules (raw string patterns for diffing).
-    pub auto_switch: Option<AutoSwitchRules>,
 }
 
 impl Default for Profile {
@@ -50,84 +47,7 @@ impl Default for Profile {
             working_directory: String::new(),
             scrollback_lines: crate::config::DEFAULT_MAX_SCROLLBACK,
             icon: None,
-            auto_switch: None,
         }
-    }
-}
-
-/// Raw auto-switch rule patterns (strings, for config parsing and diffing).
-///
-/// Stored on `Profile` and compared via `PartialEq` on the string values.
-/// Compiled into [`CompiledAutoSwitchRules`] for matching.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AutoSwitchRules {
-    /// Regex pattern matched against OSC 7 hostname.
-    pub hostname: Option<String>,
-    /// Regex pattern matched against OSC 7 username.
-    pub username: Option<String>,
-    /// Regex pattern matched against OSC 7 CWD path.
-    pub cwd: Option<String>,
-}
-
-/// Compiled regexes for auto-switch matching.
-///
-/// Built from [`AutoSwitchRules`] on config load and cached separately
-/// (not stored on Profile, since `regex::Regex` doesn't impl `PartialEq`).
-pub struct CompiledAutoSwitchRules {
-    /// Compiled hostname pattern.
-    pub hostname: Option<regex::Regex>,
-    /// Compiled username pattern.
-    pub username: Option<regex::Regex>,
-    /// Compiled CWD pattern.
-    pub cwd: Option<regex::Regex>,
-}
-
-impl CompiledAutoSwitchRules {
-    /// Compile from raw patterns.
-    ///
-    /// Invalid patterns produce a warning and are treated as None
-    /// (match anything for that field).
-    pub fn compile(rules: &AutoSwitchRules, warnings: &mut Vec<ConfigWarning>) -> Self {
-        fn compile_one(
-            pattern: &Option<String>,
-            field: &str,
-            warnings: &mut Vec<ConfigWarning>,
-        ) -> Option<regex::Regex> {
-            let pat = pattern.as_deref()?;
-            match regex::Regex::new(pat) {
-                Ok(re) => Some(re),
-                Err(e) => {
-                    warnings.push(ConfigWarning::InvalidValue {
-                        section: "auto_switch".to_string(),
-                        key: field.to_string(),
-                        message: format!("invalid regex \"{pat}\": {e}"),
-                    });
-                    None
-                }
-            }
-        }
-
-        Self {
-            hostname: compile_one(&rules.hostname, "hostname", warnings),
-            username: compile_one(&rules.username, "username", warnings),
-            cwd: compile_one(&rules.cwd, "cwd", warnings),
-        }
-    }
-
-    /// Returns true if all specified patterns match the given context.
-    ///
-    /// Unspecified patterns (None) are treated as "match anything."
-    pub fn matches(&self, hostname: &str, username: &str, cwd: &str) -> bool {
-        let h = self
-            .hostname
-            .as_ref()
-            .is_none_or(|re| re.is_match(hostname));
-        let u = self
-            .username
-            .as_ref()
-            .is_none_or(|re| re.is_match(username));
-        let c = self.cwd.as_ref().is_none_or(|re| re.is_match(cwd));
-        h && u && c
     }
 }
 
@@ -220,55 +140,6 @@ mod tests {
         let p = Profile::default();
         assert_eq!(p.color_scheme, crate::color_scheme::DEFAULT_SCHEME);
         assert!(p.shell.is_empty());
-        assert!(p.auto_switch.is_none());
-    }
-
-    #[test]
-    fn auto_switch_rules_partial_eq() {
-        let a = AutoSwitchRules {
-            hostname: Some("prod-.*".to_string()),
-            username: None,
-            cwd: Some("/var/log".to_string()),
-        };
-        let b = a.clone();
-        assert_eq!(a, b);
-    }
-
-    #[test]
-    fn compiled_rules_match_all_none() {
-        let rules = AutoSwitchRules {
-            hostname: None,
-            username: None,
-            cwd: None,
-        };
-        let compiled = CompiledAutoSwitchRules::compile(&rules, &mut Vec::new());
-        assert!(compiled.matches("anything", "anyone", "/any/path"));
-    }
-
-    #[test]
-    fn compiled_rules_match_specific() {
-        let rules = AutoSwitchRules {
-            hostname: Some("prod-.*".to_string()),
-            username: None,
-            cwd: Some("/var/log.*".to_string()),
-        };
-        let compiled = CompiledAutoSwitchRules::compile(&rules, &mut Vec::new());
-        assert!(compiled.matches("prod-web-01", "root", "/var/log/syslog"));
-        assert!(!compiled.matches("dev-01", "root", "/var/log/syslog"));
-        assert!(!compiled.matches("prod-web-01", "root", "/home/user"));
-    }
-
-    #[test]
-    fn compiled_rules_invalid_regex_warns() {
-        let rules = AutoSwitchRules {
-            hostname: Some("[invalid".to_string()),
-            username: None,
-            cwd: None,
-        };
-        let mut warnings = Vec::new();
-        let compiled = CompiledAutoSwitchRules::compile(&rules, &mut warnings);
-        assert_eq!(warnings.len(), 1);
-        assert!(compiled.matches("anything", "anyone", "/any/path"));
     }
 
     #[test]

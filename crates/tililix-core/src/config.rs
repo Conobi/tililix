@@ -747,32 +747,6 @@ impl Config {
 
                     let icon = extract_string(profile_table, &section, "icon", &mut warnings);
 
-                    let auto_switch = profile_table.get("auto_switch").and_then(|v| {
-                        let auto_section = format!("{section}.auto_switch");
-                        match v.as_table() {
-                            Some(at) => {
-                                let hostname =
-                                    extract_string(at, &auto_section, "hostname", &mut warnings);
-                                let username =
-                                    extract_string(at, &auto_section, "username", &mut warnings);
-                                let cwd = extract_string(at, &auto_section, "cwd", &mut warnings);
-                                Some(crate::profile::AutoSwitchRules {
-                                    hostname,
-                                    username,
-                                    cwd,
-                                })
-                            }
-                            None => {
-                                warnings.push(ConfigWarning::InvalidValue {
-                                    section: auto_section,
-                                    key: String::new(),
-                                    message: format!("expected a table, got {}", toml_type_name(v)),
-                                });
-                                None
-                            }
-                        }
-                    });
-
                     map.insert(
                         name.clone(),
                         crate::profile::Profile {
@@ -785,7 +759,6 @@ impl Config {
                             working_directory,
                             context_tint,
                             icon,
-                            auto_switch,
                         },
                     );
                 } else {
@@ -816,7 +789,6 @@ impl Config {
                         .unwrap_or_else(|| profile_defaults.working_directory.clone()),
                     context_tint: legacy_context_tint.unwrap_or(profile_defaults.context_tint),
                     icon: None,
-                    auto_switch: None,
                 },
             );
             map
@@ -1278,20 +1250,6 @@ impl Config {
             // icon — write when present
             if let Some(ref icon) = profile.icon {
                 out.push_str(&format!("icon = \"{}\"\n", toml_escape(icon)));
-            }
-
-            // auto_switch — write when present
-            if let Some(ref rules) = profile.auto_switch {
-                out.push_str(&format!("\n[profiles.{}.auto_switch]\n", toml_escape(name)));
-                if let Some(ref h) = rules.hostname {
-                    out.push_str(&format!("hostname = \"{}\"\n", toml_escape(h)));
-                }
-                if let Some(ref u) = rules.username {
-                    out.push_str(&format!("username = \"{}\"\n", toml_escape(u)));
-                }
-                if let Some(ref c) = rules.cwd {
-                    out.push_str(&format!("cwd = \"{}\"\n", toml_escape(c)));
-                }
             }
         }
 
@@ -1936,9 +1894,6 @@ default_profile = "dev"
 color_scheme = "dracula"
 shell = "/bin/zsh"
 icon = "code-symbolic"
-
-[profiles.dev.auto_switch]
-cwd = ".*/Projects/.*"
 "##;
         let (cfg, warnings) = Config::from_toml(toml);
         assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
@@ -1947,9 +1902,26 @@ cwd = ".*/Projects/.*"
         assert_eq!(dev.color_scheme, "dracula");
         assert_eq!(dev.shell, "/bin/zsh");
         assert_eq!(dev.icon.as_deref(), Some("code-symbolic"));
-        let rules = dev.auto_switch.as_ref().expect("auto_switch should exist");
-        assert_eq!(rules.cwd.as_deref(), Some(".*/Projects/.*"));
-        assert!(rules.hostname.is_none());
+    }
+
+    #[test]
+    fn from_toml_ignores_a_leftover_auto_switch_table() {
+        // Configs written before auto-switch was put aside may still carry
+        // these tables; they must load cleanly and leave the profile intact.
+        let toml = r##"
+default_profile = "dev"
+
+[profiles.dev]
+color_scheme = "dracula"
+
+[profiles.dev.auto_switch]
+hostname = "prod-.*"
+cwd = ".*/Projects/.*"
+"##;
+        let (cfg, warnings) = Config::from_toml(toml);
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        let dev = cfg.profiles.get("dev").expect("dev profile should exist");
+        assert_eq!(dev.color_scheme, "dracula");
     }
 
     #[test]
