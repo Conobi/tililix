@@ -26,6 +26,7 @@ pub struct Launch {
     program: PathBuf,
     argv: Vec<OsString>,
     cwd: PathBuf,
+    login_shell: bool,
 }
 
 impl Launch {
@@ -46,6 +47,7 @@ impl Launch {
             program: resolve(name, cwd)?,
             argv: argv.to_vec(),
             cwd: cwd.to_path_buf(),
+            login_shell: false,
         })
     }
 
@@ -63,6 +65,7 @@ impl Launch {
             program,
             argv: vec![argv0],
             cwd: cwd.to_path_buf(),
+            login_shell: true,
         })
     }
 
@@ -79,6 +82,24 @@ impl Launch {
     /// The directory the child starts in.
     pub fn cwd(&self) -> &Path {
         &self.cwd
+    }
+
+    /// The pane title to show until the child sets one: the file name of a
+    /// command's `argv[0]` (`/usr/bin/btop` gives `btop`), as Ghostty does for
+    /// `-e`. `None` for a login shell, which sets its own title. Control
+    /// characters are dropped.
+    pub fn title(&self) -> Option<String> {
+        if self.login_shell {
+            return None;
+        }
+        let argv0 = Path::new(self.argv.first()?);
+        let name = argv0.file_name().unwrap_or(argv0.as_os_str());
+        let title: String = name
+            .to_string_lossy()
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect();
+        (!title.is_empty()).then_some(title)
     }
 }
 
@@ -167,5 +188,32 @@ mod tests {
         let launch =
             Launch::login_shell(OsStr::new("/bin/sh"), Path::new("/")).expect("/bin/sh exists");
         assert_eq!(launch.argv().to_vec(), vec![OsString::from("-sh")]);
+    }
+
+    #[test]
+    fn a_command_is_titled_after_its_argv0_file_name() {
+        let launch = Launch::command(&["/bin/sh".into(), "-c".into()], Path::new("/"))
+            .expect("/bin/sh exists");
+        assert_eq!(launch.title().as_deref(), Some("sh"));
+    }
+
+    #[test]
+    fn a_login_shell_has_no_title() {
+        let launch =
+            Launch::login_shell(OsStr::new("/bin/sh"), Path::new("/")).expect("/bin/sh exists");
+        assert_eq!(launch.title(), None);
+    }
+
+    #[test]
+    fn a_title_drops_control_characters() {
+        let dir = std::env::temp_dir().join(format!("tililix-title-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let exe = dir.join("evil\x1b]0;x\x07name");
+        std::fs::write(&exe, "#!/bin/sh\n").expect("write script");
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let launch = Launch::command(&[exe.clone().into_os_string()], &dir).expect("exe exists");
+        let title = launch.title();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(title.as_deref(), Some("evil]0;xname"));
     }
 }

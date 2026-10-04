@@ -164,6 +164,21 @@ def test_tab_on_the_focused_pane_adds_a_titled_tab(app):
     assert tabs[1]["panes"][0]["pane"] == int(result.stdout)
 
 
+def test_a_tab_running_a_command_is_named_after_it(app):
+    """`tab -e` titles the tab after the program, as Ghostty does, until it sets its own."""
+    result = _cli(app, "tab", "--pane", "focused", "-e", "/usr/bin/sleep", "30")
+    assert result.returncode == 0, result.stderr
+    pane = int(result.stdout)
+    tab = next(
+        t
+        for w in _panes(app)["windows"]
+        for t in w["tabs"]
+        if any(p["pane"] == pane for p in t["panes"])
+    )
+    assert tab["title"] == "sleep"
+    assert _cli(app, "close", "--pane", str(pane)).returncode == 0
+
+
 def test_list_json_matches_the_workspace(app):
     """`list --json` has the model's windows, tabs, active tabs and pane counts."""
     assert _cli(app, "split", "--pane", "focused").returncode == 0

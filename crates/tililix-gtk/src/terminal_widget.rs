@@ -399,6 +399,9 @@ mod imp {
                 .with(|s| s.borrow_mut().take())
                 .expect("create_terminal seeds the launch before TerminalWidget::new");
             self.pane_number.set(pane_number);
+            if let Some(title) = launch.title() {
+                *self.current_title.borrow_mut() = title;
+            }
             let env = tililix_core::child_env::child_env(std::env::vars_os(), pane_number);
             let (pty_process, pty_reader, pty_writer) = tililix_pty::spawn_pty(
                 &launch,
@@ -2386,7 +2389,8 @@ impl TerminalWidget {
         self.imp().pty_process.borrow().as_ref()?.cwd()
     }
 
-    /// Returns the most recent OSC window title, or empty if none was set.
+    /// Returns the most recent OSC window title, else the launched command's
+    /// name (see `Launch::title`), else empty.
     pub fn current_title(&self) -> String {
         self.imp().current_title.borrow().clone()
     }
