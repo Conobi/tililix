@@ -30,8 +30,6 @@ pub mod key_repeat;
 pub mod keybinds;
 pub mod logfmt;
 pub mod osc7;
-#[allow(dead_code)]
-pub mod palette;
 pub mod pane_numbers;
 pub mod paned_model;
 pub mod profile;

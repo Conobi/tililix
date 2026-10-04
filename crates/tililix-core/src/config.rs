@@ -40,6 +40,7 @@ impl HexColor {
     }
 
     /// Format as `"#rrggbb"` (lowercase).
+    #[cfg(test)]
     pub fn to_hex(self) -> String {
         format!("#{:02x}{:02x}{:02x}", self.r, self.g, self.b)
     }
@@ -1409,6 +1410,7 @@ impl Config {
     }
 
     /// Replace the profile display order.
+    #[cfg(test)]
     pub fn set_profile_order(&mut self, order: Vec<String>) {
         self.profile_order = order;
     }

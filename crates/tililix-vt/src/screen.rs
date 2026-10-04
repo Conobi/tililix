@@ -2,7 +2,7 @@
 //!
 //! Manages the grid of cells that makes up the visible terminal display,
 //! using a flat `Vec<Cell>` with stride-based indexing for cache locality.
-//! Includes dirty-tracking via generation counters for efficient rendering.
+//! A generation counter records whether any cell changed since a sync.
 
 use std::sync::Arc;
 
@@ -10,15 +10,14 @@ use crate::cell::{Cell, CellAttributes, CellFlags};
 
 /// The visible screen buffer.
 ///
-/// Maintains a flat cell grid with per-row dirty tracking via
-/// generation counters. The grid is populated by [`Terminal::screen()`]
-/// from the libghostty-vt render state.
+/// Maintains a flat cell grid and a generation counter bumped on every
+/// change. The grid is populated by [`Terminal::screen()`] from the
+/// libghostty-vt render state.
 pub struct Screen {
     cells: Vec<Cell>,
     stride: usize,
     rows: usize,
     cols: usize,
-    row_generations: Vec<u64>,
     generation: u64,
     row_wraps: Vec<bool>,
 }
@@ -31,7 +30,6 @@ impl Screen {
             stride: cols,
             rows,
             cols,
-            row_generations: vec![0; rows],
             generation: 0,
             row_wraps: vec![false; rows],
         }
@@ -73,14 +71,8 @@ impl Screen {
         self.stride = cols;
         self.rows = rows;
         self.cols = cols;
-        self.row_generations.resize(rows, 0);
         self.row_wraps.resize(rows, false);
         self.generation += 1;
-    }
-
-    /// Check if a row has been modified since the given generation.
-    pub fn row_dirty_since(&self, row: usize, since: u64) -> bool {
-        self.row_generations[row] > since
     }
 
     /// Get the current generation counter.
@@ -102,7 +94,7 @@ impl Screen {
 
     /// Update a cell in-place using the new compact representation.
     ///
-    /// Only bumps the row generation if the cell actually changed.
+    /// Only bumps the generation if the cell actually changed.
     #[inline]
     pub(crate) fn update_cell(
         &mut self,
@@ -117,7 +109,6 @@ impl Screen {
         let changed = self.cells[idx].update(c, flags, attrs, extra);
         if changed {
             self.generation += 1;
-            self.row_generations[row] = self.generation;
         }
         changed
     }

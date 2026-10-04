@@ -142,6 +142,7 @@ impl PaneNode {
     }
 
     /// Returns the number of terminal panes in this node.
+    #[cfg(test)]
     pub fn leaf_count(&self) -> usize {
         count_leaves(self)
     }
@@ -429,6 +430,7 @@ impl PanedModel {
     ///
     /// Returns false if no matching ancestor split exists or if the ratio
     /// is already at the clamp boundary.
+    #[cfg(test)]
     pub fn resize_toward(&mut self, target: PaneId, dir: Direction, delta: f64) -> bool {
         resize_toward_in(&mut self.root, target, dir, delta)
     }
@@ -1164,6 +1166,7 @@ fn neighbor_in(node: &PaneNode, target: PaneId, dir: Direction) -> Option<PaneId
 
 /// Recursively finds the deepest ancestor split matching the resize direction
 /// and adjusts its ratio.
+#[cfg(test)]
 fn resize_toward_in(node: &mut PaneNode, target: PaneId, dir: Direction, delta: f64) -> bool {
     match node {
         PaneNode::Terminal(_) => false,

@@ -1760,7 +1760,6 @@ dependencies = [
  "thiserror",
  "tililix-vt",
  "toml 0.8.23",
- "toml_edit 0.22.27",
  "uuid",
 ]
 
@@ -1780,15 +1779,12 @@ dependencies = [
  "gtk4",
  "jiff",
  "libadwaita",
- "libc",
  "log",
  "notify",
  "pango",
  "pangocairo",
  "regex",
- "serde",
  "serde_json",
- "thiserror",
  "tililix-core",
  "tililix-pty",
  "tililix-vt",
@@ -1802,7 +1798,6 @@ name = "tililix-pty"
 version = "0.1.0-dev"
 dependencies = [
  "libc",
- "log",
  "thiserror",
  "tokio",
 ]

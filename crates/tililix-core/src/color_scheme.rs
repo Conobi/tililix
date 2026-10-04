@@ -36,10 +36,11 @@ pub struct ColorScheme {
 // ---------------------------------------------------------------------------
 
 /// Raw TOML representation of a theme file.
+///
+/// Theme files also carry a `name` key; serde skips it because the scheme
+/// is named by the slug passed to [`parse_scheme_toml`].
 #[derive(Deserialize)]
 struct ThemeToml {
-    #[allow(dead_code)]
-    name: String,
     foreground: String,
     background: String,
     cursor: String,
@@ -242,8 +243,7 @@ pub fn featured_scheme_names() -> &'static [&'static str] {
 /// Parses a TOML theme string into a [`ColorScheme`].
 ///
 /// The `slug` parameter is used as the scheme's `name` (matching the HashMap
-/// key convention). The TOML `name` field is treated as a display-only hint
-/// and is not stored in the returned struct.
+/// key convention). A `name` key in the TOML is ignored.
 ///
 /// Returns `None` if the TOML is malformed or any hex color fails to parse.
 pub fn parse_scheme_toml(slug: &str, toml_str: &str) -> Option<ColorScheme> {

@@ -2637,18 +2637,7 @@ impl TerminalWidget {
         self.apply_color_config(fg, bg, cursor, &colors);
     }
 
-    /// Returns whether the terminal's running program is tracking mouse events.
-    #[allow(dead_code)]
-    pub(crate) fn is_mouse_tracking(&self) -> bool {
-        self.imp()
-            .terminal
-            .borrow()
-            .as_ref()
-            .is_some_and(|t| t.is_mouse_tracking())
-    }
-
     /// Returns the cached SchemeColorProfile for context color harmonization.
-    #[allow(dead_code)]
     pub(crate) fn scheme_color_profile(&self) -> Option<tililix_core::context::SchemeColorProfile> {
         self.imp().scheme_color_profile.borrow().clone()
     }
