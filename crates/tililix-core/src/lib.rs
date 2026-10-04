@@ -4,6 +4,22 @@
 //! config parsing, profile management, color schemes, the PanedModel binary
 //! tree, action constants, and common type definitions. No GTK dependency.
 
+/// Expands to the application id literal, `bi.cono.tililix.Tililix`.
+///
+/// A macro rather than only a `const` so that other names can be built from it
+/// with `concat!` at compile time, e.g. `concat!(tililix_core::app_id!(), ".Cli1")`.
+#[macro_export]
+macro_rules! app_id {
+    () => {
+        "bi.cono.tililix.Tililix"
+    };
+}
+
+/// The canonical application id. The app icon and desktop entry are named
+/// after it, and keep this name even when `TILILIX_APP_ID` overrides the
+/// D-Bus id.
+pub const APP_ID: &str = app_id!();
+
 pub mod child_env;
 pub mod cli;
 pub mod color_scheme;

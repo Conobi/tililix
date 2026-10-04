@@ -1025,7 +1025,7 @@ mod tests {
         let many = vec!["'q' 4"; 60].join("\n");
         for msg in [
             "",
-            "size 16384 of dev.tililix.Tililix1 in utf8/x11",
+            "size 16384 of bi.cono.tililix.Tililix1 in utf8/x11",
             "unbalanced 'quote and \"other 12",
             "\x1b[31mred\x1b[0m \u{202e}3'\u{2066}\"\r\n\t4\n\n\"5\x07\"",
             "path \\x1b[2J 0x1f 1e5 -3 7.",

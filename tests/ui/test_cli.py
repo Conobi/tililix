@@ -13,7 +13,7 @@ import time
 
 import pytest
 
-from helpers.app import TililixApp
+from helpers.app import APP_ID, TililixApp
 from helpers.atspi import AtSpiHelper
 
 
@@ -270,7 +270,7 @@ def test_targeting_errors_exit_2(app):
 def test_a_verb_without_an_instance_exits_3(app):
     """No owner for the bus name: exit 3, and nothing is started."""
     result = _cli(
-        app, "maximize", "--pane", "1", env_extra={"TILILIX_APP_ID": "dev.tililix.Tililix.Nobody"}
+        app, "maximize", "--pane", "1", env_extra={"TILILIX_APP_ID": f"{APP_ID}.Nobody"}
     )
     assert result.returncode == 3
     assert "error: Tililix is not running" in result.stderr

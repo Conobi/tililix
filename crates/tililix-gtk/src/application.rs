@@ -531,9 +531,9 @@ fn build_popover_css(css_class: &str, scheme: &tililix_core::ColorScheme) -> Str
 
 /// The D-Bus application id: `TILILIX_APP_ID` (test isolation; inherited by
 /// panes, so verbs run inside a test instance reach that instance) or
-/// `dev.tililix.Tililix`.
+/// [`tililix_core::APP_ID`].
 pub(crate) fn app_id() -> String {
-    std::env::var("TILILIX_APP_ID").unwrap_or_else(|_| "dev.tililix.Tililix".to_string())
+    std::env::var("TILILIX_APP_ID").unwrap_or_else(|_| tililix_core::APP_ID.to_string())
 }
 
 mod imp {

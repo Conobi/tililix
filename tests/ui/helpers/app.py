@@ -13,6 +13,9 @@ from gi.repository import Gio, GLib
 
 from .actions import send_keys, type_text
 
+# The canonical application id; test instances append a unique suffix.
+APP_ID = "bi.cono.tililix.Tililix"
+
 _instance_counter = itertools.count()
 
 # One directory per test run for the instances' stderr, so a crash leaves its
@@ -34,7 +37,7 @@ class TililixApp:
             "TILILIX_BIN", "target/release/tililix"
         )
         instance_id = next(_instance_counter)
-        self.app_id = f"dev.tililix.Tililix.Test{os.getpid()}i{instance_id}"
+        self.app_id = f"{APP_ID}.Test{os.getpid()}i{instance_id}"
         self.process = None
         self._action_group = None
         self._window_action_group = None

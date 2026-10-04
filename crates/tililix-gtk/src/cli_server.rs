@@ -1,4 +1,4 @@
-//! The server half of `dev.tililix.Tililix.Cli1`, exported on GApplication's
+//! The server half of `bi.cono.tililix.Tililix.Cli1`, exported on GApplication's
 //! own connection at the application object path.
 //!
 //! Calls run on the GTK main thread. Every argument is untrusted: any
@@ -14,12 +14,15 @@ use tililix_core::cli::SpawnOpts;
 
 use crate::application::Application;
 
-/// The interface name.
-pub(crate) const INTERFACE: &str = "dev.tililix.Tililix.Cli1";
+/// The interface name. A protocol name: it does not follow `TILILIX_APP_ID`.
+pub(crate) const INTERFACE: &str = concat!(tililix_core::app_id!(), ".Cli1");
 
 /// Introspection data; GDBus rejects calls whose argument types do not match it.
-const XML: &str = r#"<node>
-  <interface name="dev.tililix.Tililix.Cli1">
+const XML: &str = concat!(
+    r#"<node>
+  <interface name=""#,
+    tililix_core::app_id!(),
+    r#".Cli1">
     <method name="OpenWindow">
       <arg type="a{sv}" name="opts" direction="in"/>
       <arg type="u" name="pane" direction="out"/>
@@ -55,7 +58,8 @@ const XML: &str = r#"<node>
       <arg type="s" name="json" direction="out"/>
     </method>
   </interface>
-</node>"#;
+</node>"#
+);
 
 /// Exports `Cli1` for `app` at `object_path` on `connection`.
 ///
@@ -406,8 +410,8 @@ mod tests {
     #[test]
     fn object_path_follows_gapplication() {
         assert_eq!(
-            crate::cli_client::object_path("dev.tililix.Tililix.Test-1"),
-            "/dev/tililix/Tililix/Test_1"
+            crate::cli_client::object_path("bi.cono.tililix.Tililix.Test-1"),
+            "/bi/cono/tililix/Tililix/Test_1"
         );
     }
 }

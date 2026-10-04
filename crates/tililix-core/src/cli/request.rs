@@ -13,8 +13,9 @@ use super::FocusDir;
 pub const MAX_ARGV_ENTRIES: usize = 4096;
 /// Most bytes a program argv may hold in total.
 pub const MAX_ARGV_BYTES: usize = 128 * 1024;
-/// Prefix of every error name `Cli1` returns.
-pub const ERROR_PREFIX: &str = "dev.tililix.Tililix.Error.";
+/// Prefix of every error name `Cli1` returns. A protocol name: it does not
+/// follow `TILILIX_APP_ID`.
+pub const ERROR_PREFIX: &str = concat!(crate::app_id!(), ".Error.");
 
 /// Why a request failed. `Display` is the text the client prints after `error: `.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -42,7 +43,7 @@ pub enum CliError {
 }
 
 impl CliError {
-    /// The D-Bus error name, `dev.tililix.Tililix.Error.<Variant>`.
+    /// The D-Bus error name, [`ERROR_PREFIX`] followed by the variant name.
     pub fn dbus_name(&self) -> String {
         let variant = match self {
             CliError::NoSuchPane(_) => "NoSuchPane",
@@ -104,7 +105,7 @@ mod tests {
             dir: FocusDir::Left,
         };
         assert_eq!(e.to_string(), "no pane to the left of 7");
-        assert_eq!(e.dbus_name(), "dev.tililix.Tililix.Error.NoNeighbour");
+        assert_eq!(e.dbus_name(), "bi.cono.tililix.Tililix.Error.NoNeighbour");
         assert_eq!(CliError::NoSuchPane(7).to_string(), "no pane 7");
         assert_eq!(
             CliError::NoSuchProfile("X".into()).to_string(),
@@ -125,7 +126,7 @@ mod tests {
         );
         assert_eq!(
             CliError::NoSuchTab(9).dbus_name(),
-            "dev.tililix.Tililix.Error.NoSuchTab"
+            "bi.cono.tililix.Tililix.Error.NoSuchTab"
         );
     }
 

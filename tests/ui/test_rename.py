@@ -15,7 +15,7 @@ import pytest
 gi.require_version("Atspi", "2.0")
 from gi.repository import Atspi  # noqa: E402
 
-from helpers.app import TililixApp
+from helpers.app import APP_ID, TililixApp
 from helpers.atspi import AtSpiHelper
 
 
@@ -174,7 +174,7 @@ def test_a_forged_rename_call_is_checked_by_the_instance(app):
         [
             "gdbus", "call", "--session", "--dest", app.app_id,
             "--object-path", "/" + app.app_id.replace(".", "/"),
-            "--method", "dev.tililix.Tililix.Cli1.Rename",
+            "--method", f"{APP_ID}.Cli1.Rename",
             str(first), "{'title': <'a\\u001bb'>}",
         ],
         capture_output=True, text=True, timeout=10,

@@ -409,8 +409,10 @@ mod tests {
 
     #[test]
     fn our_error_names_keep_only_their_message() {
-        let e =
-            gio::DBusError::new_for_dbus_error("dev.tililix.Tililix.Error.NoSuchPane", "no pane 7");
+        let e = gio::DBusError::new_for_dbus_error(
+            "bi.cono.tililix.Tililix.Error.NoSuchPane",
+            "no pane 7",
+        );
         assert!(matches!(classify(e), CallError::Failed(ref m) if m == "no pane 7"));
         let e =
             gio::DBusError::new_for_dbus_error("org.freedesktop.DBus.Error.ServiceUnknown", "x");
