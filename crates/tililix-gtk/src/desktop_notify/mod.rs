@@ -349,13 +349,7 @@ impl DesktopSink for DesktopNotifier {
         target: &str,
         window: Option<&crate::window::Window>,
     ) {
-        let Some(app) = self.app.upgrade() else {
-            return;
-        };
-        let configured = crate::notifications::settings_for_pane(&app, notification.pane)
-            .map(|s| s.sound)
-            .unwrap_or_default();
-        let sound = sound::effective(&configured);
+        let sound = sound::effective(&notification.sound);
         let backend = Rc::clone(&self.backend.borrow());
         if matches!(*backend, Backend::InAppOnly) {
             log::debug!(

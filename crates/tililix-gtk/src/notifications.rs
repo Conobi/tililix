@@ -310,21 +310,6 @@ pub(crate) fn window_for_target(app: &Application, target: &str) -> Option<crate
     window_of_pane(app, pane)
 }
 
-/// The notification settings of `pane`'s current profile; `None` once the
-/// pane is gone. The desktop backends read the pane's sound from it.
-pub(crate) fn settings_for_pane(
-    app: &Application,
-    pane: PaneId,
-) -> Option<notify::NotificationSettings> {
-    let profile = {
-        let ws = app.workspace();
-        let ws = ws.borrow();
-        let (_, tid) = ws.locate_pane(pane)?;
-        ws.tab(tid)?.layout.find_leaf(pane)?.profile.clone()
-    };
-    Some(app.notification_settings(profile.as_deref()))
-}
-
 /// Clean shutdown: withdraws every desktop notification and dismisses toasts.
 pub(crate) fn shutdown(app: &Application) {
     app.attention().sink().withdraw_all();

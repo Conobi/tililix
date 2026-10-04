@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use super::policy::{escalate, EventKind, Surfaces};
 use super::rate::{Gate, RateLimiter};
 use super::sanitize::{clean_label, desktop_summary, sanitize, Sanitized};
-use super::{BellMode, NotificationSettings, ProgressState, VisibilityInputs};
+use super::{BellMode, NotificationSettings, NotificationSound, ProgressState, VisibilityInputs};
 use crate::{PaneId, WindowId};
 
 /// Determinate and error progress with no update for this long is cleared.
@@ -48,6 +48,8 @@ pub struct DesktopNotification {
     pub pane: PaneId,
     pub summary: String,
     pub body: String,
+    /// The pane's profile sound at the time of the event.
+    pub sound: NotificationSound,
 }
 
 /// One effect for the GTK layer to apply.
@@ -184,6 +186,7 @@ impl PaneState {
                 pane,
                 summary: desktop_summary(&ctx.label, &event.title),
                 body: event.body.clone(),
+                sound: ctx.settings.sound.clone(),
             }));
         }
     }
@@ -585,6 +588,27 @@ mod tests {
     }
 
     #[test]
+    fn a_desktop_post_carries_the_panes_sound_choice() {
+        let settings = NotificationSettings {
+            sound: NotificationSound::Off,
+            ..Default::default()
+        };
+        let mut n = Notifier::new();
+        let out = n.on_notification(
+            pane(1),
+            &ctx_in(win(1), inactive(true), settings),
+            "done",
+            "",
+            Instant::now(),
+        );
+        let Some(Delivery::Desktop(d)) = out.iter().find(|d| matches!(d, Delivery::Desktop(_)))
+        else {
+            panic!("no desktop: {out:?}");
+        };
+        assert_eq!(d.sound, NotificationSound::Off);
+    }
+
+    #[test]
     fn an_inactive_window_posts_and_highlights() {
         let (mut n, p, t0) = (Notifier::new(), pane(1), Instant::now());
         let out = n.on_notification(p, &ctx(inactive(true)), "done", "ok", t0);
@@ -592,6 +616,7 @@ mod tests {
             pane: p,
             summary: "build — done".into(),
             body: "ok".into(),
+            sound: NotificationSound::System,
         })));
         assert_eq!(
             n.pane_status(p).highlight,

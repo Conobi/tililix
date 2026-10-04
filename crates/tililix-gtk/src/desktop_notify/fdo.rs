@@ -456,6 +456,7 @@ mod tests {
             pane,
             summary: "<b>build</b> & co — done".to_owned(),
             body: "a < b & c > d \"q\"".to_owned(),
+            sound: Default::default(),
         }
     }
 
