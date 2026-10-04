@@ -615,6 +615,17 @@ mod tests {
         (bg, pane)
     }
 
+    /// Splits `pane` in `tid`, so closing or moving it leaves the tab alive.
+    fn split(app: &Application, tid: TabId, pane: PaneId) {
+        let summary = app
+            .workspace()
+            .borrow_mut()
+            .split_pane(tid, pane, SplitDirection::Horizontal, None)
+            .expect("a split");
+        crate::reconcile::apply(app, &summary);
+        pump(400);
+    }
+
     fn page_of(app: &Application, tid: TabId) -> adw::TabPage {
         let tab = app.tab_widget(tid).expect("tab widget");
         crate::window::find_page_in_any_view(tab.upcast_ref::<gtk4::Widget>())
@@ -884,6 +895,98 @@ mod tests {
             overview.is_ancestor(&toasts),
             "toasts render above the overview, not under it"
         );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh indicators_follow_a_pane_moved_to_another_tab"]
+    fn indicators_follow_a_pane_moved_to_another_tab() {
+        let (app, wid, first) = seeded_app();
+        let (bg, pane) = with_background_tab(&app, wid, first);
+        split(&app, bg, pane);
+        // An inactive window keeps the moved pane's marks: nothing is focused.
+        force_window_active(Some(false));
+        on_desktop_notification(&app, pane, "build", "done");
+        pump(50);
+        assert!(page_of(&app, bg).needs_attention());
+        assert!(!page_of(&app, first).needs_attention());
+
+        let target = app
+            .workspace()
+            .borrow()
+            .tab(first)
+            .expect("first tab")
+            .layout
+            .focused();
+        let moved = app
+            .workspace()
+            .borrow_mut()
+            .move_pane_to_tab(bg, pane, first, target, tililix_core::DragQuadrant::Right)
+            .expect("a move");
+        crate::reconcile::apply(&app, &moved);
+        pump(300);
+        assert!(!page_of(&app, bg).needs_attention(), "the old tab lets go");
+        assert!(
+            page_of(&app, first).needs_attention(),
+            "the new tab takes it"
+        );
+        assert!(widgets(&app, first, pane).highlighted());
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh indicators_follow_a_pane_torn_off_to_a_new_window"]
+    fn indicators_follow_a_pane_torn_off_to_a_new_window() {
+        let (app, wid, first) = seeded_app();
+        let (bg, pane) = with_background_tab(&app, wid, first);
+        split(&app, bg, pane);
+        force_window_active(Some(false));
+        on_desktop_notification(&app, pane, "build", "done");
+        pump(50);
+        assert!(page_of(&app, bg).needs_attention());
+
+        let torn = app
+            .workspace()
+            .borrow_mut()
+            .tear_off_pane_to_new_window(bg, pane)
+            .expect("a tear-off");
+        crate::reconcile::apply(&app, &torn);
+        pump(400);
+        let (new_wid, new_tab) = app
+            .workspace()
+            .borrow()
+            .locate_pane(pane)
+            .expect("the pane lives on");
+        assert_ne!(new_wid, wid);
+        assert!(!page_of(&app, bg).needs_attention(), "the old tab lets go");
+        assert!(
+            page_of(&app, new_tab).needs_attention(),
+            "the new tab takes it"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh closing_a_pane_withdraws_its_toast_and_clears_its_tab"]
+    fn closing_a_pane_withdraws_its_toast_and_clears_its_tab() {
+        let (app, wid, first) = seeded_app();
+        let (bg, pane) = with_background_tab(&app, wid, first);
+        split(&app, bg, pane);
+        on_desktop_notification(&app, pane, "build", "done");
+        pump(50);
+        assert!(live_toast(&app, pane));
+        assert!(page_of(&app, bg).needs_attention());
+
+        let closed = app
+            .workspace()
+            .borrow_mut()
+            .close_pane(bg, pane)
+            .expect("a close");
+        crate::reconcile::apply(&app, &closed);
+        pump(300);
+        assert!(
+            !live_toast(&app, pane),
+            "a closed pane's toast goes with it"
+        );
+        assert!(!page_of(&app, bg).needs_attention());
+        assert!(page_of(&app, bg).indicator_icon().is_none());
     }
 
     #[test]
