@@ -4,7 +4,6 @@ members = [
     "crates/tililix-vt",
     "crates/tililix-core",
     "crates/tililix-pty",
-    "crates/tililix-session",
     "crates/tililix-gtk",
     "crates/tililix-graphics",
 ]

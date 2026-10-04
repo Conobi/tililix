@@ -15,7 +15,6 @@ path = "src/main.rs"
 tililix-vt = { path = "../tililix-vt" }
 tililix-core = { path = "../tililix-core" }
 tililix-pty = { path = "../tililix-pty" }
-tililix-session = { path = "../tililix-session" }
 gtk4 = { workspace = true }
 libadwaita = { workspace = true }
 pangocairo = { workspace = true }

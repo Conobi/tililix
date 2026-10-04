@@ -1862,7 +1862,6 @@ dependencies = [
  "thiserror",
  "tililix-core",
  "tililix-pty",
- "tililix-session",
  "tililix-vt",
  "tokio",
  "toml 0.8.23",
@@ -1877,19 +1876,6 @@ dependencies = [
  "log",
  "thiserror",
  "tokio",
-]
-
-[[package]]
-name = "tililix-session"
-version = "0.1.0-dev"
-dependencies = [
- "dirs",
- "log",
- "serde",
- "serde_json",
- "thiserror",
- "tililix-core",
- "uuid",
 ]
 
 [[package]]
