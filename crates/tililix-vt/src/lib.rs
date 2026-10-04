@@ -503,67 +503,89 @@ mod tests {
         assert!(!spacer.has_text(), "spacer cell should not have text");
     }
 
-    /// Binary-search the minimum byte budget at each column width, then
-    /// verify `scrollback_lines_to_bytes` always meets or exceeds it.
-    #[test]
-    fn scrollback_byte_budget_calibration() {
-        let rows = 24_usize;
-        let configured_lines = 10_000_usize;
-        let feed_lines = configured_lines + rows + 50_000;
-        let line_data = "x\n".repeat(feed_lines);
+    /// `n` lines of the given kind: plain ASCII, SGR-heavy (a new 256-colour
+    /// fg/bg pair per line, which fills page style tables), or wide
+    /// characters plus combining graphemes.
+    fn scrollback_lines(kind: &str, start: usize, n: usize) -> String {
+        (start..start + n)
+            .map(|i| match kind {
+                "plain" => format!("{i}\r\n"),
+                "sgr" => format!(
+                    "\x1b[38;5;{};48;5;{};1;3;4m{i}\x1b[0m\r\n",
+                    i % 256,
+                    (i * 7) % 256
+                ),
+                _ => format!("{i} \u{1F600}\u{4E2D}e\u{301}a\u{308}\u{200D}\r\n"),
+            })
+            .collect()
+    }
 
-        eprintln!("\n--- binary-search minimum byte budget per width ---");
-        let mut worst_ratio: f64 = 0.0;
+    /// Rows of a ~400 KB page at `cols`, measured independently of
+    /// `scrollback_page_margin` so a broken margin cannot shrink the feed.
+    fn page_rows_estimate(cols: usize) -> usize {
+        400_000 / (8 + 8 * cols)
+    }
 
-        for &cols in &[80, 88, 100, 120, 160, 200, 215, 250, 300] {
-            let raw_row = 8 + cols * 8;
-
-            // Binary search: smallest budget giving >= configured_lines
-            let mut lo: usize = 1;
-            let mut hi: usize = 100_000_000;
-            while lo < hi {
-                let mid = lo + (hi - lo) / 2;
-                let mut t = Terminal::new_with_byte_budget(rows, cols, mid).unwrap();
-                t.feed(line_data.as_bytes());
-                if t.scrollback_rows() >= configured_lines {
-                    hi = mid;
-                } else {
-                    lo = mid + 1;
-                }
-            }
-            let min_budget = lo;
-            let ratio = min_budget as f64 / (configured_lines as f64 * raw_row as f64);
-            if ratio > worst_ratio {
-                worst_ratio = ratio;
-            }
-            eprintln!(
-                "cols={cols:>3}  raw_row={raw_row:>5}  min_budget={min_budget:>10}  \
-                 ratio={ratio:.4}x",
+    /// Feeds `lines` plus three pages of history, checking every eighth of a
+    /// page (pruning drops a whole page, so a dip lasts that long) that at
+    /// least `lines` are kept once that many were written, and never more
+    /// than `lines` plus the page margin.
+    fn assert_retains(term: &mut Terminal, kind: &str, lines: usize) {
+        let page = page_rows_estimate(term.cols());
+        let total = lines + 3 * page;
+        let chunk = (page / 8).max(1);
+        let mut fed = 0;
+        while fed < total {
+            term.feed(scrollback_lines(kind, fed, chunk).as_bytes());
+            fed += chunk;
+            let kept = term.scrollback_rows();
+            let cols = term.cols();
+            let ceiling = lines + crate::terminal::scrollback_page_margin(cols);
+            let written = fed.saturating_sub(term.rows());
+            assert!(
+                kept >= lines.min(written),
+                "{kind} cols={cols} lines={lines}: kept {kept} after {fed} lines",
+            );
+            assert!(
+                kept <= ceiling,
+                "{kind} cols={cols} lines={lines}: kept {kept} > ceiling {ceiling}",
             );
         }
-        eprintln!("worst ratio: {worst_ratio:.4}x");
+    }
 
-        // Verify the formula covers all widths
-        eprintln!("\n--- verifying scrollback_lines_to_bytes ---");
-        for &cols in &[80, 88, 100, 120, 160, 200, 215, 250, 300] {
-            let mut term = Terminal::new(rows, cols, configured_lines).unwrap();
-            term.feed(line_data.as_bytes());
-            let sb = term.scrollback_rows();
-            let budget = crate::terminal::scrollback_lines_to_bytes(configured_lines, cols, rows);
-            eprintln!(
-                "cols={cols:>3}  budget={budget:>10} ({:.1} MiB)  actual={sb}  delta={:+}",
-                budget as f64 / 1_048_576.0,
-                sb as isize - configured_lines as isize,
-            );
-            assert!(
-                sb >= configured_lines,
-                "cols={cols}: scrollback {sb} < configured {configured_lines}",
-            );
-            // Over-provision should be under 15% (page granularity + multiplier headroom)
-            assert!(
-                sb <= configured_lines + configured_lines * 15 / 100,
-                "cols={cols}: scrollback {sb} over-provisions by more than 15%",
-            );
+    /// The configured line count is a floor, whatever the width or content:
+    /// libghostty-vt prunes whole pages, so we ask it for one page more.
+    #[test]
+    fn scrollback_keeps_at_least_configured_lines() {
+        for &lines in &[100, 1_000, 10_000] {
+            for &cols in &[20, 80, 100, 300] {
+                for kind in ["plain", "sgr", "wide"] {
+                    let mut term = Terminal::new(24, cols, lines).expect("terminal creation");
+                    assert_retains(&mut term, kind, lines);
+                }
+            }
+        }
+    }
+
+    /// Zero lines means no scrollback at all, not one page of it.
+    #[test]
+    fn scrollback_zero_keeps_nothing() {
+        for &cols in &[20, 80, 300] {
+            let mut term = Terminal::new(24, cols, 0).expect("terminal creation");
+            term.feed(scrollback_lines("plain", 0, 5_000).as_bytes());
+            assert_eq!(term.scrollback_rows(), 0, "cols={cols}");
+        }
+    }
+
+    /// The page margin depends on the width, so a resize must keep the floor.
+    #[test]
+    fn scrollback_floor_survives_resize() {
+        let lines = 1_000;
+        let mut term = Terminal::new(24, 80, lines).expect("terminal creation");
+        term.feed(scrollback_lines("plain", 0, 5_000).as_bytes());
+        for &cols in &[300, 20, 100] {
+            term.resize(24, cols);
+            assert_retains(&mut term, "sgr", lines);
         }
     }
 

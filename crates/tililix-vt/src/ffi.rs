@@ -28,6 +28,8 @@ pub const GHOSTTY_OUT_OF_MEMORY: GhosttyResult = -1;
 pub const GHOSTTY_INVALID_VALUE: GhosttyResult = -2;
 /// Operation failed because the provided buffer was too small.
 pub const GHOSTTY_OUT_OF_SPACE: GhosttyResult = -3;
+/// A queried value is unset (e.g. an unlimited scrollback limit).
+pub const GHOSTTY_NO_VALUE: GhosttyResult = -4;
 
 // ---------------------------------------------------------------------------
 // Opaque handles
@@ -211,6 +213,7 @@ pub const GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS: i32 = 15;
 pub const GHOSTTY_TERMINAL_DATA_WIDTH_PX: i32 = 16;
 pub const GHOSTTY_TERMINAL_DATA_HEIGHT_PX: i32 = 17;
 pub const GHOSTTY_TERMINAL_DATA_SCROLLBACK_MAX_BYTES: i32 = 34;
+pub const GHOSTTY_TERMINAL_DATA_SCROLLBACK_MAX_LINES: i32 = 35;
 pub const GHOSTTY_TERMINAL_DATA_MODE: i32 = 37;
 
 // Terminal option types for ghostty_terminal_set().
@@ -223,6 +226,7 @@ pub const GHOSTTY_TERMINAL_OPT_SIZE: i32 = 6;
 pub const GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES: i32 = 8;
 pub const GHOSTTY_TERMINAL_OPT_PWD: i32 = 10;
 pub const GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES: i32 = 27;
+pub const GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES: i32 = 28;
 pub const GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION: i32 = 29;
 pub const GHOSTTY_TERMINAL_OPT_PROGRESS_REPORT: i32 = 30;
 
@@ -1040,7 +1044,8 @@ pub type GhosttyTerminalTitleChangedFn =
 extern "C" {
     // Terminal lifecycle
     /// `cols` and `rows` must be non-zero; scrollback is set afterwards
-    /// with `GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES` (default 10 000 bytes).
+    /// with `GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_{BYTES,LINES}` (default
+    /// 10 000 bytes, no line limit).
     pub fn ghostty_terminal_new(
         allocator: *const c_void,
         terminal: *mut GhosttyTerminal,
@@ -1452,17 +1457,52 @@ pub(crate) fn terminal_mode(terminal: GhosttyTerminal, mode: GhosttyMode) -> Opt
     (rc == GHOSTTY_SUCCESS).then_some(config.value)
 }
 
-/// Creates a terminal with primary-screen scrollback capped at
-/// `scrollback_bytes` (0 disables it); the caller owns the handle and frees it
-/// with `ghostty_terminal_free` (see `Drop for crate::Terminal`).
+/// Sets the primary screen's scrollback limits; `None` lifts a limit.
 ///
-/// `cols` and `rows` must be non-zero. Pruning is page-granular, so the
-/// effective cap is within one page (~400 KB) of `scrollback_bytes`. On
-/// failure, returns the failing step and its result code; nothing leaks.
+/// `terminal` must be live. Bytes are set first: `Some(0)` bytes is
+/// upstream's "no scrollback" switch and erases history. Both limits prune
+/// whole pages only.
+pub(crate) fn terminal_set_scrollback_limits(
+    terminal: GhosttyTerminal,
+    max_bytes: Option<usize>,
+    max_lines: Option<usize>,
+) -> Result<(), (&'static str, GhosttyResult)> {
+    for (step, option, value) in [
+        (
+            "scrollback_max_bytes",
+            GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES,
+            max_bytes,
+        ),
+        (
+            "scrollback_max_lines",
+            GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES,
+            max_lines,
+        ),
+    ] {
+        let ptr = value
+            .as_ref()
+            .map_or(std::ptr::null(), |v| v as *const usize as *const c_void);
+        // SAFETY: `terminal` is live (caller contract); both options read one
+        // `size_t` through `ptr` during the call, or treat NULL as "no limit".
+        let rc = unsafe { ghostty_terminal_set(terminal, option, ptr) };
+        if rc != GHOSTTY_SUCCESS {
+            return Err((step, rc));
+        }
+    }
+    Ok(())
+}
+
+/// Creates a terminal with the given scrollback limits (see
+/// [`terminal_set_scrollback_limits`]); the caller owns the handle and frees
+/// it with `ghostty_terminal_free` (see `Drop for crate::Terminal`).
+///
+/// `cols` and `rows` must be non-zero. On failure, returns the failing step
+/// and its result code; nothing leaks.
 pub(crate) fn terminal_new(
     cols: u16,
     rows: u16,
-    scrollback_bytes: usize,
+    max_bytes: Option<usize>,
+    max_lines: Option<usize>,
 ) -> Result<GhosttyTerminal, (&'static str, GhosttyResult)> {
     let mut handle: GhosttyTerminal = std::ptr::null_mut();
     // SAFETY: a null allocator selects the default; `handle` is a valid out
@@ -1471,19 +1511,10 @@ pub(crate) fn terminal_new(
     if rc != GHOSTTY_SUCCESS {
         return Err(("ghostty_terminal_new", rc));
     }
-    // SAFETY: `handle` is live; the option reads one `size_t` through the
-    // pointer during the call.
-    let rc = unsafe {
-        ghostty_terminal_set(
-            handle,
-            GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES,
-            &scrollback_bytes as *const usize as *const c_void,
-        )
-    };
-    if rc != GHOSTTY_SUCCESS {
+    if let Err(e) = terminal_set_scrollback_limits(handle, max_bytes, max_lines) {
         // SAFETY: `handle` came from `ghostty_terminal_new` and is not used again.
         unsafe { ghostty_terminal_free(handle) };
-        return Err(("scrollback_max_bytes", rc));
+        return Err(e);
     }
     Ok(handle)
 }
@@ -1514,10 +1545,10 @@ mod tests {
     /// the grid from whatever lands in the registers and loses the limit.
     #[test]
     fn ffi_terminal_new_uses_requested_grid_and_scrollback() {
-        let handle = terminal_new(80, 24, 100_000).expect("terminal creation");
-        let (mut cols, mut rows, mut max_bytes) = (0u16, 0u16, 0usize);
+        let handle = terminal_new(80, 24, None, Some(100_000)).expect("terminal creation");
+        let (mut cols, mut rows, mut max_lines, mut max_bytes) = (0u16, 0u16, 0usize, 0usize);
         // SAFETY: `handle` is live until the free below; DATA_COLS/ROWS
-        // write one `uint16_t` each, DATA_SCROLLBACK_MAX_BYTES one `size_t`.
+        // write one `uint16_t` each, the scrollback limits one `size_t` each.
         let rcs = unsafe {
             let rcs = [
                 ghostty_terminal_get(
@@ -1532,6 +1563,11 @@ mod tests {
                 ),
                 ghostty_terminal_get(
                     handle,
+                    GHOSTTY_TERMINAL_DATA_SCROLLBACK_MAX_LINES,
+                    &mut max_lines as *mut usize as *mut c_void,
+                ),
+                ghostty_terminal_get(
+                    handle,
                     GHOSTTY_TERMINAL_DATA_SCROLLBACK_MAX_BYTES,
                     &mut max_bytes as *mut usize as *mut c_void,
                 ),
@@ -1539,7 +1575,16 @@ mod tests {
             ghostty_terminal_free(handle);
             rcs
         };
-        assert_eq!(rcs, [GHOSTTY_SUCCESS; 3]);
-        assert_eq!((cols, rows, max_bytes), (80, 24, 100_000));
+        // The byte cap is lifted, so it reads back as "no value".
+        assert_eq!(
+            rcs,
+            [
+                GHOSTTY_SUCCESS,
+                GHOSTTY_SUCCESS,
+                GHOSTTY_SUCCESS,
+                GHOSTTY_NO_VALUE
+            ]
+        );
+        assert_eq!((cols, rows, max_lines), (80, 24, 100_000));
     }
 }

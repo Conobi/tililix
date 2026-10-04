@@ -83,6 +83,9 @@ pub struct Terminal {
     fg_override: Option<(u8, u8, u8)>,
     /// Rust-side default background override, used when a cell has no explicit bg.
     bg_override: Option<(u8, u8, u8)>,
+    /// Configured scrollback floor in lines; the libghostty-vt limit derived
+    /// from it depends on the width, so `resize` reapplies it.
+    scrollback_lines: usize,
     /// Working directory set by the embedder. libghostty-vt's own pwd is not
     /// used: OSC 7 and OSC 9;9 overwrite it with raw, unvalidated URLs.
     pwd: Option<std::path::PathBuf>,
@@ -95,25 +98,16 @@ unsafe impl Send for Terminal {}
 impl Terminal {
     /// Create a new terminal with the given dimensions and scrollback limit.
     ///
-    /// `max_scrollback` is in **lines**. Internally converted to bytes for
-    /// the libghostty-vt C API, which sizes scrollback storage in bytes.
+    /// At least `max_scrollback` lines of history are kept, at any width and
+    /// with any content; up to one page more may be (see
+    /// [`scrollback_page_margin`]). Zero disables scrollback.
     pub fn new(rows: usize, cols: usize, max_scrollback: usize) -> Result<Self, VtError> {
-        let scrollback_bytes = scrollback_lines_to_bytes(max_scrollback, cols, rows);
-        Self::new_with_byte_budget(rows, cols, scrollback_bytes)
-    }
-
-    /// Create a terminal with an explicit byte budget (bypasses line-to-byte
-    /// conversion). Exposed as `pub(crate)` for calibration tests.
-    pub(crate) fn new_with_byte_budget(
-        rows: usize,
-        cols: usize,
-        scrollback_bytes: usize,
-    ) -> Result<Self, VtError> {
         let grid_dim = |n: usize| u16::try_from(n).ok().filter(|&n| n > 0);
         let (Some(cols16), Some(rows16)) = (grid_dim(cols), grid_dim(rows)) else {
             return Err(VtError::InvalidSize { rows, cols });
         };
-        let handle = ffi::terminal_new(cols16, rows16, scrollback_bytes)
+        let (max_bytes, max_lines) = scrollback_limits(max_scrollback, cols);
+        let handle = ffi::terminal_new(cols16, rows16, max_bytes, max_lines)
             .map_err(|(step, rc)| VtError::InitFailed(step, rc))?;
 
         let mut render_state: ffi::GhosttyRenderState = std::ptr::null_mut();
@@ -211,6 +205,7 @@ impl Terminal {
             palette_overrides: Box::new([None; 256]),
             fg_override: None,
             bg_override: None,
+            scrollback_lines: max_scrollback,
             pwd: None,
         };
         // libghostty starts with a 0x0 px terminal; Kitty image placements
@@ -366,6 +361,14 @@ impl Terminal {
         }
         // Step 2 of a split resize, or the whole resize otherwise.
         self.ghostty_resize(cols, rows);
+        if cols_change && self.scrollback_lines > 0 {
+            let (max_bytes, max_lines) = scrollback_limits(self.scrollback_lines, cols);
+            if let Err((step, rc)) =
+                ffi::terminal_set_scrollback_limits(self.handle, max_bytes, max_lines)
+            {
+                log::warn!("{step} failed with code {rc} after resize to {cols} columns");
+            }
+        }
 
         self.rows = rows;
         self.cols = cols;
@@ -1022,28 +1025,36 @@ impl Drop for Terminal {
 // Scrollback byte-budget calculation
 // ---------------------------------------------------------------------------
 
-/// Convert a scrollback line count to the byte budget Ghostty's C API expects.
+/// Upper bound on the grid bytes of one standard libghostty-vt page.
 ///
-/// Each row costs `8 + cols*8` bytes of grid data (Row + Cells, both packed
-/// u64). Per-page metadata (styles, graphemes, hyperlinks, alignment) adds
-/// overhead measured via binary search across 80–300 cols:
+/// Measured at ~375 KB for every width from 1 to 1000 columns and for plain,
+/// 256-colour SGR and wide/grapheme output (upstream documents "about
+/// 400KB"); the bound leaves ~40% headroom for upstream layout changes.
+const PAGE_GRID_BYTES_BOUND: usize = 512 * 1024;
+
+/// Rows one page can hold at `cols`, rounded up.
 ///
-///   cols  overhead
-///    80   1.115x
-///   100   1.143x  (worst)
-///   120   1.120x
-///   200   1.098x
-///   300   1.100x
+/// libghostty-vt prunes whole pages until history is under its line limit,
+/// which can leave up to a page fewer lines than the limit. Asking for this
+/// many extra lines keeps the configured count as a floor.
+pub(crate) fn scrollback_page_margin(cols: usize) -> usize {
+    PAGE_GRID_BYTES_BOUND.div_ceil(8 + 8 * cols.max(1))
+}
+
+/// libghostty-vt `(max_bytes, max_lines)` limits that keep at least `lines`.
 ///
-/// We use 19/16 (1.1875x) to cover the worst case with a small margin.
-/// Pruning is page-granular, so some over-provision (~3–10%) is inherent.
-pub(crate) fn scrollback_lines_to_bytes(lines: usize, cols: usize, _rows: usize) -> usize {
+/// The byte cap is lifted (its default of 10 000 bytes would prune first),
+/// except for zero lines: a zero byte cap is upstream's "no scrollback"
+/// switch, whereas a zero line limit still keeps one page.
+fn scrollback_limits(lines: usize, cols: usize) -> (Option<usize>, Option<usize>) {
     if lines == 0 {
-        return 0;
+        (Some(0), None)
+    } else {
+        (
+            None,
+            Some(lines.saturating_add(scrollback_page_margin(cols))),
+        )
     }
-    let cols = cols.max(1);
-    let raw_row_bytes = 8_usize.saturating_add(cols.saturating_mul(8));
-    lines.saturating_mul(raw_row_bytes).saturating_mul(19) / 16
 }
 
 // ---------------------------------------------------------------------------

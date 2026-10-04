@@ -610,8 +610,7 @@ mod imp {
                     let (rows, cols) = renderer.grid_size(f64::from(width), f64::from(height));
                     if rows > 0 && cols > 0 {
                         // Recreate the terminal at the actual widget dimensions
-                        // so the scrollback byte budget is computed for the real
-                        // column count, not the placeholder INITIAL_COLS.
+                        // instead of reflowing from the placeholder INITIAL_COLS.
                         let scrollback = imp.config_scrollback.get();
                         let cursor_param = imp.config_cursor_style.get();
                         match Terminal::new(rows, cols, scrollback) {
@@ -634,7 +633,7 @@ mod imp {
                                 new_term.set_pwd(terminal.pwd().as_deref());
                                 *terminal = new_term;
                                 log::debug!(
-                                    "terminal recreated at {cols}x{rows} for correct scrollback budget",
+                                    "terminal recreated at {cols}x{rows}",
                                 );
                             }
                             Err(e) => {
