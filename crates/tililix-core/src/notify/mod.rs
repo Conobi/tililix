@@ -14,10 +14,9 @@
 use crate::PaneId;
 
 mod policy;
-// Crate-internal until the per-pane notifier state consumes it.
-#[cfg_attr(not(test), expect(dead_code))]
 mod rate;
 mod sanitize;
+mod state;
 
 pub use policy::{escalate, EventKind, Surfaces};
 pub use rate::{DEDUPE_WINDOW, MIN_DELIVERY_INTERVAL};
@@ -26,6 +25,11 @@ pub use sanitize::{
     MAX_BODY_GRAPHEMES, MAX_BODY_LINES, MAX_LABEL_GRAPHEMES, MAX_SUMMARY_GRAPHEMES,
     MAX_TITLE_GRAPHEMES, MAX_TOAST_TITLE_GRAPHEMES,
 };
+pub use state::{
+    AttentionKind, Delivery, DesktopNotification, Notifier, PaneContext, PaneStatus, TabStatus,
+    Toast, BELL_INTERVAL, PROGRESS_TIMEOUT,
+};
+pub use tililix_vt::ProgressState;
 
 /// What a bell does in a pane whose profile selects it. TOML spelling:
 /// `"system"`, `"visual"`, `"none"`.
