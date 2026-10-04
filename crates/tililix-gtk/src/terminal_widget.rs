@@ -1167,6 +1167,50 @@ mod imp {
             self.queue_draw();
         }
 
+        /// Starts or extends a selection for a primary-button press at `pos`
+        /// (absolute `(row, col)`), `n_press` being GTK's click count.
+        ///
+        /// Shift+press with an anchor keeps that anchor and the current
+        /// granularity and moves the free end to `pos`, as in Tilix and
+        /// Ghostty; a drag that follows keeps extending. GTK may count a
+        /// quick Shift+click after a double-click as a triple-click, so
+        /// `n_press` is ignored in that case.
+        pub(crate) fn begin_selection(&self, pos: (usize, usize), n_press: i32, shift: bool) {
+            self.is_selecting.set(true);
+            if shift && self.selection_start.borrow().is_some() {
+                self.extend_selection_to(pos.0, pos.1);
+                return;
+            }
+            match n_press {
+                1 => {
+                    self.clear_selection();
+                    *self.selection_start.borrow_mut() = Some(pos);
+                    self.selection_granularity.set(SelectionGranularity::Char);
+                }
+                2 => {
+                    self.select_word(pos.0, pos.1);
+                    self.selection_granularity.set(SelectionGranularity::Word);
+                }
+                _ => {
+                    self.select_line(pos.0);
+                    self.selection_granularity.set(SelectionGranularity::Line);
+                }
+            }
+        }
+
+        /// Moves the selection's free end to `(row, col)`, snapped to the
+        /// current granularity.
+        fn extend_selection_to(&self, row: usize, col: usize) {
+            match self.selection_granularity.get() {
+                SelectionGranularity::Char => {
+                    *self.selection_end.borrow_mut() = Some((row, col));
+                    self.queue_draw();
+                }
+                SelectionGranularity::Word => self.extend_multiclick_selection(row, col, 2),
+                SelectionGranularity::Line => self.extend_multiclick_selection(row, col, 3),
+            }
+        }
+
         /// Whether any text is currently selected.
         pub(crate) fn has_selection(&self) -> bool {
             self.selection_start.borrow().is_some() && self.selection_end.borrow().is_some()
@@ -1188,6 +1232,15 @@ mod imp {
         pub(crate) fn set_selection(&self, start: (usize, usize), end: (usize, usize)) {
             *self.selection_start.borrow_mut() = Some(start);
             *self.selection_end.borrow_mut() = Some(end);
+        }
+
+        /// The selection as `(start, end)`, in press order.
+        #[cfg(test)]
+        pub(crate) fn selection(&self) -> Option<SelectionRange> {
+            Some((
+                (*self.selection_start.borrow())?,
+                (*self.selection_end.borrow())?,
+            ))
         }
 
         /// Clear the active selection and request a redraw.
@@ -1953,41 +2006,29 @@ mod imp {
                     return;
                 };
 
-                if n_press == 1 {
-                    // Ctrl+Click opens URL — don't start selection.
-                    if modifier.contains(gdk4::ModifierType::CONTROL_MASK) {
-                        let hovered = imp.hovered_url.borrow();
-                        if let Some(hovered) = hovered.as_ref() {
-                            let url = &hovered.url;
-                            let scheme_ok = SAFE_SCHEMES
-                                .iter()
-                                .any(|s| url.to_lowercase().starts_with(s));
-                            if scheme_ok {
-                                log::info!("opening URL: {url}");
-                                match std::process::Command::new("xdg-open").arg(url).spawn() {
-                                    Ok(_) => {}
-                                    Err(e) => log::warn!("failed to open URL with xdg-open: {e}"),
-                                }
-                            } else {
-                                log::warn!("refusing to open URL with disallowed scheme: {url}");
+                // Ctrl+Click opens URL — don't start selection.
+                if n_press == 1 && modifier.contains(gdk4::ModifierType::CONTROL_MASK) {
+                    let hovered = imp.hovered_url.borrow();
+                    if let Some(hovered) = hovered.as_ref() {
+                        let url = &hovered.url;
+                        let scheme_ok = SAFE_SCHEMES
+                            .iter()
+                            .any(|s| url.to_lowercase().starts_with(s));
+                        if scheme_ok {
+                            log::info!("opening URL: {url}");
+                            match std::process::Command::new("xdg-open").arg(url).spawn() {
+                                Ok(_) => {}
+                                Err(e) => log::warn!("failed to open URL with xdg-open: {e}"),
                             }
+                        } else {
+                            log::warn!("refusing to open URL with disallowed scheme: {url}");
                         }
-                        return;
                     }
-
-                    imp.clear_selection();
-                    *imp.selection_start.borrow_mut() = Some(pos);
-                    imp.is_selecting.set(true);
-                    imp.selection_granularity.set(SelectionGranularity::Char);
-                } else if n_press == 2 {
-                    imp.select_word(pos.0, pos.1);
-                    imp.is_selecting.set(true);
-                    imp.selection_granularity.set(SelectionGranularity::Word);
-                } else {
-                    imp.select_line(pos.0);
-                    imp.is_selecting.set(true);
-                    imp.selection_granularity.set(SelectionGranularity::Line);
+                    return;
                 }
+
+                let shift = modifier.contains(gdk4::ModifierType::SHIFT_MASK);
+                imp.begin_selection(pos, n_press, shift);
             });
 
             // --- Mouse button release (forwarded when mouse tracking is active) ---
@@ -2073,18 +2114,7 @@ mod imp {
                     } else {
                         imp.stop_selection_scroll();
                         if let Some((row, col)) = imp.pixel_to_grid(x, y) {
-                            match imp.selection_granularity.get() {
-                                SelectionGranularity::Char => {
-                                    *imp.selection_end.borrow_mut() = Some((row, col));
-                                    imp.queue_draw();
-                                }
-                                SelectionGranularity::Word => {
-                                    imp.extend_multiclick_selection(row, col, 2);
-                                }
-                                SelectionGranularity::Line => {
-                                    imp.extend_multiclick_selection(row, col, 3);
-                                }
-                            }
+                            imp.extend_selection_to(row, col);
                         }
                     }
                 }
@@ -2674,6 +2704,77 @@ mod tests {
             "copy should run"
         );
         assert!(widget.imp().has_selection(), "copy cleared the selection");
+    }
+
+    /// Shift+click after a double-click extends word-wise from the first
+    /// word instead of dropping the selection.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shift_click_extends"]
+    fn shift_click_extends_a_word_selection() {
+        crate::test_display::init_test_display();
+        let widget = quiet_widget();
+        if let Some(terminal) = widget.imp().terminal.borrow_mut().as_mut() {
+            terminal.feed(b"alpha beta gamma");
+        }
+        widget.imp().begin_selection((0, 1), 2, false);
+        assert_eq!(widget.imp().selection(), Some(((0, 0), (0, 4))));
+
+        widget.imp().begin_selection((0, 12), 1, true);
+        assert_eq!(widget.imp().selection(), Some(((0, 0), (0, 15))));
+    }
+
+    /// GTK counts a quick Shift+click after a double-click as a third
+    /// press; it must still extend, not select the line.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shift_click_extends"]
+    fn shift_click_extends_whatever_the_click_count() {
+        crate::test_display::init_test_display();
+        let widget = quiet_widget();
+        if let Some(terminal) = widget.imp().terminal.borrow_mut().as_mut() {
+            terminal.feed(b"alpha beta gamma");
+        }
+        widget.imp().begin_selection((0, 13), 2, false);
+        widget.imp().begin_selection((0, 7), 3, true);
+        assert_eq!(widget.imp().selection(), Some(((0, 6), (0, 15))));
+    }
+
+    /// Shift+click after a triple-click extends line-wise.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shift_click_extends"]
+    fn shift_click_extends_a_line_selection() {
+        crate::test_display::init_test_display();
+        let widget = quiet_widget();
+        if let Some(terminal) = widget.imp().terminal.borrow_mut().as_mut() {
+            terminal.feed(b"one\r\ntwo\r\nthree");
+        }
+        let last_col = widget
+            .imp()
+            .terminal
+            .borrow()
+            .as_ref()
+            .expect("terminal")
+            .cols()
+            - 1;
+        widget.imp().begin_selection((0, 1), 3, false);
+        widget.imp().begin_selection((2, 2), 1, true);
+        assert_eq!(widget.imp().selection(), Some(((0, 0), (2, last_col))));
+    }
+
+    /// A plain click after a selection still starts over.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shift_click_extends"]
+    fn shift_click_extends_only_with_shift() {
+        crate::test_display::init_test_display();
+        let widget = quiet_widget();
+        if let Some(terminal) = widget.imp().terminal.borrow_mut().as_mut() {
+            terminal.feed(b"alpha beta gamma");
+        }
+        widget.imp().begin_selection((0, 1), 2, false);
+        widget.imp().begin_selection((0, 12), 1, false);
+        assert!(
+            !widget.imp().has_selection(),
+            "a plain click kept the selection"
+        );
     }
 
     /// Typing still drops the selection; only copying keeps it.
