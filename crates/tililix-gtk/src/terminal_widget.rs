@@ -638,7 +638,9 @@ mod imp {
                             }
                             Err(e) => {
                                 log::warn!("failed to recreate terminal at real size: {e}, falling back to resize");
-                                terminal.resize(rows, cols);
+                                if let Err(e) = terminal.resize(rows, cols) {
+                                    log::warn!("first-draw resize to {cols}x{rows} failed: {e}");
+                                }
                             }
                         }
                         let pty_ref = imp.pty_process.borrow();
@@ -1863,8 +1865,16 @@ mod imp {
                                 renderer.cell_height() as u32,
                             );
                         }
-                        terminal.resize(rows, cols);
-                        log::debug!("resize: {}x{} px -> {}x{} cells", width, height, cols, rows);
+                        match terminal.resize(rows, cols) {
+                            Ok(()) => log::debug!(
+                                "resize: {}x{} px -> {}x{} cells",
+                                width,
+                                height,
+                                cols,
+                                rows
+                            ),
+                            Err(e) => log::warn!("terminal resize failed: {e}"),
+                        }
                     }
 
                     // Resize the PTY (sends SIGWINCH to child).
@@ -2512,7 +2522,9 @@ impl TerminalWidget {
 
             if let Some(ref mut t) = *imp.terminal.borrow_mut() {
                 t.set_cell_size(new_size.0 as u32, new_size.1 as u32);
-                t.resize(rows, cols);
+                if let Err(e) = t.resize(rows, cols) {
+                    log::warn!("terminal resize after font change failed: {e}");
+                }
             }
 
             let resize_result = {

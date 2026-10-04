@@ -102,10 +102,7 @@ impl Terminal {
     /// with any content; up to one page more may be (see
     /// [`scrollback_page_margin`]). Zero disables scrollback.
     pub fn new(rows: usize, cols: usize, max_scrollback: usize) -> Result<Self, VtError> {
-        let grid_dim = |n: usize| u16::try_from(n).ok().filter(|&n| n > 0);
-        let (Some(cols16), Some(rows16)) = (grid_dim(cols), grid_dim(rows)) else {
-            return Err(VtError::InvalidSize { rows, cols });
-        };
+        let (rows16, cols16) = grid_size(rows, cols)?;
         let (max_bytes, max_lines) = scrollback_limits(max_scrollback, cols);
         let handle = ffi::terminal_new(cols16, rows16, max_bytes, max_lines)
             .map_err(|(step, rc)| VtError::InitFailed(step, rc))?;
@@ -211,7 +208,7 @@ impl Terminal {
         // libghostty starts with a 0x0 px terminal; Kitty image placements
         // sized in rows/cols would then be 0 px. Sync the default cell size
         // so the pixel dimensions are never zero.
-        terminal.ghostty_resize(cols, rows);
+        terminal.ghostty_resize(cols16, rows16);
         Ok(terminal)
     }
 
@@ -220,12 +217,12 @@ impl Terminal {
     /// libghostty derives its pixel dimensions (used to size Kitty image
     /// placements) from these values. With an unchanged grid this does not
     /// reflow, but it re-sends an in-band size report when mode 2048 is on.
-    fn ghostty_resize(&self, cols: usize, rows: usize) {
+    fn ghostty_resize(&self, cols: u16, rows: u16) {
         unsafe {
             ffi::ghostty_terminal_resize(
                 self.handle,
-                cols as u16,
-                rows as u16,
+                cols,
+                rows,
                 self.callback_state.cell_width,
                 self.callback_state.cell_height,
             );
@@ -348,36 +345,57 @@ impl Terminal {
     /// to work around a libghostty-vt bug where the cursor Y position used
     /// during reflow refers to the pre-resize active area, causing an integer
     /// underflow in the cursor-preservation logic.
-    pub fn resize(&mut self, rows: usize, cols: usize) {
+    ///
+    /// Sizes outside `1..=u16::MAX` are refused and leave the grid unchanged.
+    pub fn resize(&mut self, rows: usize, cols: usize) -> Result<(), VtError> {
+        let (rows16, cols16) = grid_size(rows, cols)?;
         let rows_shrink = rows < self.rows;
         let cols_change = cols != self.cols;
+
+        // Reflow rebuilds the pages at the new width and prunes them against
+        // the limit in force. The old width's margin is too small for a
+        // narrower grid's pages, so cover both widths until the reflow is done.
+        if cols_change {
+            let widest_margin = scrollback_page_margin(self.cols.min(cols));
+            self.apply_scrollback_limit(widest_margin);
+        }
 
         if rows_shrink && cols_change {
             // Step 1: change rows first (keeps old cols, so no reflow).
             // This adjusts the cursor Y to fit the new row count.
-            self.ghostty_resize(self.cols, rows);
-            self.callback_state.rows = rows as u16;
+            self.ghostty_resize(self.callback_state.cols, rows16);
+            self.callback_state.rows = rows16;
             self.rows = rows;
         }
         // Step 2 of a split resize, or the whole resize otherwise.
-        self.ghostty_resize(cols, rows);
-        if cols_change && self.scrollback_lines > 0 {
-            let (max_bytes, max_lines) = scrollback_limits(self.scrollback_lines, cols);
-            if let Err((step, rc)) =
-                ffi::terminal_set_scrollback_limits(self.handle, max_bytes, max_lines)
-            {
-                log::warn!("{step} failed with code {rc} after resize to {cols} columns");
-            }
+        self.ghostty_resize(cols16, rows16);
+        if cols_change {
+            self.apply_scrollback_limit(scrollback_page_margin(cols));
         }
 
         self.rows = rows;
         self.cols = cols;
-        self.callback_state.cols = cols as u16;
-        self.callback_state.rows = rows as u16;
+        self.callback_state.cols = cols16;
+        self.callback_state.rows = rows16;
 
         let cache = self.cache.get_mut();
         cache.screen.resize(rows, cols);
         cache.screen_dirty = true;
+        Ok(())
+    }
+
+    /// Sets libghostty-vt's line limit to the configured floor plus `margin`.
+    /// A disabled scrollback (zero lines) has no line limit to adjust.
+    fn apply_scrollback_limit(&mut self, margin: usize) {
+        if self.scrollback_lines == 0 {
+            return;
+        }
+        let max_lines = self.scrollback_lines.saturating_add(margin);
+        if let Err((step, rc)) =
+            ffi::terminal_set_scrollback_limits(self.handle, None, Some(max_lines))
+        {
+            log::warn!("{step} failed with code {rc} for a {max_lines}-line limit");
+        }
     }
 
     /// Get the terminal title (set via OSC 0/2).
@@ -464,7 +482,7 @@ impl Terminal {
         }
         self.callback_state.cell_width = width;
         self.callback_state.cell_height = height;
-        self.ghostty_resize(self.cols, self.rows);
+        self.ghostty_resize(self.callback_state.cols, self.callback_state.rows);
     }
 
     /// Terminal size in pixels `(width, height)` as libghostty sees it.
@@ -1022,8 +1040,18 @@ impl Drop for Terminal {
 }
 
 // ---------------------------------------------------------------------------
-// Scrollback byte-budget calculation
+// Scrollback limits
 // ---------------------------------------------------------------------------
+
+/// `(rows, cols)` as libghostty-vt's `uint16_t` grid dimensions, which must be
+/// non-zero.
+fn grid_size(rows: usize, cols: usize) -> Result<(u16, u16), VtError> {
+    let dim = |n: usize| u16::try_from(n).ok().filter(|&n| n > 0);
+    match (dim(rows), dim(cols)) {
+        (Some(rows16), Some(cols16)) => Ok((rows16, cols16)),
+        _ => Err(VtError::InvalidSize { rows, cols }),
+    }
+}
 
 /// Upper bound on the grid bytes of one standard libghostty-vt page.
 ///

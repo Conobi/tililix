@@ -201,7 +201,7 @@ mod tests {
         assert_eq!(term.rows(), 24);
         assert_eq!(term.cols(), 80);
 
-        term.resize(40, 120);
+        term.resize(40, 120).expect("valid size");
         assert_eq!(term.rows(), 40);
         assert_eq!(term.cols(), 120);
 
@@ -328,7 +328,7 @@ mod tests {
             }
             let _ = term.screen();
 
-            term.resize(end_rows, end_cols);
+            term.resize(end_rows, end_cols).expect("valid size");
             let screen = term.screen();
 
             let mut non_empty = 0;
@@ -503,13 +503,15 @@ mod tests {
         assert!(!spacer.has_text(), "spacer cell should not have text");
     }
 
-    /// `n` lines of the given kind: plain ASCII, SGR-heavy (a new 256-colour
-    /// fg/bg pair per line, which fills page style tables), or wide
-    /// characters plus combining graphemes.
+    /// `n` lines of the given kind: plain ASCII, long (60 columns, so it
+    /// wraps on narrow grids), SGR-heavy (a new 256-colour fg/bg pair per
+    /// line, which fills page style tables), or wide characters plus
+    /// combining graphemes.
     fn scrollback_lines(kind: &str, start: usize, n: usize) -> String {
         (start..start + n)
             .map(|i| match kind {
                 "plain" => format!("{i}\r\n"),
+                "long" => format!("{i:<60}\r\n"),
                 "sgr" => format!(
                     "\x1b[38;5;{};48;5;{};1;3;4m{i}\x1b[0m\r\n",
                     i % 256,
@@ -584,8 +586,44 @@ mod tests {
         let mut term = Terminal::new(24, 80, lines).expect("terminal creation");
         term.feed(scrollback_lines("plain", 0, 5_000).as_bytes());
         for &cols in &[300, 20, 100] {
-            term.resize(24, cols);
+            term.resize(24, cols).expect("valid size");
             assert_retains(&mut term, "sgr", lines);
+        }
+    }
+
+    /// Reflow rebuilds pages at the new width and prunes them against the
+    /// limit in force, so a resize must not drop full history below the floor.
+    /// Wrapped lines only take part when narrowing: widening unwraps them,
+    /// which legitimately shrinks the history counted in rows.
+    #[test]
+    fn scrollback_floor_holds_right_after_resize() {
+        let lines = 1_000;
+        for &(from, to) in &[(300, 20), (100, 20), (20, 300), (80, 100)] {
+            for kind in ["plain", "long", "sgr"] {
+                if kind == "long" && to > from {
+                    continue;
+                }
+                let mut term = Terminal::new(24, from, lines).expect("terminal creation");
+                let fill = lines + 3 * page_rows_estimate(from);
+                term.feed(scrollback_lines(kind, 0, fill).as_bytes());
+                term.resize(24, to).expect("valid size");
+                let kept = term.scrollback_rows();
+                assert!(kept >= lines, "{kind} {from}->{to} cols: kept {kept}");
+            }
+        }
+    }
+
+    /// `resize` refuses sizes outside `1..=u16::MAX` and keeps the old grid.
+    #[test]
+    fn resize_rejects_sizes_outside_u16() {
+        let mut term = Terminal::new(24, 80, 100).expect("terminal creation");
+        let too_big = usize::from(u16::MAX) + 1;
+        for (rows, cols) in [(24, too_big), (too_big, 80), (0, 80), (24, 0)] {
+            assert!(
+                matches!(term.resize(rows, cols), Err(VtError::InvalidSize { .. })),
+                "{rows}x{cols} should be refused"
+            );
+            assert_eq!((term.rows(), term.cols()), (24, 80));
         }
     }
 
@@ -631,7 +669,7 @@ mod tests {
         term.set_cell_size(10, 20);
         assert_eq!(term.pixel_size(), (800, 480));
 
-        term.resize(30, 100);
+        term.resize(30, 100).expect("valid size");
         assert_eq!(term.pixel_size(), (1000, 600));
     }
 
