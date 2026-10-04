@@ -26,10 +26,33 @@ pub enum TerminalEvent {
     TitleChanged(String),
     /// The terminal bell was triggered.
     Bell,
+    /// A program asked for a desktop notification (OSC 9 or OSC 777).
+    ///
+    /// Converted lossily from UTF-8 and otherwise raw: consumers must
+    /// sanitise before display. `title` is empty for OSC 9.
+    DesktopNotification { title: String, body: String },
+    /// A program reported progress (OSC 9;4).
+    Progress(ProgressState),
+}
+
+/// Progress reported through OSC 9;4; percentages are within 0..=100 and
+/// `None` means the program omitted one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgressState {
+    /// Hide any progress indicator.
+    Remove,
+    /// Determinate progress; an omitted percentage reads as 0.
+    Set(u8),
+    /// The task failed.
+    Error(Option<u8>),
+    /// Busy, completion unknown.
+    Indeterminate,
+    /// The task is paused.
+    Paused(Option<u8>),
 }
 
 /// Per-terminal userdata carried through C callbacks.
-struct CallbackState {
+pub(crate) struct CallbackState {
     /// Pending events from callbacks.
     events: Vec<TerminalEvent>,
     /// Accumulator for write-PTY data.
@@ -39,6 +62,58 @@ struct CallbackState {
     rows: u16,
     cell_width: u32,
     cell_height: u32,
+}
+
+impl CallbackState {
+    /// Queues an OSC 9/777 notification, minus ConEmu residue.
+    pub(crate) fn on_desktop_notification(&mut self, title: &[u8], body: &[u8]) {
+        if let Some(event) = desktop_notification_event(title, body) {
+            self.events.push(event);
+        }
+    }
+
+    /// Queues an OSC 9;4 report; unknown states are dropped.
+    pub(crate) fn on_progress_report(&mut self, state: i32, progress: i8) {
+        if let Some(progress) = progress_state(state, progress) {
+            self.events.push(TerminalEvent::Progress(progress));
+        }
+    }
+}
+
+/// The event for a notification request, or `None` for ConEmu residue.
+///
+/// libghostty-vt turns an OSC 9 payload it cannot parse as ConEmu (`9;1`,
+/// `9;4;7`, `9;42;x`) into a notification body. foot's rule drops those:
+/// empty title and a body of ASCII digits followed by `;` or the end. The
+/// accepted cost is that an all-digit OSC 9 notification is lost.
+fn desktop_notification_event(title: &[u8], body: &[u8]) -> Option<TerminalEvent> {
+    if title.is_empty() && is_conemu_residue(body) {
+        return None;
+    }
+    Some(TerminalEvent::DesktopNotification {
+        title: String::from_utf8_lossy(title).into_owned(),
+        body: String::from_utf8_lossy(body).into_owned(),
+    })
+}
+
+/// Whether `body` matches `^[0-9]+(;|$)`.
+fn is_conemu_residue(body: &[u8]) -> bool {
+    let digits = body.iter().take_while(|b| b.is_ascii_digit()).count();
+    digits > 0 && matches!(body.get(digits), None | Some(b';'))
+}
+
+/// Maps a C progress report (`progress` is -1 when omitted) to
+/// [`ProgressState`], clamping to 0..=100 even though upstream already does.
+fn progress_state(state: i32, progress: i8) -> Option<ProgressState> {
+    let percent = u8::try_from(progress).ok().map(|p| p.min(100));
+    Some(match state {
+        ffi::GHOSTTY_TERMINAL_PROGRESS_STATE_REMOVE => ProgressState::Remove,
+        ffi::GHOSTTY_TERMINAL_PROGRESS_STATE_SET => ProgressState::Set(percent.unwrap_or(0)),
+        ffi::GHOSTTY_TERMINAL_PROGRESS_STATE_ERROR => ProgressState::Error(percent),
+        ffi::GHOSTTY_TERMINAL_PROGRESS_STATE_INDETERMINATE => ProgressState::Indeterminate,
+        ffi::GHOSTTY_TERMINAL_PROGRESS_STATE_PAUSE => ProgressState::Paused(percent),
+        _ => return None,
+    })
 }
 
 /// Interior-mutable cache for screen state.
@@ -184,6 +259,9 @@ impl Terminal {
                 ffi::GHOSTTY_TERMINAL_OPT_BELL,
                 bell_callback as *const c_void,
             );
+        }
+        if !ffi::register_attention_callbacks(handle) {
+            log::warn!("libghostty-vt refused the notification/progress callbacks");
         }
 
         let terminal = Terminal {
@@ -1194,4 +1272,53 @@ unsafe extern "C" fn title_changed_callback(terminal: ffi::GhosttyTerminal, user
     };
 
     state.events.push(TerminalEvent::TitleChanged(title));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conemu_residue_rule() {
+        for body in ["1", "7", "12", "4;5", "42;payload", "0;"] {
+            assert!(is_conemu_residue(body.as_bytes()), "{body:?}");
+        }
+        for body in ["", "x1", "3 tests failed", "1a", ";1", "2026-10-04"] {
+            assert!(!is_conemu_residue(body.as_bytes()), "{body:?}");
+        }
+    }
+
+    #[test]
+    fn residue_rule_needs_an_empty_title() {
+        assert_eq!(desktop_notification_event(b"", b"1"), None);
+        assert_eq!(
+            desktop_notification_event(b"Build", b"1"),
+            Some(TerminalEvent::DesktopNotification {
+                title: "Build".into(),
+                body: "1".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn progress_mapping_clamps_and_drops_unknown_states() {
+        use ProgressState::*;
+        assert_eq!(
+            progress_state(ffi::GHOSTTY_TERMINAL_PROGRESS_STATE_SET, 120),
+            Some(Set(100))
+        );
+        assert_eq!(
+            progress_state(ffi::GHOSTTY_TERMINAL_PROGRESS_STATE_SET, -1),
+            Some(Set(0))
+        );
+        assert_eq!(
+            progress_state(ffi::GHOSTTY_TERMINAL_PROGRESS_STATE_ERROR, -5),
+            Some(Error(None))
+        );
+        assert_eq!(
+            progress_state(ffi::GHOSTTY_TERMINAL_PROGRESS_STATE_PAUSE, 100),
+            Some(Paused(Some(100)))
+        );
+        assert_eq!(progress_state(5, 50), None);
+    }
 }

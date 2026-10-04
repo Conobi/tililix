@@ -495,6 +495,9 @@ mod imp {
                                                         );
                                                     }
                                                     TerminalEvent::Bell => {}
+                                                    // Not surfaced yet: wired later.
+                                                    TerminalEvent::DesktopNotification { .. }
+                                                    | TerminalEvent::Progress(_) => {}
                                                 }
                                             }
                                         }

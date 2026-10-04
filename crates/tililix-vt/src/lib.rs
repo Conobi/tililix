@@ -42,7 +42,7 @@ pub use kitty_graphics::{
     PlacementIterator, PlacementLayer, PlacementRenderInfo,
 };
 pub use screen::Screen;
-pub use terminal::{Terminal, TerminalEvent};
+pub use terminal::{ProgressState, Terminal, TerminalEvent};
 
 /// Errors from libghostty-vt operations.
 #[derive(Debug, thiserror::Error)]

@@ -1037,6 +1037,46 @@ pub type GhosttyTerminalBellFn =
 pub type GhosttyTerminalTitleChangedFn =
     Option<unsafe extern "C" fn(terminal: GhosttyTerminal, userdata: *mut c_void)>;
 
+/// OSC 9 / OSC 777 notification request (sized struct). Both strings are
+/// borrowed for the duration of the callback only; `title` is empty for OSC 9.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GhosttyTerminalDesktopNotification {
+    pub size: usize,
+    pub title: GhosttyString,
+    pub body: GhosttyString,
+}
+
+/// Desktop-notification callback (`GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION`).
+pub type GhosttyTerminalDesktopNotificationFn = unsafe extern "C" fn(
+    terminal: GhosttyTerminal,
+    userdata: *mut c_void,
+    notification: *const GhosttyTerminalDesktopNotification,
+);
+
+pub const GHOSTTY_TERMINAL_PROGRESS_STATE_REMOVE: i32 = 0;
+pub const GHOSTTY_TERMINAL_PROGRESS_STATE_SET: i32 = 1;
+pub const GHOSTTY_TERMINAL_PROGRESS_STATE_ERROR: i32 = 2;
+pub const GHOSTTY_TERMINAL_PROGRESS_STATE_INDETERMINATE: i32 = 3;
+pub const GHOSTTY_TERMINAL_PROGRESS_STATE_PAUSE: i32 = 4;
+
+/// OSC 9;4 progress report (sized struct). `progress` is 0..=100, or -1
+/// when the program omitted it.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GhosttyTerminalProgressReport {
+    pub size: usize,
+    pub state: i32,
+    pub progress: i8,
+}
+
+/// Progress-report callback (`GHOSTTY_TERMINAL_OPT_PROGRESS_REPORT`).
+pub type GhosttyTerminalProgressReportFn = unsafe extern "C" fn(
+    terminal: GhosttyTerminal,
+    userdata: *mut c_void,
+    report: *const GhosttyTerminalProgressReport,
+);
+
 // ---------------------------------------------------------------------------
 // Extern declarations
 // ---------------------------------------------------------------------------
@@ -1534,6 +1574,87 @@ pub(crate) fn render_state_colors(
             out as *mut GhosttyRenderStateColors as *mut c_void,
         ) == GHOSTTY_SUCCESS
     }
+}
+
+/// Routes `terminal`'s OSC 9/777 notifications and OSC 9;4 progress reports
+/// to its [`crate::terminal::CallbackState`].
+///
+/// `terminal` must be live, and its `OPT_USERDATA` must already point at the
+/// `CallbackState` owned by the same `crate::Terminal`, which outlives the
+/// handle. Returns `false` if the library refused either callback.
+pub(crate) fn register_attention_callbacks(terminal: GhosttyTerminal) -> bool {
+    let notification: GhosttyTerminalDesktopNotificationFn = desktop_notification_trampoline;
+    let progress: GhosttyTerminalProgressReportFn = progress_report_trampoline;
+    // SAFETY: `terminal` is live; both values are `'static` functions with
+    // the C signatures these options expect.
+    unsafe {
+        ghostty_terminal_set(
+            terminal,
+            GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION,
+            notification as *const c_void,
+        ) == GHOSTTY_SUCCESS
+            && ghostty_terminal_set(
+                terminal,
+                GHOSTTY_TERMINAL_OPT_PROGRESS_REPORT,
+                progress as *const c_void,
+            ) == GHOSTTY_SUCCESS
+    }
+}
+
+// The trampolines and the handlers they call do not panic (no indexing,
+// no unwrap; allocation failure aborts), so nothing unwinds into C.
+
+unsafe extern "C" fn desktop_notification_trampoline(
+    _terminal: GhosttyTerminal,
+    userdata: *mut c_void,
+    notification: *const GhosttyTerminalDesktopNotification,
+) {
+    if userdata.is_null() || notification.is_null() {
+        return;
+    }
+    // SAFETY: `notification` is valid for this call; `size` is the first
+    // field of every version of the struct, so it is read before the rest.
+    let size = unsafe { (*notification).size };
+    if size < std::mem::size_of::<GhosttyTerminalDesktopNotification>() {
+        return;
+    }
+    // SAFETY: the struct is at least as large as ours; userdata is the
+    // `CallbackState` registered with this terminal (see
+    // `register_attention_callbacks`), reached synchronously from
+    // `Terminal::feed`, which holds `&mut Terminal`; the strings are
+    // borrowed for this call and copied before it returns.
+    let (state, title, body) = unsafe {
+        let n = &*notification;
+        (
+            &mut *(userdata as *mut crate::terminal::CallbackState),
+            raw_slice(n.title.ptr, n.title.len),
+            raw_slice(n.body.ptr, n.body.len),
+        )
+    };
+    state.on_desktop_notification(title, body);
+}
+
+unsafe extern "C" fn progress_report_trampoline(
+    _terminal: GhosttyTerminal,
+    userdata: *mut c_void,
+    report: *const GhosttyTerminalProgressReport,
+) {
+    if userdata.is_null() || report.is_null() {
+        return;
+    }
+    // SAFETY: as in `desktop_notification_trampoline`.
+    let size = unsafe { (*report).size };
+    if size < std::mem::size_of::<GhosttyTerminalProgressReport>() {
+        return;
+    }
+    // SAFETY: as in `desktop_notification_trampoline`.
+    let (state, report) = unsafe {
+        (
+            &mut *(userdata as *mut crate::terminal::CallbackState),
+            *report,
+        )
+    };
+    state.on_progress_report(report.state, report.progress);
 }
 
 #[cfg(test)]
