@@ -5,7 +5,8 @@
 //! service appears on or vanishes from the session bus:
 //! - GNotification when sandboxed (GLib routes it to the portal) or when
 //!   `org.gtk.Notifications` has an owner (GNOME Shell).
-//! - Our fd.o client ([`fdo`]) when only `org.freedesktop.Notifications` has one.
+//! - Our fd.o client ([`fdo`]) when only `org.freedesktop.Notifications` has
+//!   one, or when the bus can start a server for it on the first post.
 //! - None otherwise: panes keep their in-app marks only.
 
 pub(crate) mod fdo;
@@ -52,6 +53,26 @@ pub(crate) fn choose(sandboxed: bool, gtk_owned: bool, fdo_owned: bool) -> Backe
         BackendKind::Fdo
     } else {
         BackendKind::InAppOnly
+    }
+}
+
+/// What an fd.o client does when the server's owner changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FdoStep {
+    Keep,
+    /// An unbound client's auto-started server appeared.
+    Bind,
+    /// The bound server is gone or was replaced.
+    Replace,
+}
+
+/// The step for a client bound to `bound`, now that `owner` owns the name.
+pub(crate) fn fdo_step(bound: Option<&str>, owner: Option<&str>) -> FdoStep {
+    match (bound, owner) {
+        (None, None) => FdoStep::Keep,
+        (None, Some(_)) => FdoStep::Bind,
+        (Some(b), Some(o)) if b == o => FdoStep::Keep,
+        _ => FdoStep::Replace,
     }
 }
 
@@ -108,6 +129,8 @@ pub(crate) struct DesktopNotifier {
     gtk_owned: Cell<bool>,
     /// The unique name that owns `org.freedesktop.Notifications`.
     fdo_owner: RefCell<Option<String>>,
+    /// Whether the bus can start an fd.o server; asked once, when needed.
+    fdo_activatable: std::cell::OnceCell<bool>,
     /// Cloned out before every call, so a backend may re-enter the notifier.
     backend: RefCell<Rc<Backend>>,
     /// Stops each bus-name watch. (The watcher id type is not nameable:
@@ -130,6 +153,7 @@ pub(crate) fn install(app: &Application) {
         sandboxed,
         gtk_owned: Cell::new(false),
         fdo_owner: RefCell::new(None),
+        fdo_activatable: std::cell::OnceCell::new(),
         backend: RefCell::new(Rc::new(Backend::InAppOnly)),
         unwatch: RefCell::default(),
     });
@@ -146,24 +170,47 @@ pub(crate) fn install(app: &Application) {
     app.attention().set_desktop_sink(notifier);
 }
 
-/// The unique name owning `name`, asked synchronously (as GLib does when it
-/// picks its own backend). `None` when unowned or on any error.
-fn name_owner(connection: &gio::DBusConnection, name: &str) -> Option<String> {
+/// A synchronous call to the bus daemon (as GLib makes when it picks its
+/// own backend). `None` on any error.
+fn ask_bus(
+    connection: &gio::DBusConnection,
+    method: &str,
+    args: Option<&glib::Variant>,
+    reply: &str,
+) -> Option<glib::Variant> {
     connection
         .call_sync(
             Some("org.freedesktop.DBus"),
             "/org/freedesktop/DBus",
             "org.freedesktop.DBus",
-            "GetNameOwner",
-            Some(&(name,).to_variant()),
-            Some(glib::VariantTy::new("(s)").expect("a valid reply type")),
+            method,
+            args,
+            Some(glib::VariantTy::new(reply).expect("a valid reply type")),
             gio::DBusCallFlags::NONE,
             1_000,
             gio::Cancellable::NONE,
         )
-        .ok()?
-        .get::<(String,)>()
-        .map(|(owner,)| owner)
+        .ok()
+}
+
+/// The unique name owning `name`; `None` when unowned.
+fn name_owner(connection: &gio::DBusConnection, name: &str) -> Option<String> {
+    ask_bus(
+        connection,
+        "GetNameOwner",
+        Some(&(name,).to_variant()),
+        "(s)",
+    )?
+    .get::<(String,)>()
+    .map(|(owner,)| owner)
+}
+
+/// Whether the bus can start an fd.o notification server on demand (mako,
+/// dunst and swaync ship D-Bus `.service` files).
+pub(crate) fn activatable(connection: &gio::DBusConnection) -> bool {
+    ask_bus(connection, "ListActivatableNames", None, "(as)")
+        .and_then(|v| v.get::<(Vec<String>,)>())
+        .is_some_and(|(names,)| names.iter().any(|n| n == fdo::BUS_NAME))
 }
 
 /// A click relayed by the fd.o client: hand the token to the pane's window,
@@ -212,16 +259,31 @@ impl DesktopNotifier {
     }
 
     /// Replaces the backend when the owners call for another one, or when the
-    /// fd.o server restarted under a new unique name. The old backend's
+    /// fd.o server restarted under a new unique name; binds an unbound fd.o
+    /// client once its auto-started server appears. A replaced backend's
     /// notifications are withdrawn first.
     fn reselect(&self) {
         let owner = self.fdo_owner.borrow().clone();
-        let kind = choose(self.sandboxed, self.gtk_owned.get(), owner.is_some());
+        let gnotification = self.sandboxed || self.gtk_owned.get();
+        let fdo = owner.is_some() || (!gnotification && self.fdo_activatable());
+        let kind = choose(self.sandboxed, self.gtk_owned.get(), fdo);
         let current = Rc::clone(&self.backend.borrow());
         let unchanged = match (&*current, kind) {
             (Backend::InAppOnly, BackendKind::InAppOnly)
             | (Backend::Gio(_), BackendKind::GNotification) => true,
-            (Backend::Fdo(client), BackendKind::Fdo) => owner.as_deref() == Some(client.server()),
+            (Backend::Fdo(client), BackendKind::Fdo) => {
+                match (
+                    fdo_step(client.server().as_deref(), owner.as_deref()),
+                    &owner,
+                ) {
+                    (FdoStep::Keep, _) => true,
+                    (FdoStep::Bind, Some(owner)) => {
+                        client.bind(owner.clone());
+                        true
+                    }
+                    _ => false,
+                }
+            }
             _ => false,
         };
         if unchanged {
@@ -232,7 +294,7 @@ impl DesktopNotifier {
             (BackendKind::GNotification, _, _, Some(app)) => {
                 Backend::Gio(gnotification::GioSink::new(&app))
             }
-            (BackendKind::Fdo, Some(owner), Some(connection), Some(_)) => {
+            (BackendKind::Fdo, owner, Some(connection), Some(_)) => {
                 let app = self.app.clone();
                 Backend::Fdo(fdo::FdoClient::new(
                     connection,
@@ -249,6 +311,14 @@ impl DesktopNotifier {
         };
         log::info!("desktop notifications: {kind:?}");
         *self.backend.borrow_mut() = Rc::new(next);
+    }
+}
+
+impl DesktopNotifier {
+    fn fdo_activatable(&self) -> bool {
+        *self
+            .fdo_activatable
+            .get_or_init(|| self.connection.as_ref().is_some_and(activatable))
     }
 }
 
@@ -473,6 +543,19 @@ mod tests {
             post_with(BackendKind::GNotification, false, &System, false),
             ["gio", "play Theme"]
         );
+    }
+
+    #[test]
+    fn an_fdo_client_binds_once_and_is_replaced_when_its_server_goes() {
+        assert_eq!(
+            fdo_step(None, None),
+            FdoStep::Keep,
+            "still waiting for auto-start"
+        );
+        assert_eq!(fdo_step(None, Some(":1.7")), FdoStep::Bind);
+        assert_eq!(fdo_step(Some(":1.7"), Some(":1.7")), FdoStep::Keep);
+        assert_eq!(fdo_step(Some(":1.7"), Some(":1.9")), FdoStep::Replace);
+        assert_eq!(fdo_step(Some(":1.7"), None), FdoStep::Replace);
     }
 
     #[test]

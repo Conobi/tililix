@@ -5,10 +5,13 @@
 //! window as demanding attention. Here the token reaches
 //! `gtk::Window::set_startup_id` before `app.focus-pane` runs.
 //!
-//! A client is bound to one server: the unique bus name that owned
-//! `org.freedesktop.Notifications` when it was built. Calls go to that name,
-//! and signals from any other sender, or for ids this client did not get
-//! back from `Notify`, are ignored. A server restart means a new client.
+//! A client is bound to one server: the unique bus name that owns
+//! `org.freedesktop.Notifications`. Calls go to that name, and signals from
+//! any other sender, or for ids this client did not get back from `Notify`,
+//! are ignored. A server restart means a new client. When no server runs but
+//! one is activatable, the client starts unbound: calls go to the well-known
+//! name, which lets the bus start the server, and no signal is accepted until
+//! [`FdoClient::bind`] names the owner.
 //! Calls are asynchronous; replies and signals are handled on the main
 //! context that was current when the client was built (GTK's).
 
@@ -46,15 +49,13 @@ pub(crate) struct Capabilities {
     pub sound: bool,
 }
 
-impl Capabilities {
-    /// Assumed until `GetCapabilities` answers. Escaping a body the server
-    /// shows verbatim only costs visible entities; not escaping one it parses
-    /// lets a program inject links.
-    pub(crate) const UNKNOWN: Self = Self {
-        body_markup: true,
-        sound: false,
-    };
-}
+/// Assumed until `GetCapabilities` answers. Escaping a body the server shows
+/// verbatim only costs visible entities; not escaping one it parses lets a
+/// program inject links. Sound plays locally.
+pub(crate) const UNKNOWN_CAPABILITIES: Capabilities = Capabilities {
+    body_markup: true,
+    sound: false,
+};
 
 /// A pane's notification: a `Notify` in flight, by sequence number, or the
 /// id the server returned.
@@ -75,57 +76,69 @@ struct Issued {
 /// A client bound to one server (see the module doc).
 pub(crate) struct FdoClient {
     connection: gio::DBusConnection,
-    /// The server's unique bus name.
-    server: String,
+    /// The server's unique bus name; `None` until bound.
+    server: RefCell<Option<String>>,
     app_id: String,
     capabilities: Cell<Option<Capabilities>>,
     slots: RefCell<HashMap<PaneId, Slot>>,
     issued: RefCell<HashMap<u32, Issued>>,
     sequence: Cell<u64>,
-    subscriptions: RefCell<Vec<gio::SignalSubscriptionId>>,
+    subscription: RefCell<Option<gio::SignalSubscriptionId>>,
     on_activate: Box<dyn Fn(Activation)>,
 }
 
 impl FdoClient {
-    /// Subscribes to `server`'s signals and asks for its capabilities.
-    /// `on_activate` is called with no borrow of the client held, so it may
-    /// call back into it.
+    /// A client bound to `server`, or unbound when `None` (see the module
+    /// doc). `on_activate` is called with no borrow of the client held, so
+    /// it may call back into it.
     pub(crate) fn new(
         connection: gio::DBusConnection,
-        server: String,
+        server: Option<String>,
         app_id: String,
         on_activate: Box<dyn Fn(Activation)>,
     ) -> Rc<Self> {
         let client = Rc::new(Self {
             connection,
-            server,
+            server: RefCell::new(None),
             app_id,
             capabilities: Cell::new(None),
             slots: RefCell::default(),
             issued: RefCell::default(),
             sequence: Cell::new(0),
-            subscriptions: RefCell::default(),
+            subscription: RefCell::default(),
             on_activate,
         });
-        for member in ["ActionInvoked", "ActivationToken", "NotificationClosed"] {
-            let weak = Rc::downgrade(&client);
-            let id = client.connection.signal_subscribe(
-                Some(&client.server),
-                Some(IFACE),
-                Some(member),
-                Some(PATH),
-                None,
-                gio::DBusSignalFlags::NONE,
-                move |_, _, _, _, signal, params| {
-                    if let Some(client) = weak.upgrade() {
-                        client.on_signal(signal, params);
-                    }
-                },
-            );
-            client.subscriptions.borrow_mut().push(id);
+        if let Some(server) = server {
+            client.bind(server);
         }
-        let weak = Rc::downgrade(&client);
-        client.call("GetCapabilities", None, "(as)", move |reply| {
+        client
+    }
+
+    /// Binds an unbound client to `server`, the unique name that now owns
+    /// the well-known one: subscribes to its signals and asks for its
+    /// capabilities. A no-op once bound.
+    pub(crate) fn bind(self: &Rc<Self>, server: String) {
+        if self.server.borrow().is_some() {
+            return;
+        }
+        *self.server.borrow_mut() = Some(server.clone());
+        let weak = Rc::downgrade(self);
+        let id = self.connection.signal_subscribe(
+            Some(&server),
+            Some(IFACE),
+            None,
+            Some(PATH),
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |_, _, _, _, signal, params| {
+                if let Some(client) = weak.upgrade() {
+                    client.on_signal(signal, params);
+                }
+            },
+        );
+        *self.subscription.borrow_mut() = Some(id);
+        let weak = Rc::downgrade(self);
+        self.call("GetCapabilities", None, "(as)", move |reply| {
             let list = reply.ok().and_then(|v| v.get::<(Vec<String>,)>());
             if let (Some(client), Some((list,))) = (weak.upgrade(), list) {
                 let has = |name: &str| list.iter().any(|c| c == name);
@@ -135,16 +148,15 @@ impl FdoClient {
                 }));
             }
         });
-        client
     }
 
-    /// The unique bus name this client talks to.
-    pub(crate) fn server(&self) -> &str {
-        &self.server
+    /// The unique bus name this client talks to, once bound.
+    pub(crate) fn server(&self) -> Option<String> {
+        self.server.borrow().clone()
     }
 
     pub(crate) fn capabilities(&self) -> Capabilities {
-        self.capabilities.get().unwrap_or(Capabilities::UNKNOWN)
+        self.capabilities.get().unwrap_or(UNKNOWN_CAPABILITIES)
     }
 
     /// Posts `notification`, replacing the pane's live one. `on_posted` runs
@@ -159,15 +171,13 @@ impl FdoClient {
         on_posted: impl FnOnce() + 'static,
     ) {
         let pane = notification.pane;
-        let replaces = match self.slots.borrow().get(&pane) {
-            Some(Slot::Live(id)) => *id,
-            _ => 0,
-        };
         let sequence = self.sequence.get() + 1;
         self.sequence.set(sequence);
-        self.slots
-            .borrow_mut()
-            .insert(pane, Slot::Pending(sequence));
+        let slot = Slot::Pending(sequence);
+        let replaces = match self.slots.borrow_mut().insert(pane, slot) {
+            Some(Slot::Live(id)) => id,
+            _ => 0,
+        };
         let params = notify_params(
             &self.app_id,
             replaces,
@@ -180,14 +190,9 @@ impl FdoClient {
         let client = Rc::clone(self);
         let target = target.to_owned();
         self.call("Notify", Some(&params), "(u)", move |reply| {
-            let id = reply.map_err(|e| e.to_string()).and_then(|v| {
-                v.get::<(u32,)>()
-                    .map(|(id,)| id)
-                    .ok_or_else(|| "no id".to_owned())
-            });
-            match id {
-                Ok(id) => client.accepted(pane, sequence, replaces, id, target, on_posted),
-                Err(error) => client.refused(pane, sequence, &error),
+            match reply.map(|v| v.get::<(u32,)>()) {
+                Ok(Some((id,))) => client.accepted(pane, sequence, replaces, id, target, on_posted),
+                other => client.refused(pane, sequence, &format!("{other:?}")),
             }
         });
     }
@@ -195,12 +200,8 @@ impl FdoClient {
     /// Closes the pane's notification, live or in flight.
     pub(crate) fn withdraw(&self, pane: PaneId) {
         self.slots.borrow_mut().remove(&pane);
-        let ids: Vec<u32> = self
-            .issued
-            .borrow()
-            .iter()
-            .filter(|(_, issued)| issued.pane == pane)
-            .map(|(id, _)| *id)
+        let ids: Vec<u32> = (self.issued.borrow().iter())
+            .filter_map(|(id, i)| (i.pane == pane).then_some(*id))
             .collect();
         for id in ids {
             self.forget(id);
@@ -262,19 +263,13 @@ impl FdoClient {
     }
 
     fn on_signal(&self, signal: &str, params: &glib::Variant) {
-        match signal {
-            "ActivationToken" => {
-                let Some((id, token)) = params.get::<(u32, String)>() else {
-                    return;
-                };
+        match (signal, params.get::<(u32, String)>()) {
+            ("ActivationToken", Some((id, token))) => {
                 if let Some(issued) = self.issued.borrow_mut().get_mut(&id) {
                     issued.token = Some(token).filter(|t| t.len() <= MAX_TOKEN_LEN);
                 }
             }
-            "ActionInvoked" => {
-                let Some((id, key)) = params.get::<(u32, String)>() else {
-                    return;
-                };
+            ("ActionInvoked", Some((id, key))) => {
                 let activation = match self.issued.borrow_mut().get_mut(&id) {
                     Some(issued) if key == "default" => Activation {
                         target: issued.target.clone(),
@@ -284,7 +279,7 @@ impl FdoClient {
                 };
                 (self.on_activate)(activation);
             }
-            "NotificationClosed" => {
+            ("NotificationClosed", _) => {
                 if let Some((id, _reason)) = params.get::<(u32, u32)>() {
                     self.forget(id);
                 }
@@ -316,15 +311,19 @@ impl FdoClient {
         reply_type: &str,
         done: impl FnOnce(Result<glib::Variant, glib::Error>) + 'static,
     ) {
-        let reply_type = glib::VariantTy::new(reply_type).expect("a valid reply type");
+        // Unbound, the well-known name lets the bus start the server.
+        let (destination, flags) = match self.server() {
+            Some(server) => (server, gio::DBusCallFlags::NO_AUTO_START),
+            None => (BUS_NAME.to_owned(), gio::DBusCallFlags::NONE),
+        };
         self.connection.call(
-            Some(&self.server),
+            Some(&destination),
             PATH,
             IFACE,
             method,
             params,
-            Some(reply_type),
-            gio::DBusCallFlags::NO_AUTO_START,
+            Some(glib::VariantTy::new(reply_type).expect("a valid reply type")),
+            flags,
             CALL_TIMEOUT_MS,
             gio::Cancellable::NONE,
             done,
@@ -334,7 +333,7 @@ impl FdoClient {
 
 impl Drop for FdoClient {
     fn drop(&mut self) {
-        for id in self.subscriptions.take() {
+        if let Some(id) = self.subscription.take() {
             self.connection.signal_unsubscribe(id);
         }
     }
@@ -354,9 +353,7 @@ pub(crate) fn hints(app_id: &str, sound: &SoundHint) -> glib::Variant {
         SoundHint::None => {}
         SoundHint::Name(name) => dict.insert_value("sound-name", &name.to_variant()),
         // UTF-8 by construction (`has_sound_file_shape`).
-        SoundHint::File(path) => {
-            dict.insert_value("sound-file", &path.to_string_lossy().to_variant())
-        }
+        SoundHint::File(p) => dict.insert_value("sound-file", &p.to_string_lossy().to_variant()),
         SoundHint::Suppress => dict.insert_value("suppress-sound", &true.to_variant()),
     }
     dict.end()
@@ -484,7 +481,7 @@ mod tests {
             APP,
             7,
             &message(pane),
-            Capabilities::UNKNOWN,
+            UNKNOWN_CAPABILITIES,
             &SoundHint::None,
         );
         assert_eq!(params.type_().as_str(), "(susssasa{sv}i)");
@@ -676,17 +673,8 @@ mod tests {
         }
 
         impl Harness {
-            /// Iterates the context until `done`, for at most 5 s.
-            fn pump_until(&self, mut done: impl FnMut() -> bool) -> bool {
-                let deadline = Instant::now() + Duration::from_secs(5);
-                while Instant::now() < deadline {
-                    if done() {
-                        return true;
-                    }
-                    self.ctx.iteration(false);
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                done()
+            fn pump_until(&self, done: impl FnMut() -> bool) -> bool {
+                pump_until(&self.ctx, done)
             }
 
             /// Iterates for `ms`, so that something that must not happen has had the chance.
@@ -721,6 +709,19 @@ mod tests {
             }
         }
 
+        /// Iterates `ctx` until `done`, for at most 5 s.
+        fn pump_until(ctx: &glib::MainContext, mut done: impl FnMut() -> bool) -> bool {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if done() {
+                    return true;
+                }
+                ctx.iteration(false);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            done()
+        }
+
         fn target(pane: PaneId) -> String {
             format!("n0nce:{pane}")
         }
@@ -737,7 +738,7 @@ mod tests {
                 let sink = Rc::clone(&activations);
                 let client = FdoClient::new(
                     private_bus(),
-                    server.name(),
+                    Some(server.name()),
                     APP.to_owned(),
                     Box::new(move |a| sink.borrow_mut().push(a)),
                 );
@@ -897,7 +898,7 @@ mod tests {
             run(&["actions"], |h| {
                 let retired = FdoClient::new(
                     private_bus(),
-                    h.server.name(),
+                    Some(h.server.name()),
                     APP.to_owned(),
                     Box::new(|_| {}),
                 );
@@ -931,6 +932,149 @@ mod tests {
                 closed.sort_unstable();
                 assert_eq!(closed, [a, b]);
             });
+        }
+
+        /// The daemon `scripts/bus-test.sh` makes activatable on the private
+        /// bus. Owns the name for one notification: answers `Notify` with id
+        /// 1, and clicks it (token, then action) when asked for its
+        /// capabilities afterwards, which is what binding does.
+        const ACTIVATED_TOKEN: &str = "tok-activated";
+
+        /// Not a test of its own: the body of the activatable daemon. Returns
+        /// at once unless the private bus started it.
+        #[test]
+        #[ignore = "needs a private bus; run via scripts/bus-test.sh"]
+        fn activatable_daemon() {
+            if std::env::var("TILILIX_FAKE_NOTIFY_DAEMON").as_deref() != Ok("1") {
+                return;
+            }
+            // Only the bus that activated us, never an inherited session bus.
+            let address = std::env::var("DBUS_STARTER_ADDRESS").expect("started by bus activation");
+            let connection = gio::DBusConnection::for_address_sync(
+                &address,
+                gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+                    | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
+                None,
+                gio::Cancellable::NONE,
+            )
+            .expect("connect to the activating bus");
+            let info = gio::DBusNodeInfo::for_xml(SERVER_XML)
+                .expect("valid XML")
+                .lookup_interface(IFACE)
+                .expect("the XML declares the interface");
+            let (notified, done) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+            let (n, d) = (Rc::clone(&notified), Rc::clone(&done));
+            let _registration = connection
+                .register_object(PATH, &info)
+                .method_call(move |conn, _, _, _, method, _, invocation| match method {
+                    "Notify" => {
+                        n.set(true);
+                        invocation.return_value(Some(&(1u32,).to_variant()));
+                    }
+                    "GetCapabilities" => {
+                        invocation.return_value(Some(&(vec!["actions"],).to_variant()));
+                        if n.get() {
+                            for (signal, args) in [
+                                ("ActivationToken", (1u32, ACTIVATED_TOKEN).to_variant()),
+                                ("ActionInvoked", (1u32, "default").to_variant()),
+                            ] {
+                                let _ = conn.emit_signal(None, PATH, IFACE, signal, Some(&args));
+                            }
+                        }
+                    }
+                    _ => {
+                        d.set(method == "CloseNotification");
+                        invocation.return_value(None);
+                    }
+                })
+                .build()
+                .expect("register the daemon");
+            connection
+                .call_sync(
+                    Some("org.freedesktop.DBus"),
+                    "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus",
+                    "RequestName",
+                    Some(&(BUS_NAME, 4u32).to_variant()),
+                    None,
+                    gio::DBusCallFlags::NONE,
+                    1_000,
+                    gio::Cancellable::NONE,
+                )
+                .expect("own the notification name");
+            let ctx = glib::MainContext::default();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !done.get() && Instant::now() < deadline {
+                ctx.iteration(false);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let _ = connection.flush_sync(gio::Cancellable::NONE);
+        }
+
+        #[test]
+        #[ignore = "needs a private bus; run via scripts/bus-test.sh"]
+        fn an_activatable_server_starts_on_the_first_notify() {
+            let ctx = glib::MainContext::new();
+            ctx.with_thread_default(|| {
+                let connection = private_bus();
+                assert!(
+                    crate::desktop_notify::activatable(&connection),
+                    "bus-test.sh makes the fake daemon activatable"
+                );
+                let activations: Rc<RefCell<Vec<Activation>>> = Rc::default();
+                let sink = Rc::clone(&activations);
+                let client = FdoClient::new(
+                    connection.clone(),
+                    None,
+                    APP.to_owned(),
+                    Box::new(move |a| sink.borrow_mut().push(a)),
+                );
+                assert!(
+                    client.subscription.borrow().is_none(),
+                    "an unbound client listens to no one"
+                );
+                let posted = Rc::new(Cell::new(false));
+                let flag = Rc::clone(&posted);
+                client.post(
+                    &message(pane(1)),
+                    &target(pane(1)),
+                    &SoundHint::None,
+                    move || flag.set(true),
+                );
+                assert!(
+                    pump_until(&ctx, || posted.get()),
+                    "the first Notify started the daemon"
+                );
+
+                let owner = connection
+                    .call_sync(
+                        Some("org.freedesktop.DBus"),
+                        "/org/freedesktop/DBus",
+                        "org.freedesktop.DBus",
+                        "GetNameOwner",
+                        Some(&(BUS_NAME,).to_variant()),
+                        None,
+                        gio::DBusCallFlags::NONE,
+                        1_000,
+                        gio::Cancellable::NONE,
+                    )
+                    .ok()
+                    .and_then(|v| v.get::<(String,)>())
+                    .map(|(o,)| o)
+                    .expect("the daemon owns the name");
+                client.bind(owner.clone());
+                assert_eq!(client.server().as_deref(), Some(owner.as_str()));
+                assert!(pump_until(&ctx, || activations.borrow().len() == 1));
+                assert_eq!(
+                    activations.borrow()[0],
+                    Activation {
+                        target: target(pane(1)),
+                        token: Some(ACTIVATED_TOKEN.to_owned())
+                    }
+                );
+                client.withdraw_all();
+            })
+            .expect("own the test's main context");
         }
     }
 }
