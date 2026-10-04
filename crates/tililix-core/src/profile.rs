@@ -32,6 +32,8 @@ pub struct Profile {
     pub scrollback_lines: usize,
     /// Icon name from icon theme (shown in tab header).
     pub icon: Option<String>,
+    /// Bell mode and the notification and progress switches.
+    pub notifications: crate::notify::NotificationSettings,
 }
 
 impl Default for Profile {
@@ -47,6 +49,7 @@ impl Default for Profile {
             working_directory: String::new(),
             scrollback_lines: crate::config::DEFAULT_MAX_SCROLLBACK,
             icon: None,
+            notifications: crate::notify::NotificationSettings::default(),
         }
     }
 }

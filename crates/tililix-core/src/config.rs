@@ -443,6 +443,33 @@ fn extract_scheme_palette_color(
     validate_color(&format!("{section}.{key}"), &raw, default, warnings)
 }
 
+/// Parses a `[profiles.<name>.notifications]` table. A bad value warns and
+/// keeps that key's default; unknown keys are ignored.
+fn parse_notifications(
+    table: &toml::Table,
+    section: &str,
+    warnings: &mut Vec<ConfigWarning>,
+) -> crate::notify::NotificationSettings {
+    let defaults = crate::notify::NotificationSettings::default();
+    let bell = extract_string(table, section, "bell", warnings)
+        .and_then(|raw| {
+            crate::notify::BellMode::from_config_str(&raw).or_else(|| {
+                warnings.push(ConfigWarning::InvalidValue {
+                    section: section.to_string(),
+                    key: "bell".to_string(),
+                    message: format!("unknown bell mode \"{raw}\", expected system/visual/none"),
+                });
+                None
+            })
+        })
+        .unwrap_or(defaults.bell);
+    crate::notify::NotificationSettings {
+        bell,
+        desktop: extract_bool(table, section, "desktop", warnings).unwrap_or(defaults.desktop),
+        progress: extract_bool(table, section, "progress", warnings).unwrap_or(defaults.progress),
+    }
+}
+
 impl Config {
     /// Parse config from a TOML string.
     ///
@@ -747,6 +774,24 @@ impl Config {
 
                     let icon = extract_string(profile_table, &section, "icon", &mut warnings);
 
+                    let notifications_section = format!("{section}.notifications");
+                    let notifications = match profile_table.get("notifications") {
+                        None => profile_defaults.notifications,
+                        Some(v) => match v.as_table() {
+                            Some(nt) => {
+                                parse_notifications(nt, &notifications_section, &mut warnings)
+                            }
+                            None => {
+                                warnings.push(ConfigWarning::InvalidValue {
+                                    section: notifications_section,
+                                    key: String::new(),
+                                    message: format!("expected a table, got {}", toml_type_name(v)),
+                                });
+                                profile_defaults.notifications
+                            }
+                        },
+                    };
+
                     map.insert(
                         name.clone(),
                         crate::profile::Profile {
@@ -759,6 +804,7 @@ impl Config {
                             working_directory,
                             context_tint,
                             icon,
+                            notifications,
                         },
                     );
                 } else {
@@ -789,6 +835,7 @@ impl Config {
                         .unwrap_or_else(|| profile_defaults.working_directory.clone()),
                     context_tint: legacy_context_tint.unwrap_or(profile_defaults.context_tint),
                     icon: None,
+                    notifications: profile_defaults.notifications,
                 },
             );
             map
@@ -1025,6 +1072,8 @@ bitflags::bitflags! {
         const COLOR_SCHEMES = 0b1000_0000;
         /// Global appearance settings changed (opacity, context border).
         const APPEARANCE    = 0b0001_0000_0000;
+        /// A profile's notification settings changed (bell mode, desktop, progress).
+        const NOTIFICATIONS = 0b0010_0000_0000;
     }
 }
 
@@ -1035,11 +1084,17 @@ impl Config {
         if self.keybindings != other.keybindings {
             changes |= ConfigChange::KEYBINDINGS;
         }
-        if self.profiles != other.profiles
+        if profiles_without_notifications(&self.profiles)
+            != profiles_without_notifications(&other.profiles)
             || self.default_profile != other.default_profile
             || self.profile_order != other.profile_order
         {
             changes |= ConfigChange::PROFILES;
+        }
+        if notifications_by_profile(&self.profiles) != notifications_by_profile(&other.profiles)
+            || self.default_profile != other.default_profile
+        {
+            changes |= ConfigChange::NOTIFICATIONS;
         }
         if self.color_schemes != other.color_schemes {
             changes |= ConfigChange::COLOR_SCHEMES;
@@ -1049,6 +1104,31 @@ impl Config {
         }
         changes
     }
+}
+
+/// Profiles with their notification settings reset, so that a notification
+/// switch alone does not count as a profile (recolour) change.
+fn profiles_without_notifications(
+    profiles: &HashMap<String, crate::profile::Profile>,
+) -> HashMap<&str, crate::profile::Profile> {
+    profiles
+        .iter()
+        .map(|(name, p)| {
+            let mut p = p.clone();
+            p.notifications = crate::notify::NotificationSettings::default();
+            (name.as_str(), p)
+        })
+        .collect()
+}
+
+/// Each profile's notification settings, by name.
+fn notifications_by_profile(
+    profiles: &HashMap<String, crate::profile::Profile>,
+) -> HashMap<&str, crate::notify::NotificationSettings> {
+    profiles
+        .iter()
+        .map(|(name, p)| (name.as_str(), p.notifications))
+        .collect()
 }
 
 /// Validate a hex color field from config, falling back to default with a warning.
@@ -1250,6 +1330,28 @@ impl Config {
             // icon — write when present
             if let Some(ref icon) = profile.icon {
                 out.push_str(&format!("icon = \"{}\"\n", toml_escape(icon)));
+            }
+
+            // notifications — a sub-table, written only when not the defaults
+            let notifications = &profile.notifications;
+            let defaults = &profile_defaults.notifications;
+            if notifications != defaults {
+                out.push_str(&format!(
+                    "\n[profiles.\"{}\".notifications]\n",
+                    toml_escape(name)
+                ));
+                if notifications.bell != defaults.bell {
+                    out.push_str(&format!(
+                        "bell = \"{}\"\n",
+                        notifications.bell.as_config_str()
+                    ));
+                }
+                if notifications.desktop != defaults.desktop {
+                    out.push_str(&format!("desktop = {}\n", notifications.desktop));
+                }
+                if notifications.progress != defaults.progress {
+                    out.push_str(&format!("progress = {}\n", notifications.progress));
+                }
             }
         }
 
@@ -2504,6 +2606,138 @@ unfocused_text_desaturation = -0.3
             parsed.profiles.get("Profile 2").unwrap().color_scheme,
             "nord"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Notification settings
+    // -----------------------------------------------------------------------
+
+    use crate::notify::{BellMode, NotificationSettings};
+
+    #[test]
+    fn from_toml_parses_profile_notifications() {
+        let (cfg, warnings) = Config::from_toml(
+            r#"
+            default_profile = "dev"
+            [profiles.dev]
+            color_scheme = "nord"
+            [profiles.dev.notifications]
+            bell = "visual"
+            desktop = false
+            progress = false
+            sound = "system"
+            "#,
+        );
+        assert!(
+            warnings.is_empty(),
+            "sound is ignored silently: {warnings:?}"
+        );
+        assert_eq!(
+            cfg.profiles["dev"].notifications,
+            NotificationSettings {
+                bell: BellMode::Visual,
+                desktop: false,
+                progress: false
+            }
+        );
+    }
+
+    #[test]
+    fn notifications_default_when_absent() {
+        let (cfg, _) = Config::from_toml("[profiles.dev]\ncolor_scheme = \"nord\"");
+        assert_eq!(
+            cfg.profiles["dev"].notifications,
+            NotificationSettings::default()
+        );
+        let (cfg, _) = Config::from_toml("");
+        assert_eq!(
+            cfg.profiles["default"].notifications,
+            NotificationSettings::default()
+        );
+    }
+
+    #[test]
+    fn invalid_notification_values_warn_and_default() {
+        let (cfg, warnings) = Config::from_toml(
+            "[profiles.dev.notifications]\nbell = \"loud\"\ndesktop = \"yes\"\nprogress = true",
+        );
+        let n = cfg.profiles["dev"].notifications;
+        assert_eq!(
+            (n.bell, n.desktop, n.progress),
+            (BellMode::System, true, true)
+        );
+        for key in ["bell", "desktop"] {
+            assert!(
+                warnings.iter().any(|w| matches!(w,
+                    ConfigWarning::InvalidValue { section, key: k, .. }
+                        if section == "profiles.dev.notifications" && k == key)),
+                "{key}: {warnings:?}"
+            );
+        }
+        let (_, warnings) = Config::from_toml("[profiles.dev]\nnotifications = 3");
+        assert!(warnings.iter().any(|w| matches!(w,
+            ConfigWarning::InvalidValue { section, .. } if section == "profiles.dev.notifications")));
+    }
+
+    #[test]
+    fn notifications_round_trip_through_the_writer() {
+        let mut cfg = Config::default();
+        let quiet = crate::profile::Profile {
+            notifications: NotificationSettings {
+                bell: BellMode::Off,
+                desktop: true,
+                progress: false,
+            },
+            ..crate::profile::Profile::default()
+        };
+        cfg.add_profile("Quiet One".to_string(), quiet).unwrap();
+        cfg.add_profile("plain".to_string(), crate::profile::Profile::default())
+            .unwrap();
+        let toml_str = Config::write_profiles_to_toml(
+            "",
+            &cfg.default_profile,
+            &cfg.profile_order,
+            &cfg.profiles,
+        );
+        assert!(
+            toml_str.contains("[profiles.\"Quiet One\".notifications]"),
+            "{toml_str}"
+        );
+        assert!(toml_str.contains("bell = \"none\""));
+        assert!(!toml_str.contains("desktop ="), "defaults are not written");
+        assert_eq!(
+            toml_str.matches(".notifications]").count(),
+            1,
+            "a default profile writes no table"
+        );
+        let (parsed, warnings) = Config::from_toml(&toml_str);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            parsed.profiles["Quiet One"].notifications,
+            cfg.profiles["Quiet One"].notifications
+        );
+    }
+
+    #[test]
+    fn a_notification_edit_sets_only_the_notifications_flag() {
+        let a = Config::from_toml("[profiles.default]\ncolor_scheme = \"nord\"").0;
+        let mut b = Config::from_toml("[profiles.default]\ncolor_scheme = \"nord\"").0;
+        b.profiles.get_mut("default").unwrap().notifications.desktop = false;
+        let d = a.diff(&b);
+        assert!(d.contains(ConfigChange::NOTIFICATIONS));
+        assert!(
+            !d.contains(ConfigChange::PROFILES),
+            "no recolour for a notification switch"
+        );
+    }
+
+    #[test]
+    fn a_profile_edit_does_not_set_the_notifications_flag() {
+        let a = Config::from_toml("[profiles.default]\ncolor_scheme = \"nord\"").0;
+        let b = Config::from_toml("[profiles.default]\ncolor_scheme = \"dracula\"").0;
+        let d = a.diff(&b);
+        assert!(d.contains(ConfigChange::PROFILES));
+        assert!(!d.contains(ConfigChange::NOTIFICATIONS));
     }
 }
 
