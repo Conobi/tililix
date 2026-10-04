@@ -56,6 +56,18 @@ pub(crate) fn choose(sandboxed: bool, gtk_owned: bool, fdo_owned: bool) -> Backe
     }
 }
 
+/// Whether the fd.o client should post: its name has an owner, or nothing
+/// outranks it and the bus can start a server. `activatable` is a synchronous
+/// bus call, so it runs only when its answer decides, and is not cached: a
+/// server installed after startup is picked up at the next reselection.
+pub(crate) fn wants_fdo(
+    fdo_owned: bool,
+    gnotification: bool,
+    activatable: impl FnOnce() -> bool,
+) -> bool {
+    fdo_owned || (!gnotification && activatable())
+}
+
 /// What an fd.o client does when the server's owner changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FdoStep {
@@ -153,8 +165,6 @@ pub(crate) struct DesktopNotifier {
     gtk_owned: Cell<bool>,
     /// The unique name that owns `org.freedesktop.Notifications`.
     fdo_owner: RefCell<Option<String>>,
-    /// Whether the bus can start an fd.o server; asked once, when needed.
-    fdo_activatable: std::cell::OnceCell<bool>,
     /// Cloned out before every call, so a backend may re-enter the notifier.
     backend: RefCell<Rc<Backend>>,
     /// Stops each bus-name watch. (The watcher id type is not nameable:
@@ -178,7 +188,6 @@ pub(crate) fn install(app: &Application) {
         sandboxed,
         gtk_owned: Cell::new(false),
         fdo_owner: RefCell::new(None),
-        fdo_activatable: std::cell::OnceCell::new(),
         backend: RefCell::new(Rc::new(Backend::InAppOnly)),
         unwatch: RefCell::default(),
     });
@@ -290,7 +299,9 @@ impl DesktopNotifier {
     fn reselect(&self) {
         let owner = self.fdo_owner.borrow().clone();
         let gnotification = self.sandboxed || self.gtk_owned.get();
-        let fdo = owner.is_some() || (!gnotification && self.fdo_activatable());
+        let fdo = wants_fdo(owner.is_some(), gnotification, || {
+            self.connection.as_ref().is_some_and(activatable)
+        });
         let kind = choose(self.sandboxed, self.gtk_owned.get(), fdo);
         let current = Rc::clone(&self.backend.borrow());
         let unchanged = match (&*current, kind) {
@@ -336,14 +347,6 @@ impl DesktopNotifier {
         };
         log::info!("desktop notifications: {kind:?}");
         *self.backend.borrow_mut() = Rc::new(next);
-    }
-}
-
-impl DesktopNotifier {
-    fn fdo_activatable(&self) -> bool {
-        *self
-            .fdo_activatable
-            .get_or_init(|| self.connection.as_ref().is_some_and(activatable))
     }
 }
 
@@ -581,6 +584,25 @@ mod tests {
         assert_eq!(fdo_step(Some(":1.7"), Some(":1.7")), FdoStep::Keep);
         assert_eq!(fdo_step(Some(":1.7"), Some(":1.9")), FdoStep::Replace);
         assert_eq!(fdo_step(Some(":1.7"), None), FdoStep::Replace);
+    }
+
+    #[test]
+    fn activatability_is_asked_on_every_reselection_that_needs_it() {
+        let asked = Cell::new(0);
+        let answers = [false, true];
+        let ask = |i: usize| {
+            asked.set(asked.get() + 1);
+            answers[i]
+        };
+        assert!(!wants_fdo(false, false, || ask(0)));
+        assert!(
+            wants_fdo(false, false, || ask(1)),
+            "a server installed since the last selection counts"
+        );
+        assert_eq!(asked.get(), 2);
+        assert!(wants_fdo(true, false, || ask(0)), "an owner suffices");
+        assert!(!wants_fdo(false, true, || ask(1)), "GNotification wins");
+        assert_eq!(asked.get(), 2, "the bus is not asked when it cannot matter");
     }
 
     #[test]
