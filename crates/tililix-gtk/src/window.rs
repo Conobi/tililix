@@ -2363,10 +2363,10 @@ mod tests {
             .and_then(|r| r.upcast::<gtk4::Widget>().downcast::<Window>().ok())
             .expect("the seed tab's window");
         let first = tab.terminal_for(tab.focused_pane()).expect("seed terminal");
-        // The scanner keeps state across reads, so split the report in two.
+        // The VT parser keeps state across reads, so split the report in two.
         let (a, b) = url.as_bytes().split_at(5);
-        first.track_reported_dir(a);
-        first.track_reported_dir(b);
+        first.process_output(a);
+        first.process_output(b);
         assert_eq!(first.current_dir().as_deref(), Some(dir.as_path()));
 
         // A pane's child `chdir`s before `exec`, so its `/proc` cwd is

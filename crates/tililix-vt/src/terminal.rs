@@ -26,6 +26,11 @@ pub enum TerminalEvent {
     TitleChanged(String),
     /// The terminal bell was triggered.
     Bell,
+    /// A program reported its working directory (OSC 7 or OSC 9;9).
+    ///
+    /// Raw and untrusted (a URL, possibly remote, or a bare path); validate
+    /// with `tililix_core::osc7::parse` before [`Terminal::set_pwd`].
+    PwdReported(Vec<u8>),
     /// A program asked for a desktop notification (OSC 9 or OSC 777).
     ///
     /// Converted lossily from UTF-8 and otherwise raw: consumers must
@@ -102,6 +107,11 @@ impl CallbackState {
         self.push_event(TerminalEvent::TitleChanged(
             String::from_utf8_lossy(title).into_owned(),
         ));
+    }
+
+    /// Queues a raw working-directory report.
+    pub(crate) fn on_pwd_reported(&self, raw: Vec<u8>) {
+        self.push_event(TerminalEvent::PwdReported(raw));
     }
 
     /// Queues an OSC 9/777 notification, minus ConEmu residue.

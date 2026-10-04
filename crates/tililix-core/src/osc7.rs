@@ -1,22 +1,19 @@
-//! OSC 7 working-directory reports, found in raw PTY output.
+//! OSC 7 / OSC 9;9 working-directory reports, validated.
 //!
-//! libghostty-vt parses OSC 7 but drops it, so the PTY stream is scanned here
-//! as well. The report is untrusted: any program, or `cat` of a crafted file,
-//! can emit one. It is therefore length-capped, must name this host, must be
-//! an absolute path without NUL, and is only ever used to pick an existing
-//! directory for a new child's `chdir` — never passed through a shell.
+//! libghostty-vt parses the sequences and reports the raw payload
+//! (`tililix_vt::TerminalEvent::PwdReported`). The payload is untrusted: any
+//! program, or `cat` of a crafted file, can emit one. [`parse`] therefore
+//! rejects possibly truncated payloads, requires this host, an absolute path
+//! and no NUL. The result is only ever used to pick an existing directory for
+//! a new child's `chdir`, never passed through a shell.
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
-/// Longest OSC 7 payload kept; a longer one is dropped whole, not truncated.
+/// Payloads this long or longer are rejected: libghostty-vt truncates OSC 7
+/// at this length, so one may be cut short.
 pub const MAX_PAYLOAD: usize = 4096;
-
-const BEL: u8 = 0x07;
-const ESC: u8 = 0x1b;
-const CAN: u8 = 0x18;
-const SUB: u8 = 0x1a;
 
 /// What a valid OSC 7 tells the terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,148 +24,18 @@ pub enum PwdReport {
     Clear,
 }
 
-/// Where the scanner is within an escape sequence.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum State {
-    #[default]
-    Ground,
-    /// After `ESC`.
-    Esc,
-    /// After `ESC ]`.
-    OscStart,
-    /// After `ESC ] 7`.
-    Osc7,
-    /// Collecting the payload of `ESC ] 7 ;`.
-    Payload,
-    /// `ESC` inside the payload: `\` ends it, anything else aborts it.
-    PayloadEsc,
-    /// Inside some other OSC, skipped up to its terminator.
-    OtherOsc,
-    /// `ESC` inside another OSC.
-    OtherOscEsc,
-}
-
-/// Streaming detector for `ESC ] 7 ; <payload> (BEL | ESC \)`.
-///
-/// State survives across [`Scanner::feed`] calls, so a sequence split over
-/// several PTY reads is still found. Other OSCs are skipped; `CAN`/`SUB` or a
-/// new `ESC` abort a sequence like a VT parser would; C0 controls inside the
-/// payload are ignored.
-#[derive(Debug, Default)]
-pub struct Scanner {
-    state: State,
-    payload: Vec<u8>,
-    overflow: bool,
-}
-
-impl Scanner {
-    /// Scans `data` and returns the payload of the last OSC 7 it completed.
-    ///
-    /// Only the last one matters, since each report replaces the previous.
-    pub fn feed(&mut self, data: &[u8]) -> Option<Vec<u8>> {
-        let mut last = None;
-        let mut i = 0;
-        while i < data.len() {
-            if self.state == State::Ground {
-                // Fast path: plain output holds no escape at all.
-                match data[i..].iter().position(|&b| b == ESC) {
-                    Some(skip) => i += skip,
-                    None => break,
-                }
-            }
-            if let Some(payload) = self.step(data[i]) {
-                last = Some(payload);
-            }
-            i += 1;
-        }
-        last
-    }
-
-    /// Advances by one byte; returns a payload when this byte terminated one.
-    fn step(&mut self, b: u8) -> Option<Vec<u8>> {
-        match self.state {
-            State::Ground => self.state = if b == ESC { State::Esc } else { State::Ground },
-            State::Esc => self.after_esc(b),
-            State::OscStart => match b {
-                b'7' => self.state = State::Osc7,
-                _ => self.other_osc(b),
-            },
-            State::Osc7 => match b {
-                b';' => {
-                    self.payload.clear();
-                    self.overflow = false;
-                    self.state = State::Payload;
-                }
-                _ => self.other_osc(b),
-            },
-            State::Payload => match b {
-                BEL => return self.finish(),
-                ESC => self.state = State::PayloadEsc,
-                CAN | SUB => self.abort(),
-                c if c < 0x20 || c == 0x7f => {}
-                _ if self.payload.len() >= MAX_PAYLOAD => self.overflow = true,
-                _ => self.payload.push(b),
-            },
-            State::PayloadEsc => {
-                if b == b'\\' {
-                    return self.finish();
-                }
-                self.abort();
-                self.after_esc(b);
-            }
-            State::OtherOsc => self.other_osc(b),
-            State::OtherOscEsc => {
-                if b == b'\\' {
-                    self.state = State::Ground;
-                } else {
-                    self.after_esc(b);
-                }
-            }
-        }
-        None
-    }
-
-    /// The byte following an `ESC` that is not an OSC terminator.
-    fn after_esc(&mut self, b: u8) {
-        self.state = match b {
-            b']' => State::OscStart,
-            ESC => State::Esc,
-            _ => State::Ground,
-        };
-    }
-
-    /// A byte inside an OSC that is not ours.
-    fn other_osc(&mut self, b: u8) {
-        self.state = match b {
-            BEL | CAN | SUB => State::Ground,
-            ESC => State::OtherOscEsc,
-            _ => State::OtherOsc,
-        };
-    }
-
-    /// Ends the payload; an overlong one yields nothing.
-    fn finish(&mut self) -> Option<Vec<u8>> {
-        let overflow = self.overflow;
-        self.abort();
-        let payload = std::mem::take(&mut self.payload);
-        (!overflow).then_some(payload)
-    }
-
-    /// Drops the sequence in progress.
-    fn abort(&mut self) {
-        self.state = State::Ground;
-        self.overflow = false;
-    }
-}
-
 /// Interprets an OSC 7 payload, as Ghostty does, for a shell on `local_hostname`.
 ///
 /// Accepts `file://HOST/path` (percent-decoded; query and fragment dropped)
 /// and `kitty-shell-cwd://HOST/path` (raw path). HOST must be empty,
 /// `localhost` or `local_hostname` (ASCII case-insensitive). `None` means
-/// "ignore": unknown scheme, remote host, bad percent-encoding, relative path
-/// or NUL. Paths are bytes, so non-UTF-8 directories survive.
+/// "ignore": payloads of [`MAX_PAYLOAD`] bytes or more, unknown scheme, remote
+/// host, bad percent-encoding, relative path or NUL. Paths are bytes, so
+/// non-UTF-8 directories survive.
 pub fn parse(url: &[u8], local_hostname: &str) -> Option<PwdReport> {
+    if url.len() >= MAX_PAYLOAD {
+        return None;
+    }
     if url.is_empty() {
         return Some(PwdReport::Clear);
     }
@@ -239,105 +106,7 @@ fn hex(b: u8) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
     use std::os::unix::ffi::OsStrExt;
-
-    fn scan_all(chunks: &[&[u8]]) -> Vec<Vec<u8>> {
-        let mut s = Scanner::default();
-        chunks.iter().filter_map(|c| s.feed(c)).collect()
-    }
-
-    #[test]
-    fn finds_bel_and_st_terminated_reports() {
-        assert_eq!(
-            scan_all(&[b"a\x1b]7;file://h/x\x07b"]),
-            vec![b"file://h/x".to_vec()]
-        );
-        assert_eq!(
-            scan_all(&[b"\x1b]7;file://h/y\x1b\\"]),
-            vec![b"file://h/y".to_vec()]
-        );
-    }
-
-    #[test]
-    fn a_report_split_at_every_byte_boundary_is_found() {
-        let seq = b"ls\r\n\x1b]7;file://localhost/tmp/a%20b\x1b\\$ ";
-        for cut in 0..=seq.len() {
-            let (a, b) = seq.split_at(cut);
-            assert_eq!(
-                scan_all(&[a, b]),
-                vec![b"file://localhost/tmp/a%20b".to_vec()],
-                "cut at {cut}"
-            );
-        }
-        let mut s = Scanner::default();
-        let found: Vec<_> = seq.iter().filter_map(|b| s.feed(&[*b])).collect();
-        assert_eq!(found, vec![b"file://localhost/tmp/a%20b".to_vec()]);
-    }
-
-    #[test]
-    fn other_oscs_are_skipped_and_the_last_report_wins() {
-        let data = b"\x1b]0;title 7;x\x07\x1b]8;;http://e\x1b\\link\x1b]8;;\x1b\\\
-                     \x1b]7;file:///one\x07\x1b]70;nope\x07\x1b]7;file:///two\x07";
-        let mut s = Scanner::default();
-        assert_eq!(s.feed(data), Some(b"file:///two".to_vec()));
-        assert_eq!(s.feed(b"plain"), None);
-    }
-
-    #[test]
-    fn overlong_and_aborted_reports_are_dropped() {
-        let mut long = b"\x1b]7;file:///".to_vec();
-        long.extend(std::iter::repeat_n(b'a', MAX_PAYLOAD));
-        long.push(BEL);
-        assert_eq!(scan_all(&[&long]), Vec::<Vec<u8>>::new());
-        // The scanner recovers for the next report.
-        assert_eq!(
-            scan_all(&[&long, b"\x1b]7;file:///ok\x07"]),
-            vec![b"file:///ok".to_vec()]
-        );
-        assert!(scan_all(&[b"\x1b]7;file:///x\x18\x07"]).is_empty());
-        // A new escape aborts the payload and is itself parsed.
-        assert_eq!(
-            scan_all(&[b"\x1b]7;file:///x\x1b]7;file:///y\x07"]),
-            vec![b"file:///y".to_vec()]
-        );
-    }
-
-    #[test]
-    fn controls_inside_the_payload_are_ignored() {
-        assert_eq!(
-            scan_all(&[b"\x1b]7;file:///a\x00\r\nb\x07"]),
-            vec![b"file:///ab".to_vec()]
-        );
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(300))]
-
-        #[test]
-        fn arbitrary_bytes_never_panic_or_exceed_the_cap(
-            chunks in prop::collection::vec(prop::collection::vec(any::<u8>(), 0..256), 0..16)
-        ) {
-            let mut s = Scanner::default();
-            for c in &chunks {
-                if let Some(p) = s.feed(c) {
-                    prop_assert!(p.len() <= MAX_PAYLOAD);
-                    let _ = parse(&p, "host");
-                }
-            }
-        }
-
-        #[test]
-        fn escape_heavy_input_never_panics(
-            data in prop::collection::vec(
-                prop::sample::select(vec![ESC, b']', b'7', b';', BEL, b'\\', CAN, b'a', b'/']),
-                0..512,
-            )
-        ) {
-            let mut s = Scanner::default();
-            let _ = s.feed(&data);
-        }
-    }
 
     fn set(path: &[u8]) -> Option<PwdReport> {
         Some(PwdReport::Set(PathBuf::from(std::ffi::OsStr::from_bytes(
@@ -382,6 +151,15 @@ mod tests {
     fn relative_paths_are_rejected() {
         assert_eq!(parse(b"file:relative", ""), None);
         assert_eq!(parse(b"kitty-shell-cwd:relative", ""), None);
+    }
+
+    #[test]
+    fn payloads_at_the_cap_are_rejected_as_possibly_truncated() {
+        let mut url = b"file:///".to_vec();
+        url.resize(MAX_PAYLOAD - 1, b'a');
+        assert!(matches!(parse(&url, ""), Some(PwdReport::Set(_))));
+        url.push(b'a');
+        assert_eq!(parse(&url, ""), None);
     }
 
     #[test]

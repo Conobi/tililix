@@ -33,7 +33,6 @@ mod imp {
     use tililix_pty::PtyProcess;
     use tililix_vt::{
         enable_kitty_graphics, install_png_decoder, PlacementIterator, Screen, Terminal,
-        TerminalEvent,
     };
 
     use crate::input::GhosttyInput;
@@ -118,7 +117,7 @@ mod imp {
         /// The PTY process handle (for resize and lifetime).
         pub(super) pty_process: RefCell<Option<PtyProcess>>,
         /// Sender for keyboard bytes destined for the PTY.
-        pty_write_tx: RefCell<Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>>,
+        pub(super) pty_write_tx: RefCell<Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>>,
         /// Input encoder for translating GDK key/mouse events to VT sequences.
         input: RefCell<Option<GhosttyInput>>,
         /// Handle to the shared tokio runtime for spawning PTY I/O tasks.
@@ -185,9 +184,6 @@ mod imp {
         pty_buffer: Arc<Mutex<Vec<u8>>>,
         /// Whether an idle callback is already scheduled to drain `pty_buffer`.
         pty_callback_pending: Arc<AtomicBool>,
-        /// Finds OSC 7 directory reports in PTY output, which libghostty-vt
-        /// drops; valid ones are stored in the terminal (`set_pwd`).
-        pub(super) osc7: RefCell<tililix_core::osc7::Scanner>,
         /// Config font family for renderer creation on first draw.
         pub(super) config_font_family: RefCell<String>,
         /// Config font size for renderer creation on first draw.
@@ -253,7 +249,6 @@ mod imp {
                 pty_log: RefCell::new(None),
                 pty_buffer: Arc::new(Mutex::new(Vec::new())),
                 pty_callback_pending: Arc::new(AtomicBool::new(false)),
-                osc7: RefCell::default(),
                 config_font_family: RefCell::new("monospace".to_string()),
                 config_font_size: Cell::new(12.0),
                 config_fg: Cell::new((1.0, 1.0, 1.0)),
@@ -438,7 +433,8 @@ mod imp {
                         Ok(n) => {
                             // Append data to the shared buffer.
                             {
-                                let mut locked = pty_buffer.lock().unwrap_or_else(|e| e.into_inner());
+                                let mut locked =
+                                    pty_buffer.lock().unwrap_or_else(|e| e.into_inner());
                                 locked.extend_from_slice(&buf[..n]);
                             }
 
@@ -456,7 +452,10 @@ mod imp {
 
                                     // Drain all accumulated PTY data in one shot.
                                     let data = {
-                                        let mut locked = imp.pty_buffer.lock().unwrap_or_else(|e| e.into_inner());
+                                        let mut locked = imp
+                                            .pty_buffer
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner());
                                         std::mem::take(&mut *locked)
                                     };
                                     imp.pty_callback_pending.store(false, Ordering::Release);
@@ -465,49 +464,13 @@ mod imp {
                                         return;
                                     }
 
-                                    widget.track_reported_dir(&data);
-                                    {
-                                        let mut terminal_ref = imp.terminal.borrow_mut();
-                                        if let Some(terminal) = terminal_ref.as_mut() {
-                                            terminal.feed(&data);
-                                            let responses = terminal.drain_write_pty();
-                                            let pty_tx = imp.pty_write_tx.borrow();
-                                            if let Some(tx) = pty_tx.as_ref() {
-                                                for response in responses {
-                                                    if !response.is_empty() {
-                                                        if let Err(e) = tx.send(response) {
-                                                            log::warn!(
-                                                                "failed to send write-PTY response: {e}"
-                                                            );
-                                                        }
-                                                    }
-                                                }
-                                            }
-
-                                            let events = terminal.drain_events();
-                                            for event in events {
-                                                match event {
-                                                    TerminalEvent::TitleChanged(title) => {
-                                                        *widget.imp().current_title.borrow_mut() = title.clone();
-                                                        widget.emit_by_name::<()>(
-                                                            "title-changed",
-                                                            &[&title],
-                                                        );
-                                                    }
-                                                    TerminalEvent::Bell => {}
-                                                    // Not surfaced yet: wired later.
-                                                    TerminalEvent::DesktopNotification { .. }
-                                                    | TerminalEvent::Progress(_) => {}
-                                                }
-                                            }
-                                        }
-                                    }
+                                    widget.process_output(&data);
 
                                     // Sync the scrollbar adjustment so the
                                     // overlay reflects the new viewport.
-                                    // Must be OUTSIDE the terminal borrow_mut
-                                    // scope above — sync reads terminal via
-                                    // borrow().
+                                    // Must run after `process_output` has
+                                    // released its terminal borrow_mut —
+                                    // sync reads terminal via borrow().
                                     imp.sync_adjustment_from_terminal();
 
                                     let da_ref = imp.drawing_area.borrow();
@@ -2258,8 +2221,9 @@ mod imp {
         }
     }
 
-    /// Stores a valid OSC 7 report in `terminal`, or clears it on an empty
-    /// one; remote or malformed reports leave the stored directory alone.
+    /// Stores a valid OSC 7 / OSC 9;9 report in `terminal`, or clears it on
+    /// an empty one; remote, malformed or possibly truncated reports leave
+    /// the stored directory alone.
     pub(super) fn apply_osc7(terminal: &mut Terminal, url: &[u8]) {
         use tililix_core::osc7::{parse, PwdReport};
         match parse(url, local_hostname()) {
@@ -2338,15 +2302,38 @@ impl TerminalWidget {
         Object::builder().build()
     }
 
-    /// Scans PTY output for OSC 7 and stores the last valid report in the
-    /// terminal, where [`Self::current_dir`] finds it.
-    pub(crate) fn track_reported_dir(&self, data: &[u8]) {
+    /// Feeds PTY output to the terminal, sends its replies back to the PTY
+    /// and handles the events it raised. A validated OSC 7 / OSC 9;9 report
+    /// becomes the directory [`Self::current_dir`] returns.
+    pub(crate) fn process_output(&self, data: &[u8]) {
+        use gtk4::prelude::ObjectExt;
+        use tililix_vt::TerminalEvent;
+
         let imp = self.imp();
-        let Some(url) = imp.osc7.borrow_mut().feed(data) else {
+        let mut terminal_ref = imp.terminal.borrow_mut();
+        let Some(terminal) = terminal_ref.as_mut() else {
             return;
         };
-        if let Some(terminal) = imp.terminal.borrow_mut().as_mut() {
-            imp::apply_osc7(terminal, &url);
+        terminal.feed(data);
+        let responses = terminal.drain_write_pty();
+        if let Some(tx) = imp.pty_write_tx.borrow().as_ref() {
+            for response in responses.into_iter().filter(|r| !r.is_empty()) {
+                if let Err(e) = tx.send(response) {
+                    log::warn!("failed to send write-PTY response: {e}");
+                }
+            }
+        }
+        for event in terminal.drain_events() {
+            match event {
+                TerminalEvent::TitleChanged(title) => {
+                    *imp.current_title.borrow_mut() = title.clone();
+                    self.emit_by_name::<()>("title-changed", &[&title]);
+                }
+                TerminalEvent::PwdReported(url) => imp::apply_osc7(terminal, &url),
+                TerminalEvent::Bell => {}
+                // Not surfaced yet: the attention model will consume these.
+                TerminalEvent::DesktopNotification { .. } | TerminalEvent::Progress(_) => {}
+            }
         }
     }
 

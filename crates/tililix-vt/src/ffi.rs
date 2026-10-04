@@ -1078,6 +1078,13 @@ pub type GhosttyTerminalProgressReportFn = unsafe extern "C" fn(
     report: *const GhosttyTerminalProgressReport,
 );
 
+pub const GHOSTTY_TERMINAL_OPT_PWD_CHANGED: i32 = 25;
+
+/// Pwd-changed callback (`GHOSTTY_TERMINAL_OPT_PWD_CHANGED`): OSC 7 or
+/// OSC 9;9 stored a new raw value, readable with `GHOSTTY_TERMINAL_DATA_PWD`.
+pub type GhosttyTerminalPwdChangedFn =
+    unsafe extern "C" fn(terminal: GhosttyTerminal, userdata: *mut c_void);
+
 // ---------------------------------------------------------------------------
 // Extern declarations
 // ---------------------------------------------------------------------------
@@ -1454,7 +1461,8 @@ unsafe fn raw_slice<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
     }
 }
 
-/// The working directory stored in `terminal`, copied out; empty when unset.
+/// libghostty-vt's raw working directory (an unvalidated OSC 7 / OSC 9;9
+/// payload), copied out; empty when unset.
 ///
 /// `terminal` must be a live handle from `ghostty_terminal_new`; the
 /// [`crate::Terminal`] owning it guarantees that.
@@ -1628,6 +1636,7 @@ pub(crate) fn register_callbacks(terminal: GhosttyTerminal, state: &CallbackUser
     let bell: unsafe extern "C" fn(GhosttyTerminal, *mut c_void) = bell_trampoline;
     let notification: GhosttyTerminalDesktopNotificationFn = desktop_notification_trampoline;
     let progress: GhosttyTerminalProgressReportFn = progress_report_trampoline;
+    let pwd_changed: GhosttyTerminalPwdChangedFn = pwd_changed_trampoline;
     let options = [
         (
             GHOSTTY_TERMINAL_OPT_USERDATA,
@@ -1652,6 +1661,10 @@ pub(crate) fn register_callbacks(terminal: GhosttyTerminal, state: &CallbackUser
         (
             GHOSTTY_TERMINAL_OPT_PROGRESS_REPORT,
             progress as *const c_void,
+        ),
+        (
+            GHOSTTY_TERMINAL_OPT_PWD_CHANGED,
+            pwd_changed as *const c_void,
         ),
     ];
     options
@@ -1851,6 +1864,14 @@ unsafe extern "C" fn progress_report_trampoline(
     // SAFETY: the struct is at least as large as ours.
     let report = unsafe { *report };
     state.on_progress_report(report.state, report.progress);
+}
+
+/// Queues the raw OSC 7 / OSC 9;9 payload just stored in `terminal`.
+unsafe extern "C" fn pwd_changed_trampoline(terminal: GhosttyTerminal, userdata: *mut c_void) {
+    // SAFETY: userdata per `callback_state`.
+    if let Some(state) = unsafe { callback_state(userdata) } {
+        state.on_pwd_reported(terminal_pwd(terminal));
+    }
 }
 
 #[cfg(test)]
