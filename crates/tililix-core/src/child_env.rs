@@ -165,4 +165,30 @@ mod tests {
         assert_eq!(env["PATH"], "/usr/bin");
         assert_eq!(env["KITTY_CONFIG_DIRECTORY"], "/k");
     }
+
+    #[test]
+    fn programs_cannot_mistake_tililix_for_another_terminal() {
+        // Programs pick their notification and progress protocols from these.
+        let inherited = [
+            ("TERM_PROGRAM", "ghostty"),
+            ("TERM_PROGRAM_VERSION", "1.2.0"),
+            ("VTE_VERSION", "7600"),
+            ("KITTY_WINDOW_ID", "1"),
+            ("KITTY_PID", "2"),
+            ("KITTY_PUBLIC_KEY", "k"),
+            ("WT_SESSION", "s"),
+            ("WT_PROFILE_ID", "p"),
+            ("ITERM_SESSION_ID", "i"),
+            ("GHOSTTY_RESOURCES_DIR", "/g"),
+            ("KONSOLE_VERSION", "240"),
+            ("WEZTERM_PANE", "3"),
+            ("WEZTERM_EXECUTABLE", "/w"),
+        ];
+        let env = env_of(&inherited, None);
+        assert_eq!(env["TERM_PROGRAM"], "tililix");
+        assert_eq!(env["TERM_PROGRAM_VERSION"], env!("CARGO_PKG_VERSION"));
+        for (key, _) in &inherited[2..] {
+            assert!(!env.contains_key(*key), "{key} leaked");
+        }
+    }
 }
