@@ -1,0 +1,242 @@
+//! Attention routing for pane events: OSC 9/777 notifications, the bell and
+//! OSC 9;4 progress.
+//!
+//! Pure: no GTK, no I/O, no clock. `tililix-gtk` reads each pane's
+//! [`VisibilityInputs`] from the live widgets, passes `Instant`s in, and
+//! turns the deliveries it gets back into widgets and desktop notifications.
+//! State is keyed by [`PaneId`], so it follows a pane across tabs and
+//! windows; a tab's state is derived from its panes on demand.
+//!
+//! Notification text is untrusted (any program, or `cat` of a crafted file,
+//! can emit it): it is sanitised before it is stored and must only ever be
+//! shown as plain text.
+
+use crate::PaneId;
+
+/// What a bell does in a pane whose profile selects it. TOML spelling:
+/// `"system"`, `"visual"`, `"none"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BellMode {
+    /// `gdk::Surface::beep()`: the compositor applies the user's bell settings.
+    #[default]
+    System,
+    /// A brief flash of the pane.
+    Visual,
+    /// No beep, no flash, no escalation (`"none"` in TOML).
+    Off,
+}
+
+impl BellMode {
+    /// Parses the TOML spelling; `None` for anything else.
+    pub fn from_config_str(s: &str) -> Option<Self> {
+        match s {
+            "system" => Some(Self::System),
+            "visual" => Some(Self::Visual),
+            "none" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    /// The TOML spelling, the inverse of [`Self::from_config_str`].
+    pub fn as_config_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Visual => "visual",
+            Self::Off => "none",
+        }
+    }
+}
+
+/// Per-profile switches, `[profiles.<name>.notifications]`. Read from the
+/// pane's current profile at event time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotificationSettings {
+    pub bell: BellMode,
+    /// OSC 9/777 notifications on every surface, not only desktop pop-ups.
+    pub desktop: bool,
+    /// OSC 9;4 progress indicators.
+    pub progress: bool,
+}
+
+impl Default for NotificationSettings {
+    /// Everything on, system bell.
+    fn default() -> Self {
+        Self {
+            bell: BellMode::System,
+            desktop: true,
+            progress: true,
+        }
+    }
+}
+
+/// Where a pane stands relative to the user's eyes, most hidden first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Visibility {
+    WindowInactive,
+    BackgroundTab,
+    Focused,
+    VisibleUnfocused,
+}
+
+/// The facts the GTK layer reads to place a pane; [`Self::visibility`]
+/// applies the precedence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct VisibilityInputs {
+    /// The pane's window is the active toplevel. An in-window dialog or
+    /// popover keeps it active.
+    pub window_active: bool,
+    /// The pane's tab is its window's selected tab.
+    pub tab_selected: bool,
+    /// Another pane of the tab is maximised, hiding this one.
+    pub hidden_by_maximized: bool,
+    /// The window's tab overview is open.
+    pub overview_open: bool,
+    /// The pane is its tab's focused pane. This is the model's focus, so a
+    /// dialog or popover over it does not unfocus it.
+    pub pane_focused: bool,
+}
+
+impl VisibilityInputs {
+    /// First match wins: inactive window, then hidden (background tab,
+    /// maximised sibling, overview), then focused, else visible but unfocused.
+    pub fn visibility(&self) -> Visibility {
+        if !self.window_active {
+            Visibility::WindowInactive
+        } else if !self.tab_selected || self.hidden_by_maximized || self.overview_open {
+            Visibility::BackgroundTab
+        } else if self.pane_focused {
+            Visibility::Focused
+        } else {
+            Visibility::VisibleUnfocused
+        }
+    }
+}
+
+/// The `app.focus-pane` parameter for `pane`: `"<nonce>:<hyphenated uuid>"`.
+pub fn focus_target(nonce: &str, pane: PaneId) -> String {
+    format!("{nonce}:{pane}")
+}
+
+/// Parses an `app.focus-pane` parameter.
+///
+/// The input is untrusted: any local process can activate the action over
+/// `org.gtk.Actions`. It is accepted only when the nonce matches exactly (an
+/// empty nonce never matches) and the rest is a hyphenated, non-nil uuid.
+pub fn parse_focus_target(target: &str, nonce: &str) -> Option<PaneId> {
+    let (given, pane) = target.split_once(':')?;
+    if nonce.is_empty() || given != nonce || pane.len() != 36 {
+        return None;
+    }
+    let pane: PaneId = pane.parse().ok()?;
+    (!pane.is_nil()).then_some(pane)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    fn inputs(bits: u8) -> VisibilityInputs {
+        VisibilityInputs {
+            window_active: bits & 1 != 0,
+            tab_selected: bits & 2 != 0,
+            hidden_by_maximized: bits & 4 != 0,
+            overview_open: bits & 8 != 0,
+            pane_focused: bits & 16 != 0,
+        }
+    }
+
+    #[test]
+    fn an_inactive_window_outranks_everything() {
+        for bits in (0u8..32).filter(|b| b & 1 == 0) {
+            assert_eq!(
+                inputs(bits).visibility(),
+                Visibility::WindowInactive,
+                "{bits:05b}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hidden_pane_in_an_active_window_is_a_background_tab_even_when_focused() {
+        for bits in (0u8..32).filter(|b| b & 1 != 0) {
+            let i = inputs(bits);
+            if !i.tab_selected || i.hidden_by_maximized || i.overview_open {
+                assert_eq!(i.visibility(), Visibility::BackgroundTab, "{bits:05b}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_shown_pane_is_focused_or_visible_unfocused() {
+        let shown = |focused| VisibilityInputs {
+            window_active: true,
+            tab_selected: true,
+            pane_focused: focused,
+            ..Default::default()
+        };
+        assert_eq!(shown(true).visibility(), Visibility::Focused);
+        assert_eq!(shown(false).visibility(), Visibility::VisibleUnfocused);
+    }
+
+    #[test]
+    fn bell_mode_config_spellings_round_trip() {
+        for mode in [BellMode::System, BellMode::Visual, BellMode::Off] {
+            assert_eq!(BellMode::from_config_str(mode.as_config_str()), Some(mode));
+        }
+        assert_eq!(BellMode::Off.as_config_str(), "none");
+        assert_eq!(BellMode::from_config_str("loud"), None);
+        assert_eq!(
+            BellMode::from_config_str("System"),
+            None,
+            "spellings are exact"
+        );
+    }
+
+    #[test]
+    fn default_settings_enable_everything() {
+        let d = NotificationSettings::default();
+        assert_eq!(
+            (d.bell, d.desktop, d.progress),
+            (BellMode::System, true, true)
+        );
+    }
+
+    #[test]
+    fn focus_target_round_trips() {
+        let pane = PaneId(Uuid::from_u128(7));
+        let target = focus_target("n0nce", pane);
+        assert_eq!(target, format!("n0nce:{pane}"));
+        assert_eq!(parse_focus_target(&target, "n0nce"), Some(pane));
+    }
+
+    #[test]
+    fn focus_target_rejects_hostile_input() {
+        let p = PaneId(Uuid::from_u128(7));
+        let pane = p.to_string();
+        let bad = [
+            format!("other:{pane}"),
+            format!("n0nc:{pane}"),
+            format!("n0ncee:{pane}"),
+            format!(":{pane}"),
+            pane.clone(),
+            format!("n0nce:{}", p.0.simple()),
+            format!("n0nce:{{{pane}}}"),
+            format!("n0nce:urn:uuid:{pane}"),
+            format!("n0nce:{pane}:x"),
+            format!("n0nce:{pane} "),
+            format!("n0nce:{}", Uuid::nil()),
+            "n0nce:".to_string(),
+            String::new(),
+            format!("n0nce:{}", "a".repeat(1 << 16)),
+        ];
+        for target in bad {
+            assert_eq!(parse_focus_target(&target, "n0nce"), None, "{target:?}");
+        }
+        assert_eq!(
+            parse_focus_target(&format!(":{pane}"), ""),
+            None,
+            "an empty nonce never matches"
+        );
+    }
+}

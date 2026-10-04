@@ -29,6 +29,7 @@ pub mod ids;
 pub mod key_repeat;
 pub mod keybinds;
 pub mod logfmt;
+pub mod notify;
 pub mod osc7;
 pub mod pane_numbers;
 pub mod paned_model;
