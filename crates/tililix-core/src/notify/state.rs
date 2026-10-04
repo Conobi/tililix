@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::policy::{escalate, EventKind, Surfaces};
 use super::rate::{Gate, RateLimiter};
-use super::sanitize::{desktop_summary, sanitize, Sanitized};
+use super::sanitize::{clean_label, desktop_summary, sanitize, Sanitized};
 use super::{BellMode, NotificationSettings, ProgressState, VisibilityInputs};
 use crate::{PaneId, WindowId};
 
@@ -28,7 +28,8 @@ pub struct PaneContext {
     pub inputs: VisibilityInputs,
     /// From the pane's current profile.
     pub settings: NotificationSettings,
-    /// See [`super::attribution_label`].
+    /// See [`super::attribution_label`]. Cleaned and bounded again before
+    /// delivery, so a raw tab title cannot reach a toast or the desktop.
     pub label: String,
 }
 
@@ -172,7 +173,7 @@ impl PaneState {
             self.toast_live = true;
             out.push(Delivery::Toast(Toast {
                 pane,
-                label: ctx.label.clone(),
+                label: clean_label(&ctx.label),
                 title: event.title.clone(),
                 body: event.body.clone(),
             }));
@@ -193,6 +194,8 @@ impl PaneState {
 #[derive(Debug, Default)]
 pub struct Notifier {
     panes: HashMap<PaneId, PaneState>,
+    /// Only windows that alerted within the last [`BELL_INTERVAL`]: older
+    /// entries are pruned on every bell, so closed windows are not kept.
     last_alert: HashMap<WindowId, Instant>,
 }
 
@@ -442,6 +445,8 @@ impl Notifier {
     /// Records a beep or flash for `window` unless one happened less than
     /// [`BELL_INTERVAL`] ago.
     fn alert_allowed(&mut self, window: WindowId, now: Instant) -> bool {
+        self.last_alert
+            .retain(|_, last| now.saturating_duration_since(*last) < BELL_INTERVAL);
         match self.last_alert.get(&window) {
             Some(&last) if now.saturating_duration_since(last) < BELL_INTERVAL => false,
             _ => {
@@ -948,5 +953,48 @@ mod tests {
             Some(ProgressState::Indeterminate)
         );
         assert_eq!(TabStatus::default().tooltip(), None);
+    }
+
+    #[test]
+    fn the_bell_limiter_forgets_windows_once_their_interval_is_over() {
+        let (mut n, t0) = (Notifier::new(), Instant::now());
+        for w in 0..100 {
+            n.on_bell(
+                pane(1),
+                &ctx_in(win(w), focused(), NotificationSettings::default()),
+                t0,
+            );
+        }
+        n.on_bell(
+            pane(1),
+            &ctx_in(win(500), focused(), NotificationSettings::default()),
+            t0 + BELL_INTERVAL,
+        );
+        assert_eq!(
+            n.last_alert.len(),
+            1,
+            "closed or quiet windows are not kept"
+        );
+    }
+
+    #[test]
+    fn an_unsanitised_label_is_cleaned_before_delivery() {
+        let mut n = Notifier::new();
+        let mut bad = ctx(background());
+        bad.label = format!("evil\u{202e}\n{}", "x".repeat(1 << 16));
+        let out = n.on_notification(pane(1), &bad, "a", "", Instant::now());
+        let Some(Delivery::Toast(t)) = out.iter().find(|d| matches!(d, Delivery::Toast(_))) else {
+            panic!("no toast: {out:?}");
+        };
+        assert!(t.label.starts_with("evil x"));
+        assert!(t.label.len() <= crate::notify::MAX_LABEL_BYTES);
+        bad.inputs = inactive(true);
+        let out = n.on_notification(pane(2), &bad, "a", "", Instant::now());
+        let Some(Delivery::Desktop(d)) = out.iter().find(|d| matches!(d, Delivery::Desktop(_)))
+        else {
+            panic!("no desktop: {out:?}");
+        };
+        assert!(!d.summary.contains(['\u{202e}', '\n']));
+        assert!(d.summary.len() <= crate::notify::MAX_SUMMARY_BYTES);
     }
 }
