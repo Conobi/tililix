@@ -1558,7 +1558,10 @@ impl TabWidget {
 
         // -- Attention and progress: header icon, outline, top bar, bell flash --
         let status = crate::pane_status::PaneStatusWidgets::new(&overlay, &header_box);
-        imp.pane_status.borrow_mut().insert(pane_id, status);
+        // A replaced entry is dropped outside the borrow: dropping stops its
+        // timers.
+        let replaced = imp.pane_status.borrow_mut().insert(pane_id, status);
+        drop(replaced);
 
         // -- Scrollbar overlay (right edge) --
         let scrollbar = gtk4::Scrollbar::new(

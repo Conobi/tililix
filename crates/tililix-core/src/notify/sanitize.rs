@@ -8,7 +8,9 @@ use unicode_segmentation::UnicodeSegmentation;
 
 /// Body lines kept from the raw text, counted before empty lines are dropped.
 pub const MAX_BODY_LINES: usize = 20;
+/// A sanitised title, ellipsis included.
 pub const MAX_TITLE_GRAPHEMES: usize = 128;
+/// A sanitised body, all lines and their LFs together, ellipsis included.
 pub const MAX_BODY_GRAPHEMES: usize = 1024;
 /// Length of the tab-title part of an attribution label.
 pub const MAX_LABEL_GRAPHEMES: usize = 64;
@@ -23,15 +25,20 @@ pub const MAX_TOAST_TITLE_GRAPHEMES: usize = 96;
 /// tones) is 10 code points and real combining stacks stay well below 16,
 /// so legitimate text is untouched while Zalgo stacks are flattened.
 pub const MAX_CLUSTER_CHARS: usize = 16;
-/// Byte ceilings, applied after the grapheme limits: a grapheme can be many
-/// bytes, and these strings end up on D-Bus and in widgets.
+/// Byte ceiling of a title, applied after [`MAX_TITLE_GRAPHEMES`]: a
+/// cluster can be many bytes, and these strings end up on D-Bus and in
+/// widgets. Every `*_BYTES` limit plays the same role for its string.
 pub const MAX_TITLE_BYTES: usize = 512;
+/// Byte ceiling of a body, applied after [`MAX_BODY_GRAPHEMES`].
 pub const MAX_BODY_BYTES: usize = 4096;
 /// The whole attribution label, pane number included.
 pub const MAX_LABEL_BYTES: usize = 256;
+/// Byte ceiling of a desktop notification summary, the D-Bus `summary`.
 pub const MAX_SUMMARY_BYTES: usize = 512;
+/// Byte ceiling of a toast title, body line included.
 pub const MAX_TOAST_TITLE_BYTES: usize = 384;
 
+/// Marks a cut string; counts towards the limit it was cut to.
 const ELLIPSIS: &str = "…";
 /// Attribution for a tab whose title sanitises to nothing.
 const UNTITLED_LABEL: &str = "Terminal";
