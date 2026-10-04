@@ -54,14 +54,6 @@ impl Capabilities {
         body_markup: true,
         sound: false,
     };
-
-    pub(crate) fn from_list(capabilities: &[String]) -> Self {
-        let has = |name: &str| capabilities.iter().any(|c| c == name);
-        Self {
-            body_markup: has("body-markup"),
-            sound: has("sound"),
-        }
-    }
 }
 
 /// A pane's notification: a `Notify` in flight, by sequence number, or the
@@ -76,6 +68,8 @@ enum Slot {
 struct Issued {
     pane: PaneId,
     target: String,
+    /// From `ActivationToken`, kept for the next `ActionInvoked`.
+    token: Option<String>,
 }
 
 /// A client bound to one server (see the module doc).
@@ -87,11 +81,8 @@ pub(crate) struct FdoClient {
     capabilities: Cell<Option<Capabilities>>,
     slots: RefCell<HashMap<PaneId, Slot>>,
     issued: RefCell<HashMap<u32, Issued>>,
-    tokens: RefCell<HashMap<u32, String>>,
     sequence: Cell<u64>,
     subscriptions: RefCell<Vec<gio::SignalSubscriptionId>>,
-    /// The first refused `Notify` is logged at warn level, later ones at debug.
-    refused: Cell<bool>,
     on_activate: Box<dyn Fn(Activation)>,
 }
 
@@ -112,10 +103,8 @@ impl FdoClient {
             capabilities: Cell::new(None),
             slots: RefCell::default(),
             issued: RefCell::default(),
-            tokens: RefCell::default(),
             sequence: Cell::new(0),
             subscriptions: RefCell::default(),
-            refused: Cell::new(false),
             on_activate,
         });
         for member in ["ActionInvoked", "ActivationToken", "NotificationClosed"] {
@@ -139,9 +128,11 @@ impl FdoClient {
         client.call("GetCapabilities", None, "(as)", move |reply| {
             let list = reply.ok().and_then(|v| v.get::<(Vec<String>,)>());
             if let (Some(client), Some((list,))) = (weak.upgrade(), list) {
-                client
-                    .capabilities
-                    .set(Some(Capabilities::from_list(&list)));
+                let has = |name: &str| list.iter().any(|c| c == name);
+                client.capabilities.set(Some(Capabilities {
+                    body_markup: has("body-markup"),
+                    sound: has("sound"),
+                }));
             }
         });
         client
@@ -221,7 +212,6 @@ impl FdoClient {
     /// shutdown, after which the main loop never runs again.
     pub(crate) fn withdraw_all(&self) {
         self.slots.borrow_mut().clear();
-        self.tokens.borrow_mut().clear();
         let ids: Vec<u32> = self.issued.borrow_mut().drain().map(|(id, _)| id).collect();
         for id in ids {
             self.close(id);
@@ -253,7 +243,14 @@ impl FdoClient {
             self.forget(replaced);
         }
         self.slots.borrow_mut().insert(pane, Slot::Live(id));
-        self.issued.borrow_mut().insert(id, Issued { pane, target });
+        self.issued.borrow_mut().insert(
+            id,
+            Issued {
+                pane,
+                target,
+                token: None,
+            },
+        );
         on_posted();
     }
 
@@ -261,11 +258,7 @@ impl FdoClient {
         if self.slots.borrow().get(&pane) == Some(&Slot::Pending(sequence)) {
             self.slots.borrow_mut().remove(&pane);
         }
-        if self.refused.replace(true) {
-            log::debug!("notification server refused a notification: {error}");
-        } else {
-            log::warn!("notification server refused a notification: {error}");
-        }
+        log::warn!("notification server refused a notification: {error}");
     }
 
     fn on_signal(&self, signal: &str, params: &glib::Variant) {
@@ -274,20 +267,22 @@ impl FdoClient {
                 let Some((id, token)) = params.get::<(u32, String)>() else {
                     return;
                 };
-                if token.len() <= MAX_TOKEN_LEN && self.issued.borrow().contains_key(&id) {
-                    self.tokens.borrow_mut().insert(id, token);
+                if let Some(issued) = self.issued.borrow_mut().get_mut(&id) {
+                    issued.token = Some(token).filter(|t| t.len() <= MAX_TOKEN_LEN);
                 }
             }
             "ActionInvoked" => {
                 let Some((id, key)) = params.get::<(u32, String)>() else {
                     return;
                 };
-                let target = self.issued.borrow().get(&id).map(|i| i.target.clone());
-                let Some(target) = target.filter(|_| key == "default") else {
-                    return;
+                let activation = match self.issued.borrow_mut().get_mut(&id) {
+                    Some(issued) if key == "default" => Activation {
+                        target: issued.target.clone(),
+                        token: issued.token.take(),
+                    },
+                    _ => return,
                 };
-                let token = self.tokens.borrow_mut().remove(&id);
-                (self.on_activate)(Activation { target, token });
+                (self.on_activate)(activation);
             }
             "NotificationClosed" => {
                 if let Some((id, _reason)) = params.get::<(u32, u32)>() {
@@ -300,7 +295,6 @@ impl FdoClient {
 
     /// Drops what we know about `id`, and the pane's slot if it held it.
     fn forget(&self, id: u32) {
-        self.tokens.borrow_mut().remove(&id);
         let issued = self.issued.borrow_mut().remove(&id);
         if let Some(issued) = issued {
             let mut slots = self.slots.borrow_mut();
@@ -346,24 +340,12 @@ impl Drop for FdoClient {
     }
 }
 
-/// `&`, `<` and `>` as entities: enough for the markup subset fd.o servers
-/// parse. Quotes stay, as they mean nothing outside a tag.
-pub(crate) fn escape_body(body: &str) -> String {
-    let mut out = String::with_capacity(body.len());
-    for c in body.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
 /// `Notify`'s hints: normal urgency (critical would bypass Do Not Disturb),
 /// our desktop entry (grouping, per-app policy, and the app id Plasma
-/// requests the activation token for), and at most one sound hint.
+/// requests the activation token for: plasma-workspace `fb5c5d0a`,
+/// libnotificationmanager/notification.cpp:393 reads `desktop-entry`,
+/// notificationsmodel.cpp:77 passes it to server.cpp:80
+/// `xdgActivationToken`), and at most one sound hint.
 pub(crate) fn hints(app_id: &str, sound: &SoundHint) -> glib::Variant {
     let dict = glib::VariantDict::new(None);
     dict.insert_value("urgency", &1u8.to_variant());
@@ -391,7 +373,7 @@ pub(crate) fn notify_params(
     sound: &SoundHint,
 ) -> glib::Variant {
     let body = if capabilities.body_markup {
-        escape_body(&notification.body)
+        glib::markup_escape_text(&notification.body).to_string()
     } else {
         notification.body.clone()
     };
@@ -464,10 +446,6 @@ mod tests {
 
     #[test]
     fn markup_is_escaped_only_in_the_body_and_only_when_parsed() {
-        assert_eq!(
-            escape_body("a < b & c > d \"q\" 'r'"),
-            "a &lt; b &amp; c &gt; d \"q\" 'r'"
-        );
         let pane = PaneId(Uuid::from_u128(1));
         let markup = Capabilities {
             body_markup: true,
@@ -484,7 +462,7 @@ mod tests {
             args.summary, "<b>build</b> & co — done",
             "the summary is never markup"
         );
-        assert_eq!(args.body, "a &lt; b &amp; c &gt; d \"q\"");
+        assert_eq!(args.body, "a &lt; b &amp; c &gt; d &quot;q&quot;");
         let plain = Capabilities {
             body_markup: false,
             sound: false,
@@ -528,7 +506,7 @@ mod tests {
             Some(APP)
         );
         assert_eq!(
-            args.body, "a &lt; b &amp; c &gt; d \"q\"",
+            args.body, "a &lt; b &amp; c &gt; d &quot;q&quot;",
             "unknown servers get an escaped body"
         );
     }
@@ -566,27 +544,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn capabilities_are_read_from_the_list() {
-        let caps = |l: &[&str]| {
-            Capabilities::from_list(&l.iter().map(|s| s.to_string()).collect::<Vec<_>>())
-        };
-        assert_eq!(
-            caps(&["actions", "body"]),
-            Capabilities {
-                body_markup: false,
-                sound: false
-            }
-        );
-        assert_eq!(
-            caps(&["body", "body-markup", "sound", "persistence"]),
-            Capabilities {
-                body_markup: true,
-                sound: true
-            }
-        );
     }
 
     /// Against a fake server on a private bus. Run via `scripts/bus-test.sh`.
@@ -813,7 +770,7 @@ mod tests {
                 );
                 h.post_live(pane(1));
                 let args = decode(&h.server.calls_to("Notify")[0]);
-                assert_eq!(args.body, "a &lt; b &amp; c &gt; d \"q\"");
+                assert_eq!(args.body, "a &lt; b &amp; c &gt; d &quot;q&quot;");
                 assert_eq!(args.summary, "<b>build</b> & co — done");
             });
             run(&["actions", "body"], |h| {
