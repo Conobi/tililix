@@ -17,6 +17,21 @@ pub const MAX_SUMMARY_GRAPHEMES: usize = 128;
 /// Length of a toast title, `"<label>: <title>"` plus maybe a body line.
 pub const MAX_TOAST_TITLE_GRAPHEMES: usize = 96;
 
+/// Code points kept per grapheme cluster; the rest of the cluster is
+/// dropped. One cluster can otherwise be unbounded (a base plus a million
+/// combining marks). The longest RGI emoji ZWJ sequence (kiss with two skin
+/// tones) is 10 code points and real combining stacks stay well below 16,
+/// so legitimate text is untouched while Zalgo stacks are flattened.
+pub const MAX_CLUSTER_CHARS: usize = 16;
+/// Byte ceilings, applied after the grapheme limits: a grapheme can be many
+/// bytes, and these strings end up on D-Bus and in widgets.
+pub const MAX_TITLE_BYTES: usize = 512;
+pub const MAX_BODY_BYTES: usize = 4096;
+/// The whole attribution label, pane number included.
+pub const MAX_LABEL_BYTES: usize = 256;
+pub const MAX_SUMMARY_BYTES: usize = 512;
+pub const MAX_TOAST_TITLE_BYTES: usize = 384;
+
 const ELLIPSIS: &str = "…";
 /// Attribution for a tab whose title sanitises to nothing.
 const UNTITLED_LABEL: &str = "Terminal";
@@ -38,6 +53,9 @@ pub struct Sanitized {
 ///    `Default_Ignorable_Code_Point`s at the edges, and drop empty lines.
 /// 4. An empty title takes the first body line.
 /// 5. Truncate by grapheme clusters (title 128, body 1024) with `…`.
+///
+/// Every cluster is also capped at [`MAX_CLUSTER_CHARS`] code points, and
+/// title and body at [`MAX_TITLE_BYTES`] and [`MAX_BODY_BYTES`].
 pub fn sanitize(title: &str, body: &str) -> Option<Sanitized> {
     let body = body.replace("\r\n", "\n");
     let mut lines: Vec<String> = body
@@ -50,8 +68,8 @@ pub fn sanitize(title: &str, body: &str) -> Option<Sanitized> {
     if title.is_empty() && !lines.is_empty() {
         title = lines.remove(0);
     }
-    let title = truncate_graphemes(&title, MAX_TITLE_GRAPHEMES);
-    let body = truncate_graphemes(&lines.join("\n"), MAX_BODY_GRAPHEMES);
+    let title = bound(&title, MAX_TITLE_GRAPHEMES, MAX_TITLE_BYTES);
+    let body = bound(&lines.join("\n"), MAX_BODY_GRAPHEMES, MAX_BODY_BYTES);
     if title.is_empty() && body.is_empty() {
         return None;
     }
@@ -59,22 +77,52 @@ pub fn sanitize(title: &str, body: &str) -> Option<Sanitized> {
 }
 
 /// Shortens `s` to at most `max` grapheme clusters, the last being `…` when
-/// anything was cut. Never splits a cluster.
+/// anything was cut, and caps each cluster at [`MAX_CLUSTER_CHARS`] code
+/// points. Never splits a cluster otherwise.
 pub fn truncate_graphemes(s: &str, max: usize) -> String {
-    let starts: Vec<usize> = s
-        .grapheme_indices(true)
-        .map(|(i, _)| i)
-        .take(max.saturating_add(1))
-        .collect();
-    if starts.len() <= max {
-        return s.to_owned();
+    bound(s, max, usize::MAX)
+}
+
+/// [`truncate_graphemes`] with a byte ceiling too: the result, `…`
+/// included, is at most `max` clusters and `max_bytes` bytes.
+fn bound(s: &str, max: usize, max_bytes: usize) -> String {
+    let mut out = String::new();
+    // `out.len()` after each kept cluster.
+    let mut ends = Vec::new();
+    let mut cut = false;
+    for cluster in s.graphemes(true).map(cap_cluster) {
+        if ends.len() == max || out.len() + cluster.len() > max_bytes {
+            cut = true;
+            break;
+        }
+        out.push_str(cluster);
+        ends.push(out.len());
     }
-    if max == 0 {
+    if !cut {
+        return out;
+    }
+    if max == 0 || max_bytes < ELLIPSIS.len() {
         return String::new();
     }
-    let mut out = s[..starts[max - 1]].trim_end().to_owned();
+    // Drop clusters until the ellipsis fits in both limits.
+    while let Some(&end) = ends.last() {
+        if ends.len() < max && end + ELLIPSIS.len() <= max_bytes {
+            break;
+        }
+        ends.pop();
+    }
+    out.truncate(ends.last().copied().unwrap_or(0));
+    out.truncate(out.trim_end().len());
     out.push_str(ELLIPSIS);
     out
+}
+
+/// The first [`MAX_CLUSTER_CHARS`] code points of `cluster`.
+fn cap_cluster(cluster: &str) -> &str {
+    match cluster.char_indices().nth(MAX_CLUSTER_CHARS) {
+        Some((end, _)) => &cluster[..end],
+        None => cluster,
+    }
 }
 
 /// The sanitised tab title, plus `" › #N"` when `pane_number` is given. The
@@ -83,7 +131,11 @@ pub fn truncate_graphemes(s: &str, max: usize) -> String {
 /// A program can set its own tab title (OSC 0/2), so the label names the
 /// source tab and pane but cannot prove which program wrote the text.
 pub fn attribution_label(tab_title: &str, pane_number: Option<u32>) -> String {
-    let title = truncate_graphemes(&clean_line(tab_title), MAX_LABEL_GRAPHEMES);
+    let title = bound(
+        &clean_line(tab_title),
+        MAX_LABEL_GRAPHEMES,
+        MAX_LABEL_BYTES - LONGEST_PANE_SUFFIX.len(),
+    );
     let title = if title.is_empty() {
         UNTITLED_LABEL.to_owned()
     } else {
@@ -96,24 +148,55 @@ pub fn attribution_label(tab_title: &str, pane_number: Option<u32>) -> String {
 }
 
 /// The desktop notification summary: `"<label> — <title>"`, truncated.
+/// Both parts are cleaned again, so an unsanitised label cannot get through.
 pub fn desktop_summary(label: &str, title: &str) -> String {
-    truncate_graphemes(&format!("{label} — {title}"), MAX_SUMMARY_GRAPHEMES)
+    let joined = format!("{} — {}", clean_label(label), clean_title(title));
+    bound(&joined, MAX_SUMMARY_GRAPHEMES, MAX_SUMMARY_BYTES)
 }
 
 /// The toast title: `"<label>: <title>"`, followed by `" — <first body line>"`
-/// when the whole still fits in [`MAX_TOAST_TITLE_GRAPHEMES`].
+/// when the whole still fits in [`MAX_TOAST_TITLE_GRAPHEMES`] and
+/// [`MAX_TOAST_TITLE_BYTES`]. Every part is cleaned again.
 pub fn toast_title(label: &str, title: &str, body: &str) -> String {
-    let head = format!("{label}: {title}");
-    let head_len = head.graphemes(true).count();
-    if head_len >= MAX_TOAST_TITLE_GRAPHEMES {
-        return truncate_graphemes(&head, MAX_TOAST_TITLE_GRAPHEMES);
+    let whole = truncate_graphemes(
+        &format!("{}: {}", clean_label(label), clean_title(title)),
+        usize::MAX,
+    );
+    let head = bound(&whole, MAX_TOAST_TITLE_GRAPHEMES, MAX_TOAST_TITLE_BYTES);
+    if head != whole {
+        return head;
     }
-    match body.lines().next().filter(|line| !line.is_empty()) {
-        Some(line) if head_len + 3 + line.graphemes(true).count() <= MAX_TOAST_TITLE_GRAPHEMES => {
-            format!("{head} — {line}")
-        }
-        _ => head,
+    let Some(line) = body
+        .lines()
+        .next()
+        .map(clean_line)
+        .filter(|l| !l.is_empty())
+    else {
+        return head;
+    };
+    let full = truncate_graphemes(&format!("{head} — {line}"), usize::MAX);
+    let fits = full.len() <= MAX_TOAST_TITLE_BYTES
+        && full.graphemes(true).count() <= MAX_TOAST_TITLE_GRAPHEMES;
+    if fits {
+        full
+    } else {
+        head
     }
+}
+
+/// The longest suffix [`attribution_label`] appends.
+const LONGEST_PANE_SUFFIX: &str = " › #4294967295";
+
+/// A label as [`attribution_label`] would bound it, whatever the caller
+/// passed. Idempotent on [`attribution_label`] output.
+pub(crate) fn clean_label(label: &str) -> String {
+    let max = MAX_LABEL_GRAPHEMES + LONGEST_PANE_SUFFIX.graphemes(true).count();
+    bound(&clean_line(label), max, MAX_LABEL_BYTES)
+}
+
+/// A title as [`sanitize`] would bound it.
+fn clean_title(title: &str) -> String {
+    bound(&clean_line(title), MAX_TITLE_GRAPHEMES, MAX_TITLE_BYTES)
 }
 
 /// Steps 2 and 3 for one line (or a title).
@@ -359,8 +442,9 @@ mod tests {
     fn truncation_never_splits_a_cluster() {
         let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
         let t = title_of(&family.repeat(200));
-        assert_eq!(graphemes(&t), MAX_TITLE_GRAPHEMES);
-        assert_eq!(t, format!("{}…", family.repeat(MAX_TITLE_GRAPHEMES - 1)));
+        let kept = t.strip_suffix('…').expect("cut");
+        assert!(t.len() <= MAX_TITLE_BYTES, "{}", t.len());
+        assert_eq!(kept, family.repeat(kept.len() / family.len()));
         let accented = "e\u{301}";
         let t = title_of(&accented.repeat(200));
         assert_eq!(t, format!("{}…", accented.repeat(MAX_TITLE_GRAPHEMES - 1)));
@@ -411,5 +495,123 @@ mod tests {
         assert_eq!(toast_title("make", "done", &long_body), "make: done");
         let t = toast_title("make", &"t".repeat(200), "");
         assert_eq!(graphemes(&t), MAX_TOAST_TITLE_GRAPHEMES);
+    }
+
+    /// The longest RGI emoji ZWJ sequence: kiss, woman and man, two skin tones.
+    const KISS: &str =
+        "\u{1f469}\u{1f3fb}\u{200d}\u{2764}\u{fe0f}\u{200d}\u{1f48b}\u{200d}\u{1f468}\u{1f3fc}";
+
+    fn zalgo(n: usize) -> String {
+        format!("Z{}", "\u{336}".repeat(100)).repeat(n)
+    }
+
+    fn assert_clusters_capped(s: &str) {
+        for g in s.graphemes(true) {
+            assert!(
+                g.chars().count() <= MAX_CLUSTER_CHARS,
+                "{} chars",
+                g.chars().count()
+            );
+        }
+    }
+
+    #[test]
+    fn zalgo_clusters_are_capped_everywhere() {
+        let s = sanitize(&zalgo(20), &zalgo(200)).expect("kept");
+        let label = attribution_label(&zalgo(20), Some(2));
+        for out in [
+            &s.title,
+            &s.body,
+            &label,
+            &desktop_summary(&zalgo(20), &zalgo(20)),
+            &toast_title(&zalgo(20), &zalgo(20), &zalgo(20)),
+        ] {
+            assert_clusters_capped(out);
+            assert!(out.starts_with('Z'));
+        }
+    }
+
+    #[test]
+    fn a_million_marks_on_one_base_stay_small() {
+        let one = format!("a{}", "\u{301}".repeat(1 << 20));
+        let s = sanitize(&one, &one).expect("kept");
+        for out in [
+            s.title,
+            s.body,
+            attribution_label(&one, None),
+            desktop_summary(&one, &one),
+            toast_title(&one, &one, &one),
+        ] {
+            assert_clusters_capped(&out);
+            assert!(
+                out.len() <= 4 * MAX_CLUSTER_CHARS * 3,
+                "{} bytes",
+                out.len()
+            );
+            assert!(out.starts_with('a'));
+        }
+    }
+
+    #[test]
+    fn the_longest_zwj_sequence_survives_intact() {
+        assert_eq!(graphemes(KISS), 1, "one cluster");
+        assert!(KISS.chars().count() <= MAX_CLUSTER_CHARS);
+        assert_eq!(title_of(KISS), KISS);
+        let body = sanitize("t", &KISS.repeat(3)).expect("kept").body;
+        assert_eq!(body, KISS.repeat(3));
+        assert_eq!(attribution_label(KISS, Some(1)), format!("{KISS} › #1"));
+    }
+
+    #[test]
+    fn every_output_respects_its_byte_ceiling() {
+        let inputs = [
+            "\u{1f600}".repeat(5_000),
+            KISS.repeat(500),
+            zalgo(500),
+            format!("a{}", "\u{301}".repeat(1 << 12)).repeat(50),
+        ];
+        for raw in &inputs {
+            let s = sanitize(raw, raw).expect("kept");
+            assert!(s.title.len() <= MAX_TITLE_BYTES, "title {}", s.title.len());
+            assert!(s.body.len() <= MAX_BODY_BYTES, "body {}", s.body.len());
+            let label = attribution_label(raw, Some(u32::MAX));
+            assert!(label.len() <= MAX_LABEL_BYTES, "label {}", label.len());
+            assert!(label.ends_with(" › #4294967295"), "the pane number is kept");
+            let summary = desktop_summary(&label, &s.title);
+            assert!(
+                summary.len() <= MAX_SUMMARY_BYTES,
+                "summary {}",
+                summary.len()
+            );
+            let toast = toast_title(&label, &s.title, &s.body);
+            assert!(
+                toast.len() <= MAX_TOAST_TITLE_BYTES,
+                "toast {}",
+                toast.len()
+            );
+            for out in [&s.title, &s.body, &label, &summary, &toast] {
+                assert_clusters_capped(out);
+            }
+        }
+    }
+
+    #[test]
+    fn byte_truncation_ends_on_a_cluster_with_an_ellipsis() {
+        let t = title_of(&"\u{1f600}".repeat(200));
+        assert!(t.ends_with('…'));
+        assert!(t.trim_end_matches('…').chars().all(|c| c == '\u{1f600}'));
+        assert!(t.len() <= MAX_TITLE_BYTES);
+    }
+
+    #[test]
+    fn summary_and_toast_title_clean_an_unsanitised_label() {
+        let label = format!("evil\u{202e}\nlabel{}", "x".repeat(1 << 20));
+        let summary = desktop_summary(&label, "done\u{7}");
+        assert!(summary.starts_with("evil label"), "{summary:.40}");
+        assert!(!summary.contains(['\u{202e}', '\n', '\u{7}']));
+        assert!(summary.len() <= MAX_SUMMARY_BYTES);
+        let toast = toast_title(&label, "done", "line\u{202e}");
+        assert!(!toast.contains(['\u{202e}', '\n']));
+        assert!(toast.len() <= MAX_TOAST_TITLE_BYTES);
     }
 }
