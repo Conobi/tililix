@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <gresources>
-  <gresource prefix="/dev/tililix/Tililix/icons">
+  <gresource prefix="/tililix/icons">
+    <file preprocess="xml-stripblanks">scalable/apps/bi.cono.tililix.Tililix.svg</file>
     <file preprocess="xml-stripblanks">scalable/actions/tililix-new-window-symbolic.svg</file>
     <file preprocess="xml-stripblanks">scalable/actions/tililix-dock-to-left-symbolic.svg</file>
     <file preprocess="xml-stripblanks">scalable/actions/tililix-dock-to-bottom-symbolic.svg</file>

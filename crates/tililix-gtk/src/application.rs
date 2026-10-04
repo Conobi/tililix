@@ -632,7 +632,12 @@ mod imp {
             // Make bundled symbolic icons discoverable by name. GTK looks
             // for `<path>/scalable/actions/<name>.svg`, and recolors any
             // `-symbolic` icon to the current foreground color.
-            gtk4::IconTheme::for_display(&display).add_resource_path("/dev/tililix/Tililix/icons");
+            gtk4::IconTheme::for_display(&display).add_resource_path("/tililix/icons");
+            // Must precede the first window: GTK captures it at realize and
+            // sends the rendered pixels over X11 or xdg-toplevel-icon-v1
+            // (KWin, labwc). GNOME Shell ignores both and takes the icon
+            // from the installed desktop entry only.
+            gtk4::Window::set_default_icon_name(tililix_core::APP_ID);
 
             // Load initial config from file (missing file → defaults).
             let config_path = crate::config_watcher::config_path();
@@ -803,6 +808,7 @@ mod imp {
                 };
                 let about = libadwaita::AboutDialog::builder()
                     .application_name("Tililix")
+                    .application_icon(tililix_core::APP_ID)
                     .developer_name("Tililix Contributors")
                     .version("0.1.0")
                     .comments("A tiling terminal emulator for Linux")
@@ -1319,6 +1325,33 @@ mod tests {
         let open = at + css[at..].find('{')?;
         let close = open + css[open..].find('}')?;
         Some(&css[open + 1..close])
+    }
+
+    #[test]
+    fn app_icon_is_bundled_under_the_canonical_id() {
+        use gtk4::gio;
+        gio::resources_register_include!("tililix.gresource").expect("resources register");
+        let path = format!("/tililix/icons/scalable/apps/{}.svg", tililix_core::APP_ID);
+        gio::resources_lookup_data(&path, gio::ResourceLookupFlags::NONE)
+            .expect("app icon should be bundled where the icon theme looks for it");
+    }
+
+    #[test]
+    fn data_files_are_named_after_the_app_id() {
+        use tililix_core::APP_ID;
+        let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        for icon in [
+            format!("icons/hicolor/scalable/apps/{APP_ID}.svg"),
+            format!("icons/hicolor/symbolic/apps/{APP_ID}-symbolic.svg"),
+        ] {
+            assert!(data.join(&icon).is_file(), "missing data/{icon}");
+        }
+        let desktop = std::fs::read_to_string(data.join(format!("{APP_ID}.desktop")))
+            .expect("desktop entry should be named after the app id");
+        for key in ["Icon=", "StartupWMClass="] {
+            let value = desktop.lines().find_map(|l| l.strip_prefix(key));
+            assert_eq!(value, Some(APP_ID), "{key}");
+        }
     }
 
     /// The chrome of a window whose every pane shows `scheme`.

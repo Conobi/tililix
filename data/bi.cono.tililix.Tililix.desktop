@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Tililix
+GenericName=Terminal
+Comment=A tiling terminal emulator
+Keywords=terminal;shell;prompt;command;commandline;tiling;
+Exec=tililix
+TryExec=tililix
+Icon=bi.cono.tililix.Tililix
+Terminal=false
+Categories=System;TerminalEmulator;
+StartupNotify=true
+StartupWMClass=bi.cono.tililix.Tililix

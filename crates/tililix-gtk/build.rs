@@ -5,8 +5,10 @@
 
 fn main() {
     // Compile bundled SVG icons into a GResource embedded in the binary.
+    // The app icon is read from the hicolor tree that packaging installs,
+    // so the embedded and installed copies cannot drift apart.
     glib_build_tools::compile_resources(
-        &["resources"],
+        &["resources", "../../data/icons/hicolor"],
         "resources/icons.gresource.xml",
         "tililix.gresource",
     );
