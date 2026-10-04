@@ -84,6 +84,9 @@ pub(crate) struct FdoClient {
     issued: RefCell<HashMap<u32, Issued>>,
     sequence: Cell<u64>,
     subscription: RefCell<Option<gio::SignalSubscriptionId>>,
+    /// The first refused `Notify` is logged at warn level, later ones at
+    /// debug: a server that cannot start would otherwise warn on every post.
+    refused: Cell<bool>,
     on_activate: Box<dyn Fn(Activation)>,
 }
 
@@ -106,6 +109,7 @@ impl FdoClient {
             issued: RefCell::default(),
             sequence: Cell::new(0),
             subscription: RefCell::default(),
+            refused: Cell::new(false),
             on_activate,
         });
         if let Some(server) = server {
@@ -123,7 +127,7 @@ impl FdoClient {
         }
         *self.server.borrow_mut() = Some(server.clone());
         let weak = Rc::downgrade(self);
-        let id = self.connection.signal_subscribe(
+        *self.subscription.borrow_mut() = Some(self.connection.signal_subscribe(
             Some(&server),
             Some(IFACE),
             None,
@@ -135,8 +139,7 @@ impl FdoClient {
                     client.on_signal(signal, params);
                 }
             },
-        );
-        *self.subscription.borrow_mut() = Some(id);
+        ));
         let weak = Rc::downgrade(self);
         self.call("GetCapabilities", None, "(as)", move |reply| {
             let list = reply.ok().and_then(|v| v.get::<(Vec<String>,)>());
@@ -200,11 +203,7 @@ impl FdoClient {
     /// Closes the pane's notification, live or in flight.
     pub(crate) fn withdraw(&self, pane: PaneId) {
         self.slots.borrow_mut().remove(&pane);
-        let ids: Vec<u32> = (self.issued.borrow().iter())
-            .filter_map(|(id, i)| (i.pane == pane).then_some(*id))
-            .collect();
-        for id in ids {
-            self.forget(id);
+        for (id, _) in self.issued.borrow_mut().extract_if(|_, i| i.pane == pane) {
             self.close(id);
         }
     }
@@ -213,8 +212,7 @@ impl FdoClient {
     /// shutdown, after which the main loop never runs again.
     pub(crate) fn withdraw_all(&self) {
         self.slots.borrow_mut().clear();
-        let ids: Vec<u32> = self.issued.borrow_mut().drain().map(|(id, _)| id).collect();
-        for id in ids {
+        for (id, _) in self.issued.borrow_mut().drain() {
             self.close(id);
         }
         if let Err(e) = self.connection.flush_sync(gio::Cancellable::NONE) {
@@ -259,7 +257,11 @@ impl FdoClient {
         if self.slots.borrow().get(&pane) == Some(&Slot::Pending(sequence)) {
             self.slots.borrow_mut().remove(&pane);
         }
-        log::warn!("notification server refused a notification: {error}");
+        if self.refused.replace(true) {
+            log::debug!("notification server refused a notification: {error}");
+        } else {
+            log::warn!("notification server refused a notification: {error}");
+        }
     }
 
     fn on_signal(&self, signal: &str, params: &glib::Variant) {
@@ -290,8 +292,7 @@ impl FdoClient {
 
     /// Drops what we know about `id`, and the pane's slot if it held it.
     fn forget(&self, id: u32) {
-        let issued = self.issued.borrow_mut().remove(&id);
-        if let Some(issued) = issued {
+        if let Some(issued) = self.issued.borrow_mut().remove(&id) {
             let mut slots = self.slots.borrow_mut();
             if slots.get(&issued.pane) == Some(&Slot::Live(id)) {
                 slots.remove(&issued.pane);
@@ -300,8 +301,7 @@ impl FdoClient {
     }
 
     fn close(&self, id: u32) {
-        let params = (id,).to_variant();
-        self.call("CloseNotification", Some(&params), "()", |_| {});
+        self.call("CloseNotification", Some(&(id,).to_variant()), "()", |_| {});
     }
 
     fn call(
@@ -311,10 +311,12 @@ impl FdoClient {
         reply_type: &str,
         done: impl FnOnce(Result<glib::Variant, glib::Error>) + 'static,
     ) {
-        // Unbound, the well-known name lets the bus start the server.
+        // Unbound, the well-known name lets the bus start the server, but
+        // only to show a notification, never to close one.
         let (destination, flags) = match self.server() {
             Some(server) => (server, gio::DBusCallFlags::NO_AUTO_START),
-            None => (BUS_NAME.to_owned(), gio::DBusCallFlags::NONE),
+            None if method == "Notify" => (BUS_NAME.to_owned(), gio::DBusCallFlags::NONE),
+            None => (BUS_NAME.to_owned(), gio::DBusCallFlags::NO_AUTO_START),
         };
         self.connection.call(
             Some(&destination),
@@ -1073,6 +1075,66 @@ mod tests {
                     }
                 );
                 client.withdraw_all();
+            })
+            .expect("own the test's main context");
+        }
+
+        #[test]
+        #[ignore = "needs a private bus; run via scripts/bus-test.sh"]
+        fn closing_never_starts_a_server() {
+            let ctx = glib::MainContext::new();
+            ctx.with_thread_default(|| {
+                let connection = private_bus();
+                let owned = || {
+                    connection
+                        .call_sync(
+                            Some("org.freedesktop.DBus"),
+                            "/org/freedesktop/DBus",
+                            "org.freedesktop.DBus",
+                            "NameHasOwner",
+                            Some(&(BUS_NAME,).to_variant()),
+                            None,
+                            gio::DBusCallFlags::NONE,
+                            1_000,
+                            gio::Cancellable::NONE,
+                        )
+                        .ok()
+                        .and_then(|v| v.get::<(bool,)>())
+                        .is_some_and(|(owned,)| owned)
+                };
+                // An earlier test's daemon exits once its notification is closed.
+                assert!(pump_until(&ctx, || !owned()), "no server runs yet");
+                let started = Rc::new(Cell::new(false));
+                let flag = Rc::clone(&started);
+                let watch = connection.signal_subscribe(
+                    Some("org.freedesktop.DBus"),
+                    Some("org.freedesktop.DBus"),
+                    Some("NameOwnerChanged"),
+                    Some("/org/freedesktop/DBus"),
+                    Some(BUS_NAME),
+                    gio::DBusSignalFlags::NONE,
+                    move |_, _, _, _, _, params| {
+                        let new_owner = params.get::<(String, String, String)>();
+                        if new_owner.is_some_and(|(_, _, new)| !new.is_empty()) {
+                            flag.set(true);
+                        }
+                    },
+                );
+                let client =
+                    FdoClient::new(connection.clone(), None, APP.to_owned(), Box::new(|_| {}));
+                client.issued.borrow_mut().insert(
+                    7,
+                    Issued {
+                        pane: pane(1),
+                        target: target(pane(1)),
+                        token: None,
+                    },
+                );
+                client.withdraw_all();
+                let deadline = Instant::now() + Duration::from_millis(500);
+                pump_until(&ctx, || started.get() || Instant::now() > deadline);
+                connection.signal_unsubscribe(watch);
+                assert!(!started.get(), "a close started the activatable server");
             })
             .expect("own the test's main context");
         }
