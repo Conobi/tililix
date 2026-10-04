@@ -149,7 +149,8 @@ impl FdoClient {
 
     /// Posts `notification`, replacing the pane's live one. `on_posted` runs
     /// once the server has accepted it, and never if it was refused, or
-    /// withdrawn or superseded while in flight.
+    /// withdrawn or superseded while in flight (an id that comes back after
+    /// that is closed, even once the client is dropped).
     pub(crate) fn post(
         self: &Rc<Self>,
         notification: &DesktopNotification,
@@ -174,12 +175,11 @@ impl FdoClient {
             self.capabilities(),
             sound,
         );
-        let weak = Rc::downgrade(self);
+        // Held until the reply lands, so that a client retired meanwhile
+        // still closes the id it gets back.
+        let client = Rc::clone(self);
         let target = target.to_owned();
         self.call("Notify", Some(&params), "(u)", move |reply| {
-            let Some(client) = weak.upgrade() else {
-                return;
-            };
             let id = reply.map_err(|e| e.to_string()).and_then(|v| {
                 v.get::<(u32,)>()
                     .map(|(id,)| id)
@@ -888,6 +888,34 @@ mod tests {
                     "on_posted never runs for a withdrawn post"
                 );
                 assert!(h.client.issued.borrow().is_empty());
+            });
+        }
+
+        #[test]
+        #[ignore = "needs a private bus; run via scripts/bus-test.sh"]
+        fn a_retired_client_closes_what_lands_after_it() {
+            run(&["actions"], |h| {
+                let retired = FdoClient::new(
+                    private_bus(),
+                    h.server.name(),
+                    APP.to_owned(),
+                    Box::new(|_| {}),
+                );
+                retired.post(
+                    &message(pane(1)),
+                    &target(pane(1)),
+                    &SoundHint::None,
+                    || panic!("a retired client posts nothing"),
+                );
+                retired.withdraw_all();
+                drop(retired);
+                assert!(
+                    h.pump_until(|| !h.server.closed_ids().is_empty()),
+                    "the late reply's id is closed"
+                );
+                let notified = decode(&h.server.calls_to("Notify")[0]).replaces;
+                assert_eq!(notified, 0);
+                assert_eq!(h.server.closed_ids(), [1]);
             });
         }
 
