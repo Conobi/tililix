@@ -133,3 +133,16 @@ fn sequence_split_across_feeds_emits_once() {
     term.feed(b"tle;Body\x07");
     assert_eq!(term.drain_events(), vec![notification("Title", "Body")]);
 }
+
+#[test]
+fn callbacks_still_reach_a_moved_terminal() {
+    // Into a Vec, out of it, into a Box: the userdata pointer libghostty-vt
+    // holds must survive every move of the owning `Terminal`.
+    let mut terminals = Vec::new();
+    terminals.push(Terminal::new(24, 80, 100).expect("terminal creation"));
+    let mut moved = Box::new(terminals.pop().expect("one terminal"));
+    moved.feed(b"\x07\x1b]9;Moved\x07");
+    let events = moved.drain_events();
+    assert!(events.contains(&TerminalEvent::Bell), "{events:?}");
+    assert!(events.contains(&notification("", "Moved")), "{events:?}");
+}

@@ -4,7 +4,7 @@
 //! interface for feeding input data, querying terminal state, and reading the
 //! screen buffer.
 
-use std::cell::UnsafeCell;
+use std::cell::{Cell, UnsafeCell};
 use std::os::raw::c_void;
 
 use unicode_width::UnicodeWidthChar;
@@ -52,30 +52,69 @@ pub enum ProgressState {
 }
 
 /// Per-terminal userdata carried through C callbacks.
+///
+/// Shared between [`Terminal`] and the trampolines in [`ffi`], so it is only
+/// ever reached through `&CallbackState` (see [`ffi::CallbackUserdata`]);
+/// `Cell` gives the mutability. `Cell` rather than `RefCell` so no handler
+/// can panic on a borrow and unwind into C.
 pub(crate) struct CallbackState {
     /// Pending events from callbacks.
-    events: Vec<TerminalEvent>,
+    events: Cell<Vec<TerminalEvent>>,
     /// Accumulator for write-PTY data.
-    write_pty_buf: Vec<Vec<u8>>,
+    write_pty_buf: Cell<Vec<Vec<u8>>>,
     /// Terminal dimensions for the SIZE callback.
-    cols: u16,
-    rows: u16,
-    cell_width: u32,
-    cell_height: u32,
+    cols: Cell<u16>,
+    rows: Cell<u16>,
+    cell_width: Cell<u32>,
+    cell_height: Cell<u32>,
 }
 
 impl CallbackState {
+    fn push_event(&self, event: TerminalEvent) {
+        let mut events = self.events.take();
+        events.push(event);
+        self.events.set(events);
+    }
+
+    /// Queues a reply the terminal wants written back to the PTY.
+    pub(crate) fn on_write_pty(&self, data: &[u8]) {
+        let mut buf = self.write_pty_buf.take();
+        buf.push(data.to_vec());
+        self.write_pty_buf.set(buf);
+    }
+
+    /// `(rows, cols, cell_width, cell_height)` for XTWINOPS size reports.
+    pub(crate) fn size(&self) -> (u16, u16, u32, u32) {
+        (
+            self.rows.get(),
+            self.cols.get(),
+            self.cell_width.get(),
+            self.cell_height.get(),
+        )
+    }
+
+    pub(crate) fn on_bell(&self) {
+        self.push_event(TerminalEvent::Bell);
+    }
+
+    /// Queues a title change; `title` is converted lossily from UTF-8.
+    pub(crate) fn on_title_changed(&self, title: &[u8]) {
+        self.push_event(TerminalEvent::TitleChanged(
+            String::from_utf8_lossy(title).into_owned(),
+        ));
+    }
+
     /// Queues an OSC 9/777 notification, minus ConEmu residue.
-    pub(crate) fn on_desktop_notification(&mut self, title: &[u8], body: &[u8]) {
+    pub(crate) fn on_desktop_notification(&self, title: &[u8], body: &[u8]) {
         if let Some(event) = desktop_notification_event(title, body) {
-            self.events.push(event);
+            self.push_event(event);
         }
     }
 
     /// Queues an OSC 9;4 report; unknown states are dropped.
-    pub(crate) fn on_progress_report(&mut self, state: i32, progress: i8) {
+    pub(crate) fn on_progress_report(&self, state: i32, progress: i8) {
         if let Some(progress) = progress_state(state, progress) {
-            self.events.push(TerminalEvent::Progress(progress));
+            self.push_event(TerminalEvent::Progress(progress));
         }
     }
 }
@@ -144,7 +183,9 @@ pub struct Terminal {
     row_iter: ffi::GhosttyRenderStateRowIterator,
     row_cells: ffi::GhosttyRenderStateRowCells,
     cache: UnsafeCell<Cache>,
-    callback_state: Box<CallbackState>,
+    /// Userdata of `handle`. Fields drop after `Drop::drop` runs, so this is
+    /// freed only once the handle that points at it is gone.
+    callback_state: ffi::CallbackUserdata,
     rows: usize,
     cols: usize,
     /// Rust-side palette color overrides for all 256 indices.
@@ -212,56 +253,17 @@ impl Terminal {
             return Err(VtError::InitFailed("row_cells_new", rc));
         }
 
-        let callback_state = Box::new(CallbackState {
-            events: Vec::new(),
-            write_pty_buf: Vec::new(),
-            cols: cols16,
-            rows: rows16,
-            cell_width: DEFAULT_CELL_WIDTH,
-            cell_height: DEFAULT_CELL_HEIGHT,
+        let callback_state = ffi::CallbackUserdata::new(CallbackState {
+            events: Cell::default(),
+            write_pty_buf: Cell::default(),
+            cols: Cell::new(cols16),
+            rows: Cell::new(rows16),
+            cell_width: Cell::new(DEFAULT_CELL_WIDTH),
+            cell_height: Cell::new(DEFAULT_CELL_HEIGHT),
         });
-
-        // Register userdata.
-        let userdata_ptr = &*callback_state as *const CallbackState as *const c_void;
-        unsafe {
-            ffi::ghostty_terminal_set(handle, ffi::GHOSTTY_TERMINAL_OPT_USERDATA, userdata_ptr);
-        }
-
-        // Register callbacks.
-        unsafe {
-            ffi::ghostty_terminal_set(
-                handle,
-                ffi::GHOSTTY_TERMINAL_OPT_WRITE_PTY,
-                write_pty_callback as *const c_void,
-            );
-            ffi::ghostty_terminal_set(
-                handle,
-                ffi::GHOSTTY_TERMINAL_OPT_SIZE,
-                size_callback as *const c_void,
-            );
-            ffi::ghostty_terminal_set(
-                handle,
-                ffi::GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES,
-                device_attributes_callback as *const c_void,
-            );
-            ffi::ghostty_terminal_set(
-                handle,
-                ffi::GHOSTTY_TERMINAL_OPT_XTVERSION,
-                xtversion_callback as *const c_void,
-            );
-            ffi::ghostty_terminal_set(
-                handle,
-                ffi::GHOSTTY_TERMINAL_OPT_TITLE_CHANGED,
-                title_changed_callback as *const c_void,
-            );
-            ffi::ghostty_terminal_set(
-                handle,
-                ffi::GHOSTTY_TERMINAL_OPT_BELL,
-                bell_callback as *const c_void,
-            );
-        }
-        if !ffi::register_attention_callbacks(handle) {
-            log::warn!("libghostty-vt refused the notification/progress callbacks");
+        let refused = ffi::register_callbacks(handle, &callback_state);
+        if !refused.is_empty() {
+            log::warn!("libghostty-vt refused the callback options {refused:?}");
         }
 
         let terminal = Terminal {
@@ -301,8 +303,8 @@ impl Terminal {
                 self.handle,
                 cols,
                 rows,
-                self.callback_state.cell_width,
-                self.callback_state.cell_height,
+                self.callback_state.cell_width.get(),
+                self.callback_state.cell_height.get(),
             );
         }
     }
@@ -441,8 +443,8 @@ impl Terminal {
         if rows_shrink && cols_change {
             // Step 1: change rows first (keeps old cols, so no reflow).
             // This adjusts the cursor Y to fit the new row count.
-            self.ghostty_resize(self.callback_state.cols, rows16);
-            self.callback_state.rows = rows16;
+            self.ghostty_resize(self.callback_state.cols.get(), rows16);
+            self.callback_state.rows.set(rows16);
             self.rows = rows;
         }
         // Step 2 of a split resize, or the whole resize otherwise.
@@ -453,8 +455,8 @@ impl Terminal {
 
         self.rows = rows;
         self.cols = cols;
-        self.callback_state.cols = cols16;
-        self.callback_state.rows = rows16;
+        self.callback_state.cols.set(cols16);
+        self.callback_state.rows.set(rows16);
 
         let cache = self.cache.get_mut();
         cache.screen.resize(rows, cols);
@@ -526,12 +528,12 @@ impl Terminal {
 
     /// Drain pending events (title changes, bell, etc.).
     pub fn drain_events(&mut self) -> Vec<TerminalEvent> {
-        std::mem::take(&mut self.callback_state.events)
+        self.callback_state.events.take()
     }
 
     /// Drain accumulated write-PTY data (DA responses, etc.).
     pub fn drain_write_pty(&mut self) -> Vec<Vec<u8>> {
-        std::mem::take(&mut self.callback_state.write_pty_buf)
+        self.callback_state.write_pty_buf.take()
     }
 
     /// Get the raw terminal handle for use with other FFI calls.
@@ -555,12 +557,13 @@ impl Terminal {
     /// Call it before [`Terminal::resize`] when both change, so the resize
     /// uses the new cell size. A call with the current size is a no-op.
     pub fn set_cell_size(&mut self, width: u32, height: u32) {
-        if self.callback_state.cell_width == width && self.callback_state.cell_height == height {
+        let state = &self.callback_state;
+        if state.cell_width.get() == width && state.cell_height.get() == height {
             return;
         }
-        self.callback_state.cell_width = width;
-        self.callback_state.cell_height = height;
-        self.ghostty_resize(self.callback_state.cols, self.callback_state.rows);
+        state.cell_width.set(width);
+        state.cell_height.set(height);
+        self.ghostty_resize(state.cols.get(), state.rows.get());
     }
 
     /// Terminal size in pixels `(width, height)` as libghostty sees it.
@@ -1161,117 +1164,6 @@ fn scrollback_limits(lines: usize, cols: usize) -> (Option<usize>, Option<usize>
             Some(lines.saturating_add(scrollback_page_margin(cols))),
         )
     }
-}
-
-// ---------------------------------------------------------------------------
-// C callbacks
-// ---------------------------------------------------------------------------
-
-/// Write-PTY callback: accumulates response data during feed().
-unsafe extern "C" fn write_pty_callback(
-    _terminal: ffi::GhosttyTerminal,
-    userdata: *mut c_void,
-    data: *const u8,
-    len: usize,
-) {
-    if userdata.is_null() || data.is_null() || len == 0 {
-        return;
-    }
-    let state = unsafe { &mut *(userdata as *mut CallbackState) };
-    let slice = unsafe { std::slice::from_raw_parts(data, len) };
-    state.write_pty_buf.push(slice.to_vec());
-}
-
-/// Size callback: responds to XTWINOPS size queries.
-unsafe extern "C" fn size_callback(
-    _terminal: ffi::GhosttyTerminal,
-    userdata: *mut c_void,
-    out_size: *mut ffi::GhosttySizeReportSize,
-) -> bool {
-    if userdata.is_null() || out_size.is_null() {
-        return false;
-    }
-    let state = unsafe { &*(userdata as *const CallbackState) };
-    unsafe {
-        (*out_size).rows = state.rows;
-        (*out_size).columns = state.cols;
-        (*out_size).cell_width = state.cell_width;
-        (*out_size).cell_height = state.cell_height;
-    }
-    true
-}
-
-/// Device attributes callback: responds to DA1/DA2/DA3 queries.
-unsafe extern "C" fn device_attributes_callback(
-    _terminal: ffi::GhosttyTerminal,
-    _userdata: *mut c_void,
-    out_attrs: *mut ffi::GhosttyDeviceAttributes,
-) -> bool {
-    if out_attrs.is_null() {
-        return false;
-    }
-    unsafe {
-        (*out_attrs).primary.conformance_level = ffi::GHOSTTY_DA_CONFORMANCE_VT220;
-        (*out_attrs).primary.features[0] = ffi::GHOSTTY_DA_FEATURE_COLUMNS_132;
-        (*out_attrs).primary.features[1] = ffi::GHOSTTY_DA_FEATURE_SELECTIVE_ERASE;
-        (*out_attrs).primary.features[2] = ffi::GHOSTTY_DA_FEATURE_ANSI_COLOR;
-        (*out_attrs).primary.num_features = 3;
-        (*out_attrs).secondary.device_type = ffi::GHOSTTY_DA_DEVICE_TYPE_VT220;
-        (*out_attrs).secondary.firmware_version = 1;
-        (*out_attrs).secondary.rom_cartridge = 0;
-        (*out_attrs).tertiary.unit_id = 0;
-    }
-    true
-}
-
-/// XTVERSION callback: returns "tililix" as the terminal name.
-unsafe extern "C" fn xtversion_callback(
-    _terminal: ffi::GhosttyTerminal,
-    _userdata: *mut c_void,
-) -> ffi::GhosttyString {
-    static VERSION: &[u8] = b"tililix";
-    ffi::GhosttyString {
-        ptr: VERSION.as_ptr(),
-        len: VERSION.len(),
-    }
-}
-
-/// Bell callback.
-unsafe extern "C" fn bell_callback(_terminal: ffi::GhosttyTerminal, userdata: *mut c_void) {
-    if userdata.is_null() {
-        return;
-    }
-    let state = unsafe { &mut *(userdata as *mut CallbackState) };
-    state.events.push(TerminalEvent::Bell);
-}
-
-/// Title-changed callback.
-unsafe extern "C" fn title_changed_callback(terminal: ffi::GhosttyTerminal, userdata: *mut c_void) {
-    if userdata.is_null() {
-        return;
-    }
-    let state = unsafe { &mut *(userdata as *mut CallbackState) };
-
-    let mut gs = ffi::GhosttyString {
-        ptr: std::ptr::null(),
-        len: 0,
-    };
-    let rc = unsafe {
-        ffi::ghostty_terminal_get(
-            terminal,
-            ffi::GHOSTTY_TERMINAL_DATA_TITLE,
-            &mut gs as *mut ffi::GhosttyString as *mut c_void,
-        )
-    };
-
-    let title = if rc == ffi::GHOSTTY_SUCCESS && !gs.ptr.is_null() && gs.len > 0 {
-        let bytes = unsafe { std::slice::from_raw_parts(gs.ptr, gs.len) };
-        String::from_utf8_lossy(bytes).into_owned()
-    } else {
-        String::new()
-    };
-
-    state.events.push(TerminalEvent::TitleChanged(title));
 }
 
 #[cfg(test)]

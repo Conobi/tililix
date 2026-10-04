@@ -11,6 +11,7 @@
 
 #![allow(non_camel_case_types, dead_code)]
 
+use crate::terminal::CallbackState;
 use std::os::raw::{c_char, c_void};
 
 // ---------------------------------------------------------------------------
@@ -1576,40 +1577,239 @@ pub(crate) fn render_state_colors(
     }
 }
 
-/// Routes `terminal`'s OSC 9/777 notifications and OSC 9;4 progress reports
-/// to its [`crate::terminal::CallbackState`].
+/// Owner of a terminal's [`CallbackState`], whose address is the terminal's
+/// `OPT_USERDATA`.
 ///
-/// `terminal` must be live, and its `OPT_USERDATA` must already point at the
-/// `CallbackState` owned by the same `crate::Terminal`, which outlives the
-/// handle. Returns `false` if the library refused either callback.
-pub(crate) fn register_attention_callbacks(terminal: GhosttyTerminal) -> bool {
-    let notification: GhosttyTerminalDesktopNotificationFn = desktop_notification_trampoline;
-    let progress: GhosttyTerminalProgressReportFn = progress_report_trampoline;
-    // SAFETY: `terminal` is live; both values are `'static` functions with
-    // the C signatures these options expect.
-    unsafe {
-        ghostty_terminal_set(
-            terminal,
-            GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION,
-            notification as *const c_void,
-        ) == GHOSTTY_SUCCESS
-            && ghostty_terminal_set(
-                terminal,
-                GHOSTTY_TERMINAL_OPT_PROGRESS_REPORT,
-                progress as *const c_void,
-            ) == GHOSTTY_SUCCESS
+/// Created with `Box::into_raw` and freed only on drop: a `Box` field would
+/// be retagged as unique each time the `Terminal` moves, invalidating the
+/// pointer libghostty-vt holds. Every access, from Rust or a trampoline,
+/// goes through `&CallbackState` (its fields are `Cell`s), so no `&mut`
+/// ever aliases it.
+///
+/// Drop it only after the terminal it is registered with is freed.
+pub(crate) struct CallbackUserdata(std::ptr::NonNull<CallbackState>);
+
+impl CallbackUserdata {
+    pub(crate) fn new(state: CallbackState) -> Self {
+        Self(std::ptr::NonNull::from(Box::leak(Box::new(state))))
     }
 }
 
-// The trampolines and the handlers they call do not panic (no indexing,
-// no unwrap; allocation failure aborts), so nothing unwinds into C.
+impl std::ops::Deref for CallbackUserdata {
+    type Target = CallbackState;
 
+    fn deref(&self) -> &CallbackState {
+        // SAFETY: the pointer comes from `Box::leak` and stays valid until
+        // `drop`; only shared references are ever created from it.
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl Drop for CallbackUserdata {
+    fn drop(&mut self) {
+        // SAFETY: the pointer comes from `Box::leak` and is reclaimed once;
+        // the owner guarantees no live terminal still points at it.
+        drop(unsafe { Box::from_raw(self.0.as_ptr()) });
+    }
+}
+
+/// Points `terminal`'s userdata at `state` and registers every effect
+/// callback; returns the options the library refused.
+///
+/// `terminal` must be live, and `state` must outlive it (see
+/// [`CallbackUserdata`]).
+pub(crate) fn register_callbacks(terminal: GhosttyTerminal, state: &CallbackUserdata) -> Vec<i32> {
+    let write_pty: GhosttyTerminalWritePtyFn = write_pty_trampoline;
+    let size: GhosttyTerminalSizeFn = size_trampoline;
+    let device_attributes: GhosttyTerminalDeviceAttributesFn = device_attributes_trampoline;
+    let xtversion: GhosttyTerminalXtversionFn = xtversion_trampoline;
+    let title_changed: unsafe extern "C" fn(GhosttyTerminal, *mut c_void) =
+        title_changed_trampoline;
+    let bell: unsafe extern "C" fn(GhosttyTerminal, *mut c_void) = bell_trampoline;
+    let notification: GhosttyTerminalDesktopNotificationFn = desktop_notification_trampoline;
+    let progress: GhosttyTerminalProgressReportFn = progress_report_trampoline;
+    let options = [
+        (
+            GHOSTTY_TERMINAL_OPT_USERDATA,
+            state.0.as_ptr() as *const c_void,
+        ),
+        (GHOSTTY_TERMINAL_OPT_WRITE_PTY, write_pty as *const c_void),
+        (GHOSTTY_TERMINAL_OPT_SIZE, size as *const c_void),
+        (
+            GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES,
+            device_attributes as *const c_void,
+        ),
+        (GHOSTTY_TERMINAL_OPT_XTVERSION, xtversion as *const c_void),
+        (
+            GHOSTTY_TERMINAL_OPT_TITLE_CHANGED,
+            title_changed as *const c_void,
+        ),
+        (GHOSTTY_TERMINAL_OPT_BELL, bell as *const c_void),
+        (
+            GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION,
+            notification as *const c_void,
+        ),
+        (
+            GHOSTTY_TERMINAL_OPT_PROGRESS_REPORT,
+            progress as *const c_void,
+        ),
+    ];
+    options
+        .into_iter()
+        .filter(|&(option, value)| {
+            // SAFETY: `terminal` is live (caller contract); the userdata
+            // outlives it and every function is `'static` with the C
+            // signature its option expects.
+            unsafe { ghostty_terminal_set(terminal, option, value) != GHOSTTY_SUCCESS }
+        })
+        .map(|(option, _)| option)
+        .collect()
+}
+
+/// The title stored in `terminal`, copied out; empty when unset.
+///
+/// `terminal` must be live.
+fn terminal_title(terminal: GhosttyTerminal) -> Vec<u8> {
+    let mut gs = GhosttyString {
+        ptr: std::ptr::null(),
+        len: 0,
+    };
+    // SAFETY: `terminal` is live (caller contract) and `gs` is a valid out
+    // pointer of the type DATA_TITLE writes.
+    let rc = unsafe {
+        ghostty_terminal_get(
+            terminal,
+            GHOSTTY_TERMINAL_DATA_TITLE,
+            &mut gs as *mut GhosttyString as *mut c_void,
+        )
+    };
+    if rc != GHOSTTY_SUCCESS {
+        return Vec::new();
+    }
+    // SAFETY: the buffer is borrowed until the next write; copied here.
+    unsafe { raw_slice(gs.ptr, gs.len) }.to_vec()
+}
+
+// The trampolines below run synchronously inside a libghostty-vt call made
+// by the `crate::Terminal` that owns `userdata`. They and the handlers they
+// call do not panic (no indexing, no unwrap, `Cell` not `RefCell`;
+// allocation failure aborts), so nothing unwinds into C.
+
+/// The [`CallbackState`] behind `userdata`, or `None` for null.
+///
+/// # Safety
+/// A non-null `userdata` must be the pointer [`register_callbacks`] set,
+/// whose [`CallbackUserdata`] is still alive.
+unsafe fn callback_state<'a>(userdata: *mut c_void) -> Option<&'a CallbackState> {
+    // SAFETY: upheld by the caller; only shared references are created.
+    unsafe { (userdata as *const CallbackState).as_ref() }
+}
+
+/// Queues the reply bytes (DA, DSR, size reports, …) for the PTY.
+unsafe extern "C" fn write_pty_trampoline(
+    _terminal: GhosttyTerminal,
+    userdata: *mut c_void,
+    data: *const u8,
+    len: usize,
+) {
+    // SAFETY: userdata per `callback_state`; `data` holds `len` bytes for
+    // this call and is copied before it returns.
+    let (state, data) = unsafe { (callback_state(userdata), raw_slice(data, len)) };
+    if let Some(state) = state.filter(|_| !data.is_empty()) {
+        state.on_write_pty(data);
+    }
+}
+
+/// Answers XTWINOPS size queries from the dimensions [`crate::Terminal`]
+/// last stored.
+unsafe extern "C" fn size_trampoline(
+    _terminal: GhosttyTerminal,
+    userdata: *mut c_void,
+    out_size: *mut GhosttySizeReportSize,
+) -> bool {
+    // SAFETY: userdata per `callback_state`.
+    let Some(state) = (unsafe { callback_state(userdata) }) else {
+        return false;
+    };
+    if out_size.is_null() {
+        return false;
+    }
+    let (rows, columns, cell_width, cell_height) = state.size();
+    // SAFETY: non-null `out_size` is writable for this call.
+    unsafe {
+        out_size.write(GhosttySizeReportSize {
+            rows,
+            columns,
+            cell_width,
+            cell_height,
+        });
+    }
+    true
+}
+
+/// Answers DA1/DA2/DA3 as a VT220 with 132 columns, selective erase and
+/// ANSI colour.
+unsafe extern "C" fn device_attributes_trampoline(
+    _terminal: GhosttyTerminal,
+    _userdata: *mut c_void,
+    out_attrs: *mut GhosttyDeviceAttributes,
+) -> bool {
+    if out_attrs.is_null() {
+        return false;
+    }
+    // SAFETY: non-null `out_attrs` is writable for this call.
+    let attrs = unsafe { &mut *out_attrs };
+    attrs.primary.conformance_level = GHOSTTY_DA_CONFORMANCE_VT220;
+    attrs.primary.features[0] = GHOSTTY_DA_FEATURE_COLUMNS_132;
+    attrs.primary.features[1] = GHOSTTY_DA_FEATURE_SELECTIVE_ERASE;
+    attrs.primary.features[2] = GHOSTTY_DA_FEATURE_ANSI_COLOR;
+    attrs.primary.num_features = 3;
+    attrs.secondary.device_type = GHOSTTY_DA_DEVICE_TYPE_VT220;
+    attrs.secondary.firmware_version = 1;
+    attrs.secondary.rom_cartridge = 0;
+    attrs.tertiary.unit_id = 0;
+    true
+}
+
+/// Reports `tililix` as the XTVERSION name, from static memory.
+unsafe extern "C" fn xtversion_trampoline(
+    _terminal: GhosttyTerminal,
+    _userdata: *mut c_void,
+) -> GhosttyString {
+    static VERSION: &[u8] = b"tililix";
+    GhosttyString {
+        ptr: VERSION.as_ptr(),
+        len: VERSION.len(),
+    }
+}
+
+/// Queues the title OSC 0/2 just stored in `terminal`.
+unsafe extern "C" fn title_changed_trampoline(terminal: GhosttyTerminal, userdata: *mut c_void) {
+    // SAFETY: userdata per `callback_state`.
+    if let Some(state) = unsafe { callback_state(userdata) } {
+        state.on_title_changed(&terminal_title(terminal));
+    }
+}
+
+/// Queues a BEL.
+unsafe extern "C" fn bell_trampoline(_terminal: GhosttyTerminal, userdata: *mut c_void) {
+    // SAFETY: userdata per `callback_state`.
+    if let Some(state) = unsafe { callback_state(userdata) } {
+        state.on_bell();
+    }
+}
+
+/// Queues an OSC 9/777 notification; a struct smaller than ours is ignored.
 unsafe extern "C" fn desktop_notification_trampoline(
     _terminal: GhosttyTerminal,
     userdata: *mut c_void,
     notification: *const GhosttyTerminalDesktopNotification,
 ) {
-    if userdata.is_null() || notification.is_null() {
+    // SAFETY: userdata per `callback_state`.
+    let Some(state) = (unsafe { callback_state(userdata) }) else {
+        return;
+    };
+    if notification.is_null() {
         return;
     }
     // SAFETY: `notification` is valid for this call; `size` is the first
@@ -1618,15 +1818,11 @@ unsafe extern "C" fn desktop_notification_trampoline(
     if size < std::mem::size_of::<GhosttyTerminalDesktopNotification>() {
         return;
     }
-    // SAFETY: the struct is at least as large as ours; userdata is the
-    // `CallbackState` registered with this terminal (see
-    // `register_attention_callbacks`), reached synchronously from
-    // `Terminal::feed`, which holds `&mut Terminal`; the strings are
+    // SAFETY: the struct is at least as large as ours; the strings are
     // borrowed for this call and copied before it returns.
-    let (state, title, body) = unsafe {
+    let (title, body) = unsafe {
         let n = &*notification;
         (
-            &mut *(userdata as *mut crate::terminal::CallbackState),
             raw_slice(n.title.ptr, n.title.len),
             raw_slice(n.body.ptr, n.body.len),
         )
@@ -1634,12 +1830,17 @@ unsafe extern "C" fn desktop_notification_trampoline(
     state.on_desktop_notification(title, body);
 }
 
+/// Queues an OSC 9;4 progress report; a struct smaller than ours is ignored.
 unsafe extern "C" fn progress_report_trampoline(
     _terminal: GhosttyTerminal,
     userdata: *mut c_void,
     report: *const GhosttyTerminalProgressReport,
 ) {
-    if userdata.is_null() || report.is_null() {
+    // SAFETY: userdata per `callback_state`.
+    let Some(state) = (unsafe { callback_state(userdata) }) else {
+        return;
+    };
+    if report.is_null() {
         return;
     }
     // SAFETY: as in `desktop_notification_trampoline`.
@@ -1647,13 +1848,8 @@ unsafe extern "C" fn progress_report_trampoline(
     if size < std::mem::size_of::<GhosttyTerminalProgressReport>() {
         return;
     }
-    // SAFETY: as in `desktop_notification_trampoline`.
-    let (state, report) = unsafe {
-        (
-            &mut *(userdata as *mut crate::terminal::CallbackState),
-            *report,
-        )
-    };
+    // SAFETY: the struct is at least as large as ours.
+    let report = unsafe { *report };
     state.on_progress_report(report.state, report.progress);
 }
 
