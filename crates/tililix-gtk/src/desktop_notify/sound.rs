@@ -31,6 +31,7 @@ pub(crate) enum FileProblem {
     #[error("is not an absolute path to a .oga, .ogg, .wav, .flac or .mp3 file")]
     Shape,
     #[error("has a name that is not valid UTF-8")]
+    #[allow(dead_code)] // refused by `check_choice`, used by the preferences later
     NotUtf8,
     #[error("cannot be read: {0}")]
     Unreadable(String),
@@ -61,6 +62,7 @@ pub(crate) fn check_file(path: &Path) -> Result<(), FileProblem> {
 
 /// [`check_file`] for a file picked in the preferences, which must also be
 /// storable in TOML.
+#[allow(dead_code)] // the preferences file chooser calls it in a later commit
 pub(crate) fn check_choice(path: &Path) -> Result<(), FileProblem> {
     if path.to_str().is_none() {
         return Err(FileProblem::NotUtf8);
@@ -216,6 +218,7 @@ pub(crate) fn play_for_notification(local: &LocalSound) {
 }
 
 /// Plays `sound` now, whatever the switches say: the user asked to hear it.
+#[allow(dead_code)] // the preferences sound row calls it in a later commit
 pub(crate) fn preview(sound: &NotificationSound) {
     match effective(sound) {
         NotificationSound::Off => {}

@@ -63,7 +63,6 @@ impl Runtime {
     }
 
     /// Installs the backend that shows `Desktop` deliveries.
-    #[allow(dead_code)] // desktop backends install themselves through this
     pub(crate) fn set_desktop_sink(&self, sink: Rc<dyn DesktopSink>) {
         *self.sink.borrow_mut() = sink;
     }
@@ -306,10 +305,24 @@ pub(crate) fn focus_pane_from_target(app: &Application, target: &str) {
 
 /// The window `target` would focus, for a backend that must set an
 /// activation token on it before activating `app.focus-pane`.
-#[allow(dead_code)] // used by desktop backends that receive activation tokens
 pub(crate) fn window_for_target(app: &Application, target: &str) -> Option<crate::window::Window> {
     let pane = notify::parse_focus_target(target, &app.attention().nonce)?;
     window_of_pane(app, pane)
+}
+
+/// The notification settings of `pane`'s current profile; `None` once the
+/// pane is gone. The desktop backends read the pane's sound from it.
+pub(crate) fn settings_for_pane(
+    app: &Application,
+    pane: PaneId,
+) -> Option<notify::NotificationSettings> {
+    let profile = {
+        let ws = app.workspace();
+        let ws = ws.borrow();
+        let (_, tid) = ws.locate_pane(pane)?;
+        ws.tab(tid)?.layout.find_leaf(pane)?.profile.clone()
+    };
+    Some(app.notification_settings(profile.as_deref()))
 }
 
 /// Clean shutdown: withdraws every desktop notification and dismisses toasts.

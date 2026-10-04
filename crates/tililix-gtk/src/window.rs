@@ -451,6 +451,11 @@ mod imp {
             // A pane's visibility depends on these three. Attention is
             // re-evaluated once the change settles.
             window.connect_is_active_notify(|_| crate::notifications::resync_default());
+            window.connect_is_active_notify(|w| {
+                if w.is_active() {
+                    crate::desktop_notify::urgency::clear(w);
+                }
+            });
             tab_overview.connect_open_notify(|_| crate::notifications::resync_default());
             tab_view.connect_selected_page_notify(|_| crate::notifications::resync_default());
 

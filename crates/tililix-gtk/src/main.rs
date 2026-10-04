@@ -13,7 +13,6 @@ mod cli_server;
 mod completion;
 mod config_watcher;
 mod context_menu;
-#[allow(dead_code)] // installed as the desktop sink by a later commit
 mod desktop_notify;
 mod desktop_sink;
 mod dnd;

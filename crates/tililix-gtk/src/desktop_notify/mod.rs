@@ -1,5 +1,496 @@
 //! Desktop notification delivery: backend selection, sound and the X11
 //! urgency hint.
+//!
+//! The backend is chosen at startup and again whenever a notification
+//! service appears on or vanishes from the session bus:
+//! - GNotification when sandboxed (GLib routes it to the portal) or when
+//!   `org.gtk.Notifications` has an owner (GNOME Shell).
+//! - Our fd.o client ([`fdo`]) when only `org.freedesktop.Notifications` has one.
+//! - None otherwise: panes keep their in-app marks only.
 
 pub(crate) mod fdo;
+mod gnotification;
 pub(crate) mod sound;
+pub(crate) mod urgency;
+
+use std::cell::{Cell, RefCell};
+use std::ffi::OsStr;
+use std::path::Path;
+use std::rc::Rc;
+
+use gtk4::prelude::*;
+use tililix_core::notify::{
+    route_sound, DesktopNotification, LocalSound, NotificationSound, ServerSound, SoundHint,
+    SoundRoute,
+};
+use tililix_core::PaneId;
+
+use crate::application::Application;
+use crate::desktop_sink::DesktopSink;
+
+const GTK_NOTIFICATIONS: &str = "org.gtk.Notifications";
+
+/// Whether the GNotification server plays a sound of its own. GNOME Shell 50
+/// reads no sound field from `org.gtk.Notifications`, so Tililix plays it.
+/// If a GNOME release turns out to play one, flip this to `true` so the
+/// sound is not doubled.
+const GNOTIFICATION_SERVER_PLAYS_SOUND: bool = false;
+
+/// Which backend posts desktop notifications.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BackendKind {
+    GNotification,
+    Fdo,
+    InAppOnly,
+}
+
+/// The selection rule, given who owns which name.
+pub(crate) fn choose(sandboxed: bool, gtk_owned: bool, fdo_owned: bool) -> BackendKind {
+    if sandboxed || gtk_owned {
+        BackendKind::GNotification
+    } else if fdo_owned {
+        BackendKind::Fdo
+    } else {
+        BackendKind::InAppOnly
+    }
+}
+
+/// Flatpak (`/.flatpak-info`, `FLATPAK_ID`) or Snap (`SNAP`). Empty
+/// variables do not count.
+pub(crate) fn is_sandboxed(
+    flatpak_info: bool,
+    flatpak_id: Option<&OsStr>,
+    snap: Option<&OsStr>,
+) -> bool {
+    let set = |v: Option<&OsStr>| v.is_some_and(|v| !v.is_empty());
+    flatpak_info || set(flatpak_id) || set(snap)
+}
+
+enum Backend {
+    InAppOnly,
+    Gio(gnotification::GioSink),
+    Fdo(Rc<fdo::FdoClient>),
+}
+
+impl Backend {
+    fn kind(&self) -> BackendKind {
+        match self {
+            Self::InAppOnly => BackendKind::InAppOnly,
+            Self::Gio(_) => BackendKind::GNotification,
+            Self::Fdo(_) => BackendKind::Fdo,
+        }
+    }
+
+    fn withdraw(&self, pane: PaneId) {
+        match self {
+            Self::InAppOnly => {}
+            Self::Gio(sink) => sink.withdraw(pane),
+            Self::Fdo(client) => client.withdraw(pane),
+        }
+    }
+
+    fn withdraw_all(&self) {
+        match self {
+            Self::InAppOnly => {}
+            Self::Gio(sink) => sink.withdraw_all(),
+            Self::Fdo(client) => client.withdraw_all(),
+        }
+    }
+}
+
+/// The application's [`DesktopSink`]: the current backend, plus the sound and
+/// the X11 urgency hint, which work the same whatever the backend.
+pub(crate) struct DesktopNotifier {
+    app: glib::WeakRef<Application>,
+    connection: Option<gio::DBusConnection>,
+    sandboxed: bool,
+    /// `org.gtk.Notifications` has an owner.
+    gtk_owned: Cell<bool>,
+    /// The unique name that owns `org.freedesktop.Notifications`.
+    fdo_owner: RefCell<Option<String>>,
+    /// Cloned out before every call, so a backend may re-enter the notifier.
+    backend: RefCell<Rc<Backend>>,
+    /// Stops each bus-name watch. (The watcher id type is not nameable:
+    /// gio 0.20 shadows it with another `WatcherId`.)
+    unwatch: RefCell<Vec<Box<dyn FnOnce()>>>,
+}
+
+/// Builds the notifier, installs it as the application's desktop sink and
+/// watches the bus for notification services coming and going. Call once
+/// the application is registered (it needs the bus connection).
+pub(crate) fn install(app: &Application) {
+    let sandboxed = is_sandboxed(
+        Path::new("/.flatpak-info").exists(),
+        std::env::var_os("FLATPAK_ID").as_deref(),
+        std::env::var_os("SNAP").as_deref(),
+    );
+    let notifier = Rc::new(DesktopNotifier {
+        app: app.downgrade(),
+        connection: app.dbus_connection(),
+        sandboxed,
+        gtk_owned: Cell::new(false),
+        fdo_owner: RefCell::new(None),
+        backend: RefCell::new(Rc::new(Backend::InAppOnly)),
+        unwatch: RefCell::default(),
+    });
+    // In a sandbox GLib sends GNotification to the portal, and the bus is
+    // filtered: there is nothing to watch.
+    if let (false, Some(connection)) = (sandboxed, notifier.connection.clone()) {
+        notifier
+            .gtk_owned
+            .set(name_owner(&connection, GTK_NOTIFICATIONS).is_some());
+        *notifier.fdo_owner.borrow_mut() = name_owner(&connection, fdo::BUS_NAME);
+        notifier.watch(&connection);
+    }
+    notifier.reselect();
+    app.attention().set_desktop_sink(notifier);
+}
+
+/// The unique name owning `name`, asked synchronously (as GLib does when it
+/// picks its own backend). `None` when unowned or on any error.
+fn name_owner(connection: &gio::DBusConnection, name: &str) -> Option<String> {
+    connection
+        .call_sync(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "GetNameOwner",
+            Some(&(name,).to_variant()),
+            Some(glib::VariantTy::new("(s)").expect("a valid reply type")),
+            gio::DBusCallFlags::NONE,
+            1_000,
+            gio::Cancellable::NONE,
+        )
+        .ok()?
+        .get::<(String,)>()
+        .map(|(owner,)| owner)
+}
+
+/// A click relayed by the fd.o client: hand the token to the pane's window,
+/// then focus the pane.
+fn activate(app: &Application, activation: fdo::Activation) {
+    if let Some(token) = &activation.token {
+        if let Some(window) = crate::notifications::window_for_target(app, &activation.target) {
+            window.set_startup_id(token);
+        }
+    }
+    app.activate_action("focus-pane", Some(&activation.target.to_variant()));
+}
+
+impl DesktopNotifier {
+    fn watch(self: &Rc<Self>, connection: &gio::DBusConnection) {
+        for name in [GTK_NOTIFICATIONS, fdo::BUS_NAME] {
+            let (appeared, vanished) = (Rc::downgrade(self), Rc::downgrade(self));
+            let id = gio::bus_watch_name_on_connection(
+                connection,
+                name,
+                gio::BusNameWatcherFlags::NONE,
+                move |_, name, owner| {
+                    if let Some(notifier) = appeared.upgrade() {
+                        notifier.owner_changed(name, Some(owner));
+                    }
+                },
+                move |_, name| {
+                    if let Some(notifier) = vanished.upgrade() {
+                        notifier.owner_changed(name, None);
+                    }
+                },
+            );
+            self.unwatch
+                .borrow_mut()
+                .push(Box::new(move || gio::bus_unwatch_name(id)));
+        }
+    }
+
+    fn owner_changed(&self, name: &str, owner: Option<&str>) {
+        if name == GTK_NOTIFICATIONS {
+            self.gtk_owned.set(owner.is_some());
+        } else {
+            *self.fdo_owner.borrow_mut() = owner.map(str::to_owned);
+        }
+        self.reselect();
+    }
+
+    /// Replaces the backend when the owners call for another one, or when the
+    /// fd.o server restarted under a new unique name. The old backend's
+    /// notifications are withdrawn first.
+    fn reselect(&self) {
+        let owner = self.fdo_owner.borrow().clone();
+        let kind = choose(self.sandboxed, self.gtk_owned.get(), owner.is_some());
+        let current = Rc::clone(&self.backend.borrow());
+        let unchanged = match (&*current, kind) {
+            (Backend::InAppOnly, BackendKind::InAppOnly)
+            | (Backend::Gio(_), BackendKind::GNotification) => true,
+            (Backend::Fdo(client), BackendKind::Fdo) => owner.as_deref() == Some(client.server()),
+            _ => false,
+        };
+        if unchanged {
+            return;
+        }
+        current.withdraw_all();
+        let next = match (kind, owner, self.connection.clone(), self.app.upgrade()) {
+            (BackendKind::GNotification, _, _, Some(app)) => {
+                Backend::Gio(gnotification::GioSink::new(&app))
+            }
+            (BackendKind::Fdo, Some(owner), Some(connection), Some(_)) => {
+                let app = self.app.clone();
+                Backend::Fdo(fdo::FdoClient::new(
+                    connection,
+                    owner,
+                    crate::application::app_id(),
+                    Box::new(move |activation| {
+                        if let Some(app) = app.upgrade() {
+                            activate(&app, activation);
+                        }
+                    }),
+                ))
+            }
+            _ => Backend::InAppOnly,
+        };
+        log::info!("desktop notifications: {kind:?}");
+        *self.backend.borrow_mut() = Rc::new(next);
+    }
+}
+
+impl Drop for DesktopNotifier {
+    fn drop(&mut self) {
+        for unwatch in self.unwatch.get_mut().drain(..) {
+            unwatch();
+        }
+    }
+}
+
+/// The effects of one Desktop delivery. [`dispatch_post`] decides which run;
+/// [`LiveEffects`] performs them, and tests record them.
+trait PostEffects {
+    /// Posts through GNotification.
+    fn gio_post(&self);
+    /// Posts through the fd.o client with `hint`, then plays `on_posted`
+    /// locally once the server accepted the notification.
+    fn fdo_post(&self, hint: SoundHint, on_posted: LocalSound);
+    /// Plays `local` now.
+    fn play_now(&self, local: LocalSound);
+    /// Sets the X11 urgency hint on the pane's window (a no-op when active).
+    fn mark_urgent(&self);
+}
+
+/// Routes one Desktop delivery: the backend posts, the sound plays once
+/// (server or local, never without a post), and the window is marked urgent
+/// whatever the backend, even with no notification server.
+fn dispatch_post(
+    kind: BackendKind,
+    fdo_plays_sound: bool,
+    sound: &NotificationSound,
+    has_window: bool,
+    effects: &impl PostEffects,
+) {
+    match kind {
+        BackendKind::InAppOnly => {}
+        BackendKind::GNotification => {
+            effects.gio_post();
+            let local = route_sound(sound, ServerSound::NoHints).local;
+            if !GNOTIFICATION_SERVER_PLAYS_SOUND && local != LocalSound::None {
+                effects.play_now(local);
+            }
+        }
+        BackendKind::Fdo => {
+            let server = if fdo_plays_sound {
+                ServerSound::Plays
+            } else {
+                ServerSound::Ignores
+            };
+            let SoundRoute { hint, local } = route_sound(sound, server);
+            effects.fdo_post(hint, local);
+        }
+    }
+    if has_window {
+        effects.mark_urgent();
+    }
+}
+
+/// [`PostEffects`] on the real backend, sound player and window.
+struct LiveEffects<'a> {
+    backend: &'a Backend,
+    notification: &'a DesktopNotification,
+    target: &'a str,
+    window: Option<&'a crate::window::Window>,
+}
+
+impl PostEffects for LiveEffects<'_> {
+    fn gio_post(&self) {
+        if let Backend::Gio(sink) = self.backend {
+            sink.post(self.notification, self.target);
+        }
+    }
+
+    fn fdo_post(&self, hint: SoundHint, on_posted: LocalSound) {
+        if let Backend::Fdo(client) = self.backend {
+            client.post(self.notification, self.target, &hint, move || {
+                sound::play_for_notification(&on_posted)
+            });
+        }
+    }
+
+    fn play_now(&self, local: LocalSound) {
+        sound::play_for_notification(&local);
+    }
+
+    fn mark_urgent(&self) {
+        if let Some(window) = self.window {
+            urgency::mark(window);
+        }
+    }
+}
+
+impl DesktopSink for DesktopNotifier {
+    fn post(
+        &self,
+        notification: &DesktopNotification,
+        target: &str,
+        window: Option<&crate::window::Window>,
+    ) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let configured = crate::notifications::settings_for_pane(&app, notification.pane)
+            .map(|s| s.sound)
+            .unwrap_or_default();
+        let sound = sound::effective(&configured);
+        let backend = Rc::clone(&self.backend.borrow());
+        if matches!(*backend, Backend::InAppOnly) {
+            log::debug!(
+                "no notification server: pane {} keeps its in-app marks",
+                notification.pane
+            );
+        }
+        let fdo_plays_sound =
+            matches!(&*backend, Backend::Fdo(client) if client.capabilities().sound);
+        let effects = LiveEffects {
+            backend: &backend,
+            notification,
+            target,
+            window,
+        };
+        dispatch_post(
+            backend.kind(),
+            fdo_plays_sound,
+            &sound,
+            window.is_some(),
+            &effects,
+        );
+    }
+
+    fn withdraw(&self, pane: PaneId) {
+        let backend = Rc::clone(&self.backend.borrow());
+        backend.withdraw(pane);
+    }
+
+    fn withdraw_all(&self) {
+        let backend = Rc::clone(&self.backend.borrow());
+        backend.withdraw_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gnotification_wins_when_sandboxed_or_on_gnome() {
+        for fdo in [false, true] {
+            assert_eq!(choose(true, false, fdo), BackendKind::GNotification);
+            assert_eq!(choose(false, true, fdo), BackendKind::GNotification);
+        }
+        assert_eq!(choose(false, false, true), BackendKind::Fdo);
+        assert_eq!(choose(false, false, false), BackendKind::InAppOnly);
+    }
+
+    /// Records what one post did.
+    #[derive(Default)]
+    struct Recorder(RefCell<Vec<String>>);
+
+    impl PostEffects for Recorder {
+        fn gio_post(&self) {
+            self.0.borrow_mut().push("gio".into());
+        }
+        fn fdo_post(&self, hint: SoundHint, on_posted: LocalSound) {
+            self.0
+                .borrow_mut()
+                .push(format!("fdo {hint:?} then {on_posted:?}"));
+        }
+        fn play_now(&self, local: LocalSound) {
+            self.0.borrow_mut().push(format!("play {local:?}"));
+        }
+        fn mark_urgent(&self) {
+            self.0.borrow_mut().push("urgent".into());
+        }
+    }
+
+    fn post_with(
+        kind: BackendKind,
+        fdo_plays: bool,
+        sound: &NotificationSound,
+        window: bool,
+    ) -> Vec<String> {
+        let recorder = Recorder::default();
+        dispatch_post(kind, fdo_plays, sound, window, &recorder);
+        recorder.0.into_inner()
+    }
+
+    #[test]
+    fn each_backend_gets_the_post_and_the_sound_is_routed_once() {
+        use NotificationSound::{Off, System};
+        let file = NotificationSound::File("/s/a.ogg".into());
+        assert_eq!(
+            post_with(BackendKind::GNotification, false, &System, true),
+            ["gio", "play Theme", "urgent"]
+        );
+        assert_eq!(
+            post_with(BackendKind::GNotification, false, &Off, true),
+            ["gio", "urgent"]
+        );
+        assert_eq!(
+            post_with(BackendKind::Fdo, true, &System, true),
+            ["fdo Name(\"message-new-instant\") then None", "urgent"]
+        );
+        assert_eq!(
+            post_with(BackendKind::Fdo, false, &file, true),
+            ["fdo None then File(\"/s/a.ogg\")", "urgent"]
+        );
+        assert_eq!(
+            post_with(BackendKind::Fdo, true, &Off, true),
+            ["fdo Suppress then None", "urgent"]
+        );
+    }
+
+    #[test]
+    fn urgency_follows_the_window_not_the_server() {
+        use NotificationSound::System;
+        assert_eq!(
+            post_with(BackendKind::InAppOnly, false, &System, true),
+            ["urgent"],
+            "no server: still urgent"
+        );
+        assert_eq!(
+            post_with(BackendKind::InAppOnly, false, &System, false),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            post_with(BackendKind::GNotification, false, &System, false),
+            ["gio", "play Theme"]
+        );
+    }
+
+    #[test]
+    fn sandboxes_are_recognised() {
+        let s = |v: &'static str| Some(OsStr::new(v));
+        assert!(is_sandboxed(true, None, None));
+        assert!(is_sandboxed(false, s("bi.cono.tililix.Tililix"), None));
+        assert!(is_sandboxed(false, None, s("/snap/tililix/1")));
+        assert!(!is_sandboxed(false, None, None));
+        assert!(
+            !is_sandboxed(false, s(""), s("")),
+            "empty variables do not count"
+        );
+    }
+}

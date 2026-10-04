@@ -23,6 +23,7 @@ cairo-rs = { workspace = true }
 gio = { workspace = true }
 glib = { workspace = true }
 gdk4 = { workspace = true }
+gdk4-x11 = { workspace = true, optional = true }
 tokio = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
@@ -38,6 +39,11 @@ clap_complete = { workspace = true }
 
 [build-dependencies]
 glib-build-tools = "0.20"
+
+[features]
+default = ["x11"]
+# The X11 urgency hint. Disable for a GTK built without its X11 backend.
+x11 = ["dep:gdk4-x11"]
 
 [dev-dependencies]
 criterion = { workspace = true }
