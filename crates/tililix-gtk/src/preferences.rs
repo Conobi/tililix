@@ -1121,6 +1121,7 @@ fn build_profile_editor(
 
     terminal_group.add(&scrollback_row);
     prefs_page.add(&terminal_group);
+    prefs_page.add(&build_notifications_group(&profile, &current_name, draft));
 
     // ── Bottom actions ───────────────────────────────────────────────
     let actions_group = adw::PreferencesGroup::new();
@@ -1244,6 +1245,248 @@ fn build_profile_editor(
     toolbar.add_controller(sc);
 
     adw::NavigationPage::new(&toolbar, profile_name)
+}
+
+/// The sound row's entries, in order; the last one holds a custom file.
+const SOUND_ENTRIES: [&str; 3] = ["System", "None", "Choose File…"];
+const CUSTOM_SOUND: u32 = 2;
+
+fn sound_index(sound: &tililix_core::notify::NotificationSound) -> u32 {
+    use tililix_core::notify::NotificationSound;
+    match sound {
+        NotificationSound::System => 0,
+        NotificationSound::Off => 1,
+        NotificationSound::File(_) => CUSTOM_SOUND,
+    }
+}
+
+fn sound_subtitle(sound: &tililix_core::notify::NotificationSound) -> String {
+    use tililix_core::notify::NotificationSound;
+    match sound {
+        NotificationSound::System => "The desktop's message sound.".to_owned(),
+        NotificationSound::Off => "Silent.".to_owned(),
+        NotificationSound::File(path) => path.display().to_string(),
+    }
+}
+
+/// The profile's "Notifications" group: bell mode, the program notification
+/// and progress switches, and the desktop notification sound. Edits go to the
+/// draft until Apply, like every other field; Preview plays at once.
+fn build_notifications_group(
+    profile: &tililix_core::Profile,
+    current_name: &Rc<RefCell<String>>,
+    draft: &Rc<DraftState>,
+) -> adw::PreferencesGroup {
+    use tililix_core::notify::{BellMode, NotificationSettings, NotificationSound};
+    const BELL_MODES: [BellMode; 3] = [BellMode::System, BellMode::Visual, BellMode::Off];
+
+    let settings = &profile.notifications;
+    let group = adw::PreferencesGroup::builder()
+        .title("Notifications")
+        .build();
+
+    // Applies one change to the profile in the draft and enables Apply.
+    let edit = {
+        let current_name = Rc::clone(current_name);
+        let draft = Rc::clone(draft);
+        Rc::new(move |change: &dyn Fn(&mut NotificationSettings)| {
+            let name = current_name.borrow().clone();
+            if let Some(p) = draft.config.borrow_mut().profiles.get_mut(&name) {
+                change(&mut p.notifications);
+            }
+            draft.mark_dirty();
+        })
+    };
+    let current_sound = {
+        let current_name = Rc::clone(current_name);
+        let draft = Rc::clone(draft);
+        Rc::new(move || {
+            draft
+                .config
+                .borrow()
+                .profiles
+                .get(current_name.borrow().as_str())
+                .map(|p| p.notifications.sound.clone())
+                .unwrap_or_default()
+        })
+    };
+
+    let bell_row = adw::ComboRow::builder()
+        .title("Bell")
+        .subtitle("What a bell from a program does.")
+        .model(&gtk4::StringList::new(&["System", "Visual", "None"]))
+        .build();
+    let bell_index = BELL_MODES
+        .iter()
+        .position(|m| *m == settings.bell)
+        .unwrap_or(0);
+    bell_row.set_selected(bell_index as u32);
+    {
+        let edit = Rc::clone(&edit);
+        bell_row.connect_selected_notify(move |row| {
+            let mode = BELL_MODES
+                .get(row.selected() as usize)
+                .copied()
+                .unwrap_or_default();
+            edit(&|n| n.bell = mode);
+        });
+    }
+    group.add(&bell_row);
+
+    let desktop_row = adw::SwitchRow::builder()
+        .title("Program Notifications")
+        .subtitle("Show notifications that programs send (OSC 9 and 777).")
+        .active(settings.desktop)
+        .build();
+    {
+        let edit = Rc::clone(&edit);
+        desktop_row.connect_active_notify(move |row| {
+            let on = row.is_active();
+            edit(&|n| n.desktop = on);
+        });
+    }
+    group.add(&desktop_row);
+
+    let progress_row = adw::SwitchRow::builder()
+        .title("Progress")
+        .subtitle("Show progress that programs report (OSC 9;4).")
+        .active(settings.progress)
+        .build();
+    {
+        let edit = Rc::clone(&edit);
+        progress_row.connect_active_notify(move |row| {
+            let on = row.is_active();
+            edit(&|n| n.progress = on);
+        });
+    }
+    group.add(&progress_row);
+
+    let sound_row = adw::ComboRow::builder()
+        .title("Notification Sound")
+        .model(&gtk4::StringList::new(&SOUND_ENTRIES))
+        .build();
+    sound_row.set_selected(sound_index(&settings.sound));
+    sound_row.set_subtitle(&sound_subtitle(&settings.sound));
+    let preview = gtk4::Button::builder()
+        .icon_name("media-playback-start-symbolic")
+        .tooltip_text("Preview")
+        .valign(gtk4::Align::Center)
+        .sensitive(settings.sound != NotificationSound::Off)
+        .build();
+    preview.add_css_class("flat");
+    let choose = gtk4::Button::builder()
+        .icon_name("document-open-symbolic")
+        .tooltip_text("Choose File…")
+        .valign(gtk4::Align::Center)
+        .build();
+    choose.add_css_class("flat");
+    sound_row.add_suffix(&preview);
+    sound_row.add_suffix(&choose);
+
+    // The custom file last chosen, kept while another entry is selected.
+    let chosen: Rc<RefCell<Option<std::path::PathBuf>>> =
+        Rc::new(RefCell::new(match &settings.sound {
+            NotificationSound::File(path) => Some(path.clone()),
+            _ => None,
+        }));
+    // Shows `sound` on the row and stores it in the draft if it changed.
+    let apply_sound = {
+        let edit = Rc::clone(&edit);
+        let current_sound = Rc::clone(&current_sound);
+        let row = sound_row.downgrade();
+        let preview = preview.downgrade();
+        Rc::new(move |sound: NotificationSound| {
+            if let Some(row) = row.upgrade() {
+                row.set_subtitle(&sound_subtitle(&sound));
+            }
+            if let Some(preview) = preview.upgrade() {
+                preview.set_sensitive(sound != NotificationSound::Off);
+            }
+            if sound != current_sound() {
+                edit(&|n| n.sound = sound.clone());
+            }
+        })
+    };
+    {
+        let chosen = Rc::clone(&chosen);
+        let apply_sound = Rc::clone(&apply_sound);
+        let choose = choose.downgrade();
+        sound_row.connect_selected_notify(move |row| {
+            let sound = match row.selected() {
+                1 => Some(NotificationSound::Off),
+                CUSTOM_SOUND => chosen.borrow().clone().map(NotificationSound::File),
+                _ => Some(NotificationSound::System),
+            };
+            match sound {
+                Some(sound) => apply_sound(sound),
+                // "Choose File…" with no file yet: ask for one.
+                None => {
+                    if let Some(choose) = choose.upgrade() {
+                        choose.emit_clicked();
+                    }
+                }
+            }
+        });
+    }
+    {
+        let row = sound_row.downgrade();
+        let chosen = Rc::clone(&chosen);
+        let apply_sound = Rc::clone(&apply_sound);
+        let current_sound = Rc::clone(&current_sound);
+        choose.connect_clicked(move |button| {
+            let filter = gtk4::FileFilter::new();
+            filter.set_name(Some("Sounds"));
+            for ext in tililix_core::notify::SOUND_FILE_EXTENSIONS {
+                filter.add_suffix(ext);
+            }
+            let filters = gtk4::gio::ListStore::new::<gtk4::FileFilter>();
+            filters.append(&filter);
+            let dialog = gtk4::FileDialog::builder()
+                .title("Choose a Notification Sound")
+                .modal(true)
+                .filters(&filters)
+                .default_filter(&filter)
+                .build();
+            let parent = button.root().and_downcast::<gtk4::Window>();
+            let (row, chosen, apply_sound, current_sound) = (
+                row.clone(),
+                Rc::clone(&chosen),
+                Rc::clone(&apply_sound),
+                Rc::clone(&current_sound),
+            );
+            dialog.open(
+                parent.as_ref(),
+                gtk4::gio::Cancellable::NONE,
+                move |result| {
+                    let Some(row) = row.upgrade() else {
+                        return;
+                    };
+                    let Some(path) = result.ok().and_then(|file| file.path()) else {
+                        // Cancelled, or not a local file: back to what the draft holds.
+                        row.set_selected(sound_index(&current_sound()));
+                        return;
+                    };
+                    if let Err(problem) = crate::desktop_notify::sound::check_choice(&path) {
+                        row.set_selected(sound_index(&current_sound()));
+                        row.set_subtitle(&format!("{} {problem}", path.display()));
+                        return;
+                    }
+                    *chosen.borrow_mut() = Some(path.clone());
+                    if row.selected() == CUSTOM_SOUND {
+                        apply_sound(NotificationSound::File(path));
+                    } else {
+                        row.set_selected(CUSTOM_SOUND);
+                    }
+                },
+            );
+        });
+    }
+    {
+        let current_sound = Rc::clone(&current_sound);
+        preview.connect_clicked(move |_| crate::desktop_notify::sound::preview(&current_sound()));
+    }
+    group.add(&sound_row);
+    group
 }
 
 /// Builds the General page with window-level settings.
@@ -1501,6 +1744,80 @@ mod tests {
         apply.set_sensitive(true);
         row.emit_by_name::<()>("entry-activated", &[]);
         assert_eq!(clicks.get(), 1, "pending edits are applied");
+    }
+
+    /// The first preferences row titled `title` under `root`.
+    fn row_titled<T: IsA<gtk4::Widget>>(root: &impl IsA<gtk4::Widget>, title: &str) -> T {
+        fn walk(widget: &gtk4::Widget, title: &str) -> Option<gtk4::Widget> {
+            if widget
+                .downcast_ref::<adw::PreferencesRow>()
+                .is_some_and(|row| row.title() == title)
+            {
+                return Some(widget.clone());
+            }
+            let mut child = widget.first_child();
+            while let Some(c) = child {
+                if let Some(found) = walk(&c, title) {
+                    return Some(found);
+                }
+                child = c.next_sibling();
+            }
+            None
+        }
+        walk(root.upcast_ref(), title)
+            .and_then(|w| w.downcast().ok())
+            .unwrap_or_else(|| panic!("no row titled {title:?}"))
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh notifications_group_edits_the_draft"]
+    fn notifications_group_edits_the_draft() {
+        use tililix_core::notify::{BellMode, NotificationSound};
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let mut config = three_profiles();
+        let ding = std::path::PathBuf::from("/usr/share/sounds/ding.oga");
+        config
+            .profiles
+            .get_mut("work")
+            .expect("work")
+            .notifications
+            .sound = NotificationSound::File(ding.clone());
+        let draft = DraftState::new(config);
+        let name = Rc::new(RefCell::new("work".to_string()));
+        let profile = draft.config.borrow().profiles["work"].clone();
+        let group = build_notifications_group(&profile, &name, &draft);
+        let stored = || draft.config.borrow().profiles["work"].notifications.clone();
+        let sound_row = row_titled::<adw::ComboRow>(&group, "Notification Sound");
+        assert_eq!(
+            sound_row.selected(),
+            2,
+            "a stored file shows as Custom File"
+        );
+        assert!(!draft.dirty.get(), "building the group edits nothing");
+
+        row_titled::<adw::ComboRow>(&group, "Bell").set_selected(1);
+        assert_eq!(stored().bell, BellMode::Visual);
+        assert!(draft.dirty.get(), "an edit enables Apply");
+        row_titled::<adw::SwitchRow>(&group, "Program Notifications").set_active(false);
+        row_titled::<adw::SwitchRow>(&group, "Progress").set_active(false);
+        sound_row.set_selected(1);
+        let n = stored();
+        assert_eq!(
+            (n.desktop, n.progress, n.sound),
+            (false, false, NotificationSound::Off)
+        );
+        sound_row.set_selected(2);
+        assert_eq!(
+            stored().sound,
+            NotificationSound::File(ding),
+            "the chosen file is kept while another entry is selected"
+        );
+        assert_eq!(
+            draft.config.borrow().profiles["home"].notifications,
+            Default::default(),
+            "other profiles are untouched"
+        );
     }
 
     /// The first [`adw::NavigationView`] under `root`.

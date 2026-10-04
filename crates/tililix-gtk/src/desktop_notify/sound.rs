@@ -31,7 +31,6 @@ pub(crate) enum FileProblem {
     #[error("is not an absolute path to a .oga, .ogg, .wav, .flac or .mp3 file")]
     Shape,
     #[error("has a name that is not valid UTF-8")]
-    #[allow(dead_code)] // refused by `check_choice`, used by the preferences later
     NotUtf8,
     #[error("cannot be read: {0}")]
     Unreadable(String),
@@ -62,7 +61,6 @@ pub(crate) fn check_file(path: &Path) -> Result<(), FileProblem> {
 
 /// [`check_file`] for a file picked in the preferences, which must also be
 /// storable in TOML.
-#[allow(dead_code)] // the preferences file chooser calls it in a later commit
 pub(crate) fn check_choice(path: &Path) -> Result<(), FileProblem> {
     if path.to_str().is_none() {
         return Err(FileProblem::NotUtf8);
@@ -218,8 +216,13 @@ pub(crate) fn play_for_notification(local: &LocalSound) {
 }
 
 /// Plays `sound` now, whatever the switches say: the user asked to hear it.
-#[allow(dead_code)] // the preferences sound row calls it in a later commit
+/// An unusable custom file previews the system sound it falls back to.
 pub(crate) fn preview(sound: &NotificationSound) {
+    preview_with(sound, play);
+}
+
+/// [`preview`] with the player passed in: `play(None)` is the theme sound.
+fn preview_with(sound: &NotificationSound, play: impl FnOnce(Option<PathBuf>)) {
     match effective(sound) {
         NotificationSound::Off => {}
         NotificationSound::System => play(None),
@@ -482,6 +485,35 @@ mod tests {
         assert_eq!(
             effective(&NotificationSound::File(ok.clone())),
             NotificationSound::File(ok)
+        );
+    }
+
+    /// What a preview of `sound` asked the player for, if anything.
+    fn previewed(sound: &NotificationSound) -> Option<Option<PathBuf>> {
+        let asked = RefCell::new(None);
+        preview_with(sound, |file| *asked.borrow_mut() = Some(file));
+        asked.into_inner()
+    }
+
+    #[test]
+    fn a_preview_plays_the_checked_choice_and_nothing_for_none() {
+        let dir = TempDir::new();
+        let ok = dir.0.join("ok.oga");
+        std::fs::write(&ok, b"OggS").expect("write");
+        assert_eq!(previewed(&NotificationSound::Off), None);
+        assert_eq!(
+            previewed(&NotificationSound::System),
+            Some(None),
+            "theme sound"
+        );
+        assert_eq!(
+            previewed(&NotificationSound::File(ok.clone())),
+            Some(Some(ok))
+        );
+        assert_eq!(
+            previewed(&NotificationSound::File(dir.0.join("gone.ogg"))),
+            Some(None),
+            "an unusable file previews the system sound it falls back to"
         );
     }
 
