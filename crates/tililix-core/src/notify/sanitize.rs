@@ -49,8 +49,9 @@ pub struct Sanitized {
 /// 2. Turn TAB, VT, FF, CR (and LF, which only a title can still hold) into
 ///    a space, then remove the other C0, DEL, C1, `Bidi_Control`,
 ///    U+2028/2029 and U+FEFF.
-/// 3. Per line, collapse whitespace runs to one space, trim whitespace and
-///    `Default_Ignorable_Code_Point`s at the edges, and drop empty lines.
+/// 3. Per line, collapse whitespace runs to one space, trim the edge grapheme
+///    clusters made only of whitespace and `Default_Ignorable_Code_Point`s,
+///    and drop empty lines.
 /// 4. An empty title takes the first body line.
 /// 5. Truncate by grapheme clusters (title 128, body 1024) with `…`.
 ///
@@ -220,8 +221,30 @@ fn clean_line(line: &str) -> String {
         gap = false;
         out.push(c);
     }
-    out.trim_matches(|c: char| c.is_whitespace() || is_default_ignorable(c))
-        .to_owned()
+    trim_invisible_clusters(&out).to_owned()
+}
+
+/// `s` without the leading and trailing grapheme clusters made only of
+/// whitespace and `Default_Ignorable_Code_Point`s. Whole clusters only: a
+/// trailing VS16 or emoji tag sequence belongs to a visible base and stays.
+fn trim_invisible_clusters(s: &str) -> &str {
+    let invisible = |g: &str| {
+        g.chars()
+            .all(|c| c.is_whitespace() || is_default_ignorable(c))
+    };
+    let Some(start) = s
+        .grapheme_indices(true)
+        .find(|&(_, g)| !invisible(g))
+        .map(|(i, _)| i)
+    else {
+        return "";
+    };
+    let end = s
+        .grapheme_indices(true)
+        .rev()
+        .find(|&(_, g)| !invisible(g))
+        .map_or(s.len(), |(i, g)| i + g.len());
+    &s[start..end]
 }
 
 /// Characters removed wherever they appear (step 2, after the layout
@@ -344,6 +367,9 @@ mod tests {
 
     #[test]
     fn default_ignorables_are_trimmed_at_line_edges_only() {
+        // Grapheme_Cluster_Break=Extend: after a visible base they belong to
+        // its cluster, so only a cluster of their own is trimmed.
+        let extending = ['\u{34f}', '\u{200d}', '\u{fe0f}', '\u{e0100}'];
         for c in [
             '\u{ad}',
             '\u{34f}',
@@ -359,11 +385,12 @@ mod tests {
             '\u{e0100}',
         ] {
             let code = c as u32;
-            assert_eq!(
-                title_of(&format!("{c}x{c}")),
-                "x",
-                "U+{code:04X} at the edges"
-            );
+            let raw = if extending.contains(&c) {
+                format!("{c}x {c}")
+            } else {
+                format!("{c}x{c}")
+            };
+            assert_eq!(title_of(&raw), "x", "U+{code:04X} at the edges");
             assert_eq!(
                 title_of(&format!("x{c}y")),
                 format!("x{c}y"),
@@ -375,6 +402,43 @@ mod tests {
             "x",
             "edges are trimmed to a fixed point"
         );
+    }
+
+    #[test]
+    fn edge_trimming_keeps_emoji_clusters_whole() {
+        let heart = "\u{2764}\u{fe0f}";
+        assert_eq!(title_of(&format!("love {heart}")), format!("love {heart}"));
+        assert_eq!(title_of(&format!("{heart} love")), format!("{heart} love"));
+        assert_eq!(title_of(heart), heart);
+        let england = "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}";
+        assert_eq!(title_of(&format!("go {england}")), format!("go {england}"));
+        assert_eq!(title_of(&format!("{england} go")), format!("{england} go"));
+        let keycap = "1\u{fe0f}\u{20e3}";
+        assert_eq!(
+            title_of(&format!("step {keycap}")),
+            format!("step {keycap}")
+        );
+        assert_eq!(
+            title_of(&format!("{keycap} step")),
+            format!("{keycap} step")
+        );
+        let body = sanitize("t", &format!("{heart}\nok {england}")).expect("kept");
+        assert_eq!(body.body, format!("{heart}\nok {england}"));
+    }
+
+    #[test]
+    fn invisible_clusters_at_edges_are_still_trimmed() {
+        for c in ['\u{200b}', '\u{2060}', '\u{fe0f}'] {
+            let code = c as u32;
+            assert_eq!(title_of(&format!("{c}x")), "x", "leading U+{code:04X}");
+            assert_eq!(title_of(&format!("x {c}")), "x", "trailing U+{code:04X}");
+            assert_eq!(title_of(&format!("{c}{c}")), "", "only U+{code:04X}");
+        }
+        let zwj = "\u{200d}\u{200d}";
+        assert_eq!(graphemes(zwj), 1, "one cluster of ZWJs");
+        assert_eq!(title_of(&format!("{zwj}x")), "x");
+        assert_eq!(title_of(&format!("x {zwj}")), "x");
+        assert_eq!(title_of(&format!("\u{200b} {zwj} \u{2060}x")), "x");
     }
 
     #[test]
