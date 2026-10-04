@@ -117,10 +117,12 @@ fn bound(s: &str, max: usize, max_bytes: usize) -> String {
     out
 }
 
-/// The first [`MAX_CLUSTER_CHARS`] code points of `cluster`.
+/// The first [`MAX_CLUSTER_CHARS`] code points of `cluster`. A cut that
+/// ends on a ZWJ drops it too: a trailing ZWJ would join the next emoji
+/// into one cluster again (UAX #29 GB11), undoing the cap.
 fn cap_cluster(cluster: &str) -> &str {
     match cluster.char_indices().nth(MAX_CLUSTER_CHARS) {
-        Some((end, _)) => &cluster[..end],
+        Some((end, _)) => cluster[..end].trim_end_matches('\u{200d}'),
         None => cluster,
     }
 }
@@ -442,9 +444,10 @@ mod tests {
     fn truncation_never_splits_a_cluster() {
         let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
         let t = title_of(&family.repeat(200));
-        let kept = t.strip_suffix('…').expect("cut");
-        assert!(t.len() <= MAX_TITLE_BYTES, "{}", t.len());
-        assert_eq!(kept, family.repeat(kept.len() / family.len()));
+        assert_eq!(family.len(), 18);
+        let fits = (MAX_TITLE_BYTES - '…'.len_utf8()) / family.len();
+        assert_eq!(fits, 28);
+        assert_eq!(t, format!("{}…", family.repeat(fits)));
         let accented = "e\u{301}";
         let t = title_of(&accented.repeat(200));
         assert_eq!(t, format!("{}…", accented.repeat(MAX_TITLE_GRAPHEMES - 1)));
@@ -598,9 +601,23 @@ mod tests {
     #[test]
     fn byte_truncation_ends_on_a_cluster_with_an_ellipsis() {
         let t = title_of(&"\u{1f600}".repeat(200));
-        assert!(t.ends_with('…'));
-        assert!(t.trim_end_matches('…').chars().all(|c| c == '\u{1f600}'));
-        assert!(t.len() <= MAX_TITLE_BYTES);
+        assert_eq!(t, format!("{}…", "\u{1f600}".repeat(127)));
+        assert_eq!(t.len(), 511);
+    }
+
+    #[test]
+    fn a_capped_cluster_cannot_rejoin_the_next_one() {
+        // One ZWJ sequence of 17 code points: capping at 16 would end it on a
+        // ZWJ, which would glue it to the next emoji when re-segmented.
+        let man = "\u{1f468}";
+        let long = format!("{}{man}", format!("{man}\u{200d}").repeat(8));
+        assert_eq!(graphemes(&long), 1);
+        let input = format!("{long}{man}x");
+        assert_eq!(graphemes(&input), 3);
+        for out in [title_of(&input), truncate_graphemes(&input, usize::MAX)] {
+            assert_clusters_capped(&out);
+            assert!(!out.contains("\u{200d}\u{1f468}x"), "{out:?}");
+        }
     }
 
     #[test]
