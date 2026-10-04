@@ -291,6 +291,13 @@ mod imp {
                     Signal::builder("context-menu-requested")
                         .param_types([f64::static_type(), f64::static_type()])
                         .build(),
+                    Signal::builder("bell").build(),
+                    Signal::builder("desktop-notification")
+                        .param_types([String::static_type(), String::static_type()])
+                        .build(),
+                    Signal::builder("progress")
+                        .param_types([u8::static_type(), i32::static_type()])
+                        .build(),
                 ]
             })
         }
@@ -2306,7 +2313,6 @@ impl TerminalWidget {
     /// and handles the events it raised. A validated OSC 7 / OSC 9;9 report
     /// becomes the directory [`Self::current_dir`] returns.
     pub(crate) fn process_output(&self, data: &[u8]) {
-        use gtk4::prelude::ObjectExt;
         use tililix_vt::TerminalEvent;
 
         let imp = self.imp();
@@ -2323,17 +2329,47 @@ impl TerminalWidget {
                 }
             }
         }
+        // Signals are collected while the terminal is borrowed and emitted
+        // after the borrow is released: their handlers read the model and
+        // touch widgets, and must not find this terminal borrowed.
+        let mut emit = Vec::new();
         for event in terminal.drain_events() {
             match event {
-                TerminalEvent::TitleChanged(title) => {
+                TerminalEvent::TitleChanged(ref title) => {
                     *imp.current_title.borrow_mut() = title.clone();
-                    self.emit_by_name::<()>("title-changed", &[&title]);
+                    emit.push(event);
                 }
                 TerminalEvent::PwdReported(url) => imp::apply_osc7(terminal, &url),
-                TerminalEvent::Bell => {}
-                // Not surfaced yet: the attention model will consume these.
-                TerminalEvent::DesktopNotification { .. } | TerminalEvent::Progress(_) => {}
+                TerminalEvent::Bell
+                | TerminalEvent::DesktopNotification { .. }
+                | TerminalEvent::Progress(_) => emit.push(event),
             }
+        }
+        drop(terminal_ref);
+        for event in emit {
+            self.emit_event(event);
+        }
+    }
+
+    /// Re-emits a terminal event as this widget's `title-changed`, `bell`,
+    /// `desktop-notification` or `progress` signal.
+    fn emit_event(&self, event: tililix_vt::TerminalEvent) {
+        use gtk4::prelude::ObjectExt;
+        use tililix_vt::TerminalEvent;
+
+        match event {
+            TerminalEvent::TitleChanged(title) => {
+                self.emit_by_name::<()>("title-changed", &[&title]);
+            }
+            TerminalEvent::Bell => self.emit_by_name::<()>("bell", &[]),
+            TerminalEvent::DesktopNotification { title, body } => {
+                self.emit_by_name::<()>("desktop-notification", &[&title, &body]);
+            }
+            TerminalEvent::Progress(state) => {
+                let (kind, value) = crate::notifications::encode_progress(state);
+                self.emit_by_name::<()>("progress", &[&kind, &value]);
+            }
+            TerminalEvent::PwdReported(_) => {}
         }
     }
 

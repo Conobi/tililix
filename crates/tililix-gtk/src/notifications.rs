@@ -1,0 +1,849 @@
+//! Pane attention in the GTK view: terminal events in, core deliveries out.
+//!
+//! `tililix_core::notify::Notifier` decides. This module reads each pane's
+//! visibility from the live widgets, applies the in-app surfaces (pane
+//! highlight, tab attention, toasts, beep or flash) and hands desktop
+//! notifications to the installed [`DesktopSink`]. Only the
+//! `app.focus-pane` handler calls `present()`, and it runs on a user's click.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::Instant;
+
+use gtk4::prelude::*;
+use libadwaita as adw;
+use tililix_core::notify::{
+    self, attribution_label, toast_title, BellMode, Delivery, Notifier, PaneContext, ProgressState,
+    Visibility, VisibilityInputs,
+};
+use tililix_core::{PaneId, WindowId};
+
+use crate::application::Application;
+use crate::desktop_sink::{DesktopSink, NullDesktopSink};
+use crate::terminal_widget::TerminalWidget;
+
+/// Encodes "no value" in the `progress` signal.
+const NO_VALUE: i32 = -1;
+
+/// The attention state the application owns: the core notifier, plus what
+/// the view keeps for it.
+pub(crate) struct Runtime {
+    notifier: RefCell<Notifier>,
+    /// Per-process secret in every `app.focus-pane` target, so a target from
+    /// an earlier run, or a guessed one, does nothing.
+    nonce: String,
+    /// Each pane's live toast. A newer toast for the pane dismisses the older.
+    toasts: RefCell<HashMap<PaneId, glib::WeakRef<adw::Toast>>>,
+    /// The timeout armed for the notifier's next deadline.
+    timer: RefCell<Option<glib::SourceId>>,
+    /// Whether a [`resync`] is already queued on idle.
+    resync_queued: Cell<bool>,
+    sink: RefCell<Rc<dyn DesktopSink>>,
+}
+
+impl Default for Runtime {
+    /// A fresh notifier, a random nonce and the [`NullDesktopSink`].
+    fn default() -> Self {
+        Self {
+            notifier: RefCell::new(Notifier::new()),
+            nonce: uuid::Uuid::new_v4().simple().to_string(),
+            toasts: RefCell::new(HashMap::new()),
+            timer: RefCell::new(None),
+            resync_queued: Cell::new(false),
+            sink: RefCell::new(Rc::new(NullDesktopSink)),
+        }
+    }
+}
+
+impl Runtime {
+    /// The `app.focus-pane` parameter that focuses `pane`.
+    pub(crate) fn focus_target(&self, pane: PaneId) -> String {
+        notify::focus_target(&self.nonce, pane)
+    }
+
+    /// Installs the backend that shows `Desktop` deliveries.
+    #[allow(dead_code)] // desktop backends install themselves through this
+    pub(crate) fn set_desktop_sink(&self, sink: Rc<dyn DesktopSink>) {
+        *self.sink.borrow_mut() = sink;
+    }
+
+    /// The installed sink, cloned out so no borrow outlives the call into it.
+    fn sink(&self) -> Rc<dyn DesktopSink> {
+        Rc::clone(&self.sink.borrow())
+    }
+}
+
+/// Packs a progress state into the `progress` signal's `(u8, i32)`.
+pub(crate) fn encode_progress(state: ProgressState) -> (u8, i32) {
+    let value = |p: Option<u8>| p.map_or(NO_VALUE, i32::from);
+    match state {
+        ProgressState::Remove => (0, NO_VALUE),
+        ProgressState::Set(p) => (1, i32::from(p)),
+        ProgressState::Error(p) => (2, value(p)),
+        ProgressState::Indeterminate => (3, NO_VALUE),
+        ProgressState::Paused(p) => (4, value(p)),
+    }
+}
+
+/// The inverse of [`encode_progress`]. Clamps percentages and rejects
+/// unknown kinds.
+pub(crate) fn decode_progress(kind: u8, value: i32) -> Option<ProgressState> {
+    let pct = u8::try_from(value).ok().map(|p| p.min(100));
+    Some(match kind {
+        0 => ProgressState::Remove,
+        1 => ProgressState::Set(pct?),
+        2 => ProgressState::Error(pct),
+        3 => ProgressState::Indeterminate,
+        4 => ProgressState::Paused(pct),
+        _ => return None,
+    })
+}
+
+/// Connects `terminal`'s attention signals for `pane`. The caller stores
+/// the ids with the pane's other handlers, so a pane moving to another tab
+/// is disconnected and reconnected with them.
+pub(crate) fn connect_terminal(
+    terminal: &TerminalWidget,
+    pane: PaneId,
+) -> Vec<glib::SignalHandlerId> {
+    vec![
+        terminal.connect_local("bell", false, move |_| {
+            if let Some(app) = default_app() {
+                on_bell(&app, pane);
+            }
+            None
+        }),
+        terminal.connect_local("desktop-notification", false, move |values| {
+            let title = values[1].get::<String>().unwrap_or_default();
+            let body = values[2].get::<String>().unwrap_or_default();
+            if let Some(app) = default_app() {
+                on_desktop_notification(&app, pane, &title, &body);
+            }
+            None
+        }),
+        terminal.connect_local("progress", false, move |values| {
+            let kind = values[1].get::<u8>().unwrap_or(u8::MAX);
+            let value = values[2].get::<i32>().unwrap_or(NO_VALUE);
+            if let (Some(app), Some(state)) = (default_app(), decode_progress(kind, value)) {
+                on_progress(&app, pane, state);
+            }
+            None
+        }),
+    ]
+}
+
+/// An OSC 9/777 notification from `pane`.
+pub(crate) fn on_desktop_notification(app: &Application, pane: PaneId, title: &str, body: &str) {
+    let Some(ctx) = context_for(app, pane) else {
+        return;
+    };
+    let out = app.attention().notifier.borrow_mut().on_notification(
+        pane,
+        &ctx,
+        title,
+        body,
+        Instant::now(),
+    );
+    dispatch(app, out);
+}
+
+/// A bell from `pane`.
+pub(crate) fn on_bell(app: &Application, pane: PaneId) {
+    let Some(ctx) = context_for(app, pane) else {
+        return;
+    };
+    let out = app
+        .attention()
+        .notifier
+        .borrow_mut()
+        .on_bell(pane, &ctx, Instant::now());
+    dispatch(app, out);
+}
+
+/// An OSC 9;4 report from `pane`.
+pub(crate) fn on_progress(app: &Application, pane: PaneId, state: ProgressState) {
+    let Some(ctx) = context_for(app, pane) else {
+        return;
+    };
+    let out = app.attention().notifier.borrow_mut().on_progress(
+        pane,
+        &ctx.settings,
+        state,
+        Instant::now(),
+    );
+    dispatch(app, out);
+}
+
+/// Re-evaluates every tracked pane against the view as it is now. It drops
+/// closed panes, applies profile switches, clears panes that became
+/// `Focused` (including through window activation), and repaints every
+/// indicator, which therefore follows panes across tabs and windows.
+pub(crate) fn resync(app: &Application) {
+    if !app.is_seeded() {
+        return;
+    }
+    let live = app.workspace().borrow().pane_ids();
+    let mut out = app.attention().notifier.borrow_mut().retain(&live);
+    let panes = app.attention().notifier.borrow().tracked_panes();
+    let contexts: Vec<(PaneId, PaneContext)> = panes
+        .into_iter()
+        .filter_map(|pane| Some((pane, context_for(app, pane)?)))
+        .collect();
+    {
+        let mut notifier = app.attention().notifier.borrow_mut();
+        for (pane, ctx) in &contexts {
+            out.extend(notifier.apply_settings(*pane, &ctx.settings));
+            if ctx.inputs.visibility() == Visibility::Focused {
+                out.extend(notifier.on_focused(*pane));
+            }
+        }
+    }
+    dispatch(app, out);
+    refresh_indicators(app);
+}
+
+/// Queues one [`resync`] on idle, once the view has settled. Repeated calls
+/// before it runs coalesce.
+pub(crate) fn resync_soon(app: &Application) {
+    if app.attention().resync_queued.replace(true) {
+        return;
+    }
+    let weak = app.downgrade();
+    glib::idle_add_local_once(move || {
+        if let Some(app) = weak.upgrade() {
+            app.attention().resync_queued.set(false);
+            resync(&app);
+        }
+    });
+}
+
+/// [`resync_soon`] for the default application, for widget signal handlers.
+pub(crate) fn resync_default() {
+    if let Some(app) = default_app() {
+        resync_soon(&app);
+    }
+}
+
+/// Registers `app.focus-pane` (parameter `s`, see [`focus_pane_from_target`]).
+pub(crate) fn install_focus_action(app: &Application) {
+    let action = gio::SimpleAction::new("focus-pane", Some(glib::VariantTy::STRING));
+    let weak = app.downgrade();
+    action.connect_activate(move |_, parameter| {
+        let Some(app) = weak.upgrade() else {
+            return;
+        };
+        if let Some(target) = parameter.and_then(|v| v.str()) {
+            focus_pane_from_target(&app, target);
+        }
+    });
+    app.add_action(&action);
+}
+
+/// What `app.focus-pane` does, synchronously. A stale or unknown target is a
+/// no-op. Otherwise: raise the window (its `present` consumes the activation
+/// token, so it must come first), select the tab, close the overview,
+/// unmaximise another pane that hides this one, focus the pane, and
+/// withdraw its toast and notification.
+pub(crate) fn focus_pane_from_target(app: &Application, target: &str) {
+    let Some(pane) = notify::parse_focus_target(target, &app.attention().nonce) else {
+        log::debug!("app.focus-pane: ignored a target that is not ours");
+        return;
+    };
+    let Some((wid, tid)) = app.workspace().borrow().locate_pane(pane) else {
+        return;
+    };
+    let (Some(window), Some(tab)) = (app.window_widget(wid), app.tab_widget(tid)) else {
+        return;
+    };
+    window.present();
+
+    // Selected now as well as in the model, as `cli_ops::bring_to_front` does.
+    let activated = app.workspace().borrow_mut().activate_tab(wid, tid);
+    if let Ok(summary) = activated {
+        crate::reconcile::apply(app, &summary);
+    }
+    window.select_tab_page_if_needed(&tab);
+    window.close_overview();
+
+    let maximized = app.workspace().borrow().tab(tid).and_then(|t| t.maximized);
+    if maximized.is_some_and(|z| z != pane) {
+        let restored = app.workspace().borrow_mut().unmaximize(tid);
+        if let Ok(summary) = restored {
+            crate::reconcile::apply(app, &summary);
+        }
+    }
+    let focused = app.workspace().borrow_mut().focus_pane(tid, pane);
+    if let Ok(summary) = focused {
+        crate::reconcile::apply(app, &summary);
+    }
+    if let Some(terminal) = tab.terminal_for(pane) {
+        terminal.grab_focus();
+    }
+
+    let out = app.attention().notifier.borrow_mut().on_focused(pane);
+    dispatch(app, out);
+}
+
+/// The window `target` would focus, for a backend that must set an
+/// activation token on it before activating `app.focus-pane`.
+#[allow(dead_code)] // used by desktop backends that receive activation tokens
+pub(crate) fn window_for_target(app: &Application, target: &str) -> Option<crate::window::Window> {
+    let pane = notify::parse_focus_target(target, &app.attention().nonce)?;
+    window_of_pane(app, pane)
+}
+
+/// Clean shutdown: withdraws every desktop notification and dismisses toasts.
+pub(crate) fn shutdown(app: &Application) {
+    app.attention().sink().withdraw_all();
+    let toasts: Vec<_> = app.attention().toasts.borrow_mut().drain().collect();
+    for (_, toast) in toasts {
+        if let Some(toast) = toast.upgrade() {
+            toast.dismiss();
+        }
+    }
+}
+
+/// Reads `pane`'s context from the model and the live widgets. `None` when
+/// the pane is not (or no longer) on screen anywhere.
+fn context_for(app: &Application, pane: PaneId) -> Option<PaneContext> {
+    let (wid, tid, tab_selected, maximized, focused, profile, multi_pane) = {
+        let ws = app.workspace();
+        let ws = ws.borrow();
+        let (wid, tid) = ws.locate_pane(pane)?;
+        let tab = ws.tab(tid)?;
+        (
+            wid,
+            tid,
+            ws.window(wid)?.active == tid,
+            tab.maximized,
+            tab.layout.focused(),
+            tab.layout.find_leaf(pane)?.profile.clone(),
+            tab.layout.pane_count() > 1,
+        )
+    };
+    let window = app.window_widget(wid)?;
+    let tab = app.tab_widget(tid)?;
+    let inputs = VisibilityInputs {
+        window_active: window_is_active(&window),
+        tab_selected,
+        hidden_by_maximized: maximized.is_some_and(|z| z != pane),
+        overview_open: window.is_overview_open(),
+        pane_focused: focused == pane,
+    };
+    let number = if multi_pane {
+        app.pane_number(pane)
+    } else {
+        None
+    };
+    Some(PaneContext {
+        window: wid,
+        inputs,
+        settings: app.notification_settings(profile.as_deref()),
+        label: attribution_label(&tab.page_title(), number),
+    })
+}
+
+/// Applies `deliveries`, then repaints indicators if any changed and re-arms
+/// the deadline timer.
+fn dispatch(app: &Application, deliveries: Vec<Delivery>) {
+    let mut repaint = false;
+    for delivery in deliveries {
+        match delivery {
+            Delivery::Alert { window, pane, mode } => alert(app, window, pane, mode),
+            Delivery::Toast(toast) => show_toast(app, &toast),
+            Delivery::Desktop(notification) => {
+                let window = window_of_pane(app, notification.pane);
+                let target = app.attention().focus_target(notification.pane);
+                app.attention()
+                    .sink()
+                    .post(&notification, &target, window.as_ref());
+            }
+            Delivery::WithdrawToast(pane) => dismiss_toast(app, pane),
+            Delivery::WithdrawDesktop(pane) => app.attention().sink().withdraw(pane),
+            Delivery::Indicators(_) => repaint = true,
+        }
+    }
+    if repaint {
+        refresh_indicators(app);
+    }
+    schedule(app);
+}
+
+/// Shows `toast` in its pane's window, after dismissing the pane's previous
+/// toast. Toasts from different panes queue in the overlay.
+fn show_toast(app: &Application, toast: &notify::Toast) {
+    dismiss_toast(app, toast.pane);
+    let Some(window) = window_of_pane(app, toast.pane) else {
+        return;
+    };
+    let widget = adw::Toast::new("");
+    // Text is untrusted: never parsed as markup.
+    widget.set_use_markup(false);
+    widget.set_title(&toast_title(&toast.label, &toast.title, &toast.body));
+    widget.set_button_label(Some("Show"));
+    widget.set_action_name(Some("app.focus-pane"));
+    widget.set_action_target_value(Some(&app.attention().focus_target(toast.pane).to_variant()));
+    app.attention()
+        .toasts
+        .borrow_mut()
+        .insert(toast.pane, widget.downgrade());
+    window.add_toast(widget);
+}
+
+fn dismiss_toast(app: &Application, pane: PaneId) {
+    let toast = app.attention().toasts.borrow_mut().remove(&pane);
+    if let Some(toast) = toast.and_then(|t| t.upgrade()) {
+        toast.dismiss();
+    }
+}
+
+/// Beeps through the window's surface (the compositor applies the user's
+/// bell settings) or flashes the pane.
+fn alert(app: &Application, window: WindowId, pane: PaneId, mode: BellMode) {
+    match mode {
+        BellMode::System => {
+            let window = app.window_widget(window);
+            // `Window` does not list `Native` among its interfaces; its parent does.
+            let surface = window.and_then(|w| w.upcast::<gtk4::Window>().surface());
+            if let Some(surface) = surface {
+                surface.beep();
+            }
+        }
+        BellMode::Visual => {
+            if let Some(tab) = tab_of_pane(app, pane) {
+                tab.flash_pane(pane);
+            }
+        }
+        BellMode::Off => {}
+    }
+}
+
+/// Repaints every tab's indicator and every pane's status widgets.
+fn refresh_indicators(app: &Application) {
+    for tab in app.tab_widgets_snapshot() {
+        let panes = tab.registered_pane_ids();
+        let (statuses, tab_status) = {
+            let notifier = app.attention().notifier.borrow();
+            let statuses: Vec<_> = panes
+                .iter()
+                .map(|p| (*p, notifier.pane_status(*p)))
+                .collect();
+            (statuses, notifier.tab_status(panes.iter().copied()))
+        };
+        for (pane, status) in statuses {
+            tab.render_pane_status(pane, &status);
+        }
+        tab.render_notify_indicator(&tab_status);
+    }
+}
+
+/// Arms one timeout for the notifier's next deadline, replacing any other.
+fn schedule(app: &Application) {
+    let runtime = app.attention();
+    if let Some(id) = runtime.timer.take() {
+        id.remove();
+    }
+    let Some(deadline) = runtime.notifier.borrow().next_deadline() else {
+        return;
+    };
+    let weak = app.downgrade();
+    let id = glib::timeout_add_local_once(
+        deadline.saturating_duration_since(Instant::now()),
+        move || {
+            if let Some(app) = weak.upgrade() {
+                // Fired: forget the id so `schedule` never removes a finished source.
+                app.attention().timer.take();
+                poll(&app);
+            }
+        },
+    );
+    *runtime.timer.borrow_mut() = Some(id);
+}
+
+/// Runs the notifier's due work: trailing-edge flushes and progress expiry.
+fn poll(app: &Application) {
+    let panes = app.attention().notifier.borrow().tracked_panes();
+    let contexts: HashMap<PaneId, PaneContext> = panes
+        .into_iter()
+        .filter_map(|pane| Some((pane, context_for(app, pane)?)))
+        .collect();
+    let out = app
+        .attention()
+        .notifier
+        .borrow_mut()
+        .poll(Instant::now(), |pane| contexts.get(&pane).cloned());
+    dispatch(app, out);
+}
+
+fn window_of_pane(app: &Application, pane: PaneId) -> Option<crate::window::Window> {
+    let (wid, _) = app.workspace().borrow().locate_pane(pane)?;
+    app.window_widget(wid)
+}
+
+fn tab_of_pane(app: &Application, pane: PaneId) -> Option<crate::tab::TabWidget> {
+    let (_, tid) = app.workspace().borrow().locate_pane(pane)?;
+    app.tab_widget(tid)
+}
+
+fn default_app() -> Option<Application> {
+    gio::Application::default()?.downcast::<Application>().ok()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Display tests run under Xvfb with no window manager, where no window
+    /// ever becomes active. They state the activation they need here.
+    static FORCED_ACTIVE: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// Overrides every window's `is-active` for this test thread (`None` = real).
+#[cfg(test)]
+pub(crate) fn force_window_active(active: Option<bool>) {
+    FORCED_ACTIVE.set(active);
+}
+
+fn window_is_active(window: &crate::window::Window) -> bool {
+    #[cfg(test)]
+    if let Some(active) = FORCED_ACTIVE.get() {
+        return active;
+    }
+    window.is_active()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_survives_the_signal_encoding() {
+        for state in [
+            ProgressState::Remove,
+            ProgressState::Set(0),
+            ProgressState::Set(100),
+            ProgressState::Error(None),
+            ProgressState::Error(Some(42)),
+            ProgressState::Indeterminate,
+            ProgressState::Paused(None),
+            ProgressState::Paused(Some(7)),
+        ] {
+            let (kind, value) = encode_progress(state);
+            assert_eq!(decode_progress(kind, value), Some(state));
+        }
+    }
+
+    #[test]
+    fn decoding_rejects_or_clamps_out_of_range_values() {
+        assert_eq!(decode_progress(9, 0), None);
+        assert_eq!(decode_progress(1, -1), None, "Set needs a value");
+        assert_eq!(decode_progress(1, 250), Some(ProgressState::Set(100)));
+        assert_eq!(decode_progress(2, 1_000), Some(ProgressState::Error(None)));
+    }
+
+    use crate::desktop_sink::DesktopSink;
+    use tililix_core::notify::{DesktopNotification, NotificationSettings};
+    use tililix_core::{SplitDirection, TabId};
+
+    fn pump(rounds: usize) {
+        let ctx = glib::MainContext::default();
+        for _ in 0..rounds {
+            ctx.iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// One window, one tab. The window counts as active.
+    fn seeded_app() -> (Application, WindowId, TabId) {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let app = Application::default();
+        crate::cli_ops::open_window(&app, None);
+        pump(300);
+        force_window_active(Some(true));
+        let (wid, tid) = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            (ws.windows()[0].id, ws.windows()[0].tabs[0])
+        };
+        (app, wid, tid)
+    }
+
+    /// Adds a second tab, brings the first back to the front, and returns
+    /// the background tab and its pane.
+    fn with_background_tab(app: &Application, wid: WindowId, first: TabId) -> (TabId, PaneId) {
+        let created = app
+            .workspace()
+            .borrow_mut()
+            .new_tab_in_window(wid, 1, None)
+            .expect("a second tab");
+        let bg = created.created_tabs[0];
+        crate::reconcile::apply(app, &created);
+        pump(300);
+        let back = app
+            .workspace()
+            .borrow_mut()
+            .activate_tab(wid, first)
+            .expect("the first tab back to the front");
+        crate::reconcile::apply(app, &back);
+        pump(300);
+        let pane = app
+            .workspace()
+            .borrow()
+            .tab(bg)
+            .expect("bg tab")
+            .layout
+            .focused();
+        (bg, pane)
+    }
+
+    fn page_of(app: &Application, tid: TabId) -> adw::TabPage {
+        let tab = app.tab_widget(tid).expect("tab widget");
+        crate::window::find_page_in_any_view(tab.upcast_ref::<gtk4::Widget>())
+            .expect("a page")
+            .1
+    }
+
+    fn live_toast(app: &Application, pane: PaneId) -> bool {
+        app.attention()
+            .toasts
+            .borrow()
+            .get(&pane)
+            .is_some_and(|t| t.upgrade().is_some())
+    }
+
+    fn widgets(
+        app: &Application,
+        tid: TabId,
+        pane: PaneId,
+    ) -> crate::pane_status::PaneStatusWidgets {
+        app.tab_widget(tid)
+            .and_then(|t| t.pane_status_widgets(pane))
+            .expect("status widgets")
+    }
+
+    #[derive(Default)]
+    struct RecordingSink {
+        posted: RefCell<Vec<(PaneId, String)>>,
+        withdrawn: RefCell<Vec<PaneId>>,
+    }
+
+    impl DesktopSink for RecordingSink {
+        fn post(
+            &self,
+            n: &DesktopNotification,
+            _target: &str,
+            _window: Option<&crate::window::Window>,
+        ) {
+            self.posted.borrow_mut().push((n.pane, n.summary.clone()));
+        }
+
+        fn withdraw(&self, pane: PaneId) {
+            self.withdrawn.borrow_mut().push(pane);
+        }
+
+        fn withdraw_all(&self) {}
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh background_tab_notification_toasts_and_show_focuses_the_pane"]
+    fn background_tab_notification_toasts_and_show_focuses_the_pane() {
+        let (app, wid, first) = seeded_app();
+        let (bg, pane) = with_background_tab(&app, wid, first);
+
+        on_desktop_notification(&app, pane, "build", "done");
+        pump(50);
+        let page = page_of(&app, bg);
+        assert!(page.needs_attention());
+        assert_eq!(page.indicator_tooltip().as_str(), "1 unread notification");
+        assert!(page.indicator_icon().is_some());
+        assert!(live_toast(&app, pane), "a toast for the background pane");
+
+        let target = app.attention().focus_target(pane);
+        focus_pane_from_target(&app, &target);
+        pump(300);
+
+        let ws = app.workspace();
+        assert_eq!(ws.borrow().window(wid).expect("window").active, bg);
+        assert_eq!(ws.borrow().tab(bg).expect("tab").layout.focused(), pane);
+        assert!(!page.needs_attention(), "focusing clears the tab");
+        assert!(!live_toast(&app, pane), "focusing withdraws the toast");
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh show_unmaximizes_a_sibling_hiding_the_pane"]
+    fn show_unmaximizes_a_sibling_hiding_the_pane() {
+        let (app, _wid, tid) = seeded_app();
+        let tab = app.tab_widget(tid).expect("tab");
+        let first = tab.focused_pane();
+        tab.split_focused(SplitDirection::Horizontal, None);
+        pump(400);
+        let hidden = tab.focused_pane();
+        assert_ne!(hidden, first);
+        tab.toggle_maximize(first);
+        pump(300);
+        assert_eq!(
+            app.workspace().borrow().tab(tid).expect("tab").maximized,
+            Some(first)
+        );
+
+        on_desktop_notification(&app, hidden, "build", "done");
+        pump(50);
+        assert!(
+            live_toast(&app, hidden),
+            "a pane behind a maximised sibling counts as hidden"
+        );
+
+        let target = app.attention().focus_target(hidden);
+        focus_pane_from_target(&app, &target);
+        pump(300);
+        let ws = app.workspace();
+        let ws = ws.borrow();
+        let model = ws.tab(tid).expect("tab");
+        assert_eq!(model.maximized, None);
+        assert_eq!(model.layout.focused(), hidden);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_stale_nonce_changes_nothing"]
+    fn a_stale_nonce_changes_nothing() {
+        let (app, wid, first) = seeded_app();
+        let (bg, pane) = with_background_tab(&app, wid, first);
+        on_desktop_notification(&app, pane, "build", "done");
+        pump(50);
+
+        let forged = tililix_core::notify::focus_target("0123456789abcdef", pane);
+        assert_ne!(
+            forged,
+            app.attention().focus_target(pane),
+            "really a different nonce"
+        );
+        focus_pane_from_target(&app, &forged);
+        pump(300);
+        assert_eq!(
+            app.workspace().borrow().window(wid).expect("window").active,
+            first
+        );
+        assert!(page_of(&app, bg).needs_attention());
+        assert!(live_toast(&app, pane));
+
+        // The same pane with our nonce does switch: the no-op above was the nonce.
+        focus_pane_from_target(&app, &app.attention().focus_target(pane));
+        pump(300);
+        assert_eq!(
+            app.workspace().borrow().window(wid).expect("window").active,
+            bg
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_focus_action_is_registered_and_routes_its_target"]
+    fn the_focus_action_is_registered_and_routes_its_target() {
+        let (app, wid, first) = seeded_app();
+        // `seeded_app` never runs `startup`, where the action is installed.
+        assert!(app.lookup_action("focus-pane").is_none());
+        install_focus_action(&app);
+        let action = app.lookup_action("focus-pane").expect("registered");
+        assert_eq!(
+            action.parameter_type().as_deref(),
+            Some(glib::VariantTy::STRING)
+        );
+
+        let (bg, pane) = with_background_tab(&app, wid, first);
+        let target = app.attention().focus_target(pane);
+        // Through the action itself: an unregistered application refuses
+        // `g_application_activate_action`.
+        action.activate(Some(&target.to_variant()));
+        pump(300);
+        assert_eq!(
+            app.workspace().borrow().window(wid).expect("window").active,
+            bg
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh window_activation_clears_the_focused_pane"]
+    fn window_activation_clears_the_focused_pane() {
+        let (app, _wid, tid) = seeded_app();
+        let sink = Rc::new(RecordingSink::default());
+        app.attention()
+            .set_desktop_sink(sink.clone() as Rc<dyn DesktopSink>);
+        let pane = app.tab_widget(tid).expect("tab").focused_pane();
+
+        force_window_active(Some(false));
+        on_desktop_notification(&app, pane, "build", "done");
+        pump(50);
+        let posted = sink.posted.borrow().clone();
+        assert_eq!(posted.len(), 1);
+        assert!(posted[0].1.ends_with(" — build"), "{posted:?}");
+        assert!(widgets(&app, tid, pane).highlighted());
+
+        force_window_active(Some(true));
+        resync(&app);
+        pump(50);
+        assert!(!widgets(&app, tid, pane).highlighted());
+        assert_eq!(*sink.withdrawn.borrow(), vec![pane]);
+        assert_eq!(
+            app.attention()
+                .notifier
+                .borrow()
+                .pane_status(pane)
+                .highlight,
+            None
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh progress_shows_on_the_pane_and_its_tab"]
+    fn progress_shows_on_the_pane_and_its_tab() {
+        let (app, wid, first) = seeded_app();
+        let (bg, pane) = with_background_tab(&app, wid, first);
+        on_progress(&app, pane, ProgressState::Set(40));
+        pump(50);
+        let page = page_of(&app, bg);
+        assert!(page.indicator_icon().is_some());
+        assert_eq!(page.indicator_tooltip().as_str(), "40%");
+        assert!(!page.needs_attention());
+        assert_eq!(widgets(&app, bg, pane).progress_shown(), Some(0.4));
+
+        on_progress(&app, pane, ProgressState::Remove);
+        pump(50);
+        assert!(page.indicator_icon().is_none());
+        assert_eq!(widgets(&app, bg, pane).progress_shown(), None);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_visual_bell_flashes_the_pane_briefly"]
+    fn a_visual_bell_flashes_the_pane_briefly() {
+        let (app, _wid, tid) = seeded_app();
+        let mut config = app.config();
+        config.profiles.insert(
+            config.default_profile.clone(),
+            tililix_core::Profile {
+                notifications: NotificationSettings {
+                    bell: BellMode::Visual,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        app.set_config_for_test(config);
+        let pane = app.tab_widget(tid).expect("tab").focused_pane();
+
+        on_bell(&app, pane);
+        assert!(widgets(&app, tid, pane).flash_shown());
+        pump(300);
+        assert!(
+            !widgets(&app, tid, pane).flash_shown(),
+            "the flash ends on its own"
+        );
+        assert_eq!(
+            app.attention()
+                .notifier
+                .borrow()
+                .pane_status(pane)
+                .highlight,
+            None,
+            "a bell in the focused pane marks nothing"
+        );
+    }
+}

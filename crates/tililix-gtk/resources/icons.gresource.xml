@@ -11,5 +11,9 @@
     <file preprocess="xml-stripblanks">scalable/actions/tililix-fullscreen-symbolic.svg</file>
     <file preprocess="xml-stripblanks">scalable/actions/tililix-fullscreen-exit-symbolic.svg</file>
     <file preprocess="xml-stripblanks">scalable/actions/tililix-palette-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">scalable/actions/tililix-notification-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">scalable/actions/tililix-bell-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">scalable/actions/tililix-progress-error-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">scalable/actions/tililix-progress-paused-symbolic.svg</file>
   </gresource>
 </gresources>

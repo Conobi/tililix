@@ -84,6 +84,16 @@ mod imp {
         /// Suppresses the privileged-paste warning for this tab after
         /// the user has confirmed once.
         pub(crate) sudo_paste_dismissed: Cell<bool>,
+        /// Each pane's attention and progress widgets.
+        pub(super) pane_status: RefCell<HashMap<PaneId, crate::pane_status::PaneStatusWidgets>>,
+        /// The page and the attention/progress indicator last written to it.
+        /// The page is weak: it owns this widget.
+        pub(super) notify_indicator: RefCell<
+            Option<(
+                glib::WeakRef<libadwaita::TabPage>,
+                crate::pane_status::TabIndicator,
+            )>,
+        >,
     }
 
     impl Default for TabWidget {
@@ -117,6 +127,8 @@ mod imp {
                 tab_actions: RefCell::new(None),
                 terminal_actions: RefCell::new(None),
                 sudo_paste_dismissed: Cell::new(false),
+                pane_status: RefCell::new(HashMap::new()),
+                notify_indicator: RefCell::new(None),
             }
         }
     }
@@ -1544,6 +1556,10 @@ impl TabWidget {
 
         overlay.add_overlay(&revealer);
 
+        // -- Attention and progress: header icon, outline, top bar, bell flash --
+        let status = crate::pane_status::PaneStatusWidgets::new(&overlay, &header_box);
+        imp.pane_status.borrow_mut().insert(pane_id, status);
+
         // -- Scrollbar overlay (right edge) --
         let scrollbar = gtk4::Scrollbar::new(
             gtk4::Orientation::Vertical,
@@ -1672,6 +1688,12 @@ impl TabWidget {
 
         if let Some(ids) = imp.signal_ids.borrow_mut().get_mut(&pane_id) {
             ids.push(ctx_menu_id);
+        }
+
+        // -- Bell, OSC 9/777 and OSC 9;4 --
+        let notify_ids = crate::notifications::connect_terminal(terminal, pane_id);
+        if let Some(ids) = imp.signal_ids.borrow_mut().get_mut(&pane_id) {
+            ids.extend(notify_ids);
         }
 
         // Reflect the terminal's current title immediately instead of leaving the
@@ -3128,6 +3150,69 @@ impl TabWidget {
         ws.tab(tid).and_then(|s| s.maximized)
     }
 
+    /// The title the tab page shows (what the user reads in the tab bar),
+    /// falling back to the focused terminal's title before the page exists.
+    pub(crate) fn page_title(&self) -> String {
+        crate::window::find_page_in_any_view(self.upcast_ref::<gtk4::Widget>())
+            .map(|(_, page)| page.title().to_string())
+            .filter(|title| !title.is_empty())
+            .unwrap_or_else(|| self.focused_title())
+    }
+
+    /// Shows `status` on `pane`'s status widgets.
+    pub(crate) fn render_pane_status(
+        &self,
+        pane: PaneId,
+        status: &tililix_core::notify::PaneStatus,
+    ) {
+        let widgets = self.imp().pane_status.borrow().get(&pane).cloned();
+        if let Some(widgets) = widgets {
+            widgets.render(status);
+        }
+    }
+
+    /// Flashes `pane` for the visual bell.
+    pub(crate) fn flash_pane(&self, pane: PaneId) {
+        let widgets = self.imp().pane_status.borrow().get(&pane).cloned();
+        if let Some(widgets) = widgets {
+            widgets.flash();
+        }
+    }
+
+    /// Writes `status` to this tab's page, unless the same page already
+    /// shows it. Without a page yet, nothing is cached, so the next call
+    /// retries.
+    pub(crate) fn render_notify_indicator(&self, status: &tililix_core::notify::TabStatus) {
+        let indicator = crate::pane_status::tab_indicator(status);
+        let Some((_, page)) =
+            crate::window::find_page_in_any_view(self.upcast_ref::<gtk4::Widget>())
+        else {
+            return;
+        };
+        let unchanged =
+            self.imp()
+                .notify_indicator
+                .borrow()
+                .as_ref()
+                .is_some_and(|(shown_on, shown)| {
+                    shown_on.upgrade().as_ref() == Some(&page) && *shown == indicator
+                });
+        if unchanged {
+            return;
+        }
+        crate::pane_status::apply_tab_indicator(&page, &indicator);
+        *self.imp().notify_indicator.borrow_mut() = Some((page.downgrade(), indicator));
+    }
+
+    /// `pane`'s status widgets, for display tests.
+    #[cfg(test)]
+    pub(crate) fn pane_status_widgets(
+        &self,
+        pane: PaneId,
+    ) -> Option<crate::pane_status::PaneStatusWidgets> {
+        self.imp().pane_status.borrow().get(&pane).cloned()
+    }
+
     /// Whether the model says this tab is maximized.
     pub(crate) fn is_maximized(&self) -> bool {
         self.maximized_pane().is_some()
@@ -3564,6 +3649,9 @@ impl TabWidget {
         imp.badges.borrow_mut().remove(&pane_id);
         imp.borders.borrow_mut().remove(&pane_id);
         imp.maximize_buttons.borrow_mut().remove(&pane_id);
+        // Dropped outside the borrow: dropping stops the widgets' timers.
+        let status = imp.pane_status.borrow_mut().remove(&pane_id);
+        drop(status);
 
         // Drop the focused-title handler if it points at this terminal.
         let terminal_obj: glib::Object = terminal.clone().upcast();
@@ -3841,6 +3929,8 @@ impl TabWidget {
         imp.badges.borrow_mut().clear();
         imp.borders.borrow_mut().clear();
         imp.maximize_buttons.borrow_mut().clear();
+        let statuses = std::mem::take(&mut *imp.pane_status.borrow_mut());
+        drop(statuses);
     }
 }
 

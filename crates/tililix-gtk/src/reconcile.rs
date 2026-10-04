@@ -215,6 +215,9 @@ fn retitle_tab(app: &Application, tid: TabId) {
 /// release of the public numbers of panes the model dropped. Holds no
 /// `workspace`/registry borrow across a GTK call. Holds the `applying` guard
 /// for its whole duration.
+///
+/// Queues an attention resync, so pane state follows the moved panes and
+/// closed panes withdraw what they posted.
 pub(crate) fn apply(app: &Application, summary: &ChangeSummary) {
     let _guard = ApplyGuard::enter(app.applying_flag());
     for step in plan_reconcile(summary) {
@@ -235,6 +238,7 @@ pub(crate) fn apply(app: &Application, summary: &ChangeSummary) {
     }
     orphan_sweep(app, summary);
     app.release_pane_numbers();
+    crate::notifications::resync_soon(app);
 }
 
 /// Applies a graft `ChangeSummary` whose source tab is owned by the
@@ -261,6 +265,9 @@ pub(crate) fn apply(app: &Application, summary: &ChangeSummary) {
 /// grafted shell. Pane numbers are released as in [`apply`]; grafted panes
 /// keep theirs. Holds no `workspace`/registry borrow across a GTK call.
 /// Holds the `applying` guard for its whole duration.
+///
+/// Queues an attention resync, so pane state follows the moved panes and
+/// closed panes withdraw what they posted.
 pub(crate) fn apply_graft(
     app: &Application,
     summary: &ChangeSummary,
@@ -295,6 +302,7 @@ pub(crate) fn apply_graft(
     }
     orphan_sweep(app, summary);
     app.release_pane_numbers();
+    crate::notifications::resync_soon(app);
 }
 
 /// Applies a tear-off summary to a window libadwaita has **already created**.
@@ -318,6 +326,9 @@ pub(crate) fn apply_graft(
 /// in the model, so every one of its panes stays live in `pane_ids()` and
 /// keeps its public number. Holds no `workspace`/registry borrow across a GTK
 /// call. Holds the `applying` guard for its whole duration.
+///
+/// Queues an attention resync, so pane state follows the moved panes and
+/// closed panes withdraw what they posted.
 pub(crate) fn apply_tear_off(
     app: &Application,
     summary: &ChangeSummary,
@@ -353,6 +364,7 @@ pub(crate) fn apply_tear_off(
     }
     orphan_sweep(app, summary);
     app.release_pane_numbers();
+    crate::notifications::resync_soon(app);
 }
 
 /// Whether `tid` is the `active` tab of the window that holds it.

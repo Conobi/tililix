@@ -601,6 +601,8 @@ mod imp {
         /// Public pane numbers. The model is the source of truth: numbers are
         /// released after each reconcile, never on widget drop.
         pub(super) pane_numbers: RefCell<tililix_core::PaneNumbers>,
+        /// Pane attention: notifier, toasts, timers, desktop sink.
+        pub(super) attention: crate::notifications::Runtime,
     }
 
     #[glib::object_subclass]
@@ -739,6 +741,22 @@ mod imp {
                      min-height: 16px; \
                      padding: 2px; \
                      margin: 0; \
+                 }} \
+                 overlay.tililix-attention {{ \
+                     outline: 2px solid var(--accent-bg-color); \
+                     outline-offset: -2px; \
+                 }} \
+                 .pane-header.attention {{ \
+                     box-shadow: inset 0 -2px var(--accent-bg-color); \
+                 }} \
+                 .tililix-bell-flash {{ \
+                     background-color: alpha(currentColor, 0.15); \
+                 }} \
+                 progressbar.tililix-pane-progress.error > trough > progress {{ \
+                     background-color: var(--error-bg-color); \
+                 }} \
+                 progressbar.tililix-pane-progress.paused > trough > progress {{ \
+                     background-color: var(--warning-bg-color); \
                  }}"
             ));
             gtk4::style_context_add_provider_for_display(
@@ -817,6 +835,7 @@ mod imp {
                 about.present(app.active_window().as_ref());
             });
             app.add_action(&action_about);
+            crate::notifications::install_focus_action(&app);
 
             // Debug introspection for the UI harness: activating refreshes the
             // action's string state with the workspace serialized as JSON.
@@ -861,6 +880,11 @@ mod imp {
             // e.g. a desktop launcher's `Activate`, adds a default window.
             let request = self.startup_request.borrow_mut().take();
             crate::cli_ops::open_window(&self.obj(), request);
+        }
+
+        fn shutdown(&self) {
+            crate::notifications::shutdown(&self.obj());
+            self.parent_shutdown();
         }
 
         fn dbus_unregister(&self, connection: &gio::DBusConnection, object_path: &str) {
@@ -971,6 +995,23 @@ impl Application {
     /// The live pane with public number `n`.
     pub(crate) fn pane_for_number(&self, n: u32) -> Option<tililix_core::PaneId> {
         self.imp().pane_numbers.borrow().resolve(n)
+    }
+
+    /// Pane attention state (see `crate::notifications`).
+    pub(crate) fn attention(&self) -> &crate::notifications::Runtime {
+        &self.imp().attention
+    }
+
+    /// The notification settings of `profile` (`None` = the default
+    /// profile), read from the current config.
+    pub(crate) fn notification_settings(
+        &self,
+        profile: Option<&str>,
+    ) -> tililix_core::notify::NotificationSettings {
+        let config = self.imp().config.borrow();
+        tililix_core::resolve_profile(profile, &config.default_profile, &config.profiles)
+            .0
+            .notifications
     }
 
     /// Releases the numbers of panes the model no longer holds.
@@ -1211,6 +1252,11 @@ impl Application {
     ) {
         if changes.contains(tililix_core::ConfigChange::KEYBINDINGS) {
             crate::keybinds::reload_keybinds(&config.keybindings);
+        }
+
+        // Turning a kind off clears the indicators it left on every pane.
+        if changes.contains(tililix_core::ConfigChange::NOTIFICATIONS) {
+            crate::notifications::resync(self);
         }
 
         // The appearance keys are the context indicators — the frame and the

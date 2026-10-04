@@ -84,6 +84,10 @@ mod imp {
         /// the handler id out of its cell (with the signal blocked), a
         /// re-entrant call must neither take the empty cell nor block again.
         pub(super) close_page_depth: Cell<u32>,
+        /// Hosts the attention toasts over the tab content.
+        pub(super) toast_overlay: RefCell<Option<adw::ToastOverlay>>,
+        /// The tab overview, kept to read and close it.
+        pub(super) tab_overview: RefCell<Option<adw::TabOverview>>,
     }
 
     impl Default for Window {
@@ -110,6 +114,8 @@ mod imp {
                 close_page_handler: RefCell::new(None),
                 menu_button: RefCell::new(None),
                 close_page_depth: Cell::new(0),
+                toast_overlay: RefCell::new(None),
+                tab_overview: RefCell::new(None),
             }
         }
     }
@@ -425,7 +431,11 @@ mod imp {
             *self.drop_surface.borrow_mut() = Some(drop_surface);
             *self.drop_surface_state.borrow_mut() = Some(surface_state);
 
-            toolbar_view.set_content(Some(&content_overlay));
+            // Toasts float over the panes and the tab drop surface, under the header.
+            let toast_overlay = adw::ToastOverlay::new();
+            toast_overlay.set_child(Some(&content_overlay));
+            toolbar_view.set_content(Some(&toast_overlay));
+            *self.toast_overlay.borrow_mut() = Some(toast_overlay);
 
             // === Tab overview: wraps everything, provides thumbnail grid ===
             let tab_overview = adw::TabOverview::new();
@@ -435,6 +445,13 @@ mod imp {
             tab_overview.set_enable_search(true);
 
             window.set_content(Some(&tab_overview));
+            *self.tab_overview.borrow_mut() = Some(tab_overview.clone());
+
+            // A pane's visibility depends on these three. Attention is
+            // re-evaluated once the change settles.
+            window.connect_is_active_notify(|_| crate::notifications::resync_default());
+            tab_overview.connect_open_notify(|_| crate::notifications::resync_default());
+            tab_view.connect_selected_page_notify(|_| crate::notifications::resync_default());
 
             // Native AdwTabBar installs a tab drop target on the view itself —
             // the whole window body — that re-accepts any tab released over the
@@ -1625,6 +1642,31 @@ impl Window {
             .ok()
     }
 
+    /// Shows `toast` over this window's tab content.
+    pub(crate) fn add_toast(&self, toast: adw::Toast) {
+        let overlay = self.imp().toast_overlay.borrow().clone();
+        if let Some(overlay) = overlay {
+            overlay.add_toast(toast);
+        }
+    }
+
+    /// Whether the tab overview covers the tabs.
+    pub(crate) fn is_overview_open(&self) -> bool {
+        self.imp()
+            .tab_overview
+            .borrow()
+            .as_ref()
+            .is_some_and(|o| o.is_open())
+    }
+
+    /// Closes the tab overview if it is open.
+    pub(crate) fn close_overview(&self) {
+        let overview = self.imp().tab_overview.borrow().clone();
+        if let Some(overview) = overview.filter(|o| o.is_open()) {
+            overview.set_open(false);
+        }
+    }
+
     /// Selects `tab`'s page unless it is already the selected page — the
     /// "write only on difference" half of the idle-write rule.
     pub(crate) fn select_tab_page_if_needed(&self, tab: &crate::tab::TabWidget) {
@@ -2005,7 +2047,18 @@ pub(crate) fn find_page_owner(widget: &gtk4::Widget) -> Option<(Window, adw::Tab
 
 /// Finds the `TabView` and page hosting `widget` across every application
 /// window, so a tab's page can be located in whichever window holds it.
+///
+/// Looks in the view `widget` sits in first, which also covers a window the
+/// application has not registered (an unregistered application lists none).
 pub(crate) fn find_page_in_any_view(widget: &gtk4::Widget) -> Option<(adw::TabView, adw::TabPage)> {
+    let enclosing = widget
+        .ancestor(adw::TabView::static_type())
+        .and_then(|view| view.downcast::<adw::TabView>().ok());
+    if let Some(view) = enclosing {
+        if let Some(page) = page_of_view(&view, widget) {
+            return Some((view, page));
+        }
+    }
     let app = gio::Application::default()?
         .downcast::<gtk4::Application>()
         .ok()?;
