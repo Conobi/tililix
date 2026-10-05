@@ -1304,6 +1304,34 @@ fn table_header(line: &str) -> Option<&str> {
     Some(name.trim().trim_matches('"'))
 }
 
+/// `existing_toml` without the table `name`, followed by `[name]` and `body`
+/// when `body` is not empty. Every other line is kept.
+fn replace_table(existing_toml: &str, name: &str, body: &str) -> String {
+    let mut out = String::new();
+    let mut in_table = false;
+    for line in existing_toml.lines() {
+        if let Some(header) = table_header(line) {
+            in_table = header == name;
+        }
+        if !in_table {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    let kept = out.trim_end().len();
+    out.truncate(kept);
+    if !body.is_empty() {
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(&format!("[{name}]\n"));
+        out.push_str(body);
+    } else if !out.is_empty() {
+        out.push('\n');
+    }
+    out
+}
+
 impl Config {
     /// Serialize profiles, default_profile, and profile_order back into a TOML string.
     ///
@@ -1531,20 +1559,6 @@ impl Config {
         existing_toml: &str,
         settings: &crate::notify::GlobalNotificationSettings,
     ) -> String {
-        let mut out = String::new();
-        let mut in_table = false;
-        for line in existing_toml.lines() {
-            if let Some(name) = table_header(line) {
-                in_table = name == "notifications";
-            }
-            if !in_table {
-                out.push_str(line);
-                out.push('\n');
-            }
-        }
-        let kept = out.trim_end().len();
-        out.truncate(kept);
-
         let defaults = crate::notify::GlobalNotificationSettings::default();
         let mut table = String::new();
         if settings.toast_position != defaults.toast_position {
@@ -1559,16 +1573,45 @@ impl Config {
                 settings.routing.as_config_str()
             ));
         }
-        if !table.is_empty() {
-            if !out.is_empty() {
-                out.push_str("\n\n");
-            }
-            out.push_str("[notifications]\n");
-            out.push_str(&table);
-        } else if !out.is_empty() {
-            out.push('\n');
+        replace_table(existing_toml, "notifications", &table)
+    }
+
+    /// Rewrites the `[appearance]` table of `existing_toml`. The old table is
+    /// dropped. A new one is appended with the keys that differ from the
+    /// defaults, or none when nothing differs. Every other line is kept.
+    ///
+    /// A legacy `context_tint` in the old table is dropped too. Loading
+    /// already copied it into each profile, and the profile writer saves it
+    /// there.
+    pub fn write_appearance_to_toml(existing_toml: &str, appearance: &AppearanceConfig) -> String {
+        let defaults = AppearanceConfig::default();
+        let mut table = String::new();
+        if appearance.context_border != defaults.context_border {
+            table.push_str(&format!("context_border = {}\n", appearance.context_border));
         }
-        out
+        // `{}` prints the shortest text that parses back to the same f64.
+        for (key, value, default) in [
+            (
+                "background_opacity",
+                appearance.background_opacity,
+                defaults.background_opacity,
+            ),
+            (
+                "unfocused_text_transparency",
+                appearance.unfocused_text_transparency,
+                defaults.unfocused_text_transparency,
+            ),
+            (
+                "unfocused_text_desaturation",
+                appearance.unfocused_text_desaturation,
+                defaults.unfocused_text_desaturation,
+            ),
+        ] {
+            if value != default {
+                table.push_str(&format!("{key} = {value}\n"));
+            }
+        }
+        replace_table(existing_toml, "appearance", &table)
     }
 }
 
@@ -3260,6 +3303,41 @@ unfocused_text_desaturation = -0.3
         assert_eq!(a.diff(&b), ConfigChange::NOTIFICATIONS_GLOBAL);
         b.notifications.routing = Routing::PreferInWindow;
         assert_eq!(a.diff(&b), ConfigChange::NOTIFICATIONS_GLOBAL);
+    }
+
+    #[test]
+    fn appearance_round_trips_through_its_writer() {
+        let existing = "# mine\n[appearance]\ncontext_border = true\nbackground_opacity = 0.5\n\n\
+                        [future]\nkey = 1\n\n[profiles.dev]\ncolor_scheme = \"nord\"\n";
+        let edited = AppearanceConfig {
+            context_border: false,
+            background_opacity: 0.73,
+            unfocused_text_transparency: 0.35,
+            unfocused_text_desaturation: 1.0,
+        };
+        let text = Config::write_appearance_to_toml(existing, &edited);
+        let (parsed, _) = Config::from_toml(&text);
+        assert_eq!(parsed.appearance, edited, "{text}");
+        assert!(
+            text.contains("# mine") && text.contains("[future]"),
+            "{text}"
+        );
+        assert_eq!(parsed.profiles["dev"].color_scheme, "nord", "{text}");
+        assert_eq!(text.matches("[appearance]").count(), 1, "{text}");
+        assert_eq!(
+            Config::write_appearance_to_toml(&text, &edited),
+            text,
+            "idempotent"
+        );
+        let text = Config::write_appearance_to_toml(existing, &AppearanceConfig::default());
+        assert!(
+            !text.contains("[appearance]"),
+            "defaults write no table: {text}"
+        );
+        assert_eq!(
+            Config::from_toml(&text).0.appearance,
+            AppearanceConfig::default()
+        );
     }
 }
 

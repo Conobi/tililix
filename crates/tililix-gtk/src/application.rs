@@ -1183,10 +1183,11 @@ impl Application {
     ///
     /// Reads the existing config file to preserve comments and formatting
     /// (starting from an empty document if the file is missing), rebuilds
-    /// the `[profiles]` section and the global `[notifications]` table, then
-    /// marks the resulting content on the config watcher — via
-    /// `mark_self_write()` — *before* writing, so the file-system event this
-    /// write triggers is recognized as our own and doesn't cause a reload.
+    /// the `[profiles]` section and the global `[notifications]` and
+    /// `[appearance]` tables, then marks the resulting content on the config
+    /// watcher — via `mark_self_write()` — *before* writing, so the
+    /// file-system event this write triggers is recognized as our own and
+    /// doesn't cause a reload.
     /// This is best-effort: failures are logged, never propagated.
     fn persist_config(&self) {
         let path = crate::config_watcher::config_path();
@@ -1203,14 +1204,17 @@ impl Application {
         };
 
         let config = self.config();
-        let new_content = tililix_core::Config::write_notifications_to_toml(
-            &tililix_core::Config::write_profiles_to_toml(
-                &existing,
-                &config.default_profile,
-                &config.profile_order,
-                &config.profiles,
+        let new_content = tililix_core::Config::write_appearance_to_toml(
+            &tililix_core::Config::write_notifications_to_toml(
+                &tililix_core::Config::write_profiles_to_toml(
+                    &existing,
+                    &config.default_profile,
+                    &config.profile_order,
+                    &config.profiles,
+                ),
+                &config.notifications,
             ),
-            &config.notifications,
+            &config.appearance,
         );
 
         if let Some(watcher) = self.imp().config_watcher.borrow().as_ref() {

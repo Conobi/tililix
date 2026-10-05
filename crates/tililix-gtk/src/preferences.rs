@@ -2063,4 +2063,39 @@ mod tests {
         assert!(saved.contains("# my notes") && saved.contains("[future]"));
         let _ = std::fs::remove_dir_all(&home);
     }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh an_appearance_edit_on_the_general_page_is_saved"]
+    fn an_appearance_edit_on_the_general_page_is_saved() {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let home =
+            std::env::temp_dir().join(format!("tililix-prefs-appearance-{}", std::process::id()));
+        std::fs::create_dir_all(&home).expect("scratch config home");
+        std::env::set_var("XDG_CONFIG_HOME", &home);
+        let config_file = crate::config_watcher::config_path();
+        assert!(config_file.starts_with(&home));
+        std::fs::create_dir_all(config_file.parent().expect("a config dir")).expect("config dir");
+        std::fs::write(&config_file, "# my notes\n[future]\nkey = 1\n").expect("seed config");
+
+        let app = crate::application::Application::default();
+        let _ = app.seed_workspace();
+        app.set_config_for_test(three_profiles());
+        let draft = DraftState::new(app.config());
+        let page = build_general_page(&app, &draft);
+        row_titled::<adw::SwitchRow>(&page, "Inner Border").set_active(false);
+        assert!(!app.config().appearance.context_border, "applied at once");
+
+        // The write is debounced by 500 ms.
+        pump(800);
+        let saved = std::fs::read_to_string(&config_file).expect("config written");
+        let (parsed, _) = tililix_core::Config::from_toml(&saved);
+        assert!(!parsed.appearance.context_border, "saved: {saved}");
+        assert!(
+            saved.contains("# my notes") && saved.contains("[future]"),
+            "{saved}"
+        );
+        assert_eq!(parsed.default_profile, "default", "{saved}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }
