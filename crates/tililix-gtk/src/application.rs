@@ -276,6 +276,9 @@ pub(crate) struct WindowChrome {
     pub(crate) focus_dark: bool,
     /// The focused pane's scheme, which every popover of the window wears.
     pub(crate) scheme: tililix_core::ColorScheme,
+    /// The colour of the active tab's own context, drawn as a rule under the
+    /// window bar; `None` without one or with the rule turned off.
+    pub(crate) tab_rule: Option<(u8, u8, u8)>,
 }
 
 impl WindowChrome {
@@ -299,6 +302,7 @@ impl WindowChrome {
             zone_dark: [dark; 3],
             focus_dark: dark,
             scheme: scheme.clone(),
+            tab_rule: None,
         }
     }
 }
@@ -328,6 +332,10 @@ impl WindowChrome {
 /// palette of the focused pane's scheme, not the gradient it was opened over,
 /// so the popover rules hand the popover node that palette's foreground and
 /// put everything inside it back to inheriting. See [`build_popover_css`].
+///
+/// A colour given to the whole active tab is a rule along the bottom of the
+/// window bar ([`WindowChrome::tab_rule`]); pane headers carry a rule only for
+/// a pane coloured on its own.
 ///
 /// Dialogs presented on the window (preferences, shortcuts, about, alerts)
 /// live inside it too, so they wear the same scheme from rules keyed on the
@@ -413,6 +421,16 @@ pub(crate) fn build_window_css(chrome: &WindowChrome, opacity: f64, css_class: &
     let popover_fg = css_rgb(chrome.scheme.foreground.to_f64());
     let popover_css = build_popover_css(css_class, &chrome.scheme);
     let dialog_css = build_dialog_css(css_class, &chrome.scheme);
+    let bar_rule = chrome
+        .tab_rule
+        .map(|(r, g, b)| {
+            format!(
+                ".{css_class} windowhandle.{bar} {{ box-shadow: inset 0 -{h}px 0 rgb({r},{g},{b}); }}",
+                bar = crate::window::WINDOW_BAR_CLASS,
+                h = crate::tab::CONTEXT_RULE_HEIGHT,
+            )
+        })
+        .unwrap_or_default();
     format!(
         ".{css_class}, .{css_class}:backdrop {{ \
              --headerbar-fg-color: {focus_fg}; \
@@ -441,6 +459,7 @@ pub(crate) fn build_window_css(chrome: &WindowChrome, opacity: f64, css_class: &
          .{css_class} .toolbar-center popover *, \
          .{css_class} .toolbar-center tab.{on_dark} popover *, \
          .{css_class} .toolbar-center tab.{on_light} popover * {{ color: inherit; }} \
+         {bar_rule} \
          {popover_css} \
          {dialog_css}",
         fg(left_dark),
@@ -1524,6 +1543,7 @@ mod tests {
             zone_dark: [dark; 3],
             focus_dark: dark,
             scheme,
+            tab_rule: None,
         }
     }
 

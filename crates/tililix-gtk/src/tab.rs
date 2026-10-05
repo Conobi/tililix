@@ -507,8 +507,9 @@ thread_local! {
 /// Prefix of the per-tab CSS class that scopes its indicator rules.
 pub(crate) const TAB_CSS_PREFIX: &str = "tililix-t-";
 
-/// Height of the context rule along a pane's top edge, in pixels.
-const CONTEXT_RULE_HEIGHT: i32 = 3;
+/// Height of a context rule (along a pane's top edge, or under the window
+/// bar for a whole tab), in pixels.
+pub(crate) const CONTEXT_RULE_HEIGHT: i32 = 3;
 
 /// Sets the header label's font family to match the pane's terminal profile.
 fn apply_header_font(label: &gtk4::Label, font_family: &str) {
@@ -2195,7 +2196,8 @@ impl TabWidget {
     /// pane's background read from its wrapper's scheme class with its context
     /// tint. The header foreground follows the focused pane when it sits on the
     /// top edge, otherwise the first top-edge pane; the popover palette follows
-    /// the focused pane's scheme wherever it sits.
+    /// the focused pane's scheme wherever it sits. The tab's own colour, if
+    /// any, becomes the rule under the window bar.
     pub(crate) fn window_chrome(
         &self,
         config: &tililix_core::Config,
@@ -2310,7 +2312,29 @@ impl TabWidget {
             zone_dark,
             focus_dark: crate::renderer::is_dark_background(fr, fg, fb),
             scheme: scheme.clone(),
+            tab_rule: config
+                .appearance
+                .context_border
+                .then(|| self.tab_context_rgb())
+                .flatten(),
         }
+    }
+
+    /// The colour given to this whole tab, harmonized against its first
+    /// pane's scheme as its tab-strip indicator is; `None` when the tab has
+    /// no colour of its own.
+    fn tab_context_rgb(&self) -> Option<(u8, u8, u8)> {
+        let app = gio::Application::default()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok())?;
+        let tid = self.tab_id()?;
+        let (spec, first_leaf) = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            let view = ws.tab(tid)?.context_view();
+            (view.tab?.clone(), view.panes.first()?.0)
+        };
+        let profile = self.terminal_for(first_leaf)?.scheme_color_profile()?;
+        Some(profile.resolve_context_color(&spec))
     }
 
     /// Pushes appearance config to all terminal widgets in this tab.
@@ -2329,7 +2353,8 @@ impl TabWidget {
     /// border are visible only for a `Pane(_)`-scoped context (harmonized
     /// against that pane's scheme); `Tab(_)` and `Unset` hide them. The
     /// tab-wide indicator is painted from `view.tab` against the first
-    /// leaf in tree order. Idempotent; the workspace borrow ends before any
+    /// leaf in tree order, and the tab's own colour goes under the window
+    /// bar with the chrome. Idempotent; the workspace borrow ends before any
     /// widget call.
     pub(crate) fn update_context_visuals(&self) {
         let Some(app) = gio::Application::default()
@@ -2347,12 +2372,10 @@ impl TabWidget {
                 return;
             };
             let view = tab.context_view();
-            #[allow(clippy::type_complexity)]
-            let panes: Vec<(
-                PaneId,
-                Option<tililix_core::context::ContextColorSpec>,
-                Option<tililix_core::context::ContextColorSpec>,
-            )> = view
+            // Only what a pane owns is marked on the pane (badge and rule set
+            // apart a pane that differs); a colour it inherits from its tab
+            // shows in its tint and under the window bar.
+            let panes: Vec<(PaneId, Option<tililix_core::context::ContextColorSpec>)> = view
                 .panes
                 .iter()
                 .map(|(id, resolved)| {
@@ -2360,20 +2383,17 @@ impl TabWidget {
                         tililix_core::context::ResolvedContext::Pane(spec) => Some((*spec).clone()),
                         _ => None,
                     };
-                    // Two different questions: what this pane owns (badge and
-                    // frame, which mark a pane that differs) and what it shows
-                    // (the tint, which follows the tab's colour too).
-                    (*id, own, resolved.color().cloned())
+                    (*id, own)
                 })
                 .collect();
             panes
         };
         let show_border = app.config().appearance.context_border;
-        for (pane_id, own, shown) in &panes {
-            self.paint_pane_context(*pane_id, own.as_ref(), shown.as_ref(), show_border);
+        for (pane_id, own) in &panes {
+            self.paint_pane_context(*pane_id, own.as_ref(), show_border);
         }
         self.repaint_pane_tints();
-        let first_leaf = panes.first().map(|(id, _, _)| *id);
+        let first_leaf = panes.first().map(|(id, _)| *id);
         let distribution = {
             let ws = app.workspace();
             let ws = ws.borrow();
@@ -2460,21 +2480,16 @@ impl TabWidget {
         let Some(tid) = self.tab_id() else {
             return;
         };
-        let (own, shown) = {
+        let own = {
             let ws = app.workspace();
             let ws = ws.borrow();
             match ws.tab(tid).and_then(|s| s.resolve_context(pane_id)) {
-                Some(tililix_core::context::ResolvedContext::Pane(spec)) => {
-                    (Some(spec.clone()), Some(spec.clone()))
-                }
-                Some(tililix_core::context::ResolvedContext::Tab(spec)) => {
-                    (None, Some(spec.clone()))
-                }
-                _ => (None, None),
+                Some(tililix_core::context::ResolvedContext::Pane(spec)) => Some(spec.clone()),
+                _ => None,
             }
         };
         let show_border = app.config().appearance.context_border;
-        self.paint_pane_context(pane_id, own.as_ref(), shown.as_ref(), show_border);
+        self.paint_pane_context(pane_id, own.as_ref(), show_border);
         self.repaint_pane_tints();
         // The header is drawn from the backgrounds of the panes along the top
         // edge, tint included, so a re-tagged pane moves the chrome above it
@@ -2484,34 +2499,28 @@ impl TabWidget {
         crate::notifications::resync_default();
     }
 
-    /// Paints one pane's badge and context rule, both harmonized against the
-    /// pane's own scheme.
+    /// Paints one pane's badge and context rule from `own`, the pane's own
+    /// colour, harmonized against the pane's scheme.
     ///
-    /// The two answer different questions. `own` is the pane's own colour, and
-    /// drives the badge: it marks a pane that differs from its neighbours.
-    /// `shown` is what the pane displays, its tab's colour included, and
-    /// drives the rule along its top edge — every pane carrying a context gets
-    /// one, the same way every pane carrying a context is tinted. The rule is
-    /// also gated by `appearance.context_border`.
+    /// Both mark a pane whose colour differs from its tab's, so a colour the
+    /// pane only inherits from its tab draws neither: a whole-tab colour is
+    /// one rule under the window bar ([`Self::window_chrome`]), not one on
+    /// every pane header. The rule is also gated by
+    /// `appearance.context_border`.
     fn paint_pane_context(
         &self,
         pane_id: PaneId,
         own: Option<&tililix_core::context::ContextColorSpec>,
-        shown: Option<&tililix_core::context::ContextColorSpec>,
         show_border: bool,
     ) {
         let imp = self.imp();
         let badge = imp.badges.borrow().get(&pane_id).cloned();
         let border = imp.borders.borrow().get(&pane_id).cloned();
-        let harmonized = |spec: Option<&tililix_core::context::ContextColorSpec>| {
-            spec.and_then(|spec| {
-                self.terminal_for(pane_id)?
-                    .scheme_color_profile()
-                    .map(|profile| profile.resolve_context_color(spec))
-            })
-        };
-        let rgb = harmonized(own);
-        let rule_rgb = harmonized(shown);
+        let rgb = own.and_then(|spec| {
+            self.terminal_for(pane_id)?
+                .scheme_color_profile()
+                .map(|profile| profile.resolve_context_color(spec))
+        });
 
         if let Some(badge) = badge {
             match rgb {
@@ -2530,7 +2539,7 @@ impl TabWidget {
             }
         }
         if let Some(border) = border {
-            match rule_rgb {
+            match rgb {
                 Some(rgb) => {
                     unsafe {
                         if let Some(cell) = border
@@ -5025,9 +5034,35 @@ mod tests {
         assert!(wrapper.parent().is_none(), "the wrapper is out of the tree");
     }
 
-    /// In a one-pane tab the context rule is drawn over the terminal's top
-    /// edge, so the terminal must be pushed down by the rule's height while
-    /// the rule shows — and only then. A split reserves the header instead.
+    /// Whether `tab`'s window draws a context rule under its bar.
+    fn window_bar_rule(tab: &TabWidget) -> bool {
+        let window = tab
+            .root()
+            .and_then(|root| {
+                root.upcast::<gtk4::Widget>()
+                    .downcast::<crate::window::Window>()
+                    .ok()
+            })
+            .expect("the tab's window");
+        let marker = format!(
+            "windowhandle.{} {{ box-shadow: inset 0 -{CONTEXT_RULE_HEIGHT}px 0",
+            crate::window::WINDOW_BAR_CLASS
+        );
+        window.chrome_css_text().contains(&marker)
+    }
+
+    /// Whether `pane`'s own context rule shows.
+    fn pane_rule_shown(tab: &TabWidget, pane: PaneId) -> bool {
+        tab.imp()
+            .borders
+            .borrow()
+            .get(&pane)
+            .is_some_and(|rule| rule.is_visible())
+    }
+
+    /// A one-pane tab's colour is its tab's, so it is drawn under the window
+    /// bar and the terminal's first row keeps its place; a split reserves the
+    /// header instead.
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_context_rule_does_not_cover_the_first_row"]
     fn the_context_rule_does_not_cover_the_first_row() {
@@ -5056,12 +5091,15 @@ mod tests {
         };
 
         assert_eq!(margin(only), 0, "no colour, no rule, no inset");
+        assert!(!window_bar_rule(&tab));
 
         write(Some(context_tag(25.0)));
-        assert_eq!(margin(only), CONTEXT_RULE_HEIGHT, "the rule's height");
+        assert!(window_bar_rule(&tab), "the tab's colour is under the bar");
+        assert!(!pane_rule_shown(&tab, only), "and not over the pane");
+        assert_eq!(margin(only), 0, "so the first row keeps its place");
 
         write(None);
-        assert_eq!(margin(only), 0, "the rule is gone, so is the inset");
+        assert!(!window_bar_rule(&tab), "the rule is gone with the colour");
 
         write(Some(context_tag(25.0)));
         tab.split_focused(SplitDirection::Horizontal, None);
@@ -5074,6 +5112,52 @@ mod tests {
         assert_eq!(panes.len(), 2);
         for pane in panes {
             assert_eq!(margin(pane), HEADER_HEIGHT, "a split reserves the header");
+        }
+    }
+
+    /// A colour on the whole tab is one hint under the window bar, not a rule
+    /// on every pane header. Once a pane differs, the tab colour dissolves
+    /// into pane colours and each pane marks its own.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_whole_tab_colour_is_drawn_under_the_window_bar"]
+    fn a_whole_tab_colour_is_drawn_under_the_window_bar() {
+        let (app, tid, tab) = seeded_app();
+        tab.split_focused(SplitDirection::Horizontal, None);
+        pump(400);
+        let panes = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.tab(tid).expect("seed tab").layout.leaves()
+        };
+        assert_eq!(panes.len(), 2);
+        let config = app.config();
+        let (scheme, _) = tililix_core::resolve_color_scheme("gruvbox-dark", &config.color_schemes);
+        for &pane in &panes {
+            dress_pane(&tab, pane, scheme);
+        }
+
+        let summary = app
+            .workspace()
+            .borrow_mut()
+            .set_tab_context(tid, Some(context_tag(25.0)))
+            .expect("tab colour");
+        crate::reconcile::apply(&app, &summary);
+        pump(200);
+        assert!(window_bar_rule(&tab), "the tab colour is under the bar");
+        for &pane in &panes {
+            assert!(!pane_rule_shown(&tab, pane), "no rule on pane {pane}");
+        }
+
+        let summary = app
+            .workspace()
+            .borrow_mut()
+            .set_pane_context(tid, panes[0], Some(context_tag(235.0)))
+            .expect("pane colour");
+        crate::reconcile::apply(&app, &summary);
+        pump(200);
+        assert!(!window_bar_rule(&tab), "no tab colour is left");
+        for &pane in &panes {
+            assert!(pane_rule_shown(&tab, pane), "pane {pane} marks its own");
         }
     }
 
@@ -5102,6 +5186,10 @@ mod tests {
     fn status_overlays_draw_above_the_context_rule() {
         let (app, tid, tab) = seeded_app();
         let only = tab.focused_pane();
+        // A pane draws its own rule only when its colour differs from the
+        // tab's, which takes a second pane.
+        tab.split_focused(SplitDirection::Horizontal, None);
+        pump(400);
         let config = app.config();
         let (scheme, _) = tililix_core::resolve_color_scheme("gruvbox-dark", &config.color_schemes);
         dress_pane(&tab, only, scheme);
@@ -5154,9 +5242,9 @@ mod tests {
         pump(50);
         let w = tab.pane_status_widgets(only).expect("status widgets");
         assert_eq!(
-            w.corner_text().as_deref(),
+            w.header_text().as_deref(),
             Some("40%"),
-            "progress shows over a context colour"
+            "progress shows over a context colour (in the header of a split pane)"
         );
     }
 

@@ -399,6 +399,7 @@ mod imp {
 
             // Wrap in WindowHandle for window dragging.
             let handle = gtk4::WindowHandle::new();
+            handle.add_css_class(super::WINDOW_BAR_CLASS);
             handle.set_child(Some(&bar));
 
             // The title is the grab point for a lone tab, which has no
@@ -1920,6 +1921,10 @@ const SCROLL_RESAMPLE_FRAMES: u16 = 60;
 /// transparency off GTK's own dialogs.
 pub(crate) const TILILIX_WINDOW_CLASS: &str = "tililix-window";
 
+/// CSS class of the window's own bar (header and tab strip), under which a
+/// colour given to the whole active tab is drawn.
+pub(crate) const WINDOW_BAR_CLASS: &str = "window-bar";
+
 /// Fallback hold threshold when GTK has no settings object to ask.
 const HOLD_MS_FALLBACK: u32 = 500;
 
@@ -2233,6 +2238,7 @@ mod tests {
                 zone_dark: [false; 3],
                 focus_dark: false,
                 scheme: default_scheme.clone(),
+                tab_rule: None,
             },
             1.0,
         );
@@ -2312,6 +2318,7 @@ mod tests {
                 zone_dark: [false; 3],
                 focus_dark: false,
                 scheme: default_scheme.clone(),
+                tab_rule: None,
             },
             1.0,
         );
