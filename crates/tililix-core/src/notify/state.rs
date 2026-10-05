@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::policy::{escalate, EventKind, Surfaces};
 use super::rate::{Gate, RateLimiter};
-use super::sanitize::{desktop_summary, sanitize, toast_label, Sanitized};
+use super::sanitize::{desktop_body, desktop_summary, sanitize, toast_label, Sanitized};
 use super::{
     NotificationSettings, ProgressState, RouteInputs, SoundChoice, Visibility, VisibilityInputs,
 };
@@ -64,7 +64,8 @@ pub struct Toast {
     pub body: String,
 }
 
-/// A desktop notification. `summary` is already `"<label> — <title>"`, truncated.
+/// A desktop notification. `summary` is the program's title; `body` ends
+/// with the origin line (see [`super::desktop_body`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopNotification {
     pub pane: PaneId,
@@ -222,8 +223,8 @@ impl PaneState {
             self.desktop_live = true;
             out.push(Delivery::Desktop(DesktopNotification {
                 pane,
-                summary: desktop_summary(&ctx.label, &event.title),
-                body: event.body.clone(),
+                summary: desktop_summary(&event.title),
+                body: desktop_body(&event.body, &ctx.label),
                 sound: ctx.settings.sound.clone(),
             }));
         }
@@ -652,7 +653,7 @@ mod tests {
         assert!(out.contains(&Delivery::Toast(Toast {
             pane: p,
             host: ToastHost::ActiveWindow,
-            label: "Window 2 › build".into(),
+            label: "Window 2 · build".into(),
             source_label: "build".into(),
             title: "done".into(),
             body: String::new(),
@@ -779,8 +780,8 @@ mod tests {
         let out = n.on_notification(p, &ctx(inactive(true)), "done", "ok", t0);
         assert!(out.contains(&Delivery::Desktop(DesktopNotification {
             pane: p,
-            summary: "build — done".into(),
-            body: "ok".into(),
+            summary: "done".into(),
+            body: "ok\nbuild".into(),
             sound: SoundChoice::Theme(crate::notify::sound_theme::EVENT_ID.to_owned()),
         })));
         assert_eq!(
@@ -884,7 +885,7 @@ mod tests {
         assert!(toasts(&out).is_empty());
         assert!(out
             .iter()
-            .any(|d| matches!(d, Delivery::Desktop(dn) if dn.summary == "build — b")));
+            .any(|d| matches!(d, Delivery::Desktop(dn) if dn.summary == "b")));
     }
 
     #[test]
@@ -1230,7 +1231,9 @@ mod tests {
         else {
             panic!("no desktop: {out:?}");
         };
-        assert!(!d.summary.contains(['\u{202e}', '\n']));
-        assert!(d.summary.len() <= crate::notify::MAX_SUMMARY_BYTES);
+        assert_eq!(d.summary, "a");
+        assert!(!d.body.contains('\u{202e}'));
+        assert_eq!(d.body.lines().count(), 1, "the origin cannot add lines");
+        assert!(d.body.len() <= crate::notify::MAX_BODY_BYTES);
     }
 }

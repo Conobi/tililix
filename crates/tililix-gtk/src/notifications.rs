@@ -963,7 +963,7 @@ mod tests {
         pump(50);
         let posted = sink.posted.borrow().clone();
         assert_eq!(posted.len(), 1);
-        assert!(posted[0].1.ends_with(" — build"), "{posted:?}");
+        assert_eq!(posted[0].1, "build", "the title alone: {posted:?}");
         assert!(widgets(&app, tid, pane).highlighted());
 
         force_window_active(Some(true));
@@ -1494,7 +1494,7 @@ mod tests {
             "shown where the user looks"
         );
         assert!(
-            toast.texts()[0].starts_with("Window 1 › "),
+            toast.texts()[0].starts_with("Window 1 · "),
             "{:?}",
             toast.texts()
         );

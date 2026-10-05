@@ -14,9 +14,9 @@ pub const MAX_TITLE_GRAPHEMES: usize = 128;
 pub const MAX_BODY_GRAPHEMES: usize = 1024;
 /// Length of the tab-title part of an attribution label.
 pub const MAX_LABEL_GRAPHEMES: usize = 64;
-/// Length of a desktop notification summary, `"<label> — <title>"`.
+/// Length of a desktop notification summary: the title alone.
 pub const MAX_SUMMARY_GRAPHEMES: usize = 128;
-/// Length of a toast's source label, a `"Window N › "` prefix included.
+/// Length of a toast's source label, a `"Window N · "` prefix included.
 pub const MAX_TOAST_LABEL_GRAPHEMES: usize = 128;
 
 /// Code points kept per grapheme cluster; the rest of the cluster is
@@ -135,8 +135,8 @@ fn cap_cluster(cluster: &str) -> &str {
     }
 }
 
-/// The sanitised tab title, plus `" › #N"` when `pane_number` is given. The
-/// caller passes a number only when the tab has more than one pane.
+/// The sanitised tab title, plus `" · pane N"` when `pane_number` is given.
+/// The caller passes a number only when the tab has more than one pane.
 ///
 /// A program can set its own tab title (OSC 0/2), so the label names the
 /// source tab and pane but cannot prove which program wrote the text.
@@ -152,27 +152,51 @@ pub fn attribution_label(tab_title: &str, pane_number: Option<u32>) -> String {
         title
     };
     match pane_number {
-        Some(n) => format!("{title} › #{n}"),
+        Some(n) => format!("{title} · pane {n}"),
         None => title,
     }
 }
 
-/// The desktop notification summary: `"<label> — <title>"`, truncated.
-/// Both parts are cleaned again, so an unsanitised label cannot get through.
-pub fn desktop_summary(label: &str, title: &str) -> String {
-    let joined = format!("{} — {}", clean_label(label), clean_title(title));
-    bound(&joined, MAX_SUMMARY_GRAPHEMES, MAX_SUMMARY_BYTES)
+/// The desktop notification summary: the program's title alone, cleaned
+/// again. The origin goes in the body, see [`desktop_body`].
+pub fn desktop_summary(title: &str) -> String {
+    bound(&clean_line(title), MAX_SUMMARY_GRAPHEMES, MAX_SUMMARY_BYTES)
+}
+
+/// The desktop notification body: the message, then the origin `label` as
+/// its last line. The label is cleaned to one line and never cut for the
+/// message; the message gives way so the whole stays within
+/// [`MAX_BODY_GRAPHEMES`] and [`MAX_BODY_BYTES`].
+pub fn desktop_body(body: &str, label: &str) -> String {
+    let origin = clean_label(label);
+    let message: Vec<String> = body
+        .split('\n')
+        .take(MAX_BODY_LINES)
+        .map(clean_line)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if message.is_empty() {
+        return origin;
+    }
+    // One more for the LF before the origin.
+    let reserved = origin.graphemes(true).count() + 1;
+    let message = bound(
+        &message.join("\n"),
+        MAX_BODY_GRAPHEMES.saturating_sub(reserved),
+        MAX_BODY_BYTES.saturating_sub(origin.len() + 1),
+    );
+    format!("{message}\n{origin}")
 }
 
 /// A toast's source label: the attribution label, prefixed with
-/// `"Window N › "` when the toast shows in a window other than its pane's
+/// `"Window N · "` when the toast shows in a window other than its pane's
 /// (`window` = the pane's window number). The label is cleaned again, and
 /// the whole is bounded to [`MAX_TOAST_LABEL_GRAPHEMES`] and
 /// [`MAX_TOAST_LABEL_BYTES`].
 pub fn toast_label(label: &str, window: Option<usize>) -> String {
     let label = clean_label(label);
     let composed = match window {
-        Some(n) => format!("Window {n} › {label}"),
+        Some(n) => format!("Window {n} · {label}"),
         None => label,
     };
     bound(
@@ -183,18 +207,13 @@ pub fn toast_label(label: &str, window: Option<usize>) -> String {
 }
 
 /// The longest suffix [`attribution_label`] appends.
-const LONGEST_PANE_SUFFIX: &str = " › #4294967295";
+const LONGEST_PANE_SUFFIX: &str = " · pane 4294967295";
 
 /// A label as [`attribution_label`] would bound it, whatever the caller
 /// passed. Idempotent on [`attribution_label`] output.
 pub(crate) fn clean_label(label: &str) -> String {
     let max = MAX_LABEL_GRAPHEMES + LONGEST_PANE_SUFFIX.graphemes(true).count();
     bound(&clean_line(label), max, MAX_LABEL_BYTES)
-}
-
-/// A title as [`sanitize`] would bound it.
-fn clean_title(title: &str) -> String {
-    bound(&clean_line(title), MAX_TITLE_GRAPHEMES, MAX_TITLE_BYTES)
 }
 
 /// Steps 2 and 3 for one line (or a title).
@@ -528,35 +547,75 @@ mod tests {
     fn attribution_label_is_sanitised_and_numbered() {
         assert_eq!(
             attribution_label("vim \u{202e}txt.exe", Some(3)),
-            "vim txt.exe › #3"
+            "vim txt.exe · pane 3"
         );
         assert_eq!(attribution_label("htop", None), "htop");
         assert_eq!(
             attribution_label(" \u{200b}\u{7} ", Some(2)),
-            "Terminal › #2"
+            "Terminal · pane 2"
         );
         let long = attribution_label(&"z".repeat(300), None);
         assert_eq!(graphemes(&long), MAX_LABEL_GRAPHEMES);
     }
 
     #[test]
-    fn desktop_summary_joins_and_truncates() {
-        assert_eq!(desktop_summary("make", "done"), "make — done");
-        let long = desktop_summary(&"l".repeat(64), &"t".repeat(128));
-        assert_eq!(graphemes(&long), MAX_SUMMARY_GRAPHEMES);
+    fn the_desktop_summary_is_the_title_alone() {
+        assert_eq!(desktop_summary("done"), "done");
+        let long = desktop_summary(&"t".repeat(300));
+        assert_eq!(graphemes(&long), MAX_TITLE_GRAPHEMES);
+        assert!(!desktop_summary("a\u{202e}\nb").contains(['\u{202e}', '\n']));
+    }
+
+    #[test]
+    fn the_desktop_body_ends_with_the_origin_line() {
+        assert_eq!(
+            desktop_body("first\nsecond", "make · pane 2"),
+            "first\nsecond\nmake · pane 2"
+        );
+        assert_eq!(
+            desktop_body("", "make"),
+            "make",
+            "no message: the origin alone"
+        );
+        let injected = desktop_body("msg", "tab\nforged line\u{202e}");
+        assert_eq!(
+            injected, "msg\ntab forged line",
+            "the origin stays one line"
+        );
+    }
+
+    #[test]
+    fn a_full_body_still_fits_with_its_origin() {
+        let full = sanitize("t", &"\u{1f600}".repeat(5_000))
+            .expect("kept")
+            .body;
+        let label = attribution_label(&"\u{1f600}".repeat(300), Some(u32::MAX));
+        let body = desktop_body(&full, &label);
+        assert!(body.len() <= MAX_BODY_BYTES, "{} bytes", body.len());
+        assert!(graphemes(&body) <= MAX_BODY_GRAPHEMES);
+        assert!(
+            body.ends_with(&format!("\n{label}")),
+            "the origin is never cut"
+        );
+        let lines = "y\n".repeat(MAX_BODY_LINES);
+        let body = desktop_body(&sanitize("t", &lines).expect("kept").body, "o");
+        assert_eq!(body.lines().last(), Some("o"));
     }
 
     #[test]
     fn toast_label_names_the_window_and_is_bounded() {
-        assert_eq!(toast_label("make › #2", None), "make › #2");
-        assert_eq!(toast_label("make › #2", Some(3)), "Window 3 › make › #2");
+        assert_eq!(toast_label("make · pane 2", None), "make · pane 2");
+        assert_eq!(
+            toast_label("make · pane 2", Some(3)),
+            "Window 3 · make · pane 2"
+        );
         let long = toast_label(&"l".repeat(300), Some(12));
-        assert!(long.starts_with("Window 12 › l"), "{long}");
+        assert!(long.starts_with("Window 12 · l"), "{long}");
         assert!(graphemes(&long) <= MAX_TOAST_LABEL_GRAPHEMES);
         let label = attribution_label(&"\u{1f600}".repeat(300), Some(u32::MAX));
         let wide = toast_label(&label, Some(usize::MAX));
         assert!(wide.len() <= MAX_TOAST_LABEL_BYTES, "{} bytes", wide.len());
-        assert!(wide.starts_with(&format!("Window {} › ", usize::MAX)));
+        assert!(wide.starts_with(&format!("Window {} · ", usize::MAX)));
     }
 
     /// The longest RGI emoji ZWJ sequence: kiss, woman and man, two skin tones.
@@ -585,7 +644,8 @@ mod tests {
             &s.title,
             &s.body,
             &label,
-            &desktop_summary(&zalgo(20), &zalgo(20)),
+            &desktop_summary(&zalgo(20)),
+            &desktop_body(&zalgo(20), &zalgo(20)),
             &toast_label(&zalgo(20), None),
         ] {
             assert_clusters_capped(out);
@@ -601,7 +661,7 @@ mod tests {
             s.title,
             s.body,
             attribution_label(&one, None),
-            desktop_summary(&one, &one),
+            desktop_summary(&one),
             toast_label(&one, None),
         ] {
             assert_clusters_capped(&out);
@@ -621,7 +681,7 @@ mod tests {
         assert_eq!(title_of(KISS), KISS);
         let body = sanitize("t", &KISS.repeat(3)).expect("kept").body;
         assert_eq!(body, KISS.repeat(3));
-        assert_eq!(attribution_label(KISS, Some(1)), format!("{KISS} › #1"));
+        assert_eq!(attribution_label(KISS, Some(1)), format!("{KISS} · pane 1"));
     }
 
     #[test]
@@ -638,8 +698,11 @@ mod tests {
             assert!(s.body.len() <= MAX_BODY_BYTES, "body {}", s.body.len());
             let label = attribution_label(raw, Some(u32::MAX));
             assert!(label.len() <= MAX_LABEL_BYTES, "label {}", label.len());
-            assert!(label.ends_with(" › #4294967295"), "the pane number is kept");
-            let summary = desktop_summary(&label, &s.title);
+            assert!(
+                label.ends_with(" · pane 4294967295"),
+                "the pane number is kept"
+            );
+            let summary = desktop_summary(&s.title);
             assert!(
                 summary.len() <= MAX_SUMMARY_BYTES,
                 "summary {}",
@@ -680,14 +743,15 @@ mod tests {
     }
 
     #[test]
-    fn summary_and_toast_label_clean_an_unsanitised_label() {
+    fn body_and_toast_label_clean_an_unsanitised_label() {
         let label = format!("evil\u{202e}\nlabel{}", "x".repeat(1 << 20));
-        let summary = desktop_summary(&label, "done\u{7}");
-        assert!(summary.starts_with("evil label"), "{summary:.40}");
-        assert!(!summary.contains(['\u{202e}', '\n', '\u{7}']));
-        assert!(summary.len() <= MAX_SUMMARY_BYTES);
+        let body = desktop_body("done\u{7}", &label);
+        assert!(body.starts_with("done\nevil label"), "{body:.40}");
+        assert!(!body.contains(['\u{202e}', '\u{7}']));
+        assert_eq!(body.lines().count(), 2);
+        assert!(body.len() <= MAX_BODY_BYTES);
         let toast = toast_label(&label, Some(2));
-        assert!(toast.starts_with("Window 2 › evil label"), "{toast:.40}");
+        assert!(toast.starts_with("Window 2 · evil label"), "{toast:.40}");
         assert!(!toast.contains(['\u{202e}', '\n']));
         assert!(toast.len() <= MAX_TOAST_LABEL_BYTES);
     }
