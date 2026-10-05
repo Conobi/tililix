@@ -14,6 +14,7 @@
 use crate::PaneId;
 
 mod badge;
+mod event_sound;
 mod policy;
 mod rate;
 mod sanitize;
@@ -31,6 +32,10 @@ pub use sound_choice::{is_theme_id, SoundChoice, SoundChoiceError, SoundUse, MAX
 pub use sound_format::{classify, sniff, Sniffed, SoundFormat, SNIFF_BYTES};
 
 pub use badge::{header_exists, pane_badge, PaneBadge, ProgressBadge, ProgressGlyph};
+pub use event_sound::{
+    cache_control, context_props, file_event_id, play_props, CacheControl, EventSound, FileStamp,
+    PlayKind, PlaySource, XDG_THEME_NAME,
+};
 pub use policy::{escalate, EventKind, Surfaces};
 pub use rate::{DEDUPE_WINDOW, MIN_DELIVERY_INTERVAL};
 pub use sanitize::{
