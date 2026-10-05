@@ -14,8 +14,8 @@ use std::time::Instant;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use tililix_core::notify::{
-    self, attribution_label, toast_title, Delivery, Notifier, PaneContext, ProgressState,
-    SoundChoice, Visibility, VisibilityInputs,
+    self, attribution_label, toast_title, Delivery, EventSound, Notifier, PaneContext, PlayKind,
+    ProgressState, SoundChoice, Visibility, VisibilityInputs,
 };
 use tililix_core::{PaneId, WindowId};
 
@@ -415,13 +415,31 @@ fn dismiss_toast(app: &Application, pane: PaneId) {
     }
 }
 
-/// Plays the bell's sound and flashes its pane. Only the desktop bell can
-/// play for now: a theme or file bell sound is parsed and stored, but it
-/// rings `gdk::Surface::beep()` as well until the event-sound player plays
-/// it here.
+/// What a bell's sound setting makes it do.
+#[derive(Debug, PartialEq, Eq)]
+enum BellSound {
+    Silent,
+    /// `gdk::Surface::beep()`: the compositor applies its own bell rules.
+    DesktopBell,
+    /// Through the event-sound player, which applies the user's switches.
+    Play(EventSound),
+}
+
+/// `sound` is `BellAlert::sound`: `None` when this bell plays nothing.
+fn bell_sound(sound: Option<&SoundChoice>) -> BellSound {
+    match sound {
+        None | Some(SoundChoice::None) => BellSound::Silent,
+        Some(SoundChoice::DesktopBell) => BellSound::DesktopBell,
+        Some(choice) => EventSound::from_choice(choice).map_or(BellSound::Silent, BellSound::Play),
+    }
+}
+
+/// Plays the bell's sound and flashes its pane.
 fn ring(app: &Application, bell: &notify::BellAlert) {
-    if bell.sound.as_ref().is_some_and(|s| *s != SoundChoice::None) {
-        beep(app, bell.window);
+    match bell_sound(bell.sound.as_ref()) {
+        BellSound::Silent => {}
+        BellSound::DesktopBell => beep(app, bell.window),
+        BellSound::Play(sound) => crate::event_sound::play(PlayKind::Bell, sound),
     }
     if bell.flash {
         if let Some(tab) = tab_of_pane(app, bell.pane) {
@@ -553,6 +571,29 @@ mod tests {
             let (kind, value) = encode_progress(state);
             assert_eq!(decode_progress(kind, value), Some(state));
         }
+    }
+
+    #[test]
+    fn a_bell_sounds_as_its_setting_says() {
+        use tililix_core::notify::{EventSound, SoundChoice};
+        assert_eq!(
+            bell_sound(None),
+            BellSound::Silent,
+            "rate-limited or masked"
+        );
+        assert_eq!(bell_sound(Some(&SoundChoice::None)), BellSound::Silent);
+        assert_eq!(
+            bell_sound(Some(&SoundChoice::DesktopBell)),
+            BellSound::DesktopBell
+        );
+        assert_eq!(
+            bell_sound(Some(&SoundChoice::Theme("bell".into()))),
+            BellSound::Play(EventSound::Theme("bell".into()))
+        );
+        assert_eq!(
+            bell_sound(Some(&SoundChoice::File("/s/a.ogg".into()))),
+            BellSound::Play(EventSound::File("/s/a.ogg".into()))
+        );
     }
 
     #[test]
