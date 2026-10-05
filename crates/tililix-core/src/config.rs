@@ -1231,21 +1231,25 @@ fn toml_escape(s: &str) -> String {
 impl Config {
     /// Serialize profiles, default_profile, and profile_order back into a TOML string.
     ///
-    /// Preserves any other content already present in `existing_toml` by appending
-    /// the profiles block at the end. Only writes profile fields that differ from
-    /// `Profile::default()` to keep the output minimal.
+    /// Preserves the rest of `existing_toml`: top-level lines first, then the
+    /// profile scalars, then the other tables, then the profiles. Only writes
+    /// profile fields that differ from `Profile::default()` to keep the output
+    /// minimal.
     pub fn write_profiles_to_toml(
         existing_toml: &str,
         default_profile: &str,
         profile_order: &[String],
         profiles: &HashMap<String, crate::profile::Profile>,
     ) -> String {
-        let mut out = String::new();
         let profile_defaults = crate::profile::Profile::default();
 
-        // Strip existing profile-related sections from existing TOML.
-        // Track whether we're inside a [profiles.*] section so we also skip
-        // key=value lines belonging to it, not just the header.
+        // Keep every line outside `[profiles.*]` and `[colors]`, minus the two
+        // top-level keys written below. Lines before the first table header
+        // stay top-level; the rest are tables, which must follow the top-level
+        // keys, or those keys would land in the last table.
+        let mut preamble = String::new();
+        let mut tables = String::new();
+        let mut in_table = false;
         let mut in_profiles_section = false;
         let mut in_colors_section = false;
         for line in existing_toml.lines() {
@@ -1253,6 +1257,7 @@ impl Config {
 
             // Detect section headers
             if trimmed.starts_with('[') {
+                in_table = true;
                 in_profiles_section = trimmed.starts_with("[profiles");
                 in_colors_section = trimmed == "[colors]" || trimmed.starts_with("[colors.");
             }
@@ -1278,16 +1283,14 @@ impl Config {
                 continue;
             }
 
-            out.push_str(line);
-            out.push('\n');
+            let kept = if in_table { &mut tables } else { &mut preamble };
+            kept.push_str(line);
+            kept.push('\n');
         }
 
-        // Trim trailing whitespace
-        let trimmed_len = out.trim_end().len();
-        out.truncate(trimmed_len);
+        let mut out = preamble.trim_end().to_owned();
         if !out.is_empty() {
-            out.push('\n');
-            out.push('\n');
+            out.push_str("\n\n");
         }
 
         // Write top-level scalars
@@ -1302,6 +1305,13 @@ impl Config {
                 .map(|s| format!("\"{}\"", toml_escape(s)))
                 .collect();
             out.push_str(&format!("profile_order = [{}]\n", items.join(", ")));
+        }
+
+        let tables = tables.trim_end();
+        if !tables.is_empty() {
+            out.push('\n');
+            out.push_str(tables);
+            out.push('\n');
         }
 
         // Iterate profiles in deterministic order: profile_order first, then
@@ -2685,6 +2695,26 @@ unfocused_text_desaturation = -0.3
             parsed.profiles.get("Profile 2").unwrap().color_scheme,
             "nord"
         );
+    }
+
+    #[test]
+    fn top_level_keys_stay_top_level_when_a_table_ends_the_file() {
+        let mut cfg = Config::default();
+        for name in ["alpha", "dev"] {
+            cfg.add_profile(name.to_string(), crate::profile::Profile::default())
+                .unwrap();
+        }
+        cfg.set_default_profile("dev").unwrap();
+        let text = Config::write_profiles_to_toml(
+            "[appearance]\ncontext_border = false\n",
+            &cfg.default_profile,
+            &cfg.profile_order,
+            &cfg.profiles,
+        );
+        let (parsed, warnings) = Config::from_toml(&text);
+        assert!(warnings.is_empty(), "{warnings:?}\n{text}");
+        assert_eq!(parsed.default_profile, "dev", "{text}");
+        assert!(!parsed.appearance.context_border, "the table is kept");
     }
 
     // -----------------------------------------------------------------------
