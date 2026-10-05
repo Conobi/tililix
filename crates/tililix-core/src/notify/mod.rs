@@ -148,6 +148,27 @@ impl VisibilityInputs {
     }
 }
 
+/// The value used by the most entries of `values` (one per pane, in tab
+/// order): the scheme a toast for a mixed-profile tab wears. A tie goes to
+/// `focused` (the focused pane's value) when it is among the tied, else to
+/// the tied value seen first.
+pub fn most_used<T: PartialEq>(values: impl IntoIterator<Item = T>, focused: T) -> Option<T> {
+    let mut counts: Vec<(T, usize)> = Vec::new();
+    for value in values {
+        match counts.iter_mut().find(|(v, _)| *v == value) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((value, 1)),
+        }
+    }
+    let top = counts.iter().map(|(_, n)| *n).max()?;
+    let mut tied = counts.into_iter().filter(|(_, n)| *n == top);
+    let first = tied.next()?.0;
+    if first == focused {
+        return Some(first);
+    }
+    Some(tied.find(|(v, _)| *v == focused).map_or(first, |(v, _)| v))
+}
+
 /// The `app.focus-pane` parameter for `pane`: `"<nonce>:<hyphenated uuid>"`.
 pub fn focus_target(nonce: &str, pane: PaneId) -> String {
     format!("{nonce}:{pane}")
@@ -231,6 +252,24 @@ mod tests {
             }
         );
         assert_eq!(d.sound, SoundChoice::Theme("message-new-instant".into()));
+    }
+
+    #[test]
+    fn the_most_used_scheme_wins_and_a_tie_goes_to_the_focused_panes() {
+        assert_eq!(most_used(["a", "b", "b"], "a"), Some("b"));
+        assert_eq!(
+            most_used(["a", "b"], "b"),
+            Some("b"),
+            "a tie: the focused one"
+        );
+        assert_eq!(most_used(["a", "b", "c", "c", "a"], "c"), Some("c"));
+        assert_eq!(
+            most_used(["a", "b", "c", "c", "a"], "b"),
+            Some("a"),
+            "the focused pane is not among the tied: the first of them"
+        );
+        assert_eq!(most_used(["a"], "zz"), Some("a"));
+        assert_eq!(most_used(Vec::<&str>::new(), "a"), None);
     }
 
     #[test]

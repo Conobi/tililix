@@ -1,8 +1,10 @@
 //! In-window notification toasts.
 //!
 //! Each window owns a [`ToastLayer`]: one stack per [`ToastPosition`], laid
-//! over the window's whole content, the tab overview included. A toast shows
-//! plain text only, activates `app.focus-pane` when clicked, and leaves on
+//! over the window's whole content, the tab overview included. A toast wears
+//! its source tab's colour scheme, tinted the way the selected tab is, and
+//! shows plain text only: a small origin line, the title and the body's
+//! first line. It activates `app.focus-pane` when clicked, and leaves on
 //! its own after [`TOAST_LIFETIME`] unless the pointer rests on it. Which
 //! toasts exist (one per pane across the application) is decided in
 //! `crate::notifications`; this module only shows and removes them.
@@ -27,7 +29,9 @@ const SLIDE_MS: u32 = 200;
 /// Characters after which a toast line is ellipsised.
 const LINE_CHARS: i32 = 48;
 
-/// Toast styling. The stacks themselves draw nothing.
+/// Toast styling shared by every toast; each one's colours come from
+/// [`toast_css`]. The whole toast takes the hover and pressed states, so the
+/// main button draws no highlight of its own. The stacks draw nothing.
 pub(crate) const TOAST_CSS: &str = "\
 .tililix-toast { \
     background-color: var(--popover-bg-color); \
@@ -36,16 +40,77 @@ pub(crate) const TOAST_CSS: &str = "\
     padding: 3px; \
     margin: 6px; \
     box-shadow: 0 1px 3px 1px alpha(black, 0.12), 0 2px 10px 2px alpha(black, 0.18); \
+    transition: background-color 150ms ease-out; \
 } \
-.tililix-toast > button.tililix-toast-main { \
+.tililix-toast > button.tililix-toast-main, \
+.tililix-toast > button.tililix-toast-main:hover, \
+.tililix-toast > button.tililix-toast-main:active { \
     padding: 6px 10px; \
     border-radius: 9px; \
     min-width: 260px; \
+    background: none; \
+    box-shadow: none; \
+    color: inherit; \
+} \
+.tililix-toast-origin { font-size: 0.8em; } \
+.tililix-toast-dot { \
+    min-width: 8px; \
+    min-height: 8px; \
+    border-radius: 4px; \
 }";
+
+/// The colours of one toast, from its source tab's scheme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ToastColors {
+    pub background: (u8, u8, u8),
+    pub foreground: (u8, u8, u8),
+    /// `background` is dark: the tint lightens it, else it darkens it.
+    pub dark: bool,
+    /// The source pane's attention colour.
+    pub accent: (u8, u8, u8),
+}
+
+/// The rules of the toast carrying `class`: the scheme background with the
+/// selected tab's tint (18% of white on a dark scheme, of black on a light
+/// one), more on hover and press, a border stronger still, the scheme
+/// foreground, the attention colour as the accent, and the origin dot.
+pub(crate) fn toast_css(class: &str, colors: &ToastColors, dot: Option<(u8, u8, u8)>) -> String {
+    use crate::scoped_css::rgb;
+    let bg = rgb(colors.background);
+    let shade = if colors.dark { "white" } else { "black" };
+    let tint = |pct: u8| format!("color-mix(in srgb, {bg}, {shade} {pct}%)");
+    let (fg, accent) = (rgb(colors.foreground), rgb(colors.accent));
+    let mut css = format!(
+        ".tililix-toast.{class} {{ \
+             background-color: {rest}; \
+             border: 1px solid {border}; \
+             color: {fg}; \
+             --accent-color: {accent}; \
+             --accent-bg-color: {accent}; \
+         }} \
+         .tililix-toast.{class}:hover {{ background-color: {hover}; }} \
+         .tililix-toast.{class}:active {{ background-color: {active}; }} ",
+        rest = tint(18),
+        border = tint(35),
+        hover = tint(24),
+        active = tint(30),
+    );
+    if let Some(dot) = dot {
+        css.push_str(&format!(
+            ".{class} .tililix-toast-dot {{ background-color: {}; }} ",
+            rgb(dot)
+        ));
+    }
+    css
+}
 
 /// What one toast shows. Every string is already sanitised plain text.
 pub(crate) struct ToastContent<'a> {
-    pub label: &'a str,
+    /// The origin line: tab, pane, and the window when it is another one.
+    pub origin: &'a str,
+    /// The source's context colour, shown as a dot before the origin.
+    pub dot: Option<(u8, u8, u8)>,
+    pub colors: ToastColors,
     pub title: &'a str,
     /// Only its first line is shown.
     pub body: &'a str,
@@ -103,7 +168,7 @@ fn plain_label(text: &str, class: &str) -> gtk4::Label {
 /// What a screen reader says for `content`: the lines shown, in order.
 fn spoken_text(content: &ToastContent<'_>) -> String {
     let first_body_line = content.body.lines().next().unwrap_or_default();
-    [content.label, content.title, first_body_line]
+    [content.origin, content.title, first_body_line]
         .into_iter()
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
@@ -136,6 +201,8 @@ struct ToastInner {
     spoken: String,
     /// Run once, when the toast is dismissed.
     on_finished: RefCell<Option<OnFinished>>,
+    /// The toast's colours, kept as long as the toast.
+    _style: crate::scoped_css::ScopedStyle,
 }
 
 impl ToastWidget {
@@ -145,12 +212,21 @@ impl ToastWidget {
     /// anywhere else on the toast activates `app.focus-pane`.
     fn new(content: &ToastContent<'_>, transition: gtk4::RevealerTransitionType) -> Self {
         let text = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+        if !content.origin.is_empty() {
+            let origin = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+            if content.dot.is_some() {
+                let dot = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+                dot.add_css_class("tililix-toast-dot");
+                dot.set_valign(gtk4::Align::Center);
+                origin.append(&dot);
+            }
+            let label = plain_label(content.origin, "tililix-toast-origin");
+            label.add_css_class("dim-label");
+            origin.append(&label);
+            text.append(&origin);
+        }
         let first_body_line = content.body.lines().next().unwrap_or_default();
-        for (line, class) in [
-            (content.label, "dim-label"),
-            (content.title, "heading"),
-            (first_body_line, "body"),
-        ] {
+        for (line, class) in [(content.title, "heading"), (first_body_line, "body")] {
             if !line.is_empty() {
                 text.append(&plain_label(line, class));
             }
@@ -179,6 +255,9 @@ impl ToastWidget {
             .accessible_role(gtk4::AccessibleRole::Alert)
             .build();
         alert.add_css_class("tililix-toast");
+        let style = crate::scoped_css::ScopedStyle::new("tililix-toast");
+        style.set(toast_css(style.class(), &content.colors, content.dot));
+        alert.add_css_class(style.class());
         let spoken = spoken_text(content);
         alert.update_property(&[gtk4::accessible::Property::Label(&spoken)]);
         alert.append(&main);
@@ -205,6 +284,7 @@ impl ToastWidget {
             timer: RefCell::new(None),
             spoken,
             on_finished: RefCell::new(None),
+            _style: style,
         }));
 
         let weak = Rc::downgrade(&toast.0);
@@ -340,15 +420,42 @@ impl ToastWidget {
 
     /// The lines shown, top to bottom.
     pub(crate) fn texts(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        let mut child = self.main_button().child().and_then(|b| b.first_child());
-        while let Some(widget) = child {
-            if let Some(label) = widget.downcast_ref::<gtk4::Label>() {
-                out.push(label.text().to_string());
+        fn collect(widget: &gtk4::Widget, out: &mut Vec<String>) {
+            let mut child = widget.first_child();
+            while let Some(c) = child {
+                match c.downcast_ref::<gtk4::Label>() {
+                    Some(label) => out.push(label.text().to_string()),
+                    None => collect(&c, out),
+                }
+                child = c.next_sibling();
             }
-            child = widget.next_sibling();
+        }
+        let mut out = Vec::new();
+        if let Some(text) = self.main_button().child() {
+            collect(&text, &mut out);
         }
         out
+    }
+
+    /// The origin line's context dot, when it has one.
+    pub(crate) fn has_dot(&self) -> bool {
+        fn find(widget: &gtk4::Widget) -> bool {
+            widget.has_css_class("tililix-toast-dot")
+                || std::iter::successors(widget.first_child(), |c| c.next_sibling())
+                    .any(|c| find(&c))
+        }
+        find(&self.alert())
+    }
+
+    /// The origin label, for its classes.
+    pub(crate) fn origin_label(&self) -> Option<gtk4::Label> {
+        fn find(widget: &gtk4::Widget) -> Option<gtk4::Label> {
+            if widget.has_css_class("tililix-toast-origin") {
+                return widget.clone().downcast().ok();
+            }
+            std::iter::successors(widget.first_child(), |c| c.next_sibling()).find_map(|c| find(&c))
+        }
+        find(&self.alert())
     }
 
     /// Moves the pointer onto (`true`) or off the toast.
@@ -506,10 +613,9 @@ mod tests {
     #[test]
     fn toasts_slide_from_their_edge_unless_animations_are_off() {
         use gtk4::RevealerTransitionType as T;
-        assert_eq!(transition(ToastPosition::TopRight, true), T::SlideDown);
-        assert_eq!(transition(ToastPosition::TopCenter, true), T::SlideDown);
-        assert_eq!(transition(ToastPosition::BottomCenter, true), T::SlideUp);
         for p in ToastPosition::ALL {
+            let slide = if p.at_top() { T::SlideDown } else { T::SlideUp };
+            assert_eq!(transition(p, true), slide, "{p:?}");
             assert_eq!(transition(p, false), T::None, "{p:?}");
         }
     }
@@ -541,9 +647,70 @@ mod tests {
         (window, layer)
     }
 
+    const COLORS: ToastColors = ToastColors {
+        background: (20, 20, 30),
+        foreground: (220, 220, 220),
+        dark: true,
+        accent: (0, 200, 0),
+    };
+
+    #[test]
+    fn a_toast_wears_the_tab_tint_of_its_scheme() {
+        let dark = toast_css("tililix-toast-9", &COLORS, Some((200, 0, 100)));
+        assert!(dark.contains(".tililix-toast.tililix-toast-9 {"));
+        assert!(dark.contains("background-color: color-mix(in srgb, rgb(20,20,30), white 18%)"));
+        assert!(dark.contains("border: 1px solid color-mix(in srgb, rgb(20,20,30), white 35%)"));
+        assert!(dark.contains("color: rgb(220,220,220)"));
+        assert!(dark.contains("--accent-color: rgb(0,200,0)"));
+        assert!(dark.contains(".tililix-toast.tililix-toast-9:hover"));
+        assert!(
+            dark.contains(".tililix-toast-9 .tililix-toast-dot { background-color: rgb(200,0,100)")
+        );
+        let light = toast_css(
+            "tililix-toast-9",
+            &ToastColors {
+                dark: false,
+                ..COLORS
+            },
+            None,
+        );
+        assert!(light.contains("black 18%"), "darker on a light scheme");
+        assert!(!light.contains("tililix-toast-dot"));
+    }
+
+    #[test]
+    fn hover_and_press_belong_to_the_whole_toast() {
+        assert!(TOAST_CSS.contains("button.tililix-toast-main:hover"));
+        let main_rule = &TOAST_CSS[TOAST_CSS.find(".tililix-toast > button").expect("rule")..];
+        assert!(
+            main_rule.contains("background: none"),
+            "the button stays flat"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_toast_stylesheets_parse"]
+    fn the_toast_stylesheets_parse() {
+        crate::test_display::init_test_display();
+        let errors = Rc::new(RefCell::new(Vec::new()));
+        let provider = gtk4::CssProvider::new();
+        let seen = Rc::clone(&errors);
+        provider.connect_parsing_error(move |_, section, error| {
+            seen.borrow_mut()
+                .push(format!("{}: {error}", section.to_str()));
+        });
+        provider.load_from_string(&format!(
+            "{TOAST_CSS}{}",
+            toast_css("tililix-toast-1", &COLORS, Some((1, 2, 3)))
+        ));
+        assert!(errors.borrow().is_empty(), "{:?}", errors.borrow());
+    }
+
     fn content(title: &str) -> ToastContent<'_> {
         ToastContent {
-            label: "build",
+            origin: "build",
+            dot: None,
+            colors: COLORS,
             title,
             body: "",
             target: "nonce:pane",
@@ -585,12 +752,13 @@ mod tests {
         );
 
         let low: Vec<ToastWidget> = (1..=2)
-            .map(|n| layer.show(&content(&format!("b{n}")), ToastPosition::BottomCenter))
+            .map(|n| layer.show(&content(&format!("b{n}")), ToastPosition::BottomLeft))
             .collect();
         pump(50);
         let bottom = layer
-            .stack_at(ToastPosition::BottomCenter)
+            .stack_at(ToastPosition::BottomLeft)
             .expect("a bottom stack");
+        assert_eq!(bottom.halign(), gtk4::Align::Start, "on the left");
         let nearest = bottom.last_child().expect("a toast");
         assert!(
             low[1].alert().is_ancestor(&nearest),
@@ -629,18 +797,26 @@ mod tests {
         let (_window, layer) = shown_layer();
         let toast = layer.show(
             &ToastContent {
-                label: "<b>tab</b>",
+                origin: "<b>tab</b> · pane 2",
+                dot: Some((200, 0, 100)),
+                colors: COLORS,
                 title: "&amp; <i>done</i>",
                 body: "first\nsecond",
                 target: "nonce:pane",
             },
             ToastPosition::TopRight,
         );
-        assert_eq!(toast.texts(), ["<b>tab</b>", "&amp; <i>done</i>", "first"]);
+        assert_eq!(
+            toast.texts(),
+            ["<b>tab</b> · pane 2", "&amp; <i>done</i>", "first"]
+        );
+        assert!(toast.has_dot(), "the context dot leads the origin");
+        let origin = toast.origin_label().expect("an origin line");
+        assert!(origin.has_css_class("dim-label"), "dimmer than the title");
         assert_eq!(toast.alert().accessible_role(), gtk4::AccessibleRole::Alert);
         assert_eq!(
             toast.spoken(),
-            "<b>tab</b>: &amp; <i>done</i>: first",
+            "<b>tab</b> · pane 2: &amp; <i>done</i>: first",
             "announced as the plain text shown"
         );
         let main = toast.main_button();

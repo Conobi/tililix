@@ -399,8 +399,11 @@ fn show_toast(app: &Application, toast: &notify::Toast) {
         &toast.label
     };
     let target = app.attention().focus_target(toast.pane);
+    let (colors, dot) = toast_look(app, toast.pane);
     let content = crate::toast::ToastContent {
-        label,
+        origin: label,
+        dot,
+        colors,
         title: &toast.title,
         body: &toast.body,
         target: &target,
@@ -430,6 +433,62 @@ fn show_toast(app: &Application, toast: &notify::Toast) {
             .borrow_mut()
             .insert(toast.pane, shown);
     }
+}
+
+/// How a toast for `pane` looks: its source tab's colour scheme (the one
+/// most of the tab's panes use, the focused pane's on a tie), the pane's
+/// attention colour, and its context colour for the origin dot.
+fn toast_look(
+    app: &Application,
+    pane: PaneId,
+) -> (crate::toast::ToastColors, Option<(u8, u8, u8)>) {
+    let config = app.config();
+    let tab = tab_of_pane(app, pane);
+    let scheme = tab
+        .as_ref()
+        .and_then(|tab| {
+            let schemes: Vec<_> = tab
+                .registered_pane_ids()
+                .into_iter()
+                .map(|p| tab.pane_scheme(p, &config))
+                .collect();
+            let focused = tab.pane_scheme(tab.focused_pane(), &config);
+            let name = notify::most_used(schemes.iter().map(|s| &s.name), &focused.name)?;
+            schemes.iter().find(|s| &s.name == name).cloned()
+        })
+        .unwrap_or_else(|| {
+            let (profile, _) =
+                tililix_core::resolve_profile(None, &config.default_profile, &config.profiles);
+            tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes)
+                .0
+                .clone()
+        });
+    let accent = tab.as_ref().map_or_else(
+        || {
+            tililix_core::notify::attention_rgb(
+                None,
+                &scheme.palette,
+                config.notifications.accent_color,
+            )
+        },
+        |tab| tab.attention_rgb(pane, &config),
+    );
+    let (r, g, b) = scheme.background.to_f64();
+    let colors = crate::toast::ToastColors {
+        background: (
+            scheme.background.r,
+            scheme.background.g,
+            scheme.background.b,
+        ),
+        foreground: (
+            scheme.foreground.r,
+            scheme.foreground.g,
+            scheme.foreground.b,
+        ),
+        dark: crate::renderer::is_dark_background(r, g, b),
+        accent,
+    };
+    (colors, tab.and_then(|tab| tab.pane_context_rgb(pane)))
 }
 
 fn dismiss_toast(app: &Application, pane: PaneId) {
@@ -1383,6 +1442,47 @@ mod tests {
             Some(context),
             "a context colour wins"
         );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_toast_names_its_origin_with_the_context_dot"]
+    fn a_toast_names_its_origin_with_the_context_dot() {
+        let (app, wid, first) = seeded_app();
+        let (bg, lone) = with_background_tab(&app, wid, first);
+        on_desktop_notification(&app, lone, "build", "done");
+        pump(50);
+        let toast = toast_of(&app, lone);
+        let origin = toast.texts()[0].clone();
+        assert!(
+            !origin.contains(" · pane "),
+            "one pane, no pane number: {origin}"
+        );
+        assert!(!toast.has_dot(), "no context colour, no dot");
+        assert_eq!(toast.texts()[1], "build", "the title follows the origin");
+
+        split(&app, bg, lone);
+        let tag = tililix_core::context::ContextTag {
+            color: tililix_core::context::ContextColorSpec::Harmonized {
+                hue: 120.0,
+                chroma: 50.0,
+            },
+        };
+        let tagged = app
+            .workspace()
+            .borrow_mut()
+            .set_pane_context(bg, lone, Some(tag))
+            .expect("a context colour");
+        crate::reconcile::apply(&app, &tagged);
+        pump(50);
+        on_desktop_notification(&app, lone, "test", "done");
+        pump(1_300);
+        let toast = toast_of(&app, lone);
+        assert!(
+            toast.texts()[0].contains(" · pane "),
+            "a split tab names the pane: {:?}",
+            toast.texts()
+        );
+        assert!(toast.has_dot(), "the context dot leads the origin");
     }
 
     #[test]
