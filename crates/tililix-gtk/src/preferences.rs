@@ -86,163 +86,6 @@ impl DraftState {
     }
 }
 
-/// Derives accent bg/fg colors from the color scheme's cursor color.
-///
-/// The cursor is the terminal scheme's natural accent — already chosen to
-/// contrast with the background in each scheme. Text color is picked from
-/// the cursor's own luminance so contrast holds on both dark and light schemes.
-pub(crate) fn dialog_accent_colors(scheme: &tililix_core::ColorScheme) -> (String, String) {
-    let (cr, cg, cb) = scheme.cursor.to_f64();
-    let accent_bg = format!(
-        "rgb({},{},{})",
-        (cr * 255.0) as u8,
-        (cg * 255.0) as u8,
-        (cb * 255.0) as u8,
-    );
-    let lum = crate::renderer::relative_luminance(cr, cg, cb);
-    let accent_fg = if lum < 0.4 {
-        "white"
-    } else {
-        "rgba(0,0,0,0.8)"
-    }
-    .to_string();
-    (accent_bg, accent_fg)
-}
-
-/// Derives dialog CSS colors from a color scheme's background and foreground.
-///
-/// GTK4 `@` named colors in user CSS providers don't dynamically follow
-/// `StyleManager::set_color_scheme`, so we compute concrete values from the
-/// default profile's color scheme — matching the terminal's own chrome.
-pub(crate) fn build_dialog_css(
-    scheme: &tililix_core::ColorScheme,
-    accent_bg: &str,
-    accent_fg: &str,
-) -> String {
-    build_dialog_css_for_class(scheme, "preferences", accent_bg, accent_fg)
-}
-
-/// Derives dialog CSS colors from a color scheme, scoped to the given CSS class.
-pub(crate) fn build_dialog_css_for_class(
-    scheme: &tililix_core::ColorScheme,
-    css_class: &str,
-    accent_bg: &str,
-    accent_fg: &str,
-) -> String {
-    let (br, bg, bb) = scheme.background.to_f64();
-    let (fr, fg, fb) = scheme.foreground.to_f64();
-    let dark = crate::renderer::is_dark_background(br, bg, bb);
-
-    fn shift(c: f64, lighten: bool, amount: f64) -> f64 {
-        if lighten {
-            (c + amount).min(1.0)
-        } else {
-            (c - amount).max(0.0)
-        }
-    }
-
-    let rgb = |r: f64, g: f64, b: f64| -> String {
-        format!(
-            "rgb({},{},{})",
-            (r * 255.0) as u8,
-            (g * 255.0) as u8,
-            (b * 255.0) as u8,
-        )
-    };
-
-    let rgba = |r: f64, g: f64, b: f64, a: f64| -> String {
-        format!(
-            "rgba({},{},{},{a:.2})",
-            (r * 255.0) as u8,
-            (g * 255.0) as u8,
-            (b * 255.0) as u8,
-        )
-    };
-
-    let base_bg = rgb(br, bg, bb);
-    let base_fg = rgb(fr, fg, fb);
-    let dialog_bg = rgb(
-        shift(br, dark, 0.06),
-        shift(bg, dark, 0.06),
-        shift(bb, dark, 0.06),
-    );
-    let headerbar_bg = rgb(
-        shift(br, dark, 0.03),
-        shift(bg, dark, 0.03),
-        shift(bb, dark, 0.03),
-    );
-    let view_bg = rgb(
-        shift(br, !dark, 0.02),
-        shift(bg, !dark, 0.02),
-        shift(bb, !dark, 0.02),
-    );
-    let card_bg = if dark {
-        rgba(1.0, 1.0, 1.0, 0.08)
-    } else {
-        rgba(1.0, 1.0, 1.0, 0.8)
-    };
-    let shade = if dark {
-        rgba(0.0, 0.0, 0.0, 0.36)
-    } else {
-        rgba(0.0, 0.0, 0.0, 0.07)
-    };
-
-    let sel = format!("dialog.{css_class}");
-    format!(
-        "{sel} {{ \
-             --window-bg-color: {base_bg}; \
-             --window-fg-color: {base_fg}; \
-             --view-bg-color: {view_bg}; \
-             --view-fg-color: {base_fg}; \
-             --headerbar-bg-color: {headerbar_bg}; \
-             --headerbar-fg-color: {base_fg}; \
-             --headerbar-backdrop-color: {base_bg}; \
-             --headerbar-border-color: {base_fg}; \
-             --headerbar-shade-color: {shade}; \
-             --headerbar-darker-shade-color: {shade}; \
-             --dialog-bg-color: {dialog_bg}; \
-             --dialog-fg-color: {base_fg}; \
-             --card-bg-color: {card_bg}; \
-             --card-fg-color: {base_fg}; \
-             --card-shade-color: {shade}; \
-             --shade-color: {shade}; \
-             --popover-bg-color: {dialog_bg}; \
-             --popover-fg-color: {base_fg}; \
-             color: {base_fg}; \
-         }} \
-         {sel} sheet.background {{ \
-             background-color: {dialog_bg}; \
-         }} \
-         {sel} headerbar, \
-         {sel} headerbar:backdrop {{ \
-             background: {headerbar_bg}; \
-             color: {base_fg}; \
-         }} \
-         {sel} headerbar button, \
-         {sel} headerbar .title {{ \
-             color: {base_fg}; \
-         }} \
-         {sel} headerbar button.suggested-action {{ \
-             background-color: {accent_bg}; \
-             color: {accent_fg}; \
-         }} \
-         {sel} headerbar button.suggested-action:disabled {{ \
-             opacity: 0.5; \
-         }}",
-    )
-}
-
-/// Resolves the default profile's color scheme.
-pub(crate) fn resolve_default_scheme(config: &tililix_core::Config) -> tililix_core::ColorScheme {
-    let scheme_name = config
-        .profiles
-        .get(&config.default_profile)
-        .map(|p| p.color_scheme.as_str())
-        .unwrap_or(tililix_core::DEFAULT_SCHEME);
-    let (scheme, _) = tililix_core::resolve_color_scheme(scheme_name, &config.color_schemes);
-    scheme.clone()
-}
-
 /// Presents the preferences dialog on the given window.
 pub(crate) fn show_preferences(window: &crate::window::Window) {
     let app: crate::application::Application = window
@@ -287,28 +130,13 @@ fn show_preferences_from_draft(
     dialog.set_content_height(700);
     dialog.add_css_class("preferences");
 
-    // CSS override from the default profile's color scheme.
-    let display = gtk4::prelude::WidgetExt::display(window.upcast_ref::<gtk4::Widget>());
-    let css = Rc::new(gtk4::CssProvider::new());
-    {
-        let config = draft.config.borrow();
-        let scheme = resolve_default_scheme(&config);
-        let (accent_bg, accent_fg) = dialog_accent_colors(&scheme);
-        css.load_from_string(&build_dialog_css(&scheme, &accent_bg, &accent_fg));
-    }
-    gtk4::style_context_add_provider_for_display(
-        &display,
-        css.as_ref(),
-        gtk4::STYLE_PROVIDER_PRIORITY_USER + 2,
-    );
-
     let toast_overlay = adw::ToastOverlay::new();
     let nav = adw::NavigationView::new();
 
     // ── Pages ──────────────────────────────────────────────────────
     let pages_stack = adw::ViewStack::new();
 
-    let profiles_page = build_profiles_page(&app, draft, &nav, &dialog, &css);
+    let profiles_page = build_profiles_page(&app, draft, &nav, &dialog);
     let vsp = pages_stack.add_titled(&profiles_page, Some("profiles"), "Profiles");
     vsp.set_icon_name(Some("system-users-symbolic"));
 
@@ -373,20 +201,12 @@ fn show_preferences_from_draft(
 
     if let Some(profile_name) = navigate_to_profile {
         let config = draft.config.borrow().clone();
-        let subpage = build_profile_editor(profile_name, &config, &app, draft, &nav, &dialog, &css);
+        let subpage = build_profile_editor(profile_name, &config, &app, draft, &nav, &dialog);
         nav.push(&subpage);
     }
 
     toast_overlay.set_child(Some(&nav));
     dialog.set_child(Some(&toast_overlay));
-
-    let display_weak = display.downgrade();
-    let css_close = Rc::clone(&css);
-    dialog.connect_closed(move |_| {
-        if let Some(display) = display_weak.upgrade() {
-            gtk4::style_context_remove_provider_for_display(&display, css_close.as_ref());
-        }
-    });
 
     dialog.present(Some(window));
     dialog
@@ -511,7 +331,6 @@ fn build_profiles_page(
     draft: &Rc<DraftState>,
     nav: &adw::NavigationView,
     dialog: &adw::Dialog,
-    dialog_css: &Rc<gtk4::CssProvider>,
 ) -> adw::PreferencesPage {
     let config = draft.config.borrow().clone();
 
@@ -570,7 +389,6 @@ fn build_profiles_page(
             let stars = Rc::clone(&star_buttons);
             let draft_star = Rc::clone(draft);
             let app_star = app.downgrade();
-            let css_star = Rc::clone(dialog_css);
             star_btn.connect_clicked(move |_btn| {
                 let Some(app) = app_star.upgrade() else {
                     return;
@@ -579,10 +397,6 @@ fn build_profiles_page(
                 if live.set_default_profile(&profile_name_star).is_ok() {
                     app.apply_and_persist_config(live.clone());
                     draft_star.config.borrow_mut().default_profile = profile_name_star.clone();
-
-                    let scheme = resolve_default_scheme(&live);
-                    let (accent_bg, accent_fg) = dialog_accent_colors(&scheme);
-                    css_star.load_from_string(&build_dialog_css(&scheme, &accent_bg, &accent_fg));
 
                     for (btn_name, btn) in stars.borrow().iter() {
                         if *btn_name == profile_name_star {
@@ -684,7 +498,6 @@ fn build_profiles_page(
 
         let nav_weak = nav.downgrade();
         let dialog_weak = dialog.downgrade();
-        let css_row = Rc::clone(dialog_css);
         let draft_row = Rc::clone(draft);
         let app_clone = app.clone();
         let profile_name = name.clone();
@@ -696,15 +509,8 @@ fn build_profiles_page(
                 return;
             };
             let config = draft_row.config.borrow().clone();
-            let subpage = build_profile_editor(
-                &profile_name,
-                &config,
-                &app_clone,
-                &draft_row,
-                &nav,
-                &dlg,
-                &css_row,
-            );
+            let subpage =
+                build_profile_editor(&profile_name, &config, &app_clone, &draft_row, &nav, &dlg);
             nav.push(&subpage);
         });
 
@@ -754,7 +560,6 @@ fn build_profiles_page(
 }
 
 /// Builds a profile editor subpage with grouped settings and deferred-apply.
-#[allow(clippy::too_many_arguments)]
 fn build_profile_editor(
     profile_name: &str,
     config: &tililix_core::Config,
@@ -762,7 +567,6 @@ fn build_profile_editor(
     draft: &Rc<DraftState>,
     nav: &adw::NavigationView,
     dialog: &adw::Dialog,
-    dialog_css: &Rc<gtk4::CssProvider>,
 ) -> adw::NavigationPage {
     let profile = config
         .profiles
@@ -1216,12 +1020,8 @@ fn build_profile_editor(
     {
         let draft_c = Rc::clone(draft);
         let app_c = app.clone();
-        let css_apply = Rc::clone(dialog_css);
         subpage_apply.connect_clicked(move |_| {
             draft_c.commit(&app_c);
-            let scheme = resolve_default_scheme(&app_c.config());
-            let (accent_bg, accent_fg) = dialog_accent_colors(&scheme);
-            css_apply.load_from_string(&build_dialog_css(&scheme, &accent_bg, &accent_fg));
         });
     }
     header.pack_end(&subpage_apply);

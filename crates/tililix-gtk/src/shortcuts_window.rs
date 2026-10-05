@@ -9,37 +9,11 @@ use tililix_core::{action_registry, ActionSection, Key};
 
 /// Builds and presents a keyboard shortcuts dialog on `parent`.
 ///
-/// Uses `adw::Dialog` for consistent styling with the preferences dialog,
-/// and `gtk4::ShortcutLabel` for key-cap rendering. Groups shortcuts by
-/// section (Terminal, Pane, Tab) with logical ordering via
-/// `display_order`. Alt+1..9 collapsed into one representative row.
+/// An `adw::Dialog`, so it wears the parent window's scheme like every
+/// dialog of that window (see `build_window_css`). Key caps are
+/// `gtk4::ShortcutLabel`s, grouped by section (Terminal, Pane, Tab) in
+/// `display_order`; Alt+1..9 collapse into one representative row.
 pub(crate) fn show_shortcuts_dialog(parent: &impl IsA<gtk4::Widget>) {
-    // Apply profile color scheme CSS, matching the preferences dialog.
-    let app = parent
-        .as_ref()
-        .root()
-        .and_then(|r| r.downcast::<gtk4::Window>().ok())
-        .and_then(|w| w.application())
-        .and_downcast::<crate::application::Application>();
-    if let Some(ref app) = app {
-        let config = app.config();
-        let scheme = crate::preferences::resolve_default_scheme(&config);
-        let display = gtk4::prelude::WidgetExt::display(parent.as_ref());
-        let (accent_bg, accent_fg) = crate::preferences::dialog_accent_colors(&scheme);
-        let css = gtk4::CssProvider::new();
-        css.load_from_string(&crate::preferences::build_dialog_css_for_class(
-            &scheme,
-            "shortcuts",
-            &accent_bg,
-            &accent_fg,
-        ));
-        gtk4::style_context_add_provider_for_display(
-            &display,
-            &css,
-            gtk4::STYLE_PROVIDER_PRIORITY_USER + 2,
-        );
-    }
-
     let registry = action_registry();
     let keybinds = crate::keybinds::keybinds();
 

@@ -328,6 +328,11 @@ impl WindowChrome {
 /// palette of the focused pane's scheme, not the gradient it was opened over,
 /// so the popover rules hand the popover node that palette's foreground and
 /// put everything inside it back to inheriting. See [`build_popover_css`].
+///
+/// Dialogs presented on the window (preferences, shortcuts, about, alerts)
+/// live inside it too, so they wear the same scheme from rules keyed on the
+/// same class, and follow the focused pane on every refresh. See
+/// [`build_dialog_css`].
 pub(crate) fn build_window_css(chrome: &WindowChrome, opacity: f64, css_class: &str) -> String {
     let stops = chrome.stops.as_slice();
     let bg_rule = if stops.len() <= 1 {
@@ -407,6 +412,7 @@ pub(crate) fn build_window_css(chrome: &WindowChrome, opacity: f64, css_class: &
     let on_light = crate::tab_bar::TAB_ON_LIGHT_CLASS;
     let popover_fg = css_rgb(chrome.scheme.foreground.to_f64());
     let popover_css = build_popover_css(css_class, &chrome.scheme);
+    let dialog_css = build_dialog_css(css_class, &chrome.scheme);
     format!(
         ".{css_class}, .{css_class}:backdrop {{ \
              --headerbar-fg-color: {focus_fg}; \
@@ -435,14 +441,8 @@ pub(crate) fn build_window_css(chrome: &WindowChrome, opacity: f64, css_class: &
          .{css_class} .toolbar-center popover *, \
          .{css_class} .toolbar-center tab.{on_dark} popover *, \
          .{css_class} .toolbar-center tab.{on_light} popover * {{ color: inherit; }} \
-         .{css_class} dialog toolbarview > .top-bar {{ background: initial; }} \
-         .{css_class} dialog .toolbar-start, \
-         .{css_class} dialog .toolbar-start button, \
-         .{css_class} dialog .toolbar-center, \
-         .{css_class} dialog .toolbar-center *, \
-         .{css_class} dialog .toolbar-end, \
-         .{css_class} dialog .toolbar-end button {{ color: initial; }} \
-         {popover_css}",
+         {popover_css} \
+         {dialog_css}",
         fg(left_dark),
         fg(center_dark),
         fg(right_dark),
@@ -526,6 +526,93 @@ fn build_popover_css(css_class: &str, scheme: &tililix_core::ColorScheme) -> Str
          }} \
          .{c} popover > contents label, \
          .{c} popover > contents button {{ color: {pop_fg}; }}",
+    )
+}
+
+/// The dialog palette for the window carrying `css_class`, derived from
+/// `scheme`.
+///
+/// An `AdwDialog` presented on an `AdwApplicationWindow` is a CSS descendant
+/// of it, so these rules reach every dialog of that window and none of
+/// another's. They also have to undo the window header's rules, which match
+/// a dialog's header too: its gradient and the `.toolbar-*` foregrounds
+/// picked for that gradient. The accent (suggested buttons) is the scheme's
+/// cursor colour, already chosen by the scheme to stand out from its
+/// background.
+fn build_dialog_css(css_class: &str, scheme: &tililix_core::ColorScheme) -> String {
+    let (br, bg, bb) = scheme.background.to_f64();
+    let dark = crate::renderer::is_dark_background(br, bg, bb);
+    let shift = |c: f64, lighten: bool, amt: f64| -> f64 {
+        if lighten {
+            (c + amt).min(1.0)
+        } else {
+            (c - amt).max(0.0)
+        }
+    };
+    let shifted = |lighten: bool, amt: f64| {
+        css_rgb((
+            shift(br, lighten, amt),
+            shift(bg, lighten, amt),
+            shift(bb, lighten, amt),
+        ))
+    };
+    let base_bg = css_rgb((br, bg, bb));
+    let fg = css_rgb(scheme.foreground.to_f64());
+    let dialog_bg = shifted(dark, 0.06);
+    let header_bg = shifted(dark, 0.03);
+    let view_bg = shifted(!dark, 0.02);
+    let (card_bg, shade) = if dark {
+        ("rgba(255,255,255,0.08)", "rgba(0,0,0,0.36)")
+    } else {
+        ("rgba(255,255,255,0.8)", "rgba(0,0,0,0.07)")
+    };
+    let (cr, cg, cb) = scheme.cursor.to_f64();
+    let accent_bg = css_rgb((cr, cg, cb));
+    let accent_fg = if crate::renderer::relative_luminance(cr, cg, cb) < 0.4 {
+        "white"
+    } else {
+        "rgba(0,0,0,0.8)"
+    };
+    let d = format!(".{css_class} dialog");
+    format!(
+        "{d} {{ \
+             --window-bg-color: {base_bg}; \
+             --window-fg-color: {fg}; \
+             --view-bg-color: {view_bg}; \
+             --view-fg-color: {fg}; \
+             --headerbar-bg-color: {header_bg}; \
+             --headerbar-fg-color: {fg}; \
+             --headerbar-backdrop-color: {base_bg}; \
+             --headerbar-border-color: {fg}; \
+             --headerbar-shade-color: {shade}; \
+             --headerbar-darker-shade-color: {shade}; \
+             --dialog-bg-color: {dialog_bg}; \
+             --dialog-fg-color: {fg}; \
+             --card-bg-color: {card_bg}; \
+             --card-fg-color: {fg}; \
+             --card-shade-color: {shade}; \
+             --shade-color: {shade}; \
+             --popover-bg-color: {dialog_bg}; \
+             --popover-fg-color: {fg}; \
+             color: {fg}; \
+         }} \
+         {d} sheet.background {{ background-color: {dialog_bg}; }} \
+         {d} toolbarview > .top-bar {{ background: initial; }} \
+         {d} headerbar, \
+         {d} headerbar:backdrop {{ background: {header_bg}; color: {fg}; }} \
+         {d} headerbar button, \
+         {d} headerbar .title, \
+         {d} .toolbar-start, \
+         {d} .toolbar-start button, \
+         {d} .toolbar-center, \
+         {d} .toolbar-center *, \
+         {d} .toolbar-end, \
+         {d} .toolbar-end button {{ color: {fg}; }} \
+         {d} headerbar button.suggested-action {{ \
+             background-color: {accent_bg}; \
+             color: {accent_fg}; \
+         }} \
+         {d} headerbar button.suggested-action:disabled {{ opacity: 0.5; }}",
     )
 }
 
@@ -1513,6 +1600,33 @@ mod tests {
             vars.contains("--popover-bg-color: rgb(234,234,234)"),
             "{vars}"
         );
+    }
+
+    /// Dialogs presented on a window (preferences, shortcuts, about, alerts)
+    /// wear the focused pane's scheme like its popovers do, keyed on the
+    /// window's class, and their header is not handed the window header's
+    /// gradient or foreground.
+    #[test]
+    fn window_css_themes_its_dialogs_from_the_focused_scheme() {
+        let css = build_window_css(&chrome_of(scheme("#101010", "#eeeeee")), 1.0, "tililix-w-7");
+        let vars = rule_body(&css, ".tililix-w-7 dialog {").expect("dialog palette");
+        assert!(vars.contains("--dialog-bg-color: rgb(31,31,31)"), "{vars}");
+        assert!(
+            vars.contains("--dialog-fg-color: rgb(238,238,238)"),
+            "{vars}"
+        );
+        assert!(
+            vars.contains("--window-fg-color: rgb(238,238,238)"),
+            "{vars}"
+        );
+        let bar = rule_body(&css, ".tililix-w-7 dialog toolbarview > .top-bar").expect("reset");
+        assert!(bar.contains("background: initial"), "{bar}");
+        let center = rule_body(&css, ".tililix-w-7 dialog .toolbar-center *").expect("title");
+        assert!(center.contains("color: rgb(238,238,238)"), "{center}");
+
+        let light = build_window_css(&chrome_of(scheme("#fafafa", "#202020")), 1.0, "tililix-w-8");
+        let vars = rule_body(&light, ".tililix-w-8 dialog {").expect("dialog palette");
+        assert!(vars.contains("--dialog-fg-color: rgb(32,32,32)"), "{vars}");
     }
 
     /// A window with no tab yet still gets a full palette from the default
