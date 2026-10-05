@@ -1556,13 +1556,6 @@ impl TabWidget {
 
         overlay.add_overlay(&revealer);
 
-        // -- Attention and progress: header icon, outline, top bar, bell flash --
-        let status = crate::pane_status::PaneStatusWidgets::new(&overlay, &header_box);
-        // A replaced entry is dropped outside the borrow: dropping stops its
-        // timers.
-        let replaced = imp.pane_status.borrow_mut().insert(pane_id, status);
-        drop(replaced);
-
         // -- Scrollbar overlay (right edge) --
         let scrollbar = gtk4::Scrollbar::new(
             gtk4::Orientation::Vertical,
@@ -1650,6 +1643,13 @@ impl TabWidget {
 
         unsafe { border_da.set_data("border-color", border_color) };
         overlay.add_overlay(&border_da);
+
+        // -- Attention and progress, above the context rule --
+        let status = crate::pane_status::PaneStatusWidgets::new(&overlay, &header_box);
+        // A replaced entry is dropped outside the borrow: dropping stops its
+        // timers.
+        let replaced = imp.pane_status.borrow_mut().insert(pane_id, status);
+        drop(replaced);
 
         // -- Connect title-changed signal to update header label --
         let label_weak = header_label.downgrade();
@@ -4955,6 +4955,77 @@ mod tests {
         assert_eq!(panes.len(), 2);
         for pane in panes {
             assert_eq!(margin(pane), HEADER_HEIGHT, "a split reserves the header");
+        }
+    }
+
+    /// The overlays that report a pane's status: each must draw above the
+    /// context rule.
+    const STATUS_OVERLAY_CLASSES: [&str; 2] = ["tililix-pane-progress", "tililix-bell-flash"];
+
+    /// `overlay`'s children in stacking order: the main child, then the
+    /// overlays, the last drawn on top.
+    fn overlay_children(overlay: &gtk4::Overlay) -> Vec<gtk4::Widget> {
+        let mut out = Vec::new();
+        let mut child = overlay.first_child();
+        while let Some(c) = child {
+            child = c.next_sibling();
+            out.push(c);
+        }
+        out
+    }
+
+    /// A context colour must not hide what the pane reports.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh status_overlays_draw_above_the_context_rule"]
+    fn status_overlays_draw_above_the_context_rule() {
+        let (app, tid, tab) = seeded_app();
+        let only = tab.focused_pane();
+        let config = app.config();
+        let (scheme, _) = tililix_core::resolve_color_scheme("gruvbox-dark", &config.color_schemes);
+        dress_pane(&tab, only, scheme);
+        let summary = {
+            let ws = app.workspace();
+            let mut ws = ws.borrow_mut();
+            ws.set_pane_context(tid, only, Some(context_tag(25.0)))
+                .expect("context write")
+        };
+        crate::reconcile::apply(&app, &summary);
+        pump(200);
+
+        let rule = tab
+            .imp()
+            .borders
+            .borrow()
+            .get(&only)
+            .cloned()
+            .expect("the pane's rule");
+        assert!(rule.is_visible(), "precondition: the rule shows");
+        let wrapper = tab.wrapper_for(only).expect("the pane's wrapper");
+        let children = overlay_children(&wrapper);
+        let rule_at = children
+            .iter()
+            .position(|c| c.eq(rule.upcast_ref::<gtk4::Widget>()))
+            .expect("the rule is one of the wrapper's overlays");
+        let status: Vec<usize> = children
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| {
+                STATUS_OVERLAY_CLASSES
+                    .iter()
+                    .any(|class| c.has_css_class(class))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(
+            status.len(),
+            STATUS_OVERLAY_CLASSES.len(),
+            "one overlay per class: {status:?}"
+        );
+        for at in status {
+            assert!(
+                at > rule_at,
+                "status overlay {at} is under the rule at {rule_at}"
+            );
         }
     }
 

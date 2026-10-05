@@ -83,8 +83,8 @@ impl Drop for Inner {
 impl PaneStatusWidgets {
     /// Builds the widgets and attaches them: the icon right after the
     /// header's first child (the context badge), the bar and the flash as
-    /// overlays on `wrapper`. Call it after the header revealer is overlaid,
-    /// so these draw above it.
+    /// overlays on `wrapper`. Call it after the context rule is overlaid, so
+    /// these draw above it.
     pub(crate) fn new(wrapper: &gtk4::Overlay, header: &gtk4::Box) -> Self {
         let icon = gtk4::Image::new();
         icon.set_pixel_size(14);
