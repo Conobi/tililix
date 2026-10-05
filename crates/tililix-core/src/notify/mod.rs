@@ -25,7 +25,9 @@ pub mod sound_theme;
 mod state;
 
 pub use sound::{route_sound, ServerSound, SoundHint, SoundRoute, MAX_SOUND_FILE_BYTES};
-pub use sound_choice::{is_theme_id, SoundChoice, SoundChoiceError, SoundUse, MAX_THEME_ID_LEN};
+pub use sound_choice::{
+    is_file_path, is_theme_id, SoundChoice, SoundChoiceError, SoundUse, MAX_THEME_ID_LEN,
+};
 pub use sound_format::{classify, sniff, Sniffed, SoundFormat, SNIFF_BYTES};
 
 pub use badge::{header_exists, pane_badge, PaneBadge, ProgressBadge, ProgressGlyph};

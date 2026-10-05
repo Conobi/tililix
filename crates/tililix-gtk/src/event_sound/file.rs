@@ -12,7 +12,9 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
-use tililix_core::notify::{classify, FileStamp, Sniffed, MAX_SOUND_FILE_BYTES, SNIFF_BYTES};
+use tililix_core::notify::{
+    classify, is_file_path, FileStamp, Sniffed, MAX_SOUND_FILE_BYTES, SNIFF_BYTES,
+};
 
 /// Why a custom sound file is refused. Shown on the preferences row and in
 /// log lines after the path.
@@ -22,6 +24,8 @@ pub(crate) enum FileProblem {
     NotAbsolute,
     #[error("The file name isn't valid UTF-8")]
     NotUtf8,
+    #[error("The settings can't store this path: it is too long or has control characters")]
+    NotStorable,
     #[error("The file can't be read ({0})")]
     Unreadable(String),
     #[error("This isn't a regular file")]
@@ -70,10 +74,16 @@ pub(crate) fn check_file(path: &Path) -> Result<FileStamp, FileProblem> {
 }
 
 /// [`check_file`] for a file picked in the preferences, which must also be
-/// storable in TOML.
+/// a path the config parser accepts, so a pick always survives a reload.
 pub(crate) fn check_choice(path: &Path) -> Result<FileStamp, FileProblem> {
-    if path.to_str().is_none() {
+    let Some(raw) = path.to_str() else {
         return Err(FileProblem::NotUtf8);
+    };
+    if !path.is_absolute() {
+        return Err(FileProblem::NotAbsolute);
+    }
+    if !is_file_path(raw) {
+        return Err(FileProblem::NotStorable);
     }
     check_file(path)
 }
@@ -84,6 +94,8 @@ mod tests {
     use crate::event_sound::test_files::{id3_mp3, ogg_vorbis, pcm_wav, TempDir};
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
+    use std::path::PathBuf;
+    use tililix_core::notify::SoundUse;
 
     #[test]
     fn supported_files_pass_even_through_a_link() {
@@ -173,6 +185,40 @@ mod tests {
         let dir = TempDir::new();
         let ok = dir.write("ding.oga", &ogg_vorbis());
         assert!(check_choice(&ok).is_ok());
+    }
+
+    #[test]
+    fn a_chosen_file_must_be_a_path_the_settings_accept() {
+        let dir = TempDir::new();
+        for name in [
+            "evil\u{202E}gpj.ogg",
+            "evil\u{2066}x.ogg",
+            "line\nbreak.ogg",
+        ] {
+            let path = dir.write(name, &ogg_vorbis());
+            assert!(check_file(&path).is_ok(), "{name:?} plays from the config");
+            assert_eq!(
+                check_choice(&path),
+                Err(FileProblem::NotStorable),
+                "{name:?}"
+            );
+            let raw = path.to_str().expect("utf-8");
+            assert!(tililix_core::notify::SoundChoice::parse(raw, SoundUse::Bell).is_err());
+        }
+        let long = PathBuf::from(format!("/{}", "a".repeat(4096)));
+        assert_eq!(check_choice(&long), Err(FileProblem::NotStorable));
+        assert_eq!(
+            check_choice(Path::new("relative.ogg")),
+            Err(FileProblem::NotAbsolute)
+        );
+        let ok = dir.write("ding \u{05D0}.oga", &ogg_vorbis());
+        assert!(check_choice(&ok).is_ok());
+        let raw = ok.to_str().expect("utf-8");
+        assert_eq!(
+            tililix_core::notify::SoundChoice::parse(raw, SoundUse::Bell),
+            Ok(tililix_core::notify::SoundChoice::File(ok.clone())),
+            "what can be picked, the config accepts"
+        );
     }
 
     #[test]

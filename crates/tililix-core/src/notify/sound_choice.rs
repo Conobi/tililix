@@ -107,11 +107,11 @@ pub fn is_theme_id(id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// Absolute, naming a file, at most [`MAX_SOUND_PATH_BYTES`], and free of
+/// Absolute, naming a file, at most 4096 bytes (`PATH_MAX`), and free of
 /// control and bidi-control characters, so it survives the TOML writer and
 /// shows unchanged in preference rows and log lines (a bidi control could
 /// make `evil\u{202E}gpj.ogg` read as `evilggo.jpg`).
-fn is_file_path(raw: &str) -> bool {
+pub fn is_file_path(raw: &str) -> bool {
     let path = Path::new(raw);
     raw.len() <= MAX_SOUND_PATH_BYTES
         && path.is_absolute()
