@@ -2378,8 +2378,13 @@ impl TerminalWidget {
     ///
     /// May name a directory that no longer exists; callers check.
     pub(crate) fn current_dir(&self) -> Option<std::path::PathBuf> {
-        let reported = self.imp().terminal.borrow().as_ref().and_then(|t| t.pwd());
-        reported.or_else(|| self.child_dir())
+        self.reported_dir().or_else(|| self.child_dir())
+    }
+
+    /// The shell's last validated local OSC 7 report alone, without the
+    /// `/proc` fallback of [`Self::current_dir`].
+    pub(crate) fn reported_dir(&self) -> Option<std::path::PathBuf> {
+        self.imp().terminal.borrow().as_ref().and_then(|t| t.pwd())
     }
 
     /// The `/proc` directory of the job in the foreground on this pane's PTY.

@@ -14,8 +14,8 @@ use std::time::Instant;
 
 use gtk4::prelude::*;
 use tililix_core::notify::{
-    self, attribution_label, Delivery, EventSound, Notifier, PaneContext, PlayKind, ProgressState,
-    RouteInputs, SoundChoice, ToastHost, Visibility, VisibilityInputs,
+    self, Delivery, EventSound, Notifier, PaneContext, PlayKind, ProgressState, RouteInputs,
+    SoundChoice, ToastHost, Visibility, VisibilityInputs,
 };
 use tililix_core::{PaneId, WindowId};
 
@@ -305,20 +305,32 @@ pub(crate) fn shutdown(app: &Application) {
 /// Reads `pane`'s context from the model and the live widgets. `None` when
 /// the pane is not (or no longer) on screen anywhere.
 fn context_for(app: &Application, pane: PaneId) -> Option<PaneContext> {
-    let (wid, tid, window_number, tab_selected, maximized, focused, profile, multi_pane) = {
+    let (
+        (wid, tid),
+        profile,
+        window_number,
+        tab_selected,
+        tab_position,
+        custom_title,
+        (maximized, focused, multi_pane),
+    ) = {
         let ws = app.workspace();
         let ws = ws.borrow();
         let (wid, tid) = ws.locate_pane(pane)?;
+        let window = ws.window(wid)?;
         let tab = ws.tab(tid)?;
         (
-            wid,
-            tid,
-            ws.windows().iter().position(|w| w.id == wid)? + 1,
-            ws.window(wid)?.active == tid,
-            tab.maximized,
-            tab.layout.focused(),
+            (wid, tid),
             tab.layout.find_leaf(pane)?.profile.clone(),
-            tab.layout.pane_count() > 1,
+            ws.windows().iter().position(|w| w.id == wid)? + 1,
+            window.active == tid,
+            window.tabs.iter().position(|t| *t == tid)? + 1,
+            tab.meta.custom_title.clone(),
+            (
+                tab.maximized,
+                tab.layout.focused(),
+                tab.layout.pane_count() > 1,
+            ),
         )
     };
     let window = app.window_widget(wid)?;
@@ -346,7 +358,14 @@ fn context_for(app: &Application, pane: PaneId) -> Option<PaneContext> {
             other_window_active,
         },
         settings: app.notification_settings(profile.as_deref()),
-        label: attribution_label(&tab.page_title(), number),
+        label: notify::origin_label(
+            custom_title.as_deref(),
+            tab.terminal_for(pane)
+                .and_then(|t| t.reported_dir())
+                .as_deref(),
+            tab_position,
+            number,
+        ),
     })
 }
 
@@ -1453,10 +1472,16 @@ mod tests {
         pump(50);
         let toast = toast_of(&app, lone);
         let origin = toast.texts()[0].clone();
-        assert!(
-            !origin.contains(" · pane "),
-            "one pane, no pane number: {origin}"
-        );
+        // The shell may have reported its directory (OSC 7) by now.
+        let dir = app
+            .tab_widget(bg)
+            .and_then(|t| t.terminal_for(lone))
+            .and_then(|t| t.reported_dir());
+        let expected = dir
+            .as_deref()
+            .and_then(std::path::Path::file_name)
+            .map_or_else(|| "Tab 2".to_owned(), |n| n.to_string_lossy().into_owned());
+        assert_eq!(origin, expected, "never the live title");
         assert!(!toast.has_dot(), "no context colour, no dot");
         assert_eq!(toast.texts()[1], "build", "the title follows the origin");
 

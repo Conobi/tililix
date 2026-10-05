@@ -68,7 +68,7 @@ pub struct Toast {
 }
 
 /// A desktop notification. `summary` is the program's title; `body` ends
-/// with the origin line (see [`super::desktop_body`]).
+/// with the origin (see [`super::desktop_body`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopNotification {
     pub pane: PaneId,
@@ -792,7 +792,7 @@ mod tests {
         assert!(out.contains(&Delivery::Desktop(DesktopNotification {
             pane: p,
             summary: "done".into(),
-            body: "ok\nbuild".into(),
+            body: "ok · build".into(),
             sound: SoundChoice::Theme(crate::notify::sound_theme::EVENT_ID.to_owned()),
         })));
         assert_eq!(

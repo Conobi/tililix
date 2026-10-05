@@ -40,6 +40,8 @@ pub const MAX_TOAST_LABEL_BYTES: usize = 256;
 
 /// Marks a cut string; counts towards the limit it was cut to.
 const ELLIPSIS: &str = "…";
+/// Joins the message's last line to the origin in a desktop body.
+const ORIGIN_SEPARATOR: &str = " · ";
 /// Attribution for a tab whose title sanitises to nothing.
 const UNTITLED_LABEL: &str = "Terminal";
 
@@ -157,16 +159,44 @@ pub fn attribution_label(tab_title: &str, pane_number: Option<u32>) -> String {
     }
 }
 
+/// The origin a notification names: the tab's `custom_title` when the user
+/// renamed it, else the basename of the pane's OSC 7 directory (`"/"` for
+/// the root), else `"Tab N"` (`tab_position`, 1-based); then, as in
+/// [`attribution_label`], `" · pane N"` when `pane_number` is given. A
+/// candidate that cleans to nothing falls through to the next.
+///
+/// Never the live terminal title: the shell sets it to the running command
+/// line, which reads as noise and is the program's to choose.
+pub fn origin_label(
+    custom_title: Option<&str>,
+    pwd: Option<&std::path::Path>,
+    tab_position: usize,
+    pane_number: Option<u32>,
+) -> String {
+    let dir = pwd.and_then(|p| match p.file_name() {
+        Some(name) => Some(name.to_string_lossy()),
+        None => (p.has_root() && p.parent().is_none()).then(|| "/".into()),
+    });
+    let name = [custom_title.map(Into::into), dir]
+        .into_iter()
+        .flatten()
+        .find(|name| !clean_line(name).is_empty())
+        .map_or_else(|| format!("Tab {tab_position}"), |name| name.into_owned());
+    attribution_label(&name, pane_number)
+}
+
 /// The desktop notification summary: the program's title alone, cleaned
 /// again. The origin goes in the body, see [`desktop_body`].
 pub fn desktop_summary(title: &str) -> String {
     bound(&clean_line(title), MAX_SUMMARY_GRAPHEMES, MAX_SUMMARY_BYTES)
 }
 
-/// The desktop notification body: the message, then the origin `label` as
-/// its last line. The label is cleaned to one line and never cut for the
-/// message; the message gives way so the whole stays within
-/// [`MAX_BODY_GRAPHEMES`] and [`MAX_BODY_BYTES`].
+/// The desktop notification body: the message with `" · <label>"` appended
+/// to its last line (the label alone when there is no message). Not a line
+/// of its own: GNOME's collapsed banner joins lines with a space. The label
+/// is cleaned to one line and never cut for the message; the message gives
+/// way so the whole stays within [`MAX_BODY_GRAPHEMES`] and
+/// [`MAX_BODY_BYTES`].
 pub fn desktop_body(body: &str, label: &str) -> String {
     let origin = clean_label(label);
     let message: Vec<String> = body
@@ -178,14 +208,13 @@ pub fn desktop_body(body: &str, label: &str) -> String {
     if message.is_empty() {
         return origin;
     }
-    // One more for the LF before the origin.
-    let reserved = origin.graphemes(true).count() + 1;
+    let origin = format!("{ORIGIN_SEPARATOR}{origin}");
     let message = bound(
         &message.join("\n"),
-        MAX_BODY_GRAPHEMES.saturating_sub(reserved),
-        MAX_BODY_BYTES.saturating_sub(origin.len() + 1),
+        MAX_BODY_GRAPHEMES.saturating_sub(origin.graphemes(true).count()),
+        MAX_BODY_BYTES.saturating_sub(origin.len()),
     );
-    format!("{message}\n{origin}")
+    format!("{message}{origin}")
 }
 
 /// A toast's source label: the attribution label, prefixed with
@@ -544,6 +573,31 @@ mod tests {
     }
 
     #[test]
+    fn the_origin_is_the_custom_name_then_the_directory_then_the_position() {
+        use std::path::Path;
+        let src = Some(Path::new("/srv/work/src"));
+        assert_eq!(origin_label(Some("logs"), src, 2, None), "logs");
+        assert_eq!(origin_label(None, src, 2, None), "src");
+        assert_eq!(origin_label(None, Some(Path::new("/")), 2, None), "/");
+        assert_eq!(origin_label(None, None, 2, None), "Tab 2");
+        assert_eq!(origin_label(None, src, 1, Some(3)), "src · pane 3");
+        // A name or directory that cleans to nothing falls through.
+        assert_eq!(origin_label(Some(" \u{200b} "), src, 1, None), "src");
+        assert_eq!(
+            origin_label(None, Some(Path::new("/tmp/\u{202e}")), 4, None),
+            "Tab 4"
+        );
+        assert_eq!(
+            origin_label(Some("a\u{202e}\u{7}b"), None, 1, Some(2)),
+            "ab · pane 2"
+        );
+        let deep = Path::new("/d").join("\u{1f600}".repeat(300));
+        let long = origin_label(None, Some(&deep), 1, Some(u32::MAX));
+        assert!(long.len() <= MAX_LABEL_BYTES, "{}", long.len());
+        assert!(long.ends_with(" · pane 4294967295"));
+    }
+
+    #[test]
     fn attribution_label_is_sanitised_and_numbered() {
         assert_eq!(
             attribution_label("vim \u{202e}txt.exe", Some(3)),
@@ -567,10 +621,14 @@ mod tests {
     }
 
     #[test]
-    fn the_desktop_body_ends_with_the_origin_line() {
+    fn the_desktop_body_ends_with_the_origin_on_its_last_line() {
+        assert_eq!(
+            desktop_body("All tests passed", "tililix · pane 2"),
+            "All tests passed · tililix · pane 2"
+        );
         assert_eq!(
             desktop_body("first\nsecond", "make · pane 2"),
-            "first\nsecond\nmake · pane 2"
+            "first\nsecond · make · pane 2"
         );
         assert_eq!(
             desktop_body("", "make"),
@@ -579,7 +637,7 @@ mod tests {
         );
         let injected = desktop_body("msg", "tab\nforged line\u{202e}");
         assert_eq!(
-            injected, "msg\ntab forged line",
+            injected, "msg · tab forged line",
             "the origin stays one line"
         );
     }
@@ -594,12 +652,13 @@ mod tests {
         assert!(body.len() <= MAX_BODY_BYTES, "{} bytes", body.len());
         assert!(graphemes(&body) <= MAX_BODY_GRAPHEMES);
         assert!(
-            body.ends_with(&format!("\n{label}")),
+            body.ends_with(&format!(" · {label}")),
             "the origin is never cut"
         );
         let lines = "y\n".repeat(MAX_BODY_LINES);
         let body = desktop_body(&sanitize("t", &lines).expect("kept").body, "o");
-        assert_eq!(body.lines().last(), Some("o"));
+        assert_eq!(body.lines().count(), MAX_BODY_LINES);
+        assert_eq!(body.lines().last(), Some("y · o"));
     }
 
     #[test]
@@ -746,9 +805,9 @@ mod tests {
     fn body_and_toast_label_clean_an_unsanitised_label() {
         let label = format!("evil\u{202e}\nlabel{}", "x".repeat(1 << 20));
         let body = desktop_body("done\u{7}", &label);
-        assert!(body.starts_with("done\nevil label"), "{body:.40}");
+        assert!(body.starts_with("done · evil label"), "{body:.40}");
         assert!(!body.contains(['\u{202e}', '\u{7}']));
-        assert_eq!(body.lines().count(), 2);
+        assert_eq!(body.lines().count(), 1);
         assert!(body.len() <= MAX_BODY_BYTES);
         let toast = toast_label(&label, Some(2));
         assert!(toast.starts_with("Window 2 · evil label"), "{toast:.40}");

@@ -3244,15 +3244,6 @@ impl TabWidget {
         ws.tab(tid).and_then(|s| s.maximized)
     }
 
-    /// The title the tab page shows (what the user reads in the tab bar),
-    /// falling back to the focused terminal's title before the page exists.
-    pub(crate) fn page_title(&self) -> String {
-        crate::window::find_page_in_any_view(self.upcast_ref::<gtk4::Widget>())
-            .map(|(_, page)| page.title().to_string())
-            .filter(|title| !title.is_empty())
-            .unwrap_or_else(|| self.focused_title())
-    }
-
     /// Shows `status` on `pane`'s status widgets in `color`: in its header
     /// when it has one, else in its corner indicator. A header that starts or
     /// stops showing attention or progress is revealed, or handed back to
