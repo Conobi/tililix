@@ -2475,6 +2475,16 @@ impl TerminalWidget {
         self.imp().pane_number.get()
     }
 
+    /// The renderer's cell height in pixels, once it has one.
+    #[cfg(test)]
+    pub(crate) fn cell_height(&self) -> Option<f64> {
+        self.imp()
+            .renderer
+            .borrow()
+            .as_ref()
+            .map(|r| r.cell_height())
+    }
+
     /// Updates the renderer's font and resizes the terminal grid if cell dimensions changed.
     ///
     /// Called by the config hot-reload pipeline when `ConfigChange::FONT` is set.

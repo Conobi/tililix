@@ -837,12 +837,15 @@ mod tests {
         assert!(page.indicator_icon().is_some());
         assert_eq!(page.indicator_tooltip().as_str(), "40%");
         assert!(!page.needs_attention());
-        assert_eq!(widgets(&app, bg, pane).progress_shown(), Some(0.4));
+        assert_eq!(
+            widgets(&app, bg, pane).corner_text().as_deref(),
+            Some("40%")
+        );
 
         on_progress(&app, pane, ProgressState::Remove);
         pump(50);
         assert!(page.indicator_icon().is_none());
-        assert_eq!(widgets(&app, bg, pane).progress_shown(), None);
+        assert!(!widgets(&app, bg, pane).corner_shown());
     }
 
     /// The tab page shows the bell: needs-attention, the bell icon, "Bell".
@@ -1042,33 +1045,107 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_indeterminate_pulse_runs_only_while_the_bar_is_mapped"]
-    fn the_indeterminate_pulse_runs_only_while_the_bar_is_mapped() {
-        let (app, wid, first) = seeded_app();
-        let (bg, pane) = with_background_tab(&app, wid, first);
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh progress_states_show_their_badge"]
+    fn progress_states_show_their_badge() {
+        let (app, _wid, tid) = seeded_app();
+        let pane = app.tab_widget(tid).expect("tab").focused_pane();
+        let w = widgets(&app, tid, pane);
         on_progress(&app, pane, ProgressState::Indeterminate);
         pump(50);
-        let bar = widgets(&app, bg, pane);
-        assert!(bar.progress_shown().is_some());
-        assert!(!bar.pulsing(), "a background tab's bar does not pulse");
+        assert!(w.corner_shown());
+        assert!(w.pulsing(), "indeterminate progress pulses");
+        assert_eq!(w.corner_text(), None, "without text");
+        on_progress(&app, pane, ProgressState::Error(Some(30)));
+        pump(50);
+        assert!(!w.pulsing());
+        assert_eq!(w.corner_text().as_deref(), Some("Failed"));
+        on_progress(&app, pane, ProgressState::Paused(Some(30)));
+        pump(50);
+        assert_eq!(w.corner_text().as_deref(), Some("30%"));
+    }
 
-        let front = app
-            .workspace()
-            .borrow_mut()
-            .activate_tab(wid, bg)
-            .expect("bg to the front");
-        crate::reconcile::apply(&app, &front);
-        pump(300);
-        assert!(bar.pulsing(), "a shown bar pulses");
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_single_pane_tab_shows_its_status_in_the_corner"]
+    fn a_single_pane_tab_shows_its_status_in_the_corner() {
+        let (app, _wid, tid) = seeded_app();
+        let tab = app.tab_widget(tid).expect("tab");
+        let pane = tab.focused_pane();
+        force_window_active(Some(false));
+        on_progress(&app, pane, ProgressState::Set(40));
+        on_bell(&app, pane);
+        pump(100);
+        let w = widgets(&app, tid, pane);
+        assert!(w.corner_shown());
+        assert_eq!(w.corner_text().as_deref(), Some("40%"));
+        assert_eq!(
+            w.corner_attention_icon().as_deref(),
+            Some("tililix-bell-symbolic")
+        );
+        assert!(
+            !w.corner_can_target(),
+            "clicks and selections go to the terminal"
+        );
+        assert_eq!(w.header_text(), None, "a lone pane has no header");
+        let cell = tab
+            .terminal_for(pane)
+            .and_then(|t| t.cell_height())
+            .expect("a cell height");
+        let bounds = w.corner_bounds().expect("the corner is allocated");
+        assert!(
+            f64::from(bounds.height()) <= cell,
+            "{} px > one {cell} px row",
+            bounds.height()
+        );
+        assert!(
+            w.corner_right_gap()
+                .is_some_and(|gap| gap >= crate::pane_status::SCROLLBAR_CLEARANCE as f32 - 0.5),
+            "left of the overlay scrollbar"
+        );
 
-        let back = app
-            .workspace()
-            .borrow_mut()
-            .activate_tab(wid, first)
-            .expect("first back to the front");
-        crate::reconcile::apply(&app, &back);
-        pump(300);
-        assert!(!bar.pulsing(), "hiding the bar stops the pulse");
+        tab.split_focused(SplitDirection::Horizontal, None);
+        pump(400);
+        resync(&app);
+        pump(50);
+        let w = widgets(&app, tid, pane);
+        assert!(!w.corner_shown(), "a split pane has a header");
+        assert_eq!(w.header_text().as_deref(), Some("40%"));
+        assert!(w.highlighted());
+        assert!(
+            tab.header_revealed(pane),
+            "an unfocused header showing status stays up"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh an_unfocused_split_pane_gets_a_tinted_pinned_header"]
+    fn an_unfocused_split_pane_gets_a_tinted_pinned_header() {
+        let (app, _wid, tid) = seeded_app();
+        let tab = app.tab_widget(tid).expect("tab");
+        let first = tab.focused_pane();
+        tab.split_focused(SplitDirection::Horizontal, None);
+        pump(400);
+        assert_ne!(tab.focused_pane(), first);
+        assert!(
+            !tab.header_revealed(first),
+            "precondition: an unfocused header hides"
+        );
+
+        on_desktop_notification(&app, first, "build", "done");
+        pump(50);
+        let w = widgets(&app, tid, first);
+        assert!(w.header_tinted());
+        assert!(w.highlighted());
+        assert!(!w.corner_shown());
+        assert!(tab.header_revealed(first), "attention keeps the header up");
+
+        let out = app.attention().notifier.borrow_mut().on_focused(first);
+        dispatch(&app, out);
+        pump(50);
+        assert!(!w.header_tinted(), "seeing the pane clears the tint");
+        assert!(
+            !tab.header_revealed(first),
+            "the header follows focus again"
+        );
     }
 
     #[test]

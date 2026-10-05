@@ -1760,6 +1760,7 @@ impl TabWidget {
         let ht = hide_timeout.clone();
         let rw = revealer_weak.clone();
         let dragging = imp.dragging_pane.clone();
+        let weak_tab_leave = self.downgrade();
         motion.connect_leave(move |_ctrl| {
             let Some(revealer) = rw.upgrade() else {
                 return;
@@ -1769,9 +1770,14 @@ impl TabWidget {
             }
             let rw2 = revealer.downgrade();
             let ht_inner = ht.clone();
+            let tab = weak_tab_leave.clone();
             let id =
                 glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
                     ht_inner.set(None);
+                    // A header showing attention or progress stays up.
+                    if tab.upgrade().is_some_and(|t| t.header_pinned(pane_id)) {
+                        return;
+                    }
                     if let Some(r) = rw2.upgrade() {
                         r.set_reveal_child(false);
                         r.set_can_target(false);
@@ -3162,16 +3168,52 @@ impl TabWidget {
             .unwrap_or_else(|| self.focused_title())
     }
 
-    /// Shows `status` on `pane`'s status widgets.
+    /// Shows `status` on `pane`'s status widgets: in its header when it has
+    /// one, else in its corner indicator. A header that starts or stops
+    /// showing attention or progress is revealed, or handed back to focus.
     pub(crate) fn render_pane_status(
         &self,
         pane: PaneId,
         status: &tililix_core::notify::PaneStatus,
     ) {
         let widgets = self.imp().pane_status.borrow().get(&pane).cloned();
-        if let Some(widgets) = widgets {
-            widgets.render(status);
+        let Some(widgets) = widgets else {
+            return;
+        };
+        let (pane_count, focused) = {
+            let model = self.imp().model.borrow();
+            (model.pane_count(), model.focused())
+        };
+        let header = tililix_core::notify::header_exists(pane_count, self.maximized_pane(), pane);
+        if !widgets.render(status, header) {
+            return;
         }
+        if let Some(wrapper) = self.wrapper_for(pane) {
+            let focused_header = pane_count >= 2 && focused == pane;
+            Self::set_revealer_state(&wrapper, focused_header || widgets.pins_header());
+        }
+    }
+
+    /// Whether `pane`'s header shows attention or progress, and so stays revealed.
+    fn header_pinned(&self, pane: PaneId) -> bool {
+        let widgets = self.imp().pane_status.borrow().get(&pane).cloned();
+        widgets.is_some_and(|w| w.pins_header())
+    }
+
+    /// Whether `pane`'s header is revealed, for display tests.
+    #[cfg(test)]
+    pub(crate) fn header_revealed(&self, pane: PaneId) -> bool {
+        let Some(wrapper) = self.wrapper_for(pane) else {
+            return false;
+        };
+        let mut child = wrapper.first_child();
+        while let Some(c) = child {
+            if let Some(revealer) = c.downcast_ref::<gtk4::Revealer>() {
+                return revealer.reveals_child();
+            }
+            child = c.next_sibling();
+        }
+        false
     }
 
     /// Flashes `pane` for the visual bell.
@@ -3207,10 +3249,15 @@ impl TabWidget {
         *self.imp().notify_indicator.borrow_mut() = Some((page.downgrade(), indicator));
     }
 
-    /// Drops the cached indicator, so the next render rewrites the page even
-    /// when the status is unchanged (its pie depends on the accent colour).
+    /// Drops the cached tab indicator and pane badges, so the next render
+    /// rewrites them even when the status is unchanged: their pies depend on
+    /// the accent colour.
     pub(crate) fn forget_notify_indicator(&self) {
         self.imp().notify_indicator.borrow_mut().take();
+        let widgets: Vec<_> = self.imp().pane_status.borrow().values().cloned().collect();
+        for w in widgets {
+            w.forget();
+        }
     }
 
     /// `pane`'s status widgets, for display tests.
@@ -3268,7 +3315,8 @@ impl TabWidget {
     }
 
     /// Updates focus indication by keeping the focused pane's header
-    /// always visible and hiding unfocused pane headers.
+    /// always visible and hiding unfocused pane headers, except those
+    /// showing attention or progress.
     ///
     /// Every terminal's top margin is re-derived through
     /// [`Self::sync_top_inset`], since the pane count may just have changed.
@@ -3292,6 +3340,13 @@ impl TabWidget {
             .map(|(&id, wrapper)| (id, wrapper.clone()))
             .collect();
         let terminal_ids: Vec<PaneId> = imp.terminals.borrow().keys().copied().collect();
+        let pinned: Vec<PaneId> = imp
+            .pane_status
+            .borrow()
+            .iter()
+            .filter(|(_, w)| w.pins_header())
+            .map(|(id, _)| *id)
+            .collect();
 
         // Toggle window CSS class for header bar dimming.
         if let Some(root) = self.root() {
@@ -3307,7 +3362,9 @@ impl TabWidget {
         for (id, wrapper) in &wrappers {
             // A single pane has no header at all.
             let is_focused = multi_pane && *id == focused_id;
-            Self::set_revealer_state(wrapper, is_focused);
+            // A header showing attention or progress stays up while unfocused.
+            let pinned_here = multi_pane && pinned.contains(id);
+            Self::set_revealer_state(wrapper, is_focused || pinned_here);
             if multi_pane {
                 Self::set_header_focused(wrapper, is_focused);
             }
@@ -4960,7 +5017,10 @@ mod tests {
 
     /// The overlays that report a pane's status: each must draw above the
     /// context rule.
-    const STATUS_OVERLAY_CLASSES: [&str; 2] = ["tililix-pane-progress", "tililix-bell-flash"];
+    const STATUS_OVERLAY_CLASSES: [&str; 2] = [
+        crate::pane_status::CORNER_CLASS,
+        crate::pane_status::FLASH_CLASS,
+    ];
 
     /// `overlay`'s children in stacking order: the main child, then the
     /// overlays, the last drawn on top.
@@ -5027,6 +5087,15 @@ mod tests {
                 "status overlay {at} is under the rule at {rule_at}"
             );
         }
+
+        crate::notifications::on_progress(&app, only, tililix_core::notify::ProgressState::Set(40));
+        pump(50);
+        let w = tab.pane_status_widgets(only).expect("status widgets");
+        assert_eq!(
+            w.corner_text().as_deref(),
+            Some("40%"),
+            "progress shows over a context colour"
+        );
     }
 
     /// A tab with two differently-tagged panes must show a gradient

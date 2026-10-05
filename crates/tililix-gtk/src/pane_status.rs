@@ -1,28 +1,172 @@
 //! Per-pane attention and progress widgets, and the tab-page indicator.
 //!
-//! A pane's highlight is an accent outline on its wrapper (visible in a
-//! single-pane tab, which has no header) plus an icon and accent on its
-//! header. Progress is a thin bar along the pane's top edge. The visual bell
-//! is a short translucent flash over the pane.
+//! A pane shows its status where the user can see it: at the end of its
+//! header when it has one ([`tililix_core::notify::header_exists`]), else in
+//! a corner indicator at the terminal's top-right. Attention also tints the
+//! header, over the scheme and context tint. A header showing attention or
+//! progress is pinned: the tab keeps it revealed in an unfocused pane. The
+//! bell flash is a short translucent overlay. The overlays are added after
+//! the context rule, so they draw above it.
 
-use std::cell::{Cell, RefCell};
-use std::rc::{Rc, Weak};
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gtk4::prelude::*;
 use libadwaita as adw;
-use tililix_core::notify::{AttentionKind, PaneStatus, ProgressState, TabStatus};
+use tililix_core::notify::{
+    pane_badge, AttentionKind, PaneBadge, PaneStatus, ProgressBadge, ProgressGlyph, ProgressState,
+    TabStatus,
+};
 
-/// Wrapper class drawing the accent outline of a highlighted pane.
-pub(crate) const ATTENTION_CLASS: &str = "tililix-attention";
-/// Header class adding the accent underline of a highlighted pane.
+/// Header class tinting the header of a pane that wants attention.
 const HEADER_ATTENTION_CLASS: &str = "attention";
-/// How long the visual bell shows.
+/// The corner indicator of a pane without a header.
+pub(crate) const CORNER_CLASS: &str = "tililix-corner-indicator";
+/// Every status badge, in a header or in a corner.
+const BADGE_CLASS: &str = "tililix-status-badge";
+/// The pie of indeterminate progress.
+const PULSING_CLASS: &str = "pulsing";
+/// The bell flash overlay.
+pub(crate) const FLASH_CLASS: &str = "tililix-bell-flash";
+/// How long the bell flash shows.
 const FLASH: Duration = Duration::from_millis(150);
-/// Pulse interval of the indeterminate bar.
-const PULSE: Duration = Duration::from_millis(100);
-/// Pie icon edge, in pixels.
+/// Tab-indicator pie edge, in pixels.
 const PIE_SIZE: i32 = 16;
+/// Badge pie and icon edge, in pixels: the corner stays under one cell row.
+const BADGE_ICON_SIZE: i32 = 14;
+/// Space kept right of the corner indicator for the overlay scrollbar.
+pub(crate) const SCROLLBAR_CLEARANCE: i32 = 12;
+
+/// The pane stylesheet's status rules. The header tint is a
+/// `background-image`, so the header's own background and the pane's scheme
+/// and context tint stay visible under it. It is a direct property rule on
+/// the header: overriding `--accent-bg-color` on an ancestor does not reach
+/// themed widgets.
+pub(crate) const STATUS_CSS: &str = "\
+.pane-header.attention {
+  background-image: linear-gradient(
+    color-mix(in srgb, var(--accent-bg-color) 24%, transparent),
+    color-mix(in srgb, var(--accent-bg-color) 24%, transparent));
+}
+.tililix-status-badge label { font-size: 0.8em; }
+.tililix-status-badge image.failed { color: var(--error-color); }
+.tililix-status-badge image.paused { color: var(--warning-color); }
+.tililix-status-badge image.pulsing {
+  animation: tililix-pulse 900ms ease-in-out infinite alternate;
+}
+@keyframes tililix-pulse { from { opacity: 1; } to { opacity: 0.25; } }
+.tililix-corner-indicator {
+  background-color: color-mix(in srgb, var(--window-bg-color) 70%, transparent);
+  color: var(--window-fg-color);
+  border-radius: 4px;
+  padding: 0 4px;
+  transition: opacity 150ms ease-out;
+}
+.tililix-corner-indicator.faded { opacity: 0; }
+.tililix-bell-flash { background-color: alpha(currentColor, 0.15); }
+";
+
+/// A progress glyph, its text and the attention icon: what a pane's header
+/// ends with, and what its corner indicator holds.
+struct StatusBadge {
+    root: gtk4::Box,
+    pie: gtk4::Image,
+    text: gtk4::Label,
+    attention: gtk4::Image,
+}
+
+impl StatusBadge {
+    /// Hidden until [`Self::show`] gives it something.
+    fn new() -> Self {
+        let root = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+        root.add_css_class(BADGE_CLASS);
+        root.set_valign(gtk4::Align::Center);
+        root.set_visible(false);
+        let pie = gtk4::Image::new();
+        pie.set_pixel_size(BADGE_ICON_SIZE);
+        let text = gtk4::Label::new(None);
+        text.add_css_class("numeric");
+        let attention = gtk4::Image::new();
+        attention.set_pixel_size(BADGE_ICON_SIZE);
+        root.append(&pie);
+        root.append(&text);
+        root.append(&attention);
+        Self {
+            root,
+            pie,
+            text,
+            attention,
+        }
+    }
+
+    fn show(&self, badge: &PaneBadge) {
+        self.show_progress(badge.progress.as_ref());
+        self.show_attention(badge.attention);
+        self.root.set_visible(!badge.is_empty());
+    }
+
+    /// The pie is drawn in the accent colour read now; a style change
+    /// re-renders through [`PaneStatusWidgets::forget`].
+    fn show_progress(&self, progress: Option<&ProgressBadge>) {
+        let pie = &self.pie;
+        for class in [PULSING_CLASS, "failed", "paused"] {
+            pie.remove_css_class(class);
+        }
+        let Some(progress) = progress else {
+            pie.set_visible(false);
+            self.text.set_visible(false);
+            return;
+        };
+        let label = match progress.glyph {
+            ProgressGlyph::Pie(p) => {
+                pie.set_paintable(Some(&pie_texture(Some(p), &accent(), BADGE_ICON_SIZE)));
+                format!("{p}%")
+            }
+            ProgressGlyph::Pulsing => {
+                pie.set_paintable(Some(&pie_texture(None, &accent(), BADGE_ICON_SIZE)));
+                pie.add_css_class(PULSING_CLASS);
+                "In progress".to_owned()
+            }
+            ProgressGlyph::Failed => {
+                pie.set_icon_name(Some("tililix-progress-error-symbolic"));
+                pie.add_css_class("failed");
+                "Failed".to_owned()
+            }
+            ProgressGlyph::Paused => {
+                pie.set_icon_name(Some("tililix-progress-paused-symbolic"));
+                pie.add_css_class("paused");
+                "Paused".to_owned()
+            }
+        };
+        pie.update_property(&[gtk4::accessible::Property::Label(&label)]);
+        pie.set_visible(true);
+        self.text.set_text(progress.text.as_deref().unwrap_or(""));
+        self.text.set_visible(progress.text.is_some());
+    }
+
+    fn show_attention(&self, kind: Option<AttentionKind>) {
+        let Some(kind) = kind else {
+            self.attention.set_visible(false);
+            return;
+        };
+        let (icon, label) = match kind {
+            AttentionKind::Notification => ("tililix-notification-symbolic", "Unread notification"),
+            AttentionKind::Bell => ("tililix-bell-symbolic", "Bell"),
+        };
+        self.attention.set_icon_name(Some(icon));
+        self.attention.set_tooltip_text(Some(label));
+        self.attention
+            .update_property(&[gtk4::accessible::Property::Label(label)]);
+        self.attention.set_visible(true);
+    }
+
+    /// The text, while the badge and its text show.
+    #[cfg(test)]
+    fn text_shown(&self) -> Option<String> {
+        (self.root.is_visible() && self.text.is_visible()).then(|| self.text.text().to_string())
+    }
+}
 
 /// One pane's status widgets. Cheap to clone, so callers can clone it out
 /// of a registry before touching GTK.
@@ -30,50 +174,20 @@ const PIE_SIZE: i32 = 16;
 pub(crate) struct PaneStatusWidgets(Rc<Inner>);
 
 struct Inner {
-    icon: gtk4::Image,
-    progress: gtk4::ProgressBar,
-    flash: gtk4::Box,
     header: gtk4::Box,
-    wrapper: gtk4::Overlay,
-    /// Runs only while the bar shows indeterminate progress and is mapped.
-    pulse: RefCell<Option<glib::SourceId>>,
-    /// The bar shows indeterminate progress (whether or not it is mapped).
-    indeterminate: Cell<bool>,
+    header_badge: StatusBadge,
+    corner: StatusBadge,
+    flash: gtk4::Box,
     /// Shared with the flash timeout, which clears it when it fires.
     flash_timer: Rc<RefCell<Option<glib::SourceId>>>,
-    shown: RefCell<Option<PaneStatus>>,
-}
-
-impl Inner {
-    /// Starts pulsing the bar, unless it already pulses.
-    fn start_pulse(&self) {
-        if self.pulse.borrow().is_some() {
-            return;
-        }
-        let weak = self.progress.downgrade();
-        let id = glib::timeout_add_local(PULSE, move || {
-            if let Some(bar) = weak.upgrade() {
-                bar.pulse();
-            }
-            glib::ControlFlow::Continue
-        });
-        *self.pulse.borrow_mut() = Some(id);
-    }
-
-    fn stop_pulse(&self) {
-        if let Some(id) = self.pulse.take() {
-            id.remove();
-        }
-    }
+    /// What is shown: the status, and whether the pane had a header.
+    shown: RefCell<Option<(PaneStatus, bool)>>,
 }
 
 impl Drop for Inner {
-    /// Stops the timers. They hold only weak references, but a pulse would
-    /// otherwise run forever.
+    /// Stops the flash timeout. It holds only a weak reference, but it
+    /// would fire into a dead widget.
     fn drop(&mut self) {
-        if let Some(id) = self.pulse.take() {
-            id.remove();
-        }
         if let Some(id) = self.flash_timer.take() {
             id.remove();
         }
@@ -81,72 +195,89 @@ impl Drop for Inner {
 }
 
 impl PaneStatusWidgets {
-    /// Builds the widgets and attaches them: the icon right after the
-    /// header's first child (the context badge), the bar and the flash as
-    /// overlays on `wrapper`. Call it after the context rule is overlaid, so
-    /// these draw above it.
+    /// Builds the widgets and attaches them: the header badge just before the
+    /// header's buttons (its last child), and the corner indicator and the
+    /// flash as overlays on `wrapper`. Call it after the context rule is
+    /// overlaid, so these draw above it.
     pub(crate) fn new(wrapper: &gtk4::Overlay, header: &gtk4::Box) -> Self {
-        let icon = gtk4::Image::new();
-        icon.set_pixel_size(14);
-        icon.set_visible(false);
-        icon.set_valign(gtk4::Align::Center);
-        header.insert_child_after(&icon, header.first_child().as_ref());
+        let header_badge = StatusBadge::new();
+        let before_buttons = header
+            .last_child()
+            .and_then(|buttons| buttons.prev_sibling());
+        header.insert_child_after(&header_badge.root, before_buttons.as_ref());
 
-        let progress = gtk4::ProgressBar::new();
-        progress.add_css_class("osd");
-        progress.add_css_class("tililix-pane-progress");
-        progress.set_valign(gtk4::Align::Start);
-        progress.set_halign(gtk4::Align::Fill);
-        progress.set_can_target(false);
-        progress.set_visible(false);
-        wrapper.add_overlay(&progress);
+        let corner = StatusBadge::new();
+        corner.root.add_css_class(CORNER_CLASS);
+        corner.root.set_halign(gtk4::Align::End);
+        corner.root.set_valign(gtk4::Align::Start);
+        corner.root.set_margin_end(SCROLLBAR_CLEARANCE);
+        corner.root.set_margin_top(2);
+        // Never takes a click or starts a selection: the terminal under it does.
+        corner.root.set_can_target(false);
+        wrapper.add_overlay(&corner.root);
 
         let flash = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-        flash.add_css_class("tililix-bell-flash");
+        flash.add_css_class(FLASH_CLASS);
         flash.set_halign(gtk4::Align::Fill);
         flash.set_valign(gtk4::Align::Fill);
         flash.set_can_target(false);
         flash.set_visible(false);
         wrapper.add_overlay(&flash);
 
-        let inner = Rc::new(Inner {
-            icon,
-            progress,
-            flash,
+        Self(Rc::new(Inner {
             header: header.clone(),
-            wrapper: wrapper.clone(),
-            pulse: RefCell::new(None),
-            indeterminate: Cell::new(false),
+            header_badge,
+            corner,
+            flash,
             flash_timer: Rc::new(RefCell::new(None)),
             shown: RefCell::new(None),
-        });
-        // A hidden bar (background tab, unmapped window) does not pulse.
-        let weak: Weak<Inner> = Rc::downgrade(&inner);
-        inner.progress.connect_map(move |_| {
-            if let Some(inner) = weak.upgrade().filter(|i| i.indeterminate.get()) {
-                inner.start_pulse();
-            }
-        });
-        let weak: Weak<Inner> = Rc::downgrade(&inner);
-        inner.progress.connect_unmap(move |_| {
-            if let Some(inner) = weak.upgrade() {
-                inner.stop_pulse();
-            }
-        });
-        Self(inner)
+        }))
     }
 
-    /// Shows `status`. Does nothing when it is what is already shown.
-    pub(crate) fn render(&self, status: &PaneStatus) {
-        if self.0.shown.borrow().as_ref() == Some(status) {
-            return;
+    /// Shows `status`: in the header when `header_exists`, else in the
+    /// corner. Returns whether [`Self::pins_header`] changed, so the tab
+    /// can reveal or release the header. Does nothing when this is already
+    /// shown.
+    pub(crate) fn render(&self, status: &PaneStatus, header_exists: bool) -> bool {
+        let was_pinned = self.pins_header();
+        let key = (*status, header_exists);
+        if self.0.shown.borrow().as_ref() == Some(&key) {
+            return false;
         }
-        *self.0.shown.borrow_mut() = Some(*status);
-        self.render_highlight(status.highlight);
-        self.render_progress(status.progress);
+        *self.0.shown.borrow_mut() = Some(key);
+        let badge = pane_badge(status);
+        let empty = PaneBadge::default();
+        let (in_header, in_corner) = if header_exists {
+            (&badge, &empty)
+        } else {
+            (&empty, &badge)
+        };
+        self.0.header_badge.show(in_header);
+        self.0.corner.show(in_corner);
+        if header_exists && status.highlight.is_some() {
+            self.0.header.add_css_class(HEADER_ATTENTION_CLASS);
+        } else {
+            self.0.header.remove_css_class(HEADER_ATTENTION_CLASS);
+        }
+        was_pinned != self.pins_header()
     }
 
-    /// Shows the visual bell for [`FLASH`], restarting it if already shown.
+    /// The header exists and shows attention or progress, so it must stay
+    /// revealed even while the pane is unfocused.
+    pub(crate) fn pins_header(&self) -> bool {
+        matches!(
+            *self.0.shown.borrow(),
+            Some((status, true)) if status.highlight.is_some() || status.progress.is_some()
+        )
+    }
+
+    /// Drops what is shown, so the next render redraws: the pie depends on
+    /// the accent colour.
+    pub(crate) fn forget(&self) {
+        self.0.shown.borrow_mut().take();
+    }
+
+    /// Shows the bell flash for [`FLASH`], restarting it if already shown.
     pub(crate) fn flash(&self) {
         if let Some(id) = self.0.flash_timer.take() {
             id.remove();
@@ -164,82 +295,72 @@ impl PaneStatusWidgets {
         *self.0.flash_timer.borrow_mut() = Some(id);
     }
 
-    fn render_highlight(&self, kind: Option<AttentionKind>) {
-        let inner = &self.0;
-        let Some(kind) = kind else {
-            inner.icon.set_visible(false);
-            inner.header.remove_css_class(HEADER_ATTENTION_CLASS);
-            inner.wrapper.remove_css_class(ATTENTION_CLASS);
-            return;
-        };
-        let (icon, label) = match kind {
-            AttentionKind::Notification => ("tililix-notification-symbolic", "Unread notification"),
-            AttentionKind::Bell => ("tililix-bell-symbolic", "Bell"),
-        };
-        inner.icon.set_icon_name(Some(icon));
-        inner.icon.set_tooltip_text(Some(label));
-        inner
-            .icon
-            .update_property(&[gtk4::accessible::Property::Label(label)]);
-        inner.icon.set_visible(true);
-        inner.header.add_css_class(HEADER_ATTENTION_CLASS);
-        inner.wrapper.add_css_class(ATTENTION_CLASS);
-    }
-
-    fn render_progress(&self, progress: Option<ProgressState>) {
-        let bar = &self.0.progress;
-        self.0.stop_pulse();
-        self.0
-            .indeterminate
-            .set(progress == Some(ProgressState::Indeterminate));
-        bar.remove_css_class("error");
-        bar.remove_css_class("paused");
-        let fraction =
-            |p: Option<u8>, missing: f64| p.map_or(missing, |p| f64::from(p.min(100)) / 100.0);
-        match progress {
-            None | Some(ProgressState::Remove) => {
-                bar.set_visible(false);
-                return;
-            }
-            Some(ProgressState::Set(p)) => bar.set_fraction(fraction(Some(p), 0.0)),
-            Some(ProgressState::Error(p)) => {
-                bar.add_css_class("error");
-                bar.set_fraction(fraction(p, 1.0));
-            }
-            Some(ProgressState::Paused(p)) => {
-                bar.add_css_class("paused");
-                bar.set_fraction(fraction(p, 0.0));
-            }
-            Some(ProgressState::Indeterminate) => {}
-        }
-        bar.set_visible(true);
-        if self.0.indeterminate.get() && bar.is_mapped() {
-            self.0.start_pulse();
-        }
-    }
-
-    /// Whether the highlight is shown.
+    /// Attention shows: the header's tint and icon, or the corner's icon.
     #[cfg(test)]
     pub(crate) fn highlighted(&self) -> bool {
-        self.0.wrapper.has_css_class(ATTENTION_CLASS) && self.0.icon.is_visible()
+        let header = self.header_tinted() && self.0.header_badge.attention.is_visible();
+        let corner = self.0.corner.root.is_visible() && self.0.corner.attention.is_visible();
+        header || corner
     }
 
-    /// The bar's fraction, when it is shown.
     #[cfg(test)]
-    pub(crate) fn progress_shown(&self) -> Option<f64> {
-        self.0
-            .progress
-            .is_visible()
-            .then(|| self.0.progress.fraction())
+    pub(crate) fn header_tinted(&self) -> bool {
+        self.0.header.has_css_class(HEADER_ATTENTION_CLASS)
     }
 
-    /// Whether the indeterminate pulse timer is running.
+    #[cfg(test)]
+    pub(crate) fn header_text(&self) -> Option<String> {
+        self.0.header_badge.text_shown()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn corner_shown(&self) -> bool {
+        self.0.corner.root.is_visible()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn corner_text(&self) -> Option<String> {
+        self.0.corner.text_shown()
+    }
+
+    /// The corner's attention icon name, while it shows.
+    #[cfg(test)]
+    pub(crate) fn corner_attention_icon(&self) -> Option<String> {
+        let icon = &self.0.corner.attention;
+        (self.corner_shown() && icon.is_visible())
+            .then(|| icon.icon_name().map(|n| n.to_string()))
+            .flatten()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn corner_can_target(&self) -> bool {
+        self.0.corner.root.can_target()
+    }
+
+    /// The corner's bounds in the pane wrapper's coordinates.
+    #[cfg(test)]
+    pub(crate) fn corner_bounds(&self) -> Option<gtk4::graphene::Rect> {
+        let corner = &self.0.corner.root;
+        corner.compute_bounds(&corner.parent()?)
+    }
+
+    /// Pixels between the corner's right edge and the wrapper's.
+    #[cfg(test)]
+    pub(crate) fn corner_right_gap(&self) -> Option<f32> {
+        let wrapper = self.0.corner.root.parent()?;
+        let bounds = self.corner_bounds()?;
+        Some(wrapper.width() as f32 - (bounds.x() + bounds.width()))
+    }
+
+    /// A shown badge pulses (indeterminate progress).
     #[cfg(test)]
     pub(crate) fn pulsing(&self) -> bool {
-        self.0.pulse.borrow().is_some()
+        [&self.0.header_badge, &self.0.corner].iter().any(|b| {
+            b.root.is_visible() && b.pie.is_visible() && b.pie.has_css_class(PULSING_CLASS)
+        })
     }
 
-    /// Whether the visual bell is showing.
+    /// Whether the bell flash is showing.
     #[cfg(test)]
     pub(crate) fn flash_shown(&self) -> bool {
         self.0.flash.is_visible()
@@ -310,8 +431,8 @@ fn indicator_gicon(icon: &IndicatorIcon) -> gio::Icon {
         IndicatorIcon::Attention(AttentionKind::Bell) => themed("tililix-bell-symbolic"),
         IndicatorIcon::Error => themed("tililix-progress-error-symbolic"),
         IndicatorIcon::Paused => themed("tililix-progress-paused-symbolic"),
-        IndicatorIcon::Pie(p) => pie_texture(Some(*p), &accent()).upcast(),
-        IndicatorIcon::Indeterminate => pie_texture(None, &accent()).upcast(),
+        IndicatorIcon::Pie(p) => pie_texture(Some(*p), &accent(), PIE_SIZE).upcast(),
+        IndicatorIcon::Indeterminate => pie_texture(None, &accent(), PIE_SIZE).upcast(),
     }
 }
 
@@ -323,11 +444,11 @@ fn accent() -> gdk4::RGBA {
 /// A faint disc with `percent` filled clockwise from 12 o'clock in
 /// `accent`, or a quarter arc for indeterminate progress. `GdkTexture`
 /// implements `GIcon`, so the texture is the icon.
-fn pie_texture(percent: Option<u8>, accent: &gdk4::RGBA) -> gdk4::MemoryTexture {
-    let (data, stride) = pie_pixels(percent, accent);
+fn pie_texture(percent: Option<u8>, accent: &gdk4::RGBA, size: i32) -> gdk4::MemoryTexture {
+    let (data, stride) = pie_pixels(percent, accent, size);
     gdk4::MemoryTexture::new(
-        PIE_SIZE,
-        PIE_SIZE,
+        size,
+        size,
         gdk4::MemoryFormat::B8g8r8a8Premultiplied,
         &glib::Bytes::from_owned(data),
         stride,
@@ -335,12 +456,12 @@ fn pie_texture(percent: Option<u8>, accent: &gdk4::RGBA) -> gdk4::MemoryTexture 
 }
 
 /// The pie's BGRA premultiplied pixels and their stride.
-fn pie_pixels(percent: Option<u8>, accent: &gdk4::RGBA) -> (Vec<u8>, usize) {
-    let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, PIE_SIZE, PIE_SIZE)
-        .expect("a 16x16 image surface always allocates");
+fn pie_pixels(percent: Option<u8>, accent: &gdk4::RGBA, size: i32) -> (Vec<u8>, usize) {
+    let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, size, size)
+        .expect("a small image surface always allocates");
     {
         let cr = cairo::Context::new(&surface).expect("cairo context on a fresh surface");
-        let c = f64::from(PIE_SIZE) / 2.0;
+        let c = f64::from(size) / 2.0;
         let r = c - 1.0;
         let top = -std::f64::consts::FRAC_PI_2;
         cr.arc(c, c, r, 0.0, std::f64::consts::TAU);
@@ -437,9 +558,41 @@ mod tests {
     #[test]
     fn the_pie_is_filled_with_the_given_accent() {
         let red = gdk4::RGBA::new(1.0, 0.0, 0.0, 1.0);
-        let (pixels, stride) = pie_pixels(Some(100), &red);
+        let (pixels, stride) = pie_pixels(Some(100), &red, PIE_SIZE);
         // Inside the disc, just below 12 o'clock: BGRA premultiplied.
         let at = 4 * stride + 8 * 4;
         assert_eq!(&pixels[at..at + 4], &[0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn the_status_stylesheet_tints_the_header_without_an_outline() {
+        assert!(STATUS_CSS.contains(".pane-header.attention {"));
+        assert!(
+            STATUS_CSS.contains("background-image:"),
+            "layered over the pane tint"
+        );
+        for gone in [
+            "outline",
+            "inset 0 -2px",
+            "progressbar",
+            "--accent-bg-color:",
+        ] {
+            assert!(!STATUS_CSS.contains(gone), "{gone}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_status_stylesheet_parses"]
+    fn the_status_stylesheet_parses() {
+        crate::test_display::init_test_display();
+        let errors = Rc::new(RefCell::new(Vec::new()));
+        let provider = gtk4::CssProvider::new();
+        let seen = Rc::clone(&errors);
+        provider.connect_parsing_error(move |_, section, error| {
+            seen.borrow_mut()
+                .push(format!("{}: {error}", section.to_str()));
+        });
+        provider.load_from_string(STATUS_CSS);
+        assert!(errors.borrow().is_empty(), "{:?}", errors.borrow());
     }
 }

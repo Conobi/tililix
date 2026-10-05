@@ -700,6 +700,7 @@ mod imp {
                 )
             };
             let win = crate::window::TILILIX_WINDOW_CLASS;
+            let status_css = crate::pane_status::STATUS_CSS;
             pane_css.load_from_string(&format!(
                 "window.{win} paned > separator {{ \
                      background-color: {separator_color}; \
@@ -742,22 +743,7 @@ mod imp {
                      padding: 2px; \
                      margin: 0; \
                  }} \
-                 overlay.tililix-attention {{ \
-                     outline: 2px solid var(--accent-bg-color); \
-                     outline-offset: -2px; \
-                 }} \
-                 .pane-header.attention {{ \
-                     box-shadow: inset 0 -2px var(--accent-bg-color); \
-                 }} \
-                 .tililix-bell-flash {{ \
-                     background-color: alpha(currentColor, 0.15); \
-                 }} \
-                 progressbar.tililix-pane-progress.error > trough > progress {{ \
-                     background-color: var(--error-bg-color); \
-                 }} \
-                 progressbar.tililix-pane-progress.paused > trough > progress {{ \
-                     background-color: var(--warning-bg-color); \
-                 }}"
+                 {status_css}"
             ));
             gtk4::style_context_add_provider_for_display(
                 &display,
