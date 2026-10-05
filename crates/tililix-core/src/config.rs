@@ -164,6 +164,8 @@ impl Default for AppearanceConfig {
 pub struct Config {
     /// Global appearance settings (border, opacity).
     pub appearance: AppearanceConfig,
+    /// `[notifications]`: toast placement and routing, shared by every profile.
+    pub notifications: crate::notify::GlobalNotificationSettings,
     /// Keybinding overrides (combo string → action name).
     pub keybindings: HashMap<String, String>,
     /// Default profile name for new terminals.
@@ -183,6 +185,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             appearance: AppearanceConfig::default(),
+            notifications: Default::default(),
             keybindings: HashMap::new(),
             default_profile: "default".to_string(),
             profile_order: Vec::new(),
@@ -480,6 +483,60 @@ fn parse_notifications(
     }
 }
 
+/// Parses the global `[notifications]` table. A bad value warns and keeps
+/// that key's default; unknown keys are ignored.
+fn parse_global_notifications(
+    table: &toml::Table,
+    warnings: &mut Vec<ConfigWarning>,
+) -> crate::notify::GlobalNotificationSettings {
+    use crate::notify::{GlobalNotificationSettings, Routing, ToastPosition};
+    let defaults = GlobalNotificationSettings::default();
+    let toast_position = extract_notification_choice(
+        table,
+        "toast_position",
+        warnings,
+        ToastPosition::from_config_str,
+        &ToastPosition::ALL.map(ToastPosition::as_config_str),
+    )
+    .unwrap_or(defaults.toast_position);
+    let routing = extract_notification_choice(
+        table,
+        "routing",
+        warnings,
+        Routing::from_config_str,
+        &Routing::ALL.map(Routing::as_config_str),
+    )
+    .unwrap_or(defaults.routing);
+    GlobalNotificationSettings {
+        toast_position,
+        routing,
+    }
+}
+
+/// A `[notifications]` string key that must be one of `spellings`. Anything
+/// else warns and yields `None`.
+fn extract_notification_choice<T>(
+    table: &toml::Table,
+    key: &str,
+    warnings: &mut Vec<ConfigWarning>,
+    parse: fn(&str) -> Option<T>,
+    spellings: &[&str],
+) -> Option<T> {
+    let raw = extract_string(table, "notifications", key, warnings)?;
+    let parsed = parse(&raw);
+    if parsed.is_none() {
+        warnings.push(ConfigWarning::InvalidValue {
+            section: "notifications".to_string(),
+            key: key.to_string(),
+            message: format!(
+                "unknown value \"{raw}\", expected one of {}",
+                spellings.join(", ")
+            ),
+        });
+    }
+    parsed
+}
+
 /// Parses a `[profiles.<name>.notifications.bell]` table, key by key.
 fn parse_bell(
     table: &toml::Table,
@@ -715,6 +772,10 @@ impl Config {
                 unfocused_text_desaturation,
             }
         };
+
+        let notifications = get_section(&table, "notifications", &mut warnings)
+            .map(|t| parse_global_notifications(t, &mut warnings))
+            .unwrap_or_default();
 
         // -------------------------------------------------------------------
         // Keybindings
@@ -1054,6 +1115,7 @@ impl Config {
         (
             Config {
                 appearance,
+                notifications,
                 keybindings,
                 default_profile,
                 profile_order,
@@ -1130,6 +1192,8 @@ bitflags::bitflags! {
         const APPEARANCE    = 0b0001_0000_0000;
         /// A profile's notification settings changed (bell, desktop, progress, sound).
         const NOTIFICATIONS = 0b0010_0000_0000;
+        /// The global `[notifications]` table changed (toast position, routing).
+        const NOTIFICATIONS_GLOBAL = 0b0100_0000_0000;
     }
 }
 
@@ -1157,6 +1221,9 @@ impl Config {
         }
         if self.appearance != other.appearance {
             changes |= ConfigChange::APPEARANCE;
+        }
+        if self.notifications != other.notifications {
+            changes |= ConfigChange::NOTIFICATIONS_GLOBAL;
         }
         changes
     }
@@ -1226,6 +1293,15 @@ fn toml_escape(s: &str) -> String {
         }
     }
     out
+}
+
+/// The name of the table `line` opens (`[name]`, quotes, inner spaces and a
+/// trailing comment allowed), or `None` when `line` opens none. An
+/// array-of-tables header yields a name that never matches a plain table.
+fn table_header(line: &str) -> Option<&str> {
+    let rest = line.trim_start().strip_prefix('[')?;
+    let (name, _) = rest.split_once(']')?;
+    Some(name.trim().trim_matches('"'))
 }
 
 impl Config {
@@ -1444,6 +1520,54 @@ impl Config {
             }
         }
 
+        out
+    }
+
+    /// Rewrites the global `[notifications]` table of `existing_toml`. The
+    /// old table is dropped. A new one is appended with the keys that differ
+    /// from the defaults, or none when nothing differs. Every other line,
+    /// `[profiles.*.notifications]` included, is kept as it was.
+    pub fn write_notifications_to_toml(
+        existing_toml: &str,
+        settings: &crate::notify::GlobalNotificationSettings,
+    ) -> String {
+        let mut out = String::new();
+        let mut in_table = false;
+        for line in existing_toml.lines() {
+            if let Some(name) = table_header(line) {
+                in_table = name == "notifications";
+            }
+            if !in_table {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        let kept = out.trim_end().len();
+        out.truncate(kept);
+
+        let defaults = crate::notify::GlobalNotificationSettings::default();
+        let mut table = String::new();
+        if settings.toast_position != defaults.toast_position {
+            table.push_str(&format!(
+                "toast_position = \"{}\"\n",
+                settings.toast_position.as_config_str()
+            ));
+        }
+        if settings.routing != defaults.routing {
+            table.push_str(&format!(
+                "routing = \"{}\"\n",
+                settings.routing.as_config_str()
+            ));
+        }
+        if !table.is_empty() {
+            if !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            out.push_str("[notifications]\n");
+            out.push_str(&table);
+        } else if !out.is_empty() {
+            out.push('\n');
+        }
         out
     }
 }
@@ -2999,6 +3123,143 @@ unfocused_text_desaturation = -0.3
         let d = a.diff(&b);
         assert!(d.contains(ConfigChange::PROFILES));
         assert!(!d.contains(ConfigChange::NOTIFICATIONS));
+    }
+
+    // -----------------------------------------------------------------------
+    // Global notification settings
+    // -----------------------------------------------------------------------
+
+    use crate::notify::{GlobalNotificationSettings, Routing, ToastPosition};
+
+    #[test]
+    fn global_notifications_parse_and_default() {
+        let (cfg, warnings) = Config::from_toml(
+            "[notifications]\ntoast_position = \"bottom-center\"\nrouting = \"system-only\"",
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            cfg.notifications,
+            GlobalNotificationSettings {
+                toast_position: ToastPosition::BottomCenter,
+                routing: Routing::SystemOnly,
+            }
+        );
+        assert_eq!(Config::from_toml("").0.notifications, Default::default());
+    }
+
+    #[test]
+    fn invalid_global_notification_values_warn_and_default() {
+        let warned = |warnings: &[ConfigWarning], key: &str| {
+            warnings.iter().any(|w| {
+                matches!(w,
+                ConfigWarning::InvalidValue { section, key: k, .. }
+                    if section == "notifications" && k == key)
+            })
+        };
+        for (key, raw) in [
+            ("toast_position", "top_right"),
+            ("toast_position", "Top-Right"),
+            ("toast_position", "left"),
+            ("routing", "auto"),
+            ("routing", "System-Only"),
+            ("routing", ""),
+        ] {
+            let (cfg, warnings) = Config::from_toml(&format!("[notifications]\n{key} = '{raw}'"));
+            assert_eq!(cfg.notifications, Default::default(), "{key} = {raw:?}");
+            assert!(warned(&warnings, key), "{key} = {raw:?}: {warnings:?}");
+        }
+        let (cfg, warnings) = Config::from_toml("[notifications]\nrouting = 3");
+        assert_eq!(cfg.notifications.routing, Routing::Automatic);
+        assert!(warned(&warnings, "routing"), "{warnings:?}");
+        let (_, warnings) = Config::from_toml("notifications = 3");
+        assert!(warnings.iter().any(|w| matches!(w,
+            ConfigWarning::InvalidValue { section, .. } if section == "notifications")));
+    }
+
+    #[test]
+    fn a_profile_notifications_table_is_not_the_global_one() {
+        let (cfg, warnings) = Config::from_toml(
+            "default_profile = \"dev\"\n[profiles.dev.notifications]\ndesktop = false\n",
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(cfg.notifications, Default::default());
+        assert!(!cfg.profiles["dev"].notifications.desktop);
+    }
+
+    #[test]
+    fn global_notifications_round_trip_through_the_writer() {
+        let existing =
+            "# mine\ndefault_profile = \"dev\"\n[appearance]\ncontext_border = false\n\n\
+                        [notifications]\nrouting = \"automatic\"\n\n\
+                        [profiles.dev.notifications]\ndesktop = false\n";
+        for toast_position in ToastPosition::ALL {
+            for routing in Routing::ALL {
+                let settings = GlobalNotificationSettings {
+                    toast_position,
+                    routing,
+                };
+                let text = Config::write_notifications_to_toml(existing, &settings);
+                let (parsed, warnings) = Config::from_toml(&text);
+                assert!(warnings.is_empty(), "{warnings:?}\n{text}");
+                assert_eq!(parsed.notifications, settings, "{text}");
+                assert!(!parsed.appearance.context_border, "other tables are kept");
+                assert!(
+                    !parsed.profiles["dev"].notifications.desktop,
+                    "a profile's table is not the global one"
+                );
+                assert!(text.contains("# mine"));
+                assert!(text.matches("[notifications]").count() <= 1, "{text}");
+                assert_eq!(
+                    Config::write_notifications_to_toml(&text, &settings),
+                    text,
+                    "idempotent"
+                );
+            }
+        }
+        let text = Config::write_notifications_to_toml(existing, &Default::default());
+        assert!(
+            !text.contains("[notifications]"),
+            "defaults write no table: {text}"
+        );
+        assert!(text.contains("[profiles.dev.notifications]"));
+    }
+
+    #[test]
+    fn the_profile_and_notification_writers_keep_each_others_output() {
+        let mut cfg = Config::default();
+        cfg.add_profile("dev".to_string(), crate::profile::Profile::default())
+            .unwrap();
+        cfg.notifications.routing = Routing::SystemOnly;
+        let write = |existing: &str| {
+            Config::write_notifications_to_toml(
+                &Config::write_profiles_to_toml(
+                    existing,
+                    &cfg.default_profile,
+                    &cfg.profile_order,
+                    &cfg.profiles,
+                ),
+                &cfg.notifications,
+            )
+        };
+        let once = write("");
+        let twice = write(&once);
+        for text in [&once, &twice] {
+            let (parsed, warnings) = Config::from_toml(text);
+            assert!(warnings.is_empty(), "{warnings:?}\n{text}");
+            assert_eq!(parsed.default_profile, "dev", "{text}");
+            assert_eq!(parsed.notifications, cfg.notifications, "{text}");
+        }
+        assert_eq!(once, twice, "a second save changes nothing");
+    }
+
+    #[test]
+    fn a_global_notification_edit_sets_only_its_flag() {
+        let a = Config::default();
+        let mut b = a.clone();
+        b.notifications.toast_position = ToastPosition::BottomCenter;
+        assert_eq!(a.diff(&b), ConfigChange::NOTIFICATIONS_GLOBAL);
+        b.notifications.routing = Routing::PreferInWindow;
+        assert_eq!(a.diff(&b), ConfigChange::NOTIFICATIONS_GLOBAL);
     }
 }
 
