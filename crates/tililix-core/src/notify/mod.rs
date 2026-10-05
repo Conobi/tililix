@@ -17,6 +17,7 @@ mod badge;
 mod event_sound;
 mod policy;
 mod rate;
+mod routing;
 mod sanitize;
 pub mod sound;
 mod sound_choice;
@@ -37,6 +38,7 @@ pub use event_sound::{
 };
 pub use policy::{escalate, EventKind, Surfaces};
 pub use rate::{DEDUPE_WINDOW, MIN_DELIVERY_INTERVAL};
+pub use routing::{GlobalNotificationSettings, RouteInputs, Routing, ToastPosition};
 pub use sanitize::{
     attribution_label, desktop_summary, sanitize, toast_title, truncate_graphemes, Sanitized,
     MAX_BODY_BYTES, MAX_BODY_GRAPHEMES, MAX_BODY_LINES, MAX_CLUSTER_CHARS, MAX_LABEL_BYTES,
