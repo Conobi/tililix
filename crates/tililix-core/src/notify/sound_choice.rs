@@ -108,21 +108,47 @@ pub fn is_theme_id(id: &str) -> bool {
 }
 
 /// Absolute, naming a file, at most 4096 bytes (`PATH_MAX`), and free of
-/// control and bidi-control characters, so it survives the TOML writer and
-/// shows unchanged in preference rows and log lines (a bidi control could
-/// make `evil\u{202E}gpj.ogg` read as `evilggo.jpg`).
+/// control characters, line and paragraph separators and format
+/// characters, so it survives the TOML writer and shows unchanged in
+/// preference rows and log lines (a bidi control could make
+/// `evil\u{202E}gpj.ogg` read as `evilggo.jpg`, a zero-width space hides).
 pub fn is_file_path(raw: &str) -> bool {
     let path = Path::new(raw);
     raw.len() <= MAX_SOUND_PATH_BYTES
         && path.is_absolute()
         && path.file_name().is_some()
-        && !raw.chars().any(|c| c.is_control() || is_bidi_control(c))
+        && !raw
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || is_format(c))
 }
 
-/// Unicode `Bidi_Control`: ALM, LRM, RLM, the embeddings and overrides
-/// (U+202A–202E) and the isolates (U+2066–2069).
-fn is_bidi_control(c: char) -> bool {
-    matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+/// General category `Cf` (Unicode 16): the bidi controls, zero-width
+/// characters, the BOM, soft hyphen, tags and other invisible formatting.
+fn is_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
+    )
 }
 
 #[cfg(test)]
@@ -234,6 +260,46 @@ mod tests {
             SoundChoice::parse("/srv/\u{05D0}\u{05D1}.ogg", SoundUse::Bell).is_ok(),
             "right-to-left letters are fine"
         );
+    }
+
+    #[test]
+    fn separators_and_format_characters_are_refused_in_file_paths() {
+        let refused = [
+            '\u{2028}',
+            '\u{2029}',
+            '\u{00AD}',
+            '\u{0600}',
+            '\u{180E}',
+            '\u{200B}',
+            '\u{200C}',
+            '\u{200D}',
+            '\u{2060}',
+            '\u{2064}',
+            '\u{206F}',
+            '\u{FEFF}',
+            '\u{FFF9}',
+            '\u{110BD}',
+            '\u{1D173}',
+            '\u{E0001}',
+            '\u{E007F}',
+        ];
+        for c in refused {
+            let raw = format!("/srv/a{c}b.ogg");
+            assert!(!is_file_path(&raw), "U+{:04X}", u32::from(c));
+            assert_eq!(
+                SoundChoice::parse(&raw, SoundUse::Bell),
+                Err(SoundChoiceError::Unrecognised),
+                "U+{:04X}",
+                u32::from(c)
+            );
+        }
+        for ok in [
+            "/srv/caf\u{e9}.ogg",
+            "/srv/\u{4e2d}\u{6587}.wav",
+            "/srv/a\u{0301}.ogg",
+        ] {
+            assert!(is_file_path(ok), "{ok:?}");
+        }
     }
 
     #[test]

@@ -194,6 +194,8 @@ mod tests {
             "evil\u{202E}gpj.ogg",
             "evil\u{2066}x.ogg",
             "line\nbreak.ogg",
+            "zero\u{200B}width.ogg",
+            "para\u{2029}sep.ogg",
         ] {
             let path = dir.write(name, &ogg_vorbis());
             assert!(check_file(&path).is_ok(), "{name:?} plays from the config");
