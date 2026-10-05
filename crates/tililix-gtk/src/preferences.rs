@@ -1248,30 +1248,6 @@ fn build_profile_editor(
     adw::NavigationPage::new(&toolbar, profile_name)
 }
 
-/// The sound row's entries, in order; the last one holds a custom file.
-const SOUND_ENTRIES: [&str; 3] = ["System", "None", "Choose File…"];
-const CUSTOM_SOUND: u32 = 2;
-
-fn sound_index(sound: &tililix_core::notify::SoundChoice) -> u32 {
-    use tililix_core::notify::SoundChoice;
-    match sound {
-        SoundChoice::None => 1,
-        SoundChoice::File(_) => CUSTOM_SOUND,
-        SoundChoice::Theme(_) | SoundChoice::DesktopBell => 0,
-    }
-}
-
-fn sound_subtitle(sound: &tililix_core::notify::SoundChoice) -> String {
-    use tililix_core::notify::{sound_theme::EVENT_ID, SoundChoice};
-    match sound {
-        SoundChoice::Theme(id) if id == EVENT_ID => "The desktop's message sound.".to_owned(),
-        SoundChoice::Theme(id) => format!("The sound theme's \u{201c}{id}\u{201d} sound."),
-        SoundChoice::DesktopBell => "The desktop bell.".to_owned(),
-        SoundChoice::None => "Silent.".to_owned(),
-        SoundChoice::File(path) => path.display().to_string(),
-    }
-}
-
 /// Edits one profile's notification settings in the draft and enables Apply.
 type NotificationEdit = Rc<dyn Fn(&dyn Fn(&mut tililix_core::notify::NotificationSettings))>;
 
@@ -1293,51 +1269,27 @@ fn notification_editor(
     )
 }
 
-/// The bell sounds the Bell group offers. A theme sound or a file set in
-/// config.toml gets a third entry that keeps it.
-const BELL_SOUND_ENTRIES: [&str; 2] = ["Desktop Bell", "None"];
-
 /// The profile's "Bell" group: sound, flash and indicator, edited in the draft.
 fn build_bell_group(
     profile: &tililix_core::Profile,
     current_name: &Rc<RefCell<String>>,
     draft: &Rc<DraftState>,
 ) -> adw::PreferencesGroup {
-    use tililix_core::notify::SoundChoice;
-
     let bell = &profile.notifications.bell;
     let group = adw::PreferencesGroup::builder().title("Bell").build();
     let edit = notification_editor(current_name, draft);
 
-    let configured = match &bell.sound {
-        SoundChoice::Theme(id) => Some(format!("Theme: {id}")),
-        SoundChoice::File(path) => Some(path.display().to_string()),
-        SoundChoice::None | SoundChoice::DesktopBell => None,
-    };
-    let mut entries: Vec<&str> = BELL_SOUND_ENTRIES.to_vec();
-    entries.extend(configured.as_deref());
-    let sound_row = adw::ComboRow::builder()
-        .title("Sound")
-        .model(&gtk4::StringList::new(&entries))
-        .build();
-    sound_row.set_selected(match bell.sound {
-        SoundChoice::DesktopBell => 0,
-        SoundChoice::None => 1,
-        SoundChoice::Theme(_) | SoundChoice::File(_) => 2,
-    });
-    {
+    let sound = {
         let edit = Rc::clone(&edit);
-        let kept = bell.sound.clone();
-        sound_row.connect_selected_notify(move |row| {
-            let sound = match row.selected() {
-                0 => SoundChoice::DesktopBell,
-                1 => SoundChoice::None,
-                _ => kept.clone(),
-            };
-            edit(&|n| n.bell.sound = sound.clone());
-        });
-    }
-    group.add(&sound_row);
+        crate::sound_picker::SoundPicker::new(
+            "Sound",
+            tililix_core::notify::SoundUse::Bell,
+            &bell.sound,
+            crate::sound_picker::live_themes(),
+            move |sound| edit(&|n| n.bell.sound = sound.clone()),
+        )
+    };
+    group.add(sound.row());
 
     let flash_row = adw::SwitchRow::builder()
         .title("Flash Pane")
@@ -1377,7 +1329,7 @@ fn build_notifications_group(
     current_name: &Rc<RefCell<String>>,
     draft: &Rc<DraftState>,
 ) -> adw::PreferencesGroup {
-    use tililix_core::notify::{SoundChoice, SoundUse};
+    use tililix_core::notify::SoundUse;
 
     let settings = &profile.notifications;
     let group = adw::PreferencesGroup::builder()
@@ -1385,20 +1337,6 @@ fn build_notifications_group(
         .build();
 
     let edit = notification_editor(current_name, draft);
-    let current_sound = {
-        let current_name = Rc::clone(current_name);
-        let draft = Rc::clone(draft);
-        Rc::new(move || {
-            draft
-                .config
-                .borrow()
-                .profiles
-                .get(current_name.borrow().as_str())
-                .map(|p| p.notifications.sound.clone())
-                .unwrap_or_else(|| SoundUse::Notification.default_choice())
-        })
-    };
-
     let desktop_row = adw::SwitchRow::builder()
         .title("Program Notifications")
         .subtitle("Notifications sent by programs (OSC 9/777)")
@@ -1426,127 +1364,17 @@ fn build_notifications_group(
         });
     }
 
-    let sound_row = adw::ComboRow::builder()
-        .title("Notification Sound")
-        .model(&gtk4::StringList::new(&SOUND_ENTRIES))
-        .build();
-    sound_row.set_selected(sound_index(&settings.sound));
-    sound_row.set_subtitle(&sound_subtitle(&settings.sound));
-    let preview = gtk4::Button::builder()
-        .icon_name("media-playback-start-symbolic")
-        .tooltip_text("Preview")
-        .valign(gtk4::Align::Center)
-        .sensitive(settings.sound != SoundChoice::None)
-        .build();
-    preview.add_css_class("flat");
-    let choose = gtk4::Button::builder()
-        .icon_name("document-open-symbolic")
-        .tooltip_text("Choose File…")
-        .valign(gtk4::Align::Center)
-        .build();
-    choose.add_css_class("flat");
-    sound_row.add_suffix(&preview);
-    sound_row.add_suffix(&choose);
-
-    // The custom file last chosen, kept while another entry is selected.
-    let chosen: Rc<RefCell<Option<std::path::PathBuf>>> =
-        Rc::new(RefCell::new(match &settings.sound {
-            SoundChoice::File(path) => Some(path.clone()),
-            _ => None,
-        }));
-    // Shows `sound` on the row and stores it in the draft if it changed.
-    let apply_sound = {
+    let sound = {
         let edit = Rc::clone(&edit);
-        let current_sound = Rc::clone(&current_sound);
-        let row = sound_row.downgrade();
-        let preview = preview.downgrade();
-        Rc::new(move |sound: SoundChoice| {
-            if let Some(row) = row.upgrade() {
-                row.set_subtitle(&sound_subtitle(&sound));
-            }
-            if let Some(preview) = preview.upgrade() {
-                preview.set_sensitive(sound != SoundChoice::None);
-            }
-            if sound != current_sound() {
-                edit(&|n| n.sound = sound.clone());
-            }
-        })
+        crate::sound_picker::SoundPicker::new(
+            "Notification Sound",
+            SoundUse::Notification,
+            &settings.sound,
+            crate::sound_picker::live_themes(),
+            move |sound| edit(&|n| n.sound = sound.clone()),
+        )
     };
-    {
-        let chosen = Rc::clone(&chosen);
-        let apply_sound = Rc::clone(&apply_sound);
-        let choose = choose.downgrade();
-        sound_row.connect_selected_notify(move |row| {
-            let sound = match row.selected() {
-                1 => Some(SoundChoice::None),
-                CUSTOM_SOUND => chosen.borrow().clone().map(SoundChoice::File),
-                _ => Some(SoundUse::Notification.default_choice()),
-            };
-            match sound {
-                Some(sound) => apply_sound(sound),
-                // "Choose File…" with no file yet: ask for one.
-                None => {
-                    if let Some(choose) = choose.upgrade() {
-                        choose.emit_clicked();
-                    }
-                }
-            }
-        });
-    }
-    {
-        let row = sound_row.downgrade();
-        let chosen = Rc::clone(&chosen);
-        let apply_sound = Rc::clone(&apply_sound);
-        let current_sound = Rc::clone(&current_sound);
-        choose.connect_clicked(move |button| {
-            let filter = gtk4::FileFilter::new();
-            filter.set_name(Some("Sounds"));
-            for ext in ["oga", "ogg", "wav"] {
-                filter.add_suffix(ext);
-            }
-            let filters = gtk4::gio::ListStore::new::<gtk4::FileFilter>();
-            filters.append(&filter);
-            let dialog = gtk4::FileDialog::builder()
-                .title("Choose a Notification Sound")
-                .modal(true)
-                .filters(&filters)
-                .default_filter(&filter)
-                .build();
-            let parent = button.root().and_downcast::<gtk4::Window>();
-            let (row, chosen, apply_sound, current_sound) = (
-                row.clone(),
-                Rc::clone(&chosen),
-                Rc::clone(&apply_sound),
-                Rc::clone(&current_sound),
-            );
-            dialog.open(
-                parent.as_ref(),
-                gtk4::gio::Cancellable::NONE,
-                move |result| {
-                    let Some(row) = row.upgrade() else {
-                        return;
-                    };
-                    let Some(path) = result.ok().and_then(|file| file.path()) else {
-                        // Cancelled, or not a local file: back to what the draft holds.
-                        row.set_selected(sound_index(&current_sound()));
-                        return;
-                    };
-                    *chosen.borrow_mut() = Some(path.clone());
-                    if row.selected() == CUSTOM_SOUND {
-                        apply_sound(SoundChoice::File(path));
-                    } else {
-                        row.set_selected(CUSTOM_SOUND);
-                    }
-                },
-            );
-        });
-    }
-    {
-        let current_sound = Rc::clone(&current_sound);
-        preview
-            .connect_clicked(move |button| crate::event_sound::preview(&current_sound(), button));
-    }
-    group.add(&sound_row);
+    group.add(sound.row());
     group.add(&progress_row);
     group
 }
@@ -1834,11 +1662,12 @@ mod tests {
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh notifications_group_edits_the_draft"]
     fn notifications_group_edits_the_draft() {
+        use crate::sound_picker::test_rows::{labels, select_label, selected_label, wait_for};
         use tililix_core::notify::SoundChoice;
         crate::test_display::init_test_display();
         libadwaita::init().expect("adw init");
         let mut config = three_profiles();
-        let ding = std::path::PathBuf::from("/usr/share/sounds/ding.oga");
+        let ding = std::path::PathBuf::from("/nonexistent/tililix/ding.oga");
         config
             .profiles
             .get_mut("work")
@@ -1858,22 +1687,31 @@ mod tests {
         );
         let sound_row = row_titled::<adw::ComboRow>(&group, "Notification Sound");
         assert_eq!(
-            sound_row.selected(),
-            2,
-            "a stored file shows as Custom File"
+            selected_label(&sound_row),
+            "Custom File",
+            "a stored file keeps its entry"
+        );
+        wait_for("the stored file's check", || {
+            sound_row
+                .subtitle()
+                .is_some_and(|s| s.contains("can't be read"))
+        });
+        assert!(
+            !labels(&sound_row).iter().any(|l| l == "Desktop Bell"),
+            "the desktop bell is the bell's only"
         );
         assert!(!draft.dirty.get(), "building the group edits nothing");
 
         row_titled::<adw::SwitchRow>(&group, "Program Notifications").set_active(false);
         assert!(draft.dirty.get(), "an edit enables Apply");
         row_titled::<adw::SwitchRow>(&group, "Progress").set_active(false);
-        sound_row.set_selected(1);
+        select_label(&sound_row, "None");
         let n = stored();
         assert_eq!(
             (n.desktop, n.progress, n.sound),
             (false, false, SoundChoice::None)
         );
-        sound_row.set_selected(2);
+        select_label(&sound_row, "Custom File");
         assert_eq!(
             stored().sound,
             SoundChoice::File(ding),
@@ -1889,9 +1727,11 @@ mod tests {
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh bell_group_edits_the_draft"]
     fn bell_group_edits_the_draft() {
+        use crate::sound_picker::test_rows::{select_label, selected_label};
         use tililix_core::notify::{BellSettings, SoundChoice};
         crate::test_display::init_test_display();
         libadwaita::init().expect("adw init");
+        let absent = SoundChoice::Theme("tililix-absent".into());
         let mut config = three_profiles();
         config
             .profiles
@@ -1899,7 +1739,7 @@ mod tests {
             .expect("work")
             .notifications
             .bell
-            .sound = SoundChoice::Theme("bell".into());
+            .sound = absent.clone();
         let draft = DraftState::new(config);
         let name = Rc::new(RefCell::new("work".to_string()));
         let profile = draft.config.borrow().profiles["work"].clone();
@@ -1912,22 +1752,21 @@ mod tests {
         };
         let sound = row_titled::<adw::ComboRow>(&group, "Sound");
         assert_eq!(
-            sound.selected(),
-            2,
-            "a configured theme sound keeps an entry of its own"
+            selected_label(&sound),
+            "Tililix absent (not in current theme)"
         );
         assert!(!draft.dirty.get(), "building the group edits nothing");
 
-        sound.set_selected(1);
+        select_label(&sound, "None");
         assert_eq!(stored().sound, SoundChoice::None);
         assert!(draft.dirty.get(), "an edit enables Apply");
-        sound.set_selected(2);
+        select_label(&sound, "Tililix absent (not in current theme)");
         assert_eq!(
             stored().sound,
-            SoundChoice::Theme("bell".into()),
+            absent,
             "kept while another entry was selected"
         );
-        sound.set_selected(0);
+        select_label(&sound, "Desktop Bell");
         row_titled::<adw::SwitchRow>(&group, "Flash Pane").set_active(true);
         row_titled::<adw::SwitchRow>(&group, "Show Indicator").set_active(false);
         assert_eq!(

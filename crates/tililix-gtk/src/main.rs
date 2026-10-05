@@ -30,6 +30,7 @@ mod reconcile;
 pub mod renderer;
 mod runtime;
 mod shortcuts_window;
+mod sound_picker;
 mod tab;
 mod tab_bar;
 mod tab_rename;

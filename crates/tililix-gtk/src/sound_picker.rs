@@ -1,0 +1,550 @@
+//! The preferences row that picks a [`SoundChoice`]: silence, the desktop
+//! bell (bell only), any event sound of the current sound theme, or a file
+//! that passed the event-sound checks. Preview plays the selection at once,
+//! whatever the user's sound switches say.
+
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use gtk4::prelude::*;
+use libadwaita as adw;
+use libadwaita::prelude::*;
+use tililix_core::notify::sound_theme::{readable_name, ThemeSound};
+use tililix_core::notify::{SoundChoice, SoundUse};
+
+/// Names the file dialog offers; the content check decides in the end.
+const FILE_SUFFIXES: [&str; 3] = ["oga", "ogg", "wav"];
+const FILE_MIME_TYPES: [&str; 4] = [
+    "audio/x-vorbis+ogg",
+    "audio/ogg",
+    "audio/x-wav",
+    "audio/wav",
+];
+
+/// Lists the current theme's event sounds. Called when the row is built and
+/// whenever `gtk-sound-theme-name` changes.
+pub(crate) type ThemeSounds = Rc<dyn Fn() -> Vec<ThemeSound>>;
+
+/// The installed theme, read from disk on each call.
+pub(crate) fn live_themes() -> ThemeSounds {
+    Rc::new(crate::event_sound::theme_sounds)
+}
+
+/// One line of the row's drop-down.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Entry {
+    pub label: String,
+    /// `None` only for "Choose File…" before any file was picked: selecting
+    /// it opens the file dialog.
+    pub choice: Option<SoundChoice>,
+}
+
+/// None, Desktop Bell (bell only), the theme's sounds, `current` when the
+/// theme lacks it, then the file entry.
+pub(crate) fn build_entries(
+    usage: SoundUse,
+    themes: &[ThemeSound],
+    current: &SoundChoice,
+    file: Option<&Path>,
+) -> Vec<Entry> {
+    let entry = |label: String, choice: Option<SoundChoice>| Entry { label, choice };
+    let mut entries = vec![entry("None".into(), Some(SoundChoice::None))];
+    if usage == SoundUse::Bell {
+        entries.push(entry("Desktop Bell".into(), Some(SoundChoice::DesktopBell)));
+    }
+    entries.extend(
+        themes
+            .iter()
+            .map(|t| entry(t.name.clone(), Some(SoundChoice::Theme(t.id.clone())))),
+    );
+    if let SoundChoice::Theme(id) = current {
+        if !themes.iter().any(|t| &t.id == id) {
+            let label = format!("{} (not in current theme)", readable_name(id));
+            entries.push(entry(label, Some(current.clone())));
+        }
+    }
+    entries.push(match file {
+        Some(path) => entry(
+            "Custom File".into(),
+            Some(SoundChoice::File(path.to_path_buf())),
+        ),
+        None => entry("Choose File…".into(), None),
+    });
+    entries
+}
+
+/// Where `choice` sits among `entries`; the first entry when absent.
+pub(crate) fn position(entries: &[Entry], choice: &SoundChoice) -> u32 {
+    entries
+        .iter()
+        .position(|e| e.choice.as_ref() == Some(choice))
+        .and_then(|i| u32::try_from(i).ok())
+        .unwrap_or(0)
+}
+
+/// One sound row and the state behind it. The row's handlers own it; it
+/// holds the row weakly, so nothing leaks when the dialog closes.
+struct Inner {
+    usage: SoundUse,
+    themes: ThemeSounds,
+    on_change: Box<dyn Fn(SoundChoice)>,
+    row: glib::WeakRef<adw::ComboRow>,
+    preview: glib::WeakRef<gtk4::Button>,
+    list: gtk4::StringList,
+    entries: RefCell<Vec<Entry>>,
+    choice: RefCell<SoundChoice>,
+    /// The file last picked, kept while another entry is selected.
+    file: RefCell<Option<PathBuf>>,
+    /// Set while the model is rebuilt: the selection changes that causes
+    /// are not edits.
+    rebuilding: Cell<bool>,
+}
+
+impl Inner {
+    /// Lists the theme again and reselects the current choice.
+    fn refresh(self: &Rc<Self>) {
+        let choice = self.choice.borrow().clone();
+        let file = self.file.borrow().clone();
+        let entries = build_entries(self.usage, &(self.themes)(), &choice, file.as_deref());
+        let selected = position(&entries, &choice);
+        let labels: Vec<String> = entries.iter().map(|e| e.label.clone()).collect();
+        *self.entries.borrow_mut() = entries;
+        self.rebuilding.set(true);
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+        self.list.splice(0, self.list.n_items(), &labels);
+        if let Some(row) = self.row.upgrade() {
+            row.set_selected(selected);
+        }
+        self.rebuilding.set(false);
+        self.show();
+    }
+
+    /// The subtitle and Preview for the current choice. A stored file is
+    /// checked on the sound worker; a broken one says why once the answer
+    /// is back, if it is still the choice.
+    fn show(self: &Rc<Self>) {
+        let choice = self.choice.borrow().clone();
+        if let Some(row) = self.row.upgrade() {
+            let subtitle = match &choice {
+                SoundChoice::File(path) => path.display().to_string(),
+                SoundChoice::None | SoundChoice::DesktopBell | SoundChoice::Theme(_) => {
+                    String::new()
+                }
+            };
+            row.set_subtitle(&subtitle);
+        }
+        if let Some(preview) = self.preview.upgrade() {
+            preview.set_sensitive(choice != SoundChoice::None);
+        }
+        if let SoundChoice::File(path) = choice {
+            let inner = Rc::clone(self);
+            glib::spawn_future_local(async move {
+                let Err(problem) = crate::event_sound::check_choice(path.clone()).await else {
+                    return;
+                };
+                let still = matches!(&*inner.choice.borrow(), SoundChoice::File(p) if *p == path);
+                if let (true, Some(row)) = (still, inner.row.upgrade()) {
+                    row.set_subtitle(&format!("{}: {problem}", path.display()));
+                }
+            });
+        }
+    }
+
+    /// Stores `choice` and reports it if it changed. The caller shows it.
+    fn choose(&self, choice: SoundChoice) {
+        let changed = *self.choice.borrow() != choice;
+        if changed {
+            *self.choice.borrow_mut() = choice.clone();
+            (self.on_change)(choice);
+        }
+    }
+
+    fn on_selected(self: &Rc<Self>) {
+        if self.rebuilding.get() {
+            return;
+        }
+        let Some(row) = self.row.upgrade() else {
+            return;
+        };
+        let index = row.selected() as usize;
+        let picked = self.entries.borrow().get(index).map(|e| e.choice.clone());
+        match picked {
+            Some(Some(choice)) => {
+                self.choose(choice);
+                self.show();
+            }
+            // "Choose File…" with no file yet: ask for one.
+            Some(None) => self.ask_for_file(),
+            None => {}
+        }
+    }
+
+    /// A file picked in the dialog, checked on the sound worker: kept and
+    /// selected when it passes; otherwise the row returns to the stored
+    /// choice and says why.
+    fn pick_file(self: &Rc<Self>, path: PathBuf) {
+        let inner = Rc::clone(self);
+        glib::spawn_future_local(async move {
+            match crate::event_sound::check_choice(path.clone()).await {
+                Ok(_) => {
+                    *inner.file.borrow_mut() = Some(path.clone());
+                    inner.choose(SoundChoice::File(path));
+                    inner.refresh();
+                }
+                Err(problem) => {
+                    inner.refresh();
+                    if let Some(row) = inner.row.upgrade() {
+                        row.set_subtitle(&format!("{}: {problem}", path.display()));
+                    }
+                }
+            }
+        });
+    }
+
+    fn ask_for_file(self: &Rc<Self>) {
+        let filter = gtk4::FileFilter::new();
+        filter.set_name(Some("Ogg Vorbis or WAV"));
+        for mime in FILE_MIME_TYPES {
+            filter.add_mime_type(mime);
+        }
+        for suffix in FILE_SUFFIXES {
+            filter.add_suffix(suffix);
+        }
+        let filters = gio::ListStore::new::<gtk4::FileFilter>();
+        filters.append(&filter);
+        let title = match self.usage {
+            SoundUse::Notification => "Choose a Notification Sound",
+            SoundUse::Bell => "Choose a Bell Sound",
+        };
+        let dialog = gtk4::FileDialog::builder()
+            .title(title)
+            .modal(true)
+            .filters(&filters)
+            .default_filter(&filter)
+            .build();
+        let parent = self
+            .row
+            .upgrade()
+            .and_then(|row| row.root())
+            .and_downcast::<gtk4::Window>();
+        let inner = Rc::clone(self);
+        dialog.open(parent.as_ref(), gio::Cancellable::NONE, move |result| {
+            match result.ok().and_then(|file| file.path()) {
+                Some(path) => inner.pick_file(path),
+                // Cancelled, or not a local file: back to the stored choice.
+                None => inner.refresh(),
+            }
+        });
+    }
+}
+
+/// A [`SoundChoice`] row with Preview and Choose File… buttons.
+pub(crate) struct SoundPicker {
+    row: adw::ComboRow,
+    #[cfg(test)]
+    inner: Rc<Inner>,
+}
+
+impl SoundPicker {
+    /// A row titled `title` showing `current`. `on_change` gets each new
+    /// choice; `themes` is listed now and whenever the sound theme changes.
+    pub(crate) fn new(
+        title: &str,
+        usage: SoundUse,
+        current: &SoundChoice,
+        themes: ThemeSounds,
+        on_change: impl Fn(SoundChoice) + 'static,
+    ) -> Self {
+        let list = gtk4::StringList::new(&[]);
+        let row = adw::ComboRow::builder().title(title).model(&list).build();
+        let preview = flat_button("media-playback-start-symbolic", "Preview");
+        let choose = flat_button("document-open-symbolic", "Choose File…");
+        row.add_suffix(&preview);
+        row.add_suffix(&choose);
+        let file = match current {
+            SoundChoice::File(path) => Some(path.clone()),
+            SoundChoice::None | SoundChoice::DesktopBell | SoundChoice::Theme(_) => None,
+        };
+        let inner = Rc::new(Inner {
+            usage,
+            themes,
+            on_change: Box::new(on_change),
+            row: row.downgrade(),
+            preview: preview.downgrade(),
+            list,
+            entries: RefCell::default(),
+            choice: RefCell::new(current.clone()),
+            file: RefCell::new(file),
+            rebuilding: Cell::new(false),
+        });
+        inner.refresh();
+        {
+            let inner = Rc::clone(&inner);
+            row.connect_selected_notify(move |_| inner.on_selected());
+        }
+        {
+            let inner = Rc::clone(&inner);
+            choose.connect_clicked(move |_| inner.ask_for_file());
+        }
+        {
+            let inner = Rc::clone(&inner);
+            preview.connect_clicked(move |button| {
+                let choice = inner.choice.borrow().clone();
+                crate::event_sound::preview(&choice, button);
+            });
+        }
+        follow_theme(&row, &inner);
+        Self {
+            row,
+            #[cfg(test)]
+            inner,
+        }
+    }
+
+    pub(crate) fn row(&self) -> &adw::ComboRow {
+        &self.row
+    }
+
+    /// What the file dialog does with a picked file.
+    #[cfg(test)]
+    pub(crate) fn pick_file(&self, path: PathBuf) {
+        self.inner.pick_file(path);
+    }
+}
+
+fn flat_button(icon: &str, tooltip: &str) -> gtk4::Button {
+    let button = gtk4::Button::builder()
+        .icon_name(icon)
+        .tooltip_text(tooltip)
+        .valign(gtk4::Align::Center)
+        .build();
+    button.add_css_class("flat");
+    button
+}
+
+/// Lists the theme again whenever `gtk-sound-theme-name` changes, for as
+/// long as `row` lives.
+fn follow_theme(row: &adw::ComboRow, inner: &Rc<Inner>) {
+    let Some(settings) = gtk4::Settings::default() else {
+        return;
+    };
+    let weak = Rc::downgrade(inner);
+    let handler = settings.connect_gtk_sound_theme_name_notify(move |_| {
+        if let Some(inner) = weak.upgrade() {
+            inner.refresh();
+        }
+    });
+    let handler = RefCell::new(Some(handler));
+    row.connect_destroy(move |_| {
+        if let Some(id) = handler.take() {
+            settings.disconnect(id);
+        }
+    });
+}
+
+#[cfg(test)]
+pub(crate) mod test_rows {
+    use gtk4::prelude::*;
+    use libadwaita as adw;
+    use libadwaita::prelude::*;
+
+    /// The labels of a combo row's string list.
+    pub(crate) fn labels(row: &adw::ComboRow) -> Vec<String> {
+        let Some(model) = row.model().and_downcast::<gtk4::StringList>() else {
+            return Vec::new();
+        };
+        (0..model.n_items())
+            .filter_map(|i| model.string(i))
+            .map(|s| s.to_string())
+            .collect()
+    }
+
+    pub(crate) fn selected_label(row: &adw::ComboRow) -> String {
+        labels(row)
+            .get(row.selected() as usize)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn select_label(row: &adw::ComboRow, label: &str) {
+        let index = labels(row)
+            .iter()
+            .position(|l| l == label)
+            .unwrap_or_else(|| panic!("no entry {label:?} in {:?}", labels(row)));
+        row.set_selected(u32::try_from(index).expect("few entries"));
+    }
+
+    /// Runs the default main context until `done` (a file check answered
+    /// from the sound thread), at most 5 s.
+    pub(crate) fn wait_for(what: &str, done: impl Fn() -> bool) {
+        let context = glib::MainContext::default();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !done() {
+            assert!(
+                std::time::Instant::now() < end,
+                "timed out waiting for {what}"
+            );
+            context.iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sound(id: &str, name: &str) -> ThemeSound {
+        ThemeSound {
+            id: id.into(),
+            name: name.into(),
+        }
+    }
+
+    fn labels(entries: Vec<Entry>) -> Vec<String> {
+        entries.into_iter().map(|e| e.label).collect()
+    }
+
+    #[test]
+    fn entries_offer_each_choice_for_their_use() {
+        let themes = [sound("bell", "Bell"), sound("complete", "Complete")];
+        assert_eq!(
+            labels(build_entries(
+                SoundUse::Notification,
+                &themes,
+                &SoundChoice::None,
+                None
+            )),
+            ["None", "Bell", "Complete", "Choose File…"]
+        );
+        assert_eq!(
+            labels(build_entries(
+                SoundUse::Bell,
+                &themes,
+                &SoundChoice::DesktopBell,
+                None
+            )),
+            ["None", "Desktop Bell", "Bell", "Complete", "Choose File…"]
+        );
+        let message = SoundChoice::Theme("message-new-instant".into());
+        let missing = build_entries(SoundUse::Notification, &themes, &message, None);
+        assert_eq!(
+            missing[3],
+            Entry {
+                label: "Message new instant (not in current theme)".into(),
+                choice: Some(message),
+            }
+        );
+        let file = Path::new("/s/a.ogg");
+        assert_eq!(
+            build_entries(SoundUse::Bell, &[], &SoundChoice::None, Some(file)).last(),
+            Some(&Entry {
+                label: "Custom File".into(),
+                choice: Some(SoundChoice::File(file.into()))
+            })
+        );
+        assert_eq!(
+            build_entries(SoundUse::Bell, &[], &SoundChoice::None, None)
+                .last()
+                .map(|e| e.choice.clone()),
+            Some(None),
+            "Choose File… opens the dialog"
+        );
+    }
+
+    fn fixed_themes() -> ThemeSounds {
+        Rc::new(|| vec![sound("bell", "Bell"), sound("complete", "Complete")])
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh sound_picker_offers_every_choice_and_refuses_unsupported_files"]
+    fn sound_picker_offers_every_choice_and_refuses_unsupported_files() {
+        use crate::event_sound::test_files::{id3_mp3, ogg_vorbis, TempDir};
+        use test_rows::{labels, select_label, selected_label, wait_for};
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let seen: Rc<RefCell<Vec<SoundChoice>>> = Rc::default();
+        let picker = {
+            let seen = Rc::clone(&seen);
+            SoundPicker::new(
+                "Sound",
+                SoundUse::Bell,
+                &SoundChoice::Theme("gone".into()),
+                fixed_themes(),
+                move |choice| seen.borrow_mut().push(choice),
+            )
+        };
+        let row = picker.row();
+        assert_eq!(
+            labels(row),
+            [
+                "None",
+                "Desktop Bell",
+                "Bell",
+                "Complete",
+                "Gone (not in current theme)",
+                "Choose File…"
+            ]
+        );
+        assert_eq!(selected_label(row), "Gone (not in current theme)");
+        assert!(seen.borrow().is_empty(), "building the row reports nothing");
+
+        select_label(row, "Bell");
+        assert_eq!(*seen.borrow(), [SoundChoice::Theme("bell".into())]);
+
+        let dir = TempDir::new();
+        picker.pick_file(dir.write("notif-msn.mp3", &id3_mp3()));
+        let refusal = "MP3 isn't supported for event sounds — convert it to Ogg Vorbis or WAV";
+        wait_for("the refusal", || {
+            row.subtitle().is_some_and(|s| s.ends_with(refusal))
+        });
+        assert_eq!(
+            selected_label(row),
+            "Bell",
+            "the stored choice stays selected"
+        );
+        assert_eq!(seen.borrow().len(), 1, "a refused file is never stored");
+
+        let bidi = dir.write("evil\u{202E}gpj.ogg", &ogg_vorbis());
+        picker.pick_file(bidi);
+        wait_for("the bidi refusal", || {
+            row.subtitle()
+                .is_some_and(|s| s.ends_with("too long or has control characters"))
+        });
+        assert_eq!(
+            seen.borrow().len(),
+            1,
+            "a path the settings refuse is never stored"
+        );
+
+        let ding = dir.write("ding.oga", &ogg_vorbis());
+        picker.pick_file(ding.clone());
+        let picked = SoundChoice::File(ding.clone());
+        wait_for("the pick", || seen.borrow().last() == Some(&picked));
+        assert_eq!(selected_label(row), "Custom File");
+        assert_eq!(row.subtitle().as_deref(), ding.to_str());
+        select_label(row, "None");
+        select_label(row, "Custom File");
+        assert_eq!(
+            seen.borrow().last(),
+            Some(&SoundChoice::File(ding)),
+            "the picked file is kept while another entry is selected"
+        );
+    }
+
+    #[test]
+    fn position_finds_the_choice_or_falls_back_to_the_first_entry() {
+        let themes = [sound("bell", "Bell")];
+        let entries = build_entries(
+            SoundUse::Bell,
+            &themes,
+            &SoundChoice::None,
+            Some(Path::new("/s/a.ogg")),
+        );
+        assert_eq!(position(&entries, &SoundChoice::DesktopBell), 1);
+        assert_eq!(position(&entries, &SoundChoice::Theme("bell".into())), 2);
+        assert_eq!(position(&entries, &SoundChoice::File("/s/a.ogg".into())), 3);
+        assert_eq!(position(&entries, &SoundChoice::Theme("other".into())), 0);
+    }
+}

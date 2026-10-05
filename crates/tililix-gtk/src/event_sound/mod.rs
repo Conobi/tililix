@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gtk4::prelude::*;
-use tililix_core::notify::sound_theme::FALLBACK_THEME;
+use tililix_core::notify::sound_theme::{ThemeSound, FALLBACK_THEME};
 use tililix_core::notify::{EventSound, FileStamp, PlayKind, SoundChoice, SoundUse};
 
 pub(crate) use file::FileProblem;
@@ -158,6 +158,11 @@ pub(crate) async fn checked_notification_sound(sound: SoundChoice) -> SoundChoic
             SoundUse::Notification.default_choice()
         }
     }
+}
+
+/// The current sound theme's event sounds, listed afresh.
+pub(crate) fn theme_sounds() -> Vec<ThemeSound> {
+    ThemeFiles::for_session().list(&current_theme())
 }
 
 impl Player {
