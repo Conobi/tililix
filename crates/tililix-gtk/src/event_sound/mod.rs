@@ -21,6 +21,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gtk4::prelude::*;
 use tililix_core::notify::sound_theme::{ThemeSound, FALLBACK_THEME};
@@ -113,40 +114,108 @@ pub(crate) fn beep(widget: &impl IsA<gtk4::Widget>) {
     }
 }
 
-/// Checks a custom sound file off the GTK thread and resolves on it: on
-/// the sound worker once [`install`] ran, on a short-lived thread before
-/// (unit and display tests). A worker too busy to answer counts as a
-/// failure.
-pub(crate) async fn check_choice(path: PathBuf) -> Result<FileStamp, FileProblem> {
-    let (reply, answer) = tokio::sync::oneshot::channel();
-    match PLAYER.with(|p| p.borrow().clone()) {
-        Some(player) => player.worker.send(Command::Check { path, reply }),
-        None => {
-            let spawned = std::thread::Builder::new()
-                .name("tililix-sound-check".into())
-                .spawn(move || {
-                    let _ = reply.send(file::check_choice(&path));
-                });
-            if let Err(e) = spawned {
-                log::debug!("cannot start a sound-file check: {e}");
-            }
+/// How long a check may take before the caller stops waiting. The sound
+/// thread can hang on a stuck sound server; nothing waits on it forever.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Why a check brought no verdict on the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unanswered {
+    TimedOut,
+    /// No thread could run the check, or it went away mid-check.
+    Unavailable,
+}
+
+impl From<Unanswered> for FileProblem {
+    fn from(why: Unanswered) -> Self {
+        match why {
+            Unanswered::TimedOut => Self::CheckTimedOut,
+            Unanswered::Unavailable => Self::CheckUnavailable,
         }
     }
-    answer.await.unwrap_or_else(|_| {
-        Err(FileProblem::Unreadable(
-            "the sound thread did not answer".into(),
-        ))
-    })
+}
+
+/// Queues `command` on the sound worker; hands it back when the worker is
+/// busy, gone or not installed (unit and display tests).
+fn to_worker(command: Command) -> Result<(), Command> {
+    match PLAYER.with(|p| p.borrow().clone()) {
+        Some(player) => player.worker.try_send(command),
+        None => Err(command),
+    }
+}
+
+/// Runs a check off the GTK thread and resolves on it, within `timeout`:
+/// on the worker through `send`, or, when `send` hands the command back,
+/// as `fallback` on a short-lived thread.
+async fn ask<T: Send + 'static>(
+    send: impl FnOnce(Command) -> Result<(), Command>,
+    command: impl FnOnce(tokio::sync::oneshot::Sender<T>) -> Command,
+    fallback: impl FnOnce() -> T + Send + 'static,
+    timeout: Duration,
+) -> Result<T, Unanswered> {
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    let answer = match send(command(reply)) {
+        Ok(()) => answer,
+        // The returned command drops its reply; the thread gets a new one.
+        Err(_) => {
+            let (reply, answer) = tokio::sync::oneshot::channel();
+            std::thread::Builder::new()
+                .name("tililix-sound-check".into())
+                .spawn(move || {
+                    let _ = reply.send(fallback());
+                })
+                .map_err(|e| {
+                    log::debug!("cannot start a sound-file check: {e}");
+                    Unanswered::Unavailable
+                })?;
+            answer
+        }
+    };
+    match glib::future_with_timeout(timeout, answer).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(_)) => Err(Unanswered::Unavailable),
+        Err(_) => Err(Unanswered::TimedOut),
+    }
+}
+
+/// Checks a custom sound file (see [`ask`]) for the preferences.
+pub(crate) async fn check_choice(path: PathBuf) -> Result<FileStamp, FileProblem> {
+    check_choice_via(to_worker, path, CHECK_TIMEOUT).await
+}
+
+async fn check_choice_via(
+    send: impl FnOnce(Command) -> Result<(), Command>,
+    path: PathBuf,
+    timeout: Duration,
+) -> Result<FileStamp, FileProblem> {
+    let fallback_path = path.clone();
+    ask(
+        send,
+        |reply| Command::Check { path, reply },
+        move || file::check_choice(&fallback_path),
+        timeout,
+    )
+    .await
+    .unwrap_or_else(|why| Err(why.into()))
 }
 
 /// A notification's sound for a desktop post: a custom file is checked on
-/// the worker, and an unusable one becomes the default message sound (each
-/// bad path logged once), so a server never gets a bad `sound-file` hint.
+/// the worker, and an unusable or unchecked one becomes the default message
+/// sound (each path logged once), so a server never gets a bad `sound-file`
+/// hint and a stuck sound thread never holds a post back.
 pub(crate) async fn checked_notification_sound(sound: SoundChoice) -> SoundChoice {
+    checked_notification_sound_via(to_worker, sound, CHECK_TIMEOUT).await
+}
+
+async fn checked_notification_sound_via(
+    send: impl FnOnce(Command) -> Result<(), Command>,
+    sound: SoundChoice,
+    timeout: Duration,
+) -> SoundChoice {
     let SoundChoice::File(path) = &sound else {
         return sound;
     };
-    match check_choice(path.clone()).await {
+    match check_choice_via(send, path.clone(), timeout).await {
         Ok(_) => sound,
         Err(problem) => {
             if WARNED.with(|w| w.borrow_mut().insert(path.clone())) {
@@ -186,11 +255,75 @@ impl Player {
 mod tests {
     use super::test_files::{id3_mp3, ogg_vorbis, TempDir};
     use super::*;
+    use std::cell::RefCell;
 
     /// Runs the check on a private main context: no GTK, no worker (so the
     /// short-lived thread answers), and never on this thread.
     fn checked(sound: &SoundChoice) -> SoundChoice {
         glib::MainContext::new().block_on(checked_notification_sound(sound.clone()))
+    }
+
+    const SHORT: Duration = Duration::from_millis(50);
+
+    fn run<T>(future: impl std::future::Future<Output = T>) -> T {
+        glib::MainContext::new().block_on(future)
+    }
+
+    /// A worker that takes the command and never answers.
+    fn hung(kept: &RefCell<Vec<Command>>) -> impl FnOnce(Command) -> Result<(), Command> + '_ {
+        move |command| {
+            kept.borrow_mut().push(command);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_check_that_never_answers_times_out() {
+        let dir = TempDir::new();
+        let ding = dir.write("ding.oga", &ogg_vorbis());
+        let kept = RefCell::new(Vec::new());
+        assert_eq!(
+            run(check_choice_via(hung(&kept), ding.clone(), SHORT)),
+            Err(FileProblem::CheckTimedOut)
+        );
+        assert_eq!(
+            FileProblem::CheckTimedOut.to_string(),
+            "Couldn't check this file right now"
+        );
+        assert_eq!(
+            run(checked_notification_sound_via(
+                hung(&kept),
+                SoundChoice::File(ding),
+                SHORT
+            )),
+            SoundUse::Notification.default_choice(),
+            "the post goes out with the default sound"
+        );
+    }
+
+    #[test]
+    fn a_busy_worker_hands_the_check_to_a_short_lived_thread() {
+        let dir = TempDir::new();
+        let ding = dir.write("ding.oga", &ogg_vorbis());
+        assert!(
+            run(check_choice_via(Err, ding, CHECK_TIMEOUT)).is_ok(),
+            "a valid file is not refused because the worker is busy"
+        );
+        let mp3 = dir.write("notif-msn.mp3", &id3_mp3());
+        assert_eq!(
+            run(check_choice_via(Err, mp3, CHECK_TIMEOUT)),
+            Err(FileProblem::Unsupported("MP3"))
+        );
+    }
+
+    #[test]
+    fn a_worker_that_drops_the_check_is_reported_as_unavailable() {
+        let dir = TempDir::new();
+        let ding = dir.write("ding.oga", &ogg_vorbis());
+        assert_eq!(
+            run(check_choice_via(|_| Ok(()), ding, CHECK_TIMEOUT)),
+            Err(FileProblem::CheckUnavailable)
+        );
     }
 
     #[test]

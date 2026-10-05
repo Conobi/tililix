@@ -319,9 +319,17 @@ impl Handle {
 
     /// Queues `command`; drops it if the worker is busy or gone.
     pub(crate) fn send(&self, command: Command) {
-        if let Err(mpsc::TrySendError::Full(_)) = self.tx.try_send(command) {
-            log::debug!("event sound dropped: the sound thread is busy");
+        if self.try_send(command).is_err() {
+            log::debug!("event sound dropped: the sound thread is busy or gone");
         }
+    }
+
+    /// Queues `command`, or hands it back when the queue is full or the
+    /// thread never started or has ended.
+    pub(crate) fn try_send(&self, command: Command) -> Result<(), Command> {
+        self.tx.try_send(command).map_err(|e| match e {
+            mpsc::TrySendError::Full(c) | mpsc::TrySendError::Disconnected(c) => c,
+        })
     }
 
     /// The worker's state, once it has answered.

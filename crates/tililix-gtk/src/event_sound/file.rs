@@ -37,6 +37,12 @@ pub(crate) enum FileProblem {
     Unsupported(&'static str),
     #[error("This file isn't Ogg Vorbis or WAV — convert it to one of them")]
     UnknownFormat,
+    /// The sound thread did not answer in time; says nothing of the file.
+    #[error("Couldn't check this file right now")]
+    CheckTimedOut,
+    /// No thread could read the file; says nothing of the file.
+    #[error("Couldn't check this file right now (no thread could read it)")]
+    CheckUnavailable,
 }
 
 /// Checks `path` and returns what identifies this version of the file.
