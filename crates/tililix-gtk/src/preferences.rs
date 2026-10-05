@@ -1390,10 +1390,103 @@ fn build_notifications_group(
     group
 }
 
+/// Labels of the "Toast Position" combo, in `ToastPosition::ALL` order.
+const TOAST_POSITION_LABELS: [&str; 3] = ["Top Right", "Top Center", "Bottom Center"];
+/// Labels of the "Routing" combo, in `Routing::ALL` order.
+const ROUTING_LABELS: [&str; 3] = ["Automatic", "Prefer In-Window", "System Only"];
+/// The "Routing" subtitle for each mode, in `Routing::ALL` order.
+const ROUTING_SUBTITLES: [&str; 3] = [
+    "Toasts for hidden tabs, desktop notifications for inactive windows.",
+    "Toasts in the active Tililix window; desktop notifications only when none is active.",
+    "Desktop notifications instead of toasts, unless no notification service is available.",
+];
+
+/// Where `value` sits in `all`, as a combo index (0 when absent).
+fn combo_index<T: PartialEq>(all: &[T], value: &T) -> u32 {
+    all.iter().position(|v| v == value).map_or(0, |i| i as u32)
+}
+
+/// Applies `settings` to the live config (saved after the usual debounce)
+/// and to the draft.
+fn store_global_notifications(
+    app: &crate::application::Application,
+    draft: &DraftState,
+    settings: tililix_core::notify::GlobalNotificationSettings,
+) {
+    let mut config = app.config();
+    config.notifications = settings;
+    app.apply_and_persist_config(config);
+    draft.config.borrow_mut().notifications = settings;
+}
+
+/// The General page's "Notifications" group. Like the rest of the page, it
+/// applies and saves at once, and keeps the draft in step so that a later
+/// profile Apply does not revert it.
+fn build_global_notifications_group(
+    app: &crate::application::Application,
+    draft: &Rc<DraftState>,
+) -> adw::PreferencesGroup {
+    use tililix_core::notify::{GlobalNotificationSettings, Routing, ToastPosition};
+    let current = draft.config.borrow().notifications;
+    let group = adw::PreferencesGroup::builder()
+        .title("Notifications")
+        .description("Program notifications from every profile.")
+        .build();
+
+    let position_row = adw::ComboRow::builder()
+        .title("Toast Position")
+        .model(&gtk4::StringList::new(&TOAST_POSITION_LABELS))
+        .selected(combo_index(&ToastPosition::ALL, &current.toast_position))
+        .build();
+    let routing_index = combo_index(&Routing::ALL, &current.routing);
+    let routing_row = adw::ComboRow::builder()
+        .title("Routing")
+        .subtitle(ROUTING_SUBTITLES[routing_index as usize])
+        .model(&gtk4::StringList::new(&ROUTING_LABELS))
+        .selected(routing_index)
+        .build();
+
+    {
+        let (app, draft) = (app.downgrade(), Rc::clone(draft));
+        position_row.connect_selected_notify(move |row| {
+            let (Some(app), Some(&toast_position)) = (
+                app.upgrade(),
+                ToastPosition::ALL.get(row.selected() as usize),
+            ) else {
+                return;
+            };
+            let settings = GlobalNotificationSettings {
+                toast_position,
+                ..app.notifications_global()
+            };
+            store_global_notifications(&app, &draft, settings);
+        });
+    }
+    {
+        let (app, draft) = (app.downgrade(), Rc::clone(draft));
+        routing_row.connect_selected_notify(move |row| {
+            let index = row.selected() as usize;
+            let (Some(app), Some(&routing)) = (app.upgrade(), Routing::ALL.get(index)) else {
+                return;
+            };
+            row.set_subtitle(ROUTING_SUBTITLES[index]);
+            let settings = GlobalNotificationSettings {
+                routing,
+                ..app.notifications_global()
+            };
+            store_global_notifications(&app, &draft, settings);
+        });
+    }
+
+    group.add(&position_row);
+    group.add(&routing_row);
+    group
+}
+
 /// Builds the General page with window-level settings.
 ///
-/// General settings are instant-apply (only 2 global fields). The draft is
-/// kept in sync so a later profile Apply doesn't revert them.
+/// General settings are instant-apply. The draft is kept in sync so that a
+/// later profile Apply doesn't revert them.
 fn build_general_page(
     app: &crate::application::Application,
     draft: &Rc<DraftState>,
@@ -1553,6 +1646,7 @@ fn build_general_page(
 
     context_group.add(&border_row);
     page.add(&context_group);
+    page.add(&build_global_notifications_group(app, draft));
 
     page
 }
@@ -1889,6 +1983,84 @@ mod tests {
         assert_ne!(home_size, Some(30.0), "the staged edit is not on disk");
 
         reopened.force_close();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_notifications_group_applies_and_saves_global_settings"]
+    fn the_notifications_group_applies_and_saves_global_settings() {
+        use tililix_core::notify::{GlobalNotificationSettings, Routing, ToastPosition};
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        // The app saves under XDG_CONFIG_HOME: keep it off the developer's file.
+        let home =
+            std::env::temp_dir().join(format!("tililix-prefs-global-{}", std::process::id()));
+        std::fs::create_dir_all(&home).expect("scratch config home");
+        std::env::set_var("XDG_CONFIG_HOME", &home);
+        let config_file = crate::config_watcher::config_path();
+        assert!(config_file.starts_with(&home));
+        // Content the save must keep: a comment, a table no writer owns, and an
+        // old `[notifications]` table it must replace, not duplicate.
+        std::fs::create_dir_all(config_file.parent().expect("a config dir")).expect("config dir");
+        std::fs::write(
+            &config_file,
+            "# my notes\n[future]\nkey = 1\n\n\
+             [notifications]\nrouting = \"system-only\"\n",
+        )
+        .expect("seed config");
+
+        let app = crate::application::Application::default();
+        let _ = app.seed_workspace();
+        app.set_config_for_test(three_profiles());
+        let draft = DraftState::new(app.config());
+        let group = build_global_notifications_group(&app, &draft);
+        let position = row_titled::<adw::ComboRow>(&group, "Toast Position");
+        let routing = row_titled::<adw::ComboRow>(&group, "Routing");
+        assert_eq!(
+            (position.selected(), routing.selected()),
+            (0, 0),
+            "the defaults"
+        );
+        assert_eq!(routing.subtitle().as_deref(), Some(ROUTING_SUBTITLES[0]));
+
+        position.set_selected(2);
+        routing.set_selected(1);
+        let want = GlobalNotificationSettings {
+            toast_position: ToastPosition::BottomCenter,
+            routing: Routing::PreferInWindow,
+        };
+        assert_eq!(app.notifications_global(), want, "applied at once");
+        assert_eq!(
+            draft.config.borrow().notifications,
+            want,
+            "the draft follows"
+        );
+        assert_eq!(routing.subtitle().as_deref(), Some(ROUTING_SUBTITLES[1]));
+
+        // The write is debounced by 500 ms.
+        pump(800);
+        let saved = std::fs::read_to_string(&config_file).expect("config written");
+        let (parsed, warnings) = tililix_core::Config::from_toml(&saved);
+        assert!(warnings.is_empty(), "{warnings:?}\n{saved}");
+        assert_eq!(parsed.notifications, want, "{saved}");
+        assert_eq!(parsed.default_profile, "default", "{saved}");
+        assert!(saved.contains("# my notes"), "comments are kept: {saved}");
+        assert!(saved.contains("[future]"), "other tables are kept: {saved}");
+        assert_eq!(saved.matches("[notifications]").count(), 1, "{saved}");
+
+        // Back to the defaults: the table goes, nothing else does.
+        position.set_selected(0);
+        routing.set_selected(0);
+        pump(800);
+        let saved = std::fs::read_to_string(&config_file).expect("config written");
+        let (parsed, _) = tililix_core::Config::from_toml(&saved);
+        assert_eq!(
+            parsed.notifications,
+            GlobalNotificationSettings::default(),
+            "{saved}"
+        );
+        assert!(!saved.contains("[notifications]"), "{saved}");
+        assert!(saved.contains("# my notes") && saved.contains("[future]"));
         let _ = std::fs::remove_dir_all(&home);
     }
 }

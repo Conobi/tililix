@@ -1152,10 +1152,10 @@ impl Application {
         self.apply_config_changes(&new_config, changes);
     }
 
-    /// Schedules a debounced write of the current profiles to the config file.
+    /// Schedules a debounced write of the current config to the config file.
     ///
     /// Cancels any pending write timer and starts a fresh 500ms one-shot
-    /// timer that calls `persist_profiles()`. Coalesces rapid consecutive
+    /// timer that calls `persist_config()`. Coalesces rapid consecutive
     /// profile edits into a single disk write instead of one per edit.
     ///
     /// The timer clears its own cell when it fires, so a later call never
@@ -1172,22 +1172,23 @@ impl Application {
             glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
                 if let Some(app) = app_weak.upgrade() {
                     app.imp().write_timer.set(None);
-                    app.persist_profiles();
+                    app.persist_config();
                 }
             });
         imp.write_timer.set(Some(source_id));
     }
 
-    /// Serializes the current profiles into the config TOML and writes it to disk.
+    /// Serializes the saved parts of the current config into the config TOML
+    /// and writes it to disk.
     ///
     /// Reads the existing config file to preserve comments and formatting
     /// (starting from an empty document if the file is missing), rebuilds
-    /// the `[profiles]` section via `Config::write_profiles_to_toml`, then
+    /// the `[profiles]` section and the global `[notifications]` table, then
     /// marks the resulting content on the config watcher — via
     /// `mark_self_write()` — *before* writing, so the file-system event this
     /// write triggers is recognized as our own and doesn't cause a reload.
     /// This is best-effort: failures are logged, never propagated.
-    fn persist_profiles(&self) {
+    fn persist_config(&self) {
         let path = crate::config_watcher::config_path();
         let existing = match std::fs::read_to_string(&path) {
             Ok(contents) => contents,
@@ -1202,11 +1203,14 @@ impl Application {
         };
 
         let config = self.config();
-        let new_content = tililix_core::Config::write_profiles_to_toml(
-            &existing,
-            &config.default_profile,
-            &config.profile_order,
-            &config.profiles,
+        let new_content = tililix_core::Config::write_notifications_to_toml(
+            &tililix_core::Config::write_profiles_to_toml(
+                &existing,
+                &config.default_profile,
+                &config.profile_order,
+                &config.profiles,
+            ),
+            &config.notifications,
         );
 
         if let Some(watcher) = self.imp().config_watcher.borrow().as_ref() {
@@ -1224,7 +1228,7 @@ impl Application {
         }
 
         match std::fs::write(&path, &new_content) {
-            Ok(()) => log::info!("wrote profiles to {}", path.display()),
+            Ok(()) => log::info!("wrote config to {}", path.display()),
             Err(e) => log::warn!("failed to write config file {}: {e}", path.display()),
         }
     }
@@ -1261,6 +1265,8 @@ impl Application {
         if changes.contains(tililix_core::ConfigChange::NOTIFICATIONS) {
             crate::notifications::resync(self);
         }
+        // `NOTIFICATIONS_GLOBAL` needs nothing here: events and toasts read
+        // it when they happen, so toasts already shown keep their position.
 
         // The appearance keys are the context indicators — the frame and the
         // background tint — and both are drawn by the same pass, so a repaint
