@@ -1277,319 +1277,425 @@ fn validate_color(
 // TOML serialization
 // ---------------------------------------------------------------------------
 
-/// Escape a string for TOML basic string representation.
-///
-/// Backslashes and double-quotes are escaped. Newlines become `\n`.
-fn toml_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            _ => out.push(c),
-        }
-    }
-    out
+/// Why a config writer refused to edit `config.toml`. The caller must then
+/// leave the file as it is: any text it wrote could lose what the user had.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ConfigWriteError {
+    /// The loader cannot read the file, so it ran on defaults; saving those
+    /// over the file would wipe the user's settings.
+    #[error("config.toml is not valid TOML ({0}); leaving it untouched")]
+    InvalidExisting(String),
+    /// A key Tililix writes into holds something other than a table.
+    #[error("`{0}` in config.toml is not a table; leaving the file untouched")]
+    NotATable(String),
 }
 
-/// The name of the table `line` opens (`[name]`, quotes, inner spaces and a
-/// trailing comment allowed), or `None` when `line` opens none. An
-/// array-of-tables header yields a name that never matches a plain table.
-fn table_header(line: &str) -> Option<&str> {
-    let rest = line.trim_start().strip_prefix('[')?;
-    let (name, _) = rest.split_once(']')?;
-    Some(name.trim().trim_matches('"'))
+/// Parses `existing_toml` for an in-place edit. The loader's parser must
+/// accept it too: `toml_edit` also reads TOML 1.1 syntax that the loader
+/// rejects, and a rejected file was loaded as defaults.
+fn parse_for_edit(existing_toml: &str) -> Result<toml_edit::DocumentMut, ConfigWriteError> {
+    toml::from_str::<toml::Table>(existing_toml)
+        .map_err(|e| ConfigWriteError::InvalidExisting(e.message().to_owned()))?;
+    existing_toml
+        .parse()
+        .map_err(|e: toml_edit::TomlError| ConfigWriteError::InvalidExisting(e.to_string()))
 }
 
-/// `existing_toml` without the table `name`, followed by `[name]` and `body`
-/// when `body` is not empty. Every other line is kept.
-fn replace_table(existing_toml: &str, name: &str, body: &str) -> String {
-    let mut out = String::new();
-    let mut in_table = false;
-    for line in existing_toml.lines() {
-        if let Some(header) = table_header(line) {
-            in_table = header == name;
+/// The table `key` of `parent`, created in `parent`'s style when missing: a
+/// dotted parent gets dotted keys, an inline one an inline table, any other a
+/// `[header]` shown only once it holds a key.
+fn child_table<'a>(
+    parent: &'a mut toml_edit::Item,
+    key: &str,
+    path: &str,
+) -> Result<&'a mut toml_edit::Item, ConfigWriteError> {
+    use toml_edit::{InlineTable, Item, Table, Value};
+    let fresh = match parent {
+        Item::Table(table) => {
+            let mut child = Table::new();
+            child.set_implicit(true);
+            child.set_dotted(table.is_dotted());
+            Item::Table(child)
         }
-        if !in_table {
-            out.push_str(line);
-            out.push('\n');
+        _ => Item::Value(Value::InlineTable(InlineTable::new())),
+    };
+    let not_a_table = || ConfigWriteError::NotATable(path.to_owned());
+    let parent = parent.as_table_like_mut().ok_or_else(not_a_table)?;
+    if parent.get(key).is_none() {
+        parent.insert(key, fresh);
+    }
+    match parent.get_mut(key) {
+        Some(child) if child.is_table_like() => Ok(child),
+        _ => Err(not_a_table()),
+    }
+}
+
+/// Whether `decor` carries a comment the user wrote.
+fn has_comment(decor: &toml_edit::Decor) -> bool {
+    [decor.prefix(), decor.suffix()]
+        .into_iter()
+        .flatten()
+        .any(|raw| raw.as_str().is_some_and(|s| s.contains('#')))
+}
+
+/// Whether two values read the same to the loader, which takes an integer
+/// where it wants a float.
+fn same_value(a: &toml_edit::Value, b: &toml_edit::Value) -> bool {
+    use toml_edit::Value;
+    match (a, b) {
+        (Value::String(a), Value::String(b)) => a.value() == b.value(),
+        (Value::Integer(a), Value::Integer(b)) => a.value() == b.value(),
+        (Value::Float(a), Value::Float(b)) => a.value() == b.value(),
+        (Value::Integer(a), Value::Float(b)) => *a.value() as f64 == *b.value(),
+        (Value::Boolean(a), Value::Boolean(b)) => a.value() == b.value(),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| same_value(a, b))
+        }
+        _ => false,
+    }
+}
+
+/// Stores `value` under `key` of the table `item`, or drops the key when
+/// `value` is the default. An unchanged value keeps its spelling, a changed
+/// one its comments, and a default one stays written while it has a comment.
+fn put(item: &mut toml_edit::Item, key: &str, value: toml_edit::Value, is_default: bool) {
+    let Some(table) = item.as_table_like_mut() else {
+        return;
+    };
+    let commented = table.key(key).is_some_and(|k| has_comment(k.leaf_decor()))
+        || table
+            .get(key)
+            .and_then(toml_edit::Item::as_value)
+            .is_some_and(|v| has_comment(v.decor()));
+    if is_default && !commented {
+        table.remove(key);
+        return;
+    }
+    let mut value = value;
+    match table.get_mut(key).and_then(toml_edit::Item::as_value_mut) {
+        Some(old) if same_value(old, &value) => {}
+        Some(old) => {
+            *value.decor_mut() = old.decor().clone();
+            *old = value;
+        }
+        None if is_default => {}
+        None => {
+            table.insert(key, toml_edit::Item::Value(value));
         }
     }
-    let kept = out.trim_end().len();
-    out.truncate(kept);
-    if !body.is_empty() {
-        if !out.is_empty() {
-            out.push_str("\n\n");
-        }
-        out.push_str(&format!("[{name}]\n"));
-        out.push_str(body);
-    } else if !out.is_empty() {
-        out.push('\n');
+}
+
+/// The comment above a dropped table's header, with that header's position,
+/// waiting for [`rehome_comments`] to put it back in place.
+type Orphan = (isize, String);
+
+/// Drops the table `key` of `parent` once it holds nothing, so a reset to the
+/// defaults leaves no empty header behind. A comment above the header goes
+/// to `orphans`.
+fn drop_if_empty(parent: &mut toml_edit::Item, key: &str, orphans: &mut Vec<Orphan>) {
+    use toml_edit::{Item, Value};
+    let Some(parent) = parent.as_table_like_mut() else {
+        return;
+    };
+    let empty = match parent.get(key) {
+        Some(Item::Table(t)) => t.is_empty(),
+        Some(Item::Value(Value::InlineTable(t))) => t.is_empty(),
+        _ => false,
+    };
+    if !empty {
+        return;
     }
-    out
+    if let Some(Item::Table(table)) = parent.remove(key) {
+        let prefix = table.decor().prefix().and_then(|raw| raw.as_str());
+        if let (Some(position), Some(prefix)) = (table.position(), prefix) {
+            if prefix.contains('#') {
+                orphans.push((position, prefix.to_owned()));
+            }
+        }
+    }
+}
+
+/// Puts each orphaned comment above the first header that followed its
+/// dropped table, or at the end of the file, so it stays where it was.
+fn rehome_comments(doc: &mut toml_edit::DocumentMut, orphans: Vec<Orphan>) {
+    use toml_edit::{Item, Table};
+
+    /// The smallest header position under `table` that is past `after`.
+    fn next_position(table: &Table, after: isize) -> Option<isize> {
+        let here = table.position().filter(|&p| p > after);
+        table
+            .iter()
+            .flat_map(|(_, item)| match item {
+                Item::Table(child) => vec![next_position(child, after)],
+                Item::ArrayOfTables(array) => {
+                    array.iter().map(|t| next_position(t, after)).collect()
+                }
+                _ => vec![],
+            })
+            .chain([here])
+            .flatten()
+            .min()
+    }
+
+    /// The header table under `table` at `position`.
+    fn at_position(table: &mut Table, position: isize) -> Option<&mut Table> {
+        if table.position() == Some(position) {
+            return Some(table);
+        }
+        table.iter_mut().find_map(|(_, item)| match item {
+            Item::Table(child) => at_position(child, position),
+            Item::ArrayOfTables(array) => array
+                .iter_mut()
+                .find_map(|child| at_position(child, position)),
+            _ => None,
+        })
+    }
+
+    for (position, comment) in orphans {
+        let root = doc.as_table_mut();
+        let next = next_position(root, position).and_then(|p| at_position(root, p));
+        match next {
+            Some(table) => {
+                let rest = table.decor().prefix().and_then(|raw| raw.as_str());
+                let prefix = format!("{comment}{}", rest.unwrap_or_default());
+                table.decor_mut().set_prefix(prefix);
+            }
+            None => {
+                let trailing = doc.trailing().as_str().unwrap_or_default();
+                let trailing = format!("{trailing}{comment}");
+                doc.set_trailing(trailing);
+            }
+        }
+    }
+}
+
+/// `x` as the f64 printed the way `{}` prints the f32, so 0.4 stays `0.4`.
+fn f32_as_written(x: f32) -> f64 {
+    x.to_string().parse().unwrap_or(f64::from(x))
 }
 
 impl Config {
-    /// Serialize profiles, default_profile, and profile_order back into a TOML string.
+    /// Edits `existing_toml` in place to hold the profiles, `default_profile`
+    /// and `profile_order`.
     ///
-    /// Preserves the rest of `existing_toml`: top-level lines first, then the
-    /// profile scalars, then the other tables, then the profiles. Only writes
-    /// profile fields that differ from `Profile::default()` to keep the output
-    /// minimal.
+    /// Only the profile keys Tililix owns change; a key equal to its default
+    /// is dropped. Unknown keys, comments and the user's dotted or inline
+    /// spelling stay. Profiles missing from `profiles` are removed, and so is
+    /// the legacy `[colors]` table, whose opacity now lives in `[appearance]`.
     pub fn write_profiles_to_toml(
         existing_toml: &str,
         default_profile: &str,
         profile_order: &[String],
         profiles: &HashMap<String, crate::profile::Profile>,
-    ) -> String {
-        let profile_defaults = crate::profile::Profile::default();
+    ) -> Result<String, ConfigWriteError> {
+        use toml_edit::Value;
+        let defaults = crate::profile::Profile::default();
+        let mut doc = parse_for_edit(existing_toml)?;
+        let mut orphans = Vec::new();
+        doc.remove("colors");
+        let root = doc.as_item_mut();
+        put(root, "default_profile", default_profile.into(), false);
+        put(
+            root,
+            "profile_order",
+            Value::Array(profile_order.iter().map(String::as_str).collect()),
+            profile_order.is_empty(),
+        );
 
-        // Keep every line outside `[profiles.*]` and `[colors]`, minus the two
-        // top-level keys written below. Lines before the first table header
-        // stay top-level; the rest are tables, which must follow the top-level
-        // keys, or those keys would land in the last table.
-        let mut preamble = String::new();
-        let mut tables = String::new();
-        let mut in_table = false;
-        let mut in_profiles_section = false;
-        let mut in_colors_section = false;
-        for line in existing_toml.lines() {
-            let trimmed = line.trim();
-
-            // Detect section headers
-            if trimmed.starts_with('[') {
-                in_table = true;
-                in_profiles_section = trimmed.starts_with("[profiles");
-                in_colors_section = trimmed == "[colors]" || trimmed.starts_with("[colors.");
-            }
-
-            // Skip everything inside [profiles.*] or [colors]/[colors.*]
-            if in_profiles_section || in_colors_section {
-                continue;
-            }
-
-            // Skip top-level profile-related keys
-            if trimmed.starts_with("default_profile")
-                && (trimmed == "default_profile"
-                    || trimmed.starts_with("default_profile ")
-                    || trimmed.starts_with("default_profile="))
-            {
-                continue;
-            }
-            if trimmed.starts_with("profile_order")
-                && (trimmed == "profile_order"
-                    || trimmed.starts_with("profile_order ")
-                    || trimmed.starts_with("profile_order="))
-            {
-                continue;
-            }
-
-            let kept = if in_table { &mut tables } else { &mut preamble };
-            kept.push_str(line);
-            kept.push('\n');
-        }
-
-        let mut out = preamble.trim_end().to_owned();
-        if !out.is_empty() {
-            out.push_str("\n\n");
-        }
-
-        // Write top-level scalars
-        out.push_str(&format!(
-            "default_profile = \"{}\"\n",
-            toml_escape(default_profile)
-        ));
-
-        if !profile_order.is_empty() {
-            let items: Vec<String> = profile_order
-                .iter()
-                .map(|s| format!("\"{}\"", toml_escape(s)))
-                .collect();
-            out.push_str(&format!("profile_order = [{}]\n", items.join(", ")));
-        }
-
-        let tables = tables.trim_end();
-        if !tables.is_empty() {
-            out.push('\n');
-            out.push_str(tables);
-            out.push('\n');
-        }
-
-        // Iterate profiles in deterministic order: profile_order first, then
-        // remaining keys sorted alphabetically.
-        let ordered_set: std::collections::HashSet<&str> =
-            profile_order.iter().map(|s| s.as_str()).collect();
-        let mut sorted_remaining: Vec<&String> = profiles
-            .keys()
-            .filter(|k| !ordered_set.contains(k.as_str()))
-            .collect();
-        sorted_remaining.sort();
-        let name_order: Vec<&str> = profile_order
+        // profile_order first, then the rest sorted, so a new file is stable.
+        let mut names: Vec<&str> = profile_order
             .iter()
-            .filter(|n| profiles.contains_key(n.as_str()))
-            .map(|s| s.as_str())
-            .chain(sorted_remaining.into_iter().map(|s| s.as_str()))
+            .map(String::as_str)
+            .filter(|n| profiles.contains_key(*n))
             .collect();
+        let mut rest: Vec<&str> = profiles
+            .keys()
+            .map(String::as_str)
+            .filter(|n| !names.contains(n))
+            .collect();
+        rest.sort_unstable();
+        names.extend(rest);
 
-        // Write each profile
-        for name in name_order {
-            let profile = match profiles.get(name) {
-                Some(p) => p,
-                None => continue,
-            };
-            out.push_str(&format!("\n[profiles.\"{}\"]\n", toml_escape(name)));
-
-            // color_scheme — always write
-            out.push_str(&format!(
-                "color_scheme = \"{}\"\n",
-                toml_escape(&profile.color_scheme)
-            ));
-
-            // font_family — write when different from default
-            if profile.font_family != profile_defaults.font_family {
-                out.push_str(&format!(
-                    "font_family = \"{}\"\n",
-                    toml_escape(&profile.font_family)
-                ));
-            }
-
-            // font_size — write when different from default
-            if (profile.font_size - profile_defaults.font_size).abs() > f64::EPSILON {
-                out.push_str(&format!("font_size = {}\n", profile.font_size));
-            }
-
-            // cursor_style — write when different from default
-            if profile.cursor_style != profile_defaults.cursor_style {
-                let style_str = match profile.cursor_style {
-                    CursorStyle::Block | CursorStyle::BlockHollow => "block",
-                    CursorStyle::Bar => "bar",
-                    CursorStyle::Underline => "underline",
-                };
-                out.push_str(&format!("cursor_style = \"{style_str}\"\n"));
-            }
-
-            // scrollback_lines — write when different from default
-            if profile.scrollback_lines != profile_defaults.scrollback_lines {
-                out.push_str(&format!(
-                    "scrollback_lines = {}\n",
-                    profile.scrollback_lines
-                ));
-            }
-
-            // shell — write when non-empty
-            if !profile.shell.is_empty() {
-                out.push_str(&format!("shell = \"{}\"\n", toml_escape(&profile.shell)));
-            }
-
-            // working_directory — write when non-empty
-            if !profile.working_directory.is_empty() {
-                out.push_str(&format!(
-                    "working_directory = \"{}\"\n",
-                    toml_escape(&profile.working_directory)
-                ));
-            }
-
-            // context_tint — write when different from default
-            if (profile.context_tint - profile_defaults.context_tint).abs() > f32::EPSILON {
-                out.push_str(&format!("context_tint = {}\n", profile.context_tint));
-            }
-
-            // icon — write when present
-            if let Some(ref icon) = profile.icon {
-                out.push_str(&format!("icon = \"{}\"\n", toml_escape(icon)));
-            }
-
-            // notifications — a sub-table and its bell table, each written
-            // only when it differs from the defaults
-            let notifications = &profile.notifications;
-            let defaults = &profile_defaults.notifications;
-            if notifications.desktop != defaults.desktop
-                || notifications.progress != defaults.progress
-                || notifications.sound != defaults.sound
-            {
-                out.push_str(&format!(
-                    "\n[profiles.\"{}\".notifications]\n",
-                    toml_escape(name)
-                ));
-                if notifications.desktop != defaults.desktop {
-                    out.push_str(&format!("desktop = {}\n", notifications.desktop));
-                }
-                if notifications.progress != defaults.progress {
-                    out.push_str(&format!("progress = {}\n", notifications.progress));
-                }
-                if notifications.sound != defaults.sound {
-                    out.push_str(&format!(
-                        "sound = \"{}\"\n",
-                        toml_escape(&notifications.sound.to_config_string())
-                    ));
-                }
-            }
-            let (bell, bell_defaults) = (&notifications.bell, &defaults.bell);
-            if bell != bell_defaults {
-                out.push_str(&format!(
-                    "\n[profiles.\"{}\".notifications.bell]\n",
-                    toml_escape(name)
-                ));
-                if bell.sound != bell_defaults.sound {
-                    out.push_str(&format!(
-                        "sound = \"{}\"\n",
-                        toml_escape(&bell.sound.to_config_string())
-                    ));
-                }
-                if bell.flash != bell_defaults.flash {
-                    out.push_str(&format!("flash = {}\n", bell.flash));
-                }
-                if bell.indicator != bell_defaults.indicator {
-                    out.push_str(&format!("indicator = {}\n", bell.indicator));
-                }
-            }
+        let table = child_table(root, "profiles", "profiles")?;
+        let table_like = table
+            .as_table_like_mut()
+            .expect("child_table returns a table");
+        let deleted: Vec<String> = table_like
+            .iter()
+            .filter(|(name, item)| item.is_table_like() && !profiles.contains_key(*name))
+            .map(|(name, _)| name.to_owned())
+            .collect();
+        for name in deleted {
+            table_like.remove(&name);
         }
 
-        out
+        for name in names {
+            let profile = &profiles[name];
+            let path = format!("profiles.{name}");
+            let item = child_table(table, name, &path)?;
+            put(
+                item,
+                "color_scheme",
+                profile.color_scheme.as_str().into(),
+                false,
+            );
+            put(
+                item,
+                "font_family",
+                profile.font_family.as_str().into(),
+                profile.font_family == defaults.font_family,
+            );
+            put(
+                item,
+                "font_size",
+                profile.font_size.into(),
+                (profile.font_size - defaults.font_size).abs() <= f64::EPSILON,
+            );
+            let cursor_style = match profile.cursor_style {
+                CursorStyle::Block | CursorStyle::BlockHollow => "block",
+                CursorStyle::Bar => "bar",
+                CursorStyle::Underline => "underline",
+            };
+            put(
+                item,
+                "cursor_style",
+                cursor_style.into(),
+                profile.cursor_style == defaults.cursor_style,
+            );
+            put(
+                item,
+                "scrollback_lines",
+                i64::try_from(profile.scrollback_lines)
+                    .unwrap_or(i64::MAX)
+                    .into(),
+                profile.scrollback_lines == defaults.scrollback_lines,
+            );
+            put(
+                item,
+                "shell",
+                profile.shell.as_str().into(),
+                profile.shell.is_empty(),
+            );
+            put(
+                item,
+                "working_directory",
+                profile.working_directory.as_str().into(),
+                profile.working_directory.is_empty(),
+            );
+            put(
+                item,
+                "context_tint",
+                f32_as_written(profile.context_tint).into(),
+                (profile.context_tint - defaults.context_tint).abs() <= f32::EPSILON,
+            );
+            // No icon is no key: an empty one would read back as `Some("")`.
+            match (&profile.icon, item.as_table_like_mut()) {
+                (Some(icon), _) => put(item, "icon", icon.as_str().into(), false),
+                (None, Some(table)) => {
+                    table.remove("icon");
+                }
+                (None, None) => {}
+            }
+
+            let (n, n_defaults) = (&profile.notifications, &defaults.notifications);
+            let notifications =
+                child_table(item, "notifications", &format!("{path}.notifications"))?;
+            put(
+                notifications,
+                "desktop",
+                n.desktop.into(),
+                n.desktop == n_defaults.desktop,
+            );
+            put(
+                notifications,
+                "progress",
+                n.progress.into(),
+                n.progress == n_defaults.progress,
+            );
+            put(
+                notifications,
+                "sound",
+                n.sound.to_config_string().into(),
+                n.sound == n_defaults.sound,
+            );
+            let (bell, bell_defaults) = (&n.bell, &n_defaults.bell);
+            let bell_item =
+                child_table(notifications, "bell", &format!("{path}.notifications.bell"))?;
+            put(
+                bell_item,
+                "sound",
+                bell.sound.to_config_string().into(),
+                bell.sound == bell_defaults.sound,
+            );
+            put(
+                bell_item,
+                "flash",
+                bell.flash.into(),
+                bell.flash == bell_defaults.flash,
+            );
+            put(
+                bell_item,
+                "indicator",
+                bell.indicator.into(),
+                bell.indicator == bell_defaults.indicator,
+            );
+            drop_if_empty(notifications, "bell", &mut orphans);
+            drop_if_empty(item, "notifications", &mut orphans);
+        }
+        drop_if_empty(doc.as_item_mut(), "profiles", &mut orphans);
+        rehome_comments(&mut doc, orphans);
+        Ok(doc.to_string())
     }
 
-    /// Rewrites the global `[notifications]` table of `existing_toml`. The
-    /// old table is dropped. A new one is appended with the keys that differ
-    /// from the defaults, or none when nothing differs. Every other line,
-    /// `[profiles.*.notifications]` included, is kept as it was.
+    /// Edits the global `notifications` table of `existing_toml` in place:
+    /// keys equal to their default are dropped, the table too once empty.
+    /// Everything else, `profiles.*.notifications` included, stays.
     pub fn write_notifications_to_toml(
         existing_toml: &str,
         settings: &crate::notify::GlobalNotificationSettings,
-    ) -> String {
+    ) -> Result<String, ConfigWriteError> {
         let defaults = crate::notify::GlobalNotificationSettings::default();
-        let mut table = String::new();
-        if settings.toast_position != defaults.toast_position {
-            table.push_str(&format!(
-                "toast_position = \"{}\"\n",
-                settings.toast_position.as_config_str()
-            ));
-        }
-        if settings.routing != defaults.routing {
-            table.push_str(&format!(
-                "routing = \"{}\"\n",
-                settings.routing.as_config_str()
-            ));
-        }
-        replace_table(existing_toml, "notifications", &table)
+        let mut doc = parse_for_edit(existing_toml)?;
+        let table = child_table(doc.as_item_mut(), "notifications", "notifications")?;
+        put(
+            table,
+            "toast_position",
+            settings.toast_position.as_config_str().into(),
+            settings.toast_position == defaults.toast_position,
+        );
+        put(
+            table,
+            "routing",
+            settings.routing.as_config_str().into(),
+            settings.routing == defaults.routing,
+        );
+        let mut orphans = Vec::new();
+        drop_if_empty(doc.as_item_mut(), "notifications", &mut orphans);
+        rehome_comments(&mut doc, orphans);
+        Ok(doc.to_string())
     }
 
-    /// Rewrites the `[appearance]` table of `existing_toml`. The old table is
-    /// dropped. A new one is appended with the keys that differ from the
-    /// defaults, or none when nothing differs. Every other line is kept.
+    /// Edits the `appearance` table of `existing_toml` in place: keys equal
+    /// to their default are dropped, the table too once empty.
     ///
-    /// A legacy `context_tint` in the old table is dropped too. Loading
-    /// already copied it into each profile, and the profile writer saves it
-    /// there.
-    pub fn write_appearance_to_toml(existing_toml: &str, appearance: &AppearanceConfig) -> String {
+    /// A legacy `context_tint` there is dropped too. Loading already copied
+    /// it into each profile, and the profile writer saves it there.
+    pub fn write_appearance_to_toml(
+        existing_toml: &str,
+        appearance: &AppearanceConfig,
+    ) -> Result<String, ConfigWriteError> {
         let defaults = AppearanceConfig::default();
-        let mut table = String::new();
-        if appearance.context_border != defaults.context_border {
-            table.push_str(&format!("context_border = {}\n", appearance.context_border));
+        let mut doc = parse_for_edit(existing_toml)?;
+        let table = child_table(doc.as_item_mut(), "appearance", "appearance")?;
+        if let Some(table) = table.as_table_like_mut() {
+            table.remove("context_tint");
         }
-        // `{}` prints the shortest text that parses back to the same f64.
+        put(
+            table,
+            "context_border",
+            appearance.context_border.into(),
+            appearance.context_border == defaults.context_border,
+        );
         for (key, value, default) in [
             (
                 "background_opacity",
@@ -1607,11 +1713,12 @@ impl Config {
                 defaults.unfocused_text_desaturation,
             ),
         ] {
-            if value != default {
-                table.push_str(&format!("{key} = {value}\n"));
-            }
+            put(table, key, value.into(), value == default);
         }
-        replace_table(existing_toml, "appearance", &table)
+        let mut orphans = Vec::new();
+        drop_if_empty(doc.as_item_mut(), "appearance", &mut orphans);
+        rehome_comments(&mut doc, orphans);
+        Ok(doc.to_string())
     }
 }
 
@@ -2785,7 +2892,8 @@ unfocused_text_desaturation = -0.3
             &cfg.default_profile,
             &cfg.profile_order,
             &cfg.profiles,
-        );
+        )
+        .unwrap();
         let (parsed, warnings) = Config::from_toml(&toml_str);
         assert!(warnings.is_empty(), "clean roundtrip: {warnings:?}");
         assert!(parsed.profiles.contains_key(&name));
@@ -2825,7 +2933,8 @@ unfocused_text_desaturation = -0.3
             &cfg.default_profile,
             &cfg.profile_order,
             &cfg.profiles,
-        );
+        )
+        .unwrap();
 
         let (cfg2, warnings) = Config::from_toml(&toml_str);
         assert!(warnings.is_empty(), "roundtrip warnings: {warnings:?}");
@@ -2854,7 +2963,8 @@ unfocused_text_desaturation = -0.3
             &cfg.default_profile,
             &cfg.profile_order,
             &cfg.profiles,
-        );
+        )
+        .unwrap();
         let (parsed, warnings) = Config::from_toml(&toml_str);
         assert!(warnings.is_empty(), "roundtrip warnings: {warnings:?}");
         assert!(parsed.profiles.contains_key("My Profile"));
@@ -2877,7 +2987,8 @@ unfocused_text_desaturation = -0.3
             &cfg.default_profile,
             &cfg.profile_order,
             &cfg.profiles,
-        );
+        )
+        .unwrap();
         let (parsed, warnings) = Config::from_toml(&text);
         assert!(warnings.is_empty(), "{warnings:?}\n{text}");
         assert_eq!(parsed.default_profile, "dev", "{text}");
@@ -3030,7 +3141,8 @@ unfocused_text_desaturation = -0.3
             &cfg.default_profile,
             &cfg.profile_order,
             &cfg.profiles,
-        );
+        )
+        .unwrap();
         for needle in [
             "[profiles.\"Quiet One\".notifications]",
             "[profiles.\"Quiet One\".notifications.bell]",
@@ -3115,7 +3227,8 @@ unfocused_text_desaturation = -0.3
                 &cfg.default_profile,
                 &cfg.profile_order,
                 &cfg.profiles,
-            );
+            )
+            .unwrap();
             let (parsed, warnings) = Config::from_toml(&text);
             assert!(warnings.is_empty(), "{warnings:?}\n{text}");
             assert_eq!(parsed.profiles["p"].notifications.sound, sound, "{text}");
@@ -3126,7 +3239,8 @@ unfocused_text_desaturation = -0.3
             &defaults.default_profile,
             &defaults.profile_order,
             &defaults.profiles,
-        );
+        )
+        .unwrap();
         assert!(
             !text.contains("sound ="),
             "the message sound is the default and is not written"
@@ -3142,7 +3256,8 @@ unfocused_text_desaturation = -0.3
             &cfg.default_profile,
             &cfg.profile_order,
             &cfg.profiles,
-        );
+        )
+        .unwrap();
         assert!(text.contains("sound = \"/srv/u/ding.ogg\""), "{text}");
     }
 
@@ -3241,7 +3356,7 @@ unfocused_text_desaturation = -0.3
                     toast_position,
                     routing,
                 };
-                let text = Config::write_notifications_to_toml(existing, &settings);
+                let text = Config::write_notifications_to_toml(existing, &settings).unwrap();
                 let (parsed, warnings) = Config::from_toml(&text);
                 assert!(warnings.is_empty(), "{warnings:?}\n{text}");
                 assert_eq!(parsed.notifications, settings, "{text}");
@@ -3253,13 +3368,13 @@ unfocused_text_desaturation = -0.3
                 assert!(text.contains("# mine"));
                 assert!(text.matches("[notifications]").count() <= 1, "{text}");
                 assert_eq!(
-                    Config::write_notifications_to_toml(&text, &settings),
+                    Config::write_notifications_to_toml(&text, &settings).unwrap(),
                     text,
                     "idempotent"
                 );
             }
         }
-        let text = Config::write_notifications_to_toml(existing, &Default::default());
+        let text = Config::write_notifications_to_toml(existing, &Default::default()).unwrap();
         assert!(
             !text.contains("[notifications]"),
             "defaults write no table: {text}"
@@ -3280,9 +3395,11 @@ unfocused_text_desaturation = -0.3
                     &cfg.default_profile,
                     &cfg.profile_order,
                     &cfg.profiles,
-                ),
+                )
+                .unwrap(),
                 &cfg.notifications,
             )
+            .unwrap()
         };
         let once = write("");
         let twice = write(&once);
@@ -3315,7 +3432,7 @@ unfocused_text_desaturation = -0.3
             unfocused_text_transparency: 0.35,
             unfocused_text_desaturation: 1.0,
         };
-        let text = Config::write_appearance_to_toml(existing, &edited);
+        let text = Config::write_appearance_to_toml(existing, &edited).unwrap();
         let (parsed, _) = Config::from_toml(&text);
         assert_eq!(parsed.appearance, edited, "{text}");
         assert!(
@@ -3325,11 +3442,12 @@ unfocused_text_desaturation = -0.3
         assert_eq!(parsed.profiles["dev"].color_scheme, "nord", "{text}");
         assert_eq!(text.matches("[appearance]").count(), 1, "{text}");
         assert_eq!(
-            Config::write_appearance_to_toml(&text, &edited),
+            Config::write_appearance_to_toml(&text, &edited).unwrap(),
             text,
             "idempotent"
         );
-        let text = Config::write_appearance_to_toml(existing, &AppearanceConfig::default());
+        let text =
+            Config::write_appearance_to_toml(existing, &AppearanceConfig::default()).unwrap();
         assert!(
             !text.contains("[appearance]"),
             "defaults write no table: {text}"
@@ -3351,18 +3469,7 @@ unfocused_text_desaturation = -0.3
              [profiles.ops]\ncolor_scheme = \"nord\"\ncontext_tint = 0.9\n",
         ] {
             let (cfg, _) = Config::from_toml(existing);
-            let text = Config::write_appearance_to_toml(
-                &Config::write_notifications_to_toml(
-                    &Config::write_profiles_to_toml(
-                        existing,
-                        &cfg.default_profile,
-                        &cfg.profile_order,
-                        &cfg.profiles,
-                    ),
-                    &cfg.notifications,
-                ),
-                &cfg.appearance,
-            );
+            let text = save_all(existing, &cfg).unwrap();
             assert!(!text.contains("[appearance]"), "{text}");
             let (saved, _) = Config::from_toml(&text);
             assert_eq!(saved.profiles.len(), cfg.profiles.len(), "{text}");
@@ -3373,6 +3480,264 @@ unfocused_text_desaturation = -0.3
                 );
             }
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // In-place editing of a hand-written config.toml
+    // -----------------------------------------------------------------------
+
+    /// Runs the three writers in the order the app saves with.
+    fn save_all(existing: &str, cfg: &Config) -> Result<String, ConfigWriteError> {
+        let text = Config::write_profiles_to_toml(
+            existing,
+            &cfg.default_profile,
+            &cfg.profile_order,
+            &cfg.profiles,
+        )?;
+        let text = Config::write_notifications_to_toml(&text, &cfg.notifications)?;
+        Config::write_appearance_to_toml(&text, &cfg.appearance)
+    }
+
+    /// A config whose every owned section differs from the defaults.
+    fn edited_config() -> Config {
+        let mut cfg = Config::default();
+        let dev = crate::profile::Profile {
+            color_scheme: "nord".to_string(),
+            font_size: 13.5,
+            context_tint: 0.4,
+            icon: Some("utilities-terminal".to_string()),
+            notifications: NotificationSettings {
+                bell: BellSettings {
+                    sound: SoundChoice::None,
+                    flash: true,
+                    indicator: false,
+                },
+                progress: false,
+                ..Default::default()
+            },
+            ..crate::profile::Profile::default()
+        };
+        cfg.add_profile("dev".to_string(), dev).unwrap();
+        cfg.add_profile("ops box".to_string(), crate::profile::Profile::default())
+            .unwrap();
+        cfg.set_default_profile("ops box").unwrap();
+        cfg.set_profile_order(vec!["ops box".to_string(), "dev".to_string()]);
+        cfg.notifications = GlobalNotificationSettings {
+            toast_position: ToastPosition::BottomCenter,
+            routing: Routing::SystemOnly,
+        };
+        cfg.appearance = AppearanceConfig {
+            context_border: false,
+            background_opacity: 0.73,
+            unfocused_text_transparency: 0.35,
+            unfocused_text_desaturation: 1.0,
+        };
+        cfg
+    }
+
+    /// Asserts `text` loads cleanly into exactly the saved parts of `cfg`.
+    fn assert_saved(text: &str, cfg: &Config) {
+        let (parsed, warnings) = Config::from_toml(text);
+        assert!(warnings.is_empty(), "{warnings:?}\n{text}");
+        assert_eq!(parsed.default_profile, cfg.default_profile, "{text}");
+        assert_eq!(parsed.profile_order, cfg.profile_order, "{text}");
+        assert_eq!(parsed.profiles, cfg.profiles, "{text}");
+        assert_eq!(parsed.notifications, cfg.notifications, "{text}");
+        assert_eq!(parsed.appearance, cfg.appearance, "{text}");
+    }
+
+    #[test]
+    fn every_owned_section_round_trips_and_a_second_save_changes_nothing() {
+        let cfg = edited_config();
+        for existing in ["", "# mine\n[future]\nkey = 1\n"] {
+            let once = save_all(existing, &cfg).unwrap();
+            assert_saved(&once, &cfg);
+            assert_eq!(save_all(&once, &cfg).unwrap(), once, "idempotent");
+            let fresh = Config::from_toml("").0;
+            let defaults = save_all(&once, &fresh).unwrap();
+            assert_saved(&defaults, &fresh);
+            for gone in ["[appearance]", "[notifications]", "dev", "ops box"] {
+                assert!(!defaults.contains(gone), "{gone}: {defaults}");
+            }
+        }
+    }
+
+    #[test]
+    fn dotted_keys_are_edited_where_they_are() {
+        let existing = "default_profile = \"dev\"\n\
+                        notifications.routing = \"automatic\"\n\
+                        appearance.context_border = true\n\
+                        profiles.dev.color_scheme = \"nord\"\n\
+                        profiles.dev.notifications.bell.flash = false\n";
+        let (mut cfg, _) = Config::from_toml(existing);
+        cfg.notifications.toast_position = ToastPosition::BottomCenter;
+        cfg.notifications.routing = Routing::SystemOnly;
+        cfg.appearance.context_border = false;
+        cfg.appearance.background_opacity = 0.5;
+        cfg.profiles
+            .get_mut("dev")
+            .unwrap()
+            .notifications
+            .bell
+            .flash = true;
+        cfg.profiles.get_mut("dev").unwrap().notifications.desktop = false;
+        let text = save_all(existing, &cfg).unwrap();
+        assert_saved(&text, &cfg);
+        for header in ["[notifications]", "[appearance]", "[profiles"] {
+            assert!(!text.contains(header), "no second definition: {text}");
+        }
+    }
+
+    #[test]
+    fn inline_tables_are_edited_in_place() {
+        let existing = "default_profile = \"dev\"\n\
+                        notifications = { routing = \"automatic\" }\n\
+                        appearance = { context_border = true, background_opacity = 0.5 }\n\
+                        [profiles]\n\
+                        dev = { color_scheme = \"nord\" }\n";
+        let (mut cfg, _) = Config::from_toml(existing);
+        cfg.notifications.routing = Routing::PreferInWindow;
+        cfg.appearance.context_border = false;
+        cfg.profiles.get_mut("dev").unwrap().font_size = 15.0;
+        cfg.profiles
+            .get_mut("dev")
+            .unwrap()
+            .notifications
+            .bell
+            .flash = true;
+        let text = save_all(existing, &cfg).unwrap();
+        assert_saved(&text, &cfg);
+        for header in ["[notifications]", "[appearance]", "[profiles.dev"] {
+            assert!(!text.contains(header), "no second definition: {text}");
+        }
+    }
+
+    #[test]
+    fn comments_and_unknown_keys_inside_owned_tables_survive() {
+        let existing = "# top\ndefault_profile = \"dev\" # pinned\n\n\
+                        [appearance]\n# how see-through\nbackground_opacity = 0.5 # half\n\
+                        future_look = \"glass\"\n\n\
+                        [notifications]\n# where toasts go\nrouting = \"system-only\"\nfuture = 1\n\n\
+                        [profiles.dev]\n# my scheme\ncolor_scheme = \"nord\"\nplugin = true\n\n\
+                        [profiles.dev.notifications.bell]\n# loud\nflash = true\nfuture = \"x\"\n";
+        let (mut cfg, _) = Config::from_toml(existing);
+        cfg.appearance.background_opacity = 0.8;
+        cfg.notifications.toast_position = ToastPosition::BottomCenter;
+        cfg.profiles.get_mut("dev").unwrap().color_scheme = "dracula".to_string();
+        let text = save_all(existing, &cfg).unwrap();
+        assert_saved(&text, &cfg);
+        for kept in [
+            "# top",
+            "# pinned",
+            "# how see-through",
+            "# half",
+            "future_look = \"glass\"",
+            "# where toasts go",
+            "future = 1",
+            "# my scheme",
+            "plugin = true",
+            "# loud",
+            "future = \"x\"",
+        ] {
+            assert!(text.contains(kept), "{kept}: {text}");
+        }
+        let text = save_all(&text, &Config::from_toml("").0).unwrap();
+        assert!(
+            text.contains("future_look") && text.contains("future = 1"),
+            "a reset keeps unknown keys and their tables: {text}"
+        );
+        for kept in ["# how see-through", "# where toasts go"] {
+            assert!(text.contains(kept), "a commented key stays: {text}");
+        }
+    }
+
+    #[test]
+    fn a_comment_above_an_emptied_table_stays_in_place() {
+        let fresh = Config::from_toml("").0;
+        for (existing, before) in [
+            (
+                "# look
+[appearance]
+context_border = false
+
+[future]
+k = 1
+",
+                "[future]",
+            ),
+            (
+                "[future]
+k = 1
+
+# look
+[appearance]
+context_border = false
+",
+                "",
+            ),
+        ] {
+            let text = save_all(existing, &fresh).unwrap();
+            assert!(!text.contains("[appearance]"), "{text}");
+            let at = text.find("# look").expect("comment kept");
+            assert!(text[at..].contains(before), "{text}");
+            assert_saved(&text, &fresh);
+        }
+    }
+
+    #[test]
+    fn a_top_level_array_of_arrays_is_not_mistaken_for_a_table() {
+        let existing = "matrix = [\n  [1, 2],\n  [\"appearance\"],\n]\n\n\
+                        [appearance]\ncontext_border = true\n";
+        let cfg = edited_config();
+        let text = save_all(existing, &cfg).unwrap();
+        assert_saved(&text, &cfg);
+        let table: toml::Table = toml::from_str(&text).unwrap();
+        let original: toml::Table = toml::from_str(existing).unwrap();
+        assert_eq!(table["matrix"], original["matrix"], "{text}");
+        assert!(text.contains("matrix = [\n  [1, 2],\n  [\"appearance\"],\n]"));
+    }
+
+    #[test]
+    fn an_unparsable_config_is_refused_by_every_writer() {
+        let cfg = edited_config();
+        // The last is valid TOML 1.1 that the loader's parser rejects; the
+        // loader fell back to defaults, so writing would wipe the file.
+        for broken in ["[broken", "a = 1\na = 2\n", "a = {\n  b = 1 }\n"] {
+            assert!(
+                matches!(
+                    Config::write_profiles_to_toml(
+                        broken,
+                        &cfg.default_profile,
+                        &cfg.profile_order,
+                        &cfg.profiles,
+                    ),
+                    Err(ConfigWriteError::InvalidExisting(_))
+                ),
+                "{broken:?}"
+            );
+            assert!(Config::write_notifications_to_toml(broken, &cfg.notifications).is_err());
+            assert!(Config::write_appearance_to_toml(broken, &cfg.appearance).is_err());
+        }
+    }
+
+    #[test]
+    fn an_owned_key_holding_a_non_table_is_refused() {
+        let cfg = edited_config();
+        for existing in ["appearance = 3\n", "notifications = 3\n", "profiles = 3\n"] {
+            assert!(save_all(existing, &cfg).is_err(), "{existing}");
+        }
+    }
+
+    #[test]
+    fn a_deleted_profile_leaves_the_file() {
+        let existing = "[profiles.dev]\ncolor_scheme = \"nord\"\n\n\
+                        [profiles.old]\ncolor_scheme = \"nord\"\n\n\
+                        [profiles.old.notifications.bell]\nflash = true\n";
+        let (mut cfg, _) = Config::from_toml(existing);
+        cfg.delete_profile("old").unwrap();
+        let text = save_all(existing, &cfg).unwrap();
+        assert_saved(&text, &cfg);
+        assert!(!text.contains("old"), "{text}");
     }
 }
 

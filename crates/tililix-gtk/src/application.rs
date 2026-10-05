@@ -1181,14 +1181,14 @@ impl Application {
     /// Serializes the saved parts of the current config into the config TOML
     /// and writes it to disk.
     ///
-    /// Reads the existing config file to preserve comments and formatting
-    /// (starting from an empty document if the file is missing), rebuilds
-    /// the `[profiles]` section and the global `[notifications]` and
-    /// `[appearance]` tables, then marks the resulting content on the config
+    /// Reads the existing config file (an empty document if it is missing),
+    /// edits the profiles and the global notifications and appearance keys in
+    /// place, keeping everything else, then marks the resulting content on the config
     /// watcher — via `mark_self_write()` — *before* writing, so the
     /// file-system event this write triggers is recognized as our own and
     /// doesn't cause a reload.
-    /// This is best-effort: failures are logged, never propagated.
+    /// This is best-effort: failures are logged, never propagated. A file
+    /// that does not parse is left untouched rather than overwritten.
     fn persist_config(&self) {
         let path = crate::config_watcher::config_path();
         let existing = match std::fs::read_to_string(&path) {
@@ -1204,18 +1204,23 @@ impl Application {
         };
 
         let config = self.config();
-        let new_content = tililix_core::Config::write_appearance_to_toml(
-            &tililix_core::Config::write_notifications_to_toml(
-                &tililix_core::Config::write_profiles_to_toml(
-                    &existing,
-                    &config.default_profile,
-                    &config.profile_order,
-                    &config.profiles,
-                ),
-                &config.notifications,
-            ),
-            &config.appearance,
-        );
+        let edited = tililix_core::Config::write_profiles_to_toml(
+            &existing,
+            &config.default_profile,
+            &config.profile_order,
+            &config.profiles,
+        )
+        .and_then(|text| {
+            tililix_core::Config::write_notifications_to_toml(&text, &config.notifications)
+        })
+        .and_then(|text| tililix_core::Config::write_appearance_to_toml(&text, &config.appearance));
+        let new_content = match edited {
+            Ok(text) => text,
+            Err(e) => {
+                log::warn!("not saving settings to {}: {e}", path.display());
+                return;
+            }
+        };
 
         if let Some(watcher) = self.imp().config_watcher.borrow().as_ref() {
             watcher.mark_self_write(&new_content);
