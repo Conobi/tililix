@@ -9,7 +9,7 @@
 //! the context rule, so they draw above it.
 
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use gtk4::prelude::*;
@@ -27,6 +27,8 @@ pub(crate) const CORNER_CLASS: &str = "tililix-corner-indicator";
 const BADGE_CLASS: &str = "tililix-status-badge";
 /// The pie of indeterminate progress.
 const PULSING_CLASS: &str = "pulsing";
+/// The corner indicator while the pointer is over it.
+const FADED_CLASS: &str = "faded";
 /// The bell flash overlay.
 pub(crate) const FLASH_CLASS: &str = "tililix-bell-flash";
 /// How long the bell flash shows.
@@ -184,6 +186,29 @@ struct Inner {
     shown: RefCell<Option<(PaneStatus, bool)>>,
 }
 
+impl Inner {
+    /// Fades the corner indicator while `pointer` (wrapper coordinates) is
+    /// over its area. It takes no events itself (`can-target` is off), so
+    /// the wrapper reports the pointer.
+    fn track_pointer(&self, pointer: Option<(f64, f64)>) {
+        let corner = &self.corner.root;
+        let over = pointer.is_some_and(|(x, y)| {
+            corner.is_visible()
+                && corner
+                    .parent()
+                    .and_then(|wrapper| corner.compute_bounds(&wrapper))
+                    .is_some_and(|b| {
+                        b.contains_point(&gtk4::graphene::Point::new(x as f32, y as f32))
+                    })
+        });
+        if over {
+            corner.add_css_class(FADED_CLASS);
+        } else {
+            corner.remove_css_class(FADED_CLASS);
+        }
+    }
+}
+
 impl Drop for Inner {
     /// Stops the flash timeout. It holds only a weak reference, but it
     /// would fire into a dead widget.
@@ -224,14 +249,29 @@ impl PaneStatusWidgets {
         flash.set_visible(false);
         wrapper.add_overlay(&flash);
 
-        Self(Rc::new(Inner {
+        let inner = Rc::new(Inner {
             header: header.clone(),
             header_badge,
             corner,
             flash,
             flash_timer: Rc::new(RefCell::new(None)),
             shown: RefCell::new(None),
-        }))
+        });
+        let motion = gtk4::EventControllerMotion::new();
+        let weak: Weak<Inner> = Rc::downgrade(&inner);
+        motion.connect_motion(move |_, x, y| {
+            if let Some(inner) = weak.upgrade() {
+                inner.track_pointer(Some((x, y)));
+            }
+        });
+        let weak: Weak<Inner> = Rc::downgrade(&inner);
+        motion.connect_leave(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.track_pointer(None);
+            }
+        });
+        wrapper.add_controller(motion);
+        Self(inner)
     }
 
     /// Shows `status`: in the header when `header_exists`, else in the
@@ -358,6 +398,18 @@ impl PaneStatusWidgets {
         [&self.0.header_badge, &self.0.corner].iter().any(|b| {
             b.root.is_visible() && b.pie.is_visible() && b.pie.has_css_class(PULSING_CLASS)
         })
+    }
+
+    /// Feeds a pointer position (wrapper coordinates), as the motion
+    /// controller does.
+    #[cfg(test)]
+    pub(crate) fn pointer_at(&self, pointer: Option<(f64, f64)>) {
+        self.0.track_pointer(pointer);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn corner_faded(&self) -> bool {
+        self.0.corner.root.has_css_class(FADED_CLASS)
     }
 
     /// Whether the bell flash is showing.

@@ -1149,6 +1149,28 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_corner_indicator_fades_under_the_pointer"]
+    fn the_corner_indicator_fades_under_the_pointer() {
+        let (app, _wid, tid) = seeded_app();
+        let pane = app.tab_widget(tid).expect("tab").focused_pane();
+        on_progress(&app, pane, ProgressState::Set(40));
+        pump(100);
+        let w = widgets(&app, tid, pane);
+        let b = w.corner_bounds().expect("the corner is allocated");
+        let centre = (
+            f64::from(b.x() + b.width() / 2.0),
+            f64::from(b.y() + b.height() / 2.0),
+        );
+        w.pointer_at(Some(centre));
+        assert!(w.corner_faded(), "fades while the pointer is over it");
+        w.pointer_at(Some((1.0, f64::from(b.y() + b.height()) + 40.0)));
+        assert!(!w.corner_faded(), "comes back when it leaves");
+        w.pointer_at(Some(centre));
+        w.pointer_at(None);
+        assert!(!w.corner_faded(), "and when the pointer leaves the pane");
+    }
+
+    #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_pie_repaints_when_the_style_changes"]
     fn the_pie_repaints_when_the_style_changes() {
         let (app, wid, first) = seeded_app();
