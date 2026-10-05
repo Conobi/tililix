@@ -1,5 +1,5 @@
-//! Freedesktop sound-theme lookup for the notification sound, as a pure
-//! function, in libcanberra's search order (`src/sound-theme-spec.c`).
+//! Freedesktop sound-theme lookup and enumeration for event sounds, as pure
+//! functions, in libcanberra's search order (`src/sound-theme-spec.c`).
 //!
 //! The caller supplies the base data directories, theme indexes, the locale
 //! and an existence test, and does the file-system probing itself. Theme,
@@ -10,6 +10,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+
+use super::is_theme_id;
 
 /// The event id a desktop notification sounds.
 pub const EVENT_ID: &str = "message-new-instant";
@@ -94,11 +96,116 @@ pub fn parse_index(text: &str) -> ThemeIndex {
     }
 }
 
+/// One event sound of a theme chain, as the preferences list it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThemeSound {
+    /// A valid [`is_theme_id`], so `SoundChoice::Theme` can hold it.
+    pub id: String,
+    /// [`readable_name`] of the id.
+    pub name: String,
+}
+
+/// A directory [`list_event_sounds`] asks the caller to list:
+/// `<base>/sounds/<theme>/<subdir>[/<locale>]`, merged over every base
+/// dir. `subdir` is `.` for the theme directory itself. Every part has
+/// passed [`safe_name`] (or is `.`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Listing<'a> {
+    pub theme: &'a str,
+    pub subdir: &'a str,
+    pub locale: Option<&'a str>,
+}
+
+/// One entry of a listed directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirEntry {
+    pub name: String,
+    pub is_dir: bool,
+}
+
+/// Every event sound `theme` offers, through its `Inherits` chain down to
+/// `freedesktop` (cycle-safe, at most 8 themes, as in the lookup). Reads the
+/// stereo or unprofiled directories and their locale subdirectories for
+/// `.oga`, `.ogg` and `.wav` files. The first theme that has an id decides:
+/// a `.disabled` there hides it (within one directory, `.disabled` wins).
+/// Ids that are not [`is_theme_id`] are skipped. Sorted by readable name.
+pub fn list_event_sounds(
+    theme: &str,
+    index_of: &dyn Fn(&str) -> Option<ThemeIndex>,
+    list: &dyn Fn(&Listing) -> Vec<DirEntry>,
+) -> Vec<ThemeSound> {
+    let (_, dirs) = theme_dirs(theme, index_of);
+    // id → playable, decided by the first directory that has it.
+    let mut decided: HashMap<String, bool> = HashMap::new();
+    let stereo = dirs
+        .iter()
+        .filter(|(_, d)| d.output_profile.is_empty() || d.output_profile == OUTPUT_PROFILE);
+    for (theme, dir) in stereo {
+        let listing = |locale: Option<&str>| {
+            list(&Listing {
+                theme: theme.as_str(),
+                subdir: &dir.name,
+                locale,
+            })
+        };
+        let top = listing(None);
+        // id → disabled, for this directory and its locale subdirectories.
+        let mut here: HashMap<String, bool> = HashMap::new();
+        let mut note = |entries: &[DirEntry]| {
+            for (id, disabled) in entries
+                .iter()
+                .filter(|e| !e.is_dir)
+                .filter_map(|e| sound_file_id(&e.name))
+            {
+                *here.entry(id.to_owned()).or_insert(false) |= disabled;
+            }
+        };
+        note(&top);
+        for locale in top.iter().filter(|e| e.is_dir && safe_name(&e.name)) {
+            note(&listing(Some(locale.name.as_str())));
+        }
+        for (id, disabled) in here {
+            decided.entry(id).or_insert(!disabled);
+        }
+    }
+    let mut sounds: Vec<ThemeSound> = decided
+        .into_iter()
+        .filter(|(_, playable)| *playable)
+        .map(|(id, _)| ThemeSound {
+            name: readable_name(&id),
+            id,
+        })
+        .collect();
+    sounds.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    sounds
+}
+
+/// `bell.oga` → `("bell", false)`, `bell.disabled` → `("bell", true)`;
+/// `None` for other extensions and for ids [`is_theme_id`] refuses.
+fn sound_file_id(file: &str) -> Option<(&str, bool)> {
+    let (id, ext) = file.rsplit_once('.')?;
+    if !EXTENSIONS.contains(&ext) || !is_theme_id(id) {
+        return None;
+    }
+    Some((id, ext == "disabled"))
+}
+
+/// `message-new-instant` → `Message new instant`.
+pub fn readable_name(id: &str) -> String {
+    let spaced = id.replace('-', " ");
+    let mut chars = spaced.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
 /// Finds the file for `event`, in libcanberra's order: every stereo or
 /// unprofiled subdirectory of `theme`, its ancestors (depth-first) and
 /// `freedesktop`; then the theme's own root; then unthemed sounds. In each
-/// place it tries every base dir, then the event id and its dash-shortened
-/// forms, then the locales, then the extensions.
+/// place it tries every base dir, then the locales, then the extensions.
+/// Only `event` itself matches: libcanberra would also try its
+/// dash-shortened forms, which would play another sound than the one named.
 ///
 /// `base_dirs` are data dirs (`$XDG_DATA_HOME`, then each `$XDG_DATA_DIRS`);
 /// `/sounds` is appended. `locale` is `LC_MESSAGES` (`None` = `"C"`).
@@ -115,21 +222,18 @@ pub fn find_sound(
         return None;
     }
     let sounds: Vec<PathBuf> = base_dirs.iter().map(|d| d.join("sounds")).collect();
-    let names = name_fallbacks(event);
     let locales = locale_fallbacks(locale);
     let probe = |theme: &str, subdir: &str| -> Option<Sound> {
         for base in &sounds {
-            for name in &names {
-                for locale in &locales {
-                    for ext in EXTENSIONS {
-                        let path = sound_path(base, theme, subdir, locale, name, ext);
-                        if exists(&path) {
-                            return Some(if ext == "disabled" {
-                                Sound::Disabled
-                            } else {
-                                Sound::File(path)
-                            });
-                        }
+            for locale in &locales {
+                for ext in EXTENSIONS {
+                    let path = sound_path(base, theme, subdir, locale, event, ext);
+                    if exists(&path) {
+                        return Some(if ext == "disabled" {
+                            Sound::Disabled
+                        } else {
+                            Sound::File(path)
+                        });
                     }
                 }
             }
@@ -209,17 +313,6 @@ fn sound_path(
     }
     path.push(format!("{name}.{ext}"));
     path
-}
-
-/// `message-new-instant` → `[message-new-instant, message-new, message]`.
-fn name_fallbacks(event: &str) -> Vec<&str> {
-    let mut names = vec![event];
-    let mut rest = event;
-    while let Some((head, _)) = rest.rsplit_once('-') {
-        names.push(head);
-        rest = head;
-    }
-    names
 }
 
 /// `(locale, before "@", before "_", "C", "")` without repeats, like
@@ -392,24 +485,35 @@ mod tests {
     }
 
     #[test]
-    fn a_shorter_name_in_an_earlier_theme_beats_the_full_name_later() {
+    fn a_shorter_name_never_stands_in_for_the_id() {
         let short = "/usr/share/sounds/t/stereo/message.oga";
         let w = World::new().theme("t", STEREO_INDEX).file(FDO).file(short);
-        assert_eq!(w.find("t", None), file(short));
+        assert_eq!(
+            w.find("t", None),
+            file(FDO),
+            "the full name in a later theme"
+        );
+        let w = World::new().theme("t", STEREO_INDEX).file(short);
+        assert_eq!(
+            w.find("t", None),
+            None,
+            "a shorter name alone is not the sound"
+        );
     }
 
     #[test]
-    fn base_dirs_outrank_names_and_names_outrank_locales() {
-        let home_short = "/xdg-data-home/.local/share/sounds/freedesktop/stereo/message.oga";
-        let w = World::new().file(home_short).file(FDO);
-        assert_eq!(w.find("freedesktop", None), file(home_short));
+    fn base_dirs_outrank_locales() {
+        let home_c =
+            "/xdg-data-home/.local/share/sounds/freedesktop/stereo/C/message-new-instant.oga";
+        let w = World::new().file(home_c).file(FDO);
+        assert_eq!(w.find("freedesktop", None), file(home_c));
         let w = World::new()
             .file("/usr/share/sounds/freedesktop/stereo/C/message.oga")
             .file(FDO);
         assert_eq!(
             w.find("freedesktop", None),
             file(FDO),
-            "the full name in any locale wins"
+            "a shorter name in any locale never matches"
         );
     }
 
@@ -463,7 +567,7 @@ mod tests {
     #[test]
     fn the_theme_root_then_unthemed_come_last() {
         let root = "/usr/share/sounds/t/message-new-instant.oga";
-        let unthemed = "/usr/share/sounds/message.wav";
+        let unthemed = "/usr/share/sounds/message-new-instant.wav";
         let w = World::new()
             .theme("t", STEREO_INDEX)
             .file(root)
@@ -508,5 +612,205 @@ mod tests {
         assert_eq!(w.find("evil", None), file(FDO));
         assert_eq!(w.find("evil/..", None), file(FDO));
         assert_eq!(w.find("freedesktop", Some("../../../z")), file(FDO));
+    }
+
+    /// Lists `theme`'s sounds over `indexes` and `listings`, where each
+    /// listing is `(theme, subdir, locale, names)` and a name ending in `/`
+    /// is a directory.
+    fn listed(
+        theme: &str,
+        indexes: &[(&str, &str)],
+        listings: &[(&str, &str, Option<&str>, &str)],
+    ) -> Vec<(String, String)> {
+        let indexes: HashMap<String, ThemeIndex> = indexes
+            .iter()
+            .map(|(name, text)| ((*name).to_owned(), parse_index(text)))
+            .collect();
+        let shelf: HashMap<(String, String, Option<String>), Vec<DirEntry>> = listings
+            .iter()
+            .map(|(theme, subdir, locale, names)| {
+                let entries = names
+                    .split_whitespace()
+                    .map(|n| match n.strip_suffix('/') {
+                        Some(dir) => DirEntry {
+                            name: dir.to_owned(),
+                            is_dir: true,
+                        },
+                        None => DirEntry {
+                            name: n.to_owned(),
+                            is_dir: false,
+                        },
+                    })
+                    .collect();
+                (
+                    (
+                        (*theme).to_owned(),
+                        (*subdir).to_owned(),
+                        locale.map(str::to_owned),
+                    ),
+                    entries,
+                )
+            })
+            .collect();
+        let index_of = |t: &str| indexes.get(t).cloned();
+        let list = |l: &Listing| {
+            shelf
+                .get(&(
+                    l.theme.to_owned(),
+                    l.subdir.to_owned(),
+                    l.locale.map(str::to_owned),
+                ))
+                .cloned()
+                .unwrap_or_default()
+        };
+        list_event_sounds(theme, &index_of, &list)
+            .into_iter()
+            .map(|s| (s.id, s.name))
+            .collect()
+    }
+
+    fn pairs(p: &[(&str, &str)]) -> Vec<(String, String)> {
+        p.iter()
+            .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn every_sound_of_the_chain_is_listed_once_by_readable_name() {
+        let child = inheriting("freedesktop");
+        let got = listed(
+            "child",
+            &[("freedesktop", STEREO_INDEX), ("child", child.as_str())],
+            &[
+                (
+                    "freedesktop",
+                    "stereo",
+                    None,
+                    "bell.oga complete.oga message-new-instant.oga",
+                ),
+                (
+                    "child",
+                    "stereo",
+                    None,
+                    "bell.ogg dialog-warning.wav readme.txt",
+                ),
+            ],
+        );
+        assert_eq!(
+            got,
+            pairs(&[
+                ("bell", "Bell"),
+                ("complete", "Complete"),
+                ("dialog-warning", "Dialog warning"),
+                ("message-new-instant", "Message new instant"),
+            ])
+        );
+    }
+
+    #[test]
+    fn the_first_theme_with_an_id_decides_whether_it_is_disabled() {
+        let child = inheriting("freedesktop");
+        let indexes = [("freedesktop", STEREO_INDEX), ("child", child.as_str())];
+        let hidden = listed(
+            "child",
+            &indexes,
+            &[
+                ("child", "stereo", None, "bell.disabled"),
+                ("freedesktop", "stereo", None, "bell.oga complete.oga"),
+            ],
+        );
+        assert_eq!(hidden, pairs(&[("complete", "Complete")]));
+        let shown = listed(
+            "child",
+            &indexes,
+            &[
+                ("child", "stereo", None, "bell.oga"),
+                ("freedesktop", "stereo", None, "bell.disabled"),
+            ],
+        );
+        assert_eq!(shown, pairs(&[("bell", "Bell")]));
+    }
+
+    #[test]
+    fn disabled_wins_within_one_directory() {
+        let got = listed(
+            "freedesktop",
+            &[("freedesktop", STEREO_INDEX)],
+            &[(
+                "freedesktop",
+                "stereo",
+                None,
+                "bell.oga bell.disabled complete.oga",
+            )],
+        );
+        assert_eq!(got, pairs(&[("complete", "Complete")]));
+    }
+
+    #[test]
+    fn locale_directories_add_their_sounds_once() {
+        let got = listed(
+            "freedesktop",
+            &[("freedesktop", STEREO_INDEX)],
+            &[
+                ("freedesktop", "stereo", None, "C/ fr/ ../"),
+                ("freedesktop", "stereo", Some("C"), "bell.oga"),
+                (
+                    "freedesktop",
+                    "stereo",
+                    Some("fr"),
+                    "bell.oga service-login.oga",
+                ),
+            ],
+        );
+        assert_eq!(
+            got,
+            pairs(&[("bell", "Bell"), ("service-login", "Service login")])
+        );
+    }
+
+    #[test]
+    fn an_inherits_cycle_ends() {
+        let (a, b) = (inheriting("b"), inheriting("a"));
+        let got = listed(
+            "a",
+            &[
+                ("freedesktop", STEREO_INDEX),
+                ("a", a.as_str()),
+                ("b", b.as_str()),
+            ],
+            &[
+                ("a", "stereo", None, "x.oga"),
+                ("b", "stereo", None, "y.oga"),
+                ("freedesktop", "stereo", None, "z.oga"),
+            ],
+        );
+        assert_eq!(got, pairs(&[("x", "X"), ("y", "Y"), ("z", "Z")]));
+    }
+
+    #[test]
+    fn other_profiles_and_ids_a_choice_cannot_hold_are_skipped() {
+        let index = "[Sound Theme]\nDirectories=surround,stereo\n[surround]\nOutputProfile=5.1\n[stereo]\nOutputProfile=stereo\n";
+        let got = listed(
+            "t",
+            &[("freedesktop", STEREO_INDEX), ("t", index)],
+            &[
+                ("t", "surround", None, "surround-only.oga"),
+                (
+                    "t",
+                    "stereo",
+                    None,
+                    "Bell.oga a.b.oga .oga bell.mp3 bell.oga",
+                ),
+            ],
+        );
+        assert_eq!(got, pairs(&[("bell", "Bell")]));
+    }
+
+    #[test]
+    fn readable_names_replace_dashes_and_capitalise() {
+        assert_eq!(readable_name("bell"), "Bell");
+        assert_eq!(readable_name("message-new-instant"), "Message new instant");
+        assert_eq!(readable_name("0-9"), "0 9");
+        assert_eq!(readable_name(""), "");
     }
 }
