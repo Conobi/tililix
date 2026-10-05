@@ -18,6 +18,7 @@ pub(crate) const CANBERRA_SONAME: &str = "libcanberra.so.0";
 /// `CA_ERROR_INVALID`: a bad argument (here, a string with a NUL byte).
 pub(crate) const CA_ERROR_INVALID: c_int = -2;
 /// `CA_ERROR_NODRIVER`: the requested driver is not installed.
+#[cfg(test)]
 pub(crate) const CA_ERROR_NODRIVER: c_int = -5;
 
 /// Opaque `ca_context`.

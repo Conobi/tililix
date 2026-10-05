@@ -257,7 +257,7 @@ impl Worker {
 
     /// The output, opened on first use. A failure turns sounds off; a later
     /// request retries at most once per [`RETRY_AFTER`]. One log line per
-    /// state change, none per failed retry.
+    /// state change, none per retry that fails for the same reason.
     fn output(&mut self) -> Option<&mut dyn Output> {
         let now = (self.clock)();
         let due = match &self.state {
@@ -266,7 +266,10 @@ impl Worker {
             State::Ready(_) => false,
         };
         if due {
-            let was_disabled = matches!(self.state, State::Disabled { .. });
+            let previous = match &self.state {
+                State::Disabled { reason, .. } => Some(reason.clone()),
+                State::Closed | State::Ready(_) => None,
+            };
             self.state = match (self.open)(&self.theme) {
                 Ok(Opened { driver, output }) => {
                     log::info!("event sounds: libcanberra, {driver} driver");
@@ -274,7 +277,7 @@ impl Worker {
                     State::Ready(output)
                 }
                 Err(reason) => {
-                    if !was_disabled {
+                    if previous.as_ref() != Some(&reason) {
                         log::warn!(
                             "event sounds disabled: {reason}; retrying at most once a minute"
                         );

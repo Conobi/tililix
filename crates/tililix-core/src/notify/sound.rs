@@ -1,66 +1,16 @@
 //! How one desktop notification's sound is split between the notification
-//! server and local playback, and the file shape a custom sound must have.
+//! server and local playback, so that it plays exactly once.
 //!
-//! Pure. The checks that need the file system (regular file, size) are in
-//! `tililix-gtk`, which also plays the sound.
+//! Pure. Files are checked, and sounds played, in `tililix-gtk`.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use super::sound_theme::EVENT_ID;
+use super::event_sound::EventSound;
 use super::SoundChoice;
 
-/// Extensions a custom sound file may have, compared case-insensitively.
-pub const SOUND_FILE_EXTENSIONS: [&str; 5] = ["oga", "ogg", "wav", "flac", "mp3"];
-
-/// Larger custom files are refused. A notification sound is a blip, and a
-/// mistyped path to a large file would be decoded on every notification.
+/// Larger custom files are refused: an event sound is a blip, and a
+/// mistyped path to a large file would be read on every event.
 pub const MAX_SOUND_FILE_BYTES: u64 = 5 * 1024 * 1024;
-
-/// `sound` in `[profiles.<name>.notifications]`: `"system"`, `"none"` or an
-/// absolute path.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum NotificationSound {
-    /// The sound theme's `message-new-instant`.
-    #[default]
-    System,
-    /// Silent (`"none"` in TOML).
-    Off,
-    /// A file the user chose. Only its shape is known to be valid
-    /// ([`has_sound_file_shape`]); `tililix-gtk` checks the file before each use.
-    File(PathBuf),
-}
-
-impl From<&SoundChoice> for NotificationSound {
-    /// What the local player and the server hints can do with `choice`
-    /// today: every theme id plays the theme's message sound. `DesktopBell`
-    /// never reaches a notification (the parser refuses it) and maps there too.
-    fn from(choice: &SoundChoice) -> Self {
-        match choice {
-            SoundChoice::None => Self::Off,
-            SoundChoice::File(path) => Self::File(path.clone()),
-            SoundChoice::Theme(_) | SoundChoice::DesktopBell => Self::System,
-        }
-    }
-}
-
-/// Absolute, UTF-8, free of control characters (so it survives the TOML
-/// writer), with a file name and a supported extension.
-pub fn has_sound_file_shape(path: &Path) -> bool {
-    let Some(text) = path.to_str() else {
-        return false;
-    };
-    path.is_absolute()
-        && !text.chars().any(char::is_control)
-        && path.file_stem().is_some_and(|stem| !stem.is_empty())
-        && path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|ext| {
-                SOUND_FILE_EXTENSIONS
-                    .iter()
-                    .any(|ok| ext.eq_ignore_ascii_case(ok))
-            })
-}
 
 /// How the active backend's server treats sound hints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,43 +29,32 @@ pub enum ServerSound {
 pub enum SoundHint {
     None,
     /// `sound-name`, a sound-theme event id.
-    Name(&'static str),
-    /// `sound-file`.
+    Name(String),
+    /// `sound-file`, a file that passed the event-sound checks.
     File(PathBuf),
     /// `suppress-sound=true` (Plasma honours it; others ignore it).
     Suppress,
 }
 
-/// What Tililix plays itself once the notification is posted.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LocalSound {
-    None,
-    /// The sound theme's [`EVENT_ID`].
-    Theme,
-    File(PathBuf),
-}
-
-/// One notification's sound: the hint for the server, and what to play locally.
+/// One notification's sound: the hint for the server, and what Tililix
+/// plays itself once the notification is posted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SoundRoute {
     pub hint: SoundHint,
-    pub local: LocalSound,
+    pub local: Option<EventSound>,
 }
 
 /// Splits `sound` so that it plays once: by a server that plays hints, else
-/// locally. `Off` asks fd.o servers to stay silent.
-pub fn route_sound(sound: &NotificationSound, server: ServerSound) -> SoundRoute {
-    let (hint, local) = match (sound, server) {
-        (NotificationSound::Off, ServerSound::NoHints) => (SoundHint::None, LocalSound::None),
-        (NotificationSound::Off, _) => (SoundHint::Suppress, LocalSound::None),
-        (NotificationSound::System, ServerSound::Plays) => {
-            (SoundHint::Name(EVENT_ID), LocalSound::None)
-        }
-        (NotificationSound::File(path), ServerSound::Plays) => {
-            (SoundHint::File(path.clone()), LocalSound::None)
-        }
-        (NotificationSound::System, _) => (SoundHint::None, LocalSound::Theme),
-        (NotificationSound::File(path), _) => (SoundHint::None, LocalSound::File(path.clone())),
+/// locally. `None` asks fd.o servers to stay silent. `DesktopBell` never
+/// reaches a notification (the parser refuses it) and plays nothing here.
+pub fn route_sound(sound: &SoundChoice, server: ServerSound) -> SoundRoute {
+    let (hint, local) = match (sound, EventSound::from_choice(sound), server) {
+        (SoundChoice::None, _, ServerSound::NoHints) => (SoundHint::None, None),
+        (SoundChoice::None, _, _) => (SoundHint::Suppress, None),
+        (_, None, _) => (SoundHint::None, None),
+        (_, Some(EventSound::Theme(id)), ServerSound::Plays) => (SoundHint::Name(id), None),
+        (_, Some(EventSound::File(path)), ServerSound::Plays) => (SoundHint::File(path), None),
+        (_, Some(local), _) => (SoundHint::None, Some(local)),
     };
     SoundRoute { hint, local }
 }
@@ -124,62 +63,30 @@ pub fn route_sound(sound: &NotificationSound, server: ServerSound) -> SoundRoute
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_sound_file_needs_an_absolute_path_and_a_known_extension() {
-        assert!(has_sound_file_shape(Path::new(
-            "/srv/u/Sounds/ding \"x\".OGA"
-        )));
-        for bad in [
-            "",
-            "System",
-            "ding.ogg",
-            "./ding.ogg",
-            "/srv/u/ding",
-            "/srv/u/ding.exe",
-            "/srv/u/ding.ogg.sh",
-            "/srv/u/.ogg",
-            "/srv/u/di\u{0}ng.ogg",
-            "/srv/u/di\nng.ogg",
-        ] {
-            assert!(!has_sound_file_shape(Path::new(bad)), "{bad:?}");
-        }
+    const SERVERS: [ServerSound; 3] = [
+        ServerSound::NoHints,
+        ServerSound::Ignores,
+        ServerSound::Plays,
+    ];
+
+    fn choices() -> [SoundChoice; 4] {
+        [
+            SoundChoice::None,
+            SoundChoice::DesktopBell,
+            SoundChoice::Theme("complete".into()),
+            SoundChoice::File("/s/a.ogg".into()),
+        ]
     }
 
     #[test]
-    fn every_choice_maps_to_what_the_player_knows() {
-        let file = PathBuf::from("/s/a.ogg");
-        assert_eq!(
-            NotificationSound::from(&SoundChoice::None),
-            NotificationSound::Off
-        );
-        assert_eq!(
-            NotificationSound::from(&SoundChoice::Theme("bell".into())),
-            NotificationSound::System
-        );
-        assert_eq!(
-            NotificationSound::from(&SoundChoice::File(file.clone())),
-            NotificationSound::File(file)
-        );
-    }
-
-    #[test]
-    fn every_route_sounds_exactly_once_unless_off() {
-        let file = PathBuf::from("/s/a.ogg");
-        for sound in [
-            NotificationSound::System,
-            NotificationSound::Off,
-            NotificationSound::File(file),
-        ] {
-            for server in [
-                ServerSound::NoHints,
-                ServerSound::Ignores,
-                ServerSound::Plays,
-            ] {
+    fn every_route_sounds_exactly_once_unless_silent() {
+        for sound in choices() {
+            for server in SERVERS {
                 let route = route_sound(&sound, server);
                 let by_server = server == ServerSound::Plays
                     && matches!(route.hint, SoundHint::Name(_) | SoundHint::File(_));
-                let locally = route.local != LocalSound::None;
-                let want = sound != NotificationSound::Off;
+                let locally = route.local.is_some();
+                let want = matches!(sound, SoundChoice::Theme(_) | SoundChoice::File(_));
                 assert_eq!(
                     usize::from(by_server) + usize::from(locally),
                     usize::from(want),
@@ -198,32 +105,39 @@ mod tests {
 
     #[test]
     fn routes_match_the_server() {
+        let theme = SoundChoice::Theme("complete".into());
         let file = PathBuf::from("/s/a.ogg");
-        let custom = NotificationSound::File(file.clone());
-        let route = |s: &NotificationSound, srv| route_sound(s, srv);
+        let custom = SoundChoice::File(file.clone());
         assert_eq!(
-            route(&NotificationSound::System, ServerSound::Plays).hint,
-            SoundHint::Name(EVENT_ID)
+            route_sound(&theme, ServerSound::Plays).hint,
+            SoundHint::Name("complete".into())
         );
         assert_eq!(
-            route(&custom, ServerSound::Plays).hint,
+            route_sound(&custom, ServerSound::Plays).hint,
             SoundHint::File(file.clone())
         );
         assert_eq!(
-            route(&NotificationSound::Off, ServerSound::Plays).hint,
+            route_sound(&SoundChoice::None, ServerSound::Plays).hint,
             SoundHint::Suppress
         );
         assert_eq!(
-            route(&NotificationSound::Off, ServerSound::Ignores).hint,
+            route_sound(&SoundChoice::None, ServerSound::Ignores).hint,
             SoundHint::Suppress
         );
         assert_eq!(
-            route(&NotificationSound::System, ServerSound::Ignores).local,
-            LocalSound::Theme
+            route_sound(&theme, ServerSound::Ignores).local,
+            Some(EventSound::Theme("complete".into()))
         );
         assert_eq!(
-            route(&custom, ServerSound::NoHints).local,
-            LocalSound::File(file)
+            route_sound(&custom, ServerSound::NoHints).local,
+            Some(EventSound::File(file))
+        );
+        assert_eq!(
+            route_sound(&SoundChoice::DesktopBell, ServerSound::Plays),
+            SoundRoute {
+                hint: SoundHint::None,
+                local: None
+            }
         );
     }
 }

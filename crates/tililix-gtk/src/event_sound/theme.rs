@@ -22,6 +22,7 @@ pub(crate) struct ThemeFiles {
 
 impl ThemeFiles {
     /// `dirs` are data dirs in search order; `/sounds` is appended.
+    #[cfg(test)]
     pub(crate) fn new(dirs: Vec<PathBuf>, locale: Option<String>) -> Self {
         Self { dirs, locale }
     }
@@ -49,6 +50,8 @@ impl ThemeFiles {
         )
     }
 
+    // Listed by the preferences' sound rows, which come next.
+    #[allow(dead_code)]
     pub(crate) fn list(&self, theme: &str) -> Vec<ThemeSound> {
         sound_theme::list_event_sounds(theme, &|t| read_index(&self.dirs, t), &|l| {
             list_dir(&self.dirs, l)

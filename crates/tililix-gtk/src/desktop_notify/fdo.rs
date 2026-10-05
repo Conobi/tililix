@@ -362,7 +362,7 @@ pub(crate) fn hints(app_id: &str, sound: &SoundHint) -> glib::Variant {
     match sound {
         SoundHint::None => {}
         SoundHint::Name(name) => dict.insert_value("sound-name", &name.to_variant()),
-        // UTF-8 by construction (`has_sound_file_shape`).
+        // UTF-8 by construction: `SoundChoice::parse` takes a `&str`, and a pick is checked.
         SoundHint::File(p) => dict.insert_value("sound-file", &p.to_string_lossy().to_variant()),
         SoundHint::Suppress => dict.insert_value("suppress-sound", &true.to_variant()),
     }
@@ -524,7 +524,7 @@ mod tests {
         let cases = [
             (SoundHint::None, None),
             (
-                SoundHint::Name("message-new-instant"),
+                SoundHint::Name("message-new-instant".into()),
                 Some(("sound-name", "message-new-instant".to_variant())),
             ),
             (

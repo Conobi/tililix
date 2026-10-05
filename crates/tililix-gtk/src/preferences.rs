@@ -1377,7 +1377,7 @@ fn build_notifications_group(
     current_name: &Rc<RefCell<String>>,
     draft: &Rc<DraftState>,
 ) -> adw::PreferencesGroup {
-    use tililix_core::notify::{NotificationSound, SoundChoice, SoundUse};
+    use tililix_core::notify::{SoundChoice, SoundUse};
 
     let settings = &profile.notifications;
     let group = adw::PreferencesGroup::builder()
@@ -1501,7 +1501,7 @@ fn build_notifications_group(
         choose.connect_clicked(move |button| {
             let filter = gtk4::FileFilter::new();
             filter.set_name(Some("Sounds"));
-            for ext in tililix_core::notify::SOUND_FILE_EXTENSIONS {
+            for ext in ["oga", "ogg", "wav"] {
                 filter.add_suffix(ext);
             }
             let filters = gtk4::gio::ListStore::new::<gtk4::FileFilter>();
@@ -1531,11 +1531,6 @@ fn build_notifications_group(
                         row.set_selected(sound_index(&current_sound()));
                         return;
                     };
-                    if let Err(problem) = crate::desktop_notify::sound::check_choice(&path) {
-                        row.set_selected(sound_index(&current_sound()));
-                        row.set_subtitle(&format!("{} {problem}", path.display()));
-                        return;
-                    }
                     *chosen.borrow_mut() = Some(path.clone());
                     if row.selected() == CUSTOM_SOUND {
                         apply_sound(SoundChoice::File(path));
@@ -1548,9 +1543,8 @@ fn build_notifications_group(
     }
     {
         let current_sound = Rc::clone(&current_sound);
-        preview.connect_clicked(move |_| {
-            crate::desktop_notify::sound::preview(&NotificationSound::from(&current_sound()))
-        });
+        preview
+            .connect_clicked(move |button| crate::event_sound::preview(&current_sound(), button));
     }
     group.add(&sound_row);
     group.add(&progress_row);

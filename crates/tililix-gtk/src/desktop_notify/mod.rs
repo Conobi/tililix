@@ -1,5 +1,5 @@
-//! Desktop notification delivery: backend selection, sound and the X11
-//! urgency hint.
+//! Desktop notification delivery: backend selection, the notification's
+//! sound routing and the X11 urgency hint.
 //!
 //! The backend is chosen at startup and again whenever a notification
 //! service appears on or vanishes from the session bus:
@@ -11,17 +11,17 @@
 
 pub(crate) mod fdo;
 mod gnotification;
-pub(crate) mod sound;
 pub(crate) mod urgency;
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gtk4::prelude::*;
 use tililix_core::notify::{
-    route_sound, DesktopNotification, LocalSound, NotificationSound, ServerSound, SoundHint,
+    route_sound, DesktopNotification, EventSound, PlayKind, ServerSound, SoundChoice, SoundHint,
     SoundRoute,
 };
 use tililix_core::PaneId;
@@ -155,6 +155,57 @@ impl Backend {
     }
 }
 
+/// Which pending post of a pane is still wanted. A post takes a ticket; a
+/// withdraw, a withdraw-all or a newer post for the pane makes older
+/// tickets stale, so a file check that answers late posts nothing.
+#[derive(Default)]
+pub(crate) struct PostGenerations {
+    next: Cell<u64>,
+    live: RefCell<HashMap<PaneId, u64>>,
+}
+
+impl PostGenerations {
+    pub(crate) fn issue(&self, pane: PaneId) -> u64 {
+        let ticket = self.next.get() + 1;
+        self.next.set(ticket);
+        self.live.borrow_mut().insert(pane, ticket);
+        ticket
+    }
+
+    /// Whether `ticket` is still `pane`'s live post; consumes it if so.
+    pub(crate) fn take_if_live(&self, pane: PaneId, ticket: u64) -> bool {
+        let mut live = self.live.borrow_mut();
+        let current = live.get(&pane) == Some(&ticket);
+        if current {
+            live.remove(&pane);
+        }
+        current
+    }
+
+    pub(crate) fn revoke(&self, pane: PaneId) {
+        self.live.borrow_mut().remove(&pane);
+    }
+
+    pub(crate) fn revoke_all(&self) {
+        self.live.borrow_mut().clear();
+    }
+}
+
+/// Runs `deliver` with `sound` once it is checked on the sound worker, if
+/// the ticket is still live then; a stale reply is dropped silently.
+async fn deliver_when_checked(
+    generations: &PostGenerations,
+    pane: PaneId,
+    ticket: u64,
+    sound: SoundChoice,
+    deliver: impl FnOnce(&SoundChoice),
+) {
+    let sound = crate::event_sound::checked_notification_sound(sound).await;
+    if generations.take_if_live(pane, ticket) {
+        deliver(&sound);
+    }
+}
+
 /// The application's [`DesktopSink`]: the current backend, plus the sound and
 /// the X11 urgency hint, which work the same whatever the backend.
 pub(crate) struct DesktopNotifier {
@@ -170,6 +221,8 @@ pub(crate) struct DesktopNotifier {
     /// Stops each bus-name watch. (The watcher id type is not nameable:
     /// gio 0.20 shadows it with another `WatcherId`.)
     unwatch: RefCell<Vec<Box<dyn FnOnce()>>>,
+    /// Which pending custom-sound post of each pane is still wanted.
+    generations: Rc<PostGenerations>,
 }
 
 /// Builds the notifier, installs it as the application's desktop sink and
@@ -190,6 +243,7 @@ pub(crate) fn install(app: &Application) {
         fdo_owner: RefCell::new(None),
         backend: RefCell::new(Rc::new(Backend::InAppOnly)),
         unwatch: RefCell::default(),
+        generations: Rc::default(),
     });
     // In a sandbox GLib sends GNotification to the portal, and the bus is
     // filtered: there is nothing to watch.
@@ -365,9 +419,9 @@ trait PostEffects {
     fn gio_post(&self);
     /// Posts through the fd.o client with `hint`, then plays `on_posted`
     /// locally once the server accepted the notification.
-    fn fdo_post(&self, hint: SoundHint, on_posted: LocalSound);
-    /// Plays `local` now.
-    fn play_now(&self, local: LocalSound);
+    fn fdo_post(&self, hint: SoundHint, on_posted: Option<EventSound>);
+    /// Plays `sound` now.
+    fn play_now(&self, sound: EventSound);
     /// Sets the X11 urgency hint on the pane's window (a no-op when active).
     fn mark_urgent(&self);
 }
@@ -378,7 +432,7 @@ trait PostEffects {
 fn dispatch_post(
     kind: BackendKind,
     fdo_plays_sound: bool,
-    sound: &NotificationSound,
+    sound: &SoundChoice,
     has_window: bool,
     effects: &impl PostEffects,
 ) {
@@ -386,9 +440,10 @@ fn dispatch_post(
         BackendKind::InAppOnly => {}
         BackendKind::GNotification => {
             effects.gio_post();
-            let local = route_sound(sound, ServerSound::NoHints).local;
-            if !GNOTIFICATION_SERVER_PLAYS_SOUND && local != LocalSound::None {
-                effects.play_now(local);
+            if !GNOTIFICATION_SERVER_PLAYS_SOUND {
+                if let Some(local) = route_sound(sound, ServerSound::NoHints).local {
+                    effects.play_now(local);
+                }
             }
         }
         BackendKind::Fdo => {
@@ -421,16 +476,18 @@ impl PostEffects for LiveEffects<'_> {
         }
     }
 
-    fn fdo_post(&self, hint: SoundHint, on_posted: LocalSound) {
+    fn fdo_post(&self, hint: SoundHint, on_posted: Option<EventSound>) {
         if let Backend::Fdo(client) = self.backend {
             client.post(self.notification, self.target, &hint, move || {
-                sound::play_for_notification(&on_posted)
+                if let Some(sound) = on_posted {
+                    crate::event_sound::play(PlayKind::Notification, sound);
+                }
             });
         }
     }
 
-    fn play_now(&self, local: LocalSound) {
-        sound::play_for_notification(&local);
+    fn play_now(&self, sound: EventSound) {
+        crate::event_sound::play(PlayKind::Notification, sound);
     }
 
     fn mark_urgent(&self) {
@@ -447,40 +504,74 @@ impl DesktopSink for DesktopNotifier {
         target: &str,
         window: Option<&crate::window::Window>,
     ) {
-        let sound = sound::effective(&NotificationSound::from(&notification.sound));
         let backend = Rc::clone(&self.backend.borrow());
-        if matches!(*backend, Backend::InAppOnly) {
-            log::debug!(
-                "no notification server: pane {} keeps its in-app marks",
-                notification.pane
-            );
+        // Every post takes a ticket, so a newer post supersedes a pending one.
+        let ticket = self.generations.issue(notification.pane);
+        if !matches!(notification.sound, SoundChoice::File(_)) {
+            self.generations.take_if_live(notification.pane, ticket);
+            deliver(&backend, notification, target, window, &notification.sound);
+            return;
         }
-        let fdo_plays_sound =
-            matches!(&*backend, Backend::Fdo(client) if client.capabilities().sound);
-        let effects = LiveEffects {
-            backend: &backend,
-            notification,
-            target,
-            window,
-        };
-        dispatch_post(
-            backend.kind(),
-            fdo_plays_sound,
-            &sound,
-            window.is_some(),
-            &effects,
-        );
+        // The GTK thread never reads the file: the sound worker checks it,
+        // and the post follows its answer, unless it was withdrawn or
+        // superseded meanwhile. An unusable file posts with the default
+        // message sound (logged once).
+        let (notification, target) = (notification.clone(), target.to_owned());
+        let window = window.map(|w| w.downgrade());
+        let generations = Rc::clone(&self.generations);
+        glib::spawn_future_local(async move {
+            let pane = notification.pane;
+            let sound = notification.sound.clone();
+            deliver_when_checked(&generations, pane, ticket, sound, |sound| {
+                let window = window.and_then(|w| w.upgrade());
+                deliver(&backend, &notification, &target, window.as_ref(), sound);
+            })
+            .await;
+        });
     }
 
     fn withdraw(&self, pane: PaneId) {
+        self.generations.revoke(pane);
         let backend = Rc::clone(&self.backend.borrow());
         backend.withdraw(pane);
     }
 
     fn withdraw_all(&self) {
+        self.generations.revoke_all();
         let backend = Rc::clone(&self.backend.borrow());
         backend.withdraw_all();
     }
+}
+
+/// Posts `notification` on `backend` with `sound`: the sound plays once
+/// (server or local), and the window is marked urgent.
+fn deliver(
+    backend: &Backend,
+    notification: &DesktopNotification,
+    target: &str,
+    window: Option<&crate::window::Window>,
+    sound: &SoundChoice,
+) {
+    if matches!(backend, Backend::InAppOnly) {
+        log::debug!(
+            "no notification server: pane {} keeps its in-app marks",
+            notification.pane
+        );
+    }
+    let fdo_plays_sound = matches!(backend, Backend::Fdo(client) if client.capabilities().sound);
+    let effects = LiveEffects {
+        backend,
+        notification,
+        target,
+        window,
+    };
+    dispatch_post(
+        backend.kind(),
+        fdo_plays_sound,
+        sound,
+        window.is_some(),
+        &effects,
+    );
 }
 
 #[cfg(test)]
@@ -505,13 +596,13 @@ mod tests {
         fn gio_post(&self) {
             self.0.borrow_mut().push("gio".into());
         }
-        fn fdo_post(&self, hint: SoundHint, on_posted: LocalSound) {
+        fn fdo_post(&self, hint: SoundHint, on_posted: Option<EventSound>) {
             self.0
                 .borrow_mut()
                 .push(format!("fdo {hint:?} then {on_posted:?}"));
         }
-        fn play_now(&self, local: LocalSound) {
-            self.0.borrow_mut().push(format!("play {local:?}"));
+        fn play_now(&self, sound: EventSound) {
+            self.0.borrow_mut().push(format!("play {sound:?}"));
         }
         fn mark_urgent(&self) {
             self.0.borrow_mut().push("urgent".into());
@@ -521,7 +612,7 @@ mod tests {
     fn post_with(
         kind: BackendKind,
         fdo_plays: bool,
-        sound: &NotificationSound,
+        sound: &SoundChoice,
         window: bool,
     ) -> Vec<String> {
         let recorder = Recorder::default();
@@ -529,47 +620,109 @@ mod tests {
         recorder.0.into_inner()
     }
 
+    fn message() -> SoundChoice {
+        SoundChoice::Theme("message-new-instant".into())
+    }
+
     #[test]
     fn each_backend_gets_the_post_and_the_sound_is_routed_once() {
-        use NotificationSound::{Off, System};
-        let file = NotificationSound::File("/s/a.ogg".into());
+        let complete = SoundChoice::Theme("complete".into());
+        let file = SoundChoice::File("/s/a.ogg".into());
         assert_eq!(
-            post_with(BackendKind::GNotification, false, &System, true),
-            ["gio", "play Theme", "urgent"]
+            post_with(BackendKind::GNotification, false, &message(), true),
+            ["gio", "play Theme(\"message-new-instant\")", "urgent"]
         );
         assert_eq!(
-            post_with(BackendKind::GNotification, false, &Off, true),
+            post_with(BackendKind::GNotification, false, &SoundChoice::None, true),
             ["gio", "urgent"]
         );
         assert_eq!(
-            post_with(BackendKind::Fdo, true, &System, true),
-            ["fdo Name(\"message-new-instant\") then None", "urgent"]
+            post_with(BackendKind::Fdo, true, &complete, true),
+            ["fdo Name(\"complete\") then None", "urgent"]
+        );
+        assert_eq!(
+            post_with(BackendKind::Fdo, true, &file, true),
+            ["fdo File(\"/s/a.ogg\") then None", "urgent"]
         );
         assert_eq!(
             post_with(BackendKind::Fdo, false, &file, true),
-            ["fdo None then File(\"/s/a.ogg\")", "urgent"]
+            ["fdo None then Some(File(\"/s/a.ogg\"))", "urgent"]
         );
         assert_eq!(
-            post_with(BackendKind::Fdo, true, &Off, true),
+            post_with(BackendKind::Fdo, true, &SoundChoice::None, true),
             ["fdo Suppress then None", "urgent"]
         );
     }
 
     #[test]
     fn urgency_follows_the_window_not_the_server() {
-        use NotificationSound::System;
         assert_eq!(
-            post_with(BackendKind::InAppOnly, false, &System, true),
+            post_with(BackendKind::InAppOnly, false, &message(), true),
             ["urgent"],
             "no server: still urgent"
         );
         assert_eq!(
-            post_with(BackendKind::InAppOnly, false, &System, false),
+            post_with(BackendKind::InAppOnly, false, &message(), false),
             Vec::<String>::new()
         );
         assert_eq!(
-            post_with(BackendKind::GNotification, false, &System, false),
-            ["gio", "play Theme"]
+            post_with(BackendKind::GNotification, false, &message(), false),
+            ["gio", "play Theme(\"message-new-instant\")"]
+        );
+    }
+
+    /// Starts a custom-sound post for `pane`, lets `meanwhile` run before
+    /// the check's answer is awaited, and returns what was delivered.
+    fn post_with_meanwhile(
+        generations: &PostGenerations,
+        pane: PaneId,
+        meanwhile: impl FnOnce(),
+    ) -> Option<SoundChoice> {
+        let dir = crate::event_sound::test_files::TempDir::new();
+        let ding = dir.write("ding.oga", &crate::event_sound::test_files::ogg_vorbis());
+        let ticket = generations.issue(pane);
+        let delivered = RefCell::new(None);
+        let future =
+            deliver_when_checked(generations, pane, ticket, SoundChoice::File(ding), |s| {
+                *delivered.borrow_mut() = Some(s.clone())
+            });
+        meanwhile();
+        glib::MainContext::new().block_on(future);
+        delivered.into_inner()
+    }
+
+    #[test]
+    fn a_checked_post_is_delivered_only_while_still_live() {
+        let generations = PostGenerations::default();
+        let pane = PaneId(uuid::Uuid::new_v4());
+        assert!(
+            matches!(
+                post_with_meanwhile(&generations, pane, || {}),
+                Some(SoundChoice::File(_))
+            ),
+            "a live post is delivered"
+        );
+        assert_eq!(
+            post_with_meanwhile(&generations, pane, || generations.revoke(pane)),
+            None,
+            "withdrawn between request and reply: nothing posted"
+        );
+        assert_eq!(
+            post_with_meanwhile(&generations, pane, || generations.revoke_all()),
+            None,
+            "withdraw-all between request and reply: nothing posted"
+        );
+        assert_eq!(
+            post_with_meanwhile(&generations, pane, || {
+                generations.issue(pane);
+            }),
+            None,
+            "a newer post for the pane supersedes it"
+        );
+        let other = PaneId(uuid::Uuid::new_v4());
+        assert!(
+            post_with_meanwhile(&generations, pane, || generations.revoke(other)).is_some(),
+            "another pane's withdraw does not touch it"
         );
     }
 

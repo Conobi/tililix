@@ -24,10 +24,7 @@ mod sound_format;
 pub mod sound_theme;
 mod state;
 
-pub use sound::{
-    has_sound_file_shape, route_sound, LocalSound, NotificationSound, ServerSound, SoundHint,
-    SoundRoute, MAX_SOUND_FILE_BYTES, SOUND_FILE_EXTENSIONS,
-};
+pub use sound::{route_sound, ServerSound, SoundHint, SoundRoute, MAX_SOUND_FILE_BYTES};
 pub use sound_choice::{is_theme_id, SoundChoice, SoundChoiceError, SoundUse, MAX_THEME_ID_LEN};
 pub use sound_format::{classify, sniff, Sniffed, SoundFormat, SNIFF_BYTES};
 
