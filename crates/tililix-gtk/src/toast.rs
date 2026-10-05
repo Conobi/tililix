@@ -2,9 +2,9 @@
 //!
 //! Each window owns a [`ToastLayer`]: one stack per [`ToastPosition`], laid
 //! over the window's whole content, the tab overview included. A toast wears
-//! its source tab's colour scheme, tinted the way the selected tab is, and
-//! shows plain text only: a small origin line, the title and the body's
-//! first line. It activates `app.focus-pane` when clicked, and leaves on
+//! the colour scheme of the tab its window shows, tinted the way the
+//! selected tab is, and shows plain text only: a small origin line, the
+//! title and the body's first line. It activates `app.focus-pane` when clicked, and leaves on
 //! its own after [`TOAST_LIFETIME`] unless the pointer rests on it. Which
 //! toasts exist (one per pane across the application) is decided in
 //! `crate::notifications`; this module only shows and removes them.
@@ -59,7 +59,8 @@ pub(crate) const TOAST_CSS: &str = "\
     border-radius: 4px; \
 }";
 
-/// The colours of one toast, from its source tab's scheme.
+/// The colours of one toast: the scheme of the tab its window shows, and
+/// the source pane's attention colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ToastColors {
     pub background: (u8, u8, u8),
@@ -202,7 +203,10 @@ struct ToastInner {
     /// Run once, when the toast is dismissed.
     on_finished: RefCell<Option<OnFinished>>,
     /// The toast's colours, kept as long as the toast.
-    _style: crate::scoped_css::ScopedStyle,
+    style: crate::scoped_css::ScopedStyle,
+    colors: Cell<ToastColors>,
+    /// The origin's context colour, fixed at show time like the dot widget.
+    dot: Option<(u8, u8, u8)>,
 }
 
 impl ToastWidget {
@@ -284,7 +288,9 @@ impl ToastWidget {
             timer: RefCell::new(None),
             spoken,
             on_finished: RefCell::new(None),
-            _style: style,
+            style,
+            colors: Cell::new(content.colors),
+            dot: content.dot,
         }));
 
         let weak = Rc::downgrade(&toast.0);
@@ -311,6 +317,29 @@ impl ToastWidget {
 
     fn widget(&self) -> &gtk4::Revealer {
         &self.0.revealer
+    }
+
+    /// Repaints the toast in `colors`, keeping its origin dot. A no-op when
+    /// they are unchanged.
+    pub(crate) fn set_colors(&self, colors: ToastColors) {
+        self.0.colors.set(colors);
+        let css = toast_css(self.0.style.class(), &colors, self.0.dot);
+        self.0.style.set(css);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn colors(&self) -> ToastColors {
+        self.0.colors.get()
+    }
+
+    /// The window the toast is shown in; `None` once it left the screen.
+    pub(crate) fn host_window(&self) -> Option<crate::window::Window> {
+        self.0
+            .revealer
+            .root()?
+            .upcast::<gtk4::Widget>()
+            .downcast()
+            .ok()
     }
 
     /// Slides the toast in, announces it and starts its countdown. The

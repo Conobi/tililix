@@ -202,6 +202,24 @@ pub(crate) fn resync(app: &Application) {
     }
     dispatch(app, out);
     refresh_indicators(app);
+    recolor_toasts(app);
+}
+
+/// Repaints every live toast in the scheme of the tab its window shows now,
+/// so a tab switch (or a profile change) under a toast recolours it.
+fn recolor_toasts(app: &Application) {
+    let toasts: Vec<_> = app
+        .attention()
+        .toasts
+        .borrow()
+        .iter()
+        .map(|(pane, toast)| (*pane, toast.clone()))
+        .collect();
+    for (pane, toast) in toasts {
+        if let Some(window) = toast.host_window() {
+            toast.set_colors(toast_look(app, &window, pane).0);
+        }
+    }
 }
 
 /// Queues one [`resync`] on idle, once the view has settled. Repeated calls
@@ -418,7 +436,7 @@ fn show_toast(app: &Application, toast: &notify::Toast) {
         &toast.label
     };
     let target = app.attention().focus_target(toast.pane);
-    let (colors, dot) = toast_look(app, toast.pane);
+    let (colors, dot) = toast_look(app, &window, toast.pane);
     let content = crate::toast::ToastContent {
         origin: label,
         dot,
@@ -454,17 +472,19 @@ fn show_toast(app: &Application, toast: &notify::Toast) {
     }
 }
 
-/// How a toast for `pane` looks: its source tab's colour scheme (the one
-/// most of the tab's panes use, the focused pane's on a tie), the pane's
-/// attention colour, and its context colour for the origin dot.
+/// How a toast for `pane` shown in `window` looks: the colour scheme of the
+/// tab `window` shows (the one most of its panes use, the focused pane's on
+/// a tie), so it matches the chrome around it; the source pane's attention
+/// colour, and its context colour for the origin dot.
 fn toast_look(
     app: &Application,
+    window: &crate::window::Window,
     pane: PaneId,
 ) -> (crate::toast::ToastColors, Option<(u8, u8, u8)>) {
     let config = app.config();
     let tab = tab_of_pane(app, pane);
-    let scheme = tab
-        .as_ref()
+    let scheme = window
+        .selected_tab()
         .and_then(|tab| {
             let schemes: Vec<_> = tab
                 .registered_pane_ids()
@@ -1460,6 +1480,69 @@ mod tests {
             widgets(&app, bg, pane).color(),
             Some(context),
             "a context colour wins"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_toast_wears_the_scheme_of_the_tab_on_screen"]
+    fn a_toast_wears_the_scheme_of_the_tab_on_screen() {
+        let (app, wid, first) = seeded_app();
+        let (source, pane) = with_background_tab(&app, wid, first);
+        let (other, _) = with_background_tab(&app, wid, first);
+        let paper = (250, 240, 230);
+        let mut config = app.config();
+        let mut scheme = tililix_core::resolve_color_scheme("", &config.color_schemes)
+            .0
+            .clone();
+        scheme.name = "paper".into();
+        scheme.background = tililix_core::HexColor {
+            r: paper.0,
+            g: paper.1,
+            b: paper.2,
+        };
+        config.color_schemes.insert("paper".into(), scheme);
+        let profile = tililix_core::Profile {
+            color_scheme: "paper".into(),
+            ..Default::default()
+        };
+        for (name, profile) in [("plain", Default::default()), ("paper", profile)] {
+            config
+                .add_profile(name.into(), profile)
+                .expect("a fresh profile name");
+        }
+        config.set_default_profile("plain").expect("it exists");
+        app.set_config_for_test(config);
+        for tid in [source, other] {
+            let summary = app
+                .workspace()
+                .borrow_mut()
+                .set_tab_profile(tid, Some("paper".into()))
+                .expect("a profile switch");
+            crate::reconcile::apply(&app, &summary);
+        }
+        pump(300);
+
+        on_desktop_notification(&app, pane, "build", "done");
+        pump(50);
+        let toast = toast_of(&app, pane);
+        assert_ne!(
+            toast.colors().background,
+            paper,
+            "the tab on screen's scheme, not the source tab's"
+        );
+
+        let switched = app
+            .workspace()
+            .borrow_mut()
+            .activate_tab(wid, other)
+            .expect("another tab to the front");
+        crate::reconcile::apply(&app, &switched);
+        pump(300);
+        assert!(live_toast(&app, pane), "the source pane is still hidden");
+        assert_eq!(
+            toast.colors().background,
+            paper,
+            "a tab switch recolours the toast"
         );
     }
 
