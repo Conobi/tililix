@@ -72,6 +72,12 @@ impl DraftState {
     }
 
     /// Replays workspace renames, commits the draft, resets dirty state.
+    ///
+    /// Disabling a focused Apply button leaves its window with no focus at
+    /// all, and key events then stop at the window: Escape never reaches the
+    /// navigation view, so it no longer goes back to the profile list. The
+    /// focus is therefore handed to the first focusable widget of the page
+    /// the button sits on.
     fn commit(&self, app: &crate::application::Application) {
         let config = self.config.borrow().clone();
         for (old, new) in self.renames.borrow().iter() {
@@ -81,7 +87,13 @@ impl DraftState {
         self.dirty.set(false);
         self.renames.borrow_mut().clear();
         for btn in self.apply_buttons.borrow().iter() {
+            let had_focus = btn.has_focus();
             btn.set_sensitive(false);
+            if had_focus {
+                if let Some(page) = btn.ancestor(adw::NavigationPage::static_type()) {
+                    page.child_focus(gtk4::DirectionType::TabForward);
+                }
+            }
         }
     }
 }
@@ -1777,6 +1789,55 @@ mod tests {
             ctx.iteration(false);
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+    }
+
+    /// Clicking Apply disables it; the keyboard focus it held must land back
+    /// inside the editor page, or Escape no longer reaches the navigation
+    /// view and stops going back to the profile list.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh applying_keeps_the_focus_in_the_editor"]
+    fn applying_keeps_the_focus_in_the_editor() {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let home = std::env::temp_dir().join(format!("tililix-prefs-esc-{}", std::process::id()));
+        std::fs::create_dir_all(&home).expect("scratch config home");
+        std::env::set_var("XDG_CONFIG_HOME", &home);
+        assert!(crate::config_watcher::config_path().starts_with(&home));
+
+        let app = crate::application::Application::default();
+        let _ = app.seed_workspace();
+        app.set_config_for_test(three_profiles());
+        let window = crate::window::Window::new_empty(&app);
+        window.present();
+
+        let draft = DraftState::new(app.config());
+        let dialog = show_preferences_from_draft(&window, &draft, Some("work"));
+        pump(300);
+        draft
+            .config
+            .borrow_mut()
+            .profiles
+            .get_mut("work")
+            .expect("work")
+            .font_size = 30.0;
+        draft.mark_dirty();
+        let apply = draft.apply_buttons.borrow()[0].clone();
+        assert!(apply.grab_focus(), "precondition: Apply takes the focus");
+
+        apply.emit_clicked();
+        pump(100);
+
+        assert!(!apply.is_sensitive(), "nothing left to apply");
+        let nav = find_nav(dialog.upcast_ref()).expect("the navigation view");
+        let page = nav.visible_page().expect("the editor page");
+        let focus = gtk4::prelude::GtkWindowExt::focus(&window).expect("something holds the focus");
+        assert!(
+            focus.is_sensitive() && focus.is_ancestor(&page),
+            "the focus left the editor: {focus:?}"
+        );
+
+        dialog.force_close();
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// Confirming deletes the profile from the live config and the file at
