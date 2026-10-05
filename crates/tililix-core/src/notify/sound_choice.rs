@@ -10,6 +10,8 @@ use super::sound_theme::EVENT_ID;
 
 /// Longest sound-theme event id accepted.
 pub const MAX_THEME_ID_LEN: usize = 64;
+/// Longest custom sound path accepted, in bytes (Linux `PATH_MAX`).
+const MAX_SOUND_PATH_BYTES: usize = 4096;
 const THEME_PREFIX: &str = "theme:";
 
 /// A sound setting's value. TOML: `"none"`, `"desktop-bell"`,
@@ -23,7 +25,8 @@ pub enum SoundChoice {
     DesktopBell,
     /// An event sound of the current sound theme, by id ([`is_theme_id`]).
     Theme(String),
-    /// A file the user chose: absolute, UTF-8, free of control characters.
+    /// A file the user chose: absolute, UTF-8, at most 4096 bytes, free of
+    /// control and bidi-control characters.
     File(PathBuf),
 }
 
@@ -104,11 +107,22 @@ pub fn is_theme_id(id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// Absolute, naming a file, and free of control characters, so it survives
-/// the TOML writer and log lines unchanged.
+/// Absolute, naming a file, at most [`MAX_SOUND_PATH_BYTES`], and free of
+/// control and bidi-control characters, so it survives the TOML writer and
+/// shows unchanged in preference rows and log lines (a bidi control could
+/// make `evil\u{202E}gpj.ogg` read as `evilggo.jpg`).
 fn is_file_path(raw: &str) -> bool {
     let path = Path::new(raw);
-    path.is_absolute() && path.file_name().is_some() && !raw.chars().any(char::is_control)
+    raw.len() <= MAX_SOUND_PATH_BYTES
+        && path.is_absolute()
+        && path.file_name().is_some()
+        && !raw.chars().any(|c| c.is_control() || is_bidi_control(c))
+}
+
+/// Unicode `Bidi_Control`: ALM, LRM, RLM, the embeddings and overrides
+/// (U+202A–202E) and the isolates (U+2066–2069).
+fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 #[cfg(test)]
@@ -197,6 +211,47 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn bidi_controls_are_refused_in_file_paths() {
+        let bidi = [
+            '\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}',
+            '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+        ];
+        for c in bidi {
+            let raw = format!("/srv/evil{c}gpj.ogg");
+            for usage in BOTH {
+                assert_eq!(
+                    SoundChoice::parse(&raw, usage),
+                    Err(SoundChoiceError::Unrecognised),
+                    "U+{:04X}",
+                    u32::from(c)
+                );
+            }
+        }
+        assert!(
+            SoundChoice::parse("/srv/\u{05D0}\u{05D1}.ogg", SoundUse::Bell).is_ok(),
+            "right-to-left letters are fine"
+        );
+    }
+
+    #[test]
+    fn file_paths_are_capped_at_4096_bytes() {
+        let at_cap = format!("/{}", "a".repeat(MAX_SOUND_PATH_BYTES - 1));
+        assert_eq!(at_cap.len(), MAX_SOUND_PATH_BYTES);
+        assert!(SoundChoice::parse(&at_cap, SoundUse::Bell).is_ok());
+        let over = format!("{at_cap}a");
+        assert_eq!(
+            SoundChoice::parse(&over, SoundUse::Bell),
+            Err(SoundChoiceError::Unrecognised)
+        );
+        let multibyte = format!("/{}", "é".repeat(MAX_SOUND_PATH_BYTES / 2));
+        assert_eq!(
+            SoundChoice::parse(&multibyte, SoundUse::Notification),
+            Err(SoundChoiceError::Unrecognised),
+            "the cap counts bytes, not characters"
+        );
     }
 
     #[test]
