@@ -5,7 +5,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -22,13 +22,73 @@ const FILE_MIME_TYPES: [&str; 4] = [
     "audio/wav",
 ];
 
-/// Lists the current theme's event sounds. Called when the row is built and
-/// whenever `gtk-sound-theme-name` changes.
-pub(crate) type ThemeSounds = Rc<dyn Fn() -> Vec<ThemeSound>>;
+/// The current theme's event sounds, listed once and shared by every sound
+/// row of a preferences dialog. Listed again only when the theme changes,
+/// never when a row is rebuilt.
+pub(crate) struct ThemeList {
+    list: Box<dyn Fn() -> Vec<ThemeSound>>,
+    sounds: RefCell<Rc<[ThemeSound]>>,
+    rows: RefCell<Vec<Weak<Inner>>>,
+    /// Stops following `gtk-sound-theme-name`; run on drop.
+    unfollow: RefCell<Option<Box<dyn FnOnce()>>>,
+}
 
-/// The installed theme, read from disk on each call.
-pub(crate) fn live_themes() -> ThemeSounds {
-    Rc::new(crate::event_sound::theme_sounds)
+impl ThemeList {
+    /// Lists with `list` now; [`Self::relist`] lists again.
+    pub(crate) fn new(list: impl Fn() -> Vec<ThemeSound> + 'static) -> Rc<Self> {
+        let sounds = list().into();
+        Rc::new(Self {
+            list: Box::new(list),
+            sounds: RefCell::new(sounds),
+            rows: RefCell::default(),
+            unfollow: RefCell::default(),
+        })
+    }
+
+    /// The installed theme, listed again whenever `gtk-sound-theme-name`
+    /// changes, for as long as the list lives.
+    pub(crate) fn live() -> Rc<Self> {
+        let themes = Self::new(crate::event_sound::theme_sounds);
+        if let Some(settings) = gtk4::Settings::default() {
+            let weak = Rc::downgrade(&themes);
+            let handler = settings.connect_gtk_sound_theme_name_notify(move |_| {
+                if let Some(themes) = weak.upgrade() {
+                    themes.relist();
+                }
+            });
+            *themes.unfollow.borrow_mut() = Some(Box::new(move || settings.disconnect(handler)));
+        }
+        themes
+    }
+
+    /// Lists the theme again and rebuilds every live row.
+    pub(crate) fn relist(&self) {
+        *self.sounds.borrow_mut() = (self.list)().into();
+        let rows: Vec<Rc<Inner>> = {
+            let mut rows = self.rows.borrow_mut();
+            rows.retain(|r| r.strong_count() > 0);
+            rows.iter().filter_map(Weak::upgrade).collect()
+        };
+        for row in rows {
+            row.refresh();
+        }
+    }
+
+    fn sounds(&self) -> Rc<[ThemeSound]> {
+        Rc::clone(&self.sounds.borrow())
+    }
+
+    fn add_row(&self, row: &Rc<Inner>) {
+        self.rows.borrow_mut().push(Rc::downgrade(row));
+    }
+}
+
+impl Drop for ThemeList {
+    fn drop(&mut self) {
+        if let Some(unfollow) = self.unfollow.get_mut().take() {
+            unfollow();
+        }
+    }
 }
 
 /// One line of the row's drop-down.
@@ -87,7 +147,7 @@ pub(crate) fn position(entries: &[Entry], choice: &SoundChoice) -> u32 {
 /// holds the row weakly, so nothing leaks when the dialog closes.
 struct Inner {
     usage: SoundUse,
-    themes: ThemeSounds,
+    themes: Rc<ThemeList>,
     on_change: Box<dyn Fn(SoundChoice)>,
     row: glib::WeakRef<adw::ComboRow>,
     preview: glib::WeakRef<gtk4::Button>,
@@ -102,11 +162,12 @@ struct Inner {
 }
 
 impl Inner {
-    /// Lists the theme again and reselects the current choice.
+    /// Rebuilds the entries from the shared listing and reselects the
+    /// current choice.
     fn refresh(self: &Rc<Self>) {
         let choice = self.choice.borrow().clone();
         let file = self.file.borrow().clone();
-        let entries = build_entries(self.usage, &(self.themes)(), &choice, file.as_deref());
+        let entries = build_entries(self.usage, &self.themes.sounds(), &choice, file.as_deref());
         let selected = position(&entries, &choice);
         let labels: Vec<String> = entries.iter().map(|e| e.label.clone()).collect();
         *self.entries.borrow_mut() = entries;
@@ -248,12 +309,12 @@ pub(crate) struct SoundPicker {
 
 impl SoundPicker {
     /// A row titled `title` showing `current`. `on_change` gets each new
-    /// choice; `themes` is listed now and whenever the sound theme changes.
+    /// choice; `themes` is shared with the dialog's other sound rows.
     pub(crate) fn new(
         title: &str,
         usage: SoundUse,
         current: &SoundChoice,
-        themes: ThemeSounds,
+        themes: &Rc<ThemeList>,
         on_change: impl Fn(SoundChoice) + 'static,
     ) -> Self {
         let list = gtk4::StringList::new(&[]);
@@ -268,7 +329,7 @@ impl SoundPicker {
         };
         let inner = Rc::new(Inner {
             usage,
-            themes,
+            themes: Rc::clone(themes),
             on_change: Box::new(on_change),
             row: row.downgrade(),
             preview: preview.downgrade(),
@@ -294,7 +355,7 @@ impl SoundPicker {
                 crate::event_sound::preview(&choice, button);
             });
         }
-        follow_theme(&row, &inner);
+        themes.add_row(&inner);
         Self {
             row,
             #[cfg(test)]
@@ -321,26 +382,6 @@ fn flat_button(icon: &str, tooltip: &str) -> gtk4::Button {
         .build();
     button.add_css_class("flat");
     button
-}
-
-/// Lists the theme again whenever `gtk-sound-theme-name` changes, for as
-/// long as `row` lives.
-fn follow_theme(row: &adw::ComboRow, inner: &Rc<Inner>) {
-    let Some(settings) = gtk4::Settings::default() else {
-        return;
-    };
-    let weak = Rc::downgrade(inner);
-    let handler = settings.connect_gtk_sound_theme_name_notify(move |_| {
-        if let Some(inner) = weak.upgrade() {
-            inner.refresh();
-        }
-    });
-    let handler = RefCell::new(Some(handler));
-    row.connect_destroy(move |_| {
-        if let Some(id) = handler.take() {
-            settings.disconnect(id);
-        }
-    });
 }
 
 #[cfg(test)]
@@ -453,8 +494,57 @@ mod tests {
         );
     }
 
-    fn fixed_themes() -> ThemeSounds {
-        Rc::new(|| vec![sound("bell", "Bell"), sound("complete", "Complete")])
+    fn fixed_themes() -> Rc<ThemeList> {
+        ThemeList::new(|| vec![sound("bell", "Bell"), sound("complete", "Complete")])
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh sound_picker_rows_share_one_listing_per_theme"]
+    fn sound_picker_rows_share_one_listing_per_theme() {
+        use crate::event_sound::test_files::{id3_mp3, ogg_vorbis, TempDir};
+        use test_rows::{labels, wait_for};
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let listed = Rc::new(Cell::new(0));
+        let themes = {
+            let listed = Rc::clone(&listed);
+            ThemeList::new(move || {
+                listed.set(listed.get() + 1);
+                let mut sounds = vec![sound("bell", "Bell")];
+                if listed.get() > 1 {
+                    sounds.push(sound("complete", "Complete"));
+                }
+                sounds
+            })
+        };
+        let picks = Rc::new(Cell::new(0));
+        let picker = |usage| {
+            let picks = Rc::clone(&picks);
+            SoundPicker::new("Sound", usage, &SoundChoice::None, &themes, move |_| {
+                picks.set(picks.get() + 1)
+            })
+        };
+        let (notification, bell) = (picker(SoundUse::Notification), picker(SoundUse::Bell));
+        assert_eq!(listed.get(), 1, "both rows share the first listing");
+
+        let dir = TempDir::new();
+        bell.pick_file(dir.write("ding.oga", &ogg_vorbis()));
+        wait_for("the pick", || picks.get() == 1);
+        bell.pick_file(dir.write("notif-msn.mp3", &id3_mp3()));
+        wait_for("the refusal", || {
+            bell.row().subtitle().is_some_and(|s| s.contains("MP3"))
+        });
+        assert_eq!(listed.get(), 1, "picks and refusals list nothing");
+
+        themes.relist();
+        assert_eq!(listed.get(), 2, "a theme change lists once for every row");
+        for row in [notification.row(), bell.row()] {
+            assert!(
+                labels(row).iter().any(|l| l == "Complete"),
+                "{:?}",
+                labels(row)
+            );
+        }
     }
 
     #[test]
@@ -471,7 +561,7 @@ mod tests {
                 "Sound",
                 SoundUse::Bell,
                 &SoundChoice::Theme("gone".into()),
-                fixed_themes(),
+                &fixed_themes(),
                 move |choice| seen.borrow_mut().push(choice),
             )
         };

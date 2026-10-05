@@ -36,6 +36,8 @@ struct DraftState {
     dirty: Cell<bool>,
     renames: RefCell<Vec<(String, String)>>,
     apply_buttons: RefCell<Vec<gtk4::Button>>,
+    /// The sound theme's listing, shared by every sound row of this dialog.
+    themes: std::cell::OnceCell<Rc<crate::sound_picker::ThemeList>>,
 }
 
 impl DraftState {
@@ -45,7 +47,16 @@ impl DraftState {
             dirty: Cell::new(false),
             renames: RefCell::new(Vec::new()),
             apply_buttons: RefCell::new(Vec::new()),
+            themes: std::cell::OnceCell::new(),
         })
+    }
+
+    /// The sound theme's listing, made by the first sound row that asks.
+    fn themes(&self) -> Rc<crate::sound_picker::ThemeList> {
+        Rc::clone(
+            self.themes
+                .get_or_init(crate::sound_picker::ThemeList::live),
+        )
     }
 
     fn mark_dirty(&self) {
@@ -1285,7 +1296,7 @@ fn build_bell_group(
             "Sound",
             tililix_core::notify::SoundUse::Bell,
             &bell.sound,
-            crate::sound_picker::live_themes(),
+            &draft.themes(),
             move |sound| edit(&|n| n.bell.sound = sound.clone()),
         )
     };
@@ -1370,7 +1381,7 @@ fn build_notifications_group(
             "Notification Sound",
             SoundUse::Notification,
             &settings.sound,
-            crate::sound_picker::live_themes(),
+            &draft.themes(),
             move |sound| edit(&|n| n.sound = sound.clone()),
         )
     };
