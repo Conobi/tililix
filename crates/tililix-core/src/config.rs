@@ -480,6 +480,8 @@ fn parse_notifications(
         sound: parse_sound(table, section, "sound", SoundUse::Notification, warnings),
         desktop: extract_bool(table, section, "desktop", warnings).unwrap_or(defaults.desktop),
         progress: extract_bool(table, section, "progress", warnings).unwrap_or(defaults.progress),
+        in_window_sound: extract_bool(table, section, "in_window_sound", warnings)
+            .unwrap_or(defaults.in_window_sound),
     }
 }
 
@@ -489,7 +491,7 @@ fn parse_global_notifications(
     table: &toml::Table,
     warnings: &mut Vec<ConfigWarning>,
 ) -> crate::notify::GlobalNotificationSettings {
-    use crate::notify::{GlobalNotificationSettings, Routing, ToastPosition};
+    use crate::notify::{AccentColor, GlobalNotificationSettings, Routing, ToastPosition};
     let defaults = GlobalNotificationSettings::default();
     let toast_position = extract_notification_choice(
         table,
@@ -507,9 +509,18 @@ fn parse_global_notifications(
         &Routing::ALL.map(Routing::as_config_str),
     )
     .unwrap_or(defaults.routing);
+    let accent_color = extract_notification_choice(
+        table,
+        "accent_color",
+        warnings,
+        AccentColor::from_config_str,
+        &AccentColor::ALL.map(AccentColor::as_config_str),
+    )
+    .unwrap_or(defaults.accent_color);
     GlobalNotificationSettings {
         toast_position,
         routing,
+        accent_color,
     }
 }
 
@@ -1630,6 +1641,12 @@ impl Config {
                 n.sound.to_config_string().into(),
                 n.sound == n_defaults.sound,
             );
+            put(
+                notifications,
+                "in_window_sound",
+                n.in_window_sound.into(),
+                n.in_window_sound == n_defaults.in_window_sound,
+            );
             let (bell, bell_defaults) = (&n.bell, &n_defaults.bell);
             let bell_item =
                 child_table(notifications, "bell", &format!("{path}.notifications.bell"))?;
@@ -1680,6 +1697,12 @@ impl Config {
             "routing",
             settings.routing.as_config_str().into(),
             settings.routing == defaults.routing,
+        );
+        put(
+            table,
+            "accent_color",
+            settings.accent_color.as_config_str().into(),
+            settings.accent_color == defaults.accent_color,
         );
         let mut orphans = Vec::new();
         drop_if_empty(doc.as_item_mut(), "notifications", &mut orphans);
@@ -3024,6 +3047,7 @@ unfocused_text_desaturation = -0.3
             desktop = false
             progress = false
             sound = "theme:complete"
+            in_window_sound = false
             [profiles.dev.notifications.bell]
             sound = "/srv/u/bell.wav"
             flash = true
@@ -3042,6 +3066,7 @@ unfocused_text_desaturation = -0.3
                 desktop: false,
                 progress: false,
                 sound: SoundChoice::Theme("complete".into()),
+                in_window_sound: false,
             }
         );
     }
@@ -3130,6 +3155,7 @@ unfocused_text_desaturation = -0.3
                     indicator: false,
                 },
                 progress: false,
+                in_window_sound: false,
                 ..Default::default()
             },
             ..crate::profile::Profile::default()
@@ -3163,6 +3189,7 @@ unfocused_text_desaturation = -0.3
             "flash = true",
             "indicator = false",
             "sound = \"theme:bell\"",
+            "in_window_sound = false",
         ] {
             assert!(toml_str.contains(needle), "{needle}\n{toml_str}");
         }
@@ -3299,19 +3326,21 @@ unfocused_text_desaturation = -0.3
     // Global notification settings
     // -----------------------------------------------------------------------
 
-    use crate::notify::{GlobalNotificationSettings, Routing, ToastPosition};
+    use crate::notify::{AccentColor, GlobalNotificationSettings, Routing, ToastPosition};
 
     #[test]
     fn global_notifications_parse_and_default() {
         let (cfg, warnings) = Config::from_toml(
-            "[notifications]\ntoast_position = \"bottom-center\"\nrouting = \"system-only\"",
+            "[notifications]\ntoast_position = \"bottom-left\"\nrouting = \"system-only\"\n\
+             accent_color = \"bright-blue\"",
         );
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(
             cfg.notifications,
             GlobalNotificationSettings {
-                toast_position: ToastPosition::BottomCenter,
+                toast_position: ToastPosition::BottomLeft,
                 routing: Routing::SystemOnly,
+                accent_color: AccentColor::BrightBlue,
             }
         );
         assert_eq!(Config::from_toml("").0.notifications, Default::default());
@@ -3333,6 +3362,9 @@ unfocused_text_desaturation = -0.3
             ("routing", "auto"),
             ("routing", "System-Only"),
             ("routing", ""),
+            ("accent_color", "Green"),
+            ("accent_color", "black"),
+            ("accent_color", "#00ff00"),
         ] {
             let (cfg, warnings) = Config::from_toml(&format!("[notifications]\n{key} = '{raw}'"));
             assert_eq!(cfg.notifications, Default::default(), "{key} = {raw:?}");
@@ -3362,11 +3394,17 @@ unfocused_text_desaturation = -0.3
             "# mine\ndefault_profile = \"dev\"\n[appearance]\ncontext_border = false\n\n\
                         [notifications]\nrouting = \"automatic\"\n\n\
                         [profiles.dev.notifications]\ndesktop = false\n";
+        let accents = [
+            AccentColor::Green,
+            AccentColor::Red,
+            AccentColor::BrightCyan,
+        ];
         for toast_position in ToastPosition::ALL {
-            for routing in Routing::ALL {
+            for (routing, accent_color) in Routing::ALL.into_iter().zip(accents) {
                 let settings = GlobalNotificationSettings {
                     toast_position,
                     routing,
+                    accent_color,
                 };
                 let text = Config::write_notifications_to_toml(existing, &settings).unwrap();
                 let (parsed, warnings) = Config::from_toml(&text);
@@ -3432,6 +3470,9 @@ unfocused_text_desaturation = -0.3
         assert_eq!(a.diff(&b), ConfigChange::NOTIFICATIONS_GLOBAL);
         b.notifications.routing = Routing::PreferInWindow;
         assert_eq!(a.diff(&b), ConfigChange::NOTIFICATIONS_GLOBAL);
+        let mut c = a.clone();
+        c.notifications.accent_color = AccentColor::Blue;
+        assert_eq!(a.diff(&c), ConfigChange::NOTIFICATIONS_GLOBAL);
     }
 
     #[test]
@@ -3537,6 +3578,7 @@ unfocused_text_desaturation = -0.3
         cfg.notifications = GlobalNotificationSettings {
             toast_position: ToastPosition::BottomCenter,
             routing: Routing::SystemOnly,
+            accent_color: AccentColor::Magenta,
         };
         cfg.appearance = AppearanceConfig {
             context_border: false,

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use gtk4::prelude::*;
 use libadwaita as adw;
-use tililix_core::notify::ToastPosition;
+use tililix_core::notify::{Column, ToastPosition};
 
 /// How long a toast stays while the pointer is not on it.
 pub(crate) const TOAST_LIFETIME: Duration = Duration::from_secs(5);
@@ -437,9 +437,10 @@ impl ToastLayer {
         }
         let stack = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .halign(match position {
-                ToastPosition::TopRight => gtk4::Align::End,
-                ToastPosition::TopCenter | ToastPosition::BottomCenter => gtk4::Align::Center,
+            .halign(match position.column() {
+                Column::Left => gtk4::Align::Start,
+                Column::Center => gtk4::Align::Center,
+                Column::Right => gtk4::Align::End,
             })
             .valign(if position.at_top() {
                 gtk4::Align::Start

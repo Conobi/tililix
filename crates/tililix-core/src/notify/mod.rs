@@ -38,7 +38,10 @@ pub use event_sound::{
 };
 pub use policy::{escalate, EventKind, Surfaces};
 pub use rate::{DEDUPE_WINDOW, MIN_DELIVERY_INTERVAL};
-pub use routing::{GlobalNotificationSettings, RouteInputs, Routing, ToastPosition};
+pub use routing::{
+    attention_rgb, AccentColor, Column, GlobalNotificationSettings, RouteInputs, Routing,
+    ToastPosition,
+};
 pub use sanitize::{
     attribution_label, desktop_summary, sanitize, toast_label, truncate_graphemes, Sanitized,
     MAX_BODY_BYTES, MAX_BODY_GRAPHEMES, MAX_BODY_LINES, MAX_CLUSTER_CHARS, MAX_LABEL_BYTES,
@@ -85,6 +88,8 @@ pub struct NotificationSettings {
     pub progress: bool,
     /// The notification's sound (never `DesktopBell`: the parser refuses it).
     pub sound: SoundChoice,
+    /// Whether an in-window toast plays `sound` too.
+    pub in_window_sound: bool,
 }
 
 impl Default for NotificationSettings {
@@ -95,6 +100,7 @@ impl Default for NotificationSettings {
             desktop: true,
             progress: true,
             sound: SoundUse::Notification.default_choice(),
+            in_window_sound: true,
         }
     }
 }
@@ -212,7 +218,10 @@ mod tests {
     #[test]
     fn default_settings_enable_everything() {
         let d = NotificationSettings::default();
-        assert_eq!((d.desktop, d.progress), (true, true));
+        assert_eq!(
+            (d.desktop, d.progress, d.in_window_sound),
+            (true, true, true)
+        );
         assert_eq!(
             d.bell,
             BellSettings {

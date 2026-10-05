@@ -1333,7 +1333,7 @@ fn build_bell_group(
 }
 
 /// The profile's "Notifications" group: the program notification and progress
-/// switches, and the notification sound. Edits go to the draft until Apply,
+/// switches, the notification sound and whether in-window toasts play it. Edits go to the draft until Apply,
 /// like every other field; Preview plays at once.
 fn build_notifications_group(
     profile: &tililix_core::Profile,
@@ -1385,20 +1385,57 @@ fn build_notifications_group(
             move |sound| edit(&|n| n.sound = sound.clone()),
         )
     };
+    let in_window_sound_row = adw::SwitchRow::builder()
+        .title("Play Sound for In-Window Notifications")
+        .subtitle("Notifications shown inside Tililix play the notification sound too")
+        .active(settings.in_window_sound)
+        .build();
+    {
+        let edit = Rc::clone(&edit);
+        in_window_sound_row.connect_active_notify(move |row| {
+            let on = row.is_active();
+            edit(&|n| n.in_window_sound = on);
+        });
+    }
+
     group.add(sound.row());
+    group.add(&in_window_sound_row);
     group.add(&progress_row);
     group
 }
 
-/// Labels of the "Toast Position" combo, in `ToastPosition::ALL` order.
-const TOAST_POSITION_LABELS: [&str; 3] = ["Top Right", "Top Center", "Bottom Center"];
-/// Labels of the "Routing" combo, in `Routing::ALL` order.
-const ROUTING_LABELS: [&str; 3] = ["Automatic", "Prefer In-Window", "System Only"];
-/// The "Routing" subtitle for each mode, in `Routing::ALL` order.
+/// Labels of the "Notification Position" combo, in `ToastPosition::ALL` order.
+const TOAST_POSITION_LABELS: [&str; 6] = [
+    "Top Left",
+    "Top Center",
+    "Top Right",
+    "Bottom Left",
+    "Bottom Center",
+    "Bottom Right",
+];
+/// Labels of the "Notification Destination" combo, in `Routing::ALL` order.
+const ROUTING_LABELS: [&str; 3] = ["Automatic", "Tililix First", "Desktop Only"];
+/// The "Notification Destination" subtitle for each option, in `Routing::ALL`
+/// order. The row shows the selected one's.
 const ROUTING_SUBTITLES: [&str; 3] = [
-    "Toasts for hidden tabs, desktop notifications for inactive windows.",
-    "Toasts in the active Tililix window; desktop notifications only when none is active.",
-    "Desktop notifications instead of toasts, unless no notification service is available.",
+    "In Tililix for hidden tabs, on the desktop when Tililix isn't the active window",
+    "In whichever Tililix window is active; on the desktop only when none is",
+    "On the desktop whenever a notification service runs; in Tililix otherwise",
+];
+/// Labels of the "Accent Colour" combo, in `AccentColor::ALL` order.
+const ACCENT_LABELS: [&str; 12] = [
+    "Red",
+    "Green",
+    "Yellow",
+    "Blue",
+    "Magenta",
+    "Cyan",
+    "Bright Red",
+    "Bright Green",
+    "Bright Yellow",
+    "Bright Blue",
+    "Bright Magenta",
+    "Bright Cyan",
 ];
 
 /// Where `value` sits in `all`, as a combo index (0 when absent).
@@ -1426,7 +1463,7 @@ fn build_global_notifications_group(
     app: &crate::application::Application,
     draft: &Rc<DraftState>,
 ) -> adw::PreferencesGroup {
-    use tililix_core::notify::{GlobalNotificationSettings, Routing, ToastPosition};
+    use tililix_core::notify::{AccentColor, GlobalNotificationSettings, Routing, ToastPosition};
     let current = draft.config.borrow().notifications;
     let group = adw::PreferencesGroup::builder()
         .title("Notifications")
@@ -1434,16 +1471,23 @@ fn build_global_notifications_group(
         .build();
 
     let position_row = adw::ComboRow::builder()
-        .title("Toast Position")
+        .title("Notification Position")
+        .subtitle("Where notifications appear inside a Tililix window")
         .model(&gtk4::StringList::new(&TOAST_POSITION_LABELS))
         .selected(combo_index(&ToastPosition::ALL, &current.toast_position))
         .build();
     let routing_index = combo_index(&Routing::ALL, &current.routing);
     let routing_row = adw::ComboRow::builder()
-        .title("Routing")
+        .title("Notification Destination")
         .subtitle(ROUTING_SUBTITLES[routing_index as usize])
         .model(&gtk4::StringList::new(&ROUTING_LABELS))
         .selected(routing_index)
+        .build();
+    let accent_row = adw::ComboRow::builder()
+        .title("Accent Colour")
+        .subtitle("Marks panes that want attention, from each terminal's palette; a context colour takes precedence")
+        .model(&gtk4::StringList::new(&ACCENT_LABELS))
+        .selected(combo_index(&AccentColor::ALL, &current.accent_color))
         .build();
 
     {
@@ -1478,8 +1522,25 @@ fn build_global_notifications_group(
         });
     }
 
+    {
+        let (app, draft) = (app.downgrade(), Rc::clone(draft));
+        accent_row.connect_selected_notify(move |row| {
+            let (Some(app), Some(&accent_color)) =
+                (app.upgrade(), AccentColor::ALL.get(row.selected() as usize))
+            else {
+                return;
+            };
+            let settings = GlobalNotificationSettings {
+                accent_color,
+                ..app.notifications_global()
+            };
+            store_global_notifications(&app, &draft, settings);
+        });
+    }
+
     group.add(&position_row);
     group.add(&routing_row);
+    group.add(&accent_row);
     group
 }
 
@@ -1810,11 +1871,15 @@ mod tests {
         row_titled::<adw::SwitchRow>(&group, "Program Notifications").set_active(false);
         assert!(draft.dirty.get(), "an edit enables Apply");
         row_titled::<adw::SwitchRow>(&group, "Progress").set_active(false);
+        let in_window =
+            row_titled::<adw::SwitchRow>(&group, "Play Sound for In-Window Notifications");
+        assert!(in_window.is_active(), "on by default");
+        in_window.set_active(false);
         select_label(&sound_row, "None");
         let n = stored();
         assert_eq!(
-            (n.desktop, n.progress, n.sound),
-            (false, false, SoundChoice::None)
+            (n.desktop, n.progress, n.sound, n.in_window_sound),
+            (false, false, SoundChoice::None, false)
         );
         select_label(&sound_row, "Custom File");
         assert_eq!(
@@ -2014,20 +2079,24 @@ mod tests {
         app.set_config_for_test(three_profiles());
         let draft = DraftState::new(app.config());
         let group = build_global_notifications_group(&app, &draft);
-        let position = row_titled::<adw::ComboRow>(&group, "Toast Position");
-        let routing = row_titled::<adw::ComboRow>(&group, "Routing");
+        let position = row_titled::<adw::ComboRow>(&group, "Notification Position");
+        let routing = row_titled::<adw::ComboRow>(&group, "Notification Destination");
+        let accent = row_titled::<adw::ComboRow>(&group, "Accent Colour");
         assert_eq!(
-            (position.selected(), routing.selected()),
-            (0, 0),
-            "the defaults"
+            (position.selected(), routing.selected(), accent.selected()),
+            (2, 0, 1),
+            "the defaults: top right, automatic, green"
         );
+        assert!(position.subtitle().is_some_and(|s| !s.is_empty()));
         assert_eq!(routing.subtitle().as_deref(), Some(ROUTING_SUBTITLES[0]));
 
-        position.set_selected(2);
+        position.set_selected(4);
         routing.set_selected(1);
+        accent.set_selected(3);
         let want = GlobalNotificationSettings {
             toast_position: ToastPosition::BottomCenter,
             routing: Routing::PreferInWindow,
+            accent_color: tililix_core::notify::AccentColor::Blue,
         };
         assert_eq!(app.notifications_global(), want, "applied at once");
         assert_eq!(
@@ -2049,8 +2118,9 @@ mod tests {
         assert_eq!(saved.matches("[notifications]").count(), 1, "{saved}");
 
         // Back to the defaults: the table goes, nothing else does.
-        position.set_selected(0);
+        position.set_selected(2);
         routing.set_selected(0);
+        accent.set_selected(1);
         pump(800);
         let saved = std::fs::read_to_string(&config_file).expect("config written");
         let (parsed, _) = tililix_core::Config::from_toml(&saved);
