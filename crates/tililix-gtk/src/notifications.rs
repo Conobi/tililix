@@ -845,6 +845,51 @@ mod tests {
         assert_eq!(widgets(&app, bg, pane).progress_shown(), None);
     }
 
+    /// The tab page shows the bell: needs-attention, the bell icon, "Bell".
+    fn assert_bell_on_tab(app: &Application, tid: TabId) {
+        let page = page_of(app, tid);
+        assert!(page.needs_attention(), "the bell marks its tab");
+        assert_eq!(page.indicator_tooltip().as_str(), "Bell");
+        let icon = page.indicator_icon().expect("an indicator icon");
+        let names = icon
+            .downcast::<gio::ThemedIcon>()
+            .expect("a themed icon")
+            .names();
+        assert!(
+            names.iter().any(|n| n == "tililix-bell-symbolic"),
+            "{names:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_bell_from_a_background_terminal_marks_its_tab"]
+    fn a_bell_from_a_background_terminal_marks_its_tab() {
+        let (app, wid, first) = seeded_app();
+        let (bg, pane) = with_background_tab(&app, wid, first);
+        let terminal = app
+            .tab_widget(bg)
+            .and_then(|t| t.terminal_for(pane))
+            .expect("the background terminal");
+        terminal.process_output(b"\x07");
+        pump(50);
+        assert_bell_on_tab(&app, bg);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_bell_in_an_inactive_window_marks_an_unselected_tab"]
+    fn a_bell_in_an_inactive_window_marks_an_unselected_tab() {
+        let (app, wid, first) = seeded_app();
+        let (bg, pane) = with_background_tab(&app, wid, first);
+        force_window_active(Some(false));
+        let terminal = app
+            .tab_widget(bg)
+            .and_then(|t| t.terminal_for(pane))
+            .expect("the background terminal");
+        terminal.process_output(b"\x07");
+        pump(50);
+        assert_bell_on_tab(&app, bg);
+    }
+
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_bell_with_flash_flashes_the_pane_briefly"]
     fn a_bell_with_flash_flashes_the_pane_briefly() {
