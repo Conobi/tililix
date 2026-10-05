@@ -15,8 +15,8 @@ use std::time::Instant;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use tililix_core::notify::{
-    self, attribution_label, Delivery, EventSound, Notifier, PaneContext, PlayKind,
-    ProgressState, SoundChoice, Visibility, VisibilityInputs,
+    self, attribution_label, Delivery, EventSound, Notifier, PaneContext, PlayKind, ProgressState,
+    RouteInputs, SoundChoice, ToastHost, Visibility, VisibilityInputs,
 };
 use tililix_core::{PaneId, WindowId};
 
@@ -324,7 +324,7 @@ pub(crate) fn shutdown(app: &Application) {
 /// Reads `pane`'s context from the model and the live widgets. `None` when
 /// the pane is not (or no longer) on screen anywhere.
 fn context_for(app: &Application, pane: PaneId) -> Option<PaneContext> {
-    let (wid, tid, tab_selected, maximized, focused, profile, multi_pane) = {
+    let (wid, tid, window_number, tab_selected, maximized, focused, profile, multi_pane) = {
         let ws = app.workspace();
         let ws = ws.borrow();
         let (wid, tid) = ws.locate_pane(pane)?;
@@ -332,6 +332,7 @@ fn context_for(app: &Application, pane: PaneId) -> Option<PaneContext> {
         (
             wid,
             tid,
+            ws.windows().iter().position(|w| w.id == wid)? + 1,
             ws.window(wid)?.active == tid,
             tab.maximized,
             tab.layout.focused(),
@@ -341,8 +342,9 @@ fn context_for(app: &Application, pane: PaneId) -> Option<PaneContext> {
     };
     let window = app.window_widget(wid)?;
     let tab = app.tab_widget(tid)?;
+    let (window_active, other_window_active) = activity(app, &window);
     let inputs = VisibilityInputs {
-        window_active: window_is_active(&window),
+        window_active,
         tab_selected,
         hidden_by_maximized: maximized.is_some_and(|z| z != pane),
         overview_open: window.is_overview_open(),
@@ -355,7 +357,13 @@ fn context_for(app: &Application, pane: PaneId) -> Option<PaneContext> {
     };
     Some(PaneContext {
         window: wid,
+        window_number,
         inputs,
+        route: RouteInputs {
+            routing: app.notifications_global().routing,
+            server: app.attention().sink().available(),
+            other_window_active,
+        },
         settings: app.notification_settings(profile.as_deref()),
         label: attribution_label(&tab.page_title(), number),
     })
@@ -387,11 +395,18 @@ fn dispatch(app: &Application, deliveries: Vec<Delivery>) {
     schedule(app);
 }
 
-/// Shows `toast` in its pane's window, after dismissing the pane's previous
-/// toast wherever that one is.
+/// Shows `toast` in the window its [`ToastHost`] names, after dismissing the
+/// pane's previous toast wherever that one is.
 fn show_toast(app: &Application, toast: &notify::Toast) {
     dismiss_toast(app, toast.pane);
-    let Some(window) = window_of_pane(app, toast.pane) else {
+    let source = window_of_pane(app, toast.pane);
+    let window = match toast.host {
+        ToastHost::PaneWindow => source,
+        // The pane's window keeps its marks; the toast goes where the user
+        // looks. If nothing is active any more, the pane's window shows it.
+        ToastHost::ActiveWindow => active_host(app).or(source),
+    };
+    let Some(window) = window else {
         return;
     };
     let target = app.attention().focus_target(toast.pane);
@@ -533,25 +548,77 @@ fn default_app() -> Option<Application> {
     gio::Application::default()?.downcast::<Application>().ok()
 }
 
+/// Transient chains are short; the bound only guards against a cycle.
+const MAX_DIALOG_DEPTH: usize = 8;
+
+/// The Tililix window the user is looking at: the active toplevel if it is
+/// one of ours, or the window an active dialog of ours belongs to.
+fn active_host(app: &Application) -> Option<crate::window::Window> {
+    #[cfg(test)]
+    if let Some(forced) = FORCED_ACTIVE.get() {
+        return match forced {
+            Forced::Only(id) => app.window_widget(id),
+            Forced::All(_) => None,
+        };
+    }
+    let active = gtk4::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk4::Window>().ok())
+        .find(|w| w.is_active())?;
+    std::iter::successors(Some(active), |w| w.transient_for())
+        .take(MAX_DIALOG_DEPTH)
+        .find_map(|w| w.downcast::<crate::window::Window>().ok())
+        .filter(|w| w.application().as_ref() == Some(app.upcast_ref::<gtk4::Application>()))
+}
+
+/// Whether `window` counts as active, and whether another Tililix window
+/// does. An active dialog of ours counts as its parent window.
+fn activity(app: &Application, window: &crate::window::Window) -> (bool, bool) {
+    #[cfg(test)]
+    if let Some(forced) = FORCED_ACTIVE.get() {
+        return match forced {
+            Forced::All(active) => (active, false),
+            Forced::Only(id) => {
+                let mine = window.window_id() == Some(id);
+                (mine, !mine)
+            }
+        };
+    }
+    match active_host(app) {
+        Some(host) => {
+            let mine = host == *window;
+            (mine, !mine)
+        }
+        None => (false, false),
+    }
+}
+
+/// What display tests state about activation. Under Xvfb with no window
+/// manager, no window ever becomes active.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy)]
+enum Forced {
+    /// Every window active (`true`), or none.
+    All(bool),
+    /// Only this window is active.
+    Only(WindowId),
+}
+
 #[cfg(test)]
 thread_local! {
-    /// Display tests run under Xvfb with no window manager, where no window
-    /// ever becomes active. They state the activation they need here.
-    static FORCED_ACTIVE: Cell<Option<bool>> = const { Cell::new(None) };
+    static FORCED_ACTIVE: Cell<Option<Forced>> = const { Cell::new(None) };
 }
 
-/// Overrides every window's `is-active` for this test thread (`None` = real).
+/// Overrides every window's activity for this test thread (`None` = real).
 #[cfg(test)]
 pub(crate) fn force_window_active(active: Option<bool>) {
-    FORCED_ACTIVE.set(active);
+    FORCED_ACTIVE.set(active.map(Forced::All));
 }
 
-fn window_is_active(window: &crate::window::Window) -> bool {
-    #[cfg(test)]
-    if let Some(active) = FORCED_ACTIVE.get() {
-        return active;
-    }
-    window.is_active()
+/// Makes `window` the only active window for this test thread.
+#[cfg(test)]
+pub(crate) fn force_only_active(window: WindowId) {
+    FORCED_ACTIVE.set(Some(Forced::Only(window)));
 }
 
 #[cfg(test)]
@@ -608,7 +675,8 @@ mod tests {
 
     use crate::desktop_sink::DesktopSink;
     use tililix_core::notify::{
-        BellSettings, DesktopNotification, NotificationSettings, ToastPosition,
+        AttentionKind, BellSettings, DesktopNotification, NotificationSettings, Routing,
+        ToastPosition,
     };
     use tililix_core::{SplitDirection, TabId};
 
@@ -713,6 +781,7 @@ mod tests {
     struct RecordingSink {
         posted: RefCell<Vec<(PaneId, String)>>,
         withdrawn: RefCell<Vec<PaneId>>,
+        available: Cell<bool>,
     }
 
     impl DesktopSink for RecordingSink {
@@ -730,6 +799,10 @@ mod tests {
         }
 
         fn withdraw_all(&self) {}
+
+        fn available(&self) -> bool {
+            self.available.get()
+        }
     }
 
     #[test]
@@ -1328,5 +1401,82 @@ mod tests {
             "the first keeps its place"
         );
         assert!(toast_of(&app, high).alert().is_ancestor(&top));
+    }
+
+    fn set_routing(app: &Application, routing: Routing) {
+        let mut config = app.config();
+        config.notifications.routing = routing;
+        app.set_config_for_test(config);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh prefer_in_window_toasts_in_the_active_window_and_focus_withdraws_it"]
+    fn prefer_in_window_toasts_in_the_active_window_and_focus_withdraws_it() {
+        let (app, _w1, t1) = seeded_app();
+        crate::cli_ops::open_window(&app, None);
+        pump(300);
+        let w2 = app.workspace().borrow().windows()[1].id;
+        set_routing(&app, Routing::PreferInWindow);
+        let sink = Rc::new(RecordingSink::default());
+        sink.available.set(true);
+        app.attention()
+            .set_desktop_sink(sink.clone() as Rc<dyn DesktopSink>);
+        let pane = app.tab_widget(t1).expect("tab").focused_pane();
+
+        force_only_active(w2);
+        on_desktop_notification(&app, pane, "build", "done");
+        pump(50);
+        let toast = toast_of(&app, pane);
+        let second = app.window_widget(w2).expect("window 2");
+        assert!(
+            toast.alert().is_ancestor(&second),
+            "shown where the user looks"
+        );
+        assert!(
+            toast.texts()[0].starts_with("Window 1 › "),
+            "{:?}",
+            toast.texts()
+        );
+        assert!(sink.posted.borrow().is_empty(), "no desktop notification");
+        assert_eq!(
+            app.attention()
+                .notifier
+                .borrow()
+                .pane_status(pane)
+                .highlight,
+            Some(AttentionKind::Notification),
+            "the source window keeps the marks"
+        );
+
+        focus_pane_from_target(&app, &app.attention().focus_target(pane));
+        pump(100);
+        assert!(
+            !toast.is_live(),
+            "focusing the pane withdraws its toast in window 2"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh system_only_uses_the_desktop_only_while_a_server_is_available"]
+    fn system_only_uses_the_desktop_only_while_a_server_is_available() {
+        let (app, wid, first) = seeded_app();
+        let (_, a) = with_background_tab(&app, wid, first);
+        let (_, b) = with_background_tab(&app, wid, first);
+        set_routing(&app, Routing::SystemOnly);
+        let sink = Rc::new(RecordingSink::default());
+        app.attention()
+            .set_desktop_sink(sink.clone() as Rc<dyn DesktopSink>);
+
+        sink.available.set(true);
+        on_desktop_notification(&app, a, "build", "done");
+        pump(50);
+        assert_eq!(sink.posted.borrow().len(), 1, "posted to the desktop");
+        assert!(!live_toast(&app, a));
+
+        sink.available.set(false);
+        on_desktop_notification(&app, b, "build", "done");
+        pump(50);
+        assert_eq!(sink.posted.borrow().len(), 1, "nothing more posted");
+        assert!(live_toast(&app, b), "no server: a toast");
     }
 }

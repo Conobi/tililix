@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 use super::policy::{escalate, EventKind, Surfaces};
 use super::rate::{Gate, RateLimiter};
 use super::sanitize::{desktop_summary, sanitize, toast_label, Sanitized};
-use super::{NotificationSettings, ProgressState, SoundChoice, VisibilityInputs};
+use super::{
+    NotificationSettings, ProgressState, RouteInputs, SoundChoice, Visibility, VisibilityInputs,
+};
 use crate::{PaneId, WindowId};
 
 /// Determinate and error progress with no update for this long is cleared.
@@ -25,7 +27,12 @@ pub enum AttentionKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaneContext {
     pub window: WindowId,
+    /// The window's 1-based position among open windows, in creation order.
+    /// Names the source of a toast shown in another window.
+    pub window_number: usize,
     pub inputs: VisibilityInputs,
+    /// The global routing, and what it reads from the other windows.
+    pub route: RouteInputs,
     /// From the pane's current profile.
     pub settings: NotificationSettings,
     /// See [`super::attribution_label`]. Cleaned and bounded again before
@@ -33,10 +40,21 @@ pub struct PaneContext {
     pub label: String,
 }
 
-/// An in-window toast for a pane in a hidden tab.
+/// Which window shows a toast.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastHost {
+    /// The pane's own window, which is active.
+    PaneWindow,
+    /// The active Tililix window: the pane's window is inactive. The label
+    /// then names the pane's window.
+    ActiveWindow,
+}
+
+/// An in-window toast for a pane the user cannot see.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Toast {
     pub pane: PaneId,
+    pub host: ToastHost,
     /// See [`super::toast_label`].
     pub label: String,
     pub title: String,
@@ -181,10 +199,17 @@ impl PaneState {
         out: &mut Vec<Delivery>,
     ) {
         if surfaces.contains(Surfaces::TOAST) {
+            let host = if ctx.inputs.visibility() == Visibility::WindowInactive {
+                ToastHost::ActiveWindow
+            } else {
+                ToastHost::PaneWindow
+            };
+            let window = (host == ToastHost::ActiveWindow).then_some(ctx.window_number);
             self.toast_live = true;
             out.push(Delivery::Toast(Toast {
                 pane,
-                label: toast_label(&ctx.label, None),
+                host,
+                label: toast_label(&ctx.label, window),
                 title: event.title.clone(),
                 body: event.body.clone(),
             }));
@@ -233,6 +258,7 @@ impl Notifier {
             ctx.inputs.visibility(),
             ctx.inputs.tab_selected,
             &ctx.settings,
+            ctx.route,
         );
         if surfaces.is_empty() {
             return Vec::new();
@@ -263,6 +289,7 @@ impl Notifier {
             ctx.inputs.visibility(),
             ctx.inputs.tab_selected,
             &ctx.settings,
+            ctx.route,
         );
         if surfaces.is_empty() {
             return Vec::new();
@@ -411,6 +438,7 @@ impl Notifier {
                 ctx.inputs.visibility(),
                 ctx.inputs.tab_selected,
                 &ctx.settings,
+                ctx.route,
             ) & (Surfaces::TOAST | Surfaces::DESKTOP);
             state.post(pane, surfaces, &ctx, &event, &mut out);
         }
@@ -506,7 +534,9 @@ fn aggregate_progress(states: &[ProgressState]) -> Option<ProgressState> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::notify::{BellSettings, NotificationSettings, VisibilityInputs};
+    use crate::notify::{
+        BellSettings, NotificationSettings, RouteInputs, Routing, VisibilityInputs,
+    };
     use uuid::Uuid;
 
     fn pane(n: u128) -> PaneId {
@@ -563,7 +593,9 @@ mod tests {
     ) -> PaneContext {
         PaneContext {
             window,
+            window_number: 1,
             inputs,
+            route: RouteInputs::default(),
             settings,
             label: "build".to_owned(),
         }
@@ -572,6 +604,7 @@ mod tests {
     fn toast(p: PaneId, title: &str) -> Delivery {
         Delivery::Toast(Toast {
             pane: p,
+            host: ToastHost::PaneWindow,
             label: "build".into(),
             title: title.into(),
             body: String::new(),
@@ -582,6 +615,117 @@ mod tests {
         out.iter()
             .filter(|d| matches!(d, Delivery::Toast(_)))
             .collect()
+    }
+
+    /// `inputs` from the second window, routed by `route`.
+    fn routed(inputs: VisibilityInputs, route: RouteInputs) -> PaneContext {
+        PaneContext {
+            window_number: 2,
+            route,
+            ..ctx(inputs)
+        }
+    }
+
+    fn prefer_in_window() -> RouteInputs {
+        RouteInputs {
+            routing: Routing::PreferInWindow,
+            other_window_active: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn prefer_in_window_toasts_in_the_active_window_under_the_source_windows_name() {
+        let (mut n, p) = (Notifier::new(), pane(1));
+        let out = n.on_notification(
+            p,
+            &routed(inactive(true), prefer_in_window()),
+            "done",
+            "",
+            Instant::now(),
+        );
+        assert!(out.contains(&Delivery::Toast(Toast {
+            pane: p,
+            host: ToastHost::ActiveWindow,
+            label: "Window 2 › build".into(),
+            title: "done".into(),
+            body: String::new(),
+        })));
+        assert!(!out.iter().any(|d| matches!(d, Delivery::Desktop(_))));
+        assert_eq!(
+            n.pane_status(p).highlight,
+            Some(AttentionKind::Notification)
+        );
+        assert!(
+            n.on_focused(p).contains(&Delivery::WithdrawToast(p)),
+            "focusing the pane withdraws its toast wherever it is"
+        );
+    }
+
+    #[test]
+    fn system_only_sends_a_background_tab_to_the_desktop_only_with_a_server() {
+        let mut route = RouteInputs {
+            routing: Routing::SystemOnly,
+            server: true,
+            ..Default::default()
+        };
+        let mut n = Notifier::new();
+        let out = n.on_notification(
+            pane(1),
+            &routed(background(), route),
+            "done",
+            "",
+            Instant::now(),
+        );
+        assert!(toasts(&out).is_empty());
+        assert!(out.iter().any(|d| matches!(d, Delivery::Desktop(_))));
+        route.server = false;
+        let out = n.on_notification(
+            pane(2),
+            &routed(background(), route),
+            "done",
+            "",
+            Instant::now(),
+        );
+        assert_eq!(toasts(&out).len(), 1, "no server: the toast stays");
+    }
+
+    #[test]
+    fn system_only_with_nowhere_to_post_only_marks() {
+        let route = RouteInputs {
+            routing: Routing::SystemOnly,
+            ..Default::default()
+        };
+        let (mut n, p) = (Notifier::new(), pane(1));
+        let out = n.on_notification(
+            p,
+            &routed(inactive(false), route),
+            "done",
+            "",
+            Instant::now(),
+        );
+        assert_eq!(out, vec![Delivery::Indicators(p)]);
+        let tab = n.tab_status([p]);
+        assert_eq!(
+            (tab.attention, tab.unread),
+            (Some(AttentionKind::Notification), 1)
+        );
+        assert_eq!(
+            n.pane_status(p).highlight,
+            Some(AttentionKind::Notification)
+        );
+    }
+
+    #[test]
+    fn the_trailing_flush_is_routed_as_things_stand_then() {
+        let (mut n, p, t0) = (Notifier::new(), pane(1), Instant::now());
+        n.on_notification(p, &ctx(background()), "a", "", t0);
+        n.on_notification(p, &ctx(background()), "b", "", t0 + ms(300));
+        let out = n.poll(t0 + ms(1_000), |_| {
+            Some(routed(inactive(true), prefer_in_window()))
+        });
+        assert!(out.iter().any(|d| matches!(d,
+            Delivery::Toast(t) if t.host == ToastHost::ActiveWindow && t.title == "b")));
     }
 
     #[test]

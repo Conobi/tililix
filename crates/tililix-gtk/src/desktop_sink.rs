@@ -25,6 +25,10 @@ pub(crate) trait DesktopSink {
         window: Option<&crate::window::Window>,
     );
 
+    /// Whether a notification server can show posts now. A server that the
+    /// bus starts on the first post counts. Routing reads this.
+    fn available(&self) -> bool;
+
     /// Withdraws the pane's live notification. A no-op when there is none.
     fn withdraw(&self, pane: PaneId);
 
@@ -46,6 +50,10 @@ impl DesktopSink for NullDesktopSink {
             "no desktop notification backend; dropped one from pane {}",
             notification.pane
         );
+    }
+
+    fn available(&self) -> bool {
+        false
     }
 
     fn withdraw(&self, _pane: PaneId) {}

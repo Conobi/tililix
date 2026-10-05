@@ -1,6 +1,6 @@
 //! The escalation table: which surfaces one event reaches.
 
-use super::{BellSettings, NotificationSettings, SoundChoice, Visibility};
+use super::{BellSettings, NotificationSettings, RouteInputs, Routing, SoundChoice, Visibility};
 
 bitflags::bitflags! {
     /// The surfaces one event reaches.
@@ -32,17 +32,19 @@ pub enum EventKind {
 
 /// The escalation table. `tab_selected` matters only for an inactive window,
 /// where tab attention is added only if the pane's tab is not the selected
-/// one. Notifications switched off reach nothing; a bell reaches what its
-/// [`BellSettings`] allow.
+/// one. `route` decides whether a notification for a hidden pane becomes a
+/// toast or a desktop notification; bells ignore it. Notifications switched
+/// off reach nothing; a bell reaches what its [`BellSettings`] allow.
 pub fn escalate(
     kind: EventKind,
     visibility: Visibility,
     tab_selected: bool,
     settings: &NotificationSettings,
+    route: RouteInputs,
 ) -> Surfaces {
     match kind {
         EventKind::Notification if settings.desktop => {
-            notification_surfaces(visibility, tab_selected)
+            notification_surfaces(visibility, tab_selected, route)
         }
         EventKind::Notification => Surfaces::empty(),
         EventKind::Bell => bell_surfaces(visibility, tab_selected, &settings.bell),
@@ -57,14 +59,38 @@ fn hidden_tab(tab_selected: bool) -> Surfaces {
     }
 }
 
-fn notification_surfaces(visibility: Visibility, tab_selected: bool) -> Surfaces {
+/// A focused pane gets nothing and a visible one a highlight, whatever the
+/// route. A background tab toasts, unless system-only has a server to post
+/// to. An inactive window highlights and posts as [`inactive_post`] says.
+fn notification_surfaces(
+    visibility: Visibility,
+    tab_selected: bool,
+    route: RouteInputs,
+) -> Surfaces {
+    let to_desktop = route.routing == Routing::SystemOnly && route.server;
     match visibility {
         Visibility::Focused => Surfaces::empty(),
         Visibility::VisibleUnfocused => Surfaces::HIGHLIGHT,
+        Visibility::BackgroundTab if to_desktop => Surfaces::DESKTOP | Surfaces::TAB_ATTENTION,
         Visibility::BackgroundTab => Surfaces::TOAST | Surfaces::TAB_ATTENTION,
         Visibility::WindowInactive => {
-            Surfaces::DESKTOP | Surfaces::HIGHLIGHT | hidden_tab(tab_selected)
+            Surfaces::HIGHLIGHT | hidden_tab(tab_selected) | inactive_post(route)
         }
+    }
+}
+
+/// How a notification from an inactive window is posted: on the desktop, as
+/// a toast in the active Tililix window, or not at all (system-only with no
+/// server and no Tililix window to toast in). With no server, a desktop post
+/// keeps the in-app marks only, and still marks the window urgent.
+fn inactive_post(route: RouteInputs) -> Surfaces {
+    match route.routing {
+        Routing::Automatic => Surfaces::DESKTOP,
+        Routing::PreferInWindow if route.other_window_active => Surfaces::TOAST,
+        Routing::PreferInWindow => Surfaces::DESKTOP,
+        Routing::SystemOnly if route.server => Surfaces::DESKTOP,
+        Routing::SystemOnly if route.other_window_active => Surfaces::TOAST,
+        Routing::SystemOnly => Surfaces::empty(),
     }
 }
 
@@ -96,7 +122,9 @@ fn bell_surfaces(visibility: Visibility, tab_selected: bool, bell: &BellSettings
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::notify::{BellSettings, NotificationSettings, SoundChoice, Visibility};
+    use crate::notify::{
+        BellSettings, NotificationSettings, RouteInputs, Routing, SoundChoice, Visibility,
+    };
 
     const NONE: Surfaces = Surfaces::empty();
     const H: Surfaces = Surfaces::HIGHLIGHT;
@@ -106,19 +134,121 @@ mod tests {
     const S: Surfaces = Surfaces::SOUND;
     const F: Surfaces = Surfaces::FLASH;
 
-    /// The notification rows.
-    fn notification_table() -> Vec<(Visibility, bool, Surfaces)> {
-        use Visibility::*;
-        vec![
-            (Focused, true, NONE),
-            (Focused, false, NONE),
-            (VisibleUnfocused, true, H),
-            (VisibleUnfocused, false, H),
-            (BackgroundTab, true, TOAST.union(T)),
-            (BackgroundTab, false, TOAST.union(T)),
-            (WindowInactive, true, D.union(H)),
-            (WindowInactive, false, D.union(H).union(T)),
-        ]
+    /// A row of the routing table: the pane's visibility, an inactive
+    /// window split by whether another Tililix window is active.
+    #[derive(Debug, Clone, Copy)]
+    enum Row {
+        Focused,
+        VisibleUnfocused,
+        BackgroundTab,
+        InactiveOtherActive,
+        InactiveNoneActive,
+    }
+
+    /// The routing table for a pane whose tab is the selected one; an
+    /// inactive window adds `T` when it is not. Columns: automatic,
+    /// prefer-in-window, system-only with a server, system-only without.
+    const ROUTING_TABLE: [(Row, [Surfaces; 4]); 5] = [
+        (Row::Focused, [NONE, NONE, NONE, NONE]),
+        (Row::VisibleUnfocused, [H, H, H, H]),
+        (
+            Row::BackgroundTab,
+            [TOAST.union(T), TOAST.union(T), D.union(T), TOAST.union(T)],
+        ),
+        (
+            Row::InactiveOtherActive,
+            [D.union(H), TOAST.union(H), D.union(H), TOAST.union(H)],
+        ),
+        (
+            Row::InactiveNoneActive,
+            [D.union(H), D.union(H), D.union(H), H],
+        ),
+    ];
+
+    /// The visibility of `row`, and the `other_window_active` values it
+    /// covers. In the rows of an active window the flag cannot matter, so
+    /// both values are checked.
+    fn cases(row: Row) -> (Visibility, &'static [bool]) {
+        match row {
+            Row::Focused => (Visibility::Focused, &[false, true]),
+            Row::VisibleUnfocused => (Visibility::VisibleUnfocused, &[false, true]),
+            Row::BackgroundTab => (Visibility::BackgroundTab, &[false, true]),
+            Row::InactiveOtherActive => (Visibility::WindowInactive, &[true]),
+            Row::InactiveNoneActive => (Visibility::WindowInactive, &[false]),
+        }
+    }
+
+    fn column(routing: Routing, server: bool) -> usize {
+        match routing {
+            Routing::Automatic => 0,
+            Routing::PreferInWindow => 1,
+            Routing::SystemOnly if server => 2,
+            Routing::SystemOnly => 3,
+        }
+    }
+
+    fn routes() -> Vec<RouteInputs> {
+        let mut out = Vec::new();
+        for routing in Routing::ALL {
+            for server in [true, false] {
+                for other_window_active in [true, false] {
+                    out.push(RouteInputs {
+                        routing,
+                        server,
+                        other_window_active,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn notifications_follow_the_routing_table() {
+        let off = NotificationSettings {
+            desktop: false,
+            ..Default::default()
+        };
+        let mut checked = 0;
+        for (row, columns) in ROUTING_TABLE {
+            let (vis, others) = cases(row);
+            for &other_window_active in others {
+                for routing in Routing::ALL {
+                    for server in [true, false] {
+                        for selected in [true, false] {
+                            let route = RouteInputs {
+                                routing,
+                                server,
+                                other_window_active,
+                            };
+                            let mut want = columns[column(routing, server)];
+                            if vis == Visibility::WindowInactive && !selected {
+                                want |= T;
+                            }
+                            assert_eq!(
+                                escalate(
+                                    EventKind::Notification,
+                                    vis,
+                                    selected,
+                                    &NotificationSettings::default(),
+                                    route
+                                ),
+                                want,
+                                "{row:?} {route:?} selected={selected}"
+                            );
+                            assert_eq!(
+                                escalate(EventKind::Notification, vis, selected, &off, route),
+                                NONE,
+                                "switched off: {row:?} {route:?}"
+                            );
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+        // Every visibility × other window active × routing × server × selected.
+        assert_eq!(checked, 4 * 2 * 3 * 2 * 2);
     }
 
     /// The bell rows with every setting on.
@@ -146,7 +276,7 @@ mod tests {
     }
 
     #[test]
-    fn bells_follow_the_table_masked_by_their_settings() {
+    fn bells_follow_their_table_masked_by_their_settings_whatever_the_route() {
         for (vis, selected, full) in bell_table() {
             for sound in sounds() {
                 for flash in [true, false] {
@@ -170,37 +300,14 @@ mod tests {
                             bell,
                             ..Default::default()
                         };
-                        assert_eq!(
-                            escalate(EventKind::Bell, vis, selected, &settings),
-                            want,
-                            "{vis:?} selected={selected} {settings:?}"
-                        );
+                        for route in routes() {
+                            assert_eq!(
+                                escalate(EventKind::Bell, vis, selected, &settings, route),
+                                want,
+                                "{vis:?} selected={selected} {settings:?} {route:?}"
+                            );
+                        }
                     }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn notifications_follow_their_table_whatever_the_bell_says() {
-        for (vis, selected, expected) in notification_table() {
-            for desktop in [true, false] {
-                for indicator in [true, false] {
-                    let settings = NotificationSettings {
-                        desktop,
-                        bell: BellSettings {
-                            sound: SoundChoice::None,
-                            flash: false,
-                            indicator,
-                        },
-                        ..Default::default()
-                    };
-                    let want = if desktop { expected } else { NONE };
-                    assert_eq!(
-                        escalate(EventKind::Notification, vis, selected, &settings),
-                        want,
-                        "{vis:?} selected={selected} {settings:?}"
-                    );
                 }
             }
         }
@@ -216,12 +323,14 @@ mod tests {
             ..Default::default()
         };
         for (vis, selected, _) in bell_table() {
-            let bell = escalate(EventKind::Bell, vis, selected, &on);
-            let note = escalate(EventKind::Notification, vis, selected, &on);
-            assert!(!bell.intersects(TOAST | D), "{vis:?}: {bell:?}");
-            assert!(!note.intersects(S | F), "{vis:?}: {note:?}");
-            if vis == Visibility::Focused {
-                assert!(!(bell | note).intersects(H | T), "{vis:?}");
+            for route in routes() {
+                let bell = escalate(EventKind::Bell, vis, selected, &on, route);
+                let note = escalate(EventKind::Notification, vis, selected, &on, route);
+                assert!(!bell.intersects(TOAST | D), "{vis:?} {route:?}: {bell:?}");
+                assert!(!note.intersects(S | F), "{vis:?} {route:?}: {note:?}");
+                if vis == Visibility::Focused {
+                    assert!(!(bell | note).intersects(H | T), "{vis:?} {route:?}");
+                }
             }
         }
     }

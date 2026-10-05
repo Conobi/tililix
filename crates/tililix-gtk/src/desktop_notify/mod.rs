@@ -532,6 +532,10 @@ impl DesktopSink for DesktopNotifier {
         });
     }
 
+    fn available(&self) -> bool {
+        self.backend.borrow().kind() != BackendKind::InAppOnly
+    }
+
     fn withdraw(&self, pane: PaneId) {
         self.generations.revoke(pane);
         let backend = Rc::clone(&self.backend.borrow());
