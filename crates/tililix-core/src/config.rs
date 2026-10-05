@@ -1389,6 +1389,16 @@ fn put(item: &mut toml_edit::Item, key: &str, value: toml_edit::Value, is_defaul
 /// waiting for [`rehome_comments`] to put it back in place.
 type Orphan = (isize, String);
 
+/// [`put`] for a float. A NaN or infinite `value` would load back as an
+/// error, so it is skipped with a warning and the key keeps what it held.
+fn put_float(item: &mut toml_edit::Item, path: &str, key: &str, value: f64, is_default: bool) {
+    if value.is_finite() {
+        put(item, key, value.into(), is_default);
+    } else {
+        log::warn!("not saving {path}.{key} = {value}: not a finite number");
+    }
+}
+
 /// Drops the table `key` of `parent` once it holds nothing, so a reset to the
 /// defaults leaves no empty header behind. A comment above the header goes
 /// to `orphans`.
@@ -1545,10 +1555,11 @@ impl Config {
                 profile.font_family.as_str().into(),
                 profile.font_family == defaults.font_family,
             );
-            put(
+            put_float(
                 item,
+                &path,
                 "font_size",
-                profile.font_size.into(),
+                profile.font_size,
                 (profile.font_size - defaults.font_size).abs() <= f64::EPSILON,
             );
             let cursor_style = match profile.cursor_style {
@@ -1582,10 +1593,11 @@ impl Config {
                 profile.working_directory.as_str().into(),
                 profile.working_directory.is_empty(),
             );
-            put(
+            put_float(
                 item,
+                &path,
                 "context_tint",
-                f32_as_written(profile.context_tint).into(),
+                f32_as_written(profile.context_tint),
                 (profile.context_tint - defaults.context_tint).abs() <= f32::EPSILON,
             );
             // No icon is no key: an empty one would read back as `Some("")`.
@@ -1713,7 +1725,7 @@ impl Config {
                 defaults.unfocused_text_desaturation,
             ),
         ] {
-            put(table, key, value.into(), value == default);
+            put_float(table, "appearance", key, value, value == default);
         }
         let mut orphans = Vec::new();
         drop_if_empty(doc.as_item_mut(), "appearance", &mut orphans);
@@ -3725,6 +3737,33 @@ context_border = false
         let cfg = edited_config();
         for existing in ["appearance = 3\n", "notifications = 3\n", "profiles = 3\n"] {
             assert!(save_all(existing, &cfg).is_err(), "{existing}");
+        }
+    }
+
+    #[test]
+    fn a_non_finite_float_is_never_written() {
+        let existing = "[appearance]\nbackground_opacity = 0.5\n\n\
+                        [profiles.dev]\ncolor_scheme = \"nord\"\nfont_size = 14.0\n";
+        let (mut cfg, _) = Config::from_toml(existing);
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            cfg.appearance.background_opacity = bad;
+            cfg.appearance.unfocused_text_transparency = bad;
+            cfg.appearance.unfocused_text_desaturation = bad;
+            let dev = cfg.profiles.get_mut("dev").unwrap();
+            dev.font_size = bad;
+            dev.context_tint = bad as f32;
+            let text = save_all(existing, &cfg).unwrap();
+            let (parsed, warnings) = Config::from_toml(&text);
+            assert!(warnings.is_empty(), "{warnings:?}\n{text}");
+            assert!(!text.contains("nan") && !text.contains("inf"), "{text}");
+            assert_eq!(
+                parsed.appearance.background_opacity, 0.5,
+                "the old value stays"
+            );
+            assert_eq!(
+                parsed.profiles["dev"].font_size, 14.0,
+                "the old value stays"
+            );
         }
     }
 
