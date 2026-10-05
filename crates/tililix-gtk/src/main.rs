@@ -16,6 +16,9 @@ mod context_menu;
 mod desktop_notify;
 mod desktop_sink;
 mod dnd;
+// Reached only through the event-sound player until bells and notifications use it.
+#[allow(dead_code)]
+mod ffi;
 pub mod input;
 mod keybinds;
 mod logging;

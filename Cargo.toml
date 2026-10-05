@@ -37,6 +37,8 @@ env_filter = { version = "2", default-features = false, features = ["std", "rege
 jiff = { version = "0.2", default-features = false, features = ["std"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 regex = "1"
+# libcanberra is opened at run time: a missing library disables event sounds instead of the binary.
+libloading = "0.9"
 dirs = "6"
 thiserror = "2"
 criterion = { version = "0.5", features = ["html_reports"] }

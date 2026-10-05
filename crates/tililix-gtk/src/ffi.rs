@@ -1,0 +1,356 @@
+//! libcanberra, opened at run time with `libloading`. All `unsafe` added to
+//! tililix-gtk since the event-sound player lives here, each call wrapped in
+//! a safe function.
+//!
+//! libcanberra is optional: a missing library or symbol is an `Err`, never a
+//! crash. Its API is thread-safe, but a [`Context`] is `!Send`, so it stays
+//! on the thread that made it (the event-sound worker). Finish callbacks are
+//! never registered, so libcanberra never calls back into Rust.
+
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::ptr::NonNull;
+use std::rc::Rc;
+
+use libloading::Library;
+
+/// The soname libcanberra 0.x installs.
+pub(crate) const CANBERRA_SONAME: &str = "libcanberra.so.0";
+/// `CA_ERROR_INVALID`: a bad argument (here, a string with a NUL byte).
+pub(crate) const CA_ERROR_INVALID: c_int = -2;
+/// `CA_ERROR_NODRIVER`: the requested driver is not installed.
+pub(crate) const CA_ERROR_NODRIVER: c_int = -5;
+
+/// Opaque `ca_context`.
+#[repr(C)]
+struct CaContext {
+    _private: [u8; 0],
+}
+
+/// Opaque `ca_proplist`.
+#[repr(C)]
+struct CaProplist {
+    _private: [u8; 0],
+}
+
+type ContextCreate = unsafe extern "C" fn(*mut *mut CaContext) -> c_int;
+type ContextFn = unsafe extern "C" fn(*mut CaContext) -> c_int;
+type ContextSetDriver = unsafe extern "C" fn(*mut CaContext, *const c_char) -> c_int;
+type ContextChangeProps = unsafe extern "C" fn(*mut CaContext, *mut CaProplist) -> c_int;
+type FinishCallback = Option<unsafe extern "C" fn(*mut CaContext, u32, c_int, *mut c_void)>;
+type ContextPlayFull = unsafe extern "C" fn(
+    *mut CaContext,
+    u32,
+    *mut CaProplist,
+    FinishCallback,
+    *mut c_void,
+) -> c_int;
+type ContextCancel = unsafe extern "C" fn(*mut CaContext, u32) -> c_int;
+type ProplistCreate = unsafe extern "C" fn(*mut *mut CaProplist) -> c_int;
+type ProplistDestroy = unsafe extern "C" fn(*mut CaProplist) -> c_int;
+type ProplistSets = unsafe extern "C" fn(*mut CaProplist, *const c_char, *const c_char) -> c_int;
+type Strerror = unsafe extern "C" fn(c_int) -> *const c_char;
+
+/// libcanberra's entry points, resolved once. Valid while the `Library`
+/// beside them in [`Canberra`] is loaded.
+struct Fns {
+    context_create: ContextCreate,
+    context_destroy: ContextFn,
+    context_set_driver: ContextSetDriver,
+    context_open: ContextFn,
+    context_change_props_full: ContextChangeProps,
+    context_play_full: ContextPlayFull,
+    context_cancel: ContextCancel,
+    proplist_create: ProplistCreate,
+    proplist_destroy: ProplistDestroy,
+    proplist_sets: ProplistSets,
+    strerror: Strerror,
+}
+
+/// A loaded libcanberra. Shared by the contexts made from it (`Rc`), so it
+/// is unloaded only after the last one is destroyed.
+pub(crate) struct Canberra {
+    fns: Fns,
+    _lib: Library,
+}
+
+/// Why libcanberra could not be loaded.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum LoadError {
+    #[error("cannot load {soname}: {source}")]
+    Library {
+        soname: String,
+        #[source]
+        source: libloading::Error,
+    },
+    #[error("{soname} has no {symbol}")]
+    Symbol {
+        soname: String,
+        symbol: &'static str,
+    },
+}
+
+/// A failed libcanberra call: its error code and `ca_strerror` text.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message} ({code})")]
+pub(crate) struct CaError {
+    pub code: c_int,
+    pub message: String,
+}
+
+/// Copies the function pointer `name` out of `lib`.
+///
+/// # Safety
+/// `T` must be the exact C prototype of `name`.
+unsafe fn symbol<T: Copy>(lib: &Library, soname: &str, name: &'static str) -> Result<T, LoadError> {
+    // SAFETY: the caller guarantees `T` matches the symbol's prototype.
+    unsafe { lib.get::<T>(name.as_bytes()) }
+        .map(|found| *found)
+        .map_err(|_| LoadError::Symbol {
+            soname: soname.to_owned(),
+            symbol: name,
+        })
+}
+
+impl Canberra {
+    /// Loads `soname` (normally [`CANBERRA_SONAME`]) and resolves the calls used here.
+    pub(crate) fn load(soname: &str) -> Result<Rc<Self>, LoadError> {
+        // SAFETY: loading runs libcanberra's initialisers, which only set up
+        // its own state.
+        let lib = unsafe { Library::new(soname) }.map_err(|source| LoadError::Library {
+            soname: soname.to_owned(),
+            source,
+        })?;
+        // SAFETY: each type is the prototype from <canberra.h> 0.30.
+        let fns = unsafe {
+            Fns {
+                context_create: symbol(&lib, soname, "ca_context_create")?,
+                context_destroy: symbol(&lib, soname, "ca_context_destroy")?,
+                context_set_driver: symbol(&lib, soname, "ca_context_set_driver")?,
+                context_open: symbol(&lib, soname, "ca_context_open")?,
+                context_change_props_full: symbol(&lib, soname, "ca_context_change_props_full")?,
+                context_play_full: symbol(&lib, soname, "ca_context_play_full")?,
+                context_cancel: symbol(&lib, soname, "ca_context_cancel")?,
+                proplist_create: symbol(&lib, soname, "ca_proplist_create")?,
+                proplist_destroy: symbol(&lib, soname, "ca_proplist_destroy")?,
+                proplist_sets: symbol(&lib, soname, "ca_proplist_sets")?,
+                strerror: symbol(&lib, soname, "ca_strerror")?,
+            }
+        };
+        Ok(Rc::new(Self { fns, _lib: lib }))
+    }
+
+    /// `Ok` for `CA_SUCCESS`, else the code with its text.
+    fn check(&self, code: c_int) -> Result<(), CaError> {
+        if code == 0 {
+            return Ok(());
+        }
+        // SAFETY: `ca_strerror` returns a static string, or NULL for an
+        // unknown code.
+        let text = unsafe { (self.fns.strerror)(code) };
+        let message = if text.is_null() {
+            "unknown error".to_owned()
+        } else {
+            // SAFETY: non-NULL, NUL-terminated and static (see above).
+            unsafe { CStr::from_ptr(text) }
+                .to_string_lossy()
+                .into_owned()
+        };
+        Err(CaError { code, message })
+    }
+}
+
+/// `value` as a C string; a NUL byte inside is `CA_ERROR_INVALID`.
+fn c_string(value: &str) -> Result<CString, CaError> {
+    CString::new(value).map_err(|_| CaError {
+        code: CA_ERROR_INVALID,
+        message: "a property contains a NUL byte".to_owned(),
+    })
+}
+
+/// A `ca_proplist`, destroyed on drop. libcanberra copies what it needs.
+struct Proplist<'a> {
+    lib: &'a Canberra,
+    raw: NonNull<CaProplist>,
+}
+
+impl<'a> Proplist<'a> {
+    fn new(lib: &'a Canberra, props: &[(&str, &str)]) -> Result<Self, CaError> {
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: `raw` is a valid out-pointer.
+        lib.check(unsafe { (lib.fns.proplist_create)(&mut raw) })?;
+        let raw = NonNull::new(raw).ok_or_else(|| CaError {
+            code: CA_ERROR_INVALID,
+            message: "ca_proplist_create returned NULL".to_owned(),
+        })?;
+        let list = Self { lib, raw };
+        for (key, value) in props {
+            let (key, value) = (c_string(key)?, c_string(value)?);
+            // SAFETY: `list.raw` is live; both strings are NUL-terminated
+            // and outlive the call, which copies them.
+            lib.check(unsafe {
+                (lib.fns.proplist_sets)(list.raw.as_ptr(), key.as_ptr(), value.as_ptr())
+            })?;
+        }
+        Ok(list)
+    }
+}
+
+impl Drop for Proplist<'_> {
+    fn drop(&mut self) {
+        // SAFETY: `raw` came from `ca_proplist_create` and is destroyed once.
+        unsafe { (self.lib.fns.proplist_destroy)(self.raw.as_ptr()) };
+    }
+}
+
+/// An open `ca_context` on one named driver, destroyed on drop.
+pub(crate) struct Context {
+    lib: Rc<Canberra>,
+    raw: NonNull<CaContext>,
+}
+
+impl Context {
+    /// A context on exactly `driver`, with `props` set, opened. A driver is
+    /// always named: with none, libcanberra would try every installed
+    /// backend, the gstreamer one included.
+    pub(crate) fn open(
+        lib: &Rc<Canberra>,
+        driver: &str,
+        props: &[(&str, &str)],
+    ) -> Result<Self, CaError> {
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: `raw` is a valid out-pointer.
+        lib.check(unsafe { (lib.fns.context_create)(&mut raw) })?;
+        let raw = NonNull::new(raw).ok_or_else(|| CaError {
+            code: CA_ERROR_INVALID,
+            message: "ca_context_create returned NULL".to_owned(),
+        })?;
+        // From here on, drop destroys the context on every error path.
+        let context = Self {
+            lib: Rc::clone(lib),
+            raw,
+        };
+        let driver = c_string(driver)?;
+        // SAFETY: live context, NUL-terminated name (copied by libcanberra).
+        lib.check(unsafe { (lib.fns.context_set_driver)(raw.as_ptr(), driver.as_ptr()) })?;
+        context.change_props(props)?;
+        // SAFETY: live context.
+        lib.check(unsafe { (lib.fns.context_open)(raw.as_ptr()) })?;
+        Ok(context)
+    }
+
+    /// Sets or replaces context-wide properties (the sound theme, for one).
+    pub(crate) fn change_props(&self, props: &[(&str, &str)]) -> Result<(), CaError> {
+        let list = Proplist::new(&self.lib, props)?;
+        // SAFETY: live context and proplist; libcanberra copies the list.
+        self.lib.check(unsafe {
+            (self.lib.fns.context_change_props_full)(self.raw.as_ptr(), list.raw.as_ptr())
+        })
+    }
+
+    /// Starts a sound under playback `id`, with no finish callback.
+    pub(crate) fn play(&self, id: u32, props: &[(&str, &str)]) -> Result<(), CaError> {
+        let list = Proplist::new(&self.lib, props)?;
+        // SAFETY: live context and proplist; no callback, so no user data.
+        self.lib.check(unsafe {
+            (self.lib.fns.context_play_full)(
+                self.raw.as_ptr(),
+                id,
+                list.raw.as_ptr(),
+                None,
+                std::ptr::null_mut(),
+            )
+        })
+    }
+
+    /// Stops every sound started under `id`.
+    pub(crate) fn cancel(&self, id: u32) -> Result<(), CaError> {
+        // SAFETY: live context.
+        self.lib
+            .check(unsafe { (self.lib.fns.context_cancel)(self.raw.as_ptr(), id) })
+    }
+}
+
+impl Drop for Context {
+    fn drop(&mut self) {
+        // SAFETY: `raw` came from `ca_context_create` and is destroyed once.
+        unsafe { (self.lib.fns.context_destroy)(self.raw.as_ptr()) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// libcanberra, or `None` (said on stderr) where it is not installed.
+    fn installed() -> Option<Rc<Canberra>> {
+        match Canberra::load(CANBERRA_SONAME) {
+            Ok(lib) => Some(lib),
+            Err(e) => {
+                eprintln!("skipped: {e}");
+                None
+            }
+        }
+    }
+
+    /// A context on libcanberra's silent driver, or `None` where it is missing.
+    fn null_context(lib: &Rc<Canberra>) -> Option<Context> {
+        match Context::open(lib, "null", &[("application.id", "bi.cono.tililix.Test")]) {
+            Ok(context) => Some(context),
+            Err(e) if e.code == CA_ERROR_NODRIVER => {
+                eprintln!("skipped: no null driver ({e})");
+                None
+            }
+            Err(e) => panic!("the null driver failed to open: {e}"),
+        }
+    }
+
+    #[test]
+    fn a_missing_library_is_an_error_not_a_crash() {
+        let err = Canberra::load("libtililix-no-such-canberra.so.0")
+            .err()
+            .expect("no such library");
+        assert!(
+            err.to_string().contains("libtililix-no-such-canberra.so.0"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_driver_is_refused_rather_than_replaced() {
+        let Some(lib) = installed() else { return };
+        let err = Context::open(&lib, "tililix-no-such-driver", &[])
+            .err()
+            .expect("libcanberra must not fall back to another driver");
+        assert_eq!(err.code, CA_ERROR_NODRIVER, "{err}");
+    }
+
+    #[test]
+    fn the_null_driver_plays_and_cancels_silently() {
+        let Some(lib) = installed() else { return };
+        let Some(context) = null_context(&lib) else {
+            return;
+        };
+        context
+            .change_props(&[("canberra.xdg-theme.name", "freedesktop")])
+            .expect("theme");
+        context
+            .play(
+                1,
+                &[("event.id", "bell"), ("canberra.cache-control", "never")],
+            )
+            .expect("the null driver plays");
+        context.cancel(1).expect("cancel");
+    }
+
+    #[test]
+    fn a_nul_byte_is_refused_before_libcanberra_sees_it() {
+        let Some(lib) = installed() else { return };
+        let Some(context) = null_context(&lib) else {
+            return;
+        };
+        let err = context
+            .play(1, &[("event.id", "be\0ll")])
+            .expect_err("refused");
+        assert_eq!(err.code, CA_ERROR_INVALID, "{err}");
+    }
+}
