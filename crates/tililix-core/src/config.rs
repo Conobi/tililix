@@ -1648,6 +1648,14 @@ impl Config {
                 n.in_window_sound == n_defaults.in_window_sound,
             );
             let (bell, bell_defaults) = (&n.bell, &n_defaults.bell);
+            // The old `bell = "<mode>"` string, which the loader already
+            // ignores with a warning, makes way for the table; left in place
+            // it would make every save fail with `NotATable`.
+            if let Some(table) = notifications.as_table_like_mut() {
+                if table.get("bell").is_some_and(|b| b.as_str().is_some()) {
+                    table.remove("bell");
+                }
+            }
             let bell_item =
                 child_table(notifications, "bell", &format!("{path}.notifications.bell"))?;
             put(
@@ -3089,6 +3097,39 @@ unfocused_text_desaturation = -0.3
                 "{old}: {warnings:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_writer_replaces_an_old_bell_mode_string_with_the_bell_table() {
+        let existing = "[profiles.dev.notifications]\nbell = \"visual\"\n";
+        let (mut cfg, _) = Config::from_toml(existing);
+        let n = &mut cfg.profiles.get_mut("dev").unwrap().notifications;
+        n.sound = SoundChoice::File("/srv/u/ding.oga".into());
+        n.bell.sound = SoundChoice::File("/srv/u/bell.oga".into());
+        let toml_str = Config::write_profiles_to_toml(
+            existing,
+            &cfg.default_profile,
+            &cfg.profile_order,
+            &cfg.profiles,
+        )
+        .unwrap();
+        let (parsed, warnings) = Config::from_toml(&toml_str);
+        assert!(warnings.is_empty(), "{warnings:?}\n{toml_str}");
+        assert_eq!(
+            parsed.profiles["dev"].notifications, cfg.profiles["dev"].notifications,
+            "{toml_str}"
+        );
+
+        // An old string with nothing to replace it goes too.
+        let (cfg, _) = Config::from_toml(existing);
+        let toml_str = Config::write_profiles_to_toml(
+            existing,
+            &cfg.default_profile,
+            &cfg.profile_order,
+            &cfg.profiles,
+        )
+        .unwrap();
+        assert!(!toml_str.contains("visual"), "{toml_str}");
     }
 
     #[test]
