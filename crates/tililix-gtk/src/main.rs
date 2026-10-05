@@ -37,6 +37,7 @@ mod tab_rename;
 mod terminal_widget;
 #[cfg(test)]
 mod test_display;
+mod toast;
 pub mod url_detector;
 mod window;
 

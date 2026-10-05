@@ -84,8 +84,8 @@ mod imp {
         /// the handler id out of its cell (with the signal blocked), a
         /// re-entrant call must neither take the empty cell nor block again.
         pub(super) close_page_depth: Cell<u32>,
-        /// Hosts the attention toasts over the tab content.
-        pub(super) toast_overlay: RefCell<Option<adw::ToastOverlay>>,
+        /// The notification toasts over the window's content.
+        pub(super) toasts: RefCell<Option<crate::toast::ToastLayer>>,
         /// The tab overview, kept to read and close it.
         pub(super) tab_overview: RefCell<Option<adw::TabOverview>>,
     }
@@ -114,7 +114,7 @@ mod imp {
                 close_page_handler: RefCell::new(None),
                 menu_button: RefCell::new(None),
                 close_page_depth: Cell::new(0),
-                toast_overlay: RefCell::new(None),
+                toasts: RefCell::new(None),
                 tab_overview: RefCell::new(None),
             }
         }
@@ -442,10 +442,10 @@ mod imp {
 
             // Toasts float over everything, the open overview included: an
             // open overview hides every pane, so it is when toasts matter.
-            let toast_overlay = adw::ToastOverlay::new();
-            toast_overlay.set_child(Some(&tab_overview));
-            window.set_content(Some(&toast_overlay));
-            *self.toast_overlay.borrow_mut() = Some(toast_overlay);
+            // Top stacks stay below the header bar.
+            let toasts = crate::toast::ToastLayer::new(&tab_overview, &toolbar_view);
+            window.set_content(Some(toasts.widget()));
+            *self.toasts.borrow_mut() = Some(toasts);
             *self.tab_overview.borrow_mut() = Some(tab_overview.clone());
 
             // A pane's visibility depends on these three. Attention is
@@ -1648,12 +1648,14 @@ impl Window {
             .ok()
     }
 
-    /// Shows `toast` over this window's tab content.
-    pub(crate) fn add_toast(&self, toast: adw::Toast) {
-        let overlay = self.imp().toast_overlay.borrow().clone();
-        if let Some(overlay) = overlay {
-            overlay.add_toast(toast);
-        }
+    /// Shows a toast over this window's content, the overview included.
+    pub(crate) fn show_toast(
+        &self,
+        content: &crate::toast::ToastContent<'_>,
+        position: tililix_core::notify::ToastPosition,
+    ) -> Option<crate::toast::ToastWidget> {
+        let layer = self.imp().toasts.borrow().clone();
+        layer.map(|layer| layer.show(content, position))
     }
 
     /// Whether the tab overview covers the tabs.
@@ -1665,15 +1667,12 @@ impl Window {
             .is_some_and(|o| o.is_open())
     }
 
-    /// The toast host and the tab overview, for display tests.
+    /// The toast layer and the tab overview, for display tests.
     #[cfg(test)]
-    pub(crate) fn toast_host_and_overview(&self) -> (adw::ToastOverlay, adw::TabOverview) {
+    pub(crate) fn toast_layer_and_overview(&self) -> (crate::toast::ToastLayer, adw::TabOverview) {
         let imp = self.imp();
         (
-            imp.toast_overlay
-                .borrow()
-                .clone()
-                .expect("built in constructed"),
+            imp.toasts.borrow().clone().expect("built in constructed"),
             imp.tab_overview
                 .borrow()
                 .clone()

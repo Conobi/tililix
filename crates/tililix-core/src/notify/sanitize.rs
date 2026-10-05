@@ -16,8 +16,8 @@ pub const MAX_BODY_GRAPHEMES: usize = 1024;
 pub const MAX_LABEL_GRAPHEMES: usize = 64;
 /// Length of a desktop notification summary, `"<label> — <title>"`.
 pub const MAX_SUMMARY_GRAPHEMES: usize = 128;
-/// Length of a toast title, `"<label>: <title>"` plus maybe a body line.
-pub const MAX_TOAST_TITLE_GRAPHEMES: usize = 96;
+/// Length of a toast's source label, a `"Window N › "` prefix included.
+pub const MAX_TOAST_LABEL_GRAPHEMES: usize = 128;
 
 /// Code points kept per grapheme cluster; the rest of the cluster is
 /// dropped. One cluster can otherwise be unbounded (a base plus a million
@@ -35,8 +35,8 @@ pub const MAX_BODY_BYTES: usize = 4096;
 pub const MAX_LABEL_BYTES: usize = 256;
 /// Byte ceiling of a desktop notification summary, the D-Bus `summary`.
 pub const MAX_SUMMARY_BYTES: usize = 512;
-/// Byte ceiling of a toast title, body line included.
-pub const MAX_TOAST_TITLE_BYTES: usize = 384;
+/// Byte ceiling of a toast's source label.
+pub const MAX_TOAST_LABEL_BYTES: usize = 256;
 
 /// Marks a cut string; counts towards the limit it was cut to.
 const ELLIPSIS: &str = "…";
@@ -164,34 +164,22 @@ pub fn desktop_summary(label: &str, title: &str) -> String {
     bound(&joined, MAX_SUMMARY_GRAPHEMES, MAX_SUMMARY_BYTES)
 }
 
-/// The toast title: `"<label>: <title>"`, followed by `" — <first body line>"`
-/// when the whole still fits in [`MAX_TOAST_TITLE_GRAPHEMES`] and
-/// [`MAX_TOAST_TITLE_BYTES`]. Every part is cleaned again.
-pub fn toast_title(label: &str, title: &str, body: &str) -> String {
-    let whole = truncate_graphemes(
-        &format!("{}: {}", clean_label(label), clean_title(title)),
-        usize::MAX,
-    );
-    let head = bound(&whole, MAX_TOAST_TITLE_GRAPHEMES, MAX_TOAST_TITLE_BYTES);
-    if head != whole {
-        return head;
-    }
-    let Some(line) = body
-        .lines()
-        .next()
-        .map(clean_line)
-        .filter(|l| !l.is_empty())
-    else {
-        return head;
+/// A toast's source label: the attribution label, prefixed with
+/// `"Window N › "` when the toast shows in a window other than its pane's
+/// (`window` = the pane's window number). The label is cleaned again, and
+/// the whole is bounded to [`MAX_TOAST_LABEL_GRAPHEMES`] and
+/// [`MAX_TOAST_LABEL_BYTES`].
+pub fn toast_label(label: &str, window: Option<usize>) -> String {
+    let label = clean_label(label);
+    let composed = match window {
+        Some(n) => format!("Window {n} › {label}"),
+        None => label,
     };
-    let full = truncate_graphemes(&format!("{head} — {line}"), usize::MAX);
-    let fits = full.len() <= MAX_TOAST_TITLE_BYTES
-        && full.graphemes(true).count() <= MAX_TOAST_TITLE_GRAPHEMES;
-    if fits {
-        full
-    } else {
-        head
-    }
+    bound(
+        &clean_line(&composed),
+        MAX_TOAST_LABEL_GRAPHEMES,
+        MAX_TOAST_LABEL_BYTES,
+    )
 }
 
 /// The longest suffix [`attribution_label`] appends.
@@ -559,16 +547,16 @@ mod tests {
     }
 
     #[test]
-    fn toast_title_appends_the_first_body_line_when_it_fits() {
-        assert_eq!(
-            toast_title("make", "done", "0 errors\nmore"),
-            "make: done — 0 errors"
-        );
-        assert_eq!(toast_title("make", "done", ""), "make: done");
-        let long_body = "w".repeat(MAX_TOAST_TITLE_GRAPHEMES);
-        assert_eq!(toast_title("make", "done", &long_body), "make: done");
-        let t = toast_title("make", &"t".repeat(200), "");
-        assert_eq!(graphemes(&t), MAX_TOAST_TITLE_GRAPHEMES);
+    fn toast_label_names_the_window_and_is_bounded() {
+        assert_eq!(toast_label("make › #2", None), "make › #2");
+        assert_eq!(toast_label("make › #2", Some(3)), "Window 3 › make › #2");
+        let long = toast_label(&"l".repeat(300), Some(12));
+        assert!(long.starts_with("Window 12 › l"), "{long}");
+        assert!(graphemes(&long) <= MAX_TOAST_LABEL_GRAPHEMES);
+        let label = attribution_label(&"\u{1f600}".repeat(300), Some(u32::MAX));
+        let wide = toast_label(&label, Some(usize::MAX));
+        assert!(wide.len() <= MAX_TOAST_LABEL_BYTES, "{} bytes", wide.len());
+        assert!(wide.starts_with(&format!("Window {} › ", usize::MAX)));
     }
 
     /// The longest RGI emoji ZWJ sequence: kiss, woman and man, two skin tones.
@@ -598,7 +586,7 @@ mod tests {
             &s.body,
             &label,
             &desktop_summary(&zalgo(20), &zalgo(20)),
-            &toast_title(&zalgo(20), &zalgo(20), &zalgo(20)),
+            &toast_label(&zalgo(20), None),
         ] {
             assert_clusters_capped(out);
             assert!(out.starts_with('Z'));
@@ -614,7 +602,7 @@ mod tests {
             s.body,
             attribution_label(&one, None),
             desktop_summary(&one, &one),
-            toast_title(&one, &one, &one),
+            toast_label(&one, None),
         ] {
             assert_clusters_capped(&out);
             assert!(
@@ -657,9 +645,9 @@ mod tests {
                 "summary {}",
                 summary.len()
             );
-            let toast = toast_title(&label, &s.title, &s.body);
+            let toast = toast_label(&label, Some(usize::MAX));
             assert!(
-                toast.len() <= MAX_TOAST_TITLE_BYTES,
+                toast.len() <= MAX_TOAST_LABEL_BYTES,
                 "toast {}",
                 toast.len()
             );
@@ -692,14 +680,15 @@ mod tests {
     }
 
     #[test]
-    fn summary_and_toast_title_clean_an_unsanitised_label() {
+    fn summary_and_toast_label_clean_an_unsanitised_label() {
         let label = format!("evil\u{202e}\nlabel{}", "x".repeat(1 << 20));
         let summary = desktop_summary(&label, "done\u{7}");
         assert!(summary.starts_with("evil label"), "{summary:.40}");
         assert!(!summary.contains(['\u{202e}', '\n', '\u{7}']));
         assert!(summary.len() <= MAX_SUMMARY_BYTES);
-        let toast = toast_title(&label, "done", "line\u{202e}");
+        let toast = toast_label(&label, Some(2));
+        assert!(toast.starts_with("Window 2 › evil label"), "{toast:.40}");
         assert!(!toast.contains(['\u{202e}', '\n']));
-        assert!(toast.len() <= MAX_TOAST_TITLE_BYTES);
+        assert!(toast.len() <= MAX_TOAST_LABEL_BYTES);
     }
 }

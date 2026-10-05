@@ -750,6 +750,13 @@ mod imp {
                 &pane_css,
                 gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
             );
+            let toast_css = gtk4::CssProvider::new();
+            toast_css.load_from_string(crate::toast::TOAST_CSS);
+            gtk4::style_context_add_provider_for_display(
+                &display,
+                &toast_css,
+                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
 
             // Keyboard shortcuts are handled by the keybind resolver in the
             // terminal widget's key handler (see keybinds.rs). No
@@ -1002,6 +1009,12 @@ impl Application {
             .0
             .notifications
             .clone()
+    }
+
+    /// The global `[notifications]` settings, read when an event or a toast
+    /// needs them.
+    pub(crate) fn notifications_global(&self) -> tililix_core::notify::GlobalNotificationSettings {
+        self.imp().config.borrow().notifications
     }
 
     /// Releases the numbers of panes the model no longer holds.

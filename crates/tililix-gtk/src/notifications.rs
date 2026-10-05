@@ -3,7 +3,8 @@
 //! `tililix_core::notify::Notifier` decides. This module reads each pane's
 //! visibility from the live widgets, applies the in-app surfaces (pane
 //! highlight, tab attention, toasts, beep or flash) and hands desktop
-//! notifications to the installed [`DesktopSink`]. Only the
+//! notifications to the installed [`DesktopSink`]. Toasts are
+//! [`crate::toast`] widgets; this module decides which exist. Only the
 //! `app.focus-pane` handler calls `present()`, and it runs on a user's click.
 
 use std::cell::{Cell, RefCell};
@@ -14,7 +15,7 @@ use std::time::Instant;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use tililix_core::notify::{
-    self, attribution_label, toast_title, Delivery, EventSound, Notifier, PaneContext, PlayKind,
+    self, attribution_label, Delivery, EventSound, Notifier, PaneContext, PlayKind,
     ProgressState, SoundChoice, Visibility, VisibilityInputs,
 };
 use tililix_core::{PaneId, WindowId};
@@ -33,8 +34,9 @@ pub(crate) struct Runtime {
     /// Per-process secret in every `app.focus-pane` target, so a target from
     /// an earlier run, or a guessed one, does nothing.
     nonce: String,
-    /// Each pane's live toast. A newer toast for the pane dismisses the older.
-    toasts: RefCell<HashMap<PaneId, glib::WeakRef<adw::Toast>>>,
+    /// Each pane's toast, live or gone. A newer toast for the pane dismisses
+    /// the older wherever it is shown: one live toast per pane, app-wide.
+    toasts: RefCell<HashMap<PaneId, crate::toast::ToastWidget>>,
     /// The timeout armed for the notifier's next deadline.
     timer: RefCell<Option<glib::SourceId>>,
     /// Whether a [`resync`] is already queued on idle.
@@ -315,9 +317,7 @@ pub(crate) fn shutdown(app: &Application) {
     app.attention().sink().withdraw_all();
     let toasts: Vec<_> = app.attention().toasts.borrow_mut().drain().collect();
     for (_, toast) in toasts {
-        if let Some(toast) = toast.upgrade() {
-            toast.dismiss();
-        }
+        toast.dismiss();
     }
 }
 
@@ -388,29 +388,31 @@ fn dispatch(app: &Application, deliveries: Vec<Delivery>) {
 }
 
 /// Shows `toast` in its pane's window, after dismissing the pane's previous
-/// toast. Toasts from different panes queue in the overlay.
+/// toast wherever that one is.
 fn show_toast(app: &Application, toast: &notify::Toast) {
     dismiss_toast(app, toast.pane);
     let Some(window) = window_of_pane(app, toast.pane) else {
         return;
     };
-    let widget = adw::Toast::new("");
-    // Text is untrusted: never parsed as markup.
-    widget.set_use_markup(false);
-    widget.set_title(&toast_title(&toast.label, &toast.title, &toast.body));
-    widget.set_button_label(Some("Show"));
-    widget.set_action_name(Some("app.focus-pane"));
-    widget.set_action_target_value(Some(&app.attention().focus_target(toast.pane).to_variant()));
-    app.attention()
-        .toasts
-        .borrow_mut()
-        .insert(toast.pane, widget.downgrade());
-    window.add_toast(widget);
+    let target = app.attention().focus_target(toast.pane);
+    let content = crate::toast::ToastContent {
+        label: &toast.label,
+        title: &toast.title,
+        body: &toast.body,
+        target: &target,
+    };
+    let shown = window.show_toast(&content, app.notifications_global().toast_position);
+    if let Some(shown) = shown {
+        app.attention()
+            .toasts
+            .borrow_mut()
+            .insert(toast.pane, shown);
+    }
 }
 
 fn dismiss_toast(app: &Application, pane: PaneId) {
     let toast = app.attention().toasts.borrow_mut().remove(&pane);
-    if let Some(toast) = toast.and_then(|t| t.upgrade()) {
+    if let Some(toast) = toast {
         toast.dismiss();
     }
 }
@@ -605,7 +607,9 @@ mod tests {
     }
 
     use crate::desktop_sink::DesktopSink;
-    use tililix_core::notify::{BellSettings, DesktopNotification, NotificationSettings};
+    use tililix_core::notify::{
+        BellSettings, DesktopNotification, NotificationSettings, ToastPosition,
+    };
     use tililix_core::{SplitDirection, TabId};
 
     fn pump(rounds: usize) {
@@ -683,7 +687,16 @@ mod tests {
             .toasts
             .borrow()
             .get(&pane)
-            .is_some_and(|t| t.upgrade().is_some())
+            .is_some_and(|t| t.is_live())
+    }
+
+    fn toast_of(app: &Application, pane: PaneId) -> crate::toast::ToastWidget {
+        app.attention()
+            .toasts
+            .borrow()
+            .get(&pane)
+            .cloned()
+            .expect("a toast for the pane")
     }
 
     fn widgets(
@@ -733,7 +746,14 @@ mod tests {
         assert!(page.indicator_icon().is_some());
         assert!(live_toast(&app, pane), "a toast for the background pane");
 
-        let target = app.attention().focus_target(pane);
+        // A click activates the main button's action with its target.
+        let main = toast_of(&app, pane).main_button();
+        assert_eq!(main.action_name().as_deref(), Some("app.focus-pane"));
+        let target = main
+            .action_target_value()
+            .and_then(|v| v.str().map(str::to_owned))
+            .expect("a target");
+        assert_eq!(target, app.attention().focus_target(pane));
         focus_pane_from_target(&app, &target);
         pump(300);
 
@@ -978,7 +998,7 @@ mod tests {
     fn an_open_overview_backgrounds_the_pane_and_toasts_above_it() {
         let (app, wid, tid) = seeded_app();
         let window = app.window_widget(wid).expect("window");
-        let (toasts, overview) = window.toast_host_and_overview();
+        let (toasts, overview) = window.toast_layer_and_overview();
         overview.set_open(true);
         pump(100);
         let pane = app.tab_widget(tid).expect("tab").focused_pane();
@@ -988,9 +1008,10 @@ mod tests {
         assert!(live_toast(&app, pane), "an open overview hides every pane");
         assert!(page_of(&app, tid).needs_attention());
         assert!(
-            overview.is_ancestor(&toasts),
+            overview.is_ancestor(toasts.widget()),
             "toasts render above the overview, not under it"
         );
+        assert!(toast_of(&app, pane).alert().is_ancestor(toasts.widget()));
     }
 
     #[test]
@@ -1232,5 +1253,80 @@ mod tests {
         let after = page.indicator_icon().expect("still a pie");
         assert_ne!(before, after, "a style change redraws the pie");
         assert_eq!(page.indicator_tooltip().as_str(), "40%");
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh closing_a_toast_keeps_the_pane_marked"]
+    fn closing_a_toast_keeps_the_pane_marked() {
+        let (app, wid, first) = seeded_app();
+        let (bg, pane) = with_background_tab(&app, wid, first);
+        on_desktop_notification(&app, pane, "build", "done");
+        pump(50);
+        toast_of(&app, pane).close_button().emit_clicked();
+        pump(50);
+        assert!(!live_toast(&app, pane));
+        assert!(
+            page_of(&app, bg).needs_attention(),
+            "the tab keeps its mark"
+        );
+        assert_eq!(
+            app.attention().notifier.borrow().tab_status([pane]).unread,
+            1
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_newer_toast_for_a_pane_replaces_its_older_one"]
+    fn a_newer_toast_for_a_pane_replaces_its_older_one() {
+        let (app, wid, first) = seeded_app();
+        let (_, pane) = with_background_tab(&app, wid, first);
+        on_desktop_notification(&app, pane, "build", "a");
+        pump(50);
+        let older = toast_of(&app, pane);
+        on_desktop_notification(&app, pane, "build", "b");
+        // Held back by the one-per-second limit, then flushed by the timer.
+        pump(1_300);
+        let newer = toast_of(&app, pane);
+        assert!(!older.is_live(), "one live toast per pane");
+        assert!(newer.is_live());
+        assert_eq!(newer.texts().last().map(String::as_str), Some("b"));
+        let (layer, _) = app
+            .window_widget(wid)
+            .expect("window")
+            .toast_layer_and_overview();
+        assert_eq!(layer.live().len(), 1);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh toasts_take_the_position_set_now_and_keep_theirs"]
+    fn toasts_take_the_position_set_now_and_keep_theirs() {
+        let (app, wid, first) = seeded_app();
+        let (_, low) = with_background_tab(&app, wid, first);
+        let (_, high) = with_background_tab(&app, wid, first);
+        let set_position = |position| {
+            let mut config = app.config();
+            config.notifications.toast_position = position;
+            app.set_config_for_test(config);
+        };
+        set_position(ToastPosition::BottomCenter);
+        on_desktop_notification(&app, low, "build", "done");
+        set_position(ToastPosition::TopCenter);
+        on_desktop_notification(&app, high, "test", "done");
+        pump(50);
+        let (layer, _) = app
+            .window_widget(wid)
+            .expect("window")
+            .toast_layer_and_overview();
+        let bottom = layer
+            .stack_at(ToastPosition::BottomCenter)
+            .expect("a bottom stack");
+        let top = layer
+            .stack_at(ToastPosition::TopCenter)
+            .expect("a top stack");
+        assert!(
+            toast_of(&app, low).alert().is_ancestor(&bottom),
+            "the first keeps its place"
+        );
+        assert!(toast_of(&app, high).alert().is_ancestor(&top));
     }
 }

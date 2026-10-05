@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::policy::{escalate, EventKind, Surfaces};
 use super::rate::{Gate, RateLimiter};
-use super::sanitize::{clean_label, desktop_summary, sanitize, Sanitized};
+use super::sanitize::{desktop_summary, sanitize, toast_label, Sanitized};
 use super::{NotificationSettings, ProgressState, SoundChoice, VisibilityInputs};
 use crate::{PaneId, WindowId};
 
@@ -37,6 +37,7 @@ pub struct PaneContext {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Toast {
     pub pane: PaneId,
+    /// See [`super::toast_label`].
     pub label: String,
     pub title: String,
     pub body: String,
@@ -183,7 +184,7 @@ impl PaneState {
             self.toast_live = true;
             out.push(Delivery::Toast(Toast {
                 pane,
-                label: clean_label(&ctx.label),
+                label: toast_label(&ctx.label, None),
                 title: event.title.clone(),
                 body: event.body.clone(),
             }));
