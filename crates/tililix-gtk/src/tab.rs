@@ -1920,6 +1920,21 @@ impl TabWidget {
         });
         header_box.add_controller(right_click);
 
+        // -- Primary click on the header focuses the pane --
+        // On release and unclaimed: a drag claims the sequence first and
+        // cancels this gesture, and the header buttons claim their own
+        // presses, so neither reaches here. The terminal's focus handler
+        // carries the change into the model, as for a click on the terminal.
+        let header_click = gtk4::GestureClick::new();
+        header_click.set_button(gdk4::BUTTON_PRIMARY);
+        let terminal_weak = terminal.downgrade();
+        header_click.connect_released(move |_gesture, _n_press, _x, _y| {
+            if let Some(terminal) = terminal_weak.upgrade() {
+                terminal.grab_focus();
+            }
+        });
+        header_box.add_controller(header_click);
+
         // -- DropTargetAsync on the overlay --
         // Uses a custom MIME type so the terminal widget does not
         // auto-accept the payload as text input (which happens with
@@ -5113,6 +5128,47 @@ mod tests {
         for pane in panes {
             assert_eq!(margin(pane), HEADER_HEIGHT, "a split reserves the header");
         }
+    }
+
+    /// A primary click on a pane's header moves the keyboard focus to that
+    /// pane's terminal, as a click on the terminal itself does.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh clicking_a_pane_header_focuses_its_terminal"]
+    fn clicking_a_pane_header_focuses_its_terminal() {
+        let (app, tid, tab) = seeded_app();
+        let first = tab.focused_pane();
+        tab.split_focused(SplitDirection::Horizontal, None);
+        pump(400);
+        let second = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.tab(tid).expect("seed tab").layout.focused()
+        };
+        assert_ne!(first, second, "precondition: the split took the focus");
+
+        let header = tab
+            .imp()
+            .header_labels
+            .borrow()
+            .get(&first)
+            .and_then(|label| label.parent())
+            .expect("the first pane's header");
+        let click = header
+            .observe_controllers()
+            .iter::<glib::Object>()
+            .filter_map(Result::ok)
+            .filter_map(|c| c.downcast::<gtk4::GestureClick>().ok())
+            .find(|c| c.button() == gdk4::BUTTON_PRIMARY)
+            .expect("the header listens to primary clicks");
+        click.emit_by_name::<()>("released", &[&1i32, &10.0f64, &10.0f64]);
+        pump(200);
+
+        assert_eq!(tab.focused_pane(), first, "the model follows the click");
+        let terminal = tab.terminal_for(first).expect("the first terminal");
+        assert!(
+            terminal.has_focus(),
+            "the clicked pane's terminal has the keys"
+        );
     }
 
     /// A colour on the whole tab is one hint under the window bar, not a rule
