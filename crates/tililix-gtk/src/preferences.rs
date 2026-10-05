@@ -1271,18 +1271,15 @@ fn sound_subtitle(sound: &tililix_core::notify::SoundChoice) -> String {
     }
 }
 
-/// The profile's "Notifications" group: bell mode, the program notification
-/// and progress switches, and the desktop notification sound. Edits go to the
-/// draft until Apply, like every other field; Preview plays at once.
+/// The profile's "Notifications" group: the program notification and progress
+/// switches, and the notification sound. Edits go to the draft until Apply,
+/// like every other field; Preview plays at once.
 fn build_notifications_group(
     profile: &tililix_core::Profile,
     current_name: &Rc<RefCell<String>>,
     draft: &Rc<DraftState>,
 ) -> adw::PreferencesGroup {
-    use tililix_core::notify::{
-        BellMode, NotificationSettings, NotificationSound, SoundChoice, SoundUse,
-    };
-    const BELL_MODES: [BellMode; 3] = [BellMode::System, BellMode::Visual, BellMode::Off];
+    use tililix_core::notify::{NotificationSettings, NotificationSound, SoundChoice, SoundUse};
 
     let settings = &profile.notifications;
     let group = adw::PreferencesGroup::builder()
@@ -1314,28 +1311,6 @@ fn build_notifications_group(
                 .unwrap_or_else(|| SoundUse::Notification.default_choice())
         })
     };
-
-    let bell_row = adw::ComboRow::builder()
-        .title("Bell")
-        .subtitle("What a bell from a program does.")
-        .model(&gtk4::StringList::new(&["System", "Visual", "None"]))
-        .build();
-    let bell_index = BELL_MODES
-        .iter()
-        .position(|m| *m == settings.bell)
-        .unwrap_or(0);
-    bell_row.set_selected(bell_index as u32);
-    {
-        let edit = Rc::clone(&edit);
-        bell_row.connect_selected_notify(move |row| {
-            let mode = BELL_MODES
-                .get(row.selected() as usize)
-                .copied()
-                .unwrap_or_default();
-            edit(&|n| n.bell = mode);
-        });
-    }
-    group.add(&bell_row);
 
     let desktop_row = adw::SwitchRow::builder()
         .title("Program Notifications")
@@ -1778,7 +1753,7 @@ mod tests {
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh notifications_group_edits_the_draft"]
     fn notifications_group_edits_the_draft() {
-        use tililix_core::notify::{BellMode, SoundChoice};
+        use tililix_core::notify::SoundChoice;
         crate::test_display::init_test_display();
         libadwaita::init().expect("adw init");
         let mut config = three_profiles();
@@ -1802,10 +1777,8 @@ mod tests {
         );
         assert!(!draft.dirty.get(), "building the group edits nothing");
 
-        row_titled::<adw::ComboRow>(&group, "Bell").set_selected(1);
-        assert_eq!(stored().bell, BellMode::Visual);
-        assert!(draft.dirty.get(), "an edit enables Apply");
         row_titled::<adw::SwitchRow>(&group, "Program Notifications").set_active(false);
+        assert!(draft.dirty.get(), "an edit enables Apply");
         row_titled::<adw::SwitchRow>(&group, "Progress").set_active(false);
         sound_row.set_selected(1);
         let n = stored();

@@ -32,7 +32,7 @@ pub struct Profile {
     pub scrollback_lines: usize,
     /// Icon name from icon theme (shown in tab header).
     pub icon: Option<String>,
-    /// Bell mode and the notification and progress switches.
+    /// Bell, notification and progress settings.
     pub notifications: crate::notify::NotificationSettings,
 }
 

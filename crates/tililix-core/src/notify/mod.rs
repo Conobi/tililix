@@ -36,41 +36,30 @@ pub use sanitize::{
     MAX_TITLE_GRAPHEMES, MAX_TOAST_TITLE_BYTES, MAX_TOAST_TITLE_GRAPHEMES,
 };
 pub use state::{
-    AttentionKind, Delivery, DesktopNotification, Notifier, PaneContext, PaneStatus, TabStatus,
-    Toast, BELL_INTERVAL, PROGRESS_TIMEOUT,
+    AttentionKind, BellAlert, Delivery, DesktopNotification, Notifier, PaneContext, PaneStatus,
+    TabStatus, Toast, BELL_INTERVAL, PROGRESS_TIMEOUT,
 };
 pub use tililix_vt::ProgressState;
 
-/// What a bell does in a pane whose profile selects it. TOML spelling:
-/// `"system"`, `"visual"`, `"none"`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum BellMode {
-    /// `gdk::Surface::beep()`: the compositor applies the user's bell settings.
-    #[default]
-    System,
-    /// A brief flash of the pane.
-    Visual,
-    /// No beep, no flash, no escalation (`"none"` in TOML).
-    Off,
+/// `[profiles.<name>.notifications.bell]`. A bell never toasts or posts a
+/// desktop notification, whatever these say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BellSettings {
+    pub sound: SoundChoice,
+    /// A brief flash of the pane (~150 ms).
+    pub flash: bool,
+    /// The header tint and icon (or the corner indicator), the tab icon and
+    /// needs-attention. Off, a bell marks nothing.
+    pub indicator: bool,
 }
 
-impl BellMode {
-    /// Parses the TOML spelling; `None` for anything else.
-    pub fn from_config_str(s: &str) -> Option<Self> {
-        match s {
-            "system" => Some(Self::System),
-            "visual" => Some(Self::Visual),
-            "none" => Some(Self::Off),
-            _ => None,
-        }
-    }
-
-    /// The TOML spelling, the inverse of [`Self::from_config_str`].
-    pub fn as_config_str(self) -> &'static str {
-        match self {
-            Self::System => "system",
-            Self::Visual => "visual",
-            Self::Off => "none",
+impl Default for BellSettings {
+    /// The desktop bell, no flash, indicator on.
+    fn default() -> Self {
+        Self {
+            sound: SoundUse::Bell.default_choice(),
+            flash: false,
+            indicator: true,
         }
     }
 }
@@ -79,7 +68,7 @@ impl BellMode {
 /// pane's current profile at event time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotificationSettings {
-    pub bell: BellMode,
+    pub bell: BellSettings,
     /// OSC 9/777 notifications on every surface, not only desktop pop-ups.
     pub desktop: bool,
     /// OSC 9;4 progress indicators.
@@ -89,10 +78,10 @@ pub struct NotificationSettings {
 }
 
 impl Default for NotificationSettings {
-    /// Everything on, system bell.
+    /// Everything on, desktop bell, message sound.
     fn default() -> Self {
         Self {
-            bell: BellMode::System,
+            bell: BellSettings::default(),
             desktop: true,
             progress: true,
             sound: SoundUse::Notification.default_choice(),
@@ -211,26 +200,18 @@ mod tests {
     }
 
     #[test]
-    fn bell_mode_config_spellings_round_trip() {
-        for mode in [BellMode::System, BellMode::Visual, BellMode::Off] {
-            assert_eq!(BellMode::from_config_str(mode.as_config_str()), Some(mode));
-        }
-        assert_eq!(BellMode::Off.as_config_str(), "none");
-        assert_eq!(BellMode::from_config_str("loud"), None);
-        assert_eq!(
-            BellMode::from_config_str("System"),
-            None,
-            "spellings are exact"
-        );
-    }
-
-    #[test]
     fn default_settings_enable_everything() {
         let d = NotificationSettings::default();
+        assert_eq!((d.desktop, d.progress), (true, true));
         assert_eq!(
-            (d.bell, d.desktop, d.progress),
-            (BellMode::System, true, true)
+            d.bell,
+            BellSettings {
+                sound: SoundChoice::DesktopBell,
+                flash: false,
+                indicator: true
+            }
         );
+        assert_eq!(d.sound, SoundChoice::Theme("message-new-instant".into()));
     }
 
     #[test]

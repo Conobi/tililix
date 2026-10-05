@@ -443,37 +443,61 @@ fn extract_scheme_palette_color(
     validate_color(&format!("{section}.{key}"), &raw, default, warnings)
 }
 
-/// Parses a `[profiles.<name>.notifications]` table. A bad value warns and
-/// keeps that key's default; unknown keys are ignored.
+/// Parses a `[profiles.<name>.notifications]` table and its `bell`
+/// sub-table. A bad value warns and keeps that key's default; unknown keys
+/// are ignored. The old `bell = "<mode>"` string is not migrated.
 fn parse_notifications(
     table: &toml::Table,
     section: &str,
     warnings: &mut Vec<ConfigWarning>,
 ) -> crate::notify::NotificationSettings {
-    let defaults = crate::notify::NotificationSettings::default();
-    let bell = extract_string(table, section, "bell", warnings)
-        .and_then(|raw| {
-            crate::notify::BellMode::from_config_str(&raw).or_else(|| {
-                warnings.push(ConfigWarning::InvalidValue {
-                    section: section.to_string(),
-                    key: "bell".to_string(),
-                    message: format!("unknown bell mode \"{raw}\", expected system/visual/none"),
-                });
-                None
-            })
-        })
-        .unwrap_or(defaults.bell);
-    crate::notify::NotificationSettings {
+    use crate::notify::{NotificationSettings, SoundUse};
+    let defaults = NotificationSettings::default();
+    let bell = match table.get("bell") {
+        None => defaults.bell,
+        Some(toml::Value::Table(bell)) => parse_bell(bell, &format!("{section}.bell"), warnings),
+        Some(other) => {
+            let message = match other.as_str() {
+                Some(old) => format!(
+                    "bell = {old:?} is no longer supported; use a [{section}.bell] table \
+                     with sound, flash and indicator"
+                ),
+                None => format!("expected a table, got {}", toml_type_name(other)),
+            };
+            warnings.push(ConfigWarning::InvalidValue {
+                section: section.to_string(),
+                key: "bell".to_string(),
+                message,
+            });
+            defaults.bell
+        }
+    };
+    NotificationSettings {
         bell,
+        sound: parse_sound(table, section, "sound", SoundUse::Notification, warnings),
+        desktop: extract_bool(table, section, "desktop", warnings).unwrap_or(defaults.desktop),
+        progress: extract_bool(table, section, "progress", warnings).unwrap_or(defaults.progress),
+    }
+}
+
+/// Parses a `[profiles.<name>.notifications.bell]` table, key by key.
+fn parse_bell(
+    table: &toml::Table,
+    section: &str,
+    warnings: &mut Vec<ConfigWarning>,
+) -> crate::notify::BellSettings {
+    let defaults = crate::notify::BellSettings::default();
+    crate::notify::BellSettings {
         sound: parse_sound(
             table,
             section,
             "sound",
-            crate::notify::SoundUse::Notification,
+            crate::notify::SoundUse::Bell,
             warnings,
         ),
-        desktop: extract_bool(table, section, "desktop", warnings).unwrap_or(defaults.desktop),
-        progress: extract_bool(table, section, "progress", warnings).unwrap_or(defaults.progress),
+        flash: extract_bool(table, section, "flash", warnings).unwrap_or(defaults.flash),
+        indicator: extract_bool(table, section, "indicator", warnings)
+            .unwrap_or(defaults.indicator),
     }
 }
 
@@ -1104,7 +1128,7 @@ bitflags::bitflags! {
         const COLOR_SCHEMES = 0b1000_0000;
         /// Global appearance settings changed (opacity, context border).
         const APPEARANCE    = 0b0001_0000_0000;
-        /// A profile's notification settings changed (bell mode, desktop, progress, sound).
+        /// A profile's notification settings changed (bell, desktop, progress, sound).
         const NOTIFICATIONS = 0b0010_0000_0000;
     }
 }
@@ -1364,20 +1388,18 @@ impl Config {
                 out.push_str(&format!("icon = \"{}\"\n", toml_escape(icon)));
             }
 
-            // notifications — a sub-table, written only when not the defaults
+            // notifications — a sub-table and its bell table, each written
+            // only when it differs from the defaults
             let notifications = &profile.notifications;
             let defaults = &profile_defaults.notifications;
-            if notifications != defaults {
+            if notifications.desktop != defaults.desktop
+                || notifications.progress != defaults.progress
+                || notifications.sound != defaults.sound
+            {
                 out.push_str(&format!(
                     "\n[profiles.\"{}\".notifications]\n",
                     toml_escape(name)
                 ));
-                if notifications.bell != defaults.bell {
-                    out.push_str(&format!(
-                        "bell = \"{}\"\n",
-                        notifications.bell.as_config_str()
-                    ));
-                }
                 if notifications.desktop != defaults.desktop {
                     out.push_str(&format!("desktop = {}\n", notifications.desktop));
                 }
@@ -1389,6 +1411,25 @@ impl Config {
                         "sound = \"{}\"\n",
                         toml_escape(&notifications.sound.to_config_string())
                     ));
+                }
+            }
+            let (bell, bell_defaults) = (&notifications.bell, &defaults.bell);
+            if bell != bell_defaults {
+                out.push_str(&format!(
+                    "\n[profiles.\"{}\".notifications.bell]\n",
+                    toml_escape(name)
+                ));
+                if bell.sound != bell_defaults.sound {
+                    out.push_str(&format!(
+                        "sound = \"{}\"\n",
+                        toml_escape(&bell.sound.to_config_string())
+                    ));
+                }
+                if bell.flash != bell_defaults.flash {
+                    out.push_str(&format!("flash = {}\n", bell.flash));
+                }
+                if bell.indicator != bell_defaults.indicator {
+                    out.push_str(&format!("indicator = {}\n", bell.indicator));
                 }
             }
         }
@@ -2650,7 +2691,7 @@ unfocused_text_desaturation = -0.3
     // Notification settings
     // -----------------------------------------------------------------------
 
-    use crate::notify::{BellMode, NotificationSettings, SoundChoice, SoundUse};
+    use crate::notify::{BellSettings, NotificationSettings, SoundChoice, SoundUse};
 
     #[test]
     fn from_toml_parses_profile_notifications() {
@@ -2660,22 +2701,49 @@ unfocused_text_desaturation = -0.3
             [profiles.dev]
             color_scheme = "nord"
             [profiles.dev.notifications]
-            bell = "visual"
             desktop = false
             progress = false
-            sound = "theme:message-new-instant"
+            sound = "theme:complete"
+            [profiles.dev.notifications.bell]
+            sound = "/srv/u/bell.wav"
+            flash = true
+            indicator = false
             "#,
         );
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(
             cfg.profiles["dev"].notifications,
             NotificationSettings {
-                bell: BellMode::Visual,
+                bell: BellSettings {
+                    sound: SoundChoice::File("/srv/u/bell.wav".into()),
+                    flash: true,
+                    indicator: false,
+                },
                 desktop: false,
                 progress: false,
-                ..Default::default()
+                sound: SoundChoice::Theme("complete".into()),
             }
         );
+    }
+
+    #[test]
+    fn an_old_bell_mode_string_falls_back_to_the_defaults_with_a_warning() {
+        for old in ["system", "visual", "none"] {
+            let (cfg, warnings) =
+                Config::from_toml(&format!("[profiles.dev.notifications]\nbell = \"{old}\""));
+            assert_eq!(
+                cfg.profiles["dev"].notifications.bell,
+                BellSettings::default()
+            );
+            assert!(
+                warnings.iter().any(|w| matches!(w,
+                    ConfigWarning::InvalidValue { section, key, message }
+                        if section == "profiles.dev.notifications"
+                            && key == "bell"
+                            && message.contains("no longer supported"))),
+                "{old}: {warnings:?}"
+            );
+        }
     }
 
     #[test]
@@ -2695,21 +2763,37 @@ unfocused_text_desaturation = -0.3
     #[test]
     fn invalid_notification_values_warn_and_default() {
         let (cfg, warnings) = Config::from_toml(
-            "[profiles.dev.notifications]\nbell = \"loud\"\ndesktop = \"yes\"\nprogress = true",
+            "[profiles.dev.notifications]\nsound = \"desktop-bell\"\ndesktop = \"yes\"\n\
+             [profiles.dev.notifications.bell]\nsound = \"theme:../x\"\nflash = \"yes\"\nindicator = false",
         );
         let n = &cfg.profiles["dev"].notifications;
+        assert_eq!(n.sound, SoundUse::Notification.default_choice());
+        assert!(n.desktop);
         assert_eq!(
-            (n.bell, n.desktop, n.progress),
-            (BellMode::System, true, true)
+            n.bell,
+            BellSettings {
+                indicator: false,
+                ..Default::default()
+            }
         );
-        for key in ["bell", "desktop"] {
-            assert!(
-                warnings.iter().any(|w| matches!(w,
-                    ConfigWarning::InvalidValue { section, key: k, .. }
-                        if section == "profiles.dev.notifications" && k == key)),
-                "{key}: {warnings:?}"
-            );
+        let warned = |sec: &str, k: &str| {
+            warnings.iter().any(|w| {
+                matches!(w,
+                ConfigWarning::InvalidValue { section, key, .. } if section == sec && key == k)
+            })
+        };
+        for (sec, key) in [
+            ("profiles.dev.notifications", "sound"),
+            ("profiles.dev.notifications", "desktop"),
+            ("profiles.dev.notifications.bell", "sound"),
+            ("profiles.dev.notifications.bell", "flash"),
+        ] {
+            assert!(warned(sec, key), "{sec}.{key}: {warnings:?}");
         }
+        let (_, warnings) = Config::from_toml("[profiles.dev.notifications]\nbell = 3");
+        assert!(warnings.iter().any(|w| matches!(w,
+            ConfigWarning::InvalidValue { section, key, .. }
+                if section == "profiles.dev.notifications" && key == "bell")));
         let (_, warnings) = Config::from_toml("[profiles.dev]\nnotifications = 3");
         assert!(warnings.iter().any(|w| matches!(w,
             ConfigWarning::InvalidValue { section, .. } if section == "profiles.dev.notifications")));
@@ -2720,14 +2804,28 @@ unfocused_text_desaturation = -0.3
         let mut cfg = Config::default();
         let quiet = crate::profile::Profile {
             notifications: NotificationSettings {
-                bell: BellMode::Off,
-                desktop: true,
+                bell: BellSettings {
+                    sound: SoundChoice::None,
+                    flash: true,
+                    indicator: false,
+                },
                 progress: false,
                 ..Default::default()
             },
             ..crate::profile::Profile::default()
         };
+        let bell_only = crate::profile::Profile {
+            notifications: NotificationSettings {
+                bell: BellSettings {
+                    sound: SoundChoice::Theme("bell".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..crate::profile::Profile::default()
+        };
         cfg.add_profile("Quiet One".to_string(), quiet).unwrap();
+        cfg.add_profile("bell only".to_string(), bell_only).unwrap();
         cfg.add_profile("plain".to_string(), crate::profile::Profile::default())
             .unwrap();
         let toml_str = Config::write_profiles_to_toml(
@@ -2736,23 +2834,31 @@ unfocused_text_desaturation = -0.3
             &cfg.profile_order,
             &cfg.profiles,
         );
-        assert!(
-            toml_str.contains("[profiles.\"Quiet One\".notifications]"),
-            "{toml_str}"
-        );
-        assert!(toml_str.contains("bell = \"none\""));
+        for needle in [
+            "[profiles.\"Quiet One\".notifications]",
+            "[profiles.\"Quiet One\".notifications.bell]",
+            "[profiles.\"bell only\".notifications.bell]",
+            "sound = \"none\"",
+            "flash = true",
+            "indicator = false",
+            "sound = \"theme:bell\"",
+        ] {
+            assert!(toml_str.contains(needle), "{needle}\n{toml_str}");
+        }
         assert!(!toml_str.contains("desktop ="), "defaults are not written");
         assert_eq!(
             toml_str.matches(".notifications]").count(),
             1,
-            "a default profile writes no table"
+            "only a non-bell change writes the notifications table"
         );
         let (parsed, warnings) = Config::from_toml(&toml_str);
-        assert!(warnings.is_empty(), "{warnings:?}");
-        assert_eq!(
-            parsed.profiles["Quiet One"].notifications,
-            cfg.profiles["Quiet One"].notifications
-        );
+        assert!(warnings.is_empty(), "{warnings:?}\n{toml_str}");
+        for name in ["Quiet One", "bell only", "plain"] {
+            assert_eq!(
+                parsed.profiles[name].notifications, cfg.profiles[name].notifications,
+                "{name}"
+            );
+        }
     }
 
     #[test]

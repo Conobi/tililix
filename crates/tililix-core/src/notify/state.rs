@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use super::policy::{escalate, EventKind, Surfaces};
 use super::rate::{Gate, RateLimiter};
 use super::sanitize::{clean_label, desktop_summary, sanitize, Sanitized};
-use super::{BellMode, NotificationSettings, ProgressState, SoundChoice, VisibilityInputs};
+use super::{NotificationSettings, ProgressState, SoundChoice, VisibilityInputs};
 use crate::{PaneId, WindowId};
 
 /// Determinate and error progress with no update for this long is cleared.
@@ -52,15 +52,23 @@ pub struct DesktopNotification {
     pub sound: SoundChoice,
 }
 
+/// One bell's sound and flash, already limited to one per window per
+/// [`BELL_INTERVAL`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BellAlert {
+    pub window: WindowId,
+    pub pane: PaneId,
+    /// The pane's bell sound, or `None` when this bell plays none. Never
+    /// `Some(SoundChoice::None)`.
+    pub sound: Option<SoundChoice>,
+    pub flash: bool,
+}
+
 /// One effect for the GTK layer to apply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Delivery {
-    /// Beep (`System`) or flash the pane (`Visual`). Already limited per window.
-    Alert {
-        window: WindowId,
-        pane: PaneId,
-        mode: BellMode,
-    },
+    /// Play the bell's sound and/or flash its pane.
+    Bell(BellAlert),
     /// Show this toast, dismissing the pane's previous one.
     Toast(Toast),
     /// Post this, replacing the pane's previous desktop notification.
@@ -246,7 +254,8 @@ impl Notifier {
         out
     }
 
-    /// A bell from `pane`. The beep or flash is limited per window.
+    /// A bell from `pane`. Its sound and flash are limited per window; its
+    /// marks are not.
     pub fn on_bell(&mut self, pane: PaneId, ctx: &PaneContext, now: Instant) -> Vec<Delivery> {
         let surfaces = escalate(
             EventKind::Bell,
@@ -258,12 +267,15 @@ impl Notifier {
             return Vec::new();
         }
         let mut out = Vec::new();
-        if surfaces.contains(Surfaces::ALERT) && self.alert_allowed(ctx.window, now) {
-            out.push(Delivery::Alert {
+        let sound = surfaces.contains(Surfaces::SOUND);
+        let flash = surfaces.contains(Surfaces::FLASH);
+        if (sound || flash) && self.alert_allowed(ctx.window, now) {
+            out.push(Delivery::Bell(BellAlert {
                 window: ctx.window,
                 pane,
-                mode: ctx.settings.bell,
-            });
+                sound: sound.then(|| ctx.settings.bell.sound.clone()),
+                flash,
+            }));
         }
         if self
             .panes
@@ -324,8 +336,10 @@ impl Notifier {
         out
     }
 
-    /// Re-reads `pane`'s profile switches. A kind switched off loses its
-    /// indicators, its pending flush and its live toast or notification.
+    /// Re-reads `pane`'s profile switches. Notifications switched off lose
+    /// their indicators, pending flush and live toast or notification; a bell
+    /// indicator switched off loses the bell marks; progress switched off is
+    /// cleared.
     pub fn apply_settings(
         &mut self,
         pane: PaneId,
@@ -341,7 +355,7 @@ impl Notifier {
             state.withdraw(pane, &mut out);
             changed |= state.clear_marks(Some(AttentionKind::Notification));
         }
-        if settings.bell == BellMode::Off {
+        if !settings.bell.indicator {
             changed |= state.clear_marks(Some(AttentionKind::Bell));
         }
         if !settings.progress && state.progress.take().is_some() {
@@ -445,8 +459,8 @@ impl Notifier {
         status
     }
 
-    /// Records a beep or flash for `window` unless one happened less than
-    /// [`BELL_INTERVAL`] ago.
+    /// Records a bell sound or flash for `window` unless one happened less
+    /// than [`BELL_INTERVAL`] ago.
     fn alert_allowed(&mut self, window: WindowId, now: Instant) -> bool {
         self.last_alert
             .retain(|_, last| now.saturating_duration_since(*last) < BELL_INTERVAL);
@@ -491,7 +505,7 @@ fn aggregate_progress(states: &[ProgressState]) -> Option<ProgressState> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::notify::{BellMode, NotificationSettings, VisibilityInputs};
+    use crate::notify::{BellSettings, NotificationSettings, VisibilityInputs};
     use uuid::Uuid;
 
     fn pane(n: u128) -> PaneId {
@@ -757,45 +771,88 @@ mod tests {
         assert_eq!(toasts(&out), vec![&toast(p, "a")]);
     }
 
+    fn rang(out: &[Delivery]) -> bool {
+        out.iter().any(|d| matches!(d, Delivery::Bell(_)))
+    }
+
     #[test]
-    fn bells_alert_at_most_once_per_window_per_interval() {
+    fn bells_ring_at_most_once_per_window_per_interval() {
         let (mut n, t0) = (Notifier::new(), Instant::now());
-        let alert = |out: &[Delivery]| out.iter().any(|d| matches!(d, Delivery::Alert { .. }));
         let w1 = ctx_in(win(1), focused(), NotificationSettings::default());
         let w2 = ctx_in(win(2), focused(), NotificationSettings::default());
         assert_eq!(
             n.on_bell(pane(1), &w1, t0),
-            vec![Delivery::Alert {
+            vec![Delivery::Bell(BellAlert {
                 window: win(1),
                 pane: pane(1),
-                mode: BellMode::System
-            }]
+                sound: Some(SoundChoice::DesktopBell),
+                flash: false,
+            })]
         );
+        assert!(!rang(&n.on_bell(pane(2), &w1, t0 + ms(100))), "same window");
         assert!(
-            !alert(&n.on_bell(pane(2), &w1, t0 + ms(100))),
-            "same window"
-        );
-        assert!(
-            alert(&n.on_bell(pane(3), &w2, t0 + ms(100))),
+            rang(&n.on_bell(pane(3), &w2, t0 + ms(100))),
             "another window"
         );
-        assert!(alert(&n.on_bell(pane(1), &w1, t0 + BELL_INTERVAL)));
+        assert!(rang(&n.on_bell(pane(1), &w1, t0 + BELL_INTERVAL)));
     }
 
     #[test]
-    fn a_bell_in_a_background_tab_marks_the_tab_with_a_bell() {
+    fn a_bell_in_a_background_tab_sounds_and_marks_the_tab_without_flashing() {
+        let settings = NotificationSettings {
+            bell: BellSettings {
+                flash: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
         let (mut n, p) = (Notifier::new(), pane(1));
-        let out = n.on_bell(p, &ctx(background()), Instant::now());
-        assert_eq!(out, vec![Delivery::Indicators(p)]);
+        let out = n.on_bell(p, &ctx_in(win(1), background(), settings), Instant::now());
+        assert_eq!(
+            out,
+            vec![
+                Delivery::Bell(BellAlert {
+                    window: win(1),
+                    pane: p,
+                    sound: Some(SoundChoice::DesktopBell),
+                    flash: false,
+                }),
+                Delivery::Indicators(p),
+            ]
+        );
         let tab = n.tab_status([p]);
         assert_eq!(tab.attention, Some(AttentionKind::Bell));
         assert_eq!(tab.tooltip().as_deref(), Some("Bell"));
     }
 
     #[test]
-    fn a_silenced_bell_does_nothing() {
+    fn a_bell_without_indicator_rings_but_marks_nothing() {
         let settings = NotificationSettings {
-            bell: BellMode::Off,
+            bell: BellSettings {
+                indicator: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut n = Notifier::new();
+        let out = n.on_bell(
+            pane(1),
+            &ctx_in(win(1), inactive(false), settings),
+            Instant::now(),
+        );
+        assert!(rang(&out));
+        assert!(!out.contains(&Delivery::Indicators(pane(1))));
+        assert_eq!(n.tab_status([pane(1)]).attention, None);
+    }
+
+    #[test]
+    fn a_bell_with_everything_off_does_nothing() {
+        let settings = NotificationSettings {
+            bell: BellSettings {
+                sound: SoundChoice::None,
+                flash: false,
+                indicator: false,
+            },
             ..Default::default()
         };
         let mut n = Notifier::new();
@@ -915,7 +972,10 @@ mod tests {
         let q = pane(2);
         n.on_bell(q, &ctx(background()), t0);
         let silent = NotificationSettings {
-            bell: BellMode::Off,
+            bell: BellSettings {
+                indicator: false,
+                ..Default::default()
+            },
             ..Default::default()
         };
         n.apply_settings(q, &silent);

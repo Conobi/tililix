@@ -14,8 +14,8 @@ use std::time::Instant;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use tililix_core::notify::{
-    self, attribution_label, toast_title, BellMode, Delivery, Notifier, PaneContext, ProgressState,
-    Visibility, VisibilityInputs,
+    self, attribution_label, toast_title, Delivery, Notifier, PaneContext, ProgressState,
+    SoundChoice, Visibility, VisibilityInputs,
 };
 use tililix_core::{PaneId, WindowId};
 
@@ -367,7 +367,7 @@ fn dispatch(app: &Application, deliveries: Vec<Delivery>) {
     let mut repaint = false;
     for delivery in deliveries {
         match delivery {
-            Delivery::Alert { window, pane, mode } => alert(app, window, pane, mode),
+            Delivery::Bell(bell) => ring(app, &bell),
             Delivery::Toast(toast) => show_toast(app, &toast),
             Delivery::Desktop(notification) => {
                 let window = window_of_pane(app, notification.pane);
@@ -415,24 +415,30 @@ fn dismiss_toast(app: &Application, pane: PaneId) {
     }
 }
 
-/// Beeps through the window's surface (the compositor applies the user's
-/// bell settings) or flashes the pane.
-fn alert(app: &Application, window: WindowId, pane: PaneId, mode: BellMode) {
-    match mode {
-        BellMode::System => {
-            let window = app.window_widget(window);
-            // `Window` does not list `Native` among its interfaces; its parent does.
-            let surface = window.and_then(|w| w.upcast::<gtk4::Window>().surface());
-            if let Some(surface) = surface {
-                surface.beep();
-            }
+/// Plays the bell's sound and flashes its pane. Only the desktop bell can
+/// play for now: a theme or file bell sound is parsed and stored, but it
+/// rings `gdk::Surface::beep()` as well until the event-sound player plays
+/// it here.
+fn ring(app: &Application, bell: &notify::BellAlert) {
+    if bell.sound.as_ref().is_some_and(|s| *s != SoundChoice::None) {
+        beep(app, bell.window);
+    }
+    if bell.flash {
+        if let Some(tab) = tab_of_pane(app, bell.pane) {
+            tab.flash_pane(bell.pane);
         }
-        BellMode::Visual => {
-            if let Some(tab) = tab_of_pane(app, pane) {
-                tab.flash_pane(pane);
-            }
-        }
-        BellMode::Off => {}
+    }
+}
+
+/// `gdk::Surface::beep()` on `window`'s surface: the compositor applies the
+/// user's audible and visual bell settings.
+fn beep(app: &Application, window: WindowId) {
+    // `Window` does not list `Native` among its interfaces; its parent does.
+    let surface = app
+        .window_widget(window)
+        .and_then(|w| w.upcast::<gtk4::Window>().surface());
+    if let Some(surface) = surface {
+        surface.beep();
     }
 }
 
@@ -558,7 +564,7 @@ mod tests {
     }
 
     use crate::desktop_sink::DesktopSink;
-    use tililix_core::notify::{DesktopNotification, NotificationSettings};
+    use tililix_core::notify::{BellSettings, DesktopNotification, NotificationSettings};
     use tililix_core::{SplitDirection, TabId};
 
     fn pump(rounds: usize) {
@@ -840,15 +846,18 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_visual_bell_flashes_the_pane_briefly"]
-    fn a_visual_bell_flashes_the_pane_briefly() {
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_bell_with_flash_flashes_the_pane_briefly"]
+    fn a_bell_with_flash_flashes_the_pane_briefly() {
         let (app, _wid, tid) = seeded_app();
         let mut config = app.config();
         config.profiles.insert(
             config.default_profile.clone(),
             tililix_core::Profile {
                 notifications: NotificationSettings {
-                    bell: BellMode::Visual,
+                    bell: BellSettings {
+                        flash: true,
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
                 ..Default::default()
