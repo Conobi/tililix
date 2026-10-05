@@ -13,6 +13,7 @@
 
 use crate::PaneId;
 
+mod badge;
 mod policy;
 mod rate;
 mod sanitize;
@@ -27,6 +28,7 @@ pub use sound::{
 };
 pub use sound_choice::{is_theme_id, SoundChoice, SoundChoiceError, SoundUse, MAX_THEME_ID_LEN};
 
+pub use badge::{header_exists, pane_badge, PaneBadge, ProgressBadge, ProgressGlyph};
 pub use policy::{escalate, EventKind, Surfaces};
 pub use rate::{DEDUPE_WINDOW, MIN_DELIVERY_INTERVAL};
 pub use sanitize::{
