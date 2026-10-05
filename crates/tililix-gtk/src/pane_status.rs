@@ -3,7 +3,9 @@
 //! A pane shows its status where the user can see it: at the end of its
 //! header when it has one ([`tililix_core::notify::header_exists`]), else in
 //! a corner indicator at the terminal's top-right. Attention also tints the
-//! header, over the scheme and context tint. A header showing attention or
+//! header, over the scheme and context tint, in the pane's attention colour
+//! (its context colour, else the configured palette accent; see
+//! [`tililix_core::notify::attention_rgb`]). A header showing attention or
 //! progress is pinned: the tab keeps it revealed in an unfocused pane. The
 //! bell flash is a short translucent overlay. The overlays are added after
 //! the context rule, so they draw above it.
@@ -19,7 +21,7 @@ use tililix_core::notify::{
     TabStatus,
 };
 
-/// Header class tinting the header of a pane that wants attention.
+/// Header (or corner indicator) class of a pane that wants attention.
 const HEADER_ATTENTION_CLASS: &str = "attention";
 /// The corner indicator of a pane without a header.
 pub(crate) const CORNER_CLASS: &str = "tililix-corner-indicator";
@@ -40,17 +42,9 @@ const BADGE_ICON_SIZE: i32 = 14;
 /// Space kept right of the corner indicator for the overlay scrollbar.
 pub(crate) const SCROLLBAR_CLEARANCE: i32 = 12;
 
-/// The pane stylesheet's status rules. The header tint is a
-/// `background-image`, so the header's own background and the pane's scheme
-/// and context tint stay visible under it. It is a direct property rule on
-/// the header: overriding `--accent-bg-color` on an ancestor does not reach
-/// themed widgets.
+/// The pane stylesheet's status rules, shared by every pane. The attention
+/// tint is per pane, see [`attention_css`].
 pub(crate) const STATUS_CSS: &str = "\
-.pane-header.attention {
-  background-image: linear-gradient(
-    color-mix(in srgb, var(--accent-bg-color) 24%, transparent),
-    color-mix(in srgb, var(--accent-bg-color) 24%, transparent));
-}
 .tililix-status-badge label { font-size: 0.8em; }
 .tililix-status-badge image.failed { color: var(--error-color); }
 .tililix-status-badge image.paused { color: var(--warning-color); }
@@ -68,6 +62,22 @@ pub(crate) const STATUS_CSS: &str = "\
 .tililix-corner-indicator.faded { opacity: 0; }
 .tililix-bell-flash { background-color: alpha(currentColor, 0.15); }
 ";
+
+/// The attention tint of the header and corner indicator carrying `class`,
+/// in `color`. It is a `background-image`, so the header's own background
+/// and the pane's scheme and context tint stay visible under it, and a
+/// direct property rule: overriding `--accent-bg-color` on an ancestor does
+/// not reach themed widgets.
+pub(crate) fn attention_css(class: &str, color: (u8, u8, u8)) -> String {
+    let tint = format!(
+        "color-mix(in srgb, {} 24%, transparent)",
+        crate::scoped_css::rgb(color)
+    );
+    format!(
+        ".pane-header.{class}.attention, .tililix-corner-indicator.{class}.attention {{ \
+             background-image: linear-gradient({tint}, {tint}); }} "
+    )
+}
 
 /// A progress glyph, its text and the attention icon: what a pane's header
 /// ends with, and what its corner indicator holds.
@@ -102,15 +112,14 @@ impl StatusBadge {
         }
     }
 
-    fn show(&self, badge: &PaneBadge) {
-        self.show_progress(badge.progress.as_ref());
+    fn show(&self, badge: &PaneBadge, color: (u8, u8, u8)) {
+        self.show_progress(badge.progress.as_ref(), color);
         self.show_attention(badge.attention);
         self.root.set_visible(!badge.is_empty());
     }
 
-    /// The pie is drawn in the accent colour read now; a style change
-    /// re-renders through [`PaneStatusWidgets::forget`].
-    fn show_progress(&self, progress: Option<&ProgressBadge>) {
+    /// The pie is drawn in `color`, the pane's attention colour.
+    fn show_progress(&self, progress: Option<&ProgressBadge>, color: (u8, u8, u8)) {
         let pie = &self.pie;
         for class in [PULSING_CLASS, "failed", "paused"] {
             pie.remove_css_class(class);
@@ -122,11 +131,11 @@ impl StatusBadge {
         };
         let label = match progress.glyph {
             ProgressGlyph::Pie(p) => {
-                pie.set_paintable(Some(&pie_texture(Some(p), &accent(), BADGE_ICON_SIZE)));
+                pie.set_paintable(Some(&pie_texture(Some(p), color, BADGE_ICON_SIZE)));
                 format!("{p}%")
             }
             ProgressGlyph::Pulsing => {
-                pie.set_paintable(Some(&pie_texture(None, &accent(), BADGE_ICON_SIZE)));
+                pie.set_paintable(Some(&pie_texture(None, color, BADGE_ICON_SIZE)));
                 pie.add_css_class(PULSING_CLASS);
                 "In progress".to_owned()
             }
@@ -170,6 +179,9 @@ impl StatusBadge {
     }
 }
 
+/// A rendered status, whether the pane had a header, and its colour.
+type Shown = (PaneStatus, bool, (u8, u8, u8));
+
 /// One pane's status widgets. Cheap to clone, so callers can clone it out
 /// of a registry before touching GTK.
 #[derive(Clone)]
@@ -182,8 +194,11 @@ struct Inner {
     flash: gtk4::Box,
     /// Shared with the flash timeout, which clears it when it fires.
     flash_timer: Rc<RefCell<Option<glib::SourceId>>>,
-    /// What is shown: the status, and whether the pane had a header.
-    shown: RefCell<Option<(PaneStatus, bool)>>,
+    /// What is shown: the status, whether the pane had a header, and the
+    /// attention colour.
+    shown: RefCell<Option<Shown>>,
+    /// The pane's own class on the header and corner, carrying its tint.
+    style: crate::scoped_css::ScopedStyle,
 }
 
 impl Inner {
@@ -249,6 +264,9 @@ impl PaneStatusWidgets {
         flash.set_visible(false);
         wrapper.add_overlay(&flash);
 
+        let style = crate::scoped_css::ScopedStyle::new("tililix-attention");
+        header.add_css_class(style.class());
+        corner.root.add_css_class(style.class());
         let inner = Rc::new(Inner {
             header: header.clone(),
             header_badge,
@@ -256,6 +274,7 @@ impl PaneStatusWidgets {
             flash,
             flash_timer: Rc::new(RefCell::new(None)),
             shown: RefCell::new(None),
+            style,
         });
         let motion = gtk4::EventControllerMotion::new();
         let weak: Weak<Inner> = Rc::downgrade(&inner);
@@ -275,16 +294,22 @@ impl PaneStatusWidgets {
     }
 
     /// Shows `status`: in the header when `header_exists`, else in the
-    /// corner. Returns whether [`Self::pins_header`] changed, so the tab
-    /// can reveal or release the header. Does nothing when this is already
-    /// shown.
-    pub(crate) fn render(&self, status: &PaneStatus, header_exists: bool) -> bool {
+    /// corner, tinted and drawn in `color`. Returns whether
+    /// [`Self::pins_header`] changed, so the tab can reveal or release the
+    /// header. Does nothing when this is already shown.
+    pub(crate) fn render(
+        &self,
+        status: &PaneStatus,
+        header_exists: bool,
+        color: (u8, u8, u8),
+    ) -> bool {
         let was_pinned = self.pins_header();
-        let key = (*status, header_exists);
+        let key = (*status, header_exists, color);
         if self.0.shown.borrow().as_ref() == Some(&key) {
             return false;
         }
         *self.0.shown.borrow_mut() = Some(key);
+        self.0.style.set(attention_css(self.0.style.class(), color));
         let badge = pane_badge(status);
         let empty = PaneBadge::default();
         let (in_header, in_corner) = if header_exists {
@@ -292,12 +317,21 @@ impl PaneStatusWidgets {
         } else {
             (&empty, &badge)
         };
-        self.0.header_badge.show(in_header);
-        self.0.corner.show(in_corner);
-        if header_exists && status.highlight.is_some() {
-            self.0.header.add_css_class(HEADER_ATTENTION_CLASS);
-        } else {
-            self.0.header.remove_css_class(HEADER_ATTENTION_CLASS);
+        self.0.header_badge.show(in_header, color);
+        self.0.corner.show(in_corner, color);
+        let attention = status.highlight.is_some();
+        for (widget, on) in [
+            (
+                self.0.header.upcast_ref::<gtk4::Widget>(),
+                header_exists && attention,
+            ),
+            (self.0.corner.root.upcast_ref(), !header_exists && attention),
+        ] {
+            if on {
+                widget.add_css_class(HEADER_ATTENTION_CLASS);
+            } else {
+                widget.remove_css_class(HEADER_ATTENTION_CLASS);
+            }
         }
         was_pinned != self.pins_header()
     }
@@ -307,14 +341,8 @@ impl PaneStatusWidgets {
     pub(crate) fn pins_header(&self) -> bool {
         matches!(
             *self.0.shown.borrow(),
-            Some((status, true)) if status.highlight.is_some() || status.progress.is_some()
+            Some((status, true, _)) if status.highlight.is_some() || status.progress.is_some()
         )
-    }
-
-    /// Drops what is shown, so the next render redraws: the pie depends on
-    /// the accent colour.
-    pub(crate) fn forget(&self) {
-        self.0.shown.borrow_mut().take();
     }
 
     /// Shows the bell flash for [`FLASH`], restarting it if already shown.
@@ -346,6 +374,12 @@ impl PaneStatusWidgets {
     #[cfg(test)]
     pub(crate) fn header_tinted(&self) -> bool {
         self.0.header.has_css_class(HEADER_ATTENTION_CLASS)
+    }
+
+    /// The attention colour last rendered.
+    #[cfg(test)]
+    pub(crate) fn color(&self) -> Option<(u8, u8, u8)> {
+        self.0.shown.borrow().map(|(_, _, color)| color)
     }
 
     #[cfg(test)]
@@ -436,15 +470,18 @@ pub(crate) struct TabIndicator {
     pub(crate) icon: Option<IndicatorIcon>,
     pub(crate) tooltip: String,
     pub(crate) needs_attention: bool,
+    /// The pie and attention mark colour.
+    pub(crate) color: (u8, u8, u8),
 }
 
-/// Maps a tab's status to its indicator.
-pub(crate) fn tab_indicator(status: &TabStatus) -> TabIndicator {
+/// Maps a tab's status to its indicator, drawn in `color`.
+pub(crate) fn tab_indicator(status: &TabStatus, color: (u8, u8, u8)) -> TabIndicator {
     if let Some(kind) = status.attention {
         return TabIndicator {
             icon: Some(IndicatorIcon::Attention(kind)),
             tooltip: status.tooltip().unwrap_or_default(),
             needs_attention: true,
+            color,
         };
     }
     let (icon, tooltip) = match status.progress {
@@ -460,21 +497,33 @@ pub(crate) fn tab_indicator(status: &TabStatus) -> TabIndicator {
         icon,
         tooltip,
         needs_attention: false,
+        color,
     }
+}
+
+/// The rule colouring the needs-attention mark under the tab bar's tab
+/// carrying `tab_class` (libadwaita paints it in the system accent).
+pub(crate) fn tab_attention_css(tab_class: &str, color: (u8, u8, u8)) -> String {
+    format!(
+        "tab.{tab_class} > indicator {{ background: {}; }} ",
+        crate::scoped_css::rgb(color)
+    )
 }
 
 /// Writes `indicator` to `page`. The indicator is informational only, so it
 /// is never activatable.
 pub(crate) fn apply_tab_indicator(page: &adw::TabPage, indicator: &TabIndicator) {
-    let icon = indicator.icon.as_ref().map(indicator_gicon);
+    let icon = indicator
+        .icon
+        .as_ref()
+        .map(|icon| indicator_gicon(icon, indicator.color));
     page.set_indicator_icon(icon.as_ref());
     page.set_indicator_tooltip(&indicator.tooltip);
     page.set_indicator_activatable(false);
     page.set_needs_attention(indicator.needs_attention);
 }
 
-/// The pie is drawn in the user's accent colour, read when it is drawn.
-fn indicator_gicon(icon: &IndicatorIcon) -> gio::Icon {
+fn indicator_gicon(icon: &IndicatorIcon, color: (u8, u8, u8)) -> gio::Icon {
     let themed = |name: &str| gio::ThemedIcon::new(name).upcast::<gio::Icon>();
     match icon {
         IndicatorIcon::Attention(AttentionKind::Notification) => {
@@ -483,21 +532,16 @@ fn indicator_gicon(icon: &IndicatorIcon) -> gio::Icon {
         IndicatorIcon::Attention(AttentionKind::Bell) => themed("tililix-bell-symbolic"),
         IndicatorIcon::Error => themed("tililix-progress-error-symbolic"),
         IndicatorIcon::Paused => themed("tililix-progress-paused-symbolic"),
-        IndicatorIcon::Pie(p) => pie_texture(Some(*p), &accent(), PIE_SIZE).upcast(),
-        IndicatorIcon::Indeterminate => pie_texture(None, &accent(), PIE_SIZE).upcast(),
+        IndicatorIcon::Pie(p) => pie_texture(Some(*p), color, PIE_SIZE).upcast(),
+        IndicatorIcon::Indeterminate => pie_texture(None, color, PIE_SIZE).upcast(),
     }
 }
 
-/// The user's accent colour (system accent, or the app's own override).
-fn accent() -> gdk4::RGBA {
-    adw::StyleManager::default().accent_color_rgba()
-}
-
 /// A faint disc with `percent` filled clockwise from 12 o'clock in
-/// `accent`, or a quarter arc for indeterminate progress. `GdkTexture`
+/// `color`, or a quarter arc for indeterminate progress. `GdkTexture`
 /// implements `GIcon`, so the texture is the icon.
-fn pie_texture(percent: Option<u8>, accent: &gdk4::RGBA, size: i32) -> gdk4::MemoryTexture {
-    let (data, stride) = pie_pixels(percent, accent, size);
+fn pie_texture(percent: Option<u8>, color: (u8, u8, u8), size: i32) -> gdk4::MemoryTexture {
+    let (data, stride) = pie_pixels(percent, color, size);
     gdk4::MemoryTexture::new(
         size,
         size,
@@ -508,7 +552,7 @@ fn pie_texture(percent: Option<u8>, accent: &gdk4::RGBA, size: i32) -> gdk4::Mem
 }
 
 /// The pie's BGRA premultiplied pixels and their stride.
-fn pie_pixels(percent: Option<u8>, accent: &gdk4::RGBA, size: i32) -> (Vec<u8>, usize) {
+fn pie_pixels(percent: Option<u8>, color: (u8, u8, u8), size: i32) -> (Vec<u8>, usize) {
     let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, size, size)
         .expect("a small image surface always allocates");
     {
@@ -519,11 +563,11 @@ fn pie_pixels(percent: Option<u8>, accent: &gdk4::RGBA, size: i32) -> (Vec<u8>, 
         cr.arc(c, c, r, 0.0, std::f64::consts::TAU);
         cr.set_source_rgba(0.5, 0.5, 0.5, 0.35);
         let _ = cr.fill();
-        cr.set_source_rgba(
-            f64::from(accent.red()),
-            f64::from(accent.green()),
-            f64::from(accent.blue()),
-            f64::from(accent.alpha()),
+        let (red, green, blue) = color;
+        cr.set_source_rgb(
+            f64::from(red) / 255.0,
+            f64::from(green) / 255.0,
+            f64::from(blue) / 255.0,
         );
         match percent {
             Some(p) => {
@@ -563,11 +607,12 @@ mod tests {
             progress: Some(ProgressState::Set(40)),
         };
         assert_eq!(
-            tab_indicator(&status),
+            tab_indicator(&status, (1, 2, 3)),
             TabIndicator {
                 icon: Some(IndicatorIcon::Attention(AttentionKind::Notification)),
                 tooltip: "2 unread notifications".into(),
                 needs_attention: true,
+                color: (1, 2, 3),
             }
         );
     }
@@ -593,7 +638,7 @@ mod tests {
                 progress: Some(state),
                 ..Default::default()
             };
-            let got = tab_indicator(&status);
+            let got = tab_indicator(&status, (0, 0, 0));
             assert_eq!(got.icon, Some(icon), "{state:?}");
             assert_eq!(got.tooltip, tooltip);
             assert!(
@@ -602,35 +647,39 @@ mod tests {
             );
         }
         assert_eq!(
-            tab_indicator(&TabStatus::default()),
+            tab_indicator(&TabStatus::default(), (0, 0, 0)),
             TabIndicator::default()
         );
     }
 
     #[test]
-    fn the_pie_is_filled_with_the_given_accent() {
-        let red = gdk4::RGBA::new(1.0, 0.0, 0.0, 1.0);
-        let (pixels, stride) = pie_pixels(Some(100), &red, PIE_SIZE);
+    fn the_pie_is_filled_with_the_given_colour() {
+        let (pixels, stride) = pie_pixels(Some(100), (255, 0, 0), PIE_SIZE);
         // Inside the disc, just below 12 o'clock: BGRA premultiplied.
         let at = 4 * stride + 8 * 4;
         assert_eq!(&pixels[at..at + 4], &[0, 0, 255, 255]);
     }
 
     #[test]
-    fn the_status_stylesheet_tints_the_header_without_an_outline() {
-        assert!(STATUS_CSS.contains(".pane-header.attention {"));
-        assert!(
-            STATUS_CSS.contains("background-image:"),
-            "layered over the pane tint"
-        );
-        for gone in [
-            "outline",
-            "inset 0 -2px",
-            "progressbar",
-            "--accent-bg-color:",
-        ] {
-            assert!(!STATUS_CSS.contains(gone), "{gone}");
+    fn the_attention_tint_is_the_panes_colour_layered_over_its_background() {
+        let css = attention_css("tililix-attention-7", (10, 200, 30));
+        assert!(css.contains(".pane-header.tililix-attention-7.attention"));
+        assert!(css.contains(".tililix-corner-indicator.tililix-attention-7.attention"));
+        assert!(css.contains("background-image: linear-gradient("));
+        assert!(css.contains("rgb(10,200,30) 24%"));
+        for css in [css.as_str(), STATUS_CSS] {
+            for gone in ["outline", "inset 0 -2px", "progressbar", "accent"] {
+                assert!(!css.contains(gone), "{gone}");
+            }
         }
+    }
+
+    #[test]
+    fn the_tab_mark_is_the_attention_colour() {
+        assert_eq!(
+            tab_attention_css("tililix-t-3", (1, 2, 3)),
+            "tab.tililix-t-3 > indicator { background: rgb(1,2,3); } "
+        );
     }
 
     #[test]
@@ -644,7 +693,11 @@ mod tests {
             seen.borrow_mut()
                 .push(format!("{}: {error}", section.to_str()));
         });
-        provider.load_from_string(STATUS_CSS);
+        provider.load_from_string(&format!(
+            "{STATUS_CSS}{}{}",
+            attention_css("tililix-attention-1", (1, 2, 3)),
+            tab_attention_css("tililix-t-1", (1, 2, 3))
+        ));
         assert!(errors.borrow().is_empty(), "{:?}", errors.borrow());
     }
 }

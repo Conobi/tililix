@@ -831,7 +831,6 @@ mod imp {
             crate::notifications::install_focus_action(&app);
             crate::desktop_notify::install(&app);
             crate::event_sound::install();
-            crate::notifications::follow_style(&app);
 
             // Debug introspection for the UI harness: activating refreshes the
             // action's string state with the workspace serialized as JSON.
@@ -1274,8 +1273,12 @@ impl Application {
         if changes.contains(tililix_core::ConfigChange::NOTIFICATIONS) {
             crate::notifications::resync(self);
         }
-        // `NOTIFICATIONS_GLOBAL` needs nothing here: events and toasts read
-        // it when they happen, so toasts already shown keep their position.
+        // Events and toasts read the rest of `NOTIFICATIONS_GLOBAL` when they
+        // happen, so toasts already shown keep their position; the accent
+        // colour repaints what is shown.
+        if changes.contains(tililix_core::ConfigChange::NOTIFICATIONS_GLOBAL) {
+            crate::notifications::resync_soon(self);
+        }
 
         // The appearance keys are the context indicators — the frame and the
         // background tint — and both are drawn by the same pass, so a repaint
@@ -1301,6 +1304,8 @@ impl Application {
                 }
                 tab.update_context_visuals();
             }
+            // Attention colours come from each pane's scheme.
+            crate::notifications::resync_soon(self);
         }
 
         // The background opacity lives in both stylesheets, and a profile or

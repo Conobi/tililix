@@ -94,6 +94,8 @@ mod imp {
                 crate::pane_status::TabIndicator,
             )>,
         >,
+        /// The colour of this tab's needs-attention mark in the tab bar.
+        pub(super) attention_style: crate::scoped_css::ScopedStyle,
     }
 
     impl Default for TabWidget {
@@ -129,6 +131,7 @@ mod imp {
                 sudo_paste_dismissed: Cell::new(false),
                 pane_status: RefCell::new(HashMap::new()),
                 notify_indicator: RefCell::new(None),
+                attention_style: crate::scoped_css::ScopedStyle::new("tililix-tab-attention"),
             }
         }
     }
@@ -2063,6 +2066,60 @@ impl TabWidget {
         self.tinted_pane_bg(pane_id, scheme.background, config)
     }
 
+    /// `pane`'s context colour as it shows (its own, else its tab's),
+    /// harmonized against the pane's scheme; `None` without a context colour.
+    pub(crate) fn pane_context_rgb(&self, pane: PaneId) -> Option<(u8, u8, u8)> {
+        let app = gio::Application::default()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok())?;
+        let tid = self.tab_id()?;
+        let spec = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.tab(tid)
+                .and_then(|s| s.resolve_context(pane))
+                .and_then(|resolved| resolved.color().cloned())
+        }?;
+        let profile = self.terminal_for(pane)?.scheme_color_profile()?;
+        Some(profile.resolve_context_color(&spec))
+    }
+
+    /// The colour scheme of `pane`'s profile, read from `config`.
+    pub(crate) fn pane_scheme(
+        &self,
+        pane: PaneId,
+        config: &tililix_core::Config,
+    ) -> tililix_core::ColorScheme {
+        let name = self.tab_id().and_then(|tid| {
+            let app = gio::Application::default()
+                .and_then(|a| a.downcast::<crate::application::Application>().ok())?;
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.tab(tid)?.layout.find_leaf(pane)?.profile.clone()
+        });
+        let (profile, _) = tililix_core::resolve_profile(
+            name.as_deref(),
+            &config.default_profile,
+            &config.profiles,
+        );
+        tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes)
+            .0
+            .clone()
+    }
+
+    /// What marks `pane`'s attention: its context colour, else the
+    /// configured accent from its own scheme's palette.
+    pub(crate) fn attention_rgb(
+        &self,
+        pane: PaneId,
+        config: &tililix_core::Config,
+    ) -> (u8, u8, u8) {
+        tililix_core::notify::attention_rgb(
+            self.pane_context_rgb(pane),
+            &self.pane_scheme(pane, config).palette,
+            config.notifications.accent_color,
+        )
+    }
+
     /// `base` with this pane's context tint applied, exactly as the pane itself
     /// is painted.
     ///
@@ -2325,6 +2382,8 @@ impl TabWidget {
                 .unwrap_or_default()
         };
         self.paint_tab_indicator(&distribution, first_leaf);
+        // Context colours are also the panes' attention colours.
+        crate::notifications::resync_default();
         // The header is built from the top-edge panes' backgrounds, and those
         // just changed: a context assignment moves the chrome above the pane
         // as well as the pane.
@@ -2421,6 +2480,8 @@ impl TabWidget {
         // edge, tint included, so a re-tagged pane moves the chrome above it
         // too — without this the two meet at a seam.
         self.refresh_window_chrome();
+        // A context colour is also the pane's attention colour.
+        crate::notifications::resync_default();
     }
 
     /// Paints one pane's badge and context rule, both harmonized against the
@@ -3168,13 +3229,15 @@ impl TabWidget {
             .unwrap_or_else(|| self.focused_title())
     }
 
-    /// Shows `status` on `pane`'s status widgets: in its header when it has
-    /// one, else in its corner indicator. A header that starts or stops
-    /// showing attention or progress is revealed, or handed back to focus.
+    /// Shows `status` on `pane`'s status widgets in `color`: in its header
+    /// when it has one, else in its corner indicator. A header that starts or
+    /// stops showing attention or progress is revealed, or handed back to
+    /// focus.
     pub(crate) fn render_pane_status(
         &self,
         pane: PaneId,
         status: &tililix_core::notify::PaneStatus,
+        color: (u8, u8, u8),
     ) {
         let widgets = self.imp().pane_status.borrow().get(&pane).cloned();
         let Some(widgets) = widgets else {
@@ -3185,7 +3248,7 @@ impl TabWidget {
             (model.pane_count(), model.focused())
         };
         let header = tililix_core::notify::header_exists(pane_count, self.maximized_pane(), pane);
-        if !widgets.render(status, header) {
+        if !widgets.render(status, header, color) {
             return;
         }
         if let Some(wrapper) = self.wrapper_for(pane) {
@@ -3224,11 +3287,21 @@ impl TabWidget {
         }
     }
 
-    /// Writes `status` to this tab's page, unless the same page already
-    /// shows it. Without a page yet, nothing is cached, so the next call
-    /// retries.
-    pub(crate) fn render_notify_indicator(&self, status: &tililix_core::notify::TabStatus) {
-        let indicator = crate::pane_status::tab_indicator(status);
+    /// Writes `status` to this tab's page in `color`, unless the same page
+    /// already shows it. Without a page yet, nothing is cached, so the next
+    /// call retries.
+    pub(crate) fn render_notify_indicator(
+        &self,
+        status: &tililix_core::notify::TabStatus,
+        color: (u8, u8, u8),
+    ) {
+        self.imp()
+            .attention_style
+            .set(crate::pane_status::tab_attention_css(
+                &self.imp().css_class,
+                color,
+            ));
+        let indicator = crate::pane_status::tab_indicator(status, color);
         let Some((_, page)) =
             crate::window::find_page_in_any_view(self.upcast_ref::<gtk4::Widget>())
         else {
@@ -3247,17 +3320,6 @@ impl TabWidget {
         }
         crate::pane_status::apply_tab_indicator(&page, &indicator);
         *self.imp().notify_indicator.borrow_mut() = Some((page.downgrade(), indicator));
-    }
-
-    /// Drops the cached tab indicator and pane badges, so the next render
-    /// rewrites them even when the status is unchanged: their pies depend on
-    /// the accent colour.
-    pub(crate) fn forget_notify_indicator(&self) {
-        self.imp().notify_indicator.borrow_mut().take();
-        let widgets: Vec<_> = self.imp().pane_status.borrow().values().cloned().collect();
-        for w in widgets {
-            w.forget();
-        }
     }
 
     /// `pane`'s status widgets, for display tests.

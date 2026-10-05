@@ -13,7 +13,6 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gtk4::prelude::*;
-use libadwaita as adw;
 use tililix_core::notify::{
     self, attribution_label, Delivery, EventSound, Notifier, PaneContext, PlayKind, ProgressState,
     RouteInputs, SoundChoice, ToastHost, Visibility, VisibilityInputs,
@@ -225,25 +224,6 @@ pub(crate) fn resync_default() {
     if let Some(app) = default_app() {
         resync_soon(&app);
     }
-}
-
-/// Repaints the tab indicators when the accent colour or dark mode
-/// changes: the progress pie is drawn in the accent colour.
-pub(crate) fn follow_style(app: &Application) {
-    let style = adw::StyleManager::default();
-    let repaint = {
-        let weak = app.downgrade();
-        move |_: &adw::StyleManager| {
-            if let Some(app) = weak.upgrade() {
-                for tab in app.tab_widgets_snapshot() {
-                    tab.forget_notify_indicator();
-                }
-                refresh_indicators(&app);
-            }
-        }
-    };
-    style.connect_accent_color_rgba_notify(repaint.clone());
-    style.connect_dark_notify(repaint);
 }
 
 /// Registers `app.focus-pane` (parameter `s`, see [`focus_pane_from_target`]).
@@ -504,8 +484,10 @@ fn beep(app: &Application, window: WindowId) {
     }
 }
 
-/// Repaints every tab's indicator and every pane's status widgets.
+/// Repaints every tab's indicator and every pane's status widgets, each in
+/// its pane's attention colour.
 fn refresh_indicators(app: &Application) {
+    let config = app.config();
     for tab in app.tab_widgets_snapshot() {
         let panes = tab.registered_pane_ids();
         let (statuses, tab_status) = {
@@ -516,10 +498,28 @@ fn refresh_indicators(app: &Application) {
                 .collect();
             (statuses, notifier.tab_status(panes.iter().copied()))
         };
-        for (pane, status) in statuses {
-            tab.render_pane_status(pane, &status);
+        let focused = tab.focused_pane();
+        let colors: HashMap<PaneId, (u8, u8, u8)> = statuses
+            .iter()
+            .map(|(pane, _)| (*pane, tab.attention_rgb(*pane, &config)))
+            .collect();
+        let shown = |status: &notify::PaneStatus| *status != notify::PaneStatus::default();
+        // The tab wears the colour of a pane that shows something, the
+        // focused one first.
+        let tab_pane = statuses
+            .iter()
+            .filter(|(_, status)| shown(status))
+            .map(|(pane, _)| *pane)
+            .min_by_key(|pane| *pane != focused)
+            .unwrap_or(focused);
+        for (pane, status) in &statuses {
+            tab.render_pane_status(*pane, status, colors[pane]);
         }
-        tab.render_notify_indicator(&tab_status);
+        let tab_color = colors
+            .get(&tab_pane)
+            .copied()
+            .unwrap_or_else(|| tab.attention_rgb(tab_pane, &config));
+        tab.render_notify_indicator(&tab_status, tab_color);
     }
 }
 
@@ -701,6 +701,7 @@ mod tests {
     }
 
     use crate::desktop_sink::DesktopSink;
+    use libadwaita as adw;
     use tililix_core::notify::{
         AttentionKind, BellSettings, DesktopNotification, NotificationSettings, Routing,
         ToastPosition,
@@ -1333,26 +1334,55 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_pie_repaints_when_the_style_changes"]
-    fn the_pie_repaints_when_the_style_changes() {
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh attention_takes_the_palette_accent_or_the_context_colour"]
+    fn attention_takes_the_palette_accent_or_the_context_colour() {
+        use tililix_core::notify::AccentColor;
         let (app, wid, first) = seeded_app();
-        follow_style(&app);
         let (bg, pane) = with_background_tab(&app, wid, first);
+        split(&app, bg, pane);
+        let tab = app.tab_widget(bg).expect("tab");
+        let config = app.config();
+        let palette = tab.pane_scheme(pane, &config).palette;
+        let rgb = |i: usize| (palette[i].r, palette[i].g, palette[i].b);
+
+        force_window_active(Some(false));
+        on_desktop_notification(&app, pane, "build", "done");
         on_progress(&app, pane, ProgressState::Set(40));
         pump(50);
-        let page = page_of(&app, bg);
-        let before = page.indicator_icon().expect("a pie");
+        assert_eq!(
+            widgets(&app, bg, pane).color(),
+            Some(rgb(2)),
+            "green by default"
+        );
 
-        let style = adw::StyleManager::default();
-        style.set_color_scheme(if style.is_dark() {
-            adw::ColorScheme::ForceLight
-        } else {
-            adw::ColorScheme::ForceDark
-        });
+        let mut config = app.config();
+        config.notifications.accent_color = AccentColor::Blue;
+        app.set_config_for_test(config);
+        resync(&app);
         pump(50);
-        let after = page.indicator_icon().expect("still a pie");
-        assert_ne!(before, after, "a style change redraws the pie");
-        assert_eq!(page.indicator_tooltip().as_str(), "40%");
+        assert_eq!(widgets(&app, bg, pane).color(), Some(rgb(4)));
+
+        let tag = tililix_core::context::ContextTag {
+            color: tililix_core::context::ContextColorSpec::Harmonized {
+                hue: 300.0,
+                chroma: 60.0,
+            },
+        };
+        let tagged = app
+            .workspace()
+            .borrow_mut()
+            .set_pane_context(bg, pane, Some(tag))
+            .expect("a context colour");
+        crate::reconcile::apply(&app, &tagged);
+        tab.update_context_visuals();
+        resync(&app);
+        pump(50);
+        let context = tab.pane_context_rgb(pane).expect("a context colour");
+        assert_eq!(
+            widgets(&app, bg, pane).color(),
+            Some(context),
+            "a context colour wins"
+        );
     }
 
     #[test]
