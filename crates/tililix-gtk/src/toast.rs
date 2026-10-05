@@ -100,12 +100,25 @@ fn plain_label(text: &str, class: &str) -> gtk4::Label {
     label
 }
 
+/// What a screen reader says for `content`: the lines shown, in order.
+fn spoken_text(content: &ToastContent<'_>) -> String {
+    let first_body_line = content.body.lines().next().unwrap_or_default();
+    [content.label, content.title, first_body_line]
+        .into_iter()
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(": ")
+}
+
 /// Removes `revealer` from its stack, if it is still in one.
 fn detach(revealer: &gtk4::Revealer) {
     if let Some(stack) = revealer.parent().and_downcast::<gtk4::Box>() {
         stack.remove(revealer);
     }
 }
+
+/// See [`ToastWidget::connect_finished`].
+type OnFinished = Box<dyn FnOnce(&ToastWidget)>;
 
 /// One toast. Clones share it. Once dismissed it never comes back.
 #[derive(Clone)]
@@ -119,6 +132,10 @@ struct ToastInner {
     /// When the running countdown started.
     started: Cell<Instant>,
     timer: RefCell<Option<glib::SourceId>>,
+    /// Announced when the toast slides in.
+    spoken: String,
+    /// Run once, when the toast is dismissed.
+    on_finished: RefCell<Option<OnFinished>>,
 }
 
 impl ToastWidget {
@@ -162,10 +179,8 @@ impl ToastWidget {
             .accessible_role(gtk4::AccessibleRole::Alert)
             .build();
         alert.add_css_class("tililix-toast");
-        alert.update_property(&[gtk4::accessible::Property::Label(&format!(
-            "{}: {}",
-            content.label, content.title
-        ))]);
+        let spoken = spoken_text(content);
+        alert.update_property(&[gtk4::accessible::Property::Label(&spoken)]);
         alert.append(&main);
         alert.append(&close);
 
@@ -188,6 +203,8 @@ impl ToastWidget {
             remaining: Cell::new(lifetime()),
             started: Cell::new(Instant::now()),
             timer: RefCell::new(None),
+            spoken,
+            on_finished: RefCell::new(None),
         }));
 
         let weak = Rc::downgrade(&toast.0);
@@ -216,10 +233,25 @@ impl ToastWidget {
         &self.0.revealer
     }
 
-    /// Slides the toast in and starts its countdown.
+    /// Slides the toast in, announces it and starts its countdown. The
+    /// alert role alone is not read by every screen reader.
     fn reveal(&self) {
         self.0.revealer.set_reveal_child(true);
+        if let Some(alert) = self.0.revealer.child() {
+            alert.announce(&self.0.spoken, gtk4::AccessibleAnnouncementPriority::Medium);
+        }
         self.resume();
+    }
+
+    /// Runs `f` once the toast is dismissed, however it goes. Replaces an
+    /// earlier `f`.
+    pub(crate) fn connect_finished(&self, f: impl FnOnce(&ToastWidget) + 'static) {
+        *self.0.on_finished.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// Whether `self` and `other` are the same toast.
+    pub(crate) fn is(&self, other: &ToastWidget) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
     }
 
     /// Whether the toast is still up (not closed, timed out, pushed out or
@@ -241,6 +273,10 @@ impl ToastWidget {
         revealer.set_reveal_child(false);
         if !revealer.is_child_revealed() {
             detach(revealer);
+        }
+        let finished = self.0.on_finished.take();
+        if let Some(f) = finished {
+            f(self);
         }
     }
 
@@ -295,6 +331,11 @@ impl ToastWidget {
             .last_child()
             .and_downcast()
             .expect("the close button")
+    }
+
+    /// What the toast announces.
+    pub(crate) fn spoken(&self) -> &str {
+        &self.0.spoken
     }
 
     /// The lines shown, top to bottom.
@@ -596,6 +637,11 @@ mod tests {
         );
         assert_eq!(toast.texts(), ["<b>tab</b>", "&amp; <i>done</i>", "first"]);
         assert_eq!(toast.alert().accessible_role(), gtk4::AccessibleRole::Alert);
+        assert_eq!(
+            toast.spoken(),
+            "<b>tab</b>: &amp; <i>done</i>: first",
+            "announced as the plain text shown"
+        );
         let main = toast.main_button();
         assert_eq!(main.action_name().as_deref(), Some("app.focus-pane"));
         assert_eq!(

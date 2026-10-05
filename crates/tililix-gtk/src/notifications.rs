@@ -34,8 +34,9 @@ pub(crate) struct Runtime {
     /// Per-process secret in every `app.focus-pane` target, so a target from
     /// an earlier run, or a guessed one, does nothing.
     nonce: String,
-    /// Each pane's toast, live or gone. A newer toast for the pane dismisses
-    /// the older wherever it is shown: one live toast per pane, app-wide.
+    /// Each pane's live toast, dropped when it leaves the screen. A newer
+    /// toast for the pane dismisses the older wherever it is shown: one live
+    /// toast per pane, app-wide.
     toasts: RefCell<HashMap<PaneId, crate::toast::ToastWidget>>,
     /// The timeout armed for the notifier's next deadline.
     timer: RefCell<Option<glib::SourceId>>,
@@ -396,28 +397,48 @@ fn dispatch(app: &Application, deliveries: Vec<Delivery>) {
 }
 
 /// Shows `toast` in the window its [`ToastHost`] names, after dismissing the
-/// pane's previous toast wherever that one is.
+/// pane's previous toast wherever that one is. The toast is forgotten once
+/// it leaves the screen.
 fn show_toast(app: &Application, toast: &notify::Toast) {
     dismiss_toast(app, toast.pane);
     let source = window_of_pane(app, toast.pane);
     let window = match toast.host {
-        ToastHost::PaneWindow => source,
+        ToastHost::PaneWindow => source.clone(),
         // The pane's window keeps its marks; the toast goes where the user
         // looks. If nothing is active any more, the pane's window shows it.
-        ToastHost::ActiveWindow => active_host(app).or(source),
+        ToastHost::ActiveWindow => active_host(app).or(source.clone()),
     };
     let Some(window) = window else {
         return;
     };
+    // Naming the window is only useful in another one.
+    let label = if Some(&window) == source.as_ref() {
+        &toast.source_label
+    } else {
+        &toast.label
+    };
     let target = app.attention().focus_target(toast.pane);
     let content = crate::toast::ToastContent {
-        label: &toast.label,
+        label,
         title: &toast.title,
         body: &toast.body,
         target: &target,
     };
     let shown = window.show_toast(&content, app.notifications_global().toast_position);
     if let Some(shown) = shown {
+        let (weak, pane) = (app.downgrade(), toast.pane);
+        shown.connect_finished(move |gone| {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            // A dismissal from code already holding the map left it there.
+            let Ok(mut toasts) = app.attention().toasts.try_borrow_mut() else {
+                return;
+            };
+            if toasts.get(&pane).is_some_and(|t| t.is(gone)) {
+                toasts.remove(&pane);
+            }
+        });
         app.attention()
             .toasts
             .borrow_mut()
@@ -1345,6 +1366,46 @@ mod tests {
         assert_eq!(
             app.attention().notifier.borrow().tab_status([pane]).unread,
             1
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_finished_toast_is_forgotten"]
+    fn a_finished_toast_is_forgotten() {
+        let (app, wid, first) = seeded_app();
+        let (_, pane) = with_background_tab(&app, wid, first);
+        on_desktop_notification(&app, pane, "build", "done");
+        pump(50);
+        toast_of(&app, pane).close_button().emit_clicked();
+        pump(50);
+        assert!(
+            !app.attention().toasts.borrow().contains_key(&pane),
+            "a closed toast is dropped, not kept until the next one"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_toast_falling_back_to_its_own_window_names_no_window"]
+    fn a_toast_falling_back_to_its_own_window_names_no_window() {
+        let (app, wid, tid) = seeded_app();
+        set_routing(&app, Routing::PreferInWindow);
+        let pane = app.tab_widget(tid).expect("tab").focused_pane();
+        // Another window counts as active, but it is gone by the time the
+        // toast shows: the toast falls back to the pane's own window.
+        force_only_active(WindowId(uuid::Uuid::new_v4()));
+        on_desktop_notification(&app, pane, "build", "done");
+        pump(50);
+        let toast = toast_of(&app, pane);
+        assert!(
+            toast
+                .alert()
+                .is_ancestor(&app.window_widget(wid).expect("window")),
+            "shown in the pane's window"
+        );
+        assert!(
+            !toast.texts()[0].starts_with("Window "),
+            "{:?}",
+            toast.texts()
         );
     }
 

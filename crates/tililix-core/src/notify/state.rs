@@ -57,6 +57,9 @@ pub struct Toast {
     pub host: ToastHost,
     /// See [`super::toast_label`].
     pub label: String,
+    /// `label` without the window prefix: what an [`ToastHost::ActiveWindow`]
+    /// toast shows when it falls back to the pane's own window.
+    pub source_label: String,
     pub title: String,
     pub body: String,
 }
@@ -210,6 +213,7 @@ impl PaneState {
                 pane,
                 host,
                 label: toast_label(&ctx.label, window),
+                source_label: toast_label(&ctx.label, None),
                 title: event.title.clone(),
                 body: event.body.clone(),
             }));
@@ -606,6 +610,7 @@ mod tests {
             pane: p,
             host: ToastHost::PaneWindow,
             label: "build".into(),
+            source_label: "build".into(),
             title: title.into(),
             body: String::new(),
         })
@@ -648,6 +653,7 @@ mod tests {
             pane: p,
             host: ToastHost::ActiveWindow,
             label: "Window 2 › build".into(),
+            source_label: "build".into(),
             title: "done".into(),
             body: String::new(),
         })));
