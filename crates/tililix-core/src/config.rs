@@ -3339,6 +3339,41 @@ unfocused_text_desaturation = -0.3
             AppearanceConfig::default()
         );
     }
+
+    #[test]
+    fn a_save_moves_the_legacy_appearance_tint_into_every_profile() {
+        // The app saves profiles, notifications and appearance in one pass;
+        // the appearance writer drops the legacy key only because the
+        // profile writer has already stored it per profile.
+        for existing in [
+            "[appearance]\ncontext_tint = 0.4\n",
+            "[appearance]\ncontext_tint = 0.4\n\n[profiles.dev]\ncolor_scheme = \"nord\"\n\n\
+             [profiles.ops]\ncolor_scheme = \"nord\"\ncontext_tint = 0.9\n",
+        ] {
+            let (cfg, _) = Config::from_toml(existing);
+            let text = Config::write_appearance_to_toml(
+                &Config::write_notifications_to_toml(
+                    &Config::write_profiles_to_toml(
+                        existing,
+                        &cfg.default_profile,
+                        &cfg.profile_order,
+                        &cfg.profiles,
+                    ),
+                    &cfg.notifications,
+                ),
+                &cfg.appearance,
+            );
+            assert!(!text.contains("[appearance]"), "{text}");
+            let (saved, _) = Config::from_toml(&text);
+            assert_eq!(saved.profiles.len(), cfg.profiles.len(), "{text}");
+            for (name, profile) in &cfg.profiles {
+                assert_eq!(
+                    saved.profiles[name].context_tint, profile.context_tint,
+                    "{name}: {text}"
+                );
+            }
+        }
+    }
 }
 
 #[cfg(test)]
