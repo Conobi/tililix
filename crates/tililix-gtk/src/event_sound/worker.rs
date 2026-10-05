@@ -619,6 +619,57 @@ mod tests {
         assert!(handle.status().is_some(), "the worker survives a play");
     }
 
+    /// Set only in the child process [`canberra_driver_cannot_override_the_pin`] starts.
+    const ENV_CHILD: &str = "TILILIX_CANBERRA_ENV_CHILD";
+
+    /// In the child: `CANBERRA_DRIVER` names a driver, yet the worker opens
+    /// the one it pins. Outside the child it returns at once.
+    #[test]
+    fn canberra_driver_env_child() {
+        if std::env::var_os(ENV_CHILD).is_none() {
+            return;
+        }
+        let handle = Handle::spawn(|| {
+            Worker::canberra(
+                CANBERRA_SONAME,
+                Drivers::Null,
+                "bi.cono.tililix.Test".into(),
+                "freedesktop".into(),
+                ThemeFiles::default(),
+            )
+        });
+        match handle.status() {
+            Some(Status::Ready(driver)) => assert_eq!(driver, "null"),
+            Some(Status::Disabled(reason)) if reason.contains(CANBERRA_SONAME) => {
+                eprintln!("skipped: {reason}")
+            }
+            other => panic!("the environment's driver won: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn canberra_driver_cannot_override_the_pin() {
+        let exe = std::env::current_exe().expect("test binary");
+        for driver in ["gstreamer", "tililix-no-such-driver"] {
+            let out = std::process::Command::new(&exe)
+                .args([
+                    "--exact",
+                    "event_sound::worker::tests::canberra_driver_env_child",
+                    "--nocapture",
+                ])
+                .env(ENV_CHILD, "1")
+                .env("CANBERRA_DRIVER", driver)
+                .output()
+                .expect("run the child");
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && text.contains("1 passed"),
+                "CANBERRA_DRIVER={driver}: {text}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+
     #[test]
     fn drivers_are_pinned_and_test_runs_are_silent() {
         for drivers in [Drivers::Desktop, Drivers::Null] {
