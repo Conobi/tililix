@@ -10,6 +10,7 @@
 
 use std::fs;
 use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use tililix_core::notify::{
@@ -53,10 +54,14 @@ pub(crate) fn check_file(path: &Path) -> Result<FileStamp, FileProblem> {
             Ok(())
         }
     };
-    // `stat` first: opening a FIFO would block.
-    usable(&fs::metadata(path).map_err(unreadable)?)?;
-    let file = fs::File::open(path).map_err(unreadable)?;
-    // Judge what was opened, in case the path changed since the `stat`.
+    // Non-blocking: opening a FIFO for reading would otherwise wait for a
+    // writer. The flag does not change reads of a regular file.
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .map_err(unreadable)?;
+    // Judge what was opened (`fstat`), so a swapped path changes nothing.
     let meta = file.metadata().map_err(unreadable)?;
     usable(&meta)?;
     let mut head = Vec::with_capacity(SNIFF_BYTES);

@@ -22,6 +22,7 @@ pango = { workspace = true }
 cairo-rs = { workspace = true }
 gio = { workspace = true }
 glib = { workspace = true }
+libc = "0.2"
 gdk4 = { workspace = true }
 gdk4-x11 = { workspace = true, optional = true }
 tokio = { workspace = true }
