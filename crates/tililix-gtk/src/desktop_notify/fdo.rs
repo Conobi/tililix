@@ -369,9 +369,10 @@ pub(crate) fn hints(app_id: &str, sound: &SoundHint) -> glib::Variant {
     dict.end()
 }
 
-/// `Notify`'s arguments. The summary is sent verbatim (servers never parse
-/// it), the body escaped when the server parses markup. The one action is
-/// the click on the body.
+/// `Notify`'s arguments. The icon is the installed app icon, named by the
+/// constant app id. The summary is sent verbatim (servers never parse it),
+/// the body escaped when the server parses markup. The one action is the
+/// click on the body.
 pub(crate) fn notify_params(
     app_id: &str,
     replaces: u32,
@@ -387,7 +388,7 @@ pub(crate) fn notify_params(
     glib::Variant::tuple_from_iter([
         "Tililix".to_variant(),
         replaces.to_variant(),
-        app_id.to_variant(),
+        tililix_core::APP_ID.to_variant(),
         notification.summary.to_variant(),
         body.to_variant(),
         vec!["default", "Show"].to_variant(),
@@ -499,6 +500,18 @@ mod tests {
         assert_eq!(
             (args.app_name.as_str(), args.icon.as_str()),
             ("Tililix", APP)
+        );
+        let isolated = notify_params(
+            "test.Instance",
+            0,
+            &message(pane),
+            UNKNOWN_CAPABILITIES,
+            &SoundHint::None,
+        );
+        assert_eq!(
+            decode(&isolated).icon,
+            tililix_core::APP_ID,
+            "the logo is always the installed app icon"
         );
         assert_eq!(args.replaces, 7);
         assert_eq!(args.actions, ["default", "Show"]);

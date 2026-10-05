@@ -34,13 +34,7 @@ impl GioSink {
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        let n = gio::Notification::new(&notification.summary);
-        if !notification.body.is_empty() {
-            n.set_body(Some(&notification.body));
-        }
-        n.set_priority(gio::NotificationPriority::Normal);
-        n.set_default_action_and_target_value("app.focus-pane", Some(&target.to_variant()));
-        app.send_notification(Some(target), &n);
+        app.send_notification(Some(target), &build(notification, target));
         self.live
             .borrow_mut()
             .insert(notification.pane, target.to_owned());
@@ -61,4 +55,19 @@ impl GioSink {
             }
         }
     }
+}
+
+/// The notification for `notification`, activating `app.focus-pane` with
+/// `target`. Its icon is the application's own, named by the constant app
+/// id, never by anything a terminal sent; a theme without it shows the
+/// server's default.
+fn build(notification: &DesktopNotification, target: &str) -> gio::Notification {
+    let n = gio::Notification::new(&notification.summary);
+    if !notification.body.is_empty() {
+        n.set_body(Some(&notification.body));
+    }
+    n.set_icon(&gio::ThemedIcon::new(tililix_core::APP_ID));
+    n.set_priority(gio::NotificationPriority::Normal);
+    n.set_default_action_and_target_value("app.focus-pane", Some(&target.to_variant()));
+    n
 }
