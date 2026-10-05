@@ -1122,6 +1122,7 @@ fn build_profile_editor(
     terminal_group.add(&scrollback_row);
     prefs_page.add(&terminal_group);
     prefs_page.add(&build_notifications_group(&profile, &current_name, draft));
+    prefs_page.add(&build_bell_group(&profile, &current_name, draft));
 
     // ── Bottom actions ───────────────────────────────────────────────
     let actions_group = adw::PreferencesGroup::new();
@@ -1271,6 +1272,103 @@ fn sound_subtitle(sound: &tililix_core::notify::SoundChoice) -> String {
     }
 }
 
+/// Edits one profile's notification settings in the draft and enables Apply.
+type NotificationEdit = Rc<dyn Fn(&dyn Fn(&mut tililix_core::notify::NotificationSettings))>;
+
+/// The [`NotificationEdit`] for the profile named in `current_name`.
+fn notification_editor(
+    current_name: &Rc<RefCell<String>>,
+    draft: &Rc<DraftState>,
+) -> NotificationEdit {
+    let current_name = Rc::clone(current_name);
+    let draft = Rc::clone(draft);
+    Rc::new(
+        move |change: &dyn Fn(&mut tililix_core::notify::NotificationSettings)| {
+            let name = current_name.borrow().clone();
+            if let Some(p) = draft.config.borrow_mut().profiles.get_mut(&name) {
+                change(&mut p.notifications);
+            }
+            draft.mark_dirty();
+        },
+    )
+}
+
+/// The bell sounds the Bell group offers. A theme sound or a file set in
+/// config.toml gets a third entry that keeps it.
+const BELL_SOUND_ENTRIES: [&str; 2] = ["Desktop Bell", "None"];
+
+/// The profile's "Bell" group: sound, flash and indicator, edited in the draft.
+fn build_bell_group(
+    profile: &tililix_core::Profile,
+    current_name: &Rc<RefCell<String>>,
+    draft: &Rc<DraftState>,
+) -> adw::PreferencesGroup {
+    use tililix_core::notify::SoundChoice;
+
+    let bell = &profile.notifications.bell;
+    let group = adw::PreferencesGroup::builder().title("Bell").build();
+    let edit = notification_editor(current_name, draft);
+
+    let configured = match &bell.sound {
+        SoundChoice::Theme(id) => Some(format!("Theme: {id}")),
+        SoundChoice::File(path) => Some(path.display().to_string()),
+        SoundChoice::None | SoundChoice::DesktopBell => None,
+    };
+    let mut entries: Vec<&str> = BELL_SOUND_ENTRIES.to_vec();
+    entries.extend(configured.as_deref());
+    let sound_row = adw::ComboRow::builder()
+        .title("Sound")
+        .model(&gtk4::StringList::new(&entries))
+        .build();
+    sound_row.set_selected(match bell.sound {
+        SoundChoice::DesktopBell => 0,
+        SoundChoice::None => 1,
+        SoundChoice::Theme(_) | SoundChoice::File(_) => 2,
+    });
+    {
+        let edit = Rc::clone(&edit);
+        let kept = bell.sound.clone();
+        sound_row.connect_selected_notify(move |row| {
+            let sound = match row.selected() {
+                0 => SoundChoice::DesktopBell,
+                1 => SoundChoice::None,
+                _ => kept.clone(),
+            };
+            edit(&|n| n.bell.sound = sound.clone());
+        });
+    }
+    group.add(&sound_row);
+
+    let flash_row = adw::SwitchRow::builder()
+        .title("Flash Pane")
+        .subtitle("Flash the pane briefly when it rings.")
+        .active(bell.flash)
+        .build();
+    {
+        let edit = Rc::clone(&edit);
+        flash_row.connect_active_notify(move |row| {
+            let on = row.is_active();
+            edit(&|n| n.bell.flash = on);
+        });
+    }
+    group.add(&flash_row);
+
+    let indicator_row = adw::SwitchRow::builder()
+        .title("Show Indicator")
+        .subtitle("Tint the pane header and mark its tab.")
+        .active(bell.indicator)
+        .build();
+    {
+        let edit = Rc::clone(&edit);
+        indicator_row.connect_active_notify(move |row| {
+            let on = row.is_active();
+            edit(&|n| n.bell.indicator = on);
+        });
+    }
+    group.add(&indicator_row);
+    group
+}
+
 /// The profile's "Notifications" group: the program notification and progress
 /// switches, and the notification sound. Edits go to the draft until Apply,
 /// like every other field; Preview plays at once.
@@ -1279,25 +1377,14 @@ fn build_notifications_group(
     current_name: &Rc<RefCell<String>>,
     draft: &Rc<DraftState>,
 ) -> adw::PreferencesGroup {
-    use tililix_core::notify::{NotificationSettings, NotificationSound, SoundChoice, SoundUse};
+    use tililix_core::notify::{NotificationSound, SoundChoice, SoundUse};
 
     let settings = &profile.notifications;
     let group = adw::PreferencesGroup::builder()
         .title("Notifications")
         .build();
 
-    // Applies one change to the profile in the draft and enables Apply.
-    let edit = {
-        let current_name = Rc::clone(current_name);
-        let draft = Rc::clone(draft);
-        Rc::new(move |change: &dyn Fn(&mut NotificationSettings)| {
-            let name = current_name.borrow().clone();
-            if let Some(p) = draft.config.borrow_mut().profiles.get_mut(&name) {
-                change(&mut p.notifications);
-            }
-            draft.mark_dirty();
-        })
-    };
+    let edit = notification_editor(current_name, draft);
     let current_sound = {
         let current_name = Rc::clone(current_name);
         let draft = Rc::clone(draft);
@@ -1314,7 +1401,7 @@ fn build_notifications_group(
 
     let desktop_row = adw::SwitchRow::builder()
         .title("Program Notifications")
-        .subtitle("Show notifications that programs send (OSC 9 and 777).")
+        .subtitle("Notifications sent by programs (OSC 9/777)")
         .active(settings.desktop)
         .build();
     {
@@ -1338,7 +1425,6 @@ fn build_notifications_group(
             edit(&|n| n.progress = on);
         });
     }
-    group.add(&progress_row);
 
     let sound_row = adw::ComboRow::builder()
         .title("Notification Sound")
@@ -1467,6 +1553,7 @@ fn build_notifications_group(
         });
     }
     group.add(&sound_row);
+    group.add(&progress_row);
     group
 }
 
@@ -1769,6 +1856,12 @@ mod tests {
         let profile = draft.config.borrow().profiles["work"].clone();
         let group = build_notifications_group(&profile, &name, &draft);
         let stored = || draft.config.borrow().profiles["work"].notifications.clone();
+        assert_eq!(
+            row_titled::<adw::SwitchRow>(&group, "Program Notifications")
+                .subtitle()
+                .as_deref(),
+            Some("Notifications sent by programs (OSC 9/777)")
+        );
         let sound_row = row_titled::<adw::ComboRow>(&group, "Notification Sound");
         assert_eq!(
             sound_row.selected(),
@@ -1791,6 +1884,65 @@ mod tests {
             stored().sound,
             SoundChoice::File(ding),
             "the chosen file is kept while another entry is selected"
+        );
+        assert_eq!(
+            draft.config.borrow().profiles["home"].notifications,
+            Default::default(),
+            "other profiles are untouched"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh bell_group_edits_the_draft"]
+    fn bell_group_edits_the_draft() {
+        use tililix_core::notify::{BellSettings, SoundChoice};
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let mut config = three_profiles();
+        config
+            .profiles
+            .get_mut("work")
+            .expect("work")
+            .notifications
+            .bell
+            .sound = SoundChoice::Theme("bell".into());
+        let draft = DraftState::new(config);
+        let name = Rc::new(RefCell::new("work".to_string()));
+        let profile = draft.config.borrow().profiles["work"].clone();
+        let group = build_bell_group(&profile, &name, &draft);
+        let stored = || {
+            draft.config.borrow().profiles["work"]
+                .notifications
+                .bell
+                .clone()
+        };
+        let sound = row_titled::<adw::ComboRow>(&group, "Sound");
+        assert_eq!(
+            sound.selected(),
+            2,
+            "a configured theme sound keeps an entry of its own"
+        );
+        assert!(!draft.dirty.get(), "building the group edits nothing");
+
+        sound.set_selected(1);
+        assert_eq!(stored().sound, SoundChoice::None);
+        assert!(draft.dirty.get(), "an edit enables Apply");
+        sound.set_selected(2);
+        assert_eq!(
+            stored().sound,
+            SoundChoice::Theme("bell".into()),
+            "kept while another entry was selected"
+        );
+        sound.set_selected(0);
+        row_titled::<adw::SwitchRow>(&group, "Flash Pane").set_active(true);
+        row_titled::<adw::SwitchRow>(&group, "Show Indicator").set_active(false);
+        assert_eq!(
+            stored(),
+            BellSettings {
+                sound: SoundChoice::DesktopBell,
+                flash: true,
+                indicator: false
+            }
         );
         assert_eq!(
             draft.config.borrow().profiles["home"].notifications,
