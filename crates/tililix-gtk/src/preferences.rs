@@ -187,6 +187,7 @@ fn show_preferences_from_draft(
     // ── Outer toolbar (header + inner) ─────────────────────────────
     let outer_toolbar = adw::ToolbarView::new();
     outer_toolbar.add_top_bar(&header);
+    outer_toolbar.add_top_bar(&save_error_banner(&app));
     outer_toolbar.set_content(Some(&inner_toolbar));
 
     // ── Responsive breakpoint (≤600sp → bottom bar mode) ──────────
@@ -222,6 +223,15 @@ fn show_preferences_from_draft(
 
     dialog.present(Some(window));
     dialog
+}
+
+/// A banner under a page's header bar that shows while saving the config
+/// fails. A banner rather than a toast: the failure is a state that lasts
+/// until a save succeeds, which is what the GNOME HIG gives banners.
+fn save_error_banner(app: &crate::application::Application) -> adw::Banner {
+    let banner = adw::Banner::new("");
+    app.track_save_banner(&banner);
+    banner
 }
 
 /// Makes Return in `row` press `apply` while edits are pending.
@@ -1042,6 +1052,7 @@ fn build_profile_editor(
     }
 
     toolbar.add_top_bar(&header);
+    toolbar.add_top_bar(&save_error_banner(app));
     toolbar.set_content(Some(&prefs_page));
 
     // Ctrl+S and Return trigger Apply.
@@ -2027,6 +2038,121 @@ mod tests {
             "{saved}"
         );
         assert_eq!(parsed.default_profile, "default", "{saved}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The first [`adw::Banner`] under `root`.
+    fn find_banner(root: &gtk4::Widget) -> Option<adw::Banner> {
+        if let Some(banner) = root.downcast_ref::<adw::Banner>() {
+            return Some(banner.clone());
+        }
+        let mut child = root.first_child();
+        while let Some(c) = child {
+            if let Some(found) = find_banner(&c) {
+                return Some(found);
+            }
+            child = c.next_sibling();
+        }
+        None
+    }
+
+    /// A save the file refuses shows why in the open dialog and leaves the
+    /// file as it was; the next save that succeeds hides the banner.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_failed_save_shows_a_banner_in_preferences"]
+    fn a_failed_save_shows_a_banner_in_preferences() {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let home =
+            std::env::temp_dir().join(format!("tililix-prefs-banner-{}", std::process::id()));
+        std::env::set_var("XDG_CONFIG_HOME", &home);
+        let config_file = crate::config_watcher::config_path();
+        assert!(config_file.starts_with(&home));
+        std::fs::create_dir_all(config_file.parent().expect("config dir")).expect("config dir");
+        std::fs::write(&config_file, "appearance = 3\n").expect("seed config");
+
+        let app = crate::application::Application::default();
+        let _ = app.seed_workspace();
+        app.set_config_for_test(three_profiles());
+        let window = crate::window::Window::new_empty(&app);
+        window.present();
+        let draft = DraftState::new(app.config());
+        let dialog = show_preferences_from_draft(&window, &draft, None);
+        pump(200);
+        let banner = find_banner(dialog.upcast_ref()).expect("the save banner");
+        assert!(!banner.is_revealed(), "nothing failed yet");
+
+        row_titled::<adw::SwitchRow>(&dialog, "Inner Border").set_active(false);
+        pump(800);
+        assert!(banner.is_revealed(), "the failure is shown");
+        assert!(!banner.uses_markup(), "the key path is shown as plain text");
+        assert_eq!(
+            banner.title(),
+            "Settings couldn't be saved: config.toml has an unexpected value for \
+             appearance (a table was expected)"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&config_file).expect("config"),
+            "appearance = 3\n",
+            "the file is left as it was"
+        );
+
+        std::fs::write(&config_file, "").expect("repair config");
+        row_titled::<adw::SwitchRow>(&dialog, "Inner Border").set_active(true);
+        pump(800);
+        assert!(!banner.is_revealed(), "a successful save clears it");
+
+        dialog.force_close();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// With no Preferences dialog open, a failed save shows one toast in the
+    /// window, not one per save.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_failed_save_without_preferences_shows_a_toast"]
+    fn a_failed_save_without_preferences_shows_a_toast() {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let home = std::env::temp_dir().join(format!("tililix-prefs-toast-{}", std::process::id()));
+        std::env::set_var("XDG_CONFIG_HOME", &home);
+        let config_file = crate::config_watcher::config_path();
+        assert!(config_file.starts_with(&home));
+        std::fs::create_dir_all(config_file.parent().expect("config dir")).expect("config dir");
+        std::fs::write(&config_file, "appearance = 3\n").expect("seed config");
+
+        let app = crate::application::Application::default();
+        let _ = app.seed_workspace();
+        app.set_config_for_test(three_profiles());
+        let window = crate::window::Window::new_empty(&app);
+        app.register_window(tililix_core::WindowId(uuid::Uuid::new_v4()), &window);
+        window.present();
+        pump(100);
+        let (layer, _) = window.toast_layer_and_overview();
+        let position = app.notifications_global().toast_position;
+        let shown = || {
+            layer.stack_at(position).map_or(0, |stack| {
+                let mut n = 0;
+                let mut child = stack.first_child();
+                while let Some(c) = child {
+                    n += 1;
+                    child = c.next_sibling();
+                }
+                n
+            })
+        };
+        assert_eq!(shown(), 0);
+
+        for border in [false, true] {
+            let mut config = app.config();
+            config.appearance.context_border = border;
+            app.apply_and_persist_config(config);
+            pump(800);
+        }
+        assert_eq!(shown(), 1, "one toast for the failure, not one per save");
+        assert_eq!(
+            std::fs::read_to_string(&config_file).expect("config"),
+            "appearance = 3\n"
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 }

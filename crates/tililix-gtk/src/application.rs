@@ -693,6 +693,13 @@ mod imp {
         /// Cancelled and replaced on every call to `schedule_config_write()` so
         /// rapid consecutive profile edits coalesce into a single disk write.
         pub(super) write_timer: Cell<Option<glib::SourceId>>,
+        /// Why the last save of the config failed; `None` once one succeeds.
+        pub(super) save_error: RefCell<Option<String>>,
+        /// A window toast already told of the current save failure.
+        pub(super) save_error_toasted: Cell<bool>,
+        /// The Preferences banners showing `save_error`, one per page that
+        /// has a header bar.
+        pub(super) save_banners: RefCell<Vec<glib::WeakRef<libadwaita::Banner>>>,
         /// Launches validated by the CLI, keyed by the pane they are for;
         /// `create_terminal` takes them. A pane without one runs its profile's shell.
         pub(super) pending_launches: RefCell<HashMap<tililix_core::PaneId, tililix_pty::Launch>>,
@@ -1284,32 +1291,31 @@ impl Application {
     }
 
     /// Serializes the saved parts of the current config into the config TOML
-    /// and writes it to disk.
-    ///
+    /// and writes it to disk, then shows how that went: see
+    /// [`Self::report_save`].
+    fn persist_config(&self) {
+        let result = self.write_config();
+        self.report_save(result);
+    }
+
     /// Reads the existing config file (an empty document if it is missing),
     /// edits the profiles and the global notifications and appearance keys in
-    /// place, keeping everything else, then marks the resulting content on the config
-    /// watcher — via `mark_self_write()` — *before* writing, so the
+    /// place, keeping everything else, then marks the resulting content on the
+    /// config watcher — via `mark_self_write()` — *before* writing, so the
     /// file-system event this write triggers is recognized as our own and
-    /// doesn't cause a reload.
-    /// This is best-effort: failures are logged, never propagated. A file
-    /// that does not parse is left untouched rather than overwritten.
-    fn persist_config(&self) {
+    /// doesn't cause a reload. A file that cannot be read or edited is left
+    /// untouched rather than overwritten.
+    fn write_config(&self) -> Result<(), crate::config_save::SaveFailure> {
+        use crate::config_save::SaveFailure;
         let path = crate::config_watcher::config_path();
         let existing = match std::fs::read_to_string(&path) {
             Ok(contents) => contents,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => {
-                log::warn!(
-                    "failed to read config file {}: {e}; aborting write-back to avoid data loss",
-                    path.display()
-                );
-                return;
-            }
+            Err(e) => return Err(SaveFailure::Read(e)),
         };
 
         let config = self.config();
-        let edited = tililix_core::Config::write_profiles_to_toml(
+        let new_content = tililix_core::Config::write_profiles_to_toml(
             &existing,
             &config.default_profile,
             &config.profile_order,
@@ -1318,33 +1324,93 @@ impl Application {
         .and_then(|text| {
             tililix_core::Config::write_notifications_to_toml(&text, &config.notifications)
         })
-        .and_then(|text| tililix_core::Config::write_appearance_to_toml(&text, &config.appearance));
-        let new_content = match edited {
-            Ok(text) => text,
-            Err(e) => {
-                log::warn!("not saving settings to {}: {e}", path.display());
-                return;
-            }
-        };
+        .and_then(|text| tililix_core::Config::write_appearance_to_toml(&text, &config.appearance))
+        .map_err(SaveFailure::Edit)?;
 
         if let Some(watcher) = self.imp().config_watcher.borrow().as_ref() {
             watcher.mark_self_write(&new_content);
         }
-
         if let Some(parent) = path.parent() {
-            if let Err(e) = std::fs::create_dir_all(parent) {
-                log::warn!(
-                    "failed to create config directory {}: {e}",
-                    parent.display()
-                );
-                return;
-            }
+            std::fs::create_dir_all(parent).map_err(SaveFailure::CreateDir)?;
         }
+        std::fs::write(&path, &new_content).map_err(SaveFailure::Write)?;
+        log::info!("wrote config to {}", path.display());
+        Ok(())
+    }
 
-        match std::fs::write(&path, &new_content) {
-            Ok(()) => log::info!("wrote config to {}", path.display()),
-            Err(e) => log::warn!("failed to write config file {}: {e}", path.display()),
+    /// Logs a failed save and shows it: in every Preferences banner, or, when
+    /// no Preferences dialog is open, as one toast in the active window per
+    /// run of failures. A successful save hides the banners.
+    fn report_save(&self, result: Result<(), crate::config_save::SaveFailure>) {
+        use gtk4::prelude::WidgetExt;
+        let imp = self.imp();
+        let failure = result.err();
+        if let Some(failure) = &failure {
+            log::warn!(
+                "not saving settings to {}: {failure}",
+                crate::config_watcher::config_path().display()
+            );
         }
+        let message = failure
+            .as_ref()
+            .map(crate::config_save::SaveFailure::message);
+        imp.save_banners
+            .borrow_mut()
+            .retain(|banner| banner.upgrade().is_some());
+        let banners: Vec<_> = imp
+            .save_banners
+            .borrow()
+            .iter()
+            .filter_map(glib::WeakRef::upgrade)
+            .collect();
+        for banner in &banners {
+            show_save_error(banner, message.as_deref());
+        }
+        let dialog_open = banners.iter().any(|banner| banner.root().is_some());
+        match &failure {
+            None => imp.save_error_toasted.set(false),
+            Some(failure) if !dialog_open && !imp.save_error_toasted.get() => {
+                imp.save_error_toasted
+                    .set(self.toast_save_error(&failure.reason()));
+            }
+            Some(_) => {}
+        }
+        *imp.save_error.borrow_mut() = message;
+    }
+
+    /// Shows a failed save's `reason` as a toast in the active window, or in
+    /// any terminal window when none is active. It goes straight to the window, not
+    /// through the notification routing: no pane sent it. Returns whether a
+    /// window showed it.
+    fn toast_save_error(&self, reason: &str) -> bool {
+        use gtk4::prelude::GtkApplicationExt;
+        let window = self
+            .active_window()
+            .and_downcast::<crate::window::Window>()
+            .or_else(|| self.imp().windows_by_id.borrow().values().next().cloned());
+        let Some(window) = window else {
+            return false;
+        };
+        let content = crate::toast::ToastContent {
+            origin: "",
+            dot: None,
+            colors: crate::notifications::window_toast_colors(self, &window),
+            title: crate::config_save::HEADLINE,
+            body: reason,
+            target: None,
+        };
+        window
+            .show_toast(&content, self.notifications_global().toast_position)
+            .is_some()
+    }
+
+    /// Keeps `banner` showing the last save failure until a save succeeds.
+    pub(crate) fn track_save_banner(&self, banner: &libadwaita::Banner) {
+        show_save_error(banner, self.imp().save_error.borrow().as_deref());
+        self.imp()
+            .save_banners
+            .borrow_mut()
+            .push(banner.downgrade());
     }
 
     /// Dispatches config changes to the appropriate subsystems.
@@ -1475,6 +1541,16 @@ impl Default for Application {
     fn default() -> Self {
         Self::new(gio::ApplicationFlags::FLAGS_NONE)
     }
+}
+
+/// Shows `message` in `banner`, or hides the banner when there is none. The
+/// text is never parsed as markup: it can hold a profile name.
+fn show_save_error(banner: &libadwaita::Banner, message: Option<&str>) {
+    banner.set_use_markup(false);
+    if let Some(message) = message {
+        banner.set_title(message);
+    }
+    banner.set_revealed(message.is_some());
 }
 
 #[cfg(test)]

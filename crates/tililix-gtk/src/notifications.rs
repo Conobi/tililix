@@ -443,7 +443,7 @@ fn show_toast(app: &Application, toast: &notify::Toast) {
         colors,
         title: &toast.title,
         body: &toast.body,
-        target: &target,
+        target: Some(&target),
     };
     let shown = window.show_toast(&content, app.notifications_global().toast_position);
     if shown.is_some() {
@@ -472,10 +472,9 @@ fn show_toast(app: &Application, toast: &notify::Toast) {
     }
 }
 
-/// How a toast for `pane` shown in `window` looks: the colour scheme of the
-/// tab `window` shows (the one most of its panes use, the focused pane's on
-/// a tie), so it matches the chrome around it; the source pane's attention
-/// colour, and its context colour for the origin dot.
+/// How a toast for `pane` shown in `window` looks: the colours of
+/// [`shown_scheme`], the source pane's attention colour, and its context
+/// colour for the origin dot.
 fn toast_look(
     app: &Application,
     window: &crate::window::Window,
@@ -483,25 +482,7 @@ fn toast_look(
 ) -> (crate::toast::ToastColors, Option<(u8, u8, u8)>) {
     let config = app.config();
     let tab = tab_of_pane(app, pane);
-    let scheme = window
-        .selected_tab()
-        .and_then(|tab| {
-            let schemes: Vec<_> = tab
-                .registered_pane_ids()
-                .into_iter()
-                .map(|p| tab.pane_scheme(p, &config))
-                .collect();
-            let focused = tab.pane_scheme(tab.focused_pane(), &config);
-            let name = notify::most_used(schemes.iter().map(|s| &s.name), &focused.name)?;
-            schemes.iter().find(|s| &s.name == name).cloned()
-        })
-        .unwrap_or_else(|| {
-            let (profile, _) =
-                tililix_core::resolve_profile(None, &config.default_profile, &config.profiles);
-            tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes)
-                .0
-                .clone()
-        });
+    let scheme = shown_scheme(window, &config);
     let accent = tab.as_ref().map_or_else(
         || {
             tililix_core::notify::attention_rgb(
@@ -512,8 +493,63 @@ fn toast_look(
         },
         |tab| tab.attention_rgb(pane, &config),
     );
+    (
+        toast_colors(&scheme, accent),
+        tab.and_then(|tab| tab.pane_context_rgb(pane)),
+    )
+}
+
+/// The colours of a toast no pane sent, such as a failed settings save:
+/// those of [`shown_scheme`], with the configured attention colour.
+pub(crate) fn window_toast_colors(
+    app: &Application,
+    window: &crate::window::Window,
+) -> crate::toast::ToastColors {
+    let config = app.config();
+    let scheme = shown_scheme(window, &config);
+    let accent = tililix_core::notify::attention_rgb(
+        None,
+        &scheme.palette,
+        config.notifications.accent_color,
+    );
+    toast_colors(&scheme, accent)
+}
+
+/// The colour scheme of the tab `window` shows (the one most of its panes
+/// use, the focused pane's on a tie), so a toast matches the chrome around
+/// it; the default profile's when the window shows no tab.
+fn shown_scheme(
+    window: &crate::window::Window,
+    config: &tililix_core::Config,
+) -> tililix_core::ColorScheme {
+    window
+        .selected_tab()
+        .and_then(|tab| {
+            let schemes: Vec<_> = tab
+                .registered_pane_ids()
+                .into_iter()
+                .map(|p| tab.pane_scheme(p, config))
+                .collect();
+            let focused = tab.pane_scheme(tab.focused_pane(), config);
+            let name = notify::most_used(schemes.iter().map(|s| &s.name), &focused.name)?;
+            schemes.iter().find(|s| &s.name == name).cloned()
+        })
+        .unwrap_or_else(|| {
+            let (profile, _) =
+                tililix_core::resolve_profile(None, &config.default_profile, &config.profiles);
+            tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes)
+                .0
+                .clone()
+        })
+}
+
+/// A toast's colours on `scheme`, accented with `accent`.
+fn toast_colors(
+    scheme: &tililix_core::ColorScheme,
+    accent: (u8, u8, u8),
+) -> crate::toast::ToastColors {
     let (r, g, b) = scheme.background.to_f64();
-    let colors = crate::toast::ToastColors {
+    crate::toast::ToastColors {
         background: (
             scheme.background.r,
             scheme.background.g,
@@ -526,8 +562,7 @@ fn toast_look(
         ),
         dark: crate::renderer::is_dark_background(r, g, b),
         accent,
-    };
-    (colors, tab.and_then(|tab| tab.pane_context_rgb(pane)))
+    }
 }
 
 fn dismiss_toast(app: &Application, pane: PaneId) {

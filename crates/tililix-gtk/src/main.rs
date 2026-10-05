@@ -11,6 +11,7 @@ mod cli_client;
 mod cli_ops;
 mod cli_server;
 mod completion;
+mod config_save;
 mod config_watcher;
 mod context_menu;
 mod desktop_notify;

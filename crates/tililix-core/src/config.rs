@@ -1301,6 +1301,23 @@ pub enum ConfigWriteError {
     NotATable(String),
 }
 
+impl ConfigWriteError {
+    /// Why the save failed, as one sentence for the user: no Rust debug
+    /// output, and only the first line of a parser message (the rest is a
+    /// source snippet).
+    pub fn plain_reason(&self) -> String {
+        match self {
+            Self::InvalidExisting(message) => {
+                let first = message.lines().next().unwrap_or_default().trim();
+                format!("config.toml is not valid TOML ({first})")
+            }
+            Self::NotATable(path) => {
+                format!("config.toml has an unexpected value for {path} (a table was expected)")
+            }
+        }
+    }
+}
+
 /// Parses `existing_toml` for an in-place edit. The loader's parser must
 /// accept it too: `toml_edit` also reads TOML 1.1 syntax that the loader
 /// rejects, and a rejected file was loaded as defaults.
@@ -1552,7 +1569,7 @@ impl Config {
 
         for name in names {
             let profile = &profiles[name];
-            let path = format!("profiles.{name}");
+            let path = format!("profiles.{}", toml_edit::Key::new(name));
             let item = child_table(table, name, &path)?;
             put(
                 item,
@@ -3821,6 +3838,41 @@ context_border = false
         for existing in ["appearance = 3\n", "notifications = 3\n", "profiles = 3\n"] {
             assert!(save_all(existing, &cfg).is_err(), "{existing}");
         }
+    }
+
+    #[test]
+    fn a_write_error_reads_as_a_plain_sentence() {
+        let not_a_table = ConfigWriteError::NotATable("profiles.dev.notifications.bell".into());
+        assert_eq!(
+            not_a_table.plain_reason(),
+            "config.toml has an unexpected value for profiles.dev.notifications.bell \
+             (a table was expected)"
+        );
+        let invalid = ConfigWriteError::InvalidExisting(
+            "TOML parse error at line 1, column 8\n  |\n1 | [broken\n".into(),
+        );
+        assert_eq!(
+            invalid.plain_reason(),
+            "config.toml is not valid TOML (TOML parse error at line 1, column 8)"
+        );
+    }
+
+    #[test]
+    fn a_non_table_names_its_key_as_written_in_toml() {
+        let mut cfg = Config::default();
+        cfg.profiles
+            .insert("my dev".into(), crate::profile::Profile::default());
+        let existing = "[profiles.\"my dev\"]\nnotifications = 3\n";
+        assert_eq!(
+            save_all(existing, &cfg),
+            Err(ConfigWriteError::NotATable(
+                "profiles.\"my dev\".notifications".into()
+            ))
+        );
+        assert_eq!(
+            save_all("appearance = 3\n", &Config::default()),
+            Err(ConfigWriteError::NotATable("appearance".into()))
+        );
     }
 
     #[test]

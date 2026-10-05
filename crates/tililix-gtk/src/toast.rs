@@ -115,8 +115,9 @@ pub(crate) struct ToastContent<'a> {
     pub title: &'a str,
     /// Only its first line is shown.
     pub body: &'a str,
-    /// The `app.focus-pane` parameter.
-    pub target: &'a str,
+    /// The `app.focus-pane` parameter; `None` makes the toast inert, for a
+    /// message no pane sent.
+    pub target: Option<&'a str>,
 }
 
 /// The slide for a toast at `position`: from the edge it is anchored to, or
@@ -213,7 +214,8 @@ impl ToastWidget {
     /// Builds a hidden toast; [`Self::reveal`] shows it and starts its clock.
     ///
     /// The main button covers everything but the close button, so a click
-    /// anywhere else on the toast activates `app.focus-pane`.
+    /// anywhere else on the toast activates `app.focus-pane` when the toast
+    /// has a target.
     fn new(content: &ToastContent<'_>, transition: gtk4::RevealerTransitionType) -> Self {
         let text = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
         if !content.origin.is_empty() {
@@ -242,8 +244,10 @@ impl ToastWidget {
         main.set_focus_on_click(false);
         main.add_css_class("flat");
         main.add_css_class("tililix-toast-main");
-        main.set_action_name(Some("app.focus-pane"));
-        main.set_action_target_value(Some(&content.target.to_variant()));
+        if let Some(target) = content.target {
+            main.set_action_name(Some("app.focus-pane"));
+            main.set_action_target_value(Some(&target.to_variant()));
+        }
 
         let close = gtk4::Button::from_icon_name("window-close-symbolic");
         close.set_valign(gtk4::Align::Center);
@@ -742,7 +746,7 @@ mod tests {
             colors: COLORS,
             title,
             body: "",
-            target: "nonce:pane",
+            target: Some("nonce:pane"),
         }
     }
 
@@ -831,7 +835,7 @@ mod tests {
                 colors: COLORS,
                 title: "&amp; <i>done</i>",
                 body: "first\nsecond",
-                target: "nonce:pane",
+                target: Some("nonce:pane"),
             },
             ToastPosition::TopRight,
         );
