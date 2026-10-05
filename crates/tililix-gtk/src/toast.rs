@@ -39,7 +39,7 @@ pub(crate) const TOAST_CSS: &str = "\
     border-radius: 12px; \
     padding: 3px; \
     margin: 6px; \
-    box-shadow: 0 1px 3px 1px alpha(black, 0.12), 0 2px 10px 2px alpha(black, 0.18); \
+    box-shadow: 0 1px 4px alpha(black, 0.06); \
     transition: background-color 150ms ease-out; \
 } \
 .tililix-toast > button.tililix-toast-main, \
