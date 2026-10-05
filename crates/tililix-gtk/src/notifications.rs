@@ -397,8 +397,9 @@ fn dispatch(app: &Application, deliveries: Vec<Delivery>) {
 }
 
 /// Shows `toast` in the window its [`ToastHost`] names, after dismissing the
-/// pane's previous toast wherever that one is. The toast is forgotten once
-/// it leaves the screen.
+/// pane's previous toast wherever that one is, and plays its sound through
+/// the event-sound player (which applies the user's switches). The toast is
+/// forgotten once it leaves the screen.
 fn show_toast(app: &Application, toast: &notify::Toast) {
     dismiss_toast(app, toast.pane);
     let source = window_of_pane(app, toast.pane);
@@ -425,6 +426,11 @@ fn show_toast(app: &Application, toast: &notify::Toast) {
         target: &target,
     };
     let shown = window.show_toast(&content, app.notifications_global().toast_position);
+    if shown.is_some() {
+        if let Some(sound) = toast.sound.as_ref().and_then(EventSound::from_choice) {
+            crate::event_sound::play(PlayKind::Notification, sound);
+        }
+    }
     if let Some(shown) = shown {
         let (weak, pane) = (app.downgrade(), toast.pane);
         shown.connect_finished(move |gone| {

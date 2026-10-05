@@ -62,6 +62,9 @@ pub struct Toast {
     pub source_label: String,
     pub title: String,
     pub body: String,
+    /// The pane's notification sound, when its profile lets toasts play it.
+    /// Never `Some(SoundChoice::None)`.
+    pub sound: Option<SoundChoice>,
 }
 
 /// A desktop notification. `summary` is the program's title; `body` ends
@@ -217,6 +220,8 @@ impl PaneState {
                 source_label: toast_label(&ctx.label, None),
                 title: event.title.clone(),
                 body: event.body.clone(),
+                sound: (ctx.settings.in_window_sound && ctx.settings.sound != SoundChoice::None)
+                    .then(|| ctx.settings.sound.clone()),
             }));
         }
         if surfaces.contains(Surfaces::DESKTOP) {
@@ -614,6 +619,9 @@ mod tests {
             source_label: "build".into(),
             title: title.into(),
             body: String::new(),
+            sound: Some(SoundChoice::Theme(
+                crate::notify::sound_theme::EVENT_ID.to_owned(),
+            )),
         })
     }
 
@@ -657,6 +665,9 @@ mod tests {
             source_label: "build".into(),
             title: "done".into(),
             body: String::new(),
+            sound: Some(SoundChoice::Theme(
+                crate::notify::sound_theme::EVENT_ID.to_owned(),
+            )),
         })));
         assert!(!out.iter().any(|d| matches!(d, Delivery::Desktop(_))));
         assert_eq!(
@@ -1235,5 +1246,44 @@ mod tests {
         assert!(!d.body.contains('\u{202e}'));
         assert_eq!(d.body.lines().count(), 1, "the origin cannot add lines");
         assert!(d.body.len() <= crate::notify::MAX_BODY_BYTES);
+    }
+
+    #[test]
+    fn a_toast_plays_the_notification_sound_only_when_in_window_sound_is_on() {
+        let sound_of = |settings: NotificationSettings| {
+            let mut n = Notifier::new();
+            let out = n.on_notification(
+                pane(1),
+                &ctx_in(win(1), background(), settings),
+                "done",
+                "",
+                Instant::now(),
+            );
+            match out.iter().find(|d| matches!(d, Delivery::Toast(_))) {
+                Some(Delivery::Toast(t)) => t.sound.clone(),
+                _ => panic!("no toast: {out:?}"),
+            }
+        };
+        let chime = SoundChoice::Theme("complete".into());
+        let on = NotificationSettings {
+            sound: chime.clone(),
+            ..Default::default()
+        };
+        assert_eq!(sound_of(on.clone()), Some(chime));
+        assert_eq!(
+            sound_of(NotificationSettings {
+                in_window_sound: false,
+                ..on.clone()
+            }),
+            None
+        );
+        assert_eq!(
+            sound_of(NotificationSettings {
+                sound: SoundChoice::None,
+                ..on
+            }),
+            None,
+            "no sound chosen, nothing to play"
+        );
     }
 }
