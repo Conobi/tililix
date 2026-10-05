@@ -507,15 +507,17 @@ impl DesktopSink for DesktopNotifier {
         let backend = Rc::clone(&self.backend.borrow());
         // Every post takes a ticket, so a newer post supersedes a pending one.
         let ticket = self.generations.issue(notification.pane);
-        if !matches!(notification.sound, SoundChoice::File(_)) {
+        if matches!(
+            notification.sound,
+            SoundChoice::None | SoundChoice::DesktopBell
+        ) {
             self.generations.take_if_live(notification.pane, ticket);
             deliver(&backend, notification, target, window, &notification.sound);
             return;
         }
-        // The GTK thread never reads the file: the sound worker checks it,
-        // and the post follows its answer, unless it was withdrawn or
-        // superseded meanwhile. An unusable file posts with the default
-        // message sound (logged once).
+        // The GTK thread never reads the disk: the sound worker checks the
+        // file or the theme id, and the post follows its answer, unless it
+        // was withdrawn or superseded meanwhile.
         let (notification, target) = (notification.clone(), target.to_owned());
         let window = window.map(|w| w.downgrade());
         let generations = Rc::clone(&self.generations);

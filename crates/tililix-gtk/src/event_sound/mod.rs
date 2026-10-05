@@ -19,7 +19,7 @@ pub(crate) mod test_files;
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -68,8 +68,12 @@ pub(crate) fn install() {
     }
 }
 
-/// `gtk-sound-theme-name`, or `freedesktop` when unset.
+/// `gtk-sound-theme-name`, or `freedesktop` when unset or before GTK
+/// is initialised (unit tests).
 fn current_theme() -> String {
+    if !gtk4::is_initialized_main_thread() {
+        return FALLBACK_THEME.to_owned();
+    }
     gtk4::Settings::default()
         .and_then(|s| s.gtk_sound_theme_name())
         .map(|t| t.to_string())
@@ -199,10 +203,41 @@ async fn check_choice_via(
     .unwrap_or_else(|why| Err(why.into()))
 }
 
-/// A notification's sound for a desktop post: a custom file is checked on
-/// the worker, and an unusable or unchecked one becomes the default message
-/// sound (each path logged once), so a server never gets a bad `sound-file`
-/// hint and a stuck sound thread never holds a post back.
+/// A notification's sound after the checks that need the disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Resolved {
+    pub sound: SoundChoice,
+    /// Why a custom file was replaced by the default sound.
+    pub problem: Option<FileProblem>,
+}
+
+/// What a notification's `sound` plays: an unusable file becomes the
+/// default message sound, and a theme id the current theme lacks (or
+/// disables) becomes `None`, so a server is asked for silence instead of a
+/// sound-name it would not find.
+pub(crate) fn resolve_notification_sound(
+    sound: SoundChoice,
+    check: impl Fn(&Path) -> Result<FileStamp, FileProblem>,
+    in_theme: impl Fn(&str) -> bool,
+) -> Resolved {
+    let (sound, problem) = match sound {
+        SoundChoice::File(path) => match check(&path) {
+            Ok(_) => (SoundChoice::File(path), None),
+            Err(problem) => (SoundUse::Notification.default_choice(), Some(problem)),
+        },
+        other => (other, None),
+    };
+    let sound = match sound {
+        SoundChoice::Theme(id) if !in_theme(&id) => SoundChoice::None,
+        other => other,
+    };
+    Resolved { sound, problem }
+}
+
+/// A notification's sound for a desktop post, resolved on the worker (see
+/// [`resolve_notification_sound`]). Each unusable file is logged once.
+/// Unchecked in time, a file becomes the default sound and a theme id is
+/// kept, so a stuck sound thread never holds a post back.
 pub(crate) async fn checked_notification_sound(sound: SoundChoice) -> SoundChoice {
     checked_notification_sound_via(to_worker, sound, CHECK_TIMEOUT).await
 }
@@ -212,21 +247,46 @@ async fn checked_notification_sound_via(
     sound: SoundChoice,
     timeout: Duration,
 ) -> SoundChoice {
-    let SoundChoice::File(path) = &sound else {
+    if !matches!(sound, SoundChoice::Theme(_) | SoundChoice::File(_)) {
         return sound;
+    }
+    let (themes, theme) = (ThemeFiles::for_session(), current_theme());
+    let asked = sound.clone();
+    let answer = ask(
+        send,
+        |reply| Command::Resolve {
+            sound: asked,
+            reply,
+        },
+        {
+            let sound = sound.clone();
+            move || themes.resolve(&theme, sound)
+        },
+        timeout,
+    )
+    .await;
+    let (resolved, problem) = match answer {
+        Ok(Resolved { sound, problem }) => (sound, problem),
+        Err(why) => match &sound {
+            SoundChoice::File(_) => (
+                SoundUse::Notification.default_choice(),
+                Some(FileProblem::from(why)),
+            ),
+            _ => (sound.clone(), None),
+        },
     };
-    match check_choice_via(send, path.clone(), timeout).await {
-        Ok(_) => sound,
-        Err(problem) => {
-            if WARNED.with(|w| w.borrow_mut().insert(path.clone())) {
-                log::warn!(
-                    "notification sound {}: {problem}; using the default sound",
-                    path.display()
-                );
-            }
-            SoundUse::Notification.default_choice()
+    if let (SoundChoice::File(path), Some(problem)) = (&sound, problem) {
+        if WARNED.with(|w| w.borrow_mut().insert(path.clone())) {
+            log::warn!(
+                "notification sound {}: {problem}; using the default sound",
+                path.display()
+            );
         }
     }
+    if resolved == SoundChoice::None {
+        log::debug!("notification sound {sound:?}: not in the sound theme; asking for silence");
+    }
+    resolved
 }
 
 /// The current sound theme's event sounds, listed afresh.
@@ -256,12 +316,6 @@ mod tests {
     use super::test_files::{id3_mp3, ogg_vorbis, TempDir};
     use super::*;
     use std::cell::RefCell;
-
-    /// Runs the check on a private main context: no GTK, no worker (so the
-    /// short-lived thread answers), and never on this thread.
-    fn checked(sound: &SoundChoice) -> SoundChoice {
-        glib::MainContext::new().block_on(checked_notification_sound(sound.clone()))
-    }
 
     const SHORT: Duration = Duration::from_millis(50);
 
@@ -327,16 +381,41 @@ mod tests {
     }
 
     #[test]
-    fn an_unusable_notification_file_falls_back_to_the_default_sound() {
+    fn a_notification_sound_resolves_to_what_can_play() {
         let dir = TempDir::new();
-        let default = SoundUse::Notification.default_choice();
-        let mp3 = SoundChoice::File(dir.write("notif-msn.mp3", &id3_mp3()));
-        assert_eq!(checked(&mp3), default);
-        assert_eq!(checked(&mp3), default, "again, without a second log line");
-        let gone = SoundChoice::File(dir.path().join("gone.ogg"));
-        assert_eq!(checked(&gone), default);
-        let ok = SoundChoice::File(dir.write("ok.oga", &ogg_vorbis()));
-        assert_eq!(checked(&ok), ok);
-        assert_eq!(checked(&SoundChoice::None), SoundChoice::None);
+        let ok = dir.write("ok.oga", &ogg_vorbis());
+        let mp3 = dir.write("notif-msn.mp3", &id3_mp3());
+        let resolve = |sound: SoundChoice, ids: &[&str]| {
+            resolve_notification_sound(sound, file::check_file, |id| ids.contains(&id))
+        };
+        let message = &["message-new-instant"][..];
+        let theme = |id: &str| SoundChoice::Theme(id.into());
+        assert_eq!(
+            resolve(SoundChoice::File(ok.clone()), &[]).sound,
+            SoundChoice::File(ok)
+        );
+        assert_eq!(
+            resolve(SoundChoice::File(mp3.clone()), message),
+            Resolved {
+                sound: theme("message-new-instant"),
+                problem: Some(FileProblem::Unsupported("MP3")),
+            },
+            "an unusable file falls back to the default sound"
+        );
+        assert_eq!(
+            resolve(SoundChoice::File(mp3), &[]).sound,
+            SoundChoice::None,
+            "and to silence when the theme lacks the default too"
+        );
+        assert_eq!(
+            resolve(theme("complete"), &["complete"]).sound,
+            theme("complete")
+        );
+        assert_eq!(
+            resolve(theme("tililix-absent"), message).sound,
+            SoundChoice::None,
+            "a theme id the theme lacks asks for silence"
+        );
+        assert_eq!(resolve(SoundChoice::None, &[]).sound, SoundChoice::None);
     }
 }

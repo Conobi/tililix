@@ -7,6 +7,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use tililix_core::notify::sound_theme::{self, DirEntry, Listing, Sound, ThemeIndex, ThemeSound};
+use tililix_core::notify::SoundChoice;
 
 /// Longer `index.theme` files are read up to this size only.
 const MAX_INDEX_BYTES: u64 = 64 * 1024;
@@ -48,6 +49,13 @@ impl ThemeFiles {
             &|t| read_index(&self.dirs, t),
             &|p: &Path| p.is_file(),
         )
+    }
+
+    /// [`super::resolve_notification_sound`] against `theme`'s files.
+    pub(crate) fn resolve(&self, theme: &str, sound: SoundChoice) -> super::Resolved {
+        super::resolve_notification_sound(sound, super::file::check_file, |id| {
+            matches!(self.find(theme, id), Some(Sound::File(_)))
+        })
     }
 
     pub(crate) fn list(&self, theme: &str) -> Vec<ThemeSound> {

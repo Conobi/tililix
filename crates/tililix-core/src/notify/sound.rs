@@ -47,6 +47,9 @@ pub struct SoundRoute {
 /// Splits `sound` so that it plays once: by a server that plays hints, else
 /// locally. `None` asks fd.o servers to stay silent. `DesktopBell` never
 /// reaches a notification (the parser refuses it) and plays nothing here.
+/// `sound` is the resolved one: a theme id the current theme lacks arrives
+/// as `None`, so the server gets `suppress-sound`, not a `sound-name` it
+/// would replace with its own default.
 pub fn route_sound(sound: &SoundChoice, server: ServerSound) -> SoundRoute {
     let (hint, local) = match (sound, EventSound::from_choice(sound), server) {
         (SoundChoice::None, _, ServerSound::NoHints) => (SoundHint::None, None),

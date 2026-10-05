@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 use tililix_core::notify::sound_theme::Sound;
 use tililix_core::notify::{
-    context_props, play_props, EventSound, FileStamp, PlayKind, PlaySource, XDG_THEME_NAME,
+    context_props, play_props, EventSound, FileStamp, PlayKind, PlaySource, SoundChoice,
+    XDG_THEME_NAME,
 };
 
 use super::file::{self, FileProblem};
@@ -39,6 +40,13 @@ pub(crate) enum Command {
     Check {
         path: PathBuf,
         reply: tokio::sync::oneshot::Sender<Result<FileStamp, FileProblem>>,
+    },
+    /// Resolves a notification's sound for the GTK thread
+    /// ([`super::resolve_notification_sound`]). Answered even while sounds
+    /// are off.
+    Resolve {
+        sound: SoundChoice,
+        reply: tokio::sync::oneshot::Sender<super::Resolved>,
     },
     /// `gtk-sound-theme-name` changed.
     SetTheme(String),
@@ -193,6 +201,9 @@ impl Worker {
             Command::Check { path, reply } => {
                 // The GTK side may have given up waiting; nothing to do then.
                 let _ = reply.send(file::check_choice(&path));
+            }
+            Command::Resolve { sound, reply } => {
+                let _ = reply.send(self.themes.resolve(&self.theme, sound));
             }
             #[cfg(test)]
             Command::Status(reply) => {
@@ -494,6 +505,23 @@ mod tests {
             "a theme without an index falls back to freedesktop's sounds"
         );
         assert_eq!(log.last().map(String::as_str), Some("theme freedesktop"));
+    }
+
+    #[test]
+    fn notification_sounds_resolve_against_the_current_theme() {
+        let (mut w, _log, _dir) = recorded();
+        let mut ask = |sound: SoundChoice| {
+            let (reply, mut answer) = tokio::sync::oneshot::channel();
+            w.handle(Command::Resolve { sound, reply });
+            answer.try_recv().expect("answered at once").sound
+        };
+        let bell = SoundChoice::Theme("bell".into());
+        assert_eq!(ask(bell.clone()), bell);
+        assert_eq!(
+            ask(SoundChoice::Theme("message-new-instant".into())),
+            SoundChoice::None,
+            "missing from the theme"
+        );
     }
 
     #[test]
