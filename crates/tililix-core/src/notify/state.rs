@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use super::policy::{escalate, EventKind, Surfaces};
 use super::rate::{Gate, RateLimiter};
 use super::sanitize::{clean_label, desktop_summary, sanitize, Sanitized};
-use super::{BellMode, NotificationSettings, NotificationSound, ProgressState, VisibilityInputs};
+use super::{BellMode, NotificationSettings, ProgressState, SoundChoice, VisibilityInputs};
 use crate::{PaneId, WindowId};
 
 /// Determinate and error progress with no update for this long is cleared.
@@ -48,8 +48,8 @@ pub struct DesktopNotification {
     pub pane: PaneId,
     pub summary: String,
     pub body: String,
-    /// The pane's profile sound at the time of the event.
-    pub sound: NotificationSound,
+    /// The pane's notification sound at the time of the event.
+    pub sound: SoundChoice,
 }
 
 /// One effect for the GTK layer to apply.
@@ -590,7 +590,7 @@ mod tests {
     #[test]
     fn a_desktop_post_carries_the_panes_sound_choice() {
         let settings = NotificationSettings {
-            sound: NotificationSound::Off,
+            sound: SoundChoice::None,
             ..Default::default()
         };
         let mut n = Notifier::new();
@@ -605,7 +605,7 @@ mod tests {
         else {
             panic!("no desktop: {out:?}");
         };
-        assert_eq!(d.sound, NotificationSound::Off);
+        assert_eq!(d.sound, SoundChoice::None);
     }
 
     #[test]
@@ -616,7 +616,7 @@ mod tests {
             pane: p,
             summary: "build — done".into(),
             body: "ok".into(),
-            sound: NotificationSound::System,
+            sound: SoundChoice::Theme(crate::notify::sound_theme::EVENT_ID.to_owned()),
         })));
         assert_eq!(
             n.pane_status(p).highlight,

@@ -447,7 +447,7 @@ impl DesktopSink for DesktopNotifier {
         target: &str,
         window: Option<&crate::window::Window>,
     ) {
-        let sound = sound::effective(&notification.sound);
+        let sound = sound::effective(&NotificationSound::from(&notification.sound));
         let backend = Rc::clone(&self.backend.borrow());
         if matches!(*backend, Backend::InAppOnly) {
             log::debug!(

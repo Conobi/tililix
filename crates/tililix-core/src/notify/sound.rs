@@ -1,5 +1,5 @@
-//! The `sound` notification setting, and how one desktop notification's
-//! sound is split between the notification server and local playback.
+//! How one desktop notification's sound is split between the notification
+//! server and local playback, and the file shape a custom sound must have.
 //!
 //! Pure. The checks that need the file system (regular file, size) are in
 //! `tililix-gtk`, which also plays the sound.
@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use super::sound_theme::EVENT_ID;
+use super::SoundChoice;
 
 /// Extensions a custom sound file may have, compared case-insensitively.
 pub const SOUND_FILE_EXTENSIONS: [&str; 5] = ["oga", "ogg", "wav", "flac", "mp3"];
@@ -29,27 +30,15 @@ pub enum NotificationSound {
     File(PathBuf),
 }
 
-impl NotificationSound {
-    /// Parses the TOML spelling. `None` for anything else, including a
-    /// relative path or an unsupported extension.
-    pub fn from_config_str(s: &str) -> Option<Self> {
-        match s {
-            "system" => Some(Self::System),
-            "none" => Some(Self::Off),
-            path => {
-                let path = Path::new(path);
-                has_sound_file_shape(path).then(|| Self::File(path.to_path_buf()))
-            }
-        }
-    }
-
-    /// The TOML spelling, the inverse of [`Self::from_config_str`]. A path is
-    /// valid UTF-8 by construction: [`has_sound_file_shape`] requires it.
-    pub fn to_config_string(&self) -> String {
-        match self {
-            Self::System => "system".to_owned(),
-            Self::Off => "none".to_owned(),
-            Self::File(path) => path.to_string_lossy().into_owned(),
+impl From<&SoundChoice> for NotificationSound {
+    /// What the local player and the server hints can do with `choice`
+    /// today: every theme id plays the theme's message sound. `DesktopBell`
+    /// never reaches a notification (the parser refuses it) and maps there too.
+    fn from(choice: &SoundChoice) -> Self {
+        match choice {
+            SoundChoice::None => Self::Off,
+            SoundChoice::File(path) => Self::File(path.clone()),
+            SoundChoice::Theme(_) | SoundChoice::DesktopBell => Self::System,
         }
     }
 }
@@ -136,39 +125,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keywords_and_absolute_sound_paths_parse() {
-        assert_eq!(
-            NotificationSound::from_config_str("system"),
-            Some(NotificationSound::System)
-        );
-        assert_eq!(
-            NotificationSound::from_config_str("none"),
-            Some(NotificationSound::Off)
-        );
-        assert_eq!(
-            NotificationSound::from_config_str("/srv/u/Sounds/ding \"x\".OGA"),
-            Some(NotificationSound::File(PathBuf::from(
-                "/srv/u/Sounds/ding \"x\".OGA"
-            )))
-        );
-        for sound in [
-            NotificationSound::System,
-            NotificationSound::Off,
-            NotificationSound::File(PathBuf::from("/s/a.flac")),
-        ] {
-            assert_eq!(
-                NotificationSound::from_config_str(&sound.to_config_string()),
-                Some(sound)
-            );
-        }
-    }
-
-    #[test]
-    fn anything_else_is_refused() {
+    fn a_sound_file_needs_an_absolute_path_and_a_known_extension() {
+        assert!(has_sound_file_shape(Path::new(
+            "/srv/u/Sounds/ding \"x\".OGA"
+        )));
         for bad in [
             "",
             "System",
-            "default",
             "ding.ogg",
             "./ding.ogg",
             "/srv/u/ding",
@@ -178,8 +141,25 @@ mod tests {
             "/srv/u/di\u{0}ng.ogg",
             "/srv/u/di\nng.ogg",
         ] {
-            assert_eq!(NotificationSound::from_config_str(bad), None, "{bad:?}");
+            assert!(!has_sound_file_shape(Path::new(bad)), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn every_choice_maps_to_what_the_player_knows() {
+        let file = PathBuf::from("/s/a.ogg");
+        assert_eq!(
+            NotificationSound::from(&SoundChoice::None),
+            NotificationSound::Off
+        );
+        assert_eq!(
+            NotificationSound::from(&SoundChoice::Theme("bell".into())),
+            NotificationSound::System
+        );
+        assert_eq!(
+            NotificationSound::from(&SoundChoice::File(file.clone())),
+            NotificationSound::File(file)
+        );
     }
 
     #[test]

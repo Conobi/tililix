@@ -84,8 +84,8 @@ pub struct NotificationSettings {
     pub desktop: bool,
     /// OSC 9;4 progress indicators.
     pub progress: bool,
-    /// The desktop notification's sound.
-    pub sound: NotificationSound,
+    /// The notification's sound (never `DesktopBell`: the parser refuses it).
+    pub sound: SoundChoice,
 }
 
 impl Default for NotificationSettings {
@@ -95,7 +95,7 @@ impl Default for NotificationSettings {
             bell: BellMode::System,
             desktop: true,
             progress: true,
-            sound: NotificationSound::System,
+            sound: SoundUse::Notification.default_choice(),
         }
     }
 }

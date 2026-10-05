@@ -463,26 +463,43 @@ fn parse_notifications(
             })
         })
         .unwrap_or(defaults.bell);
-    let sound = extract_string(table, section, "sound", warnings)
-        .and_then(|raw| {
-            crate::notify::NotificationSound::from_config_str(&raw).or_else(|| {
-                warnings.push(ConfigWarning::InvalidValue {
-                    section: section.to_string(),
-                    key: "sound".to_string(),
-                    message: format!(
-                        "\"{raw}\" is not system, none, or an absolute path to a .oga, .ogg, .wav, .flac or .mp3 file"
-                    ),
-                });
-                None
-            })
-        })
-        .unwrap_or_default();
     crate::notify::NotificationSettings {
         bell,
-        sound,
+        sound: parse_sound(
+            table,
+            section,
+            "sound",
+            crate::notify::SoundUse::Notification,
+            warnings,
+        ),
         desktop: extract_bool(table, section, "desktop", warnings).unwrap_or(defaults.desktop),
         progress: extract_bool(table, section, "progress", warnings).unwrap_or(defaults.progress),
     }
+}
+
+/// A `sound` key read as a [`crate::notify::SoundChoice`] for `usage`. An
+/// absent key gives that use's default; an invalid one gives the default
+/// with a warning.
+fn parse_sound(
+    table: &toml::Table,
+    section: &str,
+    key: &str,
+    usage: crate::notify::SoundUse,
+    warnings: &mut Vec<ConfigWarning>,
+) -> crate::notify::SoundChoice {
+    extract_string(table, section, key, warnings)
+        .and_then(|raw| match crate::notify::SoundChoice::parse(&raw, usage) {
+            Ok(choice) => Some(choice),
+            Err(e) => {
+                warnings.push(ConfigWarning::InvalidValue {
+                    section: section.to_string(),
+                    key: key.to_string(),
+                    message: format!("{raw:?}: {e}"),
+                });
+                None
+            }
+        })
+        .unwrap_or_else(|| usage.default_choice())
 }
 
 impl Config {
@@ -2633,7 +2650,7 @@ unfocused_text_desaturation = -0.3
     // Notification settings
     // -----------------------------------------------------------------------
 
-    use crate::notify::{BellMode, NotificationSettings};
+    use crate::notify::{BellMode, NotificationSettings, SoundChoice, SoundUse};
 
     #[test]
     fn from_toml_parses_profile_notifications() {
@@ -2646,7 +2663,7 @@ unfocused_text_desaturation = -0.3
             bell = "visual"
             desktop = false
             progress = false
-            sound = "system"
+            sound = "theme:message-new-instant"
             "#,
         );
         assert!(warnings.is_empty(), "{warnings:?}");
@@ -2740,22 +2757,31 @@ unfocused_text_desaturation = -0.3
 
     #[test]
     fn notification_sound_parses_each_spelling() {
-        use crate::notify::NotificationSound;
         let parse = |raw: &str| {
             let (cfg, warnings) = Config::from_toml(&format!(
                 "default_profile = \"dev\"\n[profiles.dev.notifications]\nsound = '{raw}'"
             ));
             (cfg.profiles["dev"].notifications.sound.clone(), warnings)
         };
-        assert_eq!(parse("system"), (NotificationSound::System, vec![]));
-        assert_eq!(parse("none"), (NotificationSound::Off, vec![]));
+        assert_eq!(parse("none"), (SoundChoice::None, vec![]));
+        assert_eq!(
+            parse("theme:complete"),
+            (SoundChoice::Theme("complete".into()), vec![])
+        );
         assert_eq!(
             parse("/srv/u/ding.OGA"),
-            (NotificationSound::File("/srv/u/ding.OGA".into()), vec![])
+            (SoundChoice::File("/srv/u/ding.OGA".into()), vec![])
         );
-        for bad in ["System", "ding.ogg", "/srv/u/ding.exe", "/srv/u/ding", ""] {
+        for bad in [
+            "system",
+            "desktop-bell",
+            "theme:../x",
+            "ding.ogg",
+            "~/ding.ogg",
+            "",
+        ] {
             let (sound, warnings) = parse(bad);
-            assert_eq!(sound, NotificationSound::System, "{bad:?}");
+            assert_eq!(sound, SoundUse::Notification.default_choice(), "{bad:?}");
             assert!(
                 warnings.iter().any(|w| matches!(w,
                     ConfigWarning::InvalidValue { section, key, .. }
@@ -2767,10 +2793,10 @@ unfocused_text_desaturation = -0.3
 
     #[test]
     fn notification_sound_round_trips_through_the_writer() {
-        use crate::notify::NotificationSound;
         for sound in [
-            NotificationSound::Off,
-            NotificationSound::File("/srv/u/My \"Sounds\"/ding\\1.wav".into()),
+            SoundChoice::None,
+            SoundChoice::Theme("complete".into()),
+            SoundChoice::File("/srv/u/My \"Sounds\"/ding\\1.wav".into()),
         ] {
             let mut cfg = Config::default();
             let profile = crate::profile::Profile {
@@ -2800,7 +2826,7 @@ unfocused_text_desaturation = -0.3
         );
         assert!(
             !text.contains("sound ="),
-            "the system sound is the default and is not written"
+            "the message sound is the default and is not written"
         );
     }
 
