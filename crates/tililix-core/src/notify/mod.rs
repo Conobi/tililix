@@ -17,6 +17,7 @@ mod policy;
 mod rate;
 mod sanitize;
 pub mod sound;
+mod sound_choice;
 pub mod sound_theme;
 mod state;
 
@@ -24,6 +25,7 @@ pub use sound::{
     has_sound_file_shape, route_sound, LocalSound, NotificationSound, ServerSound, SoundHint,
     SoundRoute, MAX_SOUND_FILE_BYTES, SOUND_FILE_EXTENSIONS,
 };
+pub use sound_choice::{is_theme_id, SoundChoice, SoundChoiceError, SoundUse, MAX_THEME_ID_LEN};
 
 pub use policy::{escalate, EventKind, Surfaces};
 pub use rate::{DEDUPE_WINDOW, MIN_DELIVERY_INTERVAL};
