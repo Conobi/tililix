@@ -22,6 +22,7 @@ pub const APP_ID: &str = app_id!();
 
 pub mod child_env;
 pub mod cli;
+pub mod color;
 pub mod color_scheme;
 pub mod config;
 pub mod context;
