@@ -52,8 +52,9 @@ fn apply_unfocused_effects(
     (r, g, b, a, false)
 }
 
-/// Selection highlight color (semi-transparent blue).
-const SELECTION_COLOR: (f64, f64, f64, f64) = (0.4, 0.6, 1.0, 0.3);
+/// Selection overlay a pane shows until its first accent resync (normally
+/// replaced before the first frame).
+pub const DEFAULT_SELECTION_COLOR: (f64, f64, f64, f64) = (0.4, 0.6, 1.0, 0.3);
 
 /// Parameters for a single render call.
 ///
@@ -77,6 +78,9 @@ pub struct RenderParams {
     /// `None` when no selection is active. The renderer normalizes the
     /// coordinates so that `start <= end` regardless of drag direction.
     pub selection: Option<((usize, usize), (usize, usize))>,
+    /// Selection overlay colour and opacity: the pane's accent (see
+    /// `tililix_core::accent::selection_alpha`).
+    pub selection_color: (f64, f64, f64, f64),
     /// Hovered URL cell range for underline decoration: (row, start_col, end_col).
     pub hovered_url: Option<(usize, usize, usize)>,
     /// Absolute scrollback row at the top of the visible viewport.
@@ -269,7 +273,15 @@ impl TerminalRenderer {
 
         // Draw selection overlay (between text and cursor).
         if let Some(selection) = &params.selection {
-            self.render_selection(ctx, selection, screen.rows(), screen.cols(), cw, ch);
+            self.render_selection(
+                ctx,
+                selection,
+                screen.rows(),
+                screen.cols(),
+                cw,
+                ch,
+                params.selection_color,
+            );
         }
 
         // URL hover underline.
@@ -462,6 +474,7 @@ impl TerminalRenderer {
     /// The first row is highlighted from `start_col` to the end,
     /// intermediate rows are fully highlighted, and the last row is
     /// highlighted from the beginning to `end_col`.
+    #[allow(clippy::too_many_arguments)]
     fn render_selection(
         &self,
         ctx: &cairo::Context,
@@ -470,6 +483,7 @@ impl TerminalRenderer {
         num_cols: usize,
         cw: f64,
         ch: f64,
+        color: (f64, f64, f64, f64),
     ) {
         let ((r1, c1), (r2, c2)) = *selection;
 
@@ -486,7 +500,7 @@ impl TerminalRenderer {
         let start_col = start_col.min(num_cols.saturating_sub(1));
         let end_col = end_col.min(num_cols.saturating_sub(1));
 
-        let (sr, sg, sb, sa) = SELECTION_COLOR;
+        let (sr, sg, sb, sa) = color;
         ctx.set_source_rgba(sr, sg, sb, sa);
 
         for row in start_row..=end_row {

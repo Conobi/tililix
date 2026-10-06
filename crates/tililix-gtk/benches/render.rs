@@ -96,6 +96,7 @@ fn render_benchmarks(c: &mut Criterion) {
                     width: width as f64,
                     height: height as f64,
                     selection: None,
+                    selection_color: tililix_gtk::renderer::DEFAULT_SELECTION_COLOR,
                     hovered_url: None,
                     viewport_top: 0,
                     // Benchmark the focused-pane path (no unfocused effects).

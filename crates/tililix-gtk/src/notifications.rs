@@ -179,7 +179,8 @@ pub(crate) fn on_progress(app: &Application, pane: PaneId, state: ProgressState)
 /// Re-evaluates every tracked pane against the view as it is now. It drops
 /// closed panes, applies profile switches, clears panes that became
 /// `Focused` (including through window activation), and repaints every
-/// indicator, which therefore follows panes across tabs and windows.
+/// indicator, toast and selection, which therefore follow panes across tabs
+/// and windows and every accent change.
 pub(crate) fn resync(app: &Application) {
     if !app.is_seeded() {
         return;
@@ -203,6 +204,7 @@ pub(crate) fn resync(app: &Application) {
     dispatch(app, out);
     refresh_indicators(app);
     recolor_toasts(app);
+    crate::accent::refresh_selections(app);
 }
 
 /// Repaints every live toast in the scheme of the tab its window shows now,
@@ -1518,6 +1520,53 @@ mod tests {
         let system = crate::accent::system_rgb();
         assert_eq!(tab.attention_rgb(pane, &config), system);
         assert_eq!(widgets(&app, bg, pane).color(), Some(system));
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh selection_wears_the_pane_accent"]
+    fn selection_wears_the_pane_accent() {
+        use tililix_core::accent::{derive_accent, selection_alpha, AccentSource};
+        use tililix_core::notify::AccentColor;
+        let (app, _wid, first) = seeded_app();
+        let tab = app.tab_widget(first).expect("tab");
+        let pane = tab.focused_pane();
+        let terminal = tab.terminal_for(pane).expect("terminal");
+        let config = app.config();
+        let scheme = tab.pane_scheme(pane, &config);
+        let rgb = |c: tililix_core::HexColor| (c.r, c.g, c.b);
+        let rgba = |(r, g, b): (u8, u8, u8), a: f64| {
+            (
+                f64::from(r) / 255.0,
+                f64::from(g) / 255.0,
+                f64::from(b) / 255.0,
+                a,
+            )
+        };
+        let expect = |fill| {
+            rgba(
+                fill,
+                selection_alpha(rgb(scheme.foreground), rgb(scheme.background), fill),
+            )
+        };
+
+        resync(&app);
+        pump(50);
+        assert_eq!(
+            terminal.selection_color(),
+            expect(derive_accent(&scheme, AccentSource::Auto).fill),
+            "the theme accent by default"
+        );
+
+        let mut config = app.config();
+        config.notifications.accent_color = AccentColor::Red;
+        app.set_config_for_test(config);
+        resync(&app);
+        pump(50);
+        assert_eq!(
+            terminal.selection_color(),
+            expect(derive_accent(&scheme, AccentSource::Ansi(1)).fill),
+            "follows the setting"
+        );
     }
 
     #[test]

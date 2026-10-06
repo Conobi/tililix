@@ -142,6 +142,8 @@ mod imp {
         last_keypress_time: Cell<Option<std::time::Instant>>,
         /// True while the primary button is held and a selection drag is active.
         is_selecting: Cell<bool>,
+        /// Selection overlay RGBA in `0..=1`: the pane's accent, set by resync.
+        pub(super) selection_color: Cell<(f64, f64, f64, f64)>,
         /// Granularity set at press time (char, word, or line).
         selection_granularity: Cell<SelectionGranularity>,
         /// Timer that auto-scrolls the viewport while dragging a selection
@@ -236,6 +238,7 @@ mod imp {
                 cursor_blink_source: RefCell::new(None),
                 last_keypress_time: Cell::new(None),
                 is_selecting: Cell::new(false),
+                selection_color: Cell::new(crate::renderer::DEFAULT_SELECTION_COLOR),
                 selection_granularity: Cell::new(SelectionGranularity::Char),
                 selection_scroll_source: RefCell::new(None),
                 selection_scroll_state: Cell::new((0, 0)),
@@ -665,6 +668,7 @@ mod imp {
                     width: f64::from(width),
                     height: f64::from(height),
                     selection,
+                    selection_color: imp.selection_color.get(),
                     hovered_url,
                     viewport_top,
                     text_transparency: if focused {
@@ -2646,6 +2650,26 @@ impl TerminalWidget {
             palette: scheme.palette,
         };
         self.apply_color_config(fg, bg, cursor, &colors);
+    }
+
+    /// Paints the selection in `rgb` at `alpha`; redraws only on a change.
+    pub(crate) fn set_selection_color(&self, rgb: (u8, u8, u8), alpha: f64) {
+        let (r, g, b) = rgb;
+        let rgba = (
+            f64::from(r) / 255.0,
+            f64::from(g) / 255.0,
+            f64::from(b) / 255.0,
+            alpha,
+        );
+        if self.imp().selection_color.replace(rgba) != rgba {
+            self.queue_draw();
+        }
+    }
+
+    /// The selection overlay RGBA the next frame will paint.
+    #[cfg(test)]
+    pub(crate) fn selection_color(&self) -> (f64, f64, f64, f64) {
+        self.imp().selection_color.get()
     }
 
     /// Returns the cached SchemeColorProfile for context color harmonization.
