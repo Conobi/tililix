@@ -450,31 +450,19 @@ pub fn install_png_decoder() {
     register_png_decoder(decode_png_callback);
 }
 
-/// Enable Kitty graphics on a terminal by setting a storage limit and
-/// allowing file/temp-file/shared-memory transmission mediums.
-pub fn enable_kitty_graphics(terminal: ffi::GhosttyTerminal, storage_limit_bytes: u64) {
-    unsafe {
-        ffi::ghostty_terminal_set(
-            terminal,
-            ffi::GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT,
-            &storage_limit_bytes as *const u64 as *const c_void,
-        );
-
-        let enabled: bool = true;
-        ffi::ghostty_terminal_set(
-            terminal,
-            ffi::GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_FILE,
-            &enabled as *const bool as *const c_void,
-        );
-        ffi::ghostty_terminal_set(
-            terminal,
-            ffi::GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_TEMP_FILE,
-            &enabled as *const bool as *const c_void,
-        );
-        ffi::ghostty_terminal_set(
-            terminal,
-            ffi::GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_SHARED_MEM,
-            &enabled as *const bool as *const c_void,
-        );
-    }
+/// Enable Kitty graphics on a terminal: set a storage limit and allow the
+/// file, shared-memory and temporary-file mediums, the latter restricted
+/// to the process temp directory (`$TMPDIR`, else `/tmp`) like Ghostty.
+pub fn enable_kitty_graphics(
+    terminal: ffi::GhosttyTerminal,
+    storage_limit_bytes: u64,
+) -> Result<(), VtError> {
+    use std::os::unix::ffi::OsStrExt;
+    let temp_dir = std::env::temp_dir();
+    ffi::terminal_enable_kitty_graphics(
+        terminal,
+        storage_limit_bytes,
+        temp_dir.as_os_str().as_bytes(),
+    )
+    .map_err(|(step, rc)| VtError::InitFailed(step, rc))
 }

@@ -789,6 +789,10 @@ pub const GHOSTTY_KITTY_IMAGE_FORMAT_RGB: i32 = 0;
 pub const GHOSTTY_KITTY_IMAGE_FORMAT_RGBA: i32 = 1;
 
 // Terminal data for kitty graphics.
+pub const GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_STORAGE_LIMIT: i32 = 26;
+pub const GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_MEDIUM_FILE: i32 = 27;
+pub const GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_MEDIUM_TEMP_FILE: i32 = 28;
+pub const GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_MEDIUM_SHARED_MEM: i32 = 29;
 pub const GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS: i32 = 30;
 
 // Terminal options for kitty graphics.
@@ -1568,6 +1572,61 @@ pub(crate) fn terminal_new(
     Ok(handle)
 }
 
+/// Sets the Kitty image storage limit and enables the file, temporary-file
+/// and shared-memory transmission mediums.
+///
+/// `terminal` must be live. `temp_dir` is the directory temporary-file
+/// transmissions must live in (libghostty-vt copies it, and also always
+/// accepts `/tmp` and `/dev/shm`). Each option has its own value type:
+/// `uint64_t*` for the limit, `bool*` for file and shared memory, and
+/// `GhosttyString*` for the temporary file. Passing a `bool*` to the
+/// latter made the library read a pointer and length out of adjacent stack
+/// bytes and copy from them.
+pub(crate) fn terminal_enable_kitty_graphics(
+    terminal: GhosttyTerminal,
+    storage_limit_bytes: u64,
+    temp_dir: &[u8],
+) -> Result<(), (&'static str, GhosttyResult)> {
+    let enabled = true;
+    let temp_dir = GhosttyString {
+        ptr: temp_dir.as_ptr(),
+        len: temp_dir.len(),
+    };
+    let options: [(&'static str, i32, *const c_void); 4] = [
+        (
+            "kitty_image_storage_limit",
+            GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT,
+            &storage_limit_bytes as *const u64 as *const c_void,
+        ),
+        (
+            "kitty_image_medium_file",
+            GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_FILE,
+            &enabled as *const bool as *const c_void,
+        ),
+        (
+            "kitty_image_medium_temp_file",
+            GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_TEMP_FILE,
+            &temp_dir as *const GhosttyString as *const c_void,
+        ),
+        (
+            "kitty_image_medium_shared_mem",
+            GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_SHARED_MEM,
+            &enabled as *const bool as *const c_void,
+        ),
+    ];
+    for (step, option, value) in options {
+        // SAFETY: `terminal` is live (caller contract); each `value` points
+        // at a local of the exact type its option reads, alive for the
+        // whole call; the temp-dir bytes are borrowed and copied by the
+        // library before it returns.
+        let rc = unsafe { ghostty_terminal_set(terminal, option, value) };
+        if rc != GHOSTTY_SUCCESS {
+            return Err((step, rc));
+        }
+    }
+    Ok(())
+}
+
 /// Copies the render state's colors into `out`, which must come from
 /// [`GhosttyRenderStateColors::init_sized`]. `state` must be live.
 pub(crate) fn render_state_colors(
@@ -1924,5 +1983,59 @@ mod tests {
             ]
         );
         assert_eq!((cols, rows, max_lines), (80, 24, 100_000));
+    }
+
+    /// Every Kitty graphics option must reach libghostty-vt with its own
+    /// value type. The temporary-file medium takes a `GhosttyString*`; a
+    /// `bool*` made the library copy from a pointer and length scraped
+    /// off the stack, which crashed release builds at startup.
+    #[test]
+    fn ffi_enable_kitty_graphics_round_trips_every_option() {
+        use std::os::unix::ffi::OsStrExt;
+        let handle = terminal_new(80, 24, None, Some(1_000)).expect("terminal creation");
+        let result = crate::kitty_graphics::enable_kitty_graphics(handle, 64 * 1024 * 1024);
+        let (mut limit, mut file, mut shm) = (0u64, false, false);
+        let mut temp = GhosttyString {
+            ptr: std::ptr::null(),
+            len: 0,
+        };
+        // SAFETY: `handle` is live until the free below; each DATA option
+        // writes the type of the local it is given, and the temp-dir string
+        // is copied out before the free.
+        let (rcs, temp_dir) = unsafe {
+            let rcs = [
+                ghostty_terminal_get(
+                    handle,
+                    GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_STORAGE_LIMIT,
+                    &mut limit as *mut u64 as *mut c_void,
+                ),
+                ghostty_terminal_get(
+                    handle,
+                    GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_MEDIUM_FILE,
+                    &mut file as *mut bool as *mut c_void,
+                ),
+                ghostty_terminal_get(
+                    handle,
+                    GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_MEDIUM_TEMP_FILE,
+                    &mut temp as *mut GhosttyString as *mut c_void,
+                ),
+                ghostty_terminal_get(
+                    handle,
+                    GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_MEDIUM_SHARED_MEM,
+                    &mut shm as *mut bool as *mut c_void,
+                ),
+            ];
+            let temp_dir = raw_slice(temp.ptr, temp.len).to_vec();
+            ghostty_terminal_free(handle);
+            (rcs, temp_dir)
+        };
+        result.expect("every kitty graphics option accepted");
+        assert_eq!(rcs, [GHOSTTY_SUCCESS; 4]);
+        assert_eq!((limit, file, shm), (64 * 1024 * 1024, true, true));
+        assert_eq!(
+            temp_dir,
+            std::env::temp_dir().as_os_str().as_bytes(),
+            "temporary-file medium must be restricted to the temp dir"
+        );
     }
 }
