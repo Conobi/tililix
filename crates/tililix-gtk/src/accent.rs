@@ -26,7 +26,9 @@ pub(crate) fn follow_system_accent(app: &crate::application::Application) {
 }
 
 /// Gives every live pane its attention colour as the selection, at the
-/// opacity that keeps its scheme's text legible.
+/// opacity that keeps its scheme's text legible. Legibility is measured
+/// against the scheme's own background, not the context-tinted background
+/// the pane may be painted with.
 pub(crate) fn refresh_selections(app: &crate::application::Application) {
     let config = app.config();
     for tab in app.tab_widgets_snapshot() {
@@ -35,12 +37,7 @@ pub(crate) fn refresh_selections(app: &crate::application::Application) {
                 continue;
             };
             let scheme = tab.pane_scheme(pane, &config);
-            let fill = tililix_core::notify::attention_rgb(
-                tab.pane_context_rgb(pane),
-                &scheme,
-                config.notifications.accent_color,
-                system_rgb,
-            );
+            let fill = tab.attention_rgb(pane, &config);
             let (fg, bg) = (scheme.foreground, scheme.background);
             let alpha =
                 tililix_core::accent::selection_alpha((fg.r, fg.g, fg.b), (bg.r, bg.g, bg.b), fill);

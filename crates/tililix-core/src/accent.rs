@@ -472,7 +472,6 @@ mod tests {
 
     #[test]
     fn selection_keeps_text_legible_relative_to_the_theme() {
-        let mut lowered = 0;
         for (slug, s) in bundled() {
             let (fg, bg) = (hex(s.foreground), hex(s.background));
             let target = selection_contrast_target(fg, bg);
@@ -483,9 +482,6 @@ mod tests {
                     (SELECTION_ALPHA_FLOOR..=SELECTION_ALPHA).contains(&alpha),
                     "{slug} {source:?}: {alpha}"
                 );
-                if alpha < SELECTION_ALPHA {
-                    lowered += 1;
-                }
                 let kept = contrast_ratio(unit(fg), composite(fill, bg, alpha));
                 assert!(
                     kept >= target,
@@ -493,8 +489,6 @@ mod tests {
                 );
             }
         }
-        // Informational: report this number in the task summary.
-        eprintln!("pairs below full selection strength: {lowered}");
     }
 
     #[test]
