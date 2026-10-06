@@ -20,6 +20,7 @@ macro_rules! app_id {
 /// D-Bus id.
 pub const APP_ID: &str = app_id!();
 
+pub mod accent;
 pub mod child_env;
 pub mod cli;
 pub mod color;
