@@ -266,3 +266,32 @@ fn kitty_png_colour_types_decode_to_rgba8() {
         .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// A PNG whose IHDR declares `width` x `height` RGBA8 but carries only a
+/// stub IDAT, so a huge declared size costs a few dozen bytes.
+fn png_header_only(width: u32, height: u32) -> Vec<u8> {
+    let mut buf = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut buf, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("PNG header");
+        writer
+            .write_chunk(png::chunk::IDAT, &[0x78, 0x9C, 0x03, 0x00])
+            .expect("stub IDAT");
+    }
+    buf
+}
+
+/// A hostile header declaring 40000x40000 (6.4 GB of RGBA) is refused
+/// before anything that size is allocated, instead of aborting the process.
+#[test]
+fn kitty_png_with_huge_declared_size_is_rejected() {
+    assert_eq!(decode_through_kitty(&png_header_only(40_000, 40_000)), None);
+}
+
+/// One pixel past libghostty-vt's 10000-pixel side limit is refused.
+#[test]
+fn kitty_png_wider_than_limit_is_rejected() {
+    assert_eq!(decode_through_kitty(&png_header_only(10_001, 1)), None);
+}

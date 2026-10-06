@@ -337,11 +337,27 @@ pub fn register_png_decoder(decode_fn: ffi::GhosttySysDecodePngFn) {
     }
 }
 
-/// Decode any PNG (grey at every depth, grey+alpha, RGB, RGBA, palette) into RGBA8 pixels in a ghostty-allocated buffer.
+/// Largest image side, in pixels, that libghostty-vt accepts.
+///
+/// Mirrors `max_dimension` in libghostty-vt's `graphics_image.zig`. It only
+/// checks our decoded result, so the decoder must enforce it on the PNG
+/// header itself: a few-byte PNG can declare 40000x40000, and allocating
+/// for that aborts the process.
+const MAX_IMAGE_DIMENSION: u32 = 10_000;
+
+/// Largest decoded image, in bytes, that libghostty-vt accepts.
+///
+/// Mirrors `max_size` in libghostty-vt's `graphics_image.zig`; enforced
+/// before allocating for the same reason as [`MAX_IMAGE_DIMENSION`].
+const MAX_DECODED_BYTES: usize = 400 * 1024 * 1024;
+
+/// Decode any PNG (grey at every depth, grey+alpha, RGB, RGBA, palette)
+/// into RGBA8 pixels in a ghostty-allocated buffer.
 ///
 /// Returns `true` on success, `false` on any error; on failure the buffer is
-/// freed. The buffer is zero-filled first, so a frame shorter than
-/// `width * height * 4` leaves transparent black padding.
+/// freed. Headers beyond libghostty-vt's image limits are refused before
+/// anything is allocated. The buffer is zero-filled first, so a frame
+/// shorter than `width * height * 4` leaves transparent black padding.
 fn decode_png_into(
     allocator: *const ffi::GhosttyAllocator,
     png_bytes: &[u8],
@@ -362,10 +378,14 @@ fn decode_png_into(
     let info = reader.info();
     let width = info.width;
     let height = info.height;
+    if width == 0 || height == 0 || width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION {
+        return false;
+    }
 
     let Some(output_size) = (width as usize)
         .checked_mul(height as usize)
         .and_then(|n| n.checked_mul(4))
+        .filter(|&n| n <= MAX_DECODED_BYTES)
     else {
         return false;
     };
@@ -445,4 +465,45 @@ pub fn enable_kitty_graphics(terminal: &Terminal, storage_limit_bytes: u64) -> R
         temp_dir.as_os_str().as_bytes(),
     )
     .map_err(|(step, rc)| VtError::InitFailed(step, rc))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Encodes a fully valid, transparent `width` x `height` RGBA8 PNG.
+    fn rgba_png(width: u32, height: u32) -> Vec<u8> {
+        let mut buf = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut buf, width, height);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().expect("PNG header");
+            let pixels = vec![0u8; width as usize * height as usize * 4];
+            writer.write_image_data(&pixels).expect("PNG data");
+        }
+        buf
+    }
+
+    /// Decodes with the default allocator. A successful result's buffer
+    /// (at most 40 KB here) is leaked rather than freed through `unsafe`.
+    fn decodes(png_bytes: &[u8]) -> bool {
+        let mut out = ffi::GhosttySysImage {
+            width: 0,
+            height: 0,
+            data: std::ptr::null_mut(),
+            data_len: 0,
+        };
+        decode_png_into(std::ptr::null(), png_bytes, &mut out)
+    }
+
+    /// The side limit holds in the decoder itself, not only in
+    /// libghostty-vt's check of the decoded result: a valid image one pixel
+    /// too wide or too tall is refused, the largest legal side is not.
+    #[test]
+    fn decoder_enforces_dimension_limit() {
+        assert!(decodes(&rgba_png(MAX_IMAGE_DIMENSION, 1)));
+        assert!(!decodes(&rgba_png(MAX_IMAGE_DIMENSION + 1, 1)));
+        assert!(!decodes(&rgba_png(1, MAX_IMAGE_DIMENSION + 1)));
+    }
 }

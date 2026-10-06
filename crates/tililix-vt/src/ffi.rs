@@ -1783,6 +1783,7 @@ impl GhosttyBuffer {
         })
     }
 
+    /// The whole buffer, zeroed until written; the decoder fills it in place.
     pub(crate) fn as_mut_slice(&mut self) -> &mut [u8] {
         // SAFETY: `ptr` owns `len` initialised bytes (zeroed in
         // `new_zeroed`); `&mut self` makes this the only borrow.
