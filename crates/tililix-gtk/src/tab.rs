@@ -5248,32 +5248,97 @@ mod tests {
         terminal.process_output(b"\x1b[?1000h\x1b[?1006h");
         pump(50);
 
-        // The terminal centre in root coordinates: Xvfb has no window
-        // manager, so the toplevel sits at the root origin.
-        let native = terminal.native().expect("a native");
-        let centre = gtk4::graphene::Point::new(
-            terminal.width() as f32 / 2.0,
-            terminal.height() as f32 / 2.0,
-        );
-        let in_native = terminal
-            .compute_point(&native, &centre)
-            .expect("the terminal is inside its window");
-        let (dx, dy) = native.surface_transform();
-        let (x, y) = (
-            (in_native.x() as f64 + dx).round() as i32,
-            (in_native.y() as f64 + dy).round() as i32,
-        );
-        let status = std::process::Command::new("xdotool")
-            .args(["mousemove", &x.to_string(), &y.to_string(), "click", "1"])
-            .status()
-            .expect("xdotool runs");
-        assert!(status.success(), "xdotool click failed");
+        let (x, y) = root_centre(&terminal);
+        xdotool(&["mousemove", &x.to_string(), &y.to_string(), "click", "1"]);
         pump(400);
 
         assert_eq!(tab.focused_pane(), first, "the model follows the click");
         assert!(
             terminal.has_focus(),
             "the clicked pane's terminal has the keys"
+        );
+    }
+
+    /// `widget`'s centre in root coordinates: Xvfb has no window manager,
+    /// so the toplevel sits at the root origin.
+    fn root_centre(widget: &impl IsA<gtk4::Widget>) -> (i32, i32) {
+        let native = widget.native().expect("a native");
+        let centre =
+            gtk4::graphene::Point::new(widget.width() as f32 / 2.0, widget.height() as f32 / 2.0);
+        let in_native = widget
+            .compute_point(&native, &centre)
+            .expect("the widget is inside its window");
+        let (dx, dy) = native.surface_transform();
+        (
+            (in_native.x() as f64 + dx).round() as i32,
+            (in_native.y() as f64 + dy).round() as i32,
+        )
+    }
+
+    /// Sends real X input to the test display.
+    fn xdotool(args: &[&str]) {
+        let status = std::process::Command::new("xdotool")
+            .args(args)
+            .status()
+            .expect("xdotool runs");
+        assert!(status.success(), "xdotool {args:?} failed");
+    }
+
+    /// A focusing click whose sequence is cancelled (a broken grab: no
+    /// `released`) must not swallow the release of the next click, or the
+    /// program tracking the mouse sees a press that never ends.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_cancelled_focusing_click_swallows_no_later_release"]
+    fn a_cancelled_focusing_click_swallows_no_later_release() {
+        let (_app, _tid, tab) = seeded_app();
+        let first = tab.focused_pane();
+        tab.split_focused(SplitDirection::Horizontal, None);
+        pump(400);
+        let terminal = tab.terminal_for(first).expect("the first terminal");
+        assert!(
+            !terminal.has_focus(),
+            "precondition: the split took the focus"
+        );
+        terminal.process_output(b"\x1b[?1000h\x1b[?1006h");
+        pump(50);
+        let mut writes = terminal.capture_pty_writes();
+        let click = terminal
+            .observe_controllers()
+            .iter::<glib::Object>()
+            .filter_map(Result::ok)
+            .find_map(|c| c.downcast::<gtk4::GestureClick>().ok())
+            .expect("the terminal listens to clicks");
+
+        let (x, y) = root_centre(&terminal);
+        xdotool(&[
+            "mousemove",
+            &x.to_string(),
+            &y.to_string(),
+            "mousedown",
+            "1",
+        ]);
+        pump(100);
+        assert!(terminal.has_focus(), "the press focused the pane");
+        // What GTK does when the grab breaks mid-press.
+        click.reset();
+        xdotool(&["mouseup", "1"]);
+        pump(100);
+
+        xdotool(&["click", "1"]);
+        pump(200);
+
+        let mut sent = Vec::new();
+        while let Ok(bytes) = writes.try_recv() {
+            sent.extend(bytes);
+        }
+        // SGR reports: the second click's press `ESC[<0;x;yM`, then its
+        // release `ESC[<0;x;ym`; the focusing click reports nothing.
+        let sent = String::from_utf8_lossy(&sent);
+        assert_eq!(sent.matches("\x1b[<0;").count(), 2, "reports: {sent:?}");
+        assert_eq!(sent.matches('M').count(), 1, "one press: {sent:?}");
+        assert!(
+            sent.ends_with('m'),
+            "the second click's release reached the program: {sent:?}"
         );
     }
 

@@ -1940,10 +1940,14 @@ mod imp {
                 // does: a program tracking the mouse would otherwise consume
                 // it. The focusing primary click goes no further — no report,
                 // no selection — while other buttons focus and still act.
+                // Every press decides the swallow afresh: a cancelled sequence
+                // (grab broken) ends without `released`, and its stale flag
+                // must not eat the release of the next, legitimate click.
+                let focusing_primary = !widget.has_focus() && gdk_button == gdk4::BUTTON_PRIMARY;
+                imp.suppress_primary_release.set(focusing_primary);
                 if !widget.has_focus() {
                     widget.grab_focus();
-                    if gdk_button == gdk4::BUTTON_PRIMARY {
-                        imp.suppress_primary_release.set(true);
+                    if focusing_primary {
                         return;
                     }
                 }
@@ -2497,6 +2501,15 @@ impl TerminalWidget {
     #[cfg(test)]
     pub(crate) fn pane_number(&self) -> Option<u32> {
         self.imp().pane_number.get()
+    }
+
+    /// Diverts every later PTY write to the returned receiver; the shell
+    /// stops receiving input. Test-only: observes what the terminal sends.
+    #[cfg(test)]
+    pub(crate) fn capture_pty_writes(&self) -> tokio::sync::mpsc::UnboundedReceiver<Vec<u8>> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        *self.imp().pty_write_tx.borrow_mut() = Some(tx);
+        rx
     }
 
     /// The renderer's cell height in pixels, once it has one.
