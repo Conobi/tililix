@@ -2255,6 +2255,7 @@ mod tests {
                 focus_dark: false,
                 scheme: default_scheme.clone(),
                 tab_rule: None,
+                accent: None,
             },
             1.0,
         );
@@ -2335,6 +2336,7 @@ mod tests {
                 focus_dark: false,
                 scheme: default_scheme.clone(),
                 tab_rule: None,
+                accent: None,
             },
             1.0,
         );

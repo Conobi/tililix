@@ -830,6 +830,66 @@ mod tests {
         }
     }
 
+    /// `widget`'s computed CSS `color`: 8-bit RGB and alpha.
+    fn computed_color(widget: &impl IsA<gtk4::Widget>) -> ((u8, u8, u8), u8) {
+        let c = widget.color();
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        (
+            (byte(c.red()), byte(c.green()), byte(c.blue())),
+            byte(c.alpha()),
+        )
+    }
+
+    /// libadwaita's own rules read the variables the window sets: `.accent`
+    /// text and a checked switch inside a dialog wear the focused pane's
+    /// scheme accent. The switch stands for checks and radios, which read
+    /// the same two variables from the same place. This measures the
+    /// computed colours; it does not trust the stylesheet.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh dialogs_inherit_the_window_accent"]
+    fn dialogs_inherit_the_window_accent() {
+        use adw::prelude::*;
+        use tililix_core::accent::OnFill;
+        let (app, wid, tid) = seeded_app();
+        let window = app.window_widget(wid).expect("window");
+        let tab = app.tab_widget(tid).expect("tab");
+        let config = app.config();
+        let accent = config
+            .notifications
+            .accent_color
+            .scheme_accent(&tab.pane_scheme(tab.focused_pane(), &config))
+            .expect("the default setting is not System");
+        let label = gtk4::Label::new(Some("accent"));
+        label.add_css_class("accent");
+        let switch = gtk4::Switch::new();
+        switch.set_active(true);
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        content.append(&label);
+        content.append(&switch);
+        let dialog = adw::Dialog::new();
+        dialog.set_child(Some(&content));
+        dialog.present(Some(&window));
+        pump(300);
+
+        let measured_label = computed_color(&label);
+        let measured_switch = computed_color(&switch);
+        eprintln!("measured: label {measured_label:?}, switch {measured_switch:?}");
+        assert_eq!(
+            measured_label,
+            (accent.standalone, 255),
+            "`.accent` reads the window's --accent-color"
+        );
+        let on_fill = match accent.on_fill {
+            OnFill::White => ((255, 255, 255), 255),
+            OnFill::DarkTranslucent => ((0, 0, 0), 204),
+        };
+        assert_eq!(
+            measured_switch, on_fill,
+            "switch:checked reads the window's --accent-fg-color"
+        );
+        dialog.force_close();
+    }
+
     /// One window, one tab. The window counts as active.
     fn seeded_app() -> (Application, WindowId, TabId) {
         crate::test_display::init_test_display();

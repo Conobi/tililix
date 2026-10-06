@@ -221,6 +221,10 @@ pub(crate) struct WindowChrome {
     /// The colour of the active tab's own context, drawn as a rule under the
     /// window bar; `None` without one or with the rule turned off.
     pub(crate) tab_rule: Option<(u8, u8, u8)>,
+    /// The focused pane's scheme accent, handed to libadwaita; `None` under
+    /// the System setting. Never the context colour, so focusing a coloured
+    /// pane does not recolour the dialogs.
+    pub(crate) accent: Option<tililix_core::accent::Accent>,
 }
 
 impl WindowChrome {
@@ -245,6 +249,7 @@ impl WindowChrome {
             focus_dark: dark,
             scheme: scheme.clone(),
             tab_rule: None,
+            accent: config.notifications.accent_color.scheme_accent(scheme),
         }
     }
 }
@@ -283,6 +288,10 @@ impl WindowChrome {
 /// live inside it too, so they wear the same scheme from rules keyed on the
 /// same class, and follow the focused pane on every refresh. See
 /// [`build_dialog_css`].
+///
+/// The window also hands libadwaita its accent ([`WindowChrome::accent`]),
+/// so dialogs, popovers, the tab overview and focus rings match the pane
+/// chrome. See [`build_accent_css`].
 pub(crate) fn build_window_css(chrome: &WindowChrome, opacity: f64, css_class: &str) -> String {
     let stops = chrome.stops.as_slice();
     let bg_rule = if stops.len() <= 1 {
@@ -363,6 +372,7 @@ pub(crate) fn build_window_css(chrome: &WindowChrome, opacity: f64, css_class: &
     let popover_fg = css_rgb(chrome.scheme.foreground.to_f64());
     let popover_css = build_popover_css(css_class, &chrome.scheme);
     let dialog_css = build_dialog_css(css_class, &chrome.scheme);
+    let accent_css = build_accent_css(css_class, chrome.accent.as_ref());
     let bar_rule = chrome
         .tab_rule
         .map(|(r, g, b)| {
@@ -402,6 +412,7 @@ pub(crate) fn build_window_css(chrome: &WindowChrome, opacity: f64, css_class: &
          .{css_class} .toolbar-center tab.{on_dark} popover *, \
          .{css_class} .toolbar-center tab.{on_light} popover * {{ color: inherit; }} \
          {bar_rule} \
+         {accent_css} \
          {popover_css} \
          {dialog_css}",
         fg(left_dark),
@@ -574,6 +585,27 @@ fn build_dialog_css(css_class: &str, scheme: &tililix_core::ColorScheme) -> Stri
              color: {accent_fg}; \
          }} \
          {d} headerbar button.suggested-action:disabled {{ opacity: 0.5; }}",
+    )
+}
+
+/// libadwaita's three accent variables for the window carrying `css_class`,
+/// from its focused pane's scheme ([`WindowChrome::accent`]). Every theme
+/// rule that reads them follows, inside dialogs and popovers too. `None`
+/// (the System setting) writes nothing, so libadwaita's own accent shows.
+fn build_accent_css(css_class: &str, accent: Option<&tililix_core::accent::Accent>) -> String {
+    let Some(accent) = accent else {
+        return String::new();
+    };
+    let c = css_class;
+    let fill = crate::scoped_css::rgb(accent.fill);
+    let on_fill = accent.on_fill.css();
+    let standalone = crate::scoped_css::rgb(accent.standalone);
+    format!(
+        ".{c} {{ \
+             --accent-bg-color: {fill}; \
+             --accent-fg-color: {on_fill}; \
+             --accent-color: {standalone}; \
+         }}"
     )
 }
 
@@ -1549,10 +1581,20 @@ mod tests {
         }
     }
 
-    /// The chrome of a window whose every pane shows `scheme`.
+    /// The chrome of a window whose every pane shows `scheme`, with the
+    /// default (Auto) accent.
     fn chrome_of(scheme: tililix_core::ColorScheme) -> WindowChrome {
+        chrome_with(scheme, tililix_core::notify::AccentColor::Auto)
+    }
+
+    /// [`chrome_of`] with the accent `setting` gives (`None` for System).
+    fn chrome_with(
+        scheme: tililix_core::ColorScheme,
+        setting: tililix_core::notify::AccentColor,
+    ) -> WindowChrome {
         let (r, g, b) = scheme.background.to_f64();
         let dark = tililix_core::color::is_dark_background(r, g, b);
+        let accent = setting.scheme_accent(&scheme);
         WindowChrome {
             stops: vec![GradientStop {
                 r,
@@ -1564,6 +1606,55 @@ mod tests {
             focus_dark: dark,
             scheme,
             tab_rule: None,
+            accent,
+        }
+    }
+
+    /// The window gives libadwaita its focused scheme's accent: fill,
+    /// text on the fill, and the standalone colour, on its own class.
+    #[test]
+    fn window_css_hands_libadwaita_the_focused_scheme_accent() {
+        use tililix_core::accent::{derive_accent, AccentSource};
+        let dark = scheme("#101010", "#eeeeee");
+        let accent = derive_accent(&dark, AccentSource::Auto);
+        let css = build_window_css(&chrome_of(dark), 1.0, "tililix-w-7");
+        let vars = rule_body(&css, ".tililix-w-7 {").expect("the window's accent variables");
+        let rgb = crate::scoped_css::rgb;
+        assert!(
+            vars.contains(&format!("--accent-bg-color: {};", rgb(accent.fill))),
+            "{vars}"
+        );
+        assert!(
+            vars.contains(&format!("--accent-fg-color: {};", accent.on_fill.css())),
+            "{vars}"
+        );
+        assert!(
+            vars.contains(&format!("--accent-color: {};", rgb(accent.standalone))),
+            "{vars}"
+        );
+    }
+
+    /// The three schemes the accent is checked on give the window the fills
+    /// pinned when the derivation was tuned.
+    #[test]
+    fn bundled_schemes_give_the_window_their_pinned_accent() {
+        let no_user_schemes = std::collections::HashMap::new();
+        for (slug, fill, on_fill) in [
+            ("dracula", "rgb(189,147,249)", "rgba(0,0,0,0.8)"),
+            ("catppuccin-latte", "rgb(76,79,105)", "white"),
+            ("synthwave-84", "rgb(3,237,249)", "rgba(0,0,0,0.8)"),
+        ] {
+            let (scheme, _) = tililix_core::resolve_color_scheme(slug, &no_user_schemes);
+            let css = build_window_css(&chrome_of(scheme.clone()), 1.0, "tililix-w-3");
+            let vars = rule_body(&css, ".tililix-w-3 {").expect(slug);
+            assert!(
+                vars.contains(&format!("--accent-bg-color: {fill};")),
+                "{slug}: {vars}"
+            );
+            assert!(
+                vars.contains(&format!("--accent-fg-color: {on_fill};")),
+                "{slug}: {vars}"
+            );
         }
     }
 

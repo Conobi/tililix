@@ -2220,7 +2220,8 @@ impl TabWidget {
     /// tint. The header foreground follows the focused pane when it sits on the
     /// top edge, otherwise the first top-edge pane; the popover palette follows
     /// the focused pane's scheme wherever it sits. The tab's own colour, if
-    /// any, becomes the rule under the window bar.
+    /// any, becomes the rule under the window bar. The accent comes from the
+    /// focused pane's scheme, never its context colour.
     pub(crate) fn window_chrome(
         &self,
         config: &tililix_core::Config,
@@ -2340,6 +2341,7 @@ impl TabWidget {
                 .context_border
                 .then(|| self.tab_context_rgb())
                 .flatten(),
+            accent: config.notifications.accent_color.scheme_accent(scheme),
         }
     }
 
