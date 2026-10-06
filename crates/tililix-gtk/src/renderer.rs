@@ -18,28 +18,6 @@ const INIT_FG: (f64, f64, f64) = (1.0, 1.0, 1.0);
 const INIT_BG: (f64, f64, f64) = (0.0, 0.0, 0.0);
 const INIT_CURSOR: (f64, f64, f64) = (1.0, 1.0, 1.0);
 
-/// Computes WCAG 2.0 relative luminance from linear sRGB components in [0.0, 1.0].
-///
-/// Returns a value between 0.0 (black) and 1.0 (white). A threshold of 0.179
-/// separates "dark" backgrounds (below) from "light" backgrounds (above),
-/// matching the WCAG AA contrast boundary against white text.
-pub fn relative_luminance(r: f64, g: f64, b: f64) -> f64 {
-    fn linearize(c: f64) -> f64 {
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    }
-    0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
-}
-
-/// Returns true if the given color is perceptually dark (luminance below
-/// the WCAG threshold).
-pub fn is_dark_background(r: f64, g: f64, b: f64) -> bool {
-    relative_luminance(r, g, b) < 0.179
-}
-
 /// Minimum opacity before switching to redacted mode.
 const REDACT_THRESHOLD: f64 = 0.2;
 

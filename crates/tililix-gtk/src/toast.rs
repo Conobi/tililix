@@ -87,7 +87,7 @@ impl ToastColors {
                 scheme.foreground.g,
                 scheme.foreground.b,
             ),
-            dark: crate::renderer::is_dark_background(r, g, b),
+            dark: tililix_core::color::is_dark_background(r, g, b),
             accent,
         }
     }

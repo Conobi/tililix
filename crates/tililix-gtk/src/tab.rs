@@ -2306,7 +2306,7 @@ impl TabWidget {
             if let Some(tp) = pane {
                 let bg = self.resolve_pane_scheme_bg(tp.pane_id, config);
                 let (r, g, b) = bg.to_f64();
-                crate::renderer::is_dark_background(r, g, b)
+                tililix_core::color::is_dark_background(r, g, b)
             } else {
                 true
             }
@@ -2332,7 +2332,7 @@ impl TabWidget {
         crate::application::WindowChrome {
             stops,
             zone_dark,
-            focus_dark: crate::renderer::is_dark_background(fr, fg, fb),
+            focus_dark: tililix_core::color::is_dark_background(fr, fg, fb),
             scheme: scheme.clone(),
             tab_rule: config
                 .appearance

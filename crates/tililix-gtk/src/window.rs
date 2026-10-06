@@ -1620,7 +1620,7 @@ impl Window {
             let bounds = tab.compute_bounds(self)?;
             let centre = (bounds.x() + bounds.width() / 2.0) as f64;
             let (r, g, b) = crate::application::sample_stops(&stops, centre / width * 100.0);
-            Some(crate::renderer::is_dark_background(r, g, b))
+            Some(tililix_core::color::is_dark_background(r, g, b))
         });
         // The progress pie is outlined in the label colour just chosen.
         for tab in crate::tab_bar::find_adw_tabs(tab_bar.upcast_ref()) {
