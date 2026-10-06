@@ -1432,9 +1432,10 @@ impl Application {
         }
         // Events and toasts read the rest of `NOTIFICATIONS_GLOBAL` when they
         // happen, so toasts already shown keep their position; the accent
-        // colour repaints what is shown.
+        // colour repaints what is shown, the windows' dialogs included.
         if changes.contains(tililix_core::ConfigChange::NOTIFICATIONS_GLOBAL) {
             crate::notifications::resync_soon(self);
+            self.refresh_all_window_chrome();
         }
 
         // The appearance keys are the context indicators — the frame and the
@@ -1489,11 +1490,28 @@ impl Application {
 
     /// Rebuilds every window's own stylesheet from that window's active tab.
     pub(crate) fn refresh_all_window_chrome(&self) {
-        for window in gtk4::prelude::GtkApplicationExt::windows(self) {
-            if let Ok(window) = window.downcast::<crate::window::Window>() {
-                window.refresh_chrome();
+        for window in self.known_windows() {
+            window.refresh_chrome();
+        }
+    }
+
+    /// Every terminal window, once each: GTK's window list plus the app's
+    /// registry. GTK's list reaches windows the app never modelled (a tab
+    /// tear-off the model refused is presented as-is); the registry reaches
+    /// the windows of an app that was never registered, whose GTK list is
+    /// empty (display tests).
+    pub(crate) fn known_windows(&self) -> Vec<crate::window::Window> {
+        let mut windows: Vec<crate::window::Window> =
+            gtk4::prelude::GtkApplicationExt::windows(self)
+                .into_iter()
+                .filter_map(|w| w.downcast::<crate::window::Window>().ok())
+                .collect();
+        for window in self.imp().windows_by_id.borrow().values() {
+            if !windows.contains(window) {
+                windows.push(window.clone());
             }
         }
+        windows
     }
 
     /// Replaces the config without the diff, reload or disk write, so a

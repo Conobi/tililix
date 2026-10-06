@@ -945,6 +945,132 @@ mod tests {
         pump(400);
     }
 
+    /// Runs one workspace operation and reconciles it; a `NoOp` (already
+    /// so) is fine.
+    fn apply_op(
+        app: &Application,
+        op: impl FnOnce(
+            &mut tililix_core::Workspace,
+        ) -> Result<tililix_core::ChangeSummary, tililix_core::OpError>,
+    ) {
+        let result = {
+            let ws = app.workspace();
+            let mut ws = ws.borrow_mut();
+            op(&mut ws)
+        };
+        match result {
+            Ok(summary) => crate::reconcile::apply(app, &summary),
+            Err(tililix_core::OpError::NoOp) => {}
+            Err(e) => panic!("workspace op refused: {e}"),
+        }
+        pump(300);
+    }
+
+    /// The panes of `tid`, in layout order.
+    fn leaves(app: &Application, tid: TabId) -> Vec<PaneId> {
+        let ws = app.workspace();
+        let ws = ws.borrow();
+        ws.tab(tid).expect("tab").layout.leaves()
+    }
+
+    /// Adds a light "paper" scheme with a red cursor and a profile wearing
+    /// it, makes "plain" (the stock scheme) the default, and returns the
+    /// paper scheme.
+    fn install_paper_profile(app: &Application) -> tililix_core::ColorScheme {
+        let mut config = app.config();
+        let mut paper = tililix_core::resolve_color_scheme("", &config.color_schemes)
+            .0
+            .clone();
+        paper.name = "paper".into();
+        paper.background = tililix_core::HexColor {
+            r: 250,
+            g: 240,
+            b: 230,
+        };
+        paper.cursor = tililix_core::HexColor {
+            r: 0xd0,
+            g: 0x10,
+            b: 0x10,
+        };
+        config.color_schemes.insert("paper".into(), paper.clone());
+        let profile = tililix_core::Profile {
+            color_scheme: "paper".into(),
+            ..Default::default()
+        };
+        for (name, profile) in [("plain", Default::default()), ("paper", profile)] {
+            config
+                .add_profile(name.into(), profile)
+                .expect("a fresh profile name");
+        }
+        config.set_default_profile("plain").expect("it exists");
+        app.set_config_for_test(config);
+        paper
+    }
+
+    /// The window accent is the focused pane's scheme accent: it moves with
+    /// the focus, follows the setting, and disappears under System.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_window_accent_follows_the_focused_pane_and_the_setting"]
+    fn the_window_accent_follows_the_focused_pane_and_the_setting() {
+        use tililix_core::notify::AccentColor;
+        let (app, wid, tid) = seeded_app();
+        let paper = install_paper_profile(&app);
+        let plain_pane = leaves(&app, tid)[0];
+        split(&app, tid, plain_pane);
+        let paper_pane = *leaves(&app, tid)
+            .iter()
+            .find(|p| **p != plain_pane)
+            .expect("the split's new pane");
+        apply_op(&app, |ws| {
+            ws.set_pane_profile(tid, paper_pane, Some("paper".into()))
+        });
+        let window = app.window_widget(wid).expect("window");
+        let plain = app
+            .tab_widget(tid)
+            .expect("tab")
+            .pane_scheme(plain_pane, &app.config());
+        let fill_var = |scheme: &tililix_core::ColorScheme, setting: AccentColor| {
+            let accent = setting.scheme_accent(scheme).expect("not System");
+            format!(
+                "--accent-bg-color: {};",
+                crate::scoped_css::rgb(accent.fill)
+            )
+        };
+        assert_ne!(
+            fill_var(&paper, AccentColor::Auto),
+            fill_var(&plain, AccentColor::Auto),
+            "the two schemes must differ for this test to mean anything"
+        );
+        assert_ne!(
+            fill_var(&plain, AccentColor::Auto),
+            fill_var(&plain, AccentColor::Blue)
+        );
+
+        apply_op(&app, |ws| ws.focus_pane(tid, paper_pane));
+        let css = window.chrome_css_text();
+        assert!(css.contains(&fill_var(&paper, AccentColor::Auto)), "{css}");
+
+        apply_op(&app, |ws| ws.focus_pane(tid, plain_pane));
+        let css = window.chrome_css_text();
+        assert!(css.contains(&fill_var(&plain, AccentColor::Auto)), "{css}");
+
+        let mut config = app.config();
+        config.notifications.accent_color = AccentColor::Blue;
+        app.set_config_for_test(config.clone());
+        app.apply_config_changes(&config, tililix_core::ConfigChange::NOTIFICATIONS_GLOBAL);
+        let css = window.chrome_css_text();
+        assert!(
+            css.contains(&fill_var(&plain, AccentColor::Blue)),
+            "the setting recolours the window: {css}"
+        );
+
+        config.notifications.accent_color = AccentColor::System;
+        app.set_config_for_test(config.clone());
+        app.apply_config_changes(&config, tililix_core::ConfigChange::NOTIFICATIONS_GLOBAL);
+        let css = window.chrome_css_text();
+        assert!(!css.contains("--accent-bg-color:"), "{css}");
+    }
+
     fn page_of(app: &Application, tid: TabId) -> adw::TabPage {
         let tab = app.tab_widget(tid).expect("tab widget");
         crate::window::find_page_in_any_view(tab.upcast_ref::<gtk4::Widget>())
