@@ -3493,6 +3493,47 @@ unfocused_text_desaturation = -0.3
     }
 
     #[test]
+    fn accent_auto_is_the_default_and_system_parses() {
+        assert_eq!(
+            Config::from_toml("").0.notifications.accent_color,
+            AccentColor::Auto
+        );
+        for (raw, want) in [
+            ("auto", AccentColor::Auto),
+            ("system", AccentColor::System),
+            ("green", AccentColor::Green),
+        ] {
+            let (cfg, warnings) =
+                Config::from_toml(&format!("[notifications]\naccent_color = \"{raw}\""));
+            assert!(warnings.is_empty(), "{raw}: {warnings:?}");
+            assert_eq!(cfg.notifications.accent_color, want, "{raw}");
+        }
+    }
+
+    #[test]
+    fn the_writer_omits_auto_and_writes_every_other_accent() {
+        for accent_color in AccentColor::ALL {
+            let settings = GlobalNotificationSettings {
+                accent_color,
+                ..Default::default()
+            };
+            let text = Config::write_notifications_to_toml("", &settings).unwrap();
+            if accent_color == AccentColor::Auto {
+                assert!(!text.contains("accent_color"), "{text}");
+            } else {
+                assert!(
+                    text.contains(&format!(
+                        "accent_color = \"{}\"",
+                        accent_color.as_config_str()
+                    )),
+                    "{text}"
+                );
+            }
+            assert_eq!(Config::from_toml(&text).0.notifications, settings, "{text}");
+        }
+    }
+
+    #[test]
     fn invalid_global_notification_values_warn_and_default() {
         let warned = |warnings: &[ConfigWarning], key: &str| {
             warnings.iter().any(|w| {
@@ -3511,6 +3552,8 @@ unfocused_text_desaturation = -0.3
             ("accent_color", "Green"),
             ("accent_color", "black"),
             ("accent_color", "#00ff00"),
+            ("accent_color", "Auto"),
+            ("accent_color", "theme"),
         ] {
             let (cfg, warnings) = Config::from_toml(&format!("[notifications]\n{key} = '{raw}'"));
             assert_eq!(cfg.notifications, Default::default(), "{key} = {raw:?}");
@@ -3540,11 +3583,7 @@ unfocused_text_desaturation = -0.3
             "# mine\ndefault_profile = \"dev\"\n[appearance]\ncontext_border = false\n\n\
                         [notifications]\nrouting = \"automatic\"\n\n\
                         [profiles.dev.notifications]\ndesktop = false\n";
-        let accents = [
-            AccentColor::Green,
-            AccentColor::Red,
-            AccentColor::BrightCyan,
-        ];
+        let accents = [AccentColor::Auto, AccentColor::System, AccentColor::Green];
         for toast_position in ToastPosition::ALL {
             for (routing, accent_color) in Routing::ALL.into_iter().zip(accents) {
                 let settings = GlobalNotificationSettings {
