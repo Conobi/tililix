@@ -94,6 +94,10 @@ mod imp {
         pub(super) toasts: RefCell<Option<crate::toast::ToastLayer>>,
         /// The tab overview, kept to read and close it.
         pub(super) tab_overview: RefCell<Option<adw::TabOverview>>,
+        /// The page a tab drag last detached from this view, with its
+        /// position. `create-window` names no page, so this is how it learns
+        /// which tab is being torn off.
+        pub(super) dragged_page: RefCell<Option<(glib::WeakRef<adw::TabPage>, i32)>>,
     }
 
     impl Default for Window {
@@ -124,6 +128,7 @@ mod imp {
                 close_page_depth: Cell::new(0),
                 toasts: RefCell::new(None),
                 tab_overview: RefCell::new(None),
+                dragged_page: RefCell::new(None),
             }
         }
     }
@@ -609,111 +614,24 @@ mod imp {
 
             // --- Signal: create-window (tab tear-off, and husk re-homing) ---
             //
-            // libadwaita calls this for a genuine tear-off *and* for a page
-            // whose drop we consumed ourselves — it has no way to know the
-            // tab was emptied into a pane elsewhere, and re-homes the husk
-            // regardless. Refusing is not an option: the page must be attached
-            // somewhere or `transfer_count` never returns to zero, wedging
-            // `close_if_empty` process-wide, and a NULL return is a critical.
-            //
-            // So decide from what arrives rather than from a flag, which would
-            // have to survive an event ordering we do not control.
-            tab_view.connect_create_window(move |_tab_view| {
-                let app = gio::Application::default()
-                    .and_then(|a| a.downcast::<crate::application::Application>().ok());
-                let app = match app {
-                    Some(a) => a,
-                    None => return None,
-                };
-                let new_window = super::Window::new_empty(&app);
-
-                let w = new_window.downgrade();
-                glib::idle_add_local_once(move || {
-                    let Some(window) = w.upgrade() else {
-                        return;
-                    };
-                    if window.has_live_tab() {
-                        // libadwaita has already transferred the torn-off
-                        // tab's page (its TabWidget, carrying its
-                        // TabId) into this window. Drive the model so it
-                        // records the move, register this window under the id
-                        // the tear-off minted, and restrip the source.
-                        let app = window
-                            .application()
-                            .and_then(|a| a.downcast::<crate::application::Application>().ok());
-                        let tid = window
-                            .tab_view()
-                            .selected_page()
-                            .and_then(|page| page.child().downcast::<crate::tab::TabWidget>().ok())
-                            .and_then(|s| s.tab_id());
-                        match (tid, app) {
-                            (Some(tid), Some(app)) => {
-                                if app.is_applying() {
-                                    // Never fired by the reconciler in practice;
-                                    // guarded for symmetry. libadwaita requires
-                                    // a view back, so the window is presented
-                                    // un-modelled rather than refused.
-                                    log::debug!("create-window during apply; presenting as-is");
-                                    window.present();
-                                    return;
-                                }
-                                // Borrow dropped at the semicolon, before
-                                // `apply_tear_off` re-enters GTK.
-                                let result =
-                                    app.workspace().borrow_mut().tear_off_tab_to_new_window(tid);
-                                match result {
-                                    Ok(summary) => {
-                                        crate::reconcile::apply_tear_off(&app, &summary, &window);
-                                        window.present();
-                                    }
-                                    Err(e) => {
-                                        // The source somehow held a single tab
-                                        // (NoOp), or the tab is unknown.
-                                        // Present libadwaita's window as-is —
-                                        // preserving the user's tab rather than
-                                        // crashing or dropping the page — and
-                                        // accept the rare un-modelled window.
-                                        log::error!(
-                                            "tab tear-off: the model refused ({e}); \
-                                             presenting the un-modelled window as-is"
-                                        );
-                                        window.present();
-                                    }
-                                }
-                            }
-                            _ => {
-                                log::error!(
-                                    "tab tear-off: tab has no model id, \
-                                     presenting the window as-is"
-                                );
-                                window.present();
-                            }
-                        }
-                        return;
-                    }
-                    // destroy(), not close(): gtk_window_close() returns early
-                    // for an unrealized window, so an unpresented husk would
-                    // survive on the application's window list and keep the
-                    // process alive.
-                    //
-                    // present() first — interim guard for GTK #8098:
-                    // destroying a *never-realized* GtkApplicationWindow on
-                    // Wayland NULL-derefs inside
-                    // gdk_wayland_toplevel_remove_from_session (unguarded in
-                    // GTK 4.22.x; fixed upstream by !9643/!10101). present()
-                    // realizes the window synchronously, so its GdkSurface is
-                    // non-NULL by the time destroy() runs; destroying it in
-                    // this same main-loop iteration commits no frame, so the
-                    // husk never flashes on screen. The dnd close_page idle
-                    // re-resolves the source page, so it skips this
-                    // now-destroyed view. When the model refactor removes the
-                    // husk path, this present()/destroy() dance goes with it.
-                    log::info!("discarding the husk window of an emptied tab");
-                    window.present();
-                    window.destroy();
-                });
-
-                Some(new_window.tab_view().clone())
+            // `create-window` names no page, so remember which one a tab drag
+            // detached; `tear_off_view` reads it back. Only detaches made while
+            // a transfer is in flight count: a plain close is not a drag.
+            let w = window.downgrade();
+            tab_view.connect_page_detached(move |tv, page, position| {
+                if !tv.is_transferring_page() {
+                    return;
+                }
+                if let Some(window) = w.upgrade() {
+                    *window.imp().dragged_page.borrow_mut() = Some((page.downgrade(), position));
+                }
+            });
+            let w = window.downgrade();
+            tab_view.connect_create_window(move |tab_view| {
+                Some(match w.upgrade() {
+                    Some(window) => window.tear_off_view(),
+                    None => tab_view.clone(),
+                })
             });
 
             // --- Signal: selected-page → activate_tab (view→model) ---
@@ -1468,6 +1386,150 @@ impl Window {
         })
     }
 
+    /// The view a tab dragged out of this window must land in: the
+    /// `create-window` answer.
+    ///
+    /// A tear-off the model would refuse returns this window's own view, so
+    /// libadwaita puts the page back where it came from (where the model
+    /// still lists it) and no unmodelled window is ever built. NULL would
+    /// cancel too, but libadwaita logs a critical for it. Anything else gets
+    /// a fresh window, settled on the next idle by `settle_torn_off`: an
+    /// accepted tear-off, or a husk — a tab whose drop a pane elsewhere
+    /// consumed, which libadwaita re-homes regardless.
+    fn tear_off_view(&self) -> adw::TabView {
+        let source_view = self.imp().tab_view.clone();
+        let Some(app) = self
+            .application()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok())
+        else {
+            log::error!("tab tear-off: the window has no application; keeping the tab");
+            return source_view;
+        };
+        let dragged = self
+            .imp()
+            .dragged_page
+            .take()
+            .and_then(|(page, position)| page.upgrade().map(|page| (page, position)));
+        if let Some((page, position)) = dragged {
+            if let Some(reason) = tear_off_refusal(&app, &page) {
+                log::debug!("tab tear-off refused ({reason}); the tab stays in its window");
+                restore_position_soon(&source_view, &page, position);
+                return source_view;
+            }
+        }
+        let new_window = Self::new_empty(&app);
+        let w = new_window.downgrade();
+        glib::idle_add_local_once(move || {
+            if let Some(window) = w.upgrade() {
+                window.settle_torn_off(&app);
+            }
+        });
+        new_window.tab_view().clone()
+    }
+
+    /// Settles a window `tear_off_view` built, once libadwaita has moved the
+    /// dragged page into it: records an accepted tear-off in the model and
+    /// registers the window, or disposes a husk.
+    fn settle_torn_off(&self, app: &crate::application::Application) {
+        if !self.has_live_tab() {
+            // destroy(), not close(): gtk_window_close() returns early for an
+            // unrealized window, so an unpresented husk would survive on the
+            // application's window list and keep the process alive.
+            //
+            // present() first — interim guard for GTK #8098: destroying a
+            // *never-realized* GtkApplicationWindow on Wayland NULL-derefs
+            // inside gdk_wayland_toplevel_remove_from_session (unguarded in
+            // GTK 4.22.x; fixed upstream by !9643/!10101). present() realizes
+            // the window synchronously, so its GdkSurface is non-NULL by the
+            // time destroy() runs; destroying it in this same main-loop
+            // iteration commits no frame, so the husk never flashes on screen.
+            // The dnd close_page idle re-resolves the source page, so it skips
+            // this now-destroyed view. When the model refactor removes the husk
+            // path, this present()/destroy() dance goes with it.
+            log::info!("discarding the husk window of an emptied tab");
+            self.present();
+            self.destroy();
+            return;
+        }
+        let tid = self.selected_tab().and_then(|tab| tab.tab_id());
+        // `tear_off_view` already refused every tear-off the model would, so
+        // only a change between the drag's drop and this idle lands below.
+        let result = match tid {
+            None => Err("the tab has no model id".to_string()),
+            Some(_) if app.is_applying() => Err("a reconcile is in flight".to_string()),
+            // Borrow dropped at the semicolon, before `apply_tear_off`
+            // re-enters GTK.
+            Some(tid) => app
+                .workspace()
+                .borrow_mut()
+                .tear_off_tab_to_new_window(tid)
+                .map_err(|e| e.to_string()),
+        };
+        debug_assert!(result.is_ok(), "tab tear-off refused after acceptance");
+        match result {
+            Ok(summary) if crate::reconcile::apply_tear_off(app, &summary, self) => {
+                self.present();
+            }
+            Ok(_) => self.rehome_torn_off(app, tid),
+            Err(e) => {
+                log::error!("tab tear-off: the model refused ({e}) after the drop");
+                self.rehome_torn_off(app, tid);
+            }
+        }
+    }
+
+    /// Puts a torn-off tab the model did not record into this window back
+    /// where the model says it lives, so no live tab sits in an unregistered
+    /// window.
+    ///
+    /// If the model's owner is another registered window, the page moves
+    /// there and this window is destroyed. If the owner has no widget yet
+    /// (the model moved the tab but named no window), this window is
+    /// registered under it. A tab the model does not know at all was never
+    /// modelled: closing it would kill its shells, so the window is presented
+    /// unregistered.
+    fn rehome_torn_off(
+        &self,
+        app: &crate::application::Application,
+        tid: Option<tililix_core::TabId>,
+    ) {
+        let owner = tid.and_then(|tid| {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.windows().iter().find_map(|w| {
+                let index = w.tabs.iter().position(|t| *t == tid)?;
+                Some((w.id, index))
+            })
+        });
+        let Some((wid, index)) = owner else {
+            log::error!("tab tear-off: the tab is not in the model; presenting it unregistered");
+            self.present();
+            return;
+        };
+        match app.window_widget(wid) {
+            Some(home) if home != *self => {
+                if let Some(page) = self.imp().tab_view.selected_page() {
+                    let at = (index as i32).min(home.tab_view().n_pages());
+                    self.imp()
+                        .tab_view
+                        .transfer_page(&page, home.tab_view(), at);
+                }
+                log::error!("tab tear-off: returned the tab to its model window");
+                // Realized before destroy(), as for a husk (GTK #8098).
+                self.present();
+                self.destroy();
+            }
+            Some(_) => self.present(),
+            None => {
+                log::error!("tab tear-off: registering the window under the tab's model window");
+                self.set_window_id(wid);
+                app.register_window(wid, self);
+                self.refresh_active_tab(app);
+                self.present();
+            }
+        }
+    }
+
     /// Shows the window title only while the tab bar is hidden.
     ///
     /// With one tab, tabs add no value, so a centered window title takes
@@ -2138,6 +2200,48 @@ pub(crate) fn find_page_in_any_view(widget: &gtk4::Widget) -> Option<(adw::TabVi
     None
 }
 
+/// Why the model cannot take `page` torn off into a new window, or `None`
+/// when a window should be built for it.
+///
+/// A husk (no live pane: its drop was consumed by a pane elsewhere) is never
+/// refused — its throwaway window is how it gets disposed. Nor is a page that
+/// holds no tab, which the model has no say over.
+fn tear_off_refusal(app: &crate::application::Application, page: &adw::TabPage) -> Option<String> {
+    let tab = page.child().downcast::<crate::tab::TabWidget>().ok()?;
+    if !tab.has_live_panes() {
+        return None;
+    }
+    if app.is_applying() {
+        return Some("a reconcile is in flight".to_string());
+    }
+    let Some(tid) = tab.tab_id() else {
+        return Some("the tab has no model id".to_string());
+    };
+    app.workspace()
+        .borrow()
+        .check_tear_off(tid)
+        .err()
+        .map(|e| e.to_string())
+}
+
+/// Moves `page` back to `position` once libadwaita has re-attached a refused
+/// tear-off, which it always does at the front of the view.
+fn restore_position_soon(view: &adw::TabView, page: &adw::TabPage, position: i32) {
+    let (view, page) = (view.downgrade(), page.downgrade());
+    glib::idle_add_local_once(move || {
+        let (Some(view), Some(page)) = (view.upgrade(), page.upgrade()) else {
+            return;
+        };
+        let Some(current) = (0..view.n_pages()).find(|&i| view.nth_page(i) == page) else {
+            return;
+        };
+        let target = position.clamp(0, view.n_pages() - 1);
+        if current != target {
+            view.reorder_page(&page, target);
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2509,5 +2613,113 @@ mod tests {
         assert_eq!(terminal.child_dir().as_deref(), Some(dir.as_path()));
 
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// Every live `Window` the registry does not hold: windows the model can
+    /// neither save, list nor address. Reads GTK's toplevels, not the app's
+    /// window list, which stays empty for a display test's unregistered app.
+    fn unregistered_windows(app: &crate::application::Application) -> Vec<Window> {
+        gtk4::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|w| w.downcast::<Window>().ok())
+            .filter(|w| w.window_id().and_then(|id| app.window_widget(id)).as_ref() != Some(w))
+            .collect()
+    }
+
+    /// Plays libadwaita's part of a tab drag dropped outside any window:
+    /// records `page` as the dragged page (what the `page-detached` emitted
+    /// at drag start does) and asks for the view `create-window` answers.
+    ///
+    /// Calls the handler's body rather than emitting the signal: the
+    /// generated marshaller takes the returned view as an owned reference,
+    /// which libadwaita's own emission balances but `emit_by_name` does not,
+    /// so a test emission would unref a live view.
+    fn drop_on_desktop(window: &Window, page: &adw::TabPage) -> adw::TabView {
+        let position = window.tab_view().page_position(page);
+        *window.imp().dragged_page.borrow_mut() = Some((page.downgrade(), position));
+        window.tear_off_view()
+    }
+
+    /// Builds a one-window, one-tab app; returns it with that window.
+    fn seeded_window() -> (crate::application::Application, Window) {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let app = crate::application::Application::default();
+        crate::cli_ops::open_window(&app, None);
+        pump(300);
+        let wid = app.workspace().borrow().windows()[0].id;
+        let window = app.window_widget(wid).expect("seed window registered");
+        (app, window)
+    }
+
+    /// Dragging a window's only tab out is refused: the model keeps a window
+    /// for every tab, so the tab stays put and no unmodelled window appears.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh tearing_off_a_lone_tab_keeps_it_in_its_window"]
+    fn tearing_off_a_lone_tab_keeps_it_in_its_window() {
+        let (app, window) = seeded_window();
+        let before = app.workspace().borrow().windows().to_vec();
+        let page = window.tab_view().nth_page(0);
+
+        let dest = drop_on_desktop(&window, &page);
+        pump(300);
+
+        assert!(
+            &dest == window.tab_view(),
+            "the page goes back to its own view"
+        );
+        assert!(
+            unregistered_windows(&app).is_empty(),
+            "a refused tear-off must not leave an unmodelled window"
+        );
+        assert_eq!(app.workspace().borrow().windows(), before.as_slice());
+        assert_eq!(window.tab_view().n_pages(), 1);
+        assert!(window.tab_view().nth_page(0) == page, "the same page stays");
+    }
+
+    /// Tearing one of two tabs off still builds a window, registered under
+    /// the id the model minted for it.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh tearing_off_one_of_two_tabs_registers_the_new_window"]
+    fn tearing_off_one_of_two_tabs_registers_the_new_window() {
+        let (app, window) = seeded_window();
+        window.create_tab(None);
+        pump(300);
+        let page = window
+            .tab_view()
+            .selected_page()
+            .expect("the new tab's page");
+        let tid = page
+            .child()
+            .downcast::<crate::tab::TabWidget>()
+            .ok()
+            .and_then(|t| t.tab_id())
+            .expect("a modelled tab");
+
+        let dest = drop_on_desktop(&window, &page);
+        assert!(
+            &dest != window.tab_view(),
+            "an accepted tear-off gets a new view"
+        );
+        // libadwaita's attach into the returned view.
+        window.tab_view().transfer_page(&page, &dest, 0);
+        pump(300);
+
+        assert!(unregistered_windows(&app).is_empty());
+        let ws = app.workspace();
+        let ws = ws.borrow();
+        assert_eq!(ws.windows().len(), 2);
+        let owner = ws
+            .windows()
+            .iter()
+            .find(|w| w.tabs == vec![tid])
+            .expect("the torn-off tab owns a window of its own")
+            .id;
+        let new_window = app.window_widget(owner).expect("registered");
+        assert!(
+            new_window.tab_view() == &dest,
+            "registered with the dropped-on view"
+        );
+        assert_eq!(window.tab_view().n_pages(), 1);
     }
 }

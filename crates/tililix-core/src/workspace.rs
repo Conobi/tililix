@@ -926,6 +926,20 @@ impl Workspace {
         Ok(summary)
     }
 
+    /// The refusal [`Self::tear_off_tab_to_new_window`] would return for
+    /// `tab`, without mutating anything.
+    ///
+    /// Lets the view decide whether to accept a tear-off before it builds a
+    /// window for it: `NoOp` (the tab is its window's only tab) and
+    /// `UnknownTab` both mean the tab must stay where it is.
+    pub fn check_tear_off(&self, tab: TabId) -> Result<(), OpError> {
+        let src_widx = self.window_of(tab).ok_or(OpError::UnknownTab(tab))?;
+        if self.windows[src_widx].tabs.len() < 2 {
+            return Err(OpError::NoOp);
+        }
+        Ok(())
+    }
+
     /// Tears `tab` out into a brand-new window (its old window's active
     /// reassigned per the active-tab reassignment rule). Refuses if the tab
     /// already is its window's only tab. This is the gesture that maps to
@@ -934,10 +948,8 @@ impl Workspace {
     /// Never maximize-gated; the tab travels intact (`layout`, `meta`,
     /// `context`, `maximized`); emits no `relayout`.
     pub fn tear_off_tab_to_new_window(&mut self, tab: TabId) -> Result<ChangeSummary, OpError> {
+        self.check_tear_off(tab)?;
         let src_widx = self.window_of(tab).ok_or(OpError::UnknownTab(tab))?;
-        if self.windows[src_widx].tabs.len() < 2 {
-            return Err(OpError::NoOp);
-        }
         let new_wid = self.ids.new_window();
         let src_win_id = self.windows[src_widx].id;
         let emptied = self.windows[src_widx].remove_tab(tab);
@@ -2958,11 +2970,33 @@ mod tests {
     fn tear_off_lone_tab_refused() {
         let mut ws = Workspace::new(IdSource::counter());
         let s0 = ws.windows()[0].tabs[0];
+        let before = ws.windows().to_vec();
         let err = ws
             .tear_off_tab_to_new_window(s0)
             .expect_err("already its own window");
         assert_eq!(err, OpError::NoOp);
-        assert_eq!(ws.windows().len(), 1);
+        // The refusal leaves the tab exactly where it was, so a view that
+        // cancels the drag (keeping the page in its source) stays in sync.
+        assert_eq!(ws.windows(), before.as_slice());
+    }
+
+    #[test]
+    fn check_tear_off_agrees_with_tear_off() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let w = ws.windows()[0].id;
+        let s0 = ws.windows()[0].tabs[0];
+        assert_eq!(ws.check_tear_off(s0), Err(OpError::NoOp));
+        let fake = TabId(uuid::Uuid::new_v4());
+        assert_eq!(ws.check_tear_off(fake), Err(OpError::UnknownTab(fake)));
+        assert_eq!(
+            ws.tear_off_tab_to_new_window(fake),
+            Err(OpError::UnknownTab(fake))
+        );
+        let s1 = ws.new_tab_in_window(w, 1, None).unwrap().created_tabs[0];
+        let before = ws.windows().to_vec();
+        assert_eq!(ws.check_tear_off(s1), Ok(()));
+        assert_eq!(ws.windows(), before.as_slice(), "the check mutates nothing");
+        assert!(ws.tear_off_tab_to_new_window(s1).is_ok());
     }
 
     #[test]

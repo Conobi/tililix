@@ -329,19 +329,28 @@ pub(crate) fn apply_graft(
 ///
 /// Queues an attention resync, so pane state follows the moved panes and
 /// closed panes withdraw what they posted.
+///
+/// Returns `false`, touching nothing, if the summary names no new window
+/// (never, for a summary from `tear_off_tab_to_new_window`): the caller must
+/// then home the tab itself rather than leave it in an unregistered window.
+#[must_use]
 pub(crate) fn apply_tear_off(
     app: &Application,
     summary: &ChangeSummary,
     new_window: &crate::window::Window,
-) {
-    let _guard = ApplyGuard::enter(app.applying_flag());
+) -> bool {
     // The torn-off tab's TabWidget moved intact with the libadwaita page
     // transfer, so there is no CreateTab/relayout for it; and libadwaita
     // already built the window, so CreateWindow must NOT build another.
     let Some(new_wid) = summary.created_windows.first().copied() else {
-        log::error!("apply_tear_off: summary created no window; presenting as-is");
-        return;
+        debug_assert!(
+            !summary.created_windows.is_empty(),
+            "a tear-off summary always creates a window"
+        );
+        log::error!("apply_tear_off: summary created no window");
+        return false;
     };
+    let _guard = ApplyGuard::enter(app.applying_flag());
     new_window.set_window_id(new_wid);
     app.register_window(new_wid, new_window);
     new_window.refresh_active_tab(app);
@@ -365,6 +374,7 @@ pub(crate) fn apply_tear_off(
     orphan_sweep(app, summary);
     app.release_pane_numbers();
     crate::notifications::resync_soon(app);
+    true
 }
 
 /// Whether `tid` is the `active` tab of the window that holds it.

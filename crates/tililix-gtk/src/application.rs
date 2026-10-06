@@ -1496,8 +1496,8 @@ impl Application {
     }
 
     /// Every terminal window, once each: GTK's window list plus the app's
-    /// registry. GTK's list reaches windows the app never modelled (a tab
-    /// tear-off the model refused is presented as-is); the registry reaches
+    /// registry. GTK's list reaches windows the app never modelled (a torn-off
+    /// tab the model does not know is presented unregistered); the registry reaches
     /// the windows of an app that was never registered, whose GTK list is
     /// empty (display tests).
     pub(crate) fn known_windows(&self) -> Vec<crate::window::Window> {
