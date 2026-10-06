@@ -542,7 +542,7 @@ pub(crate) fn tab_indicator(
 }
 
 /// The rule colouring the needs-attention mark under the tab bar's tab
-/// carrying `tab_class` (libadwaita paints it in the system accent).
+/// carrying `tab_class` (libadwaita paints it in the window accent).
 pub(crate) fn tab_attention_css(tab_class: &str, color: (u8, u8, u8)) -> String {
     format!(
         "tab.{tab_class} > indicator {{ background: {}; }} ",
