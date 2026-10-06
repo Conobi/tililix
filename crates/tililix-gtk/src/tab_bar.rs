@@ -60,6 +60,27 @@ pub(crate) const TAB_ON_DARK_CLASS: &str = "tililix-tab-on-dark";
 /// Class put on a tab whose slice of the header gradient is light: black label.
 pub(crate) const TAB_ON_LIGHT_CLASS: &str = "tililix-tab-on-light";
 
+/// The colour `adw_tab`'s label is drawn in: white or black when its slice of
+/// the header gradient set one, else its computed CSS foreground.
+pub(crate) fn tab_foreground(adw_tab: &gtk4::Widget) -> (u8, u8, u8) {
+    if adw_tab.has_css_class(TAB_ON_DARK_CLASS) {
+        return (255, 255, 255);
+    }
+    if adw_tab.has_css_class(TAB_ON_LIGHT_CLASS) {
+        return (0, 0, 0);
+    }
+    let c = adw_tab.color();
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    (byte(c.red()), byte(c.green()), byte(c.blue()))
+}
+
+/// The `AdwTab` under `tab_bar` showing `page`, if one is allocated.
+pub(crate) fn adw_tab_of(tab_bar: &adw::TabBar, page: &adw::TabPage) -> Option<gtk4::Widget> {
+    find_adw_tabs(tab_bar.upcast_ref())
+        .into_iter()
+        .find(|tab| page_of(tab).as_ref() == Some(page))
+}
+
 /// Asks `sample` what sits under each tab and sets the matching label colour.
 ///
 /// `sample` returns `true` for a dark background (white label), `false` for a

@@ -3323,24 +3323,69 @@ impl TabWidget {
                 &self.imp().css_class,
                 color,
             ));
-        let indicator = crate::pane_status::tab_indicator(status, color);
-        let Some((_, page)) =
+        let Some((view, page)) =
             crate::window::find_page_in_any_view(self.upcast_ref::<gtk4::Widget>())
         else {
             return;
         };
+        let indicator =
+            crate::pane_status::tab_indicator(status, color, Self::tab_foreground(&view, &page));
+        self.show_notify_indicator(&page, indicator);
+    }
+
+    /// Re-outlines the shown progress pie after the tab's label colour may
+    /// have changed, such as when it slid over another slice of the header.
+    pub(crate) fn refresh_notify_outline(&self) {
+        let shown = self.imp().notify_indicator.borrow().clone();
+        let Some((page, indicator)) = shown.and_then(|(page, i)| Some((page.upgrade()?, i))) else {
+            return;
+        };
+        let Some(view) = crate::window::find_page_in_any_view(self.upcast_ref::<gtk4::Widget>())
+            .map(|(view, _)| view)
+        else {
+            return;
+        };
+        let outline = Self::tab_foreground(&view, &page);
+        self.show_notify_indicator(
+            &page,
+            crate::pane_status::TabIndicator {
+                outline,
+                ..indicator
+            },
+        );
+    }
+
+    /// The label colour of `page`'s tab in the window holding `view`; mid
+    /// grey, legible on either background, before the tab is allocated.
+    fn tab_foreground(view: &libadwaita::TabView, page: &libadwaita::TabPage) -> (u8, u8, u8) {
+        view.root()
+            .and_then(|root| {
+                root.upcast::<gtk4::Widget>()
+                    .downcast::<crate::window::Window>()
+                    .ok()
+            })
+            .and_then(|window| window.tab_foreground(page))
+            .unwrap_or((128, 128, 128))
+    }
+
+    /// Writes `indicator` to `page` unless it already shows there.
+    fn show_notify_indicator(
+        &self,
+        page: &libadwaita::TabPage,
+        indicator: crate::pane_status::TabIndicator,
+    ) {
         let unchanged =
             self.imp()
                 .notify_indicator
                 .borrow()
                 .as_ref()
                 .is_some_and(|(shown_on, shown)| {
-                    shown_on.upgrade().as_ref() == Some(&page) && *shown == indicator
+                    shown_on.upgrade().as_ref() == Some(page) && *shown == indicator
                 });
         if unchanged {
             return;
         }
-        crate::pane_status::apply_tab_indicator(&page, &indicator);
+        crate::pane_status::apply_tab_indicator(page, &indicator);
         *self.imp().notify_indicator.borrow_mut() = Some((page.downgrade(), indicator));
     }
 

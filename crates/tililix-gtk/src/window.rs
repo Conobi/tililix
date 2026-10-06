@@ -1622,6 +1622,22 @@ impl Window {
             let (r, g, b) = crate::application::sample_stops(&stops, centre / width * 100.0);
             Some(crate::renderer::is_dark_background(r, g, b))
         });
+        // The progress pie is outlined in the label colour just chosen.
+        for tab in crate::tab_bar::find_adw_tabs(tab_bar.upcast_ref()) {
+            let shown = tab
+                .find_property("page")
+                .and_then(|_| tab.property::<Option<adw::TabPage>>("page"))
+                .and_then(|page| page.child().downcast::<crate::tab::TabWidget>().ok());
+            if let Some(shown) = shown {
+                shown.refresh_notify_outline();
+            }
+        }
+    }
+
+    /// The label colour of the tab showing `page` in this window's tab bar.
+    pub(crate) fn tab_foreground(&self, page: &adw::TabPage) -> Option<(u8, u8, u8)> {
+        let tab_bar = self.imp().tab_bar.borrow().clone()?;
+        crate::tab_bar::adw_tab_of(&tab_bar, page).map(|tab| crate::tab_bar::tab_foreground(&tab))
     }
 
     /// Arms or disarms this window's tab drop surface.
