@@ -5217,6 +5217,56 @@ mod tests {
         );
     }
 
+    /// A real primary click on a pane whose program tracks the mouse (nano,
+    /// btop) moves the focus there; the program would otherwise swallow it.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh clicking_a_mouse_tracking_pane_focuses_it"]
+    fn clicking_a_mouse_tracking_pane_focuses_it() {
+        let (app, tid, tab) = seeded_app();
+        let first = tab.focused_pane();
+        tab.split_focused(SplitDirection::Horizontal, None);
+        pump(400);
+        let second = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.tab(tid).expect("seed tab").layout.focused()
+        };
+        assert_ne!(first, second, "precondition: the split took the focus");
+
+        let terminal = tab.terminal_for(first).expect("the first terminal");
+        // Normal mouse tracking with SGR reports, as nano and btop request.
+        terminal.process_output(b"\x1b[?1000h\x1b[?1006h");
+        pump(50);
+
+        // The terminal centre in root coordinates: Xvfb has no window
+        // manager, so the toplevel sits at the root origin.
+        let native = terminal.native().expect("a native");
+        let centre = gtk4::graphene::Point::new(
+            terminal.width() as f32 / 2.0,
+            terminal.height() as f32 / 2.0,
+        );
+        let in_native = terminal
+            .compute_point(&native, &centre)
+            .expect("the terminal is inside its window");
+        let (dx, dy) = native.surface_transform();
+        let (x, y) = (
+            (in_native.x() as f64 + dx).round() as i32,
+            (in_native.y() as f64 + dy).round() as i32,
+        );
+        let status = std::process::Command::new("xdotool")
+            .args(["mousemove", &x.to_string(), &y.to_string(), "click", "1"])
+            .status()
+            .expect("xdotool runs");
+        assert!(status.success(), "xdotool click failed");
+        pump(400);
+
+        assert_eq!(tab.focused_pane(), first, "the model follows the click");
+        assert!(
+            terminal.has_focus(),
+            "the clicked pane's terminal has the keys"
+        );
+    }
+
     /// A colour on the whole tab is one hint under the window bar, not a rule
     /// on every pane header. Once a pane differs, the tab colour dissolves
     /// into pane colours and each pane marks its own.

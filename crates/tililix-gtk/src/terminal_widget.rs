@@ -142,6 +142,9 @@ mod imp {
         last_keypress_time: Cell<Option<std::time::Instant>>,
         /// True while the primary button is held and a selection drag is active.
         is_selecting: Cell<bool>,
+        /// Set by a primary press that only moved the focus here, so its
+        /// release is swallowed too and the program never sees half a click.
+        suppress_primary_release: Cell<bool>,
         /// Selection overlay RGBA in `0..=1`: the pane's accent, set by resync.
         pub(super) selection_color: Cell<(f64, f64, f64, f64)>,
         /// Granularity set at press time (char, word, or line).
@@ -238,6 +241,7 @@ mod imp {
                 cursor_blink_source: RefCell::new(None),
                 last_keypress_time: Cell::new(None),
                 is_selecting: Cell::new(false),
+                suppress_primary_release: Cell::new(false),
                 selection_color: Cell::new(crate::renderer::DEFAULT_SELECTION_COLOR),
                 selection_granularity: Cell::new(SelectionGranularity::Char),
                 selection_scroll_source: RefCell::new(None),
@@ -1932,6 +1936,18 @@ mod imp {
                     .unwrap_or(gdk4::ModifierType::empty());
                 let gdk_button = gesture.current_button();
 
+                // A click on an unfocused pane focuses it first, as Ghostty
+                // does: a program tracking the mouse would otherwise consume
+                // it. The focusing primary click goes no further — no report,
+                // no selection — while other buttons focus and still act.
+                if !widget.has_focus() {
+                    widget.grab_focus();
+                    if gdk_button == gdk4::BUTTON_PRIMARY {
+                        imp.suppress_primary_release.set(true);
+                        return;
+                    }
+                }
+
                 if imp.forward_mouse_button(
                     gdk_button,
                     tililix_vt::ffi::GHOSTTY_MOUSE_ACTION_PRESS,
@@ -1952,8 +1968,6 @@ mod imp {
                 if gdk_button != gdk4::BUTTON_PRIMARY {
                     return;
                 }
-
-                widget.grab_focus();
 
                 let Some(pos) = imp.pixel_to_grid(x, y) else {
                     return;
@@ -1996,6 +2010,11 @@ mod imp {
                     .map(|ev| ev.modifier_state())
                     .unwrap_or(gdk4::ModifierType::empty());
                 let gdk_button = gesture.current_button();
+
+                if gdk_button == gdk4::BUTTON_PRIMARY && imp.suppress_primary_release.replace(false)
+                {
+                    return;
+                }
 
                 imp.forward_mouse_button(
                     gdk_button,
