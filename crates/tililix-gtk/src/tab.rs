@@ -5594,7 +5594,7 @@ mod tests {
         let background_tab = app.tab_widget(background_tid).expect("background tab");
         let fg_of = |slug: &str| {
             let (scheme, _) = tililix_core::resolve_color_scheme(slug, &config.color_schemes);
-            crate::application::css_rgb(scheme.foreground.to_f64())
+            crate::scoped_css::rgb(crate::application::scheme_ui_text(scheme).1.fg)
         };
         let (light_fg, dark_fg) = (fg_of("solarized-light"), fg_of("gruvbox-dark"));
         let assert_own = |when: &str| {

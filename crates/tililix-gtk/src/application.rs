@@ -369,7 +369,7 @@ pub(crate) fn build_window_css(chrome: &WindowChrome, opacity: f64, css_class: &
     let focus_fg = fg(chrome.focus_dark);
     let on_dark = crate::tab_bar::TAB_ON_DARK_CLASS;
     let on_light = crate::tab_bar::TAB_ON_LIGHT_CLASS;
-    let popover_fg = css_rgb(chrome.scheme.foreground.to_f64());
+    let popover_fg = crate::scoped_css::rgb(scheme_ui_text(&chrome.scheme).1.fg);
     let popover_css = build_popover_css(css_class, &chrome.scheme);
     let dialog_css = build_dialog_css(css_class, &chrome.scheme);
     let accent_css = build_accent_css(css_class, chrome.accent.as_ref());
@@ -421,18 +421,43 @@ pub(crate) fn build_window_css(chrome: &WindowChrome, opacity: f64, css_class: &
     )
 }
 
-/// Formats an sRGB triple in `0.0..=1.0` as a CSS `rgb()` value.
-pub(crate) fn css_rgb((r, g, b): (f64, f64, f64)) -> String {
+/// libadwaita's `--dim-opacity` under `prefers-contrast: more`.
+const HIGH_CONTRAST_DIM_OPACITY: f64 = 0.9;
+
+/// The surfaces and UI text of `scheme`'s popovers and dialogs. Text is held
+/// to its contrast targets on every surface either paints, so a menu and a
+/// dialog of one scheme share one text colour.
+pub(crate) fn scheme_ui_text(
+    scheme: &tililix_core::ColorScheme,
+) -> (
+    tililix_core::ui_text::UiSurfaces,
+    tililix_core::ui_text::UiText,
+) {
+    let hex = |c: tililix_core::HexColor| (c.r, c.g, c.b);
+    let surfaces = tililix_core::ui_text::ui_surfaces(hex(scheme.background));
+    let text = tililix_core::ui_text::ui_text(hex(scheme.foreground), &surfaces.all());
+    (surfaces, text)
+}
+
+/// A CSS percentage, as libadwaita writes `--dim-opacity` (`color-mix()`
+/// reads it too, and only takes a percentage).
+fn percent(opacity: f64) -> String {
+    format!("{}%", (opacity * 100.0).round())
+}
+
+/// `selector`'s `--dim-opacity` under `prefers-contrast: more`, where
+/// libadwaita raises its own to 90 %: the derived opacity would otherwise
+/// override that.
+fn high_contrast_dim(selector: &str, dim_opacity: f64) -> String {
     format!(
-        "rgb({},{},{})",
-        (r * 255.0) as u8,
-        (g * 255.0) as u8,
-        (b * 255.0) as u8
+        "@media (prefers-contrast: more) {{ {selector} {{ --dim-opacity: {}; }} }}",
+        percent(dim_opacity.max(HIGH_CONTRAST_DIM_OPACITY))
     )
 }
 
 /// The popover palette for the window carrying `css_class`, derived from
-/// `scheme`.
+/// `scheme`: its background shifted, and the scheme's UI text
+/// ([`tililix_core::ui_text`]) rather than its terminal foreground.
 ///
 /// Libadwaita colours a popover through `--popover-*` and the other named
 /// colour variables, but an inherited variable does not reach `popover >
@@ -443,38 +468,21 @@ pub(crate) fn css_rgb((r, g, b): (f64, f64, f64)) -> String {
 /// its window, so `.<css_class> popover` reaches the same menus a
 /// `window.tililix-window popover` rule did, but only this window's.
 fn build_popover_css(css_class: &str, scheme: &tililix_core::ColorScheme) -> String {
-    let (br, bg, bb) = scheme.background.to_f64();
-    let dark = tililix_core::color::is_dark_background(br, bg, bb);
-    let shift = |c: f64, lighten: bool, amt: f64| -> f64 {
-        if lighten {
-            (c + amt).min(1.0)
-        } else {
-            (c - amt).max(0.0)
-        }
-    };
-    let pop_bg = css_rgb((
-        shift(br, dark, 0.06),
-        shift(bg, dark, 0.06),
-        shift(bb, dark, 0.06),
-    ));
-    let pop_fg = css_rgb(scheme.foreground.to_f64());
-    let base_bg = css_rgb((br, bg, bb));
-    let view_bg = css_rgb((
-        shift(br, !dark, 0.02),
-        shift(bg, !dark, 0.02),
-        shift(bb, !dark, 0.02),
-    ));
-    let card_bg = if dark {
-        "rgba(255,255,255,0.08)"
-    } else {
-        "rgba(255,255,255,0.8)"
-    };
-    let shade = if dark {
+    let (surfaces, text) = scheme_ui_text(scheme);
+    let rgb = crate::scoped_css::rgb;
+    let pop_bg = rgb(surfaces.raised);
+    let pop_fg = rgb(text.fg);
+    let base_bg = rgb(surfaces.window);
+    let view_bg = rgb(surfaces.view);
+    let card_bg = format!("rgba(255,255,255,{})", surfaces.card_alpha());
+    let shade = if surfaces.dark {
         "rgba(0,0,0,0.36)"
     } else {
         "rgba(0,0,0,0.07)"
     };
+    let dim = percent(text.dim_opacity);
     let c = css_class;
+    let high_contrast = high_contrast_dim(&format!(".{c} popover"), text.dim_opacity);
     format!(
         ".{c} popover {{ \
              --window-bg-color: {base_bg}; \
@@ -489,8 +497,10 @@ fn build_popover_css(css_class: &str, scheme: &tililix_core::ColorScheme) -> Str
              --shade-color: {shade}; \
              --popover-bg-color: {pop_bg}; \
              --popover-fg-color: {pop_fg}; \
+             --dim-opacity: {dim}; \
              color: {pop_fg}; \
          }} \
+         {high_contrast} \
          .{c} popover > contents, \
          .{c} popover > arrow {{ \
              background-color: {pop_bg}; \
@@ -502,7 +512,7 @@ fn build_popover_css(css_class: &str, scheme: &tililix_core::ColorScheme) -> Str
 }
 
 /// The dialog palette for the window carrying `css_class`, derived from
-/// `scheme`.
+/// `scheme` like [`build_popover_css`].
 ///
 /// An `AdwDialog` presented on an `AdwApplicationWindow` is a CSS descendant
 /// of it, so these rules reach every dialog of that window and none of
@@ -511,33 +521,22 @@ fn build_popover_css(css_class: &str, scheme: &tililix_core::ColorScheme) -> Str
 /// picked for that gradient. Their accent is the window's (see
 /// [`build_accent_css`]).
 fn build_dialog_css(css_class: &str, scheme: &tililix_core::ColorScheme) -> String {
-    let (br, bg, bb) = scheme.background.to_f64();
-    let dark = tililix_core::color::is_dark_background(br, bg, bb);
-    let shift = |c: f64, lighten: bool, amt: f64| -> f64 {
-        if lighten {
-            (c + amt).min(1.0)
-        } else {
-            (c - amt).max(0.0)
-        }
-    };
-    let shifted = |lighten: bool, amt: f64| {
-        css_rgb((
-            shift(br, lighten, amt),
-            shift(bg, lighten, amt),
-            shift(bb, lighten, amt),
-        ))
-    };
-    let base_bg = css_rgb((br, bg, bb));
-    let fg = css_rgb(scheme.foreground.to_f64());
-    let dialog_bg = shifted(dark, 0.06);
-    let header_bg = shifted(dark, 0.03);
-    let view_bg = shifted(!dark, 0.02);
-    let (card_bg, shade) = if dark {
-        ("rgba(255,255,255,0.08)", "rgba(0,0,0,0.36)")
+    let (surfaces, text) = scheme_ui_text(scheme);
+    let rgb = crate::scoped_css::rgb;
+    let base_bg = rgb(surfaces.window);
+    let fg = rgb(text.fg);
+    let dialog_bg = rgb(surfaces.raised);
+    let header_bg = rgb(surfaces.header);
+    let view_bg = rgb(surfaces.view);
+    let card_bg = format!("rgba(255,255,255,{})", surfaces.card_alpha());
+    let shade = if surfaces.dark {
+        "rgba(0,0,0,0.36)"
     } else {
-        ("rgba(255,255,255,0.8)", "rgba(0,0,0,0.07)")
+        "rgba(0,0,0,0.07)"
     };
+    let dim = percent(text.dim_opacity);
     let d = format!(".{css_class} dialog");
+    let high_contrast = high_contrast_dim(&d, text.dim_opacity);
     format!(
         "{d} {{ \
              --window-bg-color: {base_bg}; \
@@ -558,8 +557,10 @@ fn build_dialog_css(css_class: &str, scheme: &tililix_core::ColorScheme) -> Stri
              --shade-color: {shade}; \
              --popover-bg-color: {dialog_bg}; \
              --popover-fg-color: {fg}; \
+             --dim-opacity: {dim}; \
              color: {fg}; \
          }} \
+         {high_contrast} \
          {d} sheet.background {{ background-color: {dialog_bg}; }} \
          {d} toolbarview > .top-bar {{ background: initial; }} \
          {d} headerbar, \
@@ -1858,6 +1859,56 @@ mod tests {
         let light = build_window_css(&chrome_of(scheme("#fafafa", "#202020")), 1.0, "tililix-w-8");
         let vars = rule_body(&light, ".tililix-w-8 dialog {").expect("dialog palette");
         assert!(vars.contains("--dialog-fg-color: rgb(32,32,32)"), "{vars}");
+    }
+
+    /// Menus and dialogs use the scheme's derived UI text, not its raw
+    /// terminal foreground: gruvbox-dark's beige toned down, solarized-dark's
+    /// faint grey-teal lightened, and a dim opacity that keeps secondary text
+    /// legible, never under libadwaita's 55 %.
+    #[test]
+    fn menus_and_dialogs_use_the_derived_ui_text() {
+        use tililix_core::ui_text::{ui_surfaces, ui_text};
+        let no_user_schemes = std::collections::HashMap::new();
+        let rgb = crate::scoped_css::rgb;
+        for slug in ["gruvbox-dark", "solarized-dark"] {
+            let (scheme, _) = tililix_core::resolve_color_scheme(slug, &no_user_schemes);
+            let hex = |c: tililix_core::HexColor| (c.r, c.g, c.b);
+            let raw = hex(scheme.foreground);
+            let text = ui_text(raw, &ui_surfaces(hex(scheme.background)).all());
+            assert_ne!(text.fg, raw, "{slug}");
+            let (fg, raw) = (rgb(text.fg), rgb(raw));
+            let dim = format!("--dim-opacity: {}%;", (text.dim_opacity * 100.0).round());
+            assert!(text.dim_opacity >= 0.55, "{slug}");
+            // System accent: gruvbox's cursor-derived accent is its raw
+            // foreground, which is not text.
+            let chrome = chrome_with(scheme.clone(), tililix_core::notify::AccentColor::System);
+            let css = build_window_css(&chrome, 1.0, "tililix-w-4");
+            assert!(
+                !css.contains(&raw),
+                "{slug}: raw foreground {raw} left in {css}"
+            );
+            for (selector, vars) in [
+                (".tililix-w-4 popover {", "popover"),
+                (".tililix-w-4 dialog {", "dialog"),
+            ] {
+                let body = rule_body(&css, selector).expect(selector);
+                for var in ["window", "view", "card", vars] {
+                    assert!(
+                        body.contains(&format!("--{var}-fg-color: {fg};")),
+                        "{slug} {selector} --{var}-fg-color: {body}"
+                    );
+                }
+                assert!(body.contains(&dim), "{slug} {selector}: {body}");
+            }
+            let contents = rule_body(&css, ".tililix-w-4 popover > contents").expect("contents");
+            assert!(contents.contains(&format!("color: {fg};")), "{contents}");
+            let header = rule_body(&css, ".tililix-w-4 dialog headerbar,").expect("header");
+            assert!(header.contains(&format!("color: {fg};")), "{header}");
+            assert!(
+                css.contains("@media (prefers-contrast: more)"),
+                "high contrast keeps libadwaita's stronger dim: {css}"
+            );
+        }
     }
 
     /// A window with no tab yet still gets a full palette from the default
