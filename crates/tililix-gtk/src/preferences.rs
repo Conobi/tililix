@@ -1253,7 +1253,8 @@ const ROUTING_SUBTITLES: [&str; 3] = [
     "On the desktop whenever a notification service runs; in Tililix otherwise",
 ];
 /// Labels of the "Accent Colour" combo, in `AccentColor::ALL` order.
-const ACCENT_LABELS: [&str; 12] = [
+const ACCENT_LABELS: [&str; 14] = [
+    "Theme (auto)",
     "Red",
     "Green",
     "Yellow",
@@ -1266,6 +1267,7 @@ const ACCENT_LABELS: [&str; 12] = [
     "Bright Blue",
     "Bright Magenta",
     "Bright Cyan",
+    "System",
 ];
 
 /// Where `value` sits in `all`, as a combo index (0 when absent).
@@ -1315,7 +1317,7 @@ fn build_global_notifications_group(
         .build();
     let accent_row = adw::ComboRow::builder()
         .title("Accent Colour")
-        .subtitle("Marks panes that want attention, from each terminal's palette; a context colour takes precedence")
+        .subtitle("Colours notification marks, progress, selected text and buttons. A pane's context colour overrides it.")
         .model(&gtk4::StringList::new(&ACCENT_LABELS))
         .selected(combo_index(&AccentColor::ALL, &current.accent_color))
         .build();
@@ -1931,6 +1933,15 @@ mod tests {
     }
 
     #[test]
+    fn accent_labels_follow_the_setting_order() {
+        use tililix_core::notify::AccentColor;
+        assert_eq!(ACCENT_LABELS.len(), AccentColor::ALL.len());
+        assert_eq!(ACCENT_LABELS[0], "Theme (auto)");
+        assert_eq!(ACCENT_LABELS[2], "Green");
+        assert_eq!(ACCENT_LABELS[13], "System");
+    }
+
+    #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_notifications_group_applies_and_saves_global_settings"]
     fn the_notifications_group_applies_and_saves_global_settings() {
         use tililix_core::notify::{GlobalNotificationSettings, Routing, ToastPosition};
@@ -1963,15 +1974,15 @@ mod tests {
         let accent = row_titled::<adw::ComboRow>(&group, "Accent Colour");
         assert_eq!(
             (position.selected(), routing.selected(), accent.selected()),
-            (2, 0, 1),
-            "the defaults: top right, automatic, green"
+            (2, 0, 0),
+            "the defaults: top right, automatic, theme"
         );
         assert!(position.subtitle().is_some_and(|s| !s.is_empty()));
         assert_eq!(routing.subtitle().as_deref(), Some(ROUTING_SUBTITLES[0]));
 
         position.set_selected(4);
         routing.set_selected(1);
-        accent.set_selected(3);
+        accent.set_selected(4);
         let want = GlobalNotificationSettings {
             toast_position: ToastPosition::BottomCenter,
             routing: Routing::PreferInWindow,
@@ -1999,7 +2010,7 @@ mod tests {
         // Back to the defaults: the table goes, nothing else does.
         position.set_selected(2);
         routing.set_selected(0);
-        accent.set_selected(1);
+        accent.set_selected(0);
         pump(800);
         let saved = std::fs::read_to_string(&config_file).expect("config written");
         let (parsed, _) = tililix_core::Config::from_toml(&saved);
