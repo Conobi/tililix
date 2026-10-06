@@ -1,13 +1,23 @@
 //! Build script for tililix-vt.
 //!
-//! Compiles libghostty-vt from the ghostty submodule using Zig,
-//! then links the resulting shared library. Copies the .so and
-//! soname symlink to `target/<profile>/lib/` so the binary can
-//! find it via RUNPATH at runtime.
+//! Compiles libghostty-vt from the ghostty submodule using Zig, then links
+//! the static archive the build installs. No `libghostty-vt.so` is looked up
+//! at runtime, so a system copy with the same SONAME but another ABI (Arch's
+//! `ghostty` package ships one) can never be loaded instead.
 
 use std::env;
 use std::path::PathBuf;
 use std::process::Command;
+
+/// System libraries the archive needs, linked dynamically.
+///
+/// `libghostty-vt-static.pc` lists none (`Libs.private` is empty at the
+/// pinned commit). `nm -u libghostty-vt.a` shows only glibc symbols: Zig's
+/// bundled compiler_rt exports weak symbols (no clash with Rust's
+/// compiler_builtins) and the vendored C++ (simdutf, highway) defines its
+/// own runtime hooks, so no C++ runtime is linked. Recheck after a
+/// submodule update.
+const SYSTEM_LIBS: &[&str] = &["c"];
 
 fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
@@ -45,14 +55,17 @@ fn main() {
 
     let lib_dir = install_prefix.join("lib");
     println!("cargo:rustc-link-search=native={}", lib_dir.display());
-    println!("cargo:rustc-link-lib=dylib=ghostty-vt");
+    // `+verbatim` names the exact file, so the linker cannot resolve it to
+    // the `.so` the same Zig build installs next to it.
+    println!("cargo:rustc-link-lib=static:+verbatim=libghostty-vt.a");
+    for lib in SYSTEM_LIBS {
+        println!("cargo:rustc-link-lib=dylib={lib}");
+    }
 
-    println!("cargo:rustc-link-lib=dylib=c");
-    println!("cargo:rustc-link-lib=dylib=m");
-    println!("cargo:rustc-link-lib=dylib=stdc++");
-
-    copy_so_to_target_lib(&out_dir, &lib_dir);
-
+    println!(
+        "cargo:rerun-if-changed={}",
+        lib_dir.join("libghostty-vt.a").display()
+    );
     println!("cargo:rerun-if-changed=ghostty/src");
     println!("cargo:rerun-if-changed=ghostty/build.zig");
     println!("cargo:rerun-if-changed=build.rs");
@@ -60,94 +73,6 @@ fn main() {
 
     let include_dir = ghostty_dir.join("include");
     println!("cargo:include={}", include_dir.display());
-}
-
-/// Copy the shared library and soname symlink to `target/<profile>/lib/`.
-fn copy_so_to_target_lib(out_dir: &std::path::Path, zig_lib_dir: &std::path::Path) {
-    use std::fs;
-    use std::os::unix::fs::symlink;
-
-    let so_file = "libghostty-vt.so.0.1.0";
-    let so_soname = "libghostty-vt.so.0";
-
-    let src = zig_lib_dir.join(so_file);
-    if !src.exists() {
-        println!(
-            "cargo:warning=Post-build: {} not found at {}, skipping copy",
-            so_file,
-            zig_lib_dir.display()
-        );
-        return;
-    }
-
-    let target_profile_dir = match find_target_profile_dir(out_dir) {
-        Some(d) => d,
-        None => {
-            println!(
-                "cargo:warning=Post-build: could not determine target/<profile>/ from OUT_DIR={}",
-                out_dir.display()
-            );
-            return;
-        }
-    };
-
-    let dest_dir = target_profile_dir.join("lib");
-    fs::create_dir_all(&dest_dir).unwrap_or_else(|e| {
-        panic!("Failed to create {}: {}", dest_dir.display(), e);
-    });
-
-    let dest_file = dest_dir.join(so_file);
-    let dest_link = dest_dir.join(so_soname);
-
-    let tmp_file = dest_dir.join(format!("{}.tmp", so_file));
-    if let Err(e) = fs::copy(&src, &tmp_file) {
-        println!(
-            "cargo:warning=Post-build: failed to copy {} to {}: {}",
-            src.display(),
-            tmp_file.display(),
-            e
-        );
-        return;
-    }
-    if let Err(e) = fs::rename(&tmp_file, &dest_file) {
-        println!(
-            "cargo:warning=Post-build: failed to rename {} to {}: {}",
-            tmp_file.display(),
-            dest_file.display(),
-            e
-        );
-        return;
-    }
-
-    let _ = fs::remove_file(&dest_link);
-    if let Err(e) = symlink(so_file, &dest_link) {
-        println!(
-            "cargo:warning=Post-build: failed to create symlink {} -> {}: {}",
-            dest_link.display(),
-            so_file,
-            e
-        );
-        return;
-    }
-
-    eprintln!(
-        "Post-build: copied {} and symlink {} to {}",
-        so_file,
-        so_soname,
-        dest_dir.display()
-    );
-}
-
-/// Walk up from `out_dir` to find the `target/<profile>/` directory.
-fn find_target_profile_dir(out_dir: &std::path::Path) -> Option<PathBuf> {
-    let mut dir = out_dir.to_path_buf();
-    for _ in 0..10 {
-        dir = dir.parent()?.to_path_buf();
-        if dir.join("build").is_dir() && dir.file_name().map(|n| n != "build").unwrap_or(false) {
-            return Some(dir);
-        }
-    }
-    None
 }
 
 /// Zig release series libghostty-vt's `build.zig.zon` requires
