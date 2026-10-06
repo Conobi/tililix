@@ -1413,6 +1413,37 @@ fn put(item: &mut toml_edit::Item, key: &str, value: toml_edit::Value, is_defaul
     }
 }
 
+/// Removes the old `bell = "<mode>"` string from `notifications`, returning
+/// the comment written above it and after it, one `#` line each, if any.
+fn take_old_bell_string(notifications: &mut toml_edit::Item) -> Option<String> {
+    let table = notifications.as_table_like_mut()?;
+    if !table.get("bell").is_some_and(|b| b.as_str().is_some()) {
+        return None;
+    }
+    let above = table
+        .key("bell")
+        .and_then(|k| k.leaf_decor().prefix())
+        .and_then(|raw| raw.as_str())
+        .unwrap_or_default()
+        .to_owned();
+    let after = table
+        .get("bell")
+        .and_then(toml_edit::Item::as_value)
+        .and_then(|v| v.decor().suffix())
+        .and_then(|raw| raw.as_str())
+        .unwrap_or_default()
+        .to_owned();
+    table.remove("bell");
+    let comment: String = above
+        .lines()
+        .chain(after.lines())
+        .map(str::trim)
+        .filter(|line| line.starts_with('#'))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    (!comment.is_empty()).then_some(comment)
+}
+
 /// The comment above a dropped table's header, with that header's position,
 /// waiting for [`rehome_comments`] to put it back in place.
 type Orphan = (isize, String);
@@ -1638,6 +1669,12 @@ impl Config {
             }
 
             let (n, n_defaults) = (&profile.notifications, &defaults.notifications);
+            // The header the notifications keys sit under, before any edit.
+            let section_position = item
+                .get("notifications")
+                .and_then(toml_edit::Item::as_table)
+                .and_then(toml_edit::Table::position)
+                .or_else(|| item.as_table().and_then(toml_edit::Table::position));
             let notifications =
                 child_table(item, "notifications", &format!("{path}.notifications"))?;
             put(
@@ -1667,12 +1704,9 @@ impl Config {
             let (bell, bell_defaults) = (&n.bell, &n_defaults.bell);
             // The old `bell = "<mode>"` string, which the loader already
             // ignores with a warning, makes way for the table; left in place
-            // it would make every save fail with `NotATable`.
-            if let Some(table) = notifications.as_table_like_mut() {
-                if table.get("bell").is_some_and(|b| b.as_str().is_some()) {
-                    table.remove("bell");
-                }
-            }
+            // it would make every save fail with `NotATable`. Its comment
+            // moves onto the table.
+            let old_bell_comment = take_old_bell_string(notifications);
             let bell_item =
                 child_table(notifications, "bell", &format!("{path}.notifications.bell"))?;
             put(
@@ -1693,6 +1727,18 @@ impl Config {
                 bell.indicator.into(),
                 bell.indicator == bell_defaults.indicator,
             );
+            if let Some(comment) = old_bell_comment {
+                match bell_item {
+                    toml_edit::Item::Table(t) if !t.is_empty() && !t.is_dotted() => {
+                        let rest = t.decor().prefix().and_then(|raw| raw.as_str());
+                        let prefix = format!("\n{comment}{}", rest.unwrap_or_default());
+                        t.decor_mut().set_prefix(prefix);
+                    }
+                    // No header to carry it: it goes after the section that
+                    // held the old string, like a dropped table's comment.
+                    _ => orphans.extend(section_position.map(|p| (p, comment))),
+                }
+            }
             drop_if_empty(notifications, "bell", &mut orphans);
             drop_if_empty(item, "notifications", &mut orphans);
         }
@@ -3146,6 +3192,48 @@ unfocused_text_desaturation = -0.3
             &cfg.profiles,
         )
         .unwrap();
+        assert!(!toml_str.contains("visual"), "{toml_str}");
+    }
+
+    #[test]
+    fn the_old_bell_mode_string_hands_its_comment_to_the_bell_table() {
+        let existing = "[profiles.dev.notifications]\n# keep me\nbell = \"visual\" # and me\n\n\
+                        [profiles.other]\nfont_size = 12\n";
+        let write = |cfg: &Config| {
+            Config::write_profiles_to_toml(
+                existing,
+                &cfg.default_profile,
+                &cfg.profile_order,
+                &cfg.profiles,
+            )
+            .unwrap()
+        };
+        let (mut cfg, _) = Config::from_toml(existing);
+        cfg.profiles
+            .get_mut("dev")
+            .unwrap()
+            .notifications
+            .bell
+            .sound = SoundChoice::File("/srv/u/bell.oga".into());
+        let toml_str = write(&cfg);
+        assert!(
+            toml_str.contains("# keep me\n# and me\n[profiles.dev.notifications.bell]"),
+            "{toml_str}"
+        );
+        assert!(!toml_str.contains("visual"), "{toml_str}");
+        let (parsed, warnings) = Config::from_toml(&toml_str);
+        assert!(warnings.is_empty(), "{warnings:?}\n{toml_str}");
+        assert_eq!(parsed.profiles["dev"], cfg.profiles["dev"], "{toml_str}");
+
+        // A bell table left at its defaults is not written: the comment
+        // stays where the old string was, above the next header.
+        let (cfg, _) = Config::from_toml(existing);
+        let toml_str = write(&cfg);
+        let comment = toml_str.find("# keep me\n# and me\n");
+        assert!(
+            comment.is_some_and(|c| toml_str[c..].contains("[profiles.other]")),
+            "{toml_str}"
+        );
         assert!(!toml_str.contains("visual"), "{toml_str}");
     }
 
