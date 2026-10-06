@@ -1304,7 +1304,8 @@ impl Application {
     /// config watcher — via `mark_self_write()` — *before* writing, so the
     /// file-system event this write triggers is recognized as our own and
     /// doesn't cause a reload. A file that cannot be read or edited is left
-    /// untouched rather than overwritten.
+    /// untouched rather than overwritten, and the write itself is atomic:
+    /// see [`crate::config_save::write_atomically`].
     fn write_config(&self) -> Result<(), crate::config_save::SaveFailure> {
         use crate::config_save::SaveFailure;
         let path = crate::config_watcher::config_path();
@@ -1333,7 +1334,7 @@ impl Application {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(SaveFailure::CreateDir)?;
         }
-        std::fs::write(&path, &new_content).map_err(SaveFailure::Write)?;
+        crate::config_save::write_atomically(&path, &new_content).map_err(SaveFailure::Write)?;
         log::info!("wrote config to {}", path.display());
         Ok(())
     }
