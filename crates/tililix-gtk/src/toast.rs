@@ -216,8 +216,8 @@ fn detach(revealer: &gtk4::Revealer) {
     }
 }
 
-/// See [`ToastWidget::connect_finished`].
-type OnFinished = Box<dyn FnOnce(&ToastWidget)>;
+/// A one-shot toast hook, as [`ToastWidget::connect_finished`] takes.
+type ToastHook = Box<dyn FnOnce(&ToastWidget)>;
 
 /// One toast. Clones share it. Once dismissed it never comes back.
 #[derive(Clone)]
@@ -234,7 +234,10 @@ struct ToastInner {
     /// Announced when the toast slides in.
     spoken: String,
     /// Run once, when the toast is dismissed.
-    on_finished: RefCell<Option<OnFinished>>,
+    on_finished: RefCell<Option<ToastHook>>,
+    /// Run once, when the toast has left its stack (after any slide). Its
+    /// layer lets go of it then, so its colour rules go with it.
+    on_removed: RefCell<Option<ToastHook>>,
     /// The toast's colours, kept as long as the toast.
     style: crate::scoped_css::ScopedStyle,
     colors: Cell<ToastColors>,
@@ -309,13 +312,6 @@ impl ToastWidget {
             .transition_duration(SLIDE_MS)
             .reveal_child(false)
             .build();
-        // Removed once slid out (at once when there is no slide).
-        revealer.connect_child_revealed_notify(|r| {
-            if !r.reveals_child() && !r.is_child_revealed() {
-                detach(r);
-            }
-        });
-
         let toast = Self(Rc::new(ToastInner {
             revealer,
             live: Cell::new(true),
@@ -324,11 +320,23 @@ impl ToastWidget {
             timer: RefCell::new(None),
             spoken,
             on_finished: RefCell::new(None),
+            on_removed: RefCell::new(None),
             style,
             colors: Cell::new(content.colors),
             dot: content.dot,
         }));
 
+        // Removed once slid out (at once when there is no slide).
+        let weak = Rc::downgrade(&toast.0);
+        toast.0.revealer.connect_child_revealed_notify(move |r| {
+            if r.reveals_child() || r.is_child_revealed() {
+                return;
+            }
+            match weak.upgrade() {
+                Some(inner) => Self(inner).remove(),
+                None => detach(r),
+            }
+        });
         let weak = Rc::downgrade(&toast.0);
         close.connect_clicked(move |_| {
             if let Some(inner) = weak.upgrade() {
@@ -417,10 +425,19 @@ impl ToastWidget {
         let revealer = &self.0.revealer;
         revealer.set_reveal_child(false);
         if !revealer.is_child_revealed() {
-            detach(revealer);
+            self.remove();
         }
         let finished = self.0.on_finished.take();
         if let Some(f) = finished {
+            f(self);
+        }
+    }
+
+    /// Takes the toast out of its stack and tells its layer. Idempotent.
+    fn remove(&self) {
+        detach(&self.0.revealer);
+        let removed = self.0.on_removed.take();
+        if let Some(f) = removed {
             f(self);
         }
     }
@@ -546,7 +563,8 @@ struct LayerInner {
     overlay: gtk4::Overlay,
     /// Created on first use.
     stacks: RefCell<Vec<(ToastPosition, gtk4::Box)>>,
-    /// Every toast shown here that may still be live, oldest first.
+    /// Every toast shown here that has not left its stack yet, oldest
+    /// first. One that slides out stays until it is gone, its colours too.
     toasts: RefCell<Vec<ToastWidget>>,
     /// Height of the header bar the top stacks stay below.
     top_inset: Cell<i32>,
@@ -582,15 +600,21 @@ impl ToastLayer {
     /// toasts in this window go first, so at most [`MAX_TOASTS`] stay up.
     pub(crate) fn show(&self, content: &ToastContent<'_>, position: ToastPosition) -> ToastWidget {
         let evicted: Vec<ToastWidget> = {
-            let mut toasts = self.0.toasts.borrow_mut();
-            toasts.retain(ToastWidget::is_live);
-            let excess = (toasts.len() + 1).saturating_sub(MAX_TOASTS);
-            toasts.drain(..excess).collect()
+            let toasts = self.0.toasts.borrow();
+            let live: Vec<&ToastWidget> = toasts.iter().filter(|t| t.is_live()).collect();
+            let excess = (live.len() + 1).saturating_sub(MAX_TOASTS);
+            live[..excess].iter().map(|t| (*t).clone()).collect()
         };
         for old in &evicted {
             old.dismiss();
         }
         let toast = ToastWidget::new(content, transition(position, animations_enabled()));
+        let weak = Rc::downgrade(&self.0);
+        *toast.0.on_removed.borrow_mut() = Some(Box::new(move |gone: &ToastWidget| {
+            if let Some(inner) = weak.upgrade() {
+                inner.toasts.borrow_mut().retain(|t| !t.is(gone));
+            }
+        }));
         let stack = self.stack(position);
         if position.at_top() {
             stack.prepend(toast.widget());
@@ -836,6 +860,22 @@ mod tests {
         );
         assert!(!top[1].is_live() && !top[2].is_live());
         assert!(top[3].is_live());
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_finished_toast_leaves_its_layer"]
+    fn a_finished_toast_leaves_its_layer() {
+        let (_window, layer) = shown_layer();
+        let toast = layer.show(&content("t"), ToastPosition::TopRight);
+        let inner = Rc::downgrade(&toast.0);
+        toast.dismiss();
+        drop(toast);
+        pump(50);
+        assert!(layer.0.toasts.borrow().is_empty(), "pruned when removed");
+        assert!(
+            inner.upgrade().is_none(),
+            "nothing keeps the toast, nor its colour rules"
+        );
     }
 
     #[test]
