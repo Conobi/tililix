@@ -10,6 +10,15 @@ pub(crate) fn system_rgb() -> Rgb {
     (byte(rgba.red()), byte(rgba.green()), byte(rgba.blue()))
 }
 
+/// The fill of `window`'s accent, which its dialogs and the toasts no pane
+/// sent wear: the focused pane's scheme accent, or libadwaita's under the
+/// System setting.
+pub(crate) fn window_rgb(window: &crate::window::Window) -> Rgb {
+    window
+        .chrome_accent()
+        .map_or_else(system_rgb, |accent| accent.fill)
+}
+
 /// Resyncs every pane's accent when the desktop accent changes while the
 /// setting is `System`. Connect once, at startup: the handler lives as long
 /// as the default style manager and holds the app only weakly.

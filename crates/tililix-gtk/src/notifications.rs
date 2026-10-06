@@ -466,47 +466,36 @@ fn show_toast(app: &Application, toast: &notify::Toast) {
 
 /// How a toast for `pane` shown in `window` looks: the colours of
 /// [`shown_scheme`], the source pane's attention colour, and its context
-/// colour for the origin dot.
+/// colour for the origin dot. Once the pane is gone, the window's own palette
+/// ([`window_toast_colors`]) and no dot.
 fn toast_look(
     app: &Application,
     window: &crate::window::Window,
     pane: PaneId,
 ) -> (crate::toast::ToastColors, Option<(u8, u8, u8)>) {
+    let Some(tab) = tab_of_pane(app, pane) else {
+        return (window_toast_colors(app, window), None);
+    };
     let config = app.config();
-    let tab = tab_of_pane(app, pane);
     let scheme = shown_scheme(window, &config);
-    let accent = tab.as_ref().map_or_else(
-        || {
-            tililix_core::notify::attention_rgb(
-                None,
-                &scheme,
-                config.notifications.accent_color,
-                crate::accent::system_rgb,
-            )
-        },
-        |tab| tab.attention_rgb(pane, &config),
-    );
     (
-        crate::toast::ToastColors::on_scheme(&scheme, accent),
-        tab.and_then(|tab| tab.pane_context_rgb(pane)),
+        crate::toast::ToastColors::on_scheme(&scheme, tab.attention_rgb(pane, &config)),
+        tab.pane_context_rgb(pane),
     )
 }
 
-/// The colours of a toast no pane sent, such as a failed settings save:
-/// those of [`shown_scheme`], with the accent derived from that scheme.
+/// The colours of a toast no pane sent, such as a failed settings save: the
+/// window's palette, the focused pane's scheme with its accent (libadwaita's
+/// under System), as its dialogs wear. The accent keeps its 3:1 contrast on
+/// that surface.
 pub(crate) fn window_toast_colors(
     app: &Application,
     window: &crate::window::Window,
 ) -> crate::toast::ToastColors {
-    let config = app.config();
-    let scheme = shown_scheme(window, &config);
-    let accent = tililix_core::notify::attention_rgb(
-        None,
-        &scheme,
-        config.notifications.accent_color,
-        crate::accent::system_rgb,
-    );
-    crate::toast::ToastColors::on_scheme(&scheme, accent)
+    let scheme = window
+        .chrome_scheme()
+        .unwrap_or_else(|| shown_scheme(window, &app.config()));
+    crate::toast::ToastColors::on_scheme(&scheme, crate::accent::window_rgb(window))
 }
 
 /// The colour scheme of the tab `window` shows (the one most of its panes
@@ -1069,6 +1058,54 @@ mod tests {
         app.apply_config_changes(&config, tililix_core::ConfigChange::NOTIFICATIONS_GLOBAL);
         let css = window.chrome_css_text();
         assert!(!css.contains("--accent-bg-color:"), "{css}");
+    }
+
+    /// A toast no pane sent (a failed save) wears the window's palette: the
+    /// focused pane's scheme for its surface and that scheme's accent, even
+    /// when most of the tab's panes show another scheme, so the accent keeps
+    /// its contrast against the surface it sits on.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_paneless_toast_wears_the_window_palette"]
+    fn a_paneless_toast_wears_the_window_palette() {
+        use tililix_core::notify::AccentColor;
+        let (app, wid, tid) = seeded_app();
+        let paper = install_paper_profile(&app);
+        let first = leaves(&app, tid)[0];
+        split(&app, tid, first);
+        split(&app, tid, first);
+        let all = leaves(&app, tid);
+        assert_eq!(all.len(), 3);
+        let paper_pane = *all.last().expect("three panes");
+        apply_op(&app, |ws| {
+            ws.set_pane_profile(tid, paper_pane, Some("paper".into()))
+        });
+        apply_op(&app, |ws| ws.focus_pane(tid, paper_pane));
+        let window = app.window_widget(wid).expect("window");
+
+        let colors = window_toast_colors(&app, &window);
+        let paper_bg = (paper.background.r, paper.background.g, paper.background.b);
+        let paper_fill = AccentColor::Auto
+            .scheme_accent(&paper)
+            .expect("not System")
+            .fill;
+        assert_eq!(
+            colors.background, paper_bg,
+            "the focused pane's surface, though two panes of three are plain"
+        );
+        assert_eq!(colors.accent, paper_fill, "the focused pane's accent");
+        let unit = |(r, g, b): (u8, u8, u8)| {
+            (
+                f64::from(r) / 255.0,
+                f64::from(g) / 255.0,
+                f64::from(b) / 255.0,
+            )
+        };
+        let contrast =
+            tililix_core::color::contrast_ratio(unit(colors.accent), unit(colors.background));
+        assert!(
+            contrast >= tililix_core::accent::MIN_FILL_CONTRAST,
+            "accent on surface: {contrast}"
+        );
     }
 
     fn page_of(app: &Application, tid: TabId) -> adw::TabPage {

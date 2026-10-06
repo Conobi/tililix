@@ -60,6 +60,12 @@ mod imp {
         pub(super) chrome_css_text: RefCell<String>,
         /// Unique CSS class scoping this window's stylesheet (e.g. `tililix-w-1`).
         pub(super) chrome_css_class: String,
+        /// The scheme `chrome_css` was built from (the focused pane's), kept
+        /// for the toasts no pane sent, which wear it.
+        pub(super) chrome_scheme: RefCell<Option<tililix_core::ColorScheme>>,
+        /// The accent `chrome_css` hands libadwaita (`None`: System), kept
+        /// for the same toasts.
+        pub(super) chrome_accent: Cell<Option<tililix_core::accent::Accent>>,
         /// The stops of the gradient currently painted behind the header, kept
         /// so each tab can be asked what colour sits underneath it.
         pub(super) gradient_stops: RefCell<Vec<crate::application::GradientStop>>,
@@ -106,6 +112,8 @@ mod imp {
                     "tililix-w-{}",
                     super::NEXT_WINDOW_CSS_ID.fetch_add(1, Ordering::Relaxed)
                 ),
+                chrome_scheme: RefCell::new(None),
+                chrome_accent: Cell::new(None),
                 gradient_stops: RefCell::new(Vec::new()),
                 tab_fg_armed: Cell::new(false),
                 title_box: RefCell::new(None),
@@ -1539,6 +1547,8 @@ impl Window {
     /// would paint colours that are not this window's active pane's.
     pub(crate) fn apply_chrome(&self, chrome: &crate::application::WindowChrome, opacity: f64) {
         let imp = self.imp();
+        *imp.chrome_scheme.borrow_mut() = Some(chrome.scheme.clone());
+        imp.chrome_accent.set(chrome.accent);
         let css = crate::application::build_window_css(chrome, opacity, &imp.chrome_css_class);
         if *imp.chrome_css_text.borrow() == css {
             return;
@@ -1555,6 +1565,18 @@ impl Window {
     #[cfg(test)]
     pub(crate) fn chrome_css_text(&self) -> String {
         self.imp().chrome_css_text.borrow().clone()
+    }
+
+    /// The scheme this window's stylesheet was last built from: its active
+    /// tab's focused pane's. `None` before the first `refresh_chrome`.
+    pub(crate) fn chrome_scheme(&self) -> Option<tililix_core::ColorScheme> {
+        self.imp().chrome_scheme.borrow().clone()
+    }
+
+    /// The accent this window's stylesheet gives libadwaita; `None` under the
+    /// System setting.
+    pub(crate) fn chrome_accent(&self) -> Option<tililix_core::accent::Accent> {
+        self.imp().chrome_accent.get()
     }
 
     /// Recolours every tab label from the gradient underneath it, over the next
