@@ -736,4 +736,22 @@ mod tests {
         assert_eq!((info.grid_cols, info.grid_rows), (4, 2));
         assert_eq!((info.pixel_width, info.pixel_height), (40, 40));
     }
+
+    /// A line longer than the width soft-wraps its first row; a short line
+    /// and the last row of the long one do not.
+    #[test]
+    fn soft_wrap_flag_follows_line_length() {
+        let mut term = Terminal::new(5, 10, 0).expect("terminal creation");
+        term.feed(b"short\r\n0123456789abc");
+        let screen = term.screen();
+        assert!(!screen.is_row_wrapped(0), "a short line is not wrapped");
+        assert!(
+            screen.is_row_wrapped(1),
+            "an over-long line wraps its first row"
+        );
+        assert!(
+            !screen.is_row_wrapped(2),
+            "the continuation row ends the line"
+        );
+    }
 }

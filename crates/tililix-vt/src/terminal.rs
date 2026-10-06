@@ -1067,16 +1067,11 @@ impl Terminal {
                 col_idx += 1;
             }
 
-            // Extract soft-wrap flag from raw row.
-            let mut raw_row: u64 = 0;
-            unsafe {
-                ffi::ghostty_render_state_row_get(
-                    self.row_iter,
-                    ffi::GHOSTTY_RENDER_STATE_ROW_DATA_RAW,
-                    &mut raw_row as *mut u64 as *mut c_void,
-                );
-            }
-            let is_wrapped = (raw_row >> 32) & 1 != 0;
+            // Soft-wrap flag; an FFI error reads as "not wrapped".
+            let is_wrapped = ffi::render_row_wrap(self.row_iter).unwrap_or_else(|(step, rc)| {
+                log::debug!("{step} failed with code {rc}; row {row_idx} read as not wrapped");
+                false
+            });
             cache.screen.set_row_wrap(row_idx, is_wrapped);
 
             // Clear per-row dirty flag.

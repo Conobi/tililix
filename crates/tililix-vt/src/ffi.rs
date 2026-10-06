@@ -236,6 +236,9 @@ pub const GHOSTTY_TERMINAL_OPT_PROGRESS_REPORT: i32 = 30;
 pub type GhosttyCell = u64;
 /// Opaque row value (packed u64).
 pub type GhosttyRow = u64;
+/// `ghostty_row_get` key for the soft-wrap flag (`bool`); `GhosttyRowData`
+/// in `include/ghostty/vt/screen.h`.
+pub const GHOSTTY_ROW_DATA_WRAP: i32 = 1;
 
 // Cell data types for ghostty_cell_get().
 pub const GHOSTTY_CELL_DATA_CODEPOINT: i32 = 1;
@@ -1663,6 +1666,42 @@ pub(crate) fn kitty_placement_render_info(
         ghostty_kitty_graphics_placement_render_info(iterator, image, terminal, &mut info)
     };
     (rc == GHOSTTY_SUCCESS).then_some(info)
+}
+
+/// Whether the render-state row `iterator` is on is soft-wrapped.
+///
+/// `iterator` must be live and positioned on a row (its last `next`
+/// returned true). On error, returns the failing step and its code.
+pub(crate) fn render_row_wrap(
+    iterator: GhosttyRenderStateRowIterator,
+) -> Result<bool, (&'static str, GhosttyResult)> {
+    let mut row: GhosttyRow = 0;
+    // SAFETY: `iterator` is live and on a row (caller contract); ROW_DATA_RAW
+    // writes one `GhosttyRow`.
+    let rc = unsafe {
+        ghostty_render_state_row_get(
+            iterator,
+            GHOSTTY_RENDER_STATE_ROW_DATA_RAW,
+            &mut row as *mut GhosttyRow as *mut c_void,
+        )
+    };
+    if rc != GHOSTTY_SUCCESS {
+        return Err(("render_state_row_get(RAW)", rc));
+    }
+    let mut wrap = false;
+    // SAFETY: `row` is a value just read from the library; DATA_WRAP writes
+    // one `bool`.
+    let rc = unsafe {
+        ghostty_row_get(
+            row,
+            GHOSTTY_ROW_DATA_WRAP,
+            &mut wrap as *mut bool as *mut c_void,
+        )
+    };
+    if rc != GHOSTTY_SUCCESS {
+        return Err(("row_get(WRAP)", rc));
+    }
+    Ok(wrap)
 }
 
 /// Copies the render state's colors into `out`, which must come from
