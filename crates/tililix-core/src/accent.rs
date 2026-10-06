@@ -148,7 +148,7 @@ fn hex(c: HexColor) -> Rgb {
     (c.r, c.g, c.b)
 }
 
-fn unit((r, g, b): Rgb) -> (f64, f64, f64) {
+pub(crate) fn unit((r, g, b): Rgb) -> (f64, f64, f64) {
     (
         f64::from(r) / 255.0,
         f64::from(g) / 255.0,
@@ -156,12 +156,12 @@ fn unit((r, g, b): Rgb) -> (f64, f64, f64) {
     )
 }
 
-fn oklab(rgb: Rgb) -> (f64, f64, f64) {
+pub(crate) fn oklab(rgb: Rgb) -> (f64, f64, f64) {
     let (r, g, b) = unit(rgb);
     srgb_to_oklab(r, g, b)
 }
 
-fn chroma(rgb: Rgb) -> f64 {
+pub(crate) fn chroma(rgb: Rgb) -> f64 {
     let (_, a, b) = oklab(rgb);
     a.hypot(b)
 }
@@ -175,13 +175,31 @@ fn auto_source(scheme: &ColorScheme) -> Rgb {
 }
 
 fn with_contrast(source: Rgb, background: Rgb) -> Rgb {
-    let bg = unit(background);
-    let passes = |c: Rgb| contrast_ratio(unit(c), bg) >= MIN_FILL_CONTRAST;
+    let fill = reach_contrast(source, &[background], MIN_FILL_CONTRAST);
+    debug_assert!(
+        contrast_ratio(unit(fill), unit(background)) >= MIN_FILL_CONTRAST,
+        "black or white always reach 3:1"
+    );
+    fill
+}
+
+/// `source` unchanged when it has `target` contrast against every surface;
+/// else its OKLab lightness moved, no further than needed, toward black or
+/// white (whichever contrasts more with the worst surface), keeping hue. When
+/// even black or white falls short, that end is returned.
+pub(crate) fn reach_contrast(source: Rgb, surfaces: &[Rgb], target: f64) -> Rgb {
+    let worst = |c: (f64, f64, f64)| {
+        surfaces
+            .iter()
+            .map(|s| contrast_ratio(c, unit(*s)))
+            .fold(f64::INFINITY, f64::min)
+    };
+    let passes = |c: Rgb| worst(unit(c)) >= target;
     if passes(source) {
         return source;
     }
     let (l, a, b) = oklab(source);
-    let toward_white = contrast_ratio((1.0, 1.0, 1.0), bg) >= contrast_ratio((0.0, 0.0, 0.0), bg);
+    let toward_white = worst((1.0, 1.0, 1.0)) >= worst((0.0, 0.0, 0.0));
     let (mut fails, mut holds) = (l, if toward_white { 1.0 } else { 0.0 });
     for _ in 0..BISECT_STEPS {
         let mid = (fails + holds) / 2.0;
@@ -191,14 +209,12 @@ fn with_contrast(source: Rgb, background: Rgb) -> Rgb {
             fails = mid;
         }
     }
-    let fill = in_gamut(holds, a, b);
-    debug_assert!(passes(fill), "black or white always reach 3:1");
-    fill
+    in_gamut(holds, a, b)
 }
 
 /// The OKLab colour at lightness `l` with the hue of `(a, b)`, chroma scaled
 /// down only as far as sRGB needs.
-fn in_gamut(l: f64, a: f64, b: f64) -> Rgb {
+pub(crate) fn in_gamut(l: f64, a: f64, b: f64) -> Rgb {
     let l = l.clamp(0.0, 1.0);
     let fits = |k: f64| {
         let (r, g, bl) = oklab_to_linear_srgb(l, a * k, b * k);
@@ -256,12 +272,12 @@ fn standalone(fill: Rgb, background: Rgb) -> Rgb {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::color::contrast_ratio;
     use crate::HexColor;
 
-    fn bundled() -> Vec<(&'static String, &'static ColorScheme)> {
+    pub(crate) fn bundled() -> Vec<(&'static String, &'static ColorScheme)> {
         let mut all: Vec<_> = crate::color_scheme::bundled_color_schemes()
             .iter()
             .collect();
