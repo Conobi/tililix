@@ -492,10 +492,21 @@ pub(crate) fn window_toast_colors(
     app: &Application,
     window: &crate::window::Window,
 ) -> crate::toast::ToastColors {
-    let scheme = window
-        .chrome_scheme()
-        .unwrap_or_else(|| shown_scheme(window, &app.config()));
-    crate::toast::ToastColors::on_scheme(&scheme, crate::accent::window_rgb(window))
+    let (scheme, accent) = match window.chrome_scheme() {
+        Some(scheme) => (scheme, crate::accent::window_rgb(window)),
+        // Before the window's first chrome refresh: derive the accent from
+        // the same scheme, so it never falls back to libadwaita's by accident.
+        None => {
+            let scheme = shown_scheme(window, &app.config());
+            let accent = app
+                .notifications_global()
+                .accent_color
+                .scheme_accent(&scheme)
+                .map_or_else(crate::accent::system_rgb, |accent| accent.fill);
+            (scheme, accent)
+        }
+    };
+    crate::toast::ToastColors::on_scheme(&scheme, accent)
 }
 
 /// The colour scheme of the tab `window` shows (the one most of its panes
