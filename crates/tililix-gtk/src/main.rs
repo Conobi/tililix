@@ -6,6 +6,7 @@
 //! file and print, and bare `tililix` forwards to a running instance or
 //! becomes one.
 
+mod accent;
 mod application;
 mod cli_client;
 mod cli_ops;

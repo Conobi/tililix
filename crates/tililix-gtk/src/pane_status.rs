@@ -4,7 +4,7 @@
 //! header when it has one ([`tililix_core::notify::header_exists`]), else in
 //! a corner indicator at the terminal's top-right. Attention also tints the
 //! header, over the scheme and context tint, in the pane's attention colour
-//! (its context colour, else the configured palette accent; see
+//! (its context colour, else the accent derived from its scheme; see
 //! [`tililix_core::notify::attention_rgb`]). A header showing attention or
 //! progress is pinned: the tab keeps it revealed in an unfocused pane. The
 //! bell flash is a short translucent overlay. The overlays are added after

@@ -477,8 +477,9 @@ fn toast_look(
         || {
             tililix_core::notify::attention_rgb(
                 None,
-                &scheme.palette,
+                &scheme,
                 config.notifications.accent_color,
+                crate::accent::system_rgb,
             )
         },
         |tab| tab.attention_rgb(pane, &config),
@@ -490,7 +491,7 @@ fn toast_look(
 }
 
 /// The colours of a toast no pane sent, such as a failed settings save:
-/// those of [`shown_scheme`], with the configured attention colour.
+/// those of [`shown_scheme`], with the accent derived from that scheme.
 pub(crate) fn window_toast_colors(
     app: &Application,
     window: &crate::window::Window,
@@ -499,8 +500,9 @@ pub(crate) fn window_toast_colors(
     let scheme = shown_scheme(window, &config);
     let accent = tililix_core::notify::attention_rgb(
         None,
-        &scheme.palette,
+        &scheme,
         config.notifications.accent_color,
+        crate::accent::system_rgb,
     );
     crate::toast::ToastColors::on_scheme(&scheme, accent)
 }
@@ -606,8 +608,9 @@ fn refresh_indicators(app: &Application) {
                 let scheme = tab.pane_scheme(*pane, &config);
                 let accent = notify::attention_rgb(
                     tab.pane_context_rgb(*pane),
-                    &scheme.palette,
+                    &scheme,
                     config.notifications.accent_color,
+                    crate::accent::system_rgb,
                 );
                 (*pane, crate::toast::ToastColors::on_scheme(&scheme, accent))
             })

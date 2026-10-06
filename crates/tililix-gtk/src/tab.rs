@@ -2129,8 +2129,8 @@ impl TabWidget {
             .clone()
     }
 
-    /// What marks `pane`'s attention: its context colour, else the
-    /// configured accent from its own scheme's palette.
+    /// What marks `pane`'s attention and paints its selection: its context
+    /// colour, else the configured accent derived from its own scheme.
     pub(crate) fn attention_rgb(
         &self,
         pane: PaneId,
@@ -2138,8 +2138,9 @@ impl TabWidget {
     ) -> (u8, u8, u8) {
         tililix_core::notify::attention_rgb(
             self.pane_context_rgb(pane),
-            &self.pane_scheme(pane, config).palette,
+            &self.pane_scheme(pane, config),
             config.notifications.accent_color,
+            crate::accent::system_rgb,
         )
     }
 

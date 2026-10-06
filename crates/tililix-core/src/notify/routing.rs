@@ -64,13 +64,14 @@ impl ToastPosition {
     }
 }
 
-/// The terminal palette colour that marks attention in a pane without a
-/// context colour: one of the six ANSI hues or its bright variant, taken
-/// from the pane's own colour scheme. TOML: `"red"` … `"bright-cyan"`.
+/// What marks attention and paints the selection in a pane without a context
+/// colour. TOML: `"auto"`, `"red"` … `"bright-cyan"`, `"system"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum AccentColor {
-    Red,
+    /// Derived from the pane's scheme (see [`crate::accent::AccentSource::Auto`]).
     #[default]
+    Auto,
+    Red,
     Green,
     Yellow,
     Blue,
@@ -82,11 +83,14 @@ pub enum AccentColor {
     BrightBlue,
     BrightMagenta,
     BrightCyan,
+    /// The desktop's accent colour, as libadwaita reports it.
+    System,
 }
 
 impl AccentColor {
     /// Every choice, in the preferences' order.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 14] = [
+        Self::Auto,
         Self::Red,
         Self::Green,
         Self::Yellow,
@@ -99,6 +103,7 @@ impl AccentColor {
         Self::BrightBlue,
         Self::BrightMagenta,
         Self::BrightCyan,
+        Self::System,
     ];
 
     /// Parses the TOML spelling (exact); `None` for anything else.
@@ -109,6 +114,7 @@ impl AccentColor {
     /// The TOML spelling, the inverse of [`Self::from_config_str`].
     pub fn as_config_str(self) -> &'static str {
         match self {
+            Self::Auto => "auto",
             Self::Red => "red",
             Self::Green => "green",
             Self::Yellow => "yellow",
@@ -121,34 +127,47 @@ impl AccentColor {
             Self::BrightBlue => "bright-blue",
             Self::BrightMagenta => "bright-magenta",
             Self::BrightCyan => "bright-cyan",
+            Self::System => "system",
         }
     }
 
-    /// The ANSI index: 1–6 for the hues, 9–14 for the bright variants.
-    pub fn palette_index(self) -> usize {
-        let i = Self::ALL
-            .iter()
-            .position(|a| *a == self)
-            .expect("ALL lists every variant");
-        if i < 6 {
-            i + 1
-        } else {
-            i + 3
-        }
+    /// What the scheme-derived accent starts from; `None` for `System`,
+    /// which no scheme can produce. ANSI picks are indices 1–6 and 9–14.
+    pub fn source(self) -> Option<crate::accent::AccentSource> {
+        use crate::accent::AccentSource::{Ansi, Auto};
+        Some(match self {
+            Self::Auto => Auto,
+            Self::Red => Ansi(1),
+            Self::Green => Ansi(2),
+            Self::Yellow => Ansi(3),
+            Self::Blue => Ansi(4),
+            Self::Magenta => Ansi(5),
+            Self::Cyan => Ansi(6),
+            Self::BrightRed => Ansi(9),
+            Self::BrightGreen => Ansi(10),
+            Self::BrightYellow => Ansi(11),
+            Self::BrightBlue => Ansi(12),
+            Self::BrightMagenta => Ansi(13),
+            Self::BrightCyan => Ansi(14),
+            Self::System => return None,
+        })
     }
 }
 
 /// What marks a pane's attention (header tint, progress pie, tab and corner
-/// indicators, toast accents): its context colour when it has one, else
-/// `accent` from its scheme's `palette`.
+/// indicators, toast accents) and paints its selection: its context colour
+/// when it has one, else the accent `accent` derives from `scheme`.
+/// `system` is called only for [`AccentColor::System`]; it reads the
+/// desktop accent, which core cannot see.
 pub fn attention_rgb(
-    context: Option<(u8, u8, u8)>,
-    palette: &[crate::HexColor; 16],
+    context: Option<crate::accent::Rgb>,
+    scheme: &crate::ColorScheme,
     accent: AccentColor,
-) -> (u8, u8, u8) {
-    context.unwrap_or_else(|| {
-        let c = palette[accent.palette_index()];
-        (c.r, c.g, c.b)
+    system: impl FnOnce() -> crate::accent::Rgb,
+) -> crate::accent::Rgb {
+    context.unwrap_or_else(|| match accent.source() {
+        Some(source) => crate::accent::derive_accent(scheme, source).fill,
+        None => system(),
     })
 }
 
@@ -187,7 +206,7 @@ impl Routing {
     }
 }
 
-/// `[notifications]`: toast placement, routing and the attention colour for
+/// `[notifications]`: toast placement, routing and the accent colour for
 /// every profile. Read when an event or a toast happens, so toasts already
 /// shown keep their place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -236,6 +255,10 @@ mod tests {
             "black",
             "white",
             "bright-black",
+            "Auto",
+            "System",
+            "theme",
+            "auto ",
             "",
         ] {
             assert_eq!(AccentColor::from_config_str(bad), None, "{bad:?}");
@@ -281,30 +304,54 @@ mod tests {
     }
 
     #[test]
-    fn accent_colours_are_the_six_hues_and_their_bright_variants() {
+    fn accent_choices_are_auto_the_ansi_hues_and_system() {
+        use crate::accent::AccentSource::{Ansi, Auto};
         assert_eq!(
-            AccentColor::ALL.map(AccentColor::palette_index),
-            [1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14]
+            AccentColor::ALL.map(AccentColor::source),
+            [
+                Some(Auto),
+                Some(Ansi(1)),
+                Some(Ansi(2)),
+                Some(Ansi(3)),
+                Some(Ansi(4)),
+                Some(Ansi(5)),
+                Some(Ansi(6)),
+                Some(Ansi(9)),
+                Some(Ansi(10)),
+                Some(Ansi(11)),
+                Some(Ansi(12)),
+                Some(Ansi(13)),
+                Some(Ansi(14)),
+                None,
+            ]
         );
-        assert_eq!(AccentColor::default(), AccentColor::Green);
-        assert_eq!(AccentColor::Green.palette_index(), 2);
+        assert_eq!(AccentColor::default(), AccentColor::Auto);
+        assert_eq!(AccentColor::Auto.as_config_str(), "auto");
+        assert_eq!(AccentColor::System.as_config_str(), "system");
         assert_eq!(AccentColor::BrightMagenta.as_config_str(), "bright-magenta");
     }
 
     #[test]
-    fn the_attention_colour_is_the_context_colour_else_the_palette_accent() {
-        let mut palette = [crate::HexColor { r: 0, g: 0, b: 0 }; 16];
-        palette[2] = crate::HexColor { r: 1, g: 2, b: 3 };
-        palette[12] = crate::HexColor { r: 4, g: 5, b: 6 };
-        assert_eq!(attention_rgb(None, &palette, AccentColor::Green), (1, 2, 3));
+    fn the_attention_colour_is_the_context_colour_else_the_scheme_accent() {
+        use crate::accent::{derive_accent, AccentSource};
+        let scheme = &crate::color_scheme::bundled_color_schemes()["dracula"];
+        let no_system = || -> crate::accent::Rgb { panic!("only System reads the desktop accent") };
         assert_eq!(
-            attention_rgb(None, &palette, AccentColor::BrightBlue),
-            (4, 5, 6)
+            attention_rgb(None, scheme, AccentColor::Auto, no_system),
+            derive_accent(scheme, AccentSource::Auto).fill
         );
         assert_eq!(
-            attention_rgb(Some((9, 9, 9)), &palette, AccentColor::Green),
+            attention_rgb(None, scheme, AccentColor::BrightBlue, no_system),
+            derive_accent(scheme, AccentSource::Ansi(12)).fill
+        );
+        assert_eq!(
+            attention_rgb(None, scheme, AccentColor::System, || (1, 2, 3)),
+            (1, 2, 3)
+        );
+        assert_eq!(
+            attention_rgb(Some((9, 9, 9)), scheme, AccentColor::System, no_system),
             (9, 9, 9),
-            "a context colour wins"
+            "a context colour wins, even over System"
         );
     }
 
@@ -316,7 +363,7 @@ mod tests {
             (
                 ToastPosition::TopRight,
                 Routing::Automatic,
-                AccentColor::Green
+                AccentColor::Auto
             )
         );
         assert_eq!(
