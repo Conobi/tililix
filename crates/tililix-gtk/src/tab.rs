@@ -1778,8 +1778,9 @@ impl TabWidget {
             let id =
                 glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
                     ht_inner.set(None);
-                    // A header showing attention or progress stays up.
-                    if tab.upgrade().is_some_and(|t| t.header_pinned(pane_id)) {
+                    // The focused header, or one showing attention or
+                    // progress, stays up.
+                    if tab.upgrade().is_some_and(|t| t.header_should_show(pane_id)) {
                         return;
                     }
                     if let Some(r) = rw2.upgrade() {
@@ -3268,22 +3269,32 @@ impl TabWidget {
         let Some(widgets) = widgets else {
             return;
         };
-        let (pane_count, focused) = {
-            let model = self.imp().model.borrow();
-            (model.pane_count(), model.focused())
-        };
+        let pane_count = self.imp().model.borrow().pane_count();
         let header = tililix_core::notify::header_exists(pane_count, self.maximized_pane(), pane);
         if !widgets.render(status, header, colors) {
             return;
         }
         if let Some(wrapper) = self.wrapper_for(pane) {
-            let focused_header = pane_count >= 2 && focused == pane;
-            Self::set_revealer_state(&wrapper, focused_header || widgets.pins_header());
+            Self::set_revealer_state(&wrapper, self.header_should_show(pane));
         }
     }
 
-    /// Whether `pane`'s header shows attention or progress, and so stays revealed.
-    fn header_pinned(&self, pane: PaneId) -> bool {
+    /// Whether `pane`'s header stays revealed without the pointer over it:
+    /// it is split off and either focused or showing attention or progress.
+    ///
+    /// Takes and drops its borrows, so it is safe to call before touching
+    /// a revealer (whose relayout can re-enter the model).
+    fn header_should_show(&self, pane: PaneId) -> bool {
+        let (pane_count, focused) = {
+            let model = self.imp().model.borrow();
+            (model.pane_count(), model.focused())
+        };
+        if pane_count < 2 {
+            return false;
+        }
+        if focused == pane {
+            return true;
+        }
         let widgets = self.imp().pane_status.borrow().get(&pane).cloned();
         widgets.is_some_and(|w| w.pins_header())
     }
@@ -3472,12 +3483,9 @@ impl TabWidget {
             .map(|(&id, wrapper)| (id, wrapper.clone()))
             .collect();
         let terminal_ids: Vec<PaneId> = imp.terminals.borrow().keys().copied().collect();
-        let pinned: Vec<PaneId> = imp
-            .pane_status
-            .borrow()
+        let shown: Vec<bool> = wrappers
             .iter()
-            .filter(|(_, w)| w.pins_header())
-            .map(|(id, _)| *id)
+            .map(|(id, _)| self.header_should_show(*id))
             .collect();
 
         // Toggle window CSS class for header bar dimming.
@@ -3491,12 +3499,9 @@ impl TabWidget {
             }
         }
 
-        for (id, wrapper) in &wrappers {
-            // A single pane has no header at all.
+        for ((id, wrapper), show) in wrappers.iter().zip(shown) {
             let is_focused = multi_pane && *id == focused_id;
-            // A header showing attention or progress stays up while unfocused.
-            let pinned_here = multi_pane && pinned.contains(id);
-            Self::set_revealer_state(wrapper, is_focused || pinned_here);
+            Self::set_revealer_state(wrapper, show);
             if multi_pane {
                 Self::set_header_focused(wrapper, is_focused);
             }
@@ -5264,6 +5269,36 @@ mod tests {
         assert!(
             terminal.has_focus(),
             "the clicked pane's terminal has the keys"
+        );
+    }
+
+    /// The focused pane's header stays up after the pointer passes over the
+    /// pane and leaves it; the hover hide timer is only for unfocused panes.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_focused_header_survives_the_pointer_leaving"]
+    fn the_focused_header_survives_the_pointer_leaving() {
+        let (_app, _tid, tab) = seeded_app();
+        tab.split_focused(SplitDirection::Horizontal, None);
+        pump(400);
+        // The split's new pane holds the focus.
+        let first = tab.focused_pane();
+        assert!(tab.header_revealed(first), "precondition: header shown");
+
+        let wrapper = tab.wrapper_for(first).expect("the focused pane's wrapper");
+        let motion = wrapper
+            .observe_controllers()
+            .iter::<glib::Object>()
+            .filter_map(Result::ok)
+            .find_map(|c| c.downcast::<gtk4::EventControllerMotion>().ok())
+            .expect("the wrapper tracks the pointer");
+        motion.emit_by_name::<()>("motion", &[&10.0f64, &10.0f64]);
+        motion.emit_by_name::<()>("leave", &[]);
+        // Past the 300 ms hide timer and the revealer's fade.
+        pump(800);
+
+        assert!(
+            tab.header_revealed(first),
+            "the focused pane's header hid when the pointer left"
         );
     }
 
