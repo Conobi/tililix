@@ -349,8 +349,9 @@ pub fn register_png_decoder(decode_fn: ffi::GhosttySysDecodePngFn) {
 
 /// Decode PNG bytes into RGBA pixels, writing into a ghostty-allocated buffer.
 ///
-/// Returns `true` on success, `false` on any error. On failure, any
-/// allocated buffer is freed before returning.
+/// Returns `true` on success, `false` on any error; on failure the buffer is
+/// freed. The buffer is zero-filled first, so a frame shorter than
+/// `width * height * 4` leaves transparent black padding.
 fn decode_png_into(
     allocator: *const ffi::GhosttyAllocator,
     png_bytes: &[u8],
@@ -375,22 +376,18 @@ fn decode_png_into(
         return false;
     };
 
-    let pixels = unsafe { ffi::ghostty_alloc(allocator, output_size) };
-    if pixels.is_null() {
+    let Some(mut pixels) = ffi::GhosttyBuffer::new_zeroed(allocator, output_size) else {
         return false;
-    }
-
-    let output_buf = unsafe { std::slice::from_raw_parts_mut(pixels, output_size) };
+    };
+    let output_buf = pixels.as_mut_slice();
 
     let mut frame_buf = vec![0u8; reader.output_buffer_size()];
     let Ok(frame_info) = reader.next_frame(&mut frame_buf) else {
-        unsafe { ffi::ghostty_free(allocator, pixels, output_size) };
         return false;
     };
     let frame_data = &frame_buf[..frame_info.buffer_size()];
 
-    let out_color = reader.output_color_type();
-    match out_color {
+    match reader.output_color_type() {
         (png::ColorType::Rgba, png::BitDepth::Eight) => {
             let copy_len = frame_data.len().min(output_size);
             output_buf[..copy_len].copy_from_slice(&frame_data[..copy_len]);
@@ -409,16 +406,12 @@ fn decode_png_into(
                 output_buf[dst + 3] = 255;
             }
         }
-        _ => {
-            unsafe { ffi::ghostty_free(allocator, pixels, output_size) };
-            return false;
-        }
+        _ => return false,
     }
 
+    (out.data, out.data_len) = pixels.into_raw();
     out.width = width;
     out.height = height;
-    out.data = pixels;
-    out.data_len = output_size;
     true
 }
 

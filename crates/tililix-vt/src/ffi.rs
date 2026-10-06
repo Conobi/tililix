@@ -1664,6 +1664,59 @@ pub(crate) fn key_event_set_text(event: GhosttyKeyEvent, text: Option<&str>) {
     }
 }
 
+/// A zero-filled buffer from libghostty-vt's allocator, freed on drop
+/// unless handed to the library with [`GhosttyBuffer::into_raw`].
+///
+/// Zero-filled so pixels a decoder does not write are transparent black,
+/// never uninitialised memory exposed as `&mut [u8]`.
+pub(crate) struct GhosttyBuffer {
+    allocator: *const GhosttyAllocator,
+    ptr: std::ptr::NonNull<u8>,
+    len: usize,
+}
+
+impl GhosttyBuffer {
+    /// Allocates `len` zeroed bytes, or `None` if `len` is 0 or allocation
+    /// fails.
+    ///
+    /// `allocator` must be null (the default allocator) or the allocator
+    /// libghostty-vt passed to the running callback, valid for the buffer's
+    /// whole life.
+    pub(crate) fn new_zeroed(allocator: *const GhosttyAllocator, len: usize) -> Option<Self> {
+        // SAFETY: `allocator` is null or valid (caller contract); the call
+        // returns null for a zero length or a failed allocation.
+        let ptr = std::ptr::NonNull::new(unsafe { ghostty_alloc(allocator, len) })?;
+        // SAFETY: `ptr` points at `len` freshly allocated writable bytes.
+        unsafe { std::ptr::write_bytes(ptr.as_ptr(), 0, len) };
+        Some(Self {
+            allocator,
+            ptr,
+            len,
+        })
+    }
+
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [u8] {
+        // SAFETY: `ptr` owns `len` initialised bytes (zeroed in
+        // `new_zeroed`); `&mut self` makes this the only borrow.
+        unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
+    }
+
+    /// Gives up ownership as `(data, data_len)` for a `GhosttySysImage`;
+    /// libghostty-vt frees it with the same allocator.
+    pub(crate) fn into_raw(self) -> (*mut u8, usize) {
+        let buf = std::mem::ManuallyDrop::new(self);
+        (buf.ptr.as_ptr(), buf.len)
+    }
+}
+
+impl Drop for GhosttyBuffer {
+    fn drop(&mut self) {
+        // SAFETY: `ptr`/`len` came from `ghostty_alloc` with this allocator
+        // and are freed once; `into_raw` skips this drop.
+        unsafe { ghostty_free(self.allocator, self.ptr.as_ptr(), self.len) };
+    }
+}
+
 /// Owner of a terminal's [`CallbackState`], whose address is the terminal's
 /// `OPT_USERDATA`.
 ///
@@ -1956,6 +2009,15 @@ unsafe extern "C" fn pwd_changed_trampoline(terminal: GhosttyTerminal, userdata:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Buffers come back zero-filled, and a zero-length request is refused
+    /// rather than handed out.
+    #[test]
+    fn ghostty_buffer_is_zero_filled() {
+        assert!(GhosttyBuffer::new_zeroed(std::ptr::null(), 0).is_none());
+        let mut buf = GhosttyBuffer::new_zeroed(std::ptr::null(), 4096).expect("allocation");
+        assert!(buf.as_mut_slice().iter().all(|&b| b == 0));
+    }
 
     /// `ghostty_terminal_new` takes cols and rows by value, and scrollback
     /// is an option set afterwards. A stale binding still links but sizes
