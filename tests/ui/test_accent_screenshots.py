@@ -24,8 +24,12 @@ from helpers.atspi import AtSpiHelper  # noqa: E402
 
 SHOT_DIR = os.environ.get("TILILIX_SHOT_DIR")
 
+# Drives the pointer and grabs the root window, so it must only ever run on
+# the private display scripts/ui-test.sh creates (it alone exports
+# TILILIX_TEST_DISPLAY), never on the developer's session.
 pytestmark = pytest.mark.skipif(
-    not SHOT_DIR, reason="set TILILIX_SHOT_DIR to capture accent screenshots"
+    not SHOT_DIR or os.environ.get("TILILIX_TEST_DISPLAY") != "1",
+    reason="set TILILIX_SHOT_DIR and run through scripts/ui-test.sh to capture accent screenshots",
 )
 
 CONFIG = """\
