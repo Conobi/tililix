@@ -511,8 +511,9 @@ pub(crate) const TAB_CSS_PREFIX: &str = "tililix-t-";
 /// bar for a whole tab), in pixels.
 pub(crate) const CONTEXT_RULE_HEIGHT: i32 = 3;
 
-/// Sets the header label's font family to match the pane's terminal profile.
-fn apply_header_font(label: &gtk4::Label, font_family: &str) {
+/// Sets `label`'s font family to the pane's terminal font, leaving its size
+/// to the UI font.
+pub(crate) fn apply_font_family(label: &gtk4::Label, font_family: &str) {
     let mut fd = pango::FontDescription::new();
     fd.set_family(font_family);
     let attrs = pango::AttrList::new();
@@ -1421,7 +1422,11 @@ impl TabWidget {
             terminal.apply_cursor_config(profile.cursor_style);
         }
         if let Some(label) = self.imp().header_labels.borrow().get(&pane_id) {
-            apply_header_font(label, &profile.font_family);
+            apply_font_family(label, &profile.font_family);
+        }
+        let status = self.imp().pane_status.borrow().get(&pane_id).cloned();
+        if let Some(status) = status {
+            status.set_font_family(&profile.font_family);
         }
         true
     }
@@ -1490,7 +1495,7 @@ impl TabWidget {
         header_label.set_margin_start(8);
         header_label.set_ellipsize(pango::EllipsizeMode::End);
         header_label.set_hexpand(true);
-        apply_header_font(&header_label, font_family);
+        apply_font_family(&header_label, font_family);
 
         // -- Right-side buttons (maximize + close) --
         let btn_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 2);
@@ -1649,7 +1654,7 @@ impl TabWidget {
         overlay.add_overlay(&border_da);
 
         // -- Attention and progress, above the context rule --
-        let status = crate::pane_status::PaneStatusWidgets::new(&overlay, &header_box);
+        let status = crate::pane_status::PaneStatusWidgets::new(&overlay, &header_box, font_family);
         // A replaced entry is dropped outside the borrow: dropping stops its
         // timers.
         let replaced = imp.pane_status.borrow_mut().insert(pane_id, status);
@@ -5299,6 +5304,48 @@ mod tests {
         assert!(
             tab.header_revealed(first),
             "the focused pane's header hid when the pointer left"
+        );
+    }
+
+    /// The progress badge text is set in the pane's terminal font family,
+    /// and follows a profile change.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_status_badge_uses_the_terminal_font_family"]
+    fn the_status_badge_uses_the_terminal_font_family() {
+        let (app, _tid, tab) = seeded_app();
+        let pane = tab.focused_pane();
+        let badge = |tab: &TabWidget| {
+            tab.imp()
+                .pane_status
+                .borrow()
+                .get(&pane)
+                .cloned()
+                .expect("the pane's status widgets")
+        };
+        let family = tab.terminal_for(pane).expect("a terminal").font_family();
+        let expected = (Some(family.clone()), Some(family));
+        assert_eq!(badge(&tab).text_families(), expected, "at creation");
+
+        let mut config = app.config();
+        let mut serif = config
+            .profiles
+            .get(&config.default_profile)
+            .cloned()
+            .unwrap_or_default();
+        serif.font_family = "DejaVu Serif".to_owned();
+        config.profiles.insert("Serif".to_owned(), serif);
+        app.set_config_for_test(config);
+        tab.ensure_pane_profile(pane, Some("Serif"), true);
+        pump(50);
+
+        let expected = (
+            Some("DejaVu Serif".to_owned()),
+            Some("DejaVu Serif".to_owned()),
+        );
+        assert_eq!(
+            badge(&tab).text_families(),
+            expected,
+            "after a profile change"
         );
     }
 

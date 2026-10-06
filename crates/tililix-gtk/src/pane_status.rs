@@ -49,7 +49,6 @@ pub(crate) const SCROLLBAR_CLEARANCE: i32 = 12;
 /// The pane stylesheet's status rules, shared by every pane. The attention
 /// tint is per pane, see [`attention_css`].
 pub(crate) const STATUS_CSS: &str = "\
-.tililix-status-badge label { font-size: 0.8em; }
 .tililix-status-badge image.failed { color: var(--error-color); }
 .tililix-status-badge image.paused { color: var(--warning-color); }
 .tililix-status-badge image.pulsing {
@@ -106,8 +105,9 @@ struct StatusBadge {
 }
 
 impl StatusBadge {
-    /// Hidden until [`Self::show`] gives it something.
-    fn new() -> Self {
+    /// Hidden until [`Self::show`] gives it something. Its text is set in
+    /// `font_family`, the pane's terminal font, at the UI size.
+    fn new(font_family: &str) -> Self {
         let root = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         root.add_css_class(BADGE_CLASS);
         root.set_valign(gtk4::Align::Center);
@@ -116,6 +116,7 @@ impl StatusBadge {
         pie.set_pixel_size(BADGE_ICON_SIZE);
         let text = gtk4::Label::new(None);
         text.add_css_class("numeric");
+        crate::tab::apply_font_family(&text, font_family);
         let attention = gtk4::Image::new();
         attention.set_pixel_size(BADGE_ICON_SIZE);
         root.append(&pie);
@@ -197,6 +198,24 @@ impl StatusBadge {
         self.attention.set_visible(true);
     }
 
+    /// Sets the text in `font_family`, keeping the UI font size.
+    fn set_font_family(&self, font_family: &str) {
+        crate::tab::apply_font_family(&self.text, font_family);
+    }
+
+    /// The font family set on the text, for tests.
+    #[cfg(test)]
+    fn text_family(&self) -> Option<String> {
+        self.text
+            .attributes()?
+            .attributes()
+            .iter()
+            .find_map(|attr| {
+                let desc = attr.downcast_ref::<pango::AttrFontDesc>()?.desc();
+                desc.family().map(|f| f.to_string())
+            })
+    }
+
     /// The text, while the badge and its text show.
     #[cfg(test)]
     fn text_shown(&self) -> Option<String> {
@@ -263,15 +282,16 @@ impl PaneStatusWidgets {
     /// Builds the widgets and attaches them: the header badge just before the
     /// header's buttons (its last child), and the corner indicator and the
     /// flash as overlays on `wrapper`. Call it after the context rule is
-    /// overlaid, so these draw above it.
-    pub(crate) fn new(wrapper: &gtk4::Overlay, header: &gtk4::Box) -> Self {
-        let header_badge = StatusBadge::new();
+    /// overlaid, so these draw above it. The badge text is set in
+    /// `font_family`, the pane's terminal font.
+    pub(crate) fn new(wrapper: &gtk4::Overlay, header: &gtk4::Box, font_family: &str) -> Self {
+        let header_badge = StatusBadge::new(font_family);
         let before_buttons = header
             .last_child()
             .and_then(|buttons| buttons.prev_sibling());
         header.insert_child_after(&header_badge.root, before_buttons.as_ref());
 
-        let corner = StatusBadge::new();
+        let corner = StatusBadge::new(font_family);
         corner.root.add_css_class(CORNER_CLASS);
         corner.root.set_halign(gtk4::Align::End);
         corner.root.set_valign(gtk4::Align::Start);
@@ -416,6 +436,21 @@ impl PaneStatusWidgets {
     #[cfg(test)]
     pub(crate) fn header_text(&self) -> Option<String> {
         self.0.header_badge.text_shown()
+    }
+
+    /// Sets the badge text in `font_family`, after a profile change.
+    pub(crate) fn set_font_family(&self, font_family: &str) {
+        self.0.header_badge.set_font_family(font_family);
+        self.0.corner.set_font_family(font_family);
+    }
+
+    /// The font families of the header and corner badge texts.
+    #[cfg(test)]
+    pub(crate) fn text_families(&self) -> (Option<String>, Option<String>) {
+        (
+            self.0.header_badge.text_family(),
+            self.0.corner.text_family(),
+        )
     }
 
     #[cfg(test)]
@@ -663,6 +698,16 @@ fn pie_pixels(
 mod tests {
     use super::*;
     use tililix_core::notify::{AttentionKind, ProgressState, TabStatus};
+
+    /// The badge text is read at the UI size, beside the header title,
+    /// not shrunk below it.
+    #[test]
+    fn the_badge_text_is_not_shrunk() {
+        assert!(
+            !STATUS_CSS.contains("font-size"),
+            "the badge text keeps the UI font size"
+        );
+    }
 
     #[test]
     fn attention_outranks_progress_on_the_tab() {
