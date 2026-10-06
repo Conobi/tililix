@@ -48,6 +48,8 @@ CENTER_PROMPT = (
 )
 # Rings once the focus has moved back to the other pane.
 BELL_LATER = "sleep 3; printf '\\a'; exec sh"
+# Rings once a new tab has hidden this one.
+BELL_BEHIND = "sleep 2; printf '\\a'"
 
 
 @pytest.fixture(autouse=True)
@@ -75,6 +77,32 @@ def _showing(atspi, role, name):
 def _xdotool(*args):
     subprocess.run(["xdotool", *map(str, args)], check=True, timeout=5)
     time.sleep(0.1)
+
+
+def _cursor_on(app):
+    """Restarts the focused pane's cursor blink in its visible phase.
+
+    Moves the focus right and back: the terminal's focus-in restarts the
+    750 ms blink timer visible and redraws. A key cannot do it: any but a
+    modifier clears the selection, and a modifier marks the cursor visible
+    without redrawing, so the frame keeps a hidden cursor.
+    """
+    assert app.cli("focus", "right", "--pane", "focused").returncode == 0
+    assert app.cli("focus", "left", "--pane", "focused").returncode == 0
+    time.sleep(0.15)
+
+
+def _scroll_into_view(atspi, label, below):
+    """Wheels the pointer's scrollable down a notch at a time until `label`'s
+    node sits wholly above the node `below` (both WINDOW extents)."""
+    limit = below.get_extents(Atspi.CoordType.WINDOW).y - 8
+    for _ in range(30):
+        rect = _showing(atspi, "label", label).get_extents(Atspi.CoordType.WINDOW)
+        if 0 < rect.y + rect.height < limit:
+            return
+        _xdotool("click", 5)
+        time.sleep(0.05)
+    raise AssertionError(f"{label!r} never scrolled into view")
 
 
 def _select_through_the_cursor(atspi, pane):
@@ -120,19 +148,24 @@ def test_capture_accent_surfaces(tmp_path, scheme, accent):
         atspi.park_pointer()
         _shot(f"{prefix}-1-header-tint")
 
-        # 2. A selection with the block cursor inside it; two frames, as the
-        # cursor blinks.
+        # 2. A selection with the block cursor inside it, in two frames; each
+        # restarts the blink visible first.
         app.run_shell_line(CENTER_PROMPT)
         app.type_text("echo accent selection")
         _select_through_the_cursor(atspi, atspi.focused_terminal_pane())
         atspi.park_pointer()
+        _cursor_on(app)
         _shot(f"{prefix}-2-selection-a")
         time.sleep(0.5)
+        _cursor_on(app)
         _shot(f"{prefix}-2-selection-b")
 
-        # 3. The first tab, marked by the bell, behind a new one in the overview.
+        # 3. A bell in the first tab once a new one hides it: the overview
+        # marks that tab's thumbnail.
+        app.send_keys("ctrl+c")
+        app.run_shell_line(BELL_BEHIND)
         assert app.cli("tab", "--pane", "focused").returncode == 0
-        time.sleep(0.8)
+        time.sleep(3.0)
         app.activate_action("win.toggle-overview")
         time.sleep(1.5)
         _shot(f"{prefix}-3-overview-dot")
@@ -143,8 +176,12 @@ def test_capture_accent_surfaces(tmp_path, scheme, accent):
         app.activate_action("app.preferences")
         atspi.wait_for(lambda: _showing(atspi, "page_tab", "General") is not None,
                        timeout=5.0, msg="the preferences dialog")
-        atspi.do_action(_showing(atspi, "page_tab", "General"))
+        general = _showing(atspi, "page_tab", "General")
+        atspi.do_action(general)
         time.sleep(0.8)
+        atspi.hover_node(_showing(atspi, "label", "Text Transparency"))
+        _scroll_into_view(atspi, "Inner Border", general)
+        atspi.park_pointer()
         _shot(f"{prefix}-4-prefs-switch")
 
         # 5. A new profile's editor, whose Apply is enabled.
