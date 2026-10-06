@@ -61,9 +61,16 @@ impl DraftState {
 
     fn mark_dirty(&self) {
         self.dirty.set(true);
-        for btn in self.apply_buttons.borrow().iter() {
+        for btn in self.apply_buttons() {
             btn.set_sensitive(true);
         }
+    }
+
+    /// A snapshot of the Apply buttons, so no borrow is held while GTK
+    /// runs: a sensitivity or focus change can emit signals whose handlers
+    /// register a button and would panic on a live borrow.
+    fn apply_buttons(&self) -> Vec<gtk4::Button> {
+        self.apply_buttons.borrow().clone()
     }
 
     fn register_apply_button(&self, btn: &gtk4::Button) {
@@ -86,7 +93,7 @@ impl DraftState {
         app.apply_and_persist_config(config);
         self.dirty.set(false);
         self.renames.borrow_mut().clear();
-        for btn in self.apply_buttons.borrow().iter() {
+        for btn in self.apply_buttons() {
             let had_focus = btn.has_focus();
             btn.set_sensitive(false);
             if had_focus {
