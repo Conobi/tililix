@@ -330,7 +330,8 @@ fn context_for(app: &Application, pane: PaneId) -> Option<PaneContext> {
         tab_selected,
         tab_position,
         custom_title,
-        (maximized, focused, multi_pane),
+        maximized,
+        focused,
     ) = {
         let ws = app.workspace();
         let ws = ws.borrow();
@@ -344,11 +345,8 @@ fn context_for(app: &Application, pane: PaneId) -> Option<PaneContext> {
             window.active == tid,
             window.tabs.iter().position(|t| *t == tid)? + 1,
             tab.meta.custom_title.clone(),
-            (
-                tab.maximized,
-                tab.layout.focused(),
-                tab.layout.pane_count() > 1,
-            ),
+            tab.maximized,
+            tab.layout.focused(),
         )
     };
     let window = app.window_widget(wid)?;
@@ -360,11 +358,6 @@ fn context_for(app: &Application, pane: PaneId) -> Option<PaneContext> {
         hidden_by_maximized: maximized.is_some_and(|z| z != pane),
         overview_open: window.is_overview_open(),
         pane_focused: focused == pane,
-    };
-    let number = if multi_pane {
-        app.pane_number(pane)
-    } else {
-        None
     };
     Some(PaneContext {
         window: wid,
@@ -378,11 +371,8 @@ fn context_for(app: &Application, pane: PaneId) -> Option<PaneContext> {
         settings: app.notification_settings(profile.as_deref()),
         label: notify::origin_label(
             custom_title.as_deref(),
-            tab.terminal_for(pane)
-                .and_then(|t| t.reported_dir())
-                .as_deref(),
+            tab.header_title(pane).as_deref(),
             tab_position,
-            number,
         ),
     })
 }
@@ -1589,17 +1579,13 @@ mod tests {
         on_desktop_notification(&app, lone, "build", "done");
         pump(50);
         let toast = toast_of(&app, lone);
-        let origin = toast.texts()[0].clone();
-        // The shell may have reported its directory (OSC 7) by now.
-        let dir = app
-            .tab_widget(bg)
-            .and_then(|t| t.terminal_for(lone))
-            .and_then(|t| t.reported_dir());
-        let expected = dir
-            .as_deref()
-            .and_then(std::path::Path::file_name)
-            .map_or_else(|| "Tab 2".to_owned(), |n| n.to_string_lossy().into_owned());
-        assert_eq!(origin, expected, "never the live title");
+        let header = app.tab_widget(bg).and_then(|t| t.header_title(lone));
+        let header = header.expect("the pane has a header");
+        assert_eq!(
+            toast.texts()[0],
+            notify::origin_label(None, Some(&header), 2),
+            "the origin is the pane header's text"
+        );
         assert!(!toast.has_dot(), "no context colour, no dot");
         assert_eq!(toast.texts()[1], "build", "the title follows the origin");
 
@@ -1617,13 +1603,20 @@ mod tests {
             .expect("a context colour");
         crate::reconcile::apply(&app, &tagged);
         pump(50);
+        // A program-set header title reaches the toast sanitised; the
+        // signal and the notification run back to back so the shell cannot
+        // retitle the pane in between.
+        let terminal = app.tab_widget(bg).and_then(|t| t.terminal_for(lone));
+        terminal
+            .expect("the pane's terminal")
+            .emit_by_name::<()>("title-changed", &[&"vim \u{202e}notes\u{7}".to_owned()]);
         on_desktop_notification(&app, lone, "test", "done");
         pump(1_300);
         let toast = toast_of(&app, lone);
-        assert!(
-            toast.texts()[0].contains(" · pane "),
-            "a split tab names the pane: {:?}",
-            toast.texts()
+        assert_eq!(
+            toast.texts()[0],
+            "vim notes",
+            "a split tab names the header, no pane number"
         );
         assert!(toast.has_dot(), "the context dot leads the origin");
     }

@@ -2048,6 +2048,13 @@ impl TabWidget {
         self.imp().wrappers.borrow().get(&pane_id).cloned()
     }
 
+    /// The text `pane_id`'s header shows: the terminal title, or the
+    /// `"Terminal N"` placeholder until the program sets one. Unsanitised.
+    pub(crate) fn header_title(&self, pane_id: PaneId) -> Option<String> {
+        let labels = self.imp().header_labels.borrow();
+        Some(labels.get(&pane_id)?.text().into())
+    }
+
     /// Returns the live terminal for a pane, if this tab holds one.
     pub(crate) fn terminal_for(&self, pane_id: PaneId) -> Option<TerminalWidget> {
         self.imp().terminals.borrow().get(&pane_id).cloned()

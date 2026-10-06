@@ -160,29 +160,24 @@ pub fn attribution_label(tab_title: &str, pane_number: Option<u32>) -> String {
 }
 
 /// The origin a notification names: the tab's `custom_title` when the user
-/// renamed it, else the basename of the pane's OSC 7 directory (`"/"` for
-/// the root), else `"Tab N"` (`tab_position`, 1-based); then, as in
-/// [`attribution_label`], `" · pane N"` when `pane_number` is given. A
-/// candidate that cleans to nothing falls through to the next.
+/// renamed it, else `header_title`, the text the source pane's header shows,
+/// else `"Tab N"` (`tab_position`, 1-based). A candidate that cleans to
+/// nothing falls through to the next. No pane number: the header already
+/// tells the panes apart.
 ///
-/// Never the live terminal title: the shell sets it to the running command
-/// line, which reads as noise and is the program's to choose.
+/// The header text is program-set (OSC 0/2), so it is cleaned to one line
+/// and capped like any other label.
 pub fn origin_label(
     custom_title: Option<&str>,
-    pwd: Option<&std::path::Path>,
+    header_title: Option<&str>,
     tab_position: usize,
-    pane_number: Option<u32>,
 ) -> String {
-    let dir = pwd.and_then(|p| match p.file_name() {
-        Some(name) => Some(name.to_string_lossy()),
-        None => (p.has_root() && p.parent().is_none()).then(|| "/".into()),
-    });
-    let name = [custom_title.map(Into::into), dir]
+    [custom_title, header_title]
         .into_iter()
         .flatten()
-        .find(|name| !clean_line(name).is_empty())
-        .map_or_else(|| format!("Tab {tab_position}"), |name| name.into_owned());
-    attribution_label(&name, pane_number)
+        .map(|name| bound(&clean_line(name), MAX_LABEL_GRAPHEMES, MAX_LABEL_BYTES))
+        .find(|name| !name.is_empty())
+        .unwrap_or_else(|| format!("Tab {tab_position}"))
 }
 
 /// The desktop notification summary: the program's title alone, cleaned
@@ -573,28 +568,23 @@ mod tests {
     }
 
     #[test]
-    fn the_origin_is_the_custom_name_then_the_directory_then_the_position() {
-        use std::path::Path;
-        let src = Some(Path::new("/srv/work/src"));
-        assert_eq!(origin_label(Some("logs"), src, 2, None), "logs");
-        assert_eq!(origin_label(None, src, 2, None), "src");
-        assert_eq!(origin_label(None, Some(Path::new("/")), 2, None), "/");
-        assert_eq!(origin_label(None, None, 2, None), "Tab 2");
-        assert_eq!(origin_label(None, src, 1, Some(3)), "src · pane 3");
-        // A name or directory that cleans to nothing falls through.
-        assert_eq!(origin_label(Some(" \u{200b} "), src, 1, None), "src");
+    fn the_origin_is_the_custom_name_then_the_pane_header_then_the_position() {
+        assert_eq!(origin_label(Some("logs"), Some("vim"), 2), "logs");
+        assert_eq!(origin_label(None, Some("~/src: vim"), 2), "~/src: vim");
+        assert_eq!(origin_label(None, Some("Terminal 3"), 2), "Terminal 3");
+        assert_eq!(origin_label(None, None, 2), "Tab 2");
+        // A name or header that cleans to nothing falls through.
+        assert_eq!(origin_label(Some(" \u{200b} "), Some("vim"), 1), "vim");
+        assert_eq!(origin_label(None, Some("\u{202e}\u{7}"), 4), "Tab 4");
+        // The header is program-set (OSC 0/2): it is sanitised to one line.
         assert_eq!(
-            origin_label(None, Some(Path::new("/tmp/\u{202e}")), 4, None),
-            "Tab 4"
+            origin_label(None, Some("a\u{202e}\u{7}b\nforged"), 1),
+            "ab forged"
         );
-        assert_eq!(
-            origin_label(Some("a\u{202e}\u{7}b"), None, 1, Some(2)),
-            "ab · pane 2"
-        );
-        let deep = Path::new("/d").join("\u{1f600}".repeat(300));
-        let long = origin_label(None, Some(&deep), 1, Some(u32::MAX));
+        let long = origin_label(None, Some(&"\u{1f600}".repeat(300)), 1);
         assert!(long.len() <= MAX_LABEL_BYTES, "{}", long.len());
-        assert!(long.ends_with(" · pane 4294967295"));
+        assert!(long.graphemes(true).count() <= MAX_LABEL_GRAPHEMES);
+        assert!(long.ends_with(ELLIPSIS));
     }
 
     #[test]
