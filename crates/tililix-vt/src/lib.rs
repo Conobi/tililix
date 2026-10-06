@@ -720,13 +720,13 @@ mod tests {
     #[test]
     fn kitty_placement_sized_in_cells_has_pixel_size_without_resize() {
         let mut term = Terminal::new(24, 80, 1_000).expect("terminal creation should succeed");
-        enable_kitty_graphics(term.raw_handle(), 1024 * 1024).expect("kitty graphics enabled");
+        enable_kitty_graphics(&term, 1024 * 1024).expect("kitty graphics enabled");
         term.set_cell_size(10, 20);
         // 1x1 RGBA pixel, placed over 4 columns x 2 rows, quiet mode.
         term.feed(b"\x1b_Ga=T,f=32,s=1,v=1,c=4,r=2,i=7,q=2;AAAA/w==\x1b\\");
         let _ = term.screen();
 
-        let gfx = KittyGraphics::from_terminal(term.raw_handle()).expect("kitty graphics storage");
+        let gfx = KittyGraphics::from_terminal(&term).expect("kitty graphics storage");
         let iter = PlacementIterator::new().expect("placement iterator");
         let mut infos = Vec::new();
         gfx.for_each_placement(&iter, PlacementLayer::All, |info, _| infos.push(*info));

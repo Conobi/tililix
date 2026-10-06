@@ -4,11 +4,10 @@
 //! geometry queries — all backed by libghostty-vt's native Kitty graphics
 //! storage rather than a custom parser/decoder.
 
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use std::os::raw::c_void;
 
 use crate::ffi;
+use crate::terminal::Terminal;
 use crate::VtError;
 
 /// Z-layer classification for placement rendering order.
@@ -119,30 +118,24 @@ impl Drop for PlacementIterator {
     }
 }
 
-/// Borrowed handle to the Kitty graphics storage of a terminal.
+/// Kitty graphics storage of a terminal, borrowed for one frame.
 ///
-/// Valid only until the next mutating terminal call.
-pub struct KittyGraphics {
+/// Create it inside the render scope and drop it before the frame ends;
+/// never store it. The shared borrow of the [`Terminal`] is what keeps the
+/// storage handle valid: every call that could free or move the storage
+/// (`feed`, `resize`, `reset`) takes `&mut Terminal`, so none can run while
+/// this value exists.
+pub struct KittyGraphics<'t> {
     handle: ffi::GhosttyKittyGraphics,
-    terminal: ffi::GhosttyTerminal,
+    terminal: &'t Terminal,
 }
 
-impl KittyGraphics {
-    /// Obtain the Kitty graphics storage from a terminal.
+impl<'t> KittyGraphics<'t> {
+    /// Borrow the Kitty graphics storage of `terminal`.
     ///
     /// Returns `None` if Kitty graphics is not enabled or has no images.
-    pub fn from_terminal(terminal: ffi::GhosttyTerminal) -> Option<Self> {
-        let mut handle: ffi::GhosttyKittyGraphics = std::ptr::null_mut();
-        let rc = unsafe {
-            ffi::ghostty_terminal_get(
-                terminal,
-                ffi::GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS,
-                &mut handle as *mut ffi::GhosttyKittyGraphics as *mut c_void,
-            )
-        };
-        if rc != ffi::GHOSTTY_SUCCESS || handle.is_null() {
-            return None;
-        }
+    pub fn from_terminal(terminal: &'t Terminal) -> Option<Self> {
+        let handle = ffi::terminal_kitty_graphics(terminal.raw_handle())?;
         Some(Self { handle, terminal })
     }
 
@@ -195,17 +188,14 @@ impl KittyGraphics {
                 continue;
             }
 
-            // Get render info in one call.
-            let mut info = ffi::GhosttyKittyGraphicsPlacementRenderInfo::init_sized();
-            let rc = unsafe {
-                ffi::ghostty_kitty_graphics_placement_render_info(
-                    iterator.handle,
-                    image,
-                    self.terminal,
-                    &mut info,
-                )
+            let Some(info) = ffi::kitty_placement_render_info(
+                iterator.handle,
+                image,
+                self.terminal.raw_handle(),
+            ) else {
+                continue;
             };
-            if rc != ffi::GHOSTTY_SUCCESS || !info.viewport_visible {
+            if !info.viewport_visible {
                 continue;
             }
 
@@ -446,14 +436,11 @@ pub fn install_png_decoder() {
 /// Enable Kitty graphics on a terminal: set a storage limit and allow the
 /// file, shared-memory and temporary-file mediums, the latter restricted
 /// to the process temp directory (`$TMPDIR`, else `/tmp`) like Ghostty.
-pub fn enable_kitty_graphics(
-    terminal: ffi::GhosttyTerminal,
-    storage_limit_bytes: u64,
-) -> Result<(), VtError> {
+pub fn enable_kitty_graphics(terminal: &Terminal, storage_limit_bytes: u64) -> Result<(), VtError> {
     use std::os::unix::ffi::OsStrExt;
     let temp_dir = std::env::temp_dir();
     ffi::terminal_enable_kitty_graphics(
-        terminal,
+        terminal.raw_handle(),
         storage_limit_bytes,
         temp_dir.as_os_str().as_bytes(),
     )

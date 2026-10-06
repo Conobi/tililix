@@ -8,6 +8,13 @@ use tililix_vt::{
     Terminal,
 };
 
+/// Registers the PNG decoder once per test binary: libghostty-vt keeps it in
+/// an unsynchronised global, and tests run on parallel threads.
+fn install_decoder_once() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(install_png_decoder);
+}
+
 /// Create a minimal 2x2 red PNG image as raw bytes.
 fn tiny_red_png() -> Vec<u8> {
     // 2x2 RGBA red pixels encoded as PNG using the `png` crate.
@@ -76,11 +83,11 @@ fn base64_encode(data: &[u8]) -> String {
 #[test]
 fn kitty_graphics_transmit_and_query_placements() {
     // 1. Register the PNG decoder (process-global).
-    install_png_decoder();
+    install_decoder_once();
 
     // 2. Create a terminal with Kitty graphics enabled.
     let mut terminal = Terminal::new(24, 80, 10_000).expect("terminal creation");
-    enable_kitty_graphics(terminal.raw_handle(), 64 * 1024 * 1024).expect("kitty graphics enabled");
+    enable_kitty_graphics(&terminal, 64 * 1024 * 1024).expect("kitty graphics enabled");
 
     // Resize with pixel dimensions so placement geometry works.
     terminal.set_cell_size(8, 16);
@@ -101,7 +108,7 @@ fn kitty_graphics_transmit_and_query_placements() {
     }
 
     // 5. Query Kitty graphics storage from the terminal.
-    let gfx = KittyGraphics::from_terminal(terminal.raw_handle());
+    let gfx = KittyGraphics::from_terminal(&terminal);
     assert!(
         gfx.is_some(),
         "KittyGraphics should be available after transmitting an image"

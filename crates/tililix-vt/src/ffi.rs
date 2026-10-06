@@ -1627,6 +1627,44 @@ pub(crate) fn terminal_enable_kitty_graphics(
     Ok(())
 }
 
+/// The Kitty image storage of `terminal`, or `None` when it is unavailable.
+///
+/// `terminal` must be live. The handle points into the terminal and is valid
+/// only until the terminal is next mutated; [`crate::KittyGraphics`] ties it
+/// to a shared borrow.
+pub(crate) fn terminal_kitty_graphics(terminal: GhosttyTerminal) -> Option<GhosttyKittyGraphics> {
+    let mut handle: GhosttyKittyGraphics = std::ptr::null_mut();
+    // SAFETY: `terminal` is live (caller contract); DATA_KITTY_GRAPHICS
+    // writes one `GhosttyKittyGraphics` pointer.
+    let rc = unsafe {
+        ghostty_terminal_get(
+            terminal,
+            GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS,
+            &mut handle as *mut GhosttyKittyGraphics as *mut c_void,
+        )
+    };
+    (rc == GHOSTTY_SUCCESS && !handle.is_null()).then_some(handle)
+}
+
+/// Render geometry of the placement `iterator` is on, or `None` on error.
+///
+/// All three handles must be live: `iterator` positioned by
+/// `ghostty_kitty_graphics_placement_next` on a placement showing `image`,
+/// and `terminal` the owner of that storage.
+pub(crate) fn kitty_placement_render_info(
+    iterator: GhosttyKittyGraphicsPlacementIterator,
+    image: GhosttyKittyGraphicsImage,
+    terminal: GhosttyTerminal,
+) -> Option<GhosttyKittyGraphicsPlacementRenderInfo> {
+    let mut info = GhosttyKittyGraphicsPlacementRenderInfo::init_sized();
+    // SAFETY: the handles are live (caller contract); `info` is a sized
+    // struct whose `size` field the library checks before writing.
+    let rc = unsafe {
+        ghostty_kitty_graphics_placement_render_info(iterator, image, terminal, &mut info)
+    };
+    (rc == GHOSTTY_SUCCESS).then_some(info)
+}
+
 /// Copies the render state's colors into `out`, which must come from
 /// [`GhosttyRenderStateColors::init_sized`]. `state` must be live.
 pub(crate) fn render_state_colors(
@@ -2075,7 +2113,8 @@ mod tests {
     fn ffi_enable_kitty_graphics_round_trips_every_option() {
         use std::os::unix::ffi::OsStrExt;
         let handle = terminal_new(80, 24, None, Some(1_000)).expect("terminal creation");
-        let result = crate::kitty_graphics::enable_kitty_graphics(handle, 64 * 1024 * 1024);
+        let temp_dir_bytes = std::env::temp_dir().as_os_str().as_bytes().to_vec();
+        let result = terminal_enable_kitty_graphics(handle, 64 * 1024 * 1024, &temp_dir_bytes);
         let (mut limit, mut file, mut shm) = (0u64, false, false);
         let mut temp = GhosttyString {
             ptr: std::ptr::null(),

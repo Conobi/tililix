@@ -103,14 +103,7 @@ fn render_benchmarks(c: &mut Criterion) {
                     text_desaturation: 0.0,
                 };
 
-                renderer.render(
-                    &ctx,
-                    &pango_ctx,
-                    screen,
-                    &params,
-                    std::ptr::null_mut(),
-                    None,
-                );
+                renderer.render(&ctx, &pango_ctx, screen, &params, &term, None);
             });
         });
     }

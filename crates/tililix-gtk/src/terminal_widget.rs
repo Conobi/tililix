@@ -364,7 +364,7 @@ mod imp {
                 .expect("libghostty-vt terminal creation should succeed");
 
             // Enable Kitty graphics: 64 MiB storage, all transmission mediums.
-            if let Err(e) = enable_kitty_graphics(terminal.raw_handle(), 64 * 1024 * 1024) {
+            if let Err(e) = enable_kitty_graphics(&terminal, 64 * 1024 * 1024) {
                 log::warn!("Kitty graphics left disabled: {e}");
             }
 
@@ -679,14 +679,13 @@ mod imp {
                     },
                 };
 
-                let raw_handle = terminal.raw_handle();
                 let placement_iter_ref = imp.placement_iter.borrow();
                 renderer.render(
                     cr,
                     &da.pango_context(),
                     screen,
                     &params,
-                    raw_handle,
+                    terminal,
                     placement_iter_ref.as_ref(),
                 );
             });

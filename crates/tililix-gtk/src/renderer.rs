@@ -8,8 +8,9 @@ use std::collections::HashMap;
 
 use tililix_core::CursorStyle;
 use tililix_vt::cell::Color;
-use tililix_vt::ffi::GhosttyTerminal;
-use tililix_vt::{KittyGraphics, PlacementIterator, PlacementLayer, PlacementRenderInfo, Screen};
+use tililix_vt::{
+    KittyGraphics, PlacementIterator, PlacementLayer, PlacementRenderInfo, Screen, Terminal,
+};
 
 /// Transient initial colors — overwritten by `apply_profile_scheme` before
 /// the first frame renders.
@@ -220,14 +221,15 @@ impl TerminalRenderer {
     ///
     /// Draws the full cell grid: background fills (run-length merged),
     /// foreground text via Pango, underline/strikethrough decorations,
-    /// Kitty graphics image placements, and the cursor.
+    /// Kitty graphics image placements, and the cursor. `screen` must come
+    /// from `terminal`, which is only read here for its Kitty images.
     pub fn render(
         &mut self,
         ctx: &cairo::Context,
         pango_ctx: &pango::Context,
         screen: &Screen,
         params: &RenderParams,
-        terminal_handle: GhosttyTerminal,
+        terminal: &Terminal,
         placement_iter: Option<&PlacementIterator>,
     ) {
         // Fill the surface with the per-pane default background color so
@@ -282,7 +284,7 @@ impl TerminalRenderer {
 
         // Render Kitty graphics image placements via libghostty.
         if let Some(iter) = placement_iter {
-            if let Some(gfx) = KittyGraphics::from_terminal(terminal_handle) {
+            if let Some(gfx) = KittyGraphics::from_terminal(terminal) {
                 self.render_kitty_placements(ctx, &gfx, iter, cw, ch);
             }
         }
@@ -643,7 +645,7 @@ impl TerminalRenderer {
     fn render_kitty_placements(
         &mut self,
         ctx: &cairo::Context,
-        gfx: &KittyGraphics,
+        gfx: &KittyGraphics<'_>,
         iter: &PlacementIterator,
         cw: f64,
         ch: f64,
