@@ -1644,6 +1644,26 @@ pub(crate) fn render_state_colors(
     }
 }
 
+/// Sets `event`'s text and the unshifted codepoint taken from its first
+/// character; `None` or `""` clears both.
+///
+/// `event` must be live. The library keeps the text pointer without copying,
+/// so `text` must outlive the next encode of `event`. Clearing on every call
+/// stops a later event from reusing an earlier, possibly freed, string.
+pub(crate) fn key_event_set_text(event: GhosttyKeyEvent, text: Option<&str>) {
+    let text = text.unwrap_or("");
+    let (ptr, codepoint) = match text.chars().next() {
+        Some(ch) => (text.as_ptr(), u32::from(ch)),
+        None => (std::ptr::null(), 0),
+    };
+    // SAFETY: `event` is live (caller contract); `ptr` is null with length
+    // 0, or points at `text.len()` bytes that outlive the encode.
+    unsafe {
+        ghostty_key_event_set_utf8(event, ptr, text.len());
+        ghostty_key_event_set_unshifted_codepoint(event, codepoint);
+    }
+}
+
 /// Owner of a terminal's [`CallbackState`], whose address is the terminal's
 /// `OPT_USERDATA`.
 ///

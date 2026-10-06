@@ -166,7 +166,8 @@ impl KeyEncoder {
     /// Encode a key event into a byte sequence.
     ///
     /// Returns the encoded bytes, or an empty vec if the key produces no output
-    /// (e.g., bare modifier keys).
+    /// (e.g., bare modifier keys). `text` applies to this event only: `None`
+    /// or `""` clears any text and unshifted codepoint from a previous call.
     pub fn encode(
         &mut self,
         key: Key,
@@ -180,17 +181,7 @@ impl KeyEncoder {
             ffi::ghostty_key_event_set_mods(self.event, modifiers.to_ffi());
         }
 
-        if let Some(utf8) = text {
-            unsafe {
-                ffi::ghostty_key_event_set_utf8(self.event, utf8.as_ptr(), utf8.len());
-            }
-            // Set unshifted codepoint from first char.
-            if let Some(ch) = utf8.chars().next() {
-                unsafe {
-                    ffi::ghostty_key_event_set_unshifted_codepoint(self.event, ch as u32);
-                }
-            }
-        }
+        ffi::key_event_set_text(self.event, text);
 
         let mut buf = [0u8; 128];
         let mut written: usize = 0;

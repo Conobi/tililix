@@ -260,6 +260,48 @@ mod tests {
         assert_eq!(backspace, vec![127], "Backspace should produce DEL (0x7F)");
     }
 
+    /// With Kitty "report all keys" and "report associated text", a key
+    /// encoded with no text (`None` or `""`) after one with text must carry
+    /// neither the previous text nor its codepoint.
+    #[test]
+    fn key_encoder_drops_text_of_previous_event() {
+        let mut term = Terminal::new(24, 80, 0).expect("terminal creation");
+        // Kitty flags 1 | 8 | 16: disambiguate, report all keys, report text.
+        term.feed(b"\x1b[>25u");
+        let mut encoder = KeyEncoder::new().expect("encoder");
+        encoder.sync_from_terminal(&term);
+        let press = KeyAction::Press;
+        let mods = Modifiers::default();
+
+        for empty in [None, Some("")] {
+            let a = encoder
+                .encode(Key::Letter('a'), press, mods, Some("a"))
+                .expect("encode a");
+            assert!(
+                a.ends_with(b";97u"),
+                "associated text missing, Kitty flags inactive: {a:?}"
+            );
+            let enter = encoder
+                .encode(Key::Enter, press, mods, empty)
+                .expect("encode Enter");
+            assert_eq!(
+                enter, b"\x1b[13u",
+                "text {empty:?}: Enter carried the previous text"
+            );
+
+            encoder
+                .encode(Key::Letter('a'), press, mods, Some("a"))
+                .expect("encode a");
+            let b = encoder
+                .encode(Key::Letter('b'), press, mods, empty)
+                .expect("encode b");
+            assert!(
+                !b.starts_with(b"\x1b[97"),
+                "text {empty:?}: b reused a's codepoint: {b:?}"
+            );
+        }
+    }
+
     /// Verify DECSCUSR cursor style changes are reflected.
     #[test]
     fn cursor_style_changes_via_decscusr() {
