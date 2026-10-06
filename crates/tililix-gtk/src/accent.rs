@@ -9,3 +9,18 @@ pub(crate) fn system_rgb() -> Rgb {
     let byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
     (byte(rgba.red()), byte(rgba.green()), byte(rgba.blue()))
 }
+
+/// Resyncs every pane's accent when the desktop accent changes while the
+/// setting is `System`. Connect once, at startup: the handler lives as long
+/// as the default style manager and holds the app only weakly.
+pub(crate) fn follow_system_accent(app: &crate::application::Application) {
+    let weak = glib::prelude::ObjectExt::downgrade(app);
+    libadwaita::StyleManager::default().connect_accent_color_rgba_notify(move |_| {
+        let Some(app) = weak.upgrade() else {
+            return;
+        };
+        if app.notifications_global().accent_color == tililix_core::notify::AccentColor::System {
+            crate::notifications::resync_soon(&app);
+        }
+    });
+}

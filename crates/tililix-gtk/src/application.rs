@@ -715,6 +715,7 @@ mod imp {
             let (bg_r, bg_g, bg_b) = scheme.background.to_f64();
             let style_manager = libadwaita::StyleManager::for_display(&display);
             style_manager.set_color_scheme(super::default_profile_color_scheme(&initial_config));
+            crate::accent::follow_system_accent(&app);
             log::info!(
                 "color scheme: {:?} (terminal luminance={:.4})",
                 style_manager.color_scheme(),

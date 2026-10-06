@@ -1446,16 +1446,17 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs a display; run alone via scripts/gtk-test.sh attention_takes_the_palette_accent_or_the_context_colour"]
-    fn attention_takes_the_palette_accent_or_the_context_colour() {
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh attention_takes_the_scheme_accent_or_the_context_colour"]
+    fn attention_takes_the_scheme_accent_or_the_context_colour() {
+        use tililix_core::accent::AccentSource;
         use tililix_core::notify::AccentColor;
         let (app, wid, first) = seeded_app();
         let (bg, pane) = with_background_tab(&app, wid, first);
         split(&app, bg, pane);
         let tab = app.tab_widget(bg).expect("tab");
         let config = app.config();
-        let palette = tab.pane_scheme(pane, &config).palette;
-        let rgb = |i: usize| (palette[i].r, palette[i].g, palette[i].b);
+        let scheme = tab.pane_scheme(pane, &config);
+        let accent = |s| tililix_core::accent::derive_accent(&scheme, s).fill;
 
         force_window_active(Some(false));
         on_desktop_notification(&app, pane, "build", "done");
@@ -1463,8 +1464,8 @@ mod tests {
         pump(50);
         assert_eq!(
             widgets(&app, bg, pane).color(),
-            Some(rgb(2)),
-            "green by default"
+            Some(accent(AccentSource::Auto)),
+            "the theme accent by default"
         );
 
         let mut config = app.config();
@@ -1472,7 +1473,10 @@ mod tests {
         app.set_config_for_test(config);
         resync(&app);
         pump(50);
-        assert_eq!(widgets(&app, bg, pane).color(), Some(rgb(4)));
+        assert_eq!(
+            widgets(&app, bg, pane).color(),
+            Some(accent(AccentSource::Ansi(4)))
+        );
 
         let tag = tililix_core::context::ContextTag {
             color: tililix_core::context::ContextColorSpec::Harmonized {
@@ -1495,6 +1499,25 @@ mod tests {
             Some(context),
             "a context colour wins"
         );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh system_accent_comes_from_libadwaita"]
+    fn system_accent_comes_from_libadwaita() {
+        use tililix_core::notify::AccentColor;
+        let (app, wid, first) = seeded_app();
+        let (bg, pane) = with_background_tab(&app, wid, first);
+        let tab = app.tab_widget(bg).expect("tab");
+        force_window_active(Some(false));
+        on_progress(&app, pane, ProgressState::Set(40));
+        let mut config = app.config();
+        config.notifications.accent_color = AccentColor::System;
+        app.set_config_for_test(config.clone());
+        resync(&app);
+        pump(50);
+        let system = crate::accent::system_rgb();
+        assert_eq!(tab.attention_rgb(pane, &config), system);
+        assert_eq!(widgets(&app, bg, pane).color(), Some(system));
     }
 
     #[test]
