@@ -1,5 +1,5 @@
-//! The accent colour of a colour scheme: one hue for attention marks, toasts
-//! and the text selection (and, later, the window's libadwaita accent).
+//! The accent colour of a colour scheme: one hue for attention marks, toasts,
+//! the text selection and the window's libadwaita accent.
 //!
 //! GTK-free. The desktop's own accent ("System") has no scheme to derive
 //! from, so callers handle it before reaching [`derive_accent`].

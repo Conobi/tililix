@@ -152,6 +152,13 @@ impl AccentColor {
             Self::System => return None,
         })
     }
+
+    /// The accent this setting derives from `scheme`; `None` for `System`,
+    /// whose colour only libadwaita knows.
+    pub fn scheme_accent(self, scheme: &crate::ColorScheme) -> Option<crate::accent::Accent> {
+        self.source()
+            .map(|source| crate::accent::derive_accent(scheme, source))
+    }
 }
 
 /// What marks a pane's attention (header tint, progress pie, tab and corner
@@ -165,10 +172,7 @@ pub fn attention_rgb(
     accent: AccentColor,
     system: impl FnOnce() -> crate::accent::Rgb,
 ) -> crate::accent::Rgb {
-    context.unwrap_or_else(|| match accent.source() {
-        Some(source) => crate::accent::derive_accent(scheme, source).fill,
-        None => system(),
-    })
+    context.unwrap_or_else(|| accent.scheme_accent(scheme).map_or_else(system, |a| a.fill))
 }
 
 /// Whether a notification for a pane the user cannot see becomes a toast or
@@ -329,6 +333,22 @@ mod tests {
         assert_eq!(AccentColor::Auto.as_config_str(), "auto");
         assert_eq!(AccentColor::System.as_config_str(), "system");
         assert_eq!(AccentColor::BrightMagenta.as_config_str(), "bright-magenta");
+    }
+
+    #[test]
+    fn a_setting_gives_its_scheme_accent_and_system_none() {
+        use crate::accent::{derive_accent, AccentSource};
+        let no_user_schemes = std::collections::HashMap::new();
+        let (scheme, _) = crate::resolve_color_scheme("dracula", &no_user_schemes);
+        assert_eq!(
+            AccentColor::Auto.scheme_accent(scheme),
+            Some(derive_accent(scheme, AccentSource::Auto))
+        );
+        assert_eq!(
+            AccentColor::Blue.scheme_accent(scheme),
+            Some(derive_accent(scheme, AccentSource::Ansi(4)))
+        );
+        assert_eq!(AccentColor::System.scheme_accent(scheme), None);
     }
 
     #[test]
