@@ -53,10 +53,8 @@ pub(crate) const STATUS_CSS: &str = "\
 }
 @keyframes tililix-pulse { from { opacity: 1; } to { opacity: 0.25; } }
 .tililix-corner-indicator {
-  background-color: color-mix(in srgb, var(--window-bg-color) 70%, transparent);
-  color: var(--window-fg-color);
-  border-radius: 4px;
-  padding: 0 4px;
+  border-radius: 6px;
+  padding: 2px 8px;
   transition: opacity 150ms ease-out;
 }
 .tililix-corner-indicator.faded { opacity: 0; }
@@ -76,6 +74,21 @@ pub(crate) fn attention_css(class: &str, color: (u8, u8, u8)) -> String {
     format!(
         ".pane-header.{class}.attention, .tililix-corner-indicator.{class}.attention {{ \
              background-image: linear-gradient({tint}, {tint}); }} "
+    )
+}
+
+/// The corner indicator carrying `class` dressed like an in-window toast on
+/// the pane's scheme: an unfocused tab's 4% shade, a 25% border and the
+/// scheme foreground. The attention tint of [`attention_css`] layers over it.
+pub(crate) fn corner_css(class: &str, colors: &crate::toast::ToastColors) -> String {
+    format!(
+        ".tililix-corner-indicator.{class} {{ \
+             background-color: {}; \
+             border: 1px solid {}; \
+             color: {}; }} ",
+        colors.shade(4),
+        colors.shade(25),
+        crate::scoped_css::rgb(colors.foreground)
     )
 }
 
@@ -112,8 +125,9 @@ impl StatusBadge {
         }
     }
 
-    fn show(&self, badge: &PaneBadge, color: (u8, u8, u8)) {
-        self.show_progress(badge.progress.as_ref(), color);
+    /// The pie is drawn in `colors.accent`, the pane's attention colour.
+    fn show(&self, badge: &PaneBadge, colors: &crate::toast::ToastColors) {
+        self.show_progress(badge.progress.as_ref(), colors.accent);
         self.show_attention(badge.attention);
         self.root.set_visible(!badge.is_empty());
     }
@@ -179,8 +193,8 @@ impl StatusBadge {
     }
 }
 
-/// A rendered status, whether the pane had a header, and its colour.
-type Shown = (PaneStatus, bool, (u8, u8, u8));
+/// A rendered status, whether the pane had a header, and its colours.
+type Shown = (PaneStatus, bool, crate::toast::ToastColors);
 
 /// One pane's status widgets. Cheap to clone, so callers can clone it out
 /// of a registry before touching GTK.
@@ -195,7 +209,7 @@ struct Inner {
     /// Shared with the flash timeout, which clears it when it fires.
     flash_timer: Rc<RefCell<Option<glib::SourceId>>>,
     /// What is shown: the status, whether the pane had a header, and the
-    /// attention colour.
+    /// pane's scheme and attention colours.
     shown: RefCell<Option<Shown>>,
     /// The pane's own class on the header and corner, carrying its tint.
     style: crate::scoped_css::ScopedStyle,
@@ -294,22 +308,28 @@ impl PaneStatusWidgets {
     }
 
     /// Shows `status`: in the header when `header_exists`, else in the
-    /// corner, tinted and drawn in `color`. Returns whether
+    /// corner, on the pane's scheme and in its attention colour, both from
+    /// `colors`. Returns whether
     /// [`Self::pins_header`] changed, so the tab can reveal or release the
     /// header. Does nothing when this is already shown.
     pub(crate) fn render(
         &self,
         status: &PaneStatus,
         header_exists: bool,
-        color: (u8, u8, u8),
+        colors: crate::toast::ToastColors,
     ) -> bool {
         let was_pinned = self.pins_header();
-        let key = (*status, header_exists, color);
+        let key = (*status, header_exists, colors);
         if self.0.shown.borrow().as_ref() == Some(&key) {
             return false;
         }
         *self.0.shown.borrow_mut() = Some(key);
-        self.0.style.set(attention_css(self.0.style.class(), color));
+        let class = self.0.style.class();
+        self.0.style.set(format!(
+            "{}{}",
+            corner_css(class, &colors),
+            attention_css(class, colors.accent)
+        ));
         let badge = pane_badge(status);
         let empty = PaneBadge::default();
         let (in_header, in_corner) = if header_exists {
@@ -317,8 +337,8 @@ impl PaneStatusWidgets {
         } else {
             (&empty, &badge)
         };
-        self.0.header_badge.show(in_header, color);
-        self.0.corner.show(in_corner, color);
+        self.0.header_badge.show(in_header, &colors);
+        self.0.corner.show(in_corner, &colors);
         let attention = status.highlight.is_some();
         for (widget, on) in [
             (
@@ -379,7 +399,7 @@ impl PaneStatusWidgets {
     /// The attention colour last rendered.
     #[cfg(test)]
     pub(crate) fn color(&self) -> Option<(u8, u8, u8)> {
-        self.0.shown.borrow().map(|(_, _, color)| color)
+        self.0.shown.borrow().map(|(_, _, colors)| colors.accent)
     }
 
     #[cfg(test)]
@@ -661,6 +681,34 @@ mod tests {
     }
 
     #[test]
+    fn the_corner_wears_the_toast_shade_of_its_scheme() {
+        let colors = crate::toast::ToastColors {
+            background: (20, 20, 30),
+            foreground: (220, 220, 220),
+            dark: true,
+            accent: (0, 200, 0),
+        };
+        let css = corner_css("tililix-attention-4", &colors);
+        assert!(css.contains(".tililix-corner-indicator.tililix-attention-4 {"));
+        assert!(css.contains("background-color: color-mix(in srgb, rgb(20,20,30), white 4%)"));
+        assert!(css.contains("border: 1px solid color-mix(in srgb, rgb(20,20,30), white 25%)"));
+        assert!(css.contains("color: rgb(220,220,220)"));
+        let light = corner_css(
+            "tililix-attention-4",
+            &crate::toast::ToastColors {
+                dark: false,
+                ..colors
+            },
+        );
+        assert!(light.contains("black 4%"), "darker on a light scheme");
+        let corner = &STATUS_CSS[STATUS_CSS
+            .find(".tililix-corner-indicator {")
+            .expect("rule")..];
+        assert!(corner.contains("padding: 2px 8px"));
+        assert!(corner.contains("border-radius"));
+    }
+
+    #[test]
     fn the_attention_tint_is_the_panes_colour_layered_over_its_background() {
         let css = attention_css("tililix-attention-7", (10, 200, 30));
         assert!(css.contains(".pane-header.tililix-attention-7.attention"));
@@ -693,8 +741,15 @@ mod tests {
             seen.borrow_mut()
                 .push(format!("{}: {error}", section.to_str()));
         });
+        let colors = crate::toast::ToastColors {
+            background: (1, 2, 3),
+            foreground: (4, 5, 6),
+            dark: true,
+            accent: (7, 8, 9),
+        };
         provider.load_from_string(&format!(
-            "{STATUS_CSS}{}{}",
+            "{STATUS_CSS}{}{}{}",
+            corner_css("tililix-attention-1", &colors),
             attention_css("tililix-attention-1", (1, 2, 3)),
             tab_attention_css("tililix-t-1", (1, 2, 3))
         ));

@@ -484,7 +484,7 @@ fn toast_look(
         |tab| tab.attention_rgb(pane, &config),
     );
     (
-        toast_colors(&scheme, accent),
+        crate::toast::ToastColors::on_scheme(&scheme, accent),
         tab.and_then(|tab| tab.pane_context_rgb(pane)),
     )
 }
@@ -502,7 +502,7 @@ pub(crate) fn window_toast_colors(
         &scheme.palette,
         config.notifications.accent_color,
     );
-    toast_colors(&scheme, accent)
+    crate::toast::ToastColors::on_scheme(&scheme, accent)
 }
 
 /// The colour scheme of the tab `window` shows (the one most of its panes
@@ -531,28 +531,6 @@ fn shown_scheme(
                 .0
                 .clone()
         })
-}
-
-/// A toast's colours on `scheme`, accented with `accent`.
-fn toast_colors(
-    scheme: &tililix_core::ColorScheme,
-    accent: (u8, u8, u8),
-) -> crate::toast::ToastColors {
-    let (r, g, b) = scheme.background.to_f64();
-    crate::toast::ToastColors {
-        background: (
-            scheme.background.r,
-            scheme.background.g,
-            scheme.background.b,
-        ),
-        foreground: (
-            scheme.foreground.r,
-            scheme.foreground.g,
-            scheme.foreground.b,
-        ),
-        dark: crate::renderer::is_dark_background(r, g, b),
-        accent,
-    }
 }
 
 fn dismiss_toast(app: &Application, pane: PaneId) {
@@ -608,7 +586,7 @@ fn beep(app: &Application, window: WindowId) {
 }
 
 /// Repaints every tab's indicator and every pane's status widgets, each in
-/// its pane's attention colour.
+/// its pane's scheme and attention colour.
 fn refresh_indicators(app: &Application) {
     let config = app.config();
     for tab in app.tab_widgets_snapshot() {
@@ -622,9 +600,17 @@ fn refresh_indicators(app: &Application) {
             (statuses, notifier.tab_status(panes.iter().copied()))
         };
         let focused = tab.focused_pane();
-        let colors: HashMap<PaneId, (u8, u8, u8)> = statuses
+        let colors: HashMap<PaneId, crate::toast::ToastColors> = statuses
             .iter()
-            .map(|(pane, _)| (*pane, tab.attention_rgb(*pane, &config)))
+            .map(|(pane, _)| {
+                let scheme = tab.pane_scheme(*pane, &config);
+                let accent = notify::attention_rgb(
+                    tab.pane_context_rgb(*pane),
+                    &scheme.palette,
+                    config.notifications.accent_color,
+                );
+                (*pane, crate::toast::ToastColors::on_scheme(&scheme, accent))
+            })
             .collect();
         let shown = |status: &notify::PaneStatus| *status != notify::PaneStatus::default();
         // The tab wears the colour of a pane that shows something, the
@@ -640,7 +626,7 @@ fn refresh_indicators(app: &Application) {
         }
         let tab_color = colors
             .get(&tab_pane)
-            .copied()
+            .map(|c| c.accent)
             .unwrap_or_else(|| tab.attention_rgb(tab_pane, &config));
         tab.render_notify_indicator(&tab_status, tab_color);
     }

@@ -59,8 +59,9 @@ pub(crate) const TOAST_CSS: &str = "\
     border-radius: 4px; \
 }";
 
-/// The colours of one toast: the scheme of the tab its window shows, and
-/// the source pane's attention colour.
+/// The colours of one toast (the scheme of the tab its window shows) or of
+/// a pane's corner indicator (the pane's scheme), with the source pane's
+/// attention colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ToastColors {
     pub background: (u8, u8, u8),
@@ -71,15 +72,44 @@ pub(crate) struct ToastColors {
     pub accent: (u8, u8, u8),
 }
 
+impl ToastColors {
+    /// `scheme`'s colours, accented with `accent`.
+    pub(crate) fn on_scheme(scheme: &tililix_core::ColorScheme, accent: (u8, u8, u8)) -> Self {
+        let (r, g, b) = scheme.background.to_f64();
+        Self {
+            background: (
+                scheme.background.r,
+                scheme.background.g,
+                scheme.background.b,
+            ),
+            foreground: (
+                scheme.foreground.r,
+                scheme.foreground.g,
+                scheme.foreground.b,
+            ),
+            dark: crate::renderer::is_dark_background(r, g, b),
+            accent,
+        }
+    }
+
+    /// A CSS colour: the background shaded `pct`% toward white on a dark
+    /// scheme, toward black on a light one. 4% is an unfocused tab's shade.
+    pub(crate) fn shade(&self, pct: u8) -> String {
+        let shade = if self.dark { "white" } else { "black" };
+        format!(
+            "color-mix(in srgb, {}, {shade} {pct}%)",
+            crate::scoped_css::rgb(self.background)
+        )
+    }
+}
+
 /// The rules of the toast carrying `class`: the scheme background with the
 /// selected tab's tint (18% of white on a dark scheme, of black on a light
 /// one), more on hover and press, a border stronger still, the scheme
 /// foreground, the attention colour as the accent, and the origin dot.
 pub(crate) fn toast_css(class: &str, colors: &ToastColors, dot: Option<(u8, u8, u8)>) -> String {
     use crate::scoped_css::rgb;
-    let bg = rgb(colors.background);
-    let shade = if colors.dark { "white" } else { "black" };
-    let tint = |pct: u8| format!("color-mix(in srgb, {bg}, {shade} {pct}%)");
+    let tint = |pct: u8| colors.shade(pct);
     let (fg, accent) = (rgb(colors.foreground), rgb(colors.accent));
     let mut css = format!(
         ".tililix-toast.{class} {{ \

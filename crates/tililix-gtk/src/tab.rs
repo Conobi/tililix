@@ -3251,15 +3251,15 @@ impl TabWidget {
         ws.tab(tid).and_then(|s| s.maximized)
     }
 
-    /// Shows `status` on `pane`'s status widgets in `color`: in its header
-    /// when it has one, else in its corner indicator. A header that starts or
-    /// stops showing attention or progress is revealed, or handed back to
-    /// focus.
+    /// Shows `status` on `pane`'s status widgets in `colors` (its scheme and
+    /// attention colour): in its header when it has one, else in its corner
+    /// indicator. A header that starts or stops showing attention or progress
+    /// is revealed, or handed back to focus.
     pub(crate) fn render_pane_status(
         &self,
         pane: PaneId,
         status: &tililix_core::notify::PaneStatus,
-        color: (u8, u8, u8),
+        colors: crate::toast::ToastColors,
     ) {
         let widgets = self.imp().pane_status.borrow().get(&pane).cloned();
         let Some(widgets) = widgets else {
@@ -3270,7 +3270,7 @@ impl TabWidget {
             (model.pane_count(), model.focused())
         };
         let header = tililix_core::notify::header_exists(pane_count, self.maximized_pane(), pane);
-        if !widgets.render(status, header, color) {
+        if !widgets.render(status, header, colors) {
             return;
         }
         if let Some(wrapper) = self.wrapper_for(pane) {
