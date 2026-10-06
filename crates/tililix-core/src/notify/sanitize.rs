@@ -12,7 +12,7 @@ pub const MAX_BODY_LINES: usize = 20;
 pub const MAX_TITLE_GRAPHEMES: usize = 128;
 /// A sanitised body, all lines and their LFs together, ellipsis included.
 pub const MAX_BODY_GRAPHEMES: usize = 1024;
-/// Length of the tab-title part of an attribution label.
+/// Length of an origin label, ellipsis included.
 pub const MAX_LABEL_GRAPHEMES: usize = 64;
 /// Length of a desktop notification summary: the title alone.
 pub const MAX_SUMMARY_GRAPHEMES: usize = 128;
@@ -31,7 +31,7 @@ pub const MAX_CLUSTER_CHARS: usize = 16;
 pub const MAX_TITLE_BYTES: usize = 512;
 /// Byte ceiling of a body, applied after [`MAX_BODY_GRAPHEMES`].
 pub const MAX_BODY_BYTES: usize = 4096;
-/// The whole attribution label, pane number included.
+/// Byte ceiling of an origin label.
 pub const MAX_LABEL_BYTES: usize = 256;
 /// Byte ceiling of a desktop notification summary, the D-Bus `summary`.
 pub const MAX_SUMMARY_BYTES: usize = 512;
@@ -42,8 +42,6 @@ pub const MAX_TOAST_LABEL_BYTES: usize = 256;
 const ELLIPSIS: &str = "…";
 /// Joins the message's last line to the origin in a desktop body.
 const ORIGIN_SEPARATOR: &str = " · ";
-/// Attribution for a tab whose title sanitises to nothing.
-const UNTITLED_LABEL: &str = "Terminal";
 
 /// A notification that survived sanitising. The body's lines are joined by LF.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,28 +135,6 @@ fn cap_cluster(cluster: &str) -> &str {
     }
 }
 
-/// The sanitised tab title, plus `" · pane N"` when `pane_number` is given.
-/// The caller passes a number only when the tab has more than one pane.
-///
-/// A program can set its own tab title (OSC 0/2), so the label names the
-/// source tab and pane but cannot prove which program wrote the text.
-pub fn attribution_label(tab_title: &str, pane_number: Option<u32>) -> String {
-    let title = bound(
-        &clean_line(tab_title),
-        MAX_LABEL_GRAPHEMES,
-        MAX_LABEL_BYTES - LONGEST_PANE_SUFFIX.len(),
-    );
-    let title = if title.is_empty() {
-        UNTITLED_LABEL.to_owned()
-    } else {
-        title
-    };
-    match pane_number {
-        Some(n) => format!("{title} · pane {n}"),
-        None => title,
-    }
-}
-
 /// The origin a notification names: the tab's `custom_title` when the user
 /// renamed it, else `header_title`, the text the source pane's header shows,
 /// else `"Tab N"` (`tab_position`, 1-based). A candidate that cleans to
@@ -212,7 +188,7 @@ pub fn desktop_body(body: &str, label: &str) -> String {
     format!("{message}{origin}")
 }
 
-/// A toast's source label: the attribution label, prefixed with
+/// A toast's source label: the origin label, prefixed with
 /// `"Window N · "` when the toast shows in a window other than its pane's
 /// (`window` = the pane's window number). The label is cleaned again, and
 /// the whole is bounded to [`MAX_TOAST_LABEL_GRAPHEMES`] and
@@ -230,14 +206,10 @@ pub fn toast_label(label: &str, window: Option<usize>) -> String {
     )
 }
 
-/// The longest suffix [`attribution_label`] appends.
-const LONGEST_PANE_SUFFIX: &str = " · pane 4294967295";
-
-/// A label as [`attribution_label`] would bound it, whatever the caller
-/// passed. Idempotent on [`attribution_label`] output.
+/// A label as [`origin_label`] bounds it, whatever the caller passed.
+/// Idempotent on [`origin_label`] output.
 pub(crate) fn clean_label(label: &str) -> String {
-    let max = MAX_LABEL_GRAPHEMES + LONGEST_PANE_SUFFIX.graphemes(true).count();
-    bound(&clean_line(label), max, MAX_LABEL_BYTES)
+    bound(&clean_line(label), MAX_LABEL_GRAPHEMES, MAX_LABEL_BYTES)
 }
 
 /// Steps 2 and 3 for one line (or a title).
@@ -588,18 +560,16 @@ mod tests {
     }
 
     #[test]
-    fn attribution_label_is_sanitised_and_numbered() {
-        assert_eq!(
-            attribution_label("vim \u{202e}txt.exe", Some(3)),
-            "vim txt.exe · pane 3"
-        );
-        assert_eq!(attribution_label("htop", None), "htop");
-        assert_eq!(
-            attribution_label(" \u{200b}\u{7} ", Some(2)),
-            "Terminal · pane 2"
-        );
-        let long = attribution_label(&"z".repeat(300), None);
+    fn clean_label_is_bounded_by_the_label_caps() {
+        assert_eq!(clean_label("vim \u{202e}txt.exe\n"), "vim txt.exe");
+        let long = clean_label(&"z".repeat(300));
         assert_eq!(graphemes(&long), MAX_LABEL_GRAPHEMES);
+        assert!(long.ends_with(ELLIPSIS));
+        let wide = clean_label(&"\u{1f600}".repeat(300));
+        assert!(wide.len() <= MAX_LABEL_BYTES, "{} bytes", wide.len());
+        assert!(graphemes(&wide) <= MAX_LABEL_GRAPHEMES);
+        let origin = origin_label(None, Some(&"\u{1f600}".repeat(300)), 1);
+        assert_eq!(clean_label(&origin), origin, "idempotent on origin labels");
     }
 
     #[test]
@@ -637,7 +607,7 @@ mod tests {
         let full = sanitize("t", &"\u{1f600}".repeat(5_000))
             .expect("kept")
             .body;
-        let label = attribution_label(&"\u{1f600}".repeat(300), Some(u32::MAX));
+        let label = origin_label(None, Some(&"\u{1f600}".repeat(300)), 1);
         let body = desktop_body(&full, &label);
         assert!(body.len() <= MAX_BODY_BYTES, "{} bytes", body.len());
         assert!(graphemes(&body) <= MAX_BODY_GRAPHEMES);
@@ -661,7 +631,7 @@ mod tests {
         let long = toast_label(&"l".repeat(300), Some(12));
         assert!(long.starts_with("Window 12 · l"), "{long}");
         assert!(graphemes(&long) <= MAX_TOAST_LABEL_GRAPHEMES);
-        let label = attribution_label(&"\u{1f600}".repeat(300), Some(u32::MAX));
+        let label = origin_label(None, Some(&"\u{1f600}".repeat(300)), 1);
         let wide = toast_label(&label, Some(usize::MAX));
         assert!(wide.len() <= MAX_TOAST_LABEL_BYTES, "{} bytes", wide.len());
         assert!(wide.starts_with(&format!("Window {} · ", usize::MAX)));
@@ -688,7 +658,7 @@ mod tests {
     #[test]
     fn zalgo_clusters_are_capped_everywhere() {
         let s = sanitize(&zalgo(20), &zalgo(200)).expect("kept");
-        let label = attribution_label(&zalgo(20), Some(2));
+        let label = origin_label(None, Some(&zalgo(20)), 1);
         for out in [
             &s.title,
             &s.body,
@@ -709,7 +679,7 @@ mod tests {
         for out in [
             s.title,
             s.body,
-            attribution_label(&one, None),
+            origin_label(None, Some(&one), 1),
             desktop_summary(&one),
             toast_label(&one, None),
         ] {
@@ -730,7 +700,7 @@ mod tests {
         assert_eq!(title_of(KISS), KISS);
         let body = sanitize("t", &KISS.repeat(3)).expect("kept").body;
         assert_eq!(body, KISS.repeat(3));
-        assert_eq!(attribution_label(KISS, Some(1)), format!("{KISS} · pane 1"));
+        assert_eq!(origin_label(None, Some(KISS), 1), KISS);
     }
 
     #[test]
@@ -745,12 +715,8 @@ mod tests {
             let s = sanitize(raw, raw).expect("kept");
             assert!(s.title.len() <= MAX_TITLE_BYTES, "title {}", s.title.len());
             assert!(s.body.len() <= MAX_BODY_BYTES, "body {}", s.body.len());
-            let label = attribution_label(raw, Some(u32::MAX));
+            let label = origin_label(None, Some(raw), 1);
             assert!(label.len() <= MAX_LABEL_BYTES, "label {}", label.len());
-            assert!(
-                label.ends_with(" · pane 4294967295"),
-                "the pane number is kept"
-            );
             let summary = desktop_summary(&s.title);
             assert!(
                 summary.len() <= MAX_SUMMARY_BYTES,

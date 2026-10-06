@@ -43,11 +43,10 @@ pub use routing::{
     ToastPosition,
 };
 pub use sanitize::{
-    attribution_label, desktop_body, desktop_summary, origin_label, sanitize, toast_label,
-    truncate_graphemes, Sanitized, MAX_BODY_BYTES, MAX_BODY_GRAPHEMES, MAX_BODY_LINES,
-    MAX_CLUSTER_CHARS, MAX_LABEL_BYTES, MAX_LABEL_GRAPHEMES, MAX_SUMMARY_BYTES,
-    MAX_SUMMARY_GRAPHEMES, MAX_TITLE_BYTES, MAX_TITLE_GRAPHEMES, MAX_TOAST_LABEL_BYTES,
-    MAX_TOAST_LABEL_GRAPHEMES,
+    desktop_body, desktop_summary, origin_label, sanitize, toast_label, truncate_graphemes,
+    Sanitized, MAX_BODY_BYTES, MAX_BODY_GRAPHEMES, MAX_BODY_LINES, MAX_CLUSTER_CHARS,
+    MAX_LABEL_BYTES, MAX_LABEL_GRAPHEMES, MAX_SUMMARY_BYTES, MAX_SUMMARY_GRAPHEMES,
+    MAX_TITLE_BYTES, MAX_TITLE_GRAPHEMES, MAX_TOAST_LABEL_BYTES, MAX_TOAST_LABEL_GRAPHEMES,
 };
 pub use state::{
     AttentionKind, BellAlert, Delivery, DesktopNotification, Notifier, PaneContext, PaneStatus,

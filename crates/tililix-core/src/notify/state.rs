@@ -35,7 +35,7 @@ pub struct PaneContext {
     pub route: RouteInputs,
     /// From the pane's current profile.
     pub settings: NotificationSettings,
-    /// See [`super::attribution_label`]. Cleaned and bounded again before
+    /// See [`super::origin_label`]. Cleaned and bounded again before
     /// delivery, so a raw tab title cannot reach a toast or the desktop.
     pub label: String,
 }
