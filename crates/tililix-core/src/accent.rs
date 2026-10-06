@@ -98,6 +98,44 @@ pub fn derive_accent(scheme: &ColorScheme, source: AccentSource) -> Accent {
     }
 }
 
+/// Selection overlay opacity when the selected text stays legible under it.
+pub const SELECTION_ALPHA: f64 = 0.3;
+
+/// Lowest selection opacity: below it a selection is hard to see at all.
+pub const SELECTION_ALPHA_FLOOR: f64 = 0.15;
+
+/// WCAG AA text contrast; the target for themes that themselves exceed it.
+pub const MIN_SELECTION_CONTRAST: f64 = 4.5;
+
+/// Share of a theme's own fg/bg contrast that selected text must keep, so
+/// low-contrast themes are held to their own design rather than to WCAG AA.
+/// Every bundled theme and accent pick keeps at least this much at
+/// [`SELECTION_ALPHA_FLOOR`].
+pub const SELECTION_CONTRAST_SHARE: f64 = 0.7;
+
+/// Contrast selected text must keep: WCAG AA, or 70 % of the theme's own
+/// text contrast when that is lower.
+pub fn selection_contrast_target(foreground: Rgb, background: Rgb) -> f64 {
+    let own = contrast_ratio(unit(foreground), unit(background));
+    MIN_SELECTION_CONTRAST.min(SELECTION_CONTRAST_SHARE * own)
+}
+
+/// Opacity of an `overlay` selection on `background`: the highest, in 0.01
+/// steps from [`SELECTION_ALPHA`] down to [`SELECTION_ALPHA_FLOOR`], under
+/// which `foreground` keeps [`selection_contrast_target`]; the floor when
+/// none does. Works for any overlay, context and System colours included.
+pub fn selection_alpha(foreground: Rgb, background: Rgb, overlay: Rgb) -> f64 {
+    let fg = unit(foreground);
+    let target = selection_contrast_target(foreground, background);
+    let top = (SELECTION_ALPHA * 100.0).round() as u32;
+    let floor = (SELECTION_ALPHA_FLOOR * 100.0).round() as u32;
+    (floor..=top)
+        .rev()
+        .map(|hundredths| f64::from(hundredths) / 100.0)
+        .find(|&alpha| contrast_ratio(fg, composite(overlay, background, alpha)) >= target)
+        .unwrap_or(SELECTION_ALPHA_FLOOR)
+}
+
 /// `over` at `alpha` on opaque `under`, blended in gamma-encoded sRGB as
 /// Cairo and CSS do. Channels in `0..=1`.
 pub fn composite(over: Rgb, under: Rgb, alpha: f64) -> (f64, f64, f64) {
@@ -430,5 +468,55 @@ mod tests {
         // Dracula's #bd93f9 is lifted to about #d8c0ff.
         let (l, _, _) = oklab(derive_accent(scheme("dracula"), AccentSource::Auto).standalone);
         assert!((0.845..0.86).contains(&l), "{l}");
+    }
+
+    #[test]
+    fn selection_keeps_text_legible_relative_to_the_theme() {
+        let mut lowered = 0;
+        for (slug, s) in bundled() {
+            let (fg, bg) = (hex(s.foreground), hex(s.background));
+            let target = selection_contrast_target(fg, bg);
+            for source in sources() {
+                let fill = derive_accent(s, source).fill;
+                let alpha = selection_alpha(fg, bg, fill);
+                assert!(
+                    (SELECTION_ALPHA_FLOOR..=SELECTION_ALPHA).contains(&alpha),
+                    "{slug} {source:?}: {alpha}"
+                );
+                if alpha < SELECTION_ALPHA {
+                    lowered += 1;
+                }
+                let kept = contrast_ratio(unit(fg), composite(fill, bg, alpha));
+                assert!(
+                    kept >= target,
+                    "{slug} {source:?}: kept {kept}, target {target}"
+                );
+            }
+        }
+        // Informational: report this number in the task summary.
+        eprintln!("pairs below full selection strength: {lowered}");
+    }
+
+    #[test]
+    fn a_legible_scheme_gets_the_full_selection() {
+        let s = scheme("dracula");
+        let fill = derive_accent(s, AccentSource::Auto).fill;
+        assert_eq!(
+            selection_alpha(hex(s.foreground), hex(s.background), fill),
+            SELECTION_ALPHA
+        );
+    }
+
+    #[test]
+    fn contrast_target_is_relative_for_low_contrast_themes() {
+        let s = scheme("one-dark");
+        let (fg, bg) = (hex(s.foreground), hex(s.background));
+        let own = contrast_ratio(unit(fg), unit(bg));
+        assert!((selection_contrast_target(fg, bg) - SELECTION_CONTRAST_SHARE * own).abs() < 1e-9);
+        let d = scheme("dracula");
+        assert_eq!(
+            selection_contrast_target(hex(d.foreground), hex(d.background)),
+            MIN_SELECTION_CONTRAST
+        );
     }
 }
