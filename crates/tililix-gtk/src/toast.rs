@@ -91,10 +91,12 @@ pub(crate) fn toast_css(class: &str, colors: &ToastColors, dot: Option<(u8, u8, 
          }} \
          .tililix-toast.{class}:hover {{ background-color: {hover}; }} \
          .tililix-toast.{class}:active {{ background-color: {active}; }} ",
-        rest = tint(18),
-        border = tint(35),
-        hover = tint(24),
-        active = tint(30),
+        // 30% of an unfocused tab's 4% shade plus 70% of a focused tab's 18%:
+        // close to the terminal, yet set apart from it.
+        rest = tint(14),
+        border = tint(25),
+        hover = tint(18),
+        active = tint(22),
     );
     if let Some(dot) = dot {
         css.push_str(&format!(
@@ -691,8 +693,8 @@ mod tests {
     fn a_toast_wears_the_tab_tint_of_its_scheme() {
         let dark = toast_css("tililix-toast-9", &COLORS, Some((200, 0, 100)));
         assert!(dark.contains(".tililix-toast.tililix-toast-9 {"));
-        assert!(dark.contains("background-color: color-mix(in srgb, rgb(20,20,30), white 18%)"));
-        assert!(dark.contains("border: 1px solid color-mix(in srgb, rgb(20,20,30), white 35%)"));
+        assert!(dark.contains("background-color: color-mix(in srgb, rgb(20,20,30), white 14%)"));
+        assert!(dark.contains("border: 1px solid color-mix(in srgb, rgb(20,20,30), white 25%)"));
         assert!(dark.contains("color: rgb(220,220,220)"));
         assert!(dark.contains("--accent-color: rgb(0,200,0)"));
         assert!(dark.contains(".tililix-toast.tililix-toast-9:hover"));
@@ -707,7 +709,7 @@ mod tests {
             },
             None,
         );
-        assert!(light.contains("black 18%"), "darker on a light scheme");
+        assert!(light.contains("black 14%"), "darker on a light scheme");
         assert!(!light.contains("tililix-toast-dot"));
     }
 
