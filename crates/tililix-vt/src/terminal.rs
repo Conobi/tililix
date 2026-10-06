@@ -716,9 +716,8 @@ impl Terminal {
         palette: &[ffi::GhosttyColorRgb; 256],
     ) -> ffi::GhosttyColorRgb {
         match color.tag {
-            ffi::GhosttyStyleColorTag::None => default_rgb,
-            ffi::GhosttyStyleColorTag::Rgb => unsafe { color.value.rgb },
-            ffi::GhosttyStyleColorTag::Palette => {
+            ffi::GHOSTTY_STYLE_COLOR_RGB => unsafe { color.value.rgb },
+            ffi::GHOSTTY_STYLE_COLOR_PALETTE => {
                 let index = unsafe { color.value.palette } as usize;
                 // Check Rust-side override before C API palette.
                 if index < self.palette_overrides.len() {
@@ -732,6 +731,8 @@ impl Terminal {
                     default_rgb
                 }
             }
+            // NONE, or a tag from a newer libghostty-vt.
+            _ => default_rgb,
         }
     }
 
@@ -904,7 +905,7 @@ impl Terminal {
                             &colors.palette,
                         );
                         Color::Rgb(resolved.r, resolved.g, resolved.b)
-                    } else if style.bg_color.tag != ffi::GhosttyStyleColorTag::None {
+                    } else if style.bg_color.is_set() {
                         let resolved = self.resolve_style_color(
                             style.bg_color,
                             colors.background,
@@ -1002,7 +1003,7 @@ impl Terminal {
                 // Bold-is-bright: remap palette indices 0-7 to 8-15 when
                 // bold is set, matching VTE-based terminal behavior.
                 let fg_color = if style.bold
-                    && style.fg_color.tag == ffi::GhosttyStyleColorTag::Palette
+                    && style.fg_color.tag == ffi::GHOSTTY_STYLE_COLOR_PALETTE
                     && (unsafe { style.fg_color.value.palette }) < 8
                 {
                     let mut bright = style.fg_color;
@@ -1012,7 +1013,7 @@ impl Terminal {
                     style.fg_color
                 };
                 let fg_rgb = self.resolve_style_color(fg_color, colors.foreground, &colors.palette);
-                let (bg_rgb, has_bg) = if style.bg_color.tag == ffi::GhosttyStyleColorTag::None {
+                let (bg_rgb, has_bg) = if !style.bg_color.is_set() {
                     (colors.background, false)
                 } else {
                     let resolved = self.resolve_style_color(
@@ -1174,6 +1175,24 @@ fn scrollback_limits(lines: usize, cols: usize) -> (Option<usize>, Option<usize>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A colour tag this build does not know (from a newer libghostty-vt)
+    /// reads as "no colour", never as a palette index or RGB value.
+    #[test]
+    fn unknown_style_colour_tag_reads_as_no_colour() {
+        let term = Terminal::new(2, 2, 0).expect("terminal creation");
+        let default_rgb = ffi::GhosttyColorRgb { r: 1, g: 2, b: 3 };
+        let palette = [ffi::GhosttyColorRgb { r: 9, g: 9, b: 9 }; 256];
+        let unknown = ffi::GhosttyStyleColor {
+            tag: 3,
+            value: ffi::GhosttyStyleColorValue { _padding: u64::MAX },
+        };
+        assert!(!unknown.is_set());
+        assert_eq!(
+            term.resolve_style_color(unknown, default_rgb, &palette),
+            default_rgb
+        );
+    }
 
     #[test]
     fn conemu_residue_rule() {

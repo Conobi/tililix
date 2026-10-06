@@ -105,17 +105,18 @@ pub type GhosttyColorPaletteIndex = u8;
 // Style types
 // ---------------------------------------------------------------------------
 
-/// Style color tag indicating which union variant is active.
-#[repr(C)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub enum GhosttyStyleColorTag {
-    /// No color set (use default).
-    None = 0,
-    /// Palette index color.
-    Palette = 1,
-    /// Direct RGB color.
-    Rgb = 2,
-}
+/// Style color tag saying which [`GhosttyStyleColorValue`] field is active.
+///
+/// C writes it, so it is a plain `int`: a tag from a newer library stays
+/// representable (a Rust enum would make it undefined behaviour) and reads
+/// as "no colour".
+pub type GhosttyStyleColorTag = i32;
+/// No color set (use default).
+pub const GHOSTTY_STYLE_COLOR_NONE: GhosttyStyleColorTag = 0;
+/// Palette index color.
+pub const GHOSTTY_STYLE_COLOR_PALETTE: GhosttyStyleColorTag = 1;
+/// Direct RGB color.
+pub const GHOSTTY_STYLE_COLOR_RGB: GhosttyStyleColorTag = 2;
 
 /// Style color value union.
 #[repr(C)]
@@ -137,6 +138,16 @@ pub struct GhosttyStyleColor {
     pub tag: GhosttyStyleColorTag,
     /// Color value.
     pub value: GhosttyStyleColorValue,
+}
+
+impl GhosttyStyleColor {
+    /// Whether a palette or RGB colour is set; `NONE` and unknown tags are not.
+    pub fn is_set(&self) -> bool {
+        matches!(
+            self.tag,
+            GHOSTTY_STYLE_COLOR_PALETTE | GHOSTTY_STYLE_COLOR_RGB
+        )
+    }
 }
 
 /// Terminal cell style attributes.
