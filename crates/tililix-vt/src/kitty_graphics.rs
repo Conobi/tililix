@@ -337,7 +337,7 @@ pub fn register_png_decoder(decode_fn: ffi::GhosttySysDecodePngFn) {
     }
 }
 
-/// Decode PNG bytes into RGBA pixels, writing into a ghostty-allocated buffer.
+/// Decode any PNG (grey at every depth, grey+alpha, RGB, RGBA, palette) into RGBA8 pixels in a ghostty-allocated buffer.
 ///
 /// Returns `true` on success, `false` on any error; on failure the buffer is
 /// freed. The buffer is zero-filled first, so a frame shorter than
@@ -348,6 +348,10 @@ fn decode_png_into(
     out: &mut ffi::GhosttySysImage,
 ) -> bool {
     let mut decoder = png::Decoder::new(png_bytes);
+    // EXPAND unpacks 1/2/4-bit grey and palettes, ALPHA adds an alpha channel
+    // to everything (honouring tRNS) and STRIP_16 drops to 8 bits, so every
+    // PNG comes out as RGBA8 or grey+alpha 8. png 0.17 has no grey-to-RGB
+    // transformation, so grey is widened below.
     decoder.set_transformations(
         png::Transformations::EXPAND | png::Transformations::ALPHA | png::Transformations::STRIP_16,
     );
@@ -382,18 +386,14 @@ fn decode_png_into(
             let copy_len = frame_data.len().min(output_size);
             output_buf[..copy_len].copy_from_slice(&frame_data[..copy_len]);
         }
-        (png::ColorType::Rgb, png::BitDepth::Eight) => {
-            let pixel_count = (width as usize) * (height as usize);
-            for i in 0..pixel_count {
-                let src = i * 3;
-                let dst = i * 4;
-                if src + 2 >= frame_data.len() || dst + 3 >= output_size {
-                    break;
-                }
-                output_buf[dst] = frame_data[src];
-                output_buf[dst + 1] = frame_data[src + 1];
-                output_buf[dst + 2] = frame_data[src + 2];
-                output_buf[dst + 3] = 255;
+        (png::ColorType::GrayscaleAlpha, png::BitDepth::Eight) => {
+            for (dst, ga) in output_buf
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(frame_data.as_chunks::<2>().0)
+            {
+                *dst = [ga[0], ga[0], ga[0], ga[1]];
             }
         }
         _ => return false,

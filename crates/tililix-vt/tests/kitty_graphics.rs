@@ -149,3 +149,120 @@ fn kitty_graphics_transmit_and_query_placements() {
         found_placements
     );
 }
+
+/// One PNG colour type / depth and the RGBA8 it must decode to.
+struct PngCase {
+    name: &'static str,
+    color: png::ColorType,
+    depth: png::BitDepth,
+    trns: Option<&'static [u8]>,
+    samples: &'static [u8],
+    rgba: [u8; 8],
+}
+
+/// Encodes a 2x1 PNG from raw samples, with an optional tRNS chunk.
+fn png_2x1(case: &PngCase) -> Vec<u8> {
+    let mut buf = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut buf, 2, 1);
+        encoder.set_color(case.color);
+        encoder.set_depth(case.depth);
+        if let Some(trns) = case.trns {
+            encoder.set_trns(trns.to_vec());
+        }
+        let mut writer = encoder.write_header().expect("PNG header");
+        writer.write_image_data(case.samples).expect("PNG data");
+    }
+    buf
+}
+
+/// Sends `png` through the Kitty pipeline and returns the RGBA pixels
+/// libghostty-vt stored, or `None` when the decoder rejected it.
+fn decode_through_kitty(png: &[u8]) -> Option<Vec<u8>> {
+    install_decoder_once();
+    let mut terminal = Terminal::new(24, 80, 1_000).expect("terminal creation");
+    enable_kitty_graphics(&terminal, 64 * 1024 * 1024).expect("kitty graphics enabled");
+    terminal.set_cell_size(8, 16);
+    terminal.feed(&kitty_transmit_display_png(png));
+    let gfx = KittyGraphics::from_terminal(&terminal)?;
+    let iter = PlacementIterator::new().expect("placement iterator creation");
+    let mut pixels = None;
+    gfx.for_each_placement(&iter, PlacementLayer::All, |_, image| {
+        pixels = Some(image.pixels.to_vec());
+    });
+    pixels
+}
+
+/// Every PNG colour type decodes to RGBA8: grey at any depth, with or
+/// without alpha or tRNS, is widened to RGB; RGB gets opaque alpha.
+#[test]
+fn kitty_png_colour_types_decode_to_rgba8() {
+    use png::{BitDepth, ColorType};
+    let cases = [
+        PngCase {
+            name: "grey 1-bit",
+            color: ColorType::Grayscale,
+            depth: BitDepth::One,
+            trns: None,
+            samples: &[0b1000_0000],
+            rgba: [255, 255, 255, 255, 0, 0, 0, 255],
+        },
+        PngCase {
+            name: "grey 8-bit",
+            color: ColorType::Grayscale,
+            depth: BitDepth::Eight,
+            trns: None,
+            samples: &[0x40, 0xC0],
+            rgba: [0x40, 0x40, 0x40, 255, 0xC0, 0xC0, 0xC0, 255],
+        },
+        PngCase {
+            name: "grey 16-bit",
+            color: ColorType::Grayscale,
+            depth: BitDepth::Sixteen,
+            trns: None,
+            samples: &[0x40, 0x11, 0xC0, 0x22],
+            rgba: [0x40, 0x40, 0x40, 255, 0xC0, 0xC0, 0xC0, 255],
+        },
+        PngCase {
+            name: "grey with tRNS",
+            color: ColorType::Grayscale,
+            depth: BitDepth::Eight,
+            trns: Some(&[0x00, 0x40]),
+            samples: &[0x40, 0xC0],
+            rgba: [0x40, 0x40, 0x40, 0, 0xC0, 0xC0, 0xC0, 255],
+        },
+        PngCase {
+            name: "grey+alpha",
+            color: ColorType::GrayscaleAlpha,
+            depth: BitDepth::Eight,
+            trns: None,
+            samples: &[0x40, 0x80, 0xC0, 0xFF],
+            rgba: [0x40, 0x40, 0x40, 0x80, 0xC0, 0xC0, 0xC0, 0xFF],
+        },
+        PngCase {
+            name: "RGB",
+            color: ColorType::Rgb,
+            depth: BitDepth::Eight,
+            trns: None,
+            samples: &[1, 2, 3, 4, 5, 6],
+            rgba: [1, 2, 3, 255, 4, 5, 6, 255],
+        },
+        PngCase {
+            name: "RGBA",
+            color: ColorType::Rgba,
+            depth: BitDepth::Eight,
+            trns: None,
+            samples: &[1, 2, 3, 4, 5, 6, 7, 8],
+            rgba: [1, 2, 3, 4, 5, 6, 7, 8],
+        },
+    ];
+    let failures: Vec<String> = cases
+        .iter()
+        .filter_map(|case| {
+            let got = decode_through_kitty(&png_2x1(case));
+            (got.as_deref() != Some(&case.rgba[..]))
+                .then(|| format!("{}: got {got:?}, want {:?}", case.name, case.rgba))
+        })
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
