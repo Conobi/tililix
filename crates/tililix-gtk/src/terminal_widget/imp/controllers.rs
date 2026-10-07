@@ -2,6 +2,7 @@
 
 use glib::subclass::prelude::*;
 use gtk4::prelude::*;
+use tililix_core::bench::LockSite;
 
 impl super::TerminalWidget {
     /// Attaches the keyboard controller, the resize handler, the pointer and
@@ -19,40 +20,32 @@ impl super::TerminalWidget {
                 };
                 let imp = widget.imp();
 
-                // Compute grid size from the renderer's cell dimensions.
-                let grid_size = {
+                // Compute grid size and cell size from the renderer.
+                let (rows, cols, cell_size) = {
                     let renderer_ref = imp.frame.renderer.borrow();
                     let Some(renderer) = renderer_ref.as_ref() else {
                         return;
                     };
-                    renderer.grid_size(f64::from(width), f64::from(height))
+                    let (rows, cols) = renderer.grid_size(f64::from(width), f64::from(height));
+                    let cell = (renderer.cell_width() as u32, renderer.cell_height() as u32);
+                    (rows, cols, cell)
                 };
-
-                let (rows, cols) = grid_size;
                 if rows == 0 || cols == 0 {
                     return;
                 }
 
                 // Update the cell size before resizing so libghostty's
                 // pixel dimensions use the current font.
-                if let Some(terminal) = imp.terminal.borrow_mut().as_mut() {
-                    let renderer_ref = imp.frame.renderer.borrow();
-                    if let Some(renderer) = renderer_ref.as_ref() {
-                        terminal.set_cell_size(
-                            renderer.cell_width() as u32,
-                            renderer.cell_height() as u32,
-                        );
+                let resized = imp.with_terminal(LockSite::Other, |t| {
+                    t.set_cell_size(cell_size.0, cell_size.1);
+                    t.resize(rows, cols)
+                });
+                match resized {
+                    Some(Ok(())) => {
+                        log::debug!("resize: {width}x{height} px -> {cols}x{rows} cells")
                     }
-                    match terminal.resize(rows, cols) {
-                        Ok(()) => log::debug!(
-                            "resize: {}x{} px -> {}x{} cells",
-                            width,
-                            height,
-                            cols,
-                            rows
-                        ),
-                        Err(e) => log::warn!("terminal resize failed: {e}"),
-                    }
+                    Some(Err(e)) => log::warn!("terminal resize failed: {e}"),
+                    None => {}
                 }
 
                 // Resize the PTY (sends SIGWINCH to child).

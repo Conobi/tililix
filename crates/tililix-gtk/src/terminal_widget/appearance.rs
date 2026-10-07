@@ -2,6 +2,7 @@
 
 use glib::subclass::types::ObjectSubclassIsExt;
 use gtk4::prelude::*;
+use tililix_core::bench::LockSite;
 
 impl super::TerminalWidget {
     /// The renderer's cell height in pixels, once it has one.
@@ -56,11 +57,12 @@ impl super::TerminalWidget {
             let cols = (width / new_size.0).max(1.0) as usize;
             let rows = (height / new_size.1).max(1.0) as usize;
 
-            if let Some(ref mut t) = *imp.terminal.borrow_mut() {
+            let resized = imp.with_terminal(LockSite::Other, |t| {
                 t.set_cell_size(new_size.0 as u32, new_size.1 as u32);
-                if let Err(e) = t.resize(rows, cols) {
-                    log::warn!("terminal resize after font change failed: {e}");
-                }
+                t.resize(rows, cols)
+            });
+            if let Some(Err(e)) = resized {
+                log::warn!("terminal resize after font change failed: {e}");
             }
 
             let resize_result = {
@@ -112,7 +114,7 @@ impl super::TerminalWidget {
         if let Some(ref mut r) = *imp.frame.renderer.borrow_mut() {
             r.set_default_colors(fg, bg, cursor);
         }
-        if let Some(ref mut t) = *imp.terminal.borrow_mut() {
+        imp.with_terminal(LockSite::Other, |t| {
             t.set_default_color_overrides(
                 Some((
                     colors.foreground.r,
@@ -133,7 +135,7 @@ impl super::TerminalWidget {
             for (i, hex) in colors.palette.iter().enumerate() {
                 t.set_palette_override(i as u8, Some((hex.r, hex.g, hex.b)));
             }
-        }
+        });
         *self.imp().scheme_color_profile.borrow_mut() =
             Some(tililix_core::context::SchemeColorProfile::from_color_config(colors));
         self.force_repaint();
@@ -146,9 +148,8 @@ impl super::TerminalWidget {
     pub(crate) fn apply_cursor_config(&self, style: tililix_core::CursorStyle) {
         let param = style.decscusr_param();
         let escape = format!("\x1b[{param} q");
-        if let Some(ref mut t) = *self.imp().terminal.borrow_mut() {
-            t.feed(escape.as_bytes());
-        }
+        self.imp()
+            .with_terminal(LockSite::Other, |t| t.feed(escape.as_bytes()));
     }
 
     /// Updates appearance settings for unfocused pane rendering.

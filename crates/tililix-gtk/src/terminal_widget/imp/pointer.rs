@@ -3,6 +3,7 @@
 
 use glib::subclass::prelude::*;
 use gtk4::prelude::*;
+use tililix_core::bench::LockSite;
 
 /// Number of lines to scroll per mouse wheel tick.
 const SCROLL_LINES: f64 = 3.0;
@@ -12,6 +13,16 @@ const SCROLL_LINES: f64 = 3.0;
 /// Only web URLs are allowed — `file://` is excluded because `xdg-open`
 /// can execute `.desktop` files and scripts, and `ftp://` is deprecated.
 const SAFE_SCHEMES: &[&str] = &["http://", "https://"];
+
+/// What a wheel event did, decided under the terminal lock.
+enum ScrollOutcome {
+    /// No renderer or encoder yet: let GTK propagate the event.
+    Proceed,
+    /// The viewport moved.
+    Scrolled,
+    /// The program tracks the mouse: write these bytes to the PTY.
+    Write(Vec<u8>),
+}
 
 impl super::TerminalWidget {
     /// Return `(screen_size, cell_size)` from the renderer and drawing area.
@@ -38,37 +49,29 @@ impl super::TerminalWidget {
         y: f64,
         modifier: gdk4::ModifierType,
     ) -> bool {
-        let (is_tracking, raw_handle) = {
-            let terminal_ref = self.terminal.borrow();
-            match terminal_ref.as_ref() {
-                Some(t) => (t.is_mouse_tracking(), t.raw_handle()),
-                None => return false,
-            }
-        };
-        if !is_tracking {
+        let sizes = self.screen_cell_sizes();
+        let forwarded = self
+            .with_terminal(LockSite::Key, |t| {
+                if !t.is_mouse_tracking() {
+                    return None;
+                }
+                let (screen_size, cell_size) = sizes?;
+                let mut input_ref = self.input.borrow_mut();
+                let input = input_ref.as_mut()?;
+                Some(input.encode_mouse_button(
+                    gdk_button,
+                    action,
+                    (x, y),
+                    modifier,
+                    t,
+                    screen_size,
+                    cell_size,
+                ))
+            })
+            .flatten();
+        let Some(bytes) = forwarded else {
             return false;
-        }
-
-        let Some((screen_size, cell_size)) = self.screen_cell_sizes() else {
-            return false;
         };
-
-        let bytes = {
-            let mut input_ref = self.input.borrow_mut();
-            let Some(input) = input_ref.as_mut() else {
-                return false;
-            };
-            input.encode_mouse_button(
-                gdk_button,
-                action,
-                (x, y),
-                modifier,
-                raw_handle,
-                screen_size,
-                cell_size,
-            )
-        };
-
         if let Some(bytes) = bytes {
             self.send_pty_bytes(bytes);
         }
@@ -79,29 +82,21 @@ impl super::TerminalWidget {
     ///
     /// Returns `true` if bytes were produced and sent.
     fn forward_mouse_motion(&self, x: f64, y: f64, modifier: gdk4::ModifierType) -> bool {
-        let (is_tracking, raw_handle) = {
-            let terminal_ref = self.terminal.borrow();
-            match terminal_ref.as_ref() {
-                Some(t) => (t.is_mouse_tracking(), t.raw_handle()),
-                None => return false,
-            }
-        };
-        if !is_tracking {
+        let sizes = self.screen_cell_sizes();
+        let forwarded = self
+            .with_terminal(LockSite::Key, |t| {
+                if !t.is_mouse_tracking() {
+                    return None;
+                }
+                let (screen_size, cell_size) = sizes?;
+                let mut input_ref = self.input.borrow_mut();
+                let input = input_ref.as_mut()?;
+                Some(input.encode_mouse_motion((x, y), modifier, t, screen_size, cell_size))
+            })
+            .flatten();
+        let Some(bytes) = forwarded else {
             return false;
-        }
-
-        let Some((screen_size, cell_size)) = self.screen_cell_sizes() else {
-            return false;
         };
-
-        let bytes = {
-            let mut input_ref = self.input.borrow_mut();
-            let Some(input) = input_ref.as_mut() else {
-                return false;
-            };
-            input.encode_mouse_motion((x, y), modifier, raw_handle, screen_size, cell_size)
-        };
-
         if let Some(bytes) = bytes {
             self.send_pty_bytes(bytes);
         }
@@ -124,56 +119,37 @@ impl super::TerminalWidget {
             };
             let imp = widget.imp();
 
-            let (mouse_tracking, raw_handle) = {
-                let terminal_ref = imp.terminal.borrow();
-                match terminal_ref.as_ref() {
-                    Some(t) => (t.is_mouse_tracking(), t.raw_handle()),
-                    None => return glib::Propagation::Proceed,
+            let sizes = imp.screen_cell_sizes();
+            let position = imp.last_mouse_pos.get();
+            let modifier = ctrl
+                .current_event()
+                .map(|ev| ev.modifier_state())
+                .unwrap_or(gdk4::ModifierType::empty());
+
+            let outcome = imp.with_terminal(LockSite::Key, |t| {
+                if !t.is_mouse_tracking() {
+                    t.scroll_viewport_delta((dy * SCROLL_LINES) as isize);
+                    return ScrollOutcome::Scrolled;
                 }
-            };
-
-            if mouse_tracking {
-                let Some((screen_size, cell_size)) = imp.screen_cell_sizes() else {
-                    return glib::Propagation::Proceed;
+                let Some((screen_size, cell_size)) = sizes else {
+                    return ScrollOutcome::Proceed;
                 };
-
-                let position = imp.last_mouse_pos.get();
-                let modifier = ctrl
-                    .current_event()
-                    .map(|ev| ev.modifier_state())
-                    .unwrap_or(gdk4::ModifierType::empty());
-
-                let action = {
-                    let mut input_ref = imp.input.borrow_mut();
-                    let Some(input) = input_ref.as_mut() else {
-                        return glib::Propagation::Proceed;
-                    };
-                    input.encode_scroll(
-                        dy,
-                        position,
-                        modifier,
-                        raw_handle,
-                        true,
-                        screen_size,
-                        cell_size,
-                    )
+                let mut input_ref = imp.input.borrow_mut();
+                let Some(input) = input_ref.as_mut() else {
+                    return ScrollOutcome::Proceed;
                 };
-
-                match action {
-                    crate::input::ScrollAction::WriteBytes(bytes) => {
-                        imp.send_pty_bytes(bytes);
-                    }
+                match input.encode_scroll(dy, position, modifier, t, true, screen_size, cell_size) {
+                    crate::input::ScrollAction::WriteBytes(bytes) => ScrollOutcome::Write(bytes),
                     crate::input::ScrollAction::ScrollViewport(delta) => {
-                        if let Some(terminal) = imp.terminal.borrow_mut().as_mut() {
-                            terminal.scroll_viewport_delta(delta);
-                        }
+                        t.scroll_viewport_delta(delta);
+                        ScrollOutcome::Scrolled
                     }
                 }
-            } else {
-                let delta = (dy * SCROLL_LINES) as isize;
-                if let Some(terminal) = imp.terminal.borrow_mut().as_mut() {
-                    terminal.scroll_viewport_delta(delta);
-                }
+            });
+            match outcome {
+                None | Some(ScrollOutcome::Proceed) => return glib::Propagation::Proceed,
+                Some(ScrollOutcome::Write(bytes)) => imp.send_pty_bytes(bytes),
+                Some(ScrollOutcome::Scrolled) => {}
             }
 
             imp.sync_adjustment_from_terminal();
@@ -332,10 +308,9 @@ impl super::TerminalWidget {
                     // Also extend selection to the edge immediately.
                     let granularity = imp.sel.selection_granularity.get();
                     let vp = imp.viewport_offset();
-                    let (rows, cols) = {
-                        let t = imp.terminal.borrow();
-                        t.as_ref().map(|t| (t.rows(), t.cols())).unwrap_or((0, 0))
-                    };
+                    let (rows, cols) = imp
+                        .with_terminal(LockSite::Selection, |t| (t.rows(), t.cols()))
+                        .unwrap_or((0, 0));
                     imp.extend_selection_to_edge(-1, granularity, vp, rows, cols);
                     imp.queue_draw();
                 } else if y > widget_height {
@@ -343,10 +318,9 @@ impl super::TerminalWidget {
                     imp.start_selection_scroll(1, distance);
                     let granularity = imp.sel.selection_granularity.get();
                     let vp = imp.viewport_offset();
-                    let (rows, cols) = {
-                        let t = imp.terminal.borrow();
-                        t.as_ref().map(|t| (t.rows(), t.cols())).unwrap_or((0, 0))
-                    };
+                    let (rows, cols) = imp
+                        .with_terminal(LockSite::Selection, |t| (t.rows(), t.cols()))
+                        .unwrap_or((0, 0));
                     imp.extend_selection_to_edge(1, granularity, vp, rows, cols);
                     imp.queue_draw();
                 } else {

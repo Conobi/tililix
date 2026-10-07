@@ -2,6 +2,7 @@
 
 use glib::subclass::prelude::*;
 use gtk4::prelude::*;
+use tililix_core::bench::LockSite;
 
 impl super::TerminalWidget {
     /// Paste text from the system clipboard into the PTY.
@@ -32,10 +33,8 @@ impl super::TerminalWidget {
             let imp = widget.imp();
 
             let bracketed = imp
-                .terminal
-                .borrow()
-                .as_ref()
-                .is_some_and(|t| t.is_bracketed_paste());
+                .with_terminal(LockSite::Other, |t| t.is_bracketed_paste())
+                .unwrap_or(false);
 
             let is_unsafe = if bracketed {
                 tililix_vt::paste::has_end_marker(&text)

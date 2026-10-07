@@ -92,12 +92,14 @@ impl GhosttyInput {
     /// `keyval` is the GDK key symbol, `keycode` is the hardware keycode,
     /// `state` is the modifier mask. Returns `Some(bytes)` to write to the PTY,
     /// or `None` if the key should not produce output (e.g. modifier-only press).
+    ///
+    /// Reads `terminal`'s modes during the call, so call it inside `with_terminal`.
     pub fn encode_key_press(
         &mut self,
         keyval: gdk::Key,
         keycode: u32,
         state: gdk::ModifierType,
-        terminal: ffi::GhosttyTerminal,
+        terminal: &tililix_vt::Terminal,
     ) -> Option<Vec<u8>> {
         let is_repeat = self.pressed_keys.contains(&keycode);
         if !is_repeat {
@@ -117,12 +119,14 @@ impl GhosttyInput {
     ///
     /// Only produces output when the Kitty keyboard protocol requests release
     /// events. Always safe to call.
+    ///
+    /// Reads `terminal`'s modes during the call, so call it inside `with_terminal`.
     pub fn encode_key_release(
         &mut self,
         keyval: gdk::Key,
         keycode: u32,
         state: gdk::ModifierType,
-        terminal: ffi::GhosttyTerminal,
+        terminal: &tililix_vt::Terminal,
     ) -> Option<Vec<u8>> {
         self.pressed_keys.remove(&keycode);
         self.encode_key_inner(
@@ -140,13 +144,15 @@ impl GhosttyInput {
     /// When mouse tracking is active, scrolls are forwarded to the application
     /// as button 4/5 press+release. Otherwise, the caller should scroll the
     /// viewport by the returned delta.
+    ///
+    /// Reads `terminal`'s modes during the call, so call it inside `with_terminal`.
     #[allow(clippy::too_many_arguments)]
     pub fn encode_scroll(
         &mut self,
         dy: f64,
         position: (f64, f64),
         modifier: gdk::ModifierType,
-        terminal: ffi::GhosttyTerminal,
+        terminal: &tililix_vt::Terminal,
         mouse_tracking: bool,
         screen_size: (u32, u32),
         cell_size: (u32, u32),
@@ -212,6 +218,8 @@ impl GhosttyInput {
     /// Maps a GDK button number (1=left, 2=middle, 3=right) to the ghostty
     /// button constant, encodes the event, and returns the bytes to write
     /// to the PTY. Returns `None` if the encoder produces no output.
+    ///
+    /// Reads `terminal`'s modes during the call, so call it inside `with_terminal`.
     #[allow(clippy::too_many_arguments)]
     pub fn encode_mouse_button(
         &mut self,
@@ -219,7 +227,7 @@ impl GhosttyInput {
         action: i32,
         position: (f64, f64),
         modifier: gdk::ModifierType,
-        terminal: ffi::GhosttyTerminal,
+        terminal: &tililix_vt::Terminal,
         screen_size: (u32, u32),
         cell_size: (u32, u32),
     ) -> Option<Vec<u8>> {
@@ -248,12 +256,14 @@ impl GhosttyInput {
     ///
     /// Returns `None` if the encoder produces no output (e.g. motion tracking
     /// is not enabled by the application).
+    ///
+    /// Reads `terminal`'s modes during the call, so call it inside `with_terminal`.
     #[allow(clippy::too_many_arguments)]
     pub fn encode_mouse_motion(
         &mut self,
         position: (f64, f64),
         modifier: gdk::ModifierType,
-        terminal: ffi::GhosttyTerminal,
+        terminal: &tililix_vt::Terminal,
         screen_size: (u32, u32),
         cell_size: (u32, u32),
     ) -> Option<Vec<u8>> {
@@ -285,13 +295,13 @@ impl GhosttyInput {
         keyval: gdk::Key,
         keycode: u32,
         state: gdk::ModifierType,
-        terminal: ffi::GhosttyTerminal,
+        terminal: &tililix_vt::Terminal,
         action: i32,
         is_press_or_repeat: bool,
     ) -> Option<Vec<u8>> {
         // 1. Sync encoder from terminal state.
         unsafe {
-            ffi::ghostty_key_encoder_setopt_from_terminal(self.key_encoder, terminal);
+            ffi::ghostty_key_encoder_setopt_from_terminal(self.key_encoder, terminal.raw_handle());
         }
 
         // 2. Map GDK keyval to GHOSTTY_KEY, then refine with hardware keycode.
@@ -397,12 +407,15 @@ impl GhosttyInput {
     /// Sync mouse encoder options from the terminal and current dimensions.
     fn sync_mouse_encoder(
         &self,
-        terminal: ffi::GhosttyTerminal,
+        terminal: &tililix_vt::Terminal,
         screen_size: (u32, u32),
         cell_size: (u32, u32),
     ) {
         unsafe {
-            ffi::ghostty_mouse_encoder_setopt_from_terminal(self.mouse_encoder, terminal);
+            ffi::ghostty_mouse_encoder_setopt_from_terminal(
+                self.mouse_encoder,
+                terminal.raw_handle(),
+            );
         }
 
         let enc_size = ffi::GhosttyMouseEncoderSize {
@@ -950,5 +963,88 @@ fn gdk_button_to_ghostty(button: u32) -> i32 {
         10 => ffi::GHOSTTY_MOUSE_BUTTON_TEN,
         11 => ffi::GHOSTTY_MOUSE_BUTTON_ELEVEN,
         _ => ffi::GHOSTTY_MOUSE_BUTTON_UNKNOWN,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Collects every `.rs` file under `dir`.
+    fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("read the source dir") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                rust_files(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    fn terminal() -> tililix_vt::Terminal {
+        tililix_vt::Terminal::new(24, 80, 0).expect("terminal")
+    }
+
+    #[test]
+    fn a_letter_encodes_through_a_borrowed_terminal() {
+        let terminal = terminal();
+        let mut input = GhosttyInput::new();
+        let bytes = input.encode_key_press(gdk::Key::a, 38, gdk::ModifierType::empty(), &terminal);
+        assert_eq!(bytes.as_deref(), Some(&b"a"[..]));
+    }
+
+    /// The encoder reads the terminal's modes during the call.
+    #[test]
+    fn application_cursor_mode_reaches_the_key_encoder() {
+        let mut terminal = terminal();
+        terminal.feed(b"\x1b[?1h");
+        let mut input = GhosttyInput::new();
+        let bytes =
+            input.encode_key_press(gdk::Key::Up, 111, gdk::ModifierType::empty(), &terminal);
+        assert_eq!(bytes.as_deref(), Some(&b"\x1bOA"[..]));
+    }
+
+    #[test]
+    fn mouse_reports_follow_the_terminal_mode() {
+        let mut terminal = terminal();
+        terminal.feed(b"\x1b[?1000h\x1b[?1006h");
+        let mut input = GhosttyInput::new();
+        let bytes = input.encode_mouse_button(
+            1,
+            ffi::GHOSTTY_MOUSE_ACTION_PRESS,
+            (12.0, 20.0),
+            gdk::ModifierType::empty(),
+            &terminal,
+            (640, 384),
+            (8, 16),
+        );
+        assert!(
+            bytes.as_deref().is_some_and(|b| b.starts_with(b"\x1b[<0;")),
+            "{bytes:?}"
+        );
+    }
+
+    /// Every raw-handle use stays in this file. Each encoder receives a
+    /// `&Terminal`, which GTK code only has inside a terminal lock, so no
+    /// raw handle can be used after the lock is released.
+    #[test]
+    fn no_raw_handle_escapes_the_encoders() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&src, &mut files);
+        let offenders: Vec<_> = files
+            .iter()
+            .filter(|p| !p.ends_with("input.rs"))
+            .filter(|p| {
+                std::fs::read_to_string(p)
+                    .expect("read a source file")
+                    .contains("raw_handle()")
+            })
+            .collect();
+        assert!(
+            offenders.is_empty(),
+            "raw_handle() outside input.rs: {offenders:?}"
+        );
     }
 }

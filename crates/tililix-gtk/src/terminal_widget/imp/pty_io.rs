@@ -10,6 +10,7 @@ use tililix_pty::PtyProcess;
 
 use glib::subclass::prelude::*;
 use gtk4::prelude::*;
+use tililix_core::bench::LockSite;
 use tililix_vt::Terminal;
 
 use super::{INITIAL_COLS, INITIAL_ROWS, PENDING_LAUNCH};
@@ -189,10 +190,8 @@ impl super::TerminalWidget {
                                     // Refresh cursor shape — mouse tracking
                                     // mode may have changed after feeding.
                                     let is_tracking = imp
-                                        .terminal
-                                        .borrow()
-                                        .as_ref()
-                                        .is_some_and(|t| t.is_mouse_tracking());
+                                        .with_terminal(LockSite::Other, |t| t.is_mouse_tracking())
+                                        .unwrap_or(false);
                                     if is_tracking {
                                         da.set_cursor_from_name(Some("default"));
                                     } else if imp.sel.hovered_url.borrow().is_none() {
@@ -294,20 +293,32 @@ impl crate::terminal_widget::TerminalWidget {
     /// Feeds PTY output to the terminal, sends its replies back to the PTY
     /// and handles the events it raised. A validated OSC 7 / OSC 9;9 report
     /// becomes the directory [`Self::current_dir`] returns.
+    ///
+    /// Replies and events are collected while the terminal is held and acted
+    /// on after it is released: signal handlers read the model and touch
+    /// widgets.
     pub(crate) fn process_output(&self, data: &[u8]) {
         use tililix_vt::TerminalEvent;
 
         let imp = self.imp();
-        let mut terminal_ref = imp.terminal.borrow_mut();
-        let Some(terminal) = terminal_ref.as_mut() else {
+        let Some((responses, events)) = imp.with_terminal(LockSite::Other, |terminal| {
+            terminal.feed(data);
+            #[cfg(feature = "bench")]
+            imp.bench
+                .borrow_mut()
+                .on_output(imp.pane_number.get(), data);
+            let responses = terminal.drain_write_pty();
+            let mut emit = Vec::new();
+            for event in terminal.drain_events() {
+                match event {
+                    TerminalEvent::PwdReported(url) => apply_osc7(terminal, &url),
+                    other => emit.push(other),
+                }
+            }
+            (responses, emit)
+        }) else {
             return;
         };
-        terminal.feed(data);
-        #[cfg(feature = "bench")]
-        imp.bench
-            .borrow_mut()
-            .on_output(imp.pane_number.get(), data);
-        let responses = terminal.drain_write_pty();
         if let Some(tx) = imp.io.pty_write_tx.borrow().as_ref() {
             for response in responses.into_iter().filter(|r| !r.is_empty()) {
                 if let Err(e) = tx.send(response) {
@@ -315,24 +326,13 @@ impl crate::terminal_widget::TerminalWidget {
                 }
             }
         }
-        // Signals are collected while the terminal is borrowed and emitted
-        // after the borrow is released: their handlers read the model and
-        // touch widgets, and must not find this terminal borrowed.
-        let mut emit = Vec::new();
-        for event in terminal.drain_events() {
-            match event {
-                TerminalEvent::TitleChanged(ref title) => {
-                    *imp.current_title.borrow_mut() = title.clone();
-                    emit.push(event);
-                }
-                TerminalEvent::PwdReported(url) => apply_osc7(terminal, &url),
-                TerminalEvent::Bell
-                | TerminalEvent::DesktopNotification { .. }
-                | TerminalEvent::Progress(_) => emit.push(event),
+        // The title is current before any handler of this batch runs.
+        for event in &events {
+            if let TerminalEvent::TitleChanged(title) = event {
+                *imp.current_title.borrow_mut() = title.clone();
             }
         }
-        drop(terminal_ref);
-        for event in emit {
+        for event in events {
             self.emit_event(event);
         }
     }
@@ -364,7 +364,10 @@ impl crate::terminal_widget::TerminalWidget {
     ///
     /// May name a directory that no longer exists; callers check.
     pub(crate) fn current_dir(&self) -> Option<std::path::PathBuf> {
-        let reported = self.imp().terminal.borrow().as_ref().and_then(|t| t.pwd());
+        let reported = self
+            .imp()
+            .with_terminal(LockSite::Other, |t| t.pwd())
+            .flatten();
         reported.or_else(|| self.child_dir())
     }
 

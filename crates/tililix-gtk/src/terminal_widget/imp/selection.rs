@@ -4,6 +4,7 @@
 use glib::subclass::prelude::*;
 use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
+use tililix_core::bench::LockSite;
 use tililix_vt::Screen;
 
 use crate::url_detector;
@@ -84,12 +85,8 @@ pub(in crate::terminal_widget) struct HoveredUrl {
 impl super::TerminalWidget {
     /// Current viewport offset in rows (0 = at bottom / no scrollback visible).
     pub(super) fn viewport_offset(&self) -> usize {
-        let terminal_ref = self.terminal.borrow();
-        let Some(terminal) = terminal_ref.as_ref() else {
-            return 0;
-        };
-        let (_total, offset, _len) = terminal.scrollbar_state();
-        offset as usize
+        self.with_terminal(LockSite::Selection, |t| t.scrollbar_state().1 as usize)
+            .unwrap_or(0)
     }
 
     /// Convert pixel coordinates to an **absolute** grid position
@@ -97,63 +94,60 @@ impl super::TerminalWidget {
     ///
     /// Returns `None` if the renderer has not yet been created.
     pub(super) fn pixel_to_grid(&self, x: f64, y: f64) -> Option<(usize, usize)> {
-        let renderer_ref = self.frame.renderer.borrow();
-        let renderer = renderer_ref.as_ref()?;
-        let terminal_ref = self.terminal.borrow();
-        let terminal = terminal_ref.as_ref()?;
-
-        let cw = renderer.cell_width();
-        let ch = renderer.cell_height();
+        let (cw, ch) = {
+            let renderer_ref = self.frame.renderer.borrow();
+            let renderer = renderer_ref.as_ref()?;
+            (renderer.cell_width(), renderer.cell_height())
+        };
         if cw <= 0.0 || ch <= 0.0 {
             return None;
         }
-
-        let max_row = terminal.rows().saturating_sub(1);
-        let max_col = terminal.cols().saturating_sub(1);
-
+        let (max_row, max_col, offset) = self.with_terminal(LockSite::Selection, |t| {
+            (
+                t.rows().saturating_sub(1),
+                t.cols().saturating_sub(1),
+                t.scrollbar_state().1 as usize,
+            )
+        })?;
         let col = (x / cw).max(0.0) as usize;
         let viewport_row = (y / ch).max(0.0) as usize;
-        let (_total, offset, _len) = terminal.scrollbar_state();
-        let abs_row = offset as usize + viewport_row.min(max_row);
-
-        Some((abs_row, col.min(max_col)))
+        Some((offset + viewport_row.min(max_row), col.min(max_col)))
     }
+
     /// Return the word boundaries at an **absolute** `(row, col)` position.
     ///
     /// Converts to viewport-relative internally. Returns absolute positions.
     /// Returns `None` if the terminal or screen is unavailable.
     fn word_bounds_at(&self, abs_row: usize, col: usize) -> Option<SelectionRange> {
-        let terminal_ref = self.terminal.borrow();
-        let terminal = terminal_ref.as_ref()?;
-        let screen = terminal.screen();
-        let vp = {
-            let (_total, offset, _len) = terminal.scrollbar_state();
-            offset as usize
-        };
-        let vp_row = abs_row.saturating_sub(vp);
-        if vp_row >= screen.rows() {
-            return None;
-        }
-        let cells = screen.row(vp_row);
-        let num_cols = cells.len();
-        let col = col.min(num_cols.saturating_sub(1));
+        self.with_terminal(LockSite::Selection, |terminal| {
+            let vp = terminal.scrollbar_state().1 as usize;
+            let screen = terminal.screen();
+            let vp_row = abs_row.saturating_sub(vp);
+            if vp_row >= screen.rows() {
+                return None;
+            }
+            let cells = screen.row(vp_row);
+            let num_cols = cells.len();
+            let col = col.min(num_cols.saturating_sub(1));
 
-        let char_at = |c: usize| -> char { cells[c].c };
+            let char_at = |c: usize| -> char { cells[c].c };
 
-        if !is_word_char(char_at(col)) {
-            return Some(((abs_row, col), (abs_row, col)));
-        }
+            if !is_word_char(char_at(col)) {
+                return Some(((abs_row, col), (abs_row, col)));
+            }
 
-        let mut start_col = col;
-        while start_col > 0 && is_word_char(char_at(start_col - 1)) {
-            start_col -= 1;
-        }
-        let mut end_col = col;
-        while end_col + 1 < num_cols && is_word_char(char_at(end_col + 1)) {
-            end_col += 1;
-        }
+            let mut start_col = col;
+            while start_col > 0 && is_word_char(char_at(start_col - 1)) {
+                start_col -= 1;
+            }
+            let mut end_col = col;
+            while end_col + 1 < num_cols && is_word_char(char_at(end_col + 1)) {
+                end_col += 1;
+            }
 
-        Some(((abs_row, start_col), (abs_row, end_col)))
+            Some(((abs_row, start_col), (abs_row, end_col)))
+        })
+        .flatten()
     }
 
     /// Select the word at the given grid position.
@@ -164,13 +158,18 @@ impl super::TerminalWidget {
         let vp = self.viewport_offset();
         let vp_row = abs_row.saturating_sub(vp);
         let is_empty = self
-            .terminal
-            .borrow()
-            .as_ref()
-            .and_then(|t| {
-                let cells = t.screen().row(vp_row);
-                cells.get(col).map(|cell| cell.c == '\0' || cell.c == ' ')
+            .with_terminal(LockSite::Selection, |t| {
+                // A row outside the viewport has no cells to read.
+                let screen = t.screen();
+                if vp_row >= screen.rows() {
+                    return None;
+                }
+                screen
+                    .row(vp_row)
+                    .get(col)
+                    .map(|cell| cell.c == '\0' || cell.c == ' ')
             })
+            .flatten()
             .unwrap_or(true);
 
         if is_empty {
@@ -192,14 +191,11 @@ impl super::TerminalWidget {
     /// Stores the anchor for drag extension (triple-click-drag selects
     /// line-by-line).
     fn select_line(&self, abs_row: usize) {
-        let terminal_ref = self.terminal.borrow();
-        let Some(terminal) = terminal_ref.as_ref() else {
+        let Some(cols) = self.with_terminal(LockSite::Selection, |t| t.screen().cols()) else {
             return;
         };
-        let screen = terminal.screen();
-        let last_col = screen.cols().saturating_sub(1);
         let start = (abs_row, 0);
-        let end = (abs_row, last_col);
+        let end = (abs_row, cols.saturating_sub(1));
         *self.sel.selection_start.borrow_mut() = Some(start);
         *self.sel.selection_end.borrow_mut() = Some(end);
         *self.sel.selection_anchor.borrow_mut() = Some((start, end));
@@ -217,12 +213,10 @@ impl super::TerminalWidget {
 
         let (cur_start, cur_end) = if click_count >= 3 {
             // Line-wise: full line at the current row.
-            let terminal_ref = self.terminal.borrow();
-            let Some(terminal) = terminal_ref.as_ref() else {
+            let Some(cols) = self.with_terminal(LockSite::Selection, |t| t.screen().cols()) else {
                 return;
             };
-            let last_col = terminal.screen().cols().saturating_sub(1);
-            ((row, 0), (row, last_col))
+            ((row, 0), (row, cols.saturating_sub(1)))
         } else {
             // Word-wise: word boundaries at the current position.
             let Some(bounds) = self.word_bounds_at(row, col) else {
@@ -366,16 +360,11 @@ impl super::TerminalWidget {
             let (dir, dist) = imp.sel.selection_scroll_state.get();
             let scroll_amount = (dist as isize).max(1) * dir.signum();
 
-            let (cols, rows, vp) = {
-                let mut terminal_ref = imp.terminal.borrow_mut();
-                let Some(terminal) = terminal_ref.as_mut() else {
-                    return glib::ControlFlow::Break;
-                };
-                terminal.scroll_viewport_delta(scroll_amount);
-                let cols = terminal.cols();
-                let rows = terminal.rows();
-                let (_total, offset, _len) = terminal.scrollbar_state();
-                (cols, rows, offset as usize)
+            let Some((cols, rows, vp)) = imp.with_terminal(LockSite::Selection, |t| {
+                t.scroll_viewport_delta(scroll_amount);
+                (t.cols(), t.rows(), t.scrollbar_state().1 as usize)
+            }) else {
+                return glib::ControlFlow::Break;
             };
 
             imp.sync_adjustment_from_terminal();
@@ -422,28 +411,27 @@ impl super::TerminalWidget {
         &self,
         widget: &crate::terminal_widget::TerminalWidget,
     ) {
-        let text = {
+        let (s, e) = {
             let start = self.sel.selection_start.borrow();
             let end = self.sel.selection_end.borrow();
             let (Some(s), Some(e)) = (*start, *end) else {
                 return;
             };
+            (s, e)
+        };
 
-            // Normalize so start <= end (reading order).
-            let (abs_start_row, start_col, abs_end_row, end_col) = if s <= e {
-                (s.0, s.1, e.0, e.1)
-            } else {
-                (e.0, e.1, s.0, s.1)
-            };
+        // Normalize so start <= end (reading order).
+        let (abs_start_row, start_col, abs_end_row, end_col) = if s <= e {
+            (s.0, s.1, e.0, e.1)
+        } else {
+            (e.0, e.1, s.0, s.1)
+        };
 
-            let terminal_ref = self.terminal.borrow();
-            let Some(terminal) = terminal_ref.as_ref() else {
-                return;
-            };
+        // The viewport offset is read under the same lock as the cells, so
+        // the rows converted are the rows copied.
+        let Some(text) = self.with_terminal(LockSite::Selection, |terminal| {
+            let vp = terminal.scrollbar_state().1 as usize;
             let screen = terminal.screen();
-
-            // Convert absolute rows to viewport-relative for screen access.
-            let vp = self.viewport_offset();
             let num_rows = screen.rows();
             let num_cols = screen.cols();
             let start_row = abs_start_row
@@ -480,8 +468,9 @@ impl super::TerminalWidget {
                     result.push('\n');
                 }
             }
-
             result
+        }) else {
+            return;
         };
 
         if !text.is_empty() {
@@ -536,33 +525,29 @@ impl super::TerminalWidget {
         let grid_col = (x / cw) as usize;
 
         // Extract the row text and detect URLs.
-        let found_url = {
-            let terminal_ref = self.terminal.borrow();
-            let Some(terminal) = terminal_ref.as_ref() else {
-                return;
-            };
+        let Some(found_url) = self.with_terminal(LockSite::Selection, |terminal| {
             let screen = terminal.screen();
             if grid_row >= screen.rows() {
-                None
-            } else {
-                let (row_text, offsets) = extract_row_text_with_offsets(screen, grid_row);
-                let urls = url_detector::detect_urls(&row_text);
-
-                urls.into_iter().find_map(|url_match| {
-                    let start_col = byte_offset_to_col(&offsets, url_match.start);
-                    let end_col = byte_offset_to_col(&offsets, url_match.end);
-                    if grid_col >= start_col && grid_col < end_col {
-                        Some(HoveredUrl {
-                            row: grid_row,
-                            start_col,
-                            end_col,
-                            url: url_match.url,
-                        })
-                    } else {
-                        None
-                    }
-                })
+                return None;
             }
+            let (row_text, offsets) = extract_row_text_with_offsets(screen, grid_row);
+            let urls = url_detector::detect_urls(&row_text);
+            urls.into_iter().find_map(|url_match| {
+                let start_col = byte_offset_to_col(&offsets, url_match.start);
+                let end_col = byte_offset_to_col(&offsets, url_match.end);
+                if grid_col >= start_col && grid_col < end_col {
+                    Some(HoveredUrl {
+                        row: grid_row,
+                        start_col,
+                        end_col,
+                        url: url_match.url,
+                    })
+                } else {
+                    None
+                }
+            })
+        }) else {
+            return;
         };
 
         // Update state and cursor, requesting a redraw only when changed.
@@ -583,10 +568,8 @@ impl super::TerminalWidget {
                 da.set_cursor_from_name(Some("pointer"));
             } else {
                 let is_tracking = self
-                    .terminal
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|t| t.is_mouse_tracking());
+                    .with_terminal(LockSite::Selection, |t| t.is_mouse_tracking())
+                    .unwrap_or(false);
                 if is_tracking {
                     da.set_cursor_from_name(Some("default"));
                 } else {

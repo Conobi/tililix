@@ -1,6 +1,8 @@
 //! Terminal widget tests; display-gated ones run only through scripts/gtk-test.sh.
 
 use super::*;
+use gtk4::prelude::AdjustmentExt;
+use tililix_core::bench::LockSite;
 
 /// A widget running `cat`, which prints nothing that could disturb the
 /// selection under test.
@@ -24,9 +26,9 @@ fn the_accessible_label_names_the_public_pane_number() {
 fn copy_keeps_selection() {
     crate::test_display::init_test_display();
     let widget = quiet_widget();
-    if let Some(terminal) = widget.imp().terminal.borrow_mut().as_mut() {
-        terminal.feed(b"hello");
-    }
+    widget
+        .imp()
+        .with_terminal(LockSite::Other, |t| t.feed(b"hello"));
     widget.imp().set_selection((0, 0), (0, 4));
 
     assert!(
@@ -43,9 +45,9 @@ fn copy_keeps_selection() {
 fn shift_click_extends_a_word_selection() {
     crate::test_display::init_test_display();
     let widget = quiet_widget();
-    if let Some(terminal) = widget.imp().terminal.borrow_mut().as_mut() {
-        terminal.feed(b"alpha beta gamma");
-    }
+    widget
+        .imp()
+        .with_terminal(LockSite::Other, |t| t.feed(b"alpha beta gamma"));
     widget.imp().begin_selection((0, 1), 2, false);
     assert_eq!(widget.imp().selection(), Some(((0, 0), (0, 4))));
 
@@ -60,9 +62,9 @@ fn shift_click_extends_a_word_selection() {
 fn shift_click_extends_whatever_the_click_count() {
     crate::test_display::init_test_display();
     let widget = quiet_widget();
-    if let Some(terminal) = widget.imp().terminal.borrow_mut().as_mut() {
-        terminal.feed(b"alpha beta gamma");
-    }
+    widget
+        .imp()
+        .with_terminal(LockSite::Other, |t| t.feed(b"alpha beta gamma"));
     widget.imp().begin_selection((0, 13), 2, false);
     widget.imp().begin_selection((0, 7), 3, true);
     assert_eq!(widget.imp().selection(), Some(((0, 6), (0, 15))));
@@ -74,16 +76,13 @@ fn shift_click_extends_whatever_the_click_count() {
 fn shift_click_extends_a_line_selection() {
     crate::test_display::init_test_display();
     let widget = quiet_widget();
-    if let Some(terminal) = widget.imp().terminal.borrow_mut().as_mut() {
-        terminal.feed(b"one\r\ntwo\r\nthree");
-    }
+    widget
+        .imp()
+        .with_terminal(LockSite::Other, |t| t.feed(b"one\r\ntwo\r\nthree"));
     let last_col = widget
         .imp()
-        .terminal
-        .borrow()
-        .as_ref()
+        .with_terminal(LockSite::Other, |t| t.cols())
         .expect("terminal")
-        .cols()
         - 1;
     widget.imp().begin_selection((0, 1), 3, false);
     widget.imp().begin_selection((2, 2), 1, true);
@@ -96,9 +95,9 @@ fn shift_click_extends_a_line_selection() {
 fn shift_click_extends_only_with_shift() {
     crate::test_display::init_test_display();
     let widget = quiet_widget();
-    if let Some(terminal) = widget.imp().terminal.borrow_mut().as_mut() {
-        terminal.feed(b"alpha beta gamma");
-    }
+    widget
+        .imp()
+        .with_terminal(LockSite::Other, |t| t.feed(b"alpha beta gamma"));
     widget.imp().begin_selection((0, 1), 2, false);
     widget.imp().begin_selection((0, 12), 1, false);
     assert!(
@@ -117,4 +116,34 @@ fn typing_clears_selection() {
 
     widget.imp().on_typing();
     assert!(!widget.imp().has_selection(), "typing kept the selection");
+}
+
+/// Every terminal path the widget runs takes the terminal once at a
+/// time; a nested acquisition panics in this debug build. Covers the
+/// adjustment's `value-changed` re-entry, which used to read the
+/// terminal from inside a sync.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh no_terminal_path_nests_the_lock"]
+fn no_terminal_path_nests_the_lock() {
+    crate::test_display::init_test_display();
+    let widget = quiet_widget();
+    let mut output = Vec::new();
+    for n in 0..200 {
+        output.extend_from_slice(format!("line {n} https://example.com/{n}\r\n").as_bytes());
+    }
+    output.extend_from_slice(b"\x1b]2;nested\x07\x07\x1b]7;file:///tmp\x07");
+    widget.process_output(&output);
+    widget.sync_scroll_adjustment();
+    widget.scroll_adjustment().set_value(10.0);
+    widget.imp().begin_selection((150, 3), 2, false);
+    widget.imp().begin_selection((151, 0), 3, true);
+    assert!(widget.try_perform_action("terminal.copy"));
+    widget.imp().on_typing();
+    widget.apply_cursor_config(tililix_core::CursorStyle::Bar);
+    let scheme = tililix_core::color_scheme::bundled_color_schemes()
+        .get(tililix_core::DEFAULT_SCHEME)
+        .expect("the default scheme is bundled");
+    widget.apply_profile_scheme(scheme);
+    let _ = widget.current_dir();
+    assert_eq!(widget.current_title(), "nested");
 }

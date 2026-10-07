@@ -20,6 +20,7 @@ use visibility::VisibilityState;
 
 use std::cell::RefCell as StdRefCell;
 use std::cell::{Cell, RefCell};
+use std::sync::Arc;
 use std::sync::OnceLock;
 
 use glib::subclass::prelude::*;
@@ -30,7 +31,9 @@ use gtk4::subclass::prelude::*;
 use tililix_vt::{enable_kitty_graphics, install_png_decoder, Terminal};
 
 use crate::input::GhosttyInput;
+use tililix_core::bench::LockSite;
 use tililix_core::CursorStyle;
+use tililix_term::shared::TerminalShared;
 
 thread_local! {
     /// What the next terminal's child runs and the pane number exported to
@@ -56,8 +59,9 @@ pub struct TerminalWidget {
     /// The inner drawing surface. Created during `constructed` and
     /// unparented during `dispose`.
     pub(super) drawing_area: RefCell<Option<gtk4::DrawingArea>>,
-    /// The libghostty-vt terminal state machine.
-    pub(super) terminal: RefCell<Option<Terminal>>,
+    /// The terminal behind its lock; GTK code reaches it only through
+    /// [`Self::with_terminal`].
+    shared: RefCell<Option<Arc<TerminalShared>>>,
     /// PTY process, its I/O tasks and the output coalescing buffer.
     pub(super) io: PaneIo,
     /// Renderer and what it reuses between frames.
@@ -127,7 +131,7 @@ impl Default for TerminalWidget {
     fn default() -> Self {
         Self {
             drawing_area: RefCell::new(None),
-            terminal: RefCell::new(None),
+            shared: RefCell::new(None),
             io: PaneIo::default(),
             frame: FrameState::default(),
             sel: SelectionState::default(),
@@ -250,7 +254,7 @@ impl ObjectImpl for TerminalWidget {
         self.start_pty_io();
         self.install_drawing_area();
 
-        *self.terminal.borrow_mut() = Some(terminal);
+        *self.shared.borrow_mut() = Some(TerminalShared::new(terminal));
         *self.input.borrow_mut() = Some(input);
         // Make this widget focusable so it can receive keyboard events.
         widget.set_focusable(true);
@@ -280,7 +284,7 @@ impl ObjectImpl for TerminalWidget {
 
         // Drop VT state.
         self.input.borrow_mut().take();
-        self.terminal.borrow_mut().take();
+        self.shared.borrow_mut().take();
         self.frame.renderer.borrow_mut().take();
 
         // Unparent the DrawingArea.
@@ -299,5 +303,25 @@ impl WidgetImpl for TerminalWidget {
             _ => 400,
         };
         (min, nat, -1, -1)
+    }
+}
+
+impl TerminalWidget {
+    /// The only way GTK code reaches the terminal: runs `f` under the
+    /// terminal lock and returns what `f` returns. `None` once the terminal
+    /// is gone, or when the lock is refused (nested on this thread: a debug
+    /// build panics instead).
+    ///
+    /// The `Arc` is cloned out of `shared` first, so no `RefCell` borrow is
+    /// held while `f` runs. `f` returns plain data and does no GTK work (no
+    /// signal, no widget call, no `queue_draw`). `site` tags the bench
+    /// lock-wait histogram.
+    pub(super) fn with_terminal<T>(
+        &self,
+        site: LockSite,
+        f: impl FnOnce(&mut Terminal) -> T,
+    ) -> Option<T> {
+        let shared = self.shared.borrow().clone()?;
+        shared.with_terminal(site, f)
     }
 }

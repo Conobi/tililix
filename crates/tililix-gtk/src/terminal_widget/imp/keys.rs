@@ -3,6 +3,7 @@
 
 use glib::subclass::prelude::*;
 use gtk4::prelude::*;
+use tililix_core::bench::LockSite;
 
 impl super::TerminalWidget {
     /// Start the fallback key repeat timer with the given bytes.
@@ -77,26 +78,19 @@ impl super::TerminalWidget {
                     | gdk4::Key::Num_Lock
             );
 
-            // Get the raw terminal handle. Do NOT snap the viewport
-            // yet — the keybind resolver must run first so actions
-            // like copy read the correct scrollback content.
-            let raw_handle = {
-                let mut terminal_ref = imp.terminal.borrow_mut();
-                let Some(terminal) = terminal_ref.as_mut() else {
-                    return glib::Propagation::Proceed;
-                };
-
-                // Keep cursor visible during typing without restarting
-                // the GLib timer source on every keypress.
-                if terminal.cursor_blinking() {
-                    imp.focus.cursor_blink_visible.set(true);
-                    imp.focus
-                        .last_keypress_time
-                        .set(Some(std::time::Instant::now()));
-                }
-
-                terminal.raw_handle()
+            // Do NOT snap the viewport yet — the keybind resolver must run
+            // first so actions like copy read the correct scrollback content.
+            let Some(blinking) = imp.with_terminal(LockSite::Key, |t| t.cursor_blinking()) else {
+                return glib::Propagation::Proceed;
             };
+            // Keep cursor visible during typing without restarting the GLib
+            // timer source on every keypress.
+            if blinking {
+                imp.focus.cursor_blink_visible.set(true);
+                imp.focus
+                    .last_keypress_time
+                    .set(Some(std::time::Instant::now()));
+            }
 
             // Keybind resolver runs BEFORE snapping to bottom and
             // BEFORE clearing the selection, so that performable
@@ -131,13 +125,14 @@ impl super::TerminalWidget {
                 imp.on_typing();
             }
 
-            // Encode via the GhosttyInput pipeline.
-            let bytes = {
+            // Encode under the lock: the encoder reads the keyboard modes.
+            let encoded = imp.with_terminal(LockSite::Key, |t| {
                 let mut input_ref = imp.input.borrow_mut();
-                let Some(input) = input_ref.as_mut() else {
-                    return glib::Propagation::Proceed;
-                };
-                input.encode_key_press(keyval, keycode, state, raw_handle)
+                let input = input_ref.as_mut()?;
+                Some(input.encode_key_press(keyval, keycode, state, t))
+            });
+            let Some(bytes) = encoded.flatten() else {
+                return glib::Propagation::Proceed;
             };
 
             let is_gtk_repeat = matches!(
@@ -183,21 +178,13 @@ impl super::TerminalWidget {
                 imp.cancel_repeat_timer();
             }
 
-            let raw_handle = {
-                let terminal_ref = imp.terminal.borrow();
-                let Some(terminal) = terminal_ref.as_ref() else {
-                    return;
-                };
-                terminal.raw_handle()
-            };
-
-            let bytes = {
-                let mut input_ref = imp.input.borrow_mut();
-                let Some(input) = input_ref.as_mut() else {
-                    return;
-                };
-                input.encode_key_release(keyval, keycode, state, raw_handle)
-            };
+            let bytes = imp
+                .with_terminal(LockSite::Key, |t| {
+                    let mut input_ref = imp.input.borrow_mut();
+                    let input = input_ref.as_mut()?;
+                    input.encode_key_release(keyval, keycode, state, t)
+                })
+                .flatten();
 
             if let Some(bytes) = bytes {
                 imp.send_pty_bytes(bytes);
