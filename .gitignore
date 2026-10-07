@@ -29,6 +29,9 @@ research/
 # Python
 __pycache__/
 
+# Local benchmark results
+bench-results/
+
 # OS
 .DS_Store
 Thumbs.db

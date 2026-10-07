@@ -220,6 +220,9 @@ mod imp {
         /// The pane's public (CLI / `TILILIX_PANE`) number, fixed at
         /// construction; `None` outside an application.
         pub(super) pane_number: Cell<Option<u32>>,
+        /// Bench scanners and frame bookkeeping.
+        #[cfg(feature = "bench")]
+        pub(super) bench: RefCell<crate::bench::PaneBench>,
     }
 
     impl Default for TerminalWidget {
@@ -270,6 +273,8 @@ mod imp {
                 scheme_color_profile: RefCell::new(None),
                 base_colors: RefCell::new(None),
                 pane_number: Cell::new(None),
+                #[cfg(feature = "bench")]
+                bench: RefCell::default(),
             }
         }
     }
@@ -415,12 +420,16 @@ mod imp {
                 tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
 
             // Spawn the PTY write task.
+            #[cfg(feature = "bench")]
+            let bench_pane = pane_number.unwrap_or(0);
             let write_task = handle.spawn(async move {
                 while let Some(data) = pty_write_rx.recv().await {
                     if let Err(e) = pty_writer.write_all(&data).await {
                         log::warn!("PTY write error: {e}");
                         break;
                     }
+                    #[cfg(feature = "bench")]
+                    crate::bench::pty_written(bench_pane, &data);
                 }
                 log::debug!("PTY write task exiting");
             });
@@ -538,6 +547,34 @@ mod imp {
             da.set_vexpand(true);
             da.set_parent(&*widget);
 
+            // Bench: log each painted frame at the end of the frame
+            // (after-paint), on whichever frame clock the pane is realized with.
+            #[cfg(feature = "bench")]
+            {
+                let weak = widget.downgrade();
+                da.connect_realize(move |da| {
+                    let (Some(widget), Some(clock)) = (weak.upgrade(), da.frame_clock()) else {
+                        return;
+                    };
+                    let weak_inner = widget.downgrade();
+                    let handler = clock.connect_after_paint(move |clock| {
+                        if let Some(widget) = weak_inner.upgrade() {
+                            let imp = widget.imp();
+                            imp.bench
+                                .borrow_mut()
+                                .on_after_paint(imp.pane_number.get(), clock);
+                        }
+                    });
+                    widget.imp().bench.borrow_mut().watch_frames(clock, handler);
+                });
+                let weak = widget.downgrade();
+                da.connect_unrealize(move |_| {
+                    if let Some(widget) = weak.upgrade() {
+                        widget.imp().bench.borrow_mut().unwatch_frames();
+                    }
+                });
+            }
+
             // --- Draw function ---
             // We need a weak reference to the widget to access imp fields
             // from inside the draw closure.
@@ -547,6 +584,10 @@ mod imp {
                     return;
                 };
                 let imp = widget.imp();
+                #[cfg(feature = "bench")]
+                if let Some(clock) = da.frame_clock() {
+                    imp.bench.borrow_mut().on_draw(clock.frame_counter());
+                }
                 let mut terminal_ref = imp.terminal.borrow_mut();
                 let Some(terminal) = terminal_ref.as_mut() else {
                     return;
@@ -1644,6 +1685,8 @@ mod imp {
                     return glib::Propagation::Proceed;
                 };
                 let imp = widget.imp();
+                #[cfg(feature = "bench")]
+                crate::bench::key_pressed(imp.pane_number.get(), keyval);
 
                 let is_modifier = matches!(
                     keyval,
@@ -1731,6 +1774,10 @@ mod imp {
                 }
 
                 if let Some(ref bytes) = bytes {
+                    #[cfg(feature = "bench")]
+                    if let [b'a'..=b'z'] = bytes.as_slice() {
+                        imp.bench.borrow_mut().expect_echo();
+                    }
                     imp.send_pty_bytes(bytes.clone());
 
                     if !is_gtk_repeat && !is_modifier {
@@ -2349,6 +2396,10 @@ impl TerminalWidget {
             return;
         };
         terminal.feed(data);
+        #[cfg(feature = "bench")]
+        imp.bench
+            .borrow_mut()
+            .on_output(imp.pane_number.get(), data);
         let responses = terminal.drain_write_pty();
         if let Some(tx) = imp.pty_write_tx.borrow().as_ref() {
             for response in responses.into_iter().filter(|r| !r.is_empty()) {

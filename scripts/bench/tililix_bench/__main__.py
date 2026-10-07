@@ -1,0 +1,118 @@
+"""Entry point, `python -m tililix_bench`; run only by scripts/bench/bench.sh."""
+
+import argparse
+import datetime
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from . import events, matching, perf_sched, scenarios, tools
+
+KIT = Path(__file__).resolve().parents[1]
+ROOT = KIT.parents[1]
+DEFAULT_SCENARIOS = "flood,hog,flood-hog"
+
+
+def parse_args(argv):
+    """Command-line options; `scenario_names` is the validated list."""
+    parser = argparse.ArgumentParser(prog="bench.sh", description="Tililix latency benchmarks")
+    parser.add_argument("--profile", choices=("normal", "weak"), default="normal")
+    parser.add_argument("--runs", type=int, default=5)
+    parser.add_argument("--scenarios", default=DEFAULT_SCENARIOS)
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--smoke", action="store_true")
+    # Set by bench.sh only: the bench binary it built, and proof it created the display.
+    parser.add_argument("--binary", type=Path, default=ROOT / "target" / "bench" / "release" / "tililix",
+                        help=argparse.SUPPRESS)
+    parser.add_argument("--private-display", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    names = args.scenarios.split(",")
+    unknown = [n for n in names if n not in scenarios.SCENARIOS or n == "smoke"]
+    if unknown:
+        parser.error(f"unknown scenario(s): {', '.join(unknown)}")
+    if args.runs < 1:
+        parser.error("--runs must be at least 1")
+    args.scenario_names = names
+    return args
+
+
+def smoke(ctx, out):
+    """One short run that checks every instrumentation hook end to end; exit status 0 when all work."""
+    try:
+        collected = scenarios.collect(scenarios.SCENARIOS["smoke"], ctx, out / "smoke", 1)
+    except (matching.InvalidRun, events.LogError) as e:
+        print(f"smoke: {e}")
+        return 1
+    problems = matching.smoke_problems(collected.injections, collected.app)
+    for problem in problems:
+        print(f"smoke: {problem}")
+    if not problems:
+        print("smoke: ok")
+    return 1 if problems else 0
+
+
+def perf_reason():
+    """None when `perf sched record` works here, else why not."""
+    try:
+        paranoid = int(Path("/proc/sys/kernel/perf_event_paranoid").read_text())
+    except (OSError, ValueError):
+        paranoid = 4
+    reason = perf_sched.availability(shutil.which("perf"), paranoid, os.geteuid())
+    if reason:
+        return reason
+    with tempfile.TemporaryDirectory() as tmp:
+        probe = subprocess.run(
+            ["perf", "sched", "record", "-o", f"{tmp}/probe.data", "--", "true"],
+            capture_output=True, text=True, timeout=60,
+        )
+    if probe.returncode != 0:
+        last = (probe.stderr.strip().splitlines() or ["no output"])[-1]
+        return f"perf sched record failed: {last}"
+    return None
+
+
+def main(argv=None):
+    """Runs the requested scenarios and writes report.txt; 2 when the environment is unusable."""
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    if not args.private_display:
+        print("bench: run through scripts/bench/bench.sh, which creates the private display", file=sys.stderr)
+        return 2
+    found = tools.detect()
+    missing = tools.missing_required(found)
+    for name in missing:
+        print(f"bench: {name} not found (install: {tools.INSTALL[name]})", file=sys.stderr)
+    if missing:
+        return 2
+    if not tools.xtst_available():
+        print("bench: libX11/libXtst not found (install: sudo pacman -S libxtst)", file=sys.stderr)
+        return 2
+    affinity = os.sched_getaffinity(0)
+    if args.profile == "weak" and affinity != {0, 1}:
+        print("bench: the weak-machine profile runs only under bench.sh --weak (CPUs 0,1)", file=sys.stderr)
+        return 2
+    out = args.out or ROOT / "bench-results" / f"{datetime.date.today().isoformat()}-{args.profile}"
+    out.mkdir(parents=True, exist_ok=True)
+    reason = perf_reason()
+    ctx = scenarios.Context(binary=args.binary, rc=KIT / "bench.bashrc", cpus=len(affinity), perf=reason is None)
+    if args.smoke:
+        return smoke(ctx, out)
+    blocks = [tools.table(found), f"perf sched: {reason or 'available'}\n"]
+    for name in args.scenario_names:
+        skip = tools.skip_reason(name, found)
+        if skip:
+            print(skip)
+            blocks.append(skip + "\n")
+            continue
+        block = scenarios.run_scenario(scenarios.SCENARIOS[name], ctx, out / name, args.runs, args.profile)
+        print(block)
+        blocks.append(block)
+    (out / "report.txt").write_text("\n".join(blocks))
+    print(f"bench: report in {out / 'report.txt'}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,10 +1,12 @@
 //! Bench instrumentation, compiled only with the `bench` feature. A bench
 //! build's primary instance buffers timestamped events (format:
 //! [`tililix_core::bench`]) and writes them to
-//! `$XDG_RUNTIME_DIR/tililix-bench-<pid>.log` when the application stops.
+//! `$XDG_RUNTIME_DIR/tililix-bench-<pid>.log` at each prompt marker and
+//! when the application stops.
 //! CLI clients never initialise the recorder, so a client run from a bench
 //! build writes nothing.
 
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
@@ -13,12 +15,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
+use glib::prelude::ObjectExt;
 use tililix_core::bench;
 
 static RECORDER: OnceLock<Recorder> = OnceLock::new();
 
 /// Big enough that a run's few thousand short lines never reach the disk
-/// before the final flush.
+/// between prompt markers.
 const BUFFER: usize = 1 << 20;
 
 /// Where the instance with process id `pid` writes its log: the user's
@@ -56,18 +59,26 @@ impl Recorder {
         })
     }
 
-    /// Appends one event stamped `t_us`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the widget hooks that record events land next")
-    )]
+    /// Appends one event stamped `t_us`. A prompt marker also flushes the
+    /// buffer: the runner follows the file and waits for each prompt before
+    /// starting the next flood cycle. Markers come once per prompt, so this
+    /// costs one write per cycle, after the marker's timestamp was taken.
     fn write(&self, t_us: i64, event: &bench::Event) {
         let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(e) = bench::write_event(&mut *out, t_us, event) {
+        let result = bench::write_event(&mut *out, t_us, event).and_then(|()| {
+            if matches!(event, bench::Event::Marker { .. }) {
+                out.flush()
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(e) = result {
             self.fail(&e);
         }
     }
 
+    /// Writes out every buffered event, whatever its kind. A failure voids the
+    /// run like a failed write does; it is never returned.
     fn flush(&self) {
         let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(e) = out.flush() {
@@ -100,6 +111,129 @@ pub(crate) fn init() {
 pub(crate) fn flush() {
     if let Some(recorder) = RECORDER.get() {
         recorder.flush();
+    }
+}
+
+/// Appends `event` stamped now; nothing happens before `init`.
+pub(crate) fn record(event: bench::Event) {
+    if let Some(recorder) = RECORDER.get() {
+        recorder.write(glib::monotonic_time(), &event);
+    }
+}
+
+/// Logs a key press reaching `pane`'s handler.
+pub(crate) fn key_pressed(pane: Option<u32>, keyval: gdk4::Key) {
+    use glib::translate::IntoGlib;
+    record(bench::Event::Key {
+        pane: pane.unwrap_or(0),
+        keyval: keyval.into_glib(),
+    });
+}
+
+/// Logs a PTY write that has returned (called from the writer task).
+pub(crate) fn pty_written(pane: u32, bytes: &[u8]) {
+    record(bench::Event::PtyWrite {
+        pane,
+        len: bytes.len(),
+        first: bytes.first().copied().unwrap_or(0),
+    });
+}
+
+/// Frames awaiting their presentation time; GDK keeps about this many timings.
+const MAX_UNPRESENTED: usize = 16;
+
+/// Appends `event` stamped `t_us`, a GDK frame time on the same clock.
+fn record_at(t_us: i64, event: bench::Event) {
+    if let Some(recorder) = RECORDER.get() {
+        recorder.write(t_us, &event);
+    }
+}
+
+/// One pane's bench state. The scanners carry partial sequences across reads;
+/// the frame fields pair each painted frame with the echoes it showed.
+#[derive(Debug, Default)]
+pub(crate) struct PaneBench {
+    echo: bench::EchoScanner,
+    marker: bench::MarkerScanner,
+    /// Frame counter and echo count of this frame's draw, logged at after-paint.
+    drawn: Option<(i64, u64)>,
+    /// Logged frames whose presentation time is not known yet.
+    unpresented: VecDeque<i64>,
+    after_paint: Option<(gdk4::FrameClock, glib::SignalHandlerId)>,
+}
+
+impl PaneBench {
+    /// Allows one more echo byte: the pane just wrote a typed letter to its PTY.
+    pub(crate) fn expect_echo(&mut self) {
+        self.echo.expect_echo();
+    }
+
+    /// Logs a marker event when `data` completes the prompt marker, and one
+    /// event per echo byte (letters this pane typed). Call right after `data`
+    /// is fed.
+    pub(crate) fn on_output(&mut self, pane: Option<u32>, data: &[u8]) {
+        let n = pane.unwrap_or(0);
+        if self.marker.scan(data) {
+            record(bench::Event::Marker { pane: n });
+        }
+        self.echo.scan(data, |idx, byte| {
+            record(bench::Event::Echo { pane: n, idx, byte });
+        });
+    }
+
+    /// Notes that the pane is drawing frame `counter` from the live terminal,
+    /// so every echo parsed so far is in it.
+    pub(crate) fn on_draw(&mut self, counter: i64) {
+        self.drawn = Some((counter, self.echo.count()));
+    }
+
+    /// At the frame's end, logs the frame drawn in it, then the presentation
+    /// time of every earlier frame whose timings are complete. Xvfb has no
+    /// compositor, so presentation times are usually 0 there and the kit falls
+    /// back to the frame end.
+    pub(crate) fn on_after_paint(&mut self, pane: Option<u32>, clock: &gdk4::FrameClock) {
+        let n = pane.unwrap_or(0);
+        if let Some((counter, echo)) = self.drawn.take() {
+            record(bench::Event::Frame {
+                pane: n,
+                counter,
+                echo,
+            });
+            if self.unpresented.len() == MAX_UNPRESENTED {
+                self.unpresented.pop_front();
+            }
+            self.unpresented.push_back(counter);
+        }
+        while let Some(&counter) = self.unpresented.front() {
+            let Some(timings) = clock.timings(counter) else {
+                // Dropped from GDK's history: its presentation time is lost.
+                self.unpresented.pop_front();
+                continue;
+            };
+            if !timings.is_complete() {
+                break;
+            }
+            self.unpresented.pop_front();
+            let presented = timings.presentation_time();
+            if presented > 0 {
+                record_at(presented, bench::Event::Present { pane: n, counter });
+            }
+        }
+    }
+
+    /// Starts logging frames from `clock`, dropping any previous clock's handler.
+    pub(crate) fn watch_frames(&mut self, clock: gdk4::FrameClock, handler: glib::SignalHandlerId) {
+        self.unwatch_frames();
+        self.after_paint = Some((clock, handler));
+    }
+
+    /// Stops logging frames (the drawing area left its toplevel).
+    pub(crate) fn unwatch_frames(&mut self) {
+        if let Some((clock, handler)) = self.after_paint.take() {
+            clock.disconnect(handler);
+        }
+        self.drawn = None;
+        self.unpresented.clear();
     }
 }
 
@@ -143,6 +277,28 @@ mod tests {
                 "bench v=1 pid={} clock=monotonic-us\nmarker t=42 pane=1\n",
                 std::process::id()
             )
+        );
+    }
+
+    #[test]
+    fn a_marker_reaches_the_file_at_once_other_events_wait() {
+        let path = temp_log("marker-flush");
+        let recorder = Recorder::open(&path).expect("open the log");
+        recorder.write(
+            1,
+            &Event::Key {
+                pane: 1,
+                keyval: 99,
+            },
+        );
+        let buffered = std::fs::read_to_string(&path).expect("read the log");
+        recorder.write(2, &Event::Marker { pane: 1 });
+        let flushed = std::fs::read_to_string(&path).expect("read the log");
+        std::fs::remove_file(&path).expect("remove the log");
+        assert_eq!(buffered, "");
+        assert!(
+            flushed.ends_with("key t=1 pane=1 keyval=99\nmarker t=2 pane=1\n"),
+            "{flushed:?}"
         );
     }
 
