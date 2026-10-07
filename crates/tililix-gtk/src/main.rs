@@ -8,6 +8,8 @@
 
 mod accent;
 mod application;
+#[cfg(feature = "bench")]
+mod bench;
 mod cli_client;
 mod cli_ops;
 mod cli_server;
@@ -187,6 +189,16 @@ fn launch(mut opts: SpawnOpts) -> ExitCode {
             return ExitCode::from(1);
         }
     }
+    #[cfg(feature = "bench")]
+    {
+        bench::init();
+        // The bench runner stops an instance with SIGTERM. Quitting instead of
+        // dying lets `run_with_args` return, so the log is flushed below.
+        let quitting = app.clone();
+        let _sigterm = glib::unix_signal_add_local_once(libc::SIGTERM, move || quitting.quit());
+    }
     let code = app.run_with_args(&["tililix"]).value();
+    #[cfg(feature = "bench")]
+    bench::flush();
     ExitCode::from(u8::try_from(code).unwrap_or(1))
 }

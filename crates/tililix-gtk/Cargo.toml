@@ -46,6 +46,9 @@ glib-build-tools = "0.20"
 default = ["x11"]
 # The X11 urgency hint. Disable for a GTK built without its X11 backend.
 x11 = ["dep:gdk4-x11"]
+# Latency-benchmark instrumentation (scripts/bench). Off by default: a
+# default build contains no timestamp hook.
+bench = []
 
 [dev-dependencies]
 criterion = { workspace = true }

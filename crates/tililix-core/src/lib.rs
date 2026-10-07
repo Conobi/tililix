@@ -21,6 +21,7 @@ macro_rules! app_id {
 pub const APP_ID: &str = app_id!();
 
 pub mod accent;
+pub mod bench;
 pub mod child_env;
 pub mod cli;
 pub mod color;
