@@ -14,9 +14,11 @@ const CAN: u8 = 0x18;
 fn reports(chunks: &[&[u8]]) -> Vec<Vec<u8>> {
     let mut term = Terminal::new(24, 80, 100).expect("terminal creation");
     let mut out = Vec::new();
+    let mut events = Vec::new();
     for chunk in chunks {
         term.feed(chunk);
-        out.extend(term.drain_events().into_iter().filter_map(|e| match e {
+        term.drain_events_into(&mut events);
+        out.extend(events.drain(..).filter_map(|e| match e {
             TerminalEvent::PwdReported(raw) => Some(raw),
             _ => None,
         }));

@@ -193,6 +193,8 @@ impl super::TerminalWidget {
         };
         let mut snap = self.frame.snapshot.borrow_mut();
         let guard = self.with_terminal(LockSite::Draw, |t| {
+            #[cfg(feature = "bench")]
+            self.bench.borrow_mut().note_snapshot();
             let mut guard = render.lock();
             t.begin_snapshot(&mut guard, &mut snap);
             guard

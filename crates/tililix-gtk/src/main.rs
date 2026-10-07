@@ -32,7 +32,6 @@ mod preferences;
 mod profile_picker;
 mod reconcile;
 pub mod renderer;
-mod runtime;
 mod scoped_css;
 mod shortcuts_window;
 mod sound_picker;

@@ -20,5 +20,3 @@ bench = []
 
 [dev-dependencies]
 png = { workspace = true }
-# Until spawn_pty stops registering the master with tokio (removed with it).
-tokio = { workspace = true }

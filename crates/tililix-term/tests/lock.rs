@@ -144,15 +144,16 @@ fn ui_waits_stay_bounded_while_another_thread_feeds() {
     let feeder = thread::spawn(move || {
         let slice = [vec![b'x'; 4095], vec![0x07]].concat();
         let mut bells = 0;
+        let mut events = Vec::new();
         for _ in 0..SLICES {
             let mut guard = feeder_side.lock().expect("feeder lock");
             guard.feed(&slice);
-            bells += guard
-                .drain_events()
-                .iter()
-                .filter(|e| **e == TerminalEvent::Bell)
-                .count();
+            guard.drain_events_into(&mut events);
             guard.release();
+            bells += events
+                .drain(..)
+                .filter(|e| *e == TerminalEvent::Bell)
+                .count();
         }
         bells
     });

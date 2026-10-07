@@ -4,10 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "PTY spawn and async I/O for Tililix"
+description = "PTY spawn and blocking I/O primitives for Tililix"
 
 [dependencies]
-tokio = { workspace = true }
 thiserror = { workspace = true }
 log = { workspace = true }
 

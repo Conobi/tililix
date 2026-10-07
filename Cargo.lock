@@ -1842,7 +1842,6 @@ dependencies = [
  "libc",
  "log",
  "thiserror",
- "tokio",
 ]
 
 [[package]]
@@ -1855,7 +1854,6 @@ dependencies = [
  "tililix-core",
  "tililix-pty",
  "tililix-vt",
- "tokio",
 ]
 
 [[package]]

@@ -13,8 +13,8 @@ use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use glib::prelude::ObjectExt;
 use tililix_core::bench;
@@ -180,42 +180,158 @@ fn record_at(t_us: i64, event: bench::Event) {
     }
 }
 
-/// One pane's bench state. The scanners carry partial sequences across reads;
-/// the frame fields pair each painted frame with the echoes it showed.
+/// A pane's echo and marker scanners, fed on its parse thread under the terminal lock.
+///
+/// The feeding side never touches the recorder: it stamps each event at scan
+/// time and buffers it. The main thread hands the buffer to the recorder in
+/// the wake callback, outside every lock, so marker flushes (file writes)
+/// never run under the terminal lock.
+#[derive(Debug)]
+pub(crate) struct BenchTap {
+    pane: u32,
+    scanners: Mutex<(bench::EchoScanner, bench::MarkerScanner)>,
+    /// Echo bytes parsed so far, read by the main thread inside its refresh closure.
+    echo_count: AtomicU64,
+    /// Events scanned but not yet logged, with their scan-time stamps (µs).
+    pending: Mutex<Vec<(i64, bench::Event)>>,
+}
+
+impl BenchTap {
+    pub(crate) fn new(pane: u32) -> Self {
+        Self {
+            pane,
+            scanners: Mutex::new((
+                bench::EchoScanner::default(),
+                bench::MarkerScanner::default(),
+            )),
+            echo_count: AtomicU64::new(0),
+            pending: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Main thread, no lock held: logs every buffered event in scan order
+    /// with its scan-time stamp. A marker among them flushes the log here.
+    pub(crate) fn drain_to_log(&self) {
+        let events = std::mem::take(&mut *self.pending.lock().unwrap_or_else(|e| e.into_inner()));
+        for (t_us, event) in events {
+            record_at(t_us, event);
+        }
+    }
+
+    #[cfg(test)]
+    fn pending_len(&self) -> usize {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    /// Allows one more echo byte. Call before writing the typed letter: the
+    /// parse thread may parse its echo as soon as the write returns.
+    pub(crate) fn expect_echo(&self) {
+        self.scanners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .0
+            .expect_echo();
+    }
+
+    /// Echo bytes parsed so far, on any thread.
+    pub(crate) fn echo_count(&self) -> u64 {
+        self.echo_count.load(Ordering::Acquire)
+    }
+}
+
+impl tililix_term::parse::FeedTap for BenchTap {
+    fn on_fed(&self, slice: &[u8]) {
+        let now = glib::monotonic_time();
+        let mut scanners = self.scanners.lock().unwrap_or_else(|e| e.into_inner());
+        let (echo, marker) = &mut *scanners;
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if marker.scan(slice) {
+            pending.push((now, bench::Event::Marker { pane: self.pane }));
+        }
+        let pane = self.pane;
+        echo.scan(slice, |idx, byte| {
+            pending.push((now, bench::Event::Echo { pane, idx, byte }));
+        });
+        self.echo_count.store(echo.count(), Ordering::Release);
+    }
+}
+
+/// One pane's main-thread bench state. The frame fields pair each painted
+/// frame with the echoes its snapshot showed; scanning lives in the [`BenchTap`].
 #[derive(Debug, Default)]
 pub(crate) struct PaneBench {
-    echo: bench::EchoScanner,
-    marker: bench::MarkerScanner,
+    /// The pane's tap, shared with its parse thread.
+    tap: Option<Arc<BenchTap>>,
+    /// Echo count read inside the last refresh closure.
+    snapshot_echo: u64,
     /// Frame counter and echo count of this frame's draw, logged at after-paint.
     drawn: Option<(i64, u64)>,
     /// Logged frames whose presentation time is not known yet.
     unpresented: VecDeque<i64>,
     after_paint: Option<(gdk4::FrameClock, glib::SignalHandlerId)>,
+    /// Reply queue (high-water bytes, drops) last logged.
+    last_reply: (u64, u64),
+    /// Event queue (high-water bytes, notifications dropped) last logged.
+    last_events: (u64, u64),
 }
 
 impl PaneBench {
-    /// Allows one more echo byte: the pane just wrote a typed letter to its PTY.
-    pub(crate) fn expect_echo(&mut self) {
-        self.echo.expect_echo();
-    }
-
-    /// Logs a marker event when `data` completes the prompt marker, and one
-    /// event per echo byte (letters this pane typed). Call right after `data`
-    /// is fed.
-    pub(crate) fn on_output(&mut self, pane: Option<u32>, data: &[u8]) {
-        let n = pane.unwrap_or(0);
-        if self.marker.scan(data) {
-            record(bench::Event::Marker { pane: n });
+    /// Logs each queue's high-water mark and drop count when either rose since
+    /// the last call; true when it logged anything. Called from the wake callback.
+    pub(crate) fn queue_stats(
+        &mut self,
+        pane: u32,
+        writer: Option<tililix_pty::writer::WriterStats>,
+        events: tililix_term::shared::EventStats,
+    ) -> bool {
+        let as_u64 = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+        let mut logged = false;
+        if let Some(w) = writer {
+            let reply = (as_u64(w.reply_high_water), w.replies_dropped);
+            if reply != self.last_reply {
+                self.last_reply = reply;
+                record_queue_stats(pane, bench::QueueKind::Reply, reply.0, reply.1);
+                logged = true;
+            }
         }
-        self.echo.scan(data, |idx, byte| {
-            record(bench::Event::Echo { pane: n, idx, byte });
-        });
+        let ev = (
+            as_u64(events.high_water_bytes),
+            events.notifications_dropped,
+        );
+        if ev != self.last_events {
+            self.last_events = ev;
+            record_queue_stats(pane, bench::QueueKind::Events, ev.0, ev.1);
+            logged = true;
+        }
+        logged
     }
 
-    /// Notes that the pane is drawing frame `counter` from the live terminal,
-    /// so every echo parsed so far is in it.
+    /// Attaches the pane's tap (made once the pane number is known).
+    pub(crate) fn set_tap(&mut self, tap: Arc<BenchTap>) {
+        self.tap = Some(tap);
+    }
+
+    /// The tap, for the parse thread's `ParseConfig`.
+    pub(crate) fn tap(&self) -> Option<Arc<BenchTap>> {
+        self.tap.clone()
+    }
+
+    /// Allows one more echo byte: the pane is about to write a typed letter to its PTY.
+    pub(crate) fn expect_echo(&mut self) {
+        if let Some(tap) = &self.tap {
+            tap.expect_echo();
+        }
+    }
+
+    /// Notes the echo count while the terminal is locked for a snapshot, so the
+    /// frame drawn from it claims exactly the echoes it shows.
+    pub(crate) fn note_snapshot(&mut self) {
+        self.snapshot_echo = self.tap.as_ref().map_or(0, |tap| tap.echo_count());
+    }
+
+    /// Notes that the pane is drawing frame `counter` from the snapshot noted last.
     pub(crate) fn on_draw(&mut self, counter: i64) {
-        self.drawn = Some((counter, self.echo.count()));
+        self.drawn = Some((counter, self.snapshot_echo));
     }
 
     /// At the frame's end, logs the frame drawn in it, then the presentation
@@ -304,6 +420,73 @@ mod tests {
         ));
         let _ = std::fs::remove_file(&path);
         path
+    }
+
+    /// Echoes are counted on the feeding thread and read from any other.
+    #[test]
+    fn the_tap_counts_echoes_fed_on_another_thread() {
+        use tililix_term::parse::FeedTap;
+        let tap = std::sync::Arc::new(BenchTap::new(3));
+        tap.expect_echo();
+        tap.expect_echo();
+        let fed = tap.clone();
+        std::thread::spawn(move || {
+            fed.on_fed(b"\x1b[1ma");
+            fed.on_fed(b"bz");
+        })
+        .join()
+        .expect("feeding thread");
+        assert_eq!(tap.echo_count(), 2, "only the two expected letters count");
+    }
+
+    /// A frame's echo index is the one noted with its snapshot, not a later one.
+    #[test]
+    fn a_frame_reports_the_echo_count_of_its_snapshot() {
+        use tililix_term::parse::FeedTap;
+        let tap = std::sync::Arc::new(BenchTap::new(3));
+        let mut pane = PaneBench::default();
+        pane.set_tap(tap.clone());
+        pane.expect_echo();
+        tap.on_fed(b"a");
+        pane.note_snapshot();
+        pane.expect_echo();
+        tap.on_fed(b"b");
+        pane.on_draw(9);
+        assert_eq!(pane.drawn, Some((9, 1)));
+    }
+
+    /// Queue stats are logged only when a high-water mark or drop count rose.
+    #[test]
+    fn queue_stats_log_only_changes() {
+        let mut pane = PaneBench::default();
+        let writer = tililix_pty::writer::WriterStats {
+            reply_high_water: 10,
+            ..Default::default()
+        };
+        let events = tililix_term::shared::EventStats {
+            high_water_bytes: 300,
+            ..Default::default()
+        };
+        assert!(pane.queue_stats(1, Some(writer), events));
+        assert!(!pane.queue_stats(1, Some(writer), events), "nothing rose");
+        let events = tililix_term::shared::EventStats {
+            notifications_dropped: 1,
+            ..events
+        };
+        assert!(pane.queue_stats(1, Some(writer), events));
+    }
+
+    /// The feeding thread only buffers: nothing reaches the recorder until
+    /// the main thread drains the tap (no file I/O under the terminal lock).
+    #[test]
+    fn the_tap_buffers_until_drained() {
+        use tililix_term::parse::FeedTap;
+        let tap = BenchTap::new(3);
+        tap.expect_echo();
+        tap.on_fed(b"a");
+        assert_eq!(tap.pending_len(), 1, "one echo event buffered");
+        tap.drain_to_log();
+        assert_eq!(tap.pending_len(), 0);
     }
 
     #[test]

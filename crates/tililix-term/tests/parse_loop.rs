@@ -38,17 +38,7 @@ fn spawn_child(argv: &[&str]) -> PtyProcess {
     let argv: Vec<std::ffi::OsString> = argv.iter().map(Into::into).collect();
     let launch = Launch::command(&argv, std::path::Path::new("/")).expect("program resolves");
     let env: Vec<_> = std::env::vars_os().collect();
-    // spawn_pty still registers the master with tokio: enter a runtime for the
-    // call only, then drop the async handles so nothing else watches the fd.
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_io()
-        .build()
-        .expect("tokio runtime");
-    let _enter = runtime.enter();
-    let (process, reader, writer) =
-        tililix_pty::spawn_pty(&launch, &env, 80, 24, 0, 0).expect("spawn");
-    drop((reader, writer));
-    process
+    tililix_pty::spawn_pty(&launch, &env, 80, 24, 0, 0).expect("spawn")
 }
 
 /// A file holding `bytes`, removed on drop; `cat <path>` prints it into a pane.

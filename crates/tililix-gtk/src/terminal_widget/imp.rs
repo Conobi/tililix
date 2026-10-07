@@ -251,10 +251,11 @@ impl ObjectImpl for TerminalWidget {
         // --- Create the input encoder ---
         let input = GhosttyInput::new();
 
+        // The terminal is shared first: the PTY side's parse thread holds it.
+        *self.shared.borrow_mut() = Some(TerminalShared::new(terminal));
         self.start_pty_io();
         self.install_drawing_area();
 
-        *self.shared.borrow_mut() = Some(TerminalShared::new(terminal));
         *self.input.borrow_mut() = Some(input);
         // Make this widget focusable so it can receive keyboard events.
         widget.set_focusable(true);

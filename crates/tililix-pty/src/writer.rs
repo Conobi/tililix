@@ -581,7 +581,18 @@ mod tests {
         w.write_input(&vec![b'p'; 3 * PIPE_SIZE]).expect("paste");
         w.write_reply(b"\x1b[?62c").expect("reply");
         drop(reader);
-        assert!(matches!(w.drain(), Err(PtyError::Write(_))));
+        // A PTY test forking on another thread holds a copy of the read end
+        // until its child execs (the pipe is CLOEXEC), so EPIPE may come late.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let outcome = loop {
+            match w.drain() {
+                Ok(Drained::Pending) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                other => break other,
+            }
+        };
+        assert!(matches!(outcome, Err(PtyError::Write(_))), "{outcome:?}");
         assert!(!w.has_pending(), "the queue survived the error");
         let stats = w.stats();
         assert_eq!((stats.queued_input_bytes, stats.queued_reply_bytes), (0, 0));

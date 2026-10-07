@@ -1,82 +1,84 @@
-//! The pane's PTY: spawn, the reader and drain tasks on the shared runtime,
-//! PTY writes, and the path that feeds output to the terminal.
+//! The pane's PTY: spawn, the parse thread that does all of its I/O, PTY
+//! writes from the main thread, and the wake callback that applies what the
+//! parse thread merged.
 
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::sync::OnceLock;
-use std::sync::{Arc, Mutex};
-use tililix_pty::writer::{Drained, PtyWriter, WriteSignal};
-use tililix_pty::{AsyncPtyWriter, PtyProcess};
+use tililix_pty::writer::PtyWriter;
 
 use glib::subclass::prelude::*;
 use gtk4::prelude::*;
 use tililix_core::bench::LockSite;
-use tililix_vt::Terminal;
 
 use super::{INITIAL_COLS, INITIAL_ROWS, PENDING_LAUNCH};
 
-/// The pane's PTY: process handle, I/O tasks on the shared runtime, and the
-/// buffer that coalesces reads before they are fed on the main thread.
+/// The pane's PTY side. Field order is drop order: the parse thread stops
+/// first, then the writer goes, then the child is hung up and reaped. The
+/// master fd closes when the last `Arc<OwnedFd>` (the parse thread's) drops.
+#[derive(Default)]
 pub(in crate::terminal_widget) struct PaneIo {
-    /// The PTY process handle (for resize and lifetime).
-    pub(in crate::terminal_widget) pty_process: RefCell<Option<PtyProcess>>,
-    /// Single writer for keystrokes, pastes and replies; shared with the drain task.
+    pub(in crate::terminal_widget) parse: RefCell<Option<tililix_term::parse::ParseThread>>,
+    /// Single writer for keystrokes, pastes and replies; shared with the parse thread.
     pub(in crate::terminal_widget) writer: RefCell<Option<Arc<PtyWriter>>>,
+    /// The PTY process handle (for resize, cwd and lifetime).
+    pub(in crate::terminal_widget) pty_process: RefCell<Option<tililix_pty::PtyProcess>>,
     /// Set once a write found the program gone, so the warning appears once per pane.
     write_failed: Cell<bool>,
-    /// Bench: the reply high-water mark and drop count last recorded; both only grow.
-    #[cfg(feature = "bench")]
-    reply_stats_recorded: Cell<(usize, u64)>,
-    /// Handle to the shared tokio runtime for spawning PTY I/O tasks.
-    pub(in crate::terminal_widget) runtime_handle: tokio::runtime::Handle,
-    /// Abort handles for PTY tasks spawned on the shared runtime; aborted in
-    /// `dispose()` to stop I/O tasks when the terminal closes.
-    pub(in crate::terminal_widget) abort_handles: RefCell<Vec<tokio::task::AbortHandle>>,
-    /// Shared buffer for coalescing PTY reads before feeding the terminal:
-    /// the reader appends, one main-loop callback drains it all, so fast
-    /// producers never flood the main loop with one callback per read.
-    pub(in crate::terminal_widget) pty_buffer: Arc<Mutex<Vec<u8>>>,
-    /// Whether a callback is already scheduled to drain `pty_buffer`.
-    pub(in crate::terminal_widget) pty_callback_pending: Arc<AtomicBool>,
 }
 
-impl Default for PaneIo {
-    fn default() -> Self {
-        Self {
-            pty_process: RefCell::new(None),
-            writer: RefCell::new(None),
-            write_failed: Cell::new(false),
-            #[cfg(feature = "bench")]
-            reply_stats_recorded: Cell::new((0, 0)),
-            runtime_handle: crate::runtime::shared_runtime().handle().clone(),
-            abort_handles: RefCell::new(Vec::new()),
-            pty_buffer: Arc::new(Mutex::new(Vec::new())),
-            pty_callback_pending: Arc::new(AtomicBool::new(false)),
+impl PaneIo {
+    /// Tears the PTY side down in drop order without waiting for the parse
+    /// thread (the reaper joins it). Called from `stop_pty_io`.
+    pub(super) fn shutdown(&self) {
+        if let Some(parse) = self.parse.borrow_mut().take() {
+            parse.shutdown();
         }
+        self.writer.borrow_mut().take();
+        self.pty_process.borrow_mut().take();
+    }
+}
+
+/// Posts a pane's wake to the GTK main context at `G_PRIORITY_HIGH_IDLE`:
+/// below input, above resize and redraw. Holds only a weak reference.
+struct GlibWake {
+    ctx: glib::MainContext,
+    widget: glib::SendWeakRef<crate::terminal_widget::TerminalWidget>,
+}
+
+impl tililix_term::wake::WakeSink for GlibWake {
+    fn wake(&self) {
+        let widget = self.widget.clone();
+        self.ctx
+            .invoke_with_priority(glib::Priority::HIGH_IDLE, move || {
+                if let Some(widget) = widget.upgrade() {
+                    widget.imp().on_wake();
+                }
+            });
     }
 }
 
 impl super::TerminalWidget {
-    /// Spawns the pane's child on a fresh PTY, creates its writer and starts
-    /// its reader and drain tasks. Consumes the launch `set_pending_launch` seeded, and
-    /// stores the pane number, the launch title and the PTY handles.
+    /// Spawns the child on a fresh PTY and starts the pane's parse thread, which
+    /// does all PTY I/O from now on; keystrokes are written from here through the
+    /// shared `PtyWriter`. Consumes the launch `set_pending_launch` seeded, and
+    /// stores the pane number and the launch title. The terminal must already be shared.
     pub(super) fn start_pty_io(&self) {
-        let widget = self.obj();
-        let handle = self.io.runtime_handle.clone();
-
-        // --- Spawn the PTY ---
-        // Enter the tokio runtime context so AsyncFd registration works.
-        let _guard = handle.enter();
         let (launch, pane_number) = PENDING_LAUNCH
             .with(|s| s.borrow_mut().take())
             .expect("create_terminal seeds the launch before TerminalWidget::new");
         self.pane_number.set(pane_number);
+        #[cfg(feature = "bench")]
+        self.bench
+            .borrow_mut()
+            .set_tap(Arc::new(crate::bench::BenchTap::new(
+                pane_number.unwrap_or(0),
+            )));
         if let Some(title) = launch.title() {
             *self.current_title.borrow_mut() = title;
         }
         let env = tililix_core::child_env::child_env(std::env::vars_os(), pane_number);
-        let (pty_process, pty_reader, pty_writer) = tililix_pty::spawn_pty(
+        let pty_process = tililix_pty::spawn_pty(
             &launch,
             &env,
             INITIAL_COLS as u16,
@@ -87,150 +89,66 @@ impl super::TerminalWidget {
         .expect("PTY spawn should succeed");
         log::info!("PTY spawned, child PID = {}", pty_process.child_pid());
 
-        // --- Writer: the main thread writes directly; a runtime task
-        // drains whatever the kernel could not take at once ---
-        let drain_signal = Arc::new(DrainSignal::default());
-        let writer = Arc::new(PtyWriter::new(pty_process.master(), drain_signal.clone()));
+        let wakeup = Arc::new(
+            tililix_pty::eventfd::EventFd::new().expect("an eventfd for the parse thread"),
+        );
+        let signal: Arc<dyn tililix_pty::writer::WriteSignal> = wakeup.clone();
+        let writer = Arc::new(PtyWriter::new(pty_process.master(), signal));
         #[cfg(feature = "bench")]
         writer.set_observer(Some(Arc::new(crate::bench::PtyWriteObserver(
             pane_number.unwrap_or(0),
         ))));
-        let drain_task = handle.spawn(drain_when_writable(
-            writer.clone(),
-            pty_writer,
-            drain_signal,
-        ));
-        self.io
-            .abort_handles
-            .borrow_mut()
-            .push(drain_task.abort_handle());
 
-        // --- PTY reader task: reads output and dispatches to GTK main thread ---
-        // Uses a shared buffer so that multiple PTY reads are coalesced
-        // into a single idle callback. Fast producers (cmatrix, cat bigfile)
-        // no longer flood the main loop with hundreds of callbacks per frame.
-        let weak_for_reader: glib::SendWeakRef<crate::terminal_widget::TerminalWidget> =
-            glib::SendWeakRef::from(widget.downgrade());
-        let pty_buffer = self.io.pty_buffer.clone();
-        let pty_pending = self.io.pty_callback_pending.clone();
-        let weak_for_eof: glib::SendWeakRef<crate::terminal_widget::TerminalWidget> =
-            glib::SendWeakRef::from(widget.downgrade());
-        let master = pty_process.master();
-        let read_task = handle.spawn(async move {
-            // Keeps the master fd open while this task may still be reading.
-            let _master = master;
-            let mut buf = [0u8; 8192];
-            loop {
-                match pty_reader.read(&mut buf).await {
-                    Ok(0) => {
-                        log::debug!("PTY reader: EOF");
-                        break;
-                    }
-                    Ok(n) => {
-                        // Append data to the shared buffer.
-                        {
-                            let mut locked = pty_buffer.lock().unwrap_or_else(|e| e.into_inner());
-                            locked.extend_from_slice(&buf[..n]);
-                        }
-
-                        // Schedule exactly one callback to drain the buffer.
-                        // Uses a zero-duration timeout (DEFAULT priority) instead
-                        // of idle_add_once (DEFAULT_IDLE) so PTY output is not
-                        // starved by rapid key events during typing.
-                        if !pty_pending.swap(true, Ordering::AcqRel) {
-                            let weak = weak_for_reader.clone();
-                            glib::timeout_add_once(std::time::Duration::ZERO, move || {
-                                let Some(widget) = weak.upgrade() else {
-                                    return;
-                                };
-                                let imp = widget.imp();
-
-                                // Drain all accumulated PTY data in one shot.
-                                let data = {
-                                    let mut locked =
-                                        imp.io.pty_buffer.lock().unwrap_or_else(|e| e.into_inner());
-                                    std::mem::take(&mut *locked)
-                                };
-                                imp.io.pty_callback_pending.store(false, Ordering::Release);
-
-                                if data.is_empty() {
-                                    return;
-                                }
-
-                                widget.process_output(&data);
-
-                                // Sync the scrollbar adjustment so the
-                                // overlay reflects the new viewport.
-                                // Must run after `process_output` has
-                                // released its terminal borrow_mut —
-                                // sync reads terminal via borrow().
-                                imp.sync_adjustment_from_terminal();
-
-                                let da_ref = imp.drawing_area.borrow();
-                                if let Some(da) = da_ref.as_ref() {
-                                    // Refresh cursor shape — mouse tracking
-                                    // mode may have changed after feeding.
-                                    let is_tracking = imp
-                                        .with_terminal(LockSite::Other, |t| t.is_mouse_tracking())
-                                        .unwrap_or(false);
-                                    if is_tracking {
-                                        da.set_cursor_from_name(Some("default"));
-                                    } else if imp.sel.hovered_url.borrow().is_none() {
-                                        da.set_cursor_from_name(Some("text"));
-                                    }
-
-                                    if imp.is_visible() {
-                                        da.queue_draw();
-                                    }
-                                }
-                            });
-                        }
-                    }
-                    Err(e) => {
-                        log::warn!("PTY read error: {e}");
-                        break;
-                    }
-                }
-            }
-            log::debug!("PTY read task exiting");
-
-            // Notify parent that this terminal's shell has exited.
-            let weak = weak_for_eof.clone();
-            glib::idle_add_once(move || {
-                let Some(widget) = weak.upgrade() else {
-                    return;
-                };
-                log::info!("shell exited, emitting shell-exited signal");
-                widget.emit_by_name::<()>("shell-exited", &[]);
-            });
+        let shared = self
+            .shared
+            .borrow()
+            .clone()
+            .expect("the terminal exists before the PTY starts");
+        let wake = Arc::new(GlibWake {
+            ctx: glib::MainContext::default(),
+            widget: glib::SendWeakRef::from(self.obj().downgrade()),
         });
-        self.io
-            .abort_handles
-            .borrow_mut()
-            .push(read_task.abort_handle());
-
-        *self.io.pty_process.borrow_mut() = Some(pty_process);
+        #[cfg(feature = "bench")]
+        let tap = self
+            .bench
+            .borrow()
+            .tap()
+            .map(|tap| tap as Arc<dyn tililix_term::parse::FeedTap>);
+        #[cfg(not(feature = "bench"))]
+        let tap = None;
+        let parse = tililix_term::parse::ParseThread::spawn(
+            shared,
+            tililix_term::parse::ParseIo {
+                master: pty_process.master(),
+                writer: writer.clone(),
+                wakeup,
+            },
+            tililix_term::parse::ParseConfig {
+                pane: pane_number.unwrap_or(0),
+                hostname: local_hostname().to_owned(),
+                wake,
+                tap,
+            },
+        )
+        .expect("the parse thread should start");
+        *self.io.parse.borrow_mut() = Some(parse);
         *self.io.writer.borrow_mut() = Some(writer);
+        *self.io.pty_process.borrow_mut() = Some(pty_process);
     }
 
-    /// Stops the pane's PTY I/O; called once, from `dispose`. Drops the
-    /// writer and the process (which hangs up the child), then aborts the
-    /// reader and drain tasks on the shared runtime.
+    /// Stops the pane's PTY I/O; called once, from `dispose`. Stops the parse
+    /// thread first without waiting for it, then drops the writer, then the
+    /// process (which hangs up and reaps the child).
     pub(super) fn stop_pty_io(&self) {
-        // Drop the writer and the PTY process (kills the child), then stop the I/O tasks.
-        self.io.writer.borrow_mut().take();
-        self.io.pty_process.borrow_mut().take();
-
-        // Abort PTY I/O tasks on the shared runtime.
-        for handle in self.io.abort_handles.borrow().iter() {
-            handle.abort();
-        }
-        self.io.abort_handles.borrow_mut().clear();
+        // Parse thread first (non-blocking), then the writer, then the child.
+        self.io.shutdown();
     }
 
     /// Writes `bytes` to the PTY from this (main) thread, or queues them
-    /// behind earlier input while the kernel buffer is full; input is never
-    /// dropped. Debug builds also append them to `TILILIX_PTY_LOG`.
+    /// behind earlier input while the kernel buffer is full (the parse thread
+    /// drains the queue); input is never dropped. Then queues a draw when the
+    /// pane is visible (echo fallback). Debug builds also append the bytes to
+    /// `TILILIX_PTY_LOG`.
     pub(super) fn send_pty_bytes(&self, bytes: Vec<u8>) {
         let Some(writer) = self.io.writer.borrow().clone() else {
             return;
@@ -238,36 +156,92 @@ impl super::TerminalWidget {
         if let Err(e) = writer.write_input(&bytes) {
             self.note_write_error(&e);
         }
+        // Echo fallback: the draw does its own lock and dirty-row copy, so an echo
+        // is painted even if the wake callback has not been dispatched yet.
+        if self.is_visible() {
+            self.queue_draw();
+        }
     }
 
     /// Queues each terminal reply whole, or drops it whole past the reply cap.
-    pub(super) fn write_replies(&self, replies: Vec<Vec<u8>>) {
+    #[cfg(test)]
+    pub(super) fn write_replies<'a>(&self, replies: impl IntoIterator<Item = &'a [u8]>) {
         let Some(writer) = self.io.writer.borrow().clone() else {
             return;
         };
-        for reply in &replies {
+        for reply in replies {
             if let Err(e) = writer.write_reply(reply) {
                 self.note_write_error(&e);
                 break;
             }
         }
-        #[cfg(feature = "bench")]
-        self.record_reply_stats(&writer);
     }
 
-    /// Bench: records the reply queue's high-water mark and drop count
-    /// whenever either grew, so drops after the mark reached the cap are seen too.
-    #[cfg(feature = "bench")]
-    fn record_reply_stats(&self, writer: &PtyWriter) {
-        let stats = writer.stats();
-        let now = (stats.reply_high_water, stats.replies_dropped);
-        if self.io.reply_stats_recorded.replace(now) != now {
-            crate::bench::record_queue_stats(
+    /// Main-thread wake callback (`G_PRIORITY_HIGH_IDLE`): applies what was merged
+    /// since the last wake in a fixed order, then syncs the scrollbar and pointer
+    /// shape and queues one draw. `shell-exited` comes after this wake's other
+    /// events, and nothing runs after it (its handler may close the pane).
+    /// Does nothing once `dispose` has stopped the parse thread.
+    pub(super) fn on_wake(&self) {
+        use tililix_term::events::AppliedEvent;
+
+        // dispose has run: a wake posted just before it carries nothing to show.
+        if self.io.parse.borrow().is_none() {
+            return;
+        }
+        let Some(shared) = self.shared.borrow().clone() else {
+            return;
+        };
+        let batch = shared.begin_wake_apply();
+        #[cfg(feature = "bench")]
+        {
+            if let Some(tap) = self.bench.borrow().tap() {
+                tap.drain_to_log();
+            }
+            let writer = self.io.writer.borrow().as_ref().map(|w| w.stats());
+            self.bench.borrow_mut().queue_stats(
                 self.pane_number.get().unwrap_or(0),
-                tililix_core::bench::QueueKind::Reply,
-                stats.reply_high_water as u64,
-                stats.replies_dropped,
+                writer,
+                shared.event_stats(),
             );
+        }
+        let obj = self.obj();
+        for event in batch.into_ordered() {
+            match event {
+                // pwd is already stored on the parse thread; nothing in the UI follows it yet.
+                AppliedEvent::PwdChanged => {}
+                AppliedEvent::Title(title) => {
+                    *self.current_title.borrow_mut() = title.clone();
+                    obj.emit_by_name::<()>("title-changed", &[&title]);
+                }
+                AppliedEvent::Progress(state) => {
+                    let (kind, value) = crate::notifications::encode_progress(state);
+                    obj.emit_by_name::<()>("progress", &[&kind, &value]);
+                }
+                AppliedEvent::Notification(note) => {
+                    obj.emit_by_name::<()>("desktop-notification", &[&note.title, &note.body]);
+                }
+                AppliedEvent::Bell => obj.emit_by_name::<()>("bell", &[]),
+                AppliedEvent::Exited => {
+                    log::info!("shell exited, emitting shell-exited signal");
+                    obj.emit_by_name::<()>("shell-exited", &[]);
+                    return;
+                }
+            }
+        }
+        self.sync_adjustment_from_terminal();
+        let tracking = self
+            .with_terminal(LockSite::Other, |t| t.is_mouse_tracking())
+            .unwrap_or(false);
+        if let Some(da) = self.drawing_area.borrow().as_ref() {
+            if tracking {
+                da.set_cursor_from_name(Some("default"));
+            } else if self.sel.hovered_url.borrow().is_none() {
+                da.set_cursor_from_name(Some("text"));
+            }
+        }
+        if self.is_visible() {
+            self.queue_draw();
         }
     }
 
@@ -279,58 +253,6 @@ impl super::TerminalWidget {
     }
 }
 
-/// Wakes the drain task when the writer's queue goes from empty to non-empty.
-/// `Notify` keeps one permit, so a signal sent while the task is busy is not lost.
-#[derive(Default)]
-struct DrainSignal(tokio::sync::Notify);
-
-impl WriteSignal for DrainSignal {
-    fn queue_nonempty(&self) {
-        self.0.notify_one();
-    }
-}
-
-/// Runs on the shared runtime until `stop_pty_io` aborts it: writes the queue
-/// out each time the writer signals, waiting for writability after each
-/// EAGAIN. Parsing still runs on the main thread, so this is the only place
-/// where queued bytes leave once the kernel buffer is full.
-async fn drain_when_writable(
-    writer: Arc<PtyWriter>,
-    pty: AsyncPtyWriter,
-    signal: Arc<DrainSignal>,
-) {
-    loop {
-        signal.0.notified().await;
-        loop {
-            match writer.drain() {
-                Ok(Drained::Empty) => break,
-                Ok(Drained::Pending) => {
-                    if let Err(e) = pty.writable().await {
-                        log::warn!("PTY writability wait failed, queued input is lost: {e}");
-                        return;
-                    }
-                }
-                Err(e) => {
-                    log::debug!("PTY drain stopped, the program is gone: {e}");
-                    break;
-                }
-            }
-        }
-    }
-}
-
-/// Stores a valid OSC 7 / OSC 9;9 report in `terminal`, or clears it on
-/// an empty one; remote, malformed or possibly truncated reports leave
-/// the stored directory alone.
-pub(super) fn apply_osc7(terminal: &mut Terminal, url: &[u8]) {
-    use tililix_core::osc7::{parse, PwdReport};
-    match parse(url, local_hostname()) {
-        Some(PwdReport::Set(dir)) => terminal.set_pwd(Some(&dir)),
-        Some(PwdReport::Clear) => terminal.set_pwd(None),
-        None => log::debug!("ignored OSC 7 report {:?}", String::from_utf8_lossy(url)),
-    }
-}
-
 /// This machine's host name, which a local OSC 7 report may carry; read once.
 fn local_hostname() -> &'static str {
     static HOST: OnceLock<String> = OnceLock::new();
@@ -338,67 +260,24 @@ fn local_hostname() -> &'static str {
 }
 
 impl crate::terminal_widget::TerminalWidget {
-    /// Feeds PTY output to the terminal, sends its replies back to the PTY
-    /// and handles the events it raised. A validated OSC 7 / OSC 9;9 report
-    /// becomes the directory [`Self::current_dir`] returns.
-    ///
-    /// Replies and events are collected while the terminal is held and acted
-    /// on after it is released: signal handlers read the model and touch
-    /// widgets.
+    /// Feeds `data` synchronously on the main thread, through the same lock,
+    /// reply path and apply path as the parse thread (a test seam).
+    #[cfg(test)]
     pub(crate) fn process_output(&self, data: &[u8]) {
-        use tililix_vt::TerminalEvent;
-
         let imp = self.imp();
-        let Some((responses, events)) = imp.with_terminal(LockSite::Other, |terminal| {
-            terminal.feed(data);
-            #[cfg(feature = "bench")]
-            imp.bench
-                .borrow_mut()
-                .on_output(imp.pane_number.get(), data);
-            let responses = terminal.drain_write_pty();
-            let mut emit = Vec::new();
-            for event in terminal.drain_events() {
-                match event {
-                    TerminalEvent::PwdReported(url) => apply_osc7(terminal, &url),
-                    other => emit.push(other),
-                }
-            }
-            (responses, emit)
-        }) else {
+        let Some(shared) = imp.shared.borrow().clone() else {
             return;
         };
-        imp.write_replies(responses);
-        // The title is current before any handler of this batch runs.
-        for event in &events {
-            if let TerminalEvent::TitleChanged(title) = event {
-                *imp.current_title.borrow_mut() = title.clone();
-            }
+        let mut scratch = tililix_term::parse::FeedScratch::default();
+        let fed = imp.with_terminal(LockSite::Other, |t| {
+            tililix_term::parse::feed_locked(t, data, local_hostname(), &mut scratch);
+        });
+        if fed.is_none() {
+            return;
         }
-        for event in events {
-            self.emit_event(event);
-        }
-    }
-
-    /// Re-emits a terminal event as this widget's `title-changed`, `bell`,
-    /// `desktop-notification` or `progress` signal.
-    fn emit_event(&self, event: tililix_vt::TerminalEvent) {
-        use gtk4::prelude::ObjectExt;
-        use tililix_vt::TerminalEvent;
-
-        match event {
-            TerminalEvent::TitleChanged(title) => {
-                self.emit_by_name::<()>("title-changed", &[&title]);
-            }
-            TerminalEvent::Bell => self.emit_by_name::<()>("bell", &[]),
-            TerminalEvent::DesktopNotification { title, body } => {
-                self.emit_by_name::<()>("desktop-notification", &[&title, &body]);
-            }
-            TerminalEvent::Progress(state) => {
-                let (kind, value) = crate::notifications::encode_progress(state);
-                self.emit_by_name::<()>("progress", &[&kind, &value]);
-            }
-            TerminalEvent::PwdReported(_) => {}
-        }
+        imp.write_replies(scratch.replies.iter());
+        shared.merge_events(&mut scratch.events);
+        imp.on_wake();
     }
 
     /// The directory a pane opened from this one should start in: the

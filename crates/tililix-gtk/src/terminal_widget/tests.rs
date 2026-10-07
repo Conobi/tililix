@@ -237,7 +237,7 @@ fn pump_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
 }
 
 /// A paste larger than the kernel's PTY buffer: the kernel takes what
-/// fits, and the drain task writes the rest as the program reads, whole
+/// fits, and the parse thread writes the rest as the program reads, whole
 /// and in order.
 #[test]
 #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_paste_larger_than_the_pty_buffer_arrives_whole"]
@@ -325,4 +325,98 @@ fn a_query_flood_cannot_grow_the_reply_queue() {
         "input was dropped: {:?}",
         writer.stats()
     );
+}
+
+/// One wake applies title, then notifications, then a single bell, whatever
+/// order the program printed them in.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh a_wake_applies_events_in_fixed_order"]
+fn a_wake_applies_events_in_fixed_order() {
+    use glib::prelude::ObjectExt;
+    crate::test_display::init_test_display();
+    let widget = quiet_widget();
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::<&'static str>::new()));
+    for (signal, name) in [
+        ("bell", "bell"),
+        ("desktop-notification", "notification"),
+        ("title-changed", "title"),
+    ] {
+        let seen = seen.clone();
+        widget.connect_local(signal, false, move |_| {
+            seen.borrow_mut().push(name);
+            None
+        });
+    }
+    widget.process_output(b"\x07\x07\x1b]9;note\x07\x1b]2;T\x07");
+    assert_eq!(*seen.borrow(), ["title", "notification", "bell"]);
+}
+
+/// Runs the main loop for `span`.
+fn pump_for(span: Duration) {
+    pump_until(span, || false);
+}
+
+/// The shell's last title reaches the widget before `shell-exited`, which fires once.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh shell_exited_follows_the_last_title"]
+fn shell_exited_follows_the_last_title() {
+    use glib::prelude::ObjectExt;
+    crate::test_display::init_test_display();
+    let launch = tililix_pty::Launch::command(
+        &["sh".into(), "-c".into(), "printf '\\033]2;bye\\007'".into()],
+        std::path::Path::new("/"),
+    )
+    .expect("sh is on PATH");
+    set_pending_launch(launch, None);
+    let widget = TerminalWidget::new();
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+    let titles = seen.clone();
+    widget.connect_local("title-changed", false, move |args| {
+        let title: String = args[1].get().expect("title argument");
+        titles.borrow_mut().push(format!("title:{title}"));
+        None
+    });
+    let exits = seen.clone();
+    widget.connect_local("shell-exited", false, move |_| {
+        exits.borrow_mut().push("exited".into());
+        None
+    });
+    assert!(
+        pump_until(Duration::from_secs(10), || seen
+            .borrow()
+            .iter()
+            .any(|e| e == "exited")),
+        "shell-exited never came: {:?}",
+        seen.borrow()
+    );
+    pump_for(Duration::from_millis(100));
+    assert_eq!(*seen.borrow(), ["title:bye", "exited"]);
+}
+
+/// Disposing a pane whose child floods returns at once, and no wake posted
+/// before the dispose emits anything afterwards (the handler outlives the widget).
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh closing_a_flooding_pane_returns_promptly"]
+fn closing_a_flooding_pane_returns_promptly() {
+    use glib::prelude::ObjectExt;
+    crate::test_display::init_test_display();
+    let launch = tililix_pty::Launch::command(&["yes".into()], std::path::Path::new("/"))
+        .expect("yes is on PATH");
+    set_pending_launch(launch, None);
+    let widget = TerminalWidget::new();
+    let exits = std::rc::Rc::new(std::cell::Cell::new(0u32));
+    let counter = exits.clone();
+    widget.connect_local("shell-exited", false, move |_| {
+        counter.set(counter.get() + 1);
+        None
+    });
+    pump_for(Duration::from_millis(300));
+    // The last reference: dropping it runs dispose (`run_dispose` is unsafe).
+    assert_eq!(widget.ref_count(), 1, "something else holds the widget");
+    let start = Instant::now();
+    drop(widget);
+    let took = start.elapsed();
+    pump_for(Duration::from_millis(300));
+    assert!(took < Duration::from_millis(300), "dispose took {took:?}");
+    assert_eq!(exits.get(), 0, "a disposed pane emitted shell-exited");
 }

@@ -26,13 +26,6 @@ pub struct PtyProcess {
 }
 
 impl PtyProcess {
-    /// Returns the raw file descriptor for the master side of the PTY.
-    ///
-    /// The fd remains valid as long as this `PtyProcess` is alive.
-    pub fn master_raw_fd(&self) -> RawFd {
-        self.master_fd.as_raw_fd()
-    }
-
     /// The master fd shared with the reader and the writer; it closes when the last holder drops.
     pub fn master(&self) -> Arc<OwnedFd> {
         Arc::clone(&self.master_fd)
