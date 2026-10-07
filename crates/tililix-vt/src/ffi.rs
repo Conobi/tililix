@@ -2097,6 +2097,419 @@ unsafe extern "C" fn pwd_changed_trampoline(terminal: GhosttyTerminal, userdata:
 
 // == render two-phase ==
 
+/// Some rows changed; each row's own dirty flag says which.
+pub const GHOSTTY_RENDER_STATE_DIRTY_PARTIAL: i32 = 1;
+/// Everything changed (resize, screen switch, viewport jump): re-read every row.
+pub const GHOSTTY_RENDER_STATE_DIRTY_FULL: i32 = 2;
+
+extern "C" {
+    /// Phase 1 of a two-phase update; needs exclusive access to `terminal`.
+    pub fn ghostty_render_state_begin_update(
+        state: GhosttyRenderState,
+        terminal: GhosttyTerminal,
+    ) -> GhosttyResult;
+    /// Phase 2; touches only render-state memory. A no-op without a begin.
+    pub fn ghostty_render_state_end_update(state: GhosttyRenderState) -> GhosttyResult;
+    /// Clears the global and every per-row dirty flag.
+    pub fn ghostty_render_state_clean(state: GhosttyRenderState) -> GhosttyResult;
+}
+
+/// A render state with its row iterator and row-cells handle, created and
+/// freed together.
+///
+/// The three handles point only at memory libghostty-vt allocated for them,
+/// never into a terminal, so the value may outlive the terminal it was last
+/// updated from and may move between threads. Callers serialise every use
+/// (the render mutex in `crate::snapshot`).
+pub(crate) struct RenderStateHandles {
+    state: GhosttyRenderState,
+    rows: GhosttyRenderStateRowIterator,
+    cells: GhosttyRenderStateRowCells,
+}
+
+// SAFETY: the handles are owned by this value alone, libghostty-vt ties
+// them to no thread, and `&mut self` plus the render mutex serialise use.
+unsafe impl Send for RenderStateHandles {}
+
+impl RenderStateHandles {
+    /// Allocates the three handles; on failure frees what was made and
+    /// returns the failing step and its code.
+    pub(crate) fn new() -> Result<Self, (&'static str, GhosttyResult)> {
+        let mut state: GhosttyRenderState = std::ptr::null_mut();
+        // SAFETY: a null allocator selects the default one; `state` receives the handle.
+        let rc = unsafe { ghostty_render_state_new(std::ptr::null(), &mut state) };
+        if rc != GHOSTTY_SUCCESS {
+            return Err(("ghostty_render_state_new", rc));
+        }
+        let mut rows: GhosttyRenderStateRowIterator = std::ptr::null_mut();
+        // SAFETY: as above.
+        let rc = unsafe { ghostty_render_state_row_iterator_new(std::ptr::null(), &mut rows) };
+        if rc != GHOSTTY_SUCCESS {
+            // SAFETY: `state` was created above and is freed once.
+            unsafe { ghostty_render_state_free(state) };
+            return Err(("ghostty_render_state_row_iterator_new", rc));
+        }
+        let mut cells: GhosttyRenderStateRowCells = std::ptr::null_mut();
+        // SAFETY: as above.
+        let rc = unsafe { ghostty_render_state_row_cells_new(std::ptr::null(), &mut cells) };
+        if rc != GHOSTTY_SUCCESS {
+            // SAFETY: both were created above and are freed once.
+            unsafe {
+                ghostty_render_state_row_iterator_free(rows);
+                ghostty_render_state_free(state);
+            }
+            return Err(("ghostty_render_state_row_cells_new", rc));
+        }
+        Ok(Self { state, rows, cells })
+    }
+
+    /// Phase 1: captures `terminal` into the render state.
+    ///
+    /// `terminal` must be live and unmutated for the call: the caller holds
+    /// `&mut Terminal`, i.e. the terminal lock.
+    pub(crate) fn begin_update(&mut self, terminal: GhosttyTerminal) -> GhosttyResult {
+        // SAFETY: `state` is live; `terminal` per the caller contract.
+        unsafe { ghostty_render_state_begin_update(self.state, terminal) }
+    }
+
+    /// Phase 2: finishes the deferred work with no terminal access.
+    pub(crate) fn end_update(&mut self) -> GhosttyResult {
+        // SAFETY: `state` is live for as long as `self`.
+        unsafe { ghostty_render_state_end_update(self.state) }
+    }
+
+    /// One-phase update (begin then end); same contract as `begin_update`.
+    pub(crate) fn update(&mut self, terminal: GhosttyTerminal) -> GhosttyResult {
+        // SAFETY: as in `begin_update`.
+        unsafe { ghostty_render_state_update(self.state, terminal) }
+    }
+
+    /// Marks every dirty flag consumed; call after a complete copy.
+    pub(crate) fn clean(&mut self) -> GhosttyResult {
+        // SAFETY: `state` is live.
+        unsafe { ghostty_render_state_clean(self.state) }
+    }
+
+    /// Global dirty state; an error reads as fully dirty.
+    pub(crate) fn dirty(&self) -> i32 {
+        let mut dirty = GHOSTTY_RENDER_STATE_DIRTY_FULL;
+        // SAFETY: `state` is live; DATA_DIRTY writes one `int`.
+        let rc = unsafe {
+            ghostty_render_state_get(
+                self.state,
+                GHOSTTY_RENDER_STATE_DATA_DIRTY,
+                &mut dirty as *mut i32 as *mut c_void,
+            )
+        };
+        if rc == GHOSTTY_SUCCESS {
+            dirty
+        } else {
+            GHOSTTY_RENDER_STATE_DIRTY_FULL
+        }
+    }
+
+    /// `(rows, cols)` captured by the last update.
+    pub(crate) fn size(&self) -> (usize, usize) {
+        let (mut rows, mut cols) = (0u16, 0u16);
+        // SAFETY: `state` is live; DATA_ROWS and DATA_COLS write one `uint16_t` each.
+        unsafe {
+            ghostty_render_state_get(
+                self.state,
+                GHOSTTY_RENDER_STATE_DATA_ROWS,
+                &mut rows as *mut u16 as *mut c_void,
+            );
+            ghostty_render_state_get(
+                self.state,
+                GHOSTTY_RENDER_STATE_DATA_COLS,
+                &mut cols as *mut u16 as *mut c_void,
+            );
+        }
+        (usize::from(rows), usize::from(cols))
+    }
+}
+
+impl Drop for RenderStateHandles {
+    fn drop(&mut self) {
+        // SAFETY: each handle was created in `new` and is freed exactly once.
+        unsafe {
+            ghostty_render_state_row_cells_free(self.cells);
+            ghostty_render_state_row_iterator_free(self.rows);
+            ghostty_render_state_free(self.state);
+        }
+    }
+}
+
+/// One render-state cell as [`RenderStateHandles::cell`] reads it.
+pub(crate) struct RawCell {
+    /// Codepoints written to the caller's buffer; 0 for an empty cell.
+    pub(crate) len: usize,
+    /// `GHOSTTY_CELL_WIDE_*`; narrow when the library gives no raw cell.
+    pub(crate) wide: i32,
+    pub(crate) style: GhosttyStyle,
+}
+
+/// The cursor as the last update captured it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RenderCursor {
+    /// `(row, col)` in the viewport; `None` when scrolled out of it.
+    pub(crate) viewport: Option<(u16, u16)>,
+    pub(crate) visible: bool,
+    pub(crate) blinking: bool,
+    /// `GHOSTTY_CURSOR_STYLE_*`.
+    pub(crate) style: i32,
+}
+
+impl RenderStateHandles {
+    /// Cursor position, visibility, blink and DECSCUSR style.
+    pub(crate) fn cursor(&self) -> RenderCursor {
+        let mut has_value = false;
+        let (mut x, mut y) = (0u16, 0u16);
+        let mut visible = true;
+        let mut blinking = false;
+        let mut style = GHOSTTY_CURSOR_STYLE_BLOCK;
+        // SAFETY: `state` is live; each DATA kind writes the type of the
+        // local it is given (bool, uint16_t, bool, bool, int).
+        unsafe {
+            ghostty_render_state_get(
+                self.state,
+                GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_HAS_VALUE,
+                &mut has_value as *mut bool as *mut c_void,
+            );
+            ghostty_render_state_get(
+                self.state,
+                GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_X,
+                &mut x as *mut u16 as *mut c_void,
+            );
+            ghostty_render_state_get(
+                self.state,
+                GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_Y,
+                &mut y as *mut u16 as *mut c_void,
+            );
+            ghostty_render_state_get(
+                self.state,
+                GHOSTTY_RENDER_STATE_DATA_CURSOR_VISIBLE,
+                &mut visible as *mut bool as *mut c_void,
+            );
+            ghostty_render_state_get(
+                self.state,
+                GHOSTTY_RENDER_STATE_DATA_CURSOR_BLINKING,
+                &mut blinking as *mut bool as *mut c_void,
+            );
+            ghostty_render_state_get(
+                self.state,
+                GHOSTTY_RENDER_STATE_DATA_CURSOR_VISUAL_STYLE,
+                &mut style as *mut i32 as *mut c_void,
+            );
+        }
+        RenderCursor {
+            viewport: has_value.then_some((y, x)),
+            visible,
+            blinking,
+            style,
+        }
+    }
+
+    /// Default colours and the 256-colour palette, or `None` on error.
+    pub(crate) fn colors(&self) -> Option<GhosttyRenderStateColors> {
+        let mut colors = GhosttyRenderStateColors::init_sized();
+        render_state_colors(self.state, &mut colors).then_some(colors)
+    }
+
+    /// Points the row iterator at the captured rows; false on error.
+    pub(crate) fn load_rows(&mut self) -> bool {
+        let mut rows = self.rows;
+        // SAFETY: `state` and `rows` are live; DATA_ROW_ITERATOR fills the
+        // iterator whose handle it is given.
+        let rc = unsafe {
+            ghostty_render_state_get(
+                self.state,
+                GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR,
+                &mut rows as *mut GhosttyRenderStateRowIterator as *mut c_void,
+            )
+        };
+        rc == GHOSTTY_SUCCESS
+    }
+
+    /// Advances to the next row; false past the last one.
+    pub(crate) fn next_row(&mut self) -> bool {
+        // SAFETY: `rows` is live and was loaded by `load_rows`.
+        unsafe { ghostty_render_state_row_iterator_next(self.rows) }
+    }
+
+    /// Whether the current row changed since the last clean; an error reads as dirty.
+    pub(crate) fn row_dirty(&self) -> bool {
+        let mut dirty = true;
+        // SAFETY: `rows` is live and on a row; ROW_DATA_DIRTY writes one bool.
+        let rc = unsafe {
+            ghostty_render_state_row_get(
+                self.rows,
+                GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY,
+                &mut dirty as *mut bool as *mut c_void,
+            )
+        };
+        rc != GHOSTTY_SUCCESS || dirty
+    }
+
+    /// Soft-wrap flag of the current row; an error reads as not wrapped.
+    pub(crate) fn row_wrap(&self) -> bool {
+        render_row_wrap(self.rows).unwrap_or_else(|(step, rc)| {
+            log::debug!("{step} failed with code {rc}; row read as not wrapped");
+            false
+        })
+    }
+
+    /// Points the cell iterator at the current row's cells; false on error.
+    pub(crate) fn load_cells(&mut self) -> bool {
+        let mut cells = self.cells;
+        // SAFETY: `rows` is on a row and `cells` is live; ROW_DATA_CELLS
+        // fills the cell iterator whose handle it is given.
+        let rc = unsafe {
+            ghostty_render_state_row_get(
+                self.rows,
+                GHOSTTY_RENDER_STATE_ROW_DATA_CELLS,
+                &mut cells as *mut GhosttyRenderStateRowCells as *mut c_void,
+            )
+        };
+        rc == GHOSTTY_SUCCESS
+    }
+
+    /// Advances to the next cell of the current row; false past the last one.
+    pub(crate) fn next_cell(&mut self) -> bool {
+        // SAFETY: `cells` is live and was loaded by `load_cells`.
+        unsafe { ghostty_render_state_row_cells_next(self.cells) }
+    }
+
+    /// Reads the current cell; its codepoints replace `codepoints`' contents.
+    pub(crate) fn cell(&self, codepoints: &mut Vec<u32>) -> RawCell {
+        let mut len: u32 = 0;
+        // SAFETY: `cells` is on a cell; GRAPHEMES_LEN writes one uint32_t.
+        unsafe {
+            ghostty_render_state_row_cells_get(
+                self.cells,
+                GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_LEN,
+                &mut len as *mut u32 as *mut c_void,
+            );
+        }
+        codepoints.clear();
+        codepoints.resize(len as usize, 0);
+        if len > 0 {
+            // SAFETY: the buffer holds exactly `len` elements; GRAPHEMES_BUF
+            // writes that many with no bounds check.
+            unsafe {
+                ghostty_render_state_row_cells_get(
+                    self.cells,
+                    GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_BUF,
+                    codepoints.as_mut_ptr() as *mut c_void,
+                );
+            }
+        }
+        let mut raw: GhosttyCell = 0;
+        // SAFETY: ROW_CELLS_DATA_RAW writes one GhosttyCell (uint64_t).
+        let raw_ok = unsafe {
+            ghostty_render_state_row_cells_get(
+                self.cells,
+                GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW,
+                &mut raw as *mut GhosttyCell as *mut c_void,
+            )
+        } == GHOSTTY_SUCCESS;
+        let mut wide = GHOSTTY_CELL_WIDE_NARROW;
+        if raw_ok && raw != 0 {
+            let mut value: i32 = GHOSTTY_CELL_WIDE_NARROW;
+            // SAFETY: `raw` was just read from the library; DATA_WIDE writes one int.
+            if unsafe {
+                ghostty_cell_get(
+                    raw,
+                    GHOSTTY_CELL_DATA_WIDE,
+                    &mut value as *mut i32 as *mut c_void,
+                )
+            } == GHOSTTY_SUCCESS
+            {
+                wide = value;
+            }
+        }
+        let mut style = GhosttyStyle::init_sized();
+        // SAFETY: `style` is a sized struct the library checks before writing.
+        unsafe {
+            ghostty_render_state_row_cells_get(
+                self.cells,
+                GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE,
+                &mut style as *mut GhosttyStyle as *mut c_void,
+            );
+        }
+        RawCell {
+            len: len as usize,
+            wide,
+            style,
+        }
+    }
+}
+
+/// Reverse video (DECSCNM, DEC private mode 5).
+pub const GHOSTTY_MODE_REVERSE_COLORS: GhosttyMode = ghostty_mode_new(5, false);
+
+impl GhosttyStyleColor {
+    /// A palette colour; writing a union field is safe.
+    pub fn from_palette(index: u8) -> Self {
+        Self {
+            tag: GHOSTTY_STYLE_COLOR_PALETTE,
+            value: GhosttyStyleColorValue { palette: index },
+        }
+    }
+
+    /// The palette index, when the tag says palette.
+    pub fn palette_index(&self) -> Option<u8> {
+        if self.tag != GHOSTTY_STYLE_COLOR_PALETTE {
+            return None;
+        }
+        // SAFETY: the tag names `palette` as the active field.
+        Some(unsafe { self.value.palette })
+    }
+
+    /// The direct colour, when the tag says RGB.
+    pub fn rgb(&self) -> Option<GhosttyColorRgb> {
+        if self.tag != GHOSTTY_STYLE_COLOR_RGB {
+            return None;
+        }
+        // SAFETY: the tag names `rgb` as the active field.
+        Some(unsafe { self.value.rgb })
+    }
+}
+
+/// Per-image generation stamp (`uint64_t`); never 0 for a stored image.
+pub const GHOSTTY_KITTY_IMAGE_DATA_GENERATION: i32 = 9;
+
+/// Generation stamp of `image`, which changes on every add or replace; 0 on error.
+///
+/// `image` must be borrowed from storage of a terminal not mutated since.
+pub(crate) fn kitty_image_generation(image: GhosttyKittyGraphicsImage) -> u64 {
+    let mut generation: u64 = 0;
+    // SAFETY: `image` is live (caller contract); DATA_GENERATION writes one uint64_t.
+    unsafe {
+        ghostty_kitty_graphics_image_get(
+            image,
+            GHOSTTY_KITTY_IMAGE_DATA_GENERATION,
+            &mut generation as *mut u64 as *mut c_void,
+        );
+    }
+    generation
+}
+
+/// Z-index of the placement `iterator` is on; 0 on error.
+///
+/// `iterator` must be positioned by `ghostty_kitty_graphics_placement_next`.
+pub(crate) fn kitty_placement_z(iterator: GhosttyKittyGraphicsPlacementIterator) -> i32 {
+    let mut z: i32 = 0;
+    // SAFETY: `iterator` is live and on a placement; DATA_Z writes one int32_t.
+    unsafe {
+        ghostty_kitty_graphics_placement_get(
+            iterator,
+            GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_Z,
+            &mut z as *mut i32 as *mut c_void,
+        );
+    }
+    z
+}
+
 // == render hold / mode ==
 
 #[cfg(test)]
@@ -2213,5 +2626,103 @@ mod tests {
             std::env::temp_dir().as_os_str().as_bytes(),
             "temporary-file medium must be restricted to the temp dir"
         );
+    }
+
+    /// Both phases leave the state dirty until `clean`; output written after
+    /// a clean shows up as dirty on the next update; `end` alone is a no-op.
+    #[test]
+    fn render_two_phase_update_and_clean() {
+        let term = terminal_new(10, 4, None, Some(100)).expect("terminal creation");
+        let mut rs = RenderStateHandles::new().expect("render state");
+        assert_eq!(rs.begin_update(term), GHOSTTY_SUCCESS);
+        assert_eq!(rs.end_update(), GHOSTTY_SUCCESS);
+        assert_ne!(
+            rs.dirty(),
+            GHOSTTY_RENDER_STATE_DIRTY_FALSE,
+            "first update is dirty"
+        );
+        assert_eq!(rs.size(), (4, 10));
+        assert_eq!(rs.clean(), GHOSTTY_SUCCESS);
+        assert_eq!(rs.dirty(), GHOSTTY_RENDER_STATE_DIRTY_FALSE);
+        // SAFETY: `term` is live until the free below.
+        unsafe { ghostty_terminal_vt_write(term, b"x".as_ptr(), 1) };
+        assert_eq!(rs.begin_update(term), GHOSTTY_SUCCESS);
+        assert_eq!(rs.end_update(), GHOSTTY_SUCCESS);
+        assert_ne!(
+            rs.dirty(),
+            GHOSTTY_RENDER_STATE_DIRTY_FALSE,
+            "output marks the state dirty"
+        );
+        assert_eq!(
+            rs.end_update(),
+            GHOSTTY_SUCCESS,
+            "end without begin is a no-op"
+        );
+        drop(rs);
+        // SAFETY: freed once; the render state never pointed into it.
+        unsafe { ghostty_terminal_free(term) };
+    }
+
+    /// Cells, wide flags, cursor and colours read back through the owning
+    /// handles; `clean` clears the per-row flags.
+    #[test]
+    fn render_rows_and_cells_read_back_content() {
+        let term = terminal_new(10, 3, None, Some(100)).expect("terminal creation");
+        let text = "H中";
+        // SAFETY: `term` is live until the free below.
+        unsafe { ghostty_terminal_vt_write(term, text.as_ptr(), text.len()) };
+        let mut rs = RenderStateHandles::new().expect("render state");
+        assert_eq!(rs.update(term), GHOSTTY_SUCCESS);
+        assert!(rs.load_rows());
+        assert!(rs.next_row(), "first row");
+        assert!(rs.row_dirty());
+        assert!(!rs.row_wrap());
+        assert!(rs.load_cells());
+        let mut cps = Vec::new();
+        assert!(rs.next_cell());
+        let h = rs.cell(&mut cps);
+        assert_eq!(h.len, 1);
+        assert_eq!(cps, [u32::from('H')]);
+        assert_eq!(h.wide, GHOSTTY_CELL_WIDE_NARROW);
+        assert!(rs.next_cell());
+        let wide = rs.cell(&mut cps);
+        assert_eq!(cps, [u32::from('中')]);
+        assert_eq!(wide.wide, GHOSTTY_CELL_WIDE_WIDE);
+        assert!(rs.next_cell());
+        assert_eq!(rs.cell(&mut cps).wide, GHOSTTY_CELL_WIDE_SPACER_TAIL);
+        assert!(cps.is_empty(), "a spacer has no codepoints");
+        let cursor = rs.cursor();
+        assert_eq!(cursor.viewport, Some((0, 3)));
+        assert!(cursor.visible);
+        assert!(rs.colors().is_some());
+        assert_eq!(rs.clean(), GHOSTTY_SUCCESS);
+        assert!(rs.load_rows() && rs.next_row());
+        assert!(!rs.row_dirty(), "clean clears per-row flags");
+        drop(rs);
+        // SAFETY: freed once.
+        unsafe { ghostty_terminal_free(term) };
+    }
+
+    /// The union is read only through the field its tag names; an unknown
+    /// tag (a newer library) reads as neither palette nor RGB.
+    #[test]
+    fn style_colour_accessors_follow_the_tag() {
+        let palette = GhosttyStyleColor::from_palette(9);
+        assert_eq!(palette.palette_index(), Some(9));
+        assert_eq!(palette.rgb(), None);
+        let direct = GhosttyStyleColor {
+            tag: GHOSTTY_STYLE_COLOR_RGB,
+            value: GhosttyStyleColorValue {
+                rgb: GhosttyColorRgb { r: 1, g: 2, b: 3 },
+            },
+        };
+        assert_eq!(direct.rgb(), Some(GhosttyColorRgb { r: 1, g: 2, b: 3 }));
+        assert_eq!(direct.palette_index(), None);
+        let unknown = GhosttyStyleColor {
+            tag: 3,
+            value: GhosttyStyleColorValue { _padding: u64::MAX },
+        };
+        assert_eq!((unknown.palette_index(), unknown.rgb()), (None, None));
+        assert_eq!(GHOSTTY_MODE_REVERSE_COLORS, 5);
     }
 }

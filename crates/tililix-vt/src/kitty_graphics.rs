@@ -4,9 +4,12 @@
 //! geometry queries — all backed by libghostty-vt's native Kitty graphics
 //! storage rather than a custom parser/decoder.
 
+use std::borrow::Cow;
 use std::os::raw::c_void;
+use std::sync::Arc;
 
 use crate::ffi;
+use crate::snapshot::{ImagePixels, KittyFrame, KittyPlacement};
 use crate::terminal::Terminal;
 use crate::VtError;
 
@@ -30,6 +33,17 @@ impl PlacementLayer {
             Self::BelowBackground => ffi::GHOSTTY_KITTY_PLACEMENT_LAYER_BELOW_BG,
             Self::BelowText => ffi::GHOSTTY_KITTY_PLACEMENT_LAYER_BELOW_TEXT,
             Self::AboveText => ffi::GHOSTTY_KITTY_PLACEMENT_LAYER_ABOVE_TEXT,
+        }
+    }
+
+    /// The layer a placement with z-index `z` draws in (never `All`).
+    pub(crate) fn of_z(z: i32) -> Self {
+        if z < i32::MIN / 2 {
+            Self::BelowBackground
+        } else if z < 0 {
+            Self::BelowText
+        } else {
+            Self::AboveText
         }
     }
 }
@@ -76,6 +90,33 @@ pub struct ImageData<'a> {
     pub height: u32,
     /// Raw RGBA pixel data (4 bytes per pixel).
     pub pixels: &'a [u8],
+}
+
+/// One placement's pixels exactly as libghostty-vt stores them.
+struct RawImage<'a> {
+    width: u32,
+    height: u32,
+    rgb: bool,
+    data: &'a [u8],
+}
+
+impl RawImage<'_> {
+    /// RGBA8 pixels; RGB data is converted (alpha 255) into a new buffer.
+    fn to_rgba(&self) -> Cow<'_, [u8]> {
+        if self.rgb {
+            Cow::Owned(rgb_to_rgba(self.data))
+        } else {
+            Cow::Borrowed(self.data)
+        }
+    }
+}
+
+/// A visible placement with what the snapshot needs beyond its geometry.
+struct Visited<'a> {
+    info: PlacementRenderInfo,
+    z: i32,
+    generation: u64,
+    image: RawImage<'a>,
 }
 
 /// Owned placement iterator for Kitty graphics.
@@ -139,15 +180,12 @@ impl<'t> KittyGraphics<'t> {
         Some(Self { handle, terminal })
     }
 
-    /// Iterate visible placements for a given z-layer.
-    ///
-    /// Calls `callback` for each visible placement with its render info
-    /// and image pixel data.
-    pub fn for_each_placement(
+    /// Walks the visible placements of `layer` whose image has RGB or RGBA pixels.
+    fn visit(
         &self,
         iterator: &PlacementIterator,
         layer: PlacementLayer,
-        mut callback: impl FnMut(&PlacementRenderInfo, &ImageData),
+        mut callback: impl FnMut(Visited<'_>),
     ) {
         let layer_val = layer.to_ffi();
 
@@ -254,59 +292,99 @@ impl<'t> KittyGraphics<'t> {
                 continue;
             }
 
-            // Validate data length based on format.
-            let pixel_count = (img_w as usize) * (img_h as usize);
-            let (rgba_pixels, _rgba_buf);
-            match fmt {
-                ffi::GHOSTTY_KITTY_IMAGE_FORMAT_RGBA => {
-                    let expected_len = pixel_count * 4;
-                    if data_len < expected_len {
-                        continue;
-                    }
-                    let raw = unsafe { std::slice::from_raw_parts(data_ptr, expected_len) };
-                    _rgba_buf = Vec::new();
-                    rgba_pixels = raw;
-                }
-                ffi::GHOSTTY_KITTY_IMAGE_FORMAT_RGB => {
-                    let expected_len = pixel_count * 3;
-                    if data_len < expected_len {
-                        continue;
-                    }
-                    let raw = unsafe { std::slice::from_raw_parts(data_ptr, expected_len) };
-                    // Convert RGB → RGBA (alpha = 255).
-                    _rgba_buf = rgb_to_rgba(raw);
-                    rgba_pixels = &_rgba_buf;
-                }
-                _ => {
-                    continue;
-                }
+            let (rgb, bytes_per_pixel) = match fmt {
+                ffi::GHOSTTY_KITTY_IMAGE_FORMAT_RGBA => (false, 4),
+                ffi::GHOSTTY_KITTY_IMAGE_FORMAT_RGB => (true, 3),
+                _ => continue,
+            };
+            let expected_len = (img_w as usize) * (img_h as usize) * bytes_per_pixel;
+            if data_len < expected_len {
+                continue;
             }
-
-            let render_info = PlacementRenderInfo {
-                image_id,
-                viewport_col: info.viewport_col,
-                viewport_row: info.viewport_row,
-                visible: info.viewport_visible,
-                pixel_width: info.pixel_width,
-                pixel_height: info.pixel_height,
-                grid_cols: info.grid_cols,
-                grid_rows: info.grid_rows,
-                source_x: info.source_x,
-                source_y: info.source_y,
-                source_width: info.source_width,
-                source_height: info.source_height,
-                x_offset,
-                y_offset,
-            };
-
-            let image_data = ImageData {
-                width: img_w,
-                height: img_h,
-                pixels: rgba_pixels,
-            };
-
-            callback(&render_info, &image_data);
+            // SAFETY: `data_ptr` is non-null and the library reported at
+            // least `expected_len` bytes; the slice lives only for this
+            // iteration, during which the terminal is not mutated.
+            let data = unsafe { std::slice::from_raw_parts(data_ptr, expected_len) };
+            callback(Visited {
+                info: PlacementRenderInfo {
+                    image_id,
+                    viewport_col: info.viewport_col,
+                    viewport_row: info.viewport_row,
+                    visible: info.viewport_visible,
+                    pixel_width: info.pixel_width,
+                    pixel_height: info.pixel_height,
+                    grid_cols: info.grid_cols,
+                    grid_rows: info.grid_rows,
+                    source_x: info.source_x,
+                    source_y: info.source_y,
+                    source_width: info.source_width,
+                    source_height: info.source_height,
+                    x_offset,
+                    y_offset,
+                },
+                z: ffi::kitty_placement_z(iterator.handle),
+                generation: ffi::kitty_image_generation(image),
+                image: RawImage {
+                    width: img_w,
+                    height: img_h,
+                    rgb,
+                    data,
+                },
+            });
         }
+    }
+
+    /// Iterate visible placements for a given z-layer.
+    ///
+    /// Calls `callback` for each visible placement with its render info
+    /// and image pixel data.
+    pub fn for_each_placement(
+        &self,
+        iterator: &PlacementIterator,
+        layer: PlacementLayer,
+        mut callback: impl FnMut(&PlacementRenderInfo, &ImageData),
+    ) {
+        self.visit(iterator, layer, |placement| {
+            let pixels = placement.image.to_rgba();
+            callback(
+                &placement.info,
+                &ImageData {
+                    width: placement.image.width,
+                    height: placement.image.height,
+                    pixels: &pixels[..],
+                },
+            );
+        });
+    }
+
+    /// Replaces `frame` with this frame's visible placements. An image's pixels
+    /// are copied only when its generation differs from the one already in
+    /// `frame`; otherwise its `Arc` is reused. Images no visible placement
+    /// shows are dropped.
+    pub(crate) fn collect_frame(&self, iterator: &PlacementIterator, frame: &mut KittyFrame) {
+        let previous = std::mem::take(&mut frame.images);
+        frame.placements.clear();
+        self.visit(iterator, PlacementLayer::All, |placement| {
+            let id = placement.info.image_id;
+            frame.placements.push(KittyPlacement {
+                layer: PlacementLayer::of_z(placement.z),
+                info: placement.info,
+            });
+            if frame.images.contains_key(&id) {
+                return;
+            }
+            let pixels = match previous.get(&id) {
+                Some(kept) if kept.fingerprint == placement.generation => Arc::clone(kept),
+                _ => Arc::new(ImagePixels {
+                    id,
+                    fingerprint: placement.generation,
+                    width: placement.image.width,
+                    height: placement.image.height,
+                    rgba: placement.image.to_rgba().into_owned().into_boxed_slice(),
+                }),
+            };
+            frame.images.insert(id, pixels);
+        });
     }
 }
 
@@ -505,5 +583,25 @@ mod tests {
         assert!(decodes(&rgba_png(MAX_IMAGE_DIMENSION, 1)));
         assert!(!decodes(&rgba_png(MAX_IMAGE_DIMENSION + 1, 1)));
         assert!(!decodes(&rgba_png(1, MAX_IMAGE_DIMENSION + 1)));
+    }
+
+    /// Kitty protocol z thresholds: below backgrounds under i32::MIN / 2,
+    /// below text under 0, above text otherwise.
+    #[test]
+    fn layer_follows_z() {
+        assert_eq!(
+            PlacementLayer::of_z(i32::MIN),
+            PlacementLayer::BelowBackground
+        );
+        assert_eq!(
+            PlacementLayer::of_z(i32::MIN / 2 - 1),
+            PlacementLayer::BelowBackground
+        );
+        assert_eq!(
+            PlacementLayer::of_z(i32::MIN / 2),
+            PlacementLayer::BelowText
+        );
+        assert_eq!(PlacementLayer::of_z(-1), PlacementLayer::BelowText);
+        assert_eq!(PlacementLayer::of_z(0), PlacementLayer::AboveText);
     }
 }

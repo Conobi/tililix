@@ -13,6 +13,7 @@ use crate::cell::{Cell, CellAttributes, CellFlags};
 /// Maintains a flat cell grid and a generation counter bumped on every
 /// change. The grid is populated by [`Terminal::screen()`] from the
 /// libghostty-vt render state.
+#[derive(Debug, Clone)]
 pub struct Screen {
     cells: Vec<Cell>,
     stride: usize,

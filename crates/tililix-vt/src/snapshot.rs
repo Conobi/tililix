@@ -1,1 +1,1544 @@
-//! An owned copy of what the renderer and hit-testing read, filled from libghostty's render state.
+//! The frame a renderer draws and hit-testing reads.
+//!
+//! A [`Snapshot`] owns everything it holds (cells, cursor, colours, modes,
+//! Kitty placements, image pixels behind `Arc`), so it is `Send` and needs
+//! no lock once filled. It is refreshed in two phases:
+//! `Terminal::begin_snapshot` with the terminal locked, then
+//! `RenderGuard::finish_snapshot` with only the render mutex held. Lock
+//! order is always terminal, then render.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use unicode_width::UnicodeWidthChar;
+
+use crate::cell::{CellAttributes, CellFlags, Color};
+use crate::ffi;
+use crate::kitty_graphics::{
+    KittyGraphics, PlacementIterator, PlacementLayer, PlacementRenderInfo,
+};
+use crate::screen::Screen;
+use crate::terminal::Terminal;
+use crate::VtError;
+
+/// An sRGB colour, 8 bits per channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rgb {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+impl From<ffi::GhosttyColorRgb> for Rgb {
+    fn from(c: ffi::GhosttyColorRgb) -> Self {
+        Self {
+            r: c.r,
+            g: c.g,
+            b: c.b,
+        }
+    }
+}
+
+/// Scrollback position of the copied rows at begin time
+/// (`GHOSTTY_TERMINAL_DATA_SCROLLBAR`); `offset` is the scrollback-absolute
+/// index of the first viewport row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Viewport {
+    pub total: u64,
+    pub offset: u64,
+    pub len: u64,
+}
+
+/// DECSCUSR cursor shape; an unknown style from a newer library reads as `Block`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorShape {
+    Bar,
+    Block,
+    Underline,
+    BlockHollow,
+}
+
+/// The terminal's cursor in viewport cells. `visible` and `blinking` come
+/// from terminal modes, not from the widget's blink phase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CursorSnapshot {
+    pub row: usize,
+    pub col: usize,
+    pub shape: CursorShape,
+    pub visible: bool,
+    pub blinking: bool,
+}
+
+impl CursorShape {
+    /// Maps `GHOSTTY_CURSOR_STYLE_*`; an unknown style reads as `Block`.
+    fn from_ffi(style: i32) -> Self {
+        match style {
+            ffi::GHOSTTY_CURSOR_STYLE_BAR => Self::Bar,
+            ffi::GHOSTTY_CURSOR_STYLE_UNDERLINE => Self::Underline,
+            ffi::GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW => Self::BlockHollow,
+            _ => Self::Block,
+        }
+    }
+}
+
+/// `None` when the render state has no viewport position for the cursor.
+fn cursor_snapshot(raw: ffi::RenderCursor) -> Option<CursorSnapshot> {
+    let (row, col) = raw.viewport?;
+    Some(CursorSnapshot {
+        row: usize::from(row),
+        col: usize::from(col),
+        shape: CursorShape::from_ffi(raw.style),
+        visible: raw.visible,
+        blinking: raw.blinking,
+    })
+}
+
+/// Default colours and the effective 256-colour palette, Rust-side
+/// overrides applied; `cursor` is set only when a program chose one (OSC 12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SnapshotColors {
+    pub foreground: Rgb,
+    pub background: Rgb,
+    pub cursor: Option<Rgb>,
+    pub palette: [Rgb; 256],
+}
+
+/// Scrollback-absolute `(row, col)` ends, in reading order.
+pub type SelectionSpan = ((usize, usize), (usize, usize));
+
+/// Terminal modes the renderer and pointer handling read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SnapshotModes {
+    pub reverse_video: bool,
+    pub mouse_tracking: bool,
+}
+
+/// Decoded RGBA8 pixels, converted once when an image first appears or changes.
+///
+/// `fingerprint` is libghostty-vt's per-image generation stamp: a new value
+/// means new pixels even at the same size, so renderer caches key on
+/// `(id, fingerprint)`.
+#[derive(Debug)]
+pub struct ImagePixels {
+    pub id: u32,
+    pub fingerprint: u64,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Box<[u8]>,
+}
+
+/// One visible Kitty placement and the layer it draws in.
+#[derive(Debug, Clone, Copy)]
+pub struct KittyPlacement {
+    pub layer: PlacementLayer,
+    pub info: PlacementRenderInfo,
+}
+
+/// Visible placements plus the pixels of the images they show. A clone
+/// copies placements and bumps refcounts; it never copies pixels.
+#[derive(Debug, Default, Clone)]
+pub struct KittyFrame {
+    pub placements: Vec<KittyPlacement>,
+    pub images: HashMap<u32, Arc<ImagePixels>>,
+}
+
+/// Colours of a snapshot that has never been refreshed.
+const INITIAL_COLORS: SnapshotColors = SnapshotColors {
+    foreground: Rgb {
+        r: 255,
+        g: 255,
+        b: 255,
+    },
+    background: Rgb { r: 0, g: 0, b: 0 },
+    cursor: None,
+    palette: [Rgb { r: 0, g: 0, b: 0 }; 256],
+};
+
+/// Everything the renderer and hit-testing read. Owned data only: Send, no
+/// FFI handles, no GTK/Pango/Cairo types.
+#[derive(Debug)]
+pub struct Snapshot {
+    screen: Screen,
+    viewport: Viewport,
+    cursor: Option<CursorSnapshot>,
+    colors: SnapshotColors,
+    modes: SnapshotModes,
+    kitty: KittyFrame,
+    generation: u64,
+    /// Per viewport row, the `generation` value that last rewrote it.
+    row_generations: Vec<u64>,
+    /// The widget's selection, set after each refresh; never touched by a copy.
+    selection: Option<SelectionSpan>,
+    /// Phase 2 recorded a change (viewport, modes, Kitty) the row copy cannot see.
+    begin_changed: bool,
+    /// Set by phase 2 for changes libghostty does not track; the next copy is full.
+    pub(crate) needs_full_copy: bool,
+    /// Identity checked against the render state's last consumer.
+    consumer: u64,
+    /// Rows the last refresh rewrote (copied or blanked).
+    pub(crate) rows_copied: usize,
+}
+
+// Renderer boundary: a snapshot may be handed to a render thread.
+const _: () = {
+    const fn send_and_static<T: Send + 'static>() {}
+    send_and_static::<Snapshot>();
+};
+
+impl Snapshot {
+    /// Empty; the first refresh copies every row.
+    pub fn new() -> Self {
+        Self {
+            screen: Screen::new(0, 0),
+            viewport: Viewport::default(),
+            cursor: None,
+            colors: INITIAL_COLORS,
+            modes: SnapshotModes::default(),
+            kitty: KittyFrame::default(),
+            generation: 0,
+            row_generations: Vec::new(),
+            selection: None,
+            begin_changed: false,
+            needs_full_copy: true,
+            consumer: next_consumer_id(),
+            rows_copied: 0,
+        }
+    }
+
+    /// The copied cell grid; empty until the first refresh.
+    pub fn screen(&self) -> &Screen {
+        &self.screen
+    }
+
+    /// Rows of the copied grid; 0 before the first refresh.
+    pub fn rows(&self) -> usize {
+        self.screen.rows()
+    }
+
+    /// Columns of the copied grid; 0 before the first refresh.
+    pub fn cols(&self) -> usize {
+        self.screen.cols()
+    }
+
+    /// The viewport the rows were copied from.
+    pub fn viewport(&self) -> Viewport {
+        self.viewport
+    }
+
+    /// Scrollback-absolute row → viewport row, `None` outside the viewport copied.
+    pub fn to_viewport_row(&self, abs_row: usize) -> Option<usize> {
+        let offset = usize::try_from(self.viewport.offset).ok()?;
+        let row = abs_row.checked_sub(offset)?;
+        (row < self.rows()).then_some(row)
+    }
+
+    /// `None` when the cursor is not in the viewport (scrolled into history).
+    pub fn cursor(&self) -> Option<CursorSnapshot> {
+        self.cursor
+    }
+
+    /// Default colours as of the last refresh.
+    pub fn colors(&self) -> &SnapshotColors {
+        &self.colors
+    }
+
+    /// Modes read at the last begin.
+    pub fn modes(&self) -> SnapshotModes {
+        self.modes
+    }
+
+    /// Visible Kitty placements and the pixels they show.
+    pub fn kitty(&self) -> &KittyFrame {
+        &self.kitty
+    }
+
+    /// Bumped by each copy that changed something, and by `release_memory`; never decreases.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The `generation()` at which each viewport row was last rewritten, one
+    /// per row and never above `generation()`. A consumer that keeps the
+    /// generation it last drew finds every row changed since, including rows
+    /// of refreshes it never drew (hit-testing, selection).
+    pub fn row_generations(&self) -> &[u64] {
+        &self.row_generations
+    }
+
+    /// Viewport rows rewritten after generation `seen`, ascending. Covers
+    /// cell content only: the consumer compares cursor, colours, modes,
+    /// Kitty and selection itself.
+    pub fn rows_changed_since(&self, seen: u64) -> impl Iterator<Item = usize> + '_ {
+        self.row_generations
+            .iter()
+            .enumerate()
+            .filter(move |&(_, &stamp)| stamp > seen)
+            .map(|(row, _)| row)
+    }
+
+    /// Sets the widget's selection in scrollback-absolute `(row, col)` ends.
+    /// Called on the main thread after a refresh, outside every lock; it does
+    /// not bump the generation.
+    pub fn set_selection(&mut self, selection: Option<SelectionSpan>) {
+        self.selection = selection.map(|(a, b)| if a <= b { (a, b) } else { (b, a) });
+    }
+
+    /// The selection in absolute rows, in reading order.
+    pub fn selection(&self) -> Option<SelectionSpan> {
+        self.selection
+    }
+
+    /// The selection clipped to the copied viewport, in viewport rows.
+    pub fn visible_selection(&self) -> Option<SelectionSpan> {
+        let ((sr, sc), (er, ec)) = self.selection?;
+        let rows = self.rows();
+        if rows == 0 {
+            return None;
+        }
+        let vp = usize::try_from(self.viewport.offset).ok()?;
+        let vp_end = vp + rows;
+        if er < vp || sr >= vp_end {
+            return None;
+        }
+        let vis_sc = if sr < vp { 0 } else { sc };
+        let vis_ec = if er >= vp_end {
+            self.cols().saturating_sub(1)
+        } else {
+            ec
+        };
+        Some((
+            (sr.saturating_sub(vp), vis_sc),
+            (er.saturating_sub(vp).min(rows - 1), vis_ec),
+        ))
+    }
+
+    /// Phase 2: records the viewport read with the terminal locked.
+    pub(crate) fn note_viewport(&mut self, viewport: Viewport) {
+        if viewport != self.viewport {
+            self.viewport = viewport;
+            self.begin_changed = true;
+        }
+    }
+
+    /// Phase 2: records the modes read with the terminal locked.
+    pub(crate) fn note_modes(&mut self, modes: SnapshotModes) {
+        if modes != self.modes {
+            self.modes = modes;
+            self.begin_changed = true;
+        }
+    }
+
+    /// Phase 2: lets `collect` rewrite the Kitty frame; a frame that had or
+    /// has placements counts as a change.
+    pub(crate) fn note_kitty(&mut self, collect: impl FnOnce(&mut KittyFrame)) {
+        let had = !self.kitty.placements.is_empty();
+        collect(&mut self.kitty);
+        if had || !self.kitty.placements.is_empty() {
+            self.begin_changed = true;
+        }
+    }
+
+    /// Frees the grid and image cache (hidden pane); the next refresh does a full copy.
+    pub fn release_memory(&mut self) {
+        self.screen = Screen::new(0, 0);
+        self.kitty = KittyFrame::default();
+        self.cursor = None;
+        self.generation += 1;
+        self.needs_full_copy = true;
+        self.row_generations.clear();
+    }
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// A process-unique id per snapshot value, so a render state knows whose
+/// rows its dirty flags describe.
+fn next_consumer_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+impl Clone for Snapshot {
+    /// A clone is a separate consumer, so its first refresh is a full copy;
+    /// image pixels are shared, not copied.
+    fn clone(&self) -> Self {
+        Self {
+            screen: self.screen.clone(),
+            viewport: self.viewport,
+            cursor: self.cursor,
+            colors: self.colors,
+            modes: self.modes,
+            kitty: self.kitty.clone(),
+            generation: self.generation,
+            row_generations: self.row_generations.clone(),
+            selection: self.selection,
+            begin_changed: self.begin_changed,
+            needs_full_copy: true,
+            consumer: next_consumer_id(),
+            rows_copied: 0,
+        }
+    }
+}
+
+/// Rust-side colour overrides, mirrored from the terminal at begin time
+/// because the copy runs without it.
+#[derive(Clone)]
+pub(crate) struct ColorOverrides {
+    pub(crate) palette: Box<[Option<(u8, u8, u8)>; 256]>,
+    pub(crate) fg: Option<(u8, u8, u8)>,
+    pub(crate) bg: Option<(u8, u8, u8)>,
+}
+
+impl Default for ColorOverrides {
+    fn default() -> Self {
+        Self {
+            palette: Box::new([None; 256]),
+            fg: None,
+            bg: None,
+        }
+    }
+}
+
+/// The render state behind the render mutex, with scratch buffers every copy reuses.
+struct RenderInner {
+    handles: ffi::RenderStateHandles,
+    overrides: ColorOverrides,
+    codepoints: Vec<u32>,
+    grapheme: Vec<char>,
+    /// Consumer id of the snapshot the dirty flags were last cleaned for; 0 = none.
+    last_consumer: u64,
+    /// `Terminal::overrides_epoch` that `overrides` mirrors.
+    overrides_epoch: u64,
+}
+
+/// Shared by every [`RenderHandle`] clone; the render state is freed when
+/// the last clone drops, so a handle may outlive its terminal.
+struct RenderShared {
+    inner: Mutex<RenderInner>,
+}
+
+/// libghostty's render state and its row iterators, behind the render mutex. Clone + Send + Sync.
+#[derive(Clone)]
+pub struct RenderHandle(Arc<RenderShared>);
+
+/// The locked render state; dropping it releases the render mutex.
+pub struct RenderGuard<'a>(MutexGuard<'a, RenderInner>);
+
+impl RenderHandle {
+    /// Allocates the render state of one terminal.
+    pub(crate) fn new() -> Result<Self, VtError> {
+        let handles =
+            ffi::RenderStateHandles::new().map_err(|(step, rc)| VtError::InitFailed(step, rc))?;
+        Ok(Self(Arc::new(RenderShared {
+            inner: Mutex::new(RenderInner {
+                handles,
+                overrides: ColorOverrides::default(),
+                codepoints: Vec::with_capacity(16),
+                grapheme: Vec::with_capacity(16),
+                last_consumer: 0,
+                overrides_epoch: 0,
+            }),
+        })))
+    }
+
+    /// Takes the render mutex. Order is terminal → render: take it inside the
+    /// terminal lock or with no lock held, never the reverse. A mutex
+    /// poisoned by a panic is taken anyway and its next copy is a full one,
+    /// which repairs a half-copied snapshot.
+    pub fn lock(&self) -> RenderGuard<'_> {
+        RenderGuard(self.0.inner.lock().unwrap_or_else(|poisoned| {
+            let mut inner = poisoned.into_inner();
+            inner.last_consumer = 0;
+            inner
+        }))
+    }
+}
+
+impl Terminal {
+    /// The render state this terminal's snapshots copy from. Fetch it once and
+    /// keep it; it may outlive the terminal.
+    pub fn render_handle(&self) -> RenderHandle {
+        self.render.clone()
+    }
+
+    /// Phase 2: needs &mut Terminal and the render guard. begin_update +
+    /// viewport + Kitty placements/new pixels; mirrors Rust-side colour
+    /// overrides into the render side when they changed.
+    pub fn begin_snapshot(
+        &mut self,
+        render: &mut RenderGuard<'_>,
+        snap: &mut Snapshot,
+    ) -> BeginOutcome {
+        if std::mem::take(&mut self.force_full) {
+            snap.needs_full_copy = true;
+        }
+        if render.sync_overrides(
+            &self.palette_overrides,
+            self.fg_override,
+            self.bg_override,
+            self.overrides_epoch,
+        ) {
+            snap.needs_full_copy = true;
+        }
+        render.begin_update(self.raw_handle());
+        let (total, offset, len) = self.scrollbar_state();
+        snap.note_viewport(Viewport { total, offset, len });
+        snap.note_modes(SnapshotModes {
+            reverse_video: ffi::terminal_mode(self.raw_handle(), ffi::GHOSTTY_MODE_REVERSE_COLORS)
+                .unwrap_or(false),
+            mouse_tracking: self.is_mouse_tracking(),
+        });
+        self.collect_kitty(snap);
+        BeginOutcome::Updated
+    }
+
+    /// Copies Kitty placements and new pixels while the storage handles are
+    /// valid (they die with the next terminal mutation).
+    fn collect_kitty(&mut self, snap: &mut Snapshot) {
+        if self.kitty_iter.is_none() {
+            self.kitty_iter = PlacementIterator::new().ok();
+        }
+        match (self.kitty_iter.as_ref(), KittyGraphics::from_terminal(self)) {
+            (Some(iter), Some(gfx)) => snap.note_kitty(|frame| gfx.collect_frame(iter, frame)),
+            _ => snap.note_kitty(|frame| {
+                frame.placements.clear();
+                frame.images.clear();
+            }),
+        }
+    }
+
+    /// Convenience for tests (allocates; not for the hot path).
+    pub fn snapshot(&mut self) -> Snapshot {
+        let render = self.render.clone();
+        let mut guard = render.lock();
+        let mut snap = Snapshot::new();
+        self.begin_snapshot(&mut guard, &mut snap);
+        guard.finish_snapshot(&mut snap);
+        snap
+    }
+}
+
+/// Whether phase 2 captured the terminal or found a render hold active.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BeginOutcome {
+    Updated,
+    /// Hold active, `begin_update` skipped. Never returned until hold support lands.
+    Held,
+}
+
+impl RenderGuard<'_> {
+    /// Phase 4, no terminal access: end_update, copy dirty rows (all if
+    /// needs_full_copy), render_state_clean. When the render state cannot be
+    /// read, `snap` is left as it was and the dirty flags are kept for the next try.
+    pub fn finish_snapshot(&mut self, snap: &mut Snapshot) {
+        let inner = &mut *self.0;
+        let rc = inner.handles.end_update();
+        if rc != ffi::GHOSTTY_SUCCESS {
+            log::debug!("ghostty_render_state_end_update failed with code {rc}");
+        }
+        if inner.copy_into(snap) {
+            let rc = inner.handles.clean();
+            if rc != ffi::GHOSTTY_SUCCESS {
+                log::debug!("ghostty_render_state_clean failed with code {rc}");
+            }
+        }
+    }
+
+    /// Phase 2, render side; `terminal` is the live handle of the locked terminal.
+    pub(crate) fn begin_update(&mut self, terminal: ffi::GhosttyTerminal) {
+        let rc = self.0.handles.begin_update(terminal);
+        if rc != ffi::GHOSTTY_SUCCESS {
+            log::debug!("ghostty_render_state_begin_update failed with code {rc}");
+        }
+    }
+
+    /// Copies the terminal's overrides when `epoch` moved; true when they did,
+    /// so the caller forces a full copy.
+    pub(crate) fn sync_overrides(
+        &mut self,
+        palette: &[Option<(u8, u8, u8)>; 256],
+        fg: Option<(u8, u8, u8)>,
+        bg: Option<(u8, u8, u8)>,
+        epoch: u64,
+    ) -> bool {
+        let inner = &mut *self.0;
+        if inner.overrides_epoch == epoch {
+            return false;
+        }
+        *inner.overrides.palette = *palette;
+        inner.overrides.fg = fg;
+        inner.overrides.bg = bg;
+        inner.overrides_epoch = epoch;
+        true
+    }
+}
+
+impl RenderInner {
+    /// Copies the captured frame into `snap`; false when the colours could not be read.
+    fn copy_into(&mut self, snap: &mut Snapshot) -> bool {
+        let Some(mut colors) = self.handles.colors() else {
+            return false;
+        };
+        if let Some((r, g, b)) = self.overrides.fg {
+            colors.foreground = ffi::GhosttyColorRgb { r, g, b };
+        }
+        if let Some((r, g, b)) = self.overrides.bg {
+            colors.background = ffi::GhosttyColorRgb { r, g, b };
+        }
+        let foreign = self.last_consumer != snap.consumer;
+        self.last_consumer = snap.consumer;
+        let (rows, cols) = self.handles.size();
+        let dirty = self.handles.dirty();
+        let full = foreign
+            || snap.needs_full_copy
+            || dirty == ffi::GHOSTTY_RENDER_STATE_DIRTY_FULL
+            || (rows, cols) != (snap.screen.rows(), snap.screen.cols());
+        let before = snap.screen.generation();
+        snap.screen.ensure_capacity(rows, cols);
+        snap.row_generations.resize(rows, 0);
+        // Rows rewritten now carry the generation this copy bumps to below.
+        let stamp = snap.generation + 1;
+        snap.rows_copied = if full || dirty != ffi::GHOSTTY_RENDER_STATE_DIRTY_FALSE {
+            self.copy_rows(
+                &mut snap.screen,
+                &colors,
+                full,
+                &mut snap.row_generations,
+                stamp,
+            )
+        } else {
+            0
+        };
+        snap.needs_full_copy = false;
+        let new_colors = SnapshotColors {
+            foreground: colors.foreground.into(),
+            background: colors.background.into(),
+            cursor: colors.cursor_has_value.then(|| colors.cursor.into()),
+            palette: std::array::from_fn(|i| match self.overrides.palette[i] {
+                Some((r, g, b)) => Rgb { r, g, b },
+                None => colors.palette[i].into(),
+            }),
+        };
+        let cursor = cursor_snapshot(self.handles.cursor());
+        let changed = snap.begin_changed
+            || snap.screen.generation() != before
+            || new_colors != snap.colors
+            || cursor != snap.cursor
+            || snap.rows_copied > 0;
+        snap.colors = new_colors;
+        snap.cursor = cursor;
+        snap.begin_changed = false;
+        if changed {
+            snap.generation += 1;
+        }
+        true
+    }
+
+    /// Rewrites the captured rows (only the dirty ones unless `full`), sets
+    /// `stamps[row] = stamp` for each, and returns how many it rewrote. Rows
+    /// the render state did not provide are blanked, stamped and counted.
+    fn copy_rows(
+        &mut self,
+        screen: &mut Screen,
+        colors: &ffi::GhosttyRenderStateColors,
+        full: bool,
+        stamps: &mut [u64],
+        stamp: u64,
+    ) -> usize {
+        let (rows, cols) = (screen.rows(), screen.cols());
+        let (mut row, mut copied) = (0, 0);
+        if self.handles.load_rows() {
+            while row < rows && self.handles.next_row() {
+                if full || self.handles.row_dirty() {
+                    self.copy_row(screen, row, cols, colors);
+                    stamps[row] = stamp;
+                    copied += 1;
+                }
+                row += 1;
+            }
+        }
+        for blank in row..rows {
+            blank_row(screen, blank, cols);
+        }
+        stamps[row..rows].fill(stamp);
+        copied + (rows - row)
+    }
+
+    /// Rewrites one row from the current row iterator position, padding to `cols`.
+    fn copy_row(
+        &mut self,
+        screen: &mut Screen,
+        row: usize,
+        cols: usize,
+        colors: &ffi::GhosttyRenderStateColors,
+    ) {
+        let mut col = 0;
+        if self.handles.load_cells() {
+            while col < cols && self.handles.next_cell() {
+                let raw = self.handles.cell(&mut self.codepoints);
+                let (c, flags, attrs, extra) = resolve_cell(
+                    &raw,
+                    &self.codepoints,
+                    colors,
+                    &self.overrides,
+                    &mut self.grapheme,
+                );
+                screen.update_cell(row, col, c, flags, attrs, extra);
+                col += 1;
+            }
+        }
+        for pad in col..cols {
+            screen.update_cell(
+                row,
+                pad,
+                ' ',
+                CellFlags::empty(),
+                CellAttributes::default(),
+                None,
+            );
+        }
+        screen.set_row_wrap(row, self.handles.row_wrap());
+    }
+}
+
+/// Clears a row the render state did not provide.
+fn blank_row(screen: &mut Screen, row: usize, cols: usize) {
+    for col in 0..cols {
+        screen.update_cell(
+            row,
+            col,
+            ' ',
+            CellFlags::empty(),
+            CellAttributes::default(),
+            None,
+        );
+    }
+    screen.set_row_wrap(row, false);
+}
+
+/// A cell in Tililix's resolved form: `(char, flags, attributes, grapheme overflow)`.
+type ResolvedCell = (char, CellFlags, CellAttributes, Option<Arc<Vec<char>>>);
+
+/// Resolves one render-state cell: palette indices become RGB (Rust
+/// overrides first), bold makes ANSI 0–7 bright, inverse is applied by
+/// swapping, and a cell with no background keeps `Color::Default` so the
+/// pane's own background shows.
+fn resolve_cell(
+    raw: &ffi::RawCell,
+    codepoints: &[u32],
+    colors: &ffi::GhosttyRenderStateColors,
+    overrides: &ColorOverrides,
+    grapheme: &mut Vec<char>,
+) -> ResolvedCell {
+    let style = &raw.style;
+    let resolve = |color: ffi::GhosttyStyleColor, default: ffi::GhosttyColorRgb| {
+        resolve_style_color(color, default, &colors.palette, &overrides.palette)
+    };
+    let mut flags = match raw.wide {
+        ffi::GHOSTTY_CELL_WIDE_WIDE => CellFlags::WIDE_CHAR,
+        ffi::GHOSTTY_CELL_WIDE_SPACER_TAIL | ffi::GHOSTTY_CELL_WIDE_SPACER_HEAD => {
+            CellFlags::WIDE_CHAR_SPACER
+        }
+        _ => CellFlags::empty(),
+    };
+
+    if codepoints.is_empty() {
+        let bg = if style.inverse {
+            rgb(resolve(style.fg_color, colors.foreground))
+        } else if style.bg_color.is_set() {
+            rgb(resolve(style.bg_color, colors.background))
+        } else {
+            Color::Default
+        };
+        let c = if flags.contains(CellFlags::WIDE_CHAR_SPACER) {
+            '\0'
+        } else {
+            ' '
+        };
+        return (
+            c,
+            flags,
+            CellAttributes {
+                bg,
+                ..CellAttributes::default()
+            },
+            None,
+        );
+    }
+
+    let (c, extra) = if let [cp] = codepoints {
+        (char::from_u32(*cp).unwrap_or(' '), None)
+    } else {
+        grapheme.clear();
+        grapheme.extend(codepoints.iter().filter_map(|&cp| char::from_u32(cp)));
+        match grapheme.as_slice() {
+            [] => (' ', None),
+            [only] => (*only, None),
+            [first, ..] => {
+                flags = flags | CellFlags::HAS_EXTRA;
+                (*first, Some(Arc::new(grapheme.clone())))
+            }
+        }
+    };
+    if !flags.contains(CellFlags::WIDE_CHAR)
+        && !flags.contains(CellFlags::WIDE_CHAR_SPACER)
+        && c.width() == Some(2)
+    {
+        flags = flags | CellFlags::WIDE_CHAR;
+    }
+
+    let fg_color = match style.fg_color.palette_index() {
+        Some(index) if style.bold && index < 8 => ffi::GhosttyStyleColor::from_palette(index + 8),
+        _ => style.fg_color,
+    };
+    let fg = resolve(fg_color, colors.foreground);
+    let (bg, has_bg) = if style.bg_color.is_set() {
+        (resolve(style.bg_color, colors.background), true)
+    } else {
+        (colors.background, false)
+    };
+    let (fg, bg, has_bg) = if style.inverse {
+        (bg, fg, true)
+    } else {
+        (fg, bg, has_bg)
+    };
+    let attrs = CellAttributes {
+        fg: rgb(fg),
+        bg: if has_bg { rgb(bg) } else { Color::Default },
+        bold: style.bold,
+        italic: style.italic,
+        underline: style.underline != 0,
+        strikethrough: style.strikethrough,
+        inverse: false,
+        dim: style.faint,
+    };
+    (c, flags, attrs, extra)
+}
+
+/// A resolved colour as an explicit (non-default) cell colour.
+fn rgb(c: ffi::GhosttyColorRgb) -> Color {
+    Color::Rgb(c.r, c.g, c.b)
+}
+
+/// RGB for a style colour: direct RGB as is; a palette index through the
+/// Rust override first, then the engine palette; anything else (none, an
+/// unknown tag) as `default`.
+fn resolve_style_color(
+    color: ffi::GhosttyStyleColor,
+    default: ffi::GhosttyColorRgb,
+    palette: &[ffi::GhosttyColorRgb; 256],
+    overrides: &[Option<(u8, u8, u8)>; 256],
+) -> ffi::GhosttyColorRgb {
+    if let Some(direct) = color.rgb() {
+        return direct;
+    }
+    match color.palette_index() {
+        Some(index) => match overrides[usize::from(index)] {
+            Some((r, g, b)) => ffi::GhosttyColorRgb { r, g, b },
+            None => palette[usize::from(index)],
+        },
+        None => default,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_snapshot_is_empty() {
+        let snap = Snapshot::new();
+        assert_eq!((snap.rows(), snap.cols(), snap.generation()), (0, 0, 0));
+        assert_eq!(snap.cursor(), None);
+        assert_eq!(snap.viewport(), Viewport::default());
+        assert_eq!(snap.modes(), SnapshotModes::default());
+        assert!(snap.kitty().placements.is_empty() && snap.kitty().images.is_empty());
+    }
+
+    /// Absolute rows map into the copied viewport only.
+    #[test]
+    fn viewport_row_mapping() {
+        let mut snap = Snapshot::new();
+        snap.screen = Screen::new(3, 4);
+        snap.viewport = Viewport {
+            total: 10,
+            offset: 5,
+            len: 3,
+        };
+        assert_eq!(snap.to_viewport_row(4), None);
+        assert_eq!(snap.to_viewport_row(5), Some(0));
+        assert_eq!(snap.to_viewport_row(7), Some(2));
+        assert_eq!(snap.to_viewport_row(8), None);
+    }
+
+    #[test]
+    fn release_memory_frees_the_grid_and_images() {
+        let mut snap = Snapshot::new();
+        snap.screen = Screen::new(24, 80);
+        snap.kitty.images.insert(
+            1,
+            Arc::new(ImagePixels {
+                id: 1,
+                fingerprint: 1,
+                width: 1,
+                height: 1,
+                rgba: Box::new([0; 4]),
+            }),
+        );
+        let before = snap.generation();
+        snap.release_memory();
+        assert_eq!((snap.rows(), snap.cols()), (0, 0));
+        assert!(snap.kitty().images.is_empty());
+        assert!(snap.generation() > before);
+    }
+    use crate::Terminal;
+
+    // A handle is shared with the hold callback (parse thread) and the draw path.
+    const _: () = {
+        const fn shareable<T: Send + Sync + 'static>() {}
+        shareable::<RenderHandle>();
+    };
+
+    /// The render state is freed by the last handle, not by the terminal.
+    #[test]
+    fn render_handle_outlives_its_terminal() {
+        let mut term = Terminal::new(4, 10, 100).expect("terminal");
+        term.feed(b"x");
+        let handle = term.render_handle();
+        assert_eq!(
+            handle.lock().0.handles.begin_update(term.raw_handle()),
+            ffi::GHOSTTY_SUCCESS
+        );
+        drop(term);
+        assert_eq!(handle.lock().0.handles.end_update(), ffi::GHOSTTY_SUCCESS);
+    }
+
+    #[test]
+    fn render_handle_moves_between_threads() {
+        let term = Terminal::new(4, 10, 100).expect("terminal");
+        let handle = term.render_handle();
+        let rc = std::thread::spawn(move || handle.lock().0.handles.end_update())
+            .join()
+            .expect("thread");
+        assert_eq!(rc, ffi::GHOSTTY_SUCCESS);
+    }
+    use crate::cell::{CellFlags, Color};
+
+    fn snap_of(bytes: &[u8]) -> Snapshot {
+        let mut term = Terminal::new(24, 80, 100).expect("terminal");
+        term.feed(bytes);
+        term.snapshot()
+    }
+
+    fn row_text(snap: &Snapshot, row: usize, cols: usize) -> String {
+        snap.screen().row(row)[..cols].iter().map(|c| c.c).collect()
+    }
+
+    #[test]
+    fn snapshot_copies_cells_and_viewport() {
+        let snap = snap_of(b"Hello");
+        assert_eq!((snap.rows(), snap.cols()), (24, 80));
+        assert_eq!(row_text(&snap, 0, 5), "Hello");
+        assert_eq!(
+            snap.viewport(),
+            Viewport {
+                total: 24,
+                offset: 0,
+                len: 24
+            }
+        );
+        assert!(snap.generation() > 0);
+    }
+
+    #[test]
+    fn sgr_colours_resolve_to_rgb() {
+        let snap = snap_of(b"\x1b[38;2;255;0;128mX");
+        assert_eq!(snap.screen().cell(0, 0).attrs.fg, Color::Rgb(255, 0, 128));
+    }
+
+    /// Bold ANSI 0–7 use the bright entries 8–15, as VTE does.
+    #[test]
+    fn bold_makes_ansi_colours_bright() {
+        let snap = snap_of(b"\x1b[1;31mA\x1b[0m\x1b[91mB");
+        assert_eq!(
+            snap.screen().cell(0, 0).attrs.fg,
+            snap.screen().cell(0, 1).attrs.fg
+        );
+    }
+
+    #[test]
+    fn inverse_swaps_into_an_explicit_background() {
+        let cell = snap_of(b"\x1b[7mI").screen().cell(0, 0).clone();
+        assert!(matches!(cell.attrs.bg, Color::Rgb(..)));
+        assert!(!cell.attrs.inverse, "inverse is resolved by the swap");
+    }
+
+    #[test]
+    fn wide_and_grapheme_cells() {
+        let snap = snap_of("中e\u{301}".as_bytes());
+        let screen = snap.screen();
+        assert!(screen.cell(0, 0).flags.contains(CellFlags::WIDE_CHAR));
+        assert!(screen
+            .cell(0, 1)
+            .flags
+            .contains(CellFlags::WIDE_CHAR_SPACER));
+        assert_eq!(screen.cell(0, 1).c, '\0');
+        let accented = screen.cell(0, 2);
+        assert!(accented.flags.contains(CellFlags::HAS_EXTRA));
+        let mut text = String::new();
+        accented.write_grapheme(&mut text);
+        assert_eq!(text, "e\u{301}");
+    }
+
+    #[test]
+    fn soft_wrap_is_copied() {
+        let mut term = Terminal::new(5, 10, 0).expect("terminal");
+        term.feed(b"short\r\n0123456789abc");
+        let snap = term.snapshot();
+        assert!(!snap.screen().is_row_wrapped(0));
+        assert!(snap.screen().is_row_wrapped(1));
+        assert!(!snap.screen().is_row_wrapped(2));
+    }
+
+    /// A tag from a newer libghostty-vt reads as "no colour".
+    #[test]
+    fn unknown_style_colour_tag_reads_as_default() {
+        let default_rgb = ffi::GhosttyColorRgb { r: 1, g: 2, b: 3 };
+        let palette = [ffi::GhosttyColorRgb { r: 9, g: 9, b: 9 }; 256];
+        let unknown = ffi::GhosttyStyleColor {
+            tag: 3,
+            value: ffi::GhosttyStyleColorValue { _padding: u64::MAX },
+        };
+        assert_eq!(
+            resolve_style_color(unknown, default_rgb, &palette, &[None; 256]),
+            default_rgb
+        );
+    }
+
+    #[test]
+    fn palette_override_wins_over_the_engine_palette() {
+        let palette = [ffi::GhosttyColorRgb { r: 9, g: 9, b: 9 }; 256];
+        let mut overrides = [None; 256];
+        overrides[1] = Some((1, 2, 3));
+        let none = ffi::GhosttyColorRgb::default();
+        assert_eq!(
+            resolve_style_color(
+                ffi::GhosttyStyleColor::from_palette(1),
+                none,
+                &palette,
+                &overrides
+            ),
+            ffi::GhosttyColorRgb { r: 1, g: 2, b: 3 }
+        );
+        assert_eq!(
+            resolve_style_color(
+                ffi::GhosttyStyleColor::from_palette(2),
+                none,
+                &palette,
+                &overrides
+            ),
+            palette[2]
+        );
+    }
+    #[test]
+    fn cursor_follows_output() {
+        let cursor = snap_of(b"Hello").cursor().expect("cursor in the viewport");
+        assert_eq!((cursor.row, cursor.col), (0, 5));
+        assert!(cursor.visible);
+    }
+
+    /// Browsing history moves the cursor out of the copied viewport.
+    #[test]
+    fn cursor_is_none_when_scrolled_out() {
+        let mut term = Terminal::new(5, 20, 10_000).expect("terminal");
+        for _ in 0..50 {
+            term.feed(b"line\r\n");
+        }
+        assert!(term.snapshot().cursor().is_some());
+        term.scroll_viewport_delta(-1000);
+        let scrolled = term.snapshot();
+        assert_eq!(scrolled.cursor(), None);
+        assert_eq!(scrolled.viewport().offset, 0);
+        term.scroll_viewport_bottom();
+        assert!(term.snapshot().cursor().is_some());
+    }
+
+    #[test]
+    fn decscusr_sets_the_cursor_shape() {
+        for (seq, shape) in [
+            (&b"\x1b[5 q"[..], CursorShape::Bar),
+            (b"\x1b[1 q", CursorShape::Block),
+            (b"\x1b[3 q", CursorShape::Underline),
+            (b"\x1b[2 q", CursorShape::Block),
+        ] {
+            let cursor = snap_of(seq).cursor().expect("cursor");
+            assert_eq!(cursor.shape, shape, "{seq:?}");
+        }
+        let blinking = snap_of(b"\x1b[5 q").cursor().expect("cursor").blinking;
+        let steady = snap_of(b"\x1b[6 q").cursor().expect("cursor").blinking;
+        assert_ne!(blinking, steady, "DECSCUSR 5 blinks, 6 does not");
+    }
+
+    #[test]
+    fn osc12_sets_the_cursor_colour() {
+        assert_eq!(snap_of(b"").colors().cursor, None);
+        let colors = *snap_of(b"\x1b]12;rgb:ff/00/00\x07").colors();
+        assert_eq!(colors.cursor, Some(Rgb { r: 255, g: 0, b: 0 }));
+    }
+
+    #[test]
+    fn modes_are_read_at_begin() {
+        assert_eq!(snap_of(b"").modes(), SnapshotModes::default());
+        assert_eq!(
+            snap_of(b"\x1b[?5h\x1b[?1000h").modes(),
+            SnapshotModes {
+                reverse_video: true,
+                mouse_tracking: true
+            }
+        );
+    }
+    fn refresh(term: &mut Terminal, render: &RenderHandle, snap: &mut Snapshot) {
+        let mut guard = render.lock();
+        term.begin_snapshot(&mut guard, snap);
+        guard.finish_snapshot(snap);
+    }
+
+    fn live(rows: usize, cols: usize) -> (Terminal, RenderHandle, Snapshot) {
+        let mut term = Terminal::new(rows, cols, 100).expect("terminal");
+        let render = term.render_handle();
+        let mut snap = Snapshot::new();
+        refresh(&mut term, &render, &mut snap);
+        (term, render, snap)
+    }
+
+    #[test]
+    fn idle_refresh_copies_nothing_and_keeps_the_generation() {
+        let (mut term, render, mut snap) = live(24, 80);
+        assert_eq!(snap.rows_copied, 24, "first refresh is full");
+        let generation = snap.generation();
+        refresh(&mut term, &render, &mut snap);
+        assert_eq!(snap.rows_copied, 0);
+        assert_eq!(snap.generation(), generation);
+    }
+
+    /// `feed` no longer forces a full rebuild: one changed row, one row copied.
+    #[test]
+    fn output_copies_only_dirty_rows() {
+        let (mut term, render, mut snap) = live(24, 80);
+        term.feed(b"x");
+        refresh(&mut term, &render, &mut snap);
+        assert!(
+            (1..24).contains(&snap.rows_copied),
+            "copied {}",
+            snap.rows_copied
+        );
+        assert_eq!(snap.screen().cell(0, 0).c, 'x');
+    }
+
+    /// Rust-side changes libghostty does not track force a full copy.
+    #[test]
+    fn scroll_resize_and_reset_force_a_full_copy() {
+        /// A named Rust-side operation libghostty does not mark dirty.
+        type Op = (&'static str, fn(&mut Terminal));
+        let ops: [Op; 4] = [
+            ("scroll", |t| t.scroll_viewport_delta(-1)),
+            ("bottom", |t| t.scroll_viewport_bottom()),
+            ("resize", |t| t.resize(24, 81).expect("valid size")),
+            ("reset", |t| t.reset()),
+        ];
+        for (name, op) in ops {
+            let (mut term, render, mut snap) = live(24, 80);
+            op(&mut term);
+            refresh(&mut term, &render, &mut snap);
+            assert_eq!(snap.rows_copied, 24, "{name}");
+        }
+    }
+
+    /// A render state's dirty flags describe the last snapshot it filled;
+    /// any other snapshot gets a full copy.
+    #[test]
+    fn another_consumer_forces_a_full_copy() {
+        let (mut term, render, mut snap) = live(24, 80);
+        let _other = term.snapshot();
+        refresh(&mut term, &render, &mut snap);
+        assert_eq!(snap.rows_copied, 24);
+        let clone = snap.clone();
+        assert_ne!(clone.consumer, snap.consumer);
+    }
+    /// An override set after cells were copied re-resolves them on the next refresh.
+    #[test]
+    fn palette_override_re_resolves_existing_cells() {
+        let (mut term, render, mut snap) = live(24, 80);
+        term.feed(b"\x1b[31mR");
+        refresh(&mut term, &render, &mut snap);
+        term.set_palette_override(1, Some((1, 2, 3)));
+        refresh(&mut term, &render, &mut snap);
+        assert_eq!(snap.screen().cell(0, 0).attrs.fg, Color::Rgb(1, 2, 3));
+        assert_eq!(snap.rows_copied, 24);
+        term.set_palette_override(1, None);
+        refresh(&mut term, &render, &mut snap);
+        assert_ne!(snap.screen().cell(0, 0).attrs.fg, Color::Rgb(1, 2, 3));
+    }
+
+    #[test]
+    fn default_colour_overrides_reach_the_snapshot() {
+        let mut term = Terminal::new(4, 10, 0).expect("terminal");
+        term.set_default_color_overrides(Some((10, 20, 30)), Some((40, 50, 60)));
+        let colors = *term.snapshot().colors();
+        assert_eq!(
+            colors.foreground,
+            Rgb {
+                r: 10,
+                g: 20,
+                b: 30
+            }
+        );
+        assert_eq!(
+            colors.background,
+            Rgb {
+                r: 40,
+                g: 50,
+                b: 60
+            }
+        );
+    }
+    mod incremental {
+        use super::*;
+        use crate::cell::CellAttributes;
+        use proptest::prelude::*;
+
+        #[derive(Debug, Clone)]
+        enum Op {
+            Feed(Vec<u8>),
+            Scroll(i8),
+            Bottom,
+            Resize(u8, u8),
+            Palette(u8, Option<(u8, u8, u8)>),
+        }
+
+        fn op() -> impl Strategy<Value = Op> {
+            let chunk = prop::sample::select(vec![
+                b"abc".to_vec(),
+                b"\r\n".to_vec(),
+                b"0123456789".to_vec(),
+                b"\x1b[31m".to_vec(),
+                b"\x1b[1;7m".to_vec(),
+                b"\x1b[0m".to_vec(),
+                b"\x1b[2J".to_vec(),
+                b"\x1b[H".to_vec(),
+                b"\x1b[3;5H".to_vec(),
+                b"\x1b[K".to_vec(),
+                b"\x1b[L".to_vec(),
+                b"\x1b[?1049h".to_vec(),
+                b"\x1b[?1049l".to_vec(),
+                "中".as_bytes().to_vec(),
+                "e\u{301}".as_bytes().to_vec(),
+            ]);
+            prop_oneof![
+                4 => prop::collection::vec(chunk, 1..6).prop_map(|c| Op::Feed(c.concat())),
+                1 => (-5i8..5).prop_map(Op::Scroll),
+                1 => Just(Op::Bottom),
+                1 => (2u8..8, 2u8..12).prop_map(|(r, c)| Op::Resize(r, c)),
+                1 => (0u8..16, proptest::option::of(any::<(u8, u8, u8)>()))
+                    .prop_map(|(i, c)| Op::Palette(i, c)),
+            ]
+        }
+
+        fn apply(term: &mut Terminal, op: &Op) {
+            match op {
+                Op::Feed(bytes) => term.feed(bytes),
+                Op::Scroll(delta) => term.scroll_viewport_delta(isize::from(*delta)),
+                Op::Bottom => term.scroll_viewport_bottom(),
+                Op::Resize(rows, cols) => term
+                    .resize(usize::from(*rows), usize::from(*cols))
+                    .expect("valid size"),
+                Op::Palette(index, color) => term.set_palette_override(*index, *color),
+            }
+        }
+
+        type GridCell = (char, CellFlags, CellAttributes, Option<Vec<char>>, bool);
+
+        /// Every visible property of the grid, for equality.
+        fn grid(snap: &Snapshot) -> Vec<GridCell> {
+            let screen = snap.screen();
+            (0..screen.rows())
+                .flat_map(|r| {
+                    screen.row(r).iter().map(move |c| {
+                        (
+                            c.c,
+                            c.flags,
+                            c.attrs.clone(),
+                            c.extra.as_deref().cloned(),
+                            screen.is_row_wrapped(r),
+                        )
+                    })
+                })
+                .collect()
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(64))]
+
+            /// The dirty-row skip never loses a change: a long-lived snapshot
+            /// equals a full copy of a twin terminal fed the same operations.
+            #[test]
+            fn incremental_snapshot_matches_a_fresh_one(ops in prop::collection::vec(op(), 1..24)) {
+                let mut term = Terminal::new(6, 10, 50).expect("terminal");
+                let mut twin = Terminal::new(6, 10, 50).expect("terminal");
+                let render = term.render_handle();
+                let mut snap = Snapshot::new();
+                for op in &ops {
+                    apply(&mut term, op);
+                    apply(&mut twin, op);
+                    refresh(&mut term, &render, &mut snap);
+                    let fresh = twin.snapshot();
+                    prop_assert_eq!(grid(&snap), grid(&fresh), "after {:?}", op);
+                    prop_assert_eq!(snap.cursor(), fresh.cursor());
+                    prop_assert_eq!(snap.viewport(), fresh.viewport());
+                }
+            }
+        }
+
+        type GridRow = Vec<GridCell>;
+
+        /// One row of `grid`, for a consumer that rebuilds rows one by one.
+        fn grid_row(snap: &Snapshot, r: usize) -> GridRow {
+            let screen = snap.screen();
+            screen
+                .row(r)
+                .iter()
+                .map(|c| {
+                    (
+                        c.c,
+                        c.flags,
+                        c.attrs.clone(),
+                        c.extra.as_deref().cloned(),
+                        screen.is_row_wrapped(r),
+                    )
+                })
+                .collect()
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(64))]
+
+            /// A consumer that skips some refreshes (no draw after them) and
+            /// rebuilds only `rows_changed_since(seen)` when it does draw
+            /// always holds the same grid as a fresh full copy.
+            #[test]
+            fn skipping_consumer_matches_a_fresh_copy(
+                steps in prop::collection::vec((op(), any::<bool>()), 1..24),
+            ) {
+                let mut term = Terminal::new(6, 10, 50).expect("terminal");
+                let render = term.render_handle();
+                let mut snap = Snapshot::new();
+                let mut mirror: Vec<GridRow> = Vec::new();
+                let mut seen = 0;
+                for (op, draws) in &steps {
+                    apply(&mut term, op);
+                    refresh(&mut term, &render, &mut snap);
+                    if !draws {
+                        continue;
+                    }
+                    mirror.resize(snap.rows(), GridRow::new());
+                    for r in snap.rows_changed_since(seen) {
+                        mirror[r] = grid_row(&snap, r);
+                    }
+                    seen = snap.generation();
+                    let fresh = term.snapshot();
+                    let expected: Vec<GridRow> = (0..fresh.rows()).map(|r| grid_row(&fresh, r)).collect();
+                    prop_assert_eq!(&mirror, &expected, "after {:?}", op);
+                }
+            }
+        }
+    }
+
+    use crate::kitty_graphics::enable_kitty_graphics;
+
+    /// 1x1 red RGBA, transmitted and placed over 4x2 cells as image 7.
+    const RED: &[u8] = b"\x1b_Ga=T,f=32,s=1,v=1,c=4,r=2,i=7,q=2;/wAA/w==\x1b\\";
+    /// The same id with blue pixels.
+    const BLUE: &[u8] = b"\x1b[H\x1b_Ga=T,f=32,s=1,v=1,c=4,r=2,i=7,q=2;AAD//w==\x1b\\";
+    /// 1x1 green RGB (no alpha) as image 8.
+    const GREEN_RGB: &[u8] = b"\x1b_Ga=T,f=24,s=1,v=1,c=2,r=1,i=8,q=2;AP8A\x1b\\";
+    const DELETE_ALL: &[u8] = b"\x1b_Ga=d,d=A,q=2\x1b\\";
+
+    fn kitty_terminal() -> (Terminal, RenderHandle, Snapshot) {
+        let mut term = Terminal::new(24, 80, 100).expect("terminal");
+        enable_kitty_graphics(&term, 1 << 20).expect("kitty graphics");
+        term.set_cell_size(10, 20);
+        let render = term.render_handle();
+        (term, render, Snapshot::new())
+    }
+
+    #[test]
+    fn kitty_placement_and_pixels_are_copied() {
+        let (mut term, render, mut snap) = kitty_terminal();
+        term.feed(RED);
+        refresh(&mut term, &render, &mut snap);
+        let kitty = snap.kitty();
+        assert_eq!(kitty.placements.len(), 1);
+        let placement = kitty.placements[0];
+        assert_eq!(placement.info.image_id, 7);
+        assert_eq!(
+            (placement.info.pixel_width, placement.info.pixel_height),
+            (40, 40)
+        );
+        assert_eq!(placement.layer, PlacementLayer::AboveText);
+        let image = &kitty.images[&7];
+        assert_eq!((image.width, image.height), (1, 1));
+        assert_eq!(&image.rgba[..], &[255, 0, 0, 255]);
+        assert_ne!(image.fingerprint, 0);
+    }
+
+    #[test]
+    fn unchanged_image_keeps_its_pixels() {
+        let (mut term, render, mut snap) = kitty_terminal();
+        term.feed(RED);
+        refresh(&mut term, &render, &mut snap);
+        let first = Arc::clone(&snap.kitty().images[&7]);
+        term.feed(b"more text");
+        refresh(&mut term, &render, &mut snap);
+        assert!(
+            Arc::ptr_eq(&first, &snap.kitty().images[&7]),
+            "pixels were copied again"
+        );
+    }
+
+    #[test]
+    fn retransmitted_image_gets_new_pixels() {
+        let (mut term, render, mut snap) = kitty_terminal();
+        term.feed(RED);
+        refresh(&mut term, &render, &mut snap);
+        let red = Arc::clone(&snap.kitty().images[&7]);
+        term.feed(BLUE);
+        refresh(&mut term, &render, &mut snap);
+        let blue = &snap.kitty().images[&7];
+        assert_ne!(blue.fingerprint, red.fingerprint);
+        assert_eq!(&blue.rgba[..], &[0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn rgb_images_become_rgba() {
+        let (mut term, render, mut snap) = kitty_terminal();
+        term.feed(GREEN_RGB);
+        refresh(&mut term, &render, &mut snap);
+        assert_eq!(&snap.kitty().images[&8].rgba[..], &[0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn deleted_images_leave_the_snapshot() {
+        let (mut term, render, mut snap) = kitty_terminal();
+        term.feed(RED);
+        refresh(&mut term, &render, &mut snap);
+        term.feed(DELETE_ALL);
+        refresh(&mut term, &render, &mut snap);
+        assert!(snap.kitty().placements.is_empty());
+        assert!(snap.kitty().images.is_empty());
+    }
+
+    /// Renderer boundary: a frame clone copies placements, never pixels.
+    #[test]
+    fn cloning_a_snapshot_shares_pixels() {
+        let (mut term, render, mut snap) = kitty_terminal();
+        term.feed(RED);
+        refresh(&mut term, &render, &mut snap);
+        let clone = snap.clone();
+        assert!(Arc::ptr_eq(
+            &clone.kitty().images[&7],
+            &snap.kitty().images[&7]
+        ));
+    }
+
+    /// Two refreshes without a draw in between: the second must not hide
+    /// the first one's rows from a consumer that saw neither.
+    #[test]
+    fn row_generations_survive_refreshes_the_consumer_skipped() {
+        let (mut term, render, mut snap) = live(24, 80);
+        assert_eq!(snap.row_generations().len(), 24);
+        assert!(
+            snap.rows_changed_since(0).eq(0..24),
+            "first refresh is full"
+        );
+        let seen = snap.generation();
+        refresh(&mut term, &render, &mut snap);
+        assert_eq!(
+            snap.rows_changed_since(seen).count(),
+            0,
+            "idle refresh stamps nothing"
+        );
+        term.feed(b"\x1b[3;1Hx");
+        refresh(&mut term, &render, &mut snap); // e.g. a hit-test refresh
+        term.feed(b"\x1b[6;1Hy");
+        refresh(&mut term, &render, &mut snap); // the next draw
+        let dirty: Vec<usize> = snap.rows_changed_since(seen).collect();
+        assert!(dirty.contains(&2) && dirty.contains(&5), "{dirty:?}");
+        assert!(!dirty.contains(&20), "{dirty:?}");
+        assert!(snap
+            .row_generations()
+            .iter()
+            .all(|&g| g <= snap.generation()));
+        assert_eq!(snap.rows_changed_since(snap.generation()).count(), 0);
+    }
+
+    /// `release_memory`, a resize and a clone's first refresh restamp every
+    /// row above any generation a consumer saw before.
+    #[test]
+    fn full_copies_restamp_every_row() {
+        let (mut term, render, mut snap) = live(24, 80);
+        let seen = snap.generation();
+        snap.release_memory();
+        assert!(snap.row_generations().is_empty());
+        refresh(&mut term, &render, &mut snap);
+        assert!(
+            snap.rows_changed_since(seen).eq(0..24),
+            "after release_memory"
+        );
+
+        let seen = snap.generation();
+        term.resize(30, 80).expect("valid size");
+        refresh(&mut term, &render, &mut snap);
+        assert!(snap.rows_changed_since(seen).eq(0..30), "after resize");
+
+        let mut clone = snap.clone();
+        assert_eq!(clone.row_generations(), snap.row_generations());
+        let seen = clone.generation();
+        refresh(&mut term, &render, &mut clone);
+        assert!(
+            clone.rows_changed_since(seen).eq(0..30),
+            "clone's first refresh"
+        );
+    }
+
+    #[test]
+    fn snapshot_palette_includes_overrides() {
+        let mut term = Terminal::new(4, 10, 0).expect("terminal");
+        term.set_palette_override(1, Some((1, 2, 3)));
+        let colors = *term.snapshot().colors();
+        assert_eq!(colors.palette[1], Rgb { r: 1, g: 2, b: 3 });
+        assert_ne!(
+            colors.palette[2],
+            Rgb { r: 0, g: 0, b: 0 },
+            "engine palette copied"
+        );
+    }
+
+    #[test]
+    fn selection_is_clipped_to_the_viewport() {
+        let mut term = Terminal::new(3, 10, 100).expect("terminal");
+        term.feed(b"l0\r\nl1\r\nl2\r\nl3\r\nl4");
+        term.scroll_viewport_delta(-1);
+        let mut snap = term.snapshot();
+        assert_eq!(snap.visible_selection(), None);
+        snap.set_selection(Some(((2, 4), (0, 1))));
+        assert_eq!(snap.selection(), Some(((0, 1), (2, 4))), "normalised");
+        assert_eq!(snap.visible_selection(), Some(((0, 0), (1, 4))));
+        snap.set_selection(Some(((0, 0), (0, 5))));
+        assert_eq!(snap.visible_selection(), None);
+    }
+}

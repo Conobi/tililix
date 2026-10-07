@@ -12,7 +12,9 @@ use unicode_width::UnicodeWidthChar;
 use crate::callbacks::CallbackState;
 use crate::cell::{CellAttributes, CellFlags, Color};
 use crate::ffi;
+use crate::kitty_graphics::PlacementIterator;
 use crate::screen::Screen;
+use crate::snapshot::RenderHandle;
 use crate::VtError;
 
 /// Default cell width in pixels (used for size report callbacks).
@@ -81,6 +83,16 @@ struct Cache {
 /// ```
 pub struct Terminal {
     handle: ffi::GhosttyTerminal,
+    /// Render state of the two-phase snapshot path. Independent of
+    /// `render_state` below, which only `screen()` uses until it goes.
+    pub(crate) render: RenderHandle,
+    /// A Rust-side change libghostty's dirty tracking does not see (resize,
+    /// reset, viewport scroll); the next snapshot copies every row.
+    pub(crate) force_full: bool,
+    /// Bumped by every override change; the render side copies them when it differs.
+    pub(crate) overrides_epoch: u64,
+    /// Reused by every snapshot's Kitty copy; created on first use.
+    pub(crate) kitty_iter: Option<PlacementIterator>,
     render_state: ffi::GhosttyRenderState,
     row_iter: ffi::GhosttyRenderStateRowIterator,
     row_cells: ffi::GhosttyRenderStateRowCells,
@@ -96,11 +108,11 @@ pub struct Terminal {
     /// during color resolution in [`resolve_style_color`]. Indices 0-15 are
     /// the base16 ANSI colors; 16-231 are the 6x6x6 color cube; 232-255 are
     /// the grayscale ramp. All 256 can be overridden by generated palettes.
-    palette_overrides: Box<[Option<(u8, u8, u8)>; 256]>,
+    pub(crate) palette_overrides: Box<[Option<(u8, u8, u8)>; 256]>,
     /// Rust-side default foreground override, used when a cell has no explicit fg.
-    fg_override: Option<(u8, u8, u8)>,
+    pub(crate) fg_override: Option<(u8, u8, u8)>,
     /// Rust-side default background override, used when a cell has no explicit bg.
-    bg_override: Option<(u8, u8, u8)>,
+    pub(crate) bg_override: Option<(u8, u8, u8)>,
     /// Configured scrollback floor in lines; the libghostty-vt limit derived
     /// from it depends on the width, so `resize` reapplies it.
     scrollback_lines: usize,
@@ -121,6 +133,7 @@ impl Terminal {
     /// [`scrollback_page_margin`]). Zero disables scrollback.
     pub fn new(rows: usize, cols: usize, max_scrollback: usize) -> Result<Self, VtError> {
         let (rows16, cols16) = grid_size(rows, cols)?;
+        let render = RenderHandle::new()?;
         let (max_bytes, max_lines) = scrollback_limits(max_scrollback, cols);
         let handle = ffi::terminal_new(cols16, rows16, max_bytes, max_lines)
             .map_err(|(step, rc)| VtError::InitFailed(step, rc))?;
@@ -170,6 +183,10 @@ impl Terminal {
 
         let terminal = Terminal {
             handle,
+            render,
+            force_full: false,
+            overrides_epoch: 0,
+            kitty_iter: None,
             render_state,
             row_iter,
             row_cells,
@@ -360,6 +377,7 @@ impl Terminal {
         self.callback_state.cols.set(cols16);
         self.callback_state.rows.set(rows16);
 
+        self.force_full = true;
         let cache = self.cache.get_mut();
         cache.screen.resize(rows, cols);
         cache.screen_dirty = true;
@@ -424,6 +442,7 @@ impl Terminal {
         unsafe {
             ffi::ghostty_terminal_reset(self.handle);
         }
+        self.force_full = true;
         let cache = self.cache.get_mut();
         cache.screen_dirty = true;
     }
@@ -496,6 +515,7 @@ impl Terminal {
     pub fn set_palette_override(&mut self, index: u8, color: Option<(u8, u8, u8)>) {
         if (index as usize) < self.palette_overrides.len() {
             self.palette_overrides[index as usize] = color;
+            self.overrides_epoch = self.overrides_epoch.wrapping_add(1);
             let cache = self.cache.get_mut();
             cache.screen_dirty = true;
         }
@@ -513,6 +533,7 @@ impl Terminal {
     ) {
         self.fg_override = fg;
         self.bg_override = bg;
+        self.overrides_epoch = self.overrides_epoch.wrapping_add(1);
         let cache = self.cache.get_mut();
         cache.screen_dirty = true;
     }
@@ -526,6 +547,7 @@ impl Terminal {
         unsafe {
             ffi::ghostty_terminal_scroll_viewport(self.handle, sv);
         }
+        self.force_full = true;
         let cache = self.cache.get_mut();
         cache.screen_dirty = true;
     }
@@ -539,6 +561,7 @@ impl Terminal {
         unsafe {
             ffi::ghostty_terminal_scroll_viewport(self.handle, sv);
         }
+        self.force_full = true;
         let cache = self.cache.get_mut();
         cache.screen_dirty = true;
     }
