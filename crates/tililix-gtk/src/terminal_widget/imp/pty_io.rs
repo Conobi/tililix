@@ -1,12 +1,13 @@
-//! The pane's PTY: spawn, the reader and writer tasks on the shared runtime,
+//! The pane's PTY: spawn, the reader and drain tasks on the shared runtime,
 //! PTY writes, and the path that feeds output to the terminal.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
 use std::sync::{Arc, Mutex};
-use tililix_pty::PtyProcess;
+use tililix_pty::writer::{Drained, PtyWriter, WriteSignal};
+use tililix_pty::{AsyncPtyWriter, PtyProcess};
 
 use glib::subclass::prelude::*;
 use gtk4::prelude::*;
@@ -20,17 +21,18 @@ use super::{INITIAL_COLS, INITIAL_ROWS, PENDING_LAUNCH};
 pub(in crate::terminal_widget) struct PaneIo {
     /// The PTY process handle (for resize and lifetime).
     pub(in crate::terminal_widget) pty_process: RefCell<Option<PtyProcess>>,
-    /// Sender for keyboard bytes destined for the PTY.
-    pub(in crate::terminal_widget) pty_write_tx:
-        RefCell<Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>>,
+    /// Single writer for keystrokes, pastes and replies; shared with the drain task.
+    pub(in crate::terminal_widget) writer: RefCell<Option<Arc<PtyWriter>>>,
+    /// Set once a write found the program gone, so the warning appears once per pane.
+    write_failed: Cell<bool>,
+    /// Bench: the reply high-water mark and drop count last recorded; both only grow.
+    #[cfg(feature = "bench")]
+    reply_stats_recorded: Cell<(usize, u64)>,
     /// Handle to the shared tokio runtime for spawning PTY I/O tasks.
     pub(in crate::terminal_widget) runtime_handle: tokio::runtime::Handle,
     /// Abort handles for PTY tasks spawned on the shared runtime; aborted in
     /// `dispose()` to stop I/O tasks when the terminal closes.
     pub(in crate::terminal_widget) abort_handles: RefCell<Vec<tokio::task::AbortHandle>>,
-    /// Debug-only: file handle for logging PTY writes when TILILIX_PTY_LOG is set.
-    #[cfg(debug_assertions)]
-    pub(in crate::terminal_widget) pty_log: RefCell<Option<Arc<Mutex<std::fs::File>>>>,
     /// Shared buffer for coalescing PTY reads before feeding the terminal:
     /// the reader appends, one main-loop callback drains it all, so fast
     /// producers never flood the main loop with one callback per read.
@@ -43,11 +45,12 @@ impl Default for PaneIo {
     fn default() -> Self {
         Self {
             pty_process: RefCell::new(None),
-            pty_write_tx: RefCell::new(None),
+            writer: RefCell::new(None),
+            write_failed: Cell::new(false),
+            #[cfg(feature = "bench")]
+            reply_stats_recorded: Cell::new((0, 0)),
             runtime_handle: crate::runtime::shared_runtime().handle().clone(),
             abort_handles: RefCell::new(Vec::new()),
-            #[cfg(debug_assertions)]
-            pty_log: RefCell::new(None),
             pty_buffer: Arc::new(Mutex::new(Vec::new())),
             pty_callback_pending: Arc::new(AtomicBool::new(false)),
         }
@@ -55,31 +58,10 @@ impl Default for PaneIo {
 }
 
 impl super::TerminalWidget {
-    /// Spawns the pane's child on a fresh PTY and starts its reader and
-    /// writer tasks. Consumes the launch `set_pending_launch` seeded, and
+    /// Spawns the pane's child on a fresh PTY, creates its writer and starts
+    /// its reader and drain tasks. Consumes the launch `set_pending_launch` seeded, and
     /// stores the pane number, the launch title and the PTY handles.
     pub(super) fn start_pty_io(&self) {
-        #[cfg(debug_assertions)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            if let Ok(path) = std::env::var("TILILIX_PTY_LOG") {
-                match std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .mode(0o600)
-                    .open(&path)
-                {
-                    Ok(file) => {
-                        *self.io.pty_log.borrow_mut() =
-                            Some(std::sync::Arc::new(std::sync::Mutex::new(file)));
-                    }
-                    Err(e) => {
-                        log::warn!("TILILIX_PTY_LOG: failed to open {path}: {e}");
-                    }
-                }
-            }
-        }
-
         let widget = self.obj();
         let handle = self.io.runtime_handle.clone();
 
@@ -105,27 +87,23 @@ impl super::TerminalWidget {
         .expect("PTY spawn should succeed");
         log::info!("PTY spawned, child PID = {}", pty_process.child_pid());
 
-        // --- Channel: keyboard → PTY writer task ---
-        let (pty_write_tx, mut pty_write_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-
-        // Spawn the PTY write task.
+        // --- Writer: the main thread writes directly; a runtime task
+        // drains whatever the kernel could not take at once ---
+        let drain_signal = Arc::new(DrainSignal::default());
+        let writer = Arc::new(PtyWriter::new(pty_process.master(), drain_signal.clone()));
         #[cfg(feature = "bench")]
-        let bench_pane = pane_number.unwrap_or(0);
-        let write_task = handle.spawn(async move {
-            while let Some(data) = pty_write_rx.recv().await {
-                if let Err(e) = pty_writer.write_all(&data).await {
-                    log::warn!("PTY write error: {e}");
-                    break;
-                }
-                #[cfg(feature = "bench")]
-                crate::bench::pty_written(bench_pane, &data);
-            }
-            log::debug!("PTY write task exiting");
-        });
+        writer.set_observer(Some(Arc::new(crate::bench::PtyWriteObserver(
+            pane_number.unwrap_or(0),
+        ))));
+        let drain_task = handle.spawn(drain_when_writable(
+            writer.clone(),
+            pty_writer,
+            drain_signal,
+        ));
         self.io
             .abort_handles
             .borrow_mut()
-            .push(write_task.abort_handle());
+            .push(drain_task.abort_handle());
 
         // --- PTY reader task: reads output and dispatches to GTK main thread ---
         // Uses a shared buffer so that multiple PTY reads are coalesced
@@ -137,7 +115,10 @@ impl super::TerminalWidget {
         let pty_pending = self.io.pty_callback_pending.clone();
         let weak_for_eof: glib::SendWeakRef<crate::terminal_widget::TerminalWidget> =
             glib::SendWeakRef::from(widget.downgrade());
+        let master = pty_process.master();
         let read_task = handle.spawn(async move {
+            // Keeps the master fd open while this task may still be reading.
+            let _master = master;
             let mut buf = [0u8; 8192];
             loop {
                 match pty_reader.read(&mut buf).await {
@@ -229,15 +210,15 @@ impl super::TerminalWidget {
             .push(read_task.abort_handle());
 
         *self.io.pty_process.borrow_mut() = Some(pty_process);
-        *self.io.pty_write_tx.borrow_mut() = Some(pty_write_tx);
+        *self.io.writer.borrow_mut() = Some(writer);
     }
 
     /// Stops the pane's PTY I/O; called once, from `dispose`. Drops the
-    /// writer side and the process (which hangs up the child), then aborts
-    /// the I/O tasks on the shared runtime.
+    /// writer and the process (which hangs up the child), then aborts the
+    /// reader and drain tasks on the shared runtime.
     pub(super) fn stop_pty_io(&self) {
-        // Drop PTY process first (kills child).
-        self.io.pty_write_tx.borrow_mut().take();
+        // Drop the writer and the PTY process (kills the child), then stop the I/O tasks.
+        self.io.writer.borrow_mut().take();
         self.io.pty_process.borrow_mut().take();
 
         // Abort PTY I/O tasks on the shared runtime.
@@ -247,25 +228,92 @@ impl super::TerminalWidget {
         self.io.abort_handles.borrow_mut().clear();
     }
 
-    /// Send bytes to the PTY write channel.
-    ///
-    /// All PTY write sites (key press, key release, paste, fallback
-    /// repeat) route through this method. In debug builds, optionally
-    /// logs bytes to the file specified by `TILILIX_PTY_LOG`.
+    /// Writes `bytes` to the PTY from this (main) thread, or queues them
+    /// behind earlier input while the kernel buffer is full; input is never
+    /// dropped. Debug builds also append them to `TILILIX_PTY_LOG`.
     pub(super) fn send_pty_bytes(&self, bytes: Vec<u8>) {
-        #[cfg(debug_assertions)]
-        {
-            if let Some(log_file) = self.io.pty_log.borrow().as_ref() {
-                use std::io::Write;
-                if let Ok(mut f) = log_file.lock() {
-                    let _ = f.write_all(&bytes);
-                    let _ = f.flush();
-                }
+        let Some(writer) = self.io.writer.borrow().clone() else {
+            return;
+        };
+        if let Err(e) = writer.write_input(&bytes) {
+            self.note_write_error(&e);
+        }
+    }
+
+    /// Queues each terminal reply whole, or drops it whole past the reply cap.
+    pub(super) fn write_replies(&self, replies: Vec<Vec<u8>>) {
+        let Some(writer) = self.io.writer.borrow().clone() else {
+            return;
+        };
+        for reply in &replies {
+            if let Err(e) = writer.write_reply(reply) {
+                self.note_write_error(&e);
+                break;
             }
         }
-        if let Some(tx) = self.io.pty_write_tx.borrow().as_ref() {
-            if let Err(e) = tx.send(bytes) {
-                log::warn!("failed to send bytes to PTY: {e}");
+        #[cfg(feature = "bench")]
+        self.record_reply_stats(&writer);
+    }
+
+    /// Bench: records the reply queue's high-water mark and drop count
+    /// whenever either grew, so drops after the mark reached the cap are seen too.
+    #[cfg(feature = "bench")]
+    fn record_reply_stats(&self, writer: &PtyWriter) {
+        let stats = writer.stats();
+        let now = (stats.reply_high_water, stats.replies_dropped);
+        if self.io.reply_stats_recorded.replace(now) != now {
+            crate::bench::record_queue_stats(
+                self.pane_number.get().unwrap_or(0),
+                tililix_core::bench::QueueKind::Reply,
+                stats.reply_high_water as u64,
+                stats.replies_dropped,
+            );
+        }
+    }
+
+    /// Logs this pane's first failed write; the program is gone and the pane closes at EOF.
+    fn note_write_error(&self, e: &tililix_pty::PtyError) {
+        if !self.io.write_failed.replace(true) {
+            log::warn!("PTY write failed, the program no longer receives input: {e}");
+        }
+    }
+}
+
+/// Wakes the drain task when the writer's queue goes from empty to non-empty.
+/// `Notify` keeps one permit, so a signal sent while the task is busy is not lost.
+#[derive(Default)]
+struct DrainSignal(tokio::sync::Notify);
+
+impl WriteSignal for DrainSignal {
+    fn queue_nonempty(&self) {
+        self.0.notify_one();
+    }
+}
+
+/// Runs on the shared runtime until `stop_pty_io` aborts it: writes the queue
+/// out each time the writer signals, waiting for writability after each
+/// EAGAIN. Parsing still runs on the main thread, so this is the only place
+/// where queued bytes leave once the kernel buffer is full.
+async fn drain_when_writable(
+    writer: Arc<PtyWriter>,
+    pty: AsyncPtyWriter,
+    signal: Arc<DrainSignal>,
+) {
+    loop {
+        signal.0.notified().await;
+        loop {
+            match writer.drain() {
+                Ok(Drained::Empty) => break,
+                Ok(Drained::Pending) => {
+                    if let Err(e) = pty.writable().await {
+                        log::warn!("PTY writability wait failed, queued input is lost: {e}");
+                        return;
+                    }
+                }
+                Err(e) => {
+                    log::debug!("PTY drain stopped, the program is gone: {e}");
+                    break;
+                }
             }
         }
     }
@@ -319,13 +367,7 @@ impl crate::terminal_widget::TerminalWidget {
         }) else {
             return;
         };
-        if let Some(tx) = imp.io.pty_write_tx.borrow().as_ref() {
-            for response in responses.into_iter().filter(|r| !r.is_empty()) {
-                if let Err(e) = tx.send(response) {
-                    log::warn!("failed to send write-PTY response: {e}");
-                }
-            }
-        }
+        imp.write_replies(responses);
         // The title is current before any handler of this batch runs.
         for event in &events {
             if let TerminalEvent::TitleChanged(title) = event {
@@ -376,12 +418,27 @@ impl crate::terminal_widget::TerminalWidget {
         self.imp().io.pty_process.borrow().as_ref()?.cwd()
     }
 
-    /// Diverts every later PTY write to the returned receiver; the shell
+    /// Diverts every later PTY write to the returned receiver; the program
     /// stops receiving input. Test-only: observes what the terminal sends.
     #[cfg(test)]
-    pub(crate) fn capture_pty_writes(&self) -> tokio::sync::mpsc::UnboundedReceiver<Vec<u8>> {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        *self.imp().io.pty_write_tx.borrow_mut() = Some(tx);
-        rx
+    pub(crate) fn capture_pty_writes(&self) -> std::sync::mpsc::Receiver<Vec<u8>> {
+        self.pty_writer().tap()
+    }
+
+    /// This pane's PTY writer. Test-only.
+    #[cfg(test)]
+    pub(crate) fn pty_writer(&self) -> Arc<PtyWriter> {
+        self.imp()
+            .io
+            .writer
+            .borrow()
+            .clone()
+            .expect("the writer exists once the widget is constructed")
+    }
+
+    /// Sends `bytes` the way a key press does. Test-only.
+    #[cfg(test)]
+    pub(crate) fn type_bytes(&self, bytes: &[u8]) {
+        self.imp().send_pty_bytes(bytes.to_vec());
     }
 }

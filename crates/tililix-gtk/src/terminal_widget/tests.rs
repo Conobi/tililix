@@ -2,6 +2,8 @@
 
 use super::*;
 use gtk4::prelude::AdjustmentExt;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tililix_core::bench::LockSite;
 
 /// A widget running `cat`, which prints nothing that could disturb the
@@ -190,4 +192,137 @@ fn selection_follows_the_snapshot_viewport() {
     });
     widget.imp().begin_selection((7, 1), 2, false);
     assert_eq!(widget.imp().selection(), Some(((7, 0), (7, 2))));
+}
+
+/// Records the thread that saw each fully written entry.
+struct ThreadRecorder(Mutex<Vec<(std::thread::ThreadId, Vec<u8>)>>);
+
+impl tililix_pty::writer::WriteObserver for ThreadRecorder {
+    fn on_written(&self, _kind: tililix_pty::writer::EntryKind, bytes: &[u8]) {
+        self.0
+            .lock()
+            .expect("recorder")
+            .push((std::thread::current().id(), bytes.to_vec()));
+    }
+}
+
+/// A keystroke reaches the kernel from the main thread before
+/// `send_pty_bytes` returns: no channel, no runtime thread in between.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh keystrokes_are_written_on_the_main_thread"]
+fn keystrokes_are_written_on_the_main_thread() {
+    crate::test_display::init_test_display();
+    let widget = quiet_widget();
+    let recorder = Arc::new(ThreadRecorder(Mutex::new(Vec::new())));
+    widget.pty_writer().set_observer(Some(recorder.clone()));
+    widget.type_bytes(b"x");
+    assert_eq!(
+        *recorder.0.lock().expect("recorder"),
+        [(std::thread::current().id(), b"x".to_vec())]
+    );
+}
+
+/// Runs the main loop until `done` holds or `limit` passes; returns whether it held.
+fn pump_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let ctx = glib::MainContext::default();
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        if done() {
+            return true;
+        }
+        ctx.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    done()
+}
+
+/// A paste larger than the kernel's PTY buffer: the kernel takes what
+/// fits, and the drain task writes the rest as the program reads, whole
+/// and in order.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh a_paste_larger_than_the_pty_buffer_arrives_whole"]
+fn a_paste_larger_than_the_pty_buffer_arrives_whole() {
+    crate::test_display::init_test_display();
+    let dir = std::env::temp_dir().join(format!("tililix-paste-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let (ready, received) = (dir.join("ready"), dir.join("received"));
+    let script = format!(
+        "stty raw -echo; : > '{}'; sleep 1; exec cat > '{}'",
+        ready.display(),
+        received.display()
+    );
+    let launch = tililix_pty::Launch::command(
+        &["/bin/sh".into(), "-c".into(), script.into()],
+        std::path::Path::new("/"),
+    )
+    .expect("sh is on PATH");
+    set_pending_launch(launch, None);
+    let widget = TerminalWidget::new();
+    assert!(
+        pump_until(Duration::from_secs(5), || ready.exists()),
+        "the program never set raw mode"
+    );
+
+    let paste: Vec<u8> = (0..400_000)
+        .flat_map(|i| format!("{i:09}\n").into_bytes())
+        .collect();
+    widget.type_bytes(&paste);
+    let writer = widget.pty_writer();
+    assert!(
+        writer.has_pending(),
+        "precondition: the kernel took all {} bytes at once",
+        paste.len()
+    );
+
+    let size = || std::fs::metadata(&received).map(|m| m.len()).unwrap_or(0);
+    assert!(
+        pump_until(Duration::from_secs(30), || size() == paste.len() as u64),
+        "the program received {} of {} bytes",
+        size(),
+        paste.len()
+    );
+    assert!(
+        std::fs::read(&received).expect("received") == paste,
+        "bytes arrived altered or out of order"
+    );
+    assert!(!writer.has_pending());
+    drop(widget);
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+/// Adversary: a program floods DA queries and never reads its input. The
+/// terminal answers every one; past 64 KiB of queued replies the rest are
+/// dropped whole, so memory stays bounded, and typed input is still taken.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh a_query_flood_cannot_grow_the_reply_queue"]
+fn a_query_flood_cannot_grow_the_reply_queue() {
+    use tililix_pty::writer::REPLY_QUEUE_CAP;
+    crate::test_display::init_test_display();
+    let launch = tililix_pty::Launch::command(
+        &[
+            "/bin/sh".into(),
+            "-c".into(),
+            "stty raw -echo; while :; do printf '\\033[c\\033[c\\033[c\\033[c'; done".into(),
+        ],
+        std::path::Path::new("/"),
+    )
+    .expect("sh is on PATH");
+    set_pending_launch(launch, None);
+    let widget = TerminalWidget::new();
+    let writer = widget.pty_writer();
+    assert!(
+        pump_until(Duration::from_secs(20), || writer.stats().replies_dropped
+            > 0),
+        "no reply was ever dropped: {:?}",
+        writer.stats()
+    );
+    let stats = writer.stats();
+    assert!(stats.reply_high_water <= REPLY_QUEUE_CAP, "{stats:?}");
+    assert!(stats.queued_reply_bytes <= REPLY_QUEUE_CAP, "{stats:?}");
+    widget.type_bytes(b"\x03");
+    assert!(
+        writer.stats().queued_input_bytes >= 1,
+        "input was dropped: {:?}",
+        writer.stats()
+    );
 }

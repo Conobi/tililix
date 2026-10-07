@@ -161,7 +161,7 @@ pub(crate) fn key_pressed(pane: Option<u32>, keyval: gdk4::Key) {
     });
 }
 
-/// Logs a PTY write that has returned (called from the writer task).
+/// Logs a PTY entry the kernel has fully taken (called by [`PtyWriteObserver`]).
 pub(crate) fn pty_written(pane: u32, bytes: &[u8]) {
     record(bench::Event::PtyWrite {
         pane,
@@ -271,13 +271,6 @@ impl PaneBench {
 /// Logs a bounded queue's high-water mark (bytes) and drop count for `pane`.
 /// Callers record only when one of them rises, so a flood adds a handful of
 /// lines, not one per reply or event.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the PTY write path and the wake callback call it once they report queue stats"
-    )
-)]
 pub(crate) fn record_queue_stats(pane: u32, kind: bench::QueueKind, high_water: u64, dropped: u64) {
     record(bench::Event::QueueStats {
         pane,
@@ -285,6 +278,16 @@ pub(crate) fn record_queue_stats(pane: u32, kind: bench::QueueKind, high_water: 
         high_water,
         dropped,
     });
+}
+
+/// Logs every PTY entry once the kernel has taken all of it, on whichever
+/// thread wrote it: the main thread for direct writes, the drain task otherwise.
+pub(crate) struct PtyWriteObserver(pub(crate) u32);
+
+impl tililix_pty::writer::WriteObserver for PtyWriteObserver {
+    fn on_written(&self, _kind: tililix_pty::writer::EntryKind, bytes: &[u8]) {
+        pty_written(self.0, bytes);
+    }
 }
 
 #[cfg(test)]

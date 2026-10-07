@@ -5301,7 +5301,7 @@ mod tests {
         );
         terminal.process_output(b"\x1b[?1000h\x1b[?1006h");
         pump(50);
-        let mut writes = terminal.capture_pty_writes();
+        let writes = terminal.capture_pty_writes();
         let click = terminal
             .observe_controllers()
             .iter::<glib::Object>()
