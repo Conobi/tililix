@@ -235,6 +235,19 @@ fn fed_slices_partition_the_output() {
     assert!(lens.iter().sum::<usize>() >= 1024 * 1024);
 }
 
+/// The wake callback skips its draw when the painted snapshot already holds
+/// every feed, so the count must cover each fed slice by the time its wake lands.
+#[test]
+fn every_fed_slice_is_counted_before_its_wake() {
+    let payload = Payload::new("fed-count", &b"y\n".repeat(256 * 1024));
+    let tap = Arc::new(SliceTap::default());
+    let pane = Pane::start(43, &["cat", payload.path()], Some(tap.clone()));
+    pane.pump_to_exit();
+    let slices = tap.lens.lock().expect("tap").len();
+    assert!(slices > 0);
+    assert_eq!(pane.shared.fed_count(), slices as u64);
+}
+
 #[test]
 fn the_thread_is_named_after_its_pane_and_starts_at_nice_0() {
     let pane = Pane::start(3, &["cat"], None);

@@ -3,7 +3,7 @@
 
 use glib::subclass::prelude::*;
 use gtk4::prelude::*;
-use std::cell::{Ref, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use tililix_core::bench::LockSite;
 use tililix_core::CursorStyle;
 use tililix_vt::snapshot::{CursorShape, RenderHandle, Snapshot};
@@ -20,6 +20,9 @@ pub(in crate::terminal_widget) struct FrameState {
     pub(in crate::terminal_widget) snapshot: RefCell<Snapshot>,
     /// Fetched once from the terminal; locked after it (order terminal → render).
     pub(in crate::terminal_widget) render: RefCell<Option<RenderHandle>>,
+    /// Feed count of the snapshot the last draw painted; the wake callback
+    /// queues a draw only when more output was fed since.
+    pub(in crate::terminal_widget) painted_fed: Cell<u64>,
 }
 
 impl super::TerminalWidget {
@@ -72,10 +75,6 @@ impl super::TerminalWidget {
                 return;
             };
             let imp = widget.imp();
-            #[cfg(feature = "bench")]
-            if let Some(clock) = da.frame_clock() {
-                imp.bench.borrow_mut().on_draw(clock.frame_counter());
-            }
             let pango_ctx = da.pango_context();
 
             // Lazily create the renderer on first draw (needs PangoContext).
@@ -128,7 +127,14 @@ impl super::TerminalWidget {
                 }
             }
 
-            imp.refresh_snapshot();
+            if let Some(fed) = imp.refresh_snapshot() {
+                imp.frame.painted_fed.set(fed);
+            }
+            // After the refresh: the frame logs the echo count of the snapshot it paints.
+            #[cfg(feature = "bench")]
+            if let Some(clock) = da.frame_clock() {
+                imp.bench.borrow_mut().on_draw(clock.frame_counter());
+            }
             let snap = imp.snapshot();
             let focused = imp.focus.has_focus.get();
             let cursor = snap.cursor();
@@ -183,31 +189,36 @@ impl super::TerminalWidget {
     /// render mutex is taken inside the terminal lock and kept after it is
     /// released, so rows are copied while the terminal is free. Then, with no
     /// lock held, it stores the widget's selection for the renderer. Main thread.
-    pub(super) fn refresh_snapshot(&self) {
+    ///
+    /// Returns the feed count the copy holds (`TerminalShared::fed_count`,
+    /// read under the same lock), or `None` when nothing was copied.
+    pub(super) fn refresh_snapshot(&self) -> Option<u64> {
         if self.frame.render.borrow().is_none() {
             let handle = self.with_terminal(LockSite::Draw, |t| t.render_handle());
             *self.frame.render.borrow_mut() = handle;
         }
-        let Some(render) = self.frame.render.borrow().clone() else {
-            return;
-        };
+        let render = self.frame.render.borrow().clone()?;
+        let shared = self.shared.borrow().clone();
         let mut snap = self.frame.snapshot.borrow_mut();
-        let guard = self.with_terminal(LockSite::Draw, |t| {
+        let copied = self.with_terminal(LockSite::Draw, |t| {
             #[cfg(feature = "bench")]
             self.bench.borrow_mut().note_snapshot();
+            let fed = shared.as_ref().map_or(0, |s| s.fed_count());
             let mut guard = render.lock();
             t.begin_snapshot(&mut guard, &mut snap);
-            guard
+            (guard, fed)
         });
-        if let Some(mut guard) = guard {
+        let fed = copied.map(|(mut guard, fed)| {
             guard.finish_snapshot(&mut snap);
-        }
+            fed
+        });
         snap.set_selection(
             self.sel
                 .selection_start
                 .borrow()
                 .zip(*self.sel.selection_end.borrow()),
         );
+        fed
     }
 
     /// The frame last copied; hit-testing reads it so what is selected is what is drawn.

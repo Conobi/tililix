@@ -243,6 +243,7 @@ impl Feeder<'_> {
                 return Flow::Broken;
             };
             feed_locked(&mut term, slice, &config.hostname, scratch);
+            term.note_fed();
             if let Some(tap) = &config.tap {
                 tap.on_fed(slice);
             }

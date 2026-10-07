@@ -179,7 +179,8 @@ impl super::TerminalWidget {
 
     /// Main-thread wake callback (`G_PRIORITY_HIGH_IDLE`): applies what was merged
     /// since the last wake in a fixed order, then syncs the scrollbar and pointer
-    /// shape and queues one draw. `shell-exited` comes after this wake's other
+    /// shape and queues one draw unless the last painted snapshot already holds
+    /// every feed. `shell-exited` comes after this wake's other
     /// events, and nothing runs after it (its handler may close the pane).
     /// Does nothing once `dispose` has stopped the parse thread.
     pub(super) fn on_wake(&self) {
@@ -240,7 +241,8 @@ impl super::TerminalWidget {
                 da.set_cursor_from_name(Some("text"));
             }
         }
-        if self.is_visible() {
+        // A frame already in flight usually copied this output: draw only for newer feeds.
+        if self.is_visible() && shared.has_unpainted_output(self.frame.painted_fed.get()) {
             self.queue_draw();
         }
     }
@@ -269,12 +271,12 @@ impl crate::terminal_widget::TerminalWidget {
             return;
         };
         let mut scratch = tililix_term::parse::FeedScratch::default();
-        let fed = imp.with_terminal(LockSite::Other, |t| {
-            tililix_term::parse::feed_locked(t, data, local_hostname(), &mut scratch);
-        });
-        if fed.is_none() {
+        let Some(mut term) = shared.lock() else {
             return;
-        }
+        };
+        tililix_term::parse::feed_locked(&mut term, data, local_hostname(), &mut scratch);
+        term.note_fed();
+        drop(term);
         imp.write_replies(scratch.replies.iter());
         shared.merge_events(&mut scratch.events);
         imp.on_wake();

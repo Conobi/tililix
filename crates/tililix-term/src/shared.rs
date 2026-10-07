@@ -4,7 +4,7 @@
 //! ([`tililix_pty::lock_flag`]), so a nested acquisition is caught instead
 //! of deadlocking.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use parking_lot::{Mutex, MutexGuard};
@@ -26,6 +26,9 @@ pub struct TerminalShared {
     wake_pending: AtomicBool,
     /// Never locked while the terminal lock is held (lock order rule).
     events: Mutex<PendingEvents>,
+    /// Feeds so far, bumped under the terminal lock, so a count read under
+    /// the lock is exactly what that lock hold's snapshot contains.
+    fed: AtomicU64,
 }
 
 impl TerminalShared {
@@ -36,6 +39,7 @@ impl TerminalShared {
             demand: AtomicU32::new(0),
             wake_pending: AtomicBool::new(false),
             events: Mutex::new(PendingEvents::default()),
+            fed: AtomicU64::new(0),
         })
     }
 
@@ -78,6 +82,21 @@ impl TerminalShared {
         #[cfg(not(feature = "bench"))]
         let _ = site;
         Some(f(&mut guard))
+    }
+
+    /// Feeds counted so far. Read it inside the lock that copies a snapshot
+    /// to learn which feeds that snapshot holds.
+    pub fn fed_count(&self) -> u64 {
+        self.fed.load(Ordering::Acquire)
+    }
+
+    /// True when a feed landed after the snapshot that counted `painted`.
+    ///
+    /// The wake callback draws only then: a frame already in flight when the
+    /// wake arrives has usually copied the same output, and a second frame
+    /// would only repeat it (and, under CPU load, delay the next key).
+    pub fn has_unpainted_output(&self, painted: u64) -> bool {
+        self.fed_count() != painted
     }
 
     /// UI-thread callers currently waiting for or holding the lock.
@@ -184,6 +203,11 @@ impl TerminalShared {
 }
 
 impl TermGuard<'_> {
+    /// Counts one feed; call after each `feed` under this same guard.
+    pub fn note_fed(&self) {
+        self.shared.fed.fetch_add(1, Ordering::AcqRel);
+    }
+
     /// Feeding thread: unlocks with `unlock_fair` when `demand` is non-zero,
     /// so a waiting UI thread gets the terminal before this thread can relock
     /// it; a plain unlock otherwise. The inside flag clears after the unlock.
@@ -304,6 +328,18 @@ mod wake_tests {
                 crate::events::AppliedEvent::Exited
             ]
         );
+    }
+
+    #[test]
+    fn output_is_unpainted_until_a_snapshot_has_every_feed() {
+        let s = shared();
+        assert!(!s.has_unpainted_output(0), "nothing fed yet");
+        s.lock().expect("lock").note_fed();
+        assert!(s.has_unpainted_output(0));
+        let painted = s.fed_count();
+        assert!(!s.has_unpainted_output(painted));
+        s.lock().expect("lock").note_fed();
+        assert!(s.has_unpainted_output(painted), "a feed after the snapshot");
     }
 
     #[test]
