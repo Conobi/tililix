@@ -30,39 +30,17 @@ impl AsRawFd for RawFdWrapper {
     }
 }
 
-/// Sets a file descriptor to non-blocking mode.
+/// Registers the master (already non-blocking: spawn sets `O_NONBLOCK`) with
+/// tokio for read and write interest. Returns an `Arc` that can be cloned for
+/// the reader and writer.
 ///
 /// # Errors
 ///
-/// Returns [`PtyError::Fcntl`] if the `fcntl` call fails.
-fn set_nonblocking(fd: RawFd) -> Result<(), PtyError> {
-    // SAFETY: F_GETFL and F_SETFL are safe flag operations on valid fds.
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    if flags == -1 {
-        return Err(PtyError::Fcntl(io::Error::last_os_error()));
-    }
-    let ret = unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) };
-    if ret == -1 {
-        return Err(PtyError::Fcntl(io::Error::last_os_error()));
-    }
-    Ok(())
-}
-
-/// Creates a shared [`AsyncFd`] registration for both reading and writing.
-///
-/// Sets the fd to non-blocking mode and registers it with tokio for both
-/// read and write interest. Returns an `Arc` that can be cloned for the
-/// reader and writer.
-///
-/// # Errors
-///
-/// Returns [`PtyError::Fcntl`] if setting non-blocking fails, or
-/// [`PtyError::AsyncFd`] if tokio registration fails.
+/// Returns [`PtyError::AsyncFd`] if tokio registration fails.
 pub(crate) fn create_shared_async_fd(
     fd: BorrowedFd<'_>,
 ) -> Result<Arc<AsyncFd<RawFdWrapper>>, PtyError> {
     let raw = fd.as_raw_fd();
-    set_nonblocking(raw)?;
     let async_fd =
         AsyncFd::with_interest(RawFdWrapper(raw), Interest::READABLE | Interest::WRITABLE)
             .map_err(PtyError::AsyncFd)?;
@@ -209,5 +187,48 @@ impl AsyncPtyWriter {
             offset += n;
         }
         Ok(())
+    }
+
+    /// Resolves once tokio sees the master writable, then forgets that
+    /// readiness, so the next call waits for a fresh edge. Meant for a drainer
+    /// that writes with its own `write(2)` rather than through this
+    /// registration: without the reset, a stale readiness would make it spin
+    /// on `EAGAIN`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PtyError::Write`] if the reactor fails.
+    pub async fn writable(&self) -> Result<(), PtyError> {
+        let mut guard = self.async_fd.writable().await.map_err(PtyError::Write)?;
+        guard.clear_ready();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    /// `writable` resolves on a writable master, then forgets that readiness:
+    /// a second call waits for a fresh edge instead of letting a drainer spin.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn writable_resolves_once_per_readiness_edge() {
+        let launch = crate::Launch::command(
+            &["/bin/sleep".into(), "5".into()],
+            std::path::Path::new("/"),
+        )
+        .expect("sleep exists");
+        let (_process, _reader, writer) =
+            crate::spawn_pty(&launch, &[], 80, 24, 0, 0).expect("spawn");
+        tokio::time::timeout(Duration::from_secs(2), writer.writable())
+            .await
+            .expect("an idle master is writable")
+            .expect("the reactor works");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), writer.writable())
+                .await
+                .is_err(),
+            "readiness was not cleared: a drainer would spin on EAGAIN"
+        );
     }
 }

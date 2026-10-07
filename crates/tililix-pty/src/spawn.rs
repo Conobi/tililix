@@ -8,18 +8,19 @@
 use std::ffi::{CString, OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::io::{AsFd, AsRawFd, OwnedFd, RawFd};
+use std::sync::Arc;
 
 use crate::{Launch, PtyError};
 
-/// Owns the master side of a PTY pair and the child process ID.
+/// Owns the child process and one reference to the master side of its PTY.
 ///
-/// When dropped, the child is hung up and reaped (see the [`Drop`] impl),
-/// then the master fd is closed via [`OwnedFd`] — so dropping a `PtyProcess`
-/// tears the shell down cleanly instead of leaking it as an orphan reparented
-/// to init or a zombie nothing ever waits on.
+/// When dropped, the child is hung up and reaped (see the [`Drop`] impl), so
+/// the shell is never leaked as an orphan reparented to init or a zombie
+/// nothing waits on. The master fd itself closes when the last
+/// [`PtyProcess::master`] clone drops, which may be after this handle.
 pub struct PtyProcess {
-    /// Master file descriptor (owning).
-    master_fd: OwnedFd,
+    /// Master file descriptor, shared with the reader and the writer.
+    master_fd: Arc<OwnedFd>,
     /// PID of the child (shell) process.
     child_pid: libc::pid_t,
 }
@@ -30,6 +31,11 @@ impl PtyProcess {
     /// The fd remains valid as long as this `PtyProcess` is alive.
     pub fn master_raw_fd(&self) -> RawFd {
         self.master_fd.as_raw_fd()
+    }
+
+    /// The master fd shared with the reader and the writer; it closes when the last holder drops.
+    pub fn master(&self) -> Arc<OwnedFd> {
+        Arc::clone(&self.master_fd)
     }
 
     /// Returns the child (shell) process ID.
@@ -143,8 +149,9 @@ impl Drop for PtyProcess {
     ///
     /// Each phase is [`Self::reap_within`], ~100 ms of non-blocking polling, so
     /// a wedged child costs at most a brief bounded delay, never an indefinite
-    /// freeze. `master_fd` stays open throughout — fields drop *after* this
-    /// method — and closes immediately afterwards.
+    /// freeze. This handle's reference to the master fd is released after
+    /// this method; the fd closes once every [`PtyProcess::master`] clone has
+    /// dropped too.
     fn drop(&mut self) {
         // SAFETY: `child_pid` is the pid forked in `ffi::forkpty_execve`; it names a
         // child we have not yet reaped, so both signals target a valid pid.
@@ -207,8 +214,9 @@ fn null_terminated(strings: &[CString]) -> Vec<*const libc::c_char> {
 ///
 /// # Errors
 ///
-/// [`PtyError::Nul`] if any string holds a NUL byte (nothing is forked), or
-/// [`PtyError::ForkPty`] if the fork fails.
+/// [`PtyError::Nul`] if any string holds a NUL byte (nothing is forked),
+/// [`PtyError::ForkPty`] if the fork fails, or [`PtyError::Fcntl`] if the
+/// master cannot be made non-blocking (the child is reaped).
 pub(crate) fn spawn(
     launch: &Launch,
     env: &[(OsString, OsString)],
@@ -238,10 +246,14 @@ pub(crate) fn spawn(
         &size,
     )
     .map_err(PtyError::ForkPty)?;
-    Ok(PtyProcess {
-        master_fd,
+    let process = PtyProcess {
+        master_fd: Arc::new(master_fd),
         child_pid,
-    })
+    };
+    // The reader and the writer rely on EAGAIN rather than blocking. On
+    // failure, dropping `process` hangs up and reaps the child.
+    crate::ffi::set_nonblocking(process.master_fd.as_fd()).map_err(PtyError::Fcntl)?;
+    Ok(process)
 }
 
 #[cfg(test)]
@@ -339,5 +351,44 @@ mod tests {
             !pid_exists(pid),
             "a SIGHUP-ignoring child should still be SIGKILLed and reaped on drop"
         );
+    }
+
+    /// Dropping the process releases only its own reference: a reader or
+    /// writer holding [`PtyProcess::master`] keeps the fd open until it drops.
+    #[test]
+    fn the_master_outlives_the_process_while_shared() {
+        let process = spawn_argv(&["/bin/sleep", "5"]);
+        let master = process.master();
+        assert_eq!(Arc::strong_count(&master), 2);
+        drop(process);
+        assert_eq!(
+            Arc::strong_count(&master),
+            1,
+            "the process kept a reference"
+        );
+        let target = std::fs::read_link(format!("/proc/self/fd/{}", master.as_raw_fd()))
+            .expect("the fd is still open");
+        assert!(
+            target.to_string_lossy().contains("ptmx"),
+            "the fd now names {target:?}"
+        );
+    }
+
+    /// The master is non-blocking from spawn on: reading a silent child
+    /// returns `WouldBlock` at once instead of blocking the caller.
+    #[test]
+    fn the_master_is_non_blocking() {
+        use std::io::Read;
+        let process = spawn_argv(&["/bin/sleep", "5"]);
+        let mut master = std::fs::File::from(process.master().try_clone().expect("dup the master"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 64];
+            let _ = tx.send(master.read(&mut buf).map_err(|e| e.kind()));
+        });
+        let result = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("the read blocked: the master is in blocking mode");
+        assert_eq!(result, Err(std::io::ErrorKind::WouldBlock));
     }
 }

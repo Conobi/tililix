@@ -80,4 +80,114 @@ pub(crate) fn foreground_pgrp(fd: std::os::unix::io::BorrowedFd<'_>) -> Option<l
 
 // == writer ==
 
+/// Sets `O_NONBLOCK` on the open file description behind `fd`, which every
+/// dup of it shares.
+pub(crate) fn set_nonblocking(fd: std::os::unix::io::BorrowedFd<'_>) -> std::io::Result<()> {
+    let raw = fd.as_raw_fd();
+    // SAFETY: F_GETFL/F_SETFL only read and write the status flags of a valid, borrowed fd.
+    let ok = unsafe {
+        let flags = libc::fcntl(raw, libc::F_GETFL);
+        flags != -1 && libc::fcntl(raw, libc::F_SETFL, flags | libc::O_NONBLOCK) != -1
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// One `write(2)` of `buf` on a non-blocking `fd`, retried on `EINTR`.
+///
+/// `Ok(Some(n))`: the kernel took the first `n` bytes, possibly fewer than
+/// `buf.len()`. `Ok(None)`: `EAGAIN`, nothing taken. Any other error (`EIO`,
+/// `EPIPE`: the reading side is gone) is returned.
+pub(crate) fn write_nonblocking(
+    fd: std::os::unix::io::BorrowedFd<'_>,
+    buf: &[u8],
+) -> std::io::Result<Option<usize>> {
+    loop {
+        // SAFETY: `buf` is valid for `buf.len()` bytes and `fd` is open for the borrow.
+        let n = unsafe { libc::write(fd.as_raw_fd(), buf.as_ptr().cast(), buf.len()) };
+        if n >= 0 {
+            return Ok(Some(n as usize));
+        }
+        let err = std::io::Error::last_os_error();
+        match err.kind() {
+            std::io::ErrorKind::Interrupted => continue,
+            std::io::ErrorKind::WouldBlock => return Ok(None),
+            _ => return Err(err),
+        }
+    }
+}
+
+/// Test helper: sets a pipe's kernel buffer to `bytes` (rounded up to a
+/// page), so tests reach the point where the kernel pushes back exactly.
+#[cfg(test)]
+pub(crate) fn set_pipe_size(
+    fd: std::os::unix::io::BorrowedFd<'_>,
+    bytes: usize,
+) -> std::io::Result<usize> {
+    // SAFETY: F_SETPIPE_SZ only resizes the buffer of a valid, borrowed pipe fd.
+    let n = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETPIPE_SZ, bytes as libc::c_int) };
+    if n < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(n as usize)
+    }
+}
+
+#[cfg(test)]
+mod writer_tests {
+    use std::io::Read;
+    use std::os::unix::io::{AsFd, OwnedFd};
+
+    /// A one-page pipe whose write end is non-blocking; the read end blocks.
+    fn pipe() -> (std::io::PipeReader, OwnedFd) {
+        let (reader, writer) = std::io::pipe().expect("pipe");
+        let writer = OwnedFd::from(writer);
+        super::set_nonblocking(writer.as_fd()).expect("O_NONBLOCK");
+        assert_eq!(
+            super::set_pipe_size(writer.as_fd(), 4096).expect("F_SETPIPE_SZ"),
+            4096
+        );
+        (reader, writer)
+    }
+
+    #[test]
+    fn bytes_written_reach_the_reader() {
+        let (mut reader, writer) = pipe();
+        assert_eq!(
+            super::write_nonblocking(writer.as_fd(), b"hello").expect("write"),
+            Some(5)
+        );
+        let mut buf = [0u8; 5];
+        reader.read_exact(&mut buf).expect("read");
+        assert_eq!(&buf, b"hello");
+    }
+
+    /// A full buffer is `Ok(None)`, not an error; a large write is taken in part.
+    #[test]
+    fn a_full_pipe_takes_part_then_reports_would_block() {
+        let (_reader, writer) = pipe();
+        let big = [b'x'; 10_000];
+        assert_eq!(
+            super::write_nonblocking(writer.as_fd(), &big).expect("write"),
+            Some(4096)
+        );
+        assert_eq!(
+            super::write_nonblocking(writer.as_fd(), b"y").expect("no error"),
+            None
+        );
+    }
+
+    /// No reader left: the hard error comes back (EPIPE here, EIO on a PTY).
+    #[test]
+    fn a_closed_reader_is_an_error() {
+        let (reader, writer) = pipe();
+        drop(reader);
+        let err = super::write_nonblocking(writer.as_fd(), b"x").expect_err("EPIPE");
+        assert_eq!(err.raw_os_error(), Some(libc::EPIPE));
+    }
+}
+
 // == reader / poll / eventfd / sched ==

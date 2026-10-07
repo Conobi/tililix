@@ -1840,6 +1840,7 @@ name = "tililix-pty"
 version = "0.1.0-dev"
 dependencies = [
  "libc",
+ "log",
  "thiserror",
  "tokio",
 ]

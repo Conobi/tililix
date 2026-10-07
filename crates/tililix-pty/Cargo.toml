@@ -9,6 +9,7 @@ description = "PTY spawn and async I/O for Tililix"
 [dependencies]
 tokio = { workspace = true }
 thiserror = { workspace = true }
+log = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
