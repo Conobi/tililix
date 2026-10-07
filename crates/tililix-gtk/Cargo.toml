@@ -15,6 +15,7 @@ path = "src/main.rs"
 tililix-vt = { path = "../tililix-vt" }
 tililix-core = { path = "../tililix-core" }
 tililix-pty = { path = "../tililix-pty" }
+tililix-term = { path = "../tililix-term" }
 gtk4 = { workspace = true }
 libadwaita = { workspace = true }
 pangocairo = { workspace = true }
@@ -48,10 +49,12 @@ default = ["x11"]
 x11 = ["dep:gdk4-x11"]
 # Latency-benchmark instrumentation (scripts/bench). Off by default: a
 # default build contains no timestamp hook.
-bench = []
+bench = ["tililix-term/bench"]
 
 [dev-dependencies]
 criterion = { workspace = true }
+# Test-only PTY hooks for the widget tests.
+tililix-pty = { path = "../tililix-pty", features = ["test-tap"] }
 
 [[bench]]
 name = "render"

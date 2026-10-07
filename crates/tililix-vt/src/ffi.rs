@@ -11,7 +11,7 @@
 
 #![allow(non_camel_case_types, dead_code)]
 
-use crate::terminal::CallbackState;
+use crate::callbacks::CallbackState;
 use std::os::raw::{c_char, c_void};
 
 // ---------------------------------------------------------------------------
@@ -2094,6 +2094,10 @@ unsafe extern "C" fn pwd_changed_trampoline(terminal: GhosttyTerminal, userdata:
         state.on_pwd_reported(terminal_pwd(terminal));
     }
 }
+
+// == render two-phase ==
+
+// == render hold / mode ==
 
 #[cfg(test)]
 mod tests {

@@ -1828,6 +1828,7 @@ dependencies = [
  "thiserror",
  "tililix-core",
  "tililix-pty",
+ "tililix-term",
  "tililix-vt",
  "tokio",
  "toml 0.8.23",
@@ -1841,6 +1842,17 @@ dependencies = [
  "libc",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "tililix-term"
+version = "0.1.0-dev"
+dependencies = [
+ "log",
+ "parking_lot",
+ "tililix-core",
+ "tililix-pty",
+ "tililix-vt",
 ]
 
 [[package]]

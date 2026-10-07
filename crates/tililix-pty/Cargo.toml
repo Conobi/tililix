@@ -12,3 +12,7 @@ thiserror = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[features]
+# Test-only hooks for other crates' tests; never enabled in a normal build.
+test-tap = []

@@ -27,6 +27,12 @@ mod io;
 mod launch;
 mod spawn;
 
+pub mod eventfd;
+pub mod lock_flag;
+pub mod reader;
+pub mod sched;
+pub mod writer;
+
 pub use io::{AsyncPtyReader, AsyncPtyWriter};
 pub use launch::{default_shell, Launch};
 pub use spawn::PtyProcess;

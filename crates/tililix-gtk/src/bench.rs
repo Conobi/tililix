@@ -2,7 +2,8 @@
 //! build's primary instance buffers timestamped events (format:
 //! [`tililix_core::bench`]) and writes them to
 //! `$XDG_RUNTIME_DIR/tililix-bench-<pid>.log` at each prompt marker and
-//! when the application stops.
+//! when the application stops; the final write adds one `lockhist` line per
+//! lock site, cumulative since start-up (the kit keeps the last line per site).
 //! CLI clients never initialise the recorder, so a client run from a bench
 //! build writes nothing.
 
@@ -39,6 +40,8 @@ fn log_path(runtime_dir: Option<OsString>, pid: u32) -> PathBuf {
 struct Recorder {
     out: Mutex<BufWriter<File>>,
     failed: AtomicBool,
+    /// Main-thread terminal-lock waits, indexed like `LockSite::ALL`.
+    lock_waits: Mutex<[bench::LockWaitHistogram; 4]>,
 }
 
 impl Recorder {
@@ -56,6 +59,7 @@ impl Recorder {
         Ok(Self {
             out: Mutex::new(out),
             failed: AtomicBool::new(false),
+            lock_waits: Mutex::new(Default::default()),
         })
     }
 
@@ -77,11 +81,30 @@ impl Recorder {
         }
     }
 
-    /// Writes out every buffered event, whatever its kind. A failure voids the
-    /// run like a failed write does; it is never returned.
+    /// Counts one main-thread lock wait of `wait_us` µs at `site`.
+    fn record_lock_wait(&self, site: bench::LockSite, wait_us: u64) {
+        if let Some(i) = bench::LockSite::ALL.iter().position(|s| *s == site) {
+            self.lock_waits.lock().unwrap_or_else(|e| e.into_inner())[i].record(wait_us);
+        }
+    }
+
+    /// Writes one `lockhist` line per site (every wait since start-up, never
+    /// reset), then every buffered event. Called only at application stop;
+    /// marker flushes go through `write` and add no `lockhist` line. A
+    /// failure voids the run like a failed write does; it is never returned.
     fn flush(&self) {
         let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(e) = out.flush() {
+        let waits = self
+            .lock_waits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let result = bench::LockSite::ALL
+            .iter()
+            .zip(&waits)
+            .try_for_each(|(site, hist)| hist.write_line(&mut *out, *site))
+            .and_then(|()| out.flush());
+        if let Err(e) = result {
             self.fail(&e);
         }
     }
@@ -101,6 +124,7 @@ pub(crate) fn init() {
     match Recorder::open(&path) {
         Ok(recorder) => {
             let _ = RECORDER.set(recorder);
+            tililix_term::shared::set_lock_wait_recorder(record_lock_wait);
             log::info!("bench events go to {}", path.display());
         }
         Err(e) => log::warn!("bench: cannot create {}: {e}", path.display()),
@@ -111,6 +135,13 @@ pub(crate) fn init() {
 pub(crate) fn flush() {
     if let Some(recorder) = RECORDER.get() {
         recorder.flush();
+    }
+}
+
+/// Receives each main-thread terminal-lock wait from `tililix-term`.
+fn record_lock_wait(site: bench::LockSite, wait_us: u64) {
+    if let Some(recorder) = RECORDER.get() {
+        recorder.record_lock_wait(site, wait_us);
     }
 }
 
@@ -242,6 +273,7 @@ mod tests {
     use super::*;
     use std::ffi::OsString;
     use tililix_core::bench::Event;
+    use tililix_core::bench::LockSite;
 
     fn temp_log(name: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(
@@ -271,12 +303,37 @@ mod tests {
         recorder.flush();
         let text = std::fs::read_to_string(&path).expect("read the log");
         std::fs::remove_file(&path).expect("remove the log");
+        let zero = vec!["0"; 24].join(",");
         assert_eq!(
             text,
             format!(
-                "bench v=1 pid={} clock=monotonic-us\nmarker t=42 pane=1\n",
+                "bench v=1 pid={} clock=monotonic-us\nmarker t=42 pane=1\n\
+                 lockhist site=key max=0 buckets={zero}\n\
+                 lockhist site=draw max=0 buckets={zero}\n\
+                 lockhist site=selection max=0 buckets={zero}\n\
+                 lockhist site=other max=0 buckets={zero}\n",
                 std::process::id()
             )
+        );
+    }
+
+    #[test]
+    fn the_final_flush_writes_each_sites_lock_waits() {
+        let path = temp_log("lockhist");
+        let recorder = Recorder::open(&path).expect("open the log");
+        recorder.record_lock_wait(LockSite::Draw, 300);
+        recorder.record_lock_wait(LockSite::Draw, 5);
+        recorder.flush();
+        let text = std::fs::read_to_string(&path).expect("read the log");
+        std::fs::remove_file(&path).expect("remove the log");
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|l| l.starts_with("lockhist "))
+            .collect();
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert_eq!(
+            lines[1],
+            "lockhist site=draw max=300 buckets=0,0,0,1,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0"
         );
     }
 

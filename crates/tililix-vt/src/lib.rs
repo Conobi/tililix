@@ -25,12 +25,15 @@
 
 pub mod ffi;
 
+pub mod callbacks;
 pub mod cell;
+pub mod hold;
 pub mod input;
 pub mod kitty_graphics;
 pub mod log_bridge;
 pub mod paste;
 pub mod screen;
+pub mod snapshot;
 pub mod terminal;
 
 pub use cell::{Cell, CellAttributes, CellFlags, Color};

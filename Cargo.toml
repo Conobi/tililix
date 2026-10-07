@@ -4,6 +4,7 @@ members = [
     "crates/tililix-vt",
     "crates/tililix-core",
     "crates/tililix-pty",
+    "crates/tililix-term",
     "crates/tililix-gtk",
 ]
 
@@ -48,3 +49,5 @@ png = "0.17"
 bitflags = "2"
 hct-cam16 = "0.1"
 unicode-segmentation = "1.12"
+# Fair unlock (`unlock_fair`) for the terminal lock; std's Mutex has no fairness guarantee.
+parking_lot = "0.12"

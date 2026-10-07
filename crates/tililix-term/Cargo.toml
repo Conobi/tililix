@@ -1,0 +1,19 @@
+[package]
+name = "tililix-term"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Per-pane terminal runtime for Tililix: lock, parse thread, events, write queue"
+
+[dependencies]
+tililix-vt = { path = "../tililix-vt" }
+tililix-pty = { path = "../tililix-pty" }
+tililix-core = { path = "../tililix-core" }
+parking_lot = { workspace = true }
+log = { workspace = true }
+
+[features]
+# Times UI-thread lock waits for the bench kit. Off by default: a default
+# build takes no timestamp.
+bench = []

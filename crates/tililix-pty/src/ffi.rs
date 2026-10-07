@@ -77,3 +77,7 @@ pub(crate) fn foreground_pgrp(fd: std::os::unix::io::BorrowedFd<'_>) -> Option<l
     let pgrp = unsafe { libc::tcgetpgrp(fd.as_raw_fd()) };
     (pgrp > 0).then_some(pgrp)
 }
+
+// == writer ==
+
+// == reader / poll / eventfd / sched ==
