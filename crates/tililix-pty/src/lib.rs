@@ -70,6 +70,14 @@ pub enum PtyError {
     #[error("PTY write failed: {0}")]
     Write(std::io::Error),
 
+    /// `poll` on the master or the eventfd failed.
+    #[error("poll failed: {0}")]
+    Poll(std::io::Error),
+
+    /// The eventfd could not be created.
+    #[error("eventfd failed: {0}")]
+    EventFd(std::io::Error),
+
     /// The program is not an executable file on `PATH` or under the cwd (or argv was empty).
     #[error("command not found: {}", .0.to_string_lossy())]
     CommandNotFound(std::ffi::OsString),

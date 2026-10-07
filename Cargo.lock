@@ -1851,9 +1851,11 @@ version = "0.1.0-dev"
 dependencies = [
  "log",
  "parking_lot",
+ "png",
  "tililix-core",
  "tililix-pty",
  "tililix-vt",
+ "tokio",
 ]
 
 [[package]]

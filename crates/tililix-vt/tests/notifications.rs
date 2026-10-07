@@ -6,7 +6,14 @@ use tililix_vt::{ProgressState, Terminal, TerminalEvent};
 fn events_of(bytes: &[u8]) -> Vec<TerminalEvent> {
     let mut term = Terminal::new(24, 80, 100).expect("terminal creation");
     term.feed(bytes);
-    term.drain_events()
+    drained(&mut term)
+}
+
+/// Every event queued since the last drain.
+fn drained(term: &mut Terminal) -> Vec<TerminalEvent> {
+    let mut events = Vec::new();
+    term.drain_events_into(&mut events);
+    events
 }
 
 fn notification(title: &str, body: &str) -> TerminalEvent {
@@ -129,9 +136,9 @@ fn progress_percentage_is_clamped() {
 fn sequence_split_across_feeds_emits_once() {
     let mut term = Terminal::new(24, 80, 100).expect("terminal creation");
     term.feed(b"\x1b]777;notify;Ti");
-    assert!(term.drain_events().is_empty());
+    assert!(drained(&mut term).is_empty());
     term.feed(b"tle;Body\x07");
-    assert_eq!(term.drain_events(), vec![notification("Title", "Body")]);
+    assert_eq!(drained(&mut term), vec![notification("Title", "Body")]);
 }
 
 #[test]
@@ -142,7 +149,7 @@ fn callbacks_still_reach_a_moved_terminal() {
     terminals.push(Terminal::new(24, 80, 100).expect("terminal creation"));
     let mut moved = Box::new(terminals.pop().expect("one terminal"));
     moved.feed(b"\x07\x1b]9;Moved\x07");
-    let events = moved.drain_events();
+    let events = drained(&mut moved);
     assert!(events.contains(&TerminalEvent::Bell), "{events:?}");
     assert!(events.contains(&notification("", "Moved")), "{events:?}");
 }

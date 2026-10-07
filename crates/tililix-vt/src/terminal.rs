@@ -454,7 +454,12 @@ impl Terminal {
 
     /// Drain accumulated write-PTY data (DA responses, etc.).
     pub fn drain_write_pty(&mut self) -> Vec<Vec<u8>> {
-        self.callback_state.write_pty_buf.take()
+        self.callback_state
+            .write_pty_buf
+            .take()
+            .iter()
+            .map(<[u8]>::to_vec)
+            .collect()
     }
 
     /// Get the raw terminal handle for use with other FFI calls.

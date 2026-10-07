@@ -101,7 +101,8 @@ fn kitty_graphics_transmit_and_query_placements() {
     terminal.feed(&apc_seq);
 
     // 4. Drain any write-PTY responses (graphics protocol may send OK response).
-    let responses = terminal.drain_write_pty();
+    let mut responses = tililix_vt::callbacks::Replies::default();
+    terminal.drain_write_pty_into(&mut responses);
     for (i, resp) in responses.iter().enumerate() {
         let text = String::from_utf8_lossy(resp);
         eprintln!("Response {i}: {:?}", text);

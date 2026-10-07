@@ -5,7 +5,66 @@
 use std::cell::Cell;
 
 use crate::ffi;
-use crate::terminal::{ProgressState, TerminalEvent};
+use crate::terminal::{ProgressState, Terminal, TerminalEvent};
+
+/// Replies drained from the terminal, boundaries kept so each one is queued or dropped whole.
+#[derive(Debug, Default)]
+pub struct Replies {
+    bytes: Vec<u8>,
+    ends: Vec<usize>,
+}
+
+impl Replies {
+    /// Appends one reply; an empty one is skipped (it would write nothing).
+    pub(crate) fn push(&mut self, reply: &[u8]) {
+        if reply.is_empty() {
+            return;
+        }
+        self.bytes.extend_from_slice(reply);
+        self.ends.push(self.bytes.len());
+    }
+
+    /// Each reply, in the order the terminal produced them.
+    pub fn iter(&self) -> impl Iterator<Item = &[u8]> {
+        self.ends.iter().scan(0usize, move |start, &end| {
+            let reply = &self.bytes[*start..end];
+            *start = end;
+            Some(reply)
+        })
+    }
+
+    /// Number of replies, not bytes.
+    pub fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ends.is_empty()
+    }
+
+    /// Empties it, keeping both buffers' capacity.
+    pub fn clear(&mut self) {
+        self.bytes.clear();
+        self.ends.clear();
+    }
+}
+
+impl Terminal {
+    /// Clears `out`, then swaps it with the internal buffer, so steady-state draining allocates nothing.
+    pub fn drain_write_pty_into(&mut self, out: &mut Replies) {
+        out.clear();
+        let mut pending = self.callback_state.write_pty_buf.take();
+        std::mem::swap(out, &mut pending);
+        self.callback_state.write_pty_buf.set(pending);
+    }
+
+    /// Moves every queued event into `out`, oldest first; the internal buffer keeps its capacity.
+    pub fn drain_events_into(&mut self, out: &mut impl Extend<TerminalEvent>) {
+        let mut events = self.callback_state.events.take();
+        out.extend(events.drain(..));
+        self.callback_state.events.set(events);
+    }
+}
 
 /// Per-terminal userdata carried through C callbacks.
 ///
@@ -16,8 +75,8 @@ use crate::terminal::{ProgressState, TerminalEvent};
 pub(crate) struct CallbackState {
     /// Pending events from callbacks.
     pub(crate) events: Cell<Vec<TerminalEvent>>,
-    /// Accumulator for write-PTY data.
-    pub(crate) write_pty_buf: Cell<Vec<Vec<u8>>>,
+    /// Replies to write back to the PTY, one entry per callback.
+    pub(crate) write_pty_buf: Cell<Replies>,
     /// Terminal dimensions for the SIZE callback.
     pub(crate) cols: Cell<u16>,
     pub(crate) rows: Cell<u16>,
@@ -32,10 +91,10 @@ impl CallbackState {
         self.events.set(events);
     }
 
-    /// Queues a reply the terminal wants written back to the PTY.
+    /// Queues a reply the terminal wants written back to the PTY, as one entry.
     pub(crate) fn on_write_pty(&self, data: &[u8]) {
         let mut buf = self.write_pty_buf.take();
-        buf.push(data.to_vec());
+        buf.push(data);
         self.write_pty_buf.set(buf);
     }
 
@@ -162,5 +221,77 @@ mod tests {
             Some(Paused(Some(100)))
         );
         assert_eq!(progress_state(5, 50), None);
+    }
+}
+
+#[cfg(test)]
+mod drain_tests {
+    use super::*;
+    use crate::terminal::{Terminal, TerminalEvent};
+
+    fn terminal() -> Terminal {
+        Terminal::new(24, 80, 100).expect("terminal creation")
+    }
+
+    #[test]
+    fn replies_keep_their_boundaries() {
+        let mut replies = Replies::default();
+        replies.push(b"\x1b[?62c");
+        replies.push(b"");
+        replies.push(b"\x1b[8;24;80t");
+        assert_eq!(replies.len(), 2, "an empty reply is skipped");
+        assert_eq!(
+            replies.iter().collect::<Vec<_>>(),
+            [&b"\x1b[?62c"[..], &b"\x1b[8;24;80t"[..]]
+        );
+        replies.clear();
+        assert!(replies.is_empty());
+        assert_eq!(replies.iter().count(), 0);
+    }
+
+    /// One callback, one reply: each can then be queued or dropped whole.
+    /// If this fails because libghostty split one reply over two callbacks,
+    /// whole-reply dropping would need merging.
+    #[test]
+    fn draining_keeps_each_reply_whole() {
+        let mut term = terminal();
+        let mut out = Replies::default();
+        term.feed(b"\x1b[c\x1b[18t");
+        term.drain_write_pty_into(&mut out);
+        assert_eq!(out.len(), 2, "{out:?}");
+        let replies: Vec<&[u8]> = out.iter().collect();
+        assert!(replies[0].starts_with(b"\x1b[?"), "{replies:?}");
+        assert!(replies[1].starts_with(b"\x1b[8;24;80"), "{replies:?}");
+        term.drain_write_pty_into(&mut out);
+        assert!(out.is_empty(), "a drain leaves nothing behind");
+    }
+
+    /// Steady state swaps two buffers back and forth and allocates nothing.
+    #[test]
+    fn draining_reuses_two_buffers() {
+        let mut term = terminal();
+        let mut out = Replies::default();
+        let mut buffers = Vec::new();
+        for _ in 0..4 {
+            term.feed(b"\x1b[c");
+            term.drain_write_pty_into(&mut out);
+            buffers.push(out.bytes.as_ptr());
+        }
+        assert_eq!(buffers[0], buffers[2]);
+        assert_eq!(buffers[1], buffers[3]);
+    }
+
+    #[test]
+    fn draining_events_appends_in_order() {
+        let mut term = terminal();
+        let mut out = Vec::new();
+        term.feed(b"\x07\x1b]2;t\x07");
+        term.drain_events_into(&mut out);
+        assert_eq!(
+            out,
+            [TerminalEvent::Bell, TerminalEvent::TitleChanged("t".into())]
+        );
+        term.drain_events_into(&mut out);
+        assert_eq!(out.len(), 2, "nothing new, nothing added");
     }
 }

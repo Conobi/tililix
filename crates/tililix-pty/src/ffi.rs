@@ -136,6 +136,61 @@ pub(crate) fn set_pipe_size(
     }
 }
 
+// == reader / poll / eventfd / sched ==
+
+/// A new eventfd with counter 0, non-blocking and close-on-exec.
+pub(crate) fn eventfd() -> std::io::Result<OwnedFd> {
+    // SAFETY: eventfd takes no pointers.
+    let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: eventfd just returned this fd and nothing else owns it.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// One read(2) into `buf`; EINTR is returned, not retried.
+pub(crate) fn read(
+    fd: std::os::unix::io::BorrowedFd<'_>,
+    buf: &mut [u8],
+) -> std::io::Result<usize> {
+    // SAFETY: `buf` is valid for `buf.len()` writable bytes; `fd` is open for the call.
+    let n = unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+    if n < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(n.unsigned_abs())
+    }
+}
+
+/// poll(2) on `fds` with no timeout; EINTR retried. Fills each `revents`.
+pub(crate) fn poll_forever(fds: &mut [libc::pollfd]) -> std::io::Result<()> {
+    loop {
+        // SAFETY: `fds` points at `fds.len()` initialised pollfd entries for the call.
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) };
+        if rc >= 0 {
+            return Ok(());
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() != std::io::ErrorKind::Interrupted {
+            return Err(err);
+        }
+    }
+}
+
+/// Sets the calling thread's nice (setpriority on its tid: Linux nice is per thread).
+pub(crate) fn set_thread_nice(nice: libc::c_int) -> std::io::Result<()> {
+    // SAFETY: gettid has no arguments and cannot fail.
+    let tid = unsafe { libc::gettid() };
+    // SAFETY: setpriority only reads its integer arguments.
+    let rc = unsafe { libc::setpriority(libc::PRIO_PROCESS, tid.unsigned_abs(), nice) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
 #[cfg(test)]
 mod writer_tests {
     use std::io::Read;
@@ -189,5 +244,3 @@ mod writer_tests {
         assert_eq!(err.raw_os_error(), Some(libc::EPIPE));
     }
 }
-
-// == reader / poll / eventfd / sched ==

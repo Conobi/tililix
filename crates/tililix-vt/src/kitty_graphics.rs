@@ -575,6 +575,42 @@ mod tests {
         decode_png_into(std::ptr::null(), png_bytes, &mut out)
     }
 
+    /// Decodes and returns `(width, height, data_len)`; the buffer is leaked as in `decodes`.
+    fn decoded_size(png_bytes: &[u8]) -> Option<(u32, u32, usize)> {
+        let mut out = ffi::GhosttySysImage {
+            width: 0,
+            height: 0,
+            data: std::ptr::null_mut(),
+            data_len: 0,
+        };
+        decode_png_into(std::ptr::null(), png_bytes, &mut out).then_some((
+            out.width,
+            out.height,
+            out.data_len,
+        ))
+    }
+
+    /// Parse threads decode at once: the decoder keeps no shared state (a fresh
+    /// decoder and frame buffer per call, the caller's allocator), so two threads
+    /// decoding different images each get their own size back, every time.
+    #[test]
+    fn two_threads_decode_at_once() {
+        let wide = rgba_png(64, 8);
+        let tall = rgba_png(8, 64);
+        std::thread::scope(|s| {
+            let a = s.spawn(|| (0..200).all(|_| decoded_size(&wide) == Some((64, 8, 64 * 8 * 4))));
+            let b = s.spawn(|| (0..200).all(|_| decoded_size(&tall) == Some((8, 64, 8 * 64 * 4))));
+            assert!(
+                a.join().expect("thread a"),
+                "thread a got another image's size"
+            );
+            assert!(
+                b.join().expect("thread b"),
+                "thread b got another image's size"
+            );
+        });
+    }
+
     /// The side limit holds in the decoder itself, not only in
     /// libghostty-vt's check of the decoded result: a valid image one pixel
     /// too wide or too tall is refused, the largest legal side is not.

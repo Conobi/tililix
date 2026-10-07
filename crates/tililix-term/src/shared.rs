@@ -4,13 +4,15 @@
 //! ([`tililix_pty::lock_flag`]), so a nested acquisition is caught instead
 //! of deadlocking.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
 use parking_lot::{Mutex, MutexGuard};
 use tililix_core::bench::LockSite;
 use tililix_pty::lock_flag::InsideTerminalLock;
-use tililix_vt::Terminal;
+use tililix_vt::{Terminal, TerminalEvent};
+
+use crate::events::{EventBatch, PendingEvents};
 
 /// A pane's terminal and the count of UI-thread callers waiting for it.
 ///
@@ -19,6 +21,11 @@ use tililix_vt::Terminal;
 pub struct TerminalShared {
     terminal: Mutex<Terminal>,
     demand: AtomicU32,
+    /// Set by the parse thread, cleared by the main thread's wake callback;
+    /// one posted wake per false→true flip.
+    wake_pending: AtomicBool,
+    /// Never locked while the terminal lock is held (lock order rule).
+    events: Mutex<PendingEvents>,
 }
 
 impl TerminalShared {
@@ -27,6 +34,8 @@ impl TerminalShared {
         Arc::new(Self {
             terminal: Mutex::new(terminal),
             demand: AtomicU32::new(0),
+            wake_pending: AtomicBool::new(false),
+            events: Mutex::new(PendingEvents::default()),
         })
     }
 
@@ -74,6 +83,53 @@ impl TerminalShared {
     /// UI-thread callers currently waiting for or holding the lock.
     pub fn demand(&self) -> u32 {
         self.demand.load(Ordering::Acquire)
+    }
+
+    /// Parse thread: merges events (never with the terminal lock held).
+    /// PwdReported only sets the flag.
+    ///
+    /// Leaves `events` empty with its capacity, ready for the next slice.
+    pub fn merge_events(&self, events: &mut Vec<TerminalEvent>) {
+        debug_assert!(
+            !tililix_pty::lock_flag::inside_terminal_lock(),
+            "events are merged after the terminal lock is released"
+        );
+        if events.is_empty() {
+            return;
+        }
+        let mut pending = self.events.lock();
+        for event in events.drain(..) {
+            pending.merge(event);
+        }
+    }
+
+    /// Parse thread, once, after its last merge: the next batch ends with `exited`.
+    pub fn mark_exited(&self) {
+        self.events.lock().mark_exited();
+    }
+
+    /// Parse thread: sets wake_pending; true when it was clear, so the caller
+    /// must post one wake.
+    pub fn request_wake(&self) -> bool {
+        !self.wake_pending.swap(true, Ordering::AcqRel)
+    }
+
+    /// Main thread wake callback: clears wake_pending first, then takes the batch.
+    ///
+    /// In that order, an event merged after the take finds the flag clear and
+    /// posts a new wake. The events mutex orders the flag with the merge.
+    pub fn begin_wake_apply(&self) -> EventBatch {
+        debug_assert!(
+            !tililix_pty::lock_flag::inside_terminal_lock(),
+            "the wake is applied outside the terminal lock"
+        );
+        self.wake_pending.store(false, Ordering::Release);
+        self.events.lock().take()
+    }
+
+    /// Lifetime high-water mark and drop counts of the event merge.
+    pub fn event_stats(&self) -> EventStats {
+        self.events.lock().stats()
     }
 }
 
@@ -145,6 +201,16 @@ impl TermGuard<'_> {
     }
 }
 
+/// Lifetime counters of a pane's event merge, for the bench's event-queue line.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EventStats {
+    /// Largest `PendingEvents::approx_bytes` seen.
+    pub high_water_bytes: usize,
+    pub notifications_dropped: u64,
+    /// Bells merged away: a wake rings once however many arrived.
+    pub bells_coalesced: u64,
+}
+
 #[cfg(feature = "bench")]
 static LOCK_WAIT_RECORDER: std::sync::OnceLock<fn(LockSite, u64)> = std::sync::OnceLock::new();
 
@@ -178,5 +244,83 @@ mod tests {
         assert!(s.wants_fair_unlock());
         s.demand.fetch_sub(1, Ordering::AcqRel);
         assert!(!s.wants_fair_unlock());
+    }
+}
+
+#[cfg(test)]
+mod wake_tests {
+    use super::*;
+    use tililix_vt::{Terminal, TerminalEvent};
+
+    fn shared() -> Arc<TerminalShared> {
+        TerminalShared::new(Terminal::new(24, 80, 100).expect("terminal"))
+    }
+
+    #[test]
+    fn shared_state_crosses_threads() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<TerminalShared>();
+    }
+
+    #[test]
+    fn one_wake_until_the_owner_applies() {
+        let s = shared();
+        assert!(s.request_wake());
+        assert!(!s.request_wake(), "a pending wake is not posted twice");
+        let _ = s.begin_wake_apply();
+        assert!(s.request_wake(), "applying re-arms the wake");
+    }
+
+    #[test]
+    fn events_merged_after_a_take_wait_for_the_next_wake() {
+        let s = shared();
+        s.merge_events(&mut vec![TerminalEvent::Bell]);
+        assert!(s.request_wake());
+        assert!(s.begin_wake_apply().bell);
+        s.merge_events(&mut vec![TerminalEvent::TitleChanged("late".into())]);
+        assert!(s.request_wake(), "the late event needs its own wake");
+        assert_eq!(s.begin_wake_apply().title.as_deref(), Some("late"));
+    }
+
+    #[test]
+    fn merging_empties_the_callers_buffer_and_keeps_its_capacity() {
+        let s = shared();
+        let mut events = vec![TerminalEvent::Bell, TerminalEvent::Bell];
+        s.merge_events(&mut events);
+        assert!(events.is_empty());
+        assert!(events.capacity() >= 2);
+    }
+
+    #[test]
+    fn exited_comes_after_what_was_merged_before_it() {
+        let s = shared();
+        s.merge_events(&mut vec![TerminalEvent::TitleChanged("last".into())]);
+        s.mark_exited();
+        let order: Vec<_> = s.begin_wake_apply().into_ordered().collect();
+        assert_eq!(
+            order,
+            [
+                crate::events::AppliedEvent::Title("last".into()),
+                crate::events::AppliedEvent::Exited
+            ]
+        );
+    }
+
+    #[test]
+    fn stats_count_coalesced_bells() {
+        let s = shared();
+        s.merge_events(&mut vec![TerminalEvent::Bell; 3]);
+        let _ = s.begin_wake_apply();
+        assert_eq!(s.event_stats().bells_coalesced, 2);
+        assert!(s.event_stats().high_water_bytes > 0);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "terminal lock")]
+    fn merging_under_the_terminal_lock_panics_in_debug() {
+        let s = shared();
+        let _guard = s.lock().expect("first lock");
+        s.merge_events(&mut vec![TerminalEvent::Bell]);
     }
 }
