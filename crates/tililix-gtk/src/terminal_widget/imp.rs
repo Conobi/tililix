@@ -1,0 +1,303 @@
+//! GObject state of the terminal widget. Each child module owns one concern
+//! and keeps its state in a struct of its own, grouped here as one field.
+
+mod controllers;
+mod draw;
+mod focus;
+mod keys;
+mod paste;
+mod pointer;
+mod pty_io;
+mod scroll;
+mod selection;
+mod visibility;
+
+use draw::FrameState;
+use focus::FocusState;
+use pty_io::PaneIo;
+use selection::SelectionState;
+use visibility::VisibilityState;
+
+use std::cell::RefCell as StdRefCell;
+use std::cell::{Cell, RefCell};
+use std::sync::OnceLock;
+
+use glib::subclass::prelude::*;
+use glib::subclass::Signal;
+use gtk4::prelude::*;
+use gtk4::subclass::prelude::*;
+
+use tililix_vt::{enable_kitty_graphics, install_png_decoder, Terminal};
+
+use crate::input::GhosttyInput;
+use tililix_core::CursorStyle;
+
+thread_local! {
+    /// What the next terminal's child runs and the pane number exported to
+    /// it, consumed by `constructed()`. Set by `TabWidget::create_terminal`.
+    pub(crate) static PENDING_LAUNCH: StdRefCell<Option<(tililix_pty::Launch, Option<u32>)>> = const { StdRefCell::new(None) };
+    /// Profile font family, consumed by `constructed()`.
+    pub(crate) static PROFILE_FONT_FAMILY: StdRefCell<Option<String>> = const { StdRefCell::new(None) };
+    /// Profile font size, consumed by `constructed()`.
+    pub(crate) static PROFILE_FONT_SIZE: StdRefCell<Option<f64>> = const { StdRefCell::new(None) };
+    /// Profile cursor style, consumed by `constructed()`.
+    pub(crate) static PROFILE_CURSOR_STYLE: StdRefCell<Option<CursorStyle>> = const { StdRefCell::new(None) };
+    /// Profile scrollback lines, consumed by `constructed()`.
+    pub(crate) static PROFILE_SCROLLBACK: StdRefCell<Option<usize>> = const { StdRefCell::new(None) };
+}
+
+/// Initial terminal rows.
+const INITIAL_ROWS: usize = 24;
+/// Initial terminal columns.
+const INITIAL_COLS: usize = 80;
+
+/// Inner implementation for [`super::TerminalWidget`].
+pub struct TerminalWidget {
+    /// The inner drawing surface. Created during `constructed` and
+    /// unparented during `dispose`.
+    pub(super) drawing_area: RefCell<Option<gtk4::DrawingArea>>,
+    /// The libghostty-vt terminal state machine.
+    pub(super) terminal: RefCell<Option<Terminal>>,
+    /// PTY process, its I/O tasks and the output coalescing buffer.
+    pub(super) io: PaneIo,
+    /// Renderer and what it reuses between frames.
+    pub(super) frame: FrameState,
+    /// Selection, its auto-scroll and the hovered URL.
+    pub(super) sel: SelectionState,
+    /// Keyboard focus and cursor blink.
+    pub(super) focus: FocusState,
+    /// Whether the pane can be seen.
+    pub(super) vis: VisibilityState,
+    /// Input encoder for translating GDK key/mouse events to VT sequences.
+    input: RefCell<Option<GhosttyInput>>,
+    /// Set by a primary press that only moved the focus here, so its
+    /// release is swallowed too and the program never sees half a click.
+    suppress_primary_release: Cell<bool>,
+    /// Selection overlay RGBA in `0..=1`: the pane's accent, set by resync.
+    pub(super) selection_color: Cell<(f64, f64, f64, f64)>,
+    /// The most recent OSC title, if any.
+    pub(super) current_title: RefCell<String>,
+    /// Last known mouse position in pixel coordinates.
+    ///
+    /// Updated by the motion controller on every mouse move, read by the
+    /// scroll handler when mouse tracking is active (the encoder needs
+    /// the pointer position to report cell coordinates).
+    last_mouse_pos: Cell<(f64, f64)>,
+    /// Pure state machine for the fallback key repeat lifecycle.
+    key_repeat: RefCell<tililix_core::KeyRepeatState>,
+    /// Source ID for the fallback key repeat timer.
+    repeat_source: RefCell<Option<glib::SourceId>>,
+    /// Config font family for renderer creation on first draw.
+    pub(super) config_font_family: RefCell<String>,
+    /// Config font size for renderer creation on first draw.
+    config_font_size: Cell<f64>,
+    /// Config default foreground color for renderer creation on first draw.
+    config_fg: Cell<(f64, f64, f64)>,
+    /// Config default background color for renderer creation on first draw.
+    config_bg: Cell<(f64, f64, f64)>,
+    /// Config cursor color for renderer creation on first draw.
+    config_cursor_color: Cell<(f64, f64, f64)>,
+    /// Cached unfocused text transparency from appearance config.
+    pub(super) config_unfocused_text_transparency: Cell<f64>,
+    /// Cached unfocused text desaturation from appearance config.
+    pub(super) config_unfocused_text_desaturation: Cell<f64>,
+    /// GtkAdjustment driving the scrollbar, synced from terminal.scrollbar_state().
+    pub(super) scroll_adjustment: gtk4::Adjustment,
+    /// True while programmatically updating the adjustment (suppresses value-changed handler).
+    is_programmatic_scroll: Cell<bool>,
+    /// True while the user is dragging the scrollbar thumb (suppresses programmatic sync).
+    pub(super) is_user_dragging: Cell<bool>,
+    /// Weak reference to the scrollbar widget for visibility toggling.
+    pub(super) scrollbar_widget: RefCell<Option<glib::WeakRef<gtk4::Scrollbar>>>,
+    /// Cached color profile for context color harmonization.
+    pub(super) scheme_color_profile: RefCell<Option<tililix_core::context::SchemeColorProfile>>,
+    /// The colours this pane's scheme asks for, before any context tint.
+    /// Kept so the tint can be recomputed, or removed, without the caller
+    /// having to re-resolve the profile.
+    pub(super) base_colors: RefCell<Option<tililix_core::ColorConfig>>,
+    /// The pane's public (CLI / `TILILIX_PANE`) number, fixed at
+    /// construction; `None` outside an application.
+    pub(super) pane_number: Cell<Option<u32>>,
+    /// Bench scanners and frame bookkeeping.
+    #[cfg(feature = "bench")]
+    pub(super) bench: RefCell<crate::bench::PaneBench>,
+}
+
+impl Default for TerminalWidget {
+    fn default() -> Self {
+        Self {
+            drawing_area: RefCell::new(None),
+            terminal: RefCell::new(None),
+            io: PaneIo::default(),
+            frame: FrameState::default(),
+            sel: SelectionState::default(),
+            focus: FocusState::default(),
+            vis: VisibilityState::default(),
+            input: RefCell::new(None),
+            suppress_primary_release: Cell::new(false),
+            selection_color: Cell::new(crate::renderer::DEFAULT_SELECTION_COLOR),
+            current_title: RefCell::new(String::new()),
+            last_mouse_pos: Cell::new((0.0, 0.0)),
+            key_repeat: RefCell::new(tililix_core::KeyRepeatState::new()),
+            repeat_source: RefCell::new(None),
+            config_font_family: RefCell::new("monospace".to_string()),
+            config_font_size: Cell::new(12.0),
+            config_fg: Cell::new((1.0, 1.0, 1.0)),
+            config_bg: Cell::new((0.0, 0.0, 0.0)),
+            config_cursor_color: Cell::new((1.0, 1.0, 1.0)),
+            config_unfocused_text_transparency: Cell::new(0.2),
+            config_unfocused_text_desaturation: Cell::new(0.1),
+            scroll_adjustment: gtk4::Adjustment::new(0.0, 0.0, 0.0, 1.0, 0.0, 0.0),
+            is_programmatic_scroll: Cell::new(false),
+            is_user_dragging: Cell::new(false),
+            scrollbar_widget: RefCell::new(None),
+            scheme_color_profile: RefCell::new(None),
+            base_colors: RefCell::new(None),
+            pane_number: Cell::new(None),
+            #[cfg(feature = "bench")]
+            bench: RefCell::default(),
+        }
+    }
+}
+
+#[glib::object_subclass]
+impl ObjectSubclass for TerminalWidget {
+    const NAME: &'static str = "TililixTerminalWidget";
+    type Type = super::TerminalWidget;
+    type ParentType = gtk4::Widget;
+
+    fn class_init(klass: &mut Self::Class) {
+        klass.set_layout_manager_type::<gtk4::BinLayout>();
+        klass.set_accessible_role(gtk4::AccessibleRole::Group);
+    }
+}
+
+impl ObjectImpl for TerminalWidget {
+    fn signals() -> &'static [Signal] {
+        static SIGNALS: OnceLock<Vec<Signal>> = OnceLock::new();
+        SIGNALS.get_or_init(|| {
+            vec![
+                Signal::builder("shell-exited").build(),
+                Signal::builder("title-changed")
+                    .param_types([String::static_type()])
+                    .build(),
+                Signal::builder("context-menu-requested")
+                    .param_types([f64::static_type(), f64::static_type()])
+                    .build(),
+                Signal::builder("bell").build(),
+                Signal::builder("desktop-notification")
+                    .param_types([String::static_type(), String::static_type()])
+                    .build(),
+                Signal::builder("progress")
+                    .param_types([u8::static_type(), i32::static_type()])
+                    .build(),
+            ]
+        })
+    }
+
+    fn constructed(&self) {
+        self.parent_constructed();
+
+        let widget = self.obj();
+
+        // --- Install the PNG decoder (process-global, once) ---
+        use std::sync::Once;
+        static PNG_DECODER_INIT: Once = Once::new();
+        PNG_DECODER_INIT.call_once(|| {
+            install_png_decoder();
+        });
+
+        // Read per-profile overrides seeded by create_terminal().
+        let defaults = tililix_core::Profile::default();
+        let font_family = PROFILE_FONT_FAMILY
+            .with(|s| s.borrow_mut().take())
+            .unwrap_or(defaults.font_family.clone());
+        let font_size = PROFILE_FONT_SIZE
+            .with(|s| s.borrow_mut().take())
+            .unwrap_or(defaults.font_size);
+        let cursor_style = PROFILE_CURSOR_STYLE
+            .with(|s| s.borrow_mut().take())
+            .unwrap_or(defaults.cursor_style);
+        let scrollback = PROFILE_SCROLLBACK
+            .with(|s| s.borrow_mut().take())
+            .unwrap_or(defaults.scrollback_lines);
+
+        // Store font values for the lazy renderer creation.
+        // Colors are transient — overwritten by apply_profile_scheme
+        // in create_terminal before any frame renders.
+        *self.config_font_family.borrow_mut() = font_family;
+        self.config_font_size.set(font_size);
+
+        // --- Create the VT terminal ---
+        let mut terminal = Terminal::new(INITIAL_ROWS, INITIAL_COLS, scrollback)
+            .expect("libghostty-vt terminal creation should succeed");
+
+        // Enable Kitty graphics: 64 MiB storage, all transmission mediums.
+        if let Err(e) = enable_kitty_graphics(&terminal, 64 * 1024 * 1024) {
+            log::warn!("Kitty graphics left disabled: {e}");
+        }
+
+        // Set cursor style from profile (DECSCUSR escape).
+        let cursor_escape = format!("\x1b[{} q", cursor_style.decscusr_param());
+        terminal.feed(cursor_escape.as_bytes());
+
+        // VT color overrides are set by apply_profile_scheme in
+        // create_terminal, which always runs before the first frame.
+
+        // --- Create the input encoder ---
+        let input = GhosttyInput::new();
+
+        self.start_pty_io();
+        self.install_drawing_area();
+
+        *self.terminal.borrow_mut() = Some(terminal);
+        *self.input.borrow_mut() = Some(input);
+        // Make this widget focusable so it can receive keyboard events.
+        widget.set_focusable(true);
+        widget.set_hexpand(true);
+        widget.set_vexpand(true);
+
+        self.setup_event_controllers();
+        self.install_visibility_tracking();
+
+        // Start cursor blink timer (default cursor is blinking bar).
+        self.start_cursor_blink();
+
+        // The label carries the pane's public number, the one the CLI
+        // lists and the shell sees as `TILILIX_PANE`. A pane keeps that
+        // number for life (moves between tabs keep the widget), so the
+        // label is set once here and never re-indexed.
+        let label = super::accessible_label(self.pane_number.get());
+        widget.update_property(&[gtk4::accessible::Property::Label(&label)]);
+    }
+
+    fn dispose(&self) {
+        // Stop blink and fallback key repeat timers.
+        self.stop_cursor_blink();
+        self.cancel_repeat_timer();
+
+        self.stop_pty_io();
+
+        // Drop VT state.
+        self.input.borrow_mut().take();
+        self.terminal.borrow_mut().take();
+        self.frame.renderer.borrow_mut().take();
+
+        // Unparent the DrawingArea.
+        if let Some(da) = self.drawing_area.borrow_mut().take() {
+            da.unparent();
+        }
+    }
+}
+
+impl WidgetImpl for TerminalWidget {
+    fn measure(&self, orientation: gtk4::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
+        let min = 80;
+        let nat = match orientation {
+            gtk4::Orientation::Horizontal => 800,
+            gtk4::Orientation::Vertical => 600,
+            _ => 400,
+        };
+        (min, nat, -1, -1)
+    }
+}
