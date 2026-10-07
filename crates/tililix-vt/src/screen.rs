@@ -11,7 +11,7 @@ use crate::cell::{Cell, CellAttributes, CellFlags};
 /// The visible screen buffer.
 ///
 /// Maintains a flat cell grid and a generation counter bumped on every
-/// change. The grid is populated by [`Terminal::screen()`] from the
+/// change. The grid is filled by `RenderGuard::finish_snapshot` from the
 /// libghostty-vt render state.
 #[derive(Debug, Clone)]
 pub struct Screen {
@@ -64,7 +64,7 @@ impl Screen {
         self.cols
     }
 
-    /// Resize the screen. Existing data is cleared -- `sync_screen()`
+    /// Resize the screen. Existing data is cleared -- the next snapshot copy
     /// repopulates from the C API after any resize.
     pub fn resize(&mut self, rows: usize, cols: usize) {
         self.cells.clear();

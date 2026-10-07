@@ -4,6 +4,7 @@
 //! containing a realistic mix of text, SGR sequences, and cursor movement.
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
+use tililix_vt::snapshot::Snapshot;
 use tililix_vt::Terminal;
 
 /// Build a realistic terminal data block mixing plain text, SGR color
@@ -55,5 +56,37 @@ fn vt_parse_throughput(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, vt_parse_throughput);
+/// Producer-side cost of the draw path: a 16 KiB slice then a refresh (dirty
+/// rows only), and an idle refresh (nothing dirty).
+fn snapshot_refresh(c: &mut Criterion) {
+    let mut group = c.benchmark_group("snapshot");
+    let slice = generate_test_data(16 * 1024);
+    for &(rows, cols, label) in &[(24usize, 80usize, "80x24"), (50, 200, "200x50")] {
+        group.bench_function(BenchmarkId::new("feed_16k_then_refresh", label), |b| {
+            let mut term = Terminal::new(rows, cols, 10_000).expect("terminal creation");
+            let render = term.render_handle();
+            let mut snap = Snapshot::new();
+            b.iter(|| {
+                term.feed(&slice);
+                let mut guard = render.lock();
+                term.begin_snapshot(&mut guard, &mut snap);
+                guard.finish_snapshot(&mut snap);
+            });
+        });
+        group.bench_function(BenchmarkId::new("idle_refresh", label), |b| {
+            let mut term = Terminal::new(rows, cols, 10_000).expect("terminal creation");
+            term.feed(&slice);
+            let render = term.render_handle();
+            let mut snap = Snapshot::new();
+            b.iter(|| {
+                let mut guard = render.lock();
+                term.begin_snapshot(&mut guard, &mut snap);
+                guard.finish_snapshot(&mut snap);
+            });
+        });
+    }
+    group.finish();
+}
+
+criterion_group!(benches, vt_parse_throughput, snapshot_refresh);
 criterion_main!(benches);

@@ -3,30 +3,30 @@
 
 use glib::subclass::prelude::*;
 use gtk4::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Ref, RefCell};
 use tililix_core::bench::LockSite;
 use tililix_core::CursorStyle;
-use tililix_vt::PlacementIterator;
+use tililix_vt::snapshot::{CursorShape, RenderHandle, Snapshot};
 
 use crate::renderer::{RenderParams, TerminalRenderer};
 
-/// The renderer and what it reuses between frames.
+/// Per-pane drawing state: the renderer, the snapshot it draws and the
+/// terminal's render handle.
 #[derive(Default)]
 pub(in crate::terminal_widget) struct FrameState {
     /// The Pango/Cairo renderer (created lazily on first draw).
     pub(in crate::terminal_widget) renderer: RefCell<Option<TerminalRenderer>>,
-    /// Reusable placement iterator for Kitty graphics rendering.
-    pub(in crate::terminal_widget) placement_iter: RefCell<Option<PlacementIterator>>,
+    /// Main-thread copy of the terminal frame; drawn and hit-tested with no lock held.
+    pub(in crate::terminal_widget) snapshot: RefCell<Snapshot>,
+    /// Fetched once from the terminal; locked after it (order terminal → render).
+    pub(in crate::terminal_widget) render: RefCell<Option<RenderHandle>>,
 }
 
 impl super::TerminalWidget {
-    /// Creates the Kitty placement iterator, the inner `DrawingArea`, its
-    /// bench frame hooks and its draw function, parents it to the widget and
-    /// stores it. Called once, from `constructed`.
+    /// Creates the inner `DrawingArea`, its bench frame hooks and its draw
+    /// function, parents it to the widget and stores it. Called once, from
+    /// `constructed`.
     pub(super) fn install_drawing_area(&self) {
-        // Reusable placement iterator for Kitty graphics rendering.
-        *self.frame.placement_iter.borrow_mut() = PlacementIterator::new().ok();
-
         let widget = self.obj();
         // --- Create the inner DrawingArea ---
         let da = gtk4::DrawingArea::new();
@@ -100,142 +100,26 @@ impl super::TerminalWidget {
                 return;
             };
 
-            // Widget state the frame needs, read before taking the lock.
-            let focused = imp.focus.has_focus.get();
-            let blink_visible = imp.focus.cursor_blink_visible.get();
-            let selection_abs = (
-                *imp.sel.selection_start.borrow(),
-                *imp.sel.selection_end.borrow(),
-            );
-            let hovered_url = imp
-                .sel
-                .hovered_url
-                .borrow()
-                .as_ref()
-                .map(|h| (h.row, h.start_col, h.end_col));
-            let selection_color = imp.selection_color.get();
-            let (text_transparency, text_desaturation) = if focused {
-                (0.0, 0.0)
-            } else {
-                (
-                    imp.config_unfocused_text_transparency.get(),
-                    imp.config_unfocused_text_desaturation.get(),
-                )
-            };
-            let placement_iter_ref = imp.frame.placement_iter.borrow();
-
-            // Until the renderer reads a snapshot, it paints from the live
-            // terminal, so the frame is painted while the terminal is held.
-            let first_grid = imp
-                .with_terminal(LockSite::Draw, |terminal| {
-                    let mut first_grid = None;
-                    if first_draw {
-                        // Cell size goes first so any resize below sizes
-                        // libghostty's pixel dimensions with the real font.
-                        terminal.set_cell_size(
-                            renderer.cell_width() as u32,
-                            renderer.cell_height() as u32,
-                        );
-                        let (rows, cols) = renderer.grid_size(f64::from(width), f64::from(height));
-                        if rows > 0 && cols > 0 {
-                            if let Err(e) = terminal.resize(rows, cols) {
-                                log::warn!("first-draw resize to {cols}x{rows} failed: {e}");
-                            }
-                            first_grid = Some((rows, cols));
-                        }
+            // The first frame sizes the grid to the real font and area.
+            let first_grid = if first_draw {
+                imp.with_terminal(LockSite::Draw, |terminal| {
+                    // Cell size goes first so the resize below sizes
+                    // libghostty's pixel dimensions with the real font.
+                    terminal
+                        .set_cell_size(renderer.cell_width() as u32, renderer.cell_height() as u32);
+                    let (rows, cols) = renderer.grid_size(f64::from(width), f64::from(height));
+                    if rows == 0 || cols == 0 {
+                        return None;
                     }
-
-                    // Read cursor BEFORE screen to avoid aliasing issues with
-                    // the internal UnsafeCell cache. `None` means the cursor is
-                    // scrolled out of the viewport (e.g. browsing scrollback), so
-                    // it must not be drawn — hence `cursor_present` gates below.
-                    let cursor = terminal.cursor();
-                    let cursor_present = cursor.is_some();
-                    let (cursor_row, cursor_col) = cursor.unwrap_or((0, 0));
-                    let cursor_blinking = terminal.cursor_blinking();
-                    let cursor_visible = terminal.cursor_visible();
-                    let cursor_style = if !focused {
-                        // Unfocused: always show a hollow block cursor.
-                        CursorStyle::BlockHollow
-                    } else {
-                        match terminal.cursor_style_raw() {
-                            tililix_vt::ffi::GHOSTTY_CURSOR_STYLE_BAR => CursorStyle::Bar,
-                            tililix_vt::ffi::GHOSTTY_CURSOR_STYLE_UNDERLINE => {
-                                CursorStyle::Underline
-                            }
-                            tililix_vt::ffi::GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW => {
-                                CursorStyle::BlockHollow
-                            }
-                            _ => CursorStyle::Block,
-                        }
-                    };
-                    let (_total, viewport_top, _len) = terminal.scrollbar_state();
-                    let screen = terminal.screen();
-
-                    // Convert absolute selection to viewport-relative, clipping
-                    // to the visible region. Hide if entirely off-screen.
-                    let selection = {
-                        let vp = viewport_top as usize;
-                        let vp_end = vp + terminal.rows();
-                        match selection_abs {
-                            (Some((sr, sc)), Some((er, ec))) => {
-                                // Normalize so s <= e
-                                let (sr, sc, er, ec) = if (sr, sc) <= (er, ec) {
-                                    (sr, sc, er, ec)
-                                } else {
-                                    (er, ec, sr, sc)
-                                };
-                                // Entirely above or below viewport → no selection
-                                if er < vp || sr >= vp_end {
-                                    None
-                                } else {
-                                    // Clip to viewport bounds
-                                    let vis_sr = sr.saturating_sub(vp);
-                                    let vis_er = er
-                                        .saturating_sub(vp)
-                                        .min(terminal.rows().saturating_sub(1));
-                                    let vis_sc = if sr < vp { 0 } else { sc };
-                                    let vis_ec = if er >= vp_end {
-                                        terminal.cols().saturating_sub(1)
-                                    } else {
-                                        ec
-                                    };
-                                    Some(((vis_sr, vis_sc), (vis_er, vis_ec)))
-                                }
-                            }
-                            _ => None,
-                        }
-                    };
-
-                    let params = RenderParams {
-                        cursor_row,
-                        cursor_col,
-                        cursor_visible: cursor_present
-                            && cursor_visible
-                            && (!focused || !cursor_blinking || blink_visible),
-                        cursor_style,
-                        width: f64::from(width),
-                        height: f64::from(height),
-                        selection,
-                        selection_color,
-                        hovered_url,
-                        viewport_top,
-                        text_transparency,
-                        text_desaturation,
-                    };
-
-                    renderer.render(
-                        cr,
-                        &pango_ctx,
-                        screen,
-                        &params,
-                        terminal,
-                        placement_iter_ref.as_ref(),
-                    );
-                    first_grid
+                    if let Err(e) = terminal.resize(rows, cols) {
+                        log::warn!("first-draw resize to {cols}x{rows} failed: {e}");
+                    }
+                    Some((rows, cols))
                 })
-                .flatten();
-
+                .flatten()
+            } else {
+                None
+            };
             // The PTY learns the first grid once the terminal is released:
             // resizing it signals the child and needs no terminal access.
             if let Some((rows, cols)) = first_grid {
@@ -243,6 +127,45 @@ impl super::TerminalWidget {
                     let _ = pty.resize(cols as u16, rows as u16, width as u16, height as u16);
                 }
             }
+
+            imp.refresh_snapshot();
+            let snap = imp.snapshot();
+            let focused = imp.focus.has_focus.get();
+            let cursor = snap.cursor();
+            let hovered_url = imp
+                .sel
+                .hovered_url
+                .borrow()
+                .as_ref()
+                .map(|h| (h.row, h.start_col, h.end_col));
+            let params = RenderParams {
+                cursor_row: cursor.map_or(0, |c| c.row),
+                cursor_col: cursor.map_or(0, |c| c.col),
+                cursor_visible: cursor.is_some_and(|c| {
+                    c.visible && (!focused || !c.blinking || imp.focus.cursor_blink_visible.get())
+                }),
+                cursor_style: if focused {
+                    cursor.map_or(CursorStyle::Block, |c| cursor_style(c.shape))
+                } else {
+                    CursorStyle::BlockHollow
+                },
+                width: f64::from(width),
+                height: f64::from(height),
+                selection_color: imp.selection_color.get(),
+                hovered_url,
+                viewport_top: snap.viewport().offset,
+                text_transparency: if focused {
+                    0.0
+                } else {
+                    imp.config_unfocused_text_transparency.get()
+                },
+                text_desaturation: if focused {
+                    0.0
+                } else {
+                    imp.config_unfocused_text_desaturation.get()
+                },
+            };
+            renderer.render(cr, &pango_ctx, &snap, &params);
         });
 
         *self.drawing_area.borrow_mut() = Some(da);
@@ -254,5 +177,49 @@ impl super::TerminalWidget {
         if let Some(da) = da_ref.as_ref() {
             da.queue_draw();
         }
+    }
+
+    /// Brings the snapshot up to date in the contract's refresh shape: the
+    /// render mutex is taken inside the terminal lock and kept after it is
+    /// released, so rows are copied while the terminal is free. Then, with no
+    /// lock held, it stores the widget's selection for the renderer. Main thread.
+    pub(super) fn refresh_snapshot(&self) {
+        if self.frame.render.borrow().is_none() {
+            let handle = self.with_terminal(LockSite::Draw, |t| t.render_handle());
+            *self.frame.render.borrow_mut() = handle;
+        }
+        let Some(render) = self.frame.render.borrow().clone() else {
+            return;
+        };
+        let mut snap = self.frame.snapshot.borrow_mut();
+        let guard = self.with_terminal(LockSite::Draw, |t| {
+            let mut guard = render.lock();
+            t.begin_snapshot(&mut guard, &mut snap);
+            guard
+        });
+        if let Some(mut guard) = guard {
+            guard.finish_snapshot(&mut snap);
+        }
+        snap.set_selection(
+            self.sel
+                .selection_start
+                .borrow()
+                .zip(*self.sel.selection_end.borrow()),
+        );
+    }
+
+    /// The frame last copied; hit-testing reads it so what is selected is what is drawn.
+    pub(in crate::terminal_widget) fn snapshot(&self) -> Ref<'_, Snapshot> {
+        self.frame.snapshot.borrow()
+    }
+}
+
+/// The configured-style enum for a DECSCUSR shape.
+fn cursor_style(shape: CursorShape) -> CursorStyle {
+    match shape {
+        CursorShape::Bar => CursorStyle::Bar,
+        CursorShape::Block => CursorStyle::Block,
+        CursorShape::Underline => CursorStyle::Underline,
+        CursorShape::BlockHollow => CursorStyle::BlockHollow,
     }
 }

@@ -8,9 +8,8 @@ use std::collections::HashMap;
 
 use tililix_core::CursorStyle;
 use tililix_vt::cell::Color;
-use tililix_vt::{
-    KittyGraphics, PlacementIterator, PlacementLayer, PlacementRenderInfo, Screen, Terminal,
-};
+use tililix_vt::snapshot::{KittyFrame, Snapshot};
+use tililix_vt::{PlacementRenderInfo, Screen};
 
 /// Transient initial colors — overwritten by `apply_profile_scheme` before
 /// the first frame renders.
@@ -56,9 +55,15 @@ fn apply_unfocused_effects(
 /// replaced before the first frame).
 pub const DEFAULT_SELECTION_COLOR: (f64, f64, f64, f64) = (0.4, 0.6, 1.0, 0.3);
 
+// Renderer boundary: the widget-owned half of a frame may cross threads too.
+const _: () = {
+    const fn send_and_static<T: Send + 'static>() {}
+    send_and_static::<RenderParams>();
+};
+
 /// Parameters for a single render call.
 ///
-/// Bundles cursor state, viewport dimensions, and selection range to avoid
+/// Bundles cursor state, viewport dimensions and widget effects to avoid
 /// long argument lists on the render method.
 pub struct RenderParams {
     /// Cursor row in the visible grid.
@@ -73,11 +78,6 @@ pub struct RenderParams {
     pub width: f64,
     /// Viewport height in pixels.
     pub height: f64,
-    /// Active selection range as `((start_row, start_col), (end_row, end_col))`.
-    ///
-    /// `None` when no selection is active. The renderer normalizes the
-    /// coordinates so that `start <= end` regardless of drag direction.
-    pub selection: Option<((usize, usize), (usize, usize))>,
     /// Selection overlay colour and opacity: the pane's accent (see
     /// `tililix_core::accent::selection_alpha`).
     pub selection_color: (f64, f64, f64, f64),
@@ -103,7 +103,8 @@ pub struct TerminalRenderer {
     font_bold_italic: pango::FontDescription,
     cell_width: f64,
     cell_height: f64,
-    image_cache: HashMap<u32, cairo::ImageSurface>,
+    /// Cairo copies of snapshot images, keyed by (id, fingerprint) and pruned to the current snapshot.
+    image_cache: HashMap<(u32, u64), cairo::ImageSurface>,
     default_fg: (f64, f64, f64),
     default_bg: (f64, f64, f64),
     cursor_color: (f64, f64, f64),
@@ -199,21 +200,19 @@ impl TerminalRenderer {
         (rows, cols)
     }
 
-    /// Render the terminal screen to a Cairo context.
+    /// Draws `snapshot` as one frame: backgrounds (run-length merged), text,
+    /// decorations, Kitty images, selection, URL underline and cursor.
     ///
-    /// Draws the full cell grid: background fills (run-length merged),
-    /// foreground text via Pango, underline/strikethrough decorations,
-    /// Kitty graphics image placements, and the cursor. `screen` must come
-    /// from `terminal`, which is only read here for its Kitty images.
+    /// Reads only `snapshot` and `params`, so no terminal lock is needed.
+    /// Every row is painted: a DrawingArea hands over a fresh surface each frame.
     pub fn render(
         &mut self,
         ctx: &cairo::Context,
         pango_ctx: &pango::Context,
-        screen: &Screen,
+        snapshot: &Snapshot,
         params: &RenderParams,
-        terminal: &Terminal,
-        placement_iter: Option<&PlacementIterator>,
     ) {
+        let screen = snapshot.screen();
         // Fill the surface with the per-pane default background color so
         // each pane can have its own scheme. Transparent areas would show
         // the window CSS background, which is global and wrong for
@@ -264,15 +263,10 @@ impl TerminalRenderer {
             );
         }
 
-        // Render Kitty graphics image placements via libghostty.
-        if let Some(iter) = placement_iter {
-            if let Some(gfx) = KittyGraphics::from_terminal(terminal) {
-                self.render_kitty_placements(ctx, &gfx, iter, cw, ch);
-            }
-        }
+        self.render_kitty_placements(ctx, snapshot.kitty(), cw, ch);
 
         // Draw selection overlay (between text and cursor).
-        if let Some(selection) = &params.selection {
+        if let Some(selection) = &snapshot.visible_selection() {
             self.render_selection(
                 ctx,
                 selection,
@@ -628,38 +622,49 @@ impl TerminalRenderer {
         }
     }
 
-    /// Render Kitty graphics placements from libghostty.
+    /// Paints the snapshot's Kitty placements from cached Cairo surfaces.
     ///
-    /// Placements with degenerate geometry are skipped. If the context still
-    /// ends up in an error state, the remaining images are dropped for this
-    /// frame: a Cairo error is sticky and would otherwise also break the
-    /// selection and cursor drawn afterwards.
+    /// Surfaces are built once per `(id, fingerprint)` and dropped as soon as
+    /// the snapshot no longer holds that image. Placements with degenerate
+    /// geometry are skipped; if the context still ends up in an error state,
+    /// the remaining images are dropped for this frame, because a Cairo error
+    /// is sticky and would also break the selection and cursor drawn afterwards.
     fn render_kitty_placements(
         &mut self,
         ctx: &cairo::Context,
-        gfx: &KittyGraphics<'_>,
-        iter: &PlacementIterator,
+        frame: &KittyFrame,
         cw: f64,
         ch: f64,
     ) {
-        let cache = &mut self.image_cache;
-        let mut failed = false;
-        gfx.for_each_placement(iter, PlacementLayer::All, |info, image| {
-            if failed {
-                return;
-            }
-            let Some(geometry) = placement_geometry(info, cw, ch) else {
-                return;
+        self.image_cache.retain(|(id, fingerprint), _| {
+            frame
+                .images
+                .get(id)
+                .is_some_and(|p| p.fingerprint == *fingerprint)
+        });
+        for placement in &frame.placements {
+            let Some(pixels) = frame.images.get(&placement.info.image_id) else {
+                continue;
             };
-            let surface = cache.entry(info.image_id).or_insert_with(|| {
-                rgba_to_cairo_surface(image.pixels, image.width as usize, image.height as usize)
-            });
+            let Some(geometry) = placement_geometry(&placement.info, cw, ch) else {
+                continue;
+            };
+            let surface = self
+                .image_cache
+                .entry((pixels.id, pixels.fingerprint))
+                .or_insert_with(|| {
+                    rgba_to_cairo_surface(
+                        &pixels.rgba,
+                        pixels.width as usize,
+                        pixels.height as usize,
+                    )
+                });
             paint_placement(ctx, surface, &geometry);
             if let Err(e) = ctx.status() {
                 log::warn!("kitty image drawing failed, skipping remaining images: {e}");
-                failed = true;
+                break;
             }
-        });
+        }
     }
 }
 
@@ -867,6 +872,112 @@ fn block_element_rect(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pangocairo::prelude::FontMapExt;
+    use tililix_vt::snapshot::Snapshot;
+    use tililix_vt::Terminal;
+
+    const RED: &[u8] = b"\x1b_Ga=T,f=32,s=1,v=1,c=4,r=2,i=7,q=2;/wAA/w==\x1b\\";
+    const BLUE: &[u8] = b"\x1b[H\x1b_Ga=T,f=32,s=1,v=1,c=4,r=2,i=7,q=2;AAD//w==\x1b\\";
+
+    fn kitty_terminal() -> Terminal {
+        let mut term = Terminal::new(4, 10, 0).expect("terminal");
+        tililix_vt::enable_kitty_graphics(&term, 1 << 20).expect("kitty graphics");
+        term.set_cell_size(10, 20);
+        term
+    }
+
+    fn test_renderer() -> TerminalRenderer {
+        let pango_ctx = pangocairo::FontMap::default().create_context();
+        TerminalRenderer::new(&pango_ctx, "Monospace", 11.0)
+    }
+
+    fn test_params() -> RenderParams {
+        RenderParams {
+            cursor_row: 0,
+            cursor_col: 0,
+            cursor_visible: false,
+            cursor_style: CursorStyle::Block,
+            width: 100.0,
+            height: 80.0,
+            selection_color: DEFAULT_SELECTION_COLOR,
+            hovered_url: None,
+            viewport_top: 0,
+            text_transparency: 0.0,
+            text_desaturation: 0.0,
+        }
+    }
+
+    /// Renders `snap` on a 100x80 surface; returns the premultiplied
+    /// `(r, g, b, a)` at `(x, y)`.
+    fn pixel_after_render(
+        renderer: &mut TerminalRenderer,
+        snap: &Snapshot,
+        x: usize,
+        y: usize,
+    ) -> (u8, u8, u8, u8) {
+        let mut surface =
+            cairo::ImageSurface::create(cairo::Format::ARgb32, 100, 80).expect("surface");
+        {
+            let ctx = cairo::Context::new(&surface).expect("context");
+            let pango_ctx = pangocairo::FontMap::default().create_context();
+            renderer.render(&ctx, &pango_ctx, snap, &test_params());
+        }
+        surface.flush();
+        let stride = surface.stride() as usize;
+        let data = surface.data().expect("surface data");
+        let i = y * stride + x * 4;
+        (data[i + 2], data[i + 1], data[i], data[i + 3])
+    }
+
+    /// The image comes from the snapshot's pixels, not from the terminal.
+    #[test]
+    fn kitty_image_is_drawn_from_the_snapshot() {
+        let mut term = kitty_terminal();
+        term.feed(RED);
+        let snap = term.snapshot();
+        drop(term);
+        let (r, g, b, a) = pixel_after_render(&mut test_renderer(), &snap, 20, 20);
+        assert!(
+            r > 200 && g < 10 && b < 10 && a > 200,
+            "got {:?}",
+            (r, g, b, a)
+        );
+    }
+
+    /// A retransmitted image (same id, same size) must not be served from a
+    /// surface cached under its id alone.
+    #[test]
+    fn retransmitted_image_is_not_served_from_a_stale_cache() {
+        let mut renderer = test_renderer();
+        let mut term = kitty_terminal();
+        term.feed(RED);
+        pixel_after_render(&mut renderer, &term.snapshot(), 20, 20);
+        term.feed(BLUE);
+        let (r, _, b, _) = pixel_after_render(&mut renderer, &term.snapshot(), 20, 20);
+        assert!(b > 200 && r < 10, "stale image: r={r} b={b}");
+    }
+
+    /// The overlay comes from the snapshot's selection.
+    #[test]
+    fn selection_overlay_comes_from_the_snapshot() {
+        let mut term = Terminal::new(4, 10, 0).expect("terminal");
+        let mut snap = term.snapshot();
+        snap.set_selection(Some(((0, 0), (0, 3))));
+        let (_, _, _, a) = pixel_after_render(&mut test_renderer(), &snap, 2, 2);
+        assert!(a > 0, "no selection overlay drawn");
+    }
+
+    #[test]
+    fn image_cache_is_pruned_to_the_snapshot() {
+        let mut renderer = test_renderer();
+        let mut term = kitty_terminal();
+        term.feed(RED);
+        pixel_after_render(&mut renderer, &term.snapshot(), 20, 20);
+        assert_eq!(renderer.image_cache.len(), 1);
+        term.feed(b"\x1b_Ga=d,d=A,q=2\x1b\\");
+        pixel_after_render(&mut renderer, &term.snapshot(), 20, 20);
+        assert!(renderer.image_cache.is_empty());
+    }
 
     /// A 4x2-pixel image placed at cell (1, 2), drawn at 8x4 px.
     fn info() -> PlacementRenderInfo {

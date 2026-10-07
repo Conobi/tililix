@@ -8,7 +8,7 @@
 //!
 //! - `ffi` (private) -- Raw `extern "C"` declarations. All `unsafe` lives here.
 //! - [`terminal`] -- Safe terminal lifecycle: create, feed, resize, query.
-//! - [`screen`] -- The visible cell grid with dirty tracking.
+//! - [`snapshot`] -- The owned frame the renderer draws, refreshed in two phases.
 //! - [`cell`] -- Cell content and style attributes.
 //! - [`input`] -- Key/mouse/focus encoding for PTY input.
 //!
@@ -19,8 +19,8 @@
 //!
 //! let mut term = Terminal::new(24, 80, 10_000).expect("terminal creation");
 //! term.feed(b"Hello, world!");
-//! let screen = term.screen();
-//! assert_eq!(screen.cell(0, 0).c, 'H');
+//! let snap = term.snapshot();
+//! assert_eq!(snap.screen().cell(0, 0).c, 'H');
 //! ```
 
 pub mod ffi;
@@ -119,14 +119,14 @@ mod tests {
         let mut term = Terminal::new(24, 80, 10_000).expect("terminal creation should succeed");
         term.feed(b"Hello");
 
-        let screen = term.screen();
-        let (row, col) = term
+        let snap = term.snapshot();
+        let screen = snap.screen();
+        let cursor = snap
             .cursor()
             .expect("cursor should be in the viewport right after feeding 'Hello'");
 
         // Cursor should be at row 0, col 5 (after "Hello").
-        assert_eq!(row, 0, "cursor row after 'Hello'");
-        assert_eq!(col, 5, "cursor col after 'Hello'");
+        assert_eq!((cursor.row, cursor.col), (0, 5), "cursor after 'Hello'");
 
         // First cell should be 'H'.
         assert_eq!(screen.cell(0, 0).c, 'H');
@@ -154,7 +154,7 @@ mod tests {
             "expected scrollback after feeding 50 lines into a 5-row terminal"
         );
         assert!(
-            term.cursor().is_some(),
+            term.snapshot().cursor().is_some(),
             "cursor should be visible while the viewport is pinned to the bottom"
         );
 
@@ -162,7 +162,7 @@ mod tests {
         // below the visible viewport.
         term.scroll_viewport_delta(-1000);
         assert_eq!(
-            term.cursor(),
+            term.snapshot().cursor(),
             None,
             "cursor must be None when scrolled out of the viewport"
         );
@@ -170,7 +170,7 @@ mod tests {
         // Returning to the bottom brings the cursor back into view.
         term.scroll_viewport_bottom();
         assert!(
-            term.cursor().is_some(),
+            term.snapshot().cursor().is_some(),
             "cursor should return once the viewport is back at the bottom"
         );
     }
@@ -183,7 +183,9 @@ mod tests {
         // ESC[38;2;255;0;128m sets 24-bit fg to (255, 0, 128), then print 'X'.
         term.feed(b"\x1b[38;2;255;0;128mX");
 
-        let screen = term.screen();
+        let snap = term.snapshot();
+
+        let screen = snap.screen();
         let cell = screen.cell(0, 0);
         assert_eq!(cell.c, 'X');
 
@@ -208,7 +210,9 @@ mod tests {
         assert_eq!(term.rows(), 40);
         assert_eq!(term.cols(), 120);
 
-        let screen = term.screen();
+        let snap = term.snapshot();
+
+        let screen = snap.screen();
         assert_eq!(screen.rows(), 40);
         assert_eq!(screen.cols(), 120);
     }
@@ -221,7 +225,8 @@ mod tests {
 
         // After reset, the screen should be empty.
         term.reset();
-        let screen = term.screen();
+        let snap = term.snapshot();
+        let screen = snap.screen();
         assert_eq!(screen.cell(0, 0).c, ' ');
     }
 
@@ -232,7 +237,9 @@ mod tests {
         // ESC[1m enables bold, then print 'B'.
         term.feed(b"\x1b[1mB");
 
-        let screen = term.screen();
+        let snap = term.snapshot();
+
+        let screen = snap.screen();
         let cell = screen.cell(0, 0);
         assert_eq!(cell.c, 'B');
         assert!(cell.attrs.bold, "expected bold attribute");
@@ -309,32 +316,16 @@ mod tests {
     #[test]
     fn cursor_style_changes_via_decscusr() {
         let mut term = Terminal::new(24, 80, 10_000).expect("terminal");
-
-        let default = term.cursor_style_raw();
-        eprintln!("default cursor style: {default}");
-
-        // DECSCUSR 5 = blinking bar
-        term.feed(b"\x1b[5 q");
-        let _ = term.screen();
-        let bar = term.cursor_style_raw();
-        eprintln!("after DECSCUSR 5 (bar): {bar}");
-
-        // DECSCUSR 1 = blinking block
-        term.feed(b"\x1b[1 q");
-        let _ = term.screen();
-        let block = term.cursor_style_raw();
-        eprintln!("after DECSCUSR 1 (block): {block}");
-
-        // DECSCUSR 3 = blinking underline
-        term.feed(b"\x1b[3 q");
-        let _ = term.screen();
-        let underline = term.cursor_style_raw();
-        eprintln!("after DECSCUSR 3 (underline): {underline}");
-
-        // Bar, block, and underline should all be different values.
-        assert_ne!(bar, block, "bar and block should differ");
-        assert_ne!(bar, underline, "bar and underline should differ");
-        assert_ne!(block, underline, "block and underline should differ");
+        let mut shape_after = |seq: &[u8]| {
+            term.feed(seq);
+            term.snapshot()
+                .cursor()
+                .expect("cursor in the viewport")
+                .shape
+        };
+        assert_eq!(shape_after(b"\x1b[5 q"), snapshot::CursorShape::Bar);
+        assert_eq!(shape_after(b"\x1b[1 q"), snapshot::CursorShape::Block);
+        assert_eq!(shape_after(b"\x1b[3 q"), snapshot::CursorShape::Underline);
     }
 
     /// Verify focus encoding produces bytes.
@@ -363,7 +354,7 @@ mod tests {
         for (start_rows, start_cols, end_rows, end_cols, num_lines, label) in test_cases {
             let mut term =
                 Terminal::new(start_rows, start_cols, 10_000).expect("terminal creation");
-            let _ = term.screen();
+            let _ = term.snapshot();
 
             for i in 0..num_lines {
                 let content = format!("L{:03}", i);
@@ -371,10 +362,11 @@ mod tests {
                 let line = format!("{}{}\r\n", content, padding);
                 term.feed(line.as_bytes());
             }
-            let _ = term.screen();
+            let _ = term.snapshot();
 
             term.resize(end_rows, end_cols).expect("valid size");
-            let screen = term.screen();
+            let snap = term.snapshot();
+            let screen = snap.screen();
 
             let mut non_empty = 0;
             for row in 0..screen.rows() {
@@ -402,7 +394,8 @@ mod tests {
         term.set_palette_override(1, Some((255, 0, 0)));
         // SGR 31 selects palette color 1 as the foreground.
         term.feed(b"\x1b[31mR\x1b[0m");
-        let screen = term.screen();
+        let snap = term.snapshot();
+        let screen = snap.screen();
         let cell = screen.cell(0, 0);
         if let Color::Rgb(r, g, b) = cell.attrs.fg {
             assert_eq!((r, g, b), (255, 0, 0));
@@ -422,7 +415,8 @@ mod tests {
         term.set_palette_override(1, Some((255, 0, 0)));
         term.set_palette_override(1, None);
         term.feed(b"\x1b[31mR\x1b[0m");
-        let screen = term.screen();
+        let snap = term.snapshot();
+        let screen = snap.screen();
         let cell = screen.cell(0, 0);
         if let Color::Rgb(r, g, b) = cell.attrs.fg {
             assert_ne!((r, g, b), (255, 0, 0), "override should have been reverted");
@@ -456,7 +450,8 @@ mod tests {
         let mut term = Terminal::new(24, 80, 100).expect("terminal creation should succeed");
         // Feed a CJK character (中, U+4E2D, East Asian Wide).
         term.feed("中".as_bytes());
-        let screen = term.screen();
+        let snap = term.snapshot();
+        let screen = snap.screen();
         let first = screen.cell(0, 0);
         assert_eq!(first.c, '中');
         assert!(
@@ -478,7 +473,8 @@ mod tests {
         let mut term = Terminal::new(24, 80, 100).expect("terminal creation should succeed");
         // Feed 'e' followed by combining acute accent (U+0301) → 'é'.
         term.feed("e\u{0301}".as_bytes());
-        let screen = term.screen();
+        let snap = term.snapshot();
+        let screen = snap.screen();
         let cell = screen.cell(0, 0);
         // The primary char is 'e' (base character).
         assert_eq!(cell.c, 'e');
@@ -510,7 +506,8 @@ mod tests {
             zalgo.push('\u{0301}');
         }
         term.feed(zalgo.as_bytes());
-        let screen = term.screen();
+        let snap = term.snapshot();
+        let screen = snap.screen();
         let cell = screen.cell(0, 0);
         assert_eq!(cell.c, 'a', "base character should be 'a'");
         // The cell should have captured the full grapheme (or at least not crashed).
@@ -684,7 +681,7 @@ mod tests {
     fn bracketed_paste_enable_via_decset() {
         let mut term = Terminal::new(24, 80, 10_000).expect("terminal creation should succeed");
         term.feed(b"\x1b[?2004h");
-        let _ = term.screen();
+        let _ = term.snapshot();
         assert!(term.is_bracketed_paste());
     }
 
@@ -693,10 +690,10 @@ mod tests {
     fn bracketed_paste_disable_via_decrst() {
         let mut term = Terminal::new(24, 80, 10_000).expect("terminal creation should succeed");
         term.feed(b"\x1b[?2004h");
-        let _ = term.screen();
+        let _ = term.snapshot();
         assert!(term.is_bracketed_paste());
         term.feed(b"\x1b[?2004l");
-        let _ = term.screen();
+        let _ = term.snapshot();
         assert!(!term.is_bracketed_paste());
     }
 
@@ -727,12 +724,8 @@ mod tests {
         term.set_cell_size(10, 20);
         // 1x1 RGBA pixel, placed over 4 columns x 2 rows, quiet mode.
         term.feed(b"\x1b_Ga=T,f=32,s=1,v=1,c=4,r=2,i=7,q=2;AAAA/w==\x1b\\");
-        let _ = term.screen();
-
-        let gfx = KittyGraphics::from_terminal(&term).expect("kitty graphics storage");
-        let iter = PlacementIterator::new().expect("placement iterator");
-        let mut infos = Vec::new();
-        gfx.for_each_placement(&iter, PlacementLayer::All, |info, _| infos.push(*info));
+        let snap = term.snapshot();
+        let infos: Vec<_> = snap.kitty().placements.iter().map(|p| p.info).collect();
 
         assert_eq!(infos.len(), 1, "expected exactly one placement");
         let info = infos[0];
@@ -746,7 +739,8 @@ mod tests {
     fn soft_wrap_flag_follows_line_length() {
         let mut term = Terminal::new(5, 10, 0).expect("terminal creation");
         term.feed(b"short\r\n0123456789abc");
-        let screen = term.screen();
+        let snap = term.snapshot();
+        let screen = snap.screen();
         assert!(!screen.is_row_wrapped(0), "a short line is not wrapped");
         assert!(
             screen.is_row_wrapped(1),

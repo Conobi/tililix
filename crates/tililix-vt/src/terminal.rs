@@ -7,13 +7,9 @@
 use std::cell::{Cell, UnsafeCell};
 use std::os::raw::c_void;
 
-use unicode_width::UnicodeWidthChar;
-
 use crate::callbacks::CallbackState;
-use crate::cell::{CellAttributes, CellFlags, Color};
 use crate::ffi;
 use crate::kitty_graphics::PlacementIterator;
-use crate::screen::Screen;
 use crate::snapshot::RenderHandle;
 use crate::VtError;
 
@@ -59,17 +55,10 @@ pub enum ProgressState {
     Paused(Option<u8>),
 }
 
-/// Interior-mutable cache for screen state.
-struct Cache {
-    screen: Screen,
-    title_buf: String,
-    screen_dirty: bool,
-}
-
 /// A virtual terminal that processes VT escape sequences and maintains screen state.
 ///
 /// Backed by libghostty-vt via FFI. Create with [`Terminal::new()`], feed bytes
-/// with [`Terminal::feed()`], and read the screen with [`Terminal::screen()`].
+/// with [`Terminal::feed()`], and read it through a [`Snapshot`](crate::snapshot::Snapshot).
 ///
 /// # Example
 ///
@@ -78,13 +67,12 @@ struct Cache {
 ///
 /// let mut term = Terminal::new(24, 80, 10_000).expect("terminal creation");
 /// term.feed(b"Hello, world!");
-/// let screen = term.screen();
-/// assert_eq!(screen.cell(0, 0).c, 'H');
+/// let snap = term.snapshot();
+/// assert_eq!(snap.screen().cell(0, 0).c, 'H');
 /// ```
 pub struct Terminal {
     handle: ffi::GhosttyTerminal,
-    /// Render state of the two-phase snapshot path. Independent of
-    /// `render_state` below, which only `screen()` uses until it goes.
+    /// Render state of the two-phase snapshot path.
     pub(crate) render: RenderHandle,
     /// A Rust-side change libghostty's dirty tracking does not see (resize,
     /// reset, viewport scroll); the next snapshot copies every row.
@@ -93,10 +81,8 @@ pub struct Terminal {
     pub(crate) overrides_epoch: u64,
     /// Reused by every snapshot's Kitty copy; created on first use.
     pub(crate) kitty_iter: Option<PlacementIterator>,
-    render_state: ffi::GhosttyRenderState,
-    row_iter: ffi::GhosttyRenderStateRowIterator,
-    row_cells: ffi::GhosttyRenderStateRowCells,
-    cache: UnsafeCell<Cache>,
+    /// Backing store of the `&str` that `title()` returns.
+    title_buf: UnsafeCell<String>,
     /// Userdata of `handle`. Fields drop after `Drop::drop` runs, so this is
     /// freed only once the handle that points at it is gone.
     pub(crate) callback_state: ffi::CallbackUserdata,
@@ -105,7 +91,7 @@ pub struct Terminal {
     /// Rust-side palette color overrides for all 256 indices.
     ///
     /// When set, these take precedence over the base palette from the C API
-    /// during color resolution in [`resolve_style_color`]. Indices 0-15 are
+    /// when a snapshot resolves cell colours. Indices 0-15 are
     /// the base16 ANSI colors; 16-231 are the 6x6x6 color cube; 232-255 are
     /// the grayscale ramp. All 256 can be overridden by generated palettes.
     pub(crate) palette_overrides: Box<[Option<(u8, u8, u8)>; 256]>,
@@ -138,36 +124,6 @@ impl Terminal {
         let handle = ffi::terminal_new(cols16, rows16, max_bytes, max_lines)
             .map_err(|(step, rc)| VtError::InitFailed(step, rc))?;
 
-        let mut render_state: ffi::GhosttyRenderState = std::ptr::null_mut();
-        let rc = unsafe { ffi::ghostty_render_state_new(std::ptr::null(), &mut render_state) };
-        if rc != ffi::GHOSTTY_SUCCESS {
-            unsafe { ffi::ghostty_terminal_free(handle) };
-            return Err(VtError::InitFailed("ghostty_render_state_new", rc));
-        }
-
-        let mut row_iter: ffi::GhosttyRenderStateRowIterator = std::ptr::null_mut();
-        let rc =
-            unsafe { ffi::ghostty_render_state_row_iterator_new(std::ptr::null(), &mut row_iter) };
-        if rc != ffi::GHOSTTY_SUCCESS {
-            unsafe {
-                ffi::ghostty_render_state_free(render_state);
-                ffi::ghostty_terminal_free(handle);
-            }
-            return Err(VtError::InitFailed("row_iterator_new", rc));
-        }
-
-        let mut row_cells: ffi::GhosttyRenderStateRowCells = std::ptr::null_mut();
-        let rc =
-            unsafe { ffi::ghostty_render_state_row_cells_new(std::ptr::null(), &mut row_cells) };
-        if rc != ffi::GHOSTTY_SUCCESS {
-            unsafe {
-                ffi::ghostty_render_state_row_iterator_free(row_iter);
-                ffi::ghostty_render_state_free(render_state);
-                ffi::ghostty_terminal_free(handle);
-            }
-            return Err(VtError::InitFailed("row_cells_new", rc));
-        }
-
         let callback_state = ffi::CallbackUserdata::new(CallbackState {
             events: Cell::default(),
             write_pty_buf: Cell::default(),
@@ -187,14 +143,7 @@ impl Terminal {
             force_full: false,
             overrides_epoch: 0,
             kitty_iter: None,
-            render_state,
-            row_iter,
-            row_cells,
-            cache: UnsafeCell::new(Cache {
-                screen: Screen::new(rows, cols),
-                title_buf: String::new(),
-                screen_dirty: true,
-            }),
+            title_buf: UnsafeCell::new(String::new()),
             callback_state,
             rows,
             cols,
@@ -228,9 +177,7 @@ impl Terminal {
         }
     }
 
-    /// Feed raw bytes from the PTY into the terminal parser.
-    ///
-    /// Updates terminal state according to VT escape sequences in the data.
+    /// Feeds PTY bytes to the parser; changed rows are found through libghostty's dirty tracking at the next snapshot.
     pub fn feed(&mut self, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
@@ -238,103 +185,6 @@ impl Terminal {
         unsafe {
             ffi::ghostty_terminal_vt_write(self.handle, bytes.as_ptr(), bytes.len());
         }
-        let cache = self.cache.get_mut();
-        cache.screen_dirty = true;
-    }
-
-    /// Get the current screen state.
-    ///
-    /// Synchronizes the render state from the terminal and rebuilds the
-    /// cached cell grid if anything has changed.
-    pub fn screen(&self) -> &Screen {
-        // Safety: Terminal is !Sync so no concurrent access is possible.
-        let cache = unsafe { &mut *self.cache.get() };
-        self.sync_screen(cache);
-        cache.screen_dirty = false;
-        &cache.screen
-    }
-
-    /// Get the cursor position as `(row, col)` in viewport coordinates.
-    ///
-    /// Returns `None` when the cursor is not present in the current viewport —
-    /// for example when the user has scrolled up into the scrollback history so
-    /// far that the active cursor row is below the visible area. Callers must
-    /// treat `None` as "do not draw a cursor" rather than substituting a
-    /// position, since the underlying libghostty viewport cursor genuinely has
-    /// no value in that state.
-    pub fn cursor(&self) -> Option<(usize, usize)> {
-        // Ensure render state is up-to-date.
-        let _ = self.screen();
-
-        let mut has_value: bool = false;
-        unsafe {
-            ffi::ghostty_render_state_get(
-                self.render_state,
-                ffi::GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_HAS_VALUE,
-                &mut has_value as *mut bool as *mut c_void,
-            );
-        }
-        if !has_value {
-            return None;
-        }
-
-        let mut x: u16 = 0;
-        let mut y: u16 = 0;
-        unsafe {
-            ffi::ghostty_render_state_get(
-                self.render_state,
-                ffi::GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_Y,
-                &mut y as *mut u16 as *mut c_void,
-            );
-            ffi::ghostty_render_state_get(
-                self.render_state,
-                ffi::GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_X,
-                &mut x as *mut u16 as *mut c_void,
-            );
-        }
-        Some((y as usize, x as usize))
-    }
-
-    /// Is the cursor visible?
-    pub fn cursor_visible(&self) -> bool {
-        let mut visible: bool = true;
-        unsafe {
-            ffi::ghostty_render_state_get(
-                self.render_state,
-                ffi::GHOSTTY_RENDER_STATE_DATA_CURSOR_VISIBLE,
-                &mut visible as *mut bool as *mut c_void,
-            );
-        }
-        visible
-    }
-
-    /// Get the cursor visual style (set via DECSCUSR).
-    ///
-    /// Returns the raw style integer from libghostty-vt:
-    /// 0 = bar, 1 = block, 2 = underline, 3 = block hollow.
-    pub fn cursor_style_raw(&self) -> i32 {
-        let mut style: i32 = ffi::GHOSTTY_CURSOR_STYLE_BLOCK;
-        unsafe {
-            ffi::ghostty_render_state_get(
-                self.render_state,
-                ffi::GHOSTTY_RENDER_STATE_DATA_CURSOR_VISUAL_STYLE,
-                &mut style as *mut i32 as *mut c_void,
-            );
-        }
-        style
-    }
-
-    /// Whether the cursor should blink (set via DECSCUSR).
-    pub fn cursor_blinking(&self) -> bool {
-        let mut blinking: bool = false;
-        unsafe {
-            ffi::ghostty_render_state_get(
-                self.render_state,
-                ffi::GHOSTTY_RENDER_STATE_DATA_CURSOR_BLINKING,
-                &mut blinking as *mut bool as *mut c_void,
-            );
-        }
-        blinking
     }
 
     /// Resize the terminal to new dimensions.
@@ -378,9 +228,6 @@ impl Terminal {
         self.callback_state.rows.set(rows16);
 
         self.force_full = true;
-        let cache = self.cache.get_mut();
-        cache.screen.resize(rows, cols);
-        cache.screen_dirty = true;
         Ok(())
     }
 
@@ -400,7 +247,7 @@ impl Terminal {
 
     /// Get the terminal title (set via OSC 0/2).
     pub fn title(&self) -> &str {
-        let cache = unsafe { &mut *self.cache.get() };
+        let title_buf = unsafe { &mut *self.title_buf.get() };
         let mut gs = ffi::GhosttyString {
             ptr: std::ptr::null(),
             len: 0,
@@ -414,11 +261,11 @@ impl Terminal {
         };
         if rc == ffi::GHOSTTY_SUCCESS && !gs.ptr.is_null() && gs.len > 0 {
             let bytes = unsafe { std::slice::from_raw_parts(gs.ptr, gs.len) };
-            cache.title_buf = String::from_utf8_lossy(bytes).into_owned();
+            *title_buf = String::from_utf8_lossy(bytes).into_owned();
         } else {
-            cache.title_buf.clear();
+            title_buf.clear();
         }
-        &cache.title_buf
+        title_buf
     }
 
     /// The working directory last stored with [`Terminal::set_pwd`], if any.
@@ -443,8 +290,6 @@ impl Terminal {
             ffi::ghostty_terminal_reset(self.handle);
         }
         self.force_full = true;
-        let cache = self.cache.get_mut();
-        cache.screen_dirty = true;
     }
 
     /// Drain pending events (title changes, bell, etc.).
@@ -513,24 +358,21 @@ impl Terminal {
 
     /// Set a palette color override by index (0-255).
     ///
-    /// Overrides are applied in [`resolve_style_color`] before reading the
-    /// base palette from the C API. Pass `None` to revert to the VT engine's
-    /// default for that index. Marks the screen cache dirty so all cells
-    /// re-resolve their colors on the next render.
+    /// Overrides take precedence over the VT engine's palette. Pass `None` to
+    /// revert to the engine's default for that index. The next snapshot
+    /// re-resolves every cell.
     pub fn set_palette_override(&mut self, index: u8, color: Option<(u8, u8, u8)>) {
         if (index as usize) < self.palette_overrides.len() {
             self.palette_overrides[index as usize] = color;
             self.overrides_epoch = self.overrides_epoch.wrapping_add(1);
-            let cache = self.cache.get_mut();
-            cache.screen_dirty = true;
         }
     }
 
     /// Sets the default foreground and background color overrides.
     ///
     /// When set, these override the C API's render state defaults for cells
-    /// that use the default fg/bg (no explicit color). Marks the screen
-    /// dirty so existing cells re-resolve on the next render.
+    /// that use the default fg/bg (no explicit color). The next snapshot
+    /// re-resolves every cell.
     pub fn set_default_color_overrides(
         &mut self,
         fg: Option<(u8, u8, u8)>,
@@ -539,8 +381,6 @@ impl Terminal {
         self.fg_override = fg;
         self.bg_override = bg;
         self.overrides_epoch = self.overrides_epoch.wrapping_add(1);
-        let cache = self.cache.get_mut();
-        cache.screen_dirty = true;
     }
 
     /// Scroll the viewport by a delta (negative = up/into history, positive = down).
@@ -553,8 +393,6 @@ impl Terminal {
             ffi::ghostty_terminal_scroll_viewport(self.handle, sv);
         }
         self.force_full = true;
-        let cache = self.cache.get_mut();
-        cache.screen_dirty = true;
     }
 
     /// Scroll the viewport to the bottom (active area).
@@ -567,8 +405,6 @@ impl Terminal {
             ffi::ghostty_terminal_scroll_viewport(self.handle, sv);
         }
         self.force_full = true;
-        let cache = self.cache.get_mut();
-        cache.screen_dirty = true;
     }
 
     /// Returns the number of scrollback rows currently stored.
@@ -623,424 +459,11 @@ impl Terminal {
         }
         (sb.total, sb.offset, sb.len)
     }
-
-    // -----------------------------------------------------------------------
-    // Private: screen synchronization
-    // -----------------------------------------------------------------------
-
-    /// Resolve a `GhosttyStyleColor` to a concrete RGB value.
-    fn resolve_style_color(
-        &self,
-        color: ffi::GhosttyStyleColor,
-        default_rgb: ffi::GhosttyColorRgb,
-        palette: &[ffi::GhosttyColorRgb; 256],
-    ) -> ffi::GhosttyColorRgb {
-        match color.tag {
-            ffi::GHOSTTY_STYLE_COLOR_RGB => unsafe { color.value.rgb },
-            ffi::GHOSTTY_STYLE_COLOR_PALETTE => {
-                let index = unsafe { color.value.palette } as usize;
-                // Check Rust-side override before C API palette.
-                if index < self.palette_overrides.len() {
-                    if let Some((r, g, b)) = self.palette_overrides[index] {
-                        return ffi::GhosttyColorRgb { r, g, b };
-                    }
-                }
-                if index < 256 {
-                    palette[index]
-                } else {
-                    default_rgb
-                }
-            }
-            // NONE, or a tag from a newer libghostty-vt.
-            _ => default_rgb,
-        }
-    }
-
-    /// Synchronize the cached Screen from the libghostty-vt render state.
-    fn sync_screen(&self, cache: &mut Cache) {
-        let rc = unsafe { ffi::ghostty_render_state_update(self.render_state, self.handle) };
-        if rc != ffi::GHOSTTY_SUCCESS {
-            return;
-        }
-
-        let mut dirty: i32 = ffi::GHOSTTY_RENDER_STATE_DIRTY_FALSE;
-        unsafe {
-            ffi::ghostty_render_state_get(
-                self.render_state,
-                ffi::GHOSTTY_RENDER_STATE_DATA_DIRTY,
-                &mut dirty as *mut i32 as *mut c_void,
-            );
-        }
-
-        let first_sync = cache.screen.generation() == 0;
-        if dirty == ffi::GHOSTTY_RENDER_STATE_DIRTY_FALSE && !first_sync && !cache.screen_dirty {
-            return;
-        }
-
-        // Get colors from render state, then apply Rust-side overrides.
-        let mut colors = ffi::GhosttyRenderStateColors::init_sized();
-        if !ffi::render_state_colors(self.render_state, &mut colors) {
-            return;
-        }
-        if let Some((r, g, b)) = self.fg_override {
-            colors.foreground = ffi::GhosttyColorRgb { r, g, b };
-        }
-        if let Some((r, g, b)) = self.bg_override {
-            colors.background = ffi::GhosttyColorRgb { r, g, b };
-        }
-
-        // Get dimensions.
-        let mut rs_cols: u16 = 0;
-        let mut rs_rows: u16 = 0;
-        unsafe {
-            ffi::ghostty_render_state_get(
-                self.render_state,
-                ffi::GHOSTTY_RENDER_STATE_DATA_COLS,
-                &mut rs_cols as *mut u16 as *mut c_void,
-            );
-            ffi::ghostty_render_state_get(
-                self.render_state,
-                ffi::GHOSTTY_RENDER_STATE_DATA_ROWS,
-                &mut rs_rows as *mut u16 as *mut c_void,
-            );
-        }
-
-        let num_rows = rs_rows as usize;
-        let num_cols = rs_cols as usize;
-        cache.screen.ensure_capacity(num_rows, num_cols);
-
-        // Populate the row iterator.
-        let mut row_iter = self.row_iter;
-        unsafe {
-            ffi::ghostty_render_state_get(
-                self.render_state,
-                ffi::GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR,
-                &mut row_iter as *mut ffi::GhosttyRenderStateRowIterator as *mut c_void,
-            );
-        }
-
-        let mut row_idx: usize = 0;
-        let mut grapheme_buf: Vec<char> = Vec::with_capacity(16);
-        let mut codepoints_buf: Vec<u32> = Vec::with_capacity(16);
-
-        while unsafe { ffi::ghostty_render_state_row_iterator_next(self.row_iter) } {
-            if row_idx >= num_rows {
-                break;
-            }
-
-            // Get cells for this row.
-            let mut row_cells = self.row_cells;
-            unsafe {
-                ffi::ghostty_render_state_row_get(
-                    self.row_iter,
-                    ffi::GHOSTTY_RENDER_STATE_ROW_DATA_CELLS,
-                    &mut row_cells as *mut ffi::GhosttyRenderStateRowCells as *mut c_void,
-                );
-            }
-
-            // Skip clean rows — their Screen data is still valid.
-            // Must bypass cell loop, padding loop, wrap-flag extraction,
-            // AND dirty-flag clear. The dirty flag is already false for
-            // skipped rows, so no clearing is needed.
-            if !cache.screen_dirty && cache.screen.generation() > 0 {
-                let mut row_dirty: bool = true;
-                let dirty_rc = unsafe {
-                    ffi::ghostty_render_state_row_get(
-                        self.row_iter,
-                        ffi::GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY,
-                        &mut row_dirty as *mut bool as *mut c_void,
-                    )
-                };
-                if dirty_rc == ffi::GHOSTTY_SUCCESS && !row_dirty {
-                    row_idx += 1;
-                    continue;
-                }
-            }
-
-            let mut col_idx: usize = 0;
-
-            while unsafe { ffi::ghostty_render_state_row_cells_next(self.row_cells) } {
-                if col_idx >= num_cols {
-                    break;
-                }
-
-                // Get grapheme length.
-                let mut grapheme_len: u32 = 0;
-                unsafe {
-                    ffi::ghostty_render_state_row_cells_get(
-                        self.row_cells,
-                        ffi::GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_LEN,
-                        &mut grapheme_len as *mut u32 as *mut c_void,
-                    );
-                }
-
-                // Detect wide character via C API raw cell.
-                let mut cell_flags = CellFlags::empty();
-                let mut raw_cell: ffi::GhosttyCell = 0;
-                let raw_ok = unsafe {
-                    ffi::ghostty_render_state_row_cells_get(
-                        self.row_cells,
-                        ffi::GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW,
-                        &mut raw_cell as *mut ffi::GhosttyCell as *mut c_void,
-                    )
-                };
-                if raw_ok == ffi::GHOSTTY_SUCCESS && raw_cell != 0 {
-                    let mut wide_value: i32 = 0;
-                    let wide_ok = unsafe {
-                        ffi::ghostty_cell_get(
-                            raw_cell,
-                            ffi::GHOSTTY_CELL_DATA_WIDE,
-                            &mut wide_value as *mut i32 as *mut c_void,
-                        )
-                    };
-                    if wide_ok == ffi::GHOSTTY_SUCCESS {
-                        match wide_value {
-                            ffi::GHOSTTY_CELL_WIDE_WIDE => {
-                                cell_flags = cell_flags | CellFlags::WIDE_CHAR;
-                            }
-                            ffi::GHOSTTY_CELL_WIDE_SPACER_TAIL
-                            | ffi::GHOSTTY_CELL_WIDE_SPACER_HEAD => {
-                                cell_flags = cell_flags | CellFlags::WIDE_CHAR_SPACER;
-                            }
-                            _ => {} // NARROW or unknown
-                        }
-                    }
-                }
-
-                if grapheme_len == 0 {
-                    // Empty cell: resolve background color from style.
-                    let mut style = ffi::GhosttyStyle::init_sized();
-                    unsafe {
-                        ffi::ghostty_render_state_row_cells_get(
-                            self.row_cells,
-                            ffi::GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE,
-                            &mut style as *mut ffi::GhosttyStyle as *mut c_void,
-                        );
-                    }
-
-                    let bg = if style.inverse {
-                        let resolved = self.resolve_style_color(
-                            style.fg_color,
-                            colors.foreground,
-                            &colors.palette,
-                        );
-                        Color::Rgb(resolved.r, resolved.g, resolved.b)
-                    } else if style.bg_color.is_set() {
-                        let resolved = self.resolve_style_color(
-                            style.bg_color,
-                            colors.background,
-                            &colors.palette,
-                        );
-                        Color::Rgb(resolved.r, resolved.g, resolved.b)
-                    } else {
-                        Color::Default
-                    };
-
-                    let spacer_char = if cell_flags.contains(CellFlags::WIDE_CHAR_SPACER) {
-                        '\0'
-                    } else {
-                        ' '
-                    };
-                    let attrs = CellAttributes {
-                        bg,
-                        ..CellAttributes::default()
-                    };
-                    cache.screen.update_cell(
-                        row_idx,
-                        col_idx,
-                        spacer_char,
-                        cell_flags,
-                        attrs,
-                        None,
-                    );
-                    col_idx += 1;
-                    continue;
-                }
-
-                // Get grapheme codepoints. The buffer must be at least
-                // `grapheme_len` elements — the C API writes unconditionally
-                // with no bounds check.
-                let len = grapheme_len as usize;
-                codepoints_buf.clear();
-                codepoints_buf.resize(len, 0);
-                unsafe {
-                    ffi::ghostty_render_state_row_cells_get(
-                        self.row_cells,
-                        ffi::GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_BUF,
-                        codepoints_buf.as_mut_ptr() as *mut c_void,
-                    );
-                }
-
-                // Build the cell's char + extra from codepoints.
-                let (primary_char, extra): (char, Option<std::sync::Arc<Vec<char>>>) = if len == 1 {
-                    // ASCII fast-path: skip char::from_u32 for ASCII.
-                    let cp = codepoints_buf[0];
-                    let ch = if cp < 128 {
-                        cp as u8 as char
-                    } else {
-                        char::from_u32(cp).unwrap_or(' ')
-                    };
-                    (ch, None)
-                } else {
-                    // Multi-codepoint grapheme.
-                    grapheme_buf.clear();
-                    for &cp in &codepoints_buf {
-                        if let Some(ch) = char::from_u32(cp) {
-                            grapheme_buf.push(ch);
-                        }
-                    }
-                    if grapheme_buf.is_empty() {
-                        (' ', None)
-                    } else if grapheme_buf.len() == 1 {
-                        (grapheme_buf[0], None)
-                    } else {
-                        let first = grapheme_buf[0];
-                        let arc = std::sync::Arc::new(grapheme_buf.clone());
-                        cell_flags = cell_flags | CellFlags::HAS_EXTRA;
-                        (first, Some(arc))
-                    }
-                };
-
-                // Apply unicode-width fallback for wide-char detection when
-                // the C API didn't report it (e.g. raw_cell was 0).
-                if !cell_flags.contains(CellFlags::WIDE_CHAR)
-                    && !cell_flags.contains(CellFlags::WIDE_CHAR_SPACER)
-                    && primary_char.width() == Some(2)
-                {
-                    cell_flags = cell_flags | CellFlags::WIDE_CHAR;
-                }
-
-                // Get style.
-                let mut style = ffi::GhosttyStyle::init_sized();
-                unsafe {
-                    ffi::ghostty_render_state_row_cells_get(
-                        self.row_cells,
-                        ffi::GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE,
-                        &mut style as *mut ffi::GhosttyStyle as *mut c_void,
-                    );
-                }
-
-                // Bold-is-bright: remap palette indices 0-7 to 8-15 when
-                // bold is set, matching VTE-based terminal behavior.
-                let fg_color = if style.bold
-                    && style.fg_color.tag == ffi::GHOSTTY_STYLE_COLOR_PALETTE
-                    && (unsafe { style.fg_color.value.palette }) < 8
-                {
-                    let mut bright = style.fg_color;
-                    bright.value.palette = unsafe { style.fg_color.value.palette } + 8;
-                    bright
-                } else {
-                    style.fg_color
-                };
-                let fg_rgb = self.resolve_style_color(fg_color, colors.foreground, &colors.palette);
-                let (bg_rgb, has_bg) = if !style.bg_color.is_set() {
-                    (colors.background, false)
-                } else {
-                    let resolved = self.resolve_style_color(
-                        style.bg_color,
-                        colors.background,
-                        &colors.palette,
-                    );
-                    (resolved, true)
-                };
-
-                // Handle inverse by swapping fg/bg.
-                let (final_fg, final_bg, final_has_bg) = if style.inverse {
-                    (bg_rgb, fg_rgb, true)
-                } else {
-                    (fg_rgb, bg_rgb, has_bg)
-                };
-
-                let fg = Color::Rgb(final_fg.r, final_fg.g, final_fg.b);
-                let bg = if final_has_bg {
-                    Color::Rgb(final_bg.r, final_bg.g, final_bg.b)
-                } else {
-                    Color::Default
-                };
-
-                let attrs = CellAttributes {
-                    fg,
-                    bg,
-                    bold: style.bold,
-                    italic: style.italic,
-                    underline: style.underline != 0,
-                    strikethrough: style.strikethrough,
-                    inverse: false, // Already handled via color swap.
-                    dim: style.faint,
-                };
-
-                cache
-                    .screen
-                    .update_cell(row_idx, col_idx, primary_char, cell_flags, attrs, extra);
-                col_idx += 1;
-            }
-
-            // Pad remaining columns.
-            while col_idx < num_cols {
-                cache.screen.update_cell(
-                    row_idx,
-                    col_idx,
-                    ' ',
-                    CellFlags::empty(),
-                    CellAttributes::default(),
-                    None,
-                );
-                col_idx += 1;
-            }
-
-            // Soft-wrap flag; an FFI error reads as "not wrapped".
-            let is_wrapped = ffi::render_row_wrap(self.row_iter).unwrap_or_else(|(step, rc)| {
-                log::debug!("{step} failed with code {rc}; row {row_idx} read as not wrapped");
-                false
-            });
-            cache.screen.set_row_wrap(row_idx, is_wrapped);
-
-            // Clear per-row dirty flag.
-            let clean: bool = false;
-            unsafe {
-                ffi::ghostty_render_state_row_set(
-                    self.row_iter,
-                    ffi::GHOSTTY_RENDER_STATE_ROW_OPTION_DIRTY,
-                    &clean as *const bool as *const c_void,
-                );
-            }
-
-            row_idx += 1;
-        }
-
-        // Pad remaining rows.
-        while row_idx < num_rows {
-            for col in 0..num_cols {
-                cache.screen.update_cell(
-                    row_idx,
-                    col,
-                    ' ',
-                    CellFlags::empty(),
-                    CellAttributes::default(),
-                    None,
-                );
-            }
-            row_idx += 1;
-        }
-
-        // Clear global dirty flag.
-        let clean = ffi::GHOSTTY_RENDER_STATE_DIRTY_FALSE;
-        unsafe {
-            ffi::ghostty_render_state_set(
-                self.render_state,
-                ffi::GHOSTTY_RENDER_STATE_OPTION_DIRTY,
-                &clean as *const i32 as *const c_void,
-            );
-        }
-    }
 }
 
 impl Drop for Terminal {
     fn drop(&mut self) {
         unsafe {
-            ffi::ghostty_render_state_row_cells_free(self.row_cells);
-            ffi::ghostty_render_state_row_iterator_free(self.row_iter);
-            ffi::ghostty_render_state_free(self.render_state);
             ffi::ghostty_terminal_free(self.handle);
         }
     }
@@ -1089,28 +512,5 @@ fn scrollback_limits(lines: usize, cols: usize) -> (Option<usize>, Option<usize>
             None,
             Some(lines.saturating_add(scrollback_page_margin(cols))),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A colour tag this build does not know (from a newer libghostty-vt)
-    /// reads as "no colour", never as a palette index or RGB value.
-    #[test]
-    fn unknown_style_colour_tag_reads_as_no_colour() {
-        let term = Terminal::new(2, 2, 0).expect("terminal creation");
-        let default_rgb = ffi::GhosttyColorRgb { r: 1, g: 2, b: 3 };
-        let palette = [ffi::GhosttyColorRgb { r: 9, g: 9, b: 9 }; 256];
-        let unknown = ffi::GhosttyStyleColor {
-            tag: 3,
-            value: ffi::GhosttyStyleColorValue { _padding: u64::MAX },
-        };
-        assert!(!unknown.is_set());
-        assert_eq!(
-            term.resolve_style_color(unknown, default_rgb, &palette),
-            default_rgb
-        );
     }
 }

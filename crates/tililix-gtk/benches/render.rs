@@ -1,4 +1,4 @@
-//! Render frame time and URL detection benchmarks.
+//! Render frame time (drawing a Snapshot) and URL detection benchmarks.
 //!
 //! Measures the wall-clock cost of rendering a terminal frame at various
 //! grid sizes using an offscreen Cairo surface, and the cost of URL
@@ -77,6 +77,7 @@ fn render_benchmarks(c: &mut Criterion) {
         let mut term = Terminal::new(rows, cols, tililix_core::DEFAULT_MAX_SCROLLBACK)
             .expect("terminal creation");
         fill_terminal(&mut term, rows, cols);
+        let snap = term.snapshot();
 
         group.bench_with_input(BenchmarkId::new("frame", label), &(), |b, _| {
             b.iter(|| {
@@ -84,18 +85,14 @@ fn render_benchmarks(c: &mut Criterion) {
                     .expect("surface creation");
                 let ctx = cairo::Context::new(&surface).expect("cairo context");
 
-                let (cursor_row, cursor_col) = term.cursor().unwrap_or((0, 0));
-                let cursor_visible = term.cursor_visible();
-                let screen = term.screen();
-
+                let cursor = snap.cursor();
                 let params = RenderParams {
-                    cursor_row,
-                    cursor_col,
-                    cursor_visible,
+                    cursor_row: cursor.map_or(0, |c| c.row),
+                    cursor_col: cursor.map_or(0, |c| c.col),
+                    cursor_visible: cursor.is_some_and(|c| c.visible),
                     cursor_style: CursorStyle::Block,
                     width: width as f64,
                     height: height as f64,
-                    selection: None,
                     selection_color: tililix_gtk::renderer::DEFAULT_SELECTION_COLOR,
                     hovered_url: None,
                     viewport_top: 0,
@@ -104,7 +101,7 @@ fn render_benchmarks(c: &mut Criterion) {
                     text_desaturation: 0.0,
                 };
 
-                renderer.render(&ctx, &pango_ctx, screen, &params, &term, None);
+                renderer.render(&ctx, &pango_ctx, &snap, &params);
             });
         });
     }

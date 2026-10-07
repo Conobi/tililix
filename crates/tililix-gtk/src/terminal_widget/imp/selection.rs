@@ -5,6 +5,7 @@ use glib::subclass::prelude::*;
 use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
 use tililix_core::bench::LockSite;
+use tililix_vt::snapshot::Snapshot;
 use tililix_vt::Screen;
 
 use crate::url_detector;
@@ -69,6 +70,92 @@ fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || "-#%&+,./=?@\\_~·".contains(c)
 }
 
+/// Word bounds at absolute `(abs_row, col)` in `snap`: a run of
+/// [`is_word_char`] cells, or the single cell when it is not one. `None` when
+/// the row is outside the copied viewport.
+fn word_bounds(snap: &Snapshot, abs_row: usize, col: usize) -> Option<SelectionRange> {
+    let row = snap.to_viewport_row(abs_row)?;
+    let cells = snap.screen().row(row);
+    let last = cells.len().checked_sub(1)?;
+    let col = col.min(last);
+    let word = |c: usize| is_word_char(cells[c].c);
+    if !word(col) {
+        return Some(((abs_row, col), (abs_row, col)));
+    }
+    let mut start = col;
+    while start > 0 && word(start - 1) {
+        start -= 1;
+    }
+    let mut end = col;
+    while end < last && word(end + 1) {
+        end += 1;
+    }
+    Some(((abs_row, start), (abs_row, end)))
+}
+
+/// The text under an absolute selection in `snap`, clamped to its viewport
+/// (copy never reaches beyond the visible screen). Rows join with `\n`
+/// unless soft-wrapped; trailing blanks of each row are trimmed.
+fn selection_text(snap: &Snapshot, a: GridPos, b: GridPos) -> String {
+    let ((abs_sr, sc), (abs_er, ec)) = if a <= b { (a, b) } else { (b, a) };
+    let (rows, cols) = (snap.rows(), snap.cols());
+    if rows == 0 || cols == 0 {
+        return String::new();
+    }
+    let vp = snap.viewport().offset as usize;
+    let start_row = abs_sr.saturating_sub(vp).min(rows - 1);
+    let end_row = abs_er.saturating_sub(vp).min(rows - 1);
+    let (start_col, end_col) = (sc.min(cols - 1), ec.min(cols - 1));
+    let screen = snap.screen();
+    let mut result = String::new();
+    for row in start_row..=end_row {
+        let (from, to) = if start_row == end_row {
+            (start_col, end_col)
+        } else if row == start_row {
+            (start_col, cols - 1)
+        } else if row == end_row {
+            (0, end_col)
+        } else {
+            (0, cols - 1)
+        };
+        for col in from..=to {
+            screen.cell(row, col).write_grapheme(&mut result);
+        }
+        let trimmed = result.trim_end().len();
+        result.truncate(trimmed);
+        if row < end_row && !screen.is_row_wrapped(row) {
+            result.push('\n');
+        }
+    }
+    result
+}
+
+/// The URL covering viewport cell `(row, col)` of `snap`, if any.
+fn url_at(snap: &Snapshot, row: usize, col: usize) -> Option<HoveredUrl> {
+    if row >= snap.rows() {
+        return None;
+    }
+    let (text, offsets) = extract_row_text_with_offsets(snap.screen(), row);
+    url_detector::detect_urls(&text).into_iter().find_map(|m| {
+        let start_col = byte_offset_to_col(&offsets, m.start);
+        let end_col = byte_offset_to_col(&offsets, m.end);
+        (col >= start_col && col < end_col).then_some(HoveredUrl {
+            row,
+            start_col,
+            end_col,
+            url: m.url,
+        })
+    })
+}
+
+/// Whether absolute `(abs_row, col)` holds no character, so a double-click
+/// there selects the line. Cells outside the copied viewport count as blank.
+fn is_blank_at(snap: &Snapshot, abs_row: usize, col: usize) -> bool {
+    snap.to_viewport_row(abs_row)
+        .and_then(|row| snap.screen().row(row).get(col))
+        .is_none_or(|cell| cell.c == '\0' || cell.c == ' ')
+}
+
 /// State for a URL currently under the mouse cursor.
 #[derive(Debug, Clone)]
 pub(in crate::terminal_widget) struct HoveredUrl {
@@ -83,100 +170,44 @@ pub(in crate::terminal_widget) struct HoveredUrl {
 }
 
 impl super::TerminalWidget {
-    /// Current viewport offset in rows (0 = at bottom / no scrollback visible).
+    /// Scrollback-absolute row at the top of the drawn frame (0 before the first refresh).
     pub(super) fn viewport_offset(&self) -> usize {
-        self.with_terminal(LockSite::Selection, |t| t.scrollbar_state().1 as usize)
-            .unwrap_or(0)
+        self.snapshot().viewport().offset as usize
     }
 
-    /// Convert pixel coordinates to an **absolute** grid position
-    /// `(absolute_row, col)` where `absolute_row = viewport_offset + viewport_row`.
-    ///
-    /// Returns `None` if the renderer has not yet been created.
-    pub(super) fn pixel_to_grid(&self, x: f64, y: f64) -> Option<(usize, usize)> {
+    /// Pixel → absolute `(row, col)` on the drawn frame, clamped to its grid;
+    /// `None` before the renderer exists or before the first refresh.
+    pub(super) fn pixel_to_grid(&self, x: f64, y: f64) -> Option<GridPos> {
         let (cw, ch) = {
-            let renderer_ref = self.frame.renderer.borrow();
-            let renderer = renderer_ref.as_ref()?;
+            let renderer = self.frame.renderer.borrow();
+            let renderer = renderer.as_ref()?;
             (renderer.cell_width(), renderer.cell_height())
         };
         if cw <= 0.0 || ch <= 0.0 {
             return None;
         }
-        let (max_row, max_col, offset) = self.with_terminal(LockSite::Selection, |t| {
-            (
-                t.rows().saturating_sub(1),
-                t.cols().saturating_sub(1),
-                t.scrollbar_state().1 as usize,
-            )
-        })?;
-        let col = (x / cw).max(0.0) as usize;
-        let viewport_row = (y / ch).max(0.0) as usize;
-        Some((offset + viewport_row.min(max_row), col.min(max_col)))
+        let snap = self.snapshot();
+        let (rows, cols) = (snap.rows(), snap.cols());
+        if rows == 0 || cols == 0 {
+            return None;
+        }
+        let col = ((x / cw).max(0.0) as usize).min(cols - 1);
+        let row = ((y / ch).max(0.0) as usize).min(rows - 1);
+        Some((snap.viewport().offset as usize + row, col))
     }
 
-    /// Return the word boundaries at an **absolute** `(row, col)` position.
-    ///
-    /// Converts to viewport-relative internally. Returns absolute positions.
-    /// Returns `None` if the terminal or screen is unavailable.
+    /// Word bounds at absolute `(row, col)` on the drawn frame.
     fn word_bounds_at(&self, abs_row: usize, col: usize) -> Option<SelectionRange> {
-        self.with_terminal(LockSite::Selection, |terminal| {
-            let vp = terminal.scrollbar_state().1 as usize;
-            let screen = terminal.screen();
-            let vp_row = abs_row.saturating_sub(vp);
-            if vp_row >= screen.rows() {
-                return None;
-            }
-            let cells = screen.row(vp_row);
-            let num_cols = cells.len();
-            let col = col.min(num_cols.saturating_sub(1));
-
-            let char_at = |c: usize| -> char { cells[c].c };
-
-            if !is_word_char(char_at(col)) {
-                return Some(((abs_row, col), (abs_row, col)));
-            }
-
-            let mut start_col = col;
-            while start_col > 0 && is_word_char(char_at(start_col - 1)) {
-                start_col -= 1;
-            }
-            let mut end_col = col;
-            while end_col + 1 < num_cols && is_word_char(char_at(end_col + 1)) {
-                end_col += 1;
-            }
-
-            Some(((abs_row, start_col), (abs_row, end_col)))
-        })
-        .flatten()
+        word_bounds(&self.snapshot(), abs_row, col)
     }
 
-    /// Select the word at the given grid position.
-    ///
-    /// If the cell is empty or whitespace, selects the entire line
-    /// instead (matching Tilix/VTE behavior).
+    /// Selects the word at the absolute position, or the whole line when the
+    /// cell is blank (Tilix/VTE behaviour).
     fn select_word(&self, abs_row: usize, col: usize) {
-        let vp = self.viewport_offset();
-        let vp_row = abs_row.saturating_sub(vp);
-        let is_empty = self
-            .with_terminal(LockSite::Selection, |t| {
-                // A row outside the viewport has no cells to read.
-                let screen = t.screen();
-                if vp_row >= screen.rows() {
-                    return None;
-                }
-                screen
-                    .row(vp_row)
-                    .get(col)
-                    .map(|cell| cell.c == '\0' || cell.c == ' ')
-            })
-            .flatten()
-            .unwrap_or(true);
-
-        if is_empty {
+        if is_blank_at(&self.snapshot(), abs_row, col) {
             self.select_line(abs_row);
             return;
         }
-
         let Some((start, end)) = self.word_bounds_at(abs_row, col) else {
             return;
         };
@@ -186,16 +217,10 @@ impl super::TerminalWidget {
         self.queue_draw();
     }
 
-    /// Select the entire line at the given row.
-    ///
-    /// Stores the anchor for drag extension (triple-click-drag selects
-    /// line-by-line).
+    /// Selects the entire row and stores the anchor for line-wise drag extension.
     fn select_line(&self, abs_row: usize) {
-        let Some(cols) = self.with_terminal(LockSite::Selection, |t| t.screen().cols()) else {
-            return;
-        };
-        let start = (abs_row, 0);
-        let end = (abs_row, cols.saturating_sub(1));
+        let last_col = self.snapshot().cols().saturating_sub(1);
+        let (start, end) = ((abs_row, 0), (abs_row, last_col));
         *self.sel.selection_start.borrow_mut() = Some(start);
         *self.sel.selection_end.borrow_mut() = Some(end);
         *self.sel.selection_anchor.borrow_mut() = Some((start, end));
@@ -213,10 +238,8 @@ impl super::TerminalWidget {
 
         let (cur_start, cur_end) = if click_count >= 3 {
             // Line-wise: full line at the current row.
-            let Some(cols) = self.with_terminal(LockSite::Selection, |t| t.screen().cols()) else {
-                return;
-            };
-            ((row, 0), (row, cols.saturating_sub(1)))
+            let last_col = self.snapshot().cols().saturating_sub(1);
+            ((row, 0), (row, last_col))
         } else {
             // Word-wise: word boundaries at the current position.
             let Some(bounds) = self.word_bounds_at(row, col) else {
@@ -242,7 +265,11 @@ impl super::TerminalWidget {
     /// Ghostty; a drag that follows keeps extending. GTK may count a
     /// quick Shift+click after a double-click as a triple-click, so
     /// `n_press` is ignored in that case.
+    ///
+    /// The snapshot is refreshed first, so word and line bounds come from
+    /// what the next frame shows.
     pub(crate) fn begin_selection(&self, pos: (usize, usize), n_press: i32, shift: bool) {
+        self.refresh_snapshot();
         self.sel.is_selecting.set(true);
         if shift && self.sel.selection_start.borrow().is_some() {
             self.extend_selection_to(pos.0, pos.1);
@@ -359,15 +386,21 @@ impl super::TerminalWidget {
 
             let (dir, dist) = imp.sel.selection_scroll_state.get();
             let scroll_amount = (dist as isize).max(1) * dir.signum();
-
-            let Some((cols, rows, vp)) = imp.with_terminal(LockSite::Selection, |t| {
-                t.scroll_viewport_delta(scroll_amount);
-                (t.cols(), t.rows(), t.scrollbar_state().1 as usize)
-            }) else {
+            if imp
+                .with_terminal(LockSite::Selection, |t| {
+                    t.scroll_viewport_delta(scroll_amount)
+                })
+                .is_none()
+            {
                 return glib::ControlFlow::Break;
-            };
-
+            }
             imp.sync_adjustment_from_terminal();
+            // Extend against the rows the next frame will show.
+            imp.refresh_snapshot();
+            let (vp, rows, cols) = {
+                let snap = imp.snapshot();
+                (snap.viewport().offset as usize, snap.rows(), snap.cols())
+            };
             imp.extend_selection_to_edge(dir, granularity, vp, rows, cols);
             imp.queue_draw();
             glib::ControlFlow::Continue
@@ -401,78 +434,20 @@ impl super::TerminalWidget {
             }
         }
     }
-    /// Copy the currently selected text to the system clipboard.
-    ///
-    /// Extracts text from the terminal screen across the selection range,
-    /// using `is_row_wrapped` to decide whether to insert newlines between
-    /// rows. The selection is kept, as in Ghostty's default
-    /// (`selection-clear-on-copy = false`).
+    /// Copies the text the drawn frame shows under the selection (the
+    /// snapshot, not the live terminal), clamped to its viewport. The
+    /// selection is kept, as in Ghostty's default (`selection-clear-on-copy = false`).
     pub(crate) fn copy_selection_to_clipboard(
         &self,
         widget: &crate::terminal_widget::TerminalWidget,
     ) {
-        let (s, e) = {
-            let start = self.sel.selection_start.borrow();
-            let end = self.sel.selection_end.borrow();
-            let (Some(s), Some(e)) = (*start, *end) else {
-                return;
-            };
-            (s, e)
-        };
-
-        // Normalize so start <= end (reading order).
-        let (abs_start_row, start_col, abs_end_row, end_col) = if s <= e {
-            (s.0, s.1, e.0, e.1)
-        } else {
-            (e.0, e.1, s.0, s.1)
-        };
-
-        // The viewport offset is read under the same lock as the cells, so
-        // the rows converted are the rows copied.
-        let Some(text) = self.with_terminal(LockSite::Selection, |terminal| {
-            let vp = terminal.scrollbar_state().1 as usize;
-            let screen = terminal.screen();
-            let num_rows = screen.rows();
-            let num_cols = screen.cols();
-            let start_row = abs_start_row
-                .saturating_sub(vp)
-                .min(num_rows.saturating_sub(1));
-            let end_row = abs_end_row
-                .saturating_sub(vp)
-                .min(num_rows.saturating_sub(1));
-            let start_col = start_col.min(num_cols.saturating_sub(1));
-            let end_col = end_col.min(num_cols.saturating_sub(1));
-
-            let mut result = String::new();
-            for row in start_row..=end_row {
-                let (col_begin, col_end) = if start_row == end_row {
-                    (start_col, end_col)
-                } else if row == start_row {
-                    (start_col, num_cols.saturating_sub(1))
-                } else if row == end_row {
-                    (0, end_col)
-                } else {
-                    (0, num_cols.saturating_sub(1))
-                };
-
-                for col in col_begin..=col_end {
-                    screen.cell(row, col).write_grapheme(&mut result);
-                }
-
-                // Trim trailing whitespace from the row.
-                let trimmed = result.trim_end().len();
-                result.truncate(trimmed);
-
-                // Insert newline between rows unless the row is soft-wrapped.
-                if row < end_row && !screen.is_row_wrapped(row) {
-                    result.push('\n');
-                }
-            }
-            result
-        }) else {
+        let (Some(start), Some(end)) = (
+            *self.sel.selection_start.borrow(),
+            *self.sel.selection_end.borrow(),
+        ) else {
             return;
         };
-
+        let text = selection_text(&self.snapshot(), start, end);
         if !text.is_empty() {
             widget.clipboard().set_text(&text);
             log::debug!("copied {} bytes to clipboard", text.len());
@@ -500,87 +475,46 @@ fn extract_row_text_with_offsets(screen: &Screen, row: usize) -> (String, Vec<us
 }
 
 impl super::TerminalWidget {
-    /// Update the hovered URL state based on the current mouse position.
-    ///
-    /// Converts pixel coordinates to grid coordinates, extracts the row
-    /// text, runs URL detection, and checks whether the cursor column
-    /// falls within any detected URL. Updates the `hovered_url` field
-    /// and the mouse cursor accordingly.
+    /// Updates the hovered URL and the pointer shape for a pointer at pixel
+    /// `(x, y)`, reading the drawn snapshot (its mouse-tracking mode included).
+    /// Queues a draw only when a URL was or is hovered.
     pub(super) fn update_hovered_url(&self, x: f64, y: f64) {
-        // Read cell dimensions from the renderer.
-        let cell_dims = {
-            let renderer_ref = self.frame.renderer.borrow();
-            renderer_ref
-                .as_ref()
-                .map(|r| (r.cell_width(), r.cell_height()))
-        };
-        let Some((cw, ch)) = cell_dims else {
+        let Some((cw, ch)) = self
+            .frame
+            .renderer
+            .borrow()
+            .as_ref()
+            .map(|r| (r.cell_width(), r.cell_height()))
+        else {
             return;
         };
         if cw <= 0.0 || ch <= 0.0 {
             return;
         }
-
-        let grid_row = (y / ch) as usize;
-        let grid_col = (x / cw) as usize;
-
-        // Extract the row text and detect URLs.
-        let Some(found_url) = self.with_terminal(LockSite::Selection, |terminal| {
-            let screen = terminal.screen();
-            if grid_row >= screen.rows() {
-                return None;
-            }
-            let (row_text, offsets) = extract_row_text_with_offsets(screen, grid_row);
-            let urls = url_detector::detect_urls(&row_text);
-            urls.into_iter().find_map(|url_match| {
-                let start_col = byte_offset_to_col(&offsets, url_match.start);
-                let end_col = byte_offset_to_col(&offsets, url_match.end);
-                if grid_col >= start_col && grid_col < end_col {
-                    Some(HoveredUrl {
-                        row: grid_row,
-                        start_col,
-                        end_col,
-                        url: url_match.url,
-                    })
-                } else {
-                    None
-                }
-            })
-        }) else {
-            return;
+        let (row, col) = ((y / ch) as usize, (x / cw) as usize);
+        let (found, tracking) = {
+            let snap = self.snapshot();
+            (url_at(&snap, row, col), snap.modes().mouse_tracking)
         };
-
-        // Update state and cursor, requesting a redraw only when changed.
+        let hovered = found.is_some();
         let changed = {
-            let mut hovered = self.sel.hovered_url.borrow_mut();
-            let previously_hovered = hovered.is_some();
-            let now_hovered = found_url.is_some();
-            *hovered = found_url;
-            previously_hovered || now_hovered
+            let mut current = self.sel.hovered_url.borrow_mut();
+            let changed = current.is_some() || hovered;
+            *current = found;
+            changed
         };
-
-        // Set cursor on the DrawingArea (not the parent widget) because
-        // GTK4 uses the deepest widget's cursor when the pointer is
-        // over it — a cursor set on the parent would be shadowed.
-        let da_ref = self.drawing_area.borrow();
-        if let Some(da) = da_ref.as_ref() {
-            if self.sel.hovered_url.borrow().is_some() {
-                da.set_cursor_from_name(Some("pointer"));
+        // The cursor goes on the DrawingArea: GTK4 shows the deepest
+        // widget's cursor, so one set on the parent would be shadowed.
+        if let Some(da) = self.drawing_area.borrow().as_ref() {
+            let name = if hovered {
+                "pointer"
+            } else if tracking {
+                "default"
             } else {
-                let is_tracking = self
-                    .with_terminal(LockSite::Selection, |t| t.is_mouse_tracking())
-                    .unwrap_or(false);
-                if is_tracking {
-                    da.set_cursor_from_name(Some("default"));
-                } else {
-                    da.set_cursor_from_name(Some("text"));
-                }
-            }
-        }
-
-        if changed {
-            let da_ref = self.drawing_area.borrow();
-            if let Some(da) = da_ref.as_ref() {
+                "text"
+            };
+            da.set_cursor_from_name(Some(name));
+            if changed {
                 da.queue_draw();
             }
         }
@@ -594,5 +528,93 @@ fn byte_offset_to_col(offsets: &[usize], byte_offset: usize) -> usize {
     match offsets.binary_search(&byte_offset) {
         Ok(col) => col,
         Err(col) => col.saturating_sub(1),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tililix_vt::snapshot::Snapshot;
+    use tililix_vt::Terminal;
+
+    /// 3 rows over 5 numbered lines, scrolled up one row: rows l1, l2, l3.
+    fn scrolled() -> Snapshot {
+        let mut term = Terminal::new(3, 10, 100).expect("terminal");
+        term.feed(b"l0\r\nl1\r\nl2\r\nl3\r\nl4");
+        term.scroll_viewport_delta(-1);
+        let snap = term.snapshot();
+        assert_eq!(snap.viewport().offset, 1, "test premise");
+        snap
+    }
+
+    #[test]
+    fn word_bounds_use_the_snapshot_viewport() {
+        let snap = scrolled();
+        assert_eq!(word_bounds(&snap, 1, 0), Some(((1, 0), (1, 1))));
+        assert_eq!(word_bounds(&snap, 3, 1), Some(((3, 0), (3, 1))));
+        assert_eq!(word_bounds(&snap, 0, 0), None, "row above the viewport");
+        assert_eq!(word_bounds(&snap, 4, 0), None, "row below the viewport");
+    }
+
+    #[test]
+    fn word_bounds_stop_at_non_word_cells() {
+        let mut term = Terminal::new(2, 20, 0).expect("terminal");
+        term.feed(b"alpha beta");
+        let snap = term.snapshot();
+        assert_eq!(word_bounds(&snap, 0, 1), Some(((0, 0), (0, 4))));
+        assert_eq!(
+            word_bounds(&snap, 0, 5),
+            Some(((0, 5), (0, 5))),
+            "a space alone"
+        );
+        assert_eq!(
+            word_bounds(&snap, 0, 99),
+            Some(((0, 19), (0, 19))),
+            "col clamped"
+        );
+    }
+
+    #[test]
+    fn blank_cells_and_rows_outside_the_viewport() {
+        let snap = scrolled();
+        assert!(!is_blank_at(&snap, 1, 0));
+        assert!(is_blank_at(&snap, 1, 5));
+        assert!(is_blank_at(&snap, 0, 0), "outside counts as blank");
+    }
+
+    #[test]
+    fn selection_text_uses_the_snapshot_viewport() {
+        let snap = scrolled();
+        assert_eq!(selection_text(&snap, (1, 0), (2, 1)), "l1\nl2");
+        assert_eq!(
+            selection_text(&snap, (2, 1), (1, 0)),
+            "l1\nl2",
+            "reversed drag"
+        );
+    }
+
+    #[test]
+    fn soft_wrapped_rows_join_without_a_newline() {
+        let mut term = Terminal::new(3, 5, 0).expect("terminal");
+        term.feed(b"abcdefg");
+        let snap = term.snapshot();
+        assert_eq!(selection_text(&snap, (0, 0), (1, 4)), "abcdefg");
+    }
+
+    #[test]
+    fn url_under_a_viewport_cell() {
+        let mut term = Terminal::new(2, 40, 0).expect("terminal");
+        term.feed(b"see https://example.com now");
+        let snap = term.snapshot();
+        let url = url_at(&snap, 0, 6).expect("URL under col 6");
+        assert_eq!((url.row, url.start_col, url.end_col), (0, 4, 23));
+        assert_eq!(url.url, "https://example.com");
+        assert!(url_at(&snap, 0, 1).is_none());
+        assert!(url_at(&snap, 5, 6).is_none(), "row outside the grid");
+    }
+
+    #[test]
+    fn selection_text_of_an_empty_snapshot_is_empty() {
+        assert_eq!(selection_text(&Snapshot::new(), (0, 0), (3, 3)), "");
     }
 }
