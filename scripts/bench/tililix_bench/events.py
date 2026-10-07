@@ -18,7 +18,10 @@ FIELDS = {
     "marker": ("t", "pane"),
     "frame": ("t", "pane", "counter", "echo"),
     "present": ("t", "pane", "counter"),
+    "queue": ("t", "pane", "hwm", "dropped"),
 }
+# Values of a `queue` line's `kind`; the event stores it as values["queue"].
+QUEUE_KINDS = ("reply", "events")
 # "timeout" is no key: the runner gave up waiting for the prompt after the last Ctrl+C.
 INJECTION_KINDS = ("key", "ctrl-c", "setup", "timeout")
 
@@ -164,8 +167,23 @@ def parse_app_log(text, pid=None):
             if len(byte) != 1:
                 raise LogError(f"line {lineno}: byte={byte!r} is not one character")
             values["byte"] = byte
+        if kind == "queue":
+            queue = fields.get("kind")
+            if queue not in QUEUE_KINDS:
+                raise LogError(f"line {lineno}: unknown queue kind {queue!r}")
+            values["queue"] = queue
         log.events.append(Event(kind, values.pop("t"), values.pop("pane"), values))
     return log
+
+
+def queue_maxima(app):
+    """Highest high-water mark and drop count per (pane, kind) over a log's `queue` lines."""
+    maxima = {}
+    for event in app.of("queue"):
+        key = (event.pane, event.values["queue"])
+        hwm, dropped = maxima.get(key, (0, 0))
+        maxima[key] = (max(hwm, event.values["hwm"]), max(dropped, event.values["dropped"]))
+    return maxima
 
 
 def format_injection(injection):

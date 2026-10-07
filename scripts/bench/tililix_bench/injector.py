@@ -4,7 +4,8 @@ Keys are sent through XTEST, the extension xdotool uses, by way of ctypes
 from this long-lived process. Spawning xdotool for each key would add its
 start-up time to every latency, and the CPU hog delays that start-up too.
 Each injection's CLOCK_MONOTONIC timestamp is taken just before its key
-press is sent, and latencies are measured from it.
+press is sent, and latencies are measured from it. It also clears the X
+input focus for the idle scenario (no key is sent then).
 """
 
 import ctypes
@@ -112,3 +113,56 @@ class Injector:
         """Logs that the prompt did not come back before the deadline; sends no key."""
         self._seq += 1
         self._log.write(format_injection(Injection(now_us(), self._seq, "timeout", "")))
+
+
+NO_FOCUS = 0  # X11 `None`; PointerRoot is 1.
+REVERT_TO_NONE = 0
+CURRENT_TIME = 0
+
+
+def _x11():
+    """libX11 with the prototypes the focus helpers need."""
+    x = _lib("X11")
+    x.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    x.XOpenDisplay.restype = ctypes.c_void_p
+    x.XSetInputFocus.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+    x.XGetInputFocus.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int),
+    ]
+    x.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    x.XCloseDisplay.argtypes = [ctypes.c_void_p]
+    return x
+
+
+def _display(x):
+    """Opens $DISPLAY."""
+    dpy = x.XOpenDisplay(None)
+    if not dpy:
+        raise RuntimeError("cannot open the X display named by $DISPLAY")
+    return dpy
+
+
+def input_focus(x=None):
+    """The window holding the X input focus: NO_FOCUS, PointerRoot (1) or a window id."""
+    x = x or _x11()
+    dpy = _display(x)
+    try:
+        focus, revert_to = ctypes.c_ulong(), ctypes.c_int()
+        x.XGetInputFocus(dpy, ctypes.byref(focus), ctypes.byref(revert_to))
+        return focus.value
+    finally:
+        x.XCloseDisplay(dpy)
+
+
+def unfocus(x=None):
+    """Gives the X input focus to no window, so every toplevel turns inactive and
+    its panes count as unfocused. The bench display has no window manager, so
+    nothing gives the focus back. True once the server reports no focus."""
+    x = x or _x11()
+    dpy = _display(x)
+    try:
+        x.XSetInputFocus(dpy, NO_FOCUS, REVERT_TO_NONE, CURRENT_TIME)
+        x.XSync(dpy, 0)
+    finally:
+        x.XCloseDisplay(dpy)
+    return input_focus(x) == NO_FOCUS

@@ -20,3 +20,25 @@ def test_unknown_scenarios_are_refused():
 def test_refuses_to_run_outside_bench_sh(capsys):
     assert main(["--smoke"]) == 2
     assert "run through scripts/bench/bench.sh" in capsys.readouterr().err
+
+
+def test_resource_scenarios_are_accepted_by_name():
+    assert parse_args(["--scenarios", "idle,memory,throughput,adversary"]).scenario_names == [
+        "idle", "memory", "throughput", "adversary",
+    ]
+
+
+def test_smoke_is_still_not_a_scenario_name():
+    with pytest.raises(SystemExit):
+        parse_args(["--scenarios", "smoke"])
+
+
+def test_vtebench_benchmarks_is_a_path_argument():
+    args = parse_args(["--scenarios", "throughput", "--vtebench-benchmarks", "/v/b"])
+    assert args.scenario_names == ["throughput"]
+    assert str(args.vtebench_benchmarks) == "/v/b"
+
+
+def test_baseline_is_a_directory_argument():
+    assert parse_args([]).baseline is None
+    assert str(parse_args(["--baseline", "/b"]).baseline) == "/b"

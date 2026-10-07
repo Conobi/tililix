@@ -268,6 +268,25 @@ impl PaneBench {
     }
 }
 
+/// Logs a bounded queue's high-water mark (bytes) and drop count for `pane`.
+/// Callers record only when one of them rises, so a flood adds a handful of
+/// lines, not one per reply or event.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the PTY write path and the wake callback call it once they report queue stats"
+    )
+)]
+pub(crate) fn record_queue_stats(pane: u32, kind: bench::QueueKind, high_water: u64, dropped: u64) {
+    record(bench::Event::QueueStats {
+        pane,
+        kind,
+        high_water,
+        dropped,
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,5 +402,32 @@ mod tests {
     #[test]
     fn nothing_is_recorded_until_init() {
         assert!(RECORDER.get().is_none());
+    }
+
+    #[test]
+    fn queue_stats_wait_for_init_and_reach_the_log_in_the_kits_format() {
+        record_queue_stats(2, bench::QueueKind::Reply, 65_536, 3);
+        assert!(RECORDER.get().is_none());
+
+        let path = temp_log("queue");
+        let recorder = Recorder::open(&path).expect("open the log");
+        recorder.write(
+            7,
+            &Event::QueueStats {
+                pane: 2,
+                kind: bench::QueueKind::Events,
+                high_water: 4096,
+                dropped: 1,
+            },
+        );
+        recorder.flush();
+        let text = std::fs::read_to_string(&path).expect("read the log");
+        std::fs::remove_file(&path).expect("remove the log");
+        // The flush appends the `lockhist` lines after every event.
+        assert_eq!(
+            text.lines().nth(1),
+            Some("queue t=7 pane=2 kind=events hwm=4096 dropped=1"),
+            "{text:?}"
+        );
     }
 }

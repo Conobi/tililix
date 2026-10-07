@@ -89,12 +89,16 @@ def load_argv(load, cpus):
     raise ValueError(f"unknown load {load!r}")
 
 
+def command_argv(rc, argv):
+    """A bench shell that runs `argv` from its rc file, then prints its marker prompt (the end of `argv`)."""
+    return ["bash", "--noprofile", "--rcfile", str(rc), "-i", "-s", "--", *argv]
+
+
 def pane_argv(rc, load=None, cpus=1):
-    """A bench shell running `load` from its rc file before the first prompt."""
-    argv = ["bash", "--noprofile", "--rcfile", str(rc), "-i"]
-    if load is not None:
-        argv += ["-s", "--", *load_argv(load, cpus)]
-    return argv
+    """A bench shell, running `load` before its first prompt when given."""
+    if load is None:
+        return ["bash", "--noprofile", "--rcfile", str(rc), "-i"]
+    return command_argv(rc, load_argv(load, cpus))
 
 
 def config_toml():
@@ -130,12 +134,15 @@ def bench_log_path(pid, environ):
 
 @dataclass(frozen=True)
 class Context:
-    """What every run shares: the bench binary, the bench shell, CPUs for the hog, whether perf sched works."""
+    """What every run shares: the bench binary, the bench shell, CPUs for the hog, which perf tools work,
+    vtebench's benchmark directory."""
 
     binary: Path
     rc: Path
     cpus: int
     perf: bool
+    perf_trace: bool = False
+    vtebench: Path | None = None
 
 
 @dataclass
@@ -145,6 +152,67 @@ class Collected:
     app: events.AppLog
     injections: list
     notes: list
+
+
+class Instance:
+    """A fresh bench instance for one measurement, used as a context manager.
+
+    Entering writes the bench config, launches the binary with a bench shell
+    in pane 1 under its own D-Bus app id, and records where its log will be
+    (named after its PID). Leaving stops it with SIGTERM, which a bench build
+    turns into a clean quit, then moves the log into `run_dir` (`take_log`).
+    `app_log()` parses it afterwards. `tag` becomes part of the app id:
+    letters and digits only, unique among instances that may overlap.
+    """
+
+    def __init__(self, ctx, run_dir, tag, popen=subprocess.Popen, environ=None):
+        self.ctx, self.run_dir = ctx, run_dir
+        self.app_id = f"bi.cono.tililix.Tililix.Bench{os.getpid()}r{tag}"
+        self._popen = popen
+        self._environ = os.environ if environ is None else environ
+        self.proc = self.log_source = self.status = self.text = None
+
+    def __enter__(self):
+        config_home = self.run_dir / "config"
+        (config_home / "tililix").mkdir(parents=True, exist_ok=True)
+        (config_home / "tililix" / "config.toml").write_text(config_toml())
+        (self.run_dir / "app.log").unlink(missing_ok=True)
+        env = app_env(self._environ, self.app_id, config_home)
+        self._stderr = open(self.run_dir / "stderr.log", "w")
+        try:
+            self.proc = self._popen(
+                [str(self.ctx.binary), "--", *pane_argv(self.ctx.rc)],
+                env=env, stdout=subprocess.DEVNULL, stderr=self._stderr,
+            )
+        except BaseException:
+            self._stderr.close()
+            raise
+        self.log_source = bench_log_path(self.proc.pid, env)
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            self.status = _stop(self.proc)
+            self.text = take_log(self.log_source, self.run_dir / "app.log")
+        finally:
+            self._stderr.close()
+        return False
+
+    def app_log(self):
+        """The parsed log; InvalidRun when the instance did not quit cleanly, LogError when it wrote none."""
+        if self.status is None:
+            raise matching.InvalidRun(
+                f"tililix did not exit within {EXIT_TIMEOUT_S:.0f} s of SIGTERM; its bench log is incomplete"
+            )
+        if self.status != 0:
+            raise matching.InvalidRun(
+                f"tililix exited with status {self.status} instead of quitting; its bench log is incomplete"
+            )
+        if self.text is None:
+            raise events.LogError(
+                f"bench log not written: {self.log_source} (is the binary built with --features bench?)"
+            )
+        return events.parse_app_log(self.text, pid=self.proc.pid)
 
 
 def _cli(ctx, app_id, *args):
@@ -162,7 +230,31 @@ def _panes(listing):
     return [p["pane"] for w in listing["windows"] for t in w["tabs"] for p in t["panes"]]
 
 
-def _wait_for_instance(ctx, app_id, proc):
+def grid_splits(n):
+    """(direction, target, new pane) splits that tile `n` panes (a power of two) evenly.
+
+    Every pane is split in each round, right then down alternately, so 16
+    panes make a 4 × 4 grid. New pane ids follow creation order.
+    """
+    if n < 1 or n & (n - 1):
+        raise ValueError(f"{n} is not a power of two")
+    splits, count, direction = [], 1, "right"
+    while count < n:
+        splits += [(direction, target, count + target) for target in range(FIRST_PANE, count + 1)]
+        count *= 2
+        direction = "down" if direction == "right" else "right"
+    return splits
+
+
+def split_pane(ctx, app_id, direction, target, expected, argv):
+    """Splits pane `target`, running `argv` in the new pane; InvalidRun unless the new pane is `expected`."""
+    made = _cli(ctx, app_id, "split", direction, "--pane", str(target), "--", *argv)
+    if made.returncode != 0 or made.stdout.strip() != str(expected):
+        got = made.stdout.strip() or made.stderr.strip()
+        raise matching.InvalidRun(f"split of pane {target} gave {got!r}, expected pane {expected}")
+
+
+def wait_for_instance(ctx, app_id, proc):
     """Polls `list --json` (deadline START_TIMEOUT_S) until the instance answers."""
     deadline = time.monotonic() + START_TIMEOUT_S
     while time.monotonic() < deadline:
@@ -303,13 +395,13 @@ def play(injector, actions, prompt=None, sleep=time.sleep):
             raise ValueError(f"unknown action {action!r}")
 
 
-def _kill_flood(pid, pane):
-    """SIGKILLs every `yes` running in `pane` of instance `pid`."""
+def kill_load(pid, pane, comm=None):
+    """SIGKILLs the processes of `pane` in instance `pid`: those named `comm`, or all of them (shell included)."""
     for child in procfs.descendants(pid):
         try:
             environ = Path(f"/proc/{child}/environ").read_bytes()
-            comm, _ = procfs.parse_stat(Path(f"/proc/{child}/stat").read_text())
-            if comm == "yes" and procfs.pane_of(environ) == pane:
+            name, _ = procfs.parse_stat(Path(f"/proc/{child}/stat").read_text())
+            if procfs.pane_of(environ) == pane and comm in (None, name):
                 os.kill(child, signal.SIGKILL)
         except (FileNotFoundError, ProcessLookupError):
             continue
@@ -317,18 +409,13 @@ def _kill_flood(pid, pane):
 
 def _drive(scenario, ctx, app_id, proc, inject_log, app_log):
     """Builds the layout, injects the script and returns the run's notes."""
-    panes = _panes(_wait_for_instance(ctx, app_id, proc))
+    panes = _panes(wait_for_instance(ctx, app_id, proc))
     if panes != [FIRST_PANE]:
         raise matching.InvalidRun(f"expected pane {FIRST_PANE} alone, found {panes}")
     target = FIRST_PANE
     for expected, load in enumerate(scenario.loads, start=2):
         direction = "right" if expected == 2 else "down"
-        made = _cli(
-            ctx, app_id, "split", direction, "--pane", str(target), "--", *pane_argv(ctx.rc, load, ctx.cpus)
-        )
-        if made.returncode != 0 or made.stdout.strip() != str(expected):
-            got = made.stdout.strip() or made.stderr.strip()
-            raise matching.InvalidRun(f"split for {load} gave {got!r}, expected pane {expected}")
+        split_pane(ctx, app_id, direction, target, expected, pane_argv(ctx.rc, load, ctx.cpus))
         target = expected
     _focus(ctx, app_id, proc)
     time.sleep(WARMUP_S)
@@ -336,7 +423,7 @@ def _drive(scenario, ctx, app_id, proc, inject_log, app_log):
     perf = _start_perf(inject_log.parent) if ctx.perf and "hog" in scenario.loads else None
     before = procfs.read_schedstat(proc.pid)
     with Injector(inject_log) as injector:
-        prompt = PromptWatch(app_log, FIRST_PANE, stop_flood=lambda: _kill_flood(proc.pid, FIRST_PANE))
+        prompt = PromptWatch(app_log, FIRST_PANE, stop_flood=lambda: kill_load(proc.pid, FIRST_PANE, "yes"))
         play(injector, actions_for(scenario), prompt)
     after = procfs.read_schedstat(proc.pid)
     if perf is not None:
@@ -392,33 +479,12 @@ def collect(scenario, ctx, run_dir, index):
     log that is not this user's own regular file, or whose header names another
     PID, is refused as a LogError.
     """
-    config_home = run_dir / "config"
-    (config_home / "tililix").mkdir(parents=True, exist_ok=True)
-    (config_home / "tililix" / "config.toml").write_text(config_toml())
-    app_log = run_dir / "app.log"
     inject_log = run_dir / "inject.log"
-    for stale in (app_log, inject_log):
-        stale.unlink(missing_ok=True)
-    app_id = f"bi.cono.tililix.Tililix.Bench{os.getpid()}r{index}"
-    env = app_env(os.environ, app_id, config_home)
-    with open(run_dir / "stderr.log", "w") as stderr:
-        proc = subprocess.Popen(
-            [str(ctx.binary), "--", *pane_argv(ctx.rc)], env=env, stdout=subprocess.DEVNULL, stderr=stderr
-        )
-        source = bench_log_path(proc.pid, env)
-        try:
-            notes = _drive(scenario, ctx, app_id, proc, inject_log, source)
-        finally:
-            status = _stop(proc)
-            text = take_log(source, app_log)
-    if status is None:
-        raise matching.InvalidRun(f"tililix did not exit within {EXIT_TIMEOUT_S:.0f} s of SIGTERM; its bench log is incomplete")
-    if status != 0:
-        raise matching.InvalidRun(f"tililix exited with status {status} instead of quitting; its bench log is incomplete")
-    if text is None:
-        raise events.LogError(f"bench log not written: {source} (is the binary built with --features bench?)")
+    inject_log.unlink(missing_ok=True)
+    with Instance(ctx, run_dir, index) as inst:
+        notes = _drive(scenario, ctx, inst.app_id, inst.proc, inject_log, inst.log_source)
     return Collected(
-        app=events.parse_app_log(text, pid=proc.pid),
+        app=inst.app_log(),
         injections=events.parse_injections(inject_log.read_text()),
         notes=notes,
     )
@@ -486,4 +552,6 @@ def run_scenario(scenario, ctx, out_dir, runs, profile):
         notes += [f"run {index}: {n}" for n in collected.notes + report.lock_wait_notes(collected.app.lockhists)]
     summaries = {name: stats.across_runs(samples) for name, samples in per_metric.items()}
     censored = {name: stats.count_censored(samples) for name, samples in per_metric.items()}
+    out_dir.mkdir(parents=True, exist_ok=True)
+    report.write_summary(out_dir / "summary.json", report.latency_figures(summaries))
     return report.render(scenario.name, profile, valid, runs, summaries, notes, censored, PROMPT_TIMEOUT_S)

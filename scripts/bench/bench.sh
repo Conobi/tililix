@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tililix latency benchmarks on a private Xvfb display and a private session bus.
+# Tililix benchmarks on a private Xvfb display and a private session bus.
 #
 # Builds the instrumented binary (cargo feature `bench`) into target/bench, so
 # the normal target/release binary never carries timestamp hooks. Like
@@ -10,7 +10,8 @@
 #
 # Usage:
 #   scripts/bench/bench.sh --smoke
-#   scripts/bench/bench.sh [--runs N] [--scenarios flood,hog,flood-hog] [--out DIR]
+#   scripts/bench/bench.sh [--runs N] [--scenarios flood,hog,flood-hog,idle,memory,throughput,adversary] [--out DIR]
+#                          [--vtebench-benchmarks DIR] [--baseline DIR]
 #   scripts/bench/bench.sh --weak [options]
 set -euo pipefail
 

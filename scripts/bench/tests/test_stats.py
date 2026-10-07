@@ -1,6 +1,17 @@
 import pytest
 
-from tililix_bench.stats import Censored, Summary, count_censored, across_runs, hist_percentile, percentile, summarize
+from tililix_bench.stats import (
+    Censored,
+    Summary,
+    across_runs,
+    count_censored,
+    growth_pct,
+    hist_percentile,
+    medians,
+    percentile,
+    summarize,
+    verdict,
+)
 
 
 def test_nearest_rank_percentile():
@@ -43,3 +54,27 @@ def test_a_censored_sample_counts_as_its_lower_bound():
     assert Censored(60) == 60
     assert percentile([1, Censored(60), 2], 100) == 60
     assert count_censored([[1, Censored(60)], [Censored(70)]]) == 2
+
+
+def test_within_noise_is_five_percent_of_the_baseline_median():
+    assert verdict(104, 100) == "within noise"
+    assert verdict(105, 100) == "within noise"
+    assert verdict(95, 100) == "within noise"
+    assert verdict(106, 100) == "worse"
+    assert verdict(94, 100) == "better"
+    assert verdict(94, 100, lower_is_better=False) == "worse"
+    with pytest.raises(ValueError):
+        verdict(1, 0)
+
+
+def test_medians_skip_missing_figures():
+    runs = [{"a": 1.0, "b": None}, {"a": 3.0, "b": 4.0}, {"a": 2.0}]
+    assert medians(runs) == {"a": 2.0, "b": 4.0}
+    assert medians([{"c": None}]) == {"c": None}
+
+
+def test_growth_compares_the_last_window_with_the_first():
+    assert growth_pct([100] * 10 + [102] * 10, window=10) == 2.0
+    assert growth_pct([100, 100, 99, 99], window=2) == -1.0
+    with pytest.raises(ValueError):
+        growth_pct([1, 2, 3], window=2)

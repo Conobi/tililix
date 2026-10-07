@@ -9,6 +9,7 @@ from tililix_bench.events import (
     open_owned,
     parse_app_log,
     parse_injections,
+    queue_maxima,
 )
 
 LOG = (
@@ -118,3 +119,38 @@ def test_injection_lines_round_trip():
 def test_unknown_injection_kinds_are_rejected():
     with pytest.raises(LogError, match="unknown injection kind 'mouse'"):
         parse_injections("inject t=1 seq=1 kind=mouse char=-\n")
+
+
+HEADER = "bench v=1 pid=4242 clock=monotonic-us\n"
+
+
+def test_queue_lines_carry_their_kind():
+    log = parse_app_log(HEADER + "queue t=5 pane=2 kind=reply hwm=65536 dropped=3\n")
+    (event,) = log.of("queue")
+    assert (event.t, event.pane, event.values) == (5, 2, {"hwm": 65536, "dropped": 3, "queue": "reply"})
+
+
+def test_an_unknown_queue_kind_is_refused():
+    with pytest.raises(LogError, match="queue kind"):
+        parse_app_log(HEADER + "queue t=5 pane=2 kind=input hwm=1 dropped=0\n")
+
+
+def test_queue_maxima_per_pane_and_kind():
+    log = parse_app_log(
+        HEADER
+        + "queue t=1 pane=2 kind=reply hwm=100 dropped=0\n"
+        + "queue t=2 pane=2 kind=reply hwm=4000 dropped=2\n"
+        + "queue t=3 pane=2 kind=events hwm=50 dropped=1\n"
+        + "queue t=4 pane=3 kind=reply hwm=7 dropped=0\n"
+    )
+    assert queue_maxima(log) == {(2, "reply"): (4000, 2), (2, "events"): (50, 1), (3, "reply"): (7, 0)}
+
+
+def test_lock_histograms_are_cumulative_so_the_last_line_per_site_wins():
+    buckets = ",".join(["0"] * 24)
+    later = ",".join(["2"] + ["0"] * 23)
+    log = parse_app_log(
+        HEADER + f"lockhist site=key max=1 buckets={buckets}\n" + f"lockhist site=key max=9 buckets={later}\n"
+    )
+    assert log.lockhists["key"].max_us == 9
+    assert log.lockhists["key"].buckets[0] == 2

@@ -1,13 +1,14 @@
 """Which external tools the kit can use, and which scenarios a missing one skips.
 
 A missing optional tool skips its scenario with a message, never a failure.
-vtebench, hyperfine and kitty serve the throughput scenarios. They are
-detected and listed already, so the tools table shows what a later run will
-need.
+vtebench, hyperfine and kitty serve the throughput scenarios. The throughput
+scenario skips each missing tool on its own and is skipped as a whole only
+when none of hyperfine, kitten and vtebench can run.
 """
 
 import ctypes.util
 import shutil
+from pathlib import Path
 
 INSTALL = {
     "Xvfb": "sudo pacman -S xorg-server-xvfb",
@@ -18,7 +19,7 @@ INSTALL = {
     "taskset": "sudo pacman -S util-linux",
     "systemd-run": "sudo pacman -S systemd",
     "hyperfine": "sudo pacman -S hyperfine",
-    "kitty": "sudo pacman -S kitty",
+    "kitten": "sudo pacman -S kitty",
     "vtebench": "cargo install --git https://github.com/alacritty/vtebench",
 }
 REQUIRED = ("Xvfb", "xdotool", "dbus-run-session")
@@ -27,6 +28,9 @@ NEEDS = {
     "flood": (),
     "hog": ("stress-ng",),
     "flood-hog": ("stress-ng",),
+    "idle": (),
+    "memory": (),
+    "adversary": (),
 }
 
 
@@ -40,8 +44,36 @@ def missing_required(found):
     return [name for name in REQUIRED if not found.get(name)]
 
 
-def skip_reason(scenario, found):
+VTEBENCH_HINT = "clone https://github.com/alacritty/vtebench and pass --vtebench-benchmarks <clone>/benchmarks"
+
+
+def throughput_skips(found, vtebench_benchmarks):
+    """Per throughput tool, why it cannot run here, or None. vtebench also needs its benchmark directory."""
+    skips = {
+        "hyperfine": None
+        if found.get("hyperfine")
+        else f"throughput: hyperfine skipped, not found (install: {INSTALL['hyperfine']})",
+        "kitten": None
+        if found.get("kitten")
+        else f"throughput: kitten __benchmark__ skipped, kitten not found (install: {INSTALL['kitten']})",
+    }
+    if not found.get("vtebench"):
+        skips["vtebench"] = f"throughput: vtebench skipped, not found (install: {INSTALL['vtebench']})"
+    elif vtebench_benchmarks is None:
+        skips["vtebench"] = f"throughput: vtebench skipped, no benchmark directory ({VTEBENCH_HINT})"
+    elif not Path(vtebench_benchmarks).is_dir():
+        skips["vtebench"] = f"throughput: vtebench skipped, {vtebench_benchmarks} is not a directory"
+    else:
+        skips["vtebench"] = None
+    return skips
+
+
+def skip_reason(scenario, found, vtebench_benchmarks=None):
     """Why `scenario` cannot run here, or None."""
+    if scenario == "throughput":
+        if all(throughput_skips(found, vtebench_benchmarks).values()):
+            return "throughput: skipped, none of hyperfine, kitten, vtebench can run here"
+        return None
     for tool in NEEDS[scenario]:
         if not found.get(tool):
             return f"{scenario}: skipped, {tool} not found (install: {INSTALL[tool]})"

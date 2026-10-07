@@ -1,4 +1,4 @@
-"""Percentiles over latency samples (microseconds)."""
+"""Percentiles, medians across runs and the spec's within-noise rule."""
 
 import math
 import statistics
@@ -76,3 +76,36 @@ def hist_percentile(buckets, p):
         if seen >= rank:
             return 1 << k
     raise AssertionError("unreachable: rank never exceeds the total")
+
+
+# Within noise: the median of the runs is within 5 % of the baseline median.
+NOISE = 0.05
+
+
+def verdict(current, baseline, lower_is_better=True, tolerance=NOISE):
+    """'within noise', 'better' or 'worse' for a median against the baseline median (which must not be 0)."""
+    if baseline == 0:
+        raise ValueError("a baseline of 0 has no relative noise band")
+    change = (current - baseline) / baseline
+    if abs(change) <= tolerance:
+        return "within noise"
+    return "better" if (change < 0) == lower_is_better else "worse"
+
+
+def medians(per_run):
+    """Median of each figure across runs, ignoring runs where it is None; None when no run has it."""
+    names = dict.fromkeys(name for run in per_run for name in run)
+    result = {}
+    for name in names:
+        values = [run[name] for run in per_run if run.get(name) is not None]
+        result[name] = statistics.median(values) if values else None
+    return result
+
+
+def growth_pct(samples, window):
+    """Change (%) from the median of the first `window` samples to the median of the last `window`."""
+    if len(samples) < 2 * window:
+        raise ValueError(f"{len(samples)} samples, need at least {2 * window}")
+    first = statistics.median(samples[:window])
+    last = statistics.median(samples[-window:])
+    return (last - first) / first * 100

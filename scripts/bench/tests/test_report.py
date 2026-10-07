@@ -1,5 +1,14 @@
 from tililix_bench.events import LockHist
-from tililix_bench.report import lock_wait_notes, render
+from tililix_bench.report import (
+    baseline_block,
+    compare_notes,
+    latency_figures,
+    lock_wait_notes,
+    read_summary,
+    render,
+    render_rows,
+    write_summary,
+)
 from tililix_bench.stats import Summary
 
 
@@ -33,3 +42,57 @@ def test_timed_out_cycles_are_counted_in_their_row():
     summaries = {"ctrl_c_to_marker": Summary(n=8, p50=900, p95=60_000_000, p99=60_000_000, max=60_000_000)}
     lines = render("flood", "normal", 1, 1, summaries, [], censored={"ctrl_c_to_marker": 2}, deadline_s=60)
     assert lines.splitlines()[2].endswith("  (2 timed out, counted as ≥ 60 s)")
+
+
+def test_render_rows_prints_medians_and_n_a():
+    figures = {"main wakeups/s, 1 pane": 3.25, "parse wakeups/s, 1 pane": None}
+    lines = render_rows("idle", "weak", 5, 5, figures, ["run 1: x"]).splitlines()
+    assert lines[0] == "== idle · weak · 5/5 runs valid"
+    assert lines[1].split() == ["figure", "median"]
+    assert lines[2].startswith("main wakeups/s, 1 pane") and lines[2].split()[-1] == "3.25"
+    assert lines[3].split()[-1] == "n/a"
+    assert lines[4] == "  run 1: x"
+
+
+def test_summaries_round_trip_and_drop_missing_figures(tmp_path):
+    path = tmp_path / "summary.json"
+    write_summary(path, {"a (ms)": 1.5, "b (MB/s)": 9.0, "c": None}, higher_is_better={"b (MB/s)"})
+    assert read_summary(path) == {
+        "a (ms)": {"value": 1.5, "lower_is_better": True},
+        "b (MB/s)": {"value": 9.0, "lower_is_better": False},
+    }
+
+
+def test_compare_notes_apply_the_within_noise_rule():
+    current = {
+        "a (ms)": {"value": 104.0, "lower_is_better": True},
+        "b (MB/s)": {"value": 50.0, "lower_is_better": False},
+        "new": {"value": 1.0, "lower_is_better": True},
+        "zero": {"value": 1.0, "lower_is_better": True},
+    }
+    baseline = {
+        "a (ms)": {"value": 100.0, "lower_is_better": True},
+        "b (MB/s)": {"value": 100.0, "lower_is_better": False},
+        "zero": {"value": 0.0, "lower_is_better": True},
+    }
+    assert compare_notes(current, baseline) == [
+        "vs baseline, a (ms): 104.00 vs 100.00 (+4.0 %), within noise",
+        "vs baseline, b (MB/s): 50.00 vs 100.00 (-50.0 %), worse",
+        "vs baseline, zero: 1.00 vs 0.00 (baseline 0)",
+    ]
+
+
+def test_a_missing_baseline_summary_is_said_not_raised(tmp_path):
+    write_summary(tmp_path / "now.json", {"a": 1.0})
+    assert baseline_block(tmp_path / "now.json", tmp_path / "absent.json") == (
+        f"  vs baseline: no summary at {tmp_path / 'absent.json'}\n"
+    )
+
+
+def test_latency_figures_are_milliseconds():
+    figures = latency_figures({"key_to_write": Summary(n=4, p50=1000, p95=2000, p99=3000, max=4000), "x": None})
+    assert figures == {
+        "key → PTY write p50 (ms)": 1.0,
+        "key → PTY write p95 (ms)": 2.0,
+        "key → PTY write p99 (ms)": 3.0,
+    }

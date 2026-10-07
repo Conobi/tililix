@@ -1,10 +1,16 @@
+import pytest
+
 from tililix_bench.procfs import (
+    SchedStat,
     descendants,
     pane_of,
+    parse_pss_kib,
     parse_schedstat,
     parse_stat,
+    parse_status_kib,
     parse_vm_hwm_kib,
     run_queue,
+    thread_samples,
 )
 
 
@@ -40,3 +46,29 @@ def test_the_pane_of_a_process_from_its_environment():
 def test_descendants_walk_the_whole_tree():
     tree = {1: [2, 3], 2: [4], 3: [], 4: []}
     assert descendants(1, lambda pid: tree.get(pid, [])) == [2, 3, 4]
+
+
+def test_pss_from_smaps_rollup():
+    text = "00400000-7ffd0000 ---p 00000000 00:00 0 [rollup]\nRss:  20480 kB\nPss:  10240 kB\nPss_Anon:  8000 kB\n"
+    assert parse_pss_kib(text) == 10240
+
+
+def test_any_kib_field_of_status():
+    status = "VmHWM:\t    2048 kB\nVmRSS:\t    1024 kB\n"
+    assert parse_status_kib(status, "VmRSS") == 1024
+    with pytest.raises(ValueError, match="no VmSwap line"):
+        parse_status_kib(status, "VmSwap")
+
+
+def test_thread_samples_read_every_thread_and_skip_vanished_ones(tmp_path):
+    task = tmp_path / "42" / "task"
+    for tid, comm, stat in ((42, "tililix", "10 2 3"), (43, "tililix-parse-1", "4 5 6")):
+        d = task / str(tid)
+        d.mkdir(parents=True)
+        (d / "comm").write_text(comm + "\n")
+        (d / "schedstat").write_text(stat + "\n")
+    (task / "44").mkdir()
+    assert thread_samples(42, proc=tmp_path) == {
+        42: ("tililix", SchedStat(10, 2, 3)),
+        43: ("tililix-parse-1", SchedStat(4, 5, 6)),
+    }

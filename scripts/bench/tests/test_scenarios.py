@@ -1,3 +1,5 @@
+import signal
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -10,13 +12,17 @@ from tililix_bench.scenarios import (
     PROMPT_SETTLE_S,
     SCENARIOS,
     Collected,
+    Context,
+    Instance,
     PromptWatch,
     actions_for,
     app_env,
     bench_log_path,
     cli_env,
+    command_argv,
     config_toml,
     flood_actions,
+    grid_splits,
     measure,
     pane_argv,
     play,
@@ -306,3 +312,102 @@ def test_stop_reports_how_the_instance_exited():
     assert _stop(quits) == 0
     dies = subprocess.Popen(["sleep", "30"])
     assert _stop(dies) == -15
+
+
+class FakeProc:
+    """A launched instance: on SIGTERM it writes `log_text` to `log` (if any) and exits
+    with `status`, unless `ignores_sigterm`."""
+
+    def __init__(self, pid, log, log_text, ignores_sigterm=False, status=0):
+        self.pid, self.returncode, self.signals = pid, None, []
+        self._log, self._text, self._ignores, self._status = log, log_text, ignores_sigterm, status
+
+    def poll(self):
+        return self.returncode
+
+    def send_signal(self, sig):
+        self.signals.append(sig)
+        if self._ignores:
+            return
+        if self._text is not None:
+            self._log.write_text(self._text)
+        self.returncode = self._status
+
+    def wait(self, timeout=None):
+        if self.returncode is None:
+            raise subprocess.TimeoutExpired("tililix", timeout)
+        return self.returncode
+
+    def kill(self):
+        self.returncode = -9
+
+
+def _instance(tmp_path, log_text, ignores_sigterm=False, status=0):
+    runtime = tmp_path / "rt"
+    runtime.mkdir()
+    started = []
+
+    def popen(argv, env, stdout, stderr):
+        started.append((argv, env))
+        return FakeProc(4242, runtime / "tililix-bench-4242.log", log_text, ignores_sigterm, status)
+
+    ctx = Context(binary=Path("/b/tililix"), rc=Path("/k/rc"), cpus=2, perf=False)
+    inst = Instance(ctx, tmp_path / "run", "3x", popen=popen, environ={"XDG_RUNTIME_DIR": str(runtime)})
+    return inst, started, runtime
+
+
+def test_an_instance_stops_with_sigterm_and_hands_its_log_over(tmp_path):
+    inst, started, runtime = _instance(tmp_path, "bench v=1 pid=4242 clock=monotonic-us\n")
+    with inst:
+        assert inst.proc.pid == 4242
+        assert inst.log_source == runtime / "tililix-bench-4242.log"
+    argv, env = started[0]
+    assert argv == ["/b/tililix", "--", *pane_argv("/k/rc")]
+    assert env["TILILIX_APP_ID"] == inst.app_id and inst.app_id.endswith("r3x")
+    assert inst.proc.signals == [signal.SIGTERM]
+    assert inst.app_log().pid == 4242
+    assert (tmp_path / "run" / "app.log").exists()
+    assert not (runtime / "tililix-bench-4242.log").exists()
+    assert "scrollback_lines = 10000" in (tmp_path / "run" / "config" / "tililix" / "config.toml").read_text()
+
+
+def test_an_instance_without_a_log_is_a_log_error(tmp_path):
+    inst, _, _ = _instance(tmp_path, None)
+    with inst:
+        pass
+    with pytest.raises(LogError, match="bench log not written"):
+        inst.app_log()
+
+
+def test_an_instance_that_ignores_sigterm_is_invalid(tmp_path):
+    inst, _, _ = _instance(tmp_path, "bench v=1 pid=4242 clock=monotonic-us\n", ignores_sigterm=True)
+    with inst:
+        pass
+    assert inst.proc.returncode == -9
+    with pytest.raises(InvalidRun, match="did not exit within .* of SIGTERM"):
+        inst.app_log()
+
+
+def test_an_instance_that_exits_with_an_error_is_invalid(tmp_path):
+    inst, _, _ = _instance(tmp_path, "bench v=1 pid=4242 clock=monotonic-us\n", status=1)
+    with inst:
+        pass
+    with pytest.raises(InvalidRun, match="exited with status 1 instead of quitting"):
+        inst.app_log()
+
+
+def test_grid_splits_tile_powers_of_two():
+    assert grid_splits(1) == []
+    assert grid_splits(4) == [("right", 1, 2), ("down", 1, 3), ("down", 2, 4)]
+    splits = grid_splits(16)
+    assert [new for _, _, new in splits] == list(range(2, 17))
+    assert {direction for direction, _, _ in splits[7:]} == {"down"}
+    with pytest.raises(ValueError):
+        grid_splits(3)
+
+
+def test_command_argv_runs_any_command_from_the_bench_shell():
+    assert command_argv("/k/rc", ["vtebench", "--silent"]) == [
+        "bash", "--noprofile", "--rcfile", "/k/rc", "-i", "-s", "--", "vtebench", "--silent",
+    ]
+    assert pane_argv("/k/rc", "yes") == command_argv("/k/rc", ["yes"])

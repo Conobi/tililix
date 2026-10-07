@@ -1,4 +1,4 @@
-"""The /proc figures the kit reports: run-queue delay, nice, peak RSS, pane processes."""
+"""The /proc figures the kit reports: run-queue delay, nice, RSS and PSS, per-thread schedstat, pane processes."""
 
 import os
 from dataclasses import dataclass
@@ -48,12 +48,17 @@ def parse_stat(text):
     return comm, int(rest[16])
 
 
+def parse_status_kib(status, field):
+    """A `<field>: <n> kB` value (KiB) from /proc/<pid>/status."""
+    for line in status.splitlines():
+        if line.startswith(f"{field}:"):
+            return int(line.split()[1])
+    raise ValueError(f"no {field} line")
+
+
 def parse_vm_hwm_kib(status):
     """Peak resident set size (VmHWM, KiB) from /proc/<pid>/status."""
-    for line in status.splitlines():
-        if line.startswith("VmHWM:"):
-            return int(line.split()[1])
-    raise ValueError("no VmHWM line")
+    return parse_status_kib(status, "VmHWM")
 
 
 def read_vm_hwm_kib(pid):
@@ -92,3 +97,35 @@ def descendants(pid, children=children_of):
             found.append(child)
             todo.append(child)
     return found
+
+
+def read_vm_rss_kib(pid):
+    """Current resident set size of `pid` in KiB."""
+    return parse_status_kib(Path(f"/proc/{pid}/status").read_text(), "VmRSS")
+
+
+def parse_pss_kib(text):
+    """Proportional set size (KiB) from /proc/<pid>/smaps_rollup: shared pages count once per sharer's share."""
+    for line in text.splitlines():
+        if line.startswith("Pss:"):
+            return int(line.split()[1])
+    raise ValueError("no Pss line")
+
+
+def read_pss_kib(pid):
+    """PSS of `pid` in KiB."""
+    return parse_pss_kib(Path(f"/proc/{pid}/smaps_rollup").read_text())
+
+
+def thread_samples(pid, proc=Path("/proc")):
+    """{tid: (comm, SchedStat)} for every thread of `pid`; a thread that exits while being read is left out."""
+    task = proc / str(pid) / "task"
+    samples = {}
+    for entry in os.listdir(task):
+        try:
+            comm = (task / entry / "comm").read_text().rstrip("\n")
+            stat = parse_schedstat((task / entry / "schedstat").read_text())
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        samples[int(entry)] = (comm, stat)
+    return samples

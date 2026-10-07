@@ -9,7 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import events, matching, perf_sched, scenarios, tools
+from . import events, matching, perf_sched, report, resources, scenarios, tools
 
 KIT = Path(__file__).resolve().parents[1]
 ROOT = KIT.parents[1]
@@ -18,19 +18,23 @@ DEFAULT_SCENARIOS = "flood,hog,flood-hog"
 
 def parse_args(argv):
     """Command-line options; `scenario_names` is the validated list."""
-    parser = argparse.ArgumentParser(prog="bench.sh", description="Tililix latency benchmarks")
+    parser = argparse.ArgumentParser(prog="bench.sh", description="Tililix benchmarks")
     parser.add_argument("--profile", choices=("normal", "weak"), default="normal")
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--scenarios", default=DEFAULT_SCENARIOS)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--vtebench-benchmarks", type=Path,
+                        help="benchmarks/ directory of a vtebench clone (vtebench is skipped without it)")
+    parser.add_argument("--baseline", type=Path,
+                        help="an earlier --out directory; each block is compared with its summary.json")
     # Set by bench.sh only: the bench binary it built, and proof it created the display.
     parser.add_argument("--binary", type=Path, default=ROOT / "target" / "bench" / "release" / "tililix",
                         help=argparse.SUPPRESS)
     parser.add_argument("--private-display", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     names = args.scenarios.split(",")
-    unknown = [n for n in names if n not in scenarios.SCENARIOS or n == "smoke"]
+    unknown = [n for n in names if n == "smoke" or (n not in scenarios.SCENARIOS and n not in resources.RUNNERS)]
     if unknown:
         parser.error(f"unknown scenario(s): {', '.join(unknown)}")
     if args.runs < 1:
@@ -54,13 +58,17 @@ def smoke(ctx, out):
     return 1 if problems else 0
 
 
+def _paranoid():
+    """kernel.perf_event_paranoid, 4 (the strictest) when unreadable."""
+    try:
+        return int(Path("/proc/sys/kernel/perf_event_paranoid").read_text())
+    except (OSError, ValueError):
+        return 4
+
+
 def perf_reason():
     """None when `perf sched record` works here, else why not."""
-    try:
-        paranoid = int(Path("/proc/sys/kernel/perf_event_paranoid").read_text())
-    except (OSError, ValueError):
-        paranoid = 4
-    reason = perf_sched.availability(shutil.which("perf"), paranoid, os.geteuid())
+    reason = perf_sched.availability(shutil.which("perf"), _paranoid(), os.geteuid())
     if reason:
         return reason
     with tempfile.TemporaryDirectory() as tmp:
@@ -71,6 +79,22 @@ def perf_reason():
     if probe.returncode != 0:
         last = (probe.stderr.strip().splitlines() or ["no output"])[-1]
         return f"perf sched record failed: {last}"
+    return None
+
+
+def perf_trace_reason():
+    """None when `perf trace -s` works here, else why not."""
+    reason = perf_sched.availability(shutil.which("perf"), _paranoid(), os.geteuid())
+    if reason:
+        return reason
+    with tempfile.TemporaryDirectory() as tmp:
+        probe = subprocess.run(
+            ["perf", "trace", "-s", "-o", f"{tmp}/probe.txt", "--", "true"],
+            capture_output=True, text=True, timeout=60,
+        )
+    if probe.returncode != 0:
+        last = (probe.stderr.strip().splitlines() or ["no output"])[-1]
+        return f"perf trace failed: {last}"
     return None
 
 
@@ -96,17 +120,26 @@ def main(argv=None):
     out = args.out or ROOT / "bench-results" / f"{datetime.date.today().isoformat()}-{args.profile}"
     out.mkdir(parents=True, exist_ok=True)
     reason = perf_reason()
-    ctx = scenarios.Context(binary=args.binary, rc=KIT / "bench.bashrc", cpus=len(affinity), perf=reason is None)
+    trace_reason = perf_trace_reason()
+    ctx = scenarios.Context(
+        binary=args.binary, rc=KIT / "bench.bashrc", cpus=len(affinity), perf=reason is None,
+        perf_trace=trace_reason is None, vtebench=args.vtebench_benchmarks,
+    )
     if args.smoke:
         return smoke(ctx, out)
-    blocks = [tools.table(found), f"perf sched: {reason or 'available'}\n"]
+    blocks = [tools.table(found), f"perf sched: {reason or 'available'}\n", f"perf trace: {trace_reason or 'available'}\n"]
     for name in args.scenario_names:
-        skip = tools.skip_reason(name, found)
+        skip = tools.skip_reason(name, found, args.vtebench_benchmarks)
         if skip:
             print(skip)
             blocks.append(skip + "\n")
             continue
-        block = scenarios.run_scenario(scenarios.SCENARIOS[name], ctx, out / name, args.runs, args.profile)
+        if name in resources.RUNNERS:
+            block = resources.RUNNERS[name](ctx, out / name, args.runs, args.profile)
+        else:
+            block = scenarios.run_scenario(scenarios.SCENARIOS[name], ctx, out / name, args.runs, args.profile)
+        if args.baseline is not None:
+            block += report.baseline_block(out / name / "summary.json", args.baseline / name / "summary.json")
         print(block)
         blocks.append(block)
     (out / "report.txt").write_text("\n".join(blocks))

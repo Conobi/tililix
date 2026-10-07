@@ -25,6 +25,34 @@ pub enum Event {
     Frame { pane: u32, counter: i64, echo: u64 },
     /// Frame `counter`'s presentation time (the line's time) became known.
     Present { pane: u32, counter: i64 },
+    /// A bounded queue's high-water mark (bytes) and drop count since the
+    /// pane started, both cumulative; the kit keeps the maximum of each per
+    /// pane and kind. Written only when one of them rises.
+    QueueStats {
+        pane: u32,
+        kind: QueueKind,
+        high_water: u64,
+        dropped: u64,
+    },
+}
+
+/// Which bounded queue a [`Event::QueueStats`] line describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueKind {
+    /// Terminal replies waiting for the PTY; a drop is one whole reply.
+    Reply,
+    /// Events merged for the main thread; a drop is one desktop notification.
+    Events,
+}
+
+impl QueueKind {
+    /// The kind's name in `queue` lines.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Reply => "reply",
+            Self::Events => "events",
+        }
+    }
 }
 
 /// Writes the log's first line.
@@ -60,6 +88,16 @@ pub fn write_event(out: &mut impl Write, t_us: i64, event: &Event) -> io::Result
         Event::Present { pane, counter } => {
             writeln!(out, "present t={t_us} pane={pane} counter={counter}")
         }
+        Event::QueueStats {
+            pane,
+            kind,
+            high_water,
+            dropped,
+        } => writeln!(
+            out,
+            "queue t={t_us} pane={pane} kind={} hwm={high_water} dropped={dropped}",
+            kind.name()
+        ),
     }
 }
 
@@ -432,5 +470,33 @@ mod tests {
     fn every_site_has_a_log_name() {
         let names: Vec<&str> = LockSite::ALL.iter().map(|s| s.name()).collect();
         assert_eq!(names, ["key", "draw", "selection", "other"]);
+    }
+
+    #[test]
+    fn queue_stats_have_the_line_the_kit_parses() {
+        assert_eq!(
+            line(
+                16,
+                Event::QueueStats {
+                    pane: 2,
+                    kind: QueueKind::Reply,
+                    high_water: 65_536,
+                    dropped: 3
+                }
+            ),
+            "queue t=16 pane=2 kind=reply hwm=65536 dropped=3\n"
+        );
+        assert_eq!(
+            line(
+                17,
+                Event::QueueStats {
+                    pane: 4,
+                    kind: QueueKind::Events,
+                    high_water: 4096,
+                    dropped: 0
+                }
+            ),
+            "queue t=17 pane=4 kind=events hwm=4096 dropped=0\n"
+        );
     }
 }
