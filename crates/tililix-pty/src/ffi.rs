@@ -12,12 +12,13 @@ use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
 /// never saw EOF while that child lived).
 ///
 /// Between fork and exec the child only makes plain system calls (`setsid`,
-/// `ioctl`, `dup2`, `setpriority`, `chdir`, `execve`, `write`, `_exit`) on
-/// memory prepared before the fork: it takes the slave as its controlling
-/// terminal and stdio, then resets its nice to 0, ignoring a refusal, so a
-/// boosted Tililix never boosts its programs. Should `chdir` or `execve` still
-/// fail (the filesystem changed since the caller's checks) the child writes a
-/// one-line reason on the PTY and exits 126 or 127.
+/// `ioctl`, `dup2`, `setpriority`, `signal`, `chdir`, `execve`, `write`,
+/// `_exit`) on memory prepared before the fork: it takes the slave as its
+/// controlling terminal and stdio, resets its nice to 0, ignoring a refusal,
+/// so a boosted Tililix never boosts its programs, and restores SIGPIPE's
+/// default disposition. Should `chdir` or `execve` still fail (the filesystem
+/// changed since the caller's checks) the child writes a one-line reason on
+/// the PTY and exits 126 or 127.
 ///
 /// Returns the master fd and the child's pid.
 pub(crate) fn fork_pty_execve(
@@ -54,6 +55,9 @@ pub(crate) fn fork_pty_execve(
             // privilege; from a positive nice it fails with EPERM and the
             // child keeps it. A plain syscall: no allocation, no lock.
             libc::setpriority(libc::PRIO_PROCESS, 0, 0);
+            // Rust ignores SIGPIPE and execve keeps ignored signals: without
+            // this, `yes | head -1` reports "Broken pipe" instead of dying quietly.
+            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
             if libc::chdir(cwd.as_ptr()) != 0 {
                 child_fail(b"tililix: cannot enter the working directory\r\n", 126);
             }
@@ -218,6 +222,58 @@ mod child_priority_tests {
     fn spawning_survives_a_refused_reset_and_resets_where_allowed() {
         let expected = if may_lower_nice_to_zero() { 0 } else { 5 };
         assert_eq!(child_nice_under_nice_5(), expected);
+    }
+}
+
+#[cfg(test)]
+mod child_signal_tests {
+    use super::*;
+    use std::io::Read;
+
+    /// Runs `/bin/cat /proc/self/status` on a fresh PTY and returns its output.
+    fn child_status() -> String {
+        let argv = [
+            c"cat".as_ptr(),
+            c"/proc/self/status".as_ptr(),
+            std::ptr::null(),
+        ];
+        let envp = [std::ptr::null()];
+        let size = libc::winsize {
+            ws_row: 24,
+            ws_col: 400,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        let (master, pid) =
+            fork_pty_execve(c"/bin/cat", &argv, &envp, c"/", &size).expect("fork the child");
+        let mut file = std::fs::File::from(master);
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            match file.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => out.extend_from_slice(&buf[..n]),
+                Err(e) if e.raw_os_error() == Some(libc::EIO) => break,
+                Err(e) => panic!("reading the child's output: {e}"),
+            }
+        }
+        let mut status = 0;
+        // SAFETY: `pid` is this test's own child; waitpid only writes `status`.
+        unsafe { libc::waitpid(pid, &mut status, 0) };
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    /// Rust ignores SIGPIPE and execve keeps ignored signals: without the
+    /// reset, `yes | head -1` in a pane printed "Broken pipe".
+    #[test]
+    fn the_child_does_not_ignore_sigpipe() {
+        let status = child_status();
+        let mask = status
+            .lines()
+            .find_map(|l| l.strip_prefix("SigIgn:"))
+            .expect("a SigIgn line");
+        let mask = u64::from_str_radix(mask.trim(), 16).expect("a hex mask");
+        assert_eq!(mask & (1 << (libc::SIGPIPE - 1)), 0, "SIGPIPE is ignored");
     }
 }
 
