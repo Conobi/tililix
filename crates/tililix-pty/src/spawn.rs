@@ -1,4 +1,4 @@
-//! Pane process spawning via `forkpty` + `execve`.
+//! Pane process spawning: a close-on-exec PTY pair, `fork`, `execve`.
 //!
 //! Everything the child needs (program, argv, envp, cwd) is encoded as C
 //! strings here, before the fork; the child itself only `chdir`s and `execve`s
@@ -112,7 +112,7 @@ impl PtyProcess {
     fn reap_within(&self, attempts: u32) -> bool {
         let mut status: libc::c_int = 0;
         for _ in 0..attempts {
-            // SAFETY: `child_pid` is the pid forked in `ffi::forkpty_execve`; `status`
+            // SAFETY: `child_pid` is the pid forked in `ffi::fork_pty_execve`; `status`
             // is a valid, initialized out-pointer.
             let pid = unsafe { libc::waitpid(self.child_pid, &mut status, libc::WNOHANG) };
             if pid > 0 {
@@ -146,7 +146,7 @@ impl Drop for PtyProcess {
     /// this method; the fd closes once every [`PtyProcess::master`] clone has
     /// dropped too.
     fn drop(&mut self) {
-        // SAFETY: `child_pid` is the pid forked in `ffi::forkpty_execve`; it names a
+        // SAFETY: `child_pid` is the pid forked in `ffi::fork_pty_execve`; it names a
         // child we have not yet reaped, so both signals target a valid pid.
         unsafe { libc::kill(self.child_pid, libc::SIGHUP) };
         if self.reap_within(50) {
@@ -231,7 +231,7 @@ pub(crate) fn spawn(
             c_string(&entry, "an environment variable")
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let (master_fd, child_pid) = crate::ffi::forkpty_execve(
+    let (master_fd, child_pid) = crate::ffi::fork_pty_execve(
         &program,
         &null_terminated(&argv),
         &null_terminated(&envp),

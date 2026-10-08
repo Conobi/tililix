@@ -20,7 +20,7 @@ const DEFAULT_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 ///
 /// Invariant: when built, `program` was an executable regular file and `cwd`
 /// a directory. The filesystem can still change before the fork; the child
-/// then reports the failure on the PTY (see `ffi::forkpty_execve`).
+/// then reports the failure on the PTY (see `ffi::fork_pty_execve`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Launch {
     program: PathBuf,

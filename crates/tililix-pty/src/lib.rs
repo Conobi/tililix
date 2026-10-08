@@ -2,7 +2,7 @@
 //! uses: `reader` (read, poll), `eventfd`, `writer` (the single-writer queue)
 //! and `sched` (thread priority).
 //!
-//! Handles pane process spawning via `forkpty` + `execve` and terminal resize
+//! Handles pane process spawning (a close-on-exec PTY, `fork`, `execve`) and terminal resize
 //! via `TIOCSWINSZ` ioctl. No terminal emulation or GTK code lives here.
 //!
 //! # Quick start
@@ -51,8 +51,8 @@ pub use spawn::PtyProcess;
 /// Errors that can occur during PTY operations.
 #[derive(Debug, thiserror::Error)]
 pub enum PtyError {
-    /// `forkpty` system call failed.
-    #[error("forkpty failed: {0}")]
+    /// Opening the PTY or forking the child failed.
+    #[error("PTY spawn failed: {0}")]
     ForkPty(std::io::Error),
 
     /// `ioctl` system call (e.g. `TIOCSWINSZ`) failed.
@@ -129,7 +129,7 @@ mod tests {
     use crate::eventfd::EventFd;
     use crate::reader::{poll_master, PtyReader, ReadOutcome};
     use crate::writer::PtyWriter;
-    use std::os::fd::AsFd;
+    use std::os::fd::{AsFd, OwnedFd};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -245,18 +245,92 @@ mod tests {
         assert!(out.contains("50 200"), "{out:?}");
     }
 
+    /// Reads `reader` until EOF and returns how long after the call EOF came,
+    /// or `None` if it had not by `limit` (a watchdog signals the poll's eventfd).
+    ///
+    /// EOF can lag the child's reap: a child forked by another thread holds
+    /// every fd it inherited until its own `execve`.
+    fn eof_within(reader: &PtyReader, master: &OwnedFd, limit: Duration) -> Option<Duration> {
+        let start = std::time::Instant::now();
+        let wakeup = Arc::new(EventFd::new().expect("eventfd"));
+        let watchdog = wakeup.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(limit);
+            watchdog.signal();
+        });
+        let mut buf = [0u8; 4096];
+        loop {
+            if poll_master(master.as_fd(), false, &wakeup)
+                .expect("poll")
+                .woken
+            {
+                return None;
+            }
+            if reader.read(&mut buf).expect("read on an open fd") == ReadOutcome::Eof {
+                return Some(start.elapsed());
+            }
+        }
+    }
+
     /// The master stays open while a reader holds it, even after the child is
     /// gone: reads report EOF (EIO), never EBADF on a closed or reused fd.
     #[test]
     fn the_master_outlives_the_process_while_a_reader_holds_it() {
         let process = spawn_test_shell(80, 24).expect("spawn");
-        let reader = PtyReader::new(process.master());
+        let master = process.master();
+        let reader = PtyReader::new(master.clone());
         drop(process); // hangs up and reaps the child
-        let mut buf = [0u8; 4096];
-        let mut outcome = reader.read(&mut buf).expect("read on an open fd");
-        while let ReadOutcome::Data(_) = outcome {
-            outcome = reader.read(&mut buf).expect("read on an open fd");
+        assert!(eof_within(&reader, &master, Duration::from_secs(10)).is_some());
+    }
+
+    /// Children spawned from other threads never keep a PTY being set up:
+    /// each shell's master reads EOF once the shell is gone, although the
+    /// other children live on.
+    #[test]
+    fn concurrent_spawns_never_hold_another_pty_open() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        const SPAWNERS: usize = 8;
+        let done = Arc::new(AtomicUsize::new(0));
+        let spawners: Vec<_> = (0..SPAWNERS)
+            .map(|_| {
+                let done = done.clone();
+                std::thread::spawn(move || {
+                    let sleep = Launch::command(
+                        &["/bin/sleep".into(), "60".into()],
+                        std::path::Path::new("/"),
+                    )
+                    .expect("sleep resolves");
+                    // Kept until the end: a PTY one of them inherited stays open.
+                    let kept: Vec<_> = (0..60)
+                        .map(|_| spawn_pty(&sleep, &[], 80, 24, 0, 0).expect("spawn"))
+                        .collect();
+                    done.fetch_add(1, Ordering::Release);
+                    kept
+                })
+            })
+            .collect();
+        let mut late = Vec::new();
+        let mut shells = 0;
+        while shells < 20 || done.load(Ordering::Acquire) < SPAWNERS {
+            shells += 1;
+            let process = spawn_test_shell(80, 24).expect("spawn");
+            let master = process.master();
+            let reader = PtyReader::new(master.clone());
+            drop(process); // hangs up and reaps the shell
+            match eof_within(&reader, &master, Duration::from_secs(2)) {
+                Some(lag) if lag < Duration::from_millis(500) => {}
+                lag => late.push(lag),
+            }
         }
-        assert_eq!(outcome, ReadOutcome::Eof);
+        let children: Vec<_> = spawners
+            .into_iter()
+            .map(|spawner| spawner.join().expect("spawner"))
+            .collect();
+        drop(children);
+        assert!(
+            late.is_empty(),
+            "{} of {shells} shell PTYs stayed open after their shell was reaped: {late:?}",
+            late.len()
+        );
     }
 }

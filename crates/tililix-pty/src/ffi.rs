@@ -1,20 +1,26 @@
 //! The crate's raw fork/exec — the only place new `unsafe` lives.
 
 use std::ffi::CStr;
-use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
 
 /// Forks on a fresh PTY of `size`; the child `chdir`s to `cwd` and `execve`s `program`.
 ///
 /// `argv` and `envp` must be NULL-terminated arrays of pointers into C strings
-/// the caller keeps alive across the call. Between fork and exec the child only
-/// makes plain system calls (`setpriority`, `chdir`, `execve`, `write`, `_exit`)
-/// on memory prepared before the fork: it first resets its nice to 0, ignoring
-/// a refusal, so a boosted Tililix never boosts its programs. Should `chdir` or `execve` still fail (the
-/// filesystem changed since the caller's checks) the child writes a one-line
-/// reason on the PTY and exits 126 or 127.
+/// the caller keeps alive across the call. Both PTY fds are close-on-exec from
+/// the moment they exist (`forkpty` opens them without it, so a child forked
+/// by another thread meanwhile kept this PTY's slave open, and its master
+/// never saw EOF while that child lived).
 ///
-/// Returns the master fd, close-on-exec, and the child's pid.
-pub(crate) fn forkpty_execve(
+/// Between fork and exec the child only makes plain system calls (`setsid`,
+/// `ioctl`, `dup2`, `setpriority`, `chdir`, `execve`, `write`, `_exit`) on
+/// memory prepared before the fork: it takes the slave as its controlling
+/// terminal and stdio, then resets its nice to 0, ignoring a refusal, so a
+/// boosted Tililix never boosts its programs. Should `chdir` or `execve` still
+/// fail (the filesystem changed since the caller's checks) the child writes a
+/// one-line reason on the PTY and exits 126 or 127.
+///
+/// Returns the master fd and the child's pid.
+pub(crate) fn fork_pty_execve(
     program: &CStr,
     argv: &[*const libc::c_char],
     envp: &[*const libc::c_char],
@@ -23,16 +29,26 @@ pub(crate) fn forkpty_execve(
 ) -> std::io::Result<(OwnedFd, libc::pid_t)> {
     debug_assert!(argv.last().is_some_and(|p| p.is_null()));
     debug_assert!(envp.last().is_some_and(|p| p.is_null()));
-    let mut master: RawFd = -1;
-    // SAFETY: `master` and `size` are valid for the call; forkpty only writes `master`.
-    let pid = unsafe { libc::forkpty(&mut master, std::ptr::null_mut(), std::ptr::null(), size) };
+    let (master, slave) = open_pty(size)?;
+    let slave_raw = slave.as_raw_fd();
+    // SAFETY: fork has no preconditions; the child below only runs async-signal-safe calls.
+    let pid = unsafe { libc::fork() };
     if pid < 0 {
         return Err(std::io::Error::last_os_error());
     }
     if pid == 0 {
         // SAFETY: in the forked child; every pointer was built before the fork
-        // and only async-signal-safe functions run until execve.
+        // and only async-signal-safe functions run until execve. Both PTY fds
+        // close at execve; the dup2 copies on 0-2 do not inherit close-on-exec.
         unsafe {
+            if libc::setsid() < 0
+                || libc::ioctl(slave_raw, libc::TIOCSCTTY, 0) < 0
+                || libc::dup2(slave_raw, libc::STDIN_FILENO) < 0
+                || libc::dup2(slave_raw, libc::STDOUT_FILENO) < 0
+                || libc::dup2(slave_raw, libc::STDERR_FILENO) < 0
+            {
+                libc::_exit(126);
+            }
             // A boosted parent (rtkit, renice, ananicy) must not hand a
             // negative nice to the shell. Raising nice back to 0 needs no
             // privilege; from a positive nice it fails with EPERM and the
@@ -45,10 +61,37 @@ pub(crate) fn forkpty_execve(
         }
         child_fail(b"tililix: cannot execute the program\r\n", 127);
     }
-    // SAFETY: forkpty returned an open master fd that nothing else owns.
-    let master = unsafe { OwnedFd::from_raw_fd(master) };
-    set_cloexec(&master)?;
+    drop(slave);
     Ok((master, pid))
+}
+
+/// A new PTY pair of `size`, both fds close-on-exec from creation; the slave
+/// is not the caller's controlling terminal. Needs Linux 4.13 (`TIOCGPTPEER`).
+pub(crate) fn open_pty(size: &libc::winsize) -> std::io::Result<(OwnedFd, OwnedFd)> {
+    let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
+    // SAFETY: posix_openpt takes no pointers.
+    let raw = unsafe { libc::posix_openpt(flags) };
+    if raw < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: posix_openpt just returned this fd and nothing else owns it.
+    let master = unsafe { OwnedFd::from_raw_fd(raw) };
+    // SAFETY: grantpt/unlockpt/ioctl only act on the valid master fd; `size` is valid for the call.
+    let slave = unsafe {
+        if libc::grantpt(raw) != 0 || libc::unlockpt(raw) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let slave = libc::ioctl(raw, libc::TIOCGPTPEER, flags);
+        if slave < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let slave = OwnedFd::from_raw_fd(slave);
+        if libc::ioctl(slave.as_raw_fd(), libc::TIOCSWINSZ, size) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        slave
+    };
+    Ok((master, slave))
 }
 
 /// Reports a failure from the forked child and exits without running
@@ -58,6 +101,42 @@ fn child_fail(message: &[u8], code: libc::c_int) -> ! {
     unsafe {
         libc::write(libc::STDERR_FILENO, message.as_ptr().cast(), message.len());
         libc::_exit(code)
+    }
+}
+
+#[cfg(test)]
+mod open_pty_tests {
+    use super::*;
+
+    fn cloexec(fd: &OwnedFd) -> bool {
+        // SAFETY: F_GETFD only reads the flags of a valid fd.
+        let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) };
+        flags != -1 && flags & libc::FD_CLOEXEC != 0
+    }
+
+    #[test]
+    fn both_ends_are_close_on_exec_and_sized() {
+        let size = libc::winsize {
+            ws_row: 43,
+            ws_col: 132,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        let (master, slave) = open_pty(&size).expect("a PTY pair");
+        assert!(cloexec(&master), "the master is inheritable");
+        assert!(cloexec(&slave), "the slave is inheritable");
+        let mut got = libc::winsize {
+            ws_row: 0,
+            ws_col: 0,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: TIOCGWINSZ writes only `got`, on a valid fd.
+        assert_eq!(
+            unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCGWINSZ, &mut got) },
+            0
+        );
+        assert_eq!((got.ws_row, got.ws_col), (43, 132));
     }
 }
 
@@ -104,7 +183,7 @@ mod child_priority_tests {
                 ws_ypixel: 0,
             };
             let (master, pid) =
-                forkpty_execve(c"/bin/cat", &argv, &envp, c"/", &size).expect("fork the child");
+                fork_pty_execve(c"/bin/cat", &argv, &envp, c"/", &size).expect("fork the child");
             let mut file = std::fs::File::from(master);
             let mut out = Vec::new();
             let mut buf = [0u8; 4096];
@@ -139,21 +218,6 @@ mod child_priority_tests {
     fn spawning_survives_a_refused_reset_and_resets_where_allowed() {
         let expected = if may_lower_nice_to_zero() { 0 } else { 5 };
         assert_eq!(child_nice_under_nice_5(), expected);
-    }
-}
-
-/// Sets `FD_CLOEXEC` so later children never inherit this master.
-fn set_cloexec(fd: &OwnedFd) -> std::io::Result<()> {
-    let raw = fd.as_raw_fd();
-    // SAFETY: F_GETFD/F_SETFD only read and write the flags of a valid fd.
-    let ok = unsafe {
-        let flags = libc::fcntl(raw, libc::F_GETFD);
-        flags != -1 && libc::fcntl(raw, libc::F_SETFD, flags | libc::FD_CLOEXEC) != -1
-    };
-    if ok {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
     }
 }
 
