@@ -49,13 +49,26 @@ struct GlibWake {
 impl tililix_term::wake::WakeSink for GlibWake {
     fn wake(&self) {
         let widget = self.widget.clone();
-        self.ctx
-            .invoke_with_priority(glib::Priority::HIGH_IDLE, move || {
-                if let Some(widget) = widget.upgrade() {
-                    widget.imp().on_wake();
-                }
-            });
+        post_wake(&self.ctx, move || {
+            if let Some(widget) = widget.upgrade() {
+                widget.imp().on_wake();
+            }
+        });
     }
+}
+
+/// Runs `f` once from `ctx`'s loop at `G_PRIORITY_HIGH_IDLE`, never inline:
+/// `MainContext::invoke` would run it on the calling (parse) thread whenever
+/// no loop owns `ctx`, and `f` touches main-thread-only objects.
+fn post_wake(ctx: &glib::MainContext, f: impl FnOnce() + Send + 'static) {
+    let mut f = Some(f);
+    let source = glib::idle_source_new(None, glib::Priority::HIGH_IDLE, move || {
+        if let Some(f) = f.take() {
+            f();
+        }
+        glib::ControlFlow::Break
+    });
+    source.attach(Some(ctx));
 }
 
 impl super::TerminalWidget {
@@ -321,5 +334,28 @@ impl crate::terminal_widget::TerminalWidget {
     #[cfg(test)]
     pub(crate) fn type_bytes(&self, bytes: &[u8]) {
         self.imp().send_pty_bytes(bytes.to_vec());
+    }
+}
+
+#[cfg(test)]
+mod wake_tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    /// No loop owns the context (display tests between iterations, app
+    /// shutdown): the closure must still wait for the context's loop, never
+    /// run inline on the posting (parse) thread.
+    #[test]
+    fn a_wake_never_runs_on_the_posting_thread() {
+        let ctx = glib::MainContext::new();
+        let ran = Arc::new(AtomicBool::new(false));
+        ctx.with_thread_default(|| {
+            let ran = ran.clone();
+            super::post_wake(&ctx, move || ran.store(true, Ordering::SeqCst));
+        })
+        .expect("the context is free");
+        assert!(!ran.load(Ordering::SeqCst), "the wake ran inline");
+        while ctx.iteration(false) {}
+        assert!(ran.load(Ordering::SeqCst), "the wake never ran");
     }
 }
