@@ -1,0 +1,404 @@
+//! Renderer shared types, cell-metric helpers and the thread CPU clock.
+
+mod font_common;
+
+use std::hint::black_box;
+
+use tililix_render::clock::thread_cpu_time;
+
+/// CPU time advances while this thread computes; nothing here reads a wall clock.
+#[test]
+fn thread_cpu_time_advances_under_a_spin() {
+    let before = thread_cpu_time();
+    let mut acc = 0u64;
+    for i in 0..20_000_000u64 {
+        acc = black_box(acc.wrapping_mul(31).wrapping_add(i));
+    }
+    black_box(acc);
+    let after = thread_cpu_time();
+    assert!(after > before, "{before:?} -> {after:?}");
+}
+
+mod font_types {
+    use pango::prelude::*;
+    use tililix_render::types::{
+        FaceStyle, FeatureSetId, FontId, FontRenderOptions, FontSpec, FontStyle, HintStyle,
+    };
+
+    use super::font_common;
+
+    #[test]
+    fn styles_from_cell_attributes() {
+        assert_eq!(FontStyle::from_attrs(false, false), FontStyle::Regular);
+        assert_eq!(FontStyle::from_attrs(true, false), FontStyle::Bold);
+        assert_eq!(FontStyle::from_attrs(false, true), FontStyle::Italic);
+        assert_eq!(FontStyle::from_attrs(true, true), FontStyle::BoldItalic);
+    }
+
+    #[test]
+    fn reserved_ids() {
+        assert_eq!(FontId::SPRITE, FontId(u16::MAX));
+        assert_eq!(FeatureSetId::DEFAULT, FeatureSetId(0));
+    }
+
+    #[test]
+    fn font_spec_converts_points_to_device_px() {
+        let spec = FontSpec::new("Fira Code", 12.0, 96.0, 1.5, FontRenderOptions::default());
+        assert_eq!(spec.family, "Fira Code");
+        assert_eq!(spec.size_px, 24.0);
+        assert_eq!(spec.scale, 1.5);
+        assert_eq!(
+            spec.styles,
+            [
+                FaceStyle {
+                    weight: 400,
+                    italic: false
+                },
+                FaceStyle {
+                    weight: 700,
+                    italic: false
+                },
+                FaceStyle {
+                    weight: 400,
+                    italic: true
+                },
+                FaceStyle {
+                    weight: 700,
+                    italic: true
+                },
+            ]
+        );
+        assert_eq!(spec.styles[FontStyle::Bold as usize].weight, 700);
+    }
+
+    /// Size clamps to 1..=512 px; a non-finite size is 1 px; a bad scale is 1.
+    #[test]
+    fn font_spec_keeps_sizes_sane() {
+        let px = |points: f64, dpi: f64, scale: f64| {
+            FontSpec::new(
+                "Fira Code",
+                points,
+                dpi,
+                scale,
+                FontRenderOptions::default(),
+            )
+        };
+        assert_eq!(px(0.1, 96.0, 1.0).size_px, 1.0);
+        assert_eq!(px(1000.0, 96.0, 1.0).size_px, 512.0);
+        assert_eq!(px(f64::NAN, 96.0, 1.0).size_px, 1.0);
+        assert_eq!(px(12.0, f64::INFINITY, 1.0).size_px, 1.0);
+        assert_eq!(px(12.0, 0.0, 1.0).size_px, 1.0);
+        let bad_scale = px(12.0, 96.0, f64::NAN);
+        assert_eq!((bad_scale.scale, bad_scale.size_px), (1.0, 16.0));
+        assert_eq!(px(12.0, 96.0, -2.0).scale, 1.0);
+    }
+
+    #[test]
+    fn render_options_read_the_context_hint_style() {
+        font_common::init();
+        let ctx = font_common::context(1.0);
+        assert_eq!(
+            FontRenderOptions::from_context(&ctx).hint_style,
+            HintStyle::Slight
+        );
+        let bare = pangocairo::FontMap::new().create_context();
+        assert_eq!(
+            FontRenderOptions::from_context(&bare),
+            FontRenderOptions::default()
+        );
+    }
+}
+
+mod metrics {
+    use tililix_render::types::CellMetrics;
+
+    fn cell() -> CellMetrics {
+        CellMetrics {
+            width: 10,
+            height: 20,
+            baseline: 16,
+            underline_position: 18,
+            underline_thickness: 1,
+            strikethrough_position: 10,
+            strikethrough_thickness: 1,
+        }
+    }
+
+    #[test]
+    fn logical_size_divides_by_the_scale() {
+        assert_eq!(cell().logical(2.0), (5.0, 10.0));
+        assert_eq!(cell().logical(1.25), (8.0, 16.0));
+    }
+
+    #[test]
+    fn grid_size_leaves_out_the_top_inset() {
+        assert_eq!(cell().grid_size((800, 600), 0), (30, 80));
+        assert_eq!(cell().grid_size((800, 600), 34), (28, 80));
+    }
+
+    #[test]
+    fn grid_size_is_at_least_one_by_one() {
+        assert_eq!(cell().grid_size((5, 5), 0), (1, 1));
+        assert_eq!(cell().grid_size((800, 30), 34), (1, 80));
+        let zero = CellMetrics {
+            width: 0,
+            height: 0,
+            ..cell()
+        };
+        assert_eq!(zero.grid_size((800, 600), 0), (600, 800));
+    }
+}
+
+mod frame_types {
+    use tililix_render::types::{
+        AtlasFormat, CellMetrics, CursorStyle, FeatureSetId, FenceHandle, FrameKey, FrameParams,
+        FrameStats, GridId, SrgbAlpha, UnfocusedEffects,
+    };
+    use tililix_vt::snapshot::Snapshot;
+    use tililix_vt::Terminal;
+
+    fn metrics() -> CellMetrics {
+        CellMetrics {
+            width: 10,
+            height: 20,
+            baseline: 16,
+            underline_position: 18,
+            underline_thickness: 1,
+            strikethrough_position: 10,
+            strikethrough_thickness: 1,
+        }
+    }
+
+    fn params() -> FrameParams {
+        FrameParams {
+            size_px: (800, 600),
+            scale: 1.0,
+            top_inset_px: 0,
+            focused: true,
+            cursor_visible: true,
+            cursor_style: CursorStyle::Block,
+            selection_color: SrgbAlpha {
+                rgb: [53, 132, 228],
+                alpha: 0.5,
+            },
+            hovered_url: None,
+            unfocused: UnfocusedEffects::default(),
+            background: SrgbAlpha {
+                rgb: [30, 30, 46],
+                alpha: 0.92,
+            },
+            ligatures: true,
+            feature_set: FeatureSetId::DEFAULT,
+        }
+    }
+
+    #[test]
+    fn atlas_formats_have_their_pixel_size() {
+        assert_eq!(AtlasFormat::R8.bytes_per_pixel(), 1);
+        assert_eq!(AtlasFormat::Rgba8.bytes_per_pixel(), 4);
+    }
+
+    #[test]
+    fn fence_handles_keep_their_raw_value() {
+        assert_eq!(FenceHandle::from_raw(0xdead_beef).raw(), 0xdead_beef);
+    }
+
+    #[test]
+    fn unavailable_font_services_say_so() {
+        let err = tililix_render::types::FontError::Unavailable("font registry");
+        assert_eq!(err.to_string(), "font registry is not available");
+    }
+
+    #[test]
+    fn frame_stats_add_sums_every_counter() {
+        let a = FrameStats {
+            frames_built: 1,
+            draw_calls: 5,
+            rows_in_frame: 50,
+            rows_rebuilt: 2,
+            upload_atlas_bytes: 10,
+            upload_instance_bytes: 20,
+            upload_image_bytes: 30,
+            texture_allocations: 1,
+            texture_bytes_allocated: 40,
+            texture_bytes_resident: 50,
+            image_texture_bytes: 60,
+            atlas_growths: 1,
+            atlas_resets: 3,
+            glyphs_rasterized: 7,
+            shape_hits: 8,
+            shape_misses: 9,
+            gpu_time_ns: None,
+        };
+        let b = FrameStats {
+            gpu_time_ns: Some(100),
+            ..a
+        };
+        let mut sum = a;
+        sum.add(&b);
+        assert_eq!(
+            sum,
+            FrameStats {
+                frames_built: 2,
+                draw_calls: 10,
+                rows_in_frame: 100,
+                rows_rebuilt: 4,
+                upload_atlas_bytes: 20,
+                upload_instance_bytes: 40,
+                upload_image_bytes: 60,
+                texture_allocations: 2,
+                texture_bytes_allocated: 80,
+                texture_bytes_resident: 100,
+                image_texture_bytes: 120,
+                atlas_growths: 2,
+                atlas_resets: 6,
+                glyphs_rasterized: 14,
+                shape_hits: 16,
+                shape_misses: 18,
+                gpu_time_ns: Some(100),
+            }
+        );
+        sum.add(&b);
+        assert_eq!(sum.gpu_time_ns, Some(200));
+        let mut full = FrameStats {
+            upload_atlas_bytes: u64::MAX,
+            ..FrameStats::default()
+        };
+        full.add(&a);
+        assert_eq!(full.upload_atlas_bytes, u64::MAX, "saturates");
+    }
+
+    #[test]
+    fn key_hash_changes_with_every_field() {
+        let base = params();
+        assert_eq!(base.key_hash(), base.clone().key_hash());
+        let variants = [
+            FrameParams {
+                size_px: (801, 600),
+                ..base.clone()
+            },
+            FrameParams {
+                scale: 1.25,
+                ..base.clone()
+            },
+            FrameParams {
+                top_inset_px: 34,
+                ..base.clone()
+            },
+            FrameParams {
+                focused: false,
+                ..base.clone()
+            },
+            FrameParams {
+                cursor_visible: false,
+                ..base.clone()
+            },
+            FrameParams {
+                cursor_style: CursorStyle::Hollow,
+                ..base.clone()
+            },
+            FrameParams {
+                selection_color: SrgbAlpha {
+                    rgb: [53, 132, 228],
+                    alpha: 0.4,
+                },
+                ..base.clone()
+            },
+            FrameParams {
+                hovered_url: Some((0, 1, 5)),
+                ..base.clone()
+            },
+            FrameParams {
+                unfocused: UnfocusedEffects {
+                    transparency: 0.3,
+                    desaturation: 0.0,
+                },
+                ..base.clone()
+            },
+            FrameParams {
+                unfocused: UnfocusedEffects {
+                    transparency: 0.0,
+                    desaturation: 0.3,
+                },
+                ..base.clone()
+            },
+            FrameParams {
+                background: SrgbAlpha {
+                    rgb: [30, 30, 47],
+                    alpha: 0.92,
+                },
+                ..base.clone()
+            },
+            FrameParams {
+                background: SrgbAlpha {
+                    rgb: [30, 30, 46],
+                    alpha: 1.0,
+                },
+                ..base.clone()
+            },
+            FrameParams {
+                ligatures: false,
+                ..base.clone()
+            },
+            FrameParams {
+                feature_set: FeatureSetId(1),
+                ..base.clone()
+            },
+        ];
+        for variant in &variants {
+            assert_ne!(variant.key_hash(), base.key_hash(), "{variant:?}");
+        }
+    }
+
+    /// Generation, selection (which does not bump the generation), params, atlas epoch,
+    /// grid and metrics each change the key.
+    #[test]
+    fn frame_key_tracks_every_input() {
+        let mut term = Terminal::new(4, 10, 0).expect("terminal");
+        let render = term.render_handle();
+        let mut snap = Snapshot::new();
+        let refresh = |term: &mut Terminal, snap: &mut Snapshot| {
+            let mut guard = render.lock();
+            term.begin_snapshot(&mut guard, snap);
+            guard.finish_snapshot(snap);
+        };
+        term.feed(b"hello");
+        refresh(&mut term, &mut snap);
+        let p = params();
+        let key = |snap: &Snapshot| FrameKey::new(snap, &p, 0, GridId(1), metrics());
+
+        let first = key(&snap);
+        assert_eq!(first, key(&snap));
+        assert_eq!(
+            (first.generation, first.params),
+            (snap.generation(), p.key_hash())
+        );
+
+        snap.set_selection(Some(((0, 0), (0, 2))));
+        let selected = key(&snap);
+        assert_eq!(selected.generation, first.generation);
+        assert_eq!(selected.selection, Some(((0, 0), (0, 2))));
+        assert_ne!(selected, first);
+
+        term.feed(b"!");
+        refresh(&mut term, &mut snap);
+        let now = key(&snap);
+        assert!(now.generation > first.generation);
+
+        assert_ne!(FrameKey::new(&snap, &p, 1, GridId(1), metrics()), now);
+        assert_ne!(FrameKey::new(&snap, &p, 0, GridId(2), metrics()), now);
+        let wider = CellMetrics {
+            width: 11,
+            ..metrics()
+        };
+        assert_ne!(FrameKey::new(&snap, &p, 0, GridId(1), wider), now);
+        let unfocused = FrameParams {
+            focused: false,
+            ..p.clone()
+        };
+        assert_ne!(
+            FrameKey::new(&snap, &unfocused, 0, GridId(1), metrics()),
+            now
+        );
+    }
+}

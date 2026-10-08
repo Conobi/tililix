@@ -1,0 +1,59 @@
+[package]
+name = "tililix-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "GL terminal renderer: Pango shaping, glyph atlas, sprites"
+
+[dependencies]
+tililix-vt = { path = "../tililix-vt" }
+pango = { workspace = true, features = ["v1_50"] }
+pango-sys = { workspace = true, features = ["v1_50"] }
+pangocairo = { workspace = true }
+cairo-rs = { workspace = true }
+glib = { workspace = true }
+glow = { workspace = true }
+libloading = { workspace = true }
+etagere = { workspace = true }
+bitflags = { workspace = true }
+thiserror = { workspace = true }
+log = { workspace = true }
+libc = { workspace = true }
+khronos-egl = { workspace = true, optional = true }
+
+[features]
+# Surfaceless-EGL harness (`testing`) for GL image/counter tests and benches.
+test-egl = ["dep:khronos-egl"]
+
+[dev-dependencies]
+png = { workspace = true }
+criterion = { workspace = true }
+sha2 = { workspace = true }
+
+[[test]]
+name = "gl_loader"
+required-features = ["test-egl"]
+[[test]]
+name = "gl_textures"
+required-features = ["test-egl"]
+[[test]]
+name = "gl_pass"
+required-features = ["test-egl"]
+[[test]]
+name = "frame_golden"
+required-features = ["test-egl"]
+[[test]]
+name = "frame_counters"
+required-features = ["test-egl"]
+[[test]]
+name = "frame_rows"
+required-features = ["test-egl"]
+[[test]]
+name = "render_cpu"
+required-features = ["test-egl"]
+
+[[bench]]
+name = "frame"
+harness = false
+required-features = ["test-egl"]

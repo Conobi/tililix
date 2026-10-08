@@ -1,0 +1,496 @@
+//! Pins the renderer's public signatures: every caller codes against them, so a change here
+//! is a change for every caller. Each test only coerces items to their declared types.
+
+#![allow(clippy::type_complexity)] // the pinned types are the point
+
+#[test]
+fn sprite_signatures() {
+    use tililix_render::font::sprite;
+    use tililix_render::types::{CellMetrics, GlyphBitmap};
+
+    let _: fn(char) -> bool = sprite::is_sprite;
+    let _: fn(char, &CellMetrics, u8) -> Option<GlyphBitmap> = sprite::rasterize_sprite;
+    let _: fn(char, f64, f64) -> Option<(f64, f64, f64, f64)> = sprite::block_element_rect;
+}
+
+#[test]
+fn types_signatures() {
+    use std::time::Duration;
+
+    use tililix_render::clock::thread_cpu_time;
+    use tililix_render::types::{
+        AtlasFormat, AtlasRect, AtlasView, CellMetrics, CursorStyle, FaceStyle, FeatureInfo,
+        FeatureSetId, FeatureSetting, FenceHandle, FontError, FontId, FontRenderOptions, FontSpec,
+        FontStats, FontStyle, FrameKey, FrameParams, FrameStats, GlError, GlyphBitmap, GlyphEntry,
+        GlyphFlags, GlyphKey, GridId, HintStyle, PaneMemory, RenderError, RenderedFrame, SrgbAlpha,
+        TargetId, UnfocusedEffects,
+    };
+    use tililix_vt::snapshot::Snapshot;
+    use tililix_vt::CellFlags;
+
+    let _: fn() -> Duration = thread_cpu_time;
+    let _: fn(bool, bool) -> FontStyle = FontStyle::from_attrs;
+    let _: fn(&pango::Context) -> FontRenderOptions = FontRenderOptions::from_context;
+    let _: fn(&str, f64, f64, f64, FontRenderOptions) -> FontSpec = FontSpec::new;
+    let _: fn(&CellMetrics, f64) -> (f64, f64) = CellMetrics::logical;
+    let _: fn(&CellMetrics, (u32, u32), u32) -> (usize, usize) = CellMetrics::grid_size;
+    let _: fn(AtlasFormat) -> usize = AtlasFormat::bytes_per_pixel;
+    let _: fn(&FrameParams) -> u64 = FrameParams::key_hash;
+    let _: fn(&Snapshot, &FrameParams, u32, GridId, CellMetrics) -> FrameKey = FrameKey::new;
+    let _: fn(usize) -> FenceHandle = FenceHandle::from_raw;
+    let _: fn(&FenceHandle) -> usize = FenceHandle::raw;
+    let _: fn(&mut FrameStats, &FrameStats) = FrameStats::add;
+
+    let _: (FontId, FeatureSetId, GridId) = (FontId::SPRITE, FeatureSetId::DEFAULT, GridId(0));
+    let _ = [
+        FontStyle::Regular,
+        FontStyle::Bold,
+        FontStyle::Italic,
+        FontStyle::BoldItalic,
+    ];
+    let _ = FaceStyle {
+        weight: 400,
+        italic: false,
+    };
+    let _ = [
+        HintStyle::Default,
+        HintStyle::None,
+        HintStyle::Slight,
+        HintStyle::Medium,
+        HintStyle::Full,
+    ];
+    let _ = FontRenderOptions {
+        hint_style: HintStyle::Default,
+    };
+    let _ = FontSpec {
+        family: String::new(),
+        styles: [FaceStyle {
+            weight: 400,
+            italic: false,
+        }; 4],
+        size_px: 1.0,
+        scale: 1.0,
+        options: FontRenderOptions::default(),
+    };
+    let _: [GlyphFlags; 2] = [GlyphFlags::COLOR, GlyphFlags::WIDE];
+    let _ = GlyphKey {
+        font: FontId(0),
+        glyph: 0,
+        flags: GlyphFlags::empty(),
+    };
+    let _ = FeatureSetting {
+        tag: *b"ss01",
+        on: true,
+    };
+    let _ = FeatureInfo {
+        tag: *b"ss01",
+        name: String::new(),
+        default_on: false,
+    };
+    let _ = CellMetrics {
+        width: 1,
+        height: 1,
+        baseline: 1,
+        underline_position: 1,
+        underline_thickness: 1,
+        strikethrough_position: 1,
+        strikethrough_thickness: 1,
+    };
+    let _ = AtlasView {
+        format: AtlasFormat::R8,
+        side: 0,
+        pixels: &[],
+        dirty: &[],
+        epoch: 0,
+        modified: 0,
+    };
+    let _ = AtlasRect {
+        x: 0,
+        y: 0,
+        w: 0,
+        h: 0,
+    };
+    let _ = GlyphEntry {
+        rect: AtlasRect::default(),
+        left: 0,
+        top: 0,
+        format: AtlasFormat::Rgba8,
+    };
+    let _ = GlyphBitmap {
+        format: AtlasFormat::R8,
+        width: 0,
+        height: 0,
+        left: 0,
+        top: 0,
+        pixels: Vec::new(),
+    };
+    let _ = [
+        CursorStyle::Block,
+        CursorStyle::Bar,
+        CursorStyle::Underline,
+        CursorStyle::Hollow,
+    ];
+    let colour = SrgbAlpha {
+        rgb: [0; 3],
+        alpha: 1.0,
+    };
+    let _ = FrameParams {
+        size_px: (1, 1),
+        scale: 1.0,
+        top_inset_px: 0,
+        focused: true,
+        cursor_visible: true,
+        cursor_style: CursorStyle::Block,
+        selection_color: colour,
+        hovered_url: None,
+        unfocused: UnfocusedEffects {
+            transparency: 0.0,
+            desaturation: 0.0,
+        },
+        background: colour,
+        ligatures: true,
+        feature_set: FeatureSetId::DEFAULT,
+    };
+    let _ = RenderedFrame {
+        texture: TargetId {
+            gl_name: 0,
+            slot: 0,
+        },
+        size_px: (0, 0),
+        fence: FenceHandle::from_raw(0),
+        stats: FrameStats::default(),
+    };
+    let _ = PaneMemory {
+        textures: 0,
+        texture_bytes: 0,
+        row_state_bytes: 0,
+        instance_bytes: 0,
+        image_texture_bytes: 0,
+    };
+    let _ = FontStats {
+        glyphs_rasterized: 0,
+        atlas_growths: 0,
+        atlas_resets: 0,
+        shape_hits: 0,
+        shape_misses: 0,
+    };
+    let _: [GlError; 8] = [
+        GlError::Load(String::new()),
+        GlError::MissingSymbol(String::new()),
+        GlError::Version {
+            found: String::new(),
+        },
+        GlError::Shader(String::new()),
+        GlError::Framebuffer(0),
+        GlError::Code(0),
+        GlError::ContextLost,
+        GlError::Other(String::new()),
+    ];
+    let _: [FontError; 3] = [
+        FontError::NoFont(String::new()),
+        FontError::Size(0.0),
+        FontError::Unavailable("x"),
+    ];
+    let _: [RenderError; 4] = [
+        RenderError::Gl(GlError::ContextLost),
+        RenderError::Font(FontError::Size(0.0)),
+        RenderError::PoolExhausted,
+        RenderError::ZeroSize,
+    ];
+    let _: [CellFlags; 3] = [
+        CellFlags::FG_IS_DEFAULT_FG,
+        CellFlags::FG_IS_DEFAULT_BG,
+        CellFlags::BG_IS_DEFAULT_FG,
+    ];
+}
+
+#[test]
+fn shaping_and_feature_signatures() {
+    use tililix_render::font::features::{self, FeatureRegistry, FeatureSet};
+    use tililix_render::font::fonts::{FaceSet, FontTable};
+    use tililix_render::font::shape::{self, CellInput, CellKind, ShapeStats, ShapedGlyph, Shaper};
+    use tililix_render::types::{
+        FeatureInfo, FeatureSetId, FeatureSetting, FontId, FontStyle, GlyphFlags, GlyphKey,
+    };
+
+    let _: bool = shape::BREAK_AT_BLANKS;
+    let _: usize = shape::RUN_CACHE_CAPACITY;
+    let _ = [CellKind::Narrow, CellKind::Wide, CellKind::Spacer];
+    let _ = CellInput {
+        c: 'a',
+        extra: None,
+        kind: CellKind::Narrow,
+        style: FontStyle::Regular,
+        fg: [0; 4],
+        is_cursor: false,
+    };
+    let key = GlyphKey {
+        font: FontId(0),
+        glyph: 0,
+        flags: GlyphFlags::empty(),
+    };
+    let _ = ShapedGlyph {
+        cell: 0,
+        key,
+        dx: 0,
+        dy: 0,
+    };
+    let _ = ShapeStats { hits: 0, misses: 0 };
+    let _: fn() -> Shaper = Shaper::new;
+    let _: fn() -> Shaper = Shaper::default;
+    let _: fn(&mut Shaper, bool) = Shaper::set_break_at_blanks;
+    let _: fn(
+        &mut Shaper,
+        &pango::Context,
+        &mut FontTable,
+        &FaceSet,
+        &FeatureSet,
+        &[CellInput<'_>],
+        &mut Vec<ShapedGlyph>,
+    ) = Shaper::shape_row;
+    let _: fn(&mut Shaper) -> ShapeStats = Shaper::take_stats;
+
+    let _: usize = features::MAX_USER_FEATURES;
+    let _: [[u8; 4]; 3] = features::LIGATURE_TAGS;
+    let _: &[[u8; 4]] = features::DENY_LIST;
+    let _: fn([u8; 4]) -> bool = features::valid_tag;
+    let _: fn(&[FeatureSetting], bool, &[[u8; 4]]) -> String = features::feature_string;
+    let _: fn(&FeatureSet) -> FeatureSetId = FeatureSet::id;
+    let _: fn(&FeatureSet) -> &str = FeatureSet::pango_features;
+    let _: fn() -> FeatureRegistry = FeatureRegistry::new;
+    let _: fn() -> FeatureRegistry = FeatureRegistry::default;
+    let _: fn(&mut FeatureRegistry, &[FeatureSetting], bool, &[[u8; 4]]) -> FeatureSetId =
+        FeatureRegistry::intern;
+    let _: for<'a> fn(&'a FeatureRegistry, FeatureSetId) -> &'a FeatureSet = FeatureRegistry::get;
+    let _: fn(&pango::Font) -> Vec<[u8; 4]> = features::font_feature_tags;
+    let _: fn(&pango::Context, &str) -> Vec<FeatureInfo> = features::available_features;
+}
+#[test]
+fn font_owner_signatures() {
+    use tililix_render::font::atlas::{ATLAS_START_SIDE, R8_CAP, RGBA_CAP};
+    use tililix_render::font::fonts::{FaceSet, FontTable};
+    use tililix_render::font::raster;
+    use tililix_render::font::registry::GridHandle;
+    use tililix_render::font::shape::{CellInput, ShapedGlyph};
+    use tililix_render::font::system::FontSystem;
+    use tililix_render::types::{
+        AtlasFormat, AtlasView, CellMetrics, FeatureSetId, FeatureSetting, FontError, FontId,
+        FontRenderOptions, FontSpec, FontStats, FontStyle, GlyphBitmap, GlyphEntry, GlyphKey,
+        GridId,
+    };
+
+    let _: fn() -> FontTable = FontTable::new;
+    let _: fn() -> FontTable = FontTable::default;
+    let _: fn(&mut FontTable, &pango::Font, f64, f64, FontRenderOptions) -> FontId =
+        FontTable::intern;
+    let _: for<'a> fn(&'a FontTable, FontId) -> Option<&'a pango::Font> = FontTable::font;
+    let _: fn(&FontTable) -> usize = FontTable::len;
+    let _: fn(&FontTable) -> bool = FontTable::is_empty;
+    let _: fn(&FontSpec) -> FaceSet = FaceSet::new;
+    let _: for<'a> fn(&'a FaceSet, FontStyle) -> &'a pango::FontDescription = FaceSet::description;
+    let _: fn(&FaceSet) -> &FontSpec = FaceSet::spec;
+
+    let _: fn(&pango::Context, &FontSpec) -> Result<CellMetrics, FontError> = CellMetrics::measure;
+    let _: fn(&pango::Font, GlyphKey, &CellMetrics, u32) -> Option<GlyphBitmap> = raster::rasterize;
+    let _: [u32; 3] = [ATLAS_START_SIDE, R8_CAP, RGBA_CAP];
+    let _: fn(&GridHandle) -> GridId = GridHandle::id;
+
+    let _: fn() -> FontSystem = FontSystem::new;
+    let _: fn() -> FontSystem = FontSystem::default;
+    let _: fn(&mut FontSystem, u32) = FontSystem::set_max_texture_size;
+    let _: fn(&mut FontSystem, &FontSpec) -> Result<GridHandle, FontError> = FontSystem::acquire;
+    let _: fn(&FontSystem, &GridHandle) -> CellMetrics = FontSystem::metrics;
+    let _: fn(&mut FontSystem, &GridHandle, &[FeatureSetting], bool) -> FeatureSetId =
+        FontSystem::intern_features;
+    let _: fn(&mut FontSystem) = FontSystem::begin_frame;
+    let _: fn(&mut FontSystem, &GridHandle, FeatureSetId, &[CellInput<'_>], &mut Vec<ShapedGlyph>) =
+        FontSystem::shape_row;
+    let _: fn(&mut FontSystem, &GridHandle, GlyphKey) -> Option<GlyphEntry> = FontSystem::glyph;
+    let _: fn(&FontSystem, &GridHandle) -> u32 = FontSystem::epoch;
+    let _: for<'a> fn(&'a FontSystem, &GridHandle, AtlasFormat) -> AtlasView<'a> =
+        FontSystem::atlas;
+    let _: fn(&mut FontSystem, &GridHandle, AtlasFormat) = FontSystem::mark_synced;
+    let _: fn(&FontSystem, &GridHandle) -> (u64, u64) = FontSystem::atlas_memory;
+    let _: fn(&mut FontSystem, bool) = FontSystem::set_break_at_blanks;
+    let _: fn(&mut FontSystem) -> FontStats = FontSystem::take_stats;
+    let _: fn(&mut FontSystem) -> Vec<GridId> = FontSystem::take_dropped;
+}
+#[test]
+fn gl_signatures() {
+    use std::ffi::c_void;
+    use std::ops::Range;
+
+    use tililix_render::gl::buffers::{Instance, InstanceBuffer};
+    use tililix_render::gl::instances::{glyph_flags, BgInstance, GlyphInstance, ImageInstance};
+    use tililix_render::gl::paint::{FrameUniforms, PaintStats, Painter};
+    use tililix_render::gl::targets::{PresentTexture, SceneTarget};
+    use tililix_render::gl::textures::ImageTexture;
+    use tililix_render::gl::{self, Gl, GlApi, GlCaps, ResetStatus};
+    use tililix_render::types::{AtlasView, FenceHandle, GlError, GridId, SrgbAlpha, TargetId};
+    use tililix_vt::snapshot::ImagePixels;
+
+    fn instance<T: Instance>() {}
+    instance::<BgInstance>();
+    instance::<GlyphInstance>();
+    instance::<ImageInstance>();
+    let _: [u8; 2] = [glyph_flags::COLOR_ATLAS, glyph_flags::SOLID];
+    let _ = GlyphInstance {
+        bg: [0; 4],
+        ..GlyphInstance::default()
+    };
+
+    let _ = [GlApi::Gl33Core, GlApi::Gles30];
+    let _ = [ResetStatus::Ok, ResetStatus::Lost];
+    let _ = GlCaps {
+        api: GlApi::Gles30,
+        version: (3, 0),
+        max_texture_size: 4096,
+        timer_query: false,
+        reset_status: false,
+        vendor: String::new(),
+        renderer: String::new(),
+    };
+    let _: fn(&GlCaps) -> bool = GlCaps::is_software;
+    let _: fn(GlApi) -> Result<Gl, GlError> = Gl::load;
+    let _: fn(GlApi, &mut dyn FnMut(&str) -> *const c_void) -> Result<Gl, GlError> = Gl::load_with;
+    let _: fn(&Gl) -> &GlCaps = Gl::caps;
+    let _: fn(&Gl) -> Result<(), GlError> = Gl::check_error;
+    let _: fn(&Gl) -> ResetStatus = Gl::reset_status;
+    let _: fn(&Gl, GridId, &AtlasView<'_>) -> Result<u64, GlError> = Gl::sync_atlas;
+    let _: fn(&Gl, GridId) = Gl::drop_atlas;
+    let _: fn(&Gl, FenceHandle) = Gl::delete_fence;
+    let _: fn(GlApi) -> &'static str = gl::shader_prefix;
+
+    let _: fn(&Gl, (u32, u32)) -> Result<SceneTarget, GlError> = SceneTarget::new;
+    let _: fn(&SceneTarget) -> (u32, u32) = SceneTarget::size_px;
+    let _: fn(&SceneTarget) -> u64 = SceneTarget::bytes;
+    let _: fn(SceneTarget, &Gl) = SceneTarget::delete;
+    let _: fn(&Gl, (u32, u32), u8) -> Result<PresentTexture, GlError> = PresentTexture::new;
+    let _: fn(&PresentTexture) -> TargetId = PresentTexture::id;
+    let _: fn(&PresentTexture) -> (u32, u32) = PresentTexture::size_px;
+    let _: fn(&PresentTexture) -> u64 = PresentTexture::bytes;
+    let _: fn(PresentTexture, &Gl) = PresentTexture::delete;
+
+    let _: fn(&Gl) -> Result<InstanceBuffer<BgInstance>, GlError> =
+        InstanceBuffer::<BgInstance>::new;
+    let _: fn(&mut InstanceBuffer<BgInstance>, &Gl, &[BgInstance]) -> Result<u64, GlError> =
+        InstanceBuffer::<BgInstance>::upload;
+    let _: fn(&InstanceBuffer<BgInstance>) -> u32 = InstanceBuffer::<BgInstance>::len;
+    let _: fn(&InstanceBuffer<BgInstance>) -> bool = InstanceBuffer::<BgInstance>::is_empty;
+    let _: fn(&InstanceBuffer<BgInstance>) -> u64 = InstanceBuffer::<BgInstance>::bytes;
+    let _: fn(InstanceBuffer<BgInstance>, &Gl) = InstanceBuffer::<BgInstance>::delete;
+
+    let _: fn(&Gl, &ImagePixels) -> Result<ImageTexture, GlError> = ImageTexture::upload;
+    let _: fn(&ImageTexture) -> u64 = ImageTexture::bytes;
+    let _: fn(ImageTexture, &Gl) = ImageTexture::delete;
+
+    let _ = FrameUniforms {
+        viewport_px: (1, 1),
+        grid_origin_px: (0, 0),
+        cell_px: (1, 1),
+        grid: GridId(0),
+    };
+    let _ = PaintStats {
+        draw_calls: 0,
+        gpu_time_ns: None,
+    };
+
+    /// The impl's `'g` is early-bound, so the painter methods are pinned at one `'g`.
+    #[allow(clippy::extra_unused_lifetimes)] // `'g` is the point: it pins one lifetime
+    fn painter<'g>() {
+        let _: fn(&'g Gl, &SceneTarget, &FrameUniforms, SrgbAlpha) -> Result<Painter<'g>, GlError> =
+            Painter::begin;
+        let _: fn(&mut Painter<'g>, &InstanceBuffer<BgInstance>) = Painter::backgrounds;
+        let _: fn(&mut Painter<'g>, &InstanceBuffer<GlyphInstance>, Range<u32>) = Painter::glyphs;
+        let _: fn(&mut Painter<'g>, &ImageTexture, &ImageInstance) = Painter::image;
+        let _: fn(Painter<'g>, &PresentTexture) -> Result<(FenceHandle, PaintStats), GlError> =
+            Painter::finish;
+    }
+    painter();
+}
+#[test]
+fn frame_signatures() {
+    use tililix_render::font::registry::GridHandle;
+    use tililix_render::font::system::FontSystem;
+    use tililix_render::frame::{
+        self, FrameParams, FrameRenderer, FrameStats, RenderError, RenderedFrame, Renderer,
+    };
+    use tililix_render::gl::instances::ImageInstance;
+    use tililix_render::gl::targets::PresentTexture;
+    use tililix_render::gl::Gl;
+    use tililix_render::types::{FenceHandle, PaneMemory, TargetId, UnfocusedEffects};
+    use tililix_vt::snapshot::Snapshot;
+    use tililix_vt::PlacementRenderInfo;
+
+    let _: fn() -> Renderer = Renderer::new;
+    let _: fn() -> Renderer = Renderer::default;
+    let _: fn(
+        &mut Renderer,
+        &Gl,
+        &mut FontSystem,
+        &GridHandle,
+        &Snapshot,
+        &FrameParams,
+    ) -> Result<RenderedFrame, RenderError> = <Renderer as FrameRenderer>::render;
+    let _: fn(&mut Renderer, &Gl, TargetId, FenceHandle) = <Renderer as FrameRenderer>::reclaim;
+    let _: fn(&mut Renderer, &Gl, Option<TargetId>) = <Renderer as FrameRenderer>::hide;
+    let _: fn(&mut Renderer) = <Renderer as FrameRenderer>::context_lost;
+    let _: fn(&mut Renderer, &Gl) -> Vec<PresentTexture> = <Renderer as FrameRenderer>::destroy;
+    let _: fn(&Renderer) -> PaneMemory = <Renderer as FrameRenderer>::memory;
+    let _: fn([f32; 3], f32, UnfocusedEffects) -> ([f32; 3], f32, bool) =
+        frame::apply_unfocused_effects;
+    let _: fn(&PlacementRenderInfo, (u32, u32)) -> Option<ImageInstance> =
+        frame::placement_geometry;
+    let _: Option<FrameStats> = None;
+}
+
+#[cfg(feature = "test-egl")]
+#[test]
+fn testing_signatures() {
+    use tililix_render::gl::{Gl, GlApi};
+    use tililix_render::testing::{self, Driver, EglHarness};
+    use tililix_render::types::{GlError, TargetId};
+
+    let _ = [Driver::Software, Driver::Default];
+    let _: fn(GlApi, Driver) -> Result<EglHarness, GlError> = EglHarness::new;
+    let _: fn(&EglHarness) -> &Gl = EglHarness::gl;
+    let _: fn(&EglHarness, TargetId, (u32, u32)) -> Result<Vec<u8>, GlError> =
+        EglHarness::read_rgba;
+    let _: fn() -> [GlApi; 2] = testing::apis_under_test;
+}
+
+/// Compiles only for `!Send` types: for a `Send` type both impls apply and inference fails.
+trait AmbiguousIfSend<A> {
+    fn some_item() {}
+}
+impl<T: ?Sized> AmbiguousIfSend<()> for T {}
+impl<T: ?Sized + Send> AmbiguousIfSend<u8> for T {}
+
+#[test]
+fn owner_thread_types_are_not_send() {
+    use tililix_render::font::registry::GridHandle;
+    use tililix_render::font::system::FontSystem;
+    use tililix_render::frame::Renderer;
+    use tililix_render::gl::targets::{PresentTexture, SceneTarget};
+    use tililix_render::gl::Gl;
+
+    let _ = <FontSystem as AmbiguousIfSend<_>>::some_item;
+    let _ = <GridHandle as AmbiguousIfSend<_>>::some_item;
+    let _ = <Gl as AmbiguousIfSend<_>>::some_item;
+    let _ = <Renderer as AmbiguousIfSend<_>>::some_item;
+    let _ = <SceneTarget as AmbiguousIfSend<_>>::some_item;
+    let _ = <PresentTexture as AmbiguousIfSend<_>>::some_item;
+}
+
+/// Neutral stubs reached at run time return empty values instead of panicking.
+#[test]
+fn neutral_renderer_neither_panics_nor_holds_memory() {
+    use tililix_render::frame::{self, FrameRenderer, Renderer};
+    use tililix_render::types::{PaneMemory, UnfocusedEffects};
+
+    let mut renderer = Renderer::default();
+    renderer.context_lost();
+    assert_eq!(renderer.memory(), PaneMemory::default());
+    let fx = UnfocusedEffects::default();
+    let _ = frame::apply_unfocused_effects([0.5; 3], 1.0, fx);
+}

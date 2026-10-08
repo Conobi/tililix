@@ -1,0 +1,52 @@
+# Test-only fonts of tililix-render: loaded through fonts.conf by the tests, never installed.
+# All SIL Open Font License 1.1; each licence text sits next to the fonts.
+
+[[font]]
+file = "FiraCode-Regular.ttf"
+family = "Fira Code"
+version = "6.2"
+source = "https://github.com/tonsky/FiraCode/releases/download/6.2/Fira_Code_v6.2.zip (ttf/FiraCode-Regular.ttf)"
+licence = "OFL-1.1, OFL-FiraCode.txt"
+sha256 = "5992ab9640e2df491b2f609467b1de60e8bc39b2c28db184342a0592d98f6117"
+
+[[font]]
+file = "FiraCode-Bold.ttf"
+family = "Fira Code"
+version = "6.2"
+source = "https://github.com/tonsky/FiraCode/releases/download/6.2/Fira_Code_v6.2.zip (ttf/FiraCode-Bold.ttf)"
+licence = "OFL-1.1, OFL-FiraCode.txt"
+sha256 = "41f6554e845e2f5b70adad3950122334b866aac436793b7742ade600067701be"
+
+[[font]]
+file = "FiraMono-Regular.ttf"
+family = "Fira Mono"
+version = "Fira 4.202 release"
+source = "https://raw.githubusercontent.com/mozilla/Fira/4.202/ttf/FiraMono-Regular.ttf"
+licence = "OFL-1.1, OFL-FiraMono.txt"
+sha256 = "8c86f2963208a353c3435e28ecb38a99ab68f14d7433ba00c1822cef9a9c1b44"
+
+[[font]]
+file = "FiraMono-Bold.ttf"
+family = "Fira Mono"
+version = "Fira 4.202 release"
+source = "https://raw.githubusercontent.com/mozilla/Fira/4.202/ttf/FiraMono-Bold.ttf"
+licence = "OFL-1.1, OFL-FiraMono.txt"
+sha256 = "2a28efd740e8da1da75d40ac79f0db4f60a0f1aead0b15ca16b4694a11b45fc6"
+
+[[font]]
+file = "CascadiaCode-Regular.ttf"
+family = "Cascadia Code"
+version = "2407.24"
+source = "https://github.com/microsoft/cascadia-code/releases/download/v2407.24/CascadiaCode-2407.24.zip (ttf/static/CascadiaCode-Regular.ttf)"
+licence = "OFL-1.1, OFL-CascadiaCode.txt"
+sha256 = "c33ef522cdfeff99907fb54f3e97152bb18bfb9b56ec2fef4d4ceec51c8974a4"
+
+[[font]]
+file = "NotoColorEmoji-subset.ttf"
+family = "Noto Color Emoji"
+version = "v2.051, subset"
+source = "https://raw.githubusercontent.com/googlefonts/noto-emoji/v2.051/fonts/NotoColorEmoji.ttf"
+subset = "uvx --from 'fonttools==4.55.0' pyftsubset NotoColorEmoji.ttf --unicodes=U+1F600,U+1F44D,U+1F389,U+2764,U+FE0F,U+1F680,U+2705,U+1F525,U+1F468,U+200D,U+1F469,U+1F467,U+2615,U+1F40D,U+1F30D,U+2B50 --layout-features='*' --output-file=NotoColorEmoji-subset.ttf"
+codepoints = "U+1F600 U+1F44D U+1F389 U+2764 U+FE0F (VS16) U+1F680 U+2705 U+1F525 U+1F468 U+200D U+1F469 U+200D U+1F467 (ZWJ family) U+2615 U+1F40D U+1F30D U+2B50"
+licence = "OFL-1.1, OFL-NotoColorEmoji.txt"
+sha256 = "8eee6100abffdf39dde6d609b1ffb3bfd89f99b779e2ca1871323627e5697ceb"

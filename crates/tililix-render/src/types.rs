@@ -1,0 +1,634 @@
+//! Plain data shared by the renderer's modules and its callers. Every type here is
+//! `Send + 'static` (asserted at the bottom) so a render thread can own it later.
+
+use std::hash::{Hash, Hasher};
+
+use tililix_vt::snapshot::{SelectionSpan, Snapshot};
+
+/// Interned font (face description at an absolute size, face name, size, scale);
+/// stable across fontmaps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FontId(pub u16);
+
+impl FontId {
+    /// Procedural sprites; the glyph is the codepoint.
+    pub const SPRITE: FontId = FontId(u16::MAX);
+}
+
+/// One of a spec's four faces; the discriminant indexes `FontSpec::styles`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FontStyle {
+    Regular = 0,
+    Bold = 1,
+    Italic = 2,
+    BoldItalic = 3,
+}
+
+impl FontStyle {
+    /// The face a cell's bold and italic attributes select.
+    pub fn from_attrs(bold: bool, italic: bool) -> Self {
+        match (bold, italic) {
+            (false, false) => Self::Regular,
+            (true, false) => Self::Bold,
+            (false, true) => Self::Italic,
+            (true, true) => Self::BoldItalic,
+        }
+    }
+}
+
+/// Weight (CSS 100–900) and slant of one of the four variants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FaceStyle {
+    pub weight: u16,
+    pub italic: bool,
+}
+
+/// Cairo hint style of the widget's Pango context.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum HintStyle {
+    #[default]
+    Default,
+    None,
+    Slight,
+    Medium,
+    Full,
+}
+
+/// Hint metrics are always on, antialias always gray, subpixel order maps to gray:
+/// only the hint style varies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct FontRenderOptions {
+    pub hint_style: HintStyle,
+}
+
+impl FontRenderOptions {
+    /// The hint style of the context's Cairo font options; default when unset.
+    pub fn from_context(ctx: &pango::Context) -> Self {
+        let hint_style = match crate::ffi::context_hint_style(ctx) {
+            Some(cairo::HintStyle::None) => HintStyle::None,
+            Some(cairo::HintStyle::Slight) => HintStyle::Slight,
+            Some(cairo::HintStyle::Medium) => HintStyle::Medium,
+            Some(cairo::HintStyle::Full) => HintStyle::Full,
+            _ => HintStyle::Default,
+        };
+        Self { hint_style }
+    }
+}
+
+/// Default weight and slant of the four faces, in `FontStyle` order.
+const DEFAULT_STYLES: [FaceStyle; 4] = [
+    FaceStyle {
+        weight: 400,
+        italic: false,
+    },
+    FaceStyle {
+        weight: 700,
+        italic: false,
+    },
+    FaceStyle {
+        weight: 400,
+        italic: true,
+    },
+    FaceStyle {
+        weight: 700,
+        italic: true,
+    },
+];
+
+/// Smallest and largest em size, in device px, a spec may ask for.
+const MIN_SIZE_PX: f64 = 1.0;
+const MAX_SIZE_PX: f64 = 512.0;
+
+/// Plain-data font request: the same result on any thread.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FontSpec {
+    pub family: String,
+    /// Indexed by `FontStyle as usize`; default (400,false),(700,false),(400,true),(700,true).
+    pub styles: [FaceStyle; 4],
+    /// Em size in device px: points × dpi / 72 × scale; finite and > 0.
+    pub size_px: f64,
+    pub scale: f64,
+    pub options: FontRenderOptions,
+}
+
+impl FontSpec {
+    /// `dpi` = the widget Pango context's resolution (honours desktop text scaling).
+    /// Size clamped to [1, 512] px, a non-finite size is 1 px; a non-finite or
+    /// non-positive scale becomes 1.
+    pub fn new(
+        family: &str,
+        points: f64,
+        dpi: f64,
+        scale: f64,
+        options: FontRenderOptions,
+    ) -> Self {
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        let size = points * dpi / 72.0 * scale;
+        let size_px = if size.is_finite() {
+            size.clamp(MIN_SIZE_PX, MAX_SIZE_PX)
+        } else {
+            MIN_SIZE_PX
+        };
+        Self {
+            family: family.to_owned(),
+            styles: DEFAULT_STYLES,
+            size_px,
+            scale,
+            options,
+        }
+    }
+}
+
+bitflags::bitflags! {
+    /// Raster choices carried in the atlas key.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub struct GlyphFlags: u8 {
+        /// The shaper saw a colour glyph; it is rasterised into the RGBA atlas.
+        const COLOR = 1;
+        /// The glyph spans two cells (emoji cover-fit, wide sprites).
+        const WIDE = 2;
+    }
+}
+
+/// Atlas cache key. No subpixel bin: glyphs are rasterised at whole-pixel origins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GlyphKey {
+    pub font: FontId,
+    pub glyph: u32,
+    pub flags: GlyphFlags,
+}
+
+/// One user switch, plain data; tags are re-validated before reaching Pango.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FeatureSetting {
+    pub tag: [u8; 4],
+    pub on: bool,
+}
+
+/// Interned final feature list (user switches + ligature override).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FeatureSetId(pub u32);
+
+impl FeatureSetId {
+    /// No user switch, ligatures on.
+    pub const DEFAULT: FeatureSetId = FeatureSetId(0);
+}
+
+/// A switch the UI may show for a font. `name` is untrusted font text: control
+/// characters stripped, at most 64 chars; display it as plain text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeatureInfo {
+    pub tag: [u8; 4],
+    pub name: String,
+    /// HarfBuzz turns it on by default.
+    pub default_on: bool,
+}
+
+/// One registry entry (font spec at a size and scale); key of the shared atlas textures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GridId(pub u32);
+
+/// Cell geometry in device px, all integers; positions measured down from the cell top.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct CellMetrics {
+    /// Widest advance over U+0020–U+007E, each shaped alone, rounded.
+    pub width: u32,
+    /// Rounded ascent + descent.
+    pub height: u32,
+    /// Rounded ascent.
+    pub baseline: u32,
+    pub underline_position: u32,
+    /// At least 1.
+    pub underline_thickness: u32,
+    pub strikethrough_position: u32,
+    /// At least 1.
+    pub strikethrough_thickness: u32,
+}
+
+impl CellMetrics {
+    /// Logical cell size (may be fractional); `scale` > 0.
+    pub fn logical(&self, scale: f64) -> (f64, f64) {
+        (
+            f64::from(self.width) / scale,
+            f64::from(self.height) / scale,
+        )
+    }
+
+    /// (rows, cols) fitting `size_px` below `top_inset_px`; each at least 1. A zero cell
+    /// dimension counts as 1 px.
+    pub fn grid_size(&self, size_px: (u32, u32), top_inset_px: u32) -> (usize, usize) {
+        let (width, height) = size_px;
+        let rows = height.saturating_sub(top_inset_px) / self.height.max(1);
+        let cols = width / self.width.max(1);
+        (rows.max(1) as usize, cols.max(1) as usize)
+    }
+}
+
+/// Pixel format of an atlas, a glyph entry or a raster.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AtlasFormat {
+    /// Coverage.
+    R8,
+    /// Premultiplied RGBA.
+    Rgba8,
+}
+
+impl AtlasFormat {
+    /// 1 or 4: a row is `width × bytes_per_pixel` bytes, never padded.
+    pub fn bytes_per_pixel(self) -> usize {
+        match self {
+            Self::R8 => 1,
+            Self::Rgba8 => 4,
+        }
+    }
+}
+
+/// Pixel rectangle in an atlas, top-left origin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct AtlasRect {
+    pub x: u16,
+    pub y: u16,
+    pub w: u16,
+    pub h: u16,
+}
+
+/// CPU atlas as the GL side sees it. `pixels` is `side × side × bpp`, rows top-down, no padding.
+#[derive(Debug, Clone, Copy)]
+pub struct AtlasView<'a> {
+    pub format: AtlasFormat,
+    pub side: u32,
+    pub pixels: &'a [u8],
+    /// Rects written since the last `mark_synced`; empty after a growth or reset (full upload due).
+    pub dirty: &'a [AtlasRect],
+    /// Changes only on a reset of this atlas; rects stay valid across growths.
+    pub epoch: u32,
+    /// Bumped by every write, growth and reset.
+    pub modified: u64,
+}
+
+/// A rasterised glyph in the atlas. `left`/`top`: bitmap top-left relative to the pen
+/// (x = the glyph's anchored x, y = baseline), y down. Zero-size rect = no ink.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GlyphEntry {
+    pub rect: AtlasRect,
+    pub left: i16,
+    pub top: i16,
+    pub format: AtlasFormat,
+}
+
+/// One raster output (font glyph or sprite). R8 coverage or premultiplied RGBA (RGBA byte
+/// order, converted from Cairo's native ARGB32), stride = width × bpp, ≤ the format's cap.
+/// Sprites use left = 0, top = −baseline (bitmap top = cell top).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GlyphBitmap {
+    pub format: AtlasFormat,
+    pub width: u32,
+    pub height: u32,
+    pub left: i32,
+    pub top: i32,
+    pub pixels: Vec<u8>,
+}
+
+/// Straight (non-premultiplied) sRGB colour with an alpha in 0..=1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SrgbAlpha {
+    pub rgb: [u8; 3],
+    pub alpha: f32,
+}
+
+/// Cursor shape as drawn (the widget already applied hollow-when-unfocused).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CursorStyle {
+    Block,
+    Bar,
+    Underline,
+    Hollow,
+}
+
+/// Applied only when the pane is unfocused; zero = no effect. Each in 0..=1.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct UnfocusedEffects {
+    pub transparency: f32,
+    pub desaturation: f32,
+}
+
+/// Widget-owned half of a frame; the snapshot is the other half. Plain data, Send + 'static.
+/// DECSCNM, the viewport top and the selection are NOT params: they come from the snapshot.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrameParams {
+    /// Whole surface (header strip included), device px; equals what the presenter was resized to.
+    pub size_px: (u32, u32),
+    pub scale: f64,
+    /// Grid origin y, device px: ceil(logical inset × scale). The strip above is cleared to `background`.
+    pub top_inset_px: u32,
+    pub focused: bool,
+    /// After blink phase and DECTCEM; position and colour come from the snapshot.
+    pub cursor_visible: bool,
+    /// Hollow when unfocused (the widget decides).
+    pub cursor_style: CursorStyle,
+    pub selection_color: SrgbAlpha,
+    /// (viewport row, first col, end col exclusive).
+    pub hovered_url: Option<(usize, usize, usize)>,
+    pub unfocused: UnfocusedEffects,
+    /// Used for every default-background pixel; always filled.
+    pub background: SrgbAlpha,
+    pub ligatures: bool,
+    /// Interned by `FontSystem::intern_features` with this `ligatures` value.
+    pub feature_set: FeatureSetId,
+}
+
+impl FrameParams {
+    /// Hash of every field (floats by bit pattern), deterministic within one build; a
+    /// frame-key component. Destructures `self`, so a new field cannot be left out.
+    pub fn key_hash(&self) -> u64 {
+        let Self {
+            size_px,
+            scale,
+            top_inset_px,
+            focused,
+            cursor_visible,
+            cursor_style,
+            selection_color,
+            hovered_url,
+            unfocused,
+            background,
+            ligatures,
+            feature_set,
+        } = self;
+        let mut h = std::hash::DefaultHasher::new();
+        size_px.hash(&mut h);
+        scale.to_bits().hash(&mut h);
+        top_inset_px.hash(&mut h);
+        focused.hash(&mut h);
+        cursor_visible.hash(&mut h);
+        cursor_style.hash(&mut h);
+        hash_colour(selection_color, &mut h);
+        hovered_url.hash(&mut h);
+        unfocused.transparency.to_bits().hash(&mut h);
+        unfocused.desaturation.to_bits().hash(&mut h);
+        hash_colour(background, &mut h);
+        ligatures.hash(&mut h);
+        feature_set.hash(&mut h);
+        h.finish()
+    }
+}
+
+/// Feeds a colour to `h`, its alpha by bit pattern.
+fn hash_colour(colour: &SrgbAlpha, h: &mut impl Hasher) {
+    colour.rgb.hash(h);
+    colour.alpha.to_bits().hash(h);
+}
+
+/// Everything that decides a frame's pixels. Equal key → reuse the last texture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameKey {
+    pub generation: u64,
+    pub selection: Option<SelectionSpan>,
+    pub params: u64,
+    pub atlas_epoch: u32,
+    pub grid: GridId,
+    pub metrics: CellMetrics,
+}
+
+impl FrameKey {
+    /// The selection is read separately because setting it does not bump the generation.
+    pub fn new(
+        snapshot: &Snapshot,
+        params: &FrameParams,
+        atlas_epoch: u32,
+        grid: GridId,
+        metrics: CellMetrics,
+    ) -> Self {
+        Self {
+            generation: snapshot.generation(),
+            selection: snapshot.visible_selection(),
+            params: params.key_hash(),
+            atlas_epoch,
+            grid,
+            metrics,
+        }
+    }
+}
+
+/// A presentation texture of a pane's pool. `gl_name` is the GL texture object name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TargetId {
+    pub gl_name: u32,
+    pub slot: u8,
+}
+
+/// A GL sync object (raw `GLsync` as an integer so it can cross into GDK's Send release
+/// closure). Owned: exactly one `Gl::delete_fence` / `FrameRenderer::reclaim` consumes it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct FenceHandle(usize);
+
+impl FenceHandle {
+    /// Takes ownership of a raw `GLsync`; the caller gives up its own copy.
+    pub fn from_raw(raw: usize) -> Self {
+        Self(raw)
+    }
+
+    /// The raw `GLsync`, still owned by this handle.
+    pub fn raw(&self) -> usize {
+        self.0
+    }
+}
+
+/// The texture just drawn: top-down, premultiplied sRGB RGBA8, `size_px` = params.size_px.
+#[derive(Debug)]
+pub struct RenderedFrame {
+    pub texture: TargetId,
+    pub size_px: (u32, u32),
+    pub fence: FenceHandle,
+    pub stats: FrameStats,
+}
+
+/// Per-frame counters for the measurement tests and the bench sink. Summed with `add`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FrameStats {
+    pub frames_built: u32,
+    pub draw_calls: u32,
+    pub rows_in_frame: u32,
+    pub rows_rebuilt: u32,
+    pub upload_atlas_bytes: u64,
+    pub upload_instance_bytes: u64,
+    pub upload_image_bytes: u64,
+    /// Presentation, scene and Kitty textures created during this frame (atlas textures
+    /// are covered by growths/resets).
+    pub texture_allocations: u32,
+    /// Bytes of those textures.
+    pub texture_bytes_allocated: u64,
+    /// This pane after the frame: pool + scene target + Kitty images.
+    pub texture_bytes_resident: u64,
+    /// Kitty images, resident.
+    pub image_texture_bytes: u64,
+    pub atlas_growths: u32,
+    pub atlas_resets: u32,
+    pub glyphs_rasterized: u32,
+    pub shape_hits: u32,
+    pub shape_misses: u32,
+    /// Where a timer query exists (GL 3.3 core; GLES with EXT_disjoint_timer_query);
+    /// printed, never gated.
+    pub gpu_time_ns: Option<u64>,
+}
+
+impl FrameStats {
+    /// Saturating sum of every counter (resident bytes too: summing the panes of one frame
+    /// gives the frame's total); GPU time sums the known values.
+    pub fn add(&mut self, other: &FrameStats) {
+        let FrameStats {
+            frames_built,
+            draw_calls,
+            rows_in_frame,
+            rows_rebuilt,
+            upload_atlas_bytes,
+            upload_instance_bytes,
+            upload_image_bytes,
+            texture_allocations,
+            texture_bytes_allocated,
+            texture_bytes_resident,
+            image_texture_bytes,
+            atlas_growths,
+            atlas_resets,
+            glyphs_rasterized,
+            shape_hits,
+            shape_misses,
+            gpu_time_ns,
+        } = *other;
+        self.frames_built = self.frames_built.saturating_add(frames_built);
+        self.draw_calls = self.draw_calls.saturating_add(draw_calls);
+        self.rows_in_frame = self.rows_in_frame.saturating_add(rows_in_frame);
+        self.rows_rebuilt = self.rows_rebuilt.saturating_add(rows_rebuilt);
+        self.upload_atlas_bytes = self.upload_atlas_bytes.saturating_add(upload_atlas_bytes);
+        self.upload_instance_bytes = self
+            .upload_instance_bytes
+            .saturating_add(upload_instance_bytes);
+        self.upload_image_bytes = self.upload_image_bytes.saturating_add(upload_image_bytes);
+        self.texture_allocations = self.texture_allocations.saturating_add(texture_allocations);
+        self.texture_bytes_allocated = self
+            .texture_bytes_allocated
+            .saturating_add(texture_bytes_allocated);
+        self.texture_bytes_resident = self
+            .texture_bytes_resident
+            .saturating_add(texture_bytes_resident);
+        self.image_texture_bytes = self.image_texture_bytes.saturating_add(image_texture_bytes);
+        self.atlas_growths = self.atlas_growths.saturating_add(atlas_growths);
+        self.atlas_resets = self.atlas_resets.saturating_add(atlas_resets);
+        self.glyphs_rasterized = self.glyphs_rasterized.saturating_add(glyphs_rasterized);
+        self.shape_hits = self.shape_hits.saturating_add(shape_hits);
+        self.shape_misses = self.shape_misses.saturating_add(shape_misses);
+        self.gpu_time_ns = match (self.gpu_time_ns, gpu_time_ns) {
+            (Some(a), Some(b)) => Some(a.saturating_add(b)),
+            (a, b) => a.or(b),
+        };
+    }
+}
+
+/// What a pane holds right now (hidden-pane assertions).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PaneMemory {
+    pub textures: u32,
+    pub texture_bytes: u64,
+    pub row_state_bytes: u64,
+    pub instance_bytes: u64,
+    pub image_texture_bytes: u64,
+}
+
+/// Font-owner counters drained by the frame into `FrameStats`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FontStats {
+    pub glyphs_rasterized: u32,
+    pub atlas_growths: u32,
+    pub atlas_resets: u32,
+    pub shape_hits: u32,
+    pub shape_misses: u32,
+}
+
+/// Why the GL side failed; `Load`/`MissingSymbol`/`Version` are startup failures.
+#[derive(Debug, thiserror::Error)]
+pub enum GlError {
+    /// libepoxy or libEGL missing.
+    #[error("cannot load {0}")]
+    Load(String),
+    #[error("missing GL symbol {0}")]
+    MissingSymbol(String),
+    #[error("needs OpenGL 3.3 or OpenGL ES 3.0, found {found}")]
+    Version { found: String },
+    #[error("shader compile/link failed: {0}")]
+    Shader(String),
+    #[error("framebuffer incomplete: {0:#x}")]
+    Framebuffer(u32),
+    #[error("GL error {0:#x}")]
+    Code(u32),
+    #[error("GL context lost")]
+    ContextLost,
+    #[error("{0}")]
+    Other(String),
+}
+
+/// Why a font request failed.
+#[derive(Debug, thiserror::Error)]
+pub enum FontError {
+    #[error("no font for {0:?}")]
+    NoFont(String),
+    #[error("invalid font size {0}")]
+    Size(f64),
+    /// A font-side service that does not exist yet or failed to start.
+    #[error("{0} is not available")]
+    Unavailable(&'static str),
+}
+
+/// Why a frame was not drawn; the pane keeps its last texture in every case.
+#[derive(Debug, thiserror::Error)]
+pub enum RenderError {
+    #[error(transparent)]
+    Gl(#[from] GlError),
+    #[error(transparent)]
+    Font(#[from] FontError),
+    /// All pool textures are still held by GDK: skip, keep the last texture.
+    #[error("no free presentation texture")]
+    PoolExhausted,
+    #[error("zero-sized surface")]
+    ZeroSize,
+}
+
+// Every type of this module may move to another thread.
+const _: () = {
+    const fn send_static<T: Send + 'static>() {}
+    send_static::<FontId>();
+    send_static::<FontStyle>();
+    send_static::<FaceStyle>();
+    send_static::<HintStyle>();
+    send_static::<FontRenderOptions>();
+    send_static::<FontSpec>();
+    send_static::<GlyphFlags>();
+    send_static::<GlyphKey>();
+    send_static::<FeatureSetting>();
+    send_static::<FeatureSetId>();
+    send_static::<FeatureInfo>();
+    send_static::<GridId>();
+    send_static::<CellMetrics>();
+    send_static::<AtlasFormat>();
+    send_static::<AtlasRect>();
+    send_static::<AtlasView<'static>>();
+    send_static::<GlyphEntry>();
+    send_static::<GlyphBitmap>();
+    send_static::<SrgbAlpha>();
+    send_static::<CursorStyle>();
+    send_static::<UnfocusedEffects>();
+    send_static::<FrameParams>();
+    send_static::<FrameKey>();
+    send_static::<TargetId>();
+    send_static::<FenceHandle>();
+    send_static::<RenderedFrame>();
+    send_static::<FrameStats>();
+    send_static::<PaneMemory>();
+    send_static::<FontStats>();
+    send_static::<GlError>();
+    send_static::<FontError>();
+    send_static::<RenderError>();
+};

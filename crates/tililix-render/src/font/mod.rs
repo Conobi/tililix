@@ -1,0 +1,12 @@
+//! Pango side of the renderer: font table, shaping, features, metrics, rasterisation,
+//! sprites, atlases and the per-thread `FontSystem`. No GL.
+
+pub mod atlas;
+pub mod features;
+pub mod fonts;
+pub mod metrics;
+pub mod raster;
+pub mod registry;
+pub mod shape;
+pub mod sprite;
+pub mod system;

@@ -5,6 +5,7 @@ members = [
     "crates/tililix-core",
     "crates/tililix-pty",
     "crates/tililix-term",
+    "crates/tililix-render",
     "crates/tililix-gtk",
 ]
 
@@ -22,7 +23,8 @@ pango = "0.20"
 cairo-rs = "0.20"
 gio = "0.20"
 glib = "0.20"
-gdk4 = "0.9"
+# v4_14 explicitly: GLTextureBuilder and Surface::scale (4.12) for the GL pane surface.
+gdk4 = { version = "0.9", features = ["v4_14"] }
 gdk4-x11 = "0.9"
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
@@ -51,3 +53,13 @@ hct-cam16 = "0.1"
 unicode-segmentation = "1.12"
 # Fair unlock (`unlock_fair`) for the terminal lock; std's Mutex has no fairness guarantee.
 parking_lot = "0.12"
+# GL function table of the renderer, resolved through libepoxy at run time.
+glow = "0.18"
+# Shelf packer behind the glyph atlases.
+etagere = "0.3"
+pango-sys = "0.20"
+libc = "0.2"
+# Test-time generation checks of the measurement scenes.
+sha2 = "0.11"
+# Surfaceless EGL for the renderer's GL tests; libEGL is opened at run time.
+khronos-egl = { version = "6", default-features = false, features = ["dynamic", "1_5"] }
