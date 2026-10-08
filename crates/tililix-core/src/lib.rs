@@ -50,8 +50,8 @@ pub use config::{
     CursorStyle, HexColor, DEFAULT_CONTEXT_TINT, DEFAULT_MAX_SCROLLBACK,
 };
 pub use context::{
-    ContextColorSpec, ContextSeed, ContextTag, ResolvedContext, SchemeColorProfile, TabContextView,
-    CONTEXT_SEEDS,
+    pane_background, ContextColorSpec, ContextSeed, ContextTag, PaneBackground, ResolvedContext,
+    SchemeColorProfile, TabContextView, CONTEXT_SEEDS,
 };
 pub use ids::{IdSource, TabId, WindowId};
 pub use key_repeat::{KeyRepeatState, RepeatAction};
@@ -61,7 +61,7 @@ pub use keybinds::{
 };
 pub use pane_numbers::PaneNumbers;
 pub use paned_model::{PaneNode, PanedModel, RemoveLeafError, Shape, TerminalLeaf, TopEdgePane};
-pub use profile::{resolve_color_scheme, resolve_profile, Profile};
+pub use profile::{resolve_color_scheme, resolve_profile, FeatureTag, Profile};
 pub use tab::{check_title, Tab, TabMetadata, TitleError, MAX_TITLE_CHARS};
 pub use types::{
     hit_test_panes, Direction, DragQuadrant, HeaderMode, PaneDropOutcome, PaneId, PaneRect,

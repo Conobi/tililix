@@ -3,10 +3,52 @@
 //! A profile is a named set of per-terminal settings: color scheme
 //! reference, shell, icon, badge.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::color_scheme::{bundled_color_schemes, ColorScheme};
 use crate::config::{ConfigWarning, CursorStyle};
+
+/// An OpenType feature tag: exactly 4 ASCII [A-Za-z0-9]. The only way config text reaches Pango.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FeatureTag([u8; 4]);
+
+impl FeatureTag {
+    /// `None` unless `s` is exactly four ASCII letters or digits, so no separator, quote,
+    /// space or non-ASCII byte can reach a Pango feature string.
+    pub fn parse(s: &str) -> Option<Self> {
+        let bytes: [u8; 4] = s.as_bytes().try_into().ok()?;
+        bytes
+            .iter()
+            .all(u8::is_ascii_alphanumeric)
+            .then_some(Self(bytes))
+    }
+
+    /// The tag as HarfBuzz and Pango spell it.
+    pub fn bytes(&self) -> [u8; 4] {
+        self.0
+    }
+
+    /// Always valid: `parse` admits ASCII only.
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.0).expect("a FeatureTag holds four ASCII bytes")
+    }
+}
+
+impl std::fmt::Display for FeatureTag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// User switches applied at most (32 − calt/liga/dlig); extras dropped with a warning.
+pub const MAX_FONT_FEATURES: usize = 29;
+
+/// Owned by the `ligatures` switch; never offered as individual feature switches.
+pub const LIGATURE_TAGS: [FeatureTag; 3] = [
+    FeatureTag(*b"calt"),
+    FeatureTag(*b"liga"),
+    FeatureTag(*b"dlig"),
+];
 
 /// A named terminal profile — the single source of truth for per-terminal settings.
 ///
@@ -34,6 +76,10 @@ pub struct Profile {
     pub icon: Option<String>,
     /// Bell, notification and progress settings.
     pub notifications: crate::notify::NotificationSettings,
+    /// Programming ligatures (calt, liga, dlig). Off wins over every feature switch.
+    pub ligatures: bool,
+    /// Per-feature switches; empty = font defaults. Tags the font lacks are kept, not applied.
+    pub font_features: BTreeMap<FeatureTag, bool>,
 }
 
 impl Default for Profile {
@@ -50,6 +96,8 @@ impl Default for Profile {
             scrollback_lines: crate::config::DEFAULT_MAX_SCROLLBACK,
             icon: None,
             notifications: crate::notify::NotificationSettings::default(),
+            ligatures: true,
+            font_features: BTreeMap::new(),
         }
     }
 }
@@ -231,5 +279,69 @@ mod tests {
         let (s, w) = resolve_color_scheme("nonexistent", &user);
         assert_eq!(s.name, crate::color_scheme::DEFAULT_SCHEME);
         assert_eq!(w.len(), 1);
+    }
+
+    #[test]
+    fn feature_tags_accept_four_ascii_letters_or_digits() {
+        for s in ["ss01", "zero", "cv01", "SS01", "calt", "0000"] {
+            let tag = FeatureTag::parse(s).expect(s);
+            assert_eq!(tag.as_str(), s);
+            assert_eq!(tag.to_string(), s);
+            assert_eq!(&tag.bytes(), s.as_bytes());
+        }
+    }
+
+    /// Adversary: anything Pango's feature parser could read as syntax, and any
+    /// four-byte string that is not four ASCII characters.
+    #[test]
+    fn feature_tags_reject_anything_else() {
+        for s in [
+            "",
+            "ss0",
+            "ss012",
+            "ss,1",
+            "ss=1",
+            "ss\"1",
+            "ss 1",
+            " ss1",
+            "ss1 ",
+            "ss-1",
+            "ss\n1",
+            "ss\u{0}1",
+            "é1x",
+            "€a",
+            "\u{1F600}",
+            "ss01,liga",
+            "ss01=0",
+        ] {
+            assert_eq!(FeatureTag::parse(s), None, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn ligature_tags_and_the_switch_cap() {
+        let names: Vec<&str> = LIGATURE_TAGS.iter().map(FeatureTag::as_str).collect();
+        assert_eq!(names, ["calt", "liga", "dlig"]);
+        assert_eq!(MAX_FONT_FEATURES, 32 - LIGATURE_TAGS.len());
+        let mut sorted = vec![FeatureTag::parse("zero"), FeatureTag::parse("ss01")];
+        sorted.sort();
+        assert_eq!(
+            sorted,
+            [FeatureTag::parse("ss01"), FeatureTag::parse("zero")]
+        );
+    }
+
+    #[test]
+    fn ligatures_on_and_no_feature_switches_by_default() {
+        let p = Profile::default();
+        assert!(p.ligatures);
+        assert!(p.font_features.is_empty());
+        let (cfg, _) =
+            crate::config::Config::from_toml("[profiles.dev]\nfont_family = \"Fira Code\"\n");
+        let dev = &cfg.profiles["dev"];
+        assert!(dev.ligatures && dev.font_features.is_empty());
+        let (legacy, _) = crate::config::Config::from_toml("");
+        let synthesized = &legacy.profiles["default"];
+        assert!(synthesized.ligatures && synthesized.font_features.is_empty());
     }
 }

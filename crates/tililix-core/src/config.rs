@@ -933,6 +933,8 @@ impl Config {
                             context_tint,
                             icon,
                             notifications,
+                            ligatures: profile_defaults.ligatures,
+                            font_features: profile_defaults.font_features.clone(),
                         },
                     );
                 } else {
@@ -964,6 +966,8 @@ impl Config {
                     context_tint: legacy_context_tint.unwrap_or(profile_defaults.context_tint),
                     icon: None,
                     notifications: profile_defaults.notifications.clone(),
+                    ligatures: profile_defaults.ligatures,
+                    font_features: profile_defaults.font_features.clone(),
                 },
             );
             map

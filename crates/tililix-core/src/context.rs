@@ -552,6 +552,33 @@ pub fn tinted_background(
     crate::HexColor { r, g, b }
 }
 
+/// Opacity applies to the default background only. `alpha` = opacity clamped to 0..=1
+/// (non-finite → 1.0).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PaneBackground {
+    pub rgb: HexColor,
+    pub alpha: f32,
+}
+
+/// `tinted_background` when `tint` is Some((context rgb, strength)), plus opacity. The one
+/// computation behind both the renderer's default background and the header gradient.
+pub fn pane_background(
+    scheme_bg: HexColor,
+    tint: Option<((u8, u8, u8), f32)>,
+    opacity: f64,
+) -> PaneBackground {
+    let rgb = match tint {
+        Some((context, strength)) => tinted_background(scheme_bg, context, strength),
+        None => scheme_bg,
+    };
+    let alpha = if opacity.is_finite() {
+        opacity.clamp(0.0, 1.0) as f32
+    } else {
+        1.0
+    };
+    PaneBackground { rgb, alpha }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1412,5 +1439,52 @@ mod tests {
             "fixed red's hue (~27) sorts before harmonized hue 200"
         );
         assert_eq!(dist[1].0, harmonized);
+    }
+
+    const SCHEME_BG: HexColor = HexColor {
+        r: 0x1e,
+        g: 0x1e,
+        b: 0x2e,
+    };
+
+    #[test]
+    fn pane_background_without_a_tint_is_the_scheme_colour() {
+        let bg = pane_background(SCHEME_BG, None, 0.92);
+        assert_eq!(bg.rgb, SCHEME_BG);
+        assert_eq!(bg.alpha, 0.92_f64 as f32);
+    }
+
+    #[test]
+    fn pane_background_at_strength_zero_is_the_scheme_colour() {
+        assert_eq!(
+            pane_background(SCHEME_BG, Some(((200, 60, 60), 0.0)), 1.0),
+            PaneBackground {
+                rgb: SCHEME_BG,
+                alpha: 1.0
+            }
+        );
+    }
+
+    #[test]
+    fn pane_background_is_the_tinted_background() {
+        for strength in [0.1, 0.5, 1.0] {
+            let bg = pane_background(SCHEME_BG, Some(((200, 60, 60), strength)), 1.0);
+            assert_eq!(
+                bg.rgb,
+                tinted_background(SCHEME_BG, (200, 60, 60), strength)
+            );
+        }
+    }
+
+    /// Opacity is clamped to 0..=1; anything non-finite is opaque.
+    #[test]
+    fn pane_background_bounds_its_opacity() {
+        let alpha = |opacity| pane_background(SCHEME_BG, None, opacity).alpha;
+        assert_eq!(alpha(-0.5), 0.0);
+        assert_eq!(alpha(0.0), 0.0);
+        assert_eq!(alpha(1.5), 1.0);
+        assert_eq!(alpha(f64::NAN), 1.0);
+        assert_eq!(alpha(f64::INFINITY), 1.0);
+        assert_eq!(alpha(f64::NEG_INFINITY), 1.0);
     }
 }
