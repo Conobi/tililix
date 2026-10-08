@@ -53,7 +53,8 @@ impl super::TerminalWidget {
     }
 
     /// Connects the scroll adjustment's `value-changed` signal to scroll
-    /// the terminal viewport when the user interacts with the scrollbar.
+    /// the terminal viewport when the user interacts with the scrollbar;
+    /// a scroll that moves it ends a synchronized-output hold.
     pub(super) fn setup_scroll_adjustment(&self) {
         let weak_widget = self.obj().downgrade();
         self.scroll_adjustment.connect_value_changed(move |adj| {
@@ -76,6 +77,8 @@ impl super::TerminalWidget {
                 delta != 0
             });
             if moved == Some(true) {
+                // A user scroll, like the wheel: show live content.
+                imp.end_hold_for_interaction();
                 imp.sync_adjustment_from_terminal();
                 imp.queue_draw();
             }

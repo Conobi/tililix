@@ -803,4 +803,27 @@ mod visibility_tests {
         pump(100);
         assert!(shows(&term, "live-text"));
     }
+
+    /// Dragging the scrollbar is a user scroll, like the wheel: it ends the hold.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh dragging_the_scrollbar_ends_the_hold"]
+    fn dragging_the_scrollbar_ends_the_hold() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        pump(200);
+        let lines: String = (0..200).map(|i| format!("\r\nline {i}")).collect();
+        term.process_output(lines.as_bytes());
+        pump(100);
+        term.process_output(b"\x1b[?2026h\r\nlive-text");
+        term.imp().queue_draw_for_test();
+        pump(100);
+        assert!(term.imp().hold_active_for_test());
+        let adj = &term.imp().scroll_adjustment;
+        assert!(adj.upper() > adj.page_size(), "no scrollback to drag through");
+        adj.set_value(adj.value() - 10.0);
+        assert!(
+            !term.imp().hold_active_for_test(),
+            "the user is looking at a frozen frame"
+        );
+    }
 }
