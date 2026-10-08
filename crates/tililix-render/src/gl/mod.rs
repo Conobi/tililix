@@ -7,10 +7,15 @@ pub mod paint;
 pub mod targets;
 pub mod textures;
 
-use std::convert::Infallible;
-use std::marker::PhantomData;
+mod program;
+mod timer;
 
-use crate::types::{AtlasView, FenceHandle, GlError, GridId};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::ffi::c_void;
+
+use crate::ffi::epoxy_gl::{self, Epoxy, RawGl};
+use crate::types::{AtlasFormat, AtlasView, FenceHandle, GlError, GridId};
 
 /// The dialect of the context; picks the shaders' `#version` line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -34,9 +39,11 @@ pub struct GlCaps {
 
 impl GlCaps {
     /// llvmpipe / softpipe / swrast: CPU thresholds are printed, not gated.
-    /// Not implemented yet: returns `false`.
     pub fn is_software(&self) -> bool {
-        false
+        let renderer = self.renderer.to_ascii_lowercase();
+        ["llvmpipe", "softpipe", "swrast"]
+            .iter()
+            .any(|name| renderer.contains(name))
     }
 }
 
@@ -47,72 +54,407 @@ pub enum ResetStatus {
     Lost,
 }
 
-/// App-wide GL state: function table, caps, programs, unit geometry and the shared atlas
+/// The app-wide GL state: function table, caps, programs, unit geometry and the shared atlas
 /// textures (one pair per GridId). The context must be current for every call. !Send.
-/// Dropping a `Gl` (or any GL object) makes no GL call: release goes only through explicit
-/// `delete`/`destroy`/`drop_atlas` with the owning context current.
-/// Not implemented yet: no value of this type can exist.
+/// Dropping it makes no GL call: its objects live as long as the context.
 pub struct Gl {
-    never: Infallible,
-    _not_send: PhantomData<*const ()>,
-}
-
-/// The error every GL constructor returns until the GL side exists.
-fn not_implemented() -> GlError {
-    GlError::Other("not implemented yet".into())
+    raw: RawGl,
+    caps: GlCaps,
+    programs: program::Programs,
+    vao: glow::NativeVertexArray,
+    dummy_r8: glow::NativeTexture,
+    dummy_rgba: glow::NativeTexture,
+    atlases: RefCell<HashMap<GridId, textures::AtlasPair>>,
+    timer: RefCell<timer::Timer>,
 }
 
 impl Gl {
     /// Symbols through libepoxy (libloading); Load / MissingSymbol / Version on failure.
-    /// Not implemented yet: returns `GlError::Other`.
-    pub fn load(_api: GlApi) -> Result<Gl, GlError> {
-        Err(not_implemented())
+    pub fn load(api: GlApi) -> Result<Gl, GlError> {
+        let epoxy = Epoxy::open()?;
+        let (mut raw, version) = Self::open(api, &mut |name: &str| epoxy.proc_address(name))?;
+        raw.keep_library(epoxy);
+        Self::build(api, raw, version)
     }
 
     /// Test seam. `lookup` must return the named entry point of the current context, or null.
-    /// Not implemented yet: returns `GlError::Other`.
     #[doc(hidden)]
     pub fn load_with(
-        _api: GlApi,
-        _lookup: &mut dyn FnMut(&str) -> *const std::ffi::c_void,
+        api: GlApi,
+        lookup: &mut dyn FnMut(&str) -> *const c_void,
     ) -> Result<Gl, GlError> {
-        Err(not_implemented())
+        let (raw, version) = Self::open(api, lookup)?;
+        Self::build(api, raw, version)
     }
 
-    /// Probed once at load.
+    /// Symbols, then the version gate, then glow's table: nothing else is called before the gate.
+    fn open(
+        api: GlApi,
+        lookup: &mut dyn FnMut(&str) -> *const c_void,
+    ) -> Result<(RawGl, (u32, u32)), GlError> {
+        epoxy_gl::check_symbols(lookup, epoxy_gl::REQUIRED_SYMBOLS)?;
+        let text = epoxy_gl::version_string(lookup).ok_or_else(|| {
+            GlError::Other(
+                "glGetString(GL_VERSION) returned nothing: no current GL context".to_owned(),
+            )
+        })?;
+        let version = check_version(api, &text)?;
+        let mut raw = RawGl::new(lookup);
+        let reset = reset_status_symbol(api, version, raw.extensions());
+        if let Some(name) = reset {
+            raw.load_reset_status(lookup, name);
+        }
+        Ok((raw, version))
+    }
+
+    /// Probes capabilities, then builds the programs, the shared vertex array and the 1×1
+    /// transparent stand-ins bound for a grid whose atlases were never synced.
+    fn build(api: GlApi, raw: RawGl, version: (u32, u32)) -> Result<Gl, GlError> {
+        let caps = GlCaps {
+            api,
+            version,
+            max_texture_size: u32::try_from(raw.integer(glow::MAX_TEXTURE_SIZE)).unwrap_or(0),
+            timer_query: match api {
+                GlApi::Gl33Core => true,
+                GlApi::Gles30 => raw.extensions().contains("GL_EXT_disjoint_timer_query"),
+            },
+            reset_status: raw.has_reset_status(),
+            vendor: raw.string(glow::VENDOR),
+            renderer: raw.string(glow::RENDERER),
+        };
+        let programs = program::Programs::build(&raw, api)?;
+        let vao = raw.vertex_array_new()?;
+        let dummy_r8 =
+            raw.texture_new(glow::R8, glow::RED, (1, 1), glow::NEAREST, Some(&[0u8][..]))?;
+        let dummy_rgba = raw.texture_new(
+            glow::RGBA8,
+            glow::RGBA,
+            (1, 1),
+            glow::NEAREST,
+            Some(&[0u8; 4][..]),
+        )?;
+        let gl = Gl {
+            raw,
+            caps,
+            programs,
+            vao,
+            dummy_r8,
+            dummy_rgba,
+            atlases: RefCell::new(HashMap::new()),
+            timer: RefCell::new(timer::Timer::default()),
+        };
+        gl.check_error()?;
+        Ok(gl)
+    }
+
+    /// What the probe found at load time.
     pub fn caps(&self) -> &GlCaps {
-        match self.never {}
+        &self.caps
     }
 
-    /// Drains `glGetError`; the first error wins.
+    /// First pending GL error (the remaining flags are drained); `GL_CONTEXT_LOST` is `ContextLost`.
     pub fn check_error(&self) -> Result<(), GlError> {
-        match self.never {}
+        let first = self.raw.error();
+        for _ in 0..8 {
+            if self.raw.error() == glow::NO_ERROR {
+                break;
+            }
+        }
+        match first {
+            glow::NO_ERROR => Ok(()),
+            glow::CONTEXT_LOST => Err(GlError::ContextLost),
+            code => Err(GlError::Code(code)),
+        }
     }
 
-    /// `Ok` when the context cannot report resets.
+    /// `Lost` after a GPU reset; always `Ok` when the context has no robustness entry point.
     pub fn reset_status(&self) -> ResetStatus {
-        match self.never {}
+        match self.raw.reset_status() {
+            None | Some(glow::NO_ERROR) => ResetStatus::Ok,
+            Some(_) => ResetStatus::Lost,
+        }
     }
 
-    /// Uploads dirty rects; everything when it holds no texture for `grid` or `side`/`epoch`
-    /// changed. Returns uploaded bytes.
-    pub fn sync_atlas(&self, _grid: GridId, _view: &AtlasView<'_>) -> Result<u64, GlError> {
-        match self.never {}
+    /// Uploads dirty rects with texSubImage2D; everything when it holds no texture for `grid`
+    /// or `view.side`/`view.epoch` changed. Returns uploaded bytes. A malformed view (buffer
+    /// length, side above `GL_MAX_TEXTURE_SIZE`, rect outside the atlas) is an error before any
+    /// GL call.
+    pub fn sync_atlas(&self, grid: GridId, view: &AtlasView<'_>) -> Result<u64, GlError> {
+        let mut atlases = self.atlases.borrow_mut();
+        let pair = atlases.entry(grid).or_default();
+        let slot = match view.format {
+            AtlasFormat::R8 => &mut pair.r8,
+            AtlasFormat::Rgba8 => &mut pair.rgba,
+        };
+        textures::sync_atlas_texture(&self.raw, self.caps.max_texture_size, slot, view)
     }
 
-    /// Deletes both atlas textures of `grid`; a no-op when it holds none.
-    pub fn drop_atlas(&self, _grid: GridId) {
-        match self.never {}
+    /// Deletes both atlas textures of `grid` (registry entry dropped); a later sync uploads in full.
+    pub fn drop_atlas(&self, grid: GridId) {
+        if let Some(pair) = self.atlases.borrow_mut().remove(&grid) {
+            pair.delete(&self.raw);
+        }
     }
 
-    /// Consumes the fence.
-    pub fn delete_fence(&self, _fence: FenceHandle) {
-        match self.never {}
+    /// Deletes a fence GDK no longer needs (consumes the handle).
+    pub fn delete_fence(&self, fence: FenceHandle) {
+        self.raw.delete_fence(fence.raw());
+    }
+
+    /// The function table, for the other `gl` modules and the test harness.
+    pub(crate) fn raw(&self) -> &RawGl {
+        &self.raw
+    }
+
+    /// The four programs.
+    pub(crate) fn programs(&self) -> &program::Programs {
+        &self.programs
+    }
+
+    /// The vertex array every draw binds.
+    pub(crate) fn vao(&self) -> glow::NativeVertexArray {
+        self.vao
+    }
+
+    /// (R8, RGBA) textures of `grid`; 1×1 transparent stand-ins before its first sync.
+    pub(crate) fn atlas_textures(
+        &self,
+        grid: GridId,
+    ) -> (glow::NativeTexture, glow::NativeTexture) {
+        let atlases = self.atlases.borrow();
+        let pair = atlases.get(&grid);
+        let r8 = pair
+            .and_then(|p| p.r8.as_ref())
+            .map_or(self.dummy_r8, |t| t.texture());
+        let rgba = pair
+            .and_then(|p| p.rgba.as_ref())
+            .map_or(self.dummy_rgba, |t| t.texture());
+        (r8, rgba)
+    }
+
+    /// Starts GPU timing of a frame; the previous frame's time, None without timer queries.
+    pub(crate) fn timer_begin(&self) -> Option<u64> {
+        if !self.caps.timer_query {
+            return None;
+        }
+        self.timer.borrow_mut().begin(&self.raw, self.caps.api)
+    }
+
+    /// Ends GPU timing of the frame `timer_begin` started.
+    pub(crate) fn timer_end(&self) {
+        if self.caps.timer_query {
+            self.timer.borrow_mut().end(&self.raw);
+        }
     }
 }
 
 /// `#version 330 core` or `#version 300 es` + precision lines, prepended to every source.
-/// Not implemented yet: returns an empty string.
-pub fn shader_prefix(_api: GlApi) -> &'static str {
-    ""
+pub fn shader_prefix(api: GlApi) -> &'static str {
+    match api {
+        GlApi::Gl33Core => "#version 330 core\n",
+        GlApi::Gles30 => {
+            "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n"
+        }
+    }
+}
+
+/// (API, major, minor) of a `GL_VERSION` string ("OpenGL ES 3.2 Mesa …", "4.6 (Core Profile) …");
+/// None when the text is not one.
+fn parse_version(text: &str) -> Option<(GlApi, u32, u32)> {
+    let (api, rest) = match text.strip_prefix("OpenGL ES ") {
+        Some(rest) => (GlApi::Gles30, rest),
+        None => (GlApi::Gl33Core, text),
+    };
+    let number = rest.split_whitespace().next()?;
+    let mut parts = number.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    Some((api, major, minor))
+}
+
+/// The context's version when it speaks `want` at GL 3.3 / GLES 3.0 or above; otherwise
+/// `Version` carrying the driver's text for the user-facing message.
+fn check_version(want: GlApi, text: &str) -> Result<(u32, u32), GlError> {
+    let minimum = match want {
+        GlApi::Gl33Core => (3, 3),
+        GlApi::Gles30 => (3, 0),
+    };
+    match parse_version(text) {
+        Some((api, major, minor)) if api == want && (major, minor) >= minimum => Ok((major, minor)),
+        _ => Err(GlError::Version {
+            found: text.to_owned(),
+        }),
+    }
+}
+
+/// The `glGetGraphicsResetStatus` variant the context exposes: core from GL 4.5 / GLES 3.2 (and
+/// desktop KHR_robustness), else the ARB / KHR / EXT extension name; None without one.
+fn reset_status_symbol(
+    api: GlApi,
+    version: (u32, u32),
+    extensions: &HashSet<String>,
+) -> Option<&'static str> {
+    let has = |name: &str| extensions.contains(name);
+    match api {
+        GlApi::Gl33Core if version >= (4, 5) || has("GL_KHR_robustness") => {
+            Some("glGetGraphicsResetStatus")
+        }
+        GlApi::Gl33Core if has("GL_ARB_robustness") => Some("glGetGraphicsResetStatusARB"),
+        GlApi::Gles30 if version >= (3, 2) => Some("glGetGraphicsResetStatus"),
+        GlApi::Gles30 if has("GL_KHR_robustness") => Some("glGetGraphicsResetStatusKHR"),
+        GlApi::Gles30 if has("GL_EXT_robustness") => Some("glGetGraphicsResetStatusEXT"),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::{check_version, parse_version, reset_status_symbol, shader_prefix, GlApi, GlCaps};
+    use crate::types::GlError;
+
+    fn caps_with_renderer(renderer: &str) -> GlCaps {
+        GlCaps {
+            api: GlApi::Gles30,
+            version: (3, 2),
+            max_texture_size: 16384,
+            timer_query: false,
+            reset_status: false,
+            vendor: "Mesa".to_owned(),
+            renderer: renderer.to_owned(),
+        }
+    }
+
+    #[test]
+    fn parses_desktop_and_es_version_strings() {
+        assert_eq!(
+            parse_version("4.6 (Core Profile) Mesa 26.2.2"),
+            Some((GlApi::Gl33Core, 4, 6))
+        );
+        assert_eq!(
+            parse_version("3.3.0 NVIDIA 550.120"),
+            Some((GlApi::Gl33Core, 3, 3))
+        );
+        assert_eq!(
+            parse_version("OpenGL ES 3.2 Mesa 26.2.2"),
+            Some((GlApi::Gles30, 3, 2))
+        );
+        assert_eq!(parse_version("OpenGL ES-CM 1.1"), None);
+        assert_eq!(parse_version(""), None);
+        assert_eq!(parse_version("garbage"), None);
+    }
+
+    #[test]
+    fn version_gate_needs_the_api_and_its_minimum() {
+        assert_eq!(
+            check_version(GlApi::Gl33Core, "3.3 (Core Profile) Fake").ok(),
+            Some((3, 3))
+        );
+        assert_eq!(
+            check_version(GlApi::Gles30, "OpenGL ES 3.0 Fake").ok(),
+            Some((3, 0))
+        );
+        for (api, text) in [
+            (GlApi::Gl33Core, "3.2 (Core Profile) Fake"),
+            (GlApi::Gles30, "OpenGL ES 2.0 Fake"),
+            (GlApi::Gl33Core, "OpenGL ES 3.2 Mesa"),
+            (GlApi::Gles30, "4.6 (Core Profile) Mesa"),
+            (GlApi::Gles30, "garbage"),
+        ] {
+            match check_version(api, text) {
+                Err(GlError::Version { found }) => assert_eq!(found, text),
+                other => panic!("{api:?} {text}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn version_error_names_what_was_found() {
+        let err = GlError::Version {
+            found: "OpenGL ES 2.0 Fake".to_owned(),
+        };
+        assert_eq!(
+            err.to_string(),
+            "needs OpenGL 3.3 or OpenGL ES 3.0, found OpenGL ES 2.0 Fake"
+        );
+    }
+
+    #[test]
+    fn shader_prefix_per_api() {
+        assert_eq!(shader_prefix(GlApi::Gl33Core), "#version 330 core\n");
+        assert_eq!(
+            shader_prefix(GlApi::Gles30),
+            "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n"
+        );
+    }
+
+    #[test]
+    fn software_renderers_are_recognised() {
+        assert!(caps_with_renderer("llvmpipe (LLVM 22.1.8, 256 bits)").is_software());
+        assert!(caps_with_renderer("softpipe").is_software());
+        assert!(caps_with_renderer("Mesa X11 swrast").is_software());
+        assert!(!caps_with_renderer("Mesa Intel(R) Iris(R) Xe Graphics (TGL GT2)").is_software());
+        assert!(!caps_with_renderer("NVIDIA GeForce RTX 4070/PCIe/SSE2").is_software());
+    }
+
+    #[test]
+    fn reset_status_entry_point_follows_version_then_extensions() {
+        let none = HashSet::new();
+        let ext = |name: &str| HashSet::from([name.to_owned()]);
+        assert_eq!(
+            reset_status_symbol(GlApi::Gl33Core, (4, 6), &none),
+            Some("glGetGraphicsResetStatus")
+        );
+        assert_eq!(
+            reset_status_symbol(GlApi::Gl33Core, (3, 3), &ext("GL_KHR_robustness")),
+            Some("glGetGraphicsResetStatus")
+        );
+        assert_eq!(
+            reset_status_symbol(GlApi::Gl33Core, (3, 3), &ext("GL_ARB_robustness")),
+            Some("glGetGraphicsResetStatusARB")
+        );
+        assert_eq!(reset_status_symbol(GlApi::Gl33Core, (3, 3), &none), None);
+        assert_eq!(
+            reset_status_symbol(GlApi::Gles30, (3, 2), &none),
+            Some("glGetGraphicsResetStatus")
+        );
+        assert_eq!(
+            reset_status_symbol(GlApi::Gles30, (3, 0), &ext("GL_KHR_robustness")),
+            Some("glGetGraphicsResetStatusKHR")
+        );
+        assert_eq!(
+            reset_status_symbol(GlApi::Gles30, (3, 0), &ext("GL_EXT_robustness")),
+            Some("glGetGraphicsResetStatusEXT")
+        );
+        assert_eq!(reset_status_symbol(GlApi::Gles30, (3, 0), &none), None);
+    }
+}
+
+#[cfg(all(test, feature = "test-egl"))]
+mod drop_tests {
+    use super::*;
+    use crate::testing::{apis_under_test, Driver, EglHarness};
+
+    /// A second table on the same context, dropped while the harness's table stays current:
+    /// its objects must survive, as the objects of a replaced table do after a rebuild.
+    #[test]
+    fn dropping_a_gl_deletes_no_gl_object() {
+        for api in apis_under_test() {
+            let harness = EglHarness::new(api, Driver::Software).expect("surfaceless EGL");
+            let extra = Gl::load(api).expect("a second table on the same context");
+            let (dummy_r8, dummy_rgba) = (extra.dummy_r8, extra.dummy_rgba);
+            drop(extra);
+            let raw = &harness.gl().raw;
+            assert!(
+                raw.is_texture(dummy_r8),
+                "{api:?}: dropping a Gl deleted a texture"
+            );
+            assert!(
+                raw.is_texture(dummy_rgba),
+                "{api:?}: dropping a Gl deleted a texture"
+            );
+            assert_eq!(raw.error(), glow::NO_ERROR, "{api:?}");
+        }
+    }
 }

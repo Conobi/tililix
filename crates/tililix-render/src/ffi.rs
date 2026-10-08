@@ -61,4 +61,929 @@ pub(crate) fn font_face_name(font: &pango::Font) -> String {
 
 // == epoxy / gl ==
 
+/// Every GL call of the crate: libepoxy opened at run time, a `GL_VERSION` read that runs before
+/// glow is built, and one safe wrapper per GL operation. Every wrapper needs the context the
+/// table was loaded on to be current on the calling thread; sizes and slice lengths handed to
+/// the driver are checked here, so no wrapper lets GL read or write outside a Rust buffer.
+pub(crate) mod epoxy_gl {
+    use std::collections::HashSet;
+    use std::ffi::{c_char, c_void, CStr};
+    use std::marker::PhantomData;
+
+    use glow::HasContext;
+
+    use crate::gl::buffers::sealed::{Attrib, AttribKind};
+    use crate::gl::buffers::Instance;
+    use crate::types::GlError;
+
+    /// The soname libepoxy 1.x installs.
+    pub(crate) const EPOXY_SONAME: &str = "libepoxy.so.0";
+
+    /// Entry points the crate calls, checked before glow is built so a broken driver is an
+    /// error rather than a glow panic. Timer queries are optional (`GlCaps::timer_query`).
+    pub(crate) const REQUIRED_SYMBOLS: &[&str] = &[
+        "glGetString",
+        "glGetStringi",
+        "glGetIntegerv",
+        "glGetError",
+        "glEnable",
+        "glDisable",
+        "glBlendFunc",
+        "glViewport",
+        "glClearColor",
+        "glClear",
+        "glPixelStorei",
+        "glGenTextures",
+        "glDeleteTextures",
+        "glBindTexture",
+        "glActiveTexture",
+        "glTexParameteri",
+        "glTexImage2D",
+        "glTexSubImage2D",
+        "glGenFramebuffers",
+        "glDeleteFramebuffers",
+        "glBindFramebuffer",
+        "glFramebufferTexture2D",
+        "glCheckFramebufferStatus",
+        "glGenBuffers",
+        "glDeleteBuffers",
+        "glBindBuffer",
+        "glBufferData",
+        "glGenVertexArrays",
+        "glBindVertexArray",
+        "glEnableVertexAttribArray",
+        "glDisableVertexAttribArray",
+        "glVertexAttribPointer",
+        "glVertexAttribIPointer",
+        "glVertexAttribDivisor",
+        "glCreateShader",
+        "glShaderSource",
+        "glCompileShader",
+        "glGetShaderiv",
+        "glGetShaderInfoLog",
+        "glDeleteShader",
+        "glCreateProgram",
+        "glAttachShader",
+        "glDetachShader",
+        "glLinkProgram",
+        "glGetProgramiv",
+        "glGetProgramInfoLog",
+        "glDeleteProgram",
+        "glUseProgram",
+        "glGetUniformLocation",
+        "glUniform1i",
+        "glUniform2f",
+        "glUniform4f",
+        "glDrawArrays",
+        "glDrawArraysInstanced",
+        "glFenceSync",
+        "glDeleteSync",
+        "glFlush",
+        "glFinish",
+        "glReadPixels",
+    ];
+
+    /// Highest attribute count of an instance type; inputs 0..this are reset before each draw.
+    const MAX_INSTANCE_ATTRIBS: u32 = 5;
+
+    /// `GL_GPU_DISJOINT_EXT` (EXT_disjoint_timer_query); glow does not define it.
+    const GPU_DISJOINT_EXT: u32 = 0x8FBB;
+
+    /// `glGetString`.
+    type GetStringFn = unsafe extern "system" fn(u32) -> *const u8;
+    /// `glGetGraphicsResetStatus` and its ARB / EXT / KHR variants.
+    type ResetStatusFn = unsafe extern "system" fn() -> u32;
+
+    /// libepoxy, kept open for as long as glow holds its dispatch pointers.
+    pub(crate) struct Epoxy {
+        lib: libloading::Library,
+    }
+
+    impl Epoxy {
+        /// Opens [`EPOXY_SONAME`]; a missing library is `GlError::Load`.
+        pub(crate) fn open() -> Result<Self, GlError> {
+            // SAFETY: libepoxy's initialisers only set up its own dispatch tables.
+            let lib = unsafe { libloading::Library::new(EPOXY_SONAME) }
+                .map_err(|e| GlError::Load(format!("{EPOXY_SONAME}: {e}")))?;
+            Ok(Self { lib })
+        }
+
+        /// The dispatch pointer libepoxy exports as `epoxy_<name>`; null for a name it does not know.
+        pub(crate) fn proc_address(&self, name: &str) -> *const c_void {
+            let symbol = format!("epoxy_{name}");
+            // SAFETY: `epoxy_<name>` is an exported variable of function-pointer type; reading it
+            // yields libepoxy's resolver stub or the resolved entry point, valid while `lib` is open.
+            unsafe {
+                match self.lib.get::<*const *const c_void>(symbol.as_bytes()) {
+                    Ok(entry) => **entry,
+                    Err(_) => std::ptr::null(),
+                }
+            }
+        }
+    }
+
+    /// The first of `names` that `lookup` cannot resolve, as `MissingSymbol`.
+    pub(crate) fn check_symbols(
+        lookup: &mut dyn FnMut(&str) -> *const c_void,
+        names: &[&str],
+    ) -> Result<(), GlError> {
+        for name in names {
+            if lookup(name).is_null() {
+                return Err(GlError::MissingSymbol((*name).to_owned()));
+            }
+        }
+        Ok(())
+    }
+
+    /// `glGetString(GL_VERSION)` through `lookup`, read before glow exists so an old driver or a
+    /// missing context is an error instead of a glow panic. None when the context gives nothing.
+    pub(crate) fn version_string(lookup: &mut dyn FnMut(&str) -> *const c_void) -> Option<String> {
+        let entry = lookup("glGetString");
+        if entry.is_null() {
+            return None;
+        }
+        // SAFETY: `lookup` returns the named GL entry point (the `Gl::load_with` contract), and
+        // glGetString's prototype is `GetStringFn`.
+        let get_string = unsafe { std::mem::transmute::<*const c_void, GetStringFn>(entry) };
+        // SAFETY: GL_VERSION is a valid name; the result is null or a NUL-terminated string.
+        let text = unsafe { get_string(glow::VERSION) };
+        if text.is_null() {
+            return None;
+        }
+        // SAFETY: non-null and NUL-terminated (above), owned by the driver for the context's life.
+        let text = unsafe { CStr::from_ptr(text.cast::<c_char>()) };
+        text.to_str().ok().map(str::to_owned)
+    }
+
+    /// glow's function table plus the library and extension entry point it depends on.
+    /// `!Send`: the table belongs to the context current on the owner thread.
+    pub(crate) struct RawGl {
+        ctx: glow::Context,
+        reset: Option<ResetStatusFn>,
+        library: Option<Epoxy>,
+        _not_send: PhantomData<*const ()>,
+    }
+
+    impl RawGl {
+        /// Builds glow's table; call only after `check_symbols` passed and `version_string`
+        /// returned a version the caller accepted.
+        pub(crate) fn new(lookup: &mut dyn FnMut(&str) -> *const c_void) -> Self {
+            // SAFETY: the caller checked the symbols and read GL_VERSION, so a context is current
+            // and glow's constructor (glGetString, glGetIntegerv, glGetStringi) has its entry points.
+            let ctx = unsafe { glow::Context::from_loader_function(|name| lookup(name)) };
+            Self {
+                ctx,
+                reset: None,
+                library: None,
+                _not_send: PhantomData,
+            }
+        }
+
+        /// Keeps libepoxy open for the table's lifetime.
+        pub(crate) fn keep_library(&mut self, library: Epoxy) {
+            self.library = Some(library);
+        }
+
+        /// Resolves `name`, a `glGetGraphicsResetStatus` variant the context supports.
+        pub(crate) fn load_reset_status(
+            &mut self,
+            lookup: &mut dyn FnMut(&str) -> *const c_void,
+            name: &str,
+        ) {
+            let entry = lookup(name);
+            if entry.is_null() {
+                return;
+            }
+            // SAFETY: `name` is a glGetGraphicsResetStatus variant, whose prototype is `ResetStatusFn`.
+            self.reset =
+                Some(unsafe { std::mem::transmute::<*const c_void, ResetStatusFn>(entry) });
+        }
+
+        /// Whether `reset_status` can ask the driver.
+        pub(crate) fn has_reset_status(&self) -> bool {
+            self.reset.is_some()
+        }
+
+        /// `glGetGraphicsResetStatus`; None when the context has no robustness entry point.
+        pub(crate) fn reset_status(&self) -> Option<u32> {
+            // SAFETY: resolved by `load_reset_status` for this context; takes no argument.
+            self.reset.map(|status| unsafe { status() })
+        }
+
+        /// Extension names the context reports.
+        pub(crate) fn extensions(&self) -> &HashSet<String> {
+            self.ctx.supported_extensions()
+        }
+
+        /// `glGetString` for GL_VENDOR / GL_RENDERER.
+        pub(crate) fn string(&self, name: u32) -> String {
+            // SAFETY: context current; callers pass GL_VENDOR or GL_RENDERER, which never return null.
+            unsafe { self.ctx.get_parameter_string(name) }
+        }
+
+        /// `glGetIntegerv` of a single-valued parameter.
+        pub(crate) fn integer(&self, name: u32) -> i32 {
+            // SAFETY: context current; callers pass single-valued parameters only, so GL writes one int.
+            unsafe { self.ctx.get_parameter_i32(name) }
+        }
+
+        /// `glGetError`: one pending flag, `NO_ERROR` when clean.
+        pub(crate) fn error(&self) -> u32 {
+            // SAFETY: context current.
+            unsafe { self.ctx.get_error() }
+        }
+
+        /// Deletes a `GLsync` made by `fence`; 0 is ignored, a non-fence value is a GL error.
+        pub(crate) fn delete_fence(&self, raw: usize) {
+            if raw == 0 {
+                return;
+            }
+            // SAFETY: context current; GL validates the sync name and deletes it at most once.
+            unsafe { self.ctx.delete_sync(glow::NativeFence(raw as _)) }
+        }
+
+        /// Allocates a clamped 2D texture with `filter` for minification and magnification,
+        /// filled from `pixels` (tight rows, first row first) or left undefined when None.
+        /// `format` is `RED` or `RGBA`, unsigned bytes.
+        pub(crate) fn texture_new(
+            &self,
+            internal: u32,
+            format: u32,
+            size: (u32, u32),
+            filter: u32,
+            pixels: Option<&[u8]>,
+        ) -> Result<glow::NativeTexture, GlError> {
+            let (width, height) = (gl_int(size.0)?, gl_int(size.1)?);
+            let bpp = bytes_per_pixel(format)?;
+            if let Some(pixels) = pixels {
+                let needed = size.0 as usize * size.1 as usize * bpp;
+                if pixels.len() < needed {
+                    return Err(GlError::Other(format!(
+                        "{} bytes for a {}x{} texture, {needed} needed",
+                        pixels.len(),
+                        size.0,
+                        size.1
+                    )));
+                }
+            }
+            // SAFETY: context current; `pixels`, when present, covers width × height texels of
+            // `format` (checked above) and unpacking is reset to tight rows before the upload.
+            unsafe {
+                let texture = self.ctx.create_texture().map_err(GlError::Other)?;
+                self.ctx.bind_texture(glow::TEXTURE_2D, Some(texture));
+                for (parameter, value) in [
+                    (glow::TEXTURE_MIN_FILTER, filter),
+                    (glow::TEXTURE_MAG_FILTER, filter),
+                    (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+                    (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+                ] {
+                    self.ctx
+                        .tex_parameter_i32(glow::TEXTURE_2D, parameter, value as i32);
+                }
+                self.unpack_rows(0, 0, 0);
+                self.ctx.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    internal as i32,
+                    width,
+                    height,
+                    0,
+                    format,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(pixels),
+                );
+                self.ctx.bind_texture(glow::TEXTURE_2D, None);
+                Ok(texture)
+            }
+        }
+
+        /// Unpack state for the next upload: alignment 1, row length (0 = tight) and skips.
+        fn unpack_rows(&self, row_length: i32, skip_pixels: i32, skip_rows: i32) {
+            // SAFETY: context current; these pixel-store parameters accept any non-negative value.
+            unsafe {
+                self.ctx.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+                self.ctx
+                    .pixel_store_i32(glow::UNPACK_ROW_LENGTH, row_length);
+                self.ctx
+                    .pixel_store_i32(glow::UNPACK_SKIP_PIXELS, skip_pixels);
+                self.ctx.pixel_store_i32(glow::UNPACK_SKIP_ROWS, skip_rows);
+            }
+        }
+
+        /// Frees a texture made by `texture_new`.
+        pub(crate) fn texture_delete(&self, texture: glow::NativeTexture) {
+            // SAFETY: context current; deleting a stale name is a GL no-op.
+            unsafe { self.ctx.delete_texture(texture) }
+        }
+
+        /// The vertex array the painter binds for every draw (core profiles need one).
+        pub(crate) fn vertex_array_new(&self) -> Result<glow::NativeVertexArray, GlError> {
+            // SAFETY: context current.
+            let created = unsafe { self.ctx.create_vertex_array() };
+            created.map_err(GlError::Other)
+        }
+
+        /// Binds `vertex_array`, or none.
+        pub(crate) fn bind_vertex_array(&self, vertex_array: Option<glow::NativeVertexArray>) {
+            // SAFETY: context current; the array belongs to this context.
+            unsafe { self.ctx.bind_vertex_array(vertex_array) }
+        }
+
+        /// Compiles and links a program; a compile or link failure is `Shader` with the info log,
+        /// prefixed by the stage ("vertex:", "fragment:", "link:").
+        pub(crate) fn program_new(
+            &self,
+            vertex: &str,
+            fragment: &str,
+        ) -> Result<glow::NativeProgram, GlError> {
+            let vs = self.shader(glow::VERTEX_SHADER, vertex)?;
+            let fs = match self.shader(glow::FRAGMENT_SHADER, fragment) {
+                Ok(fs) => fs,
+                Err(err) => {
+                    self.shader_delete(vs);
+                    return Err(err);
+                }
+            };
+            // SAFETY: context current; both shaders are live and deleted below on every path.
+            let linked = unsafe {
+                match self.ctx.create_program() {
+                    Ok(program) => {
+                        self.ctx.attach_shader(program, vs);
+                        self.ctx.attach_shader(program, fs);
+                        self.ctx.link_program(program);
+                        self.ctx.detach_shader(program, vs);
+                        self.ctx.detach_shader(program, fs);
+                        if self.ctx.get_program_link_status(program) {
+                            Ok(program)
+                        } else {
+                            let log = self.ctx.get_program_info_log(program);
+                            self.ctx.delete_program(program);
+                            Err(GlError::Shader(format!("link: {log}")))
+                        }
+                    }
+                    Err(err) => Err(GlError::Other(err)),
+                }
+            };
+            self.shader_delete(vs);
+            self.shader_delete(fs);
+            linked
+        }
+
+        /// One compiled stage; on failure the shader is deleted and its log is the error text.
+        fn shader(&self, kind: u32, source: &str) -> Result<glow::NativeShader, GlError> {
+            // SAFETY: context current; `kind` is VERTEX_SHADER or FRAGMENT_SHADER.
+            unsafe {
+                let shader = self.ctx.create_shader(kind).map_err(GlError::Other)?;
+                self.ctx.shader_source(shader, source);
+                self.ctx.compile_shader(shader);
+                if self.ctx.get_shader_compile_status(shader) {
+                    return Ok(shader);
+                }
+                let log = self.ctx.get_shader_info_log(shader);
+                self.ctx.delete_shader(shader);
+                let stage = if kind == glow::VERTEX_SHADER {
+                    "vertex"
+                } else {
+                    "fragment"
+                };
+                Err(GlError::Shader(format!("{stage}: {log}")))
+            }
+        }
+
+        /// Frees a shader object (programs keep their own copy once linked).
+        fn shader_delete(&self, shader: glow::NativeShader) {
+            // SAFETY: context current; the shader is detached from every program.
+            unsafe { self.ctx.delete_shader(shader) }
+        }
+
+        /// Makes `program` current, or none.
+        pub(crate) fn use_program(&self, program: Option<glow::NativeProgram>) {
+            // SAFETY: context current; programs are linked before use.
+            unsafe { self.ctx.use_program(program) }
+        }
+
+        /// Location of uniform `name` in `program`; None when absent or optimised out.
+        pub(crate) fn uniform_location(
+            &self,
+            program: glow::NativeProgram,
+            name: &str,
+        ) -> Option<glow::NativeUniformLocation> {
+            // SAFETY: context current; `name` is a plain identifier.
+            unsafe { self.ctx.get_uniform_location(program, name) }
+        }
+
+        /// Sets an int / sampler uniform of the current program; None is a no-op.
+        pub(crate) fn uniform_i32(
+            &self,
+            location: Option<&glow::NativeUniformLocation>,
+            value: i32,
+        ) {
+            // SAFETY: context current; a type mismatch is a GL error, never memory access.
+            unsafe { self.ctx.uniform_1_i32(location, value) }
+        }
+
+        /// Sets a vec2 uniform of the current program; None is a no-op.
+        pub(crate) fn uniform_vec2(
+            &self,
+            location: Option<&glow::NativeUniformLocation>,
+            value: [f32; 2],
+        ) {
+            // SAFETY: as `uniform_i32`.
+            unsafe { self.ctx.uniform_2_f32(location, value[0], value[1]) }
+        }
+
+        /// Sets a vec4 uniform of the current program; None is a no-op.
+        pub(crate) fn uniform_vec4(
+            &self,
+            location: Option<&glow::NativeUniformLocation>,
+            value: [f32; 4],
+        ) {
+            // SAFETY: as `uniform_i32`.
+            unsafe {
+                self.ctx
+                    .uniform_4_f32(location, value[0], value[1], value[2], value[3])
+            }
+        }
+
+        /// A new, empty array buffer.
+        pub(crate) fn buffer_new(&self) -> Result<glow::NativeBuffer, GlError> {
+            // SAFETY: context current.
+            let created = unsafe { self.ctx.create_buffer() };
+            created.map_err(GlError::Other)
+        }
+
+        /// Replaces `buffer`'s whole store with `items` (orphaning the old one); returns bytes sent.
+        pub(crate) fn buffer_upload<T: Instance>(
+            &self,
+            buffer: glow::NativeBuffer,
+            items: &[T],
+        ) -> u64 {
+            let bytes = instance_bytes(items);
+            // SAFETY: context current; GL copies `bytes`, a valid slice, before returning.
+            unsafe {
+                self.ctx.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
+                self.ctx
+                    .buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STREAM_DRAW);
+                self.ctx.bind_buffer(glow::ARRAY_BUFFER, None);
+            }
+            bytes.len() as u64
+        }
+
+        /// Frees an array buffer.
+        pub(crate) fn buffer_delete(&self, buffer: glow::NativeBuffer) {
+            // SAFETY: context current; deleting a stale name is a GL no-op.
+            unsafe { self.ctx.delete_buffer(buffer) }
+        }
+
+        /// Points inputs `attribs` of the bound vertex array at `buffer`, one step per instance,
+        /// starting at instance `first`; every other instance input is disabled.
+        pub(crate) fn instance_attribs(
+            &self,
+            buffer: glow::NativeBuffer,
+            attribs: &[Attrib],
+            stride: i32,
+            first: u32,
+        ) {
+            let base = i64::from(first) * i64::from(stride);
+            self.no_attribs();
+            // SAFETY: context current with a vertex array bound (the painter binds it); offsets
+            // stay inside the buffer because `first` ≤ its instance count and buffers hold at
+            // most i32::MAX bytes.
+            unsafe {
+                self.ctx.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
+                for attrib in attribs {
+                    let offset = i32::try_from(base + i64::from(attrib.offset))
+                        .expect("instance buffers hold at most i32::MAX bytes");
+                    self.ctx.enable_vertex_attrib_array(attrib.location);
+                    match attrib.kind {
+                        AttribKind::Int => self.ctx.vertex_attrib_pointer_i32(
+                            attrib.location,
+                            attrib.size,
+                            attrib.ty,
+                            stride,
+                            offset,
+                        ),
+                        AttribKind::Float { normalized } => self.ctx.vertex_attrib_pointer_f32(
+                            attrib.location,
+                            attrib.size,
+                            attrib.ty,
+                            normalized,
+                            stride,
+                            offset,
+                        ),
+                    }
+                    self.ctx.vertex_attrib_divisor(attrib.location, 1);
+                }
+                self.ctx.bind_buffer(glow::ARRAY_BUFFER, None);
+            }
+        }
+
+        /// Disables every instance input (draws that read only uniforms and gl_VertexID).
+        pub(crate) fn no_attribs(&self) {
+            // SAFETY: context current; GL 3.3 and GLES 3.0 have at least 16 vertex inputs.
+            unsafe {
+                for location in 0..MAX_INSTANCE_ATTRIBS {
+                    self.ctx.disable_vertex_attrib_array(location);
+                }
+            }
+        }
+
+        /// A framebuffer with `texture` as colour attachment 0; incomplete is `Framebuffer(status)`.
+        pub(crate) fn framebuffer_for(
+            &self,
+            texture: glow::NativeTexture,
+        ) -> Result<glow::NativeFramebuffer, GlError> {
+            // SAFETY: context current; `texture` is a live 2D texture of this context.
+            unsafe {
+                let framebuffer = self.ctx.create_framebuffer().map_err(GlError::Other)?;
+                self.ctx
+                    .bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+                self.ctx.framebuffer_texture_2d(
+                    glow::FRAMEBUFFER,
+                    glow::COLOR_ATTACHMENT0,
+                    glow::TEXTURE_2D,
+                    Some(texture),
+                    0,
+                );
+                let status = self.ctx.check_framebuffer_status(glow::FRAMEBUFFER);
+                self.ctx.bind_framebuffer(glow::FRAMEBUFFER, None);
+                if status != glow::FRAMEBUFFER_COMPLETE {
+                    self.ctx.delete_framebuffer(framebuffer);
+                    return Err(GlError::Framebuffer(status));
+                }
+                Ok(framebuffer)
+            }
+        }
+
+        /// Frees a framebuffer (its texture stays).
+        pub(crate) fn framebuffer_delete(&self, framebuffer: glow::NativeFramebuffer) {
+            // SAFETY: context current; deleting a stale name is a GL no-op.
+            unsafe { self.ctx.delete_framebuffer(framebuffer) }
+        }
+
+        /// Draw and read target; None is the context's default framebuffer.
+        pub(crate) fn bind_framebuffer(&self, framebuffer: Option<glow::NativeFramebuffer>) {
+            // SAFETY: context current; the framebuffer belongs to this context.
+            unsafe { self.ctx.bind_framebuffer(glow::FRAMEBUFFER, framebuffer) }
+        }
+
+        /// Uploads the `(x, y, w, h)` rect of an atlas whose CPU copy is `stride` texels wide and
+        /// tightly packed in `pixels`; the same rect of `texture` receives it.
+        pub(crate) fn texture_upload_rect(
+            &self,
+            texture: glow::NativeTexture,
+            format: u32,
+            stride: u32,
+            rect: (u32, u32, u32, u32),
+            pixels: &[u8],
+        ) -> Result<(), GlError> {
+            let (x, y, w, h) = rect;
+            if w == 0 || h == 0 {
+                return Ok(());
+            }
+            let bpp = bytes_per_pixel(format)? as u64;
+            let last =
+                (u64::from(y) + u64::from(h) - 1) * u64::from(stride) + u64::from(x) + u64::from(w);
+            if u64::from(x) + u64::from(w) > u64::from(stride) || last * bpp > pixels.len() as u64 {
+                return Err(GlError::Other(format!(
+                    "rect {rect:?} outside a {stride}-texel-wide atlas of {} bytes",
+                    pixels.len()
+                )));
+            }
+            let (gx, gy, gw, gh, gstride) = (
+                gl_int(x)?,
+                gl_int(y)?,
+                gl_int(w)?,
+                gl_int(h)?,
+                gl_int(stride)?,
+            );
+            // SAFETY: context current; with row length `stride` and skips (x, y), GL reads rows
+            // y..y+h and columns x..x+w of `pixels`, inside the slice by the check above.
+            unsafe {
+                self.ctx.bind_texture(glow::TEXTURE_2D, Some(texture));
+                self.unpack_rows(gstride, gx, gy);
+                self.ctx.tex_sub_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    gx,
+                    gy,
+                    gw,
+                    gh,
+                    format,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(Some(pixels)),
+                );
+                self.unpack_rows(0, 0, 0);
+                self.ctx.bind_texture(glow::TEXTURE_2D, None);
+            }
+            Ok(())
+        }
+
+        /// Binds `texture` on texture unit `unit` (0-based).
+        pub(crate) fn bind_texture_unit(&self, unit: u32, texture: glow::NativeTexture) {
+            // SAFETY: context current; the painter uses units 0 and 1 (GL 3.3 / GLES 3.0 have ≥ 16).
+            unsafe {
+                self.ctx.active_texture(glow::TEXTURE0 + unit);
+                self.ctx.bind_texture(glow::TEXTURE_2D, Some(texture));
+            }
+        }
+
+        /// `glEnable(capability)`.
+        pub(crate) fn enable(&self, capability: u32) {
+            // SAFETY: context current; an enum the context lacks is a GL error, not memory access.
+            unsafe { self.ctx.enable(capability) }
+        }
+
+        /// `glDisable(capability)`.
+        pub(crate) fn disable(&self, capability: u32) {
+            // SAFETY: as `enable`.
+            unsafe { self.ctx.disable(capability) }
+        }
+
+        /// Blending on, premultiplied "over": src + dst × (1 − src alpha).
+        pub(crate) fn blend_premultiplied(&self) {
+            // SAFETY: context current.
+            unsafe {
+                self.ctx.enable(glow::BLEND);
+                self.ctx.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+            }
+        }
+
+        /// Viewport covering `size` device px from the origin.
+        pub(crate) fn viewport(&self, size: (u32, u32)) {
+            let width = i32::try_from(size.0).expect("targets are capped at GL_MAX_TEXTURE_SIZE");
+            let height = i32::try_from(size.1).expect("targets are capped at GL_MAX_TEXTURE_SIZE");
+            // SAFETY: context current.
+            unsafe { self.ctx.viewport(0, 0, width, height) }
+        }
+
+        /// Clears the bound framebuffer's colour to `rgba` (premultiplied; linear for sRGB targets).
+        pub(crate) fn clear(&self, rgba: [f32; 4]) {
+            // SAFETY: context current.
+            unsafe {
+                self.ctx.clear_color(rgba[0], rgba[1], rgba[2], rgba[3]);
+                self.ctx.clear(glow::COLOR_BUFFER_BIT);
+            }
+        }
+
+        /// `instances` unit quads (4-vertex strips, corners from gl_VertexID).
+        pub(crate) fn draw_quads(&self, instances: u32) {
+            let count =
+                i32::try_from(instances).expect("instance counts are capped by the buffer size");
+            // SAFETY: context current; the caller bound inputs covering `instances` instances.
+            unsafe {
+                self.ctx
+                    .draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, count)
+            }
+        }
+
+        /// One quad whose corners and placement come from uniforms.
+        pub(crate) fn draw_quad(&self) {
+            // SAFETY: context current; no vertex input is read.
+            unsafe { self.ctx.draw_arrays(glow::TRIANGLE_STRIP, 0, 4) }
+        }
+
+        /// One triangle covering the viewport.
+        pub(crate) fn draw_fullscreen_triangle(&self) {
+            // SAFETY: context current; no vertex input is read.
+            unsafe { self.ctx.draw_arrays(glow::TRIANGLES, 0, 3) }
+        }
+
+        /// A fence after every command so far, flushed so another context can wait on it;
+        /// returns the raw `GLsync`.
+        pub(crate) fn fence(&self) -> Result<usize, GlError> {
+            // SAFETY: context current.
+            let fence = unsafe { self.ctx.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0) }
+                .map_err(GlError::Other)?;
+            // SAFETY: context current.
+            unsafe { self.ctx.flush() };
+            Ok(fence.0 as usize)
+        }
+
+        /// Blocks until every submitted command finished (test readback only).
+        #[cfg(feature = "test-egl")]
+        pub(crate) fn finish(&self) {
+            // SAFETY: context current.
+            unsafe { self.ctx.finish() }
+        }
+
+        /// Reads `size` RGBA8 pixels of the bound read framebuffer, rows in memory order.
+        #[cfg(feature = "test-egl")]
+        pub(crate) fn read_rgba(&self, size: (u32, u32)) -> Result<Vec<u8>, GlError> {
+            let (width, height) = (gl_int(size.0)?, gl_int(size.1)?);
+            let mut pixels = vec![0u8; size.0 as usize * size.1 as usize * 4];
+            // SAFETY: context current; `pixels` holds exactly width × height RGBA8 texels with
+            // pack alignment 1 and no pack row length or skips (never changed by this crate).
+            unsafe {
+                self.ctx.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
+                self.ctx.read_pixels(
+                    0,
+                    0,
+                    width,
+                    height,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelPackData::Slice(Some(&mut pixels[..])),
+                );
+            }
+            Ok(pixels)
+        }
+
+        /// A new query object for `GL_TIME_ELAPSED`; only when `GlCaps::timer_query`.
+        pub(crate) fn query_new(&self) -> Result<glow::NativeQuery, GlError> {
+            // SAFETY: context current; callers check `timer_query` first.
+            let created = unsafe { self.ctx.create_query() };
+            created.map_err(GlError::Other)
+        }
+
+        /// Starts timing the commands that follow.
+        pub(crate) fn query_begin_elapsed(&self, query: glow::NativeQuery) {
+            // SAFETY: context current; `query` is not active (one frame in flight at a time).
+            unsafe { self.ctx.begin_query(glow::TIME_ELAPSED, query) }
+        }
+
+        /// Stops the active `GL_TIME_ELAPSED` query.
+        pub(crate) fn query_end_elapsed(&self) {
+            // SAFETY: context current; called only after `query_begin_elapsed`.
+            unsafe { self.ctx.end_query(glow::TIME_ELAPSED) }
+        }
+
+        /// Elapsed ns when the result is ready; never waits.
+        pub(crate) fn query_result(&self, query: glow::NativeQuery) -> Option<u64> {
+            // SAFETY: context current; `query` has been ended.
+            unsafe {
+                if self
+                    .ctx
+                    .get_query_parameter_u32(query, glow::QUERY_RESULT_AVAILABLE)
+                    == 0
+                {
+                    None
+                } else {
+                    Some(self.ctx.get_query_parameter_u64(query, glow::QUERY_RESULT))
+                }
+            }
+        }
+
+        /// Whether a disjoint event voided timings (GLES with EXT_disjoint_timer_query only).
+        pub(crate) fn gpu_disjoint(&self) -> bool {
+            self.integer(GPU_DISJOINT_EXT) != 0
+        }
+
+        /// Whether `texture` names a live texture object of the current context.
+        #[cfg(all(test, feature = "test-egl"))]
+        pub(crate) fn is_texture(&self, texture: glow::NativeTexture) -> bool {
+            // SAFETY: context current; glIsTexture only queries.
+            unsafe { self.ctx.is_texture(texture) }
+        }
+    }
+
+    /// `value` as a GLint, refusing what GL cannot take.
+    fn gl_int(value: u32) -> Result<i32, GlError> {
+        i32::try_from(value).map_err(|_| GlError::Other(format!("{value} exceeds GLint")))
+    }
+
+    /// Bytes per texel of the upload formats this crate uses.
+    fn bytes_per_pixel(format: u32) -> Result<usize, GlError> {
+        match format {
+            glow::RED => Ok(1),
+            glow::RGBA => Ok(4),
+            other => Err(GlError::Other(format!(
+                "unsupported pixel format {other:#x}"
+            ))),
+        }
+    }
+
+    /// Byte view of instances for `glBufferData`.
+    fn instance_bytes<T: Instance>(items: &[T]) -> &[u8] {
+        // SAFETY: `Instance` is sealed to the `repr(C)` types of gl/instances.rs whose padding is
+        // spelled out as `_pad` fields, so every byte is initialised; u8 has alignment 1 and the
+        // length is the slice's size in bytes.
+        unsafe {
+            std::slice::from_raw_parts(items.as_ptr().cast::<u8>(), std::mem::size_of_val(items))
+        }
+    }
+}
+
 // == egl harness ==
+
+/// Surfaceless EGL (Mesa) for the `testing` harness: one display per process, one context per
+/// harness, current on the creating thread. The display is never terminated: other harnesses of
+/// the process share it.
+#[cfg(feature = "test-egl")]
+pub(crate) mod egl_harness {
+    use std::marker::PhantomData;
+
+    use khronos_egl as egl;
+
+    use crate::gl::GlApi;
+    use crate::types::GlError;
+
+    /// `EGL_PLATFORM_SURFACELESS_MESA` (EGL_MESA_platform_surfaceless).
+    const PLATFORM_SURFACELESS_MESA: egl::Enum = 0x31DD;
+
+    /// A GL 3.3 core or GLES 3.0 context with no surface, current on the thread that made it.
+    pub(crate) struct SurfacelessContext {
+        egl: egl::DynamicInstance<egl::EGL1_5>,
+        display: egl::Display,
+        context: egl::Context,
+        _not_send: PhantomData<*const ()>,
+    }
+
+    impl SurfacelessContext {
+        /// Creates the context for `api` on the surfaceless platform and makes it current.
+        pub(crate) fn new(api: GlApi) -> Result<Self, GlError> {
+            // SAFETY: loads libEGL.so.1 and resolves the EGL 1.5 entry points; nothing else runs.
+            let egl = unsafe { egl::DynamicInstance::<egl::EGL1_5>::load_required() }
+                .map_err(|e| GlError::Load(format!("libEGL.so.1: {e}")))?;
+            // SAFETY: the surfaceless platform takes no native display and an empty attribute list.
+            let display = unsafe {
+                egl.get_platform_display(
+                    PLATFORM_SURFACELESS_MESA,
+                    egl::DEFAULT_DISPLAY,
+                    &[egl::ATTRIB_NONE],
+                )
+            }
+            .map_err(|e| GlError::Other(format!("eglGetPlatformDisplay(surfaceless): {e}")))?;
+            egl.initialize(display)
+                .map_err(|e| GlError::Other(format!("eglInitialize: {e}")))?;
+            let (bind, renderable, attribs): (egl::Enum, egl::Int, &[egl::Int]) = match api {
+                GlApi::Gl33Core => (
+                    egl::OPENGL_API,
+                    egl::OPENGL_BIT,
+                    &[
+                        egl::CONTEXT_MAJOR_VERSION,
+                        3,
+                        egl::CONTEXT_MINOR_VERSION,
+                        3,
+                        egl::CONTEXT_OPENGL_PROFILE_MASK,
+                        egl::CONTEXT_OPENGL_CORE_PROFILE_BIT,
+                        egl::NONE,
+                    ],
+                ),
+                GlApi::Gles30 => (
+                    egl::OPENGL_ES_API,
+                    egl::OPENGL_ES3_BIT,
+                    &[
+                        egl::CONTEXT_MAJOR_VERSION,
+                        3,
+                        egl::CONTEXT_MINOR_VERSION,
+                        0,
+                        egl::NONE,
+                    ],
+                ),
+            };
+            egl.bind_api(bind)
+                .map_err(|e| GlError::Other(format!("eglBindAPI: {e}")))?;
+            let config = egl
+                .choose_first_config(
+                    display,
+                    &[
+                        egl::RED_SIZE,
+                        8,
+                        egl::GREEN_SIZE,
+                        8,
+                        egl::BLUE_SIZE,
+                        8,
+                        egl::ALPHA_SIZE,
+                        8,
+                        egl::RENDERABLE_TYPE,
+                        renderable,
+                        egl::SURFACE_TYPE,
+                        0,
+                        egl::NONE,
+                    ],
+                )
+                .map_err(|e| GlError::Other(format!("eglChooseConfig: {e}")))?
+                .ok_or_else(|| {
+                    GlError::Other("no RGBA8 EGL config on the surfaceless platform".to_owned())
+                })?;
+            let context = egl
+                .create_context(display, config, None, attribs)
+                .map_err(|e| GlError::Other(format!("eglCreateContext({api:?}): {e}")))?;
+            if let Err(e) = egl.make_current(display, None, None, Some(context)) {
+                let _ = egl.destroy_context(display, context);
+                return Err(GlError::Other(format!("eglMakeCurrent: {e}")));
+            }
+            Ok(Self {
+                egl,
+                display,
+                context,
+                _not_send: PhantomData,
+            })
+        }
+    }
+
+    /// Releases whatever context is current on this thread (eglMakeCurrent with none), not only
+    /// this one, then destroys this context: dropping an older context while a newer one is
+    /// current leaves the thread with no current context.
+    impl Drop for SurfacelessContext {
+        fn drop(&mut self) {
+            if let Err(e) = self.egl.make_current(self.display, None, None, None) {
+                log::warn!("eglMakeCurrent(none): {e}");
+            }
+            if let Err(e) = self.egl.destroy_context(self.display, self.context) {
+                log::warn!("eglDestroyContext: {e}");
+            }
+        }
+    }
+}

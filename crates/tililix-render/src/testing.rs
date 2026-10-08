@@ -1,8 +1,11 @@
-//! Surfaceless-EGL harness for GL image and counter tests; no display.
+//! Surfaceless-EGL test harness (feature `test-egl`): a GL context current on the test's thread
+//! with no display, the crate's `Gl` loaded through libepoxy on it, and readback of
+//! presentation textures.
 
-use std::convert::Infallible;
-use std::marker::PhantomData;
+use std::num::NonZeroU32;
+use std::sync::OnceLock;
 
+use crate::ffi::egl_harness::SurfacelessContext;
 use crate::gl::{Gl, GlApi};
 use crate::types::{GlError, TargetId};
 
@@ -15,27 +18,66 @@ pub enum Driver {
     Default,
 }
 
-/// Surfaceless EGL context, current on this thread; mesa_glthread=false. The first `new` of
-/// a process fixes the driver. Not implemented yet: no value of this type can exist.
+/// The driver the process's first harness chose: Mesa reads its environment once.
+static DRIVER: OnceLock<Driver> = OnceLock::new();
+
+/// Pins Mesa's environment on first use (`mesa_glthread=false` always, so GL submission stays on
+/// the calling thread); refuses a different driver later in the same process.
+fn fix_driver(driver: Driver) -> Result<(), GlError> {
+    let fixed = *DRIVER.get_or_init(|| {
+        if driver == Driver::Software {
+            std::env::set_var("LIBGL_ALWAYS_SOFTWARE", "1");
+        }
+        std::env::set_var("mesa_glthread", "false");
+        driver
+    });
+    if fixed == driver {
+        Ok(())
+    } else {
+        Err(GlError::Other(format!(
+            "this process already uses the {fixed:?} EGL driver, not {driver:?}"
+        )))
+    }
+}
+
+/// Surfaceless EGL context, current on this thread; mesa_glthread=false. The first `new`
+/// of a process fixes the driver. One live harness per thread: creating a second makes its
+/// context current instead, and dropping any harness leaves the thread with no current
+/// context, even when a newer harness's context was the current one.
 pub struct EglHarness {
-    never: Infallible,
-    _not_send: PhantomData<*const ()>,
+    gl: Gl,
+    _context: SurfacelessContext,
 }
 
 impl EglHarness {
-    /// Creates the context and loads `Gl` on it. Not implemented yet: returns `GlError::Other`.
-    pub fn new(_api: GlApi, _driver: Driver) -> Result<Self, GlError> {
-        Err(GlError::Other("not implemented yet".into()))
+    /// A context for `api` on `driver`, current on the calling thread, with `Gl` loaded on it.
+    pub fn new(api: GlApi, driver: Driver) -> Result<Self, GlError> {
+        fix_driver(driver)?;
+        let context = SurfacelessContext::new(api)?;
+        let gl = Gl::load(api)?;
+        Ok(Self {
+            gl,
+            _context: context,
+        })
     }
 
-    /// The `Gl` of this context.
+    /// The `Gl` loaded on this harness's context.
     pub fn gl(&self) -> &Gl {
-        match self.never {}
+        &self.gl
     }
 
     /// glFinish, then reads the texture top-down as premultiplied RGBA8.
-    pub fn read_rgba(&self, _texture: TargetId, _size_px: (u32, u32)) -> Result<Vec<u8>, GlError> {
-        match self.never {}
+    pub fn read_rgba(&self, texture: TargetId, size_px: (u32, u32)) -> Result<Vec<u8>, GlError> {
+        let raw = self.gl.raw();
+        raw.finish();
+        let name = NonZeroU32::new(texture.gl_name)
+            .ok_or_else(|| GlError::Other("texture name 0".to_owned()))?;
+        let framebuffer = raw.framebuffer_for(glow::NativeTexture(name))?;
+        raw.bind_framebuffer(Some(framebuffer));
+        let pixels = raw.read_rgba(size_px);
+        raw.bind_framebuffer(None);
+        raw.framebuffer_delete(framebuffer);
+        pixels
     }
 }
 
