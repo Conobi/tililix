@@ -15,20 +15,59 @@ impl super::TerminalWidget {
         self.clear_selection();
     }
 
-    /// Syncs the scroll adjustment from the terminal's scrollbar state.
-    ///
-    /// Skipped when the user is actively dragging the scrollbar thumb.
-    /// Brackets the update with `is_programmatic_scroll` to prevent
-    /// recursive `value-changed` handling.
+    /// Syncs the scroll adjustment from the terminal's scrollbar state (takes
+    /// the terminal lock); skipped while the user drags the thumb.
     pub(in crate::terminal_widget) fn sync_adjustment_from_terminal(&self) {
         if self.is_user_dragging.get() {
             return;
         }
-        let Some((total, offset, visible_len)) =
+        if let Some((total, offset, len)) =
             self.with_terminal(LockSite::Other, |t| t.scrollbar_state())
-        else {
+        {
+            self.apply_scrollbar(total, offset, len);
+        }
+    }
+
+    /// After a draw copied the terminal, syncs the scrollbar and pointer
+    /// shape from that snapshot in an idle, once per pending request: changing
+    /// widgets from inside the draw would resize the scrollbar mid-paint, and
+    /// reading the snapshot needs no terminal lock.
+    pub(in crate::terminal_widget) fn queue_sync_from_snapshot(&self) {
+        if self.frame.chrome_sync_queued.replace(true) {
             return;
+        }
+        let weak = self.obj().downgrade();
+        glib::idle_add_local_full(glib::Priority::DEFAULT, move || {
+            if let Some(widget) = weak.upgrade() {
+                let imp = widget.imp();
+                imp.frame.chrome_sync_queued.set(false);
+                imp.sync_from_snapshot();
+            }
+            glib::ControlFlow::Break
+        });
+    }
+
+    /// Syncs the scroll adjustment and the pointer shape from the snapshot.
+    fn sync_from_snapshot(&self) {
+        let (viewport, tracking) = {
+            let snap = self.frame.snapshot.borrow();
+            (snap.viewport(), snap.modes().mouse_tracking)
         };
+        if !self.is_user_dragging.get() {
+            self.apply_scrollbar(viewport.total, viewport.offset, viewport.len);
+        }
+        if let Some(da) = self.drawing_area.borrow().as_ref() {
+            if tracking {
+                da.set_cursor_from_name(Some("default"));
+            } else if self.sel.hovered_url.borrow().is_none() {
+                da.set_cursor_from_name(Some("text"));
+            }
+        }
+    }
+
+    /// Configures the adjustment with `is_programmatic_scroll` set, so its
+    /// `value-changed` handler does not scroll the terminal back.
+    fn apply_scrollbar(&self, total: u64, offset: u64, visible_len: u64) {
         self.is_programmatic_scroll.set(true);
         struct ResetOnDrop<'a>(&'a Cell<bool>);
         impl Drop for ResetOnDrop<'_> {

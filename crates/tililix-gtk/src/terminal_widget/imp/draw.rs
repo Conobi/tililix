@@ -33,6 +33,8 @@ pub(in crate::terminal_widget) struct FrameState {
     pub(in crate::terminal_widget) hold: RefCell<Option<Arc<HoldState>>>,
     /// One-shot timer that queues a draw at the active hold's deadline.
     pub(in crate::terminal_widget) hold_deadline: RefCell<Option<glib::SourceId>>,
+    /// An idle that syncs the scrollbar and pointer from the snapshot is queued.
+    pub(in crate::terminal_widget) chrome_sync_queued: Cell<bool>,
     /// Snapshot refreshes so far (tests count copies with it).
     #[cfg(test)]
     pub(in crate::terminal_widget) refreshes: Cell<u64>,
@@ -149,6 +151,7 @@ impl super::TerminalWidget {
 
             if let Some(fed) = imp.refresh_snapshot() {
                 imp.frame.painted_fed.set(fed);
+                imp.queue_sync_from_snapshot();
             }
             // After the refresh: the frame logs the echo count of the snapshot it paints.
             #[cfg(feature = "bench")]

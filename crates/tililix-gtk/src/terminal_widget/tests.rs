@@ -222,6 +222,21 @@ fn keystrokes_are_written_on_the_main_thread() {
     );
 }
 
+/// The wake callback takes no terminal lock: under a flood each acquisition
+/// waits behind a parse slice while the parse thread re-posts wakes that
+/// starve GTK's paint.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh the_wake_takes_no_terminal_lock"]
+fn the_wake_takes_no_terminal_lock() {
+    crate::test_display::init_test_display();
+    let widget = quiet_widget();
+    let took = widget.wake_while_terminal_locked(Duration::from_millis(1500));
+    assert!(
+        took < Duration::from_millis(500),
+        "the wake waited {took:?} for the terminal"
+    );
+}
+
 /// Runs the main loop until `done` holds or `limit` passes; returns whether it held.
 fn pump_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let ctx = glib::MainContext::default();
@@ -804,6 +819,41 @@ mod visibility_tests {
         assert!(shows(&term, "live-text"));
     }
 
+    /// The scrollbar and the pointer shape follow the terminal once its
+    /// output is drawn, without the wake reading the terminal.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh drawn_output_updates_the_scrollbar_and_pointer"]
+    fn drawn_output_updates_the_scrollbar_and_pointer() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        pump(200);
+        let lines: String = (0..200).map(|i| format!("\r\nline {i}")).collect();
+        term.process_output(lines.as_bytes());
+        pump(100);
+        let adj = &term.imp().scroll_adjustment;
+        assert!(adj.upper() >= 200.0, "the scrollbar missed the scrollback");
+        assert_eq!(
+            adj.value() + adj.page_size(),
+            adj.upper(),
+            "not at the bottom"
+        );
+        let da = term
+            .imp()
+            .drawing_area
+            .borrow()
+            .clone()
+            .expect("drawing area");
+        let cursor =
+            |da: &gtk4::DrawingArea| da.cursor().and_then(|c| c.name()).map(|n| n.to_string());
+        assert_eq!(cursor(&da).as_deref(), Some("text"));
+        term.process_output(b"\x1b[?1000h");
+        pump(100);
+        assert_eq!(cursor(&da).as_deref(), Some("default"), "mouse tracking on");
+        term.process_output(b"\x1b[?1000l");
+        pump(100);
+        assert_eq!(cursor(&da).as_deref(), Some("text"), "mouse tracking off");
+    }
+
     /// Dragging the scrollbar is a user scroll, like the wheel: it ends the hold.
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh dragging_the_scrollbar_ends_the_hold"]
@@ -819,7 +869,10 @@ mod visibility_tests {
         pump(100);
         assert!(term.imp().hold_active_for_test());
         let adj = &term.imp().scroll_adjustment;
-        assert!(adj.upper() > adj.page_size(), "no scrollback to drag through");
+        assert!(
+            adj.upper() > adj.page_size(),
+            "no scrollback to drag through"
+        );
         adj.set_value(adj.value() - 10.0);
         assert!(
             !term.imp().hold_active_for_test(),

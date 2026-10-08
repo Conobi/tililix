@@ -191,9 +191,11 @@ impl super::TerminalWidget {
     }
 
     /// Main-thread wake callback (`G_PRIORITY_HIGH_IDLE`): applies what was merged
-    /// since the last wake in a fixed order, then syncs the scrollbar and pointer
-    /// shape and queues one draw unless the last painted snapshot already holds
-    /// every feed. `shell-exited` comes after this wake's other
+    /// since the last wake in a fixed order, then queues one draw unless the
+    /// last painted snapshot already holds every feed. Takes no terminal lock
+    /// (under a flood each take waits behind a parse slice, and re-posted wakes
+    /// would starve the paint); the draw's snapshot moves the scrollbar and
+    /// pointer shape. `shell-exited` comes after this wake's other
     /// events, and nothing runs after it (its handler may close the pane).
     /// Does nothing once `dispose` has stopped the parse thread.
     pub(super) fn on_wake(&self) {
@@ -243,17 +245,6 @@ impl super::TerminalWidget {
                 }
             }
         }
-        self.sync_adjustment_from_terminal();
-        let tracking = self
-            .with_terminal(LockSite::Other, |t| t.is_mouse_tracking())
-            .unwrap_or(false);
-        if let Some(da) = self.drawing_area.borrow().as_ref() {
-            if tracking {
-                da.set_cursor_from_name(Some("default"));
-            } else if self.sel.hovered_url.borrow().is_none() {
-                da.set_cursor_from_name(Some("text"));
-            }
-        }
         // A frame already in flight usually copied this output: draw only for newer feeds.
         if self.is_visible() && shared.has_unpainted_output(self.frame.painted_fed.get()) {
             self.queue_draw();
@@ -293,6 +284,30 @@ impl crate::terminal_widget::TerminalWidget {
         imp.write_replies(scratch.replies.iter());
         shared.merge_events(&mut scratch.events);
         imp.on_wake();
+    }
+
+    /// Runs the wake callback while another thread holds the terminal lock
+    /// for `held`; returns how long the callback took. A callback that takes
+    /// the lock waits out most of `held`.
+    #[cfg(test)]
+    pub(crate) fn wake_while_terminal_locked(
+        &self,
+        held: std::time::Duration,
+    ) -> std::time::Duration {
+        let imp = self.imp();
+        let shared = imp.shared.borrow().clone().expect("the terminal exists");
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _guard = shared.lock().expect("the terminal lock");
+            locked_tx.send(()).expect("the test waits");
+            std::thread::sleep(held);
+        });
+        locked_rx.recv().expect("the holder locked the terminal");
+        let started = std::time::Instant::now();
+        imp.on_wake();
+        let took = started.elapsed();
+        holder.join().expect("the holder thread");
+        took
     }
 
     /// The directory a pane opened from this one should start in: the
