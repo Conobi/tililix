@@ -211,9 +211,9 @@ impl super::TerminalWidget {
         self.frame.snapshot.borrow_mut().release_memory();
     }
 
-    /// Brings the snapshot up to date in the contract's refresh shape: the
-    /// render mutex is taken inside the terminal lock and kept after it is
-    /// released, so rows are copied while the terminal is free. Then, with no
+    /// Brings the snapshot up to date: the render mutex is taken inside the
+    /// terminal lock and kept after it is released, so rows are copied while
+    /// the terminal is free. Then, with no
     /// lock held, it stores the widget's selection for the renderer. Main thread.
     ///
     /// A synchronized-output hold older than `HOLD_TIMEOUT` is ended first;

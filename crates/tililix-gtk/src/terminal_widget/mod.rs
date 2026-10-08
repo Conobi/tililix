@@ -8,15 +8,15 @@
 //! ## Data flow
 //!
 //! ```text
-//! Keyboard ──► KeyEncoder ──► PTY stdin
-//!                                │
-//!                           PTY stdout
-//!                                │
-//!                         Terminal.feed()
-//!                                │
-//!                          Renderer.render()
-//!                                │
-//!                            DrawingArea
+//! Keyboard ──► KeyEncoder ──► PtyWriter ──► PTY          (main thread)
+//!
+//! PTY ──► parse thread: feed under the terminal lock,
+//!         merge events, write replies through PtyWriter
+//!                │ wake (G_PRIORITY_HIGH_IDLE)
+//!                ▼
+//! main thread: apply events ──► queue draw
+//!              draw: copy dirty rows into the Snapshot (lock held briefly),
+//!                    render the Snapshot with no lock ──► DrawingArea
 //! ```
 
 mod appearance;

@@ -62,7 +62,7 @@ pub struct TerminalWidget {
     /// The terminal behind its lock; GTK code reaches it only through
     /// [`Self::with_terminal`].
     shared: RefCell<Option<Arc<TerminalShared>>>,
-    /// PTY process, its I/O tasks and the output coalescing buffer.
+    /// The child process, its parse thread and the PTY writer.
     pub(super) io: PaneIo,
     /// Renderer and what it reuses between frames.
     pub(super) frame: FrameState,
