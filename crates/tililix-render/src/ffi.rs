@@ -59,6 +59,173 @@ pub(crate) fn font_face_name(font: &pango::Font) -> String {
 
 // == pango / harfbuzz ==
 
+pub(crate) use pango_hb::{glyph_is_color, ot_feature_label, ot_feature_tags, OtTable};
+
+/// Pango glyph attributes and HarfBuzz OpenType layout and name tables. The fonts are the
+/// caller's; nothing here outlives the borrowed `pango::Font`.
+mod pango_hb {
+    use std::ffi::{c_char, c_int, c_uint, c_void};
+    use std::ptr::null_mut;
+
+    use glib::translate::ToGlibPtr;
+
+    /// An OpenType table that carries a FeatureList.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum OtTable {
+        /// Glyph substitution: ligatures, stylistic sets, character variants.
+        Gsub,
+        /// Glyph positioning: kerning, mark placement.
+        Gpos,
+    }
+
+    impl OtTable {
+        /// The table's `hb_tag_t` (big-endian ASCII).
+        fn tag(self) -> u32 {
+            match self {
+                OtTable::Gsub => u32::from_be_bytes(*b"GSUB"),
+                OtTable::Gpos => u32::from_be_bytes(*b"GPOS"),
+            }
+        }
+    }
+
+    #[link(name = "harfbuzz")]
+    extern "C" {
+        /// The face of an `hb_font_t`; owned by the font, no reference transferred.
+        fn hb_font_get_face(font: *mut c_void) -> *mut c_void;
+        /// Writes up to `*feature_count` tags from `start_offset`, stores how many it wrote and
+        /// returns the table's total.
+        fn hb_ot_layout_table_get_feature_tags(
+            face: *mut c_void,
+            table_tag: u32,
+            start_offset: c_uint,
+            feature_count: *mut c_uint,
+            feature_tags: *mut u32,
+        ) -> c_uint;
+        /// Name ids of a feature's UI strings; returns false when the feature has none.
+        fn hb_ot_layout_feature_get_name_ids(
+            face: *mut c_void,
+            table_tag: u32,
+            feature_index: c_uint,
+            label_id: *mut c_uint,
+            tooltip_id: *mut c_uint,
+            sample_id: *mut c_uint,
+            num_named_parameters: *mut c_uint,
+            first_param_id: *mut c_uint,
+        ) -> c_int;
+        /// Copies a `name` table string as UTF-8; returns its full length without the NUL.
+        fn hb_ot_name_get_utf8(
+            face: *mut c_void,
+            name_id: c_uint,
+            language: *const c_void,
+            text_size: *mut c_uint,
+            text: *mut c_char,
+        ) -> c_uint;
+        /// Interned `hb_language_t` for a BCP 47 tag.
+        fn hb_language_from_string(tag: *const c_char, len: c_int) -> *const c_void;
+    }
+
+    /// Bit 1 of PangoGlyphVisAttr's word: the C struct packs `is_cluster_start:1` and
+    /// `is_color:1` into one `guint`, which pango-sys declares as `is_cluster_start` alone.
+    const VIS_ATTR_IS_COLOR: c_uint = 1 << 1;
+
+    /// Whether Pango marked the shaped glyph as a colour glyph (COLR, CBDT/sbix, SVG).
+    pub(crate) fn glyph_is_color(info: &pango::GlyphInfo) -> bool {
+        let ptr: *const pango_sys::PangoGlyphInfo = info.to_glib_none().0;
+        // SAFETY: `ptr` points at the GlyphInfo borrowed for this call; `attr` is a plain
+        // `guint` bitfield word, read by value.
+        let word = unsafe { (*ptr).attr.is_cluster_start };
+        word & VIS_ATTR_IS_COLOR != 0
+    }
+
+    /// The HarfBuzz face behind `font`, valid while `font` lives; None for a font without one
+    /// or whose fontmap is gone (a fontconfig font only holds its fontmap weakly, and Pango
+    /// dereferences it unchecked when it creates the hb_font).
+    fn hb_face(font: &pango::Font) -> Option<*mut c_void> {
+        let raw: *mut pango_sys::PangoFont = font.to_glib_none().0;
+        // SAFETY: `raw` is a live PangoFont for the borrow; the fontmap is returned without a
+        // reference and only compared with NULL.
+        if unsafe { pango_sys::pango_font_get_font_map(raw) }.is_null() {
+            return None;
+        }
+        // SAFETY: `raw` is a live PangoFont with a live fontmap. Pango returns the font's cached
+        // hb_font_t (owned by the font, no reference transferred) or NULL.
+        let hb_font = unsafe { pango_sys::pango_font_get_hb_font(raw) }.cast_mut();
+        if hb_font.is_null() {
+            return None;
+        }
+        // SAFETY: `hb_font` is non-null and owned by `font`, which outlives this call.
+        let face = unsafe { hb_font_get_face(hb_font) };
+        (!face.is_null()).then_some(face)
+    }
+
+    /// Feature tags of `table` in FeatureList order (position = feature index), duplicates kept.
+    pub(crate) fn ot_feature_tags(font: &pango::Font, table: OtTable) -> Vec<[u8; 4]> {
+        let Some(face) = hb_face(font) else {
+            return Vec::new();
+        };
+        let mut none: c_uint = 0;
+        // SAFETY: `face` lives as long as `font`; a zero count with a NULL array only returns
+        // the total.
+        let total = unsafe {
+            hb_ot_layout_table_get_feature_tags(face, table.tag(), 0, &mut none, null_mut())
+        };
+        let mut tags = vec![0u32; total as usize];
+        let mut count = total;
+        // SAFETY: `tags` has `count` writable u32 slots; HarfBuzz writes at most `count` tags
+        // and stores how many it wrote.
+        unsafe {
+            hb_ot_layout_table_get_feature_tags(face, table.tag(), 0, &mut count, tags.as_mut_ptr())
+        };
+        tags.truncate(count as usize);
+        tags.into_iter().map(u32::to_be_bytes).collect()
+    }
+
+    /// `hb_ot_name_id_t` meaning "no name".
+    const NAME_ID_INVALID: c_uint = 0xFFFF;
+
+    /// The font's English UI label for feature `index` of `table` (ssNN/cvNN names), raw:
+    /// untrusted text, invalid UTF-8 replaced. Callers sanitise it.
+    pub(crate) fn ot_feature_label(
+        font: &pango::Font,
+        table: OtTable,
+        index: u32,
+    ) -> Option<String> {
+        let face = hb_face(font)?;
+        let mut label: c_uint = NAME_ID_INVALID;
+        // SAFETY: `face` lives as long as `font`; NULL is allowed for every id we do not read.
+        let found = unsafe {
+            hb_ot_layout_feature_get_name_ids(
+                face,
+                table.tag(),
+                index,
+                &mut label,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            )
+        };
+        if found == 0 || label == NAME_ID_INVALID {
+            return None;
+        }
+        // SAFETY: a static two-byte tag; HarfBuzz copies and interns it.
+        let english = unsafe { hb_language_from_string(c"en".as_ptr(), 2) };
+        let mut probe: c_uint = 0;
+        // SAFETY: a zero size with a NULL buffer only returns the length.
+        let len = unsafe { hb_ot_name_get_utf8(face, label, english, &mut probe, null_mut()) };
+        if len == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; len as usize + 1];
+        let mut size = len + 1;
+        // SAFETY: `buf` has `size` writable bytes; HarfBuzz writes at most `size` bytes
+        // including the NUL and stores the text length back in `size`.
+        unsafe { hb_ot_name_get_utf8(face, label, english, &mut size, buf.as_mut_ptr().cast()) };
+        buf.truncate(size as usize);
+        Some(String::from_utf8_lossy(&buf).into_owned())
+    }
+}
+
 // == epoxy / gl ==
 
 /// Every GL call of the crate: libepoxy opened at run time, a `GL_VERSION` read that runs before
