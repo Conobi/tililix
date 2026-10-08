@@ -119,6 +119,9 @@ pub struct TerminalWidget {
     /// Kept so the tint can be recomputed, or removed, without the caller
     /// having to re-resolve the profile.
     pub(super) base_colors: RefCell<Option<tililix_core::ColorConfig>>,
+    /// The pane's default background as its tab last pushed it (scheme
+    /// background, context tint, global opacity); `None` until the first push.
+    pub(super) pane_background: Cell<Option<tililix_core::PaneBackground>>,
     /// The pane's public (CLI / `TILILIX_PANE`) number, fixed at
     /// construction; `None` outside an application.
     pub(super) pane_number: Cell<Option<u32>>,
@@ -157,6 +160,7 @@ impl Default for TerminalWidget {
             scrollbar_widget: RefCell::new(None),
             scheme_color_profile: RefCell::new(None),
             base_colors: RefCell::new(None),
+            pane_background: Cell::new(None),
             pane_number: Cell::new(None),
             #[cfg(feature = "bench")]
             bench: RefCell::default(),

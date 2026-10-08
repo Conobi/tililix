@@ -102,6 +102,22 @@ impl super::TerminalWidget {
             .map(|c| c.background)
     }
 
+    /// Stores the pane's default background and queues a draw when it changed.
+    ///
+    /// The tab pushes it whenever the scheme, the context colour shown, the
+    /// tint strength or the opacity moves; the header gradient reads it back,
+    /// so the pane and the chrome above it come from one value.
+    pub(crate) fn set_pane_background(&self, bg: tililix_core::PaneBackground) {
+        if self.imp().pane_background.replace(Some(bg)) != Some(bg) {
+            self.queue_draw();
+        }
+    }
+
+    /// The last pushed background; `None` before the tab's first push.
+    pub(crate) fn pane_background(&self) -> Option<tililix_core::PaneBackground> {
+        self.imp().pane_background.get()
+    }
+
     /// Pushes colours straight through to the renderer and the VT engine.
     fn write_colors(
         &self,

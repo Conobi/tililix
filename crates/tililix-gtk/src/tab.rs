@@ -181,6 +181,19 @@ mod imp {
                 &self.tint_css,
                 gtk4::STYLE_PROVIDER_PRIORITY_USER + 1,
             );
+            // A tab moved to another window travels whole: no relayout runs
+            // there, so nothing else would push its panes' backgrounds. Every
+            // arrival maps the tab, so the push runs again on map — from an
+            // idle, because map is emitted inside page transfers and
+            // selections, where a caller may still hold the workspace.
+            widget.connect_map(|tab| {
+                let tab = tab.downgrade();
+                glib::idle_add_local_once(move || {
+                    if let Some(tab) = tab.upgrade() {
+                        tab.repaint_pane_tints();
+                    }
+                });
+            });
 
             // Seed the pane tree with its root. Whether that root gets a
             // terminal is decided just below.
@@ -1457,10 +1470,11 @@ impl TabWidget {
             }
         }
         if changed {
-            self.refresh_window_chrome();
-            // A scheme change moves the background the tint is mixed from, so
-            // the painted tint is stale until this runs.
+            // A scheme change moves the background the tint is mixed from:
+            // push the new backgrounds first, so the header rebuilt next reads
+            // them rather than the previous push.
             self.repaint_pane_tints();
+            self.refresh_window_chrome();
         }
     }
 
@@ -2066,17 +2080,24 @@ impl TabWidget {
         self.imp().terminals.borrow().get(&pane_id).cloned()
     }
 
-    /// Resolves a pane's current color scheme background from its wrapper CSS class.
+    /// The background `pane_id` shows (scheme background with its context
+    /// tint): the value last pushed to its terminal, so the header above a
+    /// pane and the pane itself come from one value.
     ///
-    /// Looks up the `scheme-<slug>` CSS class on the pane's overlay wrapper,
-    /// then resolves that slug to a [`tililix_core::ColorScheme`] and returns
-    /// its background color. Falls back to the default profile's scheme when
-    /// no class is found or the pane has no wrapper.
+    /// Before a pane's first push, derives it as before: the scheme named by
+    /// the wrapper's `scheme-<slug>` class, else the default profile's, tinted
+    /// by [`Self::tinted_pane_bg`].
     fn resolve_pane_scheme_bg(
         &self,
         pane_id: tililix_core::PaneId,
         config: &tililix_core::Config,
     ) -> tililix_core::HexColor {
+        if let Some(pushed) = self
+            .terminal_for(pane_id)
+            .and_then(|terminal| terminal.pane_background())
+        {
+            return pushed.rgb;
+        }
         if let Some(wrapper) = self.wrapper_for(pane_id) {
             let slug = wrapper
                 .css_classes()
@@ -2150,12 +2171,11 @@ impl TabWidget {
         )
     }
 
-    /// `base` with this pane's context tint applied, exactly as the pane itself
-    /// is painted.
+    /// `base` with this pane's context tint applied, as
+    /// [`Self::repaint_pane_tints`] computes it.
     ///
-    /// The header is built from the backgrounds of the panes along the top
-    /// edge, so it has to see the same colours they do — otherwise tagging a
-    /// pane leaves a seam between it and the chrome directly above it.
+    /// Only the header's fallback for a pane that has not been pushed a
+    /// background yet uses it; once pushed, the header reads the pane's value.
     fn tinted_pane_bg(
         &self,
         pane_id: PaneId,
@@ -2222,12 +2242,12 @@ impl TabWidget {
     ///
     /// The gradient is built from the top-edge panes (two stops per pane, a
     /// narrow blend at the seams; a maximized pane alone is a flat fill), each
-    /// pane's background read from its wrapper's scheme class with its context
-    /// tint. The header foreground follows the focused pane when it sits on the
-    /// top edge, otherwise the first top-edge pane; the popover palette follows
-    /// the focused pane's scheme wherever it sits. The tab's own colour, if
-    /// any, becomes the rule under the window bar. The accent comes from the
-    /// focused pane's scheme, never its context colour.
+    /// pane's colour being the background pushed to it (scheme background with
+    /// its context tint). The header foreground follows the focused pane when it
+    /// sits on the top edge, otherwise the first top-edge pane; the popover
+    /// palette follows the focused pane's scheme wherever it sits. The tab's own
+    /// colour, if any, becomes the rule under the window bar. The accent comes
+    /// from the focused pane's scheme, never its context colour.
     pub(crate) fn window_chrome(
         &self,
         config: &tililix_core::Config,
@@ -2441,20 +2461,21 @@ impl TabWidget {
         self.refresh_window_chrome();
     }
 
-    /// Repaints the context tint of every pane of this tab.
+    /// Pushes every pane of this tab its background (scheme background, the
+    /// context colour it shows at its profile's tint strength, the global
+    /// opacity), then repaints the tint stylesheet from the same values.
     ///
-    /// The painted tint is a function of two inputs that move independently:
-    /// the colour a pane shows (which changes when it, or its tab, is
-    /// tagged) and the background its scheme asks for (which changes when its
-    /// profile does). Either one moving alone leaves the tint stale — a pane
-    /// re-tagged but still wearing its old colour, or a pane switched to a
-    /// light scheme but still wearing a tint mixed from the dark one it left.
-    /// So every path that moves either input comes through here.
+    /// The background is a function of inputs that move independently: the
+    /// colour a pane shows (which changes when it, or its tab, is tagged), the
+    /// background its scheme asks for (which changes when its profile does),
+    /// the strength and the opacity (config edits). Any one moving alone leaves
+    /// the pane stale, so every path that moves one comes through here.
     ///
-    /// The whole tab is rebuilt rather than the one pane that moved,
-    /// because the rules live in a single stylesheet keyed by pane class;
-    /// [`Self::paint_pane_tints`] then skips the reload when the text is
-    /// unchanged, so a no-op call costs a string build and nothing more.
+    /// Untagged panes are pushed too: the pushed value is what the header
+    /// gradient reads. A pane with no terminal or no scheme yet is skipped; its
+    /// creation runs this again. The setter queues a draw only on a change and
+    /// the stylesheet is reloaded only when its text changed, so a no-op call
+    /// costs a comparison per pane and a string build.
     pub(crate) fn repaint_pane_tints(&self) {
         let Some(app) = gio::Application::default()
             .and_then(|a| a.downcast::<crate::application::Application>().ok())
@@ -2491,7 +2512,30 @@ impl TabWidget {
                 })
                 .collect()
         };
-        self.paint_pane_tints(&shown, config.appearance.background_opacity);
+        let opacity = config.appearance.background_opacity;
+        let mut tints = Vec::with_capacity(shown.len());
+        for (pane_id, spec, strength) in &shown {
+            let Some(terminal) = self.terminal_for(*pane_id) else {
+                continue;
+            };
+            let Some(base) = terminal.base_background() else {
+                continue;
+            };
+            let context = spec.as_ref().and_then(|spec| {
+                terminal
+                    .scheme_color_profile()
+                    .map(|profile| profile.resolve_context_color(spec))
+            });
+            let tint = context
+                .filter(|_| *strength > 0.0)
+                .map(|rgb| (rgb, *strength));
+            let background = tililix_core::pane_background(base, tint, opacity);
+            terminal.set_pane_background(background);
+            if context.is_some() {
+                tints.push((*pane_id, background.rgb));
+            }
+        }
+        self.paint_pane_tints(&tints, opacity);
     }
 
     /// Re-resolves one pane's badge/border and repaints the tab's pane
@@ -2609,50 +2653,29 @@ impl TabWidget {
         }
     }
 
-    /// Repaints the background of every pane of this tab from the colour
-    /// it displays.
+    /// Loads the tint stylesheet: one rule per pane showing a context colour,
+    /// painting its pushed background at `opacity` on its wrapper.
     ///
-    /// The entries are `(pane, resolved context, tint strength)`: the
-    /// *resolved* context, not
-    /// the pane's own, because a pane inheriting its tab's colour is showing
-    /// that colour and is tinted by it. Only the badge and the frame stay
-    /// pane-scoped — those exist to mark a pane that differs from its
-    /// neighbours.
+    /// The entries come from the *resolved* context, not the pane's own,
+    /// because a pane inheriting its tab's colour is showing that colour and is
+    /// tinted by it. Only the badge and the frame stay pane-scoped — those
+    /// exist to mark a pane that differs from its neighbours.
     ///
-    /// A pane's background is painted by CSS rather than by the renderer (the
-    /// renderer leaves default cells alone so the window's opacity shows
-    /// through), so the tint is a stylesheet rule keyed on a per-pane class. The
-    /// whole tab's rules are rebuilt in one string and skipped when
-    /// unchanged: re-parsing a display-attached provider invalidates the style
-    /// of every widget on the display.
-    fn paint_pane_tints(
-        &self,
-        panes: &[(PaneId, Option<tililix_core::context::ContextColorSpec>, f32)],
-        opacity: f64,
-    ) {
+    /// The pane's background is painted by CSS on its wrapper rather than by
+    /// the renderer (the renderer leaves default cells alone so the window's
+    /// opacity shows through), so the tint is a stylesheet rule keyed on a
+    /// per-pane class. The whole tab's rules are rebuilt in one string and
+    /// skipped when unchanged: re-parsing a display-attached provider
+    /// invalidates the style of every widget on the display.
+    fn paint_pane_tints(&self, tints: &[(PaneId, tililix_core::HexColor)], opacity: f64) {
         let mut css = String::new();
-        for (pane_id, spec, strength) in panes {
-            let Some(spec) = spec else { continue };
-            let Some(terminal) = self.terminal_for(*pane_id) else {
-                continue;
-            };
-            let Some(profile) = terminal.scheme_color_profile() else {
-                continue;
-            };
-            let Some(base) = terminal.base_background() else {
-                continue;
-            };
-            let tinted = tililix_core::context::tinted_background(
-                base,
-                profile.resolve_context_color(spec),
-                *strength,
-            );
+        for (pane_id, rgb) in tints {
             css.push_str(&format!(
                 ".{} {{ background: rgba({},{},{},{opacity}); }} ",
                 pane_css_class(*pane_id),
-                tinted.r,
-                tinted.g,
-                tinted.b,
+                rgb.r,
+                rgb.g,
+                rgb.b,
             ));
         }
         let imp = self.imp();
@@ -4979,7 +5002,539 @@ mod tests {
             .apply_profile_scheme(scheme);
     }
 
-    /// Re-tagging a pane must move its background, not just its badge.
+    /// The leaves of `tid`, in tree order.
+    fn leaves(app: &crate::application::Application, tid: tililix_core::TabId) -> Vec<PaneId> {
+        app.workspace()
+            .borrow()
+            .tab(tid)
+            .expect("the tab")
+            .layout
+            .leaves()
+    }
+
+    /// The background `pane` must hold, from its inputs: its terminal's scheme
+    /// background; the context colour it shows, harmonized against that scheme,
+    /// at its profile's tint strength (none when untagged or at strength 0);
+    /// the configured opacity.
+    fn expected_background(
+        app: &crate::application::Application,
+        tid: tililix_core::TabId,
+        tab: &TabWidget,
+        pane: PaneId,
+    ) -> tililix_core::PaneBackground {
+        let config = app.config();
+        let terminal = tab.terminal_for(pane).expect("the pane's terminal");
+        let base = terminal.base_background().expect("the pane has a scheme");
+        let (spec, profile_name) = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            let model = ws.tab(tid).expect("the tab");
+            (
+                model
+                    .resolve_context(pane)
+                    .and_then(|resolved| resolved.color().cloned()),
+                model
+                    .layout
+                    .find_leaf(pane)
+                    .and_then(|leaf| leaf.profile.clone()),
+            )
+        };
+        let (profile, _) = tililix_core::resolve_profile(
+            profile_name.as_deref(),
+            &config.default_profile,
+            &config.profiles,
+        );
+        let strength = profile.context_tint;
+        let tint = spec.filter(|_| strength > 0.0).map(|spec| {
+            let harmonizer = terminal
+                .scheme_color_profile()
+                .expect("a pane with a scheme harmonizes its colour");
+            (harmonizer.resolve_context_color(&spec), strength)
+        });
+        tililix_core::pane_background(base, tint, config.appearance.background_opacity)
+    }
+
+    /// The background `pane`'s terminal holds; panics before the first push.
+    fn pushed(tab: &TabWidget, pane: PaneId) -> tililix_core::PaneBackground {
+        tab.terminal_for(pane)
+            .expect("the pane's terminal")
+            .pane_background()
+            .expect("the tab pushed a background to the pane")
+    }
+
+    /// A value no real pane holds, written over a pane's push so a test can
+    /// tell a fresh push from a value left over from an earlier one.
+    const STAIN: tililix_core::PaneBackground = tililix_core::PaneBackground {
+        rgb: tililix_core::HexColor { r: 1, g: 2, b: 3 },
+        alpha: 0.25,
+    };
+
+    /// Overwrites `pane`'s pushed background with [`STAIN`].
+    fn stain(tab: &TabWidget, pane: PaneId) {
+        tab.terminal_for(pane)
+            .expect("the pane's terminal")
+            .set_pane_background(STAIN);
+    }
+
+    /// Asserts every pane of `tid` holds what its inputs give.
+    fn assert_pushed(
+        app: &crate::application::Application,
+        tid: tililix_core::TabId,
+        tab: &TabWidget,
+        when: &str,
+    ) {
+        for pane in leaves(app, tid) {
+            assert_eq!(
+                pushed(tab, pane),
+                expected_background(app, tid, tab, pane),
+                "{when}: pane {pane}"
+            );
+        }
+    }
+
+    /// A pane holds its background from creation, before anything is drawn:
+    /// the window's first pane untagged and at the configured opacity, a pane
+    /// split off with a colour already tinted.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh background_new_pane"]
+    fn background_new_pane() {
+        let (app, tid, tab) = seeded_app();
+        let first = tab.focused_pane();
+        assert_eq!(
+            tab.terminal_for(first).and_then(|t| t.pane_background()),
+            Some(expected_background(&app, tid, &tab, first)),
+            "the window's first pane is pushed when it is created"
+        );
+
+        // No pump from here: the split pane has not drawn a frame yet.
+        let tagged = tab
+            .split_pane_at(
+                first,
+                SplitDirection::Horizontal,
+                None,
+                Some(context_tag(25.0)),
+                None,
+            )
+            .expect("the split");
+        let held = tab.terminal_for(tagged).and_then(|t| t.pane_background());
+        assert_eq!(
+            held,
+            Some(expected_background(&app, tid, &tab, tagged)),
+            "a new pane holds its background before its first frame"
+        );
+        let base = tab
+            .terminal_for(tagged)
+            .and_then(|t| t.base_background())
+            .expect("the new pane has a scheme");
+        assert_ne!(
+            held.map(|bg| bg.rgb),
+            Some(base),
+            "a pane split off with a colour starts tinted"
+        );
+    }
+
+    /// Tagging a pane, then the whole tab, pushes every pane of the tab its
+    /// new background, and the stylesheet still paints what the pane holds.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh background_retag"]
+    fn background_retag() {
+        let (app, tid, tab) = seeded_app();
+        tab.split_focused(SplitDirection::Horizontal, None);
+        pump(400);
+        let panes = leaves(&app, tid);
+        assert_eq!(panes.len(), 2);
+
+        for &pane in &panes {
+            stain(&tab, pane);
+        }
+        let summary = app
+            .workspace()
+            .borrow_mut()
+            .set_pane_context(tid, panes[0], Some(context_tag(25.0)))
+            .expect("a pane colour");
+        crate::reconcile::apply(&app, &summary);
+        assert_pushed(&app, tid, &tab, "after a pane tag");
+        let tinted = pushed(&tab, panes[0]).rgb;
+        assert_eq!(
+            tint_rgb(&tab, panes[0]),
+            Some((tinted.r, tinted.g, tinted.b)),
+            "the stylesheet paints what the pane holds"
+        );
+
+        for &pane in &panes {
+            stain(&tab, pane);
+        }
+        let summary = app
+            .workspace()
+            .borrow_mut()
+            .set_tab_context(tid, Some(context_tag(235.0)))
+            .expect("a tab colour");
+        crate::reconcile::apply(&app, &summary);
+        assert_pushed(&app, tid, &tab, "after a tab tag");
+    }
+
+    /// Switching a tagged pane to another profile pushes the background of
+    /// the new scheme, tinted again.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh background_reprofile"]
+    fn background_reprofile() {
+        let (app, tid, tab) = seeded_app();
+        let mut config = app.config();
+        config.profiles.insert(
+            "Light".to_string(),
+            tililix_core::Profile {
+                color_scheme: "solarized-light".to_string(),
+                ..Default::default()
+            },
+        );
+        app.set_config_for_test(config.clone());
+        tab.split_focused(SplitDirection::Horizontal, None);
+        pump(400);
+        let pane = tab.focused_pane();
+        let summary = app
+            .workspace()
+            .borrow_mut()
+            .set_pane_context(tid, pane, Some(context_tag(25.0)))
+            .expect("a pane colour");
+        crate::reconcile::apply(&app, &summary);
+
+        stain(&tab, pane);
+        let summary = app
+            .workspace()
+            .borrow_mut()
+            .set_pane_profile(tid, pane, Some("Light".to_string()))
+            .expect("a real profile change");
+        crate::reconcile::apply(&app, &summary);
+
+        let (light, _) =
+            tililix_core::resolve_color_scheme("solarized-light", &config.color_schemes);
+        assert_eq!(
+            tab.terminal_for(pane).and_then(|t| t.base_background()),
+            Some(light.background),
+            "precondition: the pane wears the new scheme"
+        );
+        assert_pushed(&app, tid, &tab, "after the profile switch");
+    }
+
+    /// A split and a close relayout the tab; both push every pane left in it.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh background_relayout"]
+    fn background_relayout() {
+        let (app, tid, tab) = seeded_app();
+        let first = tab.focused_pane();
+
+        stain(&tab, first);
+        let second = tab
+            .split_pane_at(first, SplitDirection::Horizontal, None, None, None)
+            .expect("the split");
+        assert_pushed(&app, tid, &tab, "after the split");
+
+        stain(&tab, first);
+        tab.close_pane(second);
+        pump(200);
+        assert_eq!(
+            leaves(&app, tid),
+            vec![first],
+            "precondition: one pane left"
+        );
+        assert_pushed(&app, tid, &tab, "after the close");
+    }
+
+    /// Applies `edit` to the live config the way a reload does (diff, then
+    /// dispatch), without reading or writing the config file.
+    fn reconfigure(
+        app: &crate::application::Application,
+        edit: impl FnOnce(&mut tililix_core::Config),
+    ) {
+        let old = app.config();
+        let mut new = old.clone();
+        edit(&mut new);
+        app.set_config_for_test(new.clone());
+        app.apply_config_changes(&new, old.diff(&new));
+    }
+
+    /// The profile panes resolve to when they name none, or name the default.
+    fn default_profile(config: &tililix_core::Config) -> tililix_core::Profile {
+        tililix_core::resolve_profile(None, &config.default_profile, &config.profiles)
+            .0
+            .clone()
+    }
+
+    /// A two-pane tab whose first pane is tagged; returns its panes.
+    fn tagged_split(
+        app: &crate::application::Application,
+        tid: tililix_core::TabId,
+        tab: &TabWidget,
+    ) -> Vec<PaneId> {
+        tab.split_focused(SplitDirection::Horizontal, None);
+        pump(400);
+        let panes = leaves(app, tid);
+        let summary = app
+            .workspace()
+            .borrow_mut()
+            .set_pane_context(tid, panes[0], Some(context_tag(25.0)))
+            .expect("a pane colour");
+        crate::reconcile::apply(app, &summary);
+        panes
+    }
+
+    /// Editing the scheme of the panes' profile pushes the new background to
+    /// tagged and untagged panes alike.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh background_scheme_change"]
+    fn background_scheme_change() {
+        let (app, tid, tab) = seeded_app();
+        let panes = tagged_split(&app, tid, &tab);
+        for &pane in &panes {
+            stain(&tab, pane);
+        }
+
+        reconfigure(&app, |config| {
+            let mut profile = default_profile(config);
+            profile.color_scheme = "solarized-light".to_string();
+            config
+                .profiles
+                .insert(config.default_profile.clone(), profile);
+        });
+
+        assert_pushed(&app, tid, &tab, "after the scheme edit");
+        let config = app.config();
+        let (light, _) =
+            tililix_core::resolve_color_scheme("solarized-light", &config.color_schemes);
+        assert_eq!(
+            pushed(&tab, panes[1]).rgb,
+            light.background,
+            "the untagged pane wears the new scheme's background"
+        );
+    }
+
+    /// Editing a profile's tint strength re-tints its tagged panes.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh background_context_tint"]
+    fn background_context_tint() {
+        let (app, tid, tab) = seeded_app();
+        let panes = tagged_split(&app, tid, &tab);
+        let before = pushed(&tab, panes[0]);
+        for &pane in &panes {
+            stain(&tab, pane);
+        }
+
+        reconfigure(&app, |config| {
+            let mut profile = default_profile(config);
+            profile.context_tint = 0.8;
+            config
+                .profiles
+                .insert(config.default_profile.clone(), profile);
+        });
+
+        assert_pushed(&app, tid, &tab, "after the strength edit");
+        assert_ne!(
+            pushed(&tab, panes[0]).rgb,
+            before.rgb,
+            "a stronger tint moves the tagged pane's background"
+        );
+    }
+
+    /// Points `XDG_CONFIG_HOME` at a fresh scratch directory, so a test that
+    /// saves or reloads the config never touches the developer's own file.
+    /// Call it before anything reads the config path.
+    fn scratch_config_home(tag: &str) -> std::path::PathBuf {
+        let home = std::env::temp_dir().join(format!("tililix-bg-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&home).expect("scratch config home");
+        std::env::set_var("XDG_CONFIG_HOME", &home);
+        assert!(crate::config_watcher::config_path().starts_with(&home));
+        home
+    }
+
+    /// The first `T` under `root` (depth-first, `root` included) that `keep`
+    /// accepts.
+    fn find_descendant<T: IsA<gtk4::Widget>>(
+        root: &gtk4::Widget,
+        keep: &dyn Fn(&T) -> bool,
+    ) -> Option<T> {
+        if let Some(found) = root.downcast_ref::<T>() {
+            if keep(found) {
+                return Some(found.clone());
+            }
+        }
+        let mut child = root.first_child();
+        while let Some(c) = child {
+            if let Some(found) = find_descendant(&c, keep) {
+                return Some(found);
+            }
+            child = c.next_sibling();
+        }
+        None
+    }
+
+    /// Moving the real opacity slider in the preferences pushes the new alpha
+    /// to every pane.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh background_opacity_slider"]
+    fn background_opacity_slider() {
+        use libadwaita::prelude::*;
+        let home = scratch_config_home("opacity");
+        let (app, tid, tab) = seeded_app();
+        let pane = tab.focused_pane();
+        stain(&tab, pane);
+        let wid = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.windows()[0].id
+        };
+        let window = app.window_widget(wid).expect("the window");
+        crate::preferences::show_preferences(&window);
+        pump(300);
+        let dialog = window.visible_dialog().expect("the preferences dialog");
+        let row: libadwaita::ActionRow = find_descendant(
+            dialog.upcast_ref::<gtk4::Widget>(),
+            &|row: &libadwaita::ActionRow| row.title().as_str() == "Background Opacity",
+        )
+        .expect("the opacity row");
+        let slider: gtk4::Scale =
+            find_descendant(row.upcast_ref::<gtk4::Widget>(), &|_: &gtk4::Scale| true)
+                .expect("the opacity slider");
+
+        slider.set_value(0.5);
+        pump(100);
+
+        let held = pushed(&tab, pane);
+        assert!(
+            (held.alpha - 0.5).abs() < f32::EPSILON,
+            "the slider's value reaches the pane: {held:?}"
+        );
+        assert_pushed(&app, tid, &tab, "after the slider moved");
+
+        dialog.force_close();
+        // The save is debounced by 500 ms: let it land in the scratch home.
+        pump(800);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A config file edited on disk and reloaded pushes its opacity and its
+    /// tint strength to the panes.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh background_hot_reload"]
+    fn background_hot_reload() {
+        let home = scratch_config_home("reload");
+        let (app, tid, tab) = seeded_app();
+        let panes = tagged_split(&app, tid, &tab);
+        let before = pushed(&tab, panes[0]);
+        for &pane in &panes {
+            stain(&tab, pane);
+        }
+
+        let file = crate::config_watcher::config_path();
+        std::fs::create_dir_all(file.parent().expect("a config dir")).expect("config dir");
+        std::fs::write(
+            &file,
+            "[appearance]\nbackground_opacity = 0.75\n\n[profiles.default]\ncontext_tint = 0.6\n",
+        )
+        .expect("config written");
+        app.reload_config();
+        pump(100);
+
+        assert_pushed(&app, tid, &tab, "after the reload");
+        let after = pushed(&tab, panes[0]);
+        assert!(
+            (after.alpha - 0.75).abs() < f32::EPSILON,
+            "the reloaded opacity reaches the pane: {after:?}"
+        );
+        assert_ne!(
+            after.rgb, before.rgb,
+            "the reloaded strength reaches the pane"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A tab moved to another window travels whole, with no relayout; its
+    /// panes are pushed their backgrounds again where it lands.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh background_tab_move"]
+    fn background_tab_move() {
+        let (app, tid, tab) = seeded_app();
+        tab.split_focused(SplitDirection::Horizontal, None);
+        pump(400);
+        let source = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.windows()[0].id
+        };
+        // A second tab keeps the source window alive after the move.
+        let created = app
+            .workspace()
+            .borrow_mut()
+            .new_tab_in_window(source, 1, None)
+            .expect("a second tab");
+        crate::reconcile::apply(&app, &created);
+        pump(300);
+        crate::cli_ops::open_window(&app, None);
+        pump(300);
+        let dest = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.windows()
+                .iter()
+                .map(|w| w.id)
+                .find(|&id| id != source)
+                .expect("a second window")
+        };
+
+        for pane in leaves(&app, tid) {
+            stain(&tab, pane);
+        }
+        let moved = app
+            .workspace()
+            .borrow_mut()
+            .move_tab_to_window(tid, dest, 1)
+            .expect("a cross-window move");
+        crate::reconcile::apply(&app, &moved);
+        pump(400);
+
+        let holder = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.windows()
+                .iter()
+                .find(|w| w.tabs.contains(&tid))
+                .map(|w| w.id)
+        };
+        assert_eq!(holder, Some(dest), "precondition: the tab moved");
+        assert_pushed(&app, tid, &tab, "after the move");
+    }
+
+    /// The header gradient is built from the backgrounds the top-edge panes
+    /// hold — the pushed values, not a re-derivation from their scheme class.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh background_header_gradient"]
+    fn background_header_gradient() {
+        let (app, tid, tab) = seeded_app();
+        let panes = tagged_split(&app, tid, &tab);
+        let colours = |chrome: &crate::application::WindowChrome| -> Vec<(f64, f64, f64)> {
+            chrome.stops.iter().map(|s| (s.r, s.g, s.b)).collect()
+        };
+
+        let chrome = tab.window_chrome(&app.config());
+        for &pane in &panes {
+            assert!(
+                colours(&chrome).contains(&pushed(&tab, pane).rgb.to_f64()),
+                "the header carries pane {pane}'s background: {:?}",
+                colours(&chrome)
+            );
+        }
+
+        for &pane in &panes {
+            stain(&tab, pane);
+        }
+        let chrome = tab.window_chrome(&app.config());
+        assert!(
+            !chrome.stops.is_empty() && colours(&chrome).iter().all(|c| *c == STAIN.rgb.to_f64()),
+            "the header reads the pushed value: {:?}",
+            colours(&chrome)
+        );
+    }
+
+    /// Re-tagging a pane must move the background it holds, not just its badge.
     ///
     /// The badge and the tint are two readings of the same context, and the
     /// `recontext_panes` step used to repaint only the badge: the dot showed
@@ -5010,7 +5565,13 @@ mod tests {
                     .expect("the tag is a real change");
             }
             tab.update_pane_context_visual(pane);
-            tint_rgb(&tab, pane).expect("a tagged pane is painted with its tint")
+            let held = pushed(&tab, pane);
+            assert_eq!(
+                held,
+                expected_background(&app, tid, &tab, pane),
+                "the pane holds the background of its new colour"
+            );
+            held.rgb
         };
 
         let red = tag(25.0);
@@ -5047,14 +5608,21 @@ mod tests {
                 .expect("the tag is a real change");
         }
         tab.update_pane_context_visual(pane);
-        let on_dark = tint_rgb(&tab, pane).expect("a tagged pane is painted with its tint");
+        let on_dark = pushed(&tab, pane).rgb;
 
         dress_pane(&tab, pane, light);
         tab.update_pane_context_visual(pane);
-        let on_light = tint_rgb(&tab, pane).expect("the tint survives the scheme change");
+        let on_light = pushed(&tab, pane);
+        assert_eq!(
+            on_light,
+            expected_background(&app, tid, &tab, pane),
+            "the tint is recomputed from the light background"
+        );
+        let on_light = on_light.rgb;
 
-        let luma =
-            |(r, g, b): (u8, u8, u8)| 0.2126 * r as f64 + 0.7152 * g as f64 + 0.0722 * b as f64;
+        let luma = |c: tililix_core::HexColor| {
+            0.2126 * f64::from(c.r) + 0.7152 * f64::from(c.g) + 0.0722 * f64::from(c.b)
+        };
         assert!(
             luma(on_light) > luma(on_dark) + 100.0,
             "a light scheme must take a light tint; got {on_light:?} after {on_dark:?}"

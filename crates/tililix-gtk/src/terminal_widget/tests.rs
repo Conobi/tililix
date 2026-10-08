@@ -880,3 +880,40 @@ mod visibility_tests {
         );
     }
 }
+
+/// A pane holds no background until its tab pushes one, then the last push.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh pane_background_holds_the_last_push"]
+fn pane_background_holds_the_last_push() {
+    crate::test_display::init_test_display();
+    let widget = quiet_widget();
+    assert_eq!(
+        widget.pane_background(),
+        None,
+        "nothing is pushed at construction"
+    );
+
+    let dark = tililix_core::pane_background(
+        tililix_core::HexColor {
+            r: 40,
+            g: 40,
+            b: 40,
+        },
+        None,
+        0.92,
+    );
+    let light = tililix_core::pane_background(
+        tililix_core::HexColor {
+            r: 250,
+            g: 250,
+            b: 240,
+        },
+        Some(((200, 40, 40), 0.3)),
+        1.0,
+    );
+    widget.set_pane_background(dark);
+    assert_eq!(widget.pane_background(), Some(dark));
+    widget.set_pane_background(light);
+    widget.set_pane_background(light);
+    assert_eq!(widget.pane_background(), Some(light), "the last push wins");
+}
