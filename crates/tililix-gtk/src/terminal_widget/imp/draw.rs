@@ -4,9 +4,13 @@
 use glib::subclass::prelude::*;
 use gtk4::prelude::*;
 use std::cell::{Cell, Ref, RefCell};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tililix_core::bench::LockSite;
 use tililix_core::CursorStyle;
-use tililix_vt::snapshot::{CursorShape, RenderHandle, Snapshot};
+use tililix_term::hold::{self, HoldDecision, HOLD_TIMEOUT};
+use tililix_vt::hold::HoldState;
+use tililix_vt::snapshot::{BeginOutcome, CursorShape, RenderHandle, Snapshot};
 
 use crate::renderer::{RenderParams, TerminalRenderer};
 
@@ -21,8 +25,17 @@ pub(in crate::terminal_widget) struct FrameState {
     /// Fetched once from the terminal; locked after it (order terminal → render).
     pub(in crate::terminal_widget) render: RefCell<Option<RenderHandle>>,
     /// Feed count of the snapshot the last draw painted; the wake callback
-    /// queues a draw only when more output was fed since.
+    /// queues a draw only when more output was fed since. Only a draw that
+    /// copied the terminal updates it: a hidden or held draw leaves it, so
+    /// the output it did not show still gets its frame.
     pub(in crate::terminal_widget) painted_fed: Cell<u64>,
+    /// The terminal's synchronized-output flags, fetched once.
+    pub(in crate::terminal_widget) hold: RefCell<Option<Arc<HoldState>>>,
+    /// One-shot timer that queues a draw at the active hold's deadline.
+    pub(in crate::terminal_widget) hold_deadline: RefCell<Option<glib::SourceId>>,
+    /// Snapshot refreshes so far (tests count copies with it).
+    #[cfg(test)]
+    pub(in crate::terminal_widget) refreshes: Cell<u64>,
 }
 
 impl super::TerminalWidget {
@@ -75,6 +88,13 @@ impl super::TerminalWidget {
                 return;
             };
             let imp = widget.imp();
+            // Mapped but its toplevel is suspended or minimized: nobody sees
+            // this frame, so neither copy nor paint it. Nothing is copied, so
+            // `painted_fed` keeps the last painted count and the wake still
+            // draws newer output once the pane shows again.
+            if !imp.is_visible() {
+                return;
+            }
             let pango_ctx = da.pango_context();
 
             // Lazily create the renderer on first draw (needs PangoContext).
@@ -185,19 +205,32 @@ impl super::TerminalWidget {
         }
     }
 
+    /// Frees the snapshot's grid and image cache (pane hidden); the next
+    /// refresh, on reveal, copies every row.
+    pub(super) fn release_snapshot(&self) {
+        self.frame.snapshot.borrow_mut().release_memory();
+    }
+
     /// Brings the snapshot up to date in the contract's refresh shape: the
     /// render mutex is taken inside the terminal lock and kept after it is
     /// released, so rows are copied while the terminal is free. Then, with no
     /// lock held, it stores the widget's selection for the renderer. Main thread.
     ///
+    /// A synchronized-output hold older than `HOLD_TIMEOUT` is ended first;
+    /// while one stays active the copy is the frame frozen at hold begin.
+    ///
     /// Returns the feed count the copy holds (`TerminalShared::fed_count`,
-    /// read under the same lock), or `None` when nothing was copied.
+    /// read under the same lock), or `None` when the terminal was not read:
+    /// nothing copied, or a held frame, which shows none of the newer output.
     pub(super) fn refresh_snapshot(&self) -> Option<u64> {
+        #[cfg(test)]
+        self.frame.refreshes.set(self.frame.refreshes.get() + 1);
         if self.frame.render.borrow().is_none() {
             let handle = self.with_terminal(LockSite::Draw, |t| t.render_handle());
             *self.frame.render.borrow_mut() = handle;
         }
         let render = self.frame.render.borrow().clone()?;
+        let hold = self.hold_state();
         let shared = self.shared.borrow().clone();
         let mut snap = self.frame.snapshot.borrow_mut();
         let copied = self.with_terminal(LockSite::Draw, |t| {
@@ -205,12 +238,18 @@ impl super::TerminalWidget {
             self.bench.borrow_mut().note_snapshot();
             let fed = shared.as_ref().map_or(0, |s| s.fed_count());
             let mut guard = render.lock();
-            t.begin_snapshot(&mut guard, &mut snap);
-            (guard, fed)
+            if let Some(hold) = &hold {
+                if hold::decide(hold.held_since(), Instant::now(), false) == HoldDecision::End {
+                    // OPT_MODE invokes no callback, so holding render here is safe.
+                    t.end_render_hold();
+                }
+            }
+            let outcome = t.begin_snapshot(&mut guard, &mut snap);
+            (guard, fed, outcome)
         });
-        let fed = copied.map(|(mut guard, fed)| {
+        let copied = copied.map(|(mut guard, fed, outcome)| {
             guard.finish_snapshot(&mut snap);
-            fed
+            (fed, outcome)
         });
         snap.set_selection(
             self.sel
@@ -218,12 +257,98 @@ impl super::TerminalWidget {
                 .borrow()
                 .zip(*self.sel.selection_end.borrow()),
         );
-        fed
+        drop(snap);
+        let held = matches!(copied, Some((_, BeginOutcome::Held)));
+        self.track_hold_deadline(held, hold.as_ref().and_then(|h| h.held_since()));
+        match copied {
+            Some((fed, BeginOutcome::Updated)) => Some(fed),
+            _ => None,
+        }
+    }
+
+    /// The user scrolls the viewport or starts a selection: ends the
+    /// program's hold now, so what they act on is live, and redraws.
+    pub(super) fn end_hold_for_interaction(&self) {
+        let Some(hold) = self.hold_state() else {
+            return;
+        };
+        if hold::decide(hold.held_since(), Instant::now(), true) == HoldDecision::End {
+            self.with_terminal(LockSite::Other, |t| t.end_render_hold());
+            self.queue_draw();
+        }
+    }
+
+    /// The terminal's hold flags, fetched once (one lock) and kept.
+    fn hold_state(&self) -> Option<Arc<HoldState>> {
+        if let Some(hold) = self.frame.hold.borrow().as_ref() {
+            return Some(Arc::clone(hold));
+        }
+        let hold = self.with_terminal(LockSite::Other, |t| t.hold_state())?;
+        *self.frame.hold.borrow_mut() = Some(Arc::clone(&hold));
+        Some(hold)
+    }
+
+    /// While refreshes are held, keeps one one-shot timer that queues a draw
+    /// at the hold's deadline, so a program that holds and then goes quiet
+    /// is not frozen past `HOLD_TIMEOUT`; the check itself stays in the
+    /// refresh. Removed as soon as a refresh is no longer held.
+    fn track_hold_deadline(&self, held: bool, since: Option<Instant>) {
+        let since = match (held, since) {
+            (true, Some(since)) => since,
+            _ => {
+                if let Some(id) = self.frame.hold_deadline.take() {
+                    id.remove();
+                }
+                return;
+            }
+        };
+        if self.frame.hold_deadline.borrow().is_some() {
+            return;
+        }
+        let wait = HOLD_TIMEOUT.saturating_sub(since.elapsed()) + Duration::from_millis(1);
+        let weak = self.obj().downgrade();
+        let id = glib::timeout_add_local_once(wait, move || {
+            if let Some(widget) = weak.upgrade() {
+                let imp = widget.imp();
+                imp.frame.hold_deadline.take();
+                imp.queue_draw();
+            }
+        });
+        *self.frame.hold_deadline.borrow_mut() = Some(id);
     }
 
     /// The frame last copied; hit-testing reads it so what is selected is what is drawn.
     pub(in crate::terminal_widget) fn snapshot(&self) -> Ref<'_, Snapshot> {
         self.frame.snapshot.borrow()
+    }
+}
+
+#[cfg(test)]
+impl super::TerminalWidget {
+    /// Snapshot refreshes so far.
+    pub(in crate::terminal_widget) fn refresh_count(&self) -> u64 {
+        self.frame.refreshes.get()
+    }
+
+    /// Each snapshot row's text, without trailing blanks; empty once released.
+    pub(in crate::terminal_widget) fn snapshot_text(&self) -> Vec<String> {
+        let snap = self.frame.snapshot.borrow();
+        (0..snap.rows())
+            .map(|r| {
+                let line: String = snap.screen().row(r).iter().map(|c| c.c).collect();
+                line.trim_end_matches([' ', '\0']).to_owned()
+            })
+            .collect()
+    }
+
+    /// Whether the program's synchronized-output hold is active.
+    pub(in crate::terminal_widget) fn hold_active_for_test(&self) -> bool {
+        self.hold_state().is_some_and(|h| h.held())
+    }
+
+    /// Queues a draw whatever the visibility (callers normally gate on it).
+    pub(in crate::terminal_widget) fn queue_draw_for_test(&self) {
+        self.queue_draw();
     }
 }
 

@@ -1,0 +1,482 @@
+//! Raises the GTK main thread to nice −10 so input and Ctrl+C stay prompt
+//! while panes hog the CPU. rtkit is the backend today; a Flatpak build adds
+//! the xdg-desktop-portal Realtime backend behind the same trait. Children
+//! and threads created after the boost start at nice 0: rtkit sets
+//! SCHED_RESET_ON_FORK, and the PTY child resets its nice before exec.
+
+use std::fmt;
+use std::time::Duration;
+
+use gio::prelude::*;
+
+/// The GTK main thread's target nice. rtkit allows down to −15 by default;
+/// −10 keeps headroom below mutter's KMS thread.
+pub(crate) const MAIN_THREAD_NICE: i32 = -10;
+
+/// Why the boost did not happen; startup carries on unboosted in every case.
+#[derive(Debug)]
+pub(crate) enum BoostError {
+    /// No backend to ask: no system bus, rtkit not installed or not running.
+    Unavailable(String),
+    /// The backend answered no (policy, rate limit, RLIMIT_NICE interplay).
+    Refused(String),
+    /// No answer within the call timeout.
+    Timeout,
+}
+
+impl fmt::Display for BoostError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unavailable(why) => write!(f, "no priority service ({why})"),
+            Self::Refused(why) => write!(f, "the priority service refused ({why})"),
+            Self::Timeout => f.write_str("the priority service did not answer in time"),
+        }
+    }
+}
+
+/// One way to raise a thread's priority. rtkit now; a Flatpak build adds
+/// the Realtime portal.
+pub(crate) trait PriorityBackend {
+    /// Asynchronous; `done` runs once, on the main context. Must never block startup.
+    fn boost(&self, tid: u64, nice: i32, done: Box<dyn FnOnce(Result<(), BoostError>)>);
+}
+
+/// Called once from `Application::startup`, on the main thread: asks for
+/// [`MAIN_THREAD_NICE`] for this thread, logs success at debug and failure
+/// once at info.
+pub(crate) fn boost_main_thread(backend: &dyn PriorityBackend) {
+    let tid = crate::ffi::current_tid();
+    let Ok(thread) = u64::try_from(tid) else {
+        log::info!("main thread runs at normal priority: invalid thread id {tid}");
+        return;
+    };
+    backend.boost(
+        thread,
+        MAIN_THREAD_NICE,
+        Box::new(move |outcome| report(tid, outcome)),
+    );
+}
+
+/// Logs the boost's outcome with the nice the kernel now reports.
+fn report(tid: i32, outcome: Result<(), BoostError>) {
+    match outcome {
+        Ok(()) => match crate::ffi::thread_nice(tid) {
+            Ok(nice) => log::debug!("main thread {tid} raised to nice {nice}"),
+            Err(e) => log::debug!("main thread {tid} raised; its nice is unreadable: {e}"),
+        },
+        Err(e) => log::info!("main thread runs at normal priority: {e}"),
+    }
+}
+
+/// Sorts a D-Bus call failure: a timeout, a missing service, or a refusal.
+fn classify(error: &glib::Error) -> BoostError {
+    let timed_out = error.matches(gio::IOErrorEnum::TimedOut)
+        || error.matches(gio::DBusError::Timeout)
+        || error.matches(gio::DBusError::TimedOut)
+        || error.matches(gio::DBusError::NoReply);
+    if timed_out {
+        return BoostError::Timeout;
+    }
+    let missing = [
+        gio::DBusError::ServiceUnknown,
+        gio::DBusError::NameHasNoOwner,
+        gio::DBusError::UnknownMethod,
+        gio::DBusError::UnknownObject,
+        gio::DBusError::UnknownInterface,
+        gio::DBusError::SpawnServiceNotFound,
+    ];
+    if missing.into_iter().any(|kind| error.matches(kind)) {
+        BoostError::Unavailable(error.message().to_owned())
+    } else {
+        BoostError::Refused(error.message().to_owned())
+    }
+}
+
+/// rtkit's well-known name, object path and interface on the system bus.
+const RTKIT_NAME: &str = "org.freedesktop.RealtimeKit1";
+const RTKIT_PATH: &str = "/org/freedesktop/RealtimeKit1";
+const RTKIT_IFACE: &str = "org.freedesktop.RealtimeKit1";
+/// rtkit answers in milliseconds; past this the boost is abandoned.
+const RTKIT_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// `org.freedesktop.RealtimeKit1.MakeThreadHighPriority` on the system bus
+/// (gio, no zbus). rtkit sets SCHED_RESET_ON_FORK on the thread, so what it
+/// later forks or spawns starts at nice 0.
+pub(crate) struct Rtkit;
+
+impl PriorityBackend for Rtkit {
+    fn boost(&self, tid: u64, nice: i32, done: Box<dyn FnOnce(Result<(), BoostError>)>) {
+        gio::bus_get(
+            gio::BusType::System,
+            gio::Cancellable::NONE,
+            move |bus| match bus {
+                Ok(connection) => make_thread_high_priority(
+                    &connection,
+                    RTKIT_NAME,
+                    tid,
+                    nice,
+                    RTKIT_TIMEOUT,
+                    done,
+                ),
+                Err(e) => done(Err(BoostError::Unavailable(format!(
+                    "no system bus: {}",
+                    e.message()
+                )))),
+            },
+        );
+    }
+}
+
+/// Sends the rtkit call to `bus_name` without waiting; `done` gets its outcome.
+fn make_thread_high_priority(
+    connection: &gio::DBusConnection,
+    bus_name: &str,
+    tid: u64,
+    nice: i32,
+    timeout: Duration,
+    done: Box<dyn FnOnce(Result<(), BoostError>)>,
+) {
+    let timeout_ms = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
+    connection.call(
+        Some(bus_name),
+        RTKIT_PATH,
+        RTKIT_IFACE,
+        "MakeThreadHighPriority",
+        Some(&(tid, nice).to_variant()),
+        None,
+        gio::DBusCallFlags::NONE,
+        timeout_ms,
+        gio::Cancellable::NONE,
+        move |reply| done(reply.map(|_| ()).map_err(|e| classify(&e))),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// Records each request and refuses it at once.
+    struct FakeBackend {
+        calls: Rc<RefCell<Vec<(u64, i32)>>>,
+    }
+
+    impl PriorityBackend for FakeBackend {
+        fn boost(&self, tid: u64, nice: i32, done: Box<dyn FnOnce(Result<(), BoostError>)>) {
+            self.calls.borrow_mut().push((tid, nice));
+            done(Err(BoostError::Unavailable("fake".to_owned())));
+        }
+    }
+
+    #[test]
+    fn the_main_thread_asks_for_nice_minus_10_for_itself() {
+        let calls = Rc::default();
+        boost_main_thread(&FakeBackend {
+            calls: Rc::clone(&calls),
+        });
+        let tid = u64::try_from(crate::ffi::current_tid()).expect("a thread id is positive");
+        assert_eq!(*calls.borrow(), vec![(tid, -10)]);
+    }
+
+    #[test]
+    fn errors_sort_into_unavailable_refused_and_timeout() {
+        let kind = |e: glib::Error| classify(&e);
+        assert!(matches!(
+            kind(glib::Error::new(gio::IOErrorEnum::TimedOut, "t")),
+            BoostError::Timeout
+        ));
+        assert!(matches!(
+            kind(glib::Error::new(gio::DBusError::NoReply, "t")),
+            BoostError::Timeout
+        ));
+        assert!(matches!(
+            kind(glib::Error::new(gio::DBusError::Timeout, "t")),
+            BoostError::Timeout
+        ));
+        for missing in [
+            gio::DBusError::ServiceUnknown,
+            gio::DBusError::NameHasNoOwner,
+            gio::DBusError::UnknownMethod,
+            gio::DBusError::UnknownObject,
+            gio::DBusError::UnknownInterface,
+        ] {
+            assert!(
+                matches!(
+                    kind(glib::Error::new(missing, "x")),
+                    BoostError::Unavailable(_)
+                ),
+                "{missing:?}"
+            );
+        }
+        assert!(matches!(
+            kind(glib::Error::new(gio::DBusError::AccessDenied, "no")),
+            BoostError::Refused(why) if why == "no"
+        ));
+        assert!(matches!(
+            kind(glib::Error::new(gio::DBusError::Failed, "busy")),
+            BoostError::Refused(_)
+        ));
+    }
+
+    #[test]
+    fn every_error_reads_as_one_log_line() {
+        for e in [
+            BoostError::Unavailable("no rtkit".to_owned()),
+            BoostError::Refused("denied".to_owned()),
+            BoostError::Timeout,
+        ] {
+            let line = e.to_string();
+            assert!(!line.is_empty() && !line.contains('\n'), "{line:?}");
+        }
+    }
+
+    /// Against a fake rtkit on a private bus. Run via `scripts/bus-test.sh`.
+    mod bus_tests {
+        use super::*;
+        use std::time::{Duration, Instant};
+
+        const RTKIT_XML: &str = r#"<node>
+  <interface name="org.freedesktop.RealtimeKit1">
+    <method name="MakeThreadHighPriority">
+      <arg type="t" direction="in"/><arg type="i" direction="in"/>
+    </method>
+  </interface>
+</node>"#;
+
+        /// A fresh connection to the private bus `scripts/bus-test.sh` started.
+        fn private_bus() -> gio::DBusConnection {
+            assert_eq!(
+                std::env::var("TILILIX_TEST_BUS").as_deref(),
+                Ok("1"),
+                "D-Bus tests run only through scripts/bus-test.sh, on a private bus"
+            );
+            let address = std::env::var("DBUS_SESSION_BUS_ADDRESS")
+                .expect("dbus-run-session sets the bus address");
+            gio::DBusConnection::for_address_sync(
+                &address,
+                gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+                    | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
+                None,
+                gio::Cancellable::NONE,
+            )
+            .expect("connect to the private bus")
+        }
+
+        #[derive(Clone, Copy)]
+        enum Answer {
+            Accept,
+            Deny,
+            Silent,
+        }
+
+        /// Records each request; answers per `Answer`, or keeps it unanswered.
+        struct FakeRtkit {
+            connection: gio::DBusConnection,
+            calls: Rc<RefCell<Vec<(u64, i32)>>>,
+            _unanswered: Rc<RefCell<Vec<gio::DBusMethodInvocation>>>,
+            registration: Option<gio::RegistrationId>,
+        }
+
+        /// Unregisters and drains the test's context, so the method closure
+        /// (thread-bound by glib) is freed here, not by whichever thread
+        /// next iterates a shared context.
+        impl Drop for FakeRtkit {
+            fn drop(&mut self) {
+                if let Some(id) = self.registration.take() {
+                    let _ = self.connection.unregister_object(id);
+                }
+                let ctx = glib::MainContext::ref_thread_default();
+                while ctx.iteration(false) {}
+            }
+        }
+
+        impl FakeRtkit {
+            fn start(answer: Answer) -> Self {
+                let connection = private_bus();
+                let info = gio::DBusNodeInfo::for_xml(RTKIT_XML)
+                    .expect("valid XML")
+                    .lookup_interface(RTKIT_IFACE)
+                    .expect("the XML declares the interface");
+                let calls: Rc<RefCell<Vec<(u64, i32)>>> = Rc::default();
+                let unanswered: Rc<RefCell<Vec<gio::DBusMethodInvocation>>> = Rc::default();
+                let (log, keep) = (Rc::clone(&calls), Rc::clone(&unanswered));
+                let registration = connection
+                    .register_object(RTKIT_PATH, &info)
+                    .method_call(move |_, _, _, _, _, params, invocation| {
+                        if let Some(args) = params.get::<(u64, i32)>() {
+                            log.borrow_mut().push(args);
+                        }
+                        match answer {
+                            Answer::Accept => invocation.return_value(None),
+                            Answer::Deny => invocation.return_dbus_error(
+                                "org.freedesktop.DBus.Error.AccessDenied",
+                                "not allowed",
+                            ),
+                            Answer::Silent => keep.borrow_mut().push(invocation),
+                        }
+                    })
+                    .build()
+                    .expect("register the fake rtkit");
+                Self {
+                    connection,
+                    calls,
+                    _unanswered: unanswered,
+                    registration: Some(registration),
+                }
+            }
+
+            fn name(&self) -> String {
+                self.connection
+                    .unique_name()
+                    .expect("a bus connection has a unique name")
+                    .to_string()
+            }
+        }
+
+        /// Asks `bus_name` to boost thread 4242 and pumps until it answers (5 s cap).
+        fn ask(bus_name: &str, timeout: Duration) -> Result<(), BoostError> {
+            let client = private_bus();
+            let outcome: Rc<RefCell<Option<Result<(), BoostError>>>> = Rc::default();
+            let sink = Rc::clone(&outcome);
+            make_thread_high_priority(
+                &client,
+                bus_name,
+                4242,
+                MAIN_THREAD_NICE,
+                timeout,
+                Box::new(move |r| *sink.borrow_mut() = Some(r)),
+            );
+            let ctx = glib::MainContext::ref_thread_default();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while outcome.borrow().is_none() && Instant::now() < deadline {
+                ctx.iteration(false);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let answered = outcome.borrow_mut().take();
+            answered.expect("the call completes within 5 s")
+        }
+
+        /// Runs `body` on a fresh thread-default context: libtest gives each
+        /// test its own thread, and glib's thread-bound closures must be
+        /// dispatched and freed on the thread that made them.
+        fn on_own_context(body: impl FnOnce()) {
+            glib::MainContext::new()
+                .with_thread_default(body)
+                .expect("own the test's main context");
+        }
+
+        #[test]
+        #[ignore = "needs the private bus; run via scripts/bus-test.sh priority"]
+        fn an_accepted_boost_carries_the_thread_and_the_nice() {
+            on_own_context(|| {
+                let rtkit = FakeRtkit::start(Answer::Accept);
+                assert!(ask(&rtkit.name(), RTKIT_TIMEOUT).is_ok());
+                assert_eq!(*rtkit.calls.borrow(), vec![(4242, -10)]);
+            });
+        }
+
+        #[test]
+        #[ignore = "needs the private bus; run via scripts/bus-test.sh priority"]
+        fn a_denied_boost_is_refused() {
+            on_own_context(|| {
+                let rtkit = FakeRtkit::start(Answer::Deny);
+                assert!(matches!(
+                    ask(&rtkit.name(), RTKIT_TIMEOUT),
+                    Err(BoostError::Refused(_))
+                ));
+            });
+        }
+
+        #[test]
+        #[ignore = "needs the private bus; run via scripts/bus-test.sh priority"]
+        fn a_bus_without_rtkit_is_unavailable() {
+            on_own_context(|| {
+                assert!(matches!(
+                    ask(RTKIT_NAME, RTKIT_TIMEOUT),
+                    Err(BoostError::Unavailable(_))
+                ));
+            });
+        }
+
+        #[test]
+        #[ignore = "needs the private bus; run via scripts/bus-test.sh priority"]
+        fn a_silent_rtkit_times_out() {
+            on_own_context(|| {
+                let rtkit = FakeRtkit::start(Answer::Silent);
+                let started = Instant::now();
+                assert!(matches!(
+                    ask(&rtkit.name(), Duration::from_millis(200)),
+                    Err(BoostError::Timeout)
+                ));
+                assert!(
+                    started.elapsed() < Duration::from_secs(2),
+                    "the call timeout bounds the wait"
+                );
+            });
+        }
+    }
+
+    /// The kernel half of the design, on this machine's own rtkit: once the
+    /// thread is boosted, a thread it creates and a process it forks start
+    /// at nice 0 (SCHED_RESET_ON_FORK), while it stays at −10.
+    #[test]
+    #[ignore = "asks the system rtkit to boost this thread; run via scripts/bus-test.sh system_rtkit"]
+    fn system_rtkit_boost_leaves_new_threads_and_children_at_nice_0() {
+        use std::time::{Duration, Instant};
+        assert_eq!(
+            std::env::var("TILILIX_TEST_BUS").as_deref(),
+            Ok("1"),
+            "run through scripts/bus-test.sh"
+        );
+        let ctx = glib::MainContext::new();
+        ctx.with_thread_default(|| {
+            let tid = crate::ffi::current_tid();
+            let outcome: Rc<RefCell<Option<Result<(), BoostError>>>> = Rc::default();
+            let sink = Rc::clone(&outcome);
+            Rtkit.boost(
+                u64::try_from(tid).expect("a thread id is positive"),
+                MAIN_THREAD_NICE,
+                Box::new(move |r| *sink.borrow_mut() = Some(r)),
+            );
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while outcome.borrow().is_none() && Instant::now() < deadline {
+                ctx.iteration(false);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let answered = outcome.borrow_mut().take();
+            if let Err(e) = answered.expect("rtkit answers within 5 s") {
+                panic!("the system rtkit must accept the boost: {e}");
+            }
+            assert_eq!(
+                crate::ffi::thread_nice(tid).expect("own nice"),
+                MAIN_THREAD_NICE
+            );
+
+            let new_thread =
+                std::thread::spawn(|| crate::ffi::thread_nice(crate::ffi::current_tid()))
+                    .join()
+                    .expect("the probe thread")
+                    .expect("its nice");
+            assert_eq!(
+                new_thread, 0,
+                "a thread created after the boost starts at 0"
+            );
+
+            let stat = std::process::Command::new("cat")
+                .arg("/proc/self/stat")
+                .output()
+                .expect("run cat")
+                .stdout;
+            let text = String::from_utf8_lossy(&stat);
+            let child: i32 = text[text.rfind(')').expect("comm field") + 1..]
+                .split_whitespace()
+                .nth(16)
+                .expect("nice field")
+                .parse()
+                .expect("nice is an integer");
+            assert_eq!(child, 0, "a process forked after the boost starts at 0");
+        })
+        .expect("own the test's main context");
+    }
+}

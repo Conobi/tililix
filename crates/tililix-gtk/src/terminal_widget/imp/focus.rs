@@ -28,13 +28,16 @@ impl Default for FocusState {
 }
 
 impl super::TerminalWidget {
-    /// Start or restart the cursor blink timer.
-    ///
-    /// Removes any existing timer, resets the visible phase to `true`,
-    /// and installs a 750ms repeating timer that toggles visibility.
-    /// The timer suppresses toggles while the user is actively typing
-    /// (checked via `last_keypress_time`).
+    /// Starts or restarts the 750 ms blink timer when the pane blinks
+    /// (focused, active window, visible); stops it otherwise. The timer
+    /// skips its toggles while the user is typing (`last_keypress_time`).
     pub(super) fn start_cursor_blink(&self) {
+        if !self.pane_blinks() {
+            // Only a focused pane in an active, shown window blinks; this
+            // also turns construction's unconditional call into a no-op.
+            self.stop_cursor_blink();
+            return;
+        }
         self.stop_cursor_blink();
         self.focus.cursor_blink_visible.set(true);
 
@@ -67,6 +70,14 @@ impl super::TerminalWidget {
         self.focus.cursor_blink_visible.set(true);
     }
 
+    /// Focus entered (`true`) or left this pane: records it, resamples
+    /// visibility (which starts or stops the blink), redraws the cursor.
+    pub(in crate::terminal_widget) fn on_focus_change(&self, focused: bool) {
+        self.focus.has_focus.set(focused);
+        self.refresh_visibility();
+        self.queue_draw();
+    }
+
     /// Attaches the focus controller, which starts the blink on focus-in and
     /// stops it on focus-out.
     pub(super) fn install_focus_controller(&self) {
@@ -78,10 +89,7 @@ impl super::TerminalWidget {
             let Some(widget) = weak_widget.upgrade() else {
                 return;
             };
-            let imp = widget.imp();
-            imp.focus.has_focus.set(true);
-            imp.start_cursor_blink();
-            imp.queue_draw();
+            widget.imp().on_focus_change(true);
         });
         let weak_widget = widget.downgrade();
         focus_controller.connect_leave(move |_ctrl| {
@@ -89,16 +97,22 @@ impl super::TerminalWidget {
                 return;
             };
             let imp = widget.imp();
-            imp.focus.has_focus.set(false);
             // A key held while the focus moves away (Enter on a command
             // that focuses another pane) is released elsewhere.
             let action = imp.key_repeat.borrow_mut().on_focus_lost();
             if matches!(action, tililix_core::RepeatAction::CancelTimer) {
                 imp.cancel_repeat_timer();
             }
-            imp.stop_cursor_blink();
-            imp.queue_draw();
+            imp.on_focus_change(false);
         });
         widget.add_controller(focus_controller);
+    }
+}
+
+#[cfg(test)]
+impl super::TerminalWidget {
+    /// Whether a blink timer exists.
+    pub(in crate::terminal_widget) fn blink_running(&self) -> bool {
+        self.focus.cursor_blink_source.borrow().is_some()
     }
 }

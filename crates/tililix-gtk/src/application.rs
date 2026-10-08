@@ -714,6 +714,9 @@ mod imp {
     impl ApplicationImpl for Application {
         fn startup(&self) {
             self.parent_startup();
+            // Before any pane exists: the boost is asynchronous and never
+            // delays startup; shells forked later start at nice 0 either way.
+            crate::priority::boost_main_thread(&crate::priority::Rtkit);
 
             // `startup` runs only in the primary instance, so `Cli1` is never
             // exported by a process that merely forwards or lost the race.

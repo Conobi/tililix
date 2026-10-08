@@ -149,7 +149,9 @@ impl super::TerminalWidget {
             match outcome {
                 None | Some(ScrollOutcome::Proceed) => return glib::Propagation::Proceed,
                 Some(ScrollOutcome::Write(bytes)) => imp.send_pty_bytes(bytes),
-                Some(ScrollOutcome::Scrolled) => {}
+                // The user moved the viewport: show them live content. Wheel
+                // events sent to the program leave its hold alone.
+                Some(ScrollOutcome::Scrolled) => imp.end_hold_for_interaction(),
             }
 
             imp.sync_adjustment_from_terminal();

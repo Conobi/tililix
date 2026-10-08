@@ -1858,6 +1858,7 @@ pub(crate) fn register_callbacks(terminal: GhosttyTerminal, state: &CallbackUser
     let notification: GhosttyTerminalDesktopNotificationFn = desktop_notification_trampoline;
     let progress: GhosttyTerminalProgressReportFn = progress_report_trampoline;
     let pwd_changed: GhosttyTerminalPwdChangedFn = pwd_changed_trampoline;
+    let render_hold: GhosttyTerminalRenderHoldFn = render_hold_trampoline;
     let options = [
         (
             GHOSTTY_TERMINAL_OPT_USERDATA,
@@ -1886,6 +1887,10 @@ pub(crate) fn register_callbacks(terminal: GhosttyTerminal, state: &CallbackUser
         (
             GHOSTTY_TERMINAL_OPT_PWD_CHANGED,
             pwd_changed as *const c_void,
+        ),
+        (
+            GHOSTTY_TERMINAL_OPT_RENDER_HOLD,
+            render_hold as *const c_void,
         ),
     ];
     options
@@ -2511,6 +2516,46 @@ pub(crate) fn kitty_placement_z(iterator: GhosttyKittyGraphicsPlacementIterator)
 }
 
 // == render hold / mode ==
+
+/// `GHOSTTY_TERMINAL_OPT_MODE`: sets a mode's current value; never invokes
+/// the render-hold callback (terminal.h, "Changing the mode yourself").
+pub const GHOSTTY_TERMINAL_OPT_MODE: i32 = 34;
+/// DEC private mode 2026, synchronized output.
+pub const GHOSTTY_MODE_SYNC_OUTPUT: GhosttyMode = ghostty_mode_new(2026, false);
+/// `GHOSTTY_TERMINAL_OPT_RENDER_HOLD`: callback fired when synchronized output begins or ends.
+pub const GHOSTTY_TERMINAL_OPT_RENDER_HOLD: i32 = 41;
+
+/// Render-hold callback: `held` is true when a hold begins, false when it
+/// ends (mode reset, RIS, resize). Runs on the feeding thread.
+pub type GhosttyTerminalRenderHoldFn =
+    unsafe extern "C" fn(terminal: GhosttyTerminal, userdata: *mut c_void, held: bool);
+
+/// Hold begin/end, on the feeding thread inside a vt_write (terminal locked).
+unsafe extern "C" fn render_hold_trampoline(
+    terminal: GhosttyTerminal,
+    userdata: *mut c_void,
+    held: bool,
+) {
+    // SAFETY: userdata per `callback_state`.
+    if let Some(state) = unsafe { callback_state(userdata) } {
+        state.on_render_hold(terminal, held);
+    }
+}
+
+/// Sets `mode` on a live `terminal`; false when libghostty refuses it.
+pub(crate) fn terminal_set_mode(terminal: GhosttyTerminal, mode: GhosttyMode, value: bool) -> bool {
+    let config = GhosttyTerminalModeConfig { mode, value };
+    // SAFETY: `terminal` is live (caller contract); OPT_MODE reads one
+    // `GhosttyTerminalModeConfig`, which outlives the call.
+    let rc = unsafe {
+        ghostty_terminal_set(
+            terminal,
+            GHOSTTY_TERMINAL_OPT_MODE,
+            &config as *const GhosttyTerminalModeConfig as *const c_void,
+        )
+    };
+    rc == GHOSTTY_SUCCESS
+}
 
 #[cfg(test)]
 mod tests {

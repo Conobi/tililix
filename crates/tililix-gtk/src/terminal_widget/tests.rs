@@ -420,3 +420,387 @@ fn closing_a_flooding_pane_returns_promptly() {
     assert!(took < Duration::from_millis(300), "dispose took {took:?}");
     assert_eq!(exits.get(), 0, "a disposed pane emitted shell-exited");
 }
+
+/// Visibility, blink and synchronized-output display tests. Run each via
+/// `scripts/gtk-test.sh <name>`.
+mod visibility_tests {
+    use super::*;
+    use crate::application::Application;
+    use gtk4::prelude::*;
+    use tililix_core::{PaneId, SplitDirection, TabId, WindowId};
+
+    /// Pumps the main loop for about `rounds` ms.
+    fn pump(rounds: usize) {
+        let ctx = glib::MainContext::default();
+        for _ in 0..rounds {
+            ctx.iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// One window, one tab, one pane.
+    fn seeded_app() -> (Application, WindowId, TabId) {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let app = Application::default();
+        crate::cli_ops::open_window(&app, None);
+        pump(300);
+        let (wid, tid) = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            (ws.windows()[0].id, ws.windows()[0].tabs[0])
+        };
+        (app, wid, tid)
+    }
+
+    fn focused_pane(app: &Application, tid: TabId) -> PaneId {
+        app.workspace()
+            .borrow()
+            .tab(tid)
+            .expect("tab")
+            .layout
+            .focused()
+    }
+
+    fn terminal(app: &Application, tid: TabId, pane: PaneId) -> TerminalWidget {
+        app.tab_widget(tid)
+            .expect("tab widget")
+            .terminal_for(pane)
+            .expect("terminal")
+    }
+
+    /// Adds a second tab, brings `first` back to the front; returns the new tab.
+    fn background_tab(app: &Application, wid: WindowId, first: TabId) -> TabId {
+        let created = app
+            .workspace()
+            .borrow_mut()
+            .new_tab_in_window(wid, 1, None)
+            .expect("a second tab");
+        let bg = created.created_tabs[0];
+        crate::reconcile::apply(app, &created);
+        pump(300);
+        activate(app, wid, first);
+        bg
+    }
+
+    fn activate(app: &Application, wid: WindowId, tid: TabId) {
+        let summary = app
+            .workspace()
+            .borrow_mut()
+            .activate_tab(wid, tid)
+            .expect("activate");
+        crate::reconcile::apply(app, &summary);
+        pump(300);
+    }
+
+    /// Splits `pane`; returns the new pane.
+    fn split(app: &Application, tid: TabId, pane: PaneId) -> PaneId {
+        let before = app
+            .workspace()
+            .borrow()
+            .tab(tid)
+            .expect("tab")
+            .layout
+            .leaves();
+        let summary = app
+            .workspace()
+            .borrow_mut()
+            .split_pane(tid, pane, SplitDirection::Horizontal, None)
+            .expect("a split");
+        crate::reconcile::apply(app, &summary);
+        pump(400);
+        let after = app
+            .workspace()
+            .borrow()
+            .tab(tid)
+            .expect("tab")
+            .layout
+            .leaves();
+        after
+            .into_iter()
+            .find(|p| !before.contains(p))
+            .expect("a new pane")
+    }
+
+    /// Whether any snapshot row contains `needle`.
+    fn shows(term: &TerminalWidget, needle: &str) -> bool {
+        term.imp()
+            .snapshot_text()
+            .iter()
+            .any(|l| l.contains(needle))
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh only_the_front_tab_is_visible"]
+    fn only_the_front_tab_is_visible() {
+        let (app, wid, first) = seeded_app();
+        let bg = background_tab(&app, wid, first);
+        let front = terminal(&app, first, focused_pane(&app, first));
+        let back = terminal(&app, bg, focused_pane(&app, bg));
+        assert!(front.imp().is_visible());
+        assert!(!back.imp().is_visible(), "a non-selected tab is unmapped");
+        activate(&app, wid, bg);
+        assert!(back.imp().is_visible());
+        assert!(!front.imp().is_visible());
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_maximized_pane_hides_its_sibling"]
+    fn a_maximized_pane_hides_its_sibling() {
+        let (app, _wid, tid) = seeded_app();
+        let first = focused_pane(&app, tid);
+        let second = split(&app, tid, first);
+        let summary = app
+            .workspace()
+            .borrow_mut()
+            .toggle_maximize(tid, first)
+            .expect("maximize");
+        crate::reconcile::apply(&app, &summary);
+        pump(300);
+        assert!(terminal(&app, tid, first).imp().is_visible());
+        assert!(
+            !terminal(&app, tid, second).imp().is_visible(),
+            "the zoom-hidden sibling"
+        );
+        let summary = app
+            .workspace()
+            .borrow_mut()
+            .toggle_maximize(tid, first)
+            .expect("restore");
+        crate::reconcile::apply(&app, &summary);
+        pump(300);
+        assert!(terminal(&app, tid, second).imp().is_visible());
+    }
+
+    /// Hidden is not unfocused; a suspended toplevel hides (Xvfb cannot
+    /// suspend, so the seam stands in for the compositor).
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh suspended_hides_but_inactive_does_not"]
+    fn suspended_hides_but_inactive_does_not() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        term.imp().force_toplevel_for_test(Some(false), None);
+        assert!(
+            term.imp().is_visible(),
+            "an inactive window still shows its panes"
+        );
+        term.imp().force_toplevel_for_test(Some(true), Some(true));
+        assert!(!term.imp().is_visible());
+        term.imp().force_toplevel_for_test(None, None);
+        assert!(term.imp().is_visible());
+    }
+
+    /// A pane torn off into a new window listens to that window, and no
+    /// handler is left on the old one.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_moved_pane_listens_to_its_new_window_only"]
+    fn a_moved_pane_listens_to_its_new_window_only() {
+        let (app, wid, tid) = seeded_app();
+        let first = focused_pane(&app, tid);
+        let moved = split(&app, tid, first);
+        let old_window: gtk4::Window = app.window_widget(wid).expect("window").upcast();
+        let term = terminal(&app, tid, moved);
+        assert_eq!(term.imp().wired_toplevel(), Some(old_window.clone()));
+
+        let torn = app
+            .workspace()
+            .borrow_mut()
+            .tear_off_pane_to_new_window(tid, moved)
+            .expect("a tear-off");
+        crate::reconcile::apply(&app, &torn);
+        pump(400);
+        let (new_wid, new_tid) = app
+            .workspace()
+            .borrow()
+            .locate_pane(moved)
+            .expect("the pane lives on");
+        assert_ne!(new_wid, wid);
+        let new_window: gtk4::Window = app.window_widget(new_wid).expect("new window").upcast();
+        let term = terminal(&app, new_tid, moved);
+        assert_eq!(term.imp().wired_toplevel(), Some(new_window.clone()));
+        assert!(term.imp().is_visible());
+
+        let before = term.imp().toplevel_notifications();
+        old_window.notify("is-active");
+        old_window.notify("suspended");
+        assert_eq!(
+            term.imp().toplevel_notifications(),
+            before,
+            "a handler stayed on the old window"
+        );
+        new_window.notify("is-active");
+        new_window.notify("suspended");
+        assert_eq!(term.imp().toplevel_notifications(), before + 2);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh blink_needs_focus_an_active_window_and_visibility"]
+    fn blink_needs_focus_an_active_window_and_visibility() {
+        let (app, wid, first) = seeded_app();
+        let bg = background_tab(&app, wid, first);
+        let back = terminal(&app, bg, focused_pane(&app, bg));
+        assert!(
+            !back.imp().blink_running(),
+            "a never-focused pane does not blink"
+        );
+
+        let term = terminal(&app, first, focused_pane(&app, first));
+        term.imp().force_toplevel_for_test(Some(true), None);
+        term.imp().on_focus_change(true);
+        assert!(term.imp().blink_running());
+
+        term.imp().force_toplevel_for_test(Some(false), None);
+        assert!(!term.imp().blink_running(), "inactive window");
+        term.imp().force_toplevel_for_test(Some(true), None);
+        assert!(term.imp().blink_running());
+
+        term.imp().force_toplevel_for_test(Some(true), Some(true));
+        assert!(!term.imp().blink_running(), "suspended toplevel");
+        term.imp().force_toplevel_for_test(Some(true), None);
+        assert!(term.imp().blink_running());
+
+        activate(&app, wid, bg);
+        assert!(!term.imp().blink_running(), "hidden behind another tab");
+        activate(&app, wid, first);
+        term.imp().on_focus_change(false);
+        assert!(!term.imp().blink_running(), "focus left");
+    }
+
+    /// Output fed while hidden is neither copied nor counted as painted, and
+    /// the reveal draws all of it.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_hidden_pane_skips_the_copy_and_the_draw"]
+    fn a_hidden_pane_skips_the_copy_and_the_draw() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        term.process_output(b"\r\nvisible-text\r\n");
+        pump(200);
+        assert!(shows(&term, "visible-text"));
+
+        term.imp().force_toplevel_for_test(None, Some(true));
+        assert!(
+            term.imp().snapshot_text().is_empty(),
+            "the snapshot is freed on hide"
+        );
+        let refreshes = term.imp().refresh_count();
+        let painted = term.imp().frame.painted_fed.get();
+        term.process_output(b"while-hidden\r\n");
+        term.imp().queue_draw_for_test();
+        pump(200);
+        assert_eq!(
+            term.imp().refresh_count(),
+            refreshes,
+            "a hidden pane copied its snapshot"
+        );
+        assert_eq!(
+            term.imp().frame.painted_fed.get(),
+            painted,
+            "a skipped draw counted the output as painted"
+        );
+
+        term.imp().force_toplevel_for_test(None, None);
+        pump(200);
+        assert!(term.imp().refresh_count() > refreshes, "reveal draws");
+        assert!(shows(&term, "while-hidden"), "the reveal copy is whole");
+        assert!(shows(&term, "visible-text"));
+        assert!(term.imp().frame.painted_fed.get() > painted);
+    }
+
+    /// A long flood in a background tab, then reveal: the full copy shows
+    /// the end of the flood.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_background_flood_is_drawn_whole_on_reveal"]
+    fn a_background_flood_is_drawn_whole_on_reveal() {
+        let (app, wid, first) = seeded_app();
+        let bg = background_tab(&app, wid, first);
+        let back = terminal(&app, bg, focused_pane(&app, bg));
+        let refreshes = back.imp().refresh_count();
+        let flood: String = (0..2000).map(|i| format!("line {i}\r\n")).collect();
+        back.process_output(flood.as_bytes());
+        pump(200);
+        assert_eq!(
+            back.imp().refresh_count(),
+            refreshes,
+            "a background tab copied its snapshot"
+        );
+        activate(&app, wid, bg);
+        assert!(back.imp().refresh_count() > refreshes);
+        assert!(shows(&back, "line 1999"));
+    }
+
+    /// An idle program that set mode 2026 and never reset it: the frame
+    /// stays frozen for one second, then what it wrote shows.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_stuck_hold_ends_after_a_second"]
+    fn a_stuck_hold_ends_after_a_second() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        pump(200);
+        term.process_output(b"\x1b[?2026h\r\nheld-back-text");
+        term.imp().queue_draw_for_test();
+        pump(100);
+        assert!(term.imp().hold_active_for_test());
+        assert!(!shows(&term, "held-back-text"), "drawn during the hold");
+        pump(1300);
+        assert!(
+            !term.imp().hold_active_for_test(),
+            "the hold outlived its second"
+        );
+        assert!(shows(&term, "held-back-text"));
+    }
+
+    /// A draw during a hold shows the frozen frame, so it must not count
+    /// the newer output as painted; ending the hold then draws it.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_held_draw_leaves_the_output_unpainted"]
+    fn a_held_draw_leaves_the_output_unpainted() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        pump(200);
+        term.process_output(b"\x1b[?2026h");
+        term.imp().queue_draw_for_test();
+        pump(100);
+        assert!(term.imp().hold_active_for_test());
+        let painted = term.imp().frame.painted_fed.get();
+        let refreshes = term.imp().refresh_count();
+        term.process_output(b"\r\nheld-output");
+        pump(100);
+        assert!(
+            term.imp().refresh_count() > refreshes,
+            "the wake drew the held frame"
+        );
+        assert!(!shows(&term, "held-output"), "drawn during the hold");
+        assert_eq!(
+            term.imp().frame.painted_fed.get(),
+            painted,
+            "a held draw counted output it did not copy"
+        );
+        term.process_output(b"\x1b[?2026l");
+        pump(100);
+        assert!(!term.imp().hold_active_for_test());
+        assert!(
+            shows(&term, "held-output"),
+            "the hold's end drew the output"
+        );
+        assert!(term.imp().frame.painted_fed.get() > painted);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh starting_a_selection_ends_the_hold"]
+    fn starting_a_selection_ends_the_hold() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        pump(200);
+        term.process_output(b"\x1b[?2026h\r\nlive-text");
+        term.imp().queue_draw_for_test();
+        pump(100);
+        assert!(term.imp().hold_active_for_test());
+        term.imp().begin_selection((0, 0), 1, false);
+        assert!(
+            !term.imp().hold_active_for_test(),
+            "the user is looking at a frozen frame"
+        );
+        pump(100);
+        assert!(shows(&term, "live-text"));
+    }
+}

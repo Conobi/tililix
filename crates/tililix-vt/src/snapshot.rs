@@ -468,12 +468,21 @@ impl Terminal {
 
     /// Phase 2: needs &mut Terminal and the render guard. begin_update +
     /// viewport + Kitty placements/new pixels; mirrors Rust-side colour
-    /// overrides into the render side when they changed.
+    /// overrides into the render side when they changed. `Held` while a
+    /// render hold is active: nothing is read from the terminal.
     pub fn begin_snapshot(
         &mut self,
         render: &mut RenderGuard<'_>,
         snap: &mut Snapshot,
     ) -> BeginOutcome {
+        // Synchronized output: the render state holds the frame captured at
+        // hold begin. Skip begin_update (and the viewport, Kitty and colour
+        // reads that go with it); finish_snapshot then copies that frame,
+        // whole if this snapshot needs a full copy. A pending `force_full`
+        // stays set for the first refresh after the hold.
+        if self.callback_state.hold.held() {
+            return BeginOutcome::Held;
+        }
         if std::mem::take(&mut self.force_full) {
             snap.needs_full_copy = true;
         }
@@ -527,7 +536,7 @@ impl Terminal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BeginOutcome {
     Updated,
-    /// Hold active, `begin_update` skipped. Never returned until hold support lands.
+    /// Hold active, `begin_update` skipped: the frame captured at hold begin is drawn.
     Held,
 }
 
@@ -546,6 +555,15 @@ impl RenderGuard<'_> {
             if rc != ffi::GHOSTTY_SUCCESS {
                 log::debug!("ghostty_render_state_clean failed with code {rc}");
             }
+        }
+    }
+
+    /// Hold begin only (feeding thread, terminal locked): one-shot update so
+    /// the render state holds the frame the program wants left on screen.
+    pub(crate) fn capture_hold_frame(&mut self, terminal: ffi::GhosttyTerminal) {
+        let rc = self.0.handles.update(terminal);
+        if rc != ffi::GHOSTTY_SUCCESS {
+            log::warn!("render hold: capturing the held frame failed with code {rc}; the previous frame stays");
         }
     }
 

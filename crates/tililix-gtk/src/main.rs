@@ -29,6 +29,7 @@ mod notifications;
 mod pane_launch;
 mod pane_status;
 mod preferences;
+mod priority;
 mod profile_picker;
 mod reconcile;
 pub mod renderer;

@@ -266,9 +266,10 @@ impl super::TerminalWidget {
     /// quick Shift+click after a double-click as a triple-click, so
     /// `n_press` is ignored in that case.
     ///
-    /// The snapshot is refreshed first, so word and line bounds come from
-    /// what the next frame shows.
+    /// A synchronized-output hold is ended first, then the snapshot is
+    /// refreshed, so word and line bounds come from the live frame.
     pub(crate) fn begin_selection(&self, pos: (usize, usize), n_press: i32, shift: bool) {
+        self.end_hold_for_interaction();
         self.refresh_snapshot();
         self.sel.is_selecting.set(true);
         if shift && self.sel.selection_start.borrow().is_some() {

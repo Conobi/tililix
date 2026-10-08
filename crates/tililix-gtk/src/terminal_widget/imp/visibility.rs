@@ -1,23 +1,163 @@
-//! Whether the pane can be seen; output is drawn only when it can.
+//! Pane visibility: what is on screen, sampled from GTK and judged by
+//! `tililix_term::visibility`. A hidden pane (unmapped, or its toplevel
+//! suspended or minimized) still parses and applies events, but it does
+//! not copy its snapshot, draw or blink. Unfocused is not hidden.
 
-/// The pane's visibility inputs. Holds nothing yet: every pane counts as visible.
-#[derive(Debug, Default)]
-pub(in crate::terminal_widget) struct VisibilityState {}
+use std::cell::{Cell, RefCell};
 
-impl VisibilityState {
-    /// Always `true` until the widget tracks mapping and its toplevel's state.
-    fn visible(&self) -> bool {
-        true
-    }
+use glib::subclass::prelude::*;
+use gtk4::prelude::*;
+use tililix_term::visibility::{transition, BlinkChange, PaneVisibility};
+
+/// The pane's last visibility sample and the window it listens to.
+/// `mapped` is recorded by the map/unmap handlers rather than read from
+/// `is_mapped()`, so the order in which GTK runs its own class handler
+/// cannot matter. Invariant: `toplevel` holds handlers on exactly the
+/// pane's current root window, or none.
+#[derive(Default)]
+pub(in crate::terminal_widget) struct VisibilityState {
+    state: Cell<PaneVisibility>,
+    mapped: Cell<bool>,
+    toplevel: RefCell<Option<(glib::WeakRef<gtk4::Window>, Vec<glib::SignalHandlerId>)>>,
+    #[cfg(test)]
+    forced: Cell<(Option<bool>, Option<bool>)>,
+    #[cfg(test)]
+    toplevel_notifications: Cell<u32>,
 }
 
 impl super::TerminalWidget {
-    /// Whether new output should be drawn now. Visible to `tests.rs`.
+    /// True while the pane is on screen (main thread). Callers gate draws and
+    /// echo redraws on it; parsing and event application never are.
     pub(in crate::terminal_widget) fn is_visible(&self) -> bool {
-        self.vis.visible()
+        self.vis.state.get().visible()
     }
 
-    /// Construction hook for visibility tracking; called once, from
-    /// `constructed`. Nothing is tracked yet, so it connects nothing.
-    pub(super) fn install_visibility_tracking(&self) {}
+    /// Connects map/unmap and root changes; called once from `constructed`.
+    pub(super) fn install_visibility_tracking(&self) {
+        let widget = self.obj();
+        widget.connect_map(|w| {
+            w.imp().vis.mapped.set(true);
+            w.imp().refresh_visibility();
+        });
+        widget.connect_unmap(|w| {
+            w.imp().vis.mapped.set(false);
+            w.imp().refresh_visibility();
+        });
+        widget.connect_root_notify(|w| w.imp().rewire_toplevel());
+    }
+
+    /// Moves the toplevel handlers to the current root window: disconnects
+    /// the old window's first (DnD, tear-off), then connects
+    /// `notify::suspended` and `notify::is-active`, then resamples.
+    fn rewire_toplevel(&self) {
+        if let Some((old, ids)) = self.vis.toplevel.take() {
+            if let Some(old) = old.upgrade() {
+                for id in ids {
+                    old.disconnect(id);
+                }
+            }
+        }
+        if let Some(window) = self.obj().root().and_downcast::<gtk4::Window>() {
+            let weak = self.obj().downgrade();
+            let on_change = move |_: &gtk4::Window| {
+                if let Some(widget) = weak.upgrade() {
+                    let imp = widget.imp();
+                    #[cfg(test)]
+                    imp.vis
+                        .toplevel_notifications
+                        .set(imp.vis.toplevel_notifications.get() + 1);
+                    imp.refresh_visibility();
+                }
+            };
+            let ids = vec![
+                window.connect_suspended_notify(on_change.clone()),
+                window.connect_is_active_notify(on_change),
+            ];
+            *self.vis.toplevel.borrow_mut() = Some((window.downgrade(), ids));
+        }
+        self.refresh_visibility();
+    }
+
+    /// Whether the last sample allows a blink timer (focused, active window, visible).
+    pub(super) fn pane_blinks(&self) -> bool {
+        self.vis.state.get().blinks()
+    }
+
+    /// Resamples, then acts on the edges: hide → free the snapshot; reveal →
+    /// draw (a full copy); blink edges → start/stop the timer.
+    pub(super) fn refresh_visibility(&self) {
+        let next = self.sample_visibility();
+        let change = transition(self.vis.state.replace(next), next);
+        if change.hidden {
+            self.release_snapshot();
+        }
+        if change.revealed {
+            self.queue_draw();
+        }
+        match change.blink {
+            BlinkChange::Start => self.start_cursor_blink(),
+            BlinkChange::Stop => self.stop_cursor_blink(),
+            BlinkChange::None => {}
+        }
+    }
+
+    /// Reads mapping, focus and the root window's state now.
+    fn sample_visibility(&self) -> PaneVisibility {
+        let window = self.obj().root().and_downcast::<gtk4::Window>();
+        let sampled = PaneVisibility {
+            mapped: self.vis.mapped.get(),
+            toplevel_suspended: window.as_ref().is_some_and(|w| w.is_suspended()),
+            toplevel_minimized: window.as_ref().is_some_and(toplevel_minimized),
+            has_focus: self.focus.has_focus.get(),
+            window_active: window.as_ref().is_some_and(|w| w.is_active()),
+        };
+        #[cfg(test)]
+        let sampled = self.with_forced_toplevel(sampled);
+        sampled
+    }
+}
+
+/// X11 sets MINIMIZED together with SUSPENDED (so `notify::suspended`
+/// covers it); Wayland reports only SUSPENDED. Read on each sample.
+fn toplevel_minimized(window: &gtk4::Window) -> bool {
+    window
+        .surface()
+        .and_downcast::<gtk4::gdk::Toplevel>()
+        .is_some_and(|t| t.state().contains(gtk4::gdk::ToplevelState::MINIMIZED))
+}
+
+#[cfg(test)]
+impl super::TerminalWidget {
+    /// Overrides what the window reports (`None` = real): Xvfb has no window
+    /// manager, so no window is ever active or suspended there. Resamples.
+    pub(in crate::terminal_widget) fn force_toplevel_for_test(
+        &self,
+        active: Option<bool>,
+        suspended: Option<bool>,
+    ) {
+        self.vis.forced.set((active, suspended));
+        self.refresh_visibility();
+    }
+
+    /// The window whose state this pane listens to.
+    pub(in crate::terminal_widget) fn wired_toplevel(&self) -> Option<gtk4::Window> {
+        self.vis
+            .toplevel
+            .borrow()
+            .as_ref()
+            .and_then(|(w, _)| w.upgrade())
+    }
+
+    /// How many toplevel notifications reached this pane.
+    pub(in crate::terminal_widget) fn toplevel_notifications(&self) -> u32 {
+        self.vis.toplevel_notifications.get()
+    }
+
+    /// The sample with the forced window state applied.
+    fn with_forced_toplevel(&self, mut v: PaneVisibility) -> PaneVisibility {
+        let (active, suspended) = self.vis.forced.get();
+        v.window_active = active.unwrap_or(v.window_active);
+        v.toplevel_suspended = suspended.unwrap_or(v.toplevel_suspended);
+        v
+    }
 }

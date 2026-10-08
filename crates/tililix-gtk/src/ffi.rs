@@ -355,3 +355,72 @@ mod tests {
         assert_eq!(err.code, CA_ERROR_INVALID, "{err}");
     }
 }
+
+// == thread priority ==
+
+/// The calling thread's kernel id: the one rtkit takes and `/proc/<pid>/task/` lists.
+pub(crate) fn current_tid() -> i32 {
+    // SAFETY: gettid has no preconditions and cannot fail.
+    unsafe { libc::gettid() }
+}
+
+/// Nice value of thread `tid` of this process (nice is per thread on Linux).
+pub(crate) fn thread_nice(tid: i32) -> std::io::Result<i32> {
+    let who =
+        libc::id_t::try_from(tid).map_err(|_| std::io::Error::from_raw_os_error(libc::ESRCH))?;
+    // SAFETY: errno is thread-local; it is cleared first because -1 is also
+    // a valid nice, so only errno tells getpriority's failure apart.
+    let (nice, errno) = unsafe {
+        *libc::__errno_location() = 0;
+        let nice = libc::getpriority(libc::PRIO_PROCESS, who);
+        (nice, *libc::__errno_location())
+    };
+    if nice == -1 && errno != 0 {
+        Err(std::io::Error::from_raw_os_error(errno))
+    } else {
+        Ok(nice)
+    }
+}
+
+#[cfg(test)]
+mod thread_priority_tests {
+    use super::*;
+
+    #[test]
+    fn current_tid_is_the_id_proc_gives_this_thread() {
+        std::thread::spawn(|| {
+            let link = std::fs::read_link("/proc/thread-self").expect("procfs is mounted");
+            let tid: i32 = link
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.parse().ok())
+                .expect("/proc/thread-self points at <pid>/task/<tid>");
+            assert_eq!(current_tid(), tid);
+        })
+        .join()
+        .expect("the probe thread");
+    }
+
+    #[test]
+    fn thread_nice_reads_what_setpriority_set() {
+        std::thread::spawn(|| {
+            let tid = current_tid();
+            let before = thread_nice(tid).expect("this thread's nice");
+            let target = (before + 3).min(19);
+            // SAFETY: raises this thread's own nice, which needs no privilege.
+            let rc = unsafe { libc::setpriority(libc::PRIO_PROCESS, tid as libc::id_t, target) };
+            assert_eq!(rc, 0);
+            assert_eq!(thread_nice(tid).expect("this thread's nice"), target);
+        })
+        .join()
+        .expect("the probe thread");
+    }
+
+    #[test]
+    fn a_missing_thread_has_no_nice() {
+        assert!(
+            thread_nice(i32::MAX).is_err(),
+            "pid_max is far below i32::MAX"
+        );
+    }
+}

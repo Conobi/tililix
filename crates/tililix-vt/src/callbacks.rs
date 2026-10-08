@@ -82,6 +82,10 @@ pub(crate) struct CallbackState {
     pub(crate) rows: Cell<u16>,
     pub(crate) cell_width: Cell<u32>,
     pub(crate) cell_height: Cell<u32>,
+    /// The terminal's render state, locked by the hold-begin capture.
+    pub(crate) render: crate::snapshot::RenderHandle,
+    /// Shared with the main thread through `Terminal::hold_state`.
+    pub(crate) hold: std::sync::Arc<crate::hold::HoldState>,
 }
 
 impl CallbackState {
@@ -106,6 +110,19 @@ impl CallbackState {
             self.cell_width.get(),
             self.cell_height.get(),
         )
+    }
+
+    /// Render-hold callback body, on the feeding thread with the terminal
+    /// locked (lock order terminal → render). Begin: capture the frame the
+    /// program wants left on screen, then mark the hold. End: unmark it.
+    /// The caller never feeds while holding the render guard, or this deadlocks.
+    pub(crate) fn on_render_hold(&self, terminal: ffi::GhosttyTerminal, held: bool) {
+        if held {
+            self.render.lock().capture_hold_frame(terminal);
+            self.hold.begin();
+        } else {
+            self.hold.end();
+        }
     }
 
     pub(crate) fn on_bell(&self) {

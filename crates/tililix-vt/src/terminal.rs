@@ -131,6 +131,8 @@ impl Terminal {
             rows: Cell::new(rows16),
             cell_width: Cell::new(DEFAULT_CELL_WIDTH),
             cell_height: Cell::new(DEFAULT_CELL_HEIGHT),
+            render: render.clone(),
+            hold: std::sync::Arc::default(),
         });
         let refused = ffi::register_callbacks(handle, &callback_state);
         if !refused.is_empty() {

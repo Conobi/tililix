@@ -7,8 +7,9 @@ use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 ///
 /// `argv` and `envp` must be NULL-terminated arrays of pointers into C strings
 /// the caller keeps alive across the call. Between fork and exec the child only
-/// calls async-signal-safe functions (`chdir`, `execve`, `write`, `_exit`) on
-/// memory prepared before the fork. Should `chdir` or `execve` still fail (the
+/// makes plain system calls (`setpriority`, `chdir`, `execve`, `write`, `_exit`)
+/// on memory prepared before the fork: it first resets its nice to 0, ignoring
+/// a refusal, so a boosted Tililix never boosts its programs. Should `chdir` or `execve` still fail (the
 /// filesystem changed since the caller's checks) the child writes a one-line
 /// reason on the PTY and exits 126 or 127.
 ///
@@ -32,6 +33,11 @@ pub(crate) fn forkpty_execve(
         // SAFETY: in the forked child; every pointer was built before the fork
         // and only async-signal-safe functions run until execve.
         unsafe {
+            // A boosted parent (rtkit, renice, ananicy) must not hand a
+            // negative nice to the shell. Raising nice back to 0 needs no
+            // privilege; from a positive nice it fails with EPERM and the
+            // child keeps it. A plain syscall: no allocation, no lock.
+            libc::setpriority(libc::PRIO_PROCESS, 0, 0);
             if libc::chdir(cwd.as_ptr()) != 0 {
                 child_fail(b"tililix: cannot enter the working directory\r\n", 126);
             }
@@ -52,6 +58,87 @@ fn child_fail(message: &[u8], code: libc::c_int) -> ! {
     unsafe {
         libc::write(libc::STDERR_FILENO, message.as_ptr().cast(), message.len());
         libc::_exit(code)
+    }
+}
+
+#[cfg(test)]
+mod child_priority_tests {
+    use super::*;
+    use std::io::Read;
+
+    /// Whether this process may lower a nice value back to 0: root, or an
+    /// RLIMIT_NICE soft limit of at least 20 (the ceiling is 20 − limit).
+    fn may_lower_nice_to_zero() -> bool {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit writes only `limit`; geteuid has no preconditions.
+        let (ok, euid) = unsafe {
+            (
+                libc::getrlimit(libc::RLIMIT_NICE, &mut limit) == 0,
+                libc::geteuid(),
+            )
+        };
+        euid == 0 || (ok && limit.rlim_cur >= 20)
+    }
+
+    /// Forks `cat /proc/self/stat` from a thread at nice +5 and returns the
+    /// child's nice (field 19 of its stat line).
+    fn child_nice_under_nice_5() -> i32 {
+        std::thread::spawn(|| {
+            // SAFETY: raises this thread's own nice, which needs no privilege.
+            let rc =
+                unsafe { libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, 5) };
+            assert_eq!(rc, 0, "raising this thread's nice to 5");
+            let argv = [
+                c"cat".as_ptr(),
+                c"/proc/self/stat".as_ptr(),
+                std::ptr::null(),
+            ];
+            let envp = [std::ptr::null()];
+            let size = libc::winsize {
+                ws_row: 24,
+                ws_col: 400,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            };
+            let (master, pid) =
+                forkpty_execve(c"/bin/cat", &argv, &envp, c"/", &size).expect("fork the child");
+            let mut file = std::fs::File::from(master);
+            let mut out = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                match file.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => out.extend_from_slice(&buf[..n]),
+                    Err(e) if e.raw_os_error() == Some(libc::EIO) => break,
+                    Err(e) => panic!("reading the child's output: {e}"),
+                }
+            }
+            let mut status = 0;
+            // SAFETY: `pid` is this thread's own child; waitpid only writes `status`.
+            unsafe { libc::waitpid(pid, &mut status, 0) };
+            let text = String::from_utf8_lossy(&out).into_owned();
+            let after_comm = &text[text.rfind(')').expect("a stat line has a comm field") + 1..];
+            after_comm
+                .split_whitespace()
+                .nth(16)
+                .expect("a stat line has a nice field")
+                .parse()
+                .expect("nice is an integer")
+        })
+        .join()
+        .expect("the probe thread")
+    }
+
+    /// The reset is ignored when it fails (EPERM from a positive nice
+    /// without CAP_SYS_NICE): spawning still works and the child keeps +5,
+    /// as in any terminal. Where lowering is allowed, the child starts at 0.
+    #[test]
+    fn spawning_survives_a_refused_reset_and_resets_where_allowed() {
+        let expected = if may_lower_nice_to_zero() { 0 } else { 5 };
+        assert_eq!(child_nice_under_nice_5(), expected);
     }
 }
 
