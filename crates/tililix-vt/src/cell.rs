@@ -57,6 +57,12 @@ impl CellFlags {
     pub const WIDE_CHAR_SPACER: Self = Self(1 << 1);
     /// Multi-codepoint grapheme; read full cluster from `extra`.
     pub const HAS_EXTRA: Self = Self(1 << 2);
+    /// Final `attrs.fg` is the terminal's default foreground (no SGR fg, no inverse).
+    pub const FG_IS_DEFAULT_FG: Self = Self(1 << 3);
+    /// Final `attrs.fg` is the default background (inverse of a cell with no SGR bg).
+    pub const FG_IS_DEFAULT_BG: Self = Self(1 << 4);
+    /// Final `attrs.bg` is the default foreground (inverse of a cell with no SGR fg).
+    pub const BG_IS_DEFAULT_FG: Self = Self(1 << 5);
 
     /// Empty flags (no bits set).
     pub const fn empty() -> Self {

@@ -745,7 +745,8 @@ type ResolvedCell = (char, CellFlags, CellAttributes, Option<Arc<Vec<char>>>);
 /// Resolves one render-state cell: palette indices become RGB (Rust
 /// overrides first), bold makes ANSI 0–7 bright, inverse is applied by
 /// swapping, and a cell with no background keeps `Color::Default` so the
-/// pane's own background shows.
+/// pane's own background shows. The `*_IS_DEFAULT_*` flags record which final
+/// colours are the terminal defaults, so a renderer can substitute its own.
 fn resolve_cell(
     raw: &ffi::RawCell,
     codepoints: &[u32],
@@ -766,6 +767,9 @@ fn resolve_cell(
     };
 
     if codepoints.is_empty() {
+        if style.inverse && !style.fg_color.is_set() {
+            flags = flags | CellFlags::BG_IS_DEFAULT_FG;
+        }
         let bg = if style.inverse {
             rgb(resolve(style.fg_color, colors.foreground))
         } else if style.bg_color.is_set() {
@@ -825,6 +829,7 @@ fn resolve_cell(
     } else {
         (fg, bg, has_bg)
     };
+    flags = flags | default_colour_flags(style);
     let attrs = CellAttributes {
         fg: rgb(fg),
         bg: if has_bg { rgb(bg) } else { Color::Default },
@@ -836,6 +841,24 @@ fn resolve_cell(
         dim: style.faint,
     };
     (c, flags, attrs, extra)
+}
+
+/// Which final colours of a text cell are the terminal defaults: with inverse, the
+/// unset background becomes the foreground and the unset foreground the background.
+fn default_colour_flags(style: &ffi::GhosttyStyle) -> CellFlags {
+    let (fg_set, bg_set) = (style.fg_color.is_set(), style.bg_color.is_set());
+    let mut flags = CellFlags::empty();
+    if style.inverse {
+        if !bg_set {
+            flags = flags | CellFlags::FG_IS_DEFAULT_BG;
+        }
+        if !fg_set {
+            flags = flags | CellFlags::BG_IS_DEFAULT_FG;
+        }
+    } else if !fg_set {
+        flags = flags | CellFlags::FG_IS_DEFAULT_FG;
+    }
+    flags
 }
 
 /// A resolved colour as an explicit (non-default) cell colour.
@@ -1223,6 +1246,209 @@ mod tests {
                 g: 50,
                 b: 60
             }
+        );
+    }
+
+    /// Resolves one cell against fixed engine defaults (fg 1,2,3; bg 4,5,6) after `edit`
+    /// sets up its style.
+    fn resolve_with(
+        codepoints: &[u32],
+        edit: impl FnOnce(&mut ffi::GhosttyStyle),
+    ) -> (CellFlags, crate::cell::CellAttributes) {
+        let mut style = ffi::GhosttyStyle::init_sized();
+        edit(&mut style);
+        let raw = ffi::RawCell {
+            len: codepoints.len(),
+            wide: ffi::GHOSTTY_CELL_WIDE_NARROW,
+            style,
+        };
+        let mut colors = ffi::GhosttyRenderStateColors::init_sized();
+        colors.foreground = ffi::GhosttyColorRgb { r: 1, g: 2, b: 3 };
+        colors.background = ffi::GhosttyColorRgb { r: 4, g: 5, b: 6 };
+        let (_, flags, attrs, _) = resolve_cell(
+            &raw,
+            codepoints,
+            &colors,
+            &ColorOverrides::default(),
+            &mut Vec::new(),
+        );
+        (flags, attrs)
+    }
+
+    /// A direct RGB style colour.
+    fn style_rgb(r: u8, g: u8, b: u8) -> ffi::GhosttyStyleColor {
+        ffi::GhosttyStyleColor {
+            tag: ffi::GHOSTTY_STYLE_COLOR_RGB,
+            value: ffi::GhosttyStyleColorValue {
+                rgb: ffi::GhosttyColorRgb { r, g, b },
+            },
+        }
+    }
+
+    /// `[FG_IS_DEFAULT_FG, FG_IS_DEFAULT_BG, BG_IS_DEFAULT_FG]` of `flags`.
+    fn default_flags(flags: CellFlags) -> [bool; 3] {
+        [
+            CellFlags::FG_IS_DEFAULT_FG,
+            CellFlags::FG_IS_DEFAULT_BG,
+            CellFlags::BG_IS_DEFAULT_FG,
+        ]
+        .map(|f| flags.contains(f))
+    }
+
+    const A: u32 = 'A' as u32;
+
+    #[test]
+    fn plain_text_uses_the_default_foreground() {
+        let (flags, attrs) = resolve_with(&[A], |_| {});
+        assert_eq!(default_flags(flags), [true, false, false]);
+        assert_eq!((attrs.fg, attrs.bg), (Color::Rgb(1, 2, 3), Color::Default));
+    }
+
+    #[test]
+    fn an_sgr_foreground_is_not_a_default() {
+        let (flags, _) = resolve_with(&[A], |s| s.fg_color = style_rgb(9, 9, 9));
+        assert_eq!(default_flags(flags), [false; 3]);
+        let (flags, _) = resolve_with(&[A], |s| {
+            s.fg_color = ffi::GhosttyStyleColor::from_palette(1)
+        });
+        assert_eq!(default_flags(flags), [false; 3]);
+    }
+
+    #[test]
+    fn inverse_without_colours_swaps_both_defaults() {
+        let (flags, attrs) = resolve_with(&[A], |s| s.inverse = true);
+        assert_eq!(default_flags(flags), [false, true, true]);
+        assert_eq!(
+            (attrs.fg, attrs.bg),
+            (Color::Rgb(4, 5, 6), Color::Rgb(1, 2, 3))
+        );
+    }
+
+    #[test]
+    fn inverse_with_a_background_leaves_the_default_foreground_as_bg() {
+        let (flags, attrs) = resolve_with(&[A], |s| {
+            s.inverse = true;
+            s.bg_color = style_rgb(7, 8, 9);
+        });
+        assert_eq!(default_flags(flags), [false, false, true]);
+        assert_eq!(
+            (attrs.fg, attrs.bg),
+            (Color::Rgb(7, 8, 9), Color::Rgb(1, 2, 3))
+        );
+    }
+
+    #[test]
+    fn inverse_with_a_foreground_leaves_the_default_background_as_fg() {
+        let (flags, attrs) = resolve_with(&[A], |s| {
+            s.inverse = true;
+            s.fg_color = style_rgb(7, 8, 9);
+        });
+        assert_eq!(default_flags(flags), [false, true, false]);
+        assert_eq!(
+            (attrs.fg, attrs.bg),
+            (Color::Rgb(4, 5, 6), Color::Rgb(7, 8, 9))
+        );
+    }
+
+    #[test]
+    fn inverse_with_both_colours_has_no_default() {
+        let (flags, _) = resolve_with(&[A], |s| {
+            s.inverse = true;
+            s.fg_color = style_rgb(7, 8, 9);
+            s.bg_color = style_rgb(9, 8, 7);
+        });
+        assert_eq!(default_flags(flags), [false; 3]);
+    }
+
+    #[test]
+    fn an_inverted_blank_cell_flags_the_default_foreground_background() {
+        let (flags, attrs) = resolve_with(&[], |s| s.inverse = true);
+        assert_eq!(default_flags(flags), [false, false, true]);
+        assert_eq!(attrs.bg, Color::Rgb(1, 2, 3));
+        let (flags, _) = resolve_with(&[], |s| {
+            s.inverse = true;
+            s.fg_color = style_rgb(7, 8, 9);
+        });
+        assert_eq!(default_flags(flags), [false; 3]);
+        let (flags, attrs) = resolve_with(&[], |_| {});
+        assert_eq!(default_flags(flags), [false; 3]);
+        assert_eq!(attrs.bg, Color::Default);
+    }
+
+    #[test]
+    fn sgr_and_inverse_reach_the_default_colour_flags() {
+        let snap = snap_of(b"A\x1b[31mB\x1b[0m\x1b[7mC\x1b[0m");
+        let flags = |col| default_flags(snap.screen().cell(0, col).flags);
+        assert_eq!(flags(0), [true, false, false]);
+        assert_eq!(flags(1), [false, false, false]);
+        assert_eq!(flags(2), [false, true, true]);
+    }
+
+    /// The app always sets the Rust default-colour overrides, and they replace the
+    /// engine's colours after its DECSCNM swap: the snapshot never shows the swap, so
+    /// the renderer swaps by itself when `reverse_video` is set.
+    #[test]
+    fn decscnm_leaves_overridden_default_colours_unswapped() {
+        let mut term = Terminal::new(4, 10, 0).expect("terminal");
+        term.set_default_color_overrides(Some((10, 20, 30)), Some((40, 50, 60)));
+        term.feed(b"\x1b[?5hA");
+        let snap = term.snapshot();
+        assert!(snap.modes().reverse_video);
+        assert_eq!(
+            snap.colors().foreground,
+            Rgb {
+                r: 10,
+                g: 20,
+                b: 30
+            }
+        );
+        assert_eq!(
+            snap.colors().background,
+            Rgb {
+                r: 40,
+                g: 50,
+                b: 60
+            }
+        );
+        let cell = snap.screen().cell(0, 0);
+        assert_eq!(cell.attrs.fg, Color::Rgb(10, 20, 30));
+        assert_eq!(default_flags(cell.flags), [true, false, false]);
+    }
+
+    /// Without Rust overrides and with both engine colours set (OSC 10/11), libghostty
+    /// swaps them itself under DECSCNM.
+    #[test]
+    fn decscnm_swaps_engine_default_colours_set_by_osc() {
+        let osc = b"\x1b]10;rgb:11/22/33\x07\x1b]11;rgb:44/55/66\x07";
+        let plain = snap_of(&[&osc[..], &b"A"[..]].concat());
+        assert_eq!(
+            plain.colors().foreground,
+            Rgb {
+                r: 0x11,
+                g: 0x22,
+                b: 0x33
+            }
+        );
+        let reversed = snap_of(&[&osc[..], &b"\x1b[?5hA"[..]].concat());
+        assert_eq!(
+            reversed.colors().foreground,
+            Rgb {
+                r: 0x44,
+                g: 0x55,
+                b: 0x66
+            }
+        );
+        assert_eq!(
+            reversed.colors().background,
+            Rgb {
+                r: 0x11,
+                g: 0x22,
+                b: 0x33
+            }
+        );
+        assert_eq!(
+            reversed.screen().cell(0, 0).attrs.fg,
+            Color::Rgb(0x44, 0x55, 0x66)
         );
     }
     mod incremental {
