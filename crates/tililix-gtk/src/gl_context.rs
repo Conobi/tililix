@@ -118,6 +118,8 @@ pub(crate) struct AppGl {
     generation: Cell<u64>,
     fonts: RefCell<FontSystem>,
     losses: RefCell<LossClock>,
+    fatal: Cell<bool>,
+    surfaces: RefCell<Vec<glib::WeakRef<crate::pane_surface::PaneSurface>>>,
     _not_send: PhantomData<*const ()>,
 }
 
@@ -143,6 +145,12 @@ impl AppGl {
         Rc::clone(&self.gl.borrow())
     }
 
+    /// A loss was fatal: the context is dead for good, nothing may draw on it again, and the
+    /// alert is (or is being) shown.
+    pub(crate) fn is_fatal(&self) -> bool {
+        self.fatal.get()
+    }
+
     /// Bumped by each context recreation; presenters compare it before every GL use.
     pub(crate) fn generation(&self) -> u64 {
         self.generation.get()
@@ -153,17 +161,52 @@ impl AppGl {
         self.fonts.borrow_mut()
     }
 
+    /// Weakly registered surfaces are redrawn after a recreation. Idempotent; called only by
+    /// `PaneSurface::new`.
+    pub(crate) fn register_surface(&self, surface: &crate::pane_surface::PaneSurface) {
+        let mut surfaces = self.surfaces.borrow_mut();
+        surfaces.retain(|weak| weak.upgrade().is_some());
+        if surfaces
+            .iter()
+            .any(|weak| weak.upgrade().as_ref() == Some(surface))
+        {
+            return;
+        }
+        surfaces.push(surface.downgrade());
+    }
+
+    /// Queues a draw on every live registered surface.
+    fn redraw_surfaces(&self) {
+        let live: Vec<_> = self
+            .surfaces
+            .borrow()
+            .iter()
+            .filter_map(glib::WeakRef::upgrade)
+            .collect();
+        for surface in live {
+            surface.queue_draw();
+        }
+    }
+
     /// Real loss: creates and realizes a fresh GdkGLContext on the display, loads a new `Gl`,
     /// feeds `set_max_texture_size`, bumps the generation (atlases re-upload in full, panes
     /// rebuild) and queues a draw on every registered surface. Fatal on a second loss within
-    /// 10 s or when recreation fails.
+    /// 10 s or when recreation fails; a fatal loss is latched and logged once.
     pub(crate) fn note_context_loss(&self) -> LossAction {
         self.note_context_loss_with(Gl::load)
     }
 
     /// [`Self::note_context_loss`] with the symbol loader injected (failure-path tests).
-    fn note_context_loss_with(&self, load: impl FnOnce(GlApi) -> Result<Gl, GlError>) -> LossAction {
+    fn note_context_loss_with(
+        &self,
+        load: impl FnOnce(GlApi) -> Result<Gl, GlError>,
+    ) -> LossAction {
+        if self.fatal.get() {
+            return LossAction::Fatal;
+        }
         if self.losses.borrow_mut().note(Instant::now()) == LossAction::Fatal {
+            log::error!("the GL context was lost twice within 10 seconds");
+            self.fatal.set(true);
             return LossAction::Fatal;
         }
         let fresh = create_context(&self.display).and_then(|(context, api)| {
@@ -178,10 +221,12 @@ impl AppGl {
                 *self.context.borrow_mut() = context;
                 *self.gl.borrow_mut() = Rc::new(gl);
                 self.generation.set(self.generation.get() + 1);
+                self.redraw_surfaces();
                 LossAction::Recreated
             }
             Err(e) => {
                 log::error!("cannot recreate the GL context after a loss: {e}");
+                self.fatal.set(true);
                 LossAction::Fatal
             }
         }
@@ -249,6 +294,8 @@ fn init_with(
         generation: Cell::new(0),
         fonts: RefCell::new(fonts),
         losses: RefCell::new(LossClock::default()),
+        fatal: Cell::new(false),
+        surfaces: RefCell::new(Vec::new()),
         _not_send: PhantomData,
     };
     APP_GL.with(|slot| *slot.borrow_mut() = Some(Rc::new(app)));
@@ -260,13 +307,14 @@ pub(crate) fn app_gl() -> Option<Rc<AppGl>> {
     APP_GL.with(|slot| slot.borrow().clone())
 }
 
-/// log::error!, one Adw alert with Quit, then exit status 1.
+/// Once per process: log::error!, one Adw alert with Quit; every call marks the run for
+/// exit status 1.
 pub(crate) fn show_unavailable(app: &crate::application::Application, err: &GlUnavailable) {
-    log::error!("{err}; {REQUIREMENT}");
     app.set_gl_unavailable();
     if ALERT_SHOWN.with(|shown| shown.replace(true)) {
         return;
     }
+    log::error!("{err}; {REQUIREMENT}");
     let alert = libadwaita::AlertDialog::new(Some("OpenGL Unavailable"), Some(&err.user_message()));
     alert.add_response("quit", "_Quit");
     alert.set_default_response(Some("quit"));
@@ -330,9 +378,12 @@ mod tests {
         assert_eq!(dialect(GLAPI::GLES, (3, 2)).ok(), Some(GlApi::Gles30));
         assert_eq!(dialect(GLAPI::GL, (3, 3)).ok(), Some(GlApi::Gl33Core));
         assert_eq!(dialect(GLAPI::GL, (4, 6)).ok(), Some(GlApi::Gl33Core));
-        let gles2 = dialect(GLAPI::GLES, (2, 0)).err().expect("GLES 2 is refused");
-        assert!(gles2.user_message().contains("offers OpenGL ES 2.0"), "{gles2}");
-        let gl32 = dialect(GLAPI::GL, (3, 2)).err().expect("GL 3.2 is refused");
+        let gles2 = dialect(GLAPI::GLES, (2, 0)).expect_err("GLES 2 is refused");
+        assert!(
+            gles2.user_message().contains("offers OpenGL ES 2.0"),
+            "{gles2}"
+        );
+        let gl32 = dialect(GLAPI::GL, (3, 2)).expect_err("GL 3.2 is refused");
         assert!(gl32.user_message().contains("offers OpenGL 3.2"), "{gl32}");
     }
 
@@ -386,8 +437,7 @@ mod tests {
         let err = init_with(&display, |api| {
             Gl::load_with(api, &mut |_| std::ptr::null())
         })
-        .err()
-        .expect("no symbol resolves");
+        .expect_err("no symbol resolves");
         assert!(
             matches!(err, GlUnavailable::Load(GlError::MissingSymbol(_))),
             "{err:?}"
@@ -413,6 +463,7 @@ mod tests {
 
         assert_eq!(app.note_context_loss(), LossAction::Fatal);
         assert_eq!(app.generation(), 1, "a fatal loss rebuilds nothing");
+        assert!(app.is_fatal(), "a fatal loss is latched");
     }
 
     #[test]
@@ -422,8 +473,16 @@ mod tests {
         let display = gdk4::Display::default().expect("the wrapper's display");
         init(&display).expect("GL on the wrapper's display");
         let app = app_gl().expect("stored");
-        let action = app.note_context_loss_with(|api| Gl::load_with(api, &mut |_| std::ptr::null()));
+        let action =
+            app.note_context_loss_with(|api| Gl::load_with(api, &mut |_| std::ptr::null()));
         assert_eq!(action, LossAction::Fatal);
+        assert_eq!(app.generation(), 0);
+        assert!(app.is_fatal(), "a failed recreation is latched");
+        assert_eq!(
+            app.note_context_loss(),
+            LossAction::Fatal,
+            "nothing is recreated once fatal"
+        );
         assert_eq!(app.generation(), 0);
     }
 

@@ -24,7 +24,10 @@ mod event_sound;
 mod ffi;
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "the terminal widget draws through it once the GL path is wired")
+    expect(
+        dead_code,
+        reason = "the terminal widget draws through it once the GL path is wired"
+    )
 )]
 mod gl_context;
 pub mod input;
@@ -33,13 +36,24 @@ mod logging;
 mod notifications;
 mod pane_launch;
 mod pane_status;
-mod preferences;
-mod priority;
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "the terminal widget draws through it once the GL path is wired")
+    expect(
+        dead_code,
+        reason = "the terminal widget becomes one once the GL path is wired"
+    )
+)]
+mod pane_surface;
+mod preferences;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the terminal widget draws through it once the GL path is wired"
+    )
 )]
 mod presenter;
+mod priority;
 mod profile_picker;
 mod reconcile;
 pub mod renderer;

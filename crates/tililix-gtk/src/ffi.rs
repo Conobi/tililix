@@ -431,7 +431,10 @@ mod thread_priority_tests {
 /// `sync` = raw GLsync, context). `release` runs when GDK drops it, on any thread.
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "the terminal widget presents through it once the GL path is wired")
+    expect(
+        dead_code,
+        reason = "the terminal widget presents through it once the GL path is wired"
+    )
 )]
 pub(crate) fn build_gl_texture(
     context: &gdk4::GLContext,
@@ -487,17 +490,24 @@ mod gl_texture_tests {
             cell_px: (1, 1),
             grid: GridId(0),
         };
-        let blue = SrgbAlpha { rgb: [0, 0, 255], alpha: 1.0 };
+        let blue = SrgbAlpha {
+            rgb: [0, 0, 255],
+            alpha: 1.0,
+        };
         let painter = Painter::begin(&gl, &scene, &uniforms, blue).expect("begin");
         let (fence, _) = painter.finish(&present).expect("finish");
 
         let released = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&released);
-        let texture = build_gl_texture(&app.context(), present.id(), size, fence.raw(), move || {
-            flag.store(true, Ordering::SeqCst);
-        });
+        let texture =
+            build_gl_texture(&app.context(), present.id(), size, fence.raw(), move || {
+                flag.store(true, Ordering::SeqCst);
+            });
         assert_eq!((texture.width(), texture.height()), (8, 4));
-        assert!(!released.load(Ordering::SeqCst), "released while referenced");
+        assert!(
+            !released.load(Ordering::SeqCst),
+            "released while referenced"
+        );
 
         drop(texture);
         let ctx = glib::MainContext::default();
@@ -505,7 +515,10 @@ mod gl_texture_tests {
         while !released.load(Ordering::SeqCst) && Instant::now() < deadline {
             ctx.iteration(false);
         }
-        assert!(released.load(Ordering::SeqCst), "dropping the texture runs the release");
+        assert!(
+            released.load(Ordering::SeqCst),
+            "dropping the texture runs the release"
+        );
 
         app.make_current();
         gl.delete_fence(fence);
