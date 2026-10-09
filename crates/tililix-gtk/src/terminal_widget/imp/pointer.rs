@@ -22,14 +22,20 @@ enum ScrollOutcome {
     Scrolled,
     /// The program tracks the mouse: write these bytes to the PTY.
     Write(Vec<u8>),
+    /// The program tracks the mouse but the pointer is over the inset strip,
+    /// which maps to no cell: report nothing and stop the event.
+    Dropped,
 }
 
 impl super::TerminalWidget {
     /// Encode and send a mouse button event to the PTY, in device px from the grid origin.
     ///
     /// Returns `true` if mouse tracking is active and the event was
-    /// forwarded, `false` otherwise (caller should handle normally).
-    fn forward_mouse_button(
+    /// forwarded, `false` otherwise (caller should handle normally). A press
+    /// over the inset strip maps to no cell: it is consumed and not reported,
+    /// and so is that button's next release, so the program never sees any
+    /// half of a click the user made on the header.
+    pub(in crate::terminal_widget) fn forward_mouse_button(
         &self,
         gdk_button: u32,
         action: i32,
@@ -44,6 +50,20 @@ impl super::TerminalWidget {
                     return None;
                 }
                 let geometry = geometry?;
+                let bit = 1u32.checked_shl(gdk_button).unwrap_or(0);
+                let swallowed = self.swallowed_presses.get();
+                if action == tililix_vt::ffi::GHOSTTY_MOUSE_ACTION_PRESS {
+                    if geometry.cell_at(x, y).is_none() {
+                        self.swallowed_presses.set(swallowed | bit);
+                        return Some(None);
+                    }
+                    self.swallowed_presses.set(swallowed & !bit);
+                } else if action == tililix_vt::ffi::GHOSTTY_MOUSE_ACTION_RELEASE
+                    && swallowed & bit != 0
+                {
+                    self.swallowed_presses.set(swallowed & !bit);
+                    return Some(None);
+                }
                 let mut input_ref = self.input.borrow_mut();
                 let input = input_ref.as_mut()?;
                 Some(input.encode_mouse_button(
@@ -97,6 +117,61 @@ impl super::TerminalWidget {
         true
     }
 
+    /// One wheel step `dy` at logical `position`: scrolls the viewport, or
+    /// reports the wheel to a program tracking the mouse. Over the inset strip
+    /// a tracking program gets nothing.
+    pub(in crate::terminal_widget) fn on_wheel(
+        &self,
+        dy: f64,
+        position: (f64, f64),
+        modifier: gdk4::ModifierType,
+    ) -> glib::Propagation {
+        let geometry = self.hit_geometry();
+        let outcome = self.with_terminal(LockSite::Key, |t| {
+            if !t.is_mouse_tracking() {
+                t.scroll_viewport_delta((dy * SCROLL_LINES) as isize);
+                return ScrollOutcome::Scrolled;
+            }
+            let Some(geometry) = geometry else {
+                return ScrollOutcome::Proceed;
+            };
+            if geometry.cell_at(position.0, position.1).is_none() {
+                return ScrollOutcome::Dropped;
+            }
+            let mut input_ref = self.input.borrow_mut();
+            let Some(input) = input_ref.as_mut() else {
+                return ScrollOutcome::Proceed;
+            };
+            match input.encode_scroll(
+                dy,
+                geometry.encoder_point(position.0, position.1),
+                modifier,
+                t,
+                true,
+                geometry.grid_area_px(),
+                geometry.cell_px,
+            ) {
+                crate::input::ScrollAction::WriteBytes(bytes) => ScrollOutcome::Write(bytes),
+                crate::input::ScrollAction::ScrollViewport(delta) => {
+                    t.scroll_viewport_delta(delta);
+                    ScrollOutcome::Scrolled
+                }
+            }
+        });
+        match outcome {
+            None | Some(ScrollOutcome::Proceed) => return glib::Propagation::Proceed,
+            Some(ScrollOutcome::Write(bytes)) => self.send_pty_bytes(bytes),
+            // The user moved the viewport: show them live content. Wheel
+            // events sent to the program leave its hold alone.
+            Some(ScrollOutcome::Scrolled) => self.end_hold_for_interaction(),
+            Some(ScrollOutcome::Dropped) => return glib::Propagation::Stop,
+        }
+
+        self.sync_adjustment_from_terminal();
+        self.queue_draw();
+        glib::Propagation::Stop
+    }
+
     /// Attaches the wheel, click and motion controllers.
     pub(super) fn install_pointer_controllers(&self) {
         let widget = self.obj();
@@ -113,52 +188,12 @@ impl super::TerminalWidget {
             };
             let imp = widget.imp();
 
-            let geometry = imp.hit_geometry();
             let position = imp.last_mouse_pos.get();
             let modifier = ctrl
                 .current_event()
                 .map(|ev| ev.modifier_state())
                 .unwrap_or(gdk4::ModifierType::empty());
-
-            let outcome = imp.with_terminal(LockSite::Key, |t| {
-                if !t.is_mouse_tracking() {
-                    t.scroll_viewport_delta((dy * SCROLL_LINES) as isize);
-                    return ScrollOutcome::Scrolled;
-                }
-                let Some(geometry) = geometry else {
-                    return ScrollOutcome::Proceed;
-                };
-                let mut input_ref = imp.input.borrow_mut();
-                let Some(input) = input_ref.as_mut() else {
-                    return ScrollOutcome::Proceed;
-                };
-                match input.encode_scroll(
-                    dy,
-                    geometry.encoder_point(position.0, position.1),
-                    modifier,
-                    t,
-                    true,
-                    geometry.grid_area_px(),
-                    geometry.cell_px,
-                ) {
-                    crate::input::ScrollAction::WriteBytes(bytes) => ScrollOutcome::Write(bytes),
-                    crate::input::ScrollAction::ScrollViewport(delta) => {
-                        t.scroll_viewport_delta(delta);
-                        ScrollOutcome::Scrolled
-                    }
-                }
-            });
-            match outcome {
-                None | Some(ScrollOutcome::Proceed) => return glib::Propagation::Proceed,
-                Some(ScrollOutcome::Write(bytes)) => imp.send_pty_bytes(bytes),
-                // The user moved the viewport: show them live content. Wheel
-                // events sent to the program leave its hold alone.
-                Some(ScrollOutcome::Scrolled) => imp.end_hold_for_interaction(),
-            }
-
-            imp.sync_adjustment_from_terminal();
-            imp.queue_draw();
-            glib::Propagation::Stop
+            imp.on_wheel(dy, position, modifier)
         });
         widget.add_controller(scroll_controller);
 

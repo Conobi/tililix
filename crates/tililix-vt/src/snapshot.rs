@@ -392,6 +392,7 @@ pub(crate) struct ColorOverrides {
     pub(crate) palette: Box<[Option<(u8, u8, u8)>; 256]>,
     pub(crate) fg: Option<(u8, u8, u8)>,
     pub(crate) bg: Option<(u8, u8, u8)>,
+    pub(crate) cursor: Option<(u8, u8, u8)>,
 }
 
 impl Default for ColorOverrides {
@@ -400,6 +401,7 @@ impl Default for ColorOverrides {
             palette: Box::new([None; 256]),
             fg: None,
             bg: None,
+            cursor: None,
         }
     }
 }
@@ -490,6 +492,7 @@ impl Terminal {
             &self.palette_overrides,
             self.fg_override,
             self.bg_override,
+            self.cursor_override,
             self.overrides_epoch,
         ) {
             snap.needs_full_copy = true;
@@ -582,6 +585,7 @@ impl RenderGuard<'_> {
         palette: &[Option<(u8, u8, u8)>; 256],
         fg: Option<(u8, u8, u8)>,
         bg: Option<(u8, u8, u8)>,
+        cursor: Option<(u8, u8, u8)>,
         epoch: u64,
     ) -> bool {
         let inner = &mut *self.0;
@@ -591,6 +595,7 @@ impl RenderGuard<'_> {
         *inner.overrides.palette = *palette;
         inner.overrides.fg = fg;
         inner.overrides.bg = bg;
+        inner.overrides.cursor = cursor;
         inner.overrides_epoch = epoch;
         true
     }
@@ -607,6 +612,10 @@ impl RenderInner {
         }
         if let Some((r, g, b)) = self.overrides.bg {
             colors.background = ffi::GhosttyColorRgb { r, g, b };
+        }
+        if let Some((r, g, b)) = self.overrides.cursor {
+            colors.cursor = ffi::GhosttyColorRgb { r, g, b };
+            colors.cursor_has_value = true;
         }
         let foreign = self.last_consumer != snap.consumer;
         self.last_consumer = snap.consumer;
@@ -1247,6 +1256,23 @@ mod tests {
                 b: 60
             }
         );
+    }
+
+    #[test]
+    fn a_default_cursor_colour_override_reaches_the_snapshot() {
+        let mut term = Terminal::new(4, 10, 0).expect("terminal");
+        assert_eq!(term.snapshot().colors().cursor, None, "nothing set yet");
+        term.set_default_cursor_color_override(Some((70, 80, 90)));
+        assert_eq!(
+            term.snapshot().colors().cursor,
+            Some(Rgb {
+                r: 70,
+                g: 80,
+                b: 90
+            })
+        );
+        term.set_default_cursor_color_override(None);
+        assert_eq!(term.snapshot().colors().cursor, None, "cleared again");
     }
 
     /// Resolves one cell against fixed engine defaults (fg 1,2,3; bg 4,5,6) after `edit`

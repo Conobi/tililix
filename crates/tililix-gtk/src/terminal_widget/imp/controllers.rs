@@ -77,8 +77,19 @@ impl super::TerminalWidget {
     /// set, then resizes the grid and redraws. A refused font keeps the
     /// previous one and is logged.
     pub(in crate::terminal_widget) fn apply_font(&self) {
+        let request = self.font_request.borrow().clone();
+        self.apply_font_request(request);
+    }
+
+    /// [`Self::apply_font`] with `request`, which becomes the pane's request
+    /// only once the presenter accepted it: a refused one is not stored, so
+    /// applying it again retries. Returns whether it was accepted.
+    pub(in crate::terminal_widget) fn apply_font_request(
+        &self,
+        request: crate::terminal_widget::appearance::FontRequest,
+    ) -> bool {
         let Some(surface) = self.surface.borrow().clone() else {
-            return;
+            return false;
         };
         let geometry = surface.geometry();
         let scale = if geometry.scale > 0.0 {
@@ -87,7 +98,6 @@ impl super::TerminalWidget {
             f64::from(surface.scale_factor())
         };
         let ctx = surface.pango_context();
-        let request = self.font_request.borrow().clone();
         let spec = request.spec(
             pangocairo::functions::context_get_resolution(&ctx),
             scale,
@@ -101,11 +111,13 @@ impl super::TerminalWidget {
             })),
             Err(e) => {
                 log::warn!("font {:?} at scale {scale} refused: {e}", request.family);
-                return;
+                return false;
             }
         }
+        *self.font_request.borrow_mut() = request;
         self.resize_grid();
         self.queue_draw();
+        true
     }
 
     /// Cell metrics of the applied font, device px, read from the presenter

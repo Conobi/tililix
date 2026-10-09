@@ -99,6 +99,8 @@ pub struct Terminal {
     pub(crate) fg_override: Option<(u8, u8, u8)>,
     /// Rust-side default background override, used when a cell has no explicit bg.
     pub(crate) bg_override: Option<(u8, u8, u8)>,
+    /// Rust-side default cursor colour override; wins over the engine's cursor colour.
+    pub(crate) cursor_override: Option<(u8, u8, u8)>,
     /// Configured scrollback floor in lines; the libghostty-vt limit derived
     /// from it depends on the width, so `resize` reapplies it.
     scrollback_lines: usize,
@@ -152,6 +154,7 @@ impl Terminal {
             palette_overrides: Box::new([None; 256]),
             fg_override: None,
             bg_override: None,
+            cursor_override: None,
             scrollback_lines: max_scrollback,
             pwd: None,
         };
@@ -367,6 +370,15 @@ impl Terminal {
     ) {
         self.fg_override = fg;
         self.bg_override = bg;
+        self.overrides_epoch = self.overrides_epoch.wrapping_add(1);
+    }
+
+    /// Sets the default cursor colour override, with the same precedence as
+    /// [`Self::set_default_color_overrides`]: it replaces the engine's cursor
+    /// colour in the snapshot. `None` reverts to the engine's. The next
+    /// snapshot re-resolves every cell.
+    pub fn set_default_cursor_color_override(&mut self, cursor: Option<(u8, u8, u8)>) {
+        self.cursor_override = cursor;
         self.overrides_epoch = self.overrides_epoch.wrapping_add(1);
     }
 

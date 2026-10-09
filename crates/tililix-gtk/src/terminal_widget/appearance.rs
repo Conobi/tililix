@@ -2,7 +2,7 @@
 
 use glib::subclass::types::ObjectSubclassIsExt;
 use tililix_core::bench::LockSite;
-use tililix_render::types::{FeatureSetting, FontRenderOptions, FontSpec};
+use tililix_render::types::{FeatureSetting, FontRenderOptions, FontSpec, SrgbAlpha};
 
 /// A pane's font as its profile asks for it; becomes a `FontSpec` at the
 /// surface's current scale.
@@ -70,8 +70,7 @@ impl super::TerminalWidget {
         if imp.frame.font.get().is_some() && *imp.font_request.borrow() == request {
             return;
         }
-        *imp.font_request.borrow_mut() = request;
-        imp.apply_font();
+        imp.apply_font_request(request);
     }
 
     /// Sets the VT engine's colour overrides from `colors`; the renderer reads
@@ -92,14 +91,28 @@ impl super::TerminalWidget {
             .map(|c| c.background)
     }
 
-    /// Stores the pane's default background and queues a draw when it changed.
+    /// Stores the pane's default background and, when it changed, makes it
+    /// the surface's fallback colour and queues a draw.
     ///
     /// The tab pushes it whenever the scheme, the context colour shown, the
     /// tint strength or the opacity moves; the header gradient reads it back,
-    /// so the pane and the chrome above it come from one value.
+    /// so the pane and the chrome above it come from one value. As the
+    /// fallback it also fills a pane that was never drawn (the thumbnail or
+    /// preview of a hidden tab).
     pub(crate) fn set_pane_background(&self, bg: tililix_core::PaneBackground) {
-        if self.imp().pane_background.replace(Some(bg)) != Some(bg) {
-            self.imp().queue_draw();
+        let imp = self.imp();
+        if imp.pane_background.replace(Some(bg)) == Some(bg) {
+            return;
+        }
+        let fallback = SrgbAlpha {
+            rgb: [bg.rgb.r, bg.rgb.g, bg.rgb.b],
+            alpha: bg.alpha,
+        };
+        imp.frame.fallback.set(Some(fallback));
+        match imp.surface.borrow().as_ref() {
+            // The setter queues the draw.
+            Some(surface) => surface.set_fallback_background(fallback),
+            None => imp.queue_draw(),
         }
     }
 
@@ -108,8 +121,8 @@ impl super::TerminalWidget {
         self.imp().pane_background.get()
     }
 
-    /// Pushes the default fg/bg overrides and the 16 ANSI palette entries to
-    /// the VT engine, then redraws.
+    /// Pushes the default fg/bg/cursor overrides and the 16 ANSI palette
+    /// entries to the VT engine, then redraws.
     fn write_colors(&self, colors: &tililix_core::ColorConfig) {
         let imp = self.imp();
         imp.with_terminal(LockSite::Other, |t| {
@@ -125,6 +138,11 @@ impl super::TerminalWidget {
                     colors.background.b,
                 )),
             );
+            t.set_default_cursor_color_override(Some((
+                colors.cursor.r,
+                colors.cursor.g,
+                colors.cursor.b,
+            )));
             // Only override the 16 ANSI palette colors (0-15) from the scheme.
             // Indices 16-255 stay as the standard xterm 256-color cube and
             // grayscale ramp — matching VTE-based terminals (Tilix, GNOME

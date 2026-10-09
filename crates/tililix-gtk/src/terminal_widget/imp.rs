@@ -80,6 +80,9 @@ pub struct TerminalWidget {
     /// Set by a primary press that only moved the focus here, so its
     /// release is swallowed too and the program never sees half a click.
     suppress_primary_release: Cell<bool>,
+    /// Buttons (bit = GDK button number) whose tracked press over the inset
+    /// strip was swallowed; that button's next release is swallowed too.
+    swallowed_presses: Cell<u32>,
     /// Selection overlay RGBA in `0..=1`: the pane's accent, set by resync.
     pub(super) selection_color: Cell<(f64, f64, f64, f64)>,
     /// The most recent OSC title, if any.
@@ -137,6 +140,7 @@ impl Default for TerminalWidget {
             vis: VisibilityState::default(),
             input: RefCell::new(None),
             suppress_primary_release: Cell::new(false),
+            swallowed_presses: Cell::new(0),
             selection_color: Cell::new(DEFAULT_SELECTION_COLOR),
             current_title: RefCell::new(String::new()),
             last_mouse_pos: Cell::new((0.0, 0.0)),
@@ -208,9 +212,11 @@ impl ObjectImpl for TerminalWidget {
 
         // Read per-profile overrides seeded by create_terminal().
         let defaults = tililix_core::Profile::default();
-        let font_family = PROFILE_FONT_FAMILY
-            .with(|s| s.borrow_mut().take())
-            .unwrap_or(defaults.font_family.clone());
+        // Seeded by `create_terminal`, which then applies the whole profile
+        // (features and ligatures too): the font is applied once, there.
+        let seeded_family = PROFILE_FONT_FAMILY.with(|s| s.borrow_mut().take());
+        let profile_follows = seeded_family.is_some();
+        let font_family = seeded_family.unwrap_or(defaults.font_family.clone());
         let font_size = PROFILE_FONT_SIZE
             .with(|s| s.borrow_mut().take())
             .unwrap_or(defaults.font_size);
@@ -252,7 +258,9 @@ impl ObjectImpl for TerminalWidget {
         *self.shared.borrow_mut() = Some(TerminalShared::new(terminal));
         self.start_pty_io();
         self.install_surface();
-        self.apply_font();
+        if !profile_follows {
+            self.apply_font();
+        }
 
         *self.input.borrow_mut() = Some(input);
         // Make this widget focusable so it can receive keyboard events.

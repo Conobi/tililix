@@ -1120,6 +1120,49 @@ mod visibility_tests {
             "another feature list"
         );
     }
+
+    /// With mouse tracking on, a press or a wheel turn over the header strip
+    /// is not reported to the program (it maps to no cell), nor is that
+    /// press's release; a press on the grid and its release are.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh inset_strip_presses_and_wheel_are_not_reported"]
+    fn inset_strip_presses_and_wheel_are_not_reported() {
+        let (app, _wid, tid) = seeded_app();
+        let first = focused_pane(&app, tid);
+        split(&app, tid, first);
+        let term = terminal(&app, tid, first);
+        pump(200);
+        term.imp()
+            .with_terminal(LockSite::Other, |t| t.feed(b"\x1b[?1000h"));
+        let geometry = term.imp().hit_geometry().expect("a font and a size");
+        let (top, _) = geometry.grid_span_logical();
+        assert!(top > 0.0, "precondition: a split reserves the header");
+        let recorder = Arc::new(ThreadRecorder(Mutex::new(Vec::new())));
+        term.pty_writer().set_observer(Some(recorder.clone()));
+        let written = || recorder.0.lock().expect("recorder").len();
+        let none = gdk4::ModifierType::empty();
+        let press = tililix_vt::ffi::GHOSTTY_MOUSE_ACTION_PRESS;
+
+        assert!(
+            term.imp()
+                .forward_mouse_button(1, press, 2.0, top - 1.0, none),
+            "a tracked press is consumed"
+        );
+        term.imp().on_wheel(1.0, (2.0, top - 1.0), none);
+        let release = tililix_vt::ffi::GHOSTTY_MOUSE_ACTION_RELEASE;
+        assert!(
+            term.imp()
+                .forward_mouse_button(1, release, 2.0, top + 1.0, none),
+            "the swallowed press's release is consumed too"
+        );
+        assert_eq!(written(), 0, "nothing reported from the header strip");
+        term.imp()
+            .forward_mouse_button(1, press, 2.0, top + 1.0, none);
+        assert_eq!(written(), 1, "a press on the grid is reported");
+        term.imp()
+            .forward_mouse_button(1, release, 2.0, top + 1.0, none);
+        assert_eq!(written(), 2, "and so is its release");
+    }
 }
 
 /// A pane holds no background until its tab pushes one, then the last push.
@@ -1344,4 +1387,97 @@ fn terminal_texture_bytes() {
         "{} bytes for a {w}×{h} px pane",
         memory.texture_bytes
     );
+}
+
+/// A scheme whose cursor colour differs from its foreground hands that
+/// colour to the frame: the snapshot the renderer reads carries it.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh a_scheme_cursor_colour_reaches_the_frame"]
+fn a_scheme_cursor_colour_reaches_the_frame() {
+    use gtk4::prelude::*;
+    crate::test_display::init_test_display();
+    let widget = quiet_widget();
+    let mut scheme = tililix_core::color_scheme::bundled_color_schemes()
+        .get(tililix_core::DEFAULT_SCHEME)
+        .expect("the default scheme is bundled")
+        .clone();
+    scheme.cursor = tililix_core::HexColor {
+        r: 250,
+        g: 20,
+        b: 120,
+    };
+    assert_ne!(scheme.cursor, scheme.foreground);
+    widget.apply_profile_scheme(&scheme);
+    let window = gtk4::Window::new();
+    window.set_default_size(400, 200);
+    window.set_child(Some(&widget));
+    window.present();
+    pump_for(Duration::from_millis(500));
+    let cursor = widget.imp().snapshot().colors().cursor;
+    let drawn = widget.last_frame_params().is_some();
+    window.close();
+
+    assert!(drawn, "a frame was drawn");
+    assert_eq!(cursor.map(|c| (c.r, c.g, c.b)), Some((250, 20, 120)));
+}
+
+/// The pushed background is also the surface's fallback colour, so a pane
+/// never drawn (the thumbnail or preview of a hidden tab) shows it.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh a_pushed_background_is_the_fallback_before_any_frame"]
+fn a_pushed_background_is_the_fallback_before_any_frame() {
+    crate::test_display::init_test_display();
+    let widget = quiet_widget();
+    let bg = tililix_core::pane_background(
+        tililix_core::HexColor {
+            r: 12,
+            g: 34,
+            b: 56,
+        },
+        None,
+        0.8,
+    );
+    widget.set_pane_background(bg);
+    assert!(widget.last_frame_params().is_none(), "never drawn");
+    assert_eq!(
+        widget.imp().frame.fallback.get(),
+        Some(tililix_render::types::SrgbAlpha {
+            rgb: [12, 34, 56],
+            alpha: bg.alpha,
+        })
+    );
+}
+
+/// A font the presenter refuses is not kept as the pane's request, so
+/// applying it again retries instead of being skipped as unchanged. With
+/// Fontconfig offering no font at all, every font is refused.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh a_refused_font_is_not_kept"]
+fn a_refused_font_is_not_kept() {
+    let dir = std::env::temp_dir().join(format!("tililix-no-fonts-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let conf = dir.join("fonts.conf");
+    std::fs::write(
+        &conf,
+        "<?xml version=\"1.0\"?>\n<!DOCTYPE fontconfig SYSTEM \"fonts.dtd\">\n<fontconfig></fontconfig>\n",
+    )
+    .expect("an empty fonts.conf");
+    std::env::set_var("FONTCONFIG_FILE", &conf);
+    crate::test_display::init_test_display();
+    let widget = quiet_widget();
+    let before = widget.font_family();
+    assert!(
+        widget.imp().frame.font.get().is_none(),
+        "precondition: no font can be applied"
+    );
+    let refused = tililix_core::Profile {
+        font_family: "Tililix Refused".into(),
+        ..tililix_core::Profile::default()
+    };
+    widget.apply_font_config(&refused);
+    let after = widget.font_family();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_ne!(before, "Tililix Refused");
+    assert_eq!(after, before, "the refused request is not stored");
 }
