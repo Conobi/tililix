@@ -215,6 +215,7 @@ fn shaping_and_feature_signatures() {
 
     let _: bool = shape::BREAK_AT_BLANKS;
     let _: usize = shape::RUN_CACHE_CAPACITY;
+    let _: usize = shape::RUN_CACHE_BYTES;
     let _ = [CellKind::Narrow, CellKind::Wide, CellKind::Spacer];
     let _ = CellInput {
         c: 'a',

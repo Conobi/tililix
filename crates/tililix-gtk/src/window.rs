@@ -1908,7 +1908,7 @@ impl Window {
         glib::idle_add_local_once(move || {
             crate::reconcile::apply(&app, &summary);
             // The tab widget travelled intact with libadwaita's transfer_page,
-            // but its terminals' DrawingAreas have been reparented without a
+            // but its terminals' pane surfaces have been reparented without a
             // size allocation in the new view. Force a repaint so every pane
             // re-measures and redraws in its new container.
             if let Some(sw) = app.tab_widget(tid) {

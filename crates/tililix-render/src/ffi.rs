@@ -124,17 +124,34 @@ mod pango_hb {
         fn hb_language_from_string(tag: *const c_char, len: c_int) -> *const c_void;
     }
 
-    /// Bit 1 of PangoGlyphVisAttr's word: the C struct packs `is_cluster_start:1` and
-    /// `is_color:1` into one `guint`, which pango-sys declares as `is_cluster_start` alone.
-    const VIS_ATTR_IS_COLOR: c_uint = 1 << 1;
+    // PangoGlyphVisAttr is `guint is_cluster_start : 1; guint is_color : 1;`, which
+    // pango-sys declares as one `guint` named `is_cluster_start`. GCC and Clang (the only
+    // compilers Pango's Linux ABI is built with) allocate bitfields from the low bit of the
+    // word on little-endian targets and from the high bit on big-endian ones;
+    // `the_cluster_start_bit_is_where_the_layout_puts_it` checks the first field against
+    // what Pango wrote.
+    /// The `is_cluster_start` bit of PangoGlyphVisAttr's word.
+    #[cfg(target_endian = "little")]
+    const VIS_ATTR_IS_CLUSTER_START: c_uint = 1;
+    #[cfg(target_endian = "big")]
+    const VIS_ATTR_IS_CLUSTER_START: c_uint = 1 << (c_uint::BITS - 1);
+    /// The `is_color` bit, next to `is_cluster_start` in allocation order.
+    #[cfg(target_endian = "little")]
+    const VIS_ATTR_IS_COLOR: c_uint = VIS_ATTR_IS_CLUSTER_START << 1;
+    #[cfg(target_endian = "big")]
+    const VIS_ATTR_IS_COLOR: c_uint = VIS_ATTR_IS_CLUSTER_START >> 1;
+
+    /// PangoGlyphVisAttr of the shaped glyph as its raw bitfield word.
+    fn vis_attr_word(info: &pango::GlyphInfo) -> c_uint {
+        let ptr: *const pango_sys::PangoGlyphInfo = info.to_glib_none().0;
+        // SAFETY: `ptr` points at the GlyphInfo borrowed for this call; `attr` is a plain
+        // `guint` bitfield word (layout above), read by value.
+        unsafe { (*ptr).attr.is_cluster_start }
+    }
 
     /// Whether Pango marked the shaped glyph as a colour glyph (COLR, CBDT/sbix, SVG).
     pub(crate) fn glyph_is_color(info: &pango::GlyphInfo) -> bool {
-        let ptr: *const pango_sys::PangoGlyphInfo = info.to_glib_none().0;
-        // SAFETY: `ptr` points at the GlyphInfo borrowed for this call; `attr` is a plain
-        // `guint` bitfield word, read by value.
-        let word = unsafe { (*ptr).attr.is_cluster_start };
-        word & VIS_ATTR_IS_COLOR != 0
+        vis_attr_word(info) & VIS_ATTR_IS_COLOR != 0
     }
 
     /// The HarfBuzz face behind `font`, valid while `font` lives; None for a font without one
@@ -223,6 +240,34 @@ mod pango_hb {
         unsafe { hb_ot_name_get_utf8(face, label, english, &mut size, buf.as_mut_ptr().cast()) };
         buf.truncate(size as usize);
         Some(String::from_utf8_lossy(&buf).into_owned())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use pango::prelude::*;
+
+        /// Pango marks the one glyph of a one-letter run as a cluster start: the bit the
+        /// layout assumption names must hold it, and no other bit may.
+        #[test]
+        fn the_cluster_start_bit_is_where_the_layout_puts_it() {
+            crate::font::fonts::font_common::init();
+            let font_map = pangocairo::FontMap::new();
+            let ctx = font_map.create_context();
+            let desc = pango::FontDescription::from_string("Fira Mono 20");
+            let attrs = pango::AttrList::new();
+            attrs.insert(pango::AttrFontDesc::new(&desc));
+            let items = pango::itemize(&ctx, "a", 0, 1, &attrs, None);
+            let mut glyphs = pango::GlyphString::new();
+            pango::shape(
+                "a",
+                items.first().expect("one item").analysis(),
+                &mut glyphs,
+            );
+            let info = glyphs.glyph_info().first().expect("one glyph");
+            assert_eq!(vis_attr_word(info), VIS_ATTR_IS_CLUSTER_START);
+            assert!(!glyph_is_color(info), "Fira Mono has no colour glyphs");
+        }
     }
 }
 

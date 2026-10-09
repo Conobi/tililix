@@ -1481,3 +1481,84 @@ fn a_refused_font_is_not_kept() {
     assert_ne!(before, "Tililix Refused");
     assert_eq!(after, before, "the refused request is not stored");
 }
+
+/// A pane whose very first font is refused shows Fontconfig's monospace at
+/// the requested size instead of staying blank; the refused request is kept
+/// out, so applying it again still retries it.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh a_refused_first_font_falls_back"]
+fn a_refused_first_font_falls_back_to_monospace() {
+    use crate::presenter::test_support::{pump_until, refuse_family};
+    use gtk4::prelude::*;
+    crate::test_display::init_test_display();
+    refuse_family(Some("Tililix Refused"));
+    // A profile font is applied by `apply_font_config`, not at construction.
+    set_profile_font_family(Some("Tililix Refused".into()));
+    let widget = quiet_widget();
+    assert!(widget.imp().frame.font.get().is_none(), "no font yet");
+    let window = gtk4::Window::new();
+    window.set_child(Some(&widget));
+    window.present();
+
+    let refused = tililix_core::Profile {
+        font_family: "Tililix Refused".into(),
+        ..tililix_core::Profile::default()
+    };
+    widget.apply_font_config(&refused);
+    assert!(
+        widget.imp().frame.font.get().is_some(),
+        "the pane has no font: it stays blank"
+    );
+    assert!(widget.imp().cell_metrics().is_some());
+    assert!(
+        pump_until(Duration::from_secs(5), || widget
+            .imp()
+            .frame
+            .grid
+            .get()
+            .is_some()),
+        "the grid never followed the fallback font"
+    );
+    refuse_family(None);
+    window.close();
+}
+
+/// A font refused after the scale moved keeps the previous one, yet the grid
+/// (and so the PTY) still follows the surface, and the new scale is recorded
+/// so later resizes do not retry the font before sizing the grid.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh a_font_refused_at_a_new_scale"]
+fn a_font_refused_at_a_new_scale_still_resizes_the_grid() {
+    use crate::presenter::test_support::{pump_until, refuse_family};
+    use gtk4::prelude::*;
+    crate::test_display::init_test_display();
+    let widget = quiet_widget();
+    widget.set_size_request(300, 200);
+    let window = gtk4::Window::new();
+    window.set_resizable(false);
+    window.set_child(Some(&widget));
+    window.present();
+    let grid = || widget.imp().frame.grid.get();
+    assert!(pump_until(Duration::from_secs(5), || grid().is_some()));
+    let before = grid().expect("a sized grid");
+
+    // As if the font had been applied at another scale: the next geometry
+    // change re-applies it, and the presenter refuses it.
+    let mut stale = widget.imp().frame.font.get().expect("a font");
+    let scale = stale.scale;
+    stale.scale += 1.0;
+    widget.imp().frame.font.set(Some(stale));
+    refuse_family(Some(&widget.font_family()));
+    widget.set_size_request(600, 400);
+    let grew = pump_until(Duration::from_secs(5), || {
+        grid().is_some_and(|g| g.cols > before.cols && g.rows > before.rows)
+    });
+    refuse_family(None);
+    assert!(grew, "the grid stopped following the surface: {:?}", grid());
+    assert_eq!(
+        widget.imp().frame.font.get().map(|f| f.scale),
+        Some(scale),
+        "the refused scale change was not recorded"
+    );
+    window.close();
+}

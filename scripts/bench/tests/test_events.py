@@ -38,6 +38,23 @@ def test_parses_every_line_the_app_writes():
     assert log.lockhists["key"].buckets[10] == 1
 
 
+def test_framestats_lines_are_per_pane_sums():
+    line = (
+        "framestats pane=2 frames=2 cpu_us=2200 draws=10 rows=80 rebuilt=4 up_atlas=0 up_inst=64 "
+        "up_img=0 tex_alloc=1 growths=0 resets=0 raster=3 hits=5 misses=3\n"
+    )
+    log = parse_app_log(LOG + line)
+    assert log.framestats[2]["cpu_us"] == 2200
+    assert log.framestats[2]["misses"] == 3
+    assert [e.kind for e in log.events] == ["key", "ptyw", "echo", "marker", "frame", "present"]
+
+
+def test_a_framestats_line_missing_a_sum_is_refused():
+    with pytest.raises(LogError, match="missing misses"):
+        parse_app_log(LOG + "framestats pane=1 frames=1 cpu_us=1 draws=0 rows=0 rebuilt=0 up_atlas=0 "
+                      "up_inst=0 up_img=0 tex_alloc=0 growths=0 resets=0 raster=0 hits=0\n")
+
+
 def test_the_header_is_required():
     with pytest.raises(LogError, match="missing 'bench v=1' header"):
         parse_app_log("key t=1 pane=1 keyval=97\n")

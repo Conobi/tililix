@@ -428,16 +428,20 @@ mod thread_priority_tests {
 // == gl texture ==
 
 /// Wraps a finished presentation texture for GSK (id, size, R8G8B8A8_PREMULTIPLIED,
-/// `sync` = raw GLsync, context). `release` runs when GDK drops it, on any thread.
+/// `sync` = raw GLsync, context). `release` runs when GDK drops it, on any thread. A size
+/// GDK cannot describe (a side over `i32::MAX`) is refused: None, `release` already run.
 pub(crate) fn build_gl_texture(
     context: &gdk4::GLContext,
     texture: tililix_render::types::TargetId,
     size_px: (u32, u32),
     sync: usize,
     release: impl FnOnce() + Send + 'static,
-) -> gdk4::Texture {
-    let width = i32::try_from(size_px.0).unwrap_or(i32::MAX);
-    let height = i32::try_from(size_px.1).unwrap_or(i32::MAX);
+) -> Option<gdk4::Texture> {
+    let (Ok(width), Ok(height)) = (i32::try_from(size_px.0), i32::try_from(size_px.1)) else {
+        // Clamping would describe a texture larger or smaller than the one GL holds.
+        release();
+        return None;
+    };
     let sync: *const c_void = std::ptr::with_exposed_provenance(sync);
     let builder = gdk4::GLTextureBuilder::new()
         .set_context(Some(context))
@@ -451,7 +455,7 @@ pub(crate) fn build_gl_texture(
     // the presenter neither draws into nor deletes it until `release` has run, and
     // `sync` is the fence of the draw that filled it, deleted only after `release`
     // hands it back.
-    unsafe { builder.build_with_release_func(release) }
+    Some(unsafe { builder.build_with_release_func(release) })
 }
 
 #[cfg(test)]
@@ -495,7 +499,8 @@ mod gl_texture_tests {
         let texture =
             build_gl_texture(&app.context(), present.id(), size, fence.raw(), move || {
                 flag.store(true, Ordering::SeqCst);
-            });
+            })
+            .expect("a describable size");
         assert_eq!((texture.width(), texture.height()), (8, 4));
         assert!(
             !released.load(Ordering::SeqCst),
@@ -517,5 +522,30 @@ mod gl_texture_tests {
         gl.delete_fence(fence);
         present.delete(&gl);
         scene.delete(&gl);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh gl_texture_oversized"]
+    fn gl_texture_oversized_is_refused_and_released() {
+        crate::test_display::init_test_display();
+        let display = gdk4::Display::default().expect("the wrapper's display");
+        crate::gl_context::init(&display).expect("GL on the wrapper's display");
+        let app = crate::gl_context::app_gl().expect("stored");
+        let id = tililix_render::types::TargetId {
+            gl_name: 1,
+            slot: 0,
+        };
+        for size in [(u32::MAX, 4), (8, 1 << 31)] {
+            let released = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&released);
+            let texture = build_gl_texture(&app.context(), id, size, 0, move || {
+                flag.store(true, Ordering::SeqCst);
+            });
+            assert!(texture.is_none(), "{size:?} was clamped into a texture");
+            assert!(
+                released.load(Ordering::SeqCst),
+                "{size:?}: the refused texture is handed back"
+            );
+        }
     }
 }

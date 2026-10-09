@@ -20,6 +20,23 @@ FIELDS = {
     "present": ("t", "pane", "counter"),
     "queue": ("t", "pane", "hwm", "dropped"),
 }
+# Keys of a `framestats` line after `pane=`: per-pane sums written once, at exit.
+FRAMESTATS_KEYS = (
+    "frames",
+    "cpu_us",
+    "draws",
+    "rows",
+    "rebuilt",
+    "up_atlas",
+    "up_inst",
+    "up_img",
+    "tex_alloc",
+    "growths",
+    "resets",
+    "raster",
+    "hits",
+    "misses",
+)
 # Values of a `queue` line's `kind`; the event stores it as values["queue"].
 QUEUE_KINDS = ("reply", "events")
 # "timeout" is no key: the runner gave up waiting for the prompt after the last Ctrl+C.
@@ -56,6 +73,8 @@ class AppLog:
     pid: int
     events: list
     lockhists: dict
+    # {pane: {key: sum}} from the `framestats` lines.
+    framestats: dict = field(default_factory=dict)
 
     def of(self, kind, pane=None):
         """Events of `kind` in log order; only `pane`'s when given."""
@@ -156,6 +175,10 @@ def parse_app_log(text, pid=None):
         if kind == "lockhist":
             hist = _lockhist(fields, lineno)
             log.lockhists[hist.site] = hist
+            continue
+        if kind == "framestats":
+            pane = _int(fields, "pane", lineno)
+            log.framestats[pane] = {name: _int(fields, name, lineno) for name in FRAMESTATS_KEYS}
             continue
         if kind not in FIELDS:
             raise LogError(f"line {lineno}: unknown event {kind!r}")

@@ -48,21 +48,46 @@ struct Slot {
     referenced: bool,
 }
 
-/// Holds at most `capacity` runs; a full cache evicts the first unreferenced slot after the hand.
+impl Slot {
+    /// Heap bytes the run costs: its key twice (slot and index) and its glyphs.
+    fn bytes(&self) -> usize {
+        entry_bytes(self.key.len(), self.glyphs.len())
+    }
+}
+
+/// Heap bytes of a run of `key_len` key words and `glyphs` glyphs.
+fn entry_bytes(key_len: usize, glyphs: usize) -> usize {
+    2 * key_len * std::mem::size_of::<u32>() + glyphs * std::mem::size_of::<ShapedGlyph>()
+}
+
+/// Holds at most `capacity` runs and `budget` heap bytes of them; a full cache evicts the
+/// first unreferenced slot after the hand until the new run fits. A run larger than
+/// `budget / MAX_RUN_SHARE` is never cached: a row of stacked combining marks would otherwise
+/// pin megabytes per entry.
 pub(super) struct RunCache {
     capacity: usize,
+    budget: usize,
+    bytes: usize,
     index: HashMap<Box<[u32]>, usize>,
-    slots: Vec<Slot>,
+    slots: Vec<Option<Slot>>,
+    /// Slots emptied by a byte eviction, filled before the hand evicts again.
+    free: Vec<usize>,
     hand: usize,
 }
 
+/// A single run may take at most this fraction of the byte budget.
+const MAX_RUN_SHARE: usize = 64;
+
 impl RunCache {
-    /// An empty cache; a zero capacity caches nothing.
-    pub(super) fn new(capacity: usize) -> Self {
+    /// An empty cache; a zero capacity or budget caches nothing.
+    pub(super) fn new(capacity: usize, budget: usize) -> Self {
         Self {
             capacity,
+            budget,
+            bytes: 0,
             index: HashMap::with_capacity(capacity),
             slots: Vec::with_capacity(capacity),
+            free: Vec::new(),
             hand: 0,
         }
     }
@@ -70,44 +95,77 @@ impl RunCache {
     /// Number of cached runs; never above the capacity. Only the bound tests read it.
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
-        self.slots.len()
+        self.index.len()
+    }
+
+    /// Heap bytes of the cached runs; never above the budget. Only the bound tests read it.
+    #[cfg(test)]
+    pub(super) fn bytes(&self) -> usize {
+        self.bytes
     }
 
     /// The run's glyphs; a hit marks the slot referenced.
     pub(super) fn get(&mut self, key: &[u32]) -> Option<&[ShapedGlyph]> {
         let &i = self.index.get(key)?;
-        let slot = &mut self.slots[i];
+        let slot = self.slots[i].as_mut()?;
         slot.referenced = true;
         Some(&slot.glyphs)
     }
 
-    /// Stores a run, replacing the value of an equal key or evicting one slot when full.
+    /// Stores a run, replacing the value of an equal key, evicting slots while full by count
+    /// or by bytes; an oversized run is not stored (and drops a stale value of its key).
     pub(super) fn insert(&mut self, key: &[u32], glyphs: &[ShapedGlyph]) {
-        if self.capacity == 0 {
+        let cost = entry_bytes(key.len(), glyphs.len());
+        if let Some(&i) = self.index.get(key) {
+            self.remove(i);
+        }
+        if self.capacity == 0 || cost > self.budget / MAX_RUN_SHARE {
             return;
         }
-        if let Some(&i) = self.index.get(key) {
-            self.slots[i].glyphs = glyphs.into();
-            return;
+        while self.index.len() >= self.capacity || self.bytes + cost > self.budget {
+            self.evict();
         }
         let slot = Slot {
             key: key.into(),
             glyphs: glyphs.into(),
             referenced: false,
         };
-        if self.slots.len() < self.capacity {
-            self.index.insert(key.into(), self.slots.len());
-            self.slots.push(slot);
-            return;
+        let i = match self.free.pop() {
+            Some(i) => i,
+            None => {
+                self.slots.push(None);
+                self.slots.len() - 1
+            }
+        };
+        self.bytes += cost;
+        self.index.insert(key.into(), i);
+        self.slots[i] = Some(slot);
+    }
+
+    /// Empties slot `i`, which holds a run.
+    fn remove(&mut self, i: usize) {
+        if let Some(slot) = self.slots[i].take() {
+            self.bytes -= slot.bytes();
+            self.index.remove(&slot.key);
+            self.free.push(i);
         }
-        while self.slots[self.hand].referenced {
-            self.slots[self.hand].referenced = false;
-            self.hand = (self.hand + 1) % self.capacity;
+    }
+
+    /// Evicts the first unreferenced run after the hand, clearing references on the way.
+    /// Only called while a run is cached.
+    fn evict(&mut self) {
+        loop {
+            let i = self.hand;
+            self.hand = (self.hand + 1) % self.slots.len();
+            match self.slots[i].as_mut() {
+                Some(slot) if slot.referenced => slot.referenced = false,
+                Some(_) => {
+                    self.remove(i);
+                    return;
+                }
+                None => {}
+            }
         }
-        let victim = std::mem::replace(&mut self.slots[self.hand], slot);
-        self.index.remove(&victim.key);
-        self.index.insert(key.into(), self.hand);
-        self.hand = (self.hand + 1) % self.capacity;
     }
 }
 
@@ -117,6 +175,7 @@ mod tests {
     use crate::types::{FontId, GlyphFlags, GlyphKey};
 
     const FG: [u8; 4] = [200, 200, 200, 255];
+    const BUDGET: usize = 1 << 20;
     const AB: [char; 2] = ['a', 'b'];
 
     fn glyphs(n: u32) -> Vec<ShapedGlyph> {
@@ -146,7 +205,7 @@ mod tests {
 
     #[test]
     fn never_holds_more_than_its_capacity() {
-        let mut cache = RunCache::new(8);
+        let mut cache = RunCache::new(8, BUDGET);
         for i in 0..100u32 {
             cache.insert(&[i], &glyphs(i));
             assert!(cache.len() <= 8);
@@ -158,7 +217,7 @@ mod tests {
 
     #[test]
     fn a_referenced_entry_gets_a_second_chance() {
-        let mut cache = RunCache::new(2);
+        let mut cache = RunCache::new(2, BUDGET);
         cache.insert(&[1], &glyphs(1));
         cache.insert(&[2], &glyphs(2));
         assert!(cache.get(&[1]).is_some());
@@ -173,7 +232,7 @@ mod tests {
 
     #[test]
     fn keys_compare_exactly() {
-        let mut cache = RunCache::new(4);
+        let mut cache = RunCache::new(4, BUDGET);
         cache.insert(&[1, 2, 3], &glyphs(1));
         cache.insert(&[1, 2, 4], &glyphs(2));
         assert_eq!(cache.get(&[1, 2, 3]), Some(&glyphs(1)[..]));
@@ -183,7 +242,7 @@ mod tests {
 
     #[test]
     fn reinserting_a_key_replaces_its_value() {
-        let mut cache = RunCache::new(4);
+        let mut cache = RunCache::new(4, BUDGET);
         cache.insert(&[7], &glyphs(1));
         cache.insert(&[7], &glyphs(2));
         assert_eq!(cache.len(), 1);
@@ -192,7 +251,7 @@ mod tests {
 
     #[test]
     fn zero_capacity_caches_nothing() {
-        let mut cache = RunCache::new(0);
+        let mut cache = RunCache::new(0, BUDGET);
         cache.insert(&[1], &glyphs(1));
         assert!(cache.get(&[1]).is_none());
     }
@@ -258,5 +317,56 @@ mod tests {
             key(FontStyle::Regular, FeatureSetId::DEFAULT, &[cell(' ')]),
             "NUL shapes as a space"
         );
+    }
+
+    #[test]
+    fn a_long_combining_mark_run_is_not_cached() {
+        let marks = vec!['\u{0301}'; 20_000];
+        let zalgo = CellInput {
+            extra: Some(&marks[..]),
+            ..cell('a')
+        };
+        let mut key = Vec::new();
+        run_key(
+            FontStyle::Regular,
+            FeatureSetId::DEFAULT,
+            &[zalgo],
+            &mut key,
+        );
+        let shaped: Vec<ShapedGlyph> = (0..20_001).flat_map(glyphs).collect();
+        let mut cache = RunCache::new(8, BUDGET);
+        cache.insert(&[1], &glyphs(1));
+        cache.insert(&key, &shaped);
+        assert!(cache.get(&key).is_none(), "a run over the share is cached");
+        assert_eq!(cache.len(), 1);
+        assert_eq!(cache.bytes(), entry_bytes(1, 1));
+    }
+
+    #[test]
+    fn the_byte_budget_evicts_before_the_count_does() {
+        // Runs of 100 glyphs, each under the per-run share, a hundred times over the budget.
+        let budget = 64 * entry_bytes(100, 100);
+        let mut cache = RunCache::new(10_000, budget);
+        for i in 0..6_400u32 {
+            let key: Vec<u32> = (0..100).map(|k| i * 100 + k).collect();
+            let shaped: Vec<ShapedGlyph> = (0..100).flat_map(glyphs).collect();
+            cache.insert(&key, &shaped);
+            assert!(cache.bytes() <= budget, "{} over {budget}", cache.bytes());
+        }
+        assert_eq!(cache.len(), 64);
+        let last: Vec<u32> = (0..100).map(|k| 6_399 * 100 + k).collect();
+        assert!(cache.get(&last).is_some(), "the newest run is kept");
+    }
+
+    #[test]
+    fn replacing_a_value_keeps_the_byte_count_exact() {
+        let mut cache = RunCache::new(4, BUDGET);
+        cache.insert(&[7], &glyphs(1));
+        let two: Vec<ShapedGlyph> = (0..2).flat_map(glyphs).collect();
+        cache.insert(&[7], &two);
+        assert_eq!(cache.bytes(), entry_bytes(1, 2));
+        cache.insert(&[8], &glyphs(1));
+        assert_eq!(cache.len(), 2);
+        assert_eq!(cache.bytes(), entry_bytes(1, 2) + entry_bytes(1, 1));
     }
 }

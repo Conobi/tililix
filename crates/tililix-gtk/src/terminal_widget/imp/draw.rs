@@ -54,9 +54,10 @@ pub(in crate::terminal_widget) struct FrameState {
 }
 
 /// What the presenter accepted at the last `set_font`: the interned feature
-/// set, the ligature switch and the scale it was built for (a scale change
-/// needs a new registry entry). The cell metrics stay in the presenter, the
-/// only copy.
+/// set, the ligature switch and the scale last applied (a scale change needs a
+/// new registry entry; a font refused at a new scale keeps the old entry but
+/// records the scale, so it is not retried at every resize). The cell metrics
+/// stay in the presenter, the only copy.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::terminal_widget) struct AppliedFont {
     pub(in crate::terminal_widget) feature_set: FeatureSetId,

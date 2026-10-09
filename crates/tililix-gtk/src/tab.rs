@@ -3937,7 +3937,7 @@ impl TabWidget {
     ///
     /// A freshly-created tab (a pane torn off into a new tab or window)
     /// is reconciled before GTK has allocated its page a size, so an adopted
-    /// terminal's drawing area lands at `0x0` and — with its one-shot first-draw
+    /// terminal's pane surface lands at `0x0` and — with its one-shot first-draw
     /// size-sync already spent — never repaints on its own. Calling this on the
     /// next idle, once the page has been allocated, re-measures the tree and
     /// nudges every terminal to repaint. Harmless on an already-sized tab.

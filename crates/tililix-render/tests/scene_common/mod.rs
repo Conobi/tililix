@@ -2,9 +2,8 @@
 //! checks its SHA-256, builds terminals from it, refreshes their snapshots outside the timed region and times each renderer frame with
 //! the calling thread's CPU clock.
 //!
-//! Included through `#[path]` by the Cairo and GL measurement tests and the back-to-back
-//! comparison, so both renderers draw byte-identical snapshots. Wall time is read only to
-//! enforce the 2-minute cap.
+//! Included through `#[path]` by the GL measurement tests, so every run draws byte-identical
+//! snapshots. Wall time is read only to enforce the 2-minute cap.
 
 // Each including test crate uses a subset of the items.
 #![allow(dead_code)]
@@ -49,7 +48,7 @@ const STREAM_LINES_PER_FRAME: usize = 3;
 const SCENE_SCROLLBACK: usize = 10_000;
 
 /// One renderer under test. `frame` draws pane `pane` from `snap` and returns its counters
-/// (Cairo: None). The runner times each call with thread CPU and sums the panes of a frame.
+/// (None for a renderer without them). The runner times each call with thread CPU and sums the panes of a frame.
 pub trait SceneRenderer {
     /// Printed in every report line.
     fn name(&self) -> &str;
@@ -840,7 +839,7 @@ impl SceneReport {
         println!("{}", self.line());
     }
 
-    /// Shaping-cache hits / lookups over the measured frames; None when nothing was shaped (Cairo).
+    /// Shaping-cache hits / lookups over the measured frames; None when nothing was shaped.
     pub fn hit_rate(&self) -> Option<f64> {
         let lookups = u64::from(self.stats.shape_hits) + u64::from(self.stats.shape_misses);
         (lookups > 0).then(|| f64::from(self.stats.shape_hits) / lookups as f64)

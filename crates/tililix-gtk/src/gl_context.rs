@@ -175,23 +175,23 @@ impl AppGl {
         surfaces.push(surface.downgrade());
     }
 
-    /// Queues a draw on every live registered surface.
+    /// Queues a draw on every live registered surface from an idle callback: a loss is often
+    /// seen inside a surface's `snapshot()`, where GTK drops a draw queued on that surface and
+    /// on the siblings drawn before it, leaving an idle pane on a texture of the dead context.
     fn redraw_surfaces(&self) {
-        let live: Vec<_> = self
-            .surfaces
-            .borrow()
-            .iter()
-            .filter_map(glib::WeakRef::upgrade)
-            .collect();
-        for surface in live {
-            surface.queue_draw();
-        }
+        let surfaces = self.surfaces.borrow().clone();
+        glib::idle_add_local_once(move || {
+            for surface in surfaces.iter().filter_map(glib::WeakRef::upgrade) {
+                surface.queue_draw();
+            }
+        });
     }
 
     /// Real loss: creates and realizes a fresh GdkGLContext on the display, loads a new `Gl`,
     /// feeds `set_max_texture_size`, bumps the generation (atlases re-upload in full, panes
-    /// rebuild) and queues a draw on every registered surface. Fatal on a second loss within
-    /// 10 s or when recreation fails; a fatal loss is latched and logged once.
+    /// rebuild) and queues a draw on every registered surface once the main loop is idle.
+    /// Fatal on a second loss within 10 s or when recreation fails; a fatal loss is latched
+    /// and logged once.
     pub(crate) fn note_context_loss(&self) -> LossAction {
         self.note_context_loss_with(Gl::load)
     }
@@ -547,6 +547,139 @@ mod tests {
             if attempts > 200 {
                 println!("no alert within 10 s");
                 std::process::exit(3);
+            }
+            glib::ControlFlow::Continue
+        });
+        let code = app.run_with_args(&["tililix"]);
+        std::process::exit(i32::from(crate::exit_status(&app, code)));
+    }
+
+    /// Set in the child process only; the child test does nothing without it.
+    const LOSS_CHILD_VAR: &str = "TILILIX_TEST_GL_LOSS_CHILD";
+
+    /// A real instance whose pane meets two context losses in a row (in a child process):
+    /// the second is fatal, so one alert, then exit 1.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_second_context_loss_alerts"]
+    fn a_second_context_loss_alerts_and_exits_1() {
+        crate::test_display::init_test_display();
+        let home = std::env::temp_dir().join(format!("tililix-loss-{}", std::process::id()));
+        std::fs::create_dir_all(&home).expect("scratch dir");
+        let exe = std::env::current_exe().expect("the test binary");
+        let out = std::process::Command::new(exe)
+            .args([
+                "--ignored",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+                "gl_context::tests::a_second_context_loss_child",
+            ])
+            .env(LOSS_CHILD_VAR, "1")
+            .env("TILILIX_APP_ID", "bi.cono.tililix.GlLossTest")
+            // gtk-test.sh provides no private bus: keep the child off the session's.
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+            // A real instance reads and writes its config and state: never the user's.
+            .env("XDG_CONFIG_HOME", home.join("config"))
+            .env("XDG_DATA_HOME", home.join("data"))
+            .env("XDG_STATE_HOME", home.join("state"))
+            .env("XDG_CACHE_HOME", home.join("cache"))
+            .env("SHELL", "/bin/sh")
+            .output()
+            .expect("spawn the child");
+        let _ = std::fs::remove_dir_all(&home);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stdout.contains(
+                "alert: Tililix needs OpenGL 3.3 or OpenGL ES 3.0; \
+                 the OpenGL context was lost twice within 10 seconds."
+            ),
+            "stdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "stdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+    }
+
+    /// Runs the application in the child process with one extra pane whose renderer reports
+    /// a lost context twice; closes the alert once it shows and exits with `main`'s status.
+    #[test]
+    #[ignore = "child of a_second_context_loss_alerts_and_exits_1; passes at once when run alone"]
+    fn a_second_context_loss_child() {
+        use crate::presenter::test_support::{clear_presenter, fail_next_render, keyed, params};
+        use crate::presenter::Presenter;
+        use tililix_render::types::{RenderError, SrgbAlpha};
+
+        if std::env::var_os(LOSS_CHILD_VAR).is_none() {
+            return;
+        }
+        crate::test_display::init_test_display_without_gl();
+        let app = crate::application::Application::new(gio::ApplicationFlags::NON_UNIQUE);
+        let red = SrgbAlpha {
+            rgb: [255, 0, 0],
+            alpha: 1.0,
+        };
+        let snap = Rc::new(RefCell::new(keyed(0)));
+        let mut pane: Option<(gtk4::Window, crate::pane_surface::PaneSurface)> = None;
+        let mut step = 0_u32;
+        let mut attempts = 0_u32;
+        let lost = || RenderError::Gl(GlError::ContextLost);
+        glib::timeout_add_local(Duration::from_millis(50), move || {
+            attempts += 1;
+            if attempts > 400 {
+                println!("stuck at step {step} for 20 s");
+                std::process::exit(3);
+            }
+            match step {
+                // Started: GL is up and the main window is open; add the injectable pane.
+                0 if app_gl().is_some() && !gtk4::Window::list_toplevels().is_empty() => {
+                    let (presenter, font) = clear_presenter((0, 0), 1.0);
+                    let surface = crate::pane_surface::PaneSurface::new(Box::new(presenter));
+                    let shared = Rc::clone(&snap);
+                    surface.set_frame_func(move |surface, presenter: &mut dyn Presenter| {
+                        let g = surface.geometry();
+                        let p = params(g.size_px, g.scale, g.top_inset_px, red, font);
+                        presenter.frame(&shared.borrow(), &p);
+                    });
+                    surface.set_size_request(160, 80);
+                    let window = gtk4::Window::new();
+                    window.set_child(Some(&surface));
+                    window.present();
+                    pane = Some((window, surface));
+                    step = 1;
+                }
+                // Drawn once: the next frame meets the first loss, which recreates.
+                1 if pane
+                    .as_ref()
+                    .is_some_and(|(_, s)| s.with_presenter(|p| p.counters().renders) >= 1) =>
+                {
+                    fail_next_render(lost());
+                    *snap.borrow_mut() = keyed(1);
+                    if let Some((_, surface)) = &pane {
+                        surface.queue_draw();
+                    }
+                    step = 2;
+                }
+                // Recreated: the next frame meets the second loss within 10 s.
+                2 if app_gl().is_some_and(|gl| gl.generation() == 1) => {
+                    fail_next_render(lost());
+                    *snap.borrow_mut() = keyed(2);
+                    if let Some((_, surface)) = &pane {
+                        surface.queue_draw();
+                    }
+                    step = 3;
+                }
+                3 => {
+                    if let Some(alert) = gtk4::Window::list_toplevels().iter().find_map(find_alert)
+                    {
+                        println!("alert: {}", alert.body());
+                        alert.close();
+                        return glib::ControlFlow::Break;
+                    }
+                }
+                _ => {}
             }
             glib::ControlFlow::Continue
         });

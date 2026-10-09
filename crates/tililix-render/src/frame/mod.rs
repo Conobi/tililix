@@ -47,6 +47,8 @@ pub trait FrameRenderer {
         params: &FrameParams,
     ) -> Result<RenderedFrame, RenderError>;
     /// GDK released `target`: back to the pool (deleted if its size is stale); `fence` deleted.
+    /// A target lent to GDK when `context_lost` ran is forgotten here without a GL call, so
+    /// callers pass every release on, whatever context it was drawn on.
     fn reclaim(&mut self, gl: &Gl, target: TargetId, fence: FenceHandle);
     /// Hidden: frees the scene target, pool textures not lent to GDK except `keep`, row
     /// state, instance buffers and Kitty textures. The shared atlas is untouched.
@@ -618,9 +620,8 @@ fn idx(n: usize) -> u32 {
 /// Opacity below which unfocused text is drawn as blocks instead of glyphs.
 const REDACT_THRESHOLD: f32 = 0.2;
 
-/// Copied from the Cairo renderer. Desaturates toward WCAG luminance gray, then lowers alpha;
-/// returns (rgb, alpha, redacted) where redacted = opacity < 0.2 (draw a block, not text).
-/// Channels are straight sRGB in 0..=1.
+/// Desaturates toward WCAG luminance gray, then lowers alpha; returns (rgb, alpha, redacted)
+/// where redacted = opacity < 0.2 (draw a block, not text). Channels are straight sRGB in 0..=1.
 pub fn apply_unfocused_effects(
     rgb: [f32; 3],
     alpha: f32,
@@ -644,9 +645,9 @@ pub fn apply_unfocused_effects(
     ([r, g, b], a, false)
 }
 
-/// Copied from the Cairo renderer, in device px (libghostty's placement pixels are device
-/// px): destination relative to the grid origin, source in texels. None when a cell size or
-/// a destination/source extent is zero, as libghostty and Ghostty skip those.
+/// In device px (libghostty's placement pixels are device px): destination relative to the
+/// grid origin, source in texels. None when a cell size or a destination/source extent is
+/// zero, as libghostty and Ghostty skip those.
 pub fn placement_geometry(
     info: &PlacementRenderInfo,
     cell_px: (u32, u32),

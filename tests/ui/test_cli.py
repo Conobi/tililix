@@ -84,6 +84,15 @@ def test_an_unknown_program_fails_before_any_window(app):
     assert _window_count(app) == 1
 
 
+def test_a_forwarded_command_never_probes_opengl(app):
+    """Only the running instance needs OpenGL: with GL disabled, a command it handles still
+    succeeds and shows no OpenGL alert."""
+    result = _cli(app, "list", "--json", env_extra={"GDK_DISABLE": "gl"})
+    assert result.returncode == 0, result.stderr
+    assert "OpenGL" not in result.stderr
+    assert json.loads(result.stdout)["windows"]
+
+
 def _panes(app):
     """`list --json` parsed."""
     result = _cli(app, "list", "--json")

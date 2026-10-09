@@ -392,7 +392,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::time::Duration;
-    use tililix_render::types::FrameParams;
+    use tililix_render::types::{FrameParams, GlError, RenderError};
     use tililix_vt::snapshot::Snapshot;
 
     /// `x` is `want` to well under a millionth of a pixel.
@@ -990,6 +990,58 @@ mod tests {
             .with_presenter(|p| p.latest())
             .expect("a texture");
         assert_eq!(first_pixel(&texture), [255, 0, 0, 255]);
+        window.close();
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh pane_surface_loss_inside"]
+    fn pane_surface_loss_inside_a_snapshot_redraws_every_surface() {
+        crate::test_display::init_test_display();
+        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        let mut snaps = Vec::new();
+        let surfaces: Vec<PaneSurface> = (0..3)
+            .map(|_| {
+                let (presenter, font) = clear_presenter((0, 0), 1.0);
+                let surface = PaneSurface::new(Box::new(presenter));
+                let snap = Rc::new(RefCell::new(snapshot_of(b"same")));
+                snaps.push(Rc::clone(&snap));
+                surface.set_frame_func(move |surface, presenter| {
+                    let g = surface.geometry();
+                    presenter.frame(
+                        &snap.borrow(),
+                        &params(g.size_px, g.scale, g.top_inset_px, RED, font),
+                    );
+                });
+                surface.set_size_request(160, 80);
+                row.append(&surface);
+                surface
+            })
+            .collect();
+        let window = gtk4::Window::new();
+        window.set_resizable(false);
+        window.set_child(Some(&row));
+        window.present();
+        assert!(pump_until(Duration::from_secs(5), || surfaces
+            .iter()
+            .all(|s| counters(s).renders == 1)));
+        pump_for(Duration::from_millis(200));
+
+        // The middle pane meets the loss inside its own snapshot, drawn after its left sibling.
+        fail_next_render(RenderError::Gl(GlError::ContextLost));
+        *snaps[1].borrow_mut() = keyed(1);
+        surfaces[1].queue_draw();
+        assert!(
+            pump_until(Duration::from_secs(5), || app_gl().generation() == 1),
+            "the injected loss was never met"
+        );
+        assert_eq!(counters(&surfaces[1]).failures, 1);
+        assert!(
+            pump_until(Duration::from_secs(5), || surfaces
+                .iter()
+                .all(|s| counters(s).renders == 2)),
+            "a pane stayed on the lost context: {:?}",
+            surfaces.iter().map(counters).collect::<Vec<_>>()
+        );
         window.close();
     }
 

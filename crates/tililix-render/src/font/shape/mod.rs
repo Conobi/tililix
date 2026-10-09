@@ -17,6 +17,8 @@ use segment::{segment, Run, RunKind};
 pub const BREAK_AT_BLANKS: bool = false;
 /// Bound on run-cache entries per registry entry.
 pub const RUN_CACHE_CAPACITY: usize = 2048;
+/// Bound on run-cache heap bytes (keys and glyphs) per registry entry.
+pub const RUN_CACHE_BYTES: usize = 8 << 20;
 
 /// Longest row shaped: `ShapedGlyph::cell` is a `u16`, and no terminal is wider.
 const MAX_ROW_CELLS: usize = u16::MAX as usize;
@@ -88,7 +90,7 @@ impl Shaper {
             break_at_blanks: BREAK_AT_BLANKS,
             runs: Vec::new(),
             scratch: RunScratch::default(),
-            cache: RunCache::new(RUN_CACHE_CAPACITY),
+            cache: RunCache::new(RUN_CACHE_CAPACITY, RUN_CACHE_BYTES),
             key: Vec::new(),
             shaped: Vec::new(),
             stats: ShapeStats::default(),

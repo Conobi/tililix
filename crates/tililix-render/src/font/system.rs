@@ -250,6 +250,15 @@ impl FontSystem {
             .map_or(0, |entry| entry.atlases.epoch())
     }
 
+    /// An atlas of this grid skipped glyphs after its one reset this frame: the next frame
+    /// resets it and can draw them, so a frame drawn now is missing glyphs. False for a
+    /// handle this system did not issue.
+    pub fn reset_pending(&self, grid: &GridHandle) -> bool {
+        self.grids.get(grid.id()).is_some_and(|entry| {
+            entry.atlases.skipping(AtlasFormat::R8) || entry.atlases.skipping(AtlasFormat::Rgba8)
+        })
+    }
+
     /// The CPU atlas for upload, borrowed until the next mutation; an empty view (side 0) for a
     /// handle this system did not issue.
     pub fn atlas(&self, grid: &GridHandle, format: AtlasFormat) -> AtlasView<'_> {
@@ -428,11 +437,19 @@ mod tests {
             3,
             "M placed, N placed after the reset, H skipped; E and F are not rasterised"
         );
+        assert!(
+            fonts.reset_pending(&grid),
+            "H was skipped: a reset is pending"
+        );
         fonts.begin_frame();
         assert_eq!(
             fonts.epoch(&grid),
             2,
             "glyphs were skipped: this frame starts empty"
+        );
+        assert!(
+            !fonts.reset_pending(&grid),
+            "the frame spent the pending reset"
         );
         assert!(fonts.glyph(&grid, keys[0]).is_some());
         assert_eq!(

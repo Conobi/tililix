@@ -2,11 +2,19 @@
 //! the grid follow the surface's size, scale and top inset.
 
 use gtk4::prelude::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tililix_core::bench::LockSite;
-use tililix_render::types::{CellMetrics, FontRenderOptions};
+
+use tililix_render::types::{CellMetrics, FeatureSetId, FontRenderOptions, FontSpec};
 
 use super::draw::AppliedFont;
 use crate::pane_surface::SurfaceGeometry;
+
+/// Fontconfig's generic monospace alias: what a pane whose first font is refused shows.
+const FALLBACK_FAMILY: &str = "monospace";
+
+/// A refused fallback means no font loads at all; every pane would log it.
+static FALLBACK_REFUSED_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// The grid for one surface geometry and font, in the units libghostty and
 /// the PTY take: device px (CSI 14t/16t and Kitty report device pixels).
@@ -75,7 +83,8 @@ impl super::TerminalWidget {
     /// Builds the font spec from the pane's request at the surface's scale and
     /// hands it to the presenter; on success stores the metrics and feature
     /// set, then resizes the grid and redraws. A refused font keeps the
-    /// previous one and is logged.
+    /// previous one (or, for a pane that has none yet, falls back to
+    /// [`FALLBACK_FAMILY`]) and is logged; the grid still follows the surface.
     pub(in crate::terminal_widget) fn apply_font(&self) {
         let request = self.font_request.borrow().clone();
         self.apply_font_request(request);
@@ -103,21 +112,54 @@ impl super::TerminalWidget {
             scale,
             FontRenderOptions::from_context(&ctx),
         );
-        match surface.with_presenter(|p| p.set_font(&spec, &request.features, request.ligatures)) {
-            Ok(state) => self.frame.font.set(Some(AppliedFont {
-                feature_set: state.feature_set,
-                ligatures: request.ligatures,
-                scale,
-            })),
-            Err(e) => {
-                log::warn!("font {:?} at scale {scale} refused: {e}", request.family);
-                return false;
+        let set = |spec: &FontSpec| {
+            surface.with_presenter(|p| p.set_font(spec, &request.features, request.ligatures))
+        };
+        let refused = match set(&spec) {
+            Ok(state) => {
+                self.store_font(state.feature_set, request.ligatures, scale);
+                *self.font_request.borrow_mut() = request;
+                self.resize_grid();
+                self.queue_draw();
+                return true;
             }
+            Err(e) => e,
+        };
+        log::warn!(
+            "font {:?} at scale {scale} refused: {refused}",
+            request.family
+        );
+        if self.frame.font.get().is_none() {
+            // Without any font the pane would stay blank.
+            let fallback = FontSpec {
+                family: FALLBACK_FAMILY.to_owned(),
+                ..spec
+            };
+            match set(&fallback) {
+                Ok(state) => self.store_font(state.feature_set, request.ligatures, scale),
+                Err(e) => {
+                    if !FALLBACK_REFUSED_LOGGED.swap(true, Ordering::Relaxed) {
+                        log::error!("the fallback font {FALLBACK_FAMILY:?} is refused too: {e}");
+                    }
+                }
+            }
+        } else if let Some(font) = self.frame.font.get() {
+            // The previous font stays, measured at its old scale: stop treating this scale
+            // as new, or every later geometry change would retry and skip the grid.
+            self.frame.font.set(Some(AppliedFont { scale, ..font }));
         }
-        *self.font_request.borrow_mut() = request;
         self.resize_grid();
         self.queue_draw();
-        true
+        false
+    }
+
+    /// Records the font the presenter accepted.
+    fn store_font(&self, feature_set: FeatureSetId, ligatures: bool, scale: f64) {
+        self.frame.font.set(Some(AppliedFont {
+            feature_set,
+            ligatures,
+            scale,
+        }));
     }
 
     /// Cell metrics of the applied font, device px, read from the presenter

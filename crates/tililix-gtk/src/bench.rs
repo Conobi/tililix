@@ -462,7 +462,7 @@ impl PaneBench {
         self.after_paint = Some((clock, handler));
     }
 
-    /// Stops logging frames (the drawing area left its toplevel).
+    /// Stops logging frames (the pane surface left its toplevel).
     pub(crate) fn unwatch_frames(&mut self) {
         if let Some((clock, handler)) = self.after_paint.take() {
             clock.disconnect(handler);

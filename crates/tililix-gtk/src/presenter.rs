@@ -86,8 +86,8 @@ thread_local! {
     static ORPHANS: RefCell<Vec<Orphan>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Deletes orphaned textures GDK released, with their fences; orphans of an older GL
-/// generation are forgotten without a GL call. Context current.
+/// Deletes orphaned textures GDK released, with their fences; orphans and releases of an
+/// older GL generation are forgotten without a GL call. Context current.
 fn drain_orphans(gl: &Gl, generation: u64) {
     ORPHANS.with(|orphans| {
         let mut orphans = orphans.borrow_mut();
@@ -97,7 +97,11 @@ fn drain_orphans(gl: &Gl, generation: u64) {
                 orphan.textures.clear();
                 continue;
             }
-            for (_, target, fence) in released {
+            for (generation, target, fence) in released {
+                if generation != orphan.generation {
+                    // Drawn before a loss the renderer already saw: its fence died with it.
+                    continue;
+                }
                 gl.delete_fence(fence);
                 if let Some(index) = orphan.textures.iter().position(|t| t.id() == target) {
                     orphan.textures.swap_remove(index).delete(gl);
@@ -233,6 +237,9 @@ pub(crate) struct InlinePresenter<R: FrameRenderer = Renderer> {
     latest_target: Option<TargetId>,
     counters: PresenterCounters,
     failure_log: RateLimit,
+    /// The previous frame was redrawn because its atlas overflowed twice; one retry is enough,
+    /// since a frame whose glyphs overflow an emptied atlas cannot draw them anyway.
+    overflow_retry: bool,
     _not_send: PhantomData<*const ()>,
 }
 
@@ -261,12 +268,14 @@ impl<R: FrameRenderer> InlinePresenter<R> {
             latest_target: None,
             counters: PresenterCounters::default(),
             failure_log: RateLimit::default(),
+            overflow_retry: false,
             _not_send: PhantomData,
         }
     }
 
     /// Wraps a finished frame for GSK; GDK's release hands generation, target and fence back
-    /// through the queue, never with a GL call of its own.
+    /// through the queue, never with a GL call of its own. A size GDK cannot describe keeps
+    /// the last texture.
     fn present(&mut self, frame: RenderedFrame, cpu: Duration) {
         let RenderedFrame {
             texture,
@@ -278,40 +287,39 @@ impl<R: FrameRenderer> InlinePresenter<R> {
         let generation = self.generation;
         let returns = Arc::clone(&self.releases);
         let release = move || returns.release((generation, texture, fence));
-        self.latest = Some(crate::ffi::build_gl_texture(
-            &self.app.context(),
-            texture,
-            size_px,
-            sync,
-            release,
-        ));
+        let Some(built) =
+            crate::ffi::build_gl_texture(&self.app.context(), texture, size_px, sync, release)
+        else {
+            // Already handed back through the release queue; the last texture stays.
+            log::warn!("pane texture of {size_px:?} px is too large for GDK, keeping the last one");
+            return;
+        };
+        self.latest = Some(built);
         self.latest_target = Some(texture);
         self.counters.renders += 1;
         self.counters.last_stats = stats;
         self.counters.last_cpu_ns = u64::try_from(cpu.as_nanos()).unwrap_or(u64::MAX);
     }
 
-    /// Hands the textures GDK released back to the renderer; releases of an older GL
-    /// generation are dropped without a GL call. Context current.
+    /// Hands the textures GDK released back to the renderer, those drawn on a lost context
+    /// included: the renderer forgot them at `context_lost` and drops each without a GL call
+    /// when it comes back. Context current.
     fn reclaim_released(&mut self, gl: &Gl) {
         let released = std::mem::take(&mut *lock(&self.releases));
-        for (generation, target, fence) in released {
-            if generation == self.generation {
-                self.renderer.reclaim(gl, target, fence);
-            }
+        for (_, target, fence) in released {
+            self.renderer.reclaim(gl, target, fence);
         }
         drain_orphans(gl, self.generation);
     }
 
     /// After a context recreation (seen here or by another pane): forgets the renderer's GL
-    /// handles without a GL call, drops releases of the old generation, forces a render.
+    /// handles without a GL call and forces a render.
     fn follow_generation(&mut self) {
         let current = self.app.generation();
         if current == self.generation {
             return;
         }
         self.generation = current;
-        lock(&self.releases).retain(|(generation, _, _)| *generation == current);
         self.renderer.context_lost();
         self.last_key = None;
     }
@@ -360,6 +368,10 @@ impl<R: FrameRenderer> Presenter for InlinePresenter<R> {
         features: &[FeatureSetting],
         ligatures: bool,
     ) -> Result<FontState, RenderError> {
+        #[cfg(test)]
+        if test_support::refused(&spec.family) {
+            return Err(tililix_render::types::FontError::NoFont(spec.family.clone()).into());
+        }
         let (grid, metrics, feature_set) = {
             let mut fonts = self.app.fonts();
             let grid = fonts.acquire(spec)?;
@@ -440,9 +452,22 @@ impl<R: FrameRenderer> Presenter for InlinePresenter<R> {
             Ok(frame) => {
                 self.releases.starved.store(false, Ordering::SeqCst);
                 self.present(frame, cpu);
-                // The epoch after the render: an atlas reset inside it belongs to this frame.
-                let epoch = self.app.fonts().epoch(&grid);
-                self.last_key = Some(FrameKey::new(snapshot, params, epoch, grid.id(), metrics));
+                let (epoch, reset_pending) = {
+                    let fonts = self.app.fonts();
+                    (fonts.epoch(&grid), fonts.reset_pending(&grid))
+                };
+                if reset_pending && !self.overflow_retry {
+                    // Glyphs were skipped: the next frame starts on an emptied atlas and can
+                    // draw them, so ask for it even if nothing else changes.
+                    self.overflow_retry = true;
+                    self.last_key = None;
+                    self.releases.wake();
+                } else {
+                    self.overflow_retry = false;
+                    // The epoch after the render: an atlas reset inside it belongs to this frame.
+                    self.last_key =
+                        Some(FrameKey::new(snapshot, params, epoch, grid.id(), metrics));
+                }
             }
             Err(RenderError::PoolExhausted) => {
                 self.counters.skipped += 1;
@@ -535,6 +560,35 @@ pub(crate) mod test_support {
         alpha: 1.0,
     };
 
+    thread_local! {
+        /// The next `ClearRenderer::render` on this thread, whichever pane it draws, returns this.
+        static FAIL_NEXT_RENDER: std::cell::RefCell<Option<RenderError>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    thread_local! {
+        /// `InlinePresenter::set_font` refuses this family on this thread.
+        static REFUSED_FAMILY: std::cell::RefCell<Option<String>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Makes every presenter on this thread refuse `family` (None: refuse nothing), as a
+    /// font that cannot be loaded or measured is.
+    pub(crate) fn refuse_family(family: Option<&str>) {
+        REFUSED_FAMILY.with(|slot| *slot.borrow_mut() = family.map(str::to_owned));
+    }
+
+    /// Whether `refuse_family` named `family`.
+    pub(super) fn refused(family: &str) -> bool {
+        REFUSED_FAMILY.with(|slot| slot.borrow().as_deref() == Some(family))
+    }
+
+    /// Makes the next render of any `ClearRenderer` fail with `err`: reaches a presenter that
+    /// a `PaneSurface` owns, where `renderer_mut` cannot.
+    pub(crate) fn fail_next_render(err: RenderError) {
+        FAIL_NEXT_RENDER.with(|slot| *slot.borrow_mut() = Some(err));
+    }
+
     /// Clears the whole texture to `params.background`, under the real renderer's pool rules:
     /// at most `POOL_CAP` textures, reuse only after GDK's release, stale sizes deleted then.
     #[derive(Default)]
@@ -548,6 +602,8 @@ pub(crate) mod test_support {
         /// The next `render` returns this instead of drawing.
         pub(crate) fail_next: Option<RenderError>,
         pub(crate) context_lost_calls: u32,
+        /// Textures lent to GDK when the context was lost; their release makes no GL call.
+        pub(crate) lost: Vec<TargetId>,
     }
 
     impl ClearRenderer {
@@ -578,7 +634,8 @@ pub(crate) mod test_support {
             _snapshot: &Snapshot,
             params: &FrameParams,
         ) -> Result<RenderedFrame, RenderError> {
-            if let Some(err) = self.fail_next.take() {
+            let injected = FAIL_NEXT_RENDER.with(|slot| slot.borrow_mut().take());
+            if let Some(err) = self.fail_next.take().or(injected) {
                 return Err(err);
             }
             let size = params.size_px;
@@ -646,6 +703,10 @@ pub(crate) mod test_support {
         }
 
         fn reclaim(&mut self, gl: &Gl, target: TargetId, fence: FenceHandle) {
+            if let Some(index) = self.lost.iter().position(|&id| id == target) {
+                self.lost.swap_remove(index);
+                return;
+            }
             gl.delete_fence(fence);
             let Some(index) = self.held.iter().position(|t| t.id() == target) else {
                 return;
@@ -671,7 +732,7 @@ pub(crate) mod test_support {
         fn context_lost(&mut self) {
             self.context_lost_calls += 1;
             self.free.clear();
-            self.held.clear();
+            self.lost.extend(self.held.drain(..).map(|t| t.id()));
             self.scene = None;
             self.size_px = (0, 0);
         }
@@ -861,6 +922,60 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh presenter_atlas_overflow"]
+    fn presenter_atlas_overflow_asks_for_one_more_frame() {
+        use tililix_render::types::{FontId, GlyphFlags, GlyphKey};
+        crate::test_display::init_test_display();
+        let size = (64, 32);
+        let (mut presenter, font) = clear_presenter(size, 1.0);
+        let wakes = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let counted = Arc::clone(&wakes);
+        presenter.set_waker(Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }));
+        let p = params(size, 1.0, 0, RED, font);
+        let snap = snapshot_of(b"overflow");
+        presenter.frame(&snap, &p);
+        assert_eq!(presenter.counters().renders, 1);
+
+        // Overflow the grid's atlas twice in one frame: the second overflow skips glyphs.
+        {
+            let app = app_gl();
+            let mut fonts = app.fonts();
+            fonts.set_max_texture_size(64);
+            let grid = fonts.acquire(&font_spec(1.0)).expect("the test font");
+            for codepoint in 0x2500..0x2600 {
+                let key = GlyphKey {
+                    font: FontId::SPRITE,
+                    glyph: codepoint,
+                    flags: GlyphFlags::empty(),
+                };
+                let _ = fonts.glyph(&grid, key);
+                if fonts.reset_pending(&grid) {
+                    break;
+                }
+            }
+            assert!(
+                fonts.reset_pending(&grid),
+                "the atlas never overflowed twice"
+            );
+        }
+        presenter.frame(&keyed(1), &p);
+        assert_eq!(presenter.counters().renders, 2);
+        assert_eq!(wakes.load(Ordering::SeqCst), 1, "no redraw was asked for");
+        presenter.frame(&keyed(1), &p);
+        assert_eq!(
+            presenter.counters().renders,
+            3,
+            "the frame missing glyphs was not drawn again"
+        );
+        // This renderer never starts an atlas frame, so the reset stays pending: one retry only.
+        presenter.frame(&keyed(1), &p);
+        assert_eq!(presenter.counters().renders, 3, "the retry loops");
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh presenter_pool_full"]
     fn presenter_pool_full_skips_the_frame_until_gdk_releases() {
         crate::test_display::init_test_display();
@@ -947,6 +1062,31 @@ mod tests {
         assert_eq!(
             first_pixel(&presenter.latest().expect("a texture")),
             [255, 0, 0, 255]
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh presenter_lost_textures"]
+    fn presenter_lost_textures_reach_the_renderer_when_released() {
+        crate::test_display::init_test_display();
+        let size = (64, 32);
+        let (mut presenter, font) = clear_presenter(size, 1.0);
+        let p = params(size, 1.0, 0, RED, font);
+        presenter.frame(&keyed(1), &p);
+        let shown = presenter.latest().expect("a texture");
+        presenter.renderer_mut().fail_next =
+            Some(RenderError::Gl(tililix_render::types::GlError::ContextLost));
+        presenter.frame(&keyed(2), &p);
+        assert_eq!(app_gl().generation(), 1, "the loss recreated the context");
+        presenter.frame(&keyed(2), &p);
+        assert_eq!(presenter.renderer_mut().lost.len(), 1, "lent at the loss");
+
+        drop(shown);
+        pump_for(Duration::from_millis(100));
+        presenter.frame(&keyed(3), &p);
+        assert!(
+            presenter.renderer_mut().lost.is_empty(),
+            "the release of a lost texture never reached the renderer"
         );
     }
 
