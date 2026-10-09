@@ -32,11 +32,14 @@ fail() {
 [ -x "$REGISTRYD" ] || fail "missing $REGISTRYD — install at-spi2-core"
 command -v xvfb-run >/dev/null 2>&1 || fail "xvfb-run not found (install xorg-server-xvfb)"
 command -v dbus-run-session >/dev/null 2>&1 || fail "dbus-run-session not found (install dbus)"
+command -v eglinfo >/dev/null 2>&1 || fail "eglinfo not found (install mesa-utils)"
 
 export TILILIX_BIN="${TILILIX_BIN:-$ROOT/target/release/tililix}"
 [ -x "$TILILIX_BIN" ] || fail "no binary at $TILILIX_BIN — run: cargo build --release"
 
 export TILILIX_TEST_DISPLAY=1
+# Mesa's software rasteriser: deterministic, and present wherever Mesa is.
+export LIBGL_ALWAYS_SOFTWARE=1
 export GDK_BACKEND=x11
 export PYTEST
 
@@ -54,6 +57,12 @@ export XVFB_LOG
 # own Xvfb lost the race to a concurrent run, so two suites shared one screen.
 rc=0
 xvfb-run -d -e "$XVFB_LOG" dbus-run-session -- sh -c '
+  # Tililix refuses to start without OpenGL: check this display has it.
+  if ! eglinfo -B -p x11 2>/dev/null |
+    grep -qE "OpenGL core profile version: (3\.[3-9]|[4-9]\.)|OpenGL ES profile version: OpenGL ES [3-9]\."; then
+    echo "ui-test: no OpenGL 3.3 / GLES 3.0 on the private Xvfb (install mesa)" >&2
+    exit 2
+  fi
   ADDR_FILE=$(mktemp)
   dbus-daemon --config-file='"$A11Y_CONF"' --print-address=3 --fork 3>"$ADDR_FILE"
   AT_SPI_BUS_ADDRESS=$(cat "$ADDR_FILE")

@@ -1,0 +1,512 @@
+//! The app-wide GL context: one `GdkGLContext` shared by every pane of every
+//! window, its `Gl` function table and the main thread's `FontSystem`.
+//!
+//! `Application::startup` calls [`init`] before the first window. Without
+//! OpenGL 3.3 or OpenGL ES 3.0 the instance shows one alert and exits 1. A
+//! real context loss rebuilds everything on a fresh context once; a second
+//! loss within 10 s is fatal. Everything here is main-thread only.
+
+use std::cell::{Cell, RefCell, RefMut};
+use std::marker::PhantomData;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gdk4::prelude::*;
+use gtk4::prelude::*;
+use libadwaita::prelude::*;
+use tililix_render::font::system::FontSystem;
+use tililix_render::gl::{Gl, GlApi};
+use tililix_render::types::GlError;
+
+/// The requirement, as the alert words it.
+const REQUIREMENT: &str = "Tililix needs OpenGL 3.3 or OpenGL ES 3.0";
+
+/// A second context loss within this window is fatal.
+const LOSS_WINDOW: Duration = Duration::from_secs(10);
+
+/// What a context loss led to: everything rebuilt on a fresh context, or the alert and exit 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LossAction {
+    Recreated,
+    Fatal,
+}
+
+/// Why no usable GL context exists; shown once, then the process exits 1.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum GlUnavailable {
+    #[error("cannot create a GL context: {0}")]
+    Create(String),
+    #[error("cannot realize the GL context: {0}")]
+    Realize(String),
+    #[error(transparent)]
+    Load(#[from] GlError),
+}
+
+impl GlUnavailable {
+    /// "Tililix needs OpenGL 3.3 or OpenGL ES 3.0; this display offers …".
+    pub(crate) fn user_message(&self) -> String {
+        let offer = match self {
+            Self::Create(e) => format!("this display offers no OpenGL context ({e})"),
+            Self::Realize(e) => format!("this display's OpenGL context failed to start ({e})"),
+            Self::Load(GlError::Version { found }) => format!("this display offers {found}"),
+            Self::Load(GlError::Load(library)) => format!("{library} could not be loaded"),
+            Self::Load(GlError::MissingSymbol(name)) => {
+                format!("this display's OpenGL lacks {name}")
+            }
+            Self::Load(GlError::ContextLost) => {
+                "the OpenGL context was lost twice within 10 seconds".to_owned()
+            }
+            Self::Load(other) => format!("this display's OpenGL failed: {other}"),
+        };
+        format!("{REQUIREMENT}; {offer}.")
+    }
+}
+
+/// The shader dialect of a realized context; desktop GL below 3.3 and GLES below 3.0 are refused.
+fn dialect(api: gdk4::GLAPI, version: (i32, i32)) -> Result<GlApi, GlUnavailable> {
+    let (major, minor) = version;
+    if api.contains(gdk4::GLAPI::GLES) {
+        if version >= (3, 0) {
+            return Ok(GlApi::Gles30);
+        }
+        return Err(GlError::Version {
+            found: format!("OpenGL ES {major}.{minor}"),
+        }
+        .into());
+    }
+    if version >= (3, 3) {
+        return Ok(GlApi::Gl33Core);
+    }
+    Err(GlError::Version {
+        found: format!("OpenGL {major}.{minor}"),
+    }
+    .into())
+}
+
+/// Remembers the last context loss so a second one within `LOSS_WINDOW` is fatal.
+#[derive(Debug, Default)]
+struct LossClock {
+    last: Option<Instant>,
+}
+
+impl LossClock {
+    /// `Recreated` and remembered, or `Fatal` when the previous loss is under 10 s old.
+    fn note(&mut self, now: Instant) -> LossAction {
+        match self.last {
+            Some(last) if now.duration_since(last) < LOSS_WINDOW => LossAction::Fatal,
+            _ => {
+                self.last = Some(now);
+                LossAction::Recreated
+            }
+        }
+    }
+}
+
+thread_local! {
+    /// The app's GL state, set once by `init` on the main thread.
+    static APP_GL: RefCell<Option<Rc<AppGl>>> = const { RefCell::new(None) };
+    /// The alert shows once per process, however many failures report it.
+    static ALERT_SHOWN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The app-wide GdkGLContext (allowed APIs GL|GLES, required version 3.0, realized; desktop
+/// GL below 3.3 refused), its `Gl` and the main thread's `FontSystem`. Main thread only.
+pub(crate) struct AppGl {
+    display: gdk4::Display,
+    context: RefCell<gdk4::GLContext>,
+    gl: RefCell<Rc<Gl>>,
+    generation: Cell<u64>,
+    fonts: RefCell<FontSystem>,
+    losses: RefCell<LossClock>,
+    _not_send: PhantomData<*const ()>,
+}
+
+impl AppGl {
+    /// Every GL entry point calls it first; debug builds assert the context is current.
+    pub(crate) fn make_current(&self) {
+        let context = self.context.borrow();
+        context.make_current();
+        debug_assert_eq!(
+            gdk4::GLContext::current().as_ref(),
+            Some(&*context),
+            "the app GL context did not become current"
+        );
+    }
+
+    /// Owned: a recreation replaces it.
+    pub(crate) fn context(&self) -> gdk4::GLContext {
+        self.context.borrow().clone()
+    }
+
+    /// The current function table; replaced by a recreation, so callers never keep it.
+    pub(crate) fn gl(&self) -> Rc<Gl> {
+        Rc::clone(&self.gl.borrow())
+    }
+
+    /// Bumped by each context recreation; presenters compare it before every GL use.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.get()
+    }
+
+    /// The main thread's font owner; release the borrow before anything that renders.
+    pub(crate) fn fonts(&self) -> RefMut<'_, FontSystem> {
+        self.fonts.borrow_mut()
+    }
+
+    /// Real loss: creates and realizes a fresh GdkGLContext on the display, loads a new `Gl`,
+    /// feeds `set_max_texture_size`, bumps the generation (atlases re-upload in full, panes
+    /// rebuild) and queues a draw on every registered surface. Fatal on a second loss within
+    /// 10 s or when recreation fails.
+    pub(crate) fn note_context_loss(&self) -> LossAction {
+        self.note_context_loss_with(Gl::load)
+    }
+
+    /// [`Self::note_context_loss`] with the symbol loader injected (failure-path tests).
+    fn note_context_loss_with(&self, load: impl FnOnce(GlApi) -> Result<Gl, GlError>) -> LossAction {
+        if self.losses.borrow_mut().note(Instant::now()) == LossAction::Fatal {
+            return LossAction::Fatal;
+        }
+        let fresh = create_context(&self.display).and_then(|(context, api)| {
+            let gl = load_on(&context, api, load)?;
+            Ok((context, gl))
+        });
+        match fresh {
+            Ok((context, gl)) => {
+                self.fonts
+                    .borrow_mut()
+                    .set_max_texture_size(gl.caps().max_texture_size);
+                *self.context.borrow_mut() = context;
+                *self.gl.borrow_mut() = Rc::new(gl);
+                self.generation.set(self.generation.get() + 1);
+                LossAction::Recreated
+            }
+            Err(e) => {
+                log::error!("cannot recreate the GL context after a loss: {e}");
+                LossAction::Fatal
+            }
+        }
+    }
+}
+
+/// A realized context on `display` and its shader dialect.
+fn create_context(display: &gdk4::Display) -> Result<(gdk4::GLContext, GlApi), GlUnavailable> {
+    let context = display
+        .create_gl_context()
+        .map_err(|e| GlUnavailable::Create(e.message().to_owned()))?;
+    context.set_allowed_apis(gdk4::GLAPI::GL | gdk4::GLAPI::GLES);
+    // GDK applies one required version to whichever API it picks: ask for the
+    // GLES floor here and refuse desktop GL below 3.3 once the API is known.
+    context.set_required_version(3, 0);
+    context
+        .realize()
+        .map_err(|e| GlUnavailable::Realize(e.message().to_owned()))?;
+    let api = dialect(context.api(), context.version())?;
+    Ok((context, api))
+}
+
+/// Makes `context` current and loads its function table through `load`.
+fn load_on(
+    context: &gdk4::GLContext,
+    api: GlApi,
+    load: impl FnOnce(GlApi) -> Result<Gl, GlError>,
+) -> Result<Gl, GlUnavailable> {
+    context.make_current();
+    let gl = load(api)?;
+    let caps = gl.caps();
+    log::info!(
+        "OpenGL: {:?} {}.{} on {} ({})",
+        caps.api,
+        caps.version.0,
+        caps.version.1,
+        caps.renderer,
+        caps.vendor
+    );
+    Ok(gl)
+}
+
+/// Before the first window; stores the AppGl thread-locally and calls
+/// `set_max_texture_size`. Idempotent: Ok(()) when already initialised.
+pub(crate) fn init(display: &gdk4::Display) -> Result<(), GlUnavailable> {
+    init_with(display, Gl::load)
+}
+
+/// [`init`] with the symbol loader injected (failure-path tests).
+fn init_with(
+    display: &gdk4::Display,
+    load: impl FnOnce(GlApi) -> Result<Gl, GlError>,
+) -> Result<(), GlUnavailable> {
+    if app_gl().is_some() {
+        return Ok(());
+    }
+    let (context, api) = create_context(display)?;
+    let gl = load_on(&context, api, load)?;
+    let mut fonts = FontSystem::new();
+    fonts.set_max_texture_size(gl.caps().max_texture_size);
+    let app = AppGl {
+        display: display.clone(),
+        context: RefCell::new(context),
+        gl: RefCell::new(Rc::new(gl)),
+        generation: Cell::new(0),
+        fonts: RefCell::new(fonts),
+        losses: RefCell::new(LossClock::default()),
+        _not_send: PhantomData,
+    };
+    APP_GL.with(|slot| *slot.borrow_mut() = Some(Rc::new(app)));
+    Ok(())
+}
+
+/// The app's GL state; `None` before `init` succeeded (or after it failed).
+pub(crate) fn app_gl() -> Option<Rc<AppGl>> {
+    APP_GL.with(|slot| slot.borrow().clone())
+}
+
+/// log::error!, one Adw alert with Quit, then exit status 1.
+pub(crate) fn show_unavailable(app: &crate::application::Application, err: &GlUnavailable) {
+    log::error!("{err}; {REQUIREMENT}");
+    app.set_gl_unavailable();
+    if ALERT_SHOWN.with(|shown| shown.replace(true)) {
+        return;
+    }
+    let alert = libadwaita::AlertDialog::new(Some("OpenGL Unavailable"), Some(&err.user_message()));
+    alert.add_response("quit", "_Quit");
+    alert.set_default_response(Some("quit"));
+    alert.set_close_response("quit");
+    // No window holds the application while the alert is the only one.
+    let hold = RefCell::new(Some(app.hold()));
+    let app_weak = app.downgrade();
+    alert.connect_response(None, move |_, _| {
+        drop(hold.borrow_mut().take());
+        if let Some(app) = app_weak.upgrade() {
+            app.quit();
+        }
+    });
+    alert.present(app.active_window().as_ref());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_message_names_the_requirement_and_what_the_display_offers() {
+        let old = GlUnavailable::Load(GlError::Version {
+            found: "OpenGL ES 2.0".into(),
+        });
+        assert_eq!(
+            old.user_message(),
+            "Tililix needs OpenGL 3.3 or OpenGL ES 3.0; this display offers OpenGL ES 2.0."
+        );
+        let none = GlUnavailable::Create("GL support disabled via GDK_DISABLE".into());
+        assert_eq!(
+            none.user_message(),
+            "Tililix needs OpenGL 3.3 or OpenGL ES 3.0; this display offers no OpenGL \
+             context (GL support disabled via GDK_DISABLE)."
+        );
+        let epoxy = GlUnavailable::Load(GlError::Load("libepoxy.so.0".into()));
+        assert!(
+            epoxy
+                .user_message()
+                .ends_with("; libepoxy.so.0 could not be loaded."),
+            "{}",
+            epoxy.user_message()
+        );
+    }
+
+    #[test]
+    fn an_injected_failing_loader_becomes_a_missing_symbol_message() {
+        let err = Gl::load_with(GlApi::Gles30, &mut |_| std::ptr::null())
+            .err()
+            .expect("no symbol resolves");
+        assert!(matches!(err, GlError::MissingSymbol(_)), "{err:?}");
+        let message = GlUnavailable::from(err).user_message();
+        assert!(message.starts_with(REQUIREMENT), "{message}");
+        assert!(message.contains("this display's OpenGL lacks"), "{message}");
+    }
+
+    #[test]
+    fn the_dialect_follows_the_api_and_refuses_old_versions() {
+        use gdk4::GLAPI;
+        assert_eq!(dialect(GLAPI::GLES, (3, 0)).ok(), Some(GlApi::Gles30));
+        assert_eq!(dialect(GLAPI::GLES, (3, 2)).ok(), Some(GlApi::Gles30));
+        assert_eq!(dialect(GLAPI::GL, (3, 3)).ok(), Some(GlApi::Gl33Core));
+        assert_eq!(dialect(GLAPI::GL, (4, 6)).ok(), Some(GlApi::Gl33Core));
+        let gles2 = dialect(GLAPI::GLES, (2, 0)).err().expect("GLES 2 is refused");
+        assert!(gles2.user_message().contains("offers OpenGL ES 2.0"), "{gles2}");
+        let gl32 = dialect(GLAPI::GL, (3, 2)).err().expect("GL 3.2 is refused");
+        assert!(gl32.user_message().contains("offers OpenGL 3.2"), "{gl32}");
+    }
+
+    #[test]
+    fn a_second_loss_within_ten_seconds_is_fatal() {
+        let t0 = Instant::now();
+        let mut close = LossClock::default();
+        assert_eq!(close.note(t0), LossAction::Recreated);
+        assert_eq!(close.note(t0 + Duration::from_secs(9)), LossAction::Fatal);
+
+        let mut spaced = LossClock::default();
+        assert_eq!(spaced.note(t0), LossAction::Recreated);
+        assert_eq!(spaced.note(t0 + LOSS_WINDOW), LossAction::Recreated);
+        assert_eq!(
+            spaced.note(t0 + LOSS_WINDOW + Duration::from_secs(1)),
+            LossAction::Fatal
+        );
+    }
+
+    /// The wrapper script runs this first: GDK gets a GL context on the private Xvfb.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh xvfb_has_gl"]
+    fn xvfb_has_gl() {
+        crate::test_display::init_test_display();
+        let display = gdk4::Display::default().expect("the wrapper's display");
+        init(&display).unwrap_or_else(|e| panic!("{}", e.user_message()));
+        let app = app_gl().expect("init stores the AppGl");
+        let gl = app.gl();
+        let caps = gl.caps();
+        println!(
+            "xvfb_has_gl: {:?} {}.{} renderer={} vendor={}",
+            caps.api, caps.version.0, caps.version.1, caps.renderer, caps.vendor
+        );
+        assert!(
+            caps.is_software(),
+            "LIBGL_ALWAYS_SOFTWARE=1 should give llvmpipe, got {}",
+            caps.renderer
+        );
+        app.make_current();
+        assert_eq!(gdk4::GLContext::current(), Some(app.context()));
+        assert_eq!(app.generation(), 0);
+        init(&display).expect("a second init is a no-op");
+        assert!(Rc::ptr_eq(&app, &app_gl().expect("still stored")));
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh init_with_a_failing_loader"]
+    fn init_with_a_failing_loader_stores_nothing() {
+        crate::test_display::init_test_display();
+        let display = gdk4::Display::default().expect("the wrapper's display");
+        let err = init_with(&display, |api| {
+            Gl::load_with(api, &mut |_| std::ptr::null())
+        })
+        .err()
+        .expect("no symbol resolves");
+        assert!(
+            matches!(err, GlUnavailable::Load(GlError::MissingSymbol(_))),
+            "{err:?}"
+        );
+        assert!(app_gl().is_none(), "a failed init stores nothing");
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh context_loss_recreates"]
+    fn context_loss_recreates_on_a_fresh_context_once_then_is_fatal() {
+        crate::test_display::init_test_display();
+        let display = gdk4::Display::default().expect("the wrapper's display");
+        init(&display).expect("GL on the wrapper's display");
+        let app = app_gl().expect("stored");
+        let (context, gl) = (app.context(), app.gl());
+
+        assert_eq!(app.note_context_loss(), LossAction::Recreated);
+        assert_eq!(app.generation(), 1);
+        assert_ne!(app.context(), context, "a fresh GdkGLContext");
+        assert!(!Rc::ptr_eq(&gl, &app.gl()), "a fresh Gl");
+        app.make_current();
+        assert_eq!(gdk4::GLContext::current(), Some(app.context()));
+
+        assert_eq!(app.note_context_loss(), LossAction::Fatal);
+        assert_eq!(app.generation(), 1, "a fatal loss rebuilds nothing");
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_failed_recreation"]
+    fn a_failed_recreation_is_fatal() {
+        crate::test_display::init_test_display();
+        let display = gdk4::Display::default().expect("the wrapper's display");
+        init(&display).expect("GL on the wrapper's display");
+        let app = app_gl().expect("stored");
+        let action = app.note_context_loss_with(|api| Gl::load_with(api, &mut |_| std::ptr::null()));
+        assert_eq!(action, LossAction::Fatal);
+        assert_eq!(app.generation(), 0);
+    }
+
+    /// Set in the child process only; the child test does nothing without it.
+    const ALERT_CHILD_VAR: &str = "TILILIX_TEST_GL_ALERT_CHILD";
+
+    /// A real instance without GL (GDK_DISABLE=gl, in a child process): one alert, then exit 1.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh gl_unavailable_alert"]
+    fn gl_unavailable_alert_exits_1() {
+        crate::test_display::init_test_display();
+        let exe = std::env::current_exe().expect("the test binary");
+        let out = std::process::Command::new(exe)
+            .args([
+                "--ignored",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+                "gl_context::tests::gl_unavailable_alert_child",
+            ])
+            .env(ALERT_CHILD_VAR, "1")
+            .env("GDK_DISABLE", "gl")
+            .env("TILILIX_APP_ID", "bi.cono.tililix.GlAlertTest")
+            // gtk-test.sh provides no private bus: keep the child off the session's.
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+            .output()
+            .expect("spawn the child");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stdout.contains(
+                "alert: Tililix needs OpenGL 3.3 or OpenGL ES 3.0; \
+                 this display offers no OpenGL context"
+            ),
+            "stdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "stdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+    }
+
+    /// Runs the application in the child process, closes the alert once it shows, exits
+    /// with the status `main` would return.
+    #[test]
+    #[ignore = "child of gl_unavailable_alert_exits_1; passes at once when run alone"]
+    fn gl_unavailable_alert_child() {
+        if std::env::var_os(ALERT_CHILD_VAR).is_none() {
+            return;
+        }
+        crate::test_display::init_test_display();
+        let app = crate::application::Application::new(gio::ApplicationFlags::NON_UNIQUE);
+        let mut attempts = 0_u32;
+        glib::timeout_add_local(Duration::from_millis(50), move || {
+            attempts += 1;
+            if let Some(alert) = gtk4::Window::list_toplevels().iter().find_map(find_alert) {
+                println!("alert: {}", alert.body());
+                alert.close();
+                return glib::ControlFlow::Break;
+            }
+            if attempts > 200 {
+                println!("no alert within 10 s");
+                std::process::exit(3);
+            }
+            glib::ControlFlow::Continue
+        });
+        let code = app.run_with_args(&["tililix"]);
+        std::process::exit(i32::from(crate::exit_status(&app, code)));
+    }
+
+    /// The first `AlertDialog` at or below `widget`.
+    fn find_alert(widget: &gtk4::Widget) -> Option<libadwaita::AlertDialog> {
+        if let Some(alert) = widget.downcast_ref::<libadwaita::AlertDialog>() {
+            return Some(alert.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            if let Some(alert) = find_alert(&current) {
+                return Some(alert);
+            }
+            child = current.next_sibling();
+        }
+        None
+    }
+}

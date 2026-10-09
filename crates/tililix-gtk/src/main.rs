@@ -22,6 +22,11 @@ mod desktop_sink;
 mod dnd;
 mod event_sound;
 mod ffi;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the terminal widget draws through it once the GL path is wired")
+)]
+mod gl_context;
 pub mod input;
 mod keybinds;
 mod logging;
@@ -197,8 +202,18 @@ fn launch(mut opts: SpawnOpts) -> ExitCode {
         let quitting = app.clone();
         let _sigterm = glib::unix_signal_add_local_once(libc::SIGTERM, move || quitting.quit());
     }
-    let code = app.run_with_args(&["tililix"]).value();
+    let code = app.run_with_args(&["tililix"]);
     #[cfg(feature = "bench")]
     bench::flush();
-    ExitCode::from(u8::try_from(code).unwrap_or(1))
+    ExitCode::from(exit_status(&app, code))
+}
+
+/// The process status of a finished run: 1 when the instance quit because
+/// OpenGL is unusable, else GApplication's own status.
+fn exit_status(app: &application::Application, run: glib::ExitCode) -> u8 {
+    if app.gl_unavailable() {
+        1
+    } else {
+        u8::try_from(run.value()).unwrap_or(1)
+    }
 }

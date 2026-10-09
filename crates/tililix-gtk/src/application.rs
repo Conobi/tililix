@@ -700,6 +700,8 @@ mod imp {
         pub(super) pane_numbers: RefCell<tililix_core::PaneNumbers>,
         /// Pane attention: notifier, toasts, timers, desktop sink.
         pub(super) attention: crate::notifications::Runtime,
+        /// OpenGL is unusable: the alert is the only window and the process exits 1.
+        pub(super) gl_unavailable: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -714,6 +716,13 @@ mod imp {
     impl ApplicationImpl for Application {
         fn startup(&self) {
             self.parent_startup();
+            let display = gdk4::Display::default().expect("display should exist");
+            // Before the first window and before anything is exported: an
+            // instance without usable OpenGL shows one alert, then exits 1.
+            if let Err(e) = crate::gl_context::init(&display) {
+                crate::gl_context::show_unavailable(&self.obj(), &e);
+                return;
+            }
             // Before any pane exists: the boost is asynchronous and never
             // delays startup; shells forked later start at nice 0 either way.
             crate::priority::boost_main_thread(&crate::priority::Rtkit);
@@ -728,8 +737,6 @@ mod imp {
                     Err(e) => log::warn!("could not export Cli1: {e}"),
                 }
             }
-
-            let display = gdk4::Display::default().expect("display should exist");
 
             // Make bundled symbolic icons discoverable by name. GTK looks
             // for `<path>/scalable/actions/<name>.svg`, and recolors any
@@ -970,6 +977,10 @@ mod imp {
 
         fn activate(&self) {
             self.parent_activate();
+            // Without OpenGL the alert is the only window.
+            if self.gl_unavailable.get() {
+                return;
+            }
 
             // Every activation opens a window: the first seeds the workspace
             // (with bare `tililix`'s validated request, if any); a later one,
@@ -1126,6 +1137,16 @@ impl Application {
     /// Keeps bare `tililix`'s validated request for the first `activate`.
     pub(crate) fn set_startup_request(&self, request: crate::cli_ops::NewPane) {
         *self.imp().startup_request.borrow_mut() = Some(request);
+    }
+
+    /// Marks this run as failed for lack of OpenGL: no window opens and `main` exits 1.
+    pub(crate) fn set_gl_unavailable(&self) {
+        self.imp().gl_unavailable.set(true);
+    }
+
+    /// Whether this run quit because OpenGL is unusable.
+    pub(crate) fn gl_unavailable(&self) -> bool {
+        self.imp().gl_unavailable.get()
     }
 
     /// Returns the shared workspace model.

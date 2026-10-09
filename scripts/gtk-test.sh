@@ -75,11 +75,25 @@ DISPLAY_NUM="$(tr -d '[:space:]' <"$DISPLAY_FILE")"
 export DISPLAY=":$DISPLAY_NUM"
 export GDK_BACKEND=x11
 export TILILIX_TEST_DISPLAY=1
+# Mesa's software rasteriser: deterministic, and present wherever Mesa is.
+export LIBGL_ALWAYS_SOFTWARE=1
 
 cd "$ROOT"
 
 # Build once, outside the per-test loop, so failures below are test failures.
 cargo test -p tililix-gtk --lib --bins --no-run --quiet
+
+# Tililix refuses to start without OpenGL, so every display test needs GL on
+# this Xvfb. Check it once, before any test runs.
+GL_LOG="$(mktemp)"
+if ! cargo test -p tililix-gtk --bins --quiet -- --ignored --exact --test-threads=1 \
+  gl_context::tests::xvfb_has_gl >"$GL_LOG" 2>&1; then
+  echo "gtk-test: no OpenGL 3.3 / GLES 3.0 on the private Xvfb (install mesa)" >&2
+  sed -n '1,30p' "$GL_LOG" | sed 's/^/      /' >&2
+  rm -f "$GL_LOG"
+  exit 2
+fi
+rm -f "$GL_LOG"
 
 # Discover the ignored tests per target: --list prints "path::to::name: test".
 declare -a TARGETS=(--lib --bins)
@@ -91,6 +105,8 @@ for target in "${TARGETS[@]}"; do
     # The D-Bus tests need a private bus, and the system rtkit test is
     # opt-in: scripts/bus-test.sh runs them.
     [[ "$name" == *bus_tests::* || "$name" == *system_rtkit* ]] && continue
+    # Already run above, before every other test.
+    [[ "$name" == gl_context::tests::xvfb_has_gl ]] && continue
     if [ -n "$FILTER" ] && [[ "$name" != *"$FILTER"* ]]; then
       continue
     fi
