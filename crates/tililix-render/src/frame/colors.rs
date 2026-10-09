@@ -114,7 +114,13 @@ impl FramePalette {
         self.effects
     }
 
+    /// `rgb` at `alpha` after the frame's effects. A focused pane (no effect) keeps the
+    /// bytes as they are: this runs twice per rebuilt cell.
     fn with_effects(&self, [r, g, b]: [u8; 3], alpha: f32) -> [u8; 4] {
+        if self.effects == UnfocusedEffects::default() {
+            let a = if alpha == 1.0 { 255 } else { unit(alpha) };
+            return [r, g, b, a];
+        }
         let f = |c: u8| f32::from(c) / 255.0;
         let ([r, g, b], a, _) = apply_unfocused_effects([f(r), f(g), f(b)], alpha, self.effects);
         [unit(r), unit(g), unit(b), unit(a)]

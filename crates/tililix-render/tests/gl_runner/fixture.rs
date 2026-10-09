@@ -86,7 +86,12 @@ impl Fixture {
 
     /// A terminal with the fixture's device cell size and the scheme default colours.
     pub fn terminal(&self, rows: usize, cols: usize) -> Terminal {
-        let mut term = Terminal::new(rows, cols, 0).expect("terminal");
+        self.scrollback_terminal(rows, cols, 0)
+    }
+
+    /// `terminal` keeping `scrollback` lines of history.
+    pub fn scrollback_terminal(&self, rows: usize, cols: usize, scrollback: usize) -> Terminal {
+        let mut term = Terminal::new(rows, cols, scrollback).expect("terminal");
         term.set_cell_size(self.metrics.width, self.metrics.height);
         let t = |c: [u8; 3]| (c[0], c[1], c[2]);
         term.set_default_color_overrides(Some(t(FOREGROUND)), Some(t(BACKGROUND)));
@@ -123,6 +128,34 @@ impl Fixture {
             ligatures: true,
             feature_set: self.feature_set,
         }
+    }
+
+    /// Switches the fixture to `family` at `points` (same scale): a new grid entry, its
+    /// metrics and its default feature set, as a font change in the preferences does.
+    pub fn set_font(&mut self, family: &str, points: f64) {
+        let options = FontRenderOptions {
+            hint_style: HintStyle::Slight,
+        };
+        self.grid = self
+            .fonts
+            .acquire(&FontSpec::new(family, points, 96.0, self.scale, options))
+            .expect("bundled font");
+        self.metrics = self.fonts.metrics(&self.grid);
+        self.feature_set = self.fonts.intern_features(&self.grid, &[], true);
+    }
+
+    /// Draws `snap` with a fresh renderer (no row state), then restores the fixture's own:
+    /// what an incremental frame must equal.
+    pub fn draw_fresh(&mut self, snap: &Snapshot, params: &FrameParams) -> Image {
+        let own = std::mem::take(&mut self.renderer);
+        let (_, img) = self.draw(snap, params);
+        let fresh = std::mem::replace(&mut self.renderer, own);
+        let mut fresh = fresh;
+        fresh
+            .destroy(self.harness.gl())
+            .into_iter()
+            .for_each(|t| t.delete(self.harness.gl()));
+        img
     }
 
     /// Interns the default feature list with ligatures on or off.

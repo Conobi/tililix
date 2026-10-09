@@ -228,3 +228,51 @@ fn gray_white_colour_golden() {
     assert_clean_pad(&b);
     golden("gray_white_as_r8", &b);
 }
+
+/// Horizontal ink centroid of the top and bottom thirds of a coverage bitmap, px.
+fn third_centroids(b: &GlyphBitmap) -> (f64, f64) {
+    let (w, h) = (b.width as usize, b.height as usize);
+    let centroid = |rows: std::ops::Range<usize>| {
+        let (mut sum, mut total) = (0.0, 0.0);
+        for y in rows {
+            for x in 0..w {
+                let a = f64::from(b.pixels[y * w + x]);
+                sum += a * x as f64;
+                total += a;
+            }
+        }
+        sum / total.max(1.0)
+    };
+    (centroid(0..h / 3), centroid(h - h / 3..h))
+}
+
+/// The bundle has no italic face: fontconfig synthesises an oblique, and the rasterised
+/// glyph must lean right (its top third sits right of its bottom third).
+#[test]
+fn a_synthetic_italic_glyph_leans_right() {
+    let upright = face("Fira Code", "Fira Code");
+    let desc = FaceSet::new(&spec("Fira Code"))
+        .description(FontStyle::Italic)
+        .clone();
+    let italic_font = upright.ctx.load_font(&desc).expect("italic font loads");
+    let italic = Face {
+        desc,
+        font: italic_font,
+        ..upright
+    };
+    let upright = face("Fira Code", "Fira Code");
+    let draw = |f: &Face| {
+        let glyph = only(glyph_ids(f, "|"));
+        rasterize(&f.font, key(glyph, GlyphFlags::empty()), &f.metrics, 4096).expect("ink")
+    };
+    let (top, bottom) = third_centroids(&draw(&upright));
+    assert!(
+        (top - bottom).abs() < 1.0,
+        "upright bar stands straight: {top} vs {bottom}"
+    );
+    let (top, bottom) = third_centroids(&draw(&italic));
+    assert!(
+        top - bottom > 1.5,
+        "italic bar leans right: top {top} vs bottom {bottom}"
+    );
+}

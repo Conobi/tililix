@@ -551,3 +551,39 @@ fn light_text_on_dark() {
         );
     });
 }
+
+/// Horizontal ink centroid (luma-weighted) of cell (0, `col`) over rows `ys`.
+fn ink_centroid(fx: &Fixture, img: &Image, col: u32, ys: std::ops::Range<u32>) -> f64 {
+    let m = fx.metrics;
+    let (mut sum, mut total) = (0.0, 0.0);
+    for y in ys {
+        for x in col * m.width..(col + 1) * m.width {
+            let w = f64::from(luma(px(img, (x, y))).saturating_sub(luma(opaque(BACKGROUND))));
+            sum += w * f64::from(x);
+            total += w;
+        }
+    }
+    sum / total.max(1.0)
+}
+
+/// A synthetic italic (the bundle has no italic face) leans right; the upright bar does not.
+#[test]
+fn italic_text_leans_right() {
+    for api in apis_under_test() {
+        let mut fx = Fixture::new(api, "Fira Code", POINTS);
+        let mut term = fx.terminal(1, 2);
+        let mut snap = Snapshot::new();
+        refresh(&mut term, &mut snap, b"|\x1b[3m|\x1b[0m");
+        let p = fx.params(&snap);
+        let (_, img) = fx.draw(&snap, &p);
+        let h = fx.metrics.height;
+        let lean =
+            |col| ink_centroid(&fx, &img, col, 0..h / 2) - ink_centroid(&fx, &img, col, h / 2..h);
+        assert!(
+            lean(0).abs() < 1.0,
+            "{api:?}: upright bar leans {}",
+            lean(0)
+        );
+        assert!(lean(1) > 1.0, "{api:?}: italic bar leans {}", lean(1));
+    }
+}

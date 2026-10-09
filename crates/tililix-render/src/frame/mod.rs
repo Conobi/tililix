@@ -90,6 +90,8 @@ struct Scratch {
     bg: Vec<BgInstance>,
     glyphs: Vec<GlyphInstance>,
     dirty: Vec<bool>,
+    /// Shaping input of one row; empty between frames (its cells borrow the snapshot).
+    cells_in: Vec<CellInput<'static>>,
 }
 
 impl Scratch {
@@ -100,7 +102,8 @@ impl Scratch {
             + self.shaped.capacity() * size_of::<ShapedGlyph>()
             + self.bg.capacity() * size_of::<BgInstance>()
             + self.glyphs.capacity() * size_of::<GlyphInstance>()
-            + self.dirty.capacity()) as u64
+            + self.dirty.capacity()
+            + self.cells_in.capacity() * size_of::<CellInput<'static>>()) as u64
     }
 }
 
@@ -251,7 +254,8 @@ impl Renderer {
             palette,
             cursor,
         };
-        let mut cells_in = Vec::with_capacity(cols);
+        let mut cells_in = recycle(std::mem::take(&mut self.scratch.cells_in));
+        cells_in.reserve(cols);
         let mut rebuilt = 0;
         for row in 0..rows {
             if self.scratch.dirty[row] {
@@ -268,6 +272,7 @@ impl Renderer {
             }
             rebuilt = rows;
         }
+        self.scratch.cells_in = recycle(cells_in);
         self.inputs = Some(FrameInputs { epoch, ..inputs });
         self.seen = Some(snap.generation());
         self.cursor_at = cursor;
@@ -461,7 +466,6 @@ impl FrameRenderer for Renderer {
         };
         self.size_px = Some(params.size_px);
         let target = self.pool.acquire(gl, params.size_px, &mut stats)?;
-        self.hidden = None;
         self.ensure_scene(gl, params.size_px, &mut stats)?;
 
         fonts.begin_frame();
@@ -493,6 +497,8 @@ impl FrameRenderer for Renderer {
             snapshot.kitty(),
         )?;
         self.pool.hold(target);
+        // Drawn: the pane is visible again. A frame that failed above leaves it hidden.
+        self.hidden = None;
 
         let font = fonts.take_stats();
         stats.glyphs_rasterized = font.glyphs_rasterized;
@@ -594,6 +600,14 @@ fn draw_range(painter: &mut Painter<'_>, buf: &InstanceBuffer<GlyphInstance>, ra
     if !range.is_empty() {
         painter.glyphs(buf, range.clone());
     }
+}
+
+/// Empties `cells` and hands its allocation over under another lifetime, so the shaping
+/// input buffer outlives the snapshot its cells borrowed (in-place collect keeps the buffer).
+// `filter` cannot change the lifetime; `filter_map` to None can, and still collects in place.
+#[allow(clippy::unnecessary_filter_map)]
+fn recycle<'a, 'b>(cells: Vec<CellInput<'a>>) -> Vec<CellInput<'b>> {
+    cells.into_iter().filter_map(|_| None).collect()
 }
 
 /// Saturating `usize` to `u32`.
@@ -800,5 +814,21 @@ mod tests {
         let g = placement_geometry(&i, (10, 20)).expect("drawable placement");
         assert_eq!((g.dest[0], g.dest[1]), (-7.0, 22.0));
         assert_eq!(g.src[0], 1.0);
+    }
+
+    #[test]
+    fn recycled_shaping_input_keeps_its_allocation() {
+        let mut v: Vec<CellInput<'static>> = Vec::with_capacity(300);
+        v.push(CellInput {
+            c: 'a',
+            extra: None,
+            kind: crate::font::shape::CellKind::Narrow,
+            style: crate::types::FontStyle::Regular,
+            fg: [255; 4],
+            is_cursor: false,
+        });
+        let back: Vec<CellInput<'_>> = recycle(v);
+        assert!(back.is_empty());
+        assert!(back.capacity() >= 300, "capacity {}", back.capacity());
     }
 }

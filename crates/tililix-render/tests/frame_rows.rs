@@ -327,3 +327,120 @@ fn destroy_frees_everything_and_hands_back_lent_textures() {
             .expect("a late release only deletes its fence");
     }
 }
+
+/// A frame that fails (here: a surface past the GPU texture limit) leaves a hidden pane
+/// hidden, so a texture GDK releases afterwards is still deleted.
+#[test]
+fn a_failed_frame_leaves_a_hidden_pane_hidden() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = setup(api);
+        let p = fx.params(&snap);
+        let a = fx.render(&snap, &p);
+        let b = fx.render(&snap, &p);
+        fx.hide(Some(b.texture));
+        let mut huge = p.clone();
+        huge.size_px.0 = fx.gl().caps().max_texture_size + 1;
+        assert!(fx.try_render(&snap, &huge).is_err(), "{api:?}");
+        fx.reclaim(a);
+        assert_eq!(fx.renderer.memory().textures, 1, "{api:?}: still hidden");
+        fx.reclaim(b);
+    }
+}
+
+/// The incremental frame after `bytes` equals a fresh renderer's frame of the same snapshot.
+fn assert_incremental_matches_fresh(fx: &mut Fixture, snap: &Snapshot, what: &str) {
+    let p = fx.params(snap);
+    let (_, incremental) = fx.draw(snap, &p);
+    let fresh = fx.draw_fresh(snap, &p);
+    assert_eq!(
+        (incremental.width, incremental.height),
+        (fresh.width, fresh.height),
+        "{what}"
+    );
+    let differing = incremental
+        .pixels
+        .iter()
+        .zip(&fresh.pixels)
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(
+        differing, 0,
+        "{what}: incremental frame differs from a fresh one"
+    );
+}
+
+#[test]
+fn incremental_frames_after_edits_equal_a_fresh_frame() {
+    for api in apis_under_test() {
+        let (mut fx, mut term, mut snap) = setup(api);
+        let mut p = fx.params(&snap);
+        p.cursor_visible = true;
+        fx.frame(&snap, &p);
+        let edits: [&[u8]; 4] = [
+            b"\x1b[2;3H\x1b[31mXY\x1b[0m",
+            b"\x1b[4;1H\x1b[2K==> != <=",
+            b"\x1b[1;1H\x1b[7m alpha \x1b[0m\x1b[3;5H",
+            b"\x1b[2J\x1b[1;1Hfresh",
+        ];
+        for (i, bytes) in edits.iter().enumerate() {
+            refresh(&mut term, &mut snap, bytes);
+            assert_incremental_matches_fresh(&mut fx, &snap, &format!("{api:?} edit {i}"));
+        }
+    }
+}
+
+#[test]
+fn scrolling_into_the_scrollback_redraws_the_viewport() {
+    for api in apis_under_test() {
+        let mut fx = Fixture::new(api, "Fira Code", 12.0);
+        let mut term = fx.scrollback_terminal(4, 20, 100);
+        let mut snap = Snapshot::new();
+        let lines: Vec<u8> = (0..30)
+            .flat_map(|i| format!("line {i}\r\n").into_bytes())
+            .collect();
+        refresh(&mut term, &mut snap, &lines);
+        let p = fx.params(&snap);
+        fx.frame(&snap, &p);
+        term.scroll_viewport_delta(-10);
+        refresh(&mut term, &mut snap, b"");
+        assert_eq!(
+            fx.frame(&snap, &p).rows_rebuilt,
+            4,
+            "{api:?}: every viewport row moved"
+        );
+        term.scroll_viewport_delta(3);
+        refresh(&mut term, &mut snap, b"");
+        assert_incremental_matches_fresh(&mut fx, &snap, &format!("{api:?} scrolled"));
+    }
+}
+
+#[test]
+fn a_grid_resize_rebuilds_every_row() {
+    for api in apis_under_test() {
+        let (mut fx, mut term, mut snap) = setup(api);
+        let p = fx.params(&snap);
+        fx.frame(&snap, &p);
+        term.resize(6, 12).expect("resize");
+        refresh(&mut term, &mut snap, b"");
+        let p = fx.params(&snap);
+        let s = fx.frame(&snap, &p);
+        assert_eq!((s.rows_in_frame, s.rows_rebuilt), (6, 6), "{api:?}");
+        refresh(&mut term, &mut snap, b"\x1b[5;1Hafter resize");
+        assert_incremental_matches_fresh(&mut fx, &snap, &format!("{api:?} resized"));
+    }
+}
+
+#[test]
+fn a_font_change_rebuilds_every_row() {
+    for api in apis_under_test() {
+        let (mut fx, mut term, mut snap) = setup(api);
+        let p = fx.params(&snap);
+        fx.frame(&snap, &p);
+        fx.set_font("Cascadia Code", 14.0);
+        term.set_cell_size(fx.metrics.width, fx.metrics.height);
+        refresh(&mut term, &mut snap, b"");
+        let p = fx.params(&snap);
+        assert_eq!(fx.frame(&snap, &p).rows_rebuilt, 4, "{api:?}");
+        assert_incremental_matches_fresh(&mut fx, &snap, &format!("{api:?} new font"));
+    }
+}

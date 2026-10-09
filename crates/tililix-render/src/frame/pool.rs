@@ -17,7 +17,8 @@ struct Slot {
 #[derive(Default)]
 pub(super) struct Pool {
     slots: Vec<Slot>,
-    /// Tag of the next texture: with the GL name it tells a stale release from a new texture.
+    /// First tag tried for the next texture: with the GL name it tells a stale release from a
+    /// new texture.
     next_tag: u8,
     /// Textures of a lost context; their releases must make no GL call.
     lost: Vec<TargetId>,
@@ -44,8 +45,14 @@ impl Pool {
         if self.slots.len() >= POOL_CAPACITY {
             return Err(RenderError::PoolExhausted);
         }
-        let texture = PresentTexture::new(gl, size_px, self.next_tag)?;
-        self.next_tag = self.next_tag.wrapping_add(1);
+        // A tag no live or lost texture carries: GL names come back after a delete or a new
+        // context, and the u8 tag wraps, but (name, tag) never matches a texture still known.
+        let tag = free_tag(self.next_tag, |t| {
+            self.slots.iter().any(|s| s.texture.id().slot == t)
+                || self.lost.iter().any(|l| l.slot == t)
+        });
+        let texture = PresentTexture::new(gl, size_px, tag)?;
+        self.next_tag = tag.wrapping_add(1);
         stats.texture_allocations += 1;
         stats.texture_bytes_allocated += texture.bytes();
         let id = texture.id();
@@ -133,5 +140,35 @@ impl Pool {
     /// GPU bytes of the pool's textures.
     pub(super) fn bytes(&self) -> u64 {
         self.slots.iter().map(|s| s.texture.bytes()).sum()
+    }
+}
+
+/// The first tag from `start` on (wrapping) that `taken` rejects; `start` itself when all
+/// 256 are taken (more lost textures than a pane ever holds: logged).
+fn free_tag(start: u8, taken: impl Fn(u8) -> bool) -> u8 {
+    let tag = (0..=u8::MAX)
+        .map(|step| start.wrapping_add(step))
+        .find(|&t| !taken(t));
+    tag.unwrap_or_else(|| {
+        log::warn!("every presentation texture tag is in use; reusing {start}");
+        start
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_free_tag_skips_every_tag_in_use() {
+        assert_eq!(free_tag(5, |t| t == 5 || t == 6), 7);
+        assert_eq!(free_tag(255, |t| t == 255), 0, "wraps past 255");
+        assert_eq!(free_tag(3, |_| false), 3);
+    }
+
+    #[test]
+    fn a_free_tag_exists_while_fewer_than_256_are_taken() {
+        let taken: Vec<u8> = (0..=254).collect();
+        assert_eq!(free_tag(0, |t| taken.contains(&t)), 255);
     }
 }
