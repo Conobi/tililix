@@ -27,6 +27,9 @@ fn strip_scroll_controller(widget: &gtk4::Scale) {
 }
 use libadwaita::prelude::*;
 
+mod font_features;
+use font_features::{FeatureLister, ShownFeatures};
+
 /// Shared mutable state for the deferred-apply dialog.
 ///
 /// All field handlers mutate `config` freely. `commit()` replays workspace
@@ -1074,82 +1077,9 @@ fn profile_editor(current_name: &Rc<RefCell<String>>, draft: &Rc<DraftState>) ->
     })
 }
 
-/// Lists a family's optional features with the UI's own Pango context (the
-/// widget's), on the main thread. Injected so that tests need no real font.
-type FeatureLister = Rc<dyn Fn(&gtk4::Widget, &str) -> Vec<tililix_render::types::FeatureInfo>>;
-
-/// The switches shown in the expander, with the tag each one sets.
-type ShownFeatures = Rc<RefCell<Vec<(adw::SwitchRow, tililix_core::FeatureTag)>>>;
-
-/// Replaces the expander's switches with `rows`. With none, the expander is
-/// collapsed and insensitive and says why.
-fn fill_feature_rows(
-    expander: &adw::ExpanderRow,
-    shown: &ShownFeatures,
-    rows: &[FeatureRow],
-    stored: &std::collections::BTreeMap<tililix_core::FeatureTag, bool>,
-    edit: &ProfileEdit,
-) {
-    for (old, _) in shown.take() {
-        expander.remove(&old);
-    }
-    expander.set_sensitive(!rows.is_empty());
-    if rows.is_empty() {
-        expander.set_expanded(false);
-        expander.set_subtitle("This font has no optional features.");
-    } else {
-        expander.set_subtitle("Alternative glyph styles this font offers.");
-    }
-    for r in rows {
-        let row = adw::SwitchRow::builder()
-            .title(r.title.as_str())
-            .subtitle(r.tag.as_str())
-            .use_markup(false)
-            .active(r.active)
-            .build();
-        let (edit, tag, default_on) = (Rc::clone(edit), r.tag, r.default_on);
-        let siblings = Rc::downgrade(shown);
-        row.connect_active_notify(move |row| {
-            let on = row.is_active();
-            let after = RefCell::new(std::collections::BTreeMap::new());
-            edit(&|p| {
-                set_feature(&mut p.font_features, tag, on, default_on);
-                after.replace(p.font_features.clone());
-            });
-            if let Some(siblings) = siblings.upgrade() {
-                apply_feature_cap(&siblings.borrow(), &after.borrow());
-            }
-        });
-        expander.add_row(&row);
-        shown.borrow_mut().push((row, r.tag));
-    }
-    apply_feature_cap(&shown.borrow(), stored);
-}
-
-/// Whether switch `tag` may change: a stored switch can always go back to
-/// the font's default, a new one only while the profile stores fewer than
-/// the switches that apply, so the editor never saves more than the loader
-/// keeps.
-fn feature_switch_sensitive(
-    stored: &std::collections::BTreeMap<tililix_core::FeatureTag, bool>,
-    tag: tililix_core::FeatureTag,
-) -> bool {
-    stored.contains_key(&tag) || stored.len() < tililix_core::profile::MAX_FONT_FEATURES
-}
-
-/// Greys out the `shown` switches that `stored` has no room for.
-fn apply_feature_cap(
-    shown: &[(adw::SwitchRow, tililix_core::FeatureTag)],
-    stored: &std::collections::BTreeMap<tililix_core::FeatureTag, bool>,
-) {
-    for (row, tag) in shown {
-        row.set_sensitive(feature_switch_sensitive(stored, *tag));
-    }
-}
-
 /// The profile's "Font" group: typeface and size, the Ligatures switch, and
-/// one switch per optional feature of the chosen family, listed again when
-/// the family changes. Edits go to the draft until Apply.
+/// one row per character or sequence the chosen family can restyle, listed
+/// again when the family changes. Edits go to the draft until Apply.
 fn build_font_group(
     profile: &tililix_core::Profile,
     current_name: &Rc<RefCell<String>>,
@@ -1185,8 +1115,8 @@ fn build_font_group(
                 .get(current_name.borrow().as_str())
                 .map(|p| p.font_features.clone())
                 .unwrap_or_default();
-            let rows = feature_rows(&list_features(group.upcast_ref(), family), &stored);
-            fill_feature_rows(&features_row, &shown, &rows, &stored, &edit);
+            let available = list_features(group.upcast_ref(), family);
+            font_features::fill(&features_row, &shown, family, &available, &stored, &edit);
         })
     };
 
@@ -1239,59 +1169,6 @@ fn build_font_group(
     group.add(&features_row);
     refresh(&profile.font_family);
     group
-}
-
-/// One "Font Features" switch before it becomes a row.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct FeatureRow {
-    tag: tililix_core::FeatureTag,
-    /// The font's own name for the feature, or its registered one: font data,
-    /// so it is shown as plain text, never as markup.
-    title: String,
-    active: bool,
-    /// The state HarfBuzz gives the feature when the profile stores nothing.
-    default_on: bool,
-}
-
-/// The switches to show for a font's `available` features, in its order.
-/// Ligature tags belong to the Ligatures switch and malformed tags are
-/// skipped; a stored choice wins over the font's default.
-fn feature_rows(
-    available: &[tililix_render::types::FeatureInfo],
-    stored: &std::collections::BTreeMap<tililix_core::FeatureTag, bool>,
-) -> Vec<FeatureRow> {
-    use tililix_core::profile::LIGATURE_TAGS;
-    available
-        .iter()
-        .filter_map(|info| {
-            let tag = std::str::from_utf8(&info.tag)
-                .ok()
-                .and_then(tililix_core::FeatureTag::parse)
-                .filter(|tag| !LIGATURE_TAGS.contains(tag))?;
-            Some(FeatureRow {
-                tag,
-                title: info.name.clone(),
-                active: stored.get(&tag).copied().unwrap_or(info.default_on),
-                default_on: info.default_on,
-            })
-        })
-        .collect()
-}
-
-/// Records switch `tag` as `on`. A switch back at the font's default is
-/// removed, so the profile keeps only real choices and follows the font
-/// otherwise.
-fn set_feature(
-    stored: &mut std::collections::BTreeMap<tililix_core::FeatureTag, bool>,
-    tag: tililix_core::FeatureTag,
-    on: bool,
-    default_on: bool,
-) {
-    if on == default_on {
-        stored.remove(&tag);
-    } else {
-        stored.insert(tag, on);
-    }
 }
 
 /// Edits one profile's notification settings in the draft and enables Apply.
@@ -2411,6 +2288,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    use font_features::PREVIEW_ARROW;
     use tililix_core::FeatureTag;
     use tililix_render::types::FeatureInfo;
 
@@ -2419,53 +2297,66 @@ mod tests {
         FeatureTag::parse(s).expect("a valid tag")
     }
 
-    /// What a font with `cv01`, `ss01` and `zero` would list, plus the
-    /// ligature tag `calt` and a malformed tag, which the editor must hide.
-    fn listed() -> Vec<FeatureInfo> {
-        [
-            (*b"calt", "Contextual Alternates", true),
-            (*b"cv01", "Character Variant 1", false),
-            (*b"ss01", "Stylistic Set 1", false),
-            (*b"zero", "Slashed Zero", false),
-            (*b"s s1", "Broken", false),
-        ]
-        .into_iter()
-        .map(|(tag, name, default_on)| FeatureInfo {
-            tag,
+    /// A listed feature changing `changes`.
+    fn info(t: &[u8; 4], name: &str, changes: &[&str]) -> FeatureInfo {
+        FeatureInfo {
+            tag: *t,
             name: name.to_string(),
-            default_on,
-        })
-        .collect()
+            preview: changes.join(" "),
+            changes: changes.iter().map(|c| c.to_string()).collect(),
+            aliases: Vec::new(),
+        }
     }
 
-    #[test]
-    fn feature_rows_follow_the_listing_and_the_stored_switches() {
-        let stored = [(tag("ss01"), true), (tag("onum"), true)].into();
-        let rows = feature_rows(&listed(), &stored);
-        let shown: Vec<(&str, &str, bool)> = rows
-            .iter()
-            .map(|r| (r.tag.as_str(), r.title.as_str(), r.active))
+    /// What Fira Code lists for `cv01` (a), `cv03`/`cv04` (i), `ss01` (r)
+    /// and `zero`, plus the ligature tag `calt` and a malformed tag, which
+    /// the editor must hide.
+    fn listed() -> Vec<FeatureInfo> {
+        vec![
+            info(b"calt", "Contextual Alternates", &["->"]),
+            info(b"cv01", "Character Variant 1", &["a"]),
+            info(b"cv03", "Character Variant 3", &["i"]),
+            info(b"cv04", "Character Variant 4", &["i"]),
+            info(b"ss01", "Stylistic Set 1", &["r"]),
+            info(b"zero", "Slashed Zero", &["0"]),
+            info(b"s s1", "Broken", &["x"]),
+        ]
+    }
+
+    /// The preview label of a switch row: its text and each Pango
+    /// `font-features` attribute as (value, start, end).
+    fn preview_of(row: &impl IsA<gtk4::Widget>) -> (String, Vec<(String, u32, u32)>, gtk4::Label) {
+        let label = all_labels(row.upcast_ref())
+            .into_iter()
+            .find(|l| l.has_css_class("feature-preview"))
+            .expect("a preview label");
+        let features = label
+            .attributes()
+            .map(|attrs| attrs.attributes())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|attr| {
+                let (start, end) = (attr.start_index(), attr.end_index());
+                attr.downcast_ref::<gtk4::pango::AttrFontFeatures>()
+                    .map(|f| (f.features().to_string(), start, end))
+            })
             .collect();
-        assert_eq!(
-            shown,
-            [
-                ("cv01", "Character Variant 1", false),
-                ("ss01", "Stylistic Set 1", true),
-                ("zero", "Slashed Zero", false),
-            ],
-            "calt is the Ligatures switch's; a stored tag the font lacks is hidden"
-        );
+        (label.text().to_string(), features, label)
     }
 
-    #[test]
-    fn only_switches_away_from_the_font_default_are_stored() {
-        let mut stored = std::collections::BTreeMap::new();
-        set_feature(&mut stored, tag("ss01"), true, false);
-        set_feature(&mut stored, tag("clig"), false, true);
-        set_feature(&mut stored, tag("zero"), false, false);
-        assert_eq!(stored, [(tag("clig"), false), (tag("ss01"), true)].into());
-        set_feature(&mut stored, tag("ss01"), false, false);
-        assert_eq!(stored, [(tag("clig"), false)].into());
+    /// Every label under `root`, `root` included.
+    fn all_labels(root: &gtk4::Widget) -> Vec<gtk4::Label> {
+        let mut found: Vec<gtk4::Label> = root
+            .downcast_ref::<gtk4::Label>()
+            .cloned()
+            .into_iter()
+            .collect();
+        let mut child = root.first_child();
+        while let Some(c) = child {
+            found.extend(all_labels(&c));
+            child = c.next_sibling();
+        }
+        found
     }
 
     /// The first widget of type `T` under `root`, `root` included.
@@ -2483,6 +2374,25 @@ mod tests {
         None
     }
 
+    /// Every `T` under `root`, depth first, in order.
+    fn all_of<T: IsA<gtk4::Widget>>(root: &gtk4::Widget) -> Vec<T> {
+        let mut found: Vec<T> = root.downcast_ref::<T>().cloned().into_iter().collect();
+        let mut child = root.first_child();
+        while let Some(c) = child {
+            found.extend(all_of::<T>(&c));
+            child = c.next_sibling();
+        }
+        found
+    }
+
+    /// The expander's rows, switches and drop-downs, in order.
+    fn feature_rows_of(expander: &adw::ExpanderRow) -> Vec<adw::PreferencesRow> {
+        all_of::<adw::PreferencesRow>(expander.upcast_ref())
+            .into_iter()
+            .filter(|r| r.is::<adw::SwitchRow>() || r.is::<adw::ComboRow>())
+            .collect()
+    }
+
     /// Serves [`listed`] for Fira Code and nothing for any other family, and
     /// records every family it is asked for.
     fn fake_lister(asked: Rc<RefCell<Vec<String>>>) -> FeatureLister {
@@ -2496,15 +2406,23 @@ mod tests {
         })
     }
 
+    /// Lists with the real font code, as the editor does.
+    fn real_lister() -> FeatureLister {
+        Rc::new(|widget: &gtk4::Widget, family: &str| {
+            tililix_render::font::features::available_features(&widget.pango_context(), family)
+        })
+    }
+
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh font_group_lists_the_font_features"]
     fn font_group_lists_the_font_features() {
-        crate::test_display::init_test_display();
+        crate::test_display::init_test_display_with_test_fonts();
         libadwaita::init().expect("adw init");
         let mut config = three_profiles();
         let work = config.profiles.get_mut("work").expect("work");
         work.font_family = "Fira Code".to_string();
         work.font_features.insert(tag("ss01"), true);
+        work.font_features.insert(tag("cv04"), true);
         let draft = DraftState::new(config);
         let name = Rc::new(RefCell::new("work".to_string()));
         let profile = draft.config.borrow().profiles["work"].clone();
@@ -2516,32 +2434,100 @@ mod tests {
         let expander = row_titled::<adw::ExpanderRow>(&group, "Font Features");
         assert!(expander.is_sensitive());
         assert!(!expander.is_expanded(), "collapsed");
-        let ss01 = row_titled::<adw::SwitchRow>(&group, "Stylistic Set 1");
-        assert!(ss01.is_active(), "the stored switch");
+        let titles: Vec<String> = feature_rows_of(&expander)
+            .iter()
+            .map(|r| r.title().to_string())
+            .collect();
         assert_eq!(
-            ss01.subtitle().as_deref(),
-            Some("ss01"),
-            "the tag is the subtitle"
+            titles,
+            ["0", "a", "i", "r"],
+            "one row per character, digits first; calt is the Ligatures switch's"
         );
         assert!(
-            !ss01.property::<bool>("use-markup"),
+            feature_rows_of(&expander).iter().all(|r| !r.uses_markup()),
             "font names are plain text"
         );
-        let zero = row_titled::<adw::SwitchRow>(&group, "Slashed Zero");
-        assert!(!zero.is_active(), "the font's default");
+
+        let i = row_titled::<adw::ComboRow>(&group, "i");
+        assert_eq!(i.subtitle().as_deref(), Some("Letter"));
+        assert_eq!(i.tooltip_text().as_deref(), Some("cv03, cv04"));
+        let model = i.model().expect("a model");
+        let names: Vec<String> = (0..model.n_items())
+            .filter_map(|n| model.item(n).and_downcast::<gtk4::StringObject>())
+            .map(|s| s.string().to_string())
+            .collect();
+        assert_eq!(
+            names,
+            ["Default", "Character Variant 3", "Character Variant 4"]
+        );
+        assert_eq!(i.selected(), 2, "the stored cv04");
+
+        let a = row_titled::<adw::SwitchRow>(&group, "a");
+        assert!(!a.is_active(), "the font's default");
+        assert_eq!(
+            a.subtitle().as_deref(),
+            Some("Letter \u{b7} Character Variant 1")
+        );
+        assert_eq!(
+            a.tooltip_text().as_deref(),
+            Some("cv01"),
+            "the tag is the tooltip"
+        );
+        let (text, features, label) = preview_of(&a);
+        assert_eq!(text, "a \u{2192} a", "the character without, then with");
+        assert_eq!(
+            features,
+            [
+                ("cv01 0".to_string(), 0, 1),
+                (
+                    "cv01 1".to_string(),
+                    u32::try_from(1 + PREVIEW_ARROW.len()).expect("small"),
+                    gtk4::pango::ATTR_INDEX_TO_TEXT_END
+                ),
+            ]
+        );
+        assert!(!label.uses_markup(), "plain text");
+        let attrs = label.attributes().expect("attributes").attributes();
+        let family = attrs.iter().find_map(|a| {
+            a.downcast_ref::<gtk4::pango::AttrString>()
+                .map(|s| s.value().to_string())
+        });
+        assert_eq!(
+            family.as_deref(),
+            Some("Fira Code"),
+            "in the profile's font"
+        );
+        let scale = attrs.iter().find_map(|a| {
+            a.downcast_ref::<gtk4::pango::AttrFloat>()
+                .filter(|f| f.type_() == gtk4::pango::AttrType::Scale)
+                .map(|f| f.value())
+        });
+        assert_eq!(scale, Some(1.2), "slightly larger than the row's text");
+        let switch = find_widget::<gtk4::Switch>(a.upcast_ref()).expect("the switch");
         assert!(
-            find_row(&group, "Contextual Alternates").is_none(),
-            "calt is the Ligatures switch's"
+            std::iter::successors(label.next_sibling(), |w| w.next_sibling())
+                .any(|w| w == switch.clone().upcast::<gtk4::Widget>()),
+            "the preview sits before the switch"
+        );
+        assert!(
+            row_titled::<adw::SwitchRow>(&group, "r").is_active(),
+            "stored"
         );
         assert!(!draft.dirty.get(), "building the group edits nothing");
 
-        zero.set_active(true);
-        ss01.set_active(false);
+        i.set_selected(1);
         assert!(draft.dirty.get(), "an edit enables Apply");
         assert_eq!(
             stored(),
-            [(tag("zero"), true)].into(),
-            "ss01 is back at the font's default"
+            [(tag("cv03"), true), (tag("ss01"), true)].into(),
+            "one alternative of i at a time"
+        );
+        i.set_selected(0);
+        a.set_active(true);
+        assert_eq!(
+            stored(),
+            [(tag("cv01"), true), (tag("ss01"), true)].into(),
+            "Default stores nothing"
         );
 
         let button =
@@ -2553,7 +2539,7 @@ mod tests {
             "listed again for the new family"
         );
         assert!(
-            find_row(&group, "Slashed Zero").is_none(),
+            feature_rows_of(&expander).is_empty(),
             "the old rows are gone"
         );
         assert!(!expander.is_sensitive(), "nothing to switch in this font");
@@ -2563,7 +2549,7 @@ mod tests {
         );
         assert_eq!(
             stored(),
-            [(tag("zero"), true)].into(),
+            [(tag("cv01"), true), (tag("ss01"), true)].into(),
             "a switch the new font lacks is kept"
         );
         assert_eq!(
@@ -2573,38 +2559,183 @@ mod tests {
         );
     }
 
+    /// Glyph ids of `label`'s text before and after the preview arrow (all of
+    /// it when there is none), as the label itself shapes them, and the
+    /// families of the fonts it shapes them with.
+    fn shaped_halves(label: &gtk4::Label) -> (Vec<u32>, Vec<u32>, Vec<String>) {
+        let text = label.text();
+        let (arrow, after) = text
+            .find(PREVIEW_ARROW)
+            .map_or((text.len(), text.len()), |a| (a, a + PREVIEW_ARROW.len()));
+        let (mut before, mut with, mut families) = (Vec::new(), Vec::new(), Vec::new());
+        for line in label.layout().lines_readonly() {
+            for run in line.runs() {
+                let item = run.item();
+                let offset = usize::try_from(item.offset()).expect("offset");
+                let font = item.analysis().font().describe();
+                families.push(font.family().map(|f| f.to_string()).unwrap_or_default());
+                let glyphs = run.glyph_string();
+                for (info, &cluster) in glyphs.glyph_info().iter().zip(glyphs.log_clusters()) {
+                    let byte = offset + usize::try_from(cluster).expect("cluster");
+                    if byte < arrow {
+                        before.push(info.glyph());
+                    } else if byte >= after {
+                        with.push(info.glyph());
+                    }
+                }
+            }
+        }
+        (before, with, families)
+    }
+
+    /// With the bundled fonts and the real lister, every row's preview
+    /// changes in the label's own font: a switch's two halves differ, and a
+    /// drop-down's entries all differ from each other. A family stored with
+    /// a style word previews its family.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh font_group_previews_differ"]
+    fn font_group_previews_differ_in_the_label_s_own_font() {
+        crate::test_display::init_test_display_with_test_fonts();
+        libadwaita::init().expect("adw init");
+        let fira = [
+            "0",
+            "3",
+            "Old-style figures",
+            "a",
+            "g",
+            "i",
+            "l",
+            "r",
+            "*",
+            "~",
+            "%",
+            "|",
+            "&",
+            "$",
+            "@",
+            "\\",
+            "<=",
+            "=<",
+            ">=",
+            "/=",
+            ".-",
+            ":-",
+            "[]",
+            ".=",
+            "Character variant 28",
+            "Character variant 29",
+            "Character variant 31",
+            "Stylistic set 2",
+            "Stylistic set 7",
+            "Stylistic set 8",
+            "Stylistic set 9",
+        ];
+        for (family, resolved, expected) in [
+            ("Cascadia Code", "Cascadia Code", &["0"][..]),
+            ("Fira Code", "Fira Code", &fira[..]),
+            ("Fira Code Book", "Fira Code", &fira[..]),
+        ] {
+            let mut config = three_profiles();
+            config.profiles.get_mut("work").expect("work").font_family = family.into();
+            let draft = DraftState::new(config);
+            let name = Rc::new(RefCell::new("work".to_string()));
+            let profile = draft.config.borrow().profiles["work"].clone();
+            let group = build_font_group(&profile, &name, &draft, real_lister());
+            let window = gtk4::Window::new();
+            window.set_child(Some(&group));
+            window.present();
+            pump(50);
+            let expander = row_titled::<adw::ExpanderRow>(&group, "Font Features");
+            expander.set_expanded(true);
+            pump(50);
+            let rows = feature_rows_of(&expander);
+            let titles: Vec<String> = rows.iter().map(|r| r.title().to_string()).collect();
+            assert_eq!(titles, expected, "{family}");
+            for row in &rows {
+                let tip = row.tooltip_text();
+                if let Some(combo) = row.downcast_ref::<adw::ComboRow>() {
+                    let model = combo.model().expect("a model");
+                    let mut seen: Vec<Vec<u32>> = Vec::new();
+                    for n in 0..model.n_items() {
+                        combo.set_selected(n);
+                        pump(20);
+                        let (_, _, label) = preview_of(combo);
+                        let (glyphs, _, families) = shaped_halves(&label);
+                        assert_eq!(label.text(), combo.title(), "{family} {tip:?}");
+                        assert!(families.iter().all(|f| f == resolved), "{families:?}");
+                        assert!(
+                            !seen.contains(&glyphs),
+                            "{family} {tip:?}: entry {n} draws like another"
+                        );
+                        seen.push(glyphs);
+                    }
+                } else {
+                    let (_, _, label) = preview_of(row);
+                    let (before, with, families) = shaped_halves(&label);
+                    assert!(
+                        families.iter().all(|f| f == resolved),
+                        "{family} {tip:?}: shaped with {families:?}"
+                    );
+                    assert!(!before.is_empty(), "{family}: empty preview");
+                    assert_ne!(
+                        before,
+                        with,
+                        "{family} {tip:?}: {:?} looks the same with the feature on",
+                        label.text()
+                    );
+                }
+            }
+            window.destroy();
+        }
+    }
+
+    /// A feature whose preview shapes to the same glyphs with and without it
+    /// tells the user nothing: it is not shown.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh font_group_hides_previews_that_change_nothing"]
+    fn font_group_hides_previews_that_change_nothing() {
+        crate::test_display::init_test_display_with_test_fonts();
+        libadwaita::init().expect("adw init");
+        let lister: FeatureLister = Rc::new(|_: &gtk4::Widget, family: &str| {
+            let mut list = listed();
+            // Fira Code's ss02 restyles <= and >=, not the letter x.
+            list.push(info(b"ss02", "Stylistic Set 2", &["x"]));
+            // Its cv05 restyles i, but not the letter j.
+            list.push(info(b"cv05", "Character Variant 5", &["i", "j"]));
+            if family == "Fira Code" {
+                list
+            } else {
+                Vec::new()
+            }
+        });
+        let mut config = three_profiles();
+        config.profiles.get_mut("work").expect("work").font_family = "Fira Code".into();
+        let draft = DraftState::new(config);
+        let name = Rc::new(RefCell::new("work".to_string()));
+        let profile = draft.config.borrow().profiles["work"].clone();
+        let group = build_font_group(&profile, &name, &draft, lister);
+        assert!(find_row(&group, "x").is_none(), "nothing to see");
+        let titles: Vec<String> = feature_rows_of(&row_titled(&group, "Font Features"))
+            .iter()
+            .map(|r| r.title().to_string())
+            .collect();
+        assert_eq!(titles, ["0", "a", "i", "r", "Character Variant 5"]);
+    }
+
     /// `count` stored switches the [`listed`] font lacks.
     fn hidden_switches(count: usize) -> std::collections::BTreeMap<FeatureTag, bool> {
         (2..=20)
             .map(|n| format!("ss{n:02}"))
-            .chain((2..=99).map(|n| format!("cv{n:02}")))
+            .chain((5..=99).map(|n| format!("cv{n:02}")))
             .take(count)
             .map(|t| (tag(&t), true))
             .collect()
     }
 
     #[test]
-    fn at_the_cap_only_stored_switches_stay_sensitive() {
-        let mut stored = hidden_switches(tililix_core::profile::MAX_FONT_FEATURES - 1);
-        assert!(
-            feature_switch_sensitive(&stored, tag("zero")),
-            "one more switch fits"
-        );
-        stored.insert(tag("ss01"), true);
-        assert!(
-            !feature_switch_sensitive(&stored, tag("zero")),
-            "no switch past the cap"
-        );
-        assert!(
-            feature_switch_sensitive(&stored, tag("ss01")),
-            "a stored switch can go back to the font's default"
-        );
-    }
-
-    #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh font_group_stops_at_the_switch_cap"]
     fn font_group_stops_at_the_switch_cap() {
-        crate::test_display::init_test_display();
+        crate::test_display::init_test_display_with_test_fonts();
         libadwaita::init().expect("adw init");
         let mut config = three_profiles();
         let work = config.profiles.get_mut("work").expect("work");
@@ -2614,22 +2745,20 @@ mod tests {
         let name = Rc::new(RefCell::new("work".to_string()));
         let profile = draft.config.borrow().profiles["work"].clone();
         let group = build_font_group(&profile, &name, &draft, fake_lister(Rc::default()));
-        let row = |title| row_titled::<adw::SwitchRow>(&group, title);
-        let titles = ["Character Variant 1", "Stylistic Set 1", "Slashed Zero"];
+        let row = |title| find_row(&group, title).expect("a row");
+        let titles = ["0", "a", "i", "r"];
         assert!(
             titles.iter().all(|t| row(t).is_sensitive()),
             "below the cap"
         );
 
-        row("Slashed Zero").set_active(true);
-        assert!(!row("Character Variant 1").is_sensitive(), "at the cap");
-        assert!(!row("Stylistic Set 1").is_sensitive(), "at the cap");
-        assert!(
-            row("Slashed Zero").is_sensitive(),
-            "a stored switch can go back"
-        );
+        row_titled::<adw::SwitchRow>(&group, "0").set_active(true);
+        for title in ["a", "i", "r"] {
+            assert!(!row(title).is_sensitive(), "{title} at the cap");
+        }
+        assert!(row("0").is_sensitive(), "a stored switch can go back");
 
-        row("Slashed Zero").set_active(false);
+        row_titled::<adw::SwitchRow>(&group, "0").set_active(false);
         assert!(
             titles.iter().all(|t| row(t).is_sensitive()),
             "below the cap again"
@@ -2716,17 +2845,31 @@ mod tests {
             .find(|row| row.title() == "Font Features")
             .expect("the font features expander");
         assert!(expander.is_sensitive(), "Fira Code has optional features");
-        let subtitles: Vec<String> = descendants::<adw::SwitchRow>(expander.upcast_ref())
+        let tags: Vec<String> = feature_rows_of(&expander)
             .iter()
-            .filter_map(|row| row.subtitle())
-            .map(|s| s.to_string())
+            .filter_map(|row| row.tooltip_text())
+            .flat_map(|s| s.split(", ").map(str::to_owned).collect::<Vec<_>>())
             .collect();
-        for tag in ["ss01", "zero"] {
-            assert!(
-                subtitles.iter().any(|s| s == tag),
-                "no `{tag}` row in {subtitles:?}"
-            );
+        for tag in ["ss01", "cv01", "zero", "onum"] {
+            assert!(tags.iter().any(|s| s == tag), "no `{tag}` row in {tags:?}");
         }
+        for tag in ["frac", "sups", "case", "tnum", "pnum"] {
+            assert!(!tags.iter().any(|s| s == tag), "`{tag}` offered: {tags:?}");
+        }
+        let zero = descendants::<adw::ComboRow>(expander.upcast_ref())
+            .into_iter()
+            .find(|row| row.title() == "0")
+            .expect("the 0 row");
+        let model = zero.model().expect("a model");
+        let slashed = (0..model.n_items())
+            .find(|&n| {
+                model
+                    .item(n)
+                    .and_downcast::<gtk4::StringObject>()
+                    .is_some_and(|s| s.string() == "Slashed zero")
+            })
+            .expect("the slashed zero entry");
+        zero.set_selected(slashed);
 
         let ligatures = descendants::<adw::SwitchRow>(root)
             .into_iter()
@@ -2734,10 +2877,15 @@ mod tests {
             .expect("the ligature switch");
         ligatures.set_active(false);
         let apply = draft.apply_buttons.borrow()[0].clone();
-        assert!(apply.is_sensitive(), "the switch is a pending edit");
+        assert!(apply.is_sensitive(), "the edits are pending");
         apply.emit_clicked();
         pump(300);
 
+        // The write is debounced by 500 ms.
+        pump(500);
+        let saved = std::fs::read_to_string(crate::config_watcher::config_path())
+            .expect("the saved config");
+        assert!(saved.contains("zero = true"), "{saved}");
         let after = term.last_frame_params().expect("a frame");
         assert!(!after.ligatures, "ligatures off reaches the frame");
         assert_ne!(

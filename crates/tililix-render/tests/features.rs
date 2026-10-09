@@ -3,8 +3,8 @@
 mod font_common;
 
 use tililix_render::font::features::{
-    available_features, feature_string, font_feature_tags, valid_tag, FeatureRegistry, DENY_LIST,
-    LIGATURE_TAGS, MAX_USER_FEATURES,
+    available_features, feature_string, font_feature_tags, resolve_family, valid_tag,
+    FeatureRegistry, LIGATURE_TAGS, MAX_USER_FEATURES,
 };
 use tililix_render::types::{FeatureInfo, FeatureSetId, FeatureSetting};
 
@@ -184,50 +184,110 @@ fn tags_of(list: &[FeatureInfo]) -> Vec<[u8; 4]> {
     list.iter().map(|f| f.tag).collect()
 }
 
+/// Every allowlisted tag: a stylistic set, a character variant or the slashed zero.
+fn allowlisted(tag: [u8; 4]) -> bool {
+    let n = |prefix: &[u8], max: u8| {
+        tag.starts_with(prefix)
+            && tag[2].is_ascii_digit()
+            && tag[3].is_ascii_digit()
+            && (1..=max).contains(&((tag[2] - b'0') * 10 + (tag[3] - b'0')))
+    };
+    n(b"ss", 20) || n(b"cv", 99) || tag == *b"zero" || tag == *b"onum"
+}
+
+fn text(tag: &[u8; 4]) -> String {
+    String::from_utf8_lossy(tag).into_owned()
+}
+
+/// Typographic features that rewrite every digit or letter are never offered, nor are
+/// shaping internals or ligature tags; the font's stylistic sets, variants and zero are.
 #[test]
-fn fira_code_lists_switches_without_internal_or_ligature_tags() {
+fn fira_code_offers_only_terminal_switches() {
     let (ctx, font) = regular("Fira Code");
-    assert!(
-        font_feature_tags(&font)
-            .iter()
-            .any(|tag| DENY_LIST.contains(tag)),
-        "Fira Code has shaping-internal tags for the deny list to hide"
-    );
+    let tags_in_font = font_feature_tags(&font);
     let list = available_features(&ctx, "Fira Code");
     let tags = tags_of(&list);
-    for tag in [*b"ss01", *b"zero", *b"cv01"] {
-        assert!(
-            tags.contains(&tag),
-            "missing {:?}",
-            String::from_utf8_lossy(&tag)
-        );
+    for tag in [*b"ss01", *b"cv01", *b"zero"] {
+        assert!(tags.contains(&tag), "missing {} in {tags:?}", text(&tag));
+    }
+    for tag in [
+        *b"frac", *b"sups", *b"subs", *b"numr", *b"dnom", *b"sinf", *b"ordn", *b"case", *b"tnum",
+        *b"pnum", *b"hwid", *b"salt", *b"aalt", *b"ccmp", *b"kern", *b"calt", *b"liga", *b"dlig",
+    ] {
+        assert!(!tags.contains(&tag), "{} offered", text(&tag));
     }
     assert!(
-        tags.iter()
-            .all(|t| !DENY_LIST.contains(t) && !LIGATURE_TAGS.contains(t)),
-        "{tags:?}"
+        tags_in_font.contains(b"frac") && tags_in_font.contains(b"tnum"),
+        "Fira Code has the typographic features the allowlist hides"
     );
+    assert!(tags.iter().all(|&t| allowlisted(t)), "{tags:?}");
     assert!(tags.windows(2).all(|w| w[0] < w[1]), "sorted by tag");
     let name = |tag: [u8; 4]| list.iter().find(|f| f.tag == tag).map(|f| f.name.clone());
     assert_eq!(name(*b"zero").as_deref(), Some("Slashed zero"));
-    let ss01 = name(*b"ss01").expect("ss01 listed");
-    assert!(!ss01.is_empty() && ss01 != "ss01", "{ss01:?}");
-    assert!(list.iter().all(|f| f.default_on == (f.tag == *b"clig")));
+    assert_eq!(name(*b"ss01").as_deref(), Some("Stylistic set 1"));
+    assert_eq!(name(*b"cv01").as_deref(), Some("Character variant 1"));
 }
 
-/// The no-ligature control font still offers switches, none of them shaping-internal.
 #[test]
-fn fira_mono_offers_switches() {
-    let (ctx, font) = regular("Fira Mono");
+fn cascadia_code_offers_its_stylistic_sets() {
+    let (ctx, font) = regular("Cascadia Code");
+    let list = available_features(&ctx, "Cascadia Code");
+    let tags = tags_of(&list);
+    assert!(tags.contains(b"zero"), "{tags:?}");
+    assert!(tags.iter().all(|&t| allowlisted(t)), "{tags:?}");
+    let in_font: Vec<[u8; 4]> = font_feature_tags(&font)
+        .into_iter()
+        .filter(|&t| allowlisted(t))
+        .collect();
     assert!(
-        !font_feature_tags(&font).is_empty(),
-        "Fira Mono has GSUB/GPOS features"
+        tags.iter().all(|t| in_font.contains(t)),
+        "only the font's own switches"
     );
+}
+
+/// The characters a switch changes, as the row shows them.
+fn preview(list: &[FeatureInfo], tag: &[u8; 4]) -> String {
+    list.iter()
+        .find(|f| f.tag == *tag)
+        .map(|f| f.preview.clone())
+        .unwrap_or_else(|| panic!("{} not offered", text(tag)))
+}
+
+#[test]
+fn previews_show_the_characters_a_switch_changes() {
+    let (ctx, _font) = regular("Fira Code");
+    let fira = available_features(&ctx, "Fira Code");
+    assert!(preview(&fira, b"cv01").contains('a'), "{fira:?}");
+    assert!(preview(&fira, b"ss01").contains('r'), "{fira:?}");
+    assert!(preview(&fira, b"zero").contains('0'), "{fira:?}");
+    let cascadia = available_features(&ctx, "Cascadia Code");
+    assert!(preview(&cascadia, b"zero").contains('0'), "{cascadia:?}");
+    for f in fira.iter().chain(&cascadia) {
+        let shown: Vec<&str> = f.preview.split(' ').collect();
+        assert!(
+            !f.preview.is_empty() && shown.len() <= 4 && shown.iter().all(|s| !s.is_empty()),
+            "{} preview {:?}",
+            text(&f.tag),
+            f.preview
+        );
+        assert!(
+            f.preview.chars().all(|c| c == ' ' || !c.is_control()),
+            "{:?}",
+            f.preview
+        );
+    }
+}
+
+/// The no-ligature control font offers only switches that change something it draws.
+#[test]
+fn fira_mono_offers_only_allowlisted_switches() {
+    let (ctx, _font) = regular("Fira Mono");
     let list = available_features(&ctx, "Fira Mono");
-    assert!(!list.is_empty(), "Fira Mono offers at least one switch");
-    assert!(list
-        .iter()
-        .all(|f| !DENY_LIST.contains(&f.tag) && !LIGATURE_TAGS.contains(&f.tag)));
+    assert!(
+        list.iter()
+            .all(|f| allowlisted(f.tag) && !f.preview.is_empty()),
+        "{list:?}"
+    );
 }
 
 /// A family that is not installed resolves to a fallback font; its switches are not offered.
@@ -239,4 +299,104 @@ fn an_unknown_family_offers_no_switches() {
         !available_features(&ctx, "fira code").is_empty(),
         "family names match case-insensitively"
     );
+}
+
+/// A family string carrying a style word, as a font chooser may store it, resolves to the
+/// installed family, whose switches are then offered; a real family is kept as is.
+#[test]
+fn a_family_with_a_style_word_resolves_to_the_installed_family() {
+    let (ctx, _font) = regular("Fira Code");
+    assert_eq!(
+        resolve_family(&ctx, "Fira Code").as_deref(),
+        Some("Fira Code")
+    );
+    assert_eq!(
+        resolve_family(&ctx, "fira code").as_deref(),
+        Some("fira code")
+    );
+    assert_eq!(
+        resolve_family(&ctx, "Fira Code Book").as_deref(),
+        Some("Fira Code")
+    );
+    assert_eq!(
+        resolve_family(&ctx, "Cascadia Code Bold Italic").as_deref(),
+        Some("Cascadia Code")
+    );
+    assert_eq!(resolve_family(&ctx, "No Such Family Tililix Book"), None);
+    assert_eq!(resolve_family(&ctx, ""), None);
+    assert_eq!(
+        tags_of(&available_features(&ctx, "Cascadia Code Book")),
+        tags_of(&available_features(&ctx, "Cascadia Code")),
+        "the same switches as the bare family"
+    );
+}
+
+/// The characters a switch changes, as the UI groups it.
+fn changes(list: &[FeatureInfo], tag: &[u8; 4]) -> Vec<String> {
+    list.iter()
+        .find(|f| f.tag == *tag)
+        .map(|f| f.changes.clone())
+        .unwrap_or_else(|| panic!("{} not offered", text(tag)))
+}
+
+/// Variants of one character report just that character, so the UI can offer them as
+/// alternatives; a stylistic set touching several characters reports them all.
+#[test]
+fn each_switch_reports_every_character_it_changes() {
+    let (ctx, _font) = regular("Fira Code");
+    let fira = available_features(&ctx, "Fira Code");
+    for tag in [b"cv03", b"cv04", b"cv05", b"cv06"] {
+        assert_eq!(changes(&fira, tag), ["i"], "{}", text(tag));
+    }
+    for tag in [b"cv07", b"cv08", b"cv09", b"cv10"] {
+        assert_eq!(changes(&fira, tag), ["l"], "{}", text(tag));
+    }
+    assert_eq!(changes(&fira, b"zero"), ["0"]);
+    assert_eq!(changes(&fira, b"ss08"), ["==", "!=", "===", "!=="]);
+    for f in &fira {
+        assert!(
+            f.preview
+                .split(' ')
+                .all(|p| f.changes.iter().any(|c| c == p)),
+            "{}: preview {:?} outside {:?}",
+            text(&f.tag),
+            f.preview,
+            f.changes
+        );
+    }
+}
+
+/// Fira Code's old-style figures restyle the digits: offered, for the "Digits" rows.
+#[test]
+fn old_style_figures_are_offered_when_they_change_digits() {
+    let (ctx, _font) = regular("Fira Code");
+    let fira = available_features(&ctx, "Fira Code");
+    let onum = fira
+        .iter()
+        .find(|f| f.tag == *b"onum")
+        .expect("onum offered");
+    assert_eq!(onum.name, "Old-style figures");
+    assert_eq!(
+        onum.changes,
+        ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+    );
+}
+
+/// Cascadia Code's ss19 and zero both give the same slashed zero: one switch is offered,
+/// the registered `zero`, standing for both.
+#[test]
+fn switches_with_the_same_result_collapse_into_one() {
+    let (ctx, _font) = regular("Cascadia Code");
+    let list = available_features(&ctx, "Cascadia Code");
+    let tags = tags_of(&list);
+    assert!(
+        tags.contains(b"zero") && !tags.contains(b"ss19"),
+        "{tags:?}"
+    );
+    let zero = list.iter().find(|f| f.tag == *b"zero").expect("zero");
+    assert_eq!(zero.aliases, [*b"ss19"]);
+    assert!(list
+        .iter()
+        .filter(|f| f.tag != *b"zero")
+        .all(|f| f.aliases.is_empty()));
 }

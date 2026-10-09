@@ -184,8 +184,17 @@ impl FeatureSetId {
 pub struct FeatureInfo {
     pub tag: [u8; 4],
     pub name: String,
-    /// HarfBuzz turns it on by default.
-    pub default_on: bool,
+    /// The characters or ligatures the switch changes, space-separated (at most four),
+    /// taken from a fixed list of terminal characters, never from font text: show them
+    /// without and with the feature.
+    pub preview: String,
+    /// Every character or ligature the switch changes, in a fixed order: switches with equal
+    /// lists are alternatives for the same characters. Accented letters are left out when
+    /// a plain ASCII one changes too.
+    pub changes: Vec<String>,
+    /// Offered tags that give exactly the same glyphs as `tag`: not listed themselves, the
+    /// switch stands for them, so a stored alias counts as this switch.
+    pub aliases: Vec<[u8; 4]>,
 }
 
 /// One registry entry (font spec at a size and scale); key of the shared atlas textures.

@@ -85,7 +85,9 @@ fn types_signatures() {
     let _ = FeatureInfo {
         tag: *b"ss01",
         name: String::new(),
-        default_on: false,
+        preview: String::new(),
+        changes: Vec::new(),
+        aliases: Vec::new(),
     };
     let _ = CellMetrics {
         width: 1,
@@ -256,7 +258,7 @@ fn shaping_and_feature_signatures() {
 
     let _: usize = features::MAX_USER_FEATURES;
     let _: [[u8; 4]; 3] = features::LIGATURE_TAGS;
-    let _: &[[u8; 4]] = features::DENY_LIST;
+    let _: fn([u8; 4]) -> bool = features::offered;
     let _: fn([u8; 4]) -> bool = features::valid_tag;
     let _: fn(&[FeatureSetting], bool, &[[u8; 4]]) -> String = features::feature_string;
     let _: fn(&FeatureSet) -> FeatureSetId = FeatureSet::id;

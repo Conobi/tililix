@@ -2,6 +2,7 @@
 //! per-font list the profile editor shows.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use pango::prelude::*;
 
@@ -12,16 +13,6 @@ use crate::types::{FeatureInfo, FeatureSetId, FeatureSetting};
 pub const MAX_USER_FEATURES: usize = 29;
 /// Owned by the ligature switch; never shown as feature switches.
 pub const LIGATURE_TAGS: [[u8; 4]; 3] = [*b"calt", *b"liga", *b"dlig"];
-/// Shaping-internal tags never offered as switches; `kern` too, because anchoring ignores
-/// cross-cell advances.
-pub const DENY_LIST: &[[u8; 4]] = &[
-    *b"aalt", *b"abvf", *b"abvm", *b"abvs", *b"akhn", *b"blwf", *b"blwm", *b"blws", *b"ccmp",
-    *b"cfar", *b"cjct", *b"curs", *b"dist", *b"fina", *b"half", *b"haln", *b"init", *b"isol",
-    *b"kern", *b"locl", *b"ltra", *b"ltrm", *b"mark", *b"medi", *b"mkmk", *b"nukt", *b"pref",
-    *b"pres", *b"pstf", *b"psts", *b"rclt", *b"rkrf", *b"rlig", *b"rphf", *b"rtla", *b"rtlm",
-    *b"tjmo", *b"vatu", *b"vert", *b"vjmo", *b"vrt2",
-];
-
 /// Exactly 4 ASCII [A-Za-z0-9]: the only bytes a Pango feature string may carry as a tag.
 pub fn valid_tag(tag: [u8; 4]) -> bool {
     tag.iter().all(u8::is_ascii_alphanumeric)
@@ -132,93 +123,277 @@ pub fn font_feature_tags(font: &pango::Font) -> Vec<[u8; 4]> {
     tags
 }
 
-/// The switches the UI offers for `family`, using the caller's context: font tags minus
-/// DENY_LIST and LIGATURE_TAGS, named, sorted by tag. Main thread; independent of
-/// FontSystem. Names: the font's own label for ssNN/cvNN (control characters dropped, at
-/// most 64 chars, plain text), else the registered name, else the tag. Empty when the family
-/// is not installed: the fallback font's switches would not apply to the profile's font.
+/// The switches the UI offers for `family`, using the caller's context: the font's GSUB
+/// stylistic sets, character variants, slashed zero and old-style figures ([`offered`]) that
+/// visibly change at least one terminal character or common ligature, sorted by tag, each
+/// named and previewed. Switches giving exactly the same glyphs collapse into one (see
+/// [`FeatureInfo::aliases`]). Main thread; independent of FontSystem. `family` goes through
+/// [`resolve_family`]; empty when it names no installed family: the fallback font's
+/// switches would not apply.
 pub fn available_features(ctx: &pango::Context, family: &str) -> Vec<FeatureInfo> {
-    let mut desc = pango::FontDescription::new();
-    desc.set_family(family);
-    desc.set_absolute_size(16.0 * f64::from(pango::SCALE));
+    let Some(family) = resolve_family(ctx, family) else {
+        return Vec::new();
+    };
+    let desc = family_description(&family);
     let Some(font) = ctx.load_font(&desc) else {
         return Vec::new();
     };
-    let loaded = font.describe().family().unwrap_or_default();
-    if !loaded.eq_ignore_ascii_case(family) {
+    let gsub = ffi::ot_feature_tags(&font, OtTable::Gsub);
+    let mut tags: Vec<[u8; 4]> = gsub.iter().copied().filter(|&tag| offered(tag)).collect();
+    tags.sort_unstable_by_key(|&tag| (collapse_rank(tag), tag));
+    tags.dedup();
+    if tags.is_empty() {
         return Vec::new();
     }
-    let gsub = ffi::ot_feature_tags(&font, OtTable::Gsub);
-    font_feature_tags(&font)
-        .into_iter()
-        .filter(|tag| !DENY_LIST.contains(tag) && !LIGATURE_TAGS.contains(tag))
-        .map(|tag| FeatureInfo {
+    let probe = PreviewProbe::new(ctx, &desc, &font);
+    let mut kept: Vec<(FeatureInfo, Vec<Vec<u32>>)> = Vec::new();
+    for tag in tags {
+        let indexes: Vec<u32> = gsub
+            .iter()
+            .enumerate()
+            .filter(|&(_, &t)| t == tag)
+            .filter_map(|(index, _)| u32::try_from(index).ok())
+            .collect();
+        let Some(change) = probe.change(&font, tag, &indexes) else {
+            continue;
+        };
+        if let Some((same, _)) = kept.iter_mut().find(|(_, on)| *on == change.on) {
+            same.aliases.push(tag);
+            continue;
+        }
+        let info = FeatureInfo {
             tag,
-            name: feature_name(&font, &gsub, tag),
-            default_on: HB_DEFAULT_ON.contains(&tag),
-        })
-        .collect()
+            name: feature_name(&font, &indexes, tag),
+            preview: change.preview,
+            changes: change.changes,
+            aliases: Vec::new(),
+        };
+        kept.push((info, change.on));
+    }
+    let mut list: Vec<FeatureInfo> = kept.into_iter().map(|(info, _)| info).collect();
+    list.sort_unstable_by_key(|f| f.tag);
+    list
 }
 
-/// Features HarfBuzz enables by default for horizontal text.
-const HB_DEFAULT_ON: [[u8; 4]; 14] = [
-    *b"abvm", *b"blwm", *b"ccmp", *b"locl", *b"mark", *b"mkmk", *b"rlig", *b"calt", *b"clig",
-    *b"curs", *b"dist", *b"kern", *b"liga", *b"rclt",
+/// Which of several switches with the same result is kept: the registered `zero` and the
+/// per-character variants say what they do, a stylistic set's number does not.
+fn collapse_rank(tag: [u8; 4]) -> u8 {
+    match &tag[..2] {
+        b"ze" => 0,
+        b"cv" => 1,
+        b"ss" => 2,
+        _ => 3,
+    }
+}
+
+/// The installed family `family` names: itself when installed, else the family left once
+/// [`pango::FontDescription::from_string`] parses trailing style words off it ("Fira Code
+/// Book" → "Fira Code"), as font choosers may store a face name. The whole string is tried
+/// first, so a family whose name ends in a style word keeps it. None when neither is
+/// installed: Pango would substitute a fallback font.
+pub fn resolve_family(ctx: &pango::Context, family: &str) -> Option<String> {
+    let parsed = pango::FontDescription::from_string(family)
+        .family()
+        .map(|f| f.to_string());
+    std::iter::once(family.to_owned())
+        .chain(parsed.filter(|p| p != family))
+        .find(|candidate| installed(ctx, candidate))
+}
+
+/// Whether `family` loads as itself rather than as a fallback font.
+fn installed(ctx: &pango::Context, family: &str) -> bool {
+    !family.is_empty()
+        && ctx
+            .load_font(&family_description(family))
+            .and_then(|font| font.describe().family())
+            .is_some_and(|loaded| loaded.eq_ignore_ascii_case(family))
+}
+
+/// `family` at the 16 px the probe shapes with, default style.
+fn family_description(family: &str) -> pango::FontDescription {
+    let mut desc = pango::FontDescription::new();
+    desc.set_family(family);
+    desc.set_absolute_size(16.0 * f64::from(pango::SCALE));
+    desc
+}
+
+/// Whether the profile editor offers `tag`: ss01–ss20, cv01–cv99, `zero` or `onum`
+/// (old-style figures, a restyle of the digits). The other features either rewrite digits
+/// or letters into other forms (fractions, superscripts, figure widths, case forms), which
+/// garbles terminal text, or are shaping internals; `salt` only repeats the numbered sets.
+/// Ligature tags belong to the ligature switch. The config file still accepts any valid tag.
+pub fn offered(tag: [u8; 4]) -> bool {
+    fallback_name(tag).is_some()
+}
+
+/// Most entries a preview shows.
+const MAX_PREVIEW: usize = 4;
+
+/// Symbols beyond Latin-1 that terminals commonly show.
+const PREVIEW_SYMBOLS: &str = "\u{2013}\u{2014}\u{2018}\u{2019}\u{201C}\u{201D}\u{2022}\u{2026}\u{20AC}\u{2190}\u{2191}\u{2192}\u{2193}\u{2260}\u{2264}\u{2265}";
+
+/// Common programming ligatures, previewed when a switch restyles one without changing
+/// any of its characters alone.
+const PREVIEW_SEQUENCES: &[&str] = &[
+    "->", "=>", "<-", "<=", ">=", "=<", "==", "!=", "/=", "===", "!==", "=/=", "<>", "<=>", "=~",
+    "!~", "::", ":=", ":-", ".-", ".=", "&&", "||", "|=", "||=", ">>=", "<<=", "**", "//", "/*",
+    "*/", "<<", ">>", "|>", "<|", "~>", "-->", "<!--", "##", "#{", "{.", ".}", "[]", "..", "...",
+    "~~", "%%", "__", "0x", "www",
 ];
 
-/// Readable names of registered tags that are not numbered sets.
-const REGISTERED: &[([u8; 4], &str)] = &[
-    (*b"afrc", "Vertical fractions"),
-    (*b"c2pc", "Petite capitals from capitals"),
-    (*b"c2sc", "Small capitals from capitals"),
-    (*b"case", "Case-sensitive forms"),
-    (*b"clig", "Contextual ligatures"),
-    (*b"cpsp", "Capital spacing"),
-    (*b"dnom", "Denominators"),
-    (*b"frac", "Fractions"),
-    (*b"hist", "Historical forms"),
-    (*b"hlig", "Historical ligatures"),
-    (*b"lnum", "Lining figures"),
-    (*b"mgrk", "Mathematical Greek"),
-    (*b"numr", "Numerators"),
-    (*b"onum", "Old-style figures"),
-    (*b"ordn", "Ordinals"),
-    (*b"ornm", "Ornaments"),
-    (*b"pcap", "Petite capitals"),
-    (*b"pnum", "Proportional figures"),
-    (*b"salt", "Stylistic alternates"),
-    (*b"sinf", "Scientific inferiors"),
-    (*b"smcp", "Small capitals"),
-    (*b"subs", "Subscript"),
-    (*b"sups", "Superscript"),
-    (*b"swsh", "Swash"),
-    (*b"titl", "Titling"),
-    (*b"tnum", "Tabular figures"),
-    (*b"unic", "Unicase"),
-    (*b"zero", "Slashed zero"),
-];
+/// Terminal characters (printable ASCII, Latin-1, [`PREVIEW_SYMBOLS`]) and
+/// [`PREVIEW_SEQUENCES`] the font covers, shaped once with default features to find what
+/// each switch changes.
+struct PreviewProbe {
+    ctx: pango::Context,
+    desc: pango::FontDescription,
+    /// Space-separated candidates: neighbours cannot ligate across a space.
+    text: String,
+    /// Byte range of each candidate in `text`.
+    spans: Vec<Range<usize>>,
+    /// Glyph ids of each candidate with default features.
+    base: Vec<Vec<u32>>,
+}
+
+impl PreviewProbe {
+    fn new(ctx: &pango::Context, desc: &pango::FontDescription, font: &pango::Font) -> Self {
+        let singles = ('!'..='~')
+            .chain('\u{A1}'..='\u{FF}')
+            .filter(|&c| c != '\u{AD}')
+            .chain(PREVIEW_SYMBOLS.chars())
+            .filter(|&c| font.has_char(c))
+            .map(String::from);
+        let sequences = PREVIEW_SEQUENCES
+            .iter()
+            .filter(|seq| seq.chars().all(|c| font.has_char(c)))
+            .map(|seq| (*seq).to_owned());
+        let mut text = String::new();
+        let mut spans = Vec::new();
+        for candidate in singles.chain(sequences) {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            spans.push(text.len()..text.len() + candidate.len());
+            text.push_str(&candidate);
+        }
+        let mut probe = Self {
+            ctx: ctx.clone(),
+            desc: desc.clone(),
+            text,
+            spans,
+            base: Vec::new(),
+        };
+        probe.base = probe.shape("");
+        probe
+    }
+
+    /// Glyph ids per candidate with Pango feature string `features`.
+    fn shape(&self, features: &str) -> Vec<Vec<u32>> {
+        let layout = pango::Layout::new(&self.ctx);
+        layout.set_font_description(Some(&self.desc));
+        layout.set_text(&self.text);
+        let attrs = pango::AttrList::new();
+        attrs.insert(pango::AttrFontFeatures::new(features));
+        layout.set_attributes(Some(&attrs));
+        let mut glyphs = vec![Vec::new(); self.spans.len()];
+        for line in layout.lines_readonly() {
+            for run in line.runs() {
+                let offset = usize::try_from(run.item().offset()).unwrap_or(0);
+                let shaped = run.glyph_string();
+                for (info, &cluster) in shaped.glyph_info().iter().zip(shaped.log_clusters()) {
+                    let byte = offset + usize::try_from(cluster).unwrap_or(0);
+                    let at = self.spans.partition_point(|span| span.end <= byte);
+                    if self.spans.get(at).is_some_and(|span| span.contains(&byte)) {
+                        glyphs[at].push(info.glyph());
+                    }
+                }
+            }
+        }
+        glyphs
+    }
+
+    /// What GSUB feature `tag` (at FeatureList `indexes`) visibly changes, or None when
+    /// nothing. The preview lists up to [`MAX_PREVIEW`] candidates: the characters the font
+    /// declares first, then single characters, then ligatures none of whose characters
+    /// changes alone. Candidates are tested only when the font declares them or the
+    /// feature's lookups take one of their glyphs; shaping decides.
+    fn change(&self, font: &pango::Font, tag: [u8; 4], indexes: &[u32]) -> Option<Change> {
+        let declared: Vec<char> = indexes
+            .iter()
+            .flat_map(|&index| ffi::ot_feature_characters(font, OtTable::Gsub, index))
+            .collect();
+        let mut touched: Vec<u32> = indexes
+            .iter()
+            .flat_map(|&index| ffi::ot_feature_input_glyphs(font, OtTable::Gsub, index))
+            .collect();
+        touched.sort_unstable();
+        let candidate = |i: usize| {
+            let text = &self.text[self.spans[i].clone()];
+            text.chars().any(|c| declared.contains(&c))
+                || self.base[i]
+                    .iter()
+                    .any(|glyph| touched.binary_search(glyph).is_ok())
+        };
+        if !(0..self.spans.len()).any(candidate) {
+            return None;
+        }
+        let on = self.shape(&format!("{} 1", String::from_utf8_lossy(&tag)));
+        let changed: Vec<usize> = (0..self.spans.len())
+            .filter(|&i| candidate(i) && on[i] != self.base[i])
+            .collect();
+        let text = |i: &usize| &self.text[self.spans[*i].clone()];
+        let single = |i: &usize| text(i).chars().nth(1).is_none();
+        let is_declared = |i: &usize| single(i) && text(i).chars().all(|c| declared.contains(&c));
+        let alone: Vec<char> = changed
+            .iter()
+            .filter(|i| single(i))
+            .filter_map(|i| text(i).chars().next())
+            .collect();
+        // A ligature counts only when none of its characters changes alone.
+        let counted = |i: &&usize| single(i) || !text(i).chars().any(|c| alone.contains(&c));
+        // Accented letters repeat their base letter's change: list them only alone.
+        let ascii = changed.iter().any(|i| text(i).is_ascii());
+        let listed: Vec<usize> = changed
+            .iter()
+            .filter(counted)
+            .filter(|i| !ascii || text(i).is_ascii())
+            .copied()
+            .collect();
+        let shown: Vec<&str> = listed
+            .iter()
+            .filter(|i| is_declared(i))
+            .chain(listed.iter().filter(|i| !is_declared(i)))
+            .take(MAX_PREVIEW)
+            .map(text)
+            .collect();
+        (!shown.is_empty()).then(|| Change {
+            preview: shown.join(" "),
+            changes: listed.iter().map(|i| text(i).to_owned()).collect(),
+            on,
+        })
+    }
+}
+
+/// What one switch changes, from [`PreviewProbe::change`].
+struct Change {
+    preview: String,
+    /// Every changed candidate listed, in probe order.
+    changes: Vec<String>,
+    /// Glyph ids of every probe candidate with the switch on: equal for switches that
+    /// draw the same.
+    on: Vec<Vec<u32>>,
+}
 
 /// Longest feature name kept; font name strings are untrusted display text.
 const MAX_NAME_CHARS: usize = 64;
 
-/// The font's label for ssNN/cvNN, else the registered name, else the tag itself.
-fn feature_name(font: &pango::Font, gsub: &[[u8; 4]], tag: [u8; 4]) -> String {
-    let numbered_set = numbered(tag, b"ss")
-        .or_else(|| numbered(tag, b"cv"))
-        .is_some();
-    let from_font = numbered_set
-        .then(|| {
-            gsub.iter()
-                .enumerate()
-                .filter(|&(_, &t)| t == tag)
-                .find_map(|(index, _)| {
-                    ffi::ot_feature_label(font, OtTable::Gsub, u32::try_from(index).ok()?)
-                })
-        })
-        .flatten()
-        .and_then(|raw| sanitized_name(&raw));
-    from_font
-        .or_else(|| registered_name(tag))
+/// The font's own label for the feature at FeatureList `indexes`, else its fallback name.
+fn feature_name(font: &pango::Font, indexes: &[u32], tag: [u8; 4]) -> String {
+    indexes
+        .iter()
+        .find_map(|&index| ffi::ot_feature_label(font, OtTable::Gsub, index))
+        .and_then(|raw| sanitized_name(&raw))
+        .or_else(|| fallback_name(tag))
         .unwrap_or_else(|| String::from_utf8_lossy(&tag).into_owned())
 }
 
@@ -264,8 +439,9 @@ fn is_format(c: char) -> bool {
     FORMAT_RANGES.iter().any(|&(lo, hi)| (lo..=hi).contains(&c))
 }
 
-/// "Stylistic set N" (01–20), "Character variant N" (01–99) or a registered tag's name.
-fn registered_name(tag: [u8; 4]) -> Option<String> {
+/// "Stylistic set N" (01–20), "Character variant N" (01–99), "Slashed zero" or "Old-style
+/// figures"; None for every tag the editor does not offer.
+fn fallback_name(tag: [u8; 4]) -> Option<String> {
     if let Some(n) = numbered(tag, b"ss") {
         return (1..=20).contains(&n).then(|| format!("Stylistic set {n}"));
     }
@@ -274,10 +450,11 @@ fn registered_name(tag: [u8; 4]) -> Option<String> {
             .contains(&n)
             .then(|| format!("Character variant {n}"));
     }
-    REGISTERED
-        .iter()
-        .find(|(t, _)| *t == tag)
-        .map(|(_, name)| (*name).to_owned())
+    match &tag {
+        b"zero" => Some("Slashed zero".to_owned()),
+        b"onum" => Some("Old-style figures".to_owned()),
+        _ => None,
+    }
 }
 
 /// `NN` of a `<prefix>NN` tag whose last two bytes are ASCII digits.
@@ -290,17 +467,6 @@ fn numbered(tag: [u8; 4], prefix: &[u8; 2]) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn deny_list_is_sorted_unique_valid_and_disjoint_from_ligatures() {
-        assert_eq!(DENY_LIST.len(), 41);
-        assert!(
-            DENY_LIST.windows(2).all(|w| w[0] < w[1]),
-            "sorted, no duplicates"
-        );
-        assert!(DENY_LIST.iter().all(|tag| valid_tag(*tag)));
-        assert!(LIGATURE_TAGS.iter().all(|t| !DENY_LIST.contains(t)));
-    }
 
     /// Adversary: separators, quotes, spaces, control and non-ASCII bytes.
     #[test]
@@ -335,23 +501,6 @@ mod tests {
     }
 
     #[test]
-    fn deny_list_is_the_decided_list() {
-        assert_eq!(DENY_LIST.len(), 41);
-        assert!(
-            DENY_LIST.windows(2).all(|w| w[0] < w[1]),
-            "sorted, no duplicate"
-        );
-        for tag in [*b"aalt", *b"ccmp", *b"kern", *b"mark", *b"vrt2"] {
-            assert!(
-                DENY_LIST.contains(&tag),
-                "{:?}",
-                String::from_utf8_lossy(&tag)
-            );
-        }
-        assert!(DENY_LIST.iter().all(|&tag| valid_tag(tag)));
-    }
-
-    #[test]
     fn ligature_tags_leave_room_for_user_switches() {
         assert_eq!(LIGATURE_TAGS, [*b"calt", *b"liga", *b"dlig"]);
         assert_eq!(
@@ -362,32 +511,25 @@ mod tests {
     }
 
     #[test]
-    fn registered_names() {
+    fn only_numbered_sets_zero_and_old_style_figures_are_offered() {
+        assert_eq!(fallback_name(*b"ss03").as_deref(), Some("Stylistic set 3"));
         assert_eq!(
-            registered_name(*b"ss03").as_deref(),
-            Some("Stylistic set 3")
-        );
-        assert_eq!(
-            registered_name(*b"cv11").as_deref(),
+            fallback_name(*b"cv11").as_deref(),
             Some("Character variant 11")
         );
+        assert_eq!(fallback_name(*b"zero").as_deref(), Some("Slashed zero"));
         assert_eq!(
-            registered_name(*b"onum").as_deref(),
+            fallback_name(*b"onum").as_deref(),
             Some("Old-style figures")
         );
-        assert_eq!(registered_name(*b"zero").as_deref(), Some("Slashed zero"));
-        assert_eq!(registered_name(*b"ss21"), None, "stylistic sets stop at 20");
-        assert_eq!(registered_name(*b"ssab"), None);
-        assert_eq!(registered_name(*b"zzzz"), None);
-    }
-
-    #[test]
-    fn only_clig_is_default_on_after_the_filters() {
-        let shown: Vec<&[u8; 4]> = HB_DEFAULT_ON
-            .iter()
-            .filter(|tag| !DENY_LIST.contains(tag) && !LIGATURE_TAGS.contains(tag))
-            .collect();
-        assert_eq!(shown, [b"clig"]);
+        for tag in [
+            *b"ss00", *b"ss21", *b"cv00", *b"ssab", *b"frac", *b"sups", *b"subs", *b"numr",
+            *b"dnom", *b"sinf", *b"ordn", *b"tnum", *b"pnum", *b"lnum", *b"case", *b"salt",
+            *b"calt", *b"kern", *b"zzzz",
+        ] {
+            assert!(!offered(tag), "{:?}", String::from_utf8_lossy(&tag));
+        }
+        assert!(offered(*b"ss20") && offered(*b"cv99") && offered(*b"cv01") && offered(*b"onum"));
     }
 
     /// Adversary: bidi overrides and isolates, zero-width and invisible format characters

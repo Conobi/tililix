@@ -59,7 +59,10 @@ pub(crate) fn font_face_name(font: &pango::Font) -> String {
 
 // == pango / harfbuzz ==
 
-pub(crate) use pango_hb::{glyph_is_color, ot_feature_label, ot_feature_tags, OtTable};
+pub(crate) use pango_hb::{
+    glyph_is_color, ot_feature_characters, ot_feature_input_glyphs, ot_feature_label,
+    ot_feature_tags, OtTable,
+};
 
 /// Pango glyph attributes and HarfBuzz OpenType layout and name tables. The fonts are the
 /// caller's; nothing here outlives the borrowed `pango::Font`.
@@ -122,6 +125,43 @@ mod pango_hb {
         ) -> c_uint;
         /// Interned `hb_language_t` for a BCP 47 tag.
         fn hb_language_from_string(tag: *const c_char, len: c_int) -> *const c_void;
+        /// Writes up to `*char_count` of the characters a cvNN feature's parameters name,
+        /// stores how many it wrote and returns the total; zero for any other feature.
+        fn hb_ot_layout_feature_get_characters(
+            face: *mut c_void,
+            table_tag: u32,
+            feature_index: c_uint,
+            start_offset: c_uint,
+            char_count: *mut c_uint,
+            characters: *mut u32,
+        ) -> c_uint;
+        /// Writes up to `*lookup_count` lookup indexes of a feature, stores how many it
+        /// wrote and returns the total.
+        fn hb_ot_layout_feature_get_lookups(
+            face: *mut c_void,
+            table_tag: u32,
+            feature_index: c_uint,
+            start_offset: c_uint,
+            lookup_count: *mut c_uint,
+            lookup_indexes: *mut c_uint,
+        ) -> c_uint;
+        /// Adds a lookup's glyphs to the given sets; each set may be NULL.
+        fn hb_ot_layout_lookup_collect_glyphs(
+            face: *mut c_void,
+            table_tag: u32,
+            lookup_index: c_uint,
+            glyphs_before: *mut c_void,
+            glyphs_input: *mut c_void,
+            glyphs_after: *mut c_void,
+            glyphs_output: *mut c_void,
+        );
+        /// A new empty set, or HarfBuzz's inert empty set when allocation fails; never NULL.
+        fn hb_set_create() -> *mut c_void;
+        /// Drops the caller's reference.
+        fn hb_set_destroy(set: *mut c_void);
+        /// Advances `*codepoint` to the next member (start from `HB_SET_VALUE_INVALID`);
+        /// false past the last one.
+        fn hb_set_next(set: *const c_void, codepoint: *mut u32) -> c_int;
     }
 
     // PangoGlyphVisAttr is `guint is_cluster_start : 1; guint is_color : 1;`, which
@@ -240,6 +280,111 @@ mod pango_hb {
         unsafe { hb_ot_name_get_utf8(face, label, english, &mut size, buf.as_mut_ptr().cast()) };
         buf.truncate(size as usize);
         Some(String::from_utf8_lossy(&buf).into_owned())
+    }
+
+    /// Most characters or lookups read from one feature: font data sizes the buffers, and a
+    /// preview needs only a few.
+    const MAX_FEATURE_ITEMS: c_uint = 1024;
+
+    /// The characters cvNN feature `index` of `table` declares it changes, in the font's
+    /// order; empty when the font names none. Invalid scalars are dropped.
+    pub(crate) fn ot_feature_characters(
+        font: &pango::Font,
+        table: OtTable,
+        index: u32,
+    ) -> Vec<char> {
+        let Some(face) = hb_face(font) else {
+            return Vec::new();
+        };
+        let mut chars = vec![0u32; MAX_FEATURE_ITEMS as usize];
+        let mut count = MAX_FEATURE_ITEMS;
+        // SAFETY: `face` lives as long as `font`; `chars` has `count` writable slots and
+        // HarfBuzz writes at most `count` characters, storing how many it wrote.
+        unsafe {
+            hb_ot_layout_feature_get_characters(
+                face,
+                table.tag(),
+                index,
+                0,
+                &mut count,
+                chars.as_mut_ptr(),
+            )
+        };
+        chars.truncate(count.min(MAX_FEATURE_ITEMS) as usize);
+        chars.into_iter().filter_map(char::from_u32).collect()
+    }
+
+    /// An owned `hb_set_t`, destroyed on drop.
+    struct HbSet(*mut c_void);
+
+    impl HbSet {
+        fn new() -> Self {
+            // SAFETY: no input; the result is never NULL and is owned by the new value.
+            Self(unsafe { hb_set_create() })
+        }
+
+        /// Members in ascending order.
+        fn members(&self) -> Vec<u32> {
+            const HB_SET_VALUE_INVALID: u32 = u32::MAX;
+            let mut members = Vec::new();
+            let mut next = HB_SET_VALUE_INVALID;
+            // SAFETY: `self.0` is a live set owned by `self`; `next` is a valid u32 slot.
+            while unsafe { hb_set_next(self.0, &mut next) } != 0 {
+                members.push(next);
+            }
+            members
+        }
+    }
+
+    impl Drop for HbSet {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` came from `hb_set_create` and is released exactly once.
+            unsafe { hb_set_destroy(self.0) }
+        }
+    }
+
+    /// Glyph ids feature `index` of `table` may substitute or position: the input glyphs of
+    /// its lookups, ascending. Contextual lookups list their whole input sequence.
+    pub(crate) fn ot_feature_input_glyphs(
+        font: &pango::Font,
+        table: OtTable,
+        index: u32,
+    ) -> Vec<u32> {
+        let Some(face) = hb_face(font) else {
+            return Vec::new();
+        };
+        let mut lookups = vec![0 as c_uint; MAX_FEATURE_ITEMS as usize];
+        let mut count = MAX_FEATURE_ITEMS;
+        // SAFETY: `face` lives as long as `font`; `lookups` has `count` writable slots and
+        // HarfBuzz writes at most `count` indexes, storing how many it wrote.
+        unsafe {
+            hb_ot_layout_feature_get_lookups(
+                face,
+                table.tag(),
+                index,
+                0,
+                &mut count,
+                lookups.as_mut_ptr(),
+            )
+        };
+        lookups.truncate(count.min(MAX_FEATURE_ITEMS) as usize);
+        let input = HbSet::new();
+        for lookup in lookups {
+            // SAFETY: `face` lives as long as `font`; `input.0` is a live set; NULL is allowed
+            // for the sets not read. An index past the table's lookups adds nothing.
+            unsafe {
+                hb_ot_layout_lookup_collect_glyphs(
+                    face,
+                    table.tag(),
+                    lookup,
+                    null_mut(),
+                    input.0,
+                    null_mut(),
+                    null_mut(),
+                )
+            };
+        }
+        input.members()
     }
 
     #[cfg(test)]

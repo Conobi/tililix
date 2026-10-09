@@ -4,8 +4,9 @@ mod font_common;
 mod shape_common;
 
 use shape_common::{cell, row, Rig};
+use tililix_render::font::features::available_features;
 use tililix_render::font::shape::{CellInput, CellKind, ShapedGlyph};
-use tililix_render::types::{FontStyle, GlyphFlags};
+use tililix_render::types::{FeatureSetting, FontStyle, GlyphFlags};
 
 /// 👨‍👩‍👧 and ❤️ (VS16), both in the bundled Noto Color Emoji subset.
 const FAMILY: [char; 5] = [
@@ -117,5 +118,41 @@ fn shape_zero_drift() {
             "scale {scale}: column order"
         );
         assert_eq!(out.last().map(|g| g.cell), Some(199), "scale {scale}");
+    }
+}
+
+/// Every switch the profile editor offers keeps each glyph on its cell: a feature that moved
+/// glyphs would break the grid, whatever it substitutes.
+#[test]
+fn offered_switches_keep_glyphs_on_their_cells() {
+    let sample = "0O1l 1/2 x^2 r a g i j y @ & $ % *~ -> != == <= >= www fi {}[] 2026";
+    for family in ["Fira Code", "Cascadia Code", "Fira Mono"] {
+        let mut rig = Rig::new(family, 1.0);
+        let offered = available_features(&rig.ctx, family);
+        assert!(!offered.is_empty(), "{family}");
+        for feature in offered {
+            let user = [FeatureSetting {
+                tag: feature.tag,
+                on: true,
+            }];
+            let present = rig.present.clone();
+            let id = rig.features.intern(&user, true, &present);
+            let mut out = Vec::new();
+            rig.shaper.shape_row(
+                &rig.ctx,
+                &mut rig.fonts,
+                &rig.faces,
+                rig.features.get(id),
+                &row(sample),
+                &mut out,
+            );
+            let drifted: Vec<&ShapedGlyph> =
+                out.iter().filter(|g| g.dx != 0 || g.dy != 0).collect();
+            assert!(
+                drifted.is_empty(),
+                "{family} {}: {drifted:?}",
+                String::from_utf8_lossy(&feature.tag)
+            );
+        }
     }
 }
