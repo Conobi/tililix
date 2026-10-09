@@ -4,21 +4,24 @@
 //! `$XDG_RUNTIME_DIR/tililix-bench-<pid>.log` at each prompt marker and
 //! when the application stops; the final write adds one `lockhist` line per
 //! lock site, cumulative since start-up (the kit keeps the last line per site),
-//! then one `framestats` line per pane that drew a GL frame.
+//! then one `framestats` line per pane that drew a GL frame. Each frame-clock
+//! paint phase on the main thread adds one buffered `paint` line ([`PaintSplit`]).
 //! CLI clients never initialise the recorder, so a client run from a bench
 //! build writes nothing.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use glib::prelude::ObjectExt;
 use tililix_core::bench;
+use tililix_render::clock::thread_cpu_time;
 use tililix_render::types::FrameStats;
 
 static RECORDER: OnceLock<Recorder> = OnceLock::new();
@@ -173,6 +176,32 @@ impl Recorder {
         }
     }
 
+    /// Appends one `paint` line; it reaches the file with the next flush, or earlier
+    /// when the buffer fills.
+    fn write_paint(&self, t_us: i64, split: &PaintSplit) {
+        let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
+        let (all, draw, ours) = (split.phase, split.draw, split.ours);
+        let result = writeln!(
+            out,
+            "paint t={t_us} wall={} cpu={} rq={} draw_wall={} draw_cpu={} draw_rq={} \
+             ours_wall={} ours_cpu={} ours_rq={} calls={} renders={}",
+            all.wall_ns / 1_000,
+            all.cpu_ns / 1_000,
+            all.rq_ns / 1_000,
+            draw.wall_ns / 1_000,
+            draw.cpu_ns / 1_000,
+            draw.rq_ns / 1_000,
+            ours.wall_ns / 1_000,
+            ours.cpu_ns / 1_000,
+            ours.rq_ns / 1_000,
+            split.calls,
+            split.renders,
+        );
+        if let Err(e) = result {
+            self.fail(&e);
+        }
+    }
+
     /// Logs the first write error only: one is enough to void the run.
     fn fail(&self, e: &io::Error) {
         if !self.failed.swap(true, Ordering::Relaxed) {
@@ -238,6 +267,176 @@ pub(crate) fn record_frame(
     if let Some(recorder) = RECORDER.get() {
         recorder.record_frame(pane.unwrap_or(0), cpu, stats);
     }
+}
+
+/// A main-thread instant: wall, thread CPU and cumulative run-queue delay.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Mark {
+    t_us: i64,
+    wall: std::time::Instant,
+    cpu: std::time::Duration,
+    rq_ns: u64,
+}
+
+impl Mark {
+    fn now() -> Self {
+        Self {
+            t_us: glib::monotonic_time(),
+            wall: std::time::Instant::now(),
+            cpu: thread_cpu_time(),
+            rq_ns: run_queue_ns(),
+        }
+    }
+}
+
+/// Main-thread time between two marks. Wall minus CPU minus run-queue delay is the time the
+/// thread slept: GL fence and finish waits, swap throttling, any lock.
+#[derive(Debug, Default, Clone, Copy)]
+struct Span {
+    wall_ns: u64,
+    cpu_ns: u64,
+    rq_ns: u64,
+}
+
+impl Span {
+    fn between(from: &Mark, to: &Mark) -> Self {
+        let ns = |d: std::time::Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
+        Self {
+            wall_ns: ns(to.wall.duration_since(from.wall)),
+            cpu_ns: ns(to.cpu.saturating_sub(from.cpu)),
+            rq_ns: to.rq_ns.saturating_sub(from.rq_ns),
+        }
+    }
+
+    fn add(&mut self, other: Self) {
+        self.wall_ns = self.wall_ns.saturating_add(other.wall_ns);
+        self.cpu_ns = self.cpu_ns.saturating_add(other.cpu_ns);
+        self.rq_ns = self.rq_ns.saturating_add(other.rq_ns);
+    }
+}
+
+/// One paint phase of a frame clock: GTK snapshots the widget tree (our panes draw inside
+/// it) and `gsk_renderer_render` composites and presents. `phase` covers all of it, `draw`
+/// the panes' draws, `ours` the `Presenter::frame` calls within them. Draw minus ours is the
+/// snapshot refresh (terminal lock); phase minus draw is GSK's share.
+#[derive(Debug, Default, Clone, Copy)]
+struct PaintSplit {
+    phase: Span,
+    draw: Span,
+    ours: Span,
+    calls: u32,
+    renders: u32,
+}
+
+/// Main-thread paint-phase accounting; the phase starts at the last pre-paint phase's end.
+#[derive(Default)]
+struct PaintProbe {
+    clocks: Vec<glib::WeakRef<gdk4::FrameClock>>,
+    start: Option<Mark>,
+    split: PaintSplit,
+}
+
+thread_local! {
+    static PAINT: RefCell<PaintProbe> = RefCell::default();
+    /// This thread's schedstat, opened on first use; None where procfs refuses it.
+    static SCHEDSTAT: Option<File> = File::open("/proc/thread-self/schedstat").ok();
+}
+
+/// The calling thread's cumulative run-queue delay (ns, schedstat field 2); 0 when unreadable,
+/// so blocked time then also counts preemption.
+fn run_queue_ns() -> u64 {
+    SCHEDSTAT
+        .with(|file| {
+            let mut buf = [0u8; 96];
+            let n = file.as_ref()?.read_at(&mut buf, 0).ok()?;
+            std::str::from_utf8(&buf[..n])
+                .ok()?
+                .split_whitespace()
+                .nth(1)?
+                .parse()
+                .ok()
+        })
+        .unwrap_or(0)
+}
+
+/// Starts logging a `paint` line per paint phase of `clock`; once per clock, main thread,
+/// nothing before `init`. The handlers run after GDK's own (connect-after), so the phase
+/// starts once before-paint, update and layout are done and ends after the surface rendered.
+pub(crate) fn watch_paint(clock: &gdk4::FrameClock) {
+    if RECORDER.get().is_none() {
+        return;
+    }
+    let fresh = PAINT.with_borrow_mut(|probe| {
+        probe.clocks.retain(|weak| weak.upgrade().is_some());
+        if probe
+            .clocks
+            .iter()
+            .any(|weak| weak.upgrade().as_ref() == Some(clock))
+        {
+            return false;
+        }
+        probe.clocks.push(clock.downgrade());
+        true
+    });
+    if !fresh {
+        return;
+    }
+    for phase in ["before-paint", "update", "layout"] {
+        clock.connect_local(phase, true, |_| {
+            PAINT.with_borrow_mut(|probe| {
+                probe.start = Some(Mark::now());
+                probe.split = PaintSplit::default();
+            });
+            None
+        });
+    }
+    clock.connect_local("paint", true, |_| {
+        let end = Mark::now();
+        let done = PAINT.with_borrow_mut(|probe| {
+            let start = probe.start.take()?;
+            let mut split = std::mem::take(&mut probe.split);
+            split.phase = Span::between(&start, &end);
+            Some((start.t_us, split))
+        });
+        if let (Some((t_us, split)), Some(recorder)) = (done, RECORDER.get()) {
+            recorder.write_paint(t_us, &split);
+        }
+        None
+    });
+}
+
+/// Marks the start of a pane's draw or `Presenter::frame` call; None before `init`.
+pub(crate) fn pane_mark() -> Option<Mark> {
+    RECORDER.get().map(|_| Mark::now())
+}
+
+/// Adds a pane's whole draw (snapshot refresh under the terminal lock, then its
+/// `Presenter::frame`), begun at `start`, to the current paint phase.
+pub(crate) fn pane_draw_end(start: Option<Mark>) {
+    add_to_phase(start, |split, span| split.draw.add(span));
+}
+
+/// Adds a `Presenter::frame` call begun at `start` to the current paint phase; `rendered`
+/// when it built a frame.
+pub(crate) fn pane_frame_end(start: Option<Mark>, rendered: bool) {
+    add_to_phase(start, |split, span| {
+        split.ours.add(span);
+        split.calls += 1;
+        split.renders += u32::from(rendered);
+    });
+}
+
+/// Applies the span from `start` to now to the open paint phase; outside one, drops it.
+fn add_to_phase(start: Option<Mark>, apply: impl FnOnce(&mut PaintSplit, Span)) {
+    let Some(start) = start else {
+        return;
+    };
+    let span = Span::between(&start, &Mark::now());
+    PAINT.with_borrow_mut(|probe| {
+        if probe.start.is_some() {
+            apply(&mut probe.split, span);
+        }
+    });
 }
 
 /// Logs a key press reaching `pane`'s handler.

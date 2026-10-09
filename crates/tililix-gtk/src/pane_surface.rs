@@ -167,10 +167,11 @@ mod imp {
                 };
                 if self.render_visible.get() {
                     let renderer = widget.native().and_then(|native| native.renderer());
-                    presenter.set_present_mode(crate::presenter::present_mode_for(
-                        renderer.as_ref().map(|r| r.type_().name()),
-                        crate::presenter::runtime_gtk(),
-                    ));
+                    let name = renderer.as_ref().map(|r| r.type_().name());
+                    let mode =
+                        crate::presenter::present_mode_for(name, crate::presenter::runtime_gtk());
+                    crate::presenter::log_present_choice(name, mode);
+                    presenter.set_present_mode(mode);
                     if let Some(func) = self.frame_func.borrow().as_ref() {
                         func(&widget, presenter.as_mut());
                     }

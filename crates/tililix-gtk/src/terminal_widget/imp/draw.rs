@@ -201,6 +201,7 @@ impl super::TerminalWidget {
                             .on_after_paint(imp.pane_number.get(), clock);
                     }
                 });
+                crate::bench::watch_paint(&clock);
                 widget.imp().bench.borrow_mut().watch_frames(clock, handler);
             });
             let weak = widget.downgrade();
@@ -214,7 +215,11 @@ impl super::TerminalWidget {
         let weak = widget.downgrade();
         surface.set_frame_func(move |surface, presenter| {
             if let Some(widget) = weak.upgrade() {
+                #[cfg(feature = "bench")]
+                let start = crate::bench::pane_mark();
                 widget.imp().draw_frame(surface, presenter);
+                #[cfg(feature = "bench")]
+                crate::bench::pane_draw_end(start);
             }
         });
         let weak = widget.downgrade();
@@ -258,12 +263,13 @@ impl super::TerminalWidget {
             surface.set_fallback_background(params.background);
         }
         #[cfg(feature = "bench")]
-        let renders = presenter.counters().renders;
+        let (renders, start) = (presenter.counters().renders, crate::bench::pane_mark());
         presenter.frame(&snap, &params);
         // Only frames the presenter actually built reach the sink.
         #[cfg(feature = "bench")]
         {
             let counters = presenter.counters();
+            crate::bench::pane_frame_end(start, counters.renders > renders);
             if counters.renders > renders {
                 crate::bench::record_frame(
                     self.pane_number.get(),

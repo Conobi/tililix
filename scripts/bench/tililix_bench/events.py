@@ -37,6 +37,12 @@ FRAMESTATS_KEYS = (
     "hits",
     "misses",
 )
+# Keys of a `paint` line after `t=`: one per frame-clock paint phase on the main thread, µs
+# (wall, thread CPU, run-queue delay) for the whole phase, the panes' draws and the
+# `Presenter::frame` calls within them, then the call and rendered-frame counts.
+PAINT_KEYS = (
+    "wall", "cpu", "rq", "draw_wall", "draw_cpu", "draw_rq", "ours_wall", "ours_cpu", "ours_rq", "calls", "renders",
+)
 # Values of a `queue` line's `kind`; the event stores it as values["queue"].
 QUEUE_KINDS = ("reply", "events")
 # "timeout" is no key: the runner gave up waiting for the prompt after the last Ctrl+C.
@@ -75,6 +81,8 @@ class AppLog:
     lockhists: dict
     # {pane: {key: sum}} from the `framestats` lines.
     framestats: dict = field(default_factory=dict)
+    # One {"t": µs, key: value} per `paint` line, in log order.
+    paints: list = field(default_factory=list)
 
     def of(self, kind, pane=None):
         """Events of `kind` in log order; only `pane`'s when given."""
@@ -179,6 +187,9 @@ def parse_app_log(text, pid=None):
         if kind == "framestats":
             pane = _int(fields, "pane", lineno)
             log.framestats[pane] = {name: _int(fields, name, lineno) for name in FRAMESTATS_KEYS}
+            continue
+        if kind == "paint":
+            log.paints.append({name: _int(fields, name, lineno) for name in ("t", *PAINT_KEYS)})
             continue
         if kind not in FIELDS:
             raise LogError(f"line {lineno}: unknown event {kind!r}")

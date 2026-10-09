@@ -6,7 +6,7 @@
 //! `FrameParams`); the output is a GDK texture wrapping a pooled GL texture
 //! and its fence, returned to the pool only through GDK's release callback.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -147,6 +147,25 @@ pub(crate) fn present_mode_for(renderer_type: Option<&str>, gtk: (u32, u32)) -> 
         Some("GskNglRenderer") => PresentMode::Direct,
         Some("GskGLRenderer") if gtk >= (4, 18) => PresentMode::Direct,
         _ => PresentMode::FinalPass,
+    }
+}
+
+thread_local! {
+    /// The last (GSK renderer, present mode) pair `log_present_choice` reported.
+    static PRESENT_CHOICE: Cell<Option<(&'static str, PresentMode)>> = const { Cell::new(None) };
+}
+
+/// Logs at info, once per change per process, which GSK renderer shows the panes and the
+/// present mode chosen for it; a surface without a renderer yet logs nothing. Main thread.
+pub(crate) fn log_present_choice(renderer_type: Option<&'static str>, mode: PresentMode) {
+    let Some(name) = renderer_type else {
+        return;
+    };
+    if PRESENT_CHOICE.replace(Some((name, mode))) != Some((name, mode)) {
+        let (major, minor) = runtime_gtk();
+        log::info!(
+            "GSK renderer {name} on GTK {major}.{minor}: pane frames present through {mode:?}"
+        );
     }
 }
 
