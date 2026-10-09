@@ -653,46 +653,15 @@ fn build_profile_editor(
 
     prefs_page.add(&general_group);
 
-    // ── Font group ───────────────────────────────────────────────────
-    // Fix #6: use GtkFontDialogButton instead of separate family entry + size spin.
-    let font_group = adw::PreferencesGroup::builder().title("Font").build();
-
-    let font_row = adw::ActionRow::builder()
-        .title("Font")
-        .subtitle("Typeface and size for this profile.")
-        .build();
-
-    let font_dialog = gtk4::FontDialog::new();
-    let font_desc = gtk4::pango::FontDescription::from_string(&format!(
-        "{} {}",
-        profile.font_family, profile.font_size
+    let list_features: FeatureLister = Rc::new(|widget: &gtk4::Widget, family: &str| {
+        tililix_render::font::features::available_features(&widget.pango_context(), family)
+    });
+    prefs_page.add(&build_font_group(
+        &profile,
+        &current_name,
+        draft,
+        list_features,
     ));
-    let font_btn = gtk4::FontDialogButton::new(Some(font_dialog));
-    font_btn.set_font_desc(&font_desc);
-    font_btn.set_valign(gtk4::Align::Center);
-
-    {
-        let current_name = Rc::clone(&current_name);
-        let draft_font = Rc::clone(draft);
-        font_btn.connect_font_desc_notify(move |btn| {
-            let name = current_name.borrow().clone();
-            if let Some(desc) = btn.font_desc() {
-                let family = desc.family().map(|f| f.to_string()).unwrap_or_default();
-                let size = desc.size() as f64 / gtk4::pango::SCALE as f64;
-                if !family.is_empty() && size > 0.0 {
-                    if let Some(p) = draft_font.config.borrow_mut().profiles.get_mut(&name) {
-                        p.font_family = family;
-                        p.font_size = size;
-                    }
-                    draft_font.mark_dirty();
-                }
-            }
-        });
-    }
-
-    font_row.add_suffix(&font_btn);
-    font_group.add(&font_row);
-    prefs_page.add(&font_group);
 
     // ── Appearance group ─────────────────────────────────────────────
     let appearance_group = adw::PreferencesGroup::builder().title("Appearance").build();
@@ -1087,6 +1056,242 @@ fn build_profile_editor(
     toolbar.add_controller(sc);
 
     adw::NavigationPage::new(&toolbar, profile_name)
+}
+
+/// Edits the profile named in `current_name` in the draft and enables Apply.
+type ProfileEdit = Rc<dyn Fn(&dyn Fn(&mut tililix_core::Profile))>;
+
+/// The [`ProfileEdit`] for the profile named in `current_name`.
+fn profile_editor(current_name: &Rc<RefCell<String>>, draft: &Rc<DraftState>) -> ProfileEdit {
+    let current_name = Rc::clone(current_name);
+    let draft = Rc::clone(draft);
+    Rc::new(move |change: &dyn Fn(&mut tililix_core::Profile)| {
+        let name = current_name.borrow().clone();
+        if let Some(p) = draft.config.borrow_mut().profiles.get_mut(&name) {
+            change(p);
+        }
+        draft.mark_dirty();
+    })
+}
+
+/// Lists a family's optional features with the UI's own Pango context (the
+/// widget's), on the main thread. Injected so that tests need no real font.
+type FeatureLister = Rc<dyn Fn(&gtk4::Widget, &str) -> Vec<tililix_render::types::FeatureInfo>>;
+
+/// The switches shown in the expander, with the tag each one sets.
+type ShownFeatures = Rc<RefCell<Vec<(adw::SwitchRow, tililix_core::FeatureTag)>>>;
+
+/// Replaces the expander's switches with `rows`. With none, the expander is
+/// collapsed and insensitive and says why.
+fn fill_feature_rows(
+    expander: &adw::ExpanderRow,
+    shown: &ShownFeatures,
+    rows: &[FeatureRow],
+    stored: &std::collections::BTreeMap<tililix_core::FeatureTag, bool>,
+    edit: &ProfileEdit,
+) {
+    for (old, _) in shown.take() {
+        expander.remove(&old);
+    }
+    expander.set_sensitive(!rows.is_empty());
+    if rows.is_empty() {
+        expander.set_expanded(false);
+        expander.set_subtitle("This font has no optional features.");
+    } else {
+        expander.set_subtitle("Alternative glyph styles this font offers.");
+    }
+    for r in rows {
+        let row = adw::SwitchRow::builder()
+            .title(r.title.as_str())
+            .subtitle(r.tag.as_str())
+            .use_markup(false)
+            .active(r.active)
+            .build();
+        let (edit, tag, default_on) = (Rc::clone(edit), r.tag, r.default_on);
+        let siblings = Rc::downgrade(shown);
+        row.connect_active_notify(move |row| {
+            let on = row.is_active();
+            let after = RefCell::new(std::collections::BTreeMap::new());
+            edit(&|p| {
+                set_feature(&mut p.font_features, tag, on, default_on);
+                after.replace(p.font_features.clone());
+            });
+            if let Some(siblings) = siblings.upgrade() {
+                apply_feature_cap(&siblings.borrow(), &after.borrow());
+            }
+        });
+        expander.add_row(&row);
+        shown.borrow_mut().push((row, r.tag));
+    }
+    apply_feature_cap(&shown.borrow(), stored);
+}
+
+/// Whether switch `tag` may change: a stored switch can always go back to
+/// the font's default, a new one only while the profile stores fewer than
+/// the switches that apply, so the editor never saves more than the loader
+/// keeps.
+fn feature_switch_sensitive(
+    stored: &std::collections::BTreeMap<tililix_core::FeatureTag, bool>,
+    tag: tililix_core::FeatureTag,
+) -> bool {
+    stored.contains_key(&tag) || stored.len() < tililix_core::profile::MAX_FONT_FEATURES
+}
+
+/// Greys out the `shown` switches that `stored` has no room for.
+fn apply_feature_cap(
+    shown: &[(adw::SwitchRow, tililix_core::FeatureTag)],
+    stored: &std::collections::BTreeMap<tililix_core::FeatureTag, bool>,
+) {
+    for (row, tag) in shown {
+        row.set_sensitive(feature_switch_sensitive(stored, *tag));
+    }
+}
+
+/// The profile's "Font" group: typeface and size, the Ligatures switch, and
+/// one switch per optional feature of the chosen family, listed again when
+/// the family changes. Edits go to the draft until Apply.
+fn build_font_group(
+    profile: &tililix_core::Profile,
+    current_name: &Rc<RefCell<String>>,
+    draft: &Rc<DraftState>,
+    list_features: FeatureLister,
+) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder().title("Font").build();
+    let edit = profile_editor(current_name, draft);
+
+    let features_row = adw::ExpanderRow::builder()
+        .title("Font Features")
+        .expanded(false)
+        .build();
+    let refresh: Rc<dyn Fn(&str)> = {
+        let (group, features_row) = (group.downgrade(), features_row.downgrade());
+        let (draft, current_name, edit) =
+            (Rc::clone(draft), Rc::clone(current_name), Rc::clone(&edit));
+        let shown: ShownFeatures = Rc::default();
+        let listed_family: RefCell<Option<String>> = RefCell::default();
+        Rc::new(move |family: &str| {
+            if listed_family.borrow().as_deref() == Some(family) {
+                return;
+            }
+            let (Some(group), Some(features_row)) = (group.upgrade(), features_row.upgrade())
+            else {
+                return;
+            };
+            listed_family.replace(Some(family.to_owned()));
+            let stored = draft
+                .config
+                .borrow()
+                .profiles
+                .get(current_name.borrow().as_str())
+                .map(|p| p.font_features.clone())
+                .unwrap_or_default();
+            let rows = feature_rows(&list_features(group.upcast_ref(), family), &stored);
+            fill_feature_rows(&features_row, &shown, &rows, &stored, &edit);
+        })
+    };
+
+    let font_row = adw::ActionRow::builder()
+        .title("Font")
+        .subtitle("Typeface and size for this profile.")
+        .build();
+    let font_desc = gtk4::pango::FontDescription::from_string(&format!(
+        "{} {}",
+        profile.font_family, profile.font_size
+    ));
+    let font_btn = gtk4::FontDialogButton::new(Some(gtk4::FontDialog::new()));
+    font_btn.set_font_desc(&font_desc);
+    font_btn.set_valign(gtk4::Align::Center);
+    {
+        let (edit, refresh) = (Rc::clone(&edit), Rc::clone(&refresh));
+        font_btn.connect_font_desc_notify(move |btn| {
+            let Some(desc) = btn.font_desc() else {
+                return;
+            };
+            let family = desc.family().map(|f| f.to_string()).unwrap_or_default();
+            let size = desc.size() as f64 / gtk4::pango::SCALE as f64;
+            if family.is_empty() || size <= 0.0 {
+                return;
+            }
+            edit(&|p| {
+                p.font_family = family.clone();
+                p.font_size = size;
+            });
+            refresh(&family);
+        });
+    }
+    font_row.add_suffix(&font_btn);
+    group.add(&font_row);
+
+    let ligatures_row = adw::SwitchRow::builder()
+        .title("Ligatures")
+        .subtitle("Join character sequences such as -> and != into one symbol.")
+        .use_markup(false)
+        .active(profile.ligatures)
+        .build();
+    {
+        let edit = Rc::clone(&edit);
+        ligatures_row.connect_active_notify(move |row| {
+            let on = row.is_active();
+            edit(&|p| p.ligatures = on);
+        });
+    }
+    group.add(&ligatures_row);
+    group.add(&features_row);
+    refresh(&profile.font_family);
+    group
+}
+
+/// One "Font Features" switch before it becomes a row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FeatureRow {
+    tag: tililix_core::FeatureTag,
+    /// The font's own name for the feature, or its registered one: font data,
+    /// so it is shown as plain text, never as markup.
+    title: String,
+    active: bool,
+    /// The state HarfBuzz gives the feature when the profile stores nothing.
+    default_on: bool,
+}
+
+/// The switches to show for a font's `available` features, in its order.
+/// Ligature tags belong to the Ligatures switch and malformed tags are
+/// skipped; a stored choice wins over the font's default.
+fn feature_rows(
+    available: &[tililix_render::types::FeatureInfo],
+    stored: &std::collections::BTreeMap<tililix_core::FeatureTag, bool>,
+) -> Vec<FeatureRow> {
+    use tililix_core::profile::LIGATURE_TAGS;
+    available
+        .iter()
+        .filter_map(|info| {
+            let tag = std::str::from_utf8(&info.tag)
+                .ok()
+                .and_then(tililix_core::FeatureTag::parse)
+                .filter(|tag| !LIGATURE_TAGS.contains(tag))?;
+            Some(FeatureRow {
+                tag,
+                title: info.name.clone(),
+                active: stored.get(&tag).copied().unwrap_or(info.default_on),
+                default_on: info.default_on,
+            })
+        })
+        .collect()
+}
+
+/// Records switch `tag` as `on`. A switch back at the font's default is
+/// removed, so the profile keeps only real choices and follows the font
+/// otherwise.
+fn set_feature(
+    stored: &mut std::collections::BTreeMap<tililix_core::FeatureTag, bool>,
+    tag: tililix_core::FeatureTag,
+    on: bool,
+    default_on: bool,
+) {
+    if on == default_on {
+        stored.remove(&tag);
+    } else {
+        stored.insert(tag, on);
+    }
 }
 
 /// Edits one profile's notification settings in the draft and enables Apply.
@@ -1634,8 +1839,8 @@ mod tests {
         assert_eq!(clicks.get(), 1, "pending edits are applied");
     }
 
-    /// The first preferences row titled `title` under `root`.
-    fn row_titled<T: IsA<gtk4::Widget>>(root: &impl IsA<gtk4::Widget>, title: &str) -> T {
+    /// The first preferences row titled `title` under `root`, if any.
+    fn find_row(root: &impl IsA<gtk4::Widget>, title: &str) -> Option<gtk4::Widget> {
         fn walk(widget: &gtk4::Widget, title: &str) -> Option<gtk4::Widget> {
             if widget
                 .downcast_ref::<adw::PreferencesRow>()
@@ -1653,6 +1858,11 @@ mod tests {
             None
         }
         walk(root.upcast_ref(), title)
+    }
+
+    /// The first preferences row titled `title` under `root`.
+    fn row_titled<T: IsA<gtk4::Widget>>(root: &impl IsA<gtk4::Widget>, title: &str) -> T {
+        find_row(root, title)
             .and_then(|w| w.downcast().ok())
             .unwrap_or_else(|| panic!("no row titled {title:?}"))
     }
@@ -1782,6 +1992,33 @@ mod tests {
         assert_eq!(
             draft.config.borrow().profiles["home"].notifications,
             Default::default(),
+            "other profiles are untouched"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh font_group_ligatures_switch_edits_the_draft"]
+    fn font_group_ligatures_switch_edits_the_draft() {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let draft = DraftState::new(three_profiles());
+        let name = Rc::new(RefCell::new("work".to_string()));
+        let profile = draft.config.borrow().profiles["work"].clone();
+        let group = build_font_group(&profile, &name, &draft, fake_lister(Rc::default()));
+        row_titled::<adw::ActionRow>(&group, "Font");
+        let ligatures = row_titled::<adw::SwitchRow>(&group, "Ligatures");
+        assert!(ligatures.is_active(), "on by default");
+        assert!(
+            !ligatures.property::<bool>("use-markup"),
+            "the subtitle's -> is text"
+        );
+        assert!(!draft.dirty.get(), "building the group edits nothing");
+
+        ligatures.set_active(false);
+        assert!(draft.dirty.get(), "an edit enables Apply");
+        assert!(!draft.config.borrow().profiles["work"].ligatures);
+        assert!(
+            draft.config.borrow().profiles["home"].ligatures,
             "other profiles are untouched"
         );
     }
@@ -2172,5 +2409,234 @@ mod tests {
             "appearance = 3\n"
         );
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    use tililix_core::FeatureTag;
+    use tililix_render::types::FeatureInfo;
+
+    /// A tag the tests know to be valid.
+    fn tag(s: &str) -> FeatureTag {
+        FeatureTag::parse(s).expect("a valid tag")
+    }
+
+    /// What a font with `cv01`, `ss01` and `zero` would list, plus the
+    /// ligature tag `calt` and a malformed tag, which the editor must hide.
+    fn listed() -> Vec<FeatureInfo> {
+        [
+            (*b"calt", "Contextual Alternates", true),
+            (*b"cv01", "Character Variant 1", false),
+            (*b"ss01", "Stylistic Set 1", false),
+            (*b"zero", "Slashed Zero", false),
+            (*b"s s1", "Broken", false),
+        ]
+        .into_iter()
+        .map(|(tag, name, default_on)| FeatureInfo {
+            tag,
+            name: name.to_string(),
+            default_on,
+        })
+        .collect()
+    }
+
+    #[test]
+    fn feature_rows_follow_the_listing_and_the_stored_switches() {
+        let stored = [(tag("ss01"), true), (tag("onum"), true)].into();
+        let rows = feature_rows(&listed(), &stored);
+        let shown: Vec<(&str, &str, bool)> = rows
+            .iter()
+            .map(|r| (r.tag.as_str(), r.title.as_str(), r.active))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("cv01", "Character Variant 1", false),
+                ("ss01", "Stylistic Set 1", true),
+                ("zero", "Slashed Zero", false),
+            ],
+            "calt is the Ligatures switch's; a stored tag the font lacks is hidden"
+        );
+    }
+
+    #[test]
+    fn only_switches_away_from_the_font_default_are_stored() {
+        let mut stored = std::collections::BTreeMap::new();
+        set_feature(&mut stored, tag("ss01"), true, false);
+        set_feature(&mut stored, tag("clig"), false, true);
+        set_feature(&mut stored, tag("zero"), false, false);
+        assert_eq!(stored, [(tag("clig"), false), (tag("ss01"), true)].into());
+        set_feature(&mut stored, tag("ss01"), false, false);
+        assert_eq!(stored, [(tag("clig"), false)].into());
+    }
+
+    /// The first widget of type `T` under `root`, `root` included.
+    fn find_widget<T: IsA<gtk4::Widget>>(root: &gtk4::Widget) -> Option<T> {
+        if let Some(found) = root.downcast_ref::<T>() {
+            return Some(found.clone());
+        }
+        let mut child = root.first_child();
+        while let Some(c) = child {
+            if let Some(found) = find_widget(&c) {
+                return Some(found);
+            }
+            child = c.next_sibling();
+        }
+        None
+    }
+
+    /// Serves [`listed`] for Fira Code and nothing for any other family, and
+    /// records every family it is asked for.
+    fn fake_lister(asked: Rc<RefCell<Vec<String>>>) -> FeatureLister {
+        Rc::new(move |_: &gtk4::Widget, family: &str| {
+            asked.borrow_mut().push(family.to_string());
+            if family == "Fira Code" {
+                listed()
+            } else {
+                Vec::new()
+            }
+        })
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh font_group_lists_the_font_features"]
+    fn font_group_lists_the_font_features() {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let mut config = three_profiles();
+        let work = config.profiles.get_mut("work").expect("work");
+        work.font_family = "Fira Code".to_string();
+        work.font_features.insert(tag("ss01"), true);
+        let draft = DraftState::new(config);
+        let name = Rc::new(RefCell::new("work".to_string()));
+        let profile = draft.config.borrow().profiles["work"].clone();
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let group = build_font_group(&profile, &name, &draft, fake_lister(Rc::clone(&asked)));
+        let stored = || draft.config.borrow().profiles["work"].font_features.clone();
+
+        assert_eq!(*asked.borrow(), ["Fira Code"]);
+        let expander = row_titled::<adw::ExpanderRow>(&group, "Font Features");
+        assert!(expander.is_sensitive());
+        assert!(!expander.is_expanded(), "collapsed");
+        let ss01 = row_titled::<adw::SwitchRow>(&group, "Stylistic Set 1");
+        assert!(ss01.is_active(), "the stored switch");
+        assert_eq!(
+            ss01.subtitle().as_deref(),
+            Some("ss01"),
+            "the tag is the subtitle"
+        );
+        assert!(
+            !ss01.property::<bool>("use-markup"),
+            "font names are plain text"
+        );
+        let zero = row_titled::<adw::SwitchRow>(&group, "Slashed Zero");
+        assert!(!zero.is_active(), "the font's default");
+        assert!(
+            find_row(&group, "Contextual Alternates").is_none(),
+            "calt is the Ligatures switch's"
+        );
+        assert!(!draft.dirty.get(), "building the group edits nothing");
+
+        zero.set_active(true);
+        ss01.set_active(false);
+        assert!(draft.dirty.get(), "an edit enables Apply");
+        assert_eq!(
+            stored(),
+            [(tag("zero"), true)].into(),
+            "ss01 is back at the font's default"
+        );
+
+        let button =
+            find_widget::<gtk4::FontDialogButton>(group.upcast_ref()).expect("font button");
+        button.set_font_desc(&gtk4::pango::FontDescription::from_string("Fira Mono 12"));
+        assert_eq!(
+            *asked.borrow(),
+            ["Fira Code", "Fira Mono"],
+            "listed again for the new family"
+        );
+        assert!(
+            find_row(&group, "Slashed Zero").is_none(),
+            "the old rows are gone"
+        );
+        assert!(!expander.is_sensitive(), "nothing to switch in this font");
+        assert_eq!(
+            expander.subtitle().as_str(),
+            "This font has no optional features."
+        );
+        assert_eq!(
+            stored(),
+            [(tag("zero"), true)].into(),
+            "a switch the new font lacks is kept"
+        );
+        assert_eq!(
+            draft.config.borrow().profiles["home"].font_features,
+            Default::default(),
+            "other profiles are untouched"
+        );
+    }
+
+    /// `count` stored switches the [`listed`] font lacks.
+    fn hidden_switches(count: usize) -> std::collections::BTreeMap<FeatureTag, bool> {
+        (2..=20)
+            .map(|n| format!("ss{n:02}"))
+            .chain((2..=99).map(|n| format!("cv{n:02}")))
+            .take(count)
+            .map(|t| (tag(&t), true))
+            .collect()
+    }
+
+    #[test]
+    fn at_the_cap_only_stored_switches_stay_sensitive() {
+        let mut stored = hidden_switches(tililix_core::profile::MAX_FONT_FEATURES - 1);
+        assert!(
+            feature_switch_sensitive(&stored, tag("zero")),
+            "one more switch fits"
+        );
+        stored.insert(tag("ss01"), true);
+        assert!(
+            !feature_switch_sensitive(&stored, tag("zero")),
+            "no switch past the cap"
+        );
+        assert!(
+            feature_switch_sensitive(&stored, tag("ss01")),
+            "a stored switch can go back to the font's default"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh font_group_stops_at_the_switch_cap"]
+    fn font_group_stops_at_the_switch_cap() {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let mut config = three_profiles();
+        let work = config.profiles.get_mut("work").expect("work");
+        work.font_family = "Fira Code".to_string();
+        work.font_features = hidden_switches(tililix_core::profile::MAX_FONT_FEATURES - 1);
+        let draft = DraftState::new(config);
+        let name = Rc::new(RefCell::new("work".to_string()));
+        let profile = draft.config.borrow().profiles["work"].clone();
+        let group = build_font_group(&profile, &name, &draft, fake_lister(Rc::default()));
+        let row = |title| row_titled::<adw::SwitchRow>(&group, title);
+        let titles = ["Character Variant 1", "Stylistic Set 1", "Slashed Zero"];
+        assert!(
+            titles.iter().all(|t| row(t).is_sensitive()),
+            "below the cap"
+        );
+
+        row("Slashed Zero").set_active(true);
+        assert!(!row("Character Variant 1").is_sensitive(), "at the cap");
+        assert!(!row("Stylistic Set 1").is_sensitive(), "at the cap");
+        assert!(
+            row("Slashed Zero").is_sensitive(),
+            "a stored switch can go back"
+        );
+
+        row("Slashed Zero").set_active(false);
+        assert!(
+            titles.iter().all(|t| row(t).is_sensitive()),
+            "below the cap again"
+        );
+        assert_eq!(
+            draft.config.borrow().profiles["work"].font_features.len(),
+            tililix_core::profile::MAX_FONT_FEATURES - 1
+        );
     }
 }
