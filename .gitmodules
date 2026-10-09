@@ -1,3 +1,4 @@
 [submodule "crates/tililix-vt/ghostty"]
 	path = crates/tililix-vt/ghostty
-	url = https://github.com/ghostty-org/ghostty.git
+	url = https://github.com/Conobi/ghostty.git
+	branch = tililix-patches

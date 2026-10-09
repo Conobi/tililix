@@ -1712,6 +1712,57 @@ mod tests {
         assert!(snap.kitty().images.is_empty());
     }
 
+    /// `clear` sends ED 2 then ED 3: an image already in the scrollback must
+    /// not come back over the cleared screen.
+    #[test]
+    fn clearing_the_scrollback_removes_images_anchored_in_it() {
+        let (mut term, render, mut snap) = kitty_terminal();
+        term.feed(RED);
+        term.feed(&b"\r\n".repeat(30));
+        refresh(&mut term, &render, &mut snap);
+        assert!(snap.kitty().placements.is_empty(), "image still on screen");
+        term.feed(b"\x1b[H\x1b[2J\x1b[3J");
+        refresh(&mut term, &render, &mut snap);
+        assert!(
+            snap.kitty().placements.is_empty(),
+            "{:?}",
+            snap.kitty().placements
+        );
+    }
+
+    /// `C=0` leaves the cursor on the image's last row, however tall the image,
+    /// so the next line of output starts below it.
+    #[test]
+    fn the_cursor_ends_below_an_image_taller_than_the_screen() {
+        let (mut term, render, mut snap) = kitty_terminal();
+        term.feed(b"\x1b_Ga=T,f=32,s=1,v=1,c=4,r=60,i=9,q=2;/wAA/w==\x1b\\\r\n");
+        refresh(&mut term, &render, &mut snap);
+        let info = snap.kitty().placements[0].info;
+        assert_eq!(info.grid_rows, 60);
+        let last_image_row = info.viewport_row + 59;
+        let cursor = snap.cursor().expect("cursor in viewport");
+        assert_eq!(cursor.row as i32, last_image_row + 1);
+    }
+
+    /// A tiny image declaring billions of rows scrolls no further than the
+    /// tallest loadable image (10,000 px) needs, so the command stays cheap.
+    #[test]
+    fn a_huge_row_count_scrolls_no_more_than_the_tallest_image() {
+        let mut term = Terminal::new(24, 80, 10_000).expect("terminal");
+        enable_kitty_graphics(&term, 1 << 20).expect("kitty graphics");
+        term.set_cell_size(10, 20);
+        let start = std::time::Instant::now();
+        term.feed(b"\x1b_Ga=T,f=32,s=1,v=1,c=1,r=4294967295,i=9,q=2;/wAA/w==\x1b\\");
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        // One more row than the 500 rows a 10,000 px image spans in 20 px cells.
+        assert!(term.scrollback_rows() <= 501, "{}", term.scrollback_rows());
+        let render = term.render_handle();
+        let mut snap = Snapshot::new();
+        refresh(&mut term, &render, &mut snap);
+        let cursor = snap.cursor().expect("cursor in viewport");
+        assert_eq!((cursor.row, cursor.col), (23, 1));
+    }
+
     /// Renderer boundary: a frame clone copies placements, never pixels.
     #[test]
     fn cloning_a_snapshot_shares_pixels() {
