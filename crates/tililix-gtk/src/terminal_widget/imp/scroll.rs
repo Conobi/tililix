@@ -56,11 +56,11 @@ impl super::TerminalWidget {
         if !self.is_user_dragging.get() {
             self.apply_scrollbar(viewport.total, viewport.offset, viewport.len);
         }
-        if let Some(da) = self.drawing_area.borrow().as_ref() {
+        if let Some(surface) = self.surface.borrow().as_ref() {
             if tracking {
-                da.set_cursor_from_name(Some("default"));
+                surface.set_cursor_from_name(Some("default"));
             } else if self.sel.hovered_url.borrow().is_none() {
-                da.set_cursor_from_name(Some("text"));
+                surface.set_cursor_from_name(Some("text"));
             }
         }
     }

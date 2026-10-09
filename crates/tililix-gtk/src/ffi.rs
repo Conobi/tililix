@@ -429,13 +429,6 @@ mod thread_priority_tests {
 
 /// Wraps a finished presentation texture for GSK (id, size, R8G8B8A8_PREMULTIPLIED,
 /// `sync` = raw GLsync, context). `release` runs when GDK drops it, on any thread.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the terminal widget presents through it once the GL path is wired"
-    )
-)]
 pub(crate) fn build_gl_texture(
     context: &gdk4::GLContext,
     texture: tililix_render::types::TargetId,

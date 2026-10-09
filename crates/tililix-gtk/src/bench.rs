@@ -230,13 +230,6 @@ pub(crate) fn record(event: bench::Event) {
 /// "framestats pane=<n> frames=<n> cpu_us=<sum> draws=<n> rows=<n> rebuilt=<n> up_atlas=<B>
 ///  up_inst=<B> up_img=<B> tex_alloc=<B> growths=<n> resets=<n> raster=<n> hits=<n> misses=<n>\n"
 /// `frames` counts calls; `cpu` is the frame's main-thread CPU time. Nothing happens before `init`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the GL draw path calls it once the renderer is wired"
-    )
-)]
 pub(crate) fn record_frame(
     pane: Option<u32>,
     cpu: std::time::Duration,

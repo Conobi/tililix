@@ -1948,7 +1948,6 @@ dependencies = [
  "pangocairo",
  "regex",
  "serde_json",
- "sha2",
  "thiserror",
  "tililix-core",
  "tililix-pty",

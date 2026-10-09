@@ -1,7 +1,8 @@
 //! Pane visibility: what is on screen, sampled from GTK and judged by
 //! `tililix_term::visibility`. A hidden pane (unmapped, or its toplevel
 //! suspended or minimized) still parses and applies events, but it does
-//! not copy its snapshot, draw or blink. Unfocused is not hidden.
+//! not copy its snapshot, render or blink, and its surface keeps only its
+//! last texture. Unfocused is not hidden.
 
 use std::cell::{Cell, RefCell};
 
@@ -83,15 +84,18 @@ impl super::TerminalWidget {
         self.vis.state.get().blinks()
     }
 
-    /// Resamples, then acts on the edges: hide → free the snapshot; reveal →
-    /// draw (a full copy); blink edges → start/stop the timer.
+    /// Resamples, then acts on the edges: hide → free the snapshot and the
+    /// surface's GL targets; reveal → render visible again and draw (a full
+    /// copy, a full rebuild); blink edges → start/stop the timer.
     pub(super) fn refresh_visibility(&self) {
         let next = self.sample_visibility();
         let change = transition(self.vis.state.replace(next), next);
         if change.hidden {
             self.release_snapshot();
+            self.set_surface_visible(false);
         }
         if change.revealed {
+            self.set_surface_visible(true);
             self.queue_draw();
         }
         match change.blink {

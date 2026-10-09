@@ -89,18 +89,53 @@ pub(crate) fn test_display_refusal_reason(
 /// Call this in place of `gtk4::init()` in every `#[ignore]`d test that needs
 /// a display. Under the wrapper the behaviour is identical to the old call;
 /// outside it, the test refuses instead of taking over the developer's screen.
+/// It also creates the app-wide GL context once: terminals render through it,
+/// and tests build them without running `Application::startup`.
+///
+/// # Panics
+///
+/// When [`test_display_refusal_reason`] rejects the environment, when GTK
+/// itself fails to initialise on the display the wrapper provided, or when
+/// that display offers no GL 3.3 / GLES 3.0.
+pub(crate) fn init_test_display() {
+    init_test_display_without_gl();
+    if crate::gl_context::app_gl().is_none() {
+        let display = gdk4::Display::default().expect("the wrapper's display");
+        crate::gl_context::init(&display).expect("GL on the wrapper's private display");
+    }
+}
+
+/// [`init_test_display`] without the GL context: for tests that install their
+/// own GL loader or run with GL disabled, which must find no `AppGl` stored.
 ///
 /// # Panics
 ///
 /// When [`test_display_refusal_reason`] rejects the environment, or when GTK
-/// itself fails to initialise on the display the wrapper provided.
-pub(crate) fn init_test_display() {
+/// fails to initialise on the display the wrapper provided.
+pub(crate) fn init_test_display_without_gl() {
     let opt_in = std::env::var(OPT_IN_VAR).ok();
     let display = std::env::var("DISPLAY").ok();
     if let Some(reason) = test_display_refusal_reason(opt_in.as_deref(), display.as_deref()) {
         panic!("{reason}");
     }
     gtk4::init().expect("GTK failed to initialise on the wrapper's private display");
+}
+
+/// `fonts.conf` of the bundled test fonts (Fira Code, Fira Mono, Cascadia
+/// Code, a Noto Color Emoji subset), as an absolute path.
+pub(crate) fn test_fonts_conf() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../tililix-render/tests/fonts/fonts.conf")
+}
+
+/// [`init_test_display`] with Fontconfig limited to the bundled test fonts, so
+/// glyphs and feature tags are the same on every machine. Must run before
+/// anything in the process touches Fontconfig.
+pub(crate) fn init_test_display_with_test_fonts() {
+    let conf = test_fonts_conf();
+    assert!(conf.is_file(), "missing {}", conf.display());
+    std::env::set_var("FONTCONFIG_FILE", &conf);
+    init_test_display();
 }
 
 #[cfg(test)]
@@ -153,5 +188,14 @@ mod tests {
         assert!(!is_session_display(":99"));
         assert!(!is_session_display(":10.0"));
         assert!(!is_session_display("nonsense"));
+    }
+
+    /// The bundled fonts live in tililix-render; the path must resolve from
+    /// this crate whatever directory cargo runs the test from.
+    #[test]
+    fn the_bundled_test_fonts_are_reachable() {
+        let conf = test_fonts_conf();
+        assert!(conf.is_absolute(), "{}", conf.display());
+        assert!(conf.is_file(), "missing {}", conf.display());
     }
 }

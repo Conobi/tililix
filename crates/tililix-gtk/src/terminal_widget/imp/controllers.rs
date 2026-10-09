@@ -1,73 +1,237 @@
-//! Wires every event controller and the resize handler onto the widget.
+//! Wires every event controller and the surface's geometry hook: the font and
+//! the grid follow the surface's size, scale and top inset.
 
-use glib::subclass::prelude::*;
 use gtk4::prelude::*;
 use tililix_core::bench::LockSite;
+use tililix_render::types::{CellMetrics, FontRenderOptions};
+
+use super::draw::AppliedFont;
+use crate::pane_surface::SurfaceGeometry;
+
+/// The grid for one surface geometry and font, in the units libghostty and
+/// the PTY take: device px (CSI 14t/16t and Kitty report device pixels).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::terminal_widget) struct GridSize {
+    pub(in crate::terminal_widget) rows: usize,
+    pub(in crate::terminal_widget) cols: usize,
+    pub(in crate::terminal_widget) cell_px: (u32, u32),
+    /// PTY `ws_xpixel`/`ws_ypixel`: the area below the inset, saturated to u16.
+    pub(in crate::terminal_widget) pty_px: (u16, u16),
+}
+
+impl GridSize {
+    /// PTY `(ws_col, ws_row)`, saturated to u16.
+    pub(in crate::terminal_widget) fn pty_cells(&self) -> (u16, u16) {
+        let cells = |n: usize| u16::try_from(n).unwrap_or(u16::MAX);
+        (cells(self.cols), cells(self.rows))
+    }
+}
+
+/// The grid fitting `geometry` below its inset at `metrics`; `None` while the
+/// surface has no size yet.
+pub(in crate::terminal_widget) fn grid_for(
+    metrics: &CellMetrics,
+    geometry: &SurfaceGeometry,
+) -> Option<GridSize> {
+    let (width, height) = geometry.size_px;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let (rows, cols) = metrics.grid_size(geometry.size_px, geometry.top_inset_px);
+    let px = |v: u32| u16::try_from(v).unwrap_or(u16::MAX);
+    Some(GridSize {
+        rows,
+        cols,
+        cell_px: (metrics.width, metrics.height),
+        pty_px: (px(width), px(height.saturating_sub(geometry.top_inset_px))),
+    })
+}
 
 impl super::TerminalWidget {
-    /// Attaches the keyboard controller, the resize handler, the pointer and
-    /// focus controllers and the scrollbar adjustment, in that order.
+    /// Attaches the keyboard controller, the pointer and focus controllers
+    /// and the scrollbar adjustment, in that order.
     pub(super) fn setup_event_controllers(&self) {
-        let widget = self.obj();
         self.install_key_controller();
-
-        // --- Resize signal ---
-        if let Some(da) = self.drawing_area.borrow().as_ref() {
-            let weak_widget = widget.downgrade();
-            da.connect_resize(move |_da, width, height| {
-                let Some(widget) = weak_widget.upgrade() else {
-                    return;
-                };
-                let imp = widget.imp();
-
-                // Compute grid size and cell size from the renderer.
-                let (rows, cols, cell_size) = {
-                    let renderer_ref = imp.frame.renderer.borrow();
-                    let Some(renderer) = renderer_ref.as_ref() else {
-                        return;
-                    };
-                    let (rows, cols) = renderer.grid_size(f64::from(width), f64::from(height));
-                    let cell = (renderer.cell_width() as u32, renderer.cell_height() as u32);
-                    (rows, cols, cell)
-                };
-                if rows == 0 || cols == 0 {
-                    return;
-                }
-
-                // Update the cell size before resizing so libghostty's
-                // pixel dimensions use the current font.
-                let resized = imp.with_terminal(LockSite::Other, |t| {
-                    t.set_cell_size(cell_size.0, cell_size.1);
-                    t.resize(rows, cols)
-                });
-                match resized {
-                    Some(Ok(())) => {
-                        log::debug!("resize: {width}x{height} px -> {cols}x{rows} cells")
-                    }
-                    Some(Err(e)) => log::warn!("terminal resize failed: {e}"),
-                    None => {}
-                }
-
-                // Resize the PTY (sends SIGWINCH to child).
-                let resize_result = {
-                    let pty_ref = imp.io.pty_process.borrow();
-                    pty_ref.as_ref().map(|pty| {
-                        pty.resize(cols as u16, rows as u16, width as u16, height as u16)
-                    })
-                };
-                if let Some(Err(e)) = resize_result {
-                    log::warn!("PTY resize failed: {e}");
-                }
-
-                imp.sync_adjustment_from_terminal();
-
-                // Explicitly request a redraw after resize.
-                imp.queue_draw();
-            });
-        }
-
         self.install_pointer_controllers();
         self.install_focus_controller();
         self.setup_scroll_adjustment();
+    }
+
+    /// The surface's size, scale or inset changed: re-measures the font when
+    /// the scale moved, then resizes the grid to what fits below the inset.
+    pub(super) fn on_geometry(&self, geometry: SurfaceGeometry) {
+        let scale_moved = self
+            .frame
+            .font
+            .get()
+            .is_none_or(|font| font.scale != geometry.scale);
+        if scale_moved {
+            self.apply_font();
+        } else {
+            self.resize_grid();
+        }
+    }
+
+    /// Builds the font spec from the pane's request at the surface's scale and
+    /// hands it to the presenter; on success stores the metrics and feature
+    /// set, then resizes the grid and redraws. A refused font keeps the
+    /// previous one and is logged.
+    pub(in crate::terminal_widget) fn apply_font(&self) {
+        let Some(surface) = self.surface.borrow().clone() else {
+            return;
+        };
+        let geometry = surface.geometry();
+        let scale = if geometry.scale > 0.0 {
+            geometry.scale
+        } else {
+            f64::from(surface.scale_factor())
+        };
+        let ctx = surface.pango_context();
+        let request = self.font_request.borrow().clone();
+        let spec = request.spec(
+            pangocairo::functions::context_get_resolution(&ctx),
+            scale,
+            FontRenderOptions::from_context(&ctx),
+        );
+        match surface.with_presenter(|p| p.set_font(&spec, &request.features, request.ligatures)) {
+            Ok(state) => self.frame.font.set(Some(AppliedFont {
+                feature_set: state.feature_set,
+                ligatures: request.ligatures,
+                scale,
+            })),
+            Err(e) => {
+                log::warn!("font {:?} at scale {scale} refused: {e}", request.family);
+                return;
+            }
+        }
+        self.resize_grid();
+        self.queue_draw();
+    }
+
+    /// Cell metrics of the applied font, device px, read from the presenter
+    /// (the only copy); `None` before a font was accepted. Never call it from
+    /// the frame func, which runs with the presenter borrowed.
+    pub(in crate::terminal_widget) fn cell_metrics(&self) -> Option<CellMetrics> {
+        self.surface
+            .borrow()
+            .as_ref()?
+            .with_presenter(|p| p.metrics())
+    }
+
+    /// Sizes the terminal (cell size first, so libghostty's pixel sizes use
+    /// the new font) and then the PTY to the current font and geometry, in
+    /// device px. A no-op when the grid did not change; a refused terminal
+    /// resize is retried at the next geometry change.
+    pub(in crate::terminal_widget) fn resize_grid(&self) {
+        let Some(metrics) = self.cell_metrics() else {
+            return;
+        };
+        let Some(geometry) = self.surface.borrow().as_ref().map(|s| s.geometry()) else {
+            return;
+        };
+        let Some(grid) = grid_for(&metrics, &geometry) else {
+            return;
+        };
+        if self.frame.grid.get() == Some(grid) {
+            return;
+        }
+        let resized = self.with_terminal(LockSite::Other, |t| {
+            t.set_cell_size(grid.cell_px.0, grid.cell_px.1);
+            t.resize(grid.rows, grid.cols)
+        });
+        match resized {
+            Some(Ok(())) => log::debug!(
+                "resize: {:?} px, inset {} px -> {}x{} cells",
+                geometry.size_px,
+                geometry.top_inset_px,
+                grid.cols,
+                grid.rows
+            ),
+            Some(Err(e)) => {
+                log::warn!("terminal resize failed: {e}");
+                return;
+            }
+            None => return,
+        }
+        // The PTY learns the grid once the terminal is released: resizing it
+        // signals the child and needs no terminal access.
+        let (cols, rows) = grid.pty_cells();
+        let pty = {
+            let pty_ref = self.io.pty_process.borrow();
+            pty_ref
+                .as_ref()
+                .map(|pty| pty.resize(cols, rows, grid.pty_px.0, grid.pty_px.1))
+        };
+        if let Some(Err(e)) = pty {
+            log::warn!("PTY resize failed: {e}");
+        }
+        self.frame.grid.set(Some(grid));
+        self.sync_adjustment_from_terminal();
+        self.queue_draw();
+    }
+}
+
+#[cfg(test)]
+mod grid_tests {
+    use super::*;
+
+    fn metrics(width: u32, height: u32) -> CellMetrics {
+        CellMetrics {
+            width,
+            height,
+            baseline: height * 3 / 4,
+            underline_position: height * 7 / 8,
+            underline_thickness: 1,
+            strikethrough_position: height / 2,
+            strikethrough_thickness: 1,
+        }
+    }
+
+    fn geometry(size_px: (u32, u32), scale: f64, top_inset_px: u32) -> SurfaceGeometry {
+        SurfaceGeometry {
+            size_px,
+            scale,
+            top_inset_px,
+        }
+    }
+
+    #[test]
+    fn the_header_inset_takes_rows_off_the_grid() {
+        let m = metrics(10, 20);
+        let full = grid_for(&m, &geometry((800, 600), 1.0, 0)).expect("a grid");
+        let split = grid_for(&m, &geometry((800, 600), 1.0, 34)).expect("a grid");
+        assert_eq!((full.rows, full.cols), m.grid_size((800, 600), 0));
+        assert_eq!((split.rows, split.cols), m.grid_size((800, 600), 34));
+        assert!(split.rows < full.rows);
+        assert_eq!(
+            split.pty_px,
+            (800, 566),
+            "the PTY's pixels exclude the header"
+        );
+    }
+
+    #[test]
+    fn the_cell_size_is_in_device_px() {
+        let grid = grid_for(&metrics(13, 26), &geometry((1000, 750), 1.25, 0)).expect("a grid");
+        assert_eq!(grid.cell_px, (13, 26));
+    }
+
+    #[test]
+    fn a_surface_without_size_has_no_grid() {
+        assert_eq!(
+            grid_for(&metrics(10, 20), &geometry((0, 600), 1.0, 0)),
+            None
+        );
+        assert_eq!(
+            grid_for(&metrics(10, 20), &geometry((800, 0), 1.0, 0)),
+            None
+        );
+    }
+
+    #[test]
+    fn huge_surfaces_saturate_the_pty_size() {
+        let grid = grid_for(&metrics(1, 1), &geometry((70_000, 70_000), 1.0, 0)).expect("a grid");
+        assert_eq!(grid.pty_px, (u16::MAX, u16::MAX));
+        assert_eq!(grid.pty_cells(), (u16::MAX, u16::MAX));
     }
 }

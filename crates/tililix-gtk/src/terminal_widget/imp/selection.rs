@@ -169,31 +169,106 @@ pub(in crate::terminal_widget) struct HoveredUrl {
     pub(in crate::terminal_widget) url: String,
 }
 
+/// Where the grid sits in the pane surface. Pointer coordinates arrive in
+/// logical px over the whole surface, inset strip included; cells are in
+/// device px from the grid origin, below the inset.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::terminal_widget) struct HitGeometry {
+    pub(in crate::terminal_widget) scale: f64,
+    pub(in crate::terminal_widget) top_inset_px: u32,
+    pub(in crate::terminal_widget) size_px: (u32, u32),
+    pub(in crate::terminal_widget) cell_px: (u32, u32),
+}
+
+impl HitGeometry {
+    /// Logical surface point → device px from the grid origin; y < 0 in the inset strip.
+    fn grid_px(&self, x: f64, y: f64) -> (f64, f64) {
+        (
+            x * self.scale,
+            y * self.scale - f64::from(self.top_inset_px),
+        )
+    }
+
+    /// Viewport `(row, col)` under a logical point, not clamped to the grid's
+    /// far edges; `None` in the inset strip or before a font exists. A point
+    /// left of the grid reads as column 0.
+    pub(in crate::terminal_widget) fn cell_at(&self, x: f64, y: f64) -> Option<(usize, usize)> {
+        let (cw, ch) = self.cell_px;
+        if cw == 0 || ch == 0 {
+            return None;
+        }
+        let (gx, gy) = self.grid_px(x, y);
+        if gy < 0.0 {
+            return None;
+        }
+        Some((
+            (gy / f64::from(ch)) as usize,
+            (gx.max(0.0) / f64::from(cw)) as usize,
+        ))
+    }
+
+    /// The grid's top and bottom edges in logical surface px (auto-scroll bounds).
+    pub(in crate::terminal_widget) fn grid_span_logical(&self) -> (f64, f64) {
+        (
+            f64::from(self.top_inset_px) / self.scale,
+            f64::from(self.size_px.1) / self.scale,
+        )
+    }
+
+    /// One cell's height in logical px (may be fractional).
+    pub(in crate::terminal_widget) fn cell_height_logical(&self) -> f64 {
+        f64::from(self.cell_px.1) / self.scale
+    }
+
+    /// Device px below the inset strip: the screen the mouse encoder reports against.
+    pub(in crate::terminal_widget) fn grid_area_px(&self) -> (u32, u32) {
+        (
+            self.size_px.0,
+            self.size_px.1.saturating_sub(self.top_inset_px),
+        )
+    }
+
+    /// The point the mouse encoder reports: device px from the grid origin, a
+    /// point in the inset strip or left of the grid clamped onto its edge.
+    pub(in crate::terminal_widget) fn encoder_point(&self, x: f64, y: f64) -> (f64, f64) {
+        let (gx, gy) = self.grid_px(x, y);
+        (gx.max(0.0), gy.max(0.0))
+    }
+}
+
 impl super::TerminalWidget {
     /// Scrollback-absolute row at the top of the drawn frame (0 before the first refresh).
-    pub(super) fn viewport_offset(&self) -> usize {
+    pub(in crate::terminal_widget) fn viewport_offset(&self) -> usize {
         self.snapshot().viewport().offset as usize
     }
 
-    /// Pixel → absolute `(row, col)` on the drawn frame, clamped to its grid;
-    /// `None` before the renderer exists or before the first refresh.
-    pub(super) fn pixel_to_grid(&self, x: f64, y: f64) -> Option<GridPos> {
-        let (cw, ch) = {
-            let renderer = self.frame.renderer.borrow();
-            let renderer = renderer.as_ref()?;
-            (renderer.cell_width(), renderer.cell_height())
-        };
-        if cw <= 0.0 || ch <= 0.0 {
-            return None;
-        }
+    /// The grid's placement for hit-testing; `None` before the surface has a
+    /// font and a scale.
+    pub(in crate::terminal_widget) fn hit_geometry(&self) -> Option<HitGeometry> {
+        let metrics = self.cell_metrics()?;
+        let geometry = self.surface.borrow().as_ref()?.geometry();
+        (geometry.scale > 0.0).then_some(HitGeometry {
+            scale: geometry.scale,
+            top_inset_px: geometry.top_inset_px,
+            size_px: geometry.size_px,
+            cell_px: (metrics.width, metrics.height),
+        })
+    }
+
+    /// Logical surface point → absolute `(row, col)` on the drawn frame,
+    /// clamped to its grid; `None` in the inset strip, before a font, or
+    /// before the first refresh.
+    pub(in crate::terminal_widget) fn pixel_to_grid(&self, x: f64, y: f64) -> Option<GridPos> {
+        let (row, col) = self.hit_geometry()?.cell_at(x, y)?;
         let snap = self.snapshot();
         let (rows, cols) = (snap.rows(), snap.cols());
         if rows == 0 || cols == 0 {
             return None;
         }
-        let col = ((x / cw).max(0.0) as usize).min(cols - 1);
-        let row = ((y / ch).max(0.0) as usize).min(rows - 1);
-        Some((snap.viewport().offset as usize + row, col))
+        Some((
+            snap.viewport().offset as usize + row.min(rows - 1),
+            col.min(cols - 1),
+        ))
     }
 
     /// Word bounds at absolute `(row, col)` on the drawn frame.
@@ -476,26 +551,20 @@ fn extract_row_text_with_offsets(screen: &Screen, row: usize) -> (String, Vec<us
 }
 
 impl super::TerminalWidget {
-    /// Updates the hovered URL and the pointer shape for a pointer at pixel
-    /// `(x, y)`, reading the drawn snapshot (its mouse-tracking mode included).
-    /// Queues a draw only when a URL was or is hovered.
+    /// Updates the hovered URL and the pointer shape for a pointer at logical
+    /// `(x, y)` on the surface, reading the drawn snapshot (its mouse-tracking
+    /// mode included). Queues a draw only when a URL was or is hovered.
     pub(super) fn update_hovered_url(&self, x: f64, y: f64) {
-        let Some((cw, ch)) = self
-            .frame
-            .renderer
-            .borrow()
-            .as_ref()
-            .map(|r| (r.cell_width(), r.cell_height()))
-        else {
+        let Some(geometry) = self.hit_geometry() else {
             return;
         };
-        if cw <= 0.0 || ch <= 0.0 {
-            return;
-        }
-        let (row, col) = ((y / ch) as usize, (x / cw) as usize);
+        let cell = geometry.cell_at(x, y);
         let (found, tracking) = {
             let snap = self.snapshot();
-            (url_at(&snap, row, col), snap.modes().mouse_tracking)
+            (
+                cell.and_then(|(row, col)| url_at(&snap, row, col)),
+                snap.modes().mouse_tracking,
+            )
         };
         let hovered = found.is_some();
         let changed = {
@@ -504,9 +573,9 @@ impl super::TerminalWidget {
             *current = found;
             changed
         };
-        // The cursor goes on the DrawingArea: GTK4 shows the deepest
-        // widget's cursor, so one set on the parent would be shadowed.
-        if let Some(da) = self.drawing_area.borrow().as_ref() {
+        // The cursor goes on the surface: GTK4 shows the deepest widget's
+        // cursor, so one set on the parent would be shadowed.
+        if let Some(surface) = self.surface.borrow().as_ref() {
             let name = if hovered {
                 "pointer"
             } else if tracking {
@@ -514,9 +583,9 @@ impl super::TerminalWidget {
             } else {
                 "text"
             };
-            da.set_cursor_from_name(Some(name));
+            surface.set_cursor_from_name(Some(name));
             if changed {
-                da.queue_draw();
+                surface.queue_draw();
             }
         }
     }
@@ -617,5 +686,65 @@ mod tests {
     #[test]
     fn selection_text_of_an_empty_snapshot_is_empty() {
         assert_eq!(selection_text(&Snapshot::new(), (0, 0), (3, 3)), "");
+    }
+}
+
+#[cfg(test)]
+mod hit_geometry_tests {
+    use super::*;
+
+    /// A 1000×800 px surface with 10×20 px cells and `inset` device px on top.
+    fn geometry(scale: f64, inset: u32) -> HitGeometry {
+        HitGeometry {
+            scale,
+            top_inset_px: inset,
+            size_px: (1000, 800),
+            cell_px: (10, 20),
+        }
+    }
+
+    #[test]
+    fn the_inset_strip_maps_to_no_cell() {
+        let g = geometry(1.0, 34);
+        assert_eq!(g.cell_at(5.0, 33.9), None);
+        assert_eq!(g.cell_at(5.0, 34.0), Some((0, 0)));
+    }
+
+    #[test]
+    fn cells_are_found_in_device_px_at_a_fractional_scale() {
+        // 24.8 × 1.25 = 31 px → col 3; 67.2 × 1.25 − 43 = 41 px → row 2.
+        let g = geometry(1.25, 43);
+        assert_eq!(g.cell_at(24.8, 67.2), Some((2, 3)));
+    }
+
+    #[test]
+    fn left_of_the_grid_reads_as_the_first_column() {
+        assert_eq!(geometry(1.0, 0).cell_at(-5.0, 5.0), Some((0, 0)));
+    }
+
+    #[test]
+    fn no_font_means_no_cell() {
+        let mut g = geometry(1.0, 0);
+        g.cell_px = (0, 0);
+        assert_eq!(g.cell_at(5.0, 5.0), None);
+    }
+
+    #[test]
+    fn the_grid_span_and_area_exclude_the_inset() {
+        let g = geometry(1.25, 43);
+        assert_eq!(g.grid_span_logical(), (34.4, 640.0));
+        assert_eq!(g.grid_area_px(), (1000, 757));
+        assert_eq!(g.cell_height_logical(), 16.0);
+    }
+
+    #[test]
+    fn the_mouse_encoder_gets_device_px_from_the_grid_origin_clamped_at_zero() {
+        let g = geometry(2.0, 68);
+        assert_eq!(g.encoder_point(10.0, 40.0), (20.0, 12.0));
+        assert_eq!(
+            g.encoder_point(-1.0, 10.0),
+            (0.0, 0.0),
+            "inset strip and left edge"
+        );
     }
 }

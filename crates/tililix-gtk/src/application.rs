@@ -78,8 +78,9 @@ fn default_profile_color_scheme(config: &tililix_core::Config) -> libadwaita::Co
 ///
 /// One provider serves every window, so nothing here may depend on a pane's
 /// scheme or on which pane has focus — a colour written into it would follow
-/// whichever window repainted last. Only global config (the background
-/// opacity, the bundled schemes' own classes) feeds it. Everything derived
+/// whichever window repainted last. Only the bundled schemes' classes feed
+/// it, for their foreground; the pane background is the renderer's, so no
+/// rule here paints one. Everything derived
 /// from a window's focused pane — header foreground, gradient, popover palette
 /// — lives in that window's own stylesheet. See [`build_window_css`].
 ///
@@ -100,14 +101,9 @@ fn default_profile_color_scheme(config: &tililix_core::Config) -> libadwaita::Co
 /// a gradient and lightens one on the dark end. The `:hover` and `:selected`
 /// rules are more specific and still win. A lone tab keeps no wash at all —
 /// there is nothing to tell it apart from.
-fn build_chrome_css(opacity: f64) -> String {
+fn build_chrome_css() -> String {
     let mut scheme_rules = String::new();
     for (slug, scheme) in tililix_core::color_scheme::bundled_color_schemes() {
-        let (r, g, b) = (
-            scheme.background.r,
-            scheme.background.g,
-            scheme.background.b,
-        );
         let (br, bg_f, bb) = scheme.background.to_f64();
         let sfg = if tililix_core::color::is_dark_background(br, bg_f, bb) {
             "white"
@@ -115,7 +111,7 @@ fn build_chrome_css(opacity: f64) -> String {
             "black"
         };
         scheme_rules.push_str(&format!(
-            "window.{win} .scheme-{slug} {{ background: rgba({r},{g},{b},{opacity}); color: {sfg}; }} ",
+            "window.{win} .scheme-{slug} {{ color: {sfg}; }} ",
             win = crate::window::TILILIX_WINDOW_CLASS,
         ));
     }
@@ -660,8 +656,6 @@ mod imp {
         pub(super) config: RefCell<tililix_core::Config>,
         /// File watcher for config hot-reload (None if watching failed).
         pub(super) config_watcher: RefCell<Option<crate::config_watcher::ConfigWatcher>>,
-        /// The window CSS provider, stored for hot-reload color updates.
-        pub(super) css_provider: RefCell<Option<gtk4::CssProvider>>,
         /// Origin guard for a close in flight: set to the `TabId` whose page
         /// libadwaita's user tab-close is already removing (via
         /// `close_page_finish`), so the reconcile's tab teardown does **not**
@@ -774,20 +768,16 @@ mod imp {
                 tililix_core::color::relative_luminance(bg_r, bg_g, bg_b)
             );
 
-            // The app-wide chrome: transparent windows at the configured
-            // opacity and the scheme classes. Colours derived from a window's
-            // focused pane are that window's own (`Window::refresh_chrome`).
+            // The app-wide chrome: transparent windows and the scheme classes'
+            // foreground. Colours derived from a window's focused pane are that
+            // window's own (`Window::refresh_chrome`).
             let css = gtk4::CssProvider::new();
-            let alpha = initial_config.appearance.background_opacity;
-            css.load_from_string(&build_chrome_css(alpha));
+            css.load_from_string(&build_chrome_css());
             gtk4::style_context_add_provider_for_display(
                 &display,
                 &css,
                 gtk4::STYLE_PROVIDER_PRIORITY_USER,
             );
-
-            // Store the window CSS provider for hot-reload updates.
-            *self.css_provider.borrow_mut() = Some(css);
 
             // Pane chrome CSS — no backgrounds, inherit from window.
             let pane_css = gtk4::CssProvider::new();
@@ -1508,9 +1498,6 @@ impl Application {
             let style_manager = libadwaita::StyleManager::for_display(&display);
             style_manager.set_color_scheme(default_profile_color_scheme(config));
         }
-        if let Some(ref css) = *self.imp().css_provider.borrow() {
-            css.load_from_string(&build_chrome_css(config.appearance.background_opacity));
-        }
     }
 
     /// Rebuilds every window's own stylesheet from that window's active tab.
@@ -1789,7 +1776,7 @@ mod tests {
     /// foreground, no libadwaita foreground variables.
     #[test]
     fn chrome_css_carries_no_focus_derived_colors() {
-        let css = build_chrome_css(0.9);
+        let css = build_chrome_css();
         for leak in [
             "popover",
             "--headerbar-fg-color",
@@ -1808,6 +1795,26 @@ mod tests {
             !header.contains("color:"),
             "the shared header rule sets no foreground: {header}"
         );
+    }
+
+    /// The pane background is the renderer's: a scheme class only sets the
+    /// foreground that the header, scrollbar and bell flash draw with.
+    #[test]
+    fn chrome_css_paints_no_pane_background() {
+        let css = build_chrome_css();
+        for slug in tililix_core::color_scheme::bundled_color_schemes().keys() {
+            let selector = format!(".scheme-{slug} {{");
+            let body = rule_body(&css, &selector)
+                .unwrap_or_else(|| panic!("no rule for .scheme-{slug}: {css}"));
+            assert!(
+                body.contains("color:"),
+                ".scheme-{slug} keeps its foreground: {body}"
+            );
+            assert!(
+                !body.contains("background"),
+                ".scheme-{slug} paints a background: {body}"
+            );
+        }
     }
 
     /// A dark focused scheme gives this window a white header foreground,

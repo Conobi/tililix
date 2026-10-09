@@ -238,7 +238,6 @@ pub(crate) struct InlinePresenter<R: FrameRenderer = Renderer> {
 
 impl InlinePresenter<Renderer> {
     /// A presenter drawing with the GL frame renderer.
-    #[cfg_attr(test, expect(dead_code, reason = "tests draw with ClearRenderer"))]
     pub(crate) fn new(app: Rc<AppGl>) -> Self {
         Self::with_renderer(app, Renderer::new())
     }

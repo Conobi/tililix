@@ -16,7 +16,7 @@ const SAFE_SCHEMES: &[&str] = &["http://", "https://"];
 
 /// What a wheel event did, decided under the terminal lock.
 enum ScrollOutcome {
-    /// No renderer or encoder yet: let GTK propagate the event.
+    /// No font or encoder yet: let GTK propagate the event.
     Proceed,
     /// The viewport moved.
     Scrolled,
@@ -25,19 +25,7 @@ enum ScrollOutcome {
 }
 
 impl super::TerminalWidget {
-    /// Return `(screen_size, cell_size)` from the renderer and drawing area.
-    fn screen_cell_sizes(&self) -> Option<((u32, u32), (u32, u32))> {
-        let renderer_ref = self.frame.renderer.borrow();
-        let renderer = renderer_ref.as_ref()?;
-        let da_ref = self.drawing_area.borrow();
-        let da = da_ref.as_ref()?;
-        Some((
-            (da.width() as u32, da.height() as u32),
-            (renderer.cell_width() as u32, renderer.cell_height() as u32),
-        ))
-    }
-
-    /// Encode and send a mouse button event to the PTY.
+    /// Encode and send a mouse button event to the PTY, in device px from the grid origin.
     ///
     /// Returns `true` if mouse tracking is active and the event was
     /// forwarded, `false` otherwise (caller should handle normally).
@@ -49,23 +37,23 @@ impl super::TerminalWidget {
         y: f64,
         modifier: gdk4::ModifierType,
     ) -> bool {
-        let sizes = self.screen_cell_sizes();
+        let geometry = self.hit_geometry();
         let forwarded = self
             .with_terminal(LockSite::Key, |t| {
                 if !t.is_mouse_tracking() {
                     return None;
                 }
-                let (screen_size, cell_size) = sizes?;
+                let geometry = geometry?;
                 let mut input_ref = self.input.borrow_mut();
                 let input = input_ref.as_mut()?;
                 Some(input.encode_mouse_button(
                     gdk_button,
                     action,
-                    (x, y),
+                    geometry.encoder_point(x, y),
                     modifier,
                     t,
-                    screen_size,
-                    cell_size,
+                    geometry.grid_area_px(),
+                    geometry.cell_px,
                 ))
             })
             .flatten();
@@ -82,16 +70,22 @@ impl super::TerminalWidget {
     ///
     /// Returns `true` if bytes were produced and sent.
     fn forward_mouse_motion(&self, x: f64, y: f64, modifier: gdk4::ModifierType) -> bool {
-        let sizes = self.screen_cell_sizes();
+        let geometry = self.hit_geometry();
         let forwarded = self
             .with_terminal(LockSite::Key, |t| {
                 if !t.is_mouse_tracking() {
                     return None;
                 }
-                let (screen_size, cell_size) = sizes?;
+                let geometry = geometry?;
                 let mut input_ref = self.input.borrow_mut();
                 let input = input_ref.as_mut()?;
-                Some(input.encode_mouse_motion((x, y), modifier, t, screen_size, cell_size))
+                Some(input.encode_mouse_motion(
+                    geometry.encoder_point(x, y),
+                    modifier,
+                    t,
+                    geometry.grid_area_px(),
+                    geometry.cell_px,
+                ))
             })
             .flatten();
         let Some(bytes) = forwarded else {
@@ -119,7 +113,7 @@ impl super::TerminalWidget {
             };
             let imp = widget.imp();
 
-            let sizes = imp.screen_cell_sizes();
+            let geometry = imp.hit_geometry();
             let position = imp.last_mouse_pos.get();
             let modifier = ctrl
                 .current_event()
@@ -131,14 +125,22 @@ impl super::TerminalWidget {
                     t.scroll_viewport_delta((dy * SCROLL_LINES) as isize);
                     return ScrollOutcome::Scrolled;
                 }
-                let Some((screen_size, cell_size)) = sizes else {
+                let Some(geometry) = geometry else {
                     return ScrollOutcome::Proceed;
                 };
                 let mut input_ref = imp.input.borrow_mut();
                 let Some(input) = input_ref.as_mut() else {
                     return ScrollOutcome::Proceed;
                 };
-                match input.encode_scroll(dy, position, modifier, t, true, screen_size, cell_size) {
+                match input.encode_scroll(
+                    dy,
+                    geometry.encoder_point(position.0, position.1),
+                    modifier,
+                    t,
+                    true,
+                    geometry.grid_area_px(),
+                    geometry.cell_px,
+                ) {
                     crate::input::ScrollAction::WriteBytes(bytes) => ScrollOutcome::Write(bytes),
                     crate::input::ScrollAction::ScrollViewport(delta) => {
                         t.scroll_viewport_delta(delta);
@@ -293,42 +295,38 @@ impl super::TerminalWidget {
                 return;
             }
 
-            // Extend selection while the primary button is held.
+            // Extend selection while the primary button is held; above or
+            // below the grid (the inset strip counts as above) it auto-scrolls.
             if imp.sel.is_selecting.get() {
-                let (widget_height, cell_height) = {
-                    let da_ref = imp.drawing_area.borrow();
-                    let r = imp.frame.renderer.borrow();
-                    (
-                        da_ref.as_ref().map(|da| da.height() as f64).unwrap_or(0.0),
-                        r.as_ref().map(|r| r.cell_height()).unwrap_or(16.0),
-                    )
-                };
-
-                if y < 0.0 {
-                    let distance = ((-y) / cell_height).max(1.0) as usize;
-                    imp.start_selection_scroll(-1, distance);
-                    // Also extend selection to the edge immediately.
-                    let granularity = imp.sel.selection_granularity.get();
-                    let vp = imp.viewport_offset();
-                    let (rows, cols) = imp
-                        .with_terminal(LockSite::Selection, |t| (t.rows(), t.cols()))
-                        .unwrap_or((0, 0));
-                    imp.extend_selection_to_edge(-1, granularity, vp, rows, cols);
-                    imp.queue_draw();
-                } else if y > widget_height {
-                    let distance = ((y - widget_height) / cell_height).max(1.0) as usize;
-                    imp.start_selection_scroll(1, distance);
-                    let granularity = imp.sel.selection_granularity.get();
-                    let vp = imp.viewport_offset();
-                    let (rows, cols) = imp
-                        .with_terminal(LockSite::Selection, |t| (t.rows(), t.cols()))
-                        .unwrap_or((0, 0));
-                    imp.extend_selection_to_edge(1, granularity, vp, rows, cols);
-                    imp.queue_draw();
-                } else {
-                    imp.stop_selection_scroll();
-                    if let Some((row, col)) = imp.pixel_to_grid(x, y) {
-                        imp.extend_selection_to(row, col);
+                if let Some(geometry) = imp.hit_geometry() {
+                    let (top, bottom) = geometry.grid_span_logical();
+                    let cell_height = geometry.cell_height_logical();
+                    if y < top {
+                        let distance = ((top - y) / cell_height).max(1.0) as usize;
+                        imp.start_selection_scroll(-1, distance);
+                        // Also extend selection to the edge immediately.
+                        let granularity = imp.sel.selection_granularity.get();
+                        let vp = imp.viewport_offset();
+                        let (rows, cols) = imp
+                            .with_terminal(LockSite::Selection, |t| (t.rows(), t.cols()))
+                            .unwrap_or((0, 0));
+                        imp.extend_selection_to_edge(-1, granularity, vp, rows, cols);
+                        imp.queue_draw();
+                    } else if y > bottom {
+                        let distance = ((y - bottom) / cell_height).max(1.0) as usize;
+                        imp.start_selection_scroll(1, distance);
+                        let granularity = imp.sel.selection_granularity.get();
+                        let vp = imp.viewport_offset();
+                        let (rows, cols) = imp
+                            .with_terminal(LockSite::Selection, |t| (t.rows(), t.cols()))
+                            .unwrap_or((0, 0));
+                        imp.extend_selection_to_edge(1, granularity, vp, rows, cols);
+                        imp.queue_draw();
+                    } else {
+                        imp.stop_selection_scroll();
+                        if let Some((row, col)) = imp.pixel_to_grid(x, y) {
+                            imp.extend_selection_to(row, col);
+                        }
                     }
                 }
             }

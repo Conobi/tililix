@@ -51,22 +51,12 @@ x11 = ["dep:gdk4-x11"]
 # Latency-benchmark instrumentation (scripts/bench). Off by default: a
 # default build contains no timestamp hook.
 bench = ["tililix-term/bench"]
-# Surfaceless-EGL renderer harness, for the back-to-back Cairo/GL comparison test.
-test-egl = ["tililix-render/test-egl"]
 
 [dev-dependencies]
 criterion = { workspace = true }
-sha2 = { workspace = true }
 # Test-only PTY hooks for the widget tests.
 tililix-pty = { path = "../tililix-pty", features = ["test-tap"] }
 
 [[bench]]
-name = "render"
+name = "url"
 harness = false
-
-[[test]]
-name = "render_cpu"
-
-[[test]]
-name = "render_compare"
-required-features = ["test-egl"]

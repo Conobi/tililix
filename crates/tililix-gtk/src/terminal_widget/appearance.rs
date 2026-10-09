@@ -1,96 +1,86 @@
 //! Fonts, colours, cursor style and unfocused-text appearance applied to a live pane.
 
 use glib::subclass::types::ObjectSubclassIsExt;
-use gtk4::prelude::*;
 use tililix_core::bench::LockSite;
+use tililix_render::types::{FeatureSetting, FontRenderOptions, FontSpec};
+
+/// A pane's font as its profile asks for it; becomes a `FontSpec` at the
+/// surface's current scale.
+#[derive(Debug, Clone, PartialEq)]
+pub(in crate::terminal_widget) struct FontRequest {
+    pub(in crate::terminal_widget) family: String,
+    /// Points, at the widget Pango context's resolution.
+    pub(in crate::terminal_widget) points: f64,
+    pub(in crate::terminal_widget) features: Vec<FeatureSetting>,
+    pub(in crate::terminal_widget) ligatures: bool,
+}
+
+impl FontRequest {
+    /// The profile's family, size, feature switches (tag order) and ligature switch.
+    pub(in crate::terminal_widget) fn from_profile(profile: &tililix_core::Profile) -> Self {
+        Self {
+            family: profile.font_family.clone(),
+            points: profile.font_size,
+            features: profile
+                .font_features
+                .iter()
+                .map(|(tag, on)| FeatureSetting {
+                    tag: tag.bytes(),
+                    on: *on,
+                })
+                .collect(),
+            ligatures: profile.ligatures,
+        }
+    }
+
+    /// The spec at `scale`; a `dpi` ≤ 0 (context resolution unset) reads as 96.
+    pub(in crate::terminal_widget) fn spec(
+        &self,
+        dpi: f64,
+        scale: f64,
+        options: FontRenderOptions,
+    ) -> FontSpec {
+        let dpi = if dpi > 0.0 { dpi } else { 96.0 };
+        FontSpec::new(&self.family, self.points, dpi, scale, options)
+    }
+}
+
+impl Default for FontRequest {
+    fn default() -> Self {
+        Self::from_profile(&tililix_core::Profile::default())
+    }
+}
 
 impl super::TerminalWidget {
-    /// The renderer's cell height in pixels, once it has one.
+    /// The cell height in logical px (may be fractional), once a font is applied.
     #[cfg(test)]
     pub(crate) fn cell_height(&self) -> Option<f64> {
+        let scale = self.imp().frame.font.get()?.scale;
         self.imp()
-            .frame
-            .renderer
-            .borrow()
-            .as_ref()
-            .map(|r| r.cell_height())
+            .cell_metrics()
+            .map(|metrics| metrics.logical(scale).1)
     }
 
-    /// Updates the renderer's font and resizes the terminal grid if cell dimensions changed.
-    ///
-    /// Called by the config hot-reload pipeline when `ConfigChange::FONT` is set.
-    /// Remeasures cell dimensions via the renderer's `update_font`, and if they
-    /// differ from the previous frame, resizes both the VT terminal and the PTY.
-    pub(crate) fn apply_font_config(&self, family: &str, size: f64) {
+    /// Applies a profile's font, feature switches and ligature switch. The
+    /// presenter re-shapes from the next frame and the grid follows a new cell
+    /// size. Called at pane creation, on profile apply and on hot reload.
+    pub(crate) fn apply_font_config(&self, profile: &tililix_core::Profile) {
         let imp = self.imp();
-        let da = {
-            let da_ref = imp.drawing_area.borrow();
-            let Some(ref da) = *da_ref else { return };
-            da.clone()
-        };
-        let pango_ctx = da.pango_context();
-
-        let old_size = {
-            let r = imp.frame.renderer.borrow();
-            let Some(ref r) = *r else { return };
-            (r.cell_width(), r.cell_height())
-        };
-
-        {
-            let mut r = imp.frame.renderer.borrow_mut();
-            if let Some(ref mut r) = *r {
-                r.update_font(&pango_ctx, family, size);
-            }
+        let request = FontRequest::from_profile(profile);
+        if imp.frame.font.get().is_some() && *imp.font_request.borrow() == request {
+            return;
         }
-
-        let new_size = {
-            let r = imp.frame.renderer.borrow();
-            let Some(ref r) = *r else { return };
-            (r.cell_width(), r.cell_height())
-        };
-
-        if (new_size.0 - old_size.0).abs() > f64::EPSILON
-            || (new_size.1 - old_size.1).abs() > f64::EPSILON
-        {
-            let width = da.width() as f64;
-            let height = da.height() as f64;
-            let cols = (width / new_size.0).max(1.0) as usize;
-            let rows = (height / new_size.1).max(1.0) as usize;
-
-            let resized = imp.with_terminal(LockSite::Other, |t| {
-                t.set_cell_size(new_size.0 as u32, new_size.1 as u32);
-                t.resize(rows, cols)
-            });
-            if let Some(Err(e)) = resized {
-                log::warn!("terminal resize after font change failed: {e}");
-            }
-
-            let resize_result = {
-                let pty_ref = imp.io.pty_process.borrow();
-                pty_ref
-                    .as_ref()
-                    .map(|pty| pty.resize(cols as u16, rows as u16, width as u16, height as u16))
-            };
-            if let Some(Err(e)) = resize_result {
-                log::warn!("PTY resize failed during font change: {e}");
-            }
-        }
-
-        self.queue_draw();
+        *imp.font_request.borrow_mut() = request;
+        imp.apply_font();
     }
 
-    /// Updates the renderer's default colors and sets VT palette overrides.
-    pub(crate) fn apply_color_config(
-        &self,
-        fg: (f64, f64, f64),
-        bg: (f64, f64, f64),
-        cursor: (f64, f64, f64),
-        colors: &tililix_core::ColorConfig,
-    ) {
+    /// Sets the VT engine's colour overrides from `colors`; the renderer reads
+    /// the default fg, cursor and palette back from the snapshot.
+    pub(crate) fn apply_color_config(&self, colors: &tililix_core::ColorConfig) {
         // Kept so a context tint can be derived from the untinted background
         // without the caller having to re-resolve this pane's profile.
         *self.imp().base_colors.borrow_mut() = Some(colors.clone());
-        self.write_colors(fg, bg, cursor, colors);
+        self.write_colors(colors);
     }
 
     /// The background this pane's scheme asks for, before any context tint.
@@ -109,7 +99,7 @@ impl super::TerminalWidget {
     /// so the pane and the chrome above it come from one value.
     pub(crate) fn set_pane_background(&self, bg: tililix_core::PaneBackground) {
         if self.imp().pane_background.replace(Some(bg)) != Some(bg) {
-            self.queue_draw();
+            self.imp().queue_draw();
         }
     }
 
@@ -118,18 +108,10 @@ impl super::TerminalWidget {
         self.imp().pane_background.get()
     }
 
-    /// Pushes colours straight through to the renderer and the VT engine.
-    fn write_colors(
-        &self,
-        fg: (f64, f64, f64),
-        bg: (f64, f64, f64),
-        cursor: (f64, f64, f64),
-        colors: &tililix_core::ColorConfig,
-    ) {
+    /// Pushes the default fg/bg overrides and the 16 ANSI palette entries to
+    /// the VT engine, then redraws.
+    fn write_colors(&self, colors: &tililix_core::ColorConfig) {
         let imp = self.imp();
-        if let Some(ref mut r) = *imp.frame.renderer.borrow_mut() {
-            r.set_default_colors(fg, bg, cursor);
-        }
         imp.with_terminal(LockSite::Other, |t| {
             t.set_default_color_overrides(
                 Some((
@@ -152,7 +134,7 @@ impl super::TerminalWidget {
                 t.set_palette_override(i as u8, Some((hex.r, hex.g, hex.b)));
             }
         });
-        *self.imp().scheme_color_profile.borrow_mut() =
+        *imp.scheme_color_profile.borrow_mut() =
             Some(tililix_core::context::SchemeColorProfile::from_color_config(colors));
         self.force_repaint();
     }
@@ -173,25 +155,18 @@ impl super::TerminalWidget {
         let imp = self.imp();
         imp.config_unfocused_text_transparency.set(transparency);
         imp.config_unfocused_text_desaturation.set(desaturation);
-        self.queue_draw();
+        imp.queue_draw();
     }
 
-    /// Applies a color scheme from a resolved profile.
-    ///
-    /// Builds the renderer colors and full 256-color palette from the
-    /// scheme, then pushes them to the terminal and renderer. Called by
+    /// Applies a resolved profile's colour scheme to the VT engine. Called by
     /// tab terminal creation and manual profile switching.
     pub(crate) fn apply_profile_scheme(&self, scheme: &tililix_core::ColorScheme) {
-        let fg = scheme.foreground.to_f64();
-        let bg = scheme.background.to_f64();
-        let cursor = scheme.cursor.to_f64();
-        let colors = tililix_core::ColorConfig {
+        self.apply_color_config(&tililix_core::ColorConfig {
             foreground: scheme.foreground,
             background: scheme.background,
             cursor: scheme.cursor,
             palette: scheme.palette,
-        };
-        self.apply_color_config(fg, bg, cursor, &colors);
+        });
     }
 
     /// Paints the selection in `rgb` at `alpha`; redraws only on a change.
@@ -204,7 +179,7 @@ impl super::TerminalWidget {
             alpha,
         );
         if self.imp().selection_color.replace(rgba) != rgba {
-            self.queue_draw();
+            self.imp().queue_draw();
         }
     }
 
@@ -217,5 +192,67 @@ impl super::TerminalWidget {
     /// Returns the cached SchemeColorProfile for context color harmonization.
     pub(crate) fn scheme_color_profile(&self) -> Option<tililix_core::context::SchemeColorProfile> {
         self.imp().scheme_color_profile.borrow().clone()
+    }
+}
+
+#[cfg(test)]
+mod font_request_tests {
+    use super::*;
+    use tililix_core::FeatureTag;
+    use tililix_render::types::{FeatureSetting, FontRenderOptions, FontSpec};
+
+    #[test]
+    fn a_profile_s_switches_and_ligatures_reach_the_request() {
+        let mut profile = tililix_core::Profile {
+            font_family: "Fira Code".into(),
+            font_size: 11.0,
+            ligatures: false,
+            ..tililix_core::Profile::default()
+        };
+        profile
+            .font_features
+            .insert(FeatureTag::parse("zero").expect("a valid tag"), true);
+        profile
+            .font_features
+            .insert(FeatureTag::parse("ss01").expect("a valid tag"), false);
+
+        let request = FontRequest::from_profile(&profile);
+
+        assert_eq!(request.family, "Fira Code");
+        assert_eq!(request.points, 11.0);
+        assert!(!request.ligatures);
+        assert_eq!(
+            request.features,
+            vec![
+                FeatureSetting {
+                    tag: *b"ss01",
+                    on: false
+                },
+                FeatureSetting {
+                    tag: *b"zero",
+                    on: true
+                },
+            ],
+            "tag order, switches kept as written"
+        );
+    }
+
+    #[test]
+    fn the_spec_is_in_device_px_and_an_unset_resolution_reads_96_dpi() {
+        let request = FontRequest {
+            family: "Fira Code".into(),
+            points: 12.0,
+            features: Vec::new(),
+            ligatures: true,
+        };
+        let spec = request.spec(-1.0, 1.5, FontRenderOptions::default());
+        assert_eq!(
+            spec,
+            FontSpec::new("Fira Code", 12.0, 96.0, 1.5, FontRenderOptions::default())
+        );
+        assert!(
+            (spec.size_px - 24.0).abs() < 1e-9,
+            "12 pt at 96 dpi × 1.5 = 24 px"
+        );
     }
 }

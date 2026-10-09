@@ -837,14 +837,10 @@ mod visibility_tests {
             adj.upper(),
             "not at the bottom"
         );
-        let da = term
-            .imp()
-            .drawing_area
-            .borrow()
-            .clone()
-            .expect("drawing area");
-        let cursor =
-            |da: &gtk4::DrawingArea| da.cursor().and_then(|c| c.name()).map(|n| n.to_string());
+        let da = term.imp().surface.borrow().clone().expect("pane surface");
+        let cursor = |da: &crate::pane_surface::PaneSurface| {
+            da.cursor().and_then(|c| c.name()).map(|n| n.to_string())
+        };
         assert_eq!(cursor(&da).as_deref(), Some("text"));
         term.process_output(b"\x1b[?1000h");
         pump(100);
@@ -877,6 +873,251 @@ mod visibility_tests {
         assert!(
             !term.imp().hold_active_for_test(),
             "the user is looking at a frozen frame"
+        );
+    }
+
+    /// Splitting a one-pane tab reserves the header: the first pane's grid
+    /// loses the header's rows although nothing in its allocation says so,
+    /// and the PTY is resized to the new grid and pixel height.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh pane_surface_inset_resize"]
+    fn pane_surface_inset_resize() {
+        let (app, _wid, tid) = seeded_app();
+        let first = focused_pane(&app, tid);
+        let term = terminal(&app, tid, first);
+        pump(200);
+        let before = term.imp().frame.grid.get().expect("a sized grid");
+        split(&app, tid, first);
+        pump(200);
+
+        let geometry = term
+            .imp()
+            .surface
+            .borrow()
+            .as_ref()
+            .expect("a pane surface")
+            .geometry();
+        assert_eq!(
+            geometry.top_inset_px,
+            crate::pane_surface::inset_px(crate::tab::HEADER_HEIGHT, geometry.scale)
+        );
+        let metrics = term.imp().cell_metrics().expect("the presenter's metrics");
+        let after = term.imp().frame.grid.get().expect("a sized grid");
+        assert_eq!(
+            (after.rows, after.cols),
+            metrics.grid_size(geometry.size_px, geometry.top_inset_px)
+        );
+        assert!(
+            after.rows < metrics.grid_size(geometry.size_px, 0).0,
+            "the header costs rows"
+        );
+        assert!(after.rows <= before.rows);
+        let live = term
+            .imp()
+            .with_terminal(LockSite::Other, |t| (t.rows(), t.cols()))
+            .expect("the terminal");
+        assert_eq!(
+            live,
+            (after.rows, after.cols),
+            "the terminal follows the grid"
+        );
+        assert_eq!(
+            u32::from(after.pty_px.1),
+            geometry.size_px.1 - geometry.top_inset_px,
+            "the PTY's pixel height excludes the header"
+        );
+        assert_eq!(term.margin_top(), 0, "the surface covers the header strip");
+    }
+
+    /// Below the inset, rows start at the grid origin; the header strip itself
+    /// maps to no cell.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh top_inset_hit_testing"]
+    fn top_inset_hit_testing() {
+        let (app, _wid, tid) = seeded_app();
+        let first = focused_pane(&app, tid);
+        split(&app, tid, first);
+        let term = terminal(&app, tid, first);
+        pump(200);
+        let geometry = term.imp().hit_geometry().expect("a font and a size");
+        assert!(geometry.top_inset_px > 0, "a split reserves the header");
+        let (top, _) = geometry.grid_span_logical();
+        let cell = geometry.cell_height_logical();
+        let offset = term.imp().viewport_offset();
+        assert_eq!(
+            term.imp().pixel_to_grid(2.0, top - 1.0),
+            None,
+            "header strip"
+        );
+        assert_eq!(term.imp().pixel_to_grid(2.0, top + 0.5), Some((offset, 0)));
+        assert_eq!(
+            term.imp().pixel_to_grid(2.0, top + cell * 1.5),
+            Some((offset + 1, 0))
+        );
+    }
+
+    /// A new pane's first frame already carries its profile: the pushed pane
+    /// background (scheme background, no tint, global opacity), the scheme's
+    /// foreground in the snapshot, and the profile's ligature switch (applied
+    /// by `create_terminal`). Nothing waits for a re-apply.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_new_pane_draws_its_scheme_from_the_first_frame"]
+    fn a_new_pane_draws_its_scheme_from_the_first_frame() {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let app = Application::default();
+        let mut config = tililix_core::Config::default();
+        // `Config::default()` holds no profile: insert the default one.
+        let name = config.default_profile.clone();
+        config.profiles.insert(
+            name,
+            tililix_core::Profile {
+                ligatures: false,
+                ..tililix_core::Profile::default()
+            },
+        );
+        app.set_config_for_test(config);
+        crate::cli_ops::open_window(&app, None);
+        pump(300);
+        let tid = app.workspace().borrow().windows()[0].tabs[0];
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        pump(100);
+        let config = app.config();
+        let (profile, _) =
+            tililix_core::resolve_profile(None, &config.default_profile, &config.profiles);
+        let (scheme, _) =
+            tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
+        let pushed = term.pane_background().expect("the tab pushed a background");
+        assert_eq!(
+            pushed,
+            tililix_core::pane_background(
+                scheme.background,
+                None,
+                config.appearance.background_opacity
+            )
+        );
+        let first = term
+            .imp()
+            .frame
+            .first_params
+            .borrow()
+            .clone()
+            .expect("a frame was drawn");
+        assert_eq!(
+            first.background,
+            tililix_render::types::SrgbAlpha {
+                rgb: [pushed.rgb.r, pushed.rgb.g, pushed.rgb.b],
+                alpha: pushed.alpha,
+            },
+            "the first frame used the pushed background"
+        );
+        assert!(
+            !first.ligatures,
+            "the profile's switch reached the first frame"
+        );
+        let fg = term.imp().snapshot().colors().foreground;
+        assert_eq!(
+            (fg.r, fg.g, fg.b),
+            (
+                scheme.foreground.r,
+                scheme.foreground.g,
+                scheme.foreground.b
+            )
+        );
+        let renders = term
+            .imp()
+            .surface
+            .borrow()
+            .as_ref()
+            .expect("a pane surface")
+            .with_presenter(|p| p.counters().renders);
+        assert!(renders >= 1, "the presenter rendered");
+    }
+
+    /// A hidden pane keeps only its last presented texture (no row state,
+    /// instances or Kitty textures); its first frame on reveal rebuilds every
+    /// row.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh terminal_hidden_pane_memory"]
+    fn terminal_hidden_pane_memory() {
+        let (app, wid, first) = seeded_app();
+        let term = terminal(&app, first, focused_pane(&app, first));
+        pump(200);
+        let surface = term.imp().surface.borrow().clone().expect("a pane surface");
+        let other = background_tab(&app, wid, first);
+        activate(&app, wid, other);
+        assert!(!term.imp().is_visible(), "precondition: the pane is hidden");
+
+        let hidden = surface.with_presenter(|p| p.counters()).memory;
+        let (w, h) = surface.geometry().size_px;
+        assert_eq!(hidden.textures, 1, "only the last presented texture");
+        assert_eq!(hidden.texture_bytes, u64::from(w) * u64::from(h) * 4);
+        assert_eq!(
+            (
+                hidden.row_state_bytes,
+                hidden.instance_bytes,
+                hidden.image_texture_bytes
+            ),
+            (0, 0, 0)
+        );
+
+        activate(&app, wid, first);
+        let shown = surface.with_presenter(|p| p.counters());
+        let rows = term.imp().snapshot().rows() as u32;
+        assert_eq!(
+            shown.last_stats.rows_rebuilt, rows,
+            "the first frame on reveal rebuilds every row"
+        );
+    }
+
+    /// Rewriting the config file's `ligatures` and one `font_features`
+    /// switch, then reloading it, changes the pane's next frame.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh hot_reload_reaches_frame_params"]
+    fn hot_reload_reaches_frame_params() {
+        crate::test_display::init_test_display_with_test_fonts();
+        libadwaita::init().expect("adw init");
+        // The reload reads XDG_CONFIG_HOME: keep it off the developer's file.
+        let home = std::env::temp_dir().join(format!("tililix-hot-reload-{}", std::process::id()));
+        std::fs::create_dir_all(&home).expect("scratch config home");
+        std::env::set_var("XDG_CONFIG_HOME", &home);
+        let path = crate::config_watcher::config_path();
+        assert!(path.starts_with(&home));
+        std::fs::create_dir_all(path.parent().expect("a config dir")).expect("config dir");
+        let write = |ligatures: bool, zero: Option<bool>| -> tililix_core::Config {
+            let mut text = format!(
+                "default_profile = \"main\"\n\n[profiles.main]\n\
+                 font_family = \"Fira Code\"\nfont_size = 11.0\nligatures = {ligatures}\n"
+            );
+            if let Some(on) = zero {
+                text.push_str(&format!("\n[profiles.main.font_features]\nzero = {on}\n"));
+            }
+            std::fs::write(&path, &text).expect("config written");
+            let (config, warnings) = tililix_core::Config::from_toml(&text);
+            assert!(warnings.is_empty(), "{warnings:?}\n{text}");
+            config
+        };
+
+        let app = Application::default();
+        app.set_config_for_test(write(true, None));
+        crate::cli_ops::open_window(&app, None);
+        pump(300);
+        let tid = app.workspace().borrow().windows()[0].tabs[0];
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        pump(200);
+        let before = term.last_frame_params().expect("a frame");
+        assert!(before.ligatures);
+
+        write(false, Some(true));
+        app.reload_config();
+        pump(300);
+        let after = term.last_frame_params().expect("a frame");
+        let _ = std::fs::remove_dir_all(&home);
+
+        assert!(!after.ligatures, "the reloaded switch reached the frame");
+        assert_ne!(
+            after.feature_set, before.feature_set,
+            "another feature list"
         );
     }
 }
@@ -916,4 +1157,191 @@ fn pane_background_holds_the_last_push() {
     widget.set_pane_background(light);
     widget.set_pane_background(light);
     assert_eq!(widget.pane_background(), Some(light), "the last push wins");
+}
+
+/// The pane draws through its PaneSurface: a frame reaches the GL presenter,
+/// sized to the surface, with the applied font's feature set, and the grid
+/// fits the surface below its inset.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh a_terminal_renders_through_the_gl_presenter"]
+fn a_terminal_renders_through_the_gl_presenter() {
+    use gtk4::prelude::*;
+    crate::test_display::init_test_display();
+    let widget = quiet_widget();
+    widget
+        .imp()
+        .with_terminal(LockSite::Other, |t| t.feed(b"drawn"));
+    let window = gtk4::Window::new();
+    window.set_default_size(400, 200);
+    window.set_child(Some(&widget));
+    window.present();
+    pump_for(Duration::from_millis(500));
+
+    let surface = widget
+        .imp()
+        .surface
+        .borrow()
+        .clone()
+        .expect("a pane surface");
+    let renders = surface.with_presenter(|p| p.counters().renders);
+    let params = widget
+        .last_frame_params()
+        .expect("a frame reached the presenter");
+    let font = widget.imp().frame.font.get().expect("an applied font");
+    let metrics = widget
+        .imp()
+        .cell_metrics()
+        .expect("the presenter's metrics");
+    let grid = widget.imp().frame.grid.get().expect("a sized grid");
+    let geometry = surface.geometry();
+    window.close();
+
+    assert!(renders >= 1, "the presenter never rendered");
+    assert_eq!(params.size_px, geometry.size_px);
+    assert_eq!(params.feature_set, font.feature_set);
+    assert_eq!(
+        (grid.rows, grid.cols),
+        metrics.grid_size(geometry.size_px, geometry.top_inset_px)
+    );
+}
+
+/// Queues a paint of every surface on each frame-clock tick until `n` ticks
+/// passed (10 s cap), then removes the tick callback.
+fn paint_for_ticks(surfaces: &[crate::pane_surface::PaneSurface], n: u32) {
+    use gtk4::prelude::*;
+    let seen = std::rc::Rc::new(std::cell::Cell::new(0u32));
+    let counter = std::rc::Rc::clone(&seen);
+    let all = surfaces.to_vec();
+    let id = surfaces[0].add_tick_callback(move |_, _| {
+        for surface in &all {
+            surface.queue_draw();
+        }
+        counter.set(counter.get() + 1);
+        glib::ControlFlow::Continue
+    });
+    let done = pump_until(Duration::from_secs(10), || seen.get() >= n);
+    id.remove();
+    assert!(done, "only {} of {n} frame-clock ticks", seen.get());
+}
+
+/// A presented window holding `count` quiet terminals in a grid, with their
+/// surfaces. Another window holds the focus, so the panes' window is
+/// inactive and no cursor blinks.
+fn presented_quiet_panes(
+    count: usize,
+) -> (
+    gtk4::Window,
+    Vec<TerminalWidget>,
+    Vec<crate::pane_surface::PaneSurface>,
+) {
+    use gtk4::prelude::*;
+    let grid = gtk4::Grid::new();
+    grid.set_row_homogeneous(true);
+    grid.set_column_homogeneous(true);
+    let side = (count as f64).sqrt().ceil() as i32;
+    let widgets: Vec<TerminalWidget> = (0..count).map(|_| quiet_widget()).collect();
+    for (i, widget) in widgets.iter().enumerate() {
+        grid.attach(widget, i as i32 % side, i as i32 / side, 1, 1);
+    }
+    let window = gtk4::Window::new();
+    window.set_default_size(1200, 800);
+    window.set_child(Some(&grid));
+    window.present();
+    pump_for(Duration::from_millis(500));
+    // Without a window manager GTK treats the presented window as active and
+    // focuses its first pane, whose cursor would blink. A second window takes
+    // the focus, so the panes' window stays inactive; the process exit
+    // closes it.
+    let other = gtk4::Window::new();
+    other.set_default_size(10, 10);
+    other.present();
+    pump_for(Duration::from_millis(300));
+    let surfaces = widgets
+        .iter()
+        .map(|w| w.imp().surface.borrow().clone().expect("a pane surface"))
+        .collect();
+    (window, widgets, surfaces)
+}
+
+/// The presenter's counters of one surface.
+fn presenter_counters(
+    surface: &crate::pane_surface::PaneSurface,
+) -> crate::presenter::PresenterCounters {
+    surface.with_presenter(|p| p.counters())
+}
+
+/// An unchanged frame key renders nothing over 120 frame-clock ticks of
+/// paints; a selection change alone (it does not move the generation)
+/// renders once.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh terminal_frame_key_unchanged"]
+fn terminal_frame_key_unchanged() {
+    use gtk4::prelude::*;
+    crate::test_display::init_test_display();
+    let (window, widgets, surfaces) = presented_quiet_panes(1);
+    paint_for_ticks(&surfaces, 10);
+    let before = presenter_counters(&surfaces[0]);
+    paint_for_ticks(&surfaces, 120);
+    let idle = presenter_counters(&surfaces[0]);
+    widgets[0].imp().set_selection((0, 0), (0, 2));
+    paint_for_ticks(&surfaces, 10);
+    let selected = presenter_counters(&surfaces[0]);
+    window.close();
+
+    assert_eq!(idle.renders, before.renders, "unchanged input rendered");
+    assert!(idle.reused > before.reused, "the surface asked for frames");
+    assert_eq!(
+        selected.renders,
+        idle.renders + 1,
+        "a selection change alone renders once"
+    );
+}
+
+/// Sixteen idle panes in an unfocused window render nothing over 120 ticks.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh terminal_idle_16_unfocused"]
+fn terminal_idle_16_unfocused() {
+    use gtk4::prelude::*;
+    crate::test_display::init_test_display();
+    let (window, _widgets, surfaces) = presented_quiet_panes(16);
+    paint_for_ticks(&surfaces, 10);
+    let renders = |surfaces: &[crate::pane_surface::PaneSurface]| -> u64 {
+        surfaces.iter().map(|s| presenter_counters(s).renders).sum()
+    };
+    let before = renders(&surfaces);
+    paint_for_ticks(&surfaces, 120);
+    let after = renders(&surfaces);
+    let active = window.is_active();
+    window.close();
+
+    assert!(!active, "precondition: the window is unfocused");
+    assert_eq!(after, before, "idle panes rendered");
+}
+
+/// In steady state after output, a pane holds at most the pool of three
+/// presentation textures plus the scene target.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh terminal_texture_bytes"]
+fn terminal_texture_bytes() {
+    use gtk4::prelude::*;
+    crate::test_display::init_test_display();
+    let (window, widgets, surfaces) = presented_quiet_panes(1);
+    for i in 0..20 {
+        let line = format!("line {i}\r\n");
+        widgets[0]
+            .imp()
+            .with_terminal(LockSite::Other, |t| t.feed(line.as_bytes()));
+        paint_for_ticks(&surfaces, 2);
+    }
+    paint_for_ticks(&surfaces, 30);
+    let memory = presenter_counters(&surfaces[0]).memory;
+    let (w, h) = surfaces[0].geometry().size_px;
+    window.close();
+
+    assert!(memory.texture_bytes > 0, "the pane holds a texture");
+    assert!(
+        memory.texture_bytes <= 4 * u64::from(w) * u64::from(h) * 4,
+        "{} bytes for a {w}×{h} px pane",
+        memory.texture_bytes
+    );
 }

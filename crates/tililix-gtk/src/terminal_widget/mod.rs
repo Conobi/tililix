@@ -1,9 +1,10 @@
-//! Terminal drawing surface widget.
+//! Terminal pane widget.
 //!
-//! A custom [`gtk4::Widget`] subclass that uses a [`gtk4::DrawingArea`] as its
-//! inner rendering surface. Wires together the PTY process, the VT terminal
-//! engine, and the Pango/Cairo renderer so that keystrokes flow from GTK to the
-//! shell and output flows from the shell back to the screen.
+//! A custom [`gtk4::Widget`] whose one child, a `PaneSurface`, covers the whole
+//! pane wrapper (header strip included) and shows the GL renderer's texture.
+//! Wires together the PTY process, the VT terminal engine and the renderer so
+//! that keystrokes flow from GTK to the shell and output flows from the shell
+//! back to the screen.
 //!
 //! ## Data flow
 //!
@@ -15,8 +16,9 @@
 //!                │ wake (G_PRIORITY_HIGH_IDLE)
 //!                ▼
 //! main thread: apply events ──► queue draw
-//!              draw: copy dirty rows into the Snapshot (lock held briefly),
-//!                    render the Snapshot with no lock ──► DrawingArea
+//!              surface snapshot(): copy dirty rows into the Snapshot (lock
+//!                    held briefly), build FrameParams, the presenter renders
+//!                    with no lock ──► GL texture ──► GSK
 //! ```
 
 mod appearance;
@@ -68,13 +70,12 @@ pub(crate) fn set_profile_scrollback(lines: Option<usize>) {
 }
 
 glib::wrapper! {
-    /// Terminal drawing surface widget.
+    /// Terminal pane widget.
     ///
-    /// A focusable custom widget backed by a [`gtk4::DrawingArea`] that
-    /// wires together a PTY process, a libghostty-vt terminal engine,
-    /// and a Pango/Cairo renderer. Keyboard input is encoded and sent
-    /// to the shell; PTY output is parsed by the VT engine and rendered
-    /// to the drawing surface.
+    /// A focusable custom widget whose `PaneSurface` child shows the GL
+    /// renderer's texture of a libghostty-vt terminal fed by a PTY process.
+    /// Keyboard input is encoded and sent to the shell; PTY output is parsed
+    /// by the VT engine and rendered from a snapshot.
     pub struct TerminalWidget(ObjectSubclass<imp::TerminalWidget>)
         @extends gtk4::Widget,
         @implements gtk4::Accessible;
@@ -94,7 +95,7 @@ impl TerminalWidget {
 
     /// Returns the Pango font family configured for this terminal.
     pub(crate) fn font_family(&self) -> String {
-        self.imp().config_font_family.borrow().clone()
+        self.imp().font_request.borrow().family.clone()
     }
 
     /// Returns the scroll adjustment for use by an external scrollbar widget.
@@ -149,21 +150,35 @@ impl TerminalWidget {
         }
     }
 
-    /// Forces the inner drawing area to re-measure and repaint.
+    /// Forces the pane surface to re-measure and repaint.
     ///
-    /// A terminal adopted into a freshly-created tab (a pane torn off
-    /// into a new tab or window) is reparented while that tab is not yet
-    /// realized, and its one-shot `first_draw` size-sync is already spent, so it
-    /// keeps a stale allocation and never repaints on its own once the page
-    /// maps. A fresh terminal, by contrast, self-repaints from its shell's first
-    /// output. Calling this once the destination page is realized nudges the
-    /// drawing area to re-allocate (re-running the resize sync when the size
-    /// differs) and redraw the current grid.
+    /// A terminal adopted into a freshly-created tab (a pane torn off into a
+    /// new tab or window) is reparented while that tab is not yet realized, so
+    /// it can keep a stale allocation and never repaint on its own once the
+    /// page maps. A fresh terminal, by contrast, self-repaints from its shell's
+    /// first output. Calling this once the destination page is realized
+    /// re-allocates the surface (its geometry hook resizes the grid when the
+    /// size differs) and redraws the current grid.
     pub(crate) fn force_repaint(&self) {
-        if let Some(da) = self.imp().drawing_area.borrow().as_ref() {
-            da.queue_resize();
-            da.queue_draw();
+        if let Some(surface) = self.imp().surface.borrow().as_ref() {
+            surface.queue_resize();
+            surface.queue_draw();
         }
+    }
+
+    /// Logical px of the pane's top strip that the header or the context rule
+    /// covers. The surface keeps covering it; the grid starts below it and is
+    /// resized now (the allocation does not change with the inset).
+    pub(crate) fn set_top_inset(&self, logical_px: i32) {
+        if let Some(surface) = self.imp().surface.borrow().as_ref() {
+            surface.set_top_inset(logical_px);
+        }
+    }
+
+    /// Params of the last frame handed to the presenter. Test-only.
+    #[cfg(test)]
+    pub(crate) fn last_frame_params(&self) -> Option<tililix_render::types::FrameParams> {
+        self.imp().frame.last_params.borrow().clone()
     }
 
     /// The public pane number this terminal was built with, which its

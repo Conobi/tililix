@@ -1,5 +1,5 @@
-//! The drawing surface: the inner `DrawingArea`, its draw function and the
-//! bench frame hooks.
+//! The pane's GL surface: its frame func (snapshot refresh, `FrameParams`),
+//! the bench frame hooks, and the synchronized-output hold.
 
 use glib::subclass::prelude::*;
 use gtk4::prelude::*;
@@ -7,19 +7,20 @@ use std::cell::{Cell, Ref, RefCell};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tililix_core::bench::LockSite;
-use tililix_core::CursorStyle;
+use tililix_core::PaneBackground;
+use tililix_render::types::{FeatureSetId, FrameParams, SrgbAlpha, UnfocusedEffects};
 use tililix_term::hold::{self, HoldDecision, HOLD_TIMEOUT};
 use tililix_vt::hold::HoldState;
 use tililix_vt::snapshot::{BeginOutcome, CursorShape, RenderHandle, Snapshot};
 
-use crate::renderer::{RenderParams, TerminalRenderer};
+use super::controllers::GridSize;
+use crate::pane_surface::{PaneSurface, SurfaceGeometry};
+use crate::presenter::{InlinePresenter, Presenter};
 
-/// Per-pane drawing state: the renderer, the snapshot it draws and the
-/// terminal's render handle.
+/// Per-pane drawing state: the snapshot the surface draws, the terminal's
+/// render handle, and the font and grid the surface was last sized with.
 #[derive(Default)]
 pub(in crate::terminal_widget) struct FrameState {
-    /// The Pango/Cairo renderer (created lazily on first draw).
-    pub(in crate::terminal_widget) renderer: RefCell<Option<TerminalRenderer>>,
     /// Main-thread copy of the terminal frame; drawn and hit-tested with no lock held.
     pub(in crate::terminal_widget) snapshot: RefCell<Snapshot>,
     /// Fetched once from the terminal; locked after it (order terminal → render).
@@ -35,31 +36,159 @@ pub(in crate::terminal_widget) struct FrameState {
     pub(in crate::terminal_widget) hold_deadline: RefCell<Option<glib::SourceId>>,
     /// An idle that syncs the scrollbar and pointer from the snapshot is queued.
     pub(in crate::terminal_widget) chrome_sync_queued: Cell<bool>,
+    /// The font the presenter last accepted; `None` until one was.
+    pub(in crate::terminal_widget) font: Cell<Option<AppliedFont>>,
+    /// The grid the terminal and the PTY were last resized to.
+    pub(in crate::terminal_widget) grid: Cell<Option<GridSize>>,
+    /// The fallback colour last handed to the surface.
+    pub(in crate::terminal_widget) fallback: Cell<Option<SrgbAlpha>>,
     /// Snapshot refreshes so far (tests count copies with it).
     #[cfg(test)]
     pub(in crate::terminal_widget) refreshes: Cell<u64>,
+    /// Params of the first frame handed to the presenter (tests).
+    #[cfg(test)]
+    pub(in crate::terminal_widget) first_params: RefCell<Option<FrameParams>>,
+    /// Params of the latest frame handed to the presenter (tests).
+    #[cfg(test)]
+    pub(in crate::terminal_widget) last_params: RefCell<Option<FrameParams>>,
+}
+
+/// What the presenter accepted at the last `set_font`: the interned feature
+/// set, the ligature switch and the scale it was built for (a scale change
+/// needs a new registry entry). The cell metrics stay in the presenter, the
+/// only copy.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::terminal_widget) struct AppliedFont {
+    pub(in crate::terminal_widget) feature_set: FeatureSetId,
+    pub(in crate::terminal_widget) ligatures: bool,
+    pub(in crate::terminal_widget) scale: f64,
+}
+
+/// The widget-owned half of a frame, gathered before the snapshot is read.
+#[derive(Debug, Clone, PartialEq)]
+pub(in crate::terminal_widget) struct FrameInputs {
+    pub(in crate::terminal_widget) geometry: SurfaceGeometry,
+    /// Interned by the presenter for the applied font and switches.
+    pub(in crate::terminal_widget) feature_set: FeatureSetId,
+    pub(in crate::terminal_widget) ligatures: bool,
+    pub(in crate::terminal_widget) focused: bool,
+    /// False during the off half of a blinking cursor.
+    pub(in crate::terminal_widget) blink_on: bool,
+    /// RGBA in `0..=1`, as `set_selection_color` stores it.
+    pub(in crate::terminal_widget) selection: (f64, f64, f64, f64),
+    pub(in crate::terminal_widget) hovered_url: Option<(usize, usize, usize)>,
+    /// Unfocused (transparency, desaturation) from the appearance config.
+    pub(in crate::terminal_widget) unfocused: (f64, f64),
+    /// The pushed pane background; `None` before the first push.
+    pub(in crate::terminal_widget) background: Option<PaneBackground>,
+    /// Global `background_opacity`; read only for the fallback background.
+    pub(in crate::terminal_widget) opacity: f64,
+}
+
+/// The frame's params. The default background is always filled: the pushed
+/// value, else the snapshot's default background at the global opacity, so a
+/// pane drawn before the tab pushed its colour never shows stale defaults.
+pub(in crate::terminal_widget) fn frame_params(
+    snap: &Snapshot,
+    inputs: &FrameInputs,
+) -> FrameParams {
+    use tililix_render::types::CursorStyle;
+    let focused = inputs.focused;
+    let cursor = snap.cursor();
+    let background = inputs.background.unwrap_or_else(|| {
+        let bg = snap.colors().background;
+        tililix_core::pane_background(
+            tililix_core::HexColor {
+                r: bg.r,
+                g: bg.g,
+                b: bg.b,
+            },
+            None,
+            inputs.opacity,
+        )
+    });
+    let (transparency, desaturation) = if focused {
+        (0.0, 0.0)
+    } else {
+        inputs.unfocused
+    };
+    FrameParams {
+        size_px: inputs.geometry.size_px,
+        scale: inputs.geometry.scale,
+        top_inset_px: inputs.geometry.top_inset_px,
+        focused,
+        cursor_visible: cursor
+            .is_some_and(|c| c.visible && (!focused || !c.blinking || inputs.blink_on)),
+        cursor_style: if focused {
+            cursor.map_or(CursorStyle::Block, |c| frame_cursor_style(c.shape))
+        } else {
+            CursorStyle::Hollow
+        },
+        selection_color: srgb_alpha(inputs.selection),
+        hovered_url: inputs.hovered_url,
+        unfocused: UnfocusedEffects {
+            transparency: transparency as f32,
+            desaturation: desaturation as f32,
+        },
+        background: SrgbAlpha {
+            rgb: [background.rgb.r, background.rgb.g, background.rgb.b],
+            alpha: background.alpha,
+        },
+        ligatures: inputs.ligatures,
+        feature_set: inputs.feature_set,
+    }
+}
+
+/// The renderer's cursor style for a DECSCUSR shape.
+fn frame_cursor_style(shape: CursorShape) -> tililix_render::types::CursorStyle {
+    use tililix_render::types::CursorStyle;
+    match shape {
+        CursorShape::Bar => CursorStyle::Bar,
+        CursorShape::Block => CursorStyle::Block,
+        CursorShape::Underline => CursorStyle::Underline,
+        CursorShape::BlockHollow => CursorStyle::Hollow,
+    }
+}
+
+/// `0..=1` RGBA → straight sRGB bytes and an alpha.
+fn srgb_alpha((r, g, b, a): (f64, f64, f64, f64)) -> SrgbAlpha {
+    let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    SrgbAlpha {
+        rgb: [byte(r), byte(g), byte(b)],
+        alpha: a.clamp(0.0, 1.0) as f32,
+    }
+}
+
+/// The configured `background_opacity`; core's default outside an application.
+fn global_background_opacity() -> f64 {
+    gio::Application::default()
+        .and_then(|app| app.downcast::<crate::application::Application>().ok())
+        .map_or(
+            tililix_core::AppearanceConfig::default().background_opacity,
+            |app| app.config().appearance.background_opacity,
+        )
 }
 
 impl super::TerminalWidget {
-    /// Creates the inner `DrawingArea`, its bench frame hooks and its draw
-    /// function, parents it to the widget and stores it. Called once, from
-    /// `constructed`.
-    pub(super) fn install_drawing_area(&self) {
+    /// Creates the pane's `PaneSurface` on an inline GL presenter (the surface
+    /// registers itself for a redraw after a GL context recreation), wires its
+    /// bench frame hooks, frame func and geometry func, and parents it. Called
+    /// once, from `constructed`.
+    pub(super) fn install_surface(&self) {
         let widget = self.obj();
-        // --- Create the inner DrawingArea ---
-        let da = gtk4::DrawingArea::new();
-        da.set_cursor_from_name(Some("text"));
-        da.set_hexpand(true);
-        da.set_vexpand(true);
-        da.set_parent(&*widget);
+        let app_gl = crate::gl_context::app_gl()
+            .expect("Application::startup creates the GL context before any terminal");
+        let surface = PaneSurface::new(Box::new(InlinePresenter::new(app_gl)));
+        // The surface sets its own "text" cursor and expands.
+        surface.set_parent(&*widget);
 
         // Bench: log each painted frame at the end of the frame
         // (after-paint), on whichever frame clock the pane is realized with.
         #[cfg(feature = "bench")]
         {
             let weak = widget.downgrade();
-            da.connect_realize(move |da| {
-                let (Some(widget), Some(clock)) = (weak.upgrade(), da.frame_clock()) else {
+            surface.connect_realize(move |surface| {
+                let (Some(widget), Some(clock)) = (weak.upgrade(), surface.frame_clock()) else {
                     return;
                 };
                 let weak_inner = widget.downgrade();
@@ -74,137 +203,128 @@ impl super::TerminalWidget {
                 widget.imp().bench.borrow_mut().watch_frames(clock, handler);
             });
             let weak = widget.downgrade();
-            da.connect_unrealize(move |_| {
+            surface.connect_unrealize(move |_| {
                 if let Some(widget) = weak.upgrade() {
                     widget.imp().bench.borrow_mut().unwatch_frames();
                 }
             });
         }
 
-        // --- Draw function ---
-        // We need a weak reference to the widget to access imp fields
-        // from inside the draw closure.
-        let weak_widget = widget.downgrade();
-        da.set_draw_func(move |da, cr, width, height| {
-            let Some(widget) = weak_widget.upgrade() else {
-                return;
-            };
-            let imp = widget.imp();
-            // Mapped but its toplevel is suspended or minimized: nobody sees
-            // this frame, so neither copy nor paint it. Nothing is copied, so
-            // `painted_fed` keeps the last painted count and the wake still
-            // draws newer output once the pane shows again.
-            if !imp.is_visible() {
-                return;
+        let weak = widget.downgrade();
+        surface.set_frame_func(move |surface, presenter| {
+            if let Some(widget) = weak.upgrade() {
+                widget.imp().draw_frame(surface, presenter);
             }
-            let pango_ctx = da.pango_context();
+        });
+        let weak = widget.downgrade();
+        surface.set_geometry_func(move |_, geometry| {
+            if let Some(widget) = weak.upgrade() {
+                widget.imp().on_geometry(geometry);
+            }
+        });
+        *self.surface.borrow_mut() = Some(surface);
+    }
 
-            // Lazily create the renderer on first draw (needs PangoContext).
-            // On first creation, synchronize the terminal grid size with
-            // the actual window dimensions — connect_resize fires before
-            // the renderer exists and silently skips.
-            let mut renderer_ref = imp.frame.renderer.borrow_mut();
-            let first_draw = renderer_ref.is_none();
-            if first_draw {
-                let font_family = imp.config_font_family.borrow();
-                let font_size = imp.config_font_size.get();
-                let mut renderer = TerminalRenderer::new(&pango_ctx, &font_family, font_size);
-                renderer.set_default_colors(
-                    imp.config_fg.get(),
-                    imp.config_bg.get(),
-                    imp.config_cursor_color.get(),
+    /// One frame, from inside the surface's `snapshot()`: refreshes the
+    /// snapshot, builds the params and hands both to the presenter, which
+    /// renders only when the frame key moved. No lock is held while it renders.
+    fn draw_frame(&self, surface: &PaneSurface, presenter: &mut dyn Presenter) {
+        // Mapped but its toplevel is suspended or minimized: nobody sees
+        // this frame, so neither copy nor paint it. Nothing is copied, so
+        // `painted_fed` keeps the last painted count and the wake still
+        // draws newer output once the pane shows again.
+        if !self.is_visible() {
+            return;
+        }
+        if let Some(fed) = self.refresh_snapshot() {
+            self.frame.painted_fed.set(fed);
+            self.queue_sync_from_snapshot();
+        }
+        // After the refresh: the frame logs the echo count of the snapshot it paints.
+        #[cfg(feature = "bench")]
+        if let Some(clock) = surface.frame_clock() {
+            self.bench.borrow_mut().on_draw(clock.frame_counter());
+        }
+        let Some(inputs) = self.frame_inputs(surface.geometry()) else {
+            return;
+        };
+        let snap = self.snapshot();
+        let params = frame_params(&snap, &inputs);
+        // What the surface paints where the texture does not reach (stale
+        // size during a resize) and for a hidden pane with no frame yet. The
+        // setter queues a draw, so it runs only when the colour moved.
+        if self.frame.fallback.replace(Some(params.background)) != Some(params.background) {
+            surface.set_fallback_background(params.background);
+        }
+        #[cfg(feature = "bench")]
+        let renders = presenter.counters().renders;
+        presenter.frame(&snap, &params);
+        // Only frames the presenter actually built reach the sink.
+        #[cfg(feature = "bench")]
+        {
+            let counters = presenter.counters();
+            if counters.renders > renders {
+                crate::bench::record_frame(
+                    self.pane_number.get(),
+                    Duration::from_nanos(counters.last_cpu_ns),
+                    &counters.last_stats,
                 );
-                *renderer_ref = Some(renderer);
-                log::debug!("renderer created lazily on first draw");
             }
-            let Some(renderer) = renderer_ref.as_mut() else {
-                return;
-            };
+        }
+        #[cfg(test)]
+        {
+            self.frame
+                .first_params
+                .borrow_mut()
+                .get_or_insert_with(|| params.clone());
+            *self.frame.last_params.borrow_mut() = Some(params);
+        }
+    }
 
-            // The first frame sizes the grid to the real font and area.
-            let first_grid = if first_draw {
-                imp.with_terminal(LockSite::Draw, |terminal| {
-                    // Cell size goes first so the resize below sizes
-                    // libghostty's pixel dimensions with the real font.
-                    terminal
-                        .set_cell_size(renderer.cell_width() as u32, renderer.cell_height() as u32);
-                    let (rows, cols) = renderer.grid_size(f64::from(width), f64::from(height));
-                    if rows == 0 || cols == 0 {
-                        return None;
-                    }
-                    if let Err(e) = terminal.resize(rows, cols) {
-                        log::warn!("first-draw resize to {cols}x{rows} failed: {e}");
-                    }
-                    Some((rows, cols))
-                })
-                .flatten()
-            } else {
-                None
-            };
-            // The PTY learns the first grid once the terminal is released:
-            // resizing it signals the child and needs no terminal access.
-            if let Some((rows, cols)) = first_grid {
-                if let Some(pty) = imp.io.pty_process.borrow().as_ref() {
-                    let _ = pty.resize(cols as u16, rows as u16, width as u16, height as u16);
-                }
-            }
-
-            if let Some(fed) = imp.refresh_snapshot() {
-                imp.frame.painted_fed.set(fed);
-                imp.queue_sync_from_snapshot();
-            }
-            // After the refresh: the frame logs the echo count of the snapshot it paints.
-            #[cfg(feature = "bench")]
-            if let Some(clock) = da.frame_clock() {
-                imp.bench.borrow_mut().on_draw(clock.frame_counter());
-            }
-            let snap = imp.snapshot();
-            let focused = imp.focus.has_focus.get();
-            let cursor = snap.cursor();
-            let hovered_url = imp
+    /// The widget-owned inputs of the next frame; `None` before the first font.
+    fn frame_inputs(&self, geometry: SurfaceGeometry) -> Option<FrameInputs> {
+        let font = self.frame.font.get()?;
+        let background = self.pane_background.get();
+        Some(FrameInputs {
+            geometry,
+            feature_set: font.feature_set,
+            ligatures: font.ligatures,
+            focused: self.focus.has_focus.get(),
+            blink_on: self.focus.cursor_blink_visible.get(),
+            selection: self.selection_color.get(),
+            hovered_url: self
                 .sel
                 .hovered_url
                 .borrow()
                 .as_ref()
-                .map(|h| (h.row, h.start_col, h.end_col));
-            let params = RenderParams {
-                cursor_row: cursor.map_or(0, |c| c.row),
-                cursor_col: cursor.map_or(0, |c| c.col),
-                cursor_visible: cursor.is_some_and(|c| {
-                    c.visible && (!focused || !c.blinking || imp.focus.cursor_blink_visible.get())
-                }),
-                cursor_style: if focused {
-                    cursor.map_or(CursorStyle::Block, |c| cursor_style(c.shape))
-                } else {
-                    CursorStyle::BlockHollow
-                },
-                width: f64::from(width),
-                height: f64::from(height),
-                selection_color: imp.selection_color.get(),
-                hovered_url,
-                viewport_top: snap.viewport().offset,
-                text_transparency: if focused {
-                    0.0
-                } else {
-                    imp.config_unfocused_text_transparency.get()
-                },
-                text_desaturation: if focused {
-                    0.0
-                } else {
-                    imp.config_unfocused_text_desaturation.get()
-                },
-            };
-            renderer.render(cr, &pango_ctx, &snap, &params);
-        });
-
-        *self.drawing_area.borrow_mut() = Some(da);
+                .map(|h| (h.row, h.start_col, h.end_col)),
+            unfocused: (
+                self.config_unfocused_text_transparency.get(),
+                self.config_unfocused_text_desaturation.get(),
+            ),
+            background,
+            // Only the fallback reads it, and reading the config clones it.
+            opacity: if background.is_some() {
+                1.0
+            } else {
+                global_background_opacity()
+            },
+        })
     }
 
-    /// Request a redraw of the inner drawing area.
-    pub(super) fn queue_draw(&self) {
-        let da_ref = self.drawing_area.borrow();
-        if let Some(da) = da_ref.as_ref() {
-            da.queue_draw();
+    /// Tells the surface whether the pane can be seen: a hidden one keeps only
+    /// its last texture and renders nothing.
+    pub(super) fn set_surface_visible(&self, visible: bool) {
+        if let Some(surface) = self.surface.borrow().as_ref() {
+            surface.set_render_visible(visible);
+        }
+    }
+
+    /// Requests a frame of the pane surface. A `queue_draw` on the outer widget
+    /// would not re-run the surface's `snapshot()`, so every redraw comes here.
+    pub(in crate::terminal_widget) fn queue_draw(&self) {
+        if let Some(surface) = self.surface.borrow().as_ref() {
+            surface.queue_draw();
         }
     }
 
@@ -355,12 +475,120 @@ impl super::TerminalWidget {
     }
 }
 
-/// The configured-style enum for a DECSCUSR shape.
-fn cursor_style(shape: CursorShape) -> CursorStyle {
-    match shape {
-        CursorShape::Bar => CursorStyle::Bar,
-        CursorShape::Block => CursorStyle::Block,
-        CursorShape::Underline => CursorStyle::Underline,
-        CursorShape::BlockHollow => CursorStyle::BlockHollow,
+#[cfg(test)]
+mod frame_params_tests {
+    use super::*;
+    use tililix_render::types::{CursorStyle, FeatureSetId};
+    use tililix_vt::Terminal;
+
+    fn snapshot_after(bytes: &[u8]) -> Snapshot {
+        let mut terminal = Terminal::new(4, 10, 0).expect("terminal");
+        terminal.feed(bytes);
+        terminal.snapshot()
+    }
+
+    fn inputs() -> FrameInputs {
+        FrameInputs {
+            geometry: SurfaceGeometry {
+                size_px: (800, 600),
+                scale: 1.25,
+                top_inset_px: 43,
+            },
+            feature_set: FeatureSetId(7),
+            ligatures: true,
+            focused: true,
+            blink_on: true,
+            selection: (0.4, 0.6, 1.0, 0.3),
+            hovered_url: Some((1, 2, 5)),
+            unfocused: (0.2, 0.1),
+            background: None,
+            opacity: 0.92,
+        }
+    }
+
+    #[test]
+    fn geometry_font_url_and_selection_pass_through() {
+        let p = frame_params(&snapshot_after(b""), &inputs());
+        assert_eq!((p.size_px, p.scale, p.top_inset_px), ((800, 600), 1.25, 43));
+        assert_eq!(p.feature_set, FeatureSetId(7));
+        assert!(p.ligatures);
+        assert_eq!(p.hovered_url, Some((1, 2, 5)));
+        assert_eq!(
+            p.selection_color,
+            SrgbAlpha {
+                rgb: [102, 153, 255],
+                alpha: 0.3
+            }
+        );
+    }
+
+    #[test]
+    fn before_the_first_push_the_background_is_the_snapshot_s_at_the_global_opacity() {
+        let snap = snapshot_after(b"");
+        let bg = snap.colors().background;
+        assert_eq!(
+            frame_params(&snap, &inputs()).background,
+            SrgbAlpha {
+                rgb: [bg.r, bg.g, bg.b],
+                alpha: 0.92
+            }
+        );
+    }
+
+    #[test]
+    fn the_pushed_background_wins() {
+        let mut i = inputs();
+        i.background = Some(PaneBackground {
+            rgb: tililix_core::HexColor { r: 1, g: 2, b: 3 },
+            alpha: 0.5,
+        });
+        assert_eq!(
+            frame_params(&snapshot_after(b""), &i).background,
+            SrgbAlpha {
+                rgb: [1, 2, 3],
+                alpha: 0.5
+            }
+        );
+    }
+
+    #[test]
+    fn an_unfocused_pane_gets_a_hollow_cursor_and_the_effects() {
+        let mut i = inputs();
+        i.focused = false;
+        let p = frame_params(&snapshot_after(b""), &i);
+        assert!(!p.focused);
+        assert_eq!(p.cursor_style, CursorStyle::Hollow);
+        assert_eq!(
+            p.unfocused,
+            UnfocusedEffects {
+                transparency: 0.2,
+                desaturation: 0.1
+            }
+        );
+    }
+
+    #[test]
+    fn a_focused_pane_gets_no_effects_and_the_decscusr_shape() {
+        let p = frame_params(&snapshot_after(b"\x1b[6 q"), &inputs());
+        assert_eq!(p.cursor_style, CursorStyle::Bar);
+        assert_eq!(p.unfocused, UnfocusedEffects::default());
+    }
+
+    #[test]
+    fn a_blinking_cursor_hides_in_its_off_phase_only_when_focused() {
+        let snap = snapshot_after(b"\x1b[5 q");
+        let mut i = inputs();
+        i.blink_on = false;
+        assert!(!frame_params(&snap, &i).cursor_visible);
+        i.focused = false;
+        assert!(
+            frame_params(&snap, &i).cursor_visible,
+            "an unfocused cursor does not blink"
+        );
+    }
+
+    #[test]
+    fn dectcem_off_hides_the_cursor() {
+        assert!(!frame_params(&snapshot_after(b"\x1b[?25l"), &inputs()).cursor_visible);
     }
 }

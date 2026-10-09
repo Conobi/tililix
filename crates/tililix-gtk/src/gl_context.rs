@@ -432,7 +432,7 @@ mod tests {
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh init_with_a_failing_loader"]
     fn init_with_a_failing_loader_stores_nothing() {
-        crate::test_display::init_test_display();
+        crate::test_display::init_test_display_without_gl();
         let display = gdk4::Display::default().expect("the wrapper's display");
         let err = init_with(&display, |api| {
             Gl::load_with(api, &mut |_| std::ptr::null())
@@ -534,7 +534,7 @@ mod tests {
         if std::env::var_os(ALERT_CHILD_VAR).is_none() {
             return;
         }
-        crate::test_display::init_test_display();
+        crate::test_display::init_test_display_without_gl();
         let app = crate::application::Application::new(gio::ApplicationFlags::NON_UNIQUE);
         let mut attempts = 0_u32;
         glib::timeout_add_local(Duration::from_millis(50), move || {

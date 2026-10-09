@@ -54,11 +54,14 @@ const INITIAL_ROWS: usize = 24;
 /// Initial terminal columns.
 const INITIAL_COLS: usize = 80;
 
+/// Selection overlay RGBA in `0..=1` until the pane's accent is resynced.
+const DEFAULT_SELECTION_COLOR: (f64, f64, f64, f64) = (0.4, 0.6, 1.0, 0.3);
+
 /// Inner implementation for [`super::TerminalWidget`].
 pub struct TerminalWidget {
-    /// The inner drawing surface. Created during `constructed` and
-    /// unparented during `dispose`.
-    pub(super) drawing_area: RefCell<Option<gtk4::DrawingArea>>,
+    /// The GL surface covering the whole pane wrapper, header strip included.
+    /// Created during `constructed` and unparented during `dispose`.
+    pub(super) surface: RefCell<Option<crate::pane_surface::PaneSurface>>,
     /// The terminal behind its lock; GTK code reaches it only through
     /// [`Self::with_terminal`].
     shared: RefCell<Option<Arc<TerminalShared>>>,
@@ -91,16 +94,8 @@ pub struct TerminalWidget {
     key_repeat: RefCell<tililix_core::KeyRepeatState>,
     /// Source ID for the fallback key repeat timer.
     repeat_source: RefCell<Option<glib::SourceId>>,
-    /// Config font family for renderer creation on first draw.
-    pub(super) config_font_family: RefCell<String>,
-    /// Config font size for renderer creation on first draw.
-    config_font_size: Cell<f64>,
-    /// Config default foreground color for renderer creation on first draw.
-    config_fg: Cell<(f64, f64, f64)>,
-    /// Config default background color for renderer creation on first draw.
-    config_bg: Cell<(f64, f64, f64)>,
-    /// Config cursor color for renderer creation on first draw.
-    config_cursor_color: Cell<(f64, f64, f64)>,
+    /// The font the pane's profile asks for; applied at the surface's scale.
+    pub(super) font_request: RefCell<super::appearance::FontRequest>,
     /// Cached unfocused text transparency from appearance config.
     pub(super) config_unfocused_text_transparency: Cell<f64>,
     /// Cached unfocused text desaturation from appearance config.
@@ -133,7 +128,7 @@ pub struct TerminalWidget {
 impl Default for TerminalWidget {
     fn default() -> Self {
         Self {
-            drawing_area: RefCell::new(None),
+            surface: RefCell::new(None),
             shared: RefCell::new(None),
             io: PaneIo::default(),
             frame: FrameState::default(),
@@ -142,16 +137,12 @@ impl Default for TerminalWidget {
             vis: VisibilityState::default(),
             input: RefCell::new(None),
             suppress_primary_release: Cell::new(false),
-            selection_color: Cell::new(crate::renderer::DEFAULT_SELECTION_COLOR),
+            selection_color: Cell::new(DEFAULT_SELECTION_COLOR),
             current_title: RefCell::new(String::new()),
             last_mouse_pos: Cell::new((0.0, 0.0)),
             key_repeat: RefCell::new(tililix_core::KeyRepeatState::new()),
             repeat_source: RefCell::new(None),
-            config_font_family: RefCell::new("monospace".to_string()),
-            config_font_size: Cell::new(12.0),
-            config_fg: Cell::new((1.0, 1.0, 1.0)),
-            config_bg: Cell::new((0.0, 0.0, 0.0)),
-            config_cursor_color: Cell::new((1.0, 1.0, 1.0)),
+            font_request: RefCell::new(super::appearance::FontRequest::default()),
             config_unfocused_text_transparency: Cell::new(0.2),
             config_unfocused_text_desaturation: Cell::new(0.1),
             scroll_adjustment: gtk4::Adjustment::new(0.0, 0.0, 0.0, 1.0, 0.0, 0.0),
@@ -230,11 +221,13 @@ impl ObjectImpl for TerminalWidget {
             .with(|s| s.borrow_mut().take())
             .unwrap_or(defaults.scrollback_lines);
 
-        // Store font values for the lazy renderer creation.
-        // Colors are transient — overwritten by apply_profile_scheme
-        // in create_terminal before any frame renders.
-        *self.config_font_family.borrow_mut() = font_family;
-        self.config_font_size.set(font_size);
+        // The profile's family and size; its feature and ligature switches
+        // arrive with `apply_font_config`, called by `create_terminal`.
+        *self.font_request.borrow_mut() = super::appearance::FontRequest {
+            family: font_family,
+            points: font_size,
+            ..super::appearance::FontRequest::default()
+        };
 
         // --- Create the VT terminal ---
         let mut terminal = Terminal::new(INITIAL_ROWS, INITIAL_COLS, scrollback)
@@ -258,7 +251,8 @@ impl ObjectImpl for TerminalWidget {
         // The terminal is shared first: the PTY side's parse thread holds it.
         *self.shared.borrow_mut() = Some(TerminalShared::new(terminal));
         self.start_pty_io();
-        self.install_drawing_area();
+        self.install_surface();
+        self.apply_font();
 
         *self.input.borrow_mut() = Some(input);
         // Make this widget focusable so it can receive keyboard events.
@@ -290,11 +284,10 @@ impl ObjectImpl for TerminalWidget {
         // Drop VT state.
         self.input.borrow_mut().take();
         self.shared.borrow_mut().take();
-        self.frame.renderer.borrow_mut().take();
 
-        // Unparent the DrawingArea.
-        if let Some(da) = self.drawing_area.borrow_mut().take() {
-            da.unparent();
+        // Unparent the surface; dropping it drops the presenter and its GL objects.
+        if let Some(surface) = self.surface.borrow_mut().take() {
+            surface.unparent();
         }
     }
 }

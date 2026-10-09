@@ -22,13 +22,6 @@ mod desktop_sink;
 mod dnd;
 mod event_sound;
 mod ffi;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the terminal widget draws through it once the GL path is wired"
-    )
-)]
 mod gl_context;
 pub mod input;
 mod keybinds;
@@ -36,27 +29,12 @@ mod logging;
 mod notifications;
 mod pane_launch;
 mod pane_status;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the terminal widget becomes one once the GL path is wired"
-    )
-)]
 mod pane_surface;
 mod preferences;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the terminal widget draws through it once the GL path is wired"
-    )
-)]
 mod presenter;
 mod priority;
 mod profile_picker;
 mod reconcile;
-pub mod renderer;
 mod scoped_css;
 mod shortcuts_window;
 mod sound_picker;

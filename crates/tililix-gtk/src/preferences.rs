@@ -2639,4 +2639,112 @@ mod tests {
             tililix_core::profile::MAX_FONT_FEATURES - 1
         );
     }
+
+    /// End to end with a bundled font: the profile editor's "Font Features"
+    /// expander lists Fira Code's own switches, and turning ligatures off
+    /// there reaches the pane's frame with another interned feature list.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_profile_editor_lists_the_font_s_features"]
+    fn the_profile_editor_lists_the_font_s_features_and_ligatures_off_reach_the_frame() {
+        /// Every descendant of `root` that is a `T`, depth first.
+        fn descendants<T: IsA<gtk4::Widget>>(root: &gtk4::Widget) -> Vec<T> {
+            let mut found = Vec::new();
+            let mut stack = vec![root.clone()];
+            while let Some(widget) = stack.pop() {
+                if let Some(hit) = widget.downcast_ref::<T>() {
+                    found.push(hit.clone());
+                }
+                let mut child = widget.first_child();
+                while let Some(c) = child {
+                    child = c.next_sibling();
+                    stack.push(c);
+                }
+            }
+            found
+        }
+
+        crate::test_display::init_test_display_with_test_fonts();
+        libadwaita::init().expect("adw init");
+        // Apply saves under XDG_CONFIG_HOME: keep it off the developer's file.
+        let home =
+            std::env::temp_dir().join(format!("tililix-e2e-features-{}", std::process::id()));
+        std::fs::create_dir_all(&home).expect("scratch config home");
+        std::env::set_var("XDG_CONFIG_HOME", &home);
+        assert!(crate::config_watcher::config_path().starts_with(&home));
+
+        let app = crate::application::Application::default();
+        let mut config = tililix_core::Config::default();
+        // `Config::default()` holds no profile: insert the default one.
+        let name = config.default_profile.clone();
+        config.profiles.insert(
+            name.clone(),
+            tililix_core::Profile {
+                font_family: "Fira Code".into(),
+                ligatures: true,
+                ..tililix_core::Profile::default()
+            },
+        );
+        app.set_config_for_test(config);
+        crate::cli_ops::open_window(&app, None);
+        pump(300);
+        let (wid, tid, pane) = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            let window = &ws.windows()[0];
+            let tid = window.tabs[0];
+            (window.id, tid, ws.tab(tid).expect("tab").layout.focused())
+        };
+        let term = app
+            .tab_widget(tid)
+            .expect("tab widget")
+            .terminal_for(pane)
+            .expect("terminal");
+        pump(200);
+        let before = term.last_frame_params().expect("a frame");
+        assert!(before.ligatures, "ligatures are on by default");
+
+        let window = app.window_widget(wid).expect("the window");
+        let draft = DraftState::new(app.config());
+        let dialog = show_preferences_from_draft(&window, &draft, Some(&name));
+        pump(300);
+        let nav = find_nav(dialog.upcast_ref()).expect("the navigation view");
+        let page = nav.visible_page().expect("the editor page");
+        let root: &gtk4::Widget = page.upcast_ref();
+
+        let expander = descendants::<adw::ExpanderRow>(root)
+            .into_iter()
+            .find(|row| row.title() == "Font Features")
+            .expect("the font features expander");
+        assert!(expander.is_sensitive(), "Fira Code has optional features");
+        let subtitles: Vec<String> = descendants::<adw::SwitchRow>(expander.upcast_ref())
+            .iter()
+            .filter_map(|row| row.subtitle())
+            .map(|s| s.to_string())
+            .collect();
+        for tag in ["ss01", "zero"] {
+            assert!(
+                subtitles.iter().any(|s| s == tag),
+                "no `{tag}` row in {subtitles:?}"
+            );
+        }
+
+        let ligatures = descendants::<adw::SwitchRow>(root)
+            .into_iter()
+            .find(|row| row.title() == "Ligatures")
+            .expect("the ligature switch");
+        ligatures.set_active(false);
+        let apply = draft.apply_buttons.borrow()[0].clone();
+        assert!(apply.is_sensitive(), "the switch is a pending edit");
+        apply.emit_clicked();
+        pump(300);
+
+        let after = term.last_frame_params().expect("a frame");
+        assert!(!after.ligatures, "ligatures off reaches the frame");
+        assert_ne!(
+            after.feature_set, before.feature_set,
+            "another feature list"
+        );
+        dialog.force_close();
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }

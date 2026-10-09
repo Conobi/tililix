@@ -50,13 +50,6 @@ mod imp {
         /// Per-tab CSS provider for the tab-wide context indicator
         /// (frame outline + tab tint); empty when the tab has no context.
         pub(super) context_css: gtk4::CssProvider,
-        /// Provider carrying the per-pane background tints of this tab.
-        /// Separate from `context_css` because it is keyed on panes, not on
-        /// the tab, and is rebuilt on a different trigger.
-        pub(super) tint_css: gtk4::CssProvider,
-        /// The CSS last loaded into `tint_css`, so an unchanged tint neither
-        /// re-parses the provider nor invalidates every widget on the display.
-        pub(super) tint_css_text: RefCell<String>,
         /// Unique CSS class scoping this tab's indicator rules.
         pub(super) css_class: String,
         /// The CSS last loaded into `context_css`. A restrip repaints the
@@ -115,8 +108,6 @@ mod imp {
                 tab_number: Cell::new(0),
                 tab_id: Cell::new(None),
                 context_css: gtk4::CssProvider::new(),
-                tint_css: gtk4::CssProvider::new(),
-                tint_css_text: RefCell::new(String::new()),
                 indicator_css: RefCell::new(String::new()),
                 indicator_colors: RefCell::new(Vec::new()),
                 indicator_badge_applied: Cell::new(false),
@@ -172,13 +163,6 @@ mod imp {
             gtk4::style_context_add_provider_for_display(
                 &display,
                 &self.context_css,
-                gtk4::STYLE_PROVIDER_PRIORITY_USER + 1,
-            );
-            // Above the chrome provider, whose `.scheme-<slug>` rule paints the
-            // untinted background this replaces.
-            gtk4::style_context_add_provider_for_display(
-                &display,
-                &self.tint_css,
                 gtk4::STYLE_PROVIDER_PRIORITY_USER + 1,
             );
             // A tab moved to another window travels whole: no relayout runs
@@ -478,7 +462,6 @@ mod imp {
         pub(super) fn remove_indicator_provider(&self) {
             if let Some(display) = gdk4::Display::default() {
                 gtk4::style_context_remove_provider_for_display(&display, &self.context_css);
-                gtk4::style_context_remove_provider_for_display(&display, &self.tint_css);
             }
         }
     }
@@ -532,14 +515,6 @@ pub(crate) fn apply_font_family(label: &gtk4::Label, font_family: &str) {
     let attrs = pango::AttrList::new();
     attrs.insert(pango::AttrFontDesc::new(&fd));
     label.set_attributes(Some(&attrs));
-}
-
-/// The CSS class scoping one pane's own rules, derived from its id.
-///
-/// Derived rather than allocated so it needs no registry and stays stable
-/// across the reparenting a drag performs.
-fn pane_css_class(pane_id: PaneId) -> String {
-    format!("tililix-p-{}", pane_id.0.simple())
 }
 
 /// Renders a badge circle as a `GIcon` texture.
@@ -641,9 +616,9 @@ fn disconnect_title_signal_of(
 const RESIZE_STEP: f64 = 0.05;
 
 /// Pane header height in pixels (min-height + padding from CSS).
-const HEADER_HEIGHT: i32 = 34;
+pub(crate) const HEADER_HEIGHT: i32 = 34;
 
-/// Top margin keeping a terminal's first row clear of what is drawn over it.
+/// Top inset (logical px) keeping a terminal's first row clear of what is drawn over it.
 ///
 /// A multi-pane tab always reserves the header, so focus switches never
 /// resize a pane. A one-pane tab has no header but still draws the context
@@ -1359,6 +1334,7 @@ impl TabWidget {
             log::warn!("color scheme resolution: {w}");
         }
         terminal.apply_profile_scheme(scheme);
+        terminal.apply_font_config(profile);
 
         let exit_id = self.connect_shell_exit(&terminal, pane_id);
         self.connect_focus_sync(&terminal, pane_id);
@@ -1431,7 +1407,7 @@ impl TabWidget {
         wrapper.add_css_class(&class);
         if let Some(terminal) = self.terminal_for(pane_id) {
             terminal.apply_profile_scheme(scheme);
-            terminal.apply_font_config(&profile.font_family, profile.font_size);
+            terminal.apply_font_config(profile);
             terminal.apply_cursor_config(profile.cursor_style);
         }
         if let Some(label) = self.imp().header_labels.borrow().get(&pane_id) {
@@ -2050,7 +2026,6 @@ impl TabWidget {
 
         overlay.add_controller(drop_target);
 
-        overlay.add_css_class(&pane_css_class(pane_id));
         imp.wrappers.borrow_mut().insert(pane_id, overlay.clone());
         imp.header_labels
             .borrow_mut()
@@ -2463,7 +2438,7 @@ impl TabWidget {
 
     /// Pushes every pane of this tab its background (scheme background, the
     /// context colour it shows at its profile's tint strength, the global
-    /// opacity), then repaints the tint stylesheet from the same values.
+    /// opacity); the renderer and the header gradient both read it.
     ///
     /// The background is a function of inputs that move independently: the
     /// colour a pane shows (which changes when it, or its tab, is tagged), the
@@ -2473,9 +2448,8 @@ impl TabWidget {
     ///
     /// Untagged panes are pushed too: the pushed value is what the header
     /// gradient reads. A pane with no terminal or no scheme yet is skipped; its
-    /// creation runs this again. The setter queues a draw only on a change and
-    /// the stylesheet is reloaded only when its text changed, so a no-op call
-    /// costs a comparison per pane and a string build.
+    /// creation runs this again. The setter queues a draw only on a change, so a
+    /// no-op call costs a comparison per pane.
     pub(crate) fn repaint_pane_tints(&self) {
         let Some(app) = gio::Application::default()
             .and_then(|a| a.downcast::<crate::application::Application>().ok())
@@ -2513,7 +2487,6 @@ impl TabWidget {
                 .collect()
         };
         let opacity = config.appearance.background_opacity;
-        let mut tints = Vec::with_capacity(shown.len());
         for (pane_id, spec, strength) in &shown {
             let Some(terminal) = self.terminal_for(*pane_id) else {
                 continue;
@@ -2531,11 +2504,7 @@ impl TabWidget {
                 .map(|rgb| (rgb, *strength));
             let background = tililix_core::pane_background(base, tint, opacity);
             terminal.set_pane_background(background);
-            if context.is_some() {
-                tints.push((*pane_id, background.rgb));
-            }
         }
-        self.paint_pane_tints(&tints, opacity);
     }
 
     /// Re-resolves one pane's badge/border and repaints the tab's pane
@@ -2632,12 +2601,12 @@ impl TabWidget {
         self.sync_top_inset(pane_id);
     }
 
-    /// Sets `pane_id`'s terminal top margin from [`top_inset`], reading the
+    /// Sets `pane_id`'s grid inset from [`top_inset`], reading the
     /// tab's pane count and whether the pane's context rule is shown.
     ///
     /// Both the focus pass and the context repaint come through here, so the
-    /// margin follows the rule whichever of them moved last. No borrow is held
-    /// while the margin is set: a relayout can move focus, whose handler
+    /// inset follows the rule whichever of them moved last. No borrow is held
+    /// while the inset is set: a relayout can move focus, whose handler
     /// borrows `model` mutably.
     fn sync_top_inset(&self, pane_id: PaneId) {
         let imp = self.imp();
@@ -2649,41 +2618,8 @@ impl TabWidget {
             .is_some_and(|rule| rule.is_visible());
         let terminal = imp.terminals.borrow().get(&pane_id).cloned();
         if let Some(terminal) = terminal {
-            terminal.set_margin_top(top_inset(multi_pane, rule_visible));
+            terminal.set_top_inset(top_inset(multi_pane, rule_visible));
         }
-    }
-
-    /// Loads the tint stylesheet: one rule per pane showing a context colour,
-    /// painting its pushed background at `opacity` on its wrapper.
-    ///
-    /// The entries come from the *resolved* context, not the pane's own,
-    /// because a pane inheriting its tab's colour is showing that colour and is
-    /// tinted by it. Only the badge and the frame stay pane-scoped — those
-    /// exist to mark a pane that differs from its neighbours.
-    ///
-    /// The pane's background is painted by CSS on its wrapper rather than by
-    /// the renderer (the renderer leaves default cells alone so the window's
-    /// opacity shows through), so the tint is a stylesheet rule keyed on a
-    /// per-pane class. The whole tab's rules are rebuilt in one string and
-    /// skipped when unchanged: re-parsing a display-attached provider
-    /// invalidates the style of every widget on the display.
-    fn paint_pane_tints(&self, tints: &[(PaneId, tililix_core::HexColor)], opacity: f64) {
-        let mut css = String::new();
-        for (pane_id, rgb) in tints {
-            css.push_str(&format!(
-                ".{} {{ background: rgba({},{},{},{opacity}); }} ",
-                pane_css_class(*pane_id),
-                rgb.r,
-                rgb.g,
-                rgb.b,
-            ));
-        }
-        let imp = self.imp();
-        if *imp.tint_css_text.borrow() == css {
-            return;
-        }
-        imp.tint_css.load_from_string(&css);
-        *imp.tint_css_text.borrow_mut() = css;
     }
 
     /// Paints the tab-wide indicator: the tab tint and the tab badge, from
@@ -4975,25 +4911,6 @@ mod tests {
         }
     }
 
-    /// The `rgba(...)` triple the tint stylesheet currently paints `pane` with,
-    /// or `None` when it carries no rule for that pane.
-    fn tint_rgb(tab: &TabWidget, pane: PaneId) -> Option<(u8, u8, u8)> {
-        let css = tab.imp().tint_css_text.borrow().clone();
-        let head = format!(".{} {{ background: rgba(", pane_css_class(pane));
-        let rest = css.split(&head).nth(1)?;
-        let numbers: Vec<u8> = rest
-            .split(')')
-            .next()?
-            .split(',')
-            .take(3)
-            .filter_map(|n| n.trim().parse().ok())
-            .collect();
-        match numbers[..] {
-            [r, g, b] => Some((r, g, b)),
-            _ => None,
-        }
-    }
-
     /// Gives `pane`'s terminal a scheme, the way pane creation and a profile
     /// switch both do, so it has a base background to tint.
     fn dress_pane(tab: &TabWidget, pane: PaneId, scheme: &tililix_core::ColorScheme) {
@@ -5134,7 +5051,7 @@ mod tests {
     }
 
     /// Tagging a pane, then the whole tab, pushes every pane of the tab its
-    /// new background, and the stylesheet still paints what the pane holds.
+    /// new background.
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh background_retag"]
     fn background_retag() {
@@ -5154,12 +5071,6 @@ mod tests {
             .expect("a pane colour");
         crate::reconcile::apply(&app, &summary);
         assert_pushed(&app, tid, &tab, "after a pane tag");
-        let tinted = pushed(&tab, panes[0]).rgb;
-        assert_eq!(
-            tint_rgb(&tab, panes[0]),
-            Some((tinted.r, tinted.g, tinted.b)),
-            "the stylesheet paints what the pane holds"
-        );
 
         for &pane in &panes {
             stain(&tab, pane);
@@ -5700,8 +5611,9 @@ mod tests {
     }
 
     /// A one-pane tab's colour is its tab's, so it is drawn under the window
-    /// bar and the terminal's first row keeps its place; a split reserves the
-    /// header instead.
+    /// bar and the terminal's first row keeps its place. A split reserves the
+    /// header instead: always as the frame's grid inset, never as a margin
+    /// (the surface covers the strip).
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_context_rule_does_not_cover_the_first_row"]
     fn the_context_rule_does_not_cover_the_first_row() {
@@ -5718,7 +5630,17 @@ mod tests {
         let config = app.config();
         let (scheme, _) = tililix_core::resolve_color_scheme("gruvbox-dark", &config.color_schemes);
         dress_pane(&tab, only, scheme);
-        let margin = |pane: PaneId| tab.terminal_for(pane).expect("terminal").margin_top();
+        let inset = |pane: PaneId| {
+            let terminal = tab.terminal_for(pane).expect("terminal");
+            assert_eq!(
+                terminal.margin_top(),
+                0,
+                "the surface covers the header strip"
+            );
+            let params = terminal.last_frame_params().expect("a drawn frame");
+            (params.top_inset_px, params.scale)
+        };
+        pump(200);
         let write = |tag: Option<tililix_core::context::ContextTag>| {
             let summary = {
                 let ws = app.workspace();
@@ -5729,13 +5651,13 @@ mod tests {
             pump(200);
         };
 
-        assert_eq!(margin(only), 0, "no colour, no rule, no inset");
+        assert_eq!(inset(only).0, 0, "no colour, no rule, no inset");
         assert!(!window_bar_rule(&tab));
 
         write(Some(context_tag(25.0)));
         assert!(window_bar_rule(&tab), "the tab's colour is under the bar");
         assert!(!pane_rule_shown(&tab, only), "and not over the pane");
-        assert_eq!(margin(only), 0, "so the first row keeps its place");
+        assert_eq!(inset(only).0, 0, "so the first row keeps its place");
 
         write(None);
         assert!(!window_bar_rule(&tab), "the rule is gone with the colour");
@@ -5750,7 +5672,12 @@ mod tests {
         };
         assert_eq!(panes.len(), 2);
         for pane in panes {
-            assert_eq!(margin(pane), HEADER_HEIGHT, "a split reserves the header");
+            let (px, scale) = inset(pane);
+            assert_eq!(
+                px,
+                crate::pane_surface::inset_px(HEADER_HEIGHT, scale),
+                "a split reserves the header"
+            );
         }
     }
 
