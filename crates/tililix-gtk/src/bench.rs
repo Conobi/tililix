@@ -3,11 +3,12 @@
 //! [`tililix_core::bench`]) and writes them to
 //! `$XDG_RUNTIME_DIR/tililix-bench-<pid>.log` at each prompt marker and
 //! when the application stops; the final write adds one `lockhist` line per
-//! lock site, cumulative since start-up (the kit keeps the last line per site).
+//! lock site, cumulative since start-up (the kit keeps the last line per site),
+//! then one `framestats` line per pane that drew a GL frame.
 //! CLI clients never initialise the recorder, so a client run from a bench
 //! build writes nothing.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
@@ -18,12 +19,36 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use glib::prelude::ObjectExt;
 use tililix_core::bench;
+use tililix_render::types::FrameStats;
 
 static RECORDER: OnceLock<Recorder> = OnceLock::new();
 
 /// Big enough that a run's few thousand short lines never reach the disk
 /// between prompt markers.
 const BUFFER: usize = 1 << 20;
+
+/// Keys of a `framestats` line after `pane=`, in order; each value is a per-pane sum.
+const FRAME_KEYS: [&str; 14] = [
+    "frames",
+    "cpu_us",
+    "draws",
+    "rows",
+    "rebuilt",
+    "up_atlas",
+    "up_inst",
+    "up_img",
+    "tex_alloc",
+    "growths",
+    "resets",
+    "raster",
+    "hits",
+    "misses",
+];
+/// Index of the frame CPU in `FrameTotals`: summed in ns, written in µs.
+const CPU: usize = 1;
+
+/// One pane's sums, indexed like `FRAME_KEYS`.
+type FrameTotals = [u64; FRAME_KEYS.len()];
 
 /// Where the instance with process id `pid` writes its log: the user's
 /// private runtime directory, else the temp directory (also where the bench
@@ -42,6 +67,8 @@ struct Recorder {
     failed: AtomicBool,
     /// Main-thread terminal-lock waits, indexed like `LockSite::ALL`.
     lock_waits: Mutex<[bench::LockWaitHistogram; 4]>,
+    /// Per-pane frame sums, written at the final flush only.
+    frames: Mutex<BTreeMap<u32, FrameTotals>>,
 }
 
 impl Recorder {
@@ -60,6 +87,7 @@ impl Recorder {
             out: Mutex::new(out),
             failed: AtomicBool::new(false),
             lock_waits: Mutex::new(Default::default()),
+            frames: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -88,10 +116,36 @@ impl Recorder {
         }
     }
 
+    /// Adds one frame of `pane`; sums saturate, so a long session cannot wrap them.
+    fn record_frame(&self, pane: u32, cpu: std::time::Duration, stats: &FrameStats) {
+        let frame: FrameTotals = [
+            1,
+            u64::try_from(cpu.as_nanos()).unwrap_or(u64::MAX),
+            stats.draw_calls.into(),
+            stats.rows_in_frame.into(),
+            stats.rows_rebuilt.into(),
+            stats.upload_atlas_bytes,
+            stats.upload_instance_bytes,
+            stats.upload_image_bytes,
+            stats.texture_bytes_allocated,
+            stats.atlas_growths.into(),
+            stats.atlas_resets.into(),
+            stats.glyphs_rasterized.into(),
+            stats.shape_hits.into(),
+            stats.shape_misses.into(),
+        ];
+        let mut frames = self.frames.lock().unwrap_or_else(|e| e.into_inner());
+        let sums = frames.entry(pane).or_insert([0; FRAME_KEYS.len()]);
+        for (sum, n) in sums.iter_mut().zip(frame) {
+            *sum = sum.saturating_add(n);
+        }
+    }
+
     /// Writes one `lockhist` line per site (every wait since start-up, never
-    /// reset), then every buffered event. Called only at application stop;
-    /// marker flushes go through `write` and add no `lockhist` line. A
-    /// failure voids the run like a failed write does; it is never returned.
+    /// reset), then one `framestats` line per pane in pane order, then every
+    /// buffered event. Called only at application stop; marker flushes go
+    /// through `write` and add neither. A failure voids the run like a failed
+    /// write does; it is never returned.
     fn flush(&self) {
         let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
         let waits = self
@@ -99,10 +153,20 @@ impl Recorder {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        let frames = self
+            .frames
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let result = bench::LockSite::ALL
             .iter()
             .zip(&waits)
             .try_for_each(|(site, hist)| hist.write_line(&mut *out, *site))
+            .and_then(|()| {
+                frames
+                    .iter()
+                    .try_for_each(|(pane, sums)| write_framestats(&mut *out, *pane, sums))
+            })
             .and_then(|()| out.flush());
         if let Err(e) = result {
             self.fail(&e);
@@ -115,6 +179,16 @@ impl Recorder {
             log::warn!("bench: write failed, the bench log is incomplete: {e}");
         }
     }
+}
+
+/// Writes `framestats pane=<n>` followed by each `FRAME_KEYS` entry and its sum.
+fn write_framestats(out: &mut impl Write, pane: u32, sums: &FrameTotals) -> io::Result<()> {
+    write!(out, "framestats pane={pane}")?;
+    for (i, (key, sum)) in FRAME_KEYS.iter().zip(sums).enumerate() {
+        let value = if i == CPU { sum / 1_000 } else { *sum };
+        write!(out, " {key}={value}")?;
+    }
+    writeln!(out)
 }
 
 /// Opens this process's bench log. Call once, in the primary instance,
@@ -149,6 +223,27 @@ fn record_lock_wait(site: bench::LockSite, wait_us: u64) {
 pub(crate) fn record(event: bench::Event) {
     if let Some(recorder) = RECORDER.get() {
         recorder.write(glib::monotonic_time(), &event);
+    }
+}
+
+/// Sums FrameStats and frame CPU per pane; written at the final flush only, one line per pane:
+/// "framestats pane=<n> frames=<n> cpu_us=<sum> draws=<n> rows=<n> rebuilt=<n> up_atlas=<B>
+///  up_inst=<B> up_img=<B> tex_alloc=<B> growths=<n> resets=<n> raster=<n> hits=<n> misses=<n>\n"
+/// `frames` counts calls; `cpu` is the frame's main-thread CPU time. Nothing happens before `init`.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the GL draw path calls it once the renderer is wired"
+    )
+)]
+pub(crate) fn record_frame(
+    pane: Option<u32>,
+    cpu: std::time::Duration,
+    stats: &tililix_render::types::FrameStats,
+) {
+    if let Some(recorder) = RECORDER.get() {
+        recorder.record_frame(pane.unwrap_or(0), cpu, stats);
     }
 }
 
@@ -540,6 +635,76 @@ mod tests {
             lines[1],
             "lockhist site=draw max=300 buckets=0,0,0,1,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0"
         );
+    }
+
+    fn some_frame() -> FrameStats {
+        FrameStats {
+            frames_built: 1,
+            draw_calls: 5,
+            rows_in_frame: 40,
+            rows_rebuilt: 2,
+            upload_atlas_bytes: 4096,
+            upload_instance_bytes: 640,
+            glyphs_rasterized: 3,
+            shape_hits: 7,
+            shape_misses: 1,
+            ..FrameStats::default()
+        }
+    }
+
+    /// Frames are summed per pane and written once, at the final flush, after the lock waits.
+    #[test]
+    fn the_final_flush_writes_each_panes_frame_sums() {
+        let path = temp_log("framestats");
+        let recorder = Recorder::open(&path).expect("open the log");
+        recorder.record_frame(2, std::time::Duration::from_micros(1500), &some_frame());
+        recorder.record_frame(2, std::time::Duration::from_nanos(700_400), &some_frame());
+        recorder.record_frame(
+            1,
+            std::time::Duration::from_micros(10),
+            &FrameStats::default(),
+        );
+        recorder.flush();
+        let text = std::fs::read_to_string(&path).expect("read the log");
+        std::fs::remove_file(&path).expect("remove the log");
+        let tail: Vec<&str> = text.lines().rev().take(3).collect();
+        assert_eq!(
+            tail,
+            [
+                "framestats pane=2 frames=2 cpu_us=2200 draws=10 rows=80 rebuilt=4 \
+                 up_atlas=8192 up_inst=1280 up_img=0 tex_alloc=0 growths=0 resets=0 \
+                 raster=6 hits=14 misses=2",
+                "framestats pane=1 frames=1 cpu_us=10 draws=0 rows=0 rebuilt=0 up_atlas=0 \
+                 up_inst=0 up_img=0 tex_alloc=0 growths=0 resets=0 raster=0 hits=0 misses=0",
+                "lockhist site=other max=0 buckets=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0",
+            ],
+            "{text:?}"
+        );
+    }
+
+    /// A long session saturates a sum instead of wrapping it.
+    #[test]
+    fn frame_sums_saturate() {
+        let path = temp_log("framestats-saturate");
+        let recorder = Recorder::open(&path).expect("open the log");
+        let huge = FrameStats {
+            upload_atlas_bytes: u64::MAX,
+            ..FrameStats::default()
+        };
+        recorder.record_frame(0, std::time::Duration::MAX, &huge);
+        recorder.record_frame(0, std::time::Duration::MAX, &huge);
+        recorder.flush();
+        let text = std::fs::read_to_string(&path).expect("read the log");
+        std::fs::remove_file(&path).expect("remove the log");
+        let line = text.lines().last().expect("a framestats line");
+        assert!(line.contains(" up_atlas=18446744073709551615 "), "{line}");
+        assert!(line.contains(" cpu_us=18446744073709551 "), "{line}");
+    }
+
+    #[test]
+    fn frames_wait_for_init() {
+        record_frame(Some(1), std::time::Duration::ZERO, &FrameStats::default());
+        assert!(RECORDER.get().is_none());
     }
 
     #[test]
