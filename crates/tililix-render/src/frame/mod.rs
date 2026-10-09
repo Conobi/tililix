@@ -14,7 +14,7 @@ mod rows;
 use std::marker::PhantomData;
 use std::ops::Range;
 
-use tililix_vt::snapshot::{KittyFrame, Snapshot, SnapshotColors};
+use tililix_vt::snapshot::{Snapshot, SnapshotColors};
 use tililix_vt::{PlacementLayer, PlacementRenderInfo};
 
 use crate::font::registry::GridHandle;
@@ -416,6 +416,7 @@ impl Renderer {
     /// Clear, Kitty below-bg, backgrounds, Kitty below-text, glyphs, Kitty above-text,
     /// selection, URL, cursor, then the final pass into `target` (a direct frame drew there).
     /// Backgrounds go before every glyph so ligature ink may spill into neighbour cells.
+    /// Images are cropped to the grid so none paints over the inset strip or the slivers.
     fn paint(
         &self,
         gl: &Gl,
@@ -423,7 +424,7 @@ impl Renderer {
         clear: SrgbAlpha,
         ranges: &Ranges,
         target: TargetId,
-        kitty: &KittyFrame,
+        snapshot: &Snapshot,
     ) -> Result<(FenceHandle, PaintStats), RenderError> {
         let missing = || RenderError::from(GlError::Other("frame targets missing".into()));
         let present = self.pool.texture(target).ok_or_else(missing)?;
@@ -434,23 +435,39 @@ impl Renderer {
             }
             PresentMode::Direct => Painter::begin_direct(gl, present, uniforms, clear)?,
         };
+        let kitty = snapshot.kitty();
         let cell_px = uniforms.cell_px;
+        let grid_px = (
+            idx(snapshot.cols()).saturating_mul(cell_px.0),
+            idx(snapshot.rows()).saturating_mul(cell_px.1),
+        );
         self.images.draw(
             &mut painter,
             kitty,
             PlacementLayer::BelowBackground,
             cell_px,
+            grid_px,
         );
         if let Some(bg) = self.bg_buf.as_ref().filter(|_| !self.scratch.bg.is_empty()) {
             painter.backgrounds(bg);
         }
-        self.images
-            .draw(&mut painter, kitty, PlacementLayer::BelowText, cell_px);
+        self.images.draw(
+            &mut painter,
+            kitty,
+            PlacementLayer::BelowText,
+            cell_px,
+            grid_px,
+        );
         if let Some(glyphs) = self.glyph_buf.as_ref() {
             draw_range(&mut painter, glyphs, &ranges.text);
         }
-        self.images
-            .draw(&mut painter, kitty, PlacementLayer::AboveText, cell_px);
+        self.images.draw(
+            &mut painter,
+            kitty,
+            PlacementLayer::AboveText,
+            cell_px,
+            grid_px,
+        );
         if let Some(glyphs) = self.glyph_buf.as_ref() {
             draw_range(&mut painter, glyphs, &ranges.selection);
             draw_range(&mut painter, glyphs, &ranges.url);
@@ -508,14 +525,8 @@ impl FrameRenderer for Renderer {
             cell_px: (metrics.width, metrics.height),
             grid: grid.id(),
         };
-        let (fence, paint) = self.paint(
-            gl,
-            &uniforms,
-            palette.clear(),
-            &ranges,
-            target,
-            snapshot.kitty(),
-        )?;
+        let (fence, paint) =
+            self.paint(gl, &uniforms, palette.clear(), &ranges, target, snapshot)?;
         self.pool.hold(target);
         // Drawn: the pane is visible again. A frame that failed above leaves it hidden.
         self.hidden = None;
@@ -671,11 +682,15 @@ pub fn apply_unfocused_effects(
 }
 
 /// In device px (libghostty's placement pixels are device px): destination relative to the
-/// grid origin, source in texels. None when a cell size or a destination/source extent is
-/// zero, as libghostty and Ghostty skip those.
+/// grid origin, source in texels, both cropped to the `grid_px` rectangle. libghostty gives
+/// negative rows and columns for placements partly scrolled off the top or left; uncropped,
+/// they would paint over the pane header the surface also covers. None when a cell size or a
+/// destination/source extent is zero (libghostty and Ghostty skip those) or nothing of the
+/// placement lies on the grid.
 pub fn placement_geometry(
     info: &PlacementRenderInfo,
     cell_px: (u32, u32),
+    grid_px: (u32, u32),
 ) -> Option<ImageInstance> {
     let extents = [
         cell_px.0,
@@ -689,21 +704,58 @@ pub fn placement_geometry(
         return None;
     }
     let (cw, ch) = (f64::from(cell_px.0), f64::from(cell_px.1));
-    let dest_x = f64::from(info.viewport_col) * cw + f64::from(info.x_offset);
-    let dest_y = f64::from(info.viewport_row) * ch + f64::from(info.y_offset);
+    let x = crop_axis(
+        f64::from(info.viewport_col) * cw + f64::from(info.x_offset),
+        f64::from(info.pixel_width),
+        f64::from(info.source_x),
+        f64::from(info.source_width),
+        f64::from(grid_px.0),
+    )?;
+    let y = crop_axis(
+        f64::from(info.viewport_row) * ch + f64::from(info.y_offset),
+        f64::from(info.pixel_height),
+        f64::from(info.source_y),
+        f64::from(info.source_height),
+        f64::from(grid_px.1),
+    )?;
     Some(ImageInstance {
         dest: [
-            dest_x as f32,
-            dest_y as f32,
-            info.pixel_width as f32,
-            info.pixel_height as f32,
+            x.dest as f32,
+            y.dest as f32,
+            x.dest_len as f32,
+            y.dest_len as f32,
         ],
         src: [
-            info.source_x as f32,
-            info.source_y as f32,
-            info.source_width as f32,
-            info.source_height as f32,
+            x.src as f32,
+            y.src as f32,
+            x.src_len as f32,
+            y.src_len as f32,
         ],
+    })
+}
+
+/// One axis of a placement cropped to `0..limit`.
+struct Span {
+    dest: f64,
+    dest_len: f64,
+    src: f64,
+    src_len: f64,
+}
+
+/// Crops the destination `dest..dest + dest_len` to `0..limit` and the source by the same
+/// fraction, so the visible part keeps its scale; None when nothing is left.
+fn crop_axis(dest: f64, dest_len: f64, src: f64, src_len: f64, limit: f64) -> Option<Span> {
+    let start = dest.max(0.0);
+    let end = (dest + dest_len).min(limit);
+    if end <= start {
+        return None;
+    }
+    let texels_per_px = src_len / dest_len;
+    Some(Span {
+        dest: start,
+        dest_len: end - start,
+        src: src + (start - dest) * texels_per_px,
+        src_len: (end - start) * texels_per_px,
     })
 }
 
@@ -761,6 +813,9 @@ mod tests {
 
     use tililix_vt::PlacementRenderInfo;
 
+    /// A grid large enough that nothing in the older cases is cropped.
+    const BIG: (u32, u32) = (1000, 1000);
+
     /// A 4x2-pixel image placed at cell (1, 2), drawn at 8x4 px.
     fn info() -> PlacementRenderInfo {
         PlacementRenderInfo {
@@ -783,7 +838,7 @@ mod tests {
 
     #[test]
     fn geometry_scales_source_to_placement_pixel_size() {
-        let g = placement_geometry(&info(), (10, 20)).expect("drawable placement");
+        let g = placement_geometry(&info(), (10, 20), BIG).expect("drawable placement");
         assert_eq!(g.dest, [20.0, 20.0, 8.0, 4.0]);
         assert_eq!(g.src, [0.0, 0.0, 4.0, 2.0]);
     }
@@ -795,7 +850,7 @@ mod tests {
             grid_rows: 0,
             ..info()
         };
-        assert!(placement_geometry(&i, (10, 20)).is_some());
+        assert!(placement_geometry(&i, (10, 20), BIG).is_some());
     }
 
     #[test]
@@ -806,7 +861,7 @@ mod tests {
                 pixel_height: h,
                 ..info()
             };
-            assert_eq!(placement_geometry(&i, (10, 20)), None, "dest {w}x{h}");
+            assert_eq!(placement_geometry(&i, (10, 20), BIG), None, "dest {w}x{h}");
         }
     }
 
@@ -818,28 +873,101 @@ mod tests {
                 source_height: h,
                 ..info()
             };
-            assert_eq!(placement_geometry(&i, (10, 20)), None, "source {w}x{h}");
+            assert_eq!(
+                placement_geometry(&i, (10, 20), BIG),
+                None,
+                "source {w}x{h}"
+            );
         }
     }
 
     #[test]
     fn geometry_rejects_zero_cell_size() {
-        assert_eq!(placement_geometry(&info(), (0, 20)), None);
-        assert_eq!(placement_geometry(&info(), (10, 0)), None);
+        assert_eq!(placement_geometry(&info(), (0, 20), BIG), None);
+        assert_eq!(placement_geometry(&info(), (10, 0), BIG), None);
     }
 
     #[test]
-    fn geometry_keeps_offsets_and_partly_visible_cells() {
+    fn geometry_keeps_offsets() {
         let i = PlacementRenderInfo {
-            viewport_col: -1,
+            viewport_col: 1,
             x_offset: 3,
             y_offset: 2,
             source_x: 1,
             ..info()
         };
-        let g = placement_geometry(&i, (10, 20)).expect("drawable placement");
-        assert_eq!((g.dest[0], g.dest[1]), (-7.0, 22.0));
+        let g = placement_geometry(&i, (10, 20), BIG).expect("drawable placement");
+        assert_eq!((g.dest[0], g.dest[1]), (13.0, 22.0));
         assert_eq!(g.src[0], 1.0);
+    }
+
+    /// A 50x70 image drawn 1:1 at cell (0, 0) on a 10x5 grid of 11x24 cells.
+    fn tall() -> PlacementRenderInfo {
+        PlacementRenderInfo {
+            viewport_col: 0,
+            viewport_row: 0,
+            pixel_width: 50,
+            pixel_height: 70,
+            source_width: 50,
+            source_height: 70,
+            ..info()
+        }
+    }
+
+    const CELL: (u32, u32) = (11, 24);
+    const GRID: (u32, u32) = (110, 120);
+
+    #[test]
+    fn geometry_crops_rows_scrolled_above_the_grid() {
+        let i = PlacementRenderInfo {
+            viewport_row: -1,
+            ..tall()
+        };
+        let g = placement_geometry(&i, CELL, GRID).expect("partly visible");
+        assert_eq!(g.dest, [0.0, 0.0, 50.0, 46.0]);
+        assert_eq!(g.src, [0.0, 24.0, 50.0, 46.0]);
+    }
+
+    #[test]
+    fn geometry_crops_right_and_bottom_overflow() {
+        let i = PlacementRenderInfo {
+            viewport_col: 8,
+            viewport_row: 4,
+            ..tall()
+        };
+        let g = placement_geometry(&i, CELL, GRID).expect("partly visible");
+        assert_eq!(g.dest, [88.0, 96.0, 22.0, 24.0]);
+        assert_eq!(g.src, [0.0, 0.0, 22.0, 24.0]);
+    }
+
+    #[test]
+    fn geometry_crops_the_source_in_proportion_when_scaled() {
+        // 50x70 texels drawn at 100x140 px, one row (24 px) scrolled off: 12 texels go.
+        let i = PlacementRenderInfo {
+            viewport_row: -1,
+            pixel_width: 100,
+            pixel_height: 140,
+            ..tall()
+        };
+        let g = placement_geometry(&i, CELL, GRID).expect("partly visible");
+        assert_eq!(g.dest, [0.0, 0.0, 100.0, 116.0]);
+        assert_eq!(g.src, [0.0, 12.0, 50.0, 58.0]);
+    }
+
+    #[test]
+    fn geometry_drops_placements_outside_the_grid() {
+        for (col, row) in [(0, -3), (10, 0), (0, 5), (-5, 0)] {
+            let i = PlacementRenderInfo {
+                viewport_col: col,
+                viewport_row: row,
+                ..tall()
+            };
+            assert_eq!(
+                placement_geometry(&i, CELL, GRID),
+                None,
+                "at ({col}, {row})"
+            );
+        }
     }
 
     #[test]

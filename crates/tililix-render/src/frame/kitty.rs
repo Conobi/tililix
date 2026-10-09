@@ -107,13 +107,14 @@ impl ImageCache {
     }
 
     /// One draw call per drawable placement of `layer` with an uploaded image, in the
-    /// snapshot's order.
+    /// snapshot's order, each cropped to the `grid_px` rectangle (device px).
     pub(super) fn draw(
         &self,
         painter: &mut Painter<'_>,
         kitty: &KittyFrame,
         layer: PlacementLayer,
         cell_px: (u32, u32),
+        grid_px: (u32, u32),
     ) {
         for placement in drawable(kitty).filter(|p| p.layer == layer) {
             let Some(pixels) = kitty.images.get(&placement.info.image_id) else {
@@ -122,7 +123,7 @@ impl ImageCache {
             let Some(texture) = self.textures.get(&(pixels.id, pixels.fingerprint)) else {
                 continue;
             };
-            if let Some(instance) = placement_geometry(&placement.info, cell_px) {
+            if let Some(instance) = placement_geometry(&placement.info, cell_px, grid_px) {
                 painter.image(texture, &instance);
             }
         }

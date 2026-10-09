@@ -455,7 +455,7 @@ fn frame_signatures() {
     let _: fn(&mut Renderer, PresentMode) = <Renderer as FrameRenderer>::set_present_mode;
     let _: fn([f32; 3], f32, UnfocusedEffects) -> ([f32; 3], f32, bool) =
         frame::apply_unfocused_effects;
-    let _: fn(&PlacementRenderInfo, (u32, u32)) -> Option<ImageInstance> =
+    let _: fn(&PlacementRenderInfo, (u32, u32), (u32, u32)) -> Option<ImageInstance> =
         frame::placement_geometry;
     let _: Option<FrameStats> = None;
 }

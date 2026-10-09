@@ -23,7 +23,9 @@ pub(in crate::terminal_widget) struct GridSize {
     pub(in crate::terminal_widget) rows: usize,
     pub(in crate::terminal_widget) cols: usize,
     pub(in crate::terminal_widget) cell_px: (u32, u32),
-    /// PTY `ws_xpixel`/`ws_ypixel`: the area below the inset, saturated to u16.
+    /// PTY `ws_xpixel`/`ws_ypixel`: exactly cols x cell width and rows x cell
+    /// height, as CSI 14t reports, saturated to u16. Programs divide these by
+    /// the cell counts to size images, so the slivers must not count.
     pub(in crate::terminal_widget) pty_px: (u16, u16),
 }
 
@@ -46,12 +48,17 @@ pub(in crate::terminal_widget) fn grid_for(
         return None;
     }
     let (rows, cols) = metrics.grid_size(geometry.size_px, geometry.top_inset_px);
-    let px = |v: u32| u16::try_from(v).unwrap_or(u16::MAX);
+    let span = |cells: usize, cell: u32| {
+        let px = u32::try_from(cells)
+            .unwrap_or(u32::MAX)
+            .saturating_mul(cell);
+        u16::try_from(px).unwrap_or(u16::MAX)
+    };
     Some(GridSize {
         rows,
         cols,
         cell_px: (metrics.width, metrics.height),
-        pty_px: (px(width), px(height.saturating_sub(geometry.top_inset_px))),
+        pty_px: (span(cols, metrics.width), span(rows, metrics.height)),
     })
 }
 
@@ -259,9 +266,19 @@ mod grid_tests {
         assert!(split.rows < full.rows);
         assert_eq!(
             split.pty_px,
-            (800, 566),
+            (800, 560),
             "the PTY's pixels exclude the header"
         );
+    }
+
+    /// `kitten icat` divides these by the cell counts to get the cell size; the
+    /// slivers around the grid would skew it (11x24 cells read as 11.1x24.6).
+    #[test]
+    fn the_pty_pixels_are_exactly_the_grid() {
+        let m = metrics(11, 24);
+        let grid = grid_for(&m, &geometry((1105, 789), 1.0, 34)).expect("a grid");
+        assert_eq!((grid.cols, grid.rows), (100, 31));
+        assert_eq!(grid.pty_px, (1100, 744));
     }
 
     #[test]

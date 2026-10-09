@@ -587,3 +587,61 @@ fn italic_text_leans_right() {
         assert!(lean(1) > 1.0, "{api:?}: italic bar leans {}", lean(1));
     }
 }
+
+/// A red-over-green image scrolled one row above the grid shows only its green half, and
+/// nothing of it reaches the 34 px header strip; a blue image hanging past the last column
+/// and row leaves the slivers to the background.
+#[test]
+fn kitty_images_cropped_to_the_grid() {
+    let bytes = [
+        &b"\x1b[1;1H\x1b_Ga=T,f=32,s=1,v=2,c=2,r=2,i=1,C=1,q=2;/wAA/wD/AP8=\x1b\\"[..],
+        b"\x1b[3;1H\n",
+        b"\x1b[3;5H\x1b_Ga=T,f=32,s=1,v=1,c=3,r=2,i=2,C=1,q=2;AAD//w==\x1b\\",
+    ]
+    .concat();
+    for api in apis_under_test() {
+        let mut fx = Fixture::new(api, "Fira Code", POINTS);
+        // The scrolled image's top row needs history to live in.
+        let mut term = fx.scrollback_terminal(3, 6, 10);
+        tililix_vt::enable_kitty_graphics(&term, 1 << 20).expect("kitty graphics");
+        let mut snap = Snapshot::new();
+        refresh(&mut term, &mut snap, &bytes);
+        let mut p = fx.params(&snap);
+        p.background = SrgbAlpha {
+            rgb: TINT,
+            alpha: 1.0,
+        };
+        p.top_inset_px = 34;
+        p.size_px = (p.size_px.0 + 5, p.size_px.1 + 34 + 7);
+        let (_, img) = fx.draw(&snap, &p);
+
+        let (w, h) = p.size_px;
+        let m = fx.metrics;
+        for y in 0..34 {
+            for x in 0..w {
+                assert!(
+                    near(px(&img, (x, y)), opaque(TINT), 2),
+                    "{api:?}: ({x}, {y}) in the header strip is {:?}",
+                    px(&img, (x, y))
+                );
+            }
+        }
+        assert!(
+            near(px(&img, fx.center(&p, 0, 0)), [0, 255, 0, 255], 2),
+            "{api:?}: row 0 shows the image's lower half, not {:?}",
+            px(&img, fx.center(&p, 0, 0))
+        );
+        assert!(
+            near(px(&img, fx.center(&p, 2, 5)), [0, 0, 255, 255], 2),
+            "{api:?}: the overflowing image keeps its visible part"
+        );
+        for xy in [(w - 2, 34 + 2 * m.height + 2), (4 * m.width + 2, h - 2)] {
+            assert!(
+                near(px(&img, xy), opaque(TINT), 2),
+                "{api:?}: {xy:?} in a sliver is {:?}",
+                px(&img, xy)
+            );
+        }
+        assert_frame_golden("kitty_cropped", &img);
+    }
+}

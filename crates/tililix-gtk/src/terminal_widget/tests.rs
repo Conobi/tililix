@@ -921,10 +921,23 @@ mod visibility_tests {
             (after.rows, after.cols),
             "the terminal follows the grid"
         );
+        let span = |cells: usize, px: u32| u32::try_from(cells).expect("small grid") * px;
         assert_eq!(
-            u32::from(after.pty_px.1),
-            geometry.size_px.1 - geometry.top_inset_px,
-            "the PTY's pixel height excludes the header"
+            (u32::from(after.pty_px.0), u32::from(after.pty_px.1)),
+            (
+                span(after.cols, metrics.width),
+                span(after.rows, metrics.height)
+            ),
+            "the PTY's pixels are the grid's, without the header or the slivers"
+        );
+        let reported = term
+            .imp()
+            .with_terminal(LockSite::Other, |t| t.pixel_size())
+            .expect("the terminal");
+        assert_eq!(
+            reported,
+            (u32::from(after.pty_px.0), u32::from(after.pty_px.1)),
+            "CSI 14t reports what the PTY says"
         );
         assert_eq!(term.margin_top(), 0, "the surface covers the header strip");
     }
