@@ -20,16 +20,31 @@ struct Face {
 }
 
 fn spec(family: &str) -> FontSpec {
-    FontSpec::new(family, 11.0, 96.0, 1.0, FontRenderOptions { hint_style: HintStyle::Slight })
+    FontSpec::new(
+        family,
+        11.0,
+        96.0,
+        1.0,
+        FontRenderOptions {
+            hint_style: HintStyle::Slight,
+        },
+    )
 }
 
 fn face(family: &str, cell_family: &str) -> Face {
     font_common::init();
     let ctx = font_common::context(1.0);
-    let desc = FaceSet::new(&spec(family)).description(FontStyle::Regular).clone();
+    let desc = FaceSet::new(&spec(family))
+        .description(FontStyle::Regular)
+        .clone();
     let font = ctx.load_font(&desc).expect("bundled font loads");
     let metrics = CellMetrics::measure(&ctx, &spec(cell_family)).expect("bundled font measures");
-    Face { ctx, desc, font, metrics }
+    Face {
+        ctx,
+        desc,
+        font,
+        metrics,
+    }
 }
 
 /// Glyph ids Pango gives `text` in `face` with default features (calt and liga on).
@@ -54,24 +69,37 @@ fn only(ids: Vec<u32>) -> u32 {
 }
 
 fn key(glyph: u32, flags: GlyphFlags) -> GlyphKey {
-    GlyphKey { font: FontId(0), glyph, flags }
+    GlyphKey {
+        font: FontId(0),
+        glyph,
+        flags,
+    }
 }
 
 #[test]
 fn a_text_glyph_is_padded_coverage_around_its_ink() {
     let face = face("Fira Mono", "Fira Mono");
     let m = only(glyph_ids(&face, "M"));
-    let b = rasterize(&face.font, key(m, GlyphFlags::empty()), &face.metrics, 4096)
-        .expect("M has ink");
+    let b =
+        rasterize(&face.font, key(m, GlyphFlags::empty()), &face.metrics, 4096).expect("M has ink");
     let cw = face.metrics.width as i32;
     assert_eq!(b.format, AtlasFormat::R8);
     assert_eq!(b.pixels.len(), (b.width * b.height) as usize);
     assert!(b.width >= 3 && b.height >= 3, "{}x{}", b.width, b.height);
     assert!(b.top < 0, "the ink sits above the baseline");
-    assert!(b.left <= 0 && b.left + b.width as i32 <= cw + 1, "M stays in its cell");
+    assert!(
+        b.left <= 0 && b.left + b.width as i32 <= cw + 1,
+        "M stays in its cell"
+    );
     let w = b.width as usize;
-    assert!(b.pixels[..w].iter().all(|&p| p == 0), "top pad row is transparent");
-    assert!(b.pixels.chunks(w).all(|row| row[0] == 0), "left pad column is transparent");
+    assert!(
+        b.pixels[..w].iter().all(|&p| p == 0),
+        "top pad row is transparent"
+    );
+    assert!(
+        b.pixels.chunks(w).all(|row| row[0] == 0),
+        "left pad column is transparent"
+    );
     assert!(b.pixels.iter().any(|&p| p > 200), "solid stems");
 }
 
@@ -79,14 +107,38 @@ fn a_text_glyph_is_padded_coverage_around_its_ink() {
 fn a_space_has_no_ink() {
     let face = face("Fira Mono", "Fira Mono");
     let space = only(glyph_ids(&face, " "));
-    assert_eq!(rasterize(&face.font, key(space, GlyphFlags::empty()), &face.metrics, 4096), None);
+    assert_eq!(
+        rasterize(
+            &face.font,
+            key(space, GlyphFlags::empty()),
+            &face.metrics,
+            4096
+        ),
+        None
+    );
 }
 
 #[test]
 fn a_glyph_larger_than_the_cap_is_skipped() {
     let face = face("Fira Mono", "Fira Mono");
     let m = only(glyph_ids(&face, "M"));
-    assert_eq!(rasterize(&face.font, key(m, GlyphFlags::empty()), &face.metrics, 4), None);
+    assert_eq!(
+        rasterize(&face.font, key(m, GlyphFlags::empty()), &face.metrics, 4),
+        None
+    );
+}
+
+/// Every pixel of the 1 px border is fully transparent: no ink was clipped at the edge.
+fn assert_clean_pad(b: &GlyphBitmap) {
+    let bpp = b.format.bytes_per_pixel();
+    let (w, h) = (b.width as usize, b.height as usize);
+    let alpha = |x: usize, y: usize| b.pixels[(y * w + x) * bpp + bpp - 1];
+    let border = (0..w)
+        .flat_map(|x| [(x, 0), (x, h - 1)])
+        .chain((0..h).flat_map(|y| [(0, y), (w - 1, y)]));
+    for (x, y) in border {
+        assert_eq!(alpha(x, y), 0, "pad pixel ({x}, {y}) of {w}x{h} is inked");
+    }
 }
 
 fn golden(name: &str, bitmap: &GlyphBitmap) {
@@ -105,10 +157,23 @@ fn ligature_golden() {
     let ids = glyph_ids(&face, "->");
     assert_eq!(ids.len(), 2, "Fira Code keeps one glyph per cell: {ids:?}");
     let plain = [only(glyph_ids(&face, "-")), only(glyph_ids(&face, ">"))];
-    assert_ne!(ids[1], plain[1], "contextual alternates replaced the arrowhead");
-    let head = rasterize(&face.font, key(ids[1], GlyphFlags::empty()), &face.metrics, 4096)
-        .expect("the arrowhead has ink");
-    assert!(head.left < 0, "the arrowhead reaches back into the stem's cell");
+    assert_ne!(ids[0], plain[0], "contextual alternates replaced the stem");
+    assert_ne!(
+        ids[1], plain[1],
+        "contextual alternates replaced the arrowhead"
+    );
+    let head = rasterize(
+        &face.font,
+        key(ids[1], GlyphFlags::empty()),
+        &face.metrics,
+        4096,
+    )
+    .expect("the arrowhead has ink");
+    assert!(
+        head.left + 1 < 0,
+        "the arrowhead reaches back into the stem's cell"
+    );
+    assert_clean_pad(&head);
     golden("fira_code_arrow", &head);
 }
 
@@ -116,7 +181,10 @@ fn ligature_golden() {
 fn emoji_cover_fit_golden() {
     let face = face("Noto Color Emoji", "Fira Mono");
     let emoji = '\u{1F600}';
-    assert!(face.font.has_char(emoji), "U+1F600 is in the bundled emoji subset");
+    assert!(
+        face.font.has_char(emoji),
+        "U+1F600 is in the bundled emoji subset"
+    );
     let id = only(glyph_ids(&face, &emoji.to_string()));
     let flags = GlyphFlags::COLOR | GlyphFlags::WIDE;
     let b = rasterize(&face.font, key(id, flags), &face.metrics, 2048).expect("emoji has ink");
@@ -127,9 +195,21 @@ fn emoji_cover_fit_golden() {
     );
     let (w, h) = (b.width as i32, b.height as i32);
     assert_eq!(b.format, AtlasFormat::Rgba8);
-    assert!(b.left >= -1 && b.left + w <= 2 * cw + 2, "inside two cells: {} {w}", b.left);
-    assert!(b.top >= -base - 1 && b.top + h <= ch - base + 2, "inside the cell: {} {h}", b.top);
-    assert!(w - 2 >= 2 * cw - cw / 10 - 1 || h - 2 >= ch - 1, "cover: one side meets the box");
+    assert!(
+        b.left >= -1 && b.left + w <= 2 * cw + 2,
+        "inside two cells: {} {w}",
+        b.left
+    );
+    assert!(
+        b.top >= -base - 1 && b.top + h <= ch - base + 2,
+        "inside the cell: {} {h}",
+        b.top
+    );
+    assert!(
+        w - 2 >= 2 * cw - cw / 10 - 1 || h - 2 >= ch - 1,
+        "cover: one side meets the box: {w}x{h}"
+    );
+    assert_clean_pad(&b);
     golden("emoji_cover_wide", &b);
 }
 
@@ -137,8 +217,14 @@ fn emoji_cover_fit_golden() {
 fn gray_white_colour_golden() {
     let face = face("Fira Mono", "Fira Mono");
     let m = only(glyph_ids(&face, "M"));
-    let b = rasterize(&face.font, key(m, GlyphFlags::COLOR), &face.metrics, 2048).expect("M has ink");
-    assert_eq!(b.format, AtlasFormat::R8, "an outline glyph drawn in white needs no colour atlas");
+    let b =
+        rasterize(&face.font, key(m, GlyphFlags::COLOR), &face.metrics, 2048).expect("M has ink");
+    assert_eq!(
+        b.format,
+        AtlasFormat::R8,
+        "an outline glyph drawn in white needs no colour atlas"
+    );
     assert_eq!(b.pixels.len(), (b.width * b.height) as usize);
+    assert_clean_pad(&b);
     golden("gray_white_as_r8", &b);
 }

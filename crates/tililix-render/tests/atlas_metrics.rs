@@ -11,7 +11,15 @@ use tililix_render::types::{
 const SCALES: [f64; 4] = [1.0, 1.25, 1.5, 2.0];
 
 fn spec(family: &str, scale: f64) -> FontSpec {
-    FontSpec::new(family, 11.0, 96.0, scale, FontRenderOptions { hint_style: HintStyle::Slight })
+    FontSpec::new(
+        family,
+        11.0,
+        96.0,
+        scale,
+        FontRenderOptions {
+            hint_style: HintStyle::Slight,
+        },
+    )
 }
 
 /// The bundled fonts with the Cairo options `measure` applies, positions unrounded.
@@ -61,8 +69,16 @@ fn width_is_the_widest_ascii_advance_at_every_scale() {
             let ctx = oracle_context(scale);
             let spec = spec(family, scale);
             let m = CellMetrics::measure(&ctx, &spec).expect("bundled font measures");
-            assert_eq!(m.width, layout_cell_width(&ctx, &spec), "{family} at {scale}");
-            assert_eq!((m.height, m.baseline), font_height(&ctx, &spec), "{family} at {scale}");
+            assert_eq!(
+                m.width,
+                layout_cell_width(&ctx, &spec),
+                "{family} at {scale}"
+            );
+            assert_eq!(
+                (m.height, m.baseline),
+                font_height(&ctx, &spec),
+                "{family} at {scale}"
+            );
         }
     }
 }
@@ -73,7 +89,10 @@ fn metrics_follow_the_device_size() {
     let one = CellMetrics::measure(&ctx, &spec("Fira Mono", 1.0)).expect("measure");
     let two = CellMetrics::measure(&ctx, &spec("Fira Mono", 2.0)).expect("measure");
     assert!(two.width.abs_diff(2 * one.width) <= 1, "{one:?} vs {two:?}");
-    assert!(two.height.abs_diff(2 * one.height) <= 2, "{one:?} vs {two:?}");
+    assert!(
+        two.height.abs_diff(2 * one.height) <= 2,
+        "{one:?} vs {two:?}"
+    );
 }
 
 #[test]
@@ -100,8 +119,14 @@ fn decorations_fit_in_the_cell() {
     for scale in SCALES {
         let m = CellMetrics::measure(&oracle_context(scale), &spec("Fira Mono", scale))
             .expect("measure");
-        assert!(m.underline_thickness >= 1 && m.strikethrough_thickness >= 1, "{m:?}");
-        assert!(m.underline_position + m.underline_thickness <= m.height, "{m:?}");
+        assert!(
+            m.underline_thickness >= 1 && m.strikethrough_thickness >= 1,
+            "{m:?}"
+        );
+        assert!(
+            m.underline_position + m.underline_thickness <= m.height,
+            "{m:?}"
+        );
         assert!(m.strikethrough_position < m.baseline, "{m:?}");
     }
 }
@@ -109,6 +134,12 @@ fn decorations_fit_in_the_cell() {
 #[test]
 fn an_invalid_size_is_an_error() {
     let ctx = oracle_context(1.0);
-    let bad = FontSpec { size_px: f64::NAN, ..spec("Fira Mono", 1.0) };
-    assert!(matches!(CellMetrics::measure(&ctx, &bad), Err(FontError::Size(_))));
+    let bad = FontSpec {
+        size_px: f64::NAN,
+        ..spec("Fira Mono", 1.0)
+    };
+    assert!(matches!(
+        CellMetrics::measure(&ctx, &bad),
+        Err(FontError::Size(_))
+    ));
 }

@@ -20,14 +20,13 @@ pub(crate) struct Ink {
 }
 
 /// Bitmap size, its position relative to the pen, and how the glyph is drawn into it: after a
-/// translation by the pad and a scale by `scale`, the glyph origin goes to `origin`.
+/// translation by the pad, the glyph origin goes to `origin`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Frame {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) left: i32,
     pub(crate) top: i32,
-    pub(crate) scale: f64,
     pub(crate) origin: (f64, f64),
 }
 
@@ -41,28 +40,87 @@ pub(crate) fn natural_frame(ink: Ink, cap: u32) -> Option<Frame> {
         height,
         left: (x0 - PAD) as i32,
         top: (y0 - PAD) as i32,
-        scale: 1.0,
         origin: (-x0, -y0),
     })
 }
 
-/// Colour glyphs: scaled, aspect kept, to the largest size inside `span` cells minus the side
-/// pads and the cell height, centred in that box. None over `cap`.
-pub(crate) fn cover_frame(ink: Ink, metrics: &CellMetrics, span: u32, cap: u32) -> Option<Frame> {
+/// Colour glyphs: the scale that fits the ink, aspect kept, inside `span` cells minus the side
+/// pads and inside the cell height.
+pub(crate) fn cover_scale(ink: Ink, metrics: &CellMetrics, span: u32) -> f64 {
+    let (target_w, target_h) = cover_target(metrics, span);
+    (target_w / ink.w).min(target_h / ink.h)
+}
+
+/// (width, height) px a colour glyph's ink fills: `span` cells minus the side pads, by the
+/// cell height.
+fn cover_target(metrics: &CellMetrics, span: u32) -> (f64, f64) {
     let (cw, ch) = (f64::from(metrics.width), f64::from(metrics.height));
-    let box_w = f64::from(span) * cw;
-    let scale = ((box_w - 2.0 * COVER_SIDE_PAD * cw) / ink.w).min(ch / ink.h);
-    let (sw, sh) = (ink.w * scale, ink.h * scale);
-    let (width, height) = bitmap_size(sw, sh, cap)?;
-    let (ox, oy) = (((box_w - sw) / 2.0).round(), ((ch - sh) / 2.0).round());
-    Some(Frame {
-        width,
-        height,
-        left: (ox - PAD) as i32,
-        top: (oy - f64::from(metrics.baseline) - PAD) as i32,
-        scale,
-        origin: (-ink.x, -ink.y),
-    })
+    (f64::from(span) * cw - 2.0 * COVER_SIDE_PAD * cw, ch)
+}
+
+/// (left, top) of a padded bitmap whose drawn ink is `w × h` px, centred in `span` cells and
+/// in the cell height, relative to the pen on the baseline.
+pub(crate) fn cover_origin(w: u32, h: u32, metrics: &CellMetrics, span: u32) -> (i32, i32) {
+    let box_w = f64::from(span) * f64::from(metrics.width);
+    let ox = ((box_w - f64::from(w)) / 2.0).round();
+    let oy = ((f64::from(metrics.height) - f64::from(h)) / 2.0).round();
+    (
+        (ox - PAD) as i32,
+        (oy - f64::from(metrics.baseline) - PAD) as i32,
+    )
+}
+
+/// Margin around a scaled drawing, px. Cairo hints the glyph at the scaled size, so its ink
+/// can leave the box predicted from the unscaled extents; the margin keeps it on the surface.
+fn scratch_margin(w: f64, h: f64) -> f64 {
+    (w.max(h) / 8.0).ceil() + 2.0
+}
+
+/// (x0, y0, x1, y1), end-exclusive, of the pixels with non-zero alpha in a `width`-px-wide
+/// RGBA buffer; None when nothing was drawn.
+pub(crate) fn ink_bounds(
+    rgba: &[u8],
+    width: usize,
+    height: usize,
+) -> Option<(usize, usize, usize, usize)> {
+    let mut bounds: Option<(usize, usize, usize, usize)> = None;
+    for (i, p) in rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .enumerate()
+        .take(width * height)
+    {
+        if p[3] == 0 {
+            continue;
+        }
+        let (x, y) = (i % width, i / width);
+        bounds = Some(match bounds {
+            None => (x, y, x + 1, y + 1),
+            Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1)),
+        });
+    }
+    bounds
+}
+
+/// The `bounds` region of a `width`-px-wide RGBA buffer inside a transparent 1 px border:
+/// (pixels, padded width, padded height).
+pub(crate) fn pad_crop(
+    rgba: &[u8],
+    width: usize,
+    (x0, y0, x1, y1): (usize, usize, usize, usize),
+) -> (Vec<u8>, usize, usize) {
+    let pad = PAD as usize;
+    let (w, h) = (x1 - x0 + 2 * pad, y1 - y0 + 2 * pad);
+    let mut out = vec![0; w * h * 4];
+    for y in y0..y1 {
+        let src = (y * width + x0) * 4..(y * width + x1) * 4;
+        let dst = ((y - y0 + pad) * w + pad) * 4;
+        if let Some(row) = rgba.get(src) {
+            out[dst..dst + row.len()].copy_from_slice(row);
+        }
+    }
+    (out, w, h)
 }
 
 /// Padded bitmap size of a `w × h` px drawing; None when non-finite, empty or over `cap`.
@@ -73,8 +131,9 @@ fn bitmap_size(w: f64, h: f64, cap: u32) -> Option<(u32, u32)> {
 }
 
 /// Ink extents + 1 px pad at a whole-pixel origin. COLOR keys go through an ARGB32 surface and
-/// are cover-fitted to 1 cell, or 2 with WIDE, with Ghostty's 2.5 % side pad; a colour raster
-/// whose pixels are all gray-white comes back as R8. None: no ink, or larger than `cap` px.
+/// are cover-fitted to 1 cell, or 2 with WIDE, with Ghostty's 2.5 % side pad, then cropped to
+/// the ink drawn at that size; a colour raster whose pixels are all gray-white comes back as R8.
+/// None: no ink, or larger than `cap` px.
 pub fn rasterize(
     font: &pango::Font,
     key: GlyphKey,
@@ -92,51 +151,30 @@ pub fn rasterize(
     if !(ink.w > 0.0 && ink.h > 0.0) {
         return None;
     }
-    let color = key.flags.contains(GlyphFlags::COLOR);
-    let frame = if color {
+    if key.flags.contains(GlyphFlags::COLOR) {
         let span = if key.flags.contains(GlyphFlags::WIDE) {
             2
         } else {
             1
         };
-        cover_frame(ink, metrics, span, cap)?
-    } else {
-        natural_frame(ink, cap)?
-    };
-    let format = if color {
-        cairo::Format::ARgb32
-    } else {
-        cairo::Format::A8
-    };
+        return rasterize_cover(font, key.glyph, ink, metrics, span, cap);
+    }
+    let frame = natural_frame(ink, cap)?;
     let surface = cairo::ImageSurface::create(
-        format,
+        cairo::Format::A8,
         i32::try_from(frame.width).ok()?,
         i32::try_from(frame.height).ok()?,
     )
     .ok()?;
-    if let Err(err) = draw(&surface, font, key.glyph, &frame) {
-        log::warn!("cannot rasterise glyph {}: {err}", key.glyph);
-        return None;
-    }
+    draw_logged(&surface, font, key.glyph, PAD, 1.0, frame.origin)?;
     let (w, h) = (frame.width as usize, frame.height as usize);
     let stride = usize::try_from(surface.stride()).ok()?;
     let mut pixels = Vec::new();
     surface
-        .with_data(|data| {
-            pixels = if color {
-                argb_rows_to_rgba(data, stride, w, h)
-            } else {
-                a8_rows(data, stride, w, h)
-            };
-        })
+        .with_data(|data| pixels = a8_rows(data, stride, w, h))
         .ok()?;
-    let (format, pixels) = match (color, color.then(|| white_coverage(&pixels)).flatten()) {
-        (true, Some(coverage)) => (AtlasFormat::R8, coverage),
-        (true, None) => (AtlasFormat::Rgba8, pixels),
-        (false, _) => (AtlasFormat::R8, pixels),
-    };
     Some(GlyphBitmap {
-        format,
+        format: AtlasFormat::R8,
         width: frame.width,
         height: frame.height,
         left: frame.left,
@@ -145,19 +183,99 @@ pub fn rasterize(
     })
 }
 
-/// Draws `glyph` in opaque white into `surface` as `frame` says (Pango's renderer keeps tofu
-/// boxes and colour fonts working).
+/// Colour path: draws the scaled glyph and crops it to the ink actually drawn (hinting at the
+/// scaled size may move or shrink it, and colour images carry their own transparent border),
+/// rescales once so that drawn ink fills the cover box, then pads it and centres it in `span`
+/// cells. All-gray-white results come back as R8.
+fn rasterize_cover(
+    font: &pango::Font,
+    glyph: u32,
+    ink: Ink,
+    metrics: &CellMetrics,
+    span: u32,
+    cap: u32,
+) -> Option<GlyphBitmap> {
+    let first = cover_scale(ink, metrics, span);
+    let (_, drawn_w, drawn_h) = draw_cropped(font, glyph, ink, first, cap)?;
+    let (target_w, target_h) = cover_target(metrics, span);
+    let refit = (target_w / (drawn_w - 2) as f64).min(target_h / (drawn_h - 2) as f64);
+    let (rgba, w, h) = draw_cropped(font, glyph, ink, first * refit, cap)?;
+    let (w, h) = (u32::try_from(w).ok()?, u32::try_from(h).ok()?);
+    if w > cap || h > cap {
+        return None;
+    }
+    let (left, top) = cover_origin(w - 2, h - 2, metrics, span);
+    let (format, pixels) = match white_coverage(&rgba) {
+        Some(coverage) => (AtlasFormat::R8, coverage),
+        None => (AtlasFormat::Rgba8, rgba),
+    };
+    Some(GlyphBitmap {
+        format,
+        width: w,
+        height: h,
+        left,
+        top,
+        pixels,
+    })
+}
+
+/// Draws `glyph` scaled by `scale` on an ARGB32 scratch surface and returns the drawn ink,
+/// cropped and padded: (premultiplied RGBA, padded width, padded height). None: nothing drawn,
+/// or the scaled extents exceed `cap`. The scratch surface is temporary and bounded: at most
+/// (cap + 2 × margin)² × 4 bytes with margin ≤ cap / 8 + 2, a few KiB for a two-cell emoji
+/// at 11 pt; it is freed before returning.
+fn draw_cropped(
+    font: &pango::Font,
+    glyph: u32,
+    ink: Ink,
+    scale: f64,
+    cap: u32,
+) -> Option<(Vec<u8>, usize, usize)> {
+    let (sw, sh) = (ink.w * scale, ink.h * scale);
+    bitmap_size(sw, sh, cap)?;
+    let margin = scratch_margin(sw, sh);
+    let (width, height) = (sw.ceil() + 2.0 * margin, sh.ceil() + 2.0 * margin);
+    let surface =
+        cairo::ImageSurface::create(cairo::Format::ARgb32, width as i32, height as i32).ok()?;
+    draw_logged(&surface, font, glyph, margin, scale, (-ink.x, -ink.y))?;
+    let (w, h) = (width as usize, height as usize);
+    let stride = usize::try_from(surface.stride()).ok()?;
+    let mut scratch = Vec::new();
+    surface
+        .with_data(|data| scratch = argb_rows_to_rgba(data, stride, w, h))
+        .ok()?;
+    Some(pad_crop(&scratch, w, ink_bounds(&scratch, w, h)?))
+}
+
+/// `draw`, logging and mapping a Cairo failure to None.
+fn draw_logged(
+    surface: &cairo::ImageSurface,
+    font: &pango::Font,
+    glyph: u32,
+    inset: f64,
+    scale: f64,
+    origin: (f64, f64),
+) -> Option<()> {
+    draw(surface, font, glyph, inset, scale, origin)
+        .map_err(|err| log::warn!("cannot rasterise glyph {glyph}: {err}"))
+        .ok()
+}
+
+/// Draws `glyph` in opaque white into `surface`: translated by `inset` px, scaled by `scale`,
+/// pen at `origin` (Pango's renderer keeps tofu boxes and colour fonts working).
 fn draw(
     surface: &cairo::ImageSurface,
     font: &pango::Font,
     glyph: u32,
-    frame: &Frame,
+    inset: f64,
+    scale: f64,
+    origin: (f64, f64),
 ) -> Result<(), cairo::Error> {
     let cr = cairo::Context::new(surface)?;
     cr.set_source_rgba(1.0, 1.0, 1.0, 1.0);
-    cr.translate(PAD, PAD);
-    cr.scale(frame.scale, frame.scale);
-    cr.move_to(frame.origin.0, frame.origin.1);
+    cr.translate(inset, inset);
+    cr.scale(scale, scale);
+    cr.move_to(origin.0, origin.1);
     let mut glyphs = pango::GlyphString::new();
     glyphs.set_size(1);
     if let Some(info) = glyphs.glyph_info_mut().first_mut() {
@@ -189,8 +307,8 @@ pub(crate) fn argb_rows_to_rgba(
     data.chunks(stride.max(1))
         .take(height)
         .flat_map(|row| {
-            row.chunks_exact(4).take(width).flat_map(|p| {
-                let [a, r, g, b] = u32::from_ne_bytes([p[0], p[1], p[2], p[3]]).to_be_bytes();
+            row.as_chunks::<4>().0.iter().take(width).flat_map(|&p| {
+                let [a, r, g, b] = u32::from_ne_bytes(p).to_be_bytes();
                 [r, g, b, a]
             })
         })
@@ -200,8 +318,10 @@ pub(crate) fn argb_rows_to_rgba(
 /// Coverage of a premultiplied RGBA bitmap whose every pixel is white scaled by its alpha
 /// (r = g = b = a); None as soon as one pixel carries colour.
 pub(crate) fn white_coverage(rgba: &[u8]) -> Option<Vec<u8>> {
-    rgba.chunks_exact(4)
-        .map(|p| (p[0] == p[3] && p[1] == p[3] && p[2] == p[3]).then_some(p[3]))
+    rgba.as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&[r, g, b, a]| (r == a && g == a && b == a).then_some(a))
         .collect()
 }
 
@@ -223,40 +343,77 @@ mod tests {
 
     #[test]
     fn natural_frame_snaps_the_ink_outwards_and_pads_it() {
-        let f = natural_frame(Ink { x: -0.5, y: -10.2, w: 7.0, h: 10.0 }, 4096).expect("fits");
+        let f = natural_frame(
+            Ink {
+                x: -0.5,
+                y: -10.2,
+                w: 7.0,
+                h: 10.0,
+            },
+            4096,
+        )
+        .expect("fits");
         assert_eq!((f.width, f.height, f.left, f.top), (10, 13, -2, -12));
-        assert_eq!((f.scale, f.origin), (1.0, (1.0, 11.0)));
+        assert_eq!(f.origin, (1.0, 11.0));
     }
 
     #[test]
-    fn cover_frame_fills_one_cell_minus_the_side_pad() {
-        let ink = Ink { x: 0.0, y: -100.0, w: 100.0, h: 100.0 };
-        let f = cover_frame(ink, &metrics(), 1, 4096).expect("fits");
-        assert_eq!((f.width, f.height, f.left, f.top), (12, 12, -1, -12));
-        assert!((f.scale - 0.095).abs() < 1e-12, "{}", f.scale);
-        assert_eq!(f.origin, (0.0, 100.0));
+    fn cover_scale_fills_the_box_minus_the_side_pads() {
+        let square = Ink {
+            x: 0.0,
+            y: -100.0,
+            w: 100.0,
+            h: 100.0,
+        };
+        let tall = Ink {
+            h: 200.0,
+            y: -200.0,
+            ..square
+        };
+        assert!((cover_scale(square, &metrics(), 1) - 0.095).abs() < 1e-12);
+        assert!((cover_scale(square, &metrics(), 2) - 0.195).abs() < 1e-12);
+        assert!(
+            (cover_scale(tall, &metrics(), 2) - 0.1).abs() < 1e-12,
+            "limited by the cell height"
+        );
     }
 
     #[test]
-    fn cover_frame_spans_two_cells_when_wide() {
-        let ink = Ink { x: 0.0, y: -100.0, w: 100.0, h: 100.0 };
-        let f = cover_frame(ink, &metrics(), 2, 4096).expect("fits");
-        assert_eq!((f.width, f.height, f.left, f.top), (22, 22, -1, -17));
+    fn drawn_ink_is_centred_in_its_cells() {
+        assert_eq!(cover_origin(10, 10, &metrics(), 1), (-1, -12));
+        assert_eq!(cover_origin(20, 20, &metrics(), 2), (-1, -17));
+        assert_eq!(cover_origin(10, 20, &metrics(), 2), (4, -17));
     }
 
     #[test]
-    fn cover_frame_is_limited_by_the_cell_height() {
-        let ink = Ink { x: 0.0, y: -200.0, w: 100.0, h: 200.0 };
-        let f = cover_frame(ink, &metrics(), 2, 4096).expect("fits");
-        assert_eq!((f.width, f.height, f.left, f.top), (12, 22, 4, -17));
+    fn ink_is_cropped_to_its_drawn_pixels_plus_the_pad() {
+        // 4 x 3 RGBA scratch, ink at (1, 1) and (2, 1).
+        let mut rgba = vec![0_u8; 4 * 3 * 4];
+        rgba[(4 + 1) * 4..(4 + 3) * 4].copy_from_slice(&[9, 9, 9, 9, 7, 7, 7, 7]);
+        let bounds = ink_bounds(&rgba, 4, 3).expect("inked");
+        assert_eq!(bounds, (1, 1, 3, 2));
+        let (pixels, w, h) = pad_crop(&rgba, 4, bounds);
+        assert_eq!((w, h), (4, 3));
+        assert_eq!(pixels.len(), 4 * 3 * 4);
+        assert_eq!(&pixels[(4 + 1) * 4..(4 + 3) * 4], &[9, 9, 9, 9, 7, 7, 7, 7]);
+        assert_eq!(pixels.iter().filter(|&&v| v != 0).count(), 8);
+        assert_eq!(ink_bounds(&[0; 16], 2, 2), None);
     }
 
     #[test]
     fn frames_beyond_the_cap_are_refused() {
-        let wide = |w: f64| Ink { x: 0.0, y: -10.0, w, h: 10.0 };
+        let wide = |w: f64| Ink {
+            x: 0.0,
+            y: -10.0,
+            w,
+            h: 10.0,
+        };
         assert_eq!(natural_frame(wide(5000.0), 4096), None);
         assert_eq!(natural_frame(wide(f64::INFINITY), 4096), None);
-        assert_eq!(natural_frame(wide(4094.0), 4096).map(|f| f.width), Some(4096));
+        assert_eq!(
+            natural_frame(wide(4094.0), 4096).map(|f| f.width),
+            Some(4096)
+        );
     }
 
     #[test]
@@ -269,12 +426,18 @@ mod tests {
     fn argb_words_become_rgba_bytes() {
         let mut data = 0x8040_2010_u32.to_ne_bytes().to_vec();
         data.extend_from_slice(&[9; 4]);
-        assert_eq!(argb_rows_to_rgba(&data, 8, 1, 1), vec![0x40, 0x20, 0x10, 0x80]);
+        assert_eq!(
+            argb_rows_to_rgba(&data, 8, 1, 1),
+            vec![0x40, 0x20, 0x10, 0x80]
+        );
     }
 
     #[test]
     fn only_gray_white_pixels_collapse_to_coverage() {
-        assert_eq!(white_coverage(&[10, 10, 10, 10, 0, 0, 0, 0]), Some(vec![10, 0]));
+        assert_eq!(
+            white_coverage(&[10, 10, 10, 10, 0, 0, 0, 0]),
+            Some(vec![10, 0])
+        );
         assert_eq!(white_coverage(&[10, 9, 10, 10]), None);
         assert_eq!(white_coverage(&[5, 5, 5, 10]), None, "gray but not white");
     }

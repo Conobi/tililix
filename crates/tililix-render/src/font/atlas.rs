@@ -38,11 +38,13 @@ struct Meter {
 }
 
 impl Meter {
+    /// Counts a new buffer of `bytes`; the peak keeps the highest total ever held.
     fn alloc(&mut self, bytes: usize) {
         self.current += bytes as u64;
         self.peak = self.peak.max(self.current);
     }
 
+    /// Uncounts a released buffer; never below zero.
     fn free(&mut self, bytes: usize) {
         self.current = self.current.saturating_sub(bytes as u64);
     }
@@ -53,6 +55,8 @@ struct Atlas {
     format: AtlasFormat,
     side: u32,
     cap: u32,
+    /// The cap the atlas was built with; a texture limit never raises `cap` above it.
+    base_cap: u32,
     allocator: BucketedAtlasAllocator,
     pixels: Vec<u8>,
     dirty: Vec<AtlasRect>,
@@ -63,6 +67,7 @@ struct Atlas {
 }
 
 impl Atlas {
+    /// An empty atlas at `start` px; the cap is clamped to 1..=32768 and the start to the cap.
     fn new(format: AtlasFormat, start: u32, cap: u32) -> Self {
         let cap = cap.clamp(1, MAX_SIDE);
         let side = start.clamp(1, cap);
@@ -70,6 +75,7 @@ impl Atlas {
             format,
             side,
             cap,
+            base_cap: cap,
             allocator: allocator(side),
             pixels: vec![0; area(side, format)],
             dirty: Vec::new(),
@@ -96,6 +102,8 @@ impl Atlas {
         Some(rect)
     }
 
+    /// Copies `src` (tightly packed rows of `rect.w` pixels) into `rect`, logs it dirty and
+    /// bumps `modified`. `rect` must lie inside the atlas; rows outside are dropped.
     fn write(&mut self, rect: AtlasRect, src: &[u8]) {
         let bpp = self.format.bytes_per_pixel();
         let row_len = usize::from(rect.w) * bpp;
@@ -142,6 +150,12 @@ impl Atlas {
         self.pending_reset = false;
     }
 
+    /// Sets the cap to min(the build cap, `px`); true when the current side no longer fits.
+    fn limit(&mut self, px: u32) -> bool {
+        self.cap = self.base_cap.min(px.clamp(1, MAX_SIDE));
+        self.side > self.cap
+    }
+
     /// Logs `rect`; past `MAX_DIRTY_RECTS` the log becomes the whole atlas (one upload).
     fn log_dirty(&mut self, rect: AtlasRect) {
         let side = u16::try_from(self.side).unwrap_or(u16::MAX);
@@ -162,6 +176,7 @@ impl Atlas {
         }
     }
 
+    /// Borrowed view for upload; valid until the next mutation.
     fn view(&self) -> AtlasView<'_> {
         AtlasView {
             format: self.format,
@@ -174,15 +189,18 @@ impl Atlas {
     }
 }
 
+/// An empty packer for a `side × side` atlas; `side` ≤ 32768, so the cast cannot wrap.
 fn allocator(side: u32) -> BucketedAtlasAllocator {
     let side = side as i32;
     BucketedAtlasAllocator::new(size2(side, side))
 }
 
+/// Bytes of a `side × side` atlas of `format`.
 fn area(side: u32, format: AtlasFormat) -> usize {
     side as usize * side as usize * format.bytes_per_pixel()
 }
 
+/// The bitmap's (left, top) as stored in a `GlyphEntry`; None when either exceeds i16.
 fn bearings(bitmap: &GlyphBitmap) -> Option<(i16, i16)> {
     Some((
         i16::try_from(bitmap.left).ok()?,
@@ -298,6 +316,32 @@ impl AtlasPair {
         bearings(bitmap)
     }
 
+    /// Caps both atlases at min(their build cap, `px`), the GL side's largest texture. An atlas
+    /// already larger is emptied at the new cap with a new epoch: its texture cannot exist.
+    pub(crate) fn limit_side(&mut self, px: u32) {
+        for format in [AtlasFormat::R8, AtlasFormat::Rgba8] {
+            if self.atlas_mut(format).limit(px) {
+                self.shrink(format);
+            }
+        }
+    }
+
+    /// Replaces an oversized atlas by an empty one at its cap, with the next epoch.
+    fn shrink(&mut self, format: AtlasFormat) {
+        self.clock = self.clock.wrapping_add(1);
+        let epoch = self.clock;
+        let (atlas, meter) = self.parts(format);
+        let side = atlas.cap;
+        let pixels = vec![0; area(side, atlas.format)];
+        meter.alloc(pixels.len());
+        let old = std::mem::replace(&mut atlas.pixels, pixels);
+        meter.free(old.len());
+        atlas.side = side;
+        atlas.allocator = allocator(side);
+        atlas.reset(epoch);
+        self.resets += 1;
+    }
+
     /// Resets one atlas with the next tick of the shared clock.
     fn reset(&mut self, format: AtlasFormat) {
         self.clock = self.clock.wrapping_add(1);
@@ -334,11 +378,18 @@ impl AtlasPair {
         )
     }
 
+    /// The atlas of `format` overflowed after this frame's reset: every insert into it skips
+    /// until `begin_frame`, so callers need not rasterise for it.
+    pub(crate) fn skipping(&self, format: AtlasFormat) -> bool {
+        self.atlas(format).pending_reset
+    }
+
     /// Largest side of the atlas holding `format`, px.
     pub(crate) fn cap(&self, format: AtlasFormat) -> u32 {
         self.atlas(format).cap
     }
 
+    /// The atlas of `format` and the shared meter, borrowed together for a growth or shrink.
     fn parts(&mut self, format: AtlasFormat) -> (&mut Atlas, &mut Meter) {
         match format {
             AtlasFormat::R8 => (&mut self.r8, &mut self.meter),
@@ -346,6 +397,7 @@ impl AtlasPair {
         }
     }
 
+    /// The atlas holding bitmaps of `format`.
     fn atlas(&self, format: AtlasFormat) -> &Atlas {
         match format {
             AtlasFormat::R8 => &self.r8,
@@ -353,6 +405,7 @@ impl AtlasPair {
         }
     }
 
+    /// Mutable form of `atlas`.
     fn atlas_mut(&mut self, format: AtlasFormat) -> &mut Atlas {
         match format {
             AtlasFormat::R8 => &mut self.r8,
@@ -548,7 +601,11 @@ mod tests {
             "only the write after the reset is logged"
         );
         for old in before.iter().filter(|old| disjoint(old.rect, after.rect)) {
-            assert_eq!(texel(&pair, old.rect.x, old.rect.y), 0, "{old:?} was cleared");
+            assert_eq!(
+                texel(&pair, old.rect.x, old.rect.y),
+                0,
+                "{old:?} was cleared"
+            );
         }
         assert_eq!(
             pair.view(AtlasFormat::Rgba8).epoch,
@@ -728,5 +785,42 @@ mod tests {
             u64::from(R8_CAP).pow(2) + u64::from(RGBA_CAP).pow(2) * 4
         );
         assert!(peak <= 36 * MIB, "peak {peak}");
+    }
+
+    #[test]
+    fn a_texture_limit_caps_growth_and_empties_larger_atlases() {
+        let mut pair = AtlasPair::with_sides(64, 256, 256);
+        for _ in 0..100 {
+            placed(pair.insert(&r8(20, 20, 1)));
+            if pair.view(AtlasFormat::R8).side == 256 {
+                break;
+            }
+        }
+        assert_eq!(pair.view(AtlasFormat::R8).side, 256);
+        pair.limit_side(128);
+        assert_eq!(
+            (pair.cap(AtlasFormat::R8), pair.cap(AtlasFormat::Rgba8)),
+            (128, 128)
+        );
+        let view = pair.view(AtlasFormat::R8);
+        assert_eq!(
+            (view.side, view.epoch),
+            (128, 1),
+            "emptied at the new cap with a new epoch"
+        );
+        assert!(view.pixels.iter().all(|&p| p == 0) && view.dirty.is_empty());
+        let rgba_view = pair.view(AtlasFormat::Rgba8);
+        assert_eq!(
+            (rgba_view.side, rgba_view.epoch),
+            (64, 0),
+            "an atlas within the limit is untouched"
+        );
+        assert_eq!(pair.memory().0, 128 * 128 + 64 * 64 * 4);
+        pair.limit_side(10_000);
+        assert_eq!(
+            (pair.cap(AtlasFormat::R8), pair.cap(AtlasFormat::Rgba8)),
+            (256, 256),
+            "never above the caps the pair was built with"
+        );
     }
 }

@@ -159,7 +159,11 @@ mod tests {
     #[test]
     fn width_is_the_widest_advance_rounded() {
         assert_eq!(assemble(&[7.2, 9.6, 8.0], raw()).expect("valid").width, 10);
-        assert_eq!(assemble(&[8.5], raw()).expect("valid").width, 9, "half rounds up");
+        assert_eq!(
+            assemble(&[8.5], raw()).expect("valid").width,
+            9,
+            "half rounds up"
+        );
         assert_eq!(
             assemble(&[f64::NAN, 6.4], raw()).expect("valid").width,
             6,
@@ -177,7 +181,10 @@ mod tests {
     fn decorations_are_measured_down_from_the_cell_top() {
         let m = assemble(&[8.0], raw()).expect("valid");
         assert_eq!((m.underline_position, m.underline_thickness), (12, 1));
-        assert_eq!((m.strikethrough_position, m.strikethrough_thickness), (6, 1));
+        assert_eq!(
+            (m.strikethrough_position, m.strikethrough_thickness),
+            (6, 1)
+        );
     }
 
     #[test]
@@ -189,7 +196,10 @@ mod tests {
             ..raw()
         };
         let m = assemble(&[8.0], deep).expect("valid");
-        assert_eq!(m.underline_position, 11, "clamped to height minus thickness");
+        assert_eq!(
+            m.underline_position, 11,
+            "clamped to height minus thickness"
+        );
         assert_eq!(m.strikethrough_position, 0);
     }
 
@@ -197,7 +207,16 @@ mod tests {
     fn empty_or_absurd_cells_are_rejected() {
         assert_eq!(assemble(&[], raw()), None);
         assert_eq!(assemble(&[0.4], raw()), None);
-        assert_eq!(assemble(&[8.0], RawMetrics { ascent: f64::NAN, ..raw() }), None);
+        assert_eq!(
+            assemble(
+                &[8.0],
+                RawMetrics {
+                    ascent: f64::NAN,
+                    ..raw()
+                }
+            ),
+            None
+        );
         assert_eq!(assemble(&[1.0e6], raw()), None);
     }
 }
