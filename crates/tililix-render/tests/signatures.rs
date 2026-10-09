@@ -22,8 +22,8 @@ fn types_signatures() {
         AtlasFormat, AtlasRect, AtlasView, CellMetrics, CursorStyle, FaceStyle, FeatureInfo,
         FeatureSetId, FeatureSetting, FenceHandle, FontError, FontId, FontRenderOptions, FontSpec,
         FontStats, FontStyle, FrameKey, FrameParams, FrameStats, GlError, GlyphBitmap, GlyphEntry,
-        GlyphFlags, GlyphKey, GridId, HintStyle, PaneMemory, RenderError, RenderedFrame, SrgbAlpha,
-        TargetId, UnfocusedEffects,
+        GlyphFlags, GlyphKey, GridId, HintStyle, PaneMemory, PresentMode, RenderError,
+        RenderedFrame, SrgbAlpha, TargetId, UnfocusedEffects,
     };
     use tililix_vt::snapshot::Snapshot;
     use tililix_vt::CellFlags;
@@ -159,7 +159,10 @@ fn types_signatures() {
         size_px: (0, 0),
         fence: FenceHandle::from_raw(0),
         stats: FrameStats::default(),
+        mode: PresentMode::FinalPass,
     };
+    let _ = [PresentMode::FinalPass, PresentMode::Direct];
+    let _: PresentMode = PresentMode::default();
     let _ = PaneMemory {
         textures: 0,
         texture_bytes: 0,
@@ -327,7 +330,9 @@ fn gl_signatures() {
     use tililix_render::gl::targets::{PresentTexture, SceneTarget};
     use tililix_render::gl::textures::ImageTexture;
     use tililix_render::gl::{self, Gl, GlApi, GlCaps, ResetStatus};
-    use tililix_render::types::{AtlasView, FenceHandle, GlError, GridId, SrgbAlpha, TargetId};
+    use tililix_render::types::{
+        AtlasView, FenceHandle, GlError, GridId, PresentMode, SrgbAlpha, TargetId,
+    };
     use tililix_vt::snapshot::ImagePixels;
 
     fn instance<T: Instance>() {}
@@ -367,6 +372,9 @@ fn gl_signatures() {
     let _: fn(&SceneTarget) -> u64 = SceneTarget::bytes;
     let _: fn(SceneTarget, &Gl) = SceneTarget::delete;
     let _: fn(&Gl, (u32, u32), u8) -> Result<PresentTexture, GlError> = PresentTexture::new;
+    let _: fn(&Gl, (u32, u32), u8, PresentMode) -> Result<PresentTexture, GlError> =
+        PresentTexture::with_mode;
+    let _: fn(&PresentTexture) -> PresentMode = PresentTexture::mode;
     let _: fn(&PresentTexture) -> TargetId = PresentTexture::id;
     let _: fn(&PresentTexture) -> (u32, u32) = PresentTexture::size_px;
     let _: fn(&PresentTexture) -> u64 = PresentTexture::bytes;
@@ -401,6 +409,12 @@ fn gl_signatures() {
     fn painter<'g>() {
         let _: fn(&'g Gl, &SceneTarget, &FrameUniforms, SrgbAlpha) -> Result<Painter<'g>, GlError> =
             Painter::begin;
+        let _: fn(
+            &'g Gl,
+            &PresentTexture,
+            &FrameUniforms,
+            SrgbAlpha,
+        ) -> Result<Painter<'g>, GlError> = Painter::begin_direct;
         let _: fn(&mut Painter<'g>, &InstanceBuffer<BgInstance>) = Painter::backgrounds;
         let _: fn(&mut Painter<'g>, &InstanceBuffer<GlyphInstance>, Range<u32>) = Painter::glyphs;
         let _: fn(&mut Painter<'g>, &ImageTexture, &ImageInstance) = Painter::image;
@@ -419,7 +433,7 @@ fn frame_signatures() {
     use tililix_render::gl::instances::ImageInstance;
     use tililix_render::gl::targets::PresentTexture;
     use tililix_render::gl::Gl;
-    use tililix_render::types::{FenceHandle, PaneMemory, TargetId, UnfocusedEffects};
+    use tililix_render::types::{FenceHandle, PaneMemory, PresentMode, TargetId, UnfocusedEffects};
     use tililix_vt::snapshot::Snapshot;
     use tililix_vt::PlacementRenderInfo;
 
@@ -438,6 +452,7 @@ fn frame_signatures() {
     let _: fn(&mut Renderer) = <Renderer as FrameRenderer>::context_lost;
     let _: fn(&mut Renderer, &Gl) -> Vec<PresentTexture> = <Renderer as FrameRenderer>::destroy;
     let _: fn(&Renderer) -> PaneMemory = <Renderer as FrameRenderer>::memory;
+    let _: fn(&mut Renderer, PresentMode) = <Renderer as FrameRenderer>::set_present_mode;
     let _: fn([f32; 3], f32, UnfocusedEffects) -> ([f32; 3], f32, bool) =
         frame::apply_unfocused_effects;
     let _: fn(&PlacementRenderInfo, (u32, u32)) -> Option<ImageInstance> =

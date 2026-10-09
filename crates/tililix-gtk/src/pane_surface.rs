@@ -154,9 +154,9 @@ mod imp {
             widget.queue_draw();
         }
 
-        /// Asks for a frame while visible, then appends the newest texture at `px / scale` from
-        /// a snapped origin and fills what it leaves bare (snapping slivers included) with the
-        /// fallback colour.
+        /// Asks for a frame while visible, in the encoding the window's GSK renderer can show,
+        /// then appends the newest texture at `px / scale` from a snapped origin and fills what
+        /// it leaves bare (snapping slivers included) with the fallback colour.
         fn draw(&self, snapshot: &gtk4::Snapshot) {
             let widget = self.obj();
             let geometry = self.geometry.get();
@@ -166,6 +166,11 @@ mod imp {
                     return;
                 };
                 if self.render_visible.get() {
+                    let renderer = widget.native().and_then(|native| native.renderer());
+                    presenter.set_present_mode(crate::presenter::present_mode_for(
+                        renderer.as_ref().map(|r| r.type_().name()),
+                        crate::presenter::runtime_gtk(),
+                    ));
                     if let Some(func) = self.frame_func.borrow().as_ref() {
                         func(&widget, presenter.as_mut());
                     }
@@ -663,6 +668,45 @@ mod tests {
             g.size_px.1 as f32 / g.scale as f32,
         );
         assert_eq!(painted, vec![logical], "one texture at px / scale");
+        window.close();
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh pane_surface_gsk"]
+    fn pane_surface_gsk_composites_a_direct_frame_in_srgb() {
+        crate::test_display::init_test_display();
+        let translucent = SrgbAlpha {
+            rgb: [0x80, 0x40, 0x20],
+            alpha: 0.5,
+        };
+        let (window, surface, _snap) = shown_surface((64, 32), translucent);
+        assert!(
+            pump_until(Duration::from_secs(5), || counters(&surface).renders >= 1),
+            "no frame rendered"
+        );
+        let texture = surface.with_presenter(|p| p.latest()).expect("a texture");
+        assert!(
+            texture.color_state() == gdk4::ColorState::srgb_linear(),
+            "the GL renderer of the test display gets direct frames"
+        );
+        let renderer = surface
+            .native()
+            .and_then(|native| native.renderer())
+            .expect("a realized surface has a renderer");
+        let node = paint(&surface).expect("a node");
+        let composited = renderer.render_texture(&node, None);
+        let mut downloader = gdk4::TextureDownloader::new(&composited);
+        downloader.set_format(gdk4::MemoryFormat::R8g8b8a8Premultiplied);
+        let (bytes, stride) = downloader.download_bytes();
+        let (x, y) = (composited.width() / 2, composited.height() / 2);
+        let at = y as usize * stride + x as usize * 4;
+        let pixel = [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]];
+        // The final pass's premultiplied sRGB: each channel × 0.5, alpha 0.5.
+        let expected = [0x40, 0x20, 0x10, 0x80];
+        assert!(
+            pixel.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2),
+            "GSK composited {pixel:?}, expected {expected:?}"
+        );
         window.close();
     }
 

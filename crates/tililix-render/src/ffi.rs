@@ -694,6 +694,16 @@ pub(crate) mod epoxy_gl {
             unsafe { self.ctx.uniform_1_i32(location, value) }
         }
 
+        /// Sets a float uniform of the current program; None is a no-op.
+        pub(crate) fn uniform_f32(
+            &self,
+            location: Option<&glow::NativeUniformLocation>,
+            value: f32,
+        ) {
+            // SAFETY: as `uniform_i32`.
+            unsafe { self.ctx.uniform_1_f32(location, value) }
+        }
+
         /// Sets a vec2 uniform of the current program; None is a no-op.
         pub(crate) fn uniform_vec2(
             &self,

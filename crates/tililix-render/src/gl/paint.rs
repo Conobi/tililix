@@ -1,9 +1,10 @@
-//! One frame's draw sequence into a pane's scene target, then the final pass into a
-//! presentation texture. Every method is at most one draw call; the draw order is the caller's.
+//! One frame's draw sequence, either into a pane's scene target followed by the final pass into
+//! a presentation texture, or straight into a direct presentation texture. Every method is at
+//! most one draw call; the draw order is the caller's.
 
 use std::ops::Range;
 
-use crate::types::{FenceHandle, GlError, GridId, SrgbAlpha};
+use crate::types::{FenceHandle, GlError, GridId, PresentMode, SrgbAlpha, TargetId};
 
 use super::buffers::InstanceBuffer;
 use super::instances::{BgInstance, GlyphInstance, ImageInstance};
@@ -32,10 +33,19 @@ pub struct PaintStats {
     pub gpu_time_ns: Option<u64>,
 }
 
-/// One frame's draw sequence into a scene target. Every method is at most one draw call.
+/// Where a painter draws.
+#[derive(Clone, Copy)]
+enum Destination {
+    /// The scene target, which `finish` samples into the presentation texture.
+    Scene(glow::NativeTexture),
+    /// A `PresentMode::Direct` presentation texture; `finish` only fences it.
+    Direct(TargetId),
+}
+
+/// One frame's draw sequence. Every method is at most one draw call.
 pub struct Painter<'g> {
     gl: &'g Gl,
-    scene: glow::NativeTexture,
+    destination: Destination,
     size: (u32, u32),
     uniforms: FrameUniforms,
     stats: PaintStats,
@@ -50,17 +60,58 @@ impl<'g> Painter<'g> {
         uniforms: &FrameUniforms,
         clear: SrgbAlpha,
     ) -> Result<Self, GlError> {
-        let size = scene.size_px();
+        Self::open(
+            gl,
+            scene.framebuffer(),
+            scene.size_px(),
+            Destination::Scene(scene.texture()),
+            uniforms,
+            clear,
+        )
+    }
+
+    /// Binds a `PresentMode::Direct` texture's FBO and clears it to `clear`; draws land
+    /// top-down, and `finish(out)` with that same texture only fences them.
+    pub fn begin_direct(
+        gl: &'g Gl,
+        out: &PresentTexture,
+        uniforms: &FrameUniforms,
+        clear: SrgbAlpha,
+    ) -> Result<Self, GlError> {
+        if out.mode() != PresentMode::Direct {
+            return Err(GlError::Other(
+                "a direct frame needs an SRGB8_ALPHA8 presentation texture".to_owned(),
+            ));
+        }
+        Self::open(
+            gl,
+            out.framebuffer(),
+            out.size_px(),
+            Destination::Direct(out.id()),
+            uniforms,
+            clear,
+        )
+    }
+
+    /// Binds `framebuffer` (sRGB writes on) and clears it; refuses a viewport of another size.
+    fn open(
+        gl: &'g Gl,
+        framebuffer: glow::NativeFramebuffer,
+        size: (u32, u32),
+        destination: Destination,
+        uniforms: &FrameUniforms,
+        clear: SrgbAlpha,
+    ) -> Result<Self, GlError> {
         if uniforms.viewport_px != size {
             return Err(GlError::Other(format!(
-                "viewport {:?} differs from the scene target {size:?}",
+                "viewport {:?} differs from the target {size:?}",
                 uniforms.viewport_px
             )));
         }
         let raw = gl.raw();
         let background = premultiplied_linear(clear);
         let gpu_time_ns = gl.timer_begin();
-        raw.bind_framebuffer(Some(scene.framebuffer()));
+        raw.bind_framebuffer(Some(framebuffer));
         raw.viewport(size);
         if gl.caps().api == GlApi::Gl33Core {
             raw.enable(glow::FRAMEBUFFER_SRGB);
@@ -70,7 +121,7 @@ impl<'g> Painter<'g> {
         raw.bind_vertex_array(Some(gl.vao()));
         Ok(Painter {
             gl,
-            scene: scene.texture(),
+            destination,
             size,
             uniforms: *uniforms,
             stats: PaintStats {
@@ -144,7 +195,8 @@ impl<'g> Painter<'g> {
     }
 
     /// Final pass (future custom-shader insertion point): un-premultiply, sRGB encode,
-    /// re-premultiply, y-flip into `out`, then a fence (flushed, so GDK's context can wait on it).
+    /// re-premultiply, y-flip into `out`. A direct painter has nothing left to draw: `out` must
+    /// be the texture it drew into. Then a fence (flushed, so GDK's context can wait on it).
     pub fn finish(mut self, out: &PresentTexture) -> Result<(FenceHandle, PaintStats), GlError> {
         self.end_scene();
         if out.size_px() != self.size {
@@ -156,14 +208,25 @@ impl<'g> Painter<'g> {
         }
         let gl = self.gl;
         let raw = gl.raw();
-        let program = &gl.programs().finish;
-        raw.bind_framebuffer(Some(out.framebuffer()));
-        raw.viewport(self.size);
-        raw.use_program(Some(program.id));
-        raw.bind_texture_unit(0, self.scene);
-        raw.no_attribs();
-        raw.draw_fullscreen_triangle();
-        self.stats.draw_calls += 1;
+        match self.destination {
+            Destination::Scene(scene) => {
+                let program = &gl.programs().finish;
+                raw.bind_framebuffer(Some(out.framebuffer()));
+                raw.viewport(self.size);
+                raw.use_program(Some(program.id));
+                raw.bind_texture_unit(0, scene);
+                raw.no_attribs();
+                raw.draw_fullscreen_triangle();
+                self.stats.draw_calls += 1;
+            }
+            Destination::Direct(drawn) if drawn == out.id() => {}
+            Destination::Direct(drawn) => {
+                return Err(GlError::Other(format!(
+                    "direct frame drew into {drawn:?}, not {:?}",
+                    out.id()
+                )));
+            }
+        }
         raw.use_program(None);
         raw.bind_vertex_array(None);
         raw.bind_framebuffer(None);
@@ -177,6 +240,11 @@ impl<'g> Painter<'g> {
         let raw = self.gl.raw();
         let (width, height) = self.size;
         raw.uniform_vec2(program.uniform("u_viewport"), [width as f32, height as f32]);
+        let flip = match self.destination {
+            Destination::Scene(_) => 1.0,
+            Destination::Direct(_) => -1.0,
+        };
+        raw.uniform_f32(program.uniform("u_flip_y"), flip);
         let (x, y) = self.uniforms.grid_origin_px;
         raw.uniform_vec2(program.uniform("u_grid_origin"), [x as f32, y as f32]);
     }

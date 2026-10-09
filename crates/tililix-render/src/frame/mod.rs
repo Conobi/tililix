@@ -27,7 +27,7 @@ use crate::gl::targets::{PresentTexture, SceneTarget};
 use crate::gl::Gl;
 use crate::types::{
     AtlasFormat, CellMetrics, CursorStyle, FeatureSetId, FenceHandle, GlError, GridId, PaneMemory,
-    SrgbAlpha, TargetId, UnfocusedEffects,
+    PresentMode, SrgbAlpha, TargetId, UnfocusedEffects,
 };
 use colors::FramePalette;
 use rows::RowState;
@@ -60,10 +60,15 @@ pub trait FrameRenderer {
     fn destroy(&mut self, gl: &Gl) -> Vec<PresentTexture>;
     /// What the pane holds now.
     fn memory(&self) -> PaneMemory;
+    /// The encoding of the next frames; free textures of the other format are not reused.
+    fn set_present_mode(&mut self, mode: PresentMode);
 }
 
 /// One pane's GL objects and per-row CPU state. Owner thread only (`!Send`).
 pub struct Renderer {
+    /// Encoding of the next frame; pool textures carry the one they were allocated for.
+    mode: PresentMode,
+    /// `PresentMode::FinalPass` only.
     scene: Option<SceneTarget>,
     pool: pool::Pool,
     bg_buf: Option<InstanceBuffer<BgInstance>>,
@@ -148,6 +153,7 @@ impl Renderer {
     /// Holds no GL object until the first `render`.
     pub fn new() -> Self {
         Self {
+            mode: PresentMode::FinalPass,
             scene: None,
             pool: pool::Pool::default(),
             bg_buf: None,
@@ -173,19 +179,24 @@ impl Renderer {
         self.cursor_at = None;
     }
 
-    /// (Re)creates the scene target at `size_px`.
+    /// (Re)creates the scene target at `size_px` for a final-pass frame; a direct frame frees it.
     fn ensure_scene(
         &mut self,
         gl: &Gl,
         size_px: (u32, u32),
         stats: &mut FrameStats,
     ) -> Result<(), GlError> {
-        if self.scene.as_ref().is_some_and(|s| s.size_px() != size_px) {
+        let wanted = self.mode == PresentMode::FinalPass;
+        if self
+            .scene
+            .as_ref()
+            .is_some_and(|s| !wanted || s.size_px() != size_px)
+        {
             if let Some(old) = self.scene.take() {
                 old.delete(gl);
             }
         }
-        if self.scene.is_none() {
+        if wanted && self.scene.is_none() {
             let scene = SceneTarget::new(gl, size_px)?;
             stats.texture_allocations += 1;
             stats.texture_bytes_allocated += scene.bytes();
@@ -403,8 +414,8 @@ impl Renderer {
     }
 
     /// Clear, Kitty below-bg, backgrounds, Kitty below-text, glyphs, Kitty above-text,
-    /// selection, URL, cursor, then the final pass into `target`. Backgrounds go before every
-    /// glyph so ligature ink may spill into neighbour cells.
+    /// selection, URL, cursor, then the final pass into `target` (a direct frame drew there).
+    /// Backgrounds go before every glyph so ligature ink may spill into neighbour cells.
     fn paint(
         &self,
         gl: &Gl,
@@ -414,10 +425,15 @@ impl Renderer {
         target: TargetId,
         kitty: &KittyFrame,
     ) -> Result<(FenceHandle, PaintStats), RenderError> {
-        let (Some(scene), Some(present)) = (self.scene.as_ref(), self.pool.texture(target)) else {
-            return Err(GlError::Other("frame targets missing".into()).into());
+        let missing = || RenderError::from(GlError::Other("frame targets missing".into()));
+        let present = self.pool.texture(target).ok_or_else(missing)?;
+        let mut painter = match self.mode {
+            PresentMode::FinalPass => {
+                let scene = self.scene.as_ref().ok_or_else(missing)?;
+                Painter::begin(gl, scene, uniforms, clear)?
+            }
+            PresentMode::Direct => Painter::begin_direct(gl, present, uniforms, clear)?,
         };
-        let mut painter = Painter::begin(gl, scene, uniforms, clear)?;
         let cell_px = uniforms.cell_px;
         self.images.draw(
             &mut painter,
@@ -467,7 +483,9 @@ impl FrameRenderer for Renderer {
             ..FrameStats::default()
         };
         self.size_px = Some(params.size_px);
-        let target = self.pool.acquire(gl, params.size_px, &mut stats)?;
+        let target = self
+            .pool
+            .acquire(gl, params.size_px, self.mode, &mut stats)?;
         self.ensure_scene(gl, params.size_px, &mut stats)?;
 
         fonts.begin_frame();
@@ -518,6 +536,7 @@ impl FrameRenderer for Renderer {
             size_px: params.size_px,
             fence,
             stats,
+            mode: self.mode,
         })
     }
 
@@ -527,9 +546,11 @@ impl FrameRenderer for Renderer {
             return;
         }
         gl.delete_fence(fence);
-        let (size, hidden) = (self.size_px, self.hidden);
+        let (size, hidden, mode) = (self.size_px, self.hidden, self.mode);
         let keep = |t: &PresentTexture| {
-            Some(t.size_px()) == size && hidden.is_none_or(|kept| kept == Some(t.id()))
+            Some(t.size_px()) == size
+                && t.mode() == mode
+                && hidden.is_none_or(|kept| kept == Some(t.id()))
         };
         if !self.pool.release(gl, target, keep) {
             log::debug!("released texture {target:?} is not in this pane's pool");
@@ -565,6 +586,10 @@ impl FrameRenderer for Renderer {
     fn destroy(&mut self, gl: &Gl) -> Vec<PresentTexture> {
         self.hide(gl, None);
         self.pool.take_all()
+    }
+
+    fn set_present_mode(&mut self, mode: PresentMode) {
+        self.mode = mode;
     }
 
     fn memory(&self) -> PaneMemory {

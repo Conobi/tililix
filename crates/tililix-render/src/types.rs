@@ -438,13 +438,27 @@ impl FenceHandle {
     }
 }
 
-/// The texture just drawn: top-down, premultiplied sRGB RGBA8, `size_px` = params.size_px.
+/// How a frame reaches GDK. Both are top-down and premultiplied; they differ in encoding,
+/// and only `FinalPass` survives a download (the Vulkan and Cairo renderers download GL textures).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum PresentMode {
+    /// Scene target, then a final pass into premultiplied sRGB RGBA8. Correct for any renderer.
+    #[default]
+    FinalPass,
+    /// Drawn straight into an SRGB8_ALPHA8 texture of premultiplied linear colour, to be declared
+    /// srgb-linear: only a GL renderer sharing our context decodes it right, by sampling it. No
+    /// second pass reads what the frame just drew, so llvmpipe never waits for its rasteriser.
+    Direct,
+}
+
+/// The texture just drawn, in `mode`'s encoding; `size_px` = params.size_px.
 #[derive(Debug)]
 pub struct RenderedFrame {
     pub texture: TargetId,
     pub size_px: (u32, u32),
     pub fence: FenceHandle,
     pub stats: FrameStats,
+    pub mode: PresentMode,
 }
 
 /// Per-frame counters for the measurement tests and the bench sink. Summed with `add`.

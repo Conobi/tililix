@@ -50,6 +50,9 @@ required-features = ["test-egl"]
 name = "frame_rows"
 required-features = ["test-egl"]
 [[test]]
+name = "frame_present"
+required-features = ["test-egl"]
+[[test]]
 name = "render_cpu"
 required-features = ["test-egl"]
 

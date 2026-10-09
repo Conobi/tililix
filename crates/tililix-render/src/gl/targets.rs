@@ -1,9 +1,9 @@
-//! Per-pane render targets: the linear-light scene target every draw goes into, and the
+//! Per-pane render targets: the linear-light scene target the final pass reads, and the
 //! presentation textures GDK shows. Device px; `delete` frees them (dropping leaks them).
 
 use std::marker::PhantomData;
 
-use crate::types::{GlError, TargetId};
+use crate::types::{GlError, PresentMode, TargetId};
 
 use super::Gl;
 
@@ -81,27 +81,44 @@ impl SceneTarget {
     }
 }
 
-/// RGBA8 premultiplied sRGB presentation texture (+ FBO) handed to GDK.
+/// Presentation texture (+ FBO) handed to GDK: RGBA8 premultiplied sRGB for
+/// `PresentMode::FinalPass`, SRGB8_ALPHA8 premultiplied linear for `PresentMode::Direct`.
 pub struct PresentTexture {
     texture: glow::NativeTexture,
     framebuffer: glow::NativeFramebuffer,
     size: (u32, u32),
     slot: u8,
+    mode: PresentMode,
     _not_send: PhantomData<*const ()>,
 }
 
 impl PresentTexture {
-    /// Allocates pool slot `slot` at `size_px`; top-down rows once a final pass wrote it.
+    /// A `PresentMode::FinalPass` texture: `with_mode(gl, size_px, slot, FinalPass)`.
     pub fn new(gl: &Gl, size_px: (u32, u32), slot: u8) -> Result<Self, GlError> {
+        Self::with_mode(gl, size_px, slot, PresentMode::FinalPass)
+    }
+
+    /// Allocates pool slot `slot` at `size_px` in `mode`'s format; top-down rows once drawn.
+    pub fn with_mode(
+        gl: &Gl,
+        size_px: (u32, u32),
+        slot: u8,
+        mode: PresentMode,
+    ) -> Result<Self, GlError> {
         check_size(gl, "presentation texture", size_px)?;
         let raw = gl.raw();
-        let texture = raw.texture_new(glow::RGBA8, glow::RGBA, size_px, glow::NEAREST, None)?;
+        let format = match mode {
+            PresentMode::FinalPass => glow::RGBA8,
+            PresentMode::Direct => glow::SRGB8_ALPHA8,
+        };
+        let texture = raw.texture_new(format, glow::RGBA, size_px, glow::NEAREST, None)?;
         match raw.framebuffer_for(texture) {
             Ok(framebuffer) => Ok(Self {
                 texture,
                 framebuffer,
                 size: size_px,
                 slot,
+                mode,
                 _not_send: PhantomData,
             }),
             Err(err) => {
@@ -129,6 +146,11 @@ impl PresentTexture {
         rgba_bytes(self.size)
     }
 
+    /// The encoding this texture holds, fixed at allocation.
+    pub fn mode(&self) -> PresentMode {
+        self.mode
+    }
+
     /// Frees the texture and its FBO; the context must be current and GDK done with it.
     pub fn delete(self, gl: &Gl) {
         let raw = gl.raw();
@@ -136,7 +158,7 @@ impl PresentTexture {
         raw.texture_delete(self.texture);
     }
 
-    /// The FBO the final pass writes.
+    /// The FBO the final pass (or a direct frame) writes.
     pub(crate) fn framebuffer(&self) -> glow::NativeFramebuffer {
         self.framebuffer
     }

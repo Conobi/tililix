@@ -21,7 +21,7 @@ use tililix_render::gl::targets::PresentTexture;
 use tililix_render::gl::{Gl, ResetStatus};
 use tililix_render::types::{
     CellMetrics, FeatureSetId, FeatureSetting, FenceHandle, FontSpec, FrameKey, FrameParams,
-    FrameStats, GlError, PaneMemory, RenderError, RenderedFrame, TargetId,
+    FrameStats, GlError, PaneMemory, PresentMode, RenderError, RenderedFrame, TargetId,
 };
 use tililix_vt::snapshot::Snapshot;
 
@@ -136,6 +136,25 @@ fn orphan_textures() -> usize {
     ORPHANS.with(|orphans| orphans.borrow().iter().map(|o| o.textures.len()).sum())
 }
 
+/// `Direct` only under GTK's GPU-based GL renderer, which samples a GdkGLTexture through GL in
+/// a context sharing ours (`gskglframe.c`) and honours its colour state: `GskNglRenderer`
+/// (GPU-based since 4.14), and `GskGLRenderer` from GTK 4.18, when it replaced the old GL
+/// renderer that samples the texture id as sRGB whatever its colour state. `FinalPass` under
+/// any other renderer (Vulkan and Cairo download GL textures, which reads the encoded bytes)
+/// or before the surface has one. `gtk` is the runtime (major, minor).
+pub(crate) fn present_mode_for(renderer_type: Option<&str>, gtk: (u32, u32)) -> PresentMode {
+    match renderer_type {
+        Some("GskNglRenderer") => PresentMode::Direct,
+        Some("GskGLRenderer") if gtk >= (4, 18) => PresentMode::Direct,
+        _ => PresentMode::FinalPass,
+    }
+}
+
+/// The GTK the process runs on, as `present_mode_for` takes it.
+pub(crate) fn runtime_gtk() -> (u32, u32) {
+    (gtk4::major_version(), gtk4::minor_version())
+}
+
 /// Failures are logged at most this often per pane.
 const FAILURE_LOG_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -154,6 +173,9 @@ pub(crate) trait Presenter {
     fn resize(&mut self, size_px: (u32, u32), scale: f64);
     /// Hidden panes keep only the last presented texture; the next visible frame rebuilds all.
     fn set_visible(&mut self, visible: bool);
+    /// How frames reach GDK, from the GSK renderer showing them (`present_mode_for`); a change
+    /// renders the next frame even if its key did not change.
+    fn set_present_mode(&mut self, mode: PresentMode);
     /// Renders iff visible and the `FrameKey` changed (or the GL generation changed).
     /// Failures are logged at most once per second per pane; the last texture stays. Nothing
     /// renders after a fatal context loss.
@@ -230,6 +252,8 @@ pub(crate) struct InlinePresenter<R: FrameRenderer = Renderer> {
     metrics: Option<CellMetrics>,
     size_px: (u32, u32),
     visible: bool,
+    /// None until the surface first says which GSK renderer shows it.
+    mode: Option<PresentMode>,
     generation: u64,
     last_key: Option<FrameKey>,
     releases: ReleaseQueue,
@@ -261,6 +285,7 @@ impl<R: FrameRenderer> InlinePresenter<R> {
             metrics: None,
             size_px: (0, 0),
             visible: true,
+            mode: None,
             generation,
             last_key: None,
             releases: ReleaseQueue::default(),
@@ -282,14 +307,20 @@ impl<R: FrameRenderer> InlinePresenter<R> {
             size_px,
             fence,
             stats,
+            mode,
         } = frame;
         let sync = fence.raw();
         let generation = self.generation;
         let returns = Arc::clone(&self.releases);
         let release = move || returns.release((generation, texture, fence));
-        let Some(built) =
-            crate::ffi::build_gl_texture(&self.app.context(), texture, size_px, sync, release)
-        else {
+        let Some(built) = crate::ffi::build_gl_texture(
+            &self.app.context(),
+            texture,
+            size_px,
+            mode,
+            sync,
+            release,
+        ) else {
             // Already handed back through the release queue; the last texture stays.
             log::warn!("pane texture of {size_px:?} px is too large for GDK, keeping the last one");
             return;
@@ -398,6 +429,16 @@ impl<R: FrameRenderer> Presenter for InlinePresenter<R> {
 
     fn resize(&mut self, size_px: (u32, u32), _scale: f64) {
         self.size_px = size_px;
+    }
+
+    fn set_present_mode(&mut self, mode: PresentMode) {
+        if self.mode == Some(mode) {
+            return;
+        }
+        log::debug!("pane presents through {mode:?}");
+        self.mode = Some(mode);
+        self.renderer.set_present_mode(mode);
+        self.last_key = None;
     }
 
     fn set_visible(&mut self, visible: bool) {
@@ -544,7 +585,7 @@ pub(crate) mod test_support {
     use tililix_render::gl::Gl;
     use tililix_render::types::{
         CursorStyle, FenceHandle, FontRenderOptions, FontSpec, FrameParams, FrameStats, PaneMemory,
-        RenderError, RenderedFrame, SrgbAlpha, TargetId, UnfocusedEffects,
+        PresentMode, RenderError, RenderedFrame, SrgbAlpha, TargetId, UnfocusedEffects,
     };
     use tililix_vt::snapshot::Snapshot;
 
@@ -599,6 +640,8 @@ pub(crate) mod test_support {
         size_px: (u32, u32),
         hidden: bool,
         next_slot: u8,
+        /// Encoding of the next frames, as `set_present_mode` left it.
+        pub(crate) mode: PresentMode,
         /// The next `render` returns this instead of drawing.
         pub(crate) fail_next: Option<RenderError>,
         pub(crate) context_lost_calls: u32,
@@ -656,7 +699,13 @@ pub(crate) mod test_support {
                     scene.delete(gl);
                 }
             }
-            if self.scene.is_none() {
+            let mode = self.mode;
+            self.free.retain(|t| t.mode() == mode);
+            if mode == PresentMode::Direct {
+                if let Some(scene) = self.scene.take() {
+                    scene.delete(gl);
+                }
+            } else if self.scene.is_none() {
                 let scene = SceneTarget::new(gl, size)?;
                 stats.texture_allocations += 1;
                 stats.texture_bytes_allocated += scene.bytes();
@@ -666,7 +715,7 @@ pub(crate) mod test_support {
                 Some(target) => target,
                 None if self.held.len() >= POOL_CAP => return Err(RenderError::PoolExhausted),
                 None => {
-                    let target = PresentTexture::new(gl, size, self.next_slot)?;
+                    let target = PresentTexture::with_mode(gl, size, self.next_slot, mode)?;
                     self.next_slot = self.next_slot.wrapping_add(1);
                     stats.texture_allocations += 1;
                     stats.texture_bytes_allocated += target.bytes();
@@ -680,9 +729,11 @@ pub(crate) mod test_support {
                 cell_px: (metrics.width, metrics.height),
                 grid: grid.id(),
             };
-            let scene = self.scene.as_ref().expect("created above");
-            let painted = Painter::begin(gl, scene, &uniforms, params.background)
-                .and_then(|painter| painter.finish(&target));
+            let begun = match self.scene.as_ref() {
+                Some(scene) => Painter::begin(gl, scene, &uniforms, params.background),
+                None => Painter::begin_direct(gl, &target, &uniforms, params.background),
+            };
+            let painted = begun.and_then(|painter| painter.finish(&target));
             let (fence, paint) = match painted {
                 Ok(done) => done,
                 Err(e) => {
@@ -699,6 +750,7 @@ pub(crate) mod test_support {
                 size_px: size,
                 fence,
                 stats,
+                mode,
             })
         }
 
@@ -745,6 +797,10 @@ pub(crate) mod test_support {
                 scene.delete(gl);
             }
             std::mem::take(&mut self.held)
+        }
+
+        fn set_present_mode(&mut self, mode: PresentMode) {
+            self.mode = mode;
         }
 
         fn memory(&self) -> PaneMemory {
@@ -861,6 +917,73 @@ mod tests {
     use super::test_support::*;
     use gdk4::prelude::*;
     use tililix_render::types::SrgbAlpha;
+
+    #[test]
+    fn only_a_gpu_gl_renderer_gets_direct_frames() {
+        for gtk in [(4, 16), (4, 17), (4, 18), (4, 22), (5, 0)] {
+            assert_eq!(
+                present_mode_for(Some("GskNglRenderer"), gtk),
+                PresentMode::Direct,
+                "{gtk:?}"
+            );
+        }
+        for gtk in [(4, 16), (4, 17)] {
+            assert_eq!(
+                present_mode_for(Some("GskGLRenderer"), gtk),
+                PresentMode::FinalPass,
+                "{gtk:?}: the old GL renderer ignores the colour state"
+            );
+        }
+        for gtk in [(4, 18), (4, 22), (5, 0)] {
+            assert_eq!(
+                present_mode_for(Some("GskGLRenderer"), gtk),
+                PresentMode::Direct,
+                "{gtk:?}"
+            );
+        }
+        for other in [
+            Some("GskVulkanRenderer"),
+            Some("GskCairoRenderer"),
+            Some("GskGLRendererSubclass"),
+            None,
+        ] {
+            assert_eq!(
+                present_mode_for(other, (4, 22)),
+                PresentMode::FinalPass,
+                "{other:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh presenter_direct"]
+    fn presenter_direct_frames_are_declared_linear_and_a_switch_renders() {
+        crate::test_display::init_test_display();
+        let size = (64, 32);
+        let (mut presenter, font) = clear_presenter(size, 1.0);
+        let snap = snapshot_of(b"hi");
+        let opaque = params(size, 1.0, 0, RED, font);
+        presenter.set_present_mode(PresentMode::Direct);
+        presenter.frame(&snap, &opaque);
+        let texture = presenter.latest().expect("a texture");
+        assert!(texture.color_state() == gdk4::ColorState::srgb_linear());
+        assert_eq!(presenter.counters().memory.textures, 1, "no scene target");
+
+        presenter.set_present_mode(PresentMode::Direct);
+        presenter.frame(&snap, &opaque);
+        assert_eq!(
+            presenter.counters().reused,
+            1,
+            "same mode, same key: reused"
+        );
+
+        presenter.set_present_mode(PresentMode::FinalPass);
+        presenter.frame(&snap, &opaque);
+        assert_eq!(presenter.counters().renders, 2, "a mode switch renders");
+        let texture = presenter.latest().expect("a texture");
+        assert!(texture.color_state() == gdk4::ColorState::srgb());
+        assert_eq!(first_pixel(&texture), [255, 0, 0, 255]);
+    }
 
     #[test]
     fn failures_are_logged_at_most_once_per_second() {

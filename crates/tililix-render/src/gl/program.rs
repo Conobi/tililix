@@ -24,7 +24,7 @@ const BG: ProgramDesc = ProgramDesc {
     name: "background",
     vertex: include_str!("shaders/bg.vert.glsl"),
     fragment: include_str!("shaders/bg.frag.glsl"),
-    uniforms: &["u_viewport", "u_grid_origin", "u_cell"],
+    uniforms: &["u_viewport", "u_flip_y", "u_grid_origin", "u_cell"],
     samplers: &[],
 };
 
@@ -32,7 +32,7 @@ const GLYPH: ProgramDesc = ProgramDesc {
     name: "glyph",
     vertex: include_str!("shaders/glyph.vert.glsl"),
     fragment: include_str!("shaders/glyph.frag.glsl"),
-    uniforms: &["u_viewport", "u_grid_origin"],
+    uniforms: &["u_viewport", "u_flip_y", "u_grid_origin"],
     samplers: &[("u_atlas_r8", 0), ("u_atlas_rgba", 1)],
 };
 
@@ -42,6 +42,7 @@ const IMAGE: ProgramDesc = ProgramDesc {
     fragment: include_str!("shaders/image.frag.glsl"),
     uniforms: &[
         "u_viewport",
+        "u_flip_y",
         "u_grid_origin",
         "u_dest",
         "u_src",

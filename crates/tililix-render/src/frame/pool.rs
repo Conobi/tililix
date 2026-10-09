@@ -3,7 +3,7 @@
 
 use crate::gl::targets::PresentTexture;
 use crate::gl::Gl;
-use crate::types::{FrameStats, RenderError, TargetId};
+use crate::types::{FrameStats, PresentMode, RenderError, TargetId};
 
 /// Textures per pane: one shown, one in flight, one being drawn.
 pub(super) const POOL_CAPACITY: usize = 3;
@@ -25,18 +25,20 @@ pub(super) struct Pool {
 }
 
 impl Pool {
-    /// A free texture of `size_px`, allocating while fewer than three exist. Free textures of
-    /// another size are deleted first; `PoolExhausted` when GDK holds all three.
+    /// A free texture of `size_px` in `mode`'s format, allocating while fewer than three exist.
+    /// Free textures of another size or format are deleted first; `PoolExhausted` when GDK
+    /// holds all three.
     pub(super) fn acquire(
         &mut self,
         gl: &Gl,
         size_px: (u32, u32),
+        mode: PresentMode,
         stats: &mut FrameStats,
     ) -> Result<TargetId, RenderError> {
         let (stale, slots): (Vec<Slot>, Vec<Slot>) = self
             .slots
             .drain(..)
-            .partition(|s| !s.held && s.texture.size_px() != size_px);
+            .partition(|s| !s.held && (s.texture.size_px() != size_px || s.texture.mode() != mode));
         self.slots = slots;
         stale.into_iter().for_each(|s| s.texture.delete(gl));
         if let Some(slot) = self.slots.iter().find(|s| !s.held) {
@@ -51,7 +53,7 @@ impl Pool {
             self.slots.iter().any(|s| s.texture.id().slot == t)
                 || self.lost.iter().any(|l| l.slot == t)
         });
-        let texture = PresentTexture::new(gl, size_px, tag)?;
+        let texture = PresentTexture::with_mode(gl, size_px, tag, mode)?;
         self.next_tag = tag.wrapping_add(1);
         stats.texture_allocations += 1;
         stats.texture_bytes_allocated += texture.bytes();

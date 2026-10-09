@@ -428,12 +428,16 @@ mod thread_priority_tests {
 // == gl texture ==
 
 /// Wraps a finished presentation texture for GSK (id, size, R8G8B8A8_PREMULTIPLIED,
-/// `sync` = raw GLsync, context). `release` runs when GDK drops it, on any thread. A size
+/// `sync` = raw GLsync, context). A `PresentMode::Direct` texture is declared srgb-linear:
+/// GSK's GL renderer samples it, which decodes the SRGB8_ALPHA8 texels to the linear values
+/// that colour state means; a download would read the encoded bytes, so only a renderer
+/// sharing our context may get one. `release` runs when GDK drops it, on any thread. A size
 /// GDK cannot describe (a side over `i32::MAX`) is refused: None, `release` already run.
 pub(crate) fn build_gl_texture(
     context: &gdk4::GLContext,
     texture: tililix_render::types::TargetId,
     size_px: (u32, u32),
+    mode: tililix_render::types::PresentMode,
     sync: usize,
     release: impl FnOnce() + Send + 'static,
 ) -> Option<gdk4::Texture> {
@@ -450,8 +454,12 @@ pub(crate) fn build_gl_texture(
         .set_height(height)
         .set_format(gdk4::MemoryFormat::R8g8b8a8Premultiplied)
         .set_sync(Some(sync));
-    // SAFETY: `texture.gl_name` names a complete RGBA8 texture of `size_px` (one
-    // level, no mipmaps) in `context`'s share group, holding premultiplied pixels;
+    if mode == tililix_render::types::PresentMode::Direct {
+        builder.set_color_state(&gdk4::ColorState::srgb_linear());
+    }
+    // SAFETY: `texture.gl_name` names a complete RGBA8 or SRGB8_ALPHA8 texture of
+    // `size_px` (one level, no mipmaps) in `context`'s share group, holding premultiplied
+    // pixels;
     // the presenter neither draws into nor deletes it until `release` has run, and
     // `sync` is the fence of the draw that filled it, deleted only after `release`
     // hands it back.
@@ -467,7 +475,7 @@ mod gl_texture_tests {
     use std::time::{Duration, Instant};
     use tililix_render::gl::paint::{FrameUniforms, Painter};
     use tililix_render::gl::targets::{PresentTexture, SceneTarget};
-    use tililix_render::types::{GridId, SrgbAlpha};
+    use tililix_render::types::{GridId, PresentMode, SrgbAlpha};
 
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh gl_texture_release"]
@@ -496,11 +504,17 @@ mod gl_texture_tests {
 
         let released = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&released);
-        let texture =
-            build_gl_texture(&app.context(), present.id(), size, fence.raw(), move || {
+        let texture = build_gl_texture(
+            &app.context(),
+            present.id(),
+            size,
+            PresentMode::FinalPass,
+            fence.raw(),
+            move || {
                 flag.store(true, Ordering::SeqCst);
-            })
-            .expect("a describable size");
+            },
+        )
+        .expect("a describable size");
         assert_eq!((texture.width(), texture.height()), (8, 4));
         assert!(
             !released.load(Ordering::SeqCst),
@@ -538,14 +552,48 @@ mod gl_texture_tests {
         for size in [(u32::MAX, 4), (8, 1 << 31)] {
             let released = Arc::new(AtomicBool::new(false));
             let flag = Arc::clone(&released);
-            let texture = build_gl_texture(&app.context(), id, size, 0, move || {
-                flag.store(true, Ordering::SeqCst);
-            });
+            let texture = build_gl_texture(
+                &app.context(),
+                id,
+                size,
+                PresentMode::FinalPass,
+                0,
+                move || {
+                    flag.store(true, Ordering::SeqCst);
+                },
+            );
             assert!(texture.is_none(), "{size:?} was clamped into a texture");
             assert!(
                 released.load(Ordering::SeqCst),
                 "{size:?}: the refused texture is handed back"
             );
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh gl_texture_color_state"]
+    fn gl_texture_color_state_follows_the_present_mode() {
+        crate::test_display::init_test_display();
+        let display = gdk4::Display::default().expect("the wrapper's display");
+        crate::gl_context::init(&display).expect("GL on the wrapper's display");
+        let app = crate::gl_context::app_gl().expect("stored");
+        app.make_current();
+        let gl = app.gl();
+        let size = (8, 4);
+        for (mode, expected) in [
+            (PresentMode::FinalPass, gdk4::ColorState::srgb()),
+            (PresentMode::Direct, gdk4::ColorState::srgb_linear()),
+        ] {
+            let present = PresentTexture::with_mode(&gl, size, 0, mode).expect("texture");
+            let texture = build_gl_texture(&app.context(), present.id(), size, mode, 0, || {})
+                .expect("a describable size");
+            assert!(
+                texture.color_state() == expected,
+                "{mode:?}: wrong colour state"
+            );
+            drop(texture);
+            app.make_current();
+            present.delete(&gl);
         }
     }
 }
