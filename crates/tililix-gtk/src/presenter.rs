@@ -1,0 +1,892 @@
+//! The `Presenter` seam between a `PaneSurface` and the GL renderer.
+//!
+//! [`InlinePresenter`] renders synchronously on the main thread, inside the
+//! widget's `snapshot()`; a render-thread presenter can replace it without
+//! touching the widget. Inputs are plain `Send` data (`Snapshot`,
+//! `FrameParams`); the output is a GDK texture wrapping a pooled GL texture
+//! and its fence, returned to the pool only through GDK's release callback.
+
+use std::cell::RefCell;
+use std::marker::PhantomData;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use glib::prelude::*;
+use tililix_render::clock::thread_cpu_time;
+use tililix_render::font::registry::GridHandle;
+use tililix_render::frame::{FrameRenderer, Renderer};
+use tililix_render::gl::targets::PresentTexture;
+use tililix_render::gl::{Gl, ResetStatus};
+use tililix_render::types::{
+    CellMetrics, FeatureSetId, FeatureSetting, FenceHandle, FontSpec, FrameKey, FrameParams,
+    FrameStats, GlError, PaneMemory, RenderError, RenderedFrame, TargetId,
+};
+use tililix_vt::snapshot::Snapshot;
+
+use crate::gl_context::{AppGl, GlUnavailable, LossAction};
+
+/// One texture GDK released: the GL generation it was drawn in, the texture, its fence.
+type Release = (u64, TargetId, FenceHandle);
+
+/// Releases waiting for the owner thread; GDK fills it from any thread.
+type ReleaseQueue = Arc<Mutex<Vec<Release>>>;
+
+/// Textures a dropped presenter still lent to GDK; deleted with their fence on release.
+struct Orphan {
+    generation: u64,
+    queue: ReleaseQueue,
+    textures: Vec<PresentTexture>,
+}
+
+thread_local! {
+    /// Orphans of dropped presenters, deleted by whichever presenter touches GL next.
+    static ORPHANS: RefCell<Vec<Orphan>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Deletes orphaned textures GDK released, with their fences; orphans of an older GL
+/// generation are forgotten without a GL call. Context current.
+fn drain_orphans(gl: &Gl, generation: u64) {
+    ORPHANS.with(|orphans| {
+        let mut orphans = orphans.borrow_mut();
+        for orphan in orphans.iter_mut() {
+            let released = std::mem::take(&mut *lock(&orphan.queue));
+            if orphan.generation != generation {
+                orphan.textures.clear();
+                continue;
+            }
+            for (_, target, fence) in released {
+                gl.delete_fence(fence);
+                if let Some(index) = orphan.textures.iter().position(|t| t.id() == target) {
+                    orphan.textures.swap_remove(index).delete(gl);
+                }
+            }
+        }
+        orphans.retain(|orphan| !orphan.textures.is_empty());
+    });
+}
+
+/// Orphaned textures still waiting for GDK.
+#[cfg(test)]
+fn orphan_textures() -> usize {
+    ORPHANS.with(|orphans| orphans.borrow().iter().map(|o| o.textures.len()).sum())
+}
+
+/// Failures are logged at most this often per pane.
+const FAILURE_LOG_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Produces pane textures for one `PaneSurface`. `InlinePresenter` renders synchronously on
+/// the main thread; a render-thread presenter can replace it behind the same widget.
+pub(crate) trait Presenter {
+    /// Font, features, ligatures or scale changed: acquires the registry entry and interns
+    /// the features. Takes effect at the next frame.
+    fn set_font(
+        &mut self,
+        spec: &FontSpec,
+        features: &[FeatureSetting],
+        ligatures: bool,
+    ) -> Result<FontState, RenderError>;
+    /// Device size and fractional scale; takes effect at the next frame.
+    fn resize(&mut self, size_px: (u32, u32), scale: f64);
+    /// Hidden panes keep only the last presented texture; the next visible frame rebuilds all.
+    fn set_visible(&mut self, visible: bool);
+    /// Renders iff visible and the `FrameKey` changed (or the GL generation changed).
+    /// Failures are logged at most once per second per pane; the last texture stays.
+    fn frame(&mut self, snapshot: &Snapshot, params: &FrameParams);
+    /// The newest finished texture, if any.
+    fn latest(&self) -> Option<gdk4::Texture>;
+    /// Device px; None before the first `set_font`.
+    fn metrics(&self) -> Option<CellMetrics>;
+    /// Totals since creation; `last_*` and `memory` describe the newest frame or hide.
+    #[cfg_attr(
+        not(any(test, feature = "bench")),
+        allow(dead_code, reason = "read by display tests and the bench sink")
+    )]
+    fn counters(&self) -> PresenterCounters;
+}
+
+/// What `set_font` resolved: the grid's metrics and the feature set `FrameParams` must carry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FontState {
+    pub(crate) metrics: CellMetrics,
+    pub(crate) feature_set: FeatureSetId,
+}
+
+/// Frame accounting of one presenter: built, reused, skipped (every pool texture lent to GDK)
+/// and failed frames, plus the newest frame's stats and thread CPU.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(
+    not(any(test, feature = "bench")),
+    allow(dead_code, reason = "read by display tests and the bench sink")
+)]
+pub(crate) struct PresenterCounters {
+    pub(crate) renders: u64,
+    pub(crate) reused: u64,
+    pub(crate) skipped: u64,
+    pub(crate) failures: u64,
+    pub(crate) last_stats: FrameStats,
+    pub(crate) last_cpu_ns: u64,
+    pub(crate) memory: PaneMemory,
+}
+
+/// At most one `true` per `FAILURE_LOG_INTERVAL`; the first call is always allowed.
+#[derive(Debug, Default)]
+struct RateLimit {
+    last: Option<Instant>,
+}
+
+impl RateLimit {
+    /// Whether a failure seen at `now` may be logged.
+    fn allow(&mut self, now: Instant) -> bool {
+        match self.last {
+            Some(last) if now.duration_since(last) < FAILURE_LOG_INTERVAL => false,
+            _ => {
+                self.last = Some(now);
+                true
+            }
+        }
+    }
+}
+
+/// The queue's contents; a panic elsewhere never loses a release.
+fn lock(queue: &ReleaseQueue) -> MutexGuard<'_, Vec<Release>> {
+    queue.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Renders synchronously on the main thread with the app-wide context. Owner thread only;
+/// every GL call follows `AppGl::make_current`.
+pub(crate) struct InlinePresenter<R: FrameRenderer = Renderer> {
+    app: Rc<AppGl>,
+    renderer: R,
+    grid: Option<GridHandle>,
+    metrics: Option<CellMetrics>,
+    size_px: (u32, u32),
+    visible: bool,
+    generation: u64,
+    last_key: Option<FrameKey>,
+    releases: ReleaseQueue,
+    latest: Option<gdk4::Texture>,
+    latest_target: Option<TargetId>,
+    counters: PresenterCounters,
+    failure_log: RateLimit,
+    _not_send: PhantomData<*const ()>,
+}
+
+impl InlinePresenter<Renderer> {
+    /// A presenter drawing with the GL frame renderer.
+    #[cfg_attr(test, expect(dead_code, reason = "tests draw with ClearRenderer"))]
+    pub(crate) fn new(app: Rc<AppGl>) -> Self {
+        Self::with_renderer(app, Renderer::new())
+    }
+}
+
+impl<R: FrameRenderer> InlinePresenter<R> {
+    /// A visible presenter drawing with `renderer`; it renders nothing until `set_font`.
+    pub(crate) fn with_renderer(app: Rc<AppGl>, renderer: R) -> Self {
+        let generation = app.generation();
+        Self {
+            app,
+            renderer,
+            grid: None,
+            metrics: None,
+            size_px: (0, 0),
+            visible: true,
+            generation,
+            last_key: None,
+            releases: ReleaseQueue::default(),
+            latest: None,
+            latest_target: None,
+            counters: PresenterCounters::default(),
+            failure_log: RateLimit::default(),
+            _not_send: PhantomData,
+        }
+    }
+
+    /// Wraps a finished frame for GSK; GDK's release hands generation, target and fence back
+    /// through the queue, never with a GL call of its own.
+    fn present(&mut self, frame: RenderedFrame, cpu: Duration) {
+        let RenderedFrame {
+            texture,
+            size_px,
+            fence,
+            stats,
+        } = frame;
+        let sync = fence.raw();
+        let generation = self.generation;
+        let queue = Arc::clone(&self.releases);
+        let release = move || lock(&queue).push((generation, texture, fence));
+        self.latest = Some(crate::ffi::build_gl_texture(
+            &self.app.context(),
+            texture,
+            size_px,
+            sync,
+            release,
+        ));
+        self.latest_target = Some(texture);
+        self.counters.renders += 1;
+        self.counters.last_stats = stats;
+        self.counters.last_cpu_ns = u64::try_from(cpu.as_nanos()).unwrap_or(u64::MAX);
+    }
+
+    /// Hands the textures GDK released back to the renderer; releases of an older GL
+    /// generation are dropped without a GL call. Context current.
+    fn reclaim_released(&mut self, gl: &Gl) {
+        let released = std::mem::take(&mut *lock(&self.releases));
+        for (generation, target, fence) in released {
+            if generation == self.generation {
+                self.renderer.reclaim(gl, target, fence);
+            }
+        }
+        drain_orphans(gl, self.generation);
+    }
+
+    /// After a context recreation (seen here or by another pane): forgets the renderer's GL
+    /// handles without a GL call, drops releases of the old generation, forces a render.
+    fn follow_generation(&mut self) {
+        let current = self.app.generation();
+        if current == self.generation {
+            return;
+        }
+        self.generation = current;
+        lock(&self.releases).retain(|(generation, _, _)| *generation == current);
+        self.renderer.context_lost();
+        self.last_key = None;
+    }
+
+    /// A failed frame keeps the last texture. A lost context is rebuilt once on a fresh one;
+    /// anything else is logged at most once per second.
+    fn on_failure(&mut self, gl: &Gl, err: &RenderError) {
+        let lost = matches!(err, RenderError::Gl(GlError::ContextLost))
+            || gl.reset_status() == ResetStatus::Lost;
+        if lost {
+            self.on_context_lost();
+            return;
+        }
+        if self.failure_log.allow(Instant::now()) {
+            log::warn!("pane frame failed, keeping the last one: {err}");
+        }
+    }
+
+    /// Rebuilds on a fresh app-wide context, or shows the alert on a second loss within 10 s.
+    fn on_context_lost(&mut self) {
+        if self.app.note_context_loss() == LossAction::Recreated {
+            self.follow_generation();
+            return;
+        }
+        self.renderer.context_lost();
+        self.last_key = None;
+        let app = gio::Application::default().and_downcast::<crate::application::Application>();
+        match app {
+            Some(app) => crate::gl_context::show_unavailable(
+                &app,
+                &GlUnavailable::Load(GlError::ContextLost),
+            ),
+            None => log::error!("the GL context was lost twice within 10 seconds"),
+        }
+    }
+
+    /// The renderer, for tests that make it fail.
+    #[cfg(test)]
+    pub(crate) fn renderer_mut(&mut self) -> &mut R {
+        &mut self.renderer
+    }
+}
+
+impl<R: FrameRenderer> Presenter for InlinePresenter<R> {
+    fn set_font(
+        &mut self,
+        spec: &FontSpec,
+        features: &[FeatureSetting],
+        ligatures: bool,
+    ) -> Result<FontState, RenderError> {
+        let (grid, metrics, feature_set) = {
+            let mut fonts = self.app.fonts();
+            let grid = fonts.acquire(spec)?;
+            let metrics = fonts.metrics(&grid);
+            let feature_set = fonts.intern_features(&grid, features, ligatures);
+            (grid, metrics, feature_set)
+        };
+        self.grid = Some(grid);
+        self.metrics = Some(metrics);
+        self.last_key = None;
+        Ok(FontState {
+            metrics,
+            feature_set,
+        })
+    }
+
+    fn resize(&mut self, size_px: (u32, u32), _scale: f64) {
+        self.size_px = size_px;
+    }
+
+    fn set_visible(&mut self, visible: bool) {
+        if visible == self.visible {
+            return;
+        }
+        self.visible = visible;
+        if visible {
+            // The renderer rebuilds every row after `hide`; the key alone would skip it.
+            self.last_key = None;
+            return;
+        }
+        self.follow_generation();
+        self.app.make_current();
+        let gl = self.app.gl();
+        self.reclaim_released(&gl);
+        self.renderer.hide(&gl, self.latest_target);
+        self.counters.memory = self.renderer.memory();
+    }
+
+    fn frame(&mut self, snapshot: &Snapshot, params: &FrameParams) {
+        if !self.visible || self.size_px.0 == 0 || self.size_px.1 == 0 {
+            return;
+        }
+        self.follow_generation();
+        let (Some(grid), Some(metrics)) = (self.grid.clone(), self.metrics) else {
+            return;
+        };
+        let epoch = self.app.fonts().epoch(&grid);
+        let key = FrameKey::new(snapshot, params, epoch, grid.id(), metrics);
+        if self.latest.is_some() && self.last_key == Some(key) {
+            self.counters.reused += 1;
+            return;
+        }
+        self.app.make_current();
+        let gl = self.app.gl();
+        self.reclaim_released(&gl);
+        let start = thread_cpu_time();
+        let result = self
+            .renderer
+            .render(&gl, &mut self.app.fonts(), &grid, snapshot, params);
+        let cpu = thread_cpu_time().saturating_sub(start);
+        let dropped = self.app.fonts().take_dropped();
+        for grid in dropped {
+            gl.drop_atlas(grid);
+        }
+        match result {
+            Ok(frame) => {
+                self.present(frame, cpu);
+                // The epoch after the render: an atlas reset inside it belongs to this frame.
+                let epoch = self.app.fonts().epoch(&grid);
+                self.last_key = Some(FrameKey::new(snapshot, params, epoch, grid.id(), metrics));
+            }
+            Err(RenderError::PoolExhausted) => self.counters.skipped += 1,
+            Err(err) => {
+                self.counters.failures += 1;
+                self.on_failure(&gl, &err);
+            }
+        }
+        self.counters.memory = self.renderer.memory();
+    }
+
+    fn latest(&self) -> Option<gdk4::Texture> {
+        self.latest.clone()
+    }
+
+    fn metrics(&self) -> Option<CellMetrics> {
+        self.metrics
+    }
+
+    fn counters(&self) -> PresenterCounters {
+        self.counters
+    }
+}
+
+impl<R: FrameRenderer> Drop for InlinePresenter<R> {
+    /// The owner's explicit release: GL objects of a lost context are abandoned
+    /// (`follow_generation`), the rest are deleted with the owning context current.
+    fn drop(&mut self) {
+        // Our reference goes first, so a texture nobody else holds is released right here.
+        self.latest = None;
+        self.follow_generation();
+        self.app.make_current();
+        let gl = self.app.gl();
+        self.reclaim_released(&gl);
+        let lent = self.renderer.destroy(&gl);
+        if !lent.is_empty() {
+            let orphan = Orphan {
+                generation: self.generation,
+                queue: Arc::clone(&self.releases),
+                textures: lent,
+            };
+            ORPHANS.with(|orphans| orphans.borrow_mut().push(orphan));
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    //! A clear-colour `FrameRenderer` and the fixtures shared by presenter and widget tests.
+
+    use std::rc::Rc;
+    use std::time::{Duration, Instant};
+
+    use tililix_render::font::registry::GridHandle;
+    use tililix_render::font::system::FontSystem;
+    use tililix_render::frame::FrameRenderer;
+    use tililix_render::gl::paint::{FrameUniforms, Painter};
+    use tililix_render::gl::targets::{PresentTexture, SceneTarget};
+    use tililix_render::gl::Gl;
+    use tililix_render::types::{
+        CursorStyle, FenceHandle, FontRenderOptions, FontSpec, FrameParams, FrameStats, PaneMemory,
+        RenderError, RenderedFrame, SrgbAlpha, TargetId, UnfocusedEffects,
+    };
+    use tililix_vt::snapshot::Snapshot;
+
+    use super::{FontState, InlinePresenter, Presenter};
+    use crate::gl_context::AppGl;
+
+    /// Most presentation textures one pane holds, free and lent to GDK together.
+    pub(crate) const POOL_CAP: usize = 3;
+
+    /// Opaque red, the colour most tests clear to.
+    pub(crate) const RED: SrgbAlpha = SrgbAlpha { rgb: [255, 0, 0], alpha: 1.0 };
+
+    /// Clears the whole texture to `params.background`, under the real renderer's pool rules:
+    /// at most `POOL_CAP` textures, reuse only after GDK's release, stale sizes deleted then.
+    #[derive(Default)]
+    pub(crate) struct ClearRenderer {
+        free: Vec<PresentTexture>,
+        held: Vec<PresentTexture>,
+        scene: Option<SceneTarget>,
+        size_px: (u32, u32),
+        hidden: bool,
+        next_slot: u8,
+        /// The next `render` returns this instead of drawing.
+        pub(crate) fail_next: Option<RenderError>,
+        pub(crate) context_lost_calls: u32,
+    }
+
+    impl ClearRenderer {
+        /// Bytes of every texture this pane owns, the scene target included.
+        fn bytes(&self) -> u64 {
+            let pool: u64 = self.free.iter().chain(&self.held).map(PresentTexture::bytes).sum();
+            pool + self.scene.as_ref().map_or(0, SceneTarget::bytes)
+        }
+
+        /// Number of textures this pane owns, the scene target included.
+        fn count(&self) -> u32 {
+            let pool = u32::try_from(self.free.len() + self.held.len()).unwrap_or(u32::MAX);
+            pool + u32::from(self.scene.is_some())
+        }
+    }
+
+    impl FrameRenderer for ClearRenderer {
+        fn render(
+            &mut self,
+            gl: &Gl,
+            fonts: &mut FontSystem,
+            grid: &GridHandle,
+            _snapshot: &Snapshot,
+            params: &FrameParams,
+        ) -> Result<RenderedFrame, RenderError> {
+            if let Some(err) = self.fail_next.take() {
+                return Err(err);
+            }
+            let size = params.size_px;
+            if size.0 == 0 || size.1 == 0 {
+                return Err(RenderError::ZeroSize);
+            }
+            self.hidden = false;
+            let mut stats = FrameStats {
+                frames_built: 1,
+                ..FrameStats::default()
+            };
+            if self.size_px != size {
+                self.size_px = size;
+                for stale in self.free.drain(..) {
+                    stale.delete(gl);
+                }
+                if let Some(scene) = self.scene.take() {
+                    scene.delete(gl);
+                }
+            }
+            if self.scene.is_none() {
+                let scene = SceneTarget::new(gl, size)?;
+                stats.texture_allocations += 1;
+                stats.texture_bytes_allocated += scene.bytes();
+                self.scene = Some(scene);
+            }
+            let target = match self.free.pop() {
+                Some(target) => target,
+                None if self.held.len() >= POOL_CAP => return Err(RenderError::PoolExhausted),
+                None => {
+                    let target = PresentTexture::new(gl, size, self.next_slot)?;
+                    self.next_slot = self.next_slot.wrapping_add(1);
+                    stats.texture_allocations += 1;
+                    stats.texture_bytes_allocated += target.bytes();
+                    target
+                }
+            };
+            let metrics = fonts.metrics(grid);
+            let uniforms = FrameUniforms {
+                viewport_px: size,
+                grid_origin_px: (0, i32::try_from(params.top_inset_px).unwrap_or(i32::MAX)),
+                cell_px: (metrics.width, metrics.height),
+                grid: grid.id(),
+            };
+            let scene = self.scene.as_ref().expect("created above");
+            let painted = Painter::begin(gl, scene, &uniforms, params.background)
+                .and_then(|painter| painter.finish(&target));
+            let (fence, paint) = match painted {
+                Ok(done) => done,
+                Err(e) => {
+                    self.free.push(target);
+                    return Err(e.into());
+                }
+            };
+            stats.draw_calls = paint.draw_calls;
+            let texture = target.id();
+            self.held.push(target);
+            stats.texture_bytes_resident = self.bytes();
+            Ok(RenderedFrame {
+                texture,
+                size_px: size,
+                fence,
+                stats,
+            })
+        }
+
+        fn reclaim(&mut self, gl: &Gl, target: TargetId, fence: FenceHandle) {
+            gl.delete_fence(fence);
+            let Some(index) = self.held.iter().position(|t| t.id() == target) else {
+                return;
+            };
+            let texture = self.held.swap_remove(index);
+            if self.hidden || texture.size_px() != self.size_px {
+                texture.delete(gl);
+            } else {
+                self.free.push(texture);
+            }
+        }
+
+        fn hide(&mut self, gl: &Gl, _keep: Option<TargetId>) {
+            self.hidden = true;
+            for texture in self.free.drain(..) {
+                texture.delete(gl);
+            }
+            if let Some(scene) = self.scene.take() {
+                scene.delete(gl);
+            }
+        }
+
+        fn context_lost(&mut self) {
+            self.context_lost_calls += 1;
+            self.free.clear();
+            self.held.clear();
+            self.scene = None;
+            self.size_px = (0, 0);
+        }
+
+        fn destroy(&mut self, gl: &Gl) -> Vec<PresentTexture> {
+            for texture in self.free.drain(..) {
+                texture.delete(gl);
+            }
+            if let Some(scene) = self.scene.take() {
+                scene.delete(gl);
+            }
+            std::mem::take(&mut self.held)
+        }
+
+        fn memory(&self) -> PaneMemory {
+            PaneMemory {
+                textures: self.count(),
+                texture_bytes: self.bytes(),
+                ..PaneMemory::default()
+            }
+        }
+    }
+
+    /// The app GL context of the wrapper's display, created on first use.
+    pub(crate) fn app_gl() -> Rc<AppGl> {
+        let display = gdk4::Display::default().expect("the wrapper's display");
+        crate::gl_context::init(&display).unwrap_or_else(|e| panic!("{}", e.user_message()));
+        crate::gl_context::app_gl().expect("init stores the AppGl")
+    }
+
+    /// Any installed monospace face; `ClearRenderer` reads only its metrics.
+    pub(crate) fn font_spec(scale: f64) -> FontSpec {
+        FontSpec::new("Monospace", 11.0, 96.0, scale, FontRenderOptions::default())
+    }
+
+    /// A presenter on `ClearRenderer` with the test font set and resized to `size_px`.
+    pub(crate) fn clear_presenter(
+        size_px: (u32, u32),
+        scale: f64,
+    ) -> (InlinePresenter<ClearRenderer>, FontState) {
+        let mut presenter = InlinePresenter::with_renderer(app_gl(), ClearRenderer::default());
+        let font = presenter
+            .set_font(&font_spec(scale), &[], true)
+            .expect("the test font");
+        presenter.resize(size_px, scale);
+        (presenter, font)
+    }
+
+    /// Params of a focused pane with a visible block cursor, cleared to `background`.
+    pub(crate) fn params(
+        size_px: (u32, u32),
+        scale: f64,
+        top_inset_px: u32,
+        background: SrgbAlpha,
+        font: FontState,
+    ) -> FrameParams {
+        FrameParams {
+            size_px,
+            scale,
+            top_inset_px,
+            focused: true,
+            cursor_visible: true,
+            cursor_style: CursorStyle::Block,
+            selection_color: SrgbAlpha {
+                rgb: [53, 132, 228],
+                alpha: 0.4,
+            },
+            hovered_url: None,
+            unfocused: UnfocusedEffects::default(),
+            background,
+            ligatures: true,
+            feature_set: font.feature_set,
+        }
+    }
+
+    /// A 4×10 terminal's snapshot after `text`. Its generation is the same for every `text`
+    /// (one fresh terminal, one copy), so two of these share a frame key; use `keyed` for
+    /// frames that must differ.
+    pub(crate) fn snapshot_of(text: &[u8]) -> Snapshot {
+        let mut terminal = tililix_vt::Terminal::new(4, 10, 0).expect("terminal");
+        terminal.feed(text);
+        terminal.snapshot()
+    }
+
+    /// A snapshot whose frame key differs for every `n` below 40 (and from `snapshot_of`'s):
+    /// the selection runs from cell (0, 0) to (n / 10, n % 10).
+    pub(crate) fn keyed(n: usize) -> Snapshot {
+        assert!(n < 40, "a 4×10 screen holds 40 distinct selection ends");
+        let mut snapshot = snapshot_of(b"keyed");
+        snapshot.set_selection(Some(((0, 0), (n / 10, n % 10))));
+        snapshot
+    }
+
+    /// Runs the main loop until `done` holds or `limit` passes; returns whether it held.
+    pub(crate) fn pump_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
+        let ctx = glib::MainContext::default();
+        let deadline = Instant::now() + limit;
+        while Instant::now() < deadline {
+            if done() {
+                return true;
+            }
+            ctx.iteration(false);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        done()
+    }
+
+    /// Runs the main loop for `span`.
+    pub(crate) fn pump_for(span: Duration) {
+        pump_until(span, || false);
+    }
+
+    /// Top-left pixel of `texture` as premultiplied RGBA8, read back through GDK.
+    pub(crate) fn first_pixel(texture: &gdk4::Texture) -> [u8; 4] {
+        let mut downloader = gdk4::TextureDownloader::new(texture);
+        downloader.set_format(gdk4::MemoryFormat::R8g8b8a8Premultiplied);
+        let (bytes, _stride) = downloader.download_bytes();
+        [bytes[0], bytes[1], bytes[2], bytes[3]]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use super::test_support::*;
+    use gdk4::prelude::*;
+    use tililix_render::types::SrgbAlpha;
+
+    #[test]
+    fn failures_are_logged_at_most_once_per_second() {
+        let t0 = Instant::now();
+        let mut limit = RateLimit::default();
+        assert!(limit.allow(t0), "the first failure is logged");
+        assert!(!limit.allow(t0 + Duration::from_millis(999)));
+        assert!(limit.allow(t0 + Duration::from_secs(1)));
+        assert!(!limit.allow(t0 + Duration::from_millis(1500)));
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh presenter_renders"]
+    fn presenter_renders_the_background_and_reuses_an_unchanged_key() {
+        crate::test_display::init_test_display();
+        let size = (64, 32);
+        let bare = InlinePresenter::with_renderer(app_gl(), ClearRenderer::default());
+        assert_eq!(bare.metrics(), None, "no font yet");
+        let (mut presenter, font) = clear_presenter(size, 1.0);
+        assert_eq!(presenter.metrics(), Some(font.metrics));
+        assert!(presenter.latest().is_none());
+
+        let snap = snapshot_of(b"hi");
+        let opaque = params(size, 1.0, 0, RED, font);
+        presenter.frame(&snap, &opaque);
+        let texture = presenter.latest().expect("a texture");
+        assert_eq!((texture.width(), texture.height()), (64, 32));
+        assert_eq!(first_pixel(&texture), [255, 0, 0, 255]);
+        let counters = presenter.counters();
+        assert_eq!((counters.renders, counters.reused), (1, 0));
+        assert_eq!(counters.last_stats.frames_built, 1);
+        assert!(counters.last_cpu_ns > 0, "thread CPU of the render");
+
+        presenter.frame(&snap, &opaque);
+        let counters = presenter.counters();
+        assert_eq!((counters.renders, counters.reused), (1, 1), "same key, no render");
+
+        let translucent = params(size, 1.0, 0, SrgbAlpha { rgb: [255, 0, 0], alpha: 0.5 }, font);
+        presenter.frame(&snap, &translucent);
+        assert_eq!(presenter.counters().renders, 2, "a params change renders");
+        let pixel = first_pixel(&presenter.latest().expect("a texture"));
+        assert!(
+            (126..=129).contains(&pixel[0]) && (126..=129).contains(&pixel[3]),
+            "premultiplied half-transparent red, got {pixel:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh presenter_pool_full"]
+    fn presenter_pool_full_skips_the_frame_until_gdk_releases() {
+        crate::test_display::init_test_display();
+        let size = (64, 32);
+        let (mut presenter, font) = clear_presenter(size, 1.0);
+        let p = params(size, 1.0, 0, RED, font);
+        // Stand in for GSK: keep every texture alive, so none is released.
+        let mut held = Vec::new();
+        for n in 1..=3 {
+            presenter.frame(&keyed(n), &p);
+            assert_eq!(presenter.counters().renders, n as u64);
+            held.push(presenter.latest().expect("a texture"));
+        }
+        let last = presenter.latest();
+        presenter.frame(&keyed(4), &p);
+        let counters = presenter.counters();
+        assert_eq!(counters.renders, 3, "a fourth texture was drawn while all are held");
+        assert_eq!(counters.skipped, 1, "the skipped frame is counted");
+        assert_eq!(counters.failures, 0, "a full pool is not a failure");
+        assert_eq!(presenter.latest(), last, "the last texture stays");
+
+        drop(held);
+        pump_for(Duration::from_millis(100));
+        presenter.frame(&keyed(4), &p);
+        let counters = presenter.counters();
+        assert_eq!(counters.renders, 4, "released textures are reused");
+        assert!(
+            counters.memory.textures <= POOL_CAP as u32 + 1,
+            "pool plus scene target, got {:?}",
+            counters.memory
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh presenter_failure"]
+    fn presenter_failure_keeps_the_last_texture() {
+        crate::test_display::init_test_display();
+        let size = (64, 32);
+        let (mut presenter, font) = clear_presenter(size, 1.0);
+        let p = params(size, 1.0, 0, RED, font);
+        presenter.frame(&keyed(1), &p);
+        let good = presenter.latest();
+        presenter.renderer_mut().fail_next =
+            Some(RenderError::Gl(tililix_render::types::GlError::Code(0x0502)));
+        presenter.frame(&keyed(2), &p);
+        assert_eq!(presenter.counters().failures, 1);
+        assert_eq!(presenter.latest(), good, "a failed frame keeps the last one");
+        presenter.frame(&keyed(2), &p);
+        assert_eq!(presenter.counters().renders, 2, "the failed key is retried");
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh presenter_context_loss"]
+    fn presenter_context_loss_rebuilds_on_a_fresh_context() {
+        crate::test_display::init_test_display();
+        let size = (64, 32);
+        let (mut presenter, font) = clear_presenter(size, 1.0);
+        let p = params(size, 1.0, 0, RED, font);
+        let snap = keyed(0);
+        presenter.frame(&snap, &p);
+        let before = app_gl().context();
+
+        presenter.renderer_mut().fail_next =
+            Some(RenderError::Gl(tililix_render::types::GlError::ContextLost));
+        presenter.frame(&keyed(1), &p);
+        assert_eq!(app_gl().generation(), 1, "the loss recreated the context");
+        assert_ne!(app_gl().context(), before);
+        assert_eq!(presenter.renderer_mut().context_lost_calls, 1);
+
+        presenter.frame(&snap, &p);
+        assert_eq!(presenter.counters().renders, 2, "the unchanged key renders again");
+        assert_eq!(first_pixel(&presenter.latest().expect("a texture")), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh presenter_follows"]
+    fn presenter_follows_a_recreation_another_pane_saw() {
+        crate::test_display::init_test_display();
+        let size = (64, 32);
+        let (mut presenter, font) = clear_presenter(size, 1.0);
+        let p = params(size, 1.0, 0, RED, font);
+        let snap = snapshot_of(b"same");
+        presenter.frame(&snap, &p);
+        assert_eq!(app_gl().note_context_loss(), crate::gl_context::LossAction::Recreated);
+        presenter.frame(&snap, &p);
+        assert_eq!(presenter.renderer_mut().context_lost_calls, 1, "old handles forgotten");
+        assert_eq!(presenter.counters().renders, 2, "a new generation forces a render");
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh presenter_hide"]
+    fn presenter_hide_keeps_only_the_last_texture() {
+        crate::test_display::init_test_display();
+        let size = (64, 32);
+        let (mut presenter, font) = clear_presenter(size, 1.0);
+        let p = params(size, 1.0, 0, RED, font);
+        for n in 1..=3 {
+            presenter.frame(&keyed(n), &p);
+        }
+        assert_eq!(presenter.counters().renders, 3, "three distinct frames");
+        let shown = presenter.counters().memory;
+        assert!(shown.textures >= 3, "pool and scene before hiding: {shown:?}");
+        let last = presenter.latest();
+
+        presenter.set_visible(false);
+        let hidden = presenter.counters().memory;
+        assert_eq!(hidden.textures, 1, "{hidden:?}");
+        assert_eq!(hidden.texture_bytes, 64 * 32 * 4, "{hidden:?}");
+        assert_eq!(
+            (hidden.row_state_bytes, hidden.instance_bytes, hidden.image_texture_bytes),
+            (0, 0, 0)
+        );
+
+        presenter.frame(&keyed(4), &p);
+        assert_eq!(presenter.counters().renders, 3, "a hidden pane rendered");
+        assert_eq!(presenter.latest(), last, "the last texture stays for thumbnails");
+
+        presenter.set_visible(true);
+        presenter.frame(&keyed(3), &p);
+        assert_eq!(presenter.counters().renders, 4, "the first visible frame renders, same key");
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh presenter_drop"]
+    fn presenter_drop_orphans_textures_gdk_still_holds() {
+        crate::test_display::init_test_display();
+        let size = (64, 32);
+        let (mut presenter, font) = clear_presenter(size, 1.0);
+        presenter.frame(&snapshot_of(b"x"), &params(size, 1.0, 0, RED, font));
+        let still_shown = presenter.latest().expect("a texture");
+        drop(presenter);
+        assert_eq!(orphan_textures(), 1, "GDK still holds one texture");
+
+        drop(still_shown);
+        pump_for(Duration::from_millis(100));
+        let (mut next, font) = clear_presenter(size, 1.0);
+        next.frame(&snapshot_of(b"y"), &params(size, 1.0, 0, RED, font));
+        assert_eq!(orphan_textures(), 0, "the released orphan was deleted");
+    }
+}

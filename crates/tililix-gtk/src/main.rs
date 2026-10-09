@@ -35,6 +35,11 @@ mod pane_launch;
 mod pane_status;
 mod preferences;
 mod priority;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the terminal widget draws through it once the GL path is wired")
+)]
+mod presenter;
 mod profile_picker;
 mod reconcile;
 pub mod renderer;

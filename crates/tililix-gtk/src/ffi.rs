@@ -424,3 +424,92 @@ mod thread_priority_tests {
         );
     }
 }
+
+// == gl texture ==
+
+/// Wraps a finished presentation texture for GSK (id, size, R8G8B8A8_PREMULTIPLIED,
+/// `sync` = raw GLsync, context). `release` runs when GDK drops it, on any thread.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the terminal widget presents through it once the GL path is wired")
+)]
+pub(crate) fn build_gl_texture(
+    context: &gdk4::GLContext,
+    texture: tililix_render::types::TargetId,
+    size_px: (u32, u32),
+    sync: usize,
+    release: impl FnOnce() + Send + 'static,
+) -> gdk4::Texture {
+    let width = i32::try_from(size_px.0).unwrap_or(i32::MAX);
+    let height = i32::try_from(size_px.1).unwrap_or(i32::MAX);
+    let sync: *const c_void = std::ptr::with_exposed_provenance(sync);
+    let builder = gdk4::GLTextureBuilder::new()
+        .set_context(Some(context))
+        .set_id(texture.gl_name)
+        .set_width(width)
+        .set_height(height)
+        .set_format(gdk4::MemoryFormat::R8g8b8a8Premultiplied)
+        .set_sync(Some(sync));
+    // SAFETY: `texture.gl_name` names a complete RGBA8 texture of `size_px` (one
+    // level, no mipmaps) in `context`'s share group, holding premultiplied pixels;
+    // the presenter neither draws into nor deletes it until `release` has run, and
+    // `sync` is the fence of the draw that filled it, deleted only after `release`
+    // hands it back.
+    unsafe { builder.build_with_release_func(release) }
+}
+
+#[cfg(test)]
+mod gl_texture_tests {
+    use super::*;
+    use gdk4::prelude::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    use tililix_render::gl::paint::{FrameUniforms, Painter};
+    use tililix_render::gl::targets::{PresentTexture, SceneTarget};
+    use tililix_render::types::{GridId, SrgbAlpha};
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh gl_texture_release"]
+    fn gl_texture_release_runs_when_gdk_drops_it() {
+        crate::test_display::init_test_display();
+        let display = gdk4::Display::default().expect("the wrapper's display");
+        crate::gl_context::init(&display).expect("GL on the wrapper's display");
+        let app = crate::gl_context::app_gl().expect("stored");
+        app.make_current();
+        let gl = app.gl();
+        let size = (8, 4);
+        let scene = SceneTarget::new(&gl, size).expect("scene target");
+        let present = PresentTexture::new(&gl, size, 0).expect("presentation texture");
+        let uniforms = FrameUniforms {
+            viewport_px: size,
+            grid_origin_px: (0, 0),
+            cell_px: (1, 1),
+            grid: GridId(0),
+        };
+        let blue = SrgbAlpha { rgb: [0, 0, 255], alpha: 1.0 };
+        let painter = Painter::begin(&gl, &scene, &uniforms, blue).expect("begin");
+        let (fence, _) = painter.finish(&present).expect("finish");
+
+        let released = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&released);
+        let texture = build_gl_texture(&app.context(), present.id(), size, fence.raw(), move || {
+            flag.store(true, Ordering::SeqCst);
+        });
+        assert_eq!((texture.width(), texture.height()), (8, 4));
+        assert!(!released.load(Ordering::SeqCst), "released while referenced");
+
+        drop(texture);
+        let ctx = glib::MainContext::default();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !released.load(Ordering::SeqCst) && Instant::now() < deadline {
+            ctx.iteration(false);
+        }
+        assert!(released.load(Ordering::SeqCst), "dropping the texture runs the release");
+
+        app.make_current();
+        gl.delete_fence(fence);
+        present.delete(&gl);
+        scene.delete(&gl);
+    }
+}
