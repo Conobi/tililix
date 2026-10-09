@@ -6,7 +6,8 @@ mod fixture;
 mod font_common;
 mod golden_common;
 
-use fixture::{refresh, Fixture};
+use fixture::{refresh, Fixture, KITTY_LAYERS};
+use tililix_render::frame::FrameRenderer;
 use tililix_render::gl::GlApi;
 use tililix_render::testing::apis_under_test;
 use tililix_render::types::RenderError;
@@ -78,6 +79,145 @@ fn new_glyphs_upload_only_their_rects() {
         assert!(
             second.upload_atlas_bytes > 0 && second.upload_atlas_bytes < 65_536,
             "{second:?}"
+        );
+    }
+}
+
+/// clear (0) + backgrounds + glyphs + selection + URL + cursor + final pass = 6, whatever the
+/// grid size; no cursor quad when it is hidden.
+#[test]
+fn draw_calls_stay_within_budget_at_any_grid_size() {
+    for api in apis_under_test() {
+        for (rows, cols) in [(4, 20), (40, 160)] {
+            let (mut fx, _term, mut snap) = setup(
+                api,
+                rows,
+                cols,
+                b"\x1b[48;2;200;30;40mbg\x1b[0m text http://a.b\x1b[1;3H",
+            );
+            snap.set_selection(Some(((0, 0), (0, 3))));
+            let mut p = fx.params(&snap);
+            p.cursor_visible = true;
+            p.hovered_url = Some((0, 8, 18));
+            assert_eq!(fx.frame(&snap, &p).draw_calls, 6, "{api:?} {rows}x{cols}");
+            p.cursor_visible = false;
+            assert_eq!(
+                fx.frame(&snap, &p).draw_calls,
+                5,
+                "{api:?} {rows}x{cols}, cursor hidden"
+            );
+        }
+    }
+}
+
+const KITTY_TEXT: &[u8] = b"\x1b[1;2H\x1b[48;2;40;90;160m \x1b[0m\x1b[1;4HX\x1b[1;7HY";
+
+fn kitty_setup(api: GlApi, images: bool) -> (Fixture, Terminal, Snapshot) {
+    let fx = Fixture::new(api, "Fira Code", 12.0);
+    let mut term = fx.kitty_terminal(1, 8);
+    let mut snap = Snapshot::new();
+    let mut bytes = KITTY_TEXT.to_vec();
+    if images {
+        KITTY_LAYERS.iter().for_each(|l| bytes.extend_from_slice(l));
+    }
+    refresh(&mut term, &mut snap, &bytes);
+    (fx, term, snap)
+}
+
+#[test]
+fn kitty_placements_add_one_draw_call_each() {
+    for api in apis_under_test() {
+        let (mut plain, _t, snap) = kitty_setup(api, false);
+        let p = plain.params(&snap);
+        let base = plain.frame(&snap, &p).draw_calls;
+        drop(plain);
+        let (mut fx, _t, snap) = kitty_setup(api, true);
+        let p = fx.params(&snap);
+        assert_eq!(fx.frame(&snap, &p).draw_calls, base + 3, "{api:?}");
+    }
+}
+
+#[test]
+fn kitty_textures_upload_once_and_go_with_their_image() {
+    for api in apis_under_test() {
+        let (mut fx, mut term, mut snap) = kitty_setup(api, true);
+        let p = fx.params(&snap);
+        let first = fx.frame(&snap, &p);
+        assert_eq!(
+            (first.upload_image_bytes, first.image_texture_bytes),
+            (12, 12),
+            "three 1x1 RGBA images"
+        );
+        let second = fx.frame(&snap, &p);
+        assert_eq!(
+            (second.upload_image_bytes, second.image_texture_bytes),
+            (0, 12)
+        );
+        refresh(&mut term, &mut snap, b"\x1b_Ga=d,d=A,q=2\x1b\\");
+        let third = fx.frame(&snap, &p);
+        assert_eq!(third.image_texture_bytes, 0, "{api:?}");
+        assert_eq!(fx.renderer.memory().image_texture_bytes, 0);
+    }
+}
+
+#[test]
+fn textures_of_an_old_size_go_when_released() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = setup(api, 2, 8, b"resize");
+        let small = fx.params(&snap);
+        let mut big = small.clone();
+        big.size_px = (small.size_px.0 + 16, small.size_px.1 + 8);
+        let a = fx.render(&snap, &small);
+        let b = fx.render(&snap, &big);
+        assert_eq!(
+            b.stats.texture_allocations, 2,
+            "a scene target and a texture of the new size"
+        );
+        assert_eq!(
+            fx.renderer.memory().textures,
+            3,
+            "GDK still holds the old texture"
+        );
+        fx.reclaim(a);
+        assert_eq!(
+            fx.renderer.memory().textures,
+            2,
+            "{api:?}: stale texture deleted on release"
+        );
+        fx.reclaim(b);
+        assert_eq!(fx.renderer.memory().textures, 2);
+    }
+}
+
+/// A program placing one image 1100 times costs at most 1024 image draws per frame.
+#[test]
+fn kitty_placement_draws_are_capped_per_frame() {
+    for api in apis_under_test() {
+        let (mut plain, _t, snap) = kitty_setup(api, false);
+        let p = plain.params(&snap);
+        let base = plain.frame(&snap, &p).draw_calls;
+        drop(plain);
+        let mut fx = Fixture::new(api, "Fira Code", 12.0);
+        let mut term = fx.kitty_terminal(1, 8);
+        let mut snap = Snapshot::new();
+        let mut bytes = KITTY_TEXT.to_vec();
+        bytes.extend_from_slice(b"\x1b_Ga=t,f=32,s=1,v=1,i=5,q=2;/wAA/w==\x1b\\\x1b[1;1H");
+        for n in 1..=1100 {
+            bytes
+                .extend_from_slice(format!("\x1b_Ga=p,i=5,p={n},c=1,r=1,C=1,q=2\x1b\\").as_bytes());
+        }
+        refresh(&mut term, &mut snap, &bytes);
+        assert!(
+            snap.kitty().placements.len() > 1024,
+            "{api:?}: {} placements",
+            snap.kitty().placements.len()
+        );
+        let p = fx.params(&snap);
+        let stats = fx.frame(&snap, &p);
+        assert_eq!(stats.draw_calls, base + 1024, "{api:?}");
+        assert_eq!(
+            stats.upload_image_bytes, 4,
+            "one upload for every placement"
         );
     }
 }

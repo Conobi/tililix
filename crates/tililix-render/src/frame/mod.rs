@@ -1,22 +1,36 @@
-//! Per-pane frame building behind `FrameRenderer`: colours, per-row state and the draw order
-//! over a `Snapshot`.
+//! Frame building for one pane: per-row instance state, colour rules, overlays, Kitty images
+//! and the draw sequence into a texture of the pane's presentation pool.
+//!
+//! Owner thread only; every method taking a `&Gl` needs that context current.
 
 pub use crate::types::{FrameParams, FrameStats, RenderError, RenderedFrame};
 
 mod colors;
+mod kitty;
 mod overlay;
+mod pool;
 mod rows;
 
 use std::marker::PhantomData;
+use std::ops::Range;
 
-use tililix_vt::snapshot::Snapshot;
+use tililix_vt::snapshot::{KittyFrame, Snapshot, SnapshotColors};
+use tililix_vt::{PlacementLayer, PlacementRenderInfo};
 
 use crate::font::registry::GridHandle;
+use crate::font::shape::{CellInput, ShapedGlyph};
 use crate::font::system::FontSystem;
-use crate::gl::instances::ImageInstance;
-use crate::gl::targets::PresentTexture;
+use crate::gl::buffers::{Instance, InstanceBuffer};
+use crate::gl::instances::{BgInstance, GlyphInstance, ImageInstance};
+use crate::gl::paint::{FrameUniforms, PaintStats, Painter};
+use crate::gl::targets::{PresentTexture, SceneTarget};
 use crate::gl::Gl;
-use crate::types::{FenceHandle, GlError, PaneMemory, TargetId, UnfocusedEffects};
+use crate::types::{
+    AtlasFormat, CellMetrics, CursorStyle, FeatureSetId, FenceHandle, GlError, GridId, PaneMemory,
+    SrgbAlpha, TargetId, UnfocusedEffects,
+};
+use colors::FramePalette;
+use rows::RowState;
 
 /// One pane's GL objects and per-row CPU state behind a swappable seam. Owner thread; the
 /// context is current for every call.
@@ -46,17 +60,380 @@ pub trait FrameRenderer {
     fn memory(&self) -> PaneMemory;
 }
 
-/// The GL frame renderer of one pane. Owner thread only.
+/// One pane's GL objects and per-row CPU state. Owner thread only (`!Send`).
 pub struct Renderer {
-    _not_send: PhantomData<*const ()>,
+    scene: Option<SceneTarget>,
+    pool: pool::Pool,
+    bg_buf: Option<InstanceBuffer<BgInstance>>,
+    glyph_buf: Option<InstanceBuffer<GlyphInstance>>,
+    rows: Vec<RowState>,
+    /// Viewport cell of the cursor at the last frame, whatever its visibility.
+    cursor_at: Option<(usize, usize)>,
+    /// Device size of the last frame.
+    size_px: Option<(u32, u32)>,
+    /// Snapshot generation the row state reflects; None forces a full rebuild.
+    seen: Option<u64>,
+    /// Frame-wide inputs of the row state; None forces a full rebuild.
+    inputs: Option<FrameInputs>,
+    scratch: Scratch,
+    images: kitty::ImageCache,
+    /// Some(keep) while hidden: released textures other than keep are deleted.
+    hidden: Option<Option<TargetId>>,
+    _owner_thread: PhantomData<*const ()>,
+}
+
+/// Buffers reused from frame to frame (row colours, shaped glyphs, concatenated instances).
+#[derive(Default)]
+struct Scratch {
+    colors: Vec<colors::CellColors>,
+    shaped: Vec<ShapedGlyph>,
+    bg: Vec<BgInstance>,
+    glyphs: Vec<GlyphInstance>,
+    dirty: Vec<bool>,
+}
+
+impl Scratch {
+    /// Heap bytes held (capacity, not length).
+    fn bytes(&self) -> u64 {
+        use std::mem::size_of;
+        (self.colors.capacity() * size_of::<colors::CellColors>()
+            + self.shaped.capacity() * size_of::<ShapedGlyph>()
+            + self.bg.capacity() * size_of::<BgInstance>()
+            + self.glyphs.capacity() * size_of::<GlyphInstance>()
+            + self.dirty.capacity()) as u64
+    }
+}
+
+/// Glyph-buffer ranges of one frame, in draw order.
+struct Ranges {
+    text: Range<u32>,
+    selection: Range<u32>,
+    url: Range<u32>,
+    cursor: Range<u32>,
+}
+
+/// Inputs shared by every row built in one frame.
+struct RowCtx<'s> {
+    grid: &'s GridHandle,
+    features: FeatureSetId,
+    snap: &'s Snapshot,
+    metrics: CellMetrics,
+    palette: &'s FramePalette,
+    cursor: Option<(usize, usize)>,
+}
+
+/// Everything every row's instances depend on besides its cells; any change rebuilds all rows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct FrameInputs {
+    grid: GridId,
+    epoch: u32,
+    metrics: CellMetrics,
+    colors: SnapshotColors,
+    reverse_video: bool,
+    background: SrgbAlpha,
+    feature_set: FeatureSetId,
+    ligatures: bool,
+    effects: UnfocusedEffects,
+    size_px: (u32, u32),
+    rows: usize,
+    cols: usize,
 }
 
 impl Renderer {
-    /// Holds no GL object until the first `render`. Not implemented yet: returns an empty renderer.
+    /// Holds no GL object until the first `render`.
     pub fn new() -> Self {
         Self {
-            _not_send: PhantomData,
+            scene: None,
+            pool: pool::Pool::default(),
+            bg_buf: None,
+            glyph_buf: None,
+            rows: Vec::new(),
+            cursor_at: None,
+            size_px: None,
+            seen: None,
+            inputs: None,
+            scratch: Scratch::default(),
+            images: kitty::ImageCache::default(),
+            hidden: None,
+            _owner_thread: PhantomData,
         }
+    }
+
+    /// Drops the per-row CPU state; the next frame rebuilds every row.
+    fn forget_rows(&mut self) {
+        self.rows = Vec::new();
+        self.scratch = Scratch::default();
+        self.inputs = None;
+        self.seen = None;
+        self.cursor_at = None;
+    }
+
+    /// (Re)creates the scene target at `size_px`.
+    fn ensure_scene(
+        &mut self,
+        gl: &Gl,
+        size_px: (u32, u32),
+        stats: &mut FrameStats,
+    ) -> Result<(), GlError> {
+        if self.scene.as_ref().is_some_and(|s| s.size_px() != size_px) {
+            if let Some(old) = self.scene.take() {
+                old.delete(gl);
+            }
+        }
+        if self.scene.is_none() {
+            let scene = SceneTarget::new(gl, size_px)?;
+            stats.texture_allocations += 1;
+            stats.texture_bytes_allocated += scene.bytes();
+            self.scene = Some(scene);
+        }
+        Ok(())
+    }
+
+    /// Rebuilds the rows `snap` rewrote since the last frame (all of them on the first frame,
+    /// on a grid-size change or for a snapshot older than the one last drawn), plus the rows
+    /// the cursor entered or left (its cell is its own shaping run, visible or not); every row
+    /// when a frame-wide input changed (grid entry, atlas epoch, metrics, default colours,
+    /// DECSCNM, background, features, ligatures, effects, size). Restarts once, rebuilding
+    /// every row, when the atlas resets mid-frame. Returns how many rows were rebuilt.
+    fn update_rows(
+        &mut self,
+        fonts: &mut FontSystem,
+        grid: &GridHandle,
+        snap: &Snapshot,
+        params: &FrameParams,
+        metrics: CellMetrics,
+        palette: &FramePalette,
+    ) -> u32 {
+        let (rows, cols) = (snap.rows(), snap.cols());
+        let cursor = snap
+            .cursor()
+            .filter(|c| c.row < rows && c.col < cols)
+            .map(|c| (c.row, c.col));
+        let seen = self.seen.filter(|&s| snap.generation() >= s);
+        let inputs = FrameInputs {
+            grid: grid.id(),
+            epoch: fonts.epoch(grid),
+            metrics,
+            colors: *snap.colors(),
+            reverse_video: snap.modes().reverse_video,
+            background: params.background,
+            feature_set: params.feature_set,
+            ligatures: params.ligatures,
+            effects: palette.effects(),
+            size_px: params.size_px,
+            rows,
+            cols,
+        };
+        let full = seen.is_none() || self.inputs != Some(inputs);
+        let dirty = &mut self.scratch.dirty;
+        dirty.clear();
+        dirty.resize(rows, full);
+        if let (false, Some(seen)) = (full, seen) {
+            for row in snap.rows_changed_since(seen) {
+                if let Some(d) = dirty.get_mut(row) {
+                    *d = true;
+                }
+            }
+            if cursor != self.cursor_at {
+                for (row, _) in [cursor, self.cursor_at].into_iter().flatten() {
+                    if let Some(d) = dirty.get_mut(row) {
+                        *d = true;
+                    }
+                }
+            }
+        }
+        self.rows.resize_with(rows, RowState::default);
+        let ctx = RowCtx {
+            grid,
+            features: params.feature_set,
+            snap,
+            metrics,
+            palette,
+            cursor,
+        };
+        let mut cells_in = Vec::with_capacity(cols);
+        let mut rebuilt = 0;
+        for row in 0..rows {
+            if self.scratch.dirty[row] {
+                self.build_row(fonts, &ctx, row, &mut cells_in);
+                rebuilt += 1;
+            }
+        }
+        let epoch = fonts.epoch(grid);
+        if epoch != inputs.epoch {
+            // The atlas reset while this frame rasterised: every rect built so far is stale.
+            // FontSystem draws nothing on a second overflow in the same frame, so this runs once.
+            for row in 0..rows {
+                self.build_row(fonts, &ctx, row, &mut cells_in);
+            }
+            rebuilt = rows;
+        }
+        self.inputs = Some(FrameInputs { epoch, ..inputs });
+        self.seen = Some(snap.generation());
+        self.cursor_at = cursor;
+        idx(rebuilt)
+    }
+
+    /// Rebuilds one row: background runs, then underline, glyphs and strikethrough quads.
+    fn build_row<'s>(
+        &mut self,
+        fonts: &mut FontSystem,
+        ctx: &RowCtx<'s>,
+        row: usize,
+        cells_in: &mut Vec<CellInput<'s>>,
+    ) {
+        let cells = ctx.snap.screen().row(row);
+        let colors = &mut self.scratch.colors;
+        colors.clear();
+        colors.extend(cells.iter().map(|cell| ctx.palette.cell(cell)));
+        let Some(state) = self.rows.get_mut(row) else {
+            return;
+        };
+        state.clear();
+        rows::backgrounds(row, colors, &mut state.bg);
+        if ctx.palette.redacted() {
+            rows::redacted_blocks(row, cells, colors, &ctx.metrics, state);
+            return;
+        }
+        let cursor_col = ctx.cursor.and_then(|(r, c)| (r == row).then_some(c));
+        rows::cell_inputs(cells, colors, cursor_col, cells_in);
+        let shaped = &mut self.scratch.shaped;
+        shaped.clear();
+        fonts.shape_row(ctx.grid, ctx.features, cells_in, shaped);
+        rows::decorations(
+            row,
+            cells,
+            colors,
+            &ctx.metrics,
+            rows::Decoration::Underline,
+            state,
+        );
+        rows::place_glyphs(
+            row,
+            shaped,
+            colors,
+            &ctx.metrics,
+            &mut |key| fonts.glyph(ctx.grid, key),
+            state,
+        );
+        rows::decorations(
+            row,
+            cells,
+            colors,
+            &ctx.metrics,
+            rows::Decoration::Strikethrough,
+            state,
+        );
+    }
+
+    /// Concatenates the rows' instances (selected glyphs get the selection blended into their
+    /// `bg`), then appends selection, URL underline and cursor quads (block cursor: then its
+    /// cell's glyphs in the cell's background, over the cursor colour); glyph-buffer ranges in
+    /// draw order.
+    fn assemble(
+        &mut self,
+        snap: &Snapshot,
+        params: &FrameParams,
+        metrics: &CellMetrics,
+        palette: &FramePalette,
+    ) -> Ranges {
+        let (rows, cols) = (snap.rows(), snap.cols());
+        let selected = snap.visible_selection();
+        let selection_color = colors::straight(params.selection_color);
+        let Scratch { bg, glyphs, .. } = &mut self.scratch;
+        bg.clear();
+        glyphs.clear();
+        for (row, state) in self.rows.iter().enumerate() {
+            bg.extend_from_slice(&state.bg);
+            let start = glyphs.len();
+            glyphs.extend_from_slice(&state.glyphs);
+            if let Some(span) = selected {
+                overlay::select_under(
+                    &mut glyphs[start..],
+                    &state.glyph_cells,
+                    row,
+                    span,
+                    rows,
+                    cols,
+                    selection_color,
+                );
+            }
+        }
+        let text = 0..idx(glyphs.len());
+        if let Some(span) = selected {
+            overlay::selection(span, rows, cols, metrics, selection_color, glyphs);
+        }
+        let selection = text.end..idx(glyphs.len());
+        if let Some(url) = params.hovered_url {
+            overlay::url_underline(url, rows, cols, metrics, palette.default_fg(), glyphs);
+        }
+        let url = selection.end..idx(glyphs.len());
+        if let (true, Some((row, col))) = (params.cursor_visible, self.cursor_at) {
+            let cell = snap.screen().cell(row, col);
+            let span = rows::span(cell);
+            overlay::cursor(
+                params.cursor_style,
+                (row, col, span),
+                metrics,
+                params.scale,
+                palette.cursor(),
+                glyphs,
+            );
+            if params.cursor_style == CursorStyle::Block {
+                if let Some(state) = self.rows.get(row) {
+                    let [r, g, b] = palette.cell(cell).plain_bg;
+                    overlay::recolored_glyphs(state, col, [r, g, b, 255], palette.cursor(), glyphs);
+                }
+            }
+        }
+        let cursor = url.end..idx(glyphs.len());
+        Ranges {
+            text,
+            selection,
+            url,
+            cursor,
+        }
+    }
+
+    /// Clear, Kitty below-bg, backgrounds, Kitty below-text, glyphs, Kitty above-text,
+    /// selection, URL, cursor, then the final pass into `target`. Backgrounds go before every
+    /// glyph so ligature ink may spill into neighbour cells.
+    fn paint(
+        &self,
+        gl: &Gl,
+        uniforms: &FrameUniforms,
+        clear: SrgbAlpha,
+        ranges: &Ranges,
+        target: TargetId,
+        kitty: &KittyFrame,
+    ) -> Result<(FenceHandle, PaintStats), RenderError> {
+        let (Some(scene), Some(present)) = (self.scene.as_ref(), self.pool.texture(target)) else {
+            return Err(GlError::Other("frame targets missing".into()).into());
+        };
+        let mut painter = Painter::begin(gl, scene, uniforms, clear)?;
+        let cell_px = uniforms.cell_px;
+        self.images.draw(
+            &mut painter,
+            kitty,
+            PlacementLayer::BelowBackground,
+            cell_px,
+        );
+        if let Some(bg) = self.bg_buf.as_ref().filter(|_| !self.scratch.bg.is_empty()) {
+            painter.backgrounds(bg);
+        }
+        self.images
+            .draw(&mut painter, kitty, PlacementLayer::BelowText, cell_px);
+        if let Some(glyphs) = self.glyph_buf.as_ref() {
+            draw_range(&mut painter, glyphs, &ranges.text);
+        }
+        self.images
+            .draw(&mut painter, kitty, PlacementLayer::AboveText, cell_px);
+        if let Some(glyphs) = self.glyph_buf.as_ref() {
+            draw_range(&mut painter, glyphs, &ranges.selection);
+            draw_range(&mut painter, glyphs, &ranges.url);
+            draw_range(&mut painter, glyphs, &ranges.cursor);
+        }
+        painter.finish(present).map_err(RenderError::from)
     }
 }
 
@@ -66,35 +443,162 @@ impl Default for Renderer {
     }
 }
 
-/// Not implemented yet: `render` returns `GlError::Other`, `reclaim` drops the fence handle by value,
-/// `hide` and `context_lost` do nothing, `destroy` returns no texture, `memory` is zero.
 impl FrameRenderer for Renderer {
     fn render(
         &mut self,
-        _gl: &Gl,
-        _fonts: &mut FontSystem,
-        _grid: &GridHandle,
-        _snapshot: &Snapshot,
-        _params: &FrameParams,
+        gl: &Gl,
+        fonts: &mut FontSystem,
+        grid: &GridHandle,
+        snapshot: &Snapshot,
+        params: &FrameParams,
     ) -> Result<RenderedFrame, RenderError> {
-        Err(RenderError::Gl(GlError::Other(
-            "not implemented yet".into(),
-        )))
+        if params.size_px.0 == 0 || params.size_px.1 == 0 {
+            return Err(RenderError::ZeroSize);
+        }
+        let mut stats = FrameStats {
+            frames_built: 1,
+            ..FrameStats::default()
+        };
+        self.size_px = Some(params.size_px);
+        let target = self.pool.acquire(gl, params.size_px, &mut stats)?;
+        self.hidden = None;
+        self.ensure_scene(gl, params.size_px, &mut stats)?;
+
+        fonts.begin_frame();
+        let metrics = fonts.metrics(grid);
+        let palette = FramePalette::new(snapshot.colors(), snapshot.modes().reverse_video, params);
+        stats.rows_in_frame = idx(snapshot.rows());
+        stats.rows_rebuilt = self.update_rows(fonts, grid, snapshot, params, metrics, &palette);
+        for format in [AtlasFormat::R8, AtlasFormat::Rgba8] {
+            stats.upload_atlas_bytes += gl.sync_atlas(grid.id(), &fonts.atlas(grid, format))?;
+            fonts.mark_synced(grid, format);
+        }
+        let ranges = self.assemble(snapshot, params, &metrics, &palette);
+        stats.upload_instance_bytes += upload(gl, &mut self.bg_buf, &self.scratch.bg)?;
+        stats.upload_instance_bytes += upload(gl, &mut self.glyph_buf, &self.scratch.glyphs)?;
+        self.images.sync(gl, snapshot.kitty(), &mut stats)?;
+
+        let uniforms = FrameUniforms {
+            viewport_px: params.size_px,
+            grid_origin_px: (0, i32::try_from(params.top_inset_px).unwrap_or(i32::MAX)),
+            cell_px: (metrics.width, metrics.height),
+            grid: grid.id(),
+        };
+        let (fence, paint) = self.paint(
+            gl,
+            &uniforms,
+            palette.clear(),
+            &ranges,
+            target,
+            snapshot.kitty(),
+        )?;
+        self.pool.hold(target);
+
+        let font = fonts.take_stats();
+        stats.glyphs_rasterized = font.glyphs_rasterized;
+        stats.atlas_growths = font.atlas_growths;
+        stats.atlas_resets = font.atlas_resets;
+        stats.shape_hits = font.shape_hits;
+        stats.shape_misses = font.shape_misses;
+        stats.draw_calls = paint.draw_calls;
+        stats.gpu_time_ns = paint.gpu_time_ns;
+        let memory = self.memory();
+        stats.texture_bytes_resident = memory.texture_bytes + memory.image_texture_bytes;
+        stats.image_texture_bytes = memory.image_texture_bytes;
+        Ok(RenderedFrame {
+            texture: target,
+            size_px: params.size_px,
+            fence,
+            stats,
+        })
     }
 
-    fn reclaim(&mut self, _gl: &Gl, _target: TargetId, _fence: FenceHandle) {}
+    fn reclaim(&mut self, gl: &Gl, target: TargetId, fence: FenceHandle) {
+        if self.pool.take_lost(target) {
+            // Its sync object died with the lost context; dropping the handle is all that is left.
+            return;
+        }
+        gl.delete_fence(fence);
+        let (size, hidden) = (self.size_px, self.hidden);
+        let keep = |t: &PresentTexture| {
+            Some(t.size_px()) == size && hidden.is_none_or(|kept| kept == Some(t.id()))
+        };
+        if !self.pool.release(gl, target, keep) {
+            log::debug!("released texture {target:?} is not in this pane's pool");
+        }
+    }
 
-    fn hide(&mut self, _gl: &Gl, _keep: Option<TargetId>) {}
+    fn hide(&mut self, gl: &Gl, keep: Option<TargetId>) {
+        self.hidden = Some(keep);
+        if let Some(scene) = self.scene.take() {
+            scene.delete(gl);
+        }
+        self.pool.delete_free(gl, keep);
+        if let Some(buf) = self.bg_buf.take() {
+            buf.delete(gl);
+        }
+        if let Some(buf) = self.glyph_buf.take() {
+            buf.delete(gl);
+        }
+        self.images.clear(gl);
+        self.forget_rows();
+    }
 
-    fn context_lost(&mut self) {}
+    fn context_lost(&mut self) {
+        // The objects died with the context: drop the handles, never call GL on them.
+        self.scene = None;
+        self.bg_buf = None;
+        self.glyph_buf = None;
+        self.pool.forget();
+        self.images.forget();
+        self.forget_rows();
+    }
 
-    fn destroy(&mut self, _gl: &Gl) -> Vec<PresentTexture> {
-        Vec::new()
+    fn destroy(&mut self, gl: &Gl) -> Vec<PresentTexture> {
+        self.hide(gl, None);
+        self.pool.take_all()
     }
 
     fn memory(&self) -> PaneMemory {
-        PaneMemory::default()
+        let scene = self.scene.as_ref().map_or(0, SceneTarget::bytes);
+        let rows = self.rows.iter().map(RowState::bytes).sum::<u64>()
+            + (self.rows.capacity() * std::mem::size_of::<RowState>()) as u64;
+        PaneMemory {
+            textures: self.pool.count() + u32::from(self.scene.is_some()),
+            texture_bytes: self.pool.bytes() + scene,
+            row_state_bytes: rows + self.scratch.bytes(),
+            instance_bytes: self.bg_buf.as_ref().map_or(0, InstanceBuffer::bytes)
+                + self.glyph_buf.as_ref().map_or(0, InstanceBuffer::bytes),
+            image_texture_bytes: self.images.bytes(),
+        }
     }
+}
+
+/// Uploads `items` into `buf`, creating it on first use; bytes uploaded.
+fn upload<T: Instance>(
+    gl: &Gl,
+    buf: &mut Option<InstanceBuffer<T>>,
+    items: &[T],
+) -> Result<u64, GlError> {
+    if buf.is_none() {
+        *buf = Some(InstanceBuffer::new(gl)?);
+    }
+    let Some(buf) = buf.as_mut() else {
+        return Ok(0);
+    };
+    buf.upload(gl, items)
+}
+
+/// One glyph draw call over `range`, none when it is empty.
+fn draw_range(painter: &mut Painter<'_>, buf: &InstanceBuffer<GlyphInstance>, range: &Range<u32>) {
+    if !range.is_empty() {
+        painter.glyphs(buf, range.clone());
+    }
+}
+
+/// Saturating `usize` to `u32`.
+fn idx(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 /// Opacity below which unfocused text is drawn as blocks instead of glyphs.
@@ -130,7 +634,7 @@ pub fn apply_unfocused_effects(
 /// px): destination relative to the grid origin, source in texels. None when a cell size or
 /// a destination/source extent is zero, as libghostty and Ghostty skip those.
 pub fn placement_geometry(
-    info: &tililix_vt::PlacementRenderInfo,
+    info: &PlacementRenderInfo,
     cell_px: (u32, u32),
 ) -> Option<ImageInstance> {
     let extents = [
