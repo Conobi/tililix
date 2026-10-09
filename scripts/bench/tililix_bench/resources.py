@@ -13,7 +13,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import events, matching, perf_sched, procfs, report, scenarios, stats, throughput, tools
+from . import events, matching, perf_sched, probe, procfs, report, scenarios, stats, throughput, tools
 from .injector import NO_FOCUS, input_focus, unfocus
 
 # Parse threads are named tililix-parse-<pane>, cut to 15 bytes by the kernel.
@@ -93,7 +93,6 @@ def trace_note(polls, samples, pid, seconds):
     return f"perf trace: main thread {polls.get(pid, 0) / seconds:.2f} polls/s, parse threads {parse / seconds:.2f} polls/s"
 
 
-IDLE_PANES = (1, 4, 16)
 IDLE_S = 60.0
 IDLE_SETTLE_S = 5.0
 DIFF_LABEL = "main wakeups/s, 16 panes − 1 pane"
@@ -135,12 +134,13 @@ def _idle_window(ctx, run_dir, tag, panes):
 
 
 def run_idle(ctx, out_dir, runs, profile):
-    """Scenario 4: 1, 4 and 16 idle panes, window unfocused, IDLE_S each; wakeups and CPU per thread group."""
+    """Scenario 4: idle panes (ctx.idle_panes, which includes 1 and 16), window unfocused, IDLE_S each; wakeups and
+    CPU per thread group."""
     per_run, notes, valid = [], [], 0
     for index in range(1, runs + 1):
         figures, run_notes = {}, []
         try:
-            for panes in IDLE_PANES:
+            for panes in ctx.idle_panes:
                 label = panes_label(panes)
                 fig, lockhists, window_notes = _idle_window(
                     ctx, out_dir / f"run{index}" / f"{panes}-panes", f"{index}i{panes}", panes
@@ -449,4 +449,10 @@ def run_adversary(ctx, out_dir, runs, profile):
     return finish("adversary", out_dir, profile, valid, runs, per_run, notes)
 
 
-RUNNERS = {"idle": run_idle, "memory": run_memory, "throughput": run_throughput, "adversary": run_adversary}
+RUNNERS = {
+    "idle": run_idle,
+    "memory": run_memory,
+    "throughput": run_throughput,
+    "adversary": run_adversary,
+    "hog-probe": probe.run_hog_probe,
+}

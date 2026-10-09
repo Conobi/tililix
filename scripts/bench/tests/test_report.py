@@ -96,3 +96,14 @@ def test_latency_figures_are_milliseconds():
         "key → PTY write p95 (ms)": 2.0,
         "key → PTY write p99 (ms)": 3.0,
     }
+
+
+def test_the_child_side_ctrl_c_row():
+    from tililix_bench.report import latency_figures, render
+    from tililix_bench.stats import Summary
+
+    s = {"ctrl_c_to_child": Summary(n=120, p50=1000, p95=2000, p99=3000, max=4000)}
+    out = render("hog-probe", "normal", 1, 1, s, [])
+    row = next(line for line in out.splitlines() if line.startswith("Ctrl+C → child read"))
+    assert row.split()[-5:] == ["120", "1.00", "2.00", "3.00", "4.00"]
+    assert latency_figures(s)["Ctrl+C → child read p99 (ms)"] == 3.0

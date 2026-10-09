@@ -28,6 +28,7 @@ NEEDS = {
     "flood": (),
     "hog": ("stress-ng",),
     "flood-hog": ("stress-ng",),
+    "hog-probe": ("stress-ng",),
     "idle": (),
     "memory": (),
     "adversary": (),

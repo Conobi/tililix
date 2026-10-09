@@ -342,7 +342,7 @@ class FakeProc:
         self.returncode = -9
 
 
-def _instance(tmp_path, log_text, ignores_sigterm=False, status=0):
+def _instance(tmp_path, log_text, ignores_sigterm=False, status=0, shipped=False, first_argv=None):
     runtime = tmp_path / "rt"
     runtime.mkdir()
     started = []
@@ -351,8 +351,10 @@ def _instance(tmp_path, log_text, ignores_sigterm=False, status=0):
         started.append((argv, env))
         return FakeProc(4242, runtime / "tililix-bench-4242.log", log_text, ignores_sigterm, status)
 
-    ctx = Context(binary=Path("/b/tililix"), rc=Path("/k/rc"), cpus=2, perf=False)
-    inst = Instance(ctx, tmp_path / "run", "3x", popen=popen, environ={"XDG_RUNTIME_DIR": str(runtime)})
+    ctx = Context(binary=Path("/b/tililix"), rc=Path("/k/rc"), cpus=2, perf=False, shipped=shipped)
+    inst = Instance(
+        ctx, tmp_path / "run", "3x", popen=popen, environ={"XDG_RUNTIME_DIR": str(runtime)}, first_argv=first_argv
+    )
     return inst, started, runtime
 
 
@@ -411,3 +413,34 @@ def test_command_argv_runs_any_command_from_the_bench_shell():
         "bash", "--noprofile", "--rcfile", "/k/rc", "-i", "-s", "--", "vtebench", "--silent",
     ]
     assert pane_argv("/k/rc", "yes") == command_argv("/k/rc", ["yes"])
+
+
+def test_an_instance_can_run_another_program_in_its_first_pane(tmp_path):
+    inst, started, _ = _instance(tmp_path, "bench v=1 pid=4242 clock=monotonic-us\n", first_argv=["probe", "x"])
+    with inst:
+        pass
+    assert started[0][0] == ["/b/tililix", "--", "probe", "x"]
+
+
+def test_a_shipped_instance_ended_by_sigterm_has_an_empty_log(tmp_path):
+    inst, _, _ = _instance(tmp_path, None, status=-signal.SIGTERM, shipped=True)
+    with inst:
+        pass
+    app = inst.app_log()
+    assert (app.pid, app.events, app.lockhists) == (4242, [], {})
+
+
+def test_a_shipped_instance_that_crashed_is_invalid(tmp_path):
+    inst, _, _ = _instance(tmp_path, None, status=-signal.SIGSEGV, shipped=True)
+    with inst:
+        pass
+    with pytest.raises(InvalidRun, match="ended with status -11, not by SIGTERM"):
+        inst.app_log()
+
+
+def test_a_shipped_instance_that_ignores_sigterm_is_invalid(tmp_path):
+    inst, _, _ = _instance(tmp_path, None, ignores_sigterm=True, shipped=True)
+    with inst:
+        pass
+    with pytest.raises(InvalidRun, match="did not exit within"):
+        inst.app_log()

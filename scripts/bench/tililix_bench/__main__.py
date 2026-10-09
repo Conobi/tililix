@@ -14,6 +14,23 @@ from . import events, matching, perf_sched, report, resources, scenarios, tools
 KIT = Path(__file__).resolve().parents[1]
 ROOT = KIT.parents[1]
 DEFAULT_SCENARIOS = "flood,hog,flood-hog"
+SHIPPED_SCENARIOS = ("hog-probe", "idle", "memory")
+
+
+def idle_panes(text):
+    """The idle scenario's pane counts; ValueError unless powers of two including 1 and 16."""
+    try:
+        counts = tuple(int(n) for n in text.split(","))
+    except ValueError:
+        raise ValueError(f"--idle-panes: not a list of integers: {text!r}") from None
+    if any(n < 1 or n & (n - 1) for n in counts) or not {1, 16} <= set(counts):
+        raise ValueError(f"--idle-panes: powers of two including 1 and 16, got {text!r}")
+    return counts
+
+
+def build_line(shipped):
+    """The report's first line: which build was measured."""
+    return "build: shipped release, no bench feature\n" if shipped else "build: bench feature (instrumented)\n"
 
 
 def parse_args(argv):
@@ -32,6 +49,10 @@ def parse_args(argv):
     parser.add_argument("--binary", type=Path, default=ROOT / "target" / "bench" / "release" / "tililix",
                         help=argparse.SUPPRESS)
     parser.add_argument("--private-display", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--shipped", action="store_true",
+                        help="drive target/release/tililix (no bench feature): only " + ", ".join(SHIPPED_SCENARIOS))
+    parser.add_argument("--idle-panes", default=",".join(map(str, scenarios.IDLE_PANES)),
+                        help="pane counts of the idle scenario: powers of two, including 1 and 16")
     args = parser.parse_args(argv)
     names = args.scenarios.split(",")
     unknown = [n for n in names if n == "smoke" or (n not in scenarios.SCENARIOS and n not in resources.RUNNERS)]
@@ -39,6 +60,14 @@ def parse_args(argv):
         parser.error(f"unknown scenario(s): {', '.join(unknown)}")
     if args.runs < 1:
         parser.error("--runs must be at least 1")
+    if args.shipped and args.smoke:
+        parser.error("--smoke needs a bench build")
+    if args.shipped and any(n not in SHIPPED_SCENARIOS for n in names):
+        parser.error(f"a shipped build writes no bench log; it runs only {', '.join(SHIPPED_SCENARIOS)}")
+    try:
+        args.idle_panes = idle_panes(args.idle_panes)
+    except ValueError as e:
+        parser.error(str(e))
     args.scenario_names = names
     return args
 
@@ -124,10 +153,11 @@ def main(argv=None):
     ctx = scenarios.Context(
         binary=args.binary, rc=KIT / "bench.bashrc", cpus=len(affinity), perf=reason is None,
         perf_trace=trace_reason is None, vtebench=args.vtebench_benchmarks,
+        shipped=args.shipped, idle_panes=args.idle_panes,
     )
     if args.smoke:
         return smoke(ctx, out)
-    blocks = [tools.table(found), f"perf sched: {reason or 'available'}\n", f"perf trace: {trace_reason or 'available'}\n"]
+    blocks = [build_line(args.shipped), tools.table(found), f"perf sched: {reason or 'available'}\n", f"perf trace: {trace_reason or 'available'}\n"]
     for name in args.scenario_names:
         skip = tools.skip_reason(name, found, args.vtebench_benchmarks)
         if skip:

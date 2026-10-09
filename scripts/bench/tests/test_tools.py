@@ -65,3 +65,10 @@ def test_vtebench_needs_its_benchmark_directory(tmp_path):
     )
     assert throughput_skips(found, tmp_path) == {"hyperfine": None, "kitten": None, "vtebench": None}
     assert skip_reason("throughput", found) is None
+
+
+def test_the_probe_scenario_needs_stress_ng():
+    assert skip_reason("hog-probe", detect(which_of(*BASE))) == (
+        "hog-probe: skipped, stress-ng not found (install: sudo pacman -S stress-ng)"
+    )
+    assert skip_reason("hog-probe", detect(which_of(*BASE, "stress-ng"))) is None

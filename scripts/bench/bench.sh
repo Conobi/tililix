@@ -2,7 +2,8 @@
 # Tililix benchmarks on a private Xvfb display and a private session bus.
 #
 # Builds the instrumented binary (cargo feature `bench`) into target/bench, so
-# the normal target/release binary never carries timestamp hooks. Like
+# the normal target/release binary never carries timestamp hooks. `--shipped`
+# builds and drives the normal release binary instead (no bench feature). Like
 # scripts/gtk-test.sh, this never touches the developer's display: it starts
 # its own Xvfb, and only then passes --private-display to the runner, which
 # refuses to start without it. dbus-run-session keeps the instance and its
@@ -12,6 +13,7 @@
 #   scripts/bench/bench.sh --smoke
 #   scripts/bench/bench.sh [--runs N] [--scenarios flood,hog,flood-hog,idle,memory,throughput,adversary] [--out DIR]
 #                          [--vtebench-benchmarks DIR] [--baseline DIR]
+#   scripts/bench/bench.sh --shipped [--runs N] [--scenarios hog-probe,idle,memory] [--idle-panes 1,16] [--out DIR]
 #   scripts/bench/bench.sh --weak [options]
 set -euo pipefail
 
@@ -25,15 +27,20 @@ fail() {
 }
 
 PROFILE=normal
+SHIPPED=0
 IN_SCOPE=0
 ARGS=()
 for arg in "$@"; do
   case "$arg" in
     --weak) PROFILE=weak ;;
     --in-scope) IN_SCOPE=1 ;;
+    --shipped) SHIPPED=1; ARGS+=("$arg") ;;
     *) ARGS+=("$arg") ;;
   esac
 done
+if [ "$SHIPPED" = 1 ]; then
+  BIN="$ROOT/target/release/tililix"
+fi
 
 PY="$ROOT/.venv/bin/python"
 [ -x "$PY" ] || PY="$(command -v python3)" || fail "python3 not found"
@@ -48,9 +55,13 @@ if [ "$IN_SCOPE" = 0 ]; then
     export PATH="$ZIG_DIR:$PATH"
   fi
   command -v zig >/dev/null 2>&1 || fail "zig not found. Set ZIG_DIR to your Zig 0.16 directory."
-  (cd "$ROOT" && cargo build --release --quiet -p tililix-gtk --features bench --target-dir "$ROOT/target/bench")
+  if [ "$SHIPPED" = 1 ]; then
+    (cd "$ROOT" && cargo build --release --quiet -p tililix-gtk)
+  else
+    (cd "$ROOT" && cargo build --release --quiet -p tililix-gtk --features bench --target-dir "$ROOT/target/bench")
+  fi
 fi
-[ -x "$BIN" ] || fail "no bench binary at $BIN"
+[ -x "$BIN" ] || fail "no binary at $BIN"
 
 # --weak re-runs this script inside a user scope capped at 2 GiB and pinned
 # to CPUs 0 and 1. Xvfb, Tililix, its children and the injector then all

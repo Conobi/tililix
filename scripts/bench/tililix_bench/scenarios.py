@@ -32,6 +32,7 @@ PROMPT_TIMEOUT_S = 60.0
 PROMPT_SETTLE_S = 1.0
 PROMPT_POLL_S = 0.05
 SCROLLBACK = 10_000
+IDLE_PANES = (1, 4, 16)
 
 
 @dataclass(frozen=True)
@@ -134,8 +135,9 @@ def bench_log_path(pid, environ):
 
 @dataclass(frozen=True)
 class Context:
-    """What every run shares: the bench binary, the bench shell, CPUs for the hog, which perf tools work,
-    vtebench's benchmark directory."""
+    """What every run shares: the binary, the bench shell, CPUs for the hog, which perf tools work,
+    vtebench's benchmark directory, whether the binary is a shipped build (it writes no bench log),
+    and the idle scenario's pane counts."""
 
     binary: Path
     rc: Path
@@ -143,6 +145,8 @@ class Context:
     perf: bool
     perf_trace: bool = False
     vtebench: Path | None = None
+    shipped: bool = False
+    idle_panes: tuple = IDLE_PANES
 
 
 @dataclass
@@ -157,16 +161,19 @@ class Collected:
 class Instance:
     """A fresh bench instance for one measurement, used as a context manager.
 
-    Entering writes the bench config, launches the binary with a bench shell
-    in pane 1 under its own D-Bus app id, and records where its log will be
-    (named after its PID). Leaving stops it with SIGTERM, which a bench build
-    turns into a clean quit, then moves the log into `run_dir` (`take_log`).
-    `app_log()` parses it afterwards. `tag` becomes part of the app id:
-    letters and digits only, unique among instances that may overlap.
+    Entering writes the bench config, launches the binary with `first_argv`
+    in pane 1 (default: a bench shell) under its own D-Bus app id, and records
+    where its log will be (named after its PID). Leaving stops it with SIGTERM,
+    which a bench build turns into a clean quit, then moves the log into
+    `run_dir` (`take_log`). `app_log()` parses it afterwards. A shipped build
+    writes no log and dies of SIGTERM; `app_log()` is then empty. `tag`
+    becomes part of the app id: letters and digits only, unique among
+    instances that may overlap.
     """
 
-    def __init__(self, ctx, run_dir, tag, popen=subprocess.Popen, environ=None):
+    def __init__(self, ctx, run_dir, tag, popen=subprocess.Popen, environ=None, first_argv=None):
         self.ctx, self.run_dir = ctx, run_dir
+        self.first_argv = first_argv or pane_argv(ctx.rc)
         self.app_id = f"bi.cono.tililix.Tililix.Bench{os.getpid()}r{tag}"
         self._popen = popen
         self._environ = os.environ if environ is None else environ
@@ -181,7 +188,7 @@ class Instance:
         self._stderr = open(self.run_dir / "stderr.log", "w")
         try:
             self.proc = self._popen(
-                [str(self.ctx.binary), "--", *pane_argv(self.ctx.rc)],
+                [str(self.ctx.binary), "--", *self.first_argv],
                 env=env, stdout=subprocess.DEVNULL, stderr=self._stderr,
             )
         except BaseException:
@@ -199,11 +206,16 @@ class Instance:
         return False
 
     def app_log(self):
-        """The parsed log; InvalidRun when the instance did not quit cleanly, LogError when it wrote none."""
+        """The parsed log (empty for a shipped build); InvalidRun when the instance did not end as its build
+        should, LogError when a bench build wrote none."""
         if self.status is None:
             raise matching.InvalidRun(
                 f"tililix did not exit within {EXIT_TIMEOUT_S:.0f} s of SIGTERM; its bench log is incomplete"
             )
+        if self.ctx.shipped:
+            if self.status not in (0, -signal.SIGTERM):
+                raise matching.InvalidRun(f"tililix ended with status {self.status}, not by SIGTERM")
+            return events.AppLog(pid=self.proc.pid, events=[], lockhists={})
         if self.status != 0:
             raise matching.InvalidRun(
                 f"tililix exited with status {self.status} instead of quitting; its bench log is incomplete"
@@ -267,7 +279,7 @@ def wait_for_instance(ctx, app_id, proc):
     raise matching.InvalidRun("tililix did not answer `list --json` in time")
 
 
-def _focus(ctx, app_id, proc):
+def focus_first_pane(ctx, app_id, proc):
     """Gives the instance's largest window the X focus (no window manager does), then focuses the first pane."""
     wids = subprocess.run(
         ["xdotool", "search", "--onlyvisible", "--pid", str(proc.pid)],
@@ -417,7 +429,7 @@ def _drive(scenario, ctx, app_id, proc, inject_log, app_log):
         direction = "right" if expected == 2 else "down"
         split_pane(ctx, app_id, direction, target, expected, pane_argv(ctx.rc, load, ctx.cpus))
         target = expected
-    _focus(ctx, app_id, proc)
+    focus_first_pane(ctx, app_id, proc)
     time.sleep(WARMUP_S)
     notes = _children_notes(proc.pid)
     perf = _start_perf(inject_log.parent) if ctx.perf and "hog" in scenario.loads else None

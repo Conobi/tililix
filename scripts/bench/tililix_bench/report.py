@@ -9,6 +9,7 @@ METRICS = (
     ("key_to_paint", "key → echo painted"),
     ("ctrl_c_to_write", "Ctrl+C → PTY write"),
     ("ctrl_c_to_marker", "Ctrl+C → prompt marker"),
+    ("ctrl_c_to_child", "Ctrl+C → child read"),
 )
 
 
