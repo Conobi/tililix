@@ -1,0 +1,556 @@
+//! Per-row instance state: background runs, shaping input, anchored glyph quads and
+//! decorations. Device px relative to the grid origin.
+
+use std::mem::size_of;
+
+use tililix_vt::{Cell, CellFlags};
+
+use super::colors::CellColors;
+use crate::font::shape::{CellInput, CellKind, ShapedGlyph};
+use crate::gl::instances::{glyph_flags, BgInstance, GlyphInstance};
+use crate::types::{AtlasFormat, CellMetrics, FontStyle, GlyphEntry, GlyphKey};
+
+/// `glyph_cells` entry of a decoration quad (not redrawn by the block cursor).
+pub(super) const DECORATION: u16 = u16::MAX;
+
+/// One viewport row's instances, kept between frames and rebuilt only when the row, the
+/// cursor in it, or a frame-wide input changes.
+#[derive(Debug, Default)]
+pub(super) struct RowState {
+    pub bg: Vec<BgInstance>,
+    pub glyphs: Vec<GlyphInstance>,
+    /// Column each `glyphs` entry is anchored to, or `DECORATION`.
+    pub glyph_cells: Vec<u16>,
+}
+
+impl RowState {
+    /// Empties the row, keeping capacity for the rebuild.
+    pub(super) fn clear(&mut self) {
+        self.bg.clear();
+        self.glyphs.clear();
+        self.glyph_cells.clear();
+    }
+
+    /// Heap bytes held (capacity, not length).
+    pub(super) fn bytes(&self) -> u64 {
+        (self.bg.capacity() * size_of::<BgInstance>()
+            + self.glyphs.capacity() * size_of::<GlyphInstance>()
+            + self.glyph_cells.capacity() * size_of::<u16>()) as u64
+    }
+
+    /// Appends `glyph`, anchored to column `cell` (or `DECORATION`).
+    pub(super) fn push(&mut self, glyph: GlyphInstance, cell: u16) {
+        self.glyphs.push(glyph);
+        self.glyph_cells.push(cell);
+    }
+}
+
+/// An untextured quad; positions and sizes saturate rather than wrap on absurd grids.
+pub(super) fn solid(x: i32, y: i32, w: u32, h: u32, color: [u8; 4]) -> GlyphInstance {
+    GlyphInstance {
+        x: sat_i16(x),
+        y: sat_i16(y),
+        w: sat_u16(u64::from(w)),
+        h: sat_u16(u64::from(h)),
+        atlas_x: 0,
+        atlas_y: 0,
+        color,
+        bg: [0; 4],
+        flags: glyph_flags::SOLID,
+        _pad: [0; 3],
+    }
+}
+
+/// Left edge of column `col`.
+pub(super) fn cell_x(col: usize, m: &CellMetrics) -> i32 {
+    px(col, m.width)
+}
+
+/// Top edge of row `row`.
+pub(super) fn cell_y(row: usize, m: &CellMetrics) -> i32 {
+    px(row, m.height)
+}
+
+/// Run-length merges equal explicit backgrounds; default-bg cells emit nothing.
+pub(super) fn backgrounds(row: usize, colors: &[CellColors], out: &mut Vec<BgInstance>) {
+    let row = sat_u16(row as u64);
+    let mut col = 0;
+    while col < colors.len() {
+        let Some(color) = colors[col].bg else {
+            col += 1;
+            continue;
+        };
+        let start = col;
+        while col < colors.len() && colors[col].bg == Some(color) {
+            col += 1;
+        }
+        out.push(BgInstance {
+            col: sat_u16(start as u64),
+            row,
+            span: sat_u16((col - start) as u64),
+            _pad: 0,
+            color,
+        });
+    }
+}
+
+/// Replaces `out` with one shaping input per cell. The cursor cell is marked whatever its
+/// visibility, so blinking never changes the runs.
+pub(super) fn cell_inputs<'a>(
+    cells: &'a [Cell],
+    colors: &[CellColors],
+    cursor_col: Option<usize>,
+    out: &mut Vec<CellInput<'a>>,
+) {
+    out.clear();
+    out.extend(
+        cells
+            .iter()
+            .zip(colors)
+            .enumerate()
+            .map(|(col, (cell, colors))| CellInput {
+                c: cell.c,
+                extra: cell
+                    .extra
+                    .as_deref()
+                    .map(Vec::as_slice)
+                    .filter(|_| cell.flags.contains(CellFlags::HAS_EXTRA)),
+                kind: if cell.flags.contains(CellFlags::WIDE_CHAR_SPACER) {
+                    CellKind::Spacer
+                } else if cell.flags.contains(CellFlags::WIDE_CHAR) {
+                    CellKind::Wide
+                } else {
+                    CellKind::Narrow
+                },
+                style: FontStyle::from_attrs(cell.attrs.bold, cell.attrs.italic),
+                fg: colors.fg,
+                is_cursor: cursor_col == Some(col),
+            }),
+    );
+}
+
+/// Appends one atlas quad per inked glyph: x = cell left + dx + bitmap left, y = baseline +
+/// dy + bitmap top, coloured by the anchoring cell and carrying what lies under that cell.
+/// Glyphs with no entry, no ink or a cell outside the row are dropped.
+pub(super) fn place_glyphs(
+    row: usize,
+    shaped: &[ShapedGlyph],
+    colors: &[CellColors],
+    m: &CellMetrics,
+    lookup: &mut dyn FnMut(GlyphKey) -> Option<GlyphEntry>,
+    out: &mut RowState,
+) {
+    let baseline = cell_y(row, m).saturating_add(i32::try_from(m.baseline).unwrap_or(i32::MAX));
+    for g in shaped {
+        let Some(cell) = colors.get(usize::from(g.cell)) else {
+            continue;
+        };
+        let Some(e) = lookup(g.key) else { continue };
+        if e.rect.w == 0 || e.rect.h == 0 {
+            continue;
+        }
+        let x = cell_x(usize::from(g.cell), m)
+            .saturating_add(i32::from(g.dx))
+            .saturating_add(i32::from(e.left));
+        let y = baseline
+            .saturating_add(i32::from(g.dy))
+            .saturating_add(i32::from(e.top));
+        let flags = if e.format == AtlasFormat::Rgba8 {
+            glyph_flags::COLOR_ATLAS
+        } else {
+            0
+        };
+        out.push(
+            GlyphInstance {
+                x: sat_i16(x),
+                y: sat_i16(y),
+                w: e.rect.w,
+                h: e.rect.h,
+                atlas_x: e.rect.x,
+                atlas_y: e.rect.y,
+                color: cell.fg,
+                bg: cell.under,
+                flags,
+                _pad: [0; 3],
+            },
+            g.cell,
+        );
+    }
+}
+
+/// A per-cell line drawn from the cell metrics in the cell's fg.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Decoration {
+    Underline,
+    Strikethrough,
+}
+
+/// Columns a cell covers: 2 for a wide character, else 1.
+pub(super) fn span(cell: &Cell) -> u32 {
+    if cell.flags.contains(CellFlags::WIDE_CHAR) {
+        2
+    } else {
+        1
+    }
+}
+
+/// Appends one quad per decorated cell (blank cells included, spacers skipped). Never breaks
+/// a shaping run: decorations are separate quads.
+pub(super) fn decorations(
+    row: usize,
+    cells: &[Cell],
+    colors: &[CellColors],
+    m: &CellMetrics,
+    which: Decoration,
+    out: &mut RowState,
+) {
+    let (position, thickness) = match which {
+        Decoration::Underline => (m.underline_position, m.underline_thickness),
+        Decoration::Strikethrough => (m.strikethrough_position, m.strikethrough_thickness),
+    };
+    let y = cell_y(row, m).saturating_add(i32::try_from(position).unwrap_or(i32::MAX));
+    for (col, (cell, c)) in cells.iter().zip(colors).enumerate() {
+        let on = match which {
+            Decoration::Underline => cell.attrs.underline,
+            Decoration::Strikethrough => cell.attrs.strikethrough,
+        };
+        if on && !cell.flags.contains(CellFlags::WIDE_CHAR_SPACER) {
+            let width = span(cell).saturating_mul(m.width);
+            out.push(solid(cell_x(col, m), y, width, thickness, c.fg), DECORATION);
+        }
+    }
+}
+
+/// Unfocused panes past the redaction threshold: one block per text cell in its fg, no glyph.
+pub(super) fn redacted_blocks(
+    row: usize,
+    cells: &[Cell],
+    colors: &[CellColors],
+    m: &CellMetrics,
+    out: &mut RowState,
+) {
+    for (col, (cell, c)) in cells.iter().zip(colors).enumerate() {
+        if cell.has_text() && !cell.flags.contains(CellFlags::WIDE_CHAR_SPACER) {
+            let width = span(cell).saturating_mul(m.width);
+            let block = solid(cell_x(col, m), cell_y(row, m), width, m.height, c.fg);
+            out.push(block, sat_u16(col as u64));
+        }
+    }
+}
+
+fn px(n: usize, unit: u32) -> i32 {
+    i32::try_from((n as u64).saturating_mul(u64::from(unit))).unwrap_or(i32::MAX)
+}
+
+/// Clamps to the i16 range instead of wrapping.
+pub(super) fn sat_i16(v: i32) -> i16 {
+    v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+}
+
+/// Clamps to the u16 range instead of wrapping.
+pub(super) fn sat_u16(v: u64) -> u16 {
+    u16::try_from(v).unwrap_or(u16::MAX)
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+
+    pub(in crate::frame) const M: CellMetrics = CellMetrics {
+        width: 10,
+        height: 20,
+        baseline: 16,
+        underline_position: 18,
+        underline_thickness: 1,
+        strikethrough_position: 10,
+        strikethrough_thickness: 2,
+    };
+    pub(in crate::frame) const W: [u8; 4] = [255; 4];
+    pub(in crate::frame) const R: [u8; 4] = [255, 0, 0, 255];
+    pub(in crate::frame) const B: [u8; 4] = [0, 0, 255, 255];
+
+    pub(in crate::frame) fn cc(fg: [u8; 4], bg: Option<[u8; 4]>) -> CellColors {
+        CellColors {
+            fg,
+            bg,
+            plain_bg: [0, 0, 0],
+            under: bg.unwrap_or([9, 9, 9, 255]),
+        }
+    }
+
+    #[test]
+    fn equal_backgrounds_merge_into_runs() {
+        let colors = [
+            cc(W, None),
+            cc(W, Some(R)),
+            cc(W, Some(R)),
+            cc(W, Some(B)),
+            cc(W, None),
+            cc(W, Some(R)),
+        ];
+        let mut out = Vec::new();
+        backgrounds(3, &colors, &mut out);
+        assert_eq!(
+            out,
+            vec![
+                BgInstance {
+                    col: 1,
+                    row: 3,
+                    span: 2,
+                    _pad: 0,
+                    color: R
+                },
+                BgInstance {
+                    col: 3,
+                    row: 3,
+                    span: 1,
+                    _pad: 0,
+                    color: B
+                },
+                BgInstance {
+                    col: 5,
+                    row: 3,
+                    span: 1,
+                    _pad: 0,
+                    color: R
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn solid_quads_saturate_instead_of_wrapping() {
+        let g = solid(40_000, -40_000, 70_000, 5, W);
+        assert_eq!((g.x, g.y, g.w, g.h), (i16::MAX, i16::MIN, u16::MAX, 5));
+        assert_eq!(g.flags, glyph_flags::SOLID);
+    }
+
+    #[test]
+    fn row_state_bytes_count_capacity() {
+        let mut s = RowState::default();
+        assert_eq!(s.bytes(), 0);
+        s.bg.reserve_exact(4);
+        assert!(s.bytes() >= 4 * std::mem::size_of::<BgInstance>() as u64);
+        s.clear();
+        assert!(
+            s.bytes() > 0,
+            "clear keeps the capacity for the next rebuild"
+        );
+    }
+
+    use std::sync::Arc;
+    use tililix_vt::CellAttributes;
+
+    pub(in crate::frame) fn vt_cell(c: char, flags: CellFlags) -> Cell {
+        Cell {
+            c,
+            flags,
+            attrs: CellAttributes::default(),
+            extra: None,
+        }
+    }
+
+    #[test]
+    fn cell_inputs_carry_kind_style_colour_and_cursor() {
+        let mut wide = vt_cell('漢', CellFlags::WIDE_CHAR);
+        wide.attrs.bold = true;
+        let mut italic = vt_cell('x', CellFlags::empty());
+        italic.attrs.italic = true;
+        let cells = [
+            Cell {
+                extra: Some(Arc::new(vec!['e', '\u{301}'])),
+                ..vt_cell('e', CellFlags::HAS_EXTRA)
+            },
+            wide,
+            vt_cell('\0', CellFlags::WIDE_CHAR_SPACER),
+            italic,
+        ];
+        let colors = [cc(R, None), cc(W, None), cc(W, None), cc(B, None)];
+        let mut out = Vec::new();
+        cell_inputs(&cells, &colors, Some(3), &mut out);
+        assert_eq!(out.len(), 4);
+        assert_eq!(out[0].extra, Some(&['e', '\u{301}'][..]));
+        assert_eq!((out[0].kind, out[0].fg), (CellKind::Narrow, R));
+        assert_eq!(
+            (out[1].kind, out[1].style),
+            (CellKind::Wide, FontStyle::Bold)
+        );
+        assert_eq!(out[2].kind, CellKind::Spacer);
+        assert_eq!(out[3].style, FontStyle::Italic);
+        assert_eq!(
+            out.iter().map(|i| i.is_cursor).collect::<Vec<_>>(),
+            [false, false, false, true]
+        );
+    }
+
+    #[test]
+    fn extra_without_its_flag_is_ignored() {
+        let cells = [Cell {
+            extra: Some(Arc::new(vec!['a', 'b'])),
+            ..vt_cell('a', CellFlags::empty())
+        }];
+        let mut out = Vec::new();
+        cell_inputs(&cells, &[cc(W, None)], None, &mut out);
+        assert_eq!(out[0].extra, None);
+    }
+
+    use crate::types::{AtlasRect, FontId, GlyphFlags};
+
+    fn key(glyph: u32) -> GlyphKey {
+        GlyphKey {
+            font: FontId(0),
+            glyph,
+            flags: GlyphFlags::empty(),
+        }
+    }
+
+    fn entry(format: AtlasFormat) -> GlyphEntry {
+        GlyphEntry {
+            rect: AtlasRect {
+                x: 5,
+                y: 6,
+                w: 7,
+                h: 9,
+            },
+            left: 1,
+            top: -12,
+            format,
+        }
+    }
+
+    #[test]
+    fn glyphs_are_anchored_to_their_cell() {
+        let shaped = [ShapedGlyph {
+            cell: 2,
+            key: key(42),
+            dx: 3,
+            dy: -1,
+        }];
+        let colors = [cc(W, None), cc(W, None), cc(R, Some(B))];
+        let mut s = RowState::default();
+        place_glyphs(
+            1,
+            &shaped,
+            &colors,
+            &M,
+            &mut |_| Some(entry(AtlasFormat::R8)),
+            &mut s,
+        );
+        let expected = GlyphInstance {
+            x: 24,
+            y: 23,
+            w: 7,
+            h: 9,
+            atlas_x: 5,
+            atlas_y: 6,
+            color: R,
+            bg: B,
+            flags: 0,
+            _pad: [0; 3],
+        };
+        assert_eq!(s.glyphs, vec![expected]);
+        assert_eq!(s.glyph_cells, vec![2]);
+    }
+
+    #[test]
+    fn colour_glyphs_sample_the_rgba_atlas() {
+        let shaped = [ShapedGlyph {
+            cell: 0,
+            key: key(7),
+            dx: 0,
+            dy: 0,
+        }];
+        let mut s = RowState::default();
+        place_glyphs(
+            0,
+            &shaped,
+            &[cc(W, None)],
+            &M,
+            &mut |_| Some(entry(AtlasFormat::Rgba8)),
+            &mut s,
+        );
+        assert_eq!(s.glyphs[0].flags, glyph_flags::COLOR_ATLAS);
+    }
+
+    #[test]
+    fn glyphs_without_ink_entry_or_cell_emit_nothing() {
+        let shaped = [
+            ShapedGlyph {
+                cell: 0,
+                key: key(1),
+                dx: 0,
+                dy: 0,
+            },
+            ShapedGlyph {
+                cell: 0,
+                key: key(2),
+                dx: 0,
+                dy: 0,
+            },
+            ShapedGlyph {
+                cell: 9,
+                key: key(3),
+                dx: 0,
+                dy: 0,
+            },
+        ];
+        let mut lookup = |k: GlyphKey| match k.glyph {
+            1 => None,
+            2 => Some(GlyphEntry {
+                rect: AtlasRect::default(),
+                ..entry(AtlasFormat::R8)
+            }),
+            _ => Some(entry(AtlasFormat::R8)),
+        };
+        let mut s = RowState::default();
+        place_glyphs(0, &shaped, &[cc(W, None)], &M, &mut lookup, &mut s);
+        assert!(s.glyphs.is_empty());
+    }
+
+    #[test]
+    fn decorations_use_the_metrics_and_span_wide_cells() {
+        let mut a = vt_cell('a', CellFlags::empty());
+        a.attrs.underline = true;
+        let mut wide = vt_cell('漢', CellFlags::WIDE_CHAR);
+        wide.attrs.underline = true;
+        wide.attrs.strikethrough = true;
+        let mut spacer = vt_cell('\0', CellFlags::WIDE_CHAR_SPACER);
+        spacer.attrs.underline = true;
+        let mut blank = vt_cell(' ', CellFlags::empty());
+        blank.attrs.underline = true;
+        let cells = [a, wide, spacer, blank];
+        let colors = [cc(R, None), cc(W, None), cc(W, None), cc(W, None)];
+        let mut s = RowState::default();
+        decorations(1, &cells, &colors, &M, Decoration::Underline, &mut s);
+        assert_eq!(
+            s.glyphs,
+            vec![
+                solid(0, 38, 10, 1, R),
+                solid(10, 38, 20, 1, W),
+                solid(30, 38, 10, 1, W)
+            ]
+        );
+        assert_eq!(s.glyph_cells, vec![DECORATION; 3]);
+        s.clear();
+        decorations(1, &cells, &colors, &M, Decoration::Strikethrough, &mut s);
+        assert_eq!(s.glyphs, vec![solid(10, 30, 20, 2, W)]);
+    }
+
+    #[test]
+    fn redacted_rows_draw_blocks_for_text_cells_only() {
+        let cells = [
+            vt_cell('a', CellFlags::empty()),
+            vt_cell(' ', CellFlags::empty()),
+            vt_cell('漢', CellFlags::WIDE_CHAR),
+            vt_cell('\0', CellFlags::WIDE_CHAR_SPACER),
+        ];
+        let colors = [cc(R, None), cc(W, None), cc(B, None), cc(B, None)];
+        let mut s = RowState::default();
+        redacted_blocks(0, &cells, &colors, &M, &mut s);
+        assert_eq!(
+            s.glyphs,
+            vec![solid(0, 0, 10, 20, R), solid(20, 0, 20, 20, B)]
+        );
+        assert_eq!(s.glyph_cells, vec![0, 2]);
+    }
+}

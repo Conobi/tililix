@@ -3,6 +3,10 @@
 
 pub use crate::types::{FrameParams, FrameStats, RenderError, RenderedFrame};
 
+mod colors;
+mod overlay;
+mod rows;
+
 use std::marker::PhantomData;
 
 use tililix_vt::snapshot::Snapshot;
@@ -93,22 +97,204 @@ impl FrameRenderer for Renderer {
     }
 }
 
-/// Desaturates toward WCAG luminance gray, then lowers alpha; `redacted` when the opacity
-/// falls below 0.2 (draw a block instead of text). Not implemented yet: returns the colour
-/// unchanged and not redacted.
+/// Opacity below which unfocused text is drawn as blocks instead of glyphs.
+const REDACT_THRESHOLD: f32 = 0.2;
+
+/// Copied from the Cairo renderer. Desaturates toward WCAG luminance gray, then lowers alpha;
+/// returns (rgb, alpha, redacted) where redacted = opacity < 0.2 (draw a block, not text).
+/// Channels are straight sRGB in 0..=1.
 pub fn apply_unfocused_effects(
     rgb: [f32; 3],
     alpha: f32,
-    _fx: UnfocusedEffects,
+    fx: UnfocusedEffects,
 ) -> ([f32; 3], f32, bool) {
-    (rgb, alpha, false)
+    let [mut r, mut g, mut b] = rgb;
+    let mut a = alpha;
+    if fx.desaturation > 0.0 {
+        let gray = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        r += (gray - r) * fx.desaturation;
+        g += (gray - g) * fx.desaturation;
+        b += (gray - b) * fx.desaturation;
+    }
+    if fx.transparency > 0.0 {
+        let opacity = 1.0 - fx.transparency;
+        if opacity < REDACT_THRESHOLD {
+            return ([r, g, b], REDACT_THRESHOLD, true);
+        }
+        a *= opacity;
+    }
+    ([r, g, b], a, false)
 }
 
-/// Placement geometry in device px; None when it cannot be drawn (zero or non-finite
-/// sizes). Not implemented yet: returns `None`.
+/// Copied from the Cairo renderer, in device px (libghostty's placement pixels are device
+/// px): destination relative to the grid origin, source in texels. None when a cell size or
+/// a destination/source extent is zero, as libghostty and Ghostty skip those.
 pub fn placement_geometry(
-    _info: &tililix_vt::PlacementRenderInfo,
-    _cell_px: (u32, u32),
+    info: &tililix_vt::PlacementRenderInfo,
+    cell_px: (u32, u32),
 ) -> Option<ImageInstance> {
-    None
+    let extents = [
+        cell_px.0,
+        cell_px.1,
+        info.pixel_width,
+        info.pixel_height,
+        info.source_width,
+        info.source_height,
+    ];
+    if extents.contains(&0) {
+        return None;
+    }
+    let (cw, ch) = (f64::from(cell_px.0), f64::from(cell_px.1));
+    let dest_x = f64::from(info.viewport_col) * cw + f64::from(info.x_offset);
+    let dest_y = f64::from(info.viewport_row) * ch + f64::from(info.y_offset);
+    Some(ImageInstance {
+        dest: [
+            dest_x as f32,
+            dest_y as f32,
+            info.pixel_width as f32,
+            info.pixel_height as f32,
+        ],
+        src: [
+            info.source_x as f32,
+            info.source_y as f32,
+            info.source_width as f32,
+            info.source_height as f32,
+        ],
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::UnfocusedEffects;
+
+    const NONE: UnfocusedEffects = UnfocusedEffects {
+        transparency: 0.0,
+        desaturation: 0.0,
+    };
+
+    #[test]
+    fn zero_effects_change_nothing() {
+        assert_eq!(
+            apply_unfocused_effects([0.2, 0.4, 0.6], 0.5, NONE),
+            ([0.2, 0.4, 0.6], 0.5, false)
+        );
+    }
+
+    #[test]
+    fn full_desaturation_gives_luminance_gray() {
+        let fx = UnfocusedEffects {
+            transparency: 0.0,
+            desaturation: 1.0,
+        };
+        let ([r, g, b], a, redacted) = apply_unfocused_effects([1.0, 0.0, 0.0], 1.0, fx);
+        for c in [r, g, b] {
+            assert!((c - 0.2126).abs() < 1e-6, "{c}");
+        }
+        assert_eq!((a, redacted), (1.0, false));
+    }
+
+    #[test]
+    fn transparency_scales_alpha() {
+        let fx = UnfocusedEffects {
+            transparency: 0.25,
+            desaturation: 0.0,
+        };
+        let (_, a, redacted) = apply_unfocused_effects([0.5; 3], 0.5, fx);
+        assert!((a - 0.375).abs() < 1e-6, "{a}");
+        assert!(!redacted);
+    }
+
+    #[test]
+    fn opacity_below_threshold_redacts_at_a_fixed_alpha() {
+        let fx = UnfocusedEffects {
+            transparency: 0.85,
+            desaturation: 0.0,
+        };
+        assert_eq!(apply_unfocused_effects([0.5; 3], 0.5, fx).1, 0.2);
+        assert!(apply_unfocused_effects([0.5; 3], 0.5, fx).2);
+    }
+
+    use tililix_vt::PlacementRenderInfo;
+
+    /// A 4x2-pixel image placed at cell (1, 2), drawn at 8x4 px.
+    fn info() -> PlacementRenderInfo {
+        PlacementRenderInfo {
+            image_id: 1,
+            viewport_col: 2,
+            viewport_row: 1,
+            visible: true,
+            pixel_width: 8,
+            pixel_height: 4,
+            grid_cols: 1,
+            grid_rows: 1,
+            source_x: 0,
+            source_y: 0,
+            source_width: 4,
+            source_height: 2,
+            x_offset: 0,
+            y_offset: 0,
+        }
+    }
+
+    #[test]
+    fn geometry_scales_source_to_placement_pixel_size() {
+        let g = placement_geometry(&info(), (10, 20)).expect("drawable placement");
+        assert_eq!(g.dest, [20.0, 20.0, 8.0, 4.0]);
+        assert_eq!(g.src, [0.0, 0.0, 4.0, 2.0]);
+    }
+
+    #[test]
+    fn geometry_ignores_grid_size() {
+        let i = PlacementRenderInfo {
+            grid_cols: 0,
+            grid_rows: 0,
+            ..info()
+        };
+        assert!(placement_geometry(&i, (10, 20)).is_some());
+    }
+
+    #[test]
+    fn geometry_rejects_zero_destination() {
+        for (w, h) in [(0, 4), (8, 0), (0, 0)] {
+            let i = PlacementRenderInfo {
+                pixel_width: w,
+                pixel_height: h,
+                ..info()
+            };
+            assert_eq!(placement_geometry(&i, (10, 20)), None, "dest {w}x{h}");
+        }
+    }
+
+    #[test]
+    fn geometry_rejects_zero_source() {
+        for (w, h) in [(0, 2), (4, 0)] {
+            let i = PlacementRenderInfo {
+                source_width: w,
+                source_height: h,
+                ..info()
+            };
+            assert_eq!(placement_geometry(&i, (10, 20)), None, "source {w}x{h}");
+        }
+    }
+
+    #[test]
+    fn geometry_rejects_zero_cell_size() {
+        assert_eq!(placement_geometry(&info(), (0, 20)), None);
+        assert_eq!(placement_geometry(&info(), (10, 0)), None);
+    }
+
+    #[test]
+    fn geometry_keeps_offsets_and_partly_visible_cells() {
+        let i = PlacementRenderInfo {
+            viewport_col: -1,
+            x_offset: 3,
+            y_offset: 2,
+            source_x: 1,
+            ..info()
+        };
+        let g = placement_geometry(&i, (10, 20)).expect("drawable placement");
+        assert_eq!((g.dest[0], g.dest[1]), (-7.0, 22.0));
+        assert_eq!(g.src[0], 1.0);
+    }
 }
