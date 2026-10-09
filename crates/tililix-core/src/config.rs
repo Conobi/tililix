@@ -3,8 +3,10 @@
 //! Pure parsing, validation, and diffing — no I/O, no GTK.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+
+use crate::profile::{FeatureTag, MAX_FONT_FEATURES};
 
 /// Default maximum scrollback lines.
 pub const DEFAULT_MAX_SCROLLBACK: usize = 100_000;
@@ -485,6 +487,55 @@ fn parse_notifications(
     }
 }
 
+/// Parses `[profiles.<name>.font_features]` (`ss01 = true`). A key that is not
+/// a feature tag, or a value that is not a boolean, warns and is dropped. Past
+/// [`MAX_FONT_FEATURES`] the first switches by tag order are kept, with one
+/// warning. Keys are raw file text, so a warning shows them escaped.
+fn parse_font_features(
+    value: &toml::Value,
+    section: &str,
+    warnings: &mut Vec<ConfigWarning>,
+) -> BTreeMap<FeatureTag, bool> {
+    let Some(table) = value.as_table() else {
+        warnings.push(ConfigWarning::InvalidValue {
+            section: section.to_string(),
+            key: String::new(),
+            message: format!("expected a table, got {}", toml_type_name(value)),
+        });
+        return BTreeMap::new();
+    };
+    let mut features = BTreeMap::new();
+    for key in table.keys() {
+        let Some(tag) = FeatureTag::parse(key) else {
+            warnings.push(ConfigWarning::InvalidValue {
+                section: section.to_string(),
+                key: key.escape_debug().to_string(),
+                message: "not a feature tag (4 letters or digits)".to_string(),
+            });
+            continue;
+        };
+        if let Some(on) = extract_bool(table, section, key, warnings) {
+            features.insert(tag, on);
+        }
+    }
+    let extras: Vec<FeatureTag> = features.keys().skip(MAX_FONT_FEATURES).copied().collect();
+    if !extras.is_empty() {
+        for tag in &extras {
+            features.remove(tag);
+        }
+        let names: Vec<&str> = extras.iter().map(FeatureTag::as_str).collect();
+        warnings.push(ConfigWarning::InvalidValue {
+            section: section.to_string(),
+            key: String::new(),
+            message: format!(
+                "at most {MAX_FONT_FEATURES} switches apply; ignored {}",
+                names.join(", ")
+            ),
+        });
+    }
+    features
+}
+
 /// Parses the global `[notifications]` table. A bad value warns and keeps
 /// that key's default; unknown keys are ignored.
 fn parse_global_notifications(
@@ -919,6 +970,15 @@ impl Config {
                             }
                         },
                     };
+                    let ligatures =
+                        extract_bool(profile_table, &section, "ligatures", &mut warnings)
+                            .unwrap_or(profile_defaults.ligatures);
+                    let font_features = profile_table
+                        .get("font_features")
+                        .map(|v| {
+                            parse_font_features(v, &format!("{section}.font_features"), &mut warnings)
+                        })
+                        .unwrap_or_else(|| profile_defaults.font_features.clone());
 
                     map.insert(
                         name.clone(),
@@ -933,8 +993,8 @@ impl Config {
                             context_tint,
                             icon,
                             notifications,
-                            ligatures: profile_defaults.ligatures,
-                            font_features: profile_defaults.font_features.clone(),
+                            ligatures,
+                            font_features,
                         },
                     );
                 } else {
@@ -1199,7 +1259,7 @@ bitflags::bitflags! {
     pub struct ConfigChange: u32 {
         /// Keybinding overrides changed.
         const KEYBINDINGS   = 0b0000_0100;
-        /// Profile definitions changed (including per-profile font/cursor/shell/scrollback).
+        /// Profile definitions changed (font, ligatures and font features, cursor, shell, scrollback).
         const PROFILES      = 0b0100_0000;
         /// Color scheme definitions changed.
         const COLOR_SCHEMES = 0b1000_0000;
@@ -1547,6 +1607,42 @@ fn f32_as_written(x: f32) -> f64 {
     x.to_string().parse().unwrap_or(f64::from(x))
 }
 
+/// Makes the profile `item`'s `font_features` table hold exactly `features`.
+/// Tag keys missing from `features` go; keys that are not tags (the loader
+/// warns about them) and comments stay; an emptied table goes. A value that
+/// is not a table is left alone while there is nothing to write, so it does
+/// not make every save fail.
+fn write_font_features(
+    item: &mut toml_edit::Item,
+    path: &str,
+    features: &BTreeMap<FeatureTag, bool>,
+    orphans: &mut Vec<Orphan>,
+) -> Result<(), ConfigWriteError> {
+    let holds_a_table = item
+        .get("font_features")
+        .is_none_or(toml_edit::Item::is_table_like);
+    if features.is_empty() && !holds_a_table {
+        return Ok(());
+    }
+    let table = child_table(item, "font_features", &format!("{path}.font_features"))?;
+    if let Some(entries) = table.as_table_like_mut() {
+        let stale: Vec<String> = entries
+            .iter()
+            .map(|(key, _)| key)
+            .filter(|key| FeatureTag::parse(key).is_some_and(|t| !features.contains_key(&t)))
+            .map(str::to_owned)
+            .collect();
+        for key in stale {
+            entries.remove(&key);
+        }
+    }
+    for (tag, on) in features {
+        put(table, tag.as_str(), (*on).into(), false);
+    }
+    drop_if_empty(item, "font_features", orphans);
+    Ok(())
+}
+
 impl Config {
     /// Edits `existing_toml` in place to hold the profiles, `default_profile`
     /// and `profile_order`.
@@ -1671,6 +1767,13 @@ impl Config {
                 }
                 (None, None) => {}
             }
+            put(
+                item,
+                "ligatures",
+                profile.ligatures.into(),
+                profile.ligatures == defaults.ligatures,
+            );
+            write_font_features(item, &path, &profile.font_features, &mut orphans)?;
 
             let (n, n_defaults) = (&profile.notifications, &defaults.notifications);
             // The header the notifications keys sit under, before any edit.
@@ -4043,6 +4146,291 @@ context_border = false
         let text = save_all(existing, &cfg).unwrap();
         assert_saved(&text, &cfg);
         assert!(!text.contains("old"), "{text}");
+    }
+
+    // -----------------------------------------------------------------------
+    // Ligatures and font features
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn ligatures_are_read_per_profile_and_on_by_default() {
+        let (cfg, warnings) = Config::from_toml(
+            "default_profile = \"plain\"\n[profiles.plain]\nligatures = false\n\n[profiles.fancy]\ncolor_scheme = \"nord\"\n",
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!cfg.profiles["plain"].ligatures, "written off");
+        assert!(cfg.profiles["fancy"].ligatures, "on by default");
+    }
+
+    #[test]
+    fn a_non_boolean_ligatures_warns_and_stays_on() {
+        let (cfg, warnings) = Config::from_toml("default_profile = \"dev\"\n[profiles.dev]\nligatures = \"no\"\n");
+        assert!(cfg.profiles["dev"].ligatures);
+        assert!(
+            matches!(&warnings[..], [ConfigWarning::InvalidValue { section, key, .. }]
+                if section == "profiles.dev" && key == "ligatures"),
+            "{warnings:?}"
+        );
+    }
+
+    /// A tag the tests know to be valid.
+    fn tag(s: &str) -> crate::profile::FeatureTag {
+        crate::profile::FeatureTag::parse(s).expect("a valid tag")
+    }
+
+    #[test]
+    fn font_features_are_read_as_switches() {
+        let (cfg, warnings) = Config::from_toml(
+            "default_profile = \"dev\"\n[profiles.dev.font_features]\nss01 = true\nzero = false\ncalt = false\n",
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let want: std::collections::BTreeMap<_, _> =
+            [(tag("calt"), false), (tag("ss01"), true), (tag("zero"), false)].into();
+        assert_eq!(
+            cfg.profiles["dev"].font_features, want,
+            "ligature tags written here are kept too"
+        );
+        let (plain, _) = Config::from_toml("[profiles.dev]\ncolor_scheme = \"nord\"\n");
+        assert!(
+            plain.profiles["dev"].font_features.is_empty(),
+            "none written = font defaults"
+        );
+    }
+
+    #[test]
+    fn a_font_features_value_that_is_not_a_table_warns() {
+        let (cfg, warnings) = Config::from_toml("default_profile = \"dev\"\n[profiles.dev]\nfont_features = \"ss01\"\n");
+        assert!(cfg.profiles["dev"].font_features.is_empty());
+        assert!(
+            matches!(&warnings[..], [ConfigWarning::InvalidValue { section, key, .. }]
+                if section == "profiles.dev.font_features" && key.is_empty()),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn a_non_boolean_switch_warns_and_is_dropped() {
+        let (cfg, warnings) =
+            Config::from_toml("default_profile = \"dev\"\n[profiles.dev.font_features]\nss01 = 1\nzero = true\n");
+        assert_eq!(
+            cfg.profiles["dev"].font_features,
+            [(tag("zero"), true)].into()
+        );
+        assert!(
+            matches!(&warnings[..], [ConfigWarning::InvalidValue { section, key, message }]
+                if section == "profiles.dev.font_features"
+                    && key == "ss01"
+                    && message.contains("boolean")),
+            "{warnings:?}"
+        );
+    }
+
+    /// Feature text from the file never reaches Pango unvalidated, and a key
+    /// that is not a tag cannot write escape sequences to the terminal that
+    /// `tililix check` prints to.
+    #[test]
+    fn malformed_feature_tags_warn_and_are_dropped() {
+        let bad = [
+            "ss 1",
+            "ss01,liga",
+            "a=b1",
+            "ss\"1",
+            "ssé1",
+            "ss0",
+            "ss011",
+            "",
+            "\u{1b}[31m",
+            "liga 0",
+            "ss01\n",
+        ];
+        let mut text = String::from("default_profile = \"dev\"\n[profiles.dev.font_features]\nzero = true\n");
+        for key in bad {
+            text.push_str(&format!("{} = true\n", toml_edit::Key::new(key)));
+        }
+        let (cfg, warnings) = Config::from_toml(&text);
+        assert_eq!(
+            cfg.profiles["dev"].font_features,
+            [(tag("zero"), true)].into()
+        );
+        assert_eq!(warnings.len(), bad.len(), "{warnings:?}");
+        for warning in &warnings {
+            let line = warning.to_string();
+            assert!(line.starts_with("[profiles.dev.font_features] "), "{line}");
+            assert!(!line.chars().any(char::is_control), "escaped: {line:?}");
+        }
+    }
+
+    #[test]
+    fn past_the_cap_the_first_switches_by_tag_are_kept() {
+        let tags: Vec<String> = (1..=20)
+            .map(|n| format!("ss{n:02}"))
+            .chain((1..=11).map(|n| format!("cv{n:02}")))
+            .collect();
+        let mut text = String::from("default_profile = \"dev\"\n[profiles.dev.font_features]\n");
+        for t in &tags {
+            text.push_str(&format!("{t} = true\n"));
+        }
+        let (cfg, warnings) = Config::from_toml(&text);
+        let kept = &cfg.profiles["dev"].font_features;
+        assert_eq!(kept.len(), crate::profile::MAX_FONT_FEATURES);
+        assert!(kept.contains_key(&tag("cv11")) && kept.contains_key(&tag("ss18")));
+        assert!(!kept.contains_key(&tag("ss19")) && !kept.contains_key(&tag("ss20")));
+        assert!(
+            matches!(&warnings[..], [ConfigWarning::InvalidValue { section, message, .. }]
+                if section == "profiles.dev.font_features" && message.contains("ss19, ss20")),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn ligatures_off_is_written_and_on_is_not() {
+        let mut cfg = Config::default();
+        let plain = crate::profile::Profile {
+            ligatures: false,
+            ..Default::default()
+        };
+        cfg.add_profile("plain".to_string(), plain).unwrap();
+        cfg.add_profile("fancy".to_string(), crate::profile::Profile::default())
+            .unwrap();
+        let text = Config::write_profiles_to_toml(
+            "",
+            &cfg.default_profile,
+            &cfg.profile_order,
+            &cfg.profiles,
+        )
+        .unwrap();
+        let (parsed, warnings) = Config::from_toml(&text);
+        assert!(warnings.is_empty(), "{warnings:?}\n{text}");
+        assert!(!parsed.profiles["plain"].ligatures, "{text}");
+        assert!(parsed.profiles["fancy"].ligatures, "{text}");
+        assert_eq!(
+            text.matches("ligatures").count(),
+            1,
+            "the default is not written: {text}"
+        );
+    }
+
+    #[test]
+    fn font_features_round_trip_through_the_writer() {
+        let features: std::collections::BTreeMap<_, _> =
+            [(tag("ss01"), true), (tag("zero"), false)].into();
+        let mut cfg = Config::default();
+        let dev = crate::profile::Profile {
+            font_features: features.clone(),
+            ..Default::default()
+        };
+        cfg.add_profile("my dev".to_string(), dev).unwrap();
+        cfg.add_profile("plain".to_string(), crate::profile::Profile::default())
+            .unwrap();
+        let text = Config::write_profiles_to_toml(
+            "",
+            &cfg.default_profile,
+            &cfg.profile_order,
+            &cfg.profiles,
+        )
+        .unwrap();
+        let (parsed, warnings) = Config::from_toml(&text);
+        assert!(warnings.is_empty(), "{warnings:?}\n{text}");
+        assert_eq!(parsed.profiles["my dev"].font_features, features, "{text}");
+        assert!(parsed.profiles["plain"].font_features.is_empty(), "{text}");
+        assert_eq!(
+            text.matches("font_features").count(),
+            1,
+            "one table, none for the profile without switches: {text}"
+        );
+    }
+
+    #[test]
+    fn a_switch_removed_from_the_profile_leaves_the_file() {
+        let existing = "[profiles.dev.font_features]\n# my picks\nss01 = true\nzero = true\n\"ss 1\" = true\n";
+        let (mut cfg, _) = Config::from_toml(existing);
+        cfg.profiles
+            .get_mut("dev")
+            .unwrap()
+            .font_features
+            .remove(&tag("zero"));
+        let text = Config::write_profiles_to_toml(
+            existing,
+            &cfg.default_profile,
+            &cfg.profile_order,
+            &cfg.profiles,
+        )
+        .unwrap();
+        assert!(text.contains("ss01 = true"), "{text}");
+        assert!(!text.contains("zero"), "{text}");
+        assert!(text.contains("# my picks"), "comments stay: {text}");
+        assert!(
+            text.contains("\"ss 1\" = true"),
+            "a key that is not a tag is the user's: {text}"
+        );
+    }
+
+    #[test]
+    fn an_emptied_font_features_table_is_dropped() {
+        let existing =
+            "[profiles.dev]\ncolor_scheme = \"nord\"\n\n[profiles.dev.font_features]\nss01 = true\n";
+        let (mut cfg, _) = Config::from_toml(existing);
+        cfg.profiles.get_mut("dev").unwrap().font_features.clear();
+        let text = Config::write_profiles_to_toml(
+            existing,
+            &cfg.default_profile,
+            &cfg.profile_order,
+            &cfg.profiles,
+        )
+        .unwrap();
+        assert!(!text.contains("font_features"), "{text}");
+        assert!(!text.contains("ss01"), "{text}");
+    }
+
+    #[test]
+    fn a_font_features_value_that_is_not_a_table_blocks_only_a_write_into_it() {
+        let existing = "[profiles.dev]\nfont_features = \"ss01\"\n";
+        let (mut cfg, _) = Config::from_toml(existing);
+        let untouched = Config::write_profiles_to_toml(
+            existing,
+            &cfg.default_profile,
+            &cfg.profile_order,
+            &cfg.profiles,
+        );
+        assert!(
+            untouched
+                .as_ref()
+                .is_ok_and(|t| t.contains("font_features = \"ss01\"")),
+            "nothing to write, so other edits still save: {untouched:?}"
+        );
+        cfg.profiles
+            .get_mut("dev")
+            .unwrap()
+            .font_features
+            .insert(tag("ss01"), true);
+        assert_eq!(
+            Config::write_profiles_to_toml(
+                existing,
+                &cfg.default_profile,
+                &cfg.profile_order,
+                &cfg.profiles,
+            ),
+            Err(ConfigWriteError::NotATable(
+                "profiles.dev.font_features".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn a_ligature_or_feature_edit_is_a_profile_change() {
+        let a = Config::from_toml("[profiles.default]\ncolor_scheme = \"nord\"").0;
+        let mut b = a.clone();
+        b.profiles.get_mut("default").unwrap().ligatures = false;
+        let d = a.diff(&b);
+        assert!(d.contains(ConfigChange::PROFILES), "{d:?}");
+        assert!(!d.contains(ConfigChange::NOTIFICATIONS), "{d:?}");
+        let mut c = a.clone();
+        c.profiles
+            .get_mut("default")
+            .unwrap()
+            .font_features
+            .insert(tag("ss01"), true);
+        assert!(a.diff(&c).contains(ConfigChange::PROFILES));
     }
 }
 
