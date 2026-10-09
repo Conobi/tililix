@@ -1,1 +1,553 @@
-//! Frame goldens of every renderer scene under both GL APIs.
+//! Frame images: each scene under GLES 3.0 and GL 3.3 core on llvmpipe, probed for its
+//! defining pixels, then compared with one golden per scene.
+
+#[path = "gl_runner/fixture.rs"]
+mod fixture;
+mod font_common;
+mod golden_common;
+
+use fixture::{
+    assert_frame_golden, luma, near, opaque, premul, px, refresh, Fixture, BACKGROUND, FOREGROUND,
+    KITTY_LAYERS,
+};
+use golden_common::Image;
+use tililix_render::testing::apis_under_test;
+use tililix_render::types::{CursorStyle, FrameParams, SrgbAlpha, UnfocusedEffects};
+use tililix_vt::snapshot::Snapshot;
+
+/// Large enough to show ligature shapes, small enough for tiny PNGs.
+const POINTS: f64 = 14.0;
+/// A context-tinted pane background.
+const TINT: [u8; 3] = [0x2a, 0x1e, 0x40];
+
+struct Scene<'a> {
+    name: &'a str,
+    family: &'a str,
+    rows: usize,
+    cols: usize,
+    bytes: &'a [u8],
+    kitty: bool,
+}
+
+/// Renders `scene` under each API, lets `tweak` adjust snapshot and params, runs `probe`,
+/// then compares with the golden.
+fn run(
+    scene: Scene<'_>,
+    tweak: impl Fn(&mut Snapshot, &mut FrameParams),
+    probe: impl Fn(&Fixture, &FrameParams, &Image),
+) {
+    for api in apis_under_test() {
+        let mut fx = Fixture::new(api, scene.family, POINTS);
+        let mut term = if scene.kitty {
+            fx.kitty_terminal(scene.rows, scene.cols)
+        } else {
+            fx.terminal(scene.rows, scene.cols)
+        };
+        let mut snap = Snapshot::new();
+        refresh(&mut term, &mut snap, scene.bytes);
+        let mut params = fx.params(&snap);
+        tweak(&mut snap, &mut params);
+        let (_, img) = fx.draw(&snap, &params);
+        probe(&fx, &params, &img);
+        assert_frame_golden(scene.name, &img);
+    }
+}
+
+fn no_tweak(_: &mut Snapshot, _: &mut FrameParams) {}
+
+/// Brightest luma in cell (0, col).
+fn max_luma(fx: &Fixture, img: &Image, col: u32) -> u32 {
+    let m = fx.metrics;
+    (col * m.width..(col + 1) * m.width)
+        .flat_map(|x| (0..m.height).map(move |y| (x, y)))
+        .map(|xy| luma(px(img, xy)))
+        .max()
+        .unwrap_or(0)
+}
+
+#[test]
+fn mixed_colours() {
+    let scene = Scene {
+        name: "mixed_colours",
+        family: "Fira Code",
+        rows: 1,
+        cols: 26,
+        bytes: b"\x1b[38;2;230;60;60mred \x1b[38;2;80;220;80mgreen \x1b[1;38;2;90;140;250mbold\x1b[0m \x1b[3mitalic\x1b[0m",
+        kitty: false,
+    };
+    run(scene, no_tweak, |fx, p, img| {
+        assert!(
+            fx.in_cell(p, img, 0, 0, |c| c[0] > 150 && c[1] < 120) > 0,
+            "red ink in 'r'"
+        );
+        assert!(
+            fx.in_cell(p, img, 0, 4, |c| c[1] > 150 && c[0] < 150) > 0,
+            "green ink in 'g'"
+        );
+    });
+}
+
+#[test]
+fn decorations_and_url() {
+    let scene = Scene {
+        name: "decorations_url",
+        family: "Fira Code",
+        rows: 1,
+        cols: 20,
+        bytes: b"\x1b[4mul\x1b[0m \x1b[9mst\x1b[0m \x1b[2mdim\x1b[0m http://a.b",
+        kitty: false,
+    };
+    run(
+        scene,
+        |_, p| p.hovered_url = Some((0, 10, 20)),
+        |fx, _, img| {
+            let m = fx.metrics;
+            let lit = |x0: u32| {
+                (x0..x0 + m.width)
+                    .filter(|&x| luma(px(img, (x, m.underline_position))) > 120)
+                    .count() as u32
+            };
+            assert!(lit(0) >= m.width / 2, "underline under 'u'");
+            assert!(
+                lit(15 * m.width) >= m.width / 2,
+                "URL underline under the URL"
+            );
+            assert!(
+                max_luma(fx, img, 6) + 40 < max_luma(fx, img, 3),
+                "dim 'd' is darker than 's'"
+            );
+        },
+    );
+}
+
+#[test]
+fn cursor_block_inside_arrow() {
+    let scene = Scene {
+        name: "cursor_block_arrow",
+        family: "Fira Code",
+        rows: 1,
+        cols: 6,
+        bytes: b"a->b\x1b[1;3H",
+        kitty: false,
+    };
+    run(
+        scene,
+        |_, p| p.cursor_visible = true,
+        |fx, p, img| {
+            assert!(
+                near(px(img, fx.corner(p, 0, 2)), opaque(FOREGROUND), 2),
+                "block in the default fg"
+            );
+            assert!(
+                near(px(img, fx.corner(p, 0, 1)), opaque(BACKGROUND), 2),
+                "'-' cell untouched"
+            );
+            assert!(
+                fx.in_cell(p, img, 0, 2, |c| near(c, opaque(BACKGROUND), 40)) > 0,
+                "'>' redrawn in the background"
+            );
+        },
+    );
+}
+
+#[test]
+fn cursor_bar_inside_arrow() {
+    let scene = Scene {
+        name: "cursor_bar_arrow",
+        family: "Fira Code",
+        rows: 1,
+        cols: 6,
+        bytes: b"a->b\x1b[1;3H",
+        kitty: false,
+    };
+    run(
+        scene,
+        |_, p| {
+            p.cursor_visible = true;
+            p.cursor_style = CursorStyle::Bar;
+        },
+        |fx, _, img| {
+            let m = fx.metrics;
+            assert!(
+                near(px(img, (2 * m.width, m.height / 2)), opaque(FOREGROUND), 2),
+                "bar at the cell's left edge"
+            );
+            assert!(
+                near(px(img, (3 * m.width - 1, 1)), opaque(BACKGROUND), 2),
+                "rest of the cell clear"
+            );
+        },
+    );
+}
+
+#[test]
+fn fira_ligature_spills_left_over_a_coloured_cell() {
+    let scene = Scene {
+        name: "ligature_left_bleed",
+        family: "Fira Code",
+        rows: 1,
+        cols: 4,
+        bytes: b"\x1b[48;2;40;90;160m=\x1b[49m=>",
+        kitty: false,
+    };
+    run(scene, no_tweak, |fx, p, img| {
+        assert!(
+            fx.in_cell(p, img, 0, 0, |c| near(c, [40, 90, 160, 255], 2)) > 0,
+            "blue background drawn"
+        );
+        assert!(
+            fx.in_cell(p, img, 0, 0, |c| luma(c) > 150) > 0,
+            "ligature ink above it"
+        );
+    });
+}
+
+#[test]
+fn cascadia_ligature_spills_right_over_a_coloured_cell() {
+    let scene = Scene {
+        name: "ligature_right_bleed",
+        family: "Cascadia Code",
+        rows: 1,
+        cols: 3,
+        bytes: b"-\x1b[48;2;160;40;40m>\x1b[49m",
+        kitty: false,
+    };
+    run(scene, no_tweak, |fx, p, img| {
+        assert!(
+            fx.in_cell(p, img, 0, 1, |c| near(c, [160, 40, 40, 255], 2)) > 0,
+            "red background drawn"
+        );
+        assert!(
+            fx.in_cell(p, img, 0, 1, |c| luma(c) > 150) > 0,
+            "ligature ink above it"
+        );
+    });
+}
+
+#[test]
+fn selection_edge_inside_a_ligature() {
+    let scene = Scene {
+        name: "selection_in_ligature",
+        family: "Fira Code",
+        rows: 1,
+        cols: 6,
+        bytes: b"a==>b",
+        kitty: false,
+    };
+    run(
+        scene,
+        |s, _| s.set_selection(Some(((0, 2), (0, 4)))),
+        |fx, p, img| {
+            assert!(
+                near(px(img, fx.corner(p, 0, 1)), opaque(BACKGROUND), 2),
+                "unselected cell"
+            );
+            assert!(
+                px(img, fx.corner(p, 0, 4))[2] > BACKGROUND[2] + 20,
+                "selection tint on 'b'"
+            );
+        },
+    );
+}
+
+#[test]
+fn box_drawing_and_braille_join() {
+    let scene = Scene {
+        name: "box_braille",
+        family: "Fira Code",
+        rows: 3,
+        cols: 5,
+        bytes: "┌─┬─┐\r\n│⣿│⠁│\r\n└─┴─┘".as_bytes(),
+        kitty: false,
+    };
+    run(scene, no_tweak, |fx, _, img| {
+        let m = fx.metrics;
+        let mid = m.height / 2;
+        for x in m.width / 2 + 3..3 * m.width {
+            assert!(
+                (mid - 3..=mid + 3).any(|y| luma(px(img, (x, y))) > 150),
+                "gap in the top line at x={x}"
+            );
+        }
+    });
+}
+
+#[test]
+fn colour_emoji() {
+    let scene = Scene {
+        name: "emoji",
+        family: "Fira Code",
+        rows: 1,
+        cols: 4,
+        bytes: "😀 a".as_bytes(),
+        kitty: false,
+    };
+    run(scene, no_tweak, |fx, p, img| {
+        let saturated = |c: [u8; 4]| {
+            c.iter().take(3).max().unwrap_or(&0) - c.iter().take(3).min().unwrap_or(&0) > 80
+        };
+        assert!(
+            fx.in_cell(p, img, 0, 0, saturated) + fx.in_cell(p, img, 0, 1, saturated) > 20,
+            "colour glyph"
+        );
+    });
+}
+
+#[test]
+fn kitty_images_in_three_layers() {
+    let mut bytes = b"\x1b[1;2H\x1b[48;2;40;90;160m \x1b[0m\x1b[1;4HX\x1b[1;7HY".to_vec();
+    KITTY_LAYERS.iter().for_each(|l| bytes.extend_from_slice(l));
+    let scene = Scene {
+        name: "kitty_layers",
+        family: "Fira Code",
+        rows: 1,
+        cols: 8,
+        bytes: &bytes,
+        kitty: true,
+    };
+    run(scene, no_tweak, |fx, p, img| {
+        assert!(
+            near(px(img, fx.corner(p, 0, 0)), [255, 0, 0, 255], 2),
+            "below-bg image on a default cell"
+        );
+        assert!(
+            near(px(img, fx.corner(p, 0, 1)), [40, 90, 160, 255], 2),
+            "cell background covers it"
+        );
+        assert!(
+            near(px(img, fx.corner(p, 0, 3)), [0, 255, 0, 255], 2),
+            "below-text image"
+        );
+        assert!(
+            fx.in_cell(p, img, 0, 3, |c| luma(c) > 180) > 0,
+            "'X' drawn above it"
+        );
+        assert_eq!(
+            fx.in_cell(p, img, 0, 6, |c| !near(c, [0, 0, 255, 255], 2)),
+            0,
+            "above-text image hides 'Y'"
+        );
+    });
+}
+
+#[test]
+fn unfocused_desaturation_and_transparency() {
+    let scene = Scene {
+        name: "unfocused_effects",
+        family: "Fira Code",
+        rows: 1,
+        cols: 6,
+        bytes: b"\x1b[38;2;230;60;60mRED\x1b[0m \x1b[48;2;40;200;60m  \x1b[0m",
+        kitty: false,
+    };
+    run(
+        scene,
+        |_, p| {
+            p.focused = false;
+            p.unfocused = UnfocusedEffects {
+                transparency: 0.4,
+                desaturation: 1.0,
+            };
+        },
+        |fx, p, img| {
+            let c = px(img, fx.center(p, 0, 4));
+            assert!(
+                c[1].abs_diff(c[0]) <= 3,
+                "green background desaturated: {c:?}"
+            );
+            assert_eq!(
+                fx.in_cell(p, img, 0, 0, |c| c[0] > c[1] + 40),
+                0,
+                "red text desaturated"
+            );
+        },
+    );
+}
+
+#[test]
+fn unfocused_redaction() {
+    let scene = Scene {
+        name: "unfocused_redacted",
+        family: "Fira Code",
+        rows: 1,
+        cols: 4,
+        bytes: b"abc",
+        kitty: false,
+    };
+    run(
+        scene,
+        |_, p| {
+            p.focused = false;
+            p.unfocused = UnfocusedEffects {
+                transparency: 0.9,
+                desaturation: 0.0,
+            };
+        },
+        |fx, p, img| {
+            let (corner, center) = (px(img, fx.corner(p, 0, 0)), px(img, fx.center(p, 0, 0)));
+            assert_eq!(corner, center, "a uniform block, not a glyph");
+            assert!(!near(corner, opaque(BACKGROUND), 2), "block visible");
+        },
+    );
+}
+
+#[test]
+fn background_opacity() {
+    let scene = Scene {
+        name: "opacity_092",
+        family: "Fira Code",
+        rows: 1,
+        cols: 3,
+        bytes: b"\x1b[48;2;200;30;40m \x1b[0mx",
+        kitty: false,
+    };
+    run(
+        scene,
+        |_, p| p.background.alpha = 0.92,
+        |fx, p, img| {
+            assert!(
+                near(px(img, fx.corner(p, 0, 2)), premul(BACKGROUND, 0.92), 2),
+                "default bg at 0.92"
+            );
+            assert!(
+                near(px(img, fx.center(p, 0, 0)), [200, 30, 40, 255], 1),
+                "explicit bg opaque"
+            );
+        },
+    );
+}
+
+#[test]
+fn tinted_pane_with_inset_and_slivers() {
+    let scene = Scene {
+        name: "tinted_inset_slivers",
+        family: "Fira Code",
+        rows: 2,
+        cols: 4,
+        bytes: b"\x1b[48;2;200;30;40m \x1b[0m",
+        kitty: false,
+    };
+    run(
+        scene,
+        |_, p| {
+            p.background = SrgbAlpha {
+                rgb: TINT,
+                alpha: 1.0,
+            };
+            p.top_inset_px = 34;
+            p.size_px = (p.size_px.0 + 5, p.size_px.1 + 34 + 7);
+        },
+        |_, p, img| {
+            let (w, h) = p.size_px;
+            for xy in [(1, 1), (w - 1, h / 2), (w / 2, h - 1), (1, 33)] {
+                assert!(
+                    near(px(img, xy), opaque(TINT), 2),
+                    "{xy:?} is the tinted background"
+                );
+            }
+            assert!(
+                near(px(img, (1, 35)), [200, 30, 40, 255], 2),
+                "grid starts below the inset"
+            );
+        },
+    );
+}
+
+fn tinted(_: &mut Snapshot, p: &mut FrameParams) {
+    p.background = SrgbAlpha {
+        rgb: TINT,
+        alpha: 1.0,
+    };
+}
+
+#[test]
+fn inverse_default_cell_on_a_tinted_pane() {
+    let scene = Scene {
+        name: "inverse_tinted",
+        family: "Fira Code",
+        rows: 1,
+        cols: 3,
+        bytes: b"\x1b[7mX\x1b[0m\x1b[7m \x1b[0m",
+        kitty: false,
+    };
+    run(scene, tinted, |fx, p, img| {
+        assert!(
+            near(px(img, fx.center(p, 0, 1)), opaque(FOREGROUND), 2),
+            "inverted blank: default fg"
+        );
+        assert!(
+            near(px(img, fx.corner(p, 0, 0)), opaque(FOREGROUND), 2),
+            "inverted 'X' background"
+        );
+        assert!(
+            fx.in_cell(p, img, 0, 0, |c| near(c, opaque(TINT), 40)) > 0,
+            "'X' in the tinted background"
+        );
+        assert!(
+            near(px(img, fx.corner(p, 0, 2)), opaque(TINT), 2),
+            "plain cell"
+        );
+    });
+}
+
+#[test]
+fn decscnm_on_a_tinted_pane() {
+    let scene = Scene {
+        name: "decscnm_tinted",
+        family: "Fira Code",
+        rows: 1,
+        cols: 5,
+        bytes: b"\x1b[?5hab \x1b[48;2;200;30;40mc\x1b[0m",
+        kitty: false,
+    };
+    run(scene, tinted, |fx, p, img| {
+        assert!(
+            near(px(img, fx.corner(p, 0, 4)), opaque(FOREGROUND), 2),
+            "clear takes the default fg"
+        );
+        assert!(
+            near(px(img, fx.corner(p, 0, 3)), [200, 30, 40, 255], 2),
+            "explicit colour untouched"
+        );
+        assert!(
+            fx.in_cell(p, img, 0, 0, |c| near(c, opaque(TINT), 40)) > 0,
+            "text in the tinted background"
+        );
+    });
+}
+
+#[test]
+fn dark_text_on_light_keeps_its_weight() {
+    let scene = Scene {
+        name: "linear_dark_on_light",
+        family: "Fira Code",
+        rows: 1,
+        cols: 4,
+        bytes: b"\x1b[38;2;20;20;20;48;2;240;240;240mMMMM\x1b[0m",
+        kitty: false,
+    };
+    run(scene, no_tweak, |fx, p, img| {
+        assert!(
+            fx.in_cell(p, img, 0, 0, |c| luma(c) < 90) > 0,
+            "dark strokes reach dark pixels"
+        );
+    });
+}
+
+#[test]
+fn light_text_on_dark() {
+    let scene = Scene {
+        name: "linear_light_on_dark",
+        family: "Fira Code",
+        rows: 1,
+        cols: 4,
+        bytes: b"\x1b[38;2;240;240;240;48;2;20;20;20mMMMM\x1b[0m",
+        kitty: false,
+    };
+    run(scene, no_tweak, |fx, p, img| {
+        assert!(
+            fx.in_cell(p, img, 0, 0, |c| luma(c) > 180) > 0,
+            "light strokes reach light pixels"
+        );
+    });
+}
