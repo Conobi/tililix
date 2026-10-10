@@ -310,6 +310,8 @@ fn build_group_with(
     let expander = adw::ExpanderRow::builder()
         .title("Custom Shaders")
         .expanded(false)
+        // The subtitle names a file ("Failed: <file>"): text, never markup.
+        .use_markup(false)
         .build();
     let reload = gtk4::Button::builder()
         .label("Reload Shaders")
@@ -319,6 +321,7 @@ fn build_group_with(
     let add_row = adw::ActionRow::builder()
         .title("Add Shader…")
         .activatable(true)
+        .use_markup(false)
         .build();
     add_row.add_prefix(&gtk4::Image::from_icon_name("list-add-symbolic"));
     expander.add_row(&add_row);
@@ -369,6 +372,7 @@ fn build_group_with(
         .title("Animation")
         .model(&gtk4::StringList::new(&ANIMATION_LABELS))
         .selected(animation_index(profile.custom_shader_animation))
+        .use_markup(false)
         .build();
     {
         let edit = Rc::clone(&rows.edit);
@@ -854,6 +858,15 @@ mod tests {
             .unwrap_or_else(|| panic!("no button {label:?}"))
     }
 
+    /// The text every label under `root` shows, markup already applied.
+    fn shown_texts(root: &impl IsA<gtk4::Widget>) -> Vec<String> {
+        descendants(root.upcast_ref())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk4::Label>().ok())
+            .map(|label| label.text().to_string())
+            .collect()
+    }
+
     /// Whether `root` holds a status icon labelled `label`.
     fn has_icon(root: &impl IsA<gtk4::Widget>, label: &str) -> bool {
         descendants(root.upcast_ref())
@@ -1003,6 +1016,56 @@ mod tests {
             "the applied list now holds it"
         );
 
+        // Markup in a failed file's name and error stays text in every row, the
+        // expander's subtitle included.
+        let tricky = vec![entry("<b>x.glsl"), entry("a&b.glsl")];
+        draft.config.borrow_mut().profiles.insert(
+            "tricky".to_string(),
+            tililix_core::Profile {
+                custom_shaders: tricky.clone(),
+                ..Default::default()
+            },
+        );
+        let tricky_status = Rc::new(FakeStatus::default());
+        *tricky_status.files.borrow_mut() = vec![
+            FileStatus::Failed {
+                first: "<b>x.glsl:1: error: <i>".into(),
+                more: vec![],
+            },
+            FileStatus::Ready,
+        ];
+        let applied_tricky: AppliedShaders = Rc::new(move |_: &str| Some(tricky.clone()));
+        let tricky_group = build_group_with(
+            &draft.config.borrow().profiles["tricky"].clone(),
+            &Rc::new(RefCell::new("tricky".to_string())),
+            &draft,
+            tricky_status,
+            applied_tricky,
+            Rc::new(|_: &gtk4::Widget, _: Box<dyn FnOnce(PathBuf)>| {}),
+        );
+        let tricky_window = gtk4::Window::new();
+        tricky_window.set_child(Some(&tricky_group));
+        tricky_window.present();
+        pump(100);
+        let shown = shown_texts(&tricky_group);
+        for text in [
+            "Failed: <b>x.glsl",
+            "<b>x.glsl",
+            "<b>x.glsl:1: error: <i>",
+            "a&b.glsl",
+        ] {
+            assert!(
+                shown.iter().any(|s| s == text),
+                "{text:?} not shown as text: {shown:?}"
+            );
+        }
+        for widget in descendants(tricky_group.upcast_ref()) {
+            if let Some(row) = widget.downcast_ref::<adw::PreferencesRow>() {
+                assert!(!row.uses_markup(), "{:?} uses markup", row.title());
+            }
+        }
+
+        tricky_window.close();
         window.close();
         let _ = std::fs::remove_dir_all(&home);
     }
