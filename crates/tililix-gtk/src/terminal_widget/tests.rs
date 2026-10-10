@@ -1655,20 +1655,18 @@ mod draw_lock_tests {
 
         term.process_output(b"\x1b[?2026l");
         assert!(pump_until(Duration::from_secs(2), || !imp.hold_active_for_test()));
-        // A copied draw removes the first hold's deadline timer, so only the next hold's fires.
-        imp.queue_draw_for_test();
-        assert!(pump_until(Duration::from_secs(2), || imp
-            .frame
-            .hold_deadline
-            .borrow()
-            .is_none()));
+        // No draw ran since the first hold ended, so its deadline timer is still armed: wait
+        // for the new hold's own held draw, which replaces that stale timer with its own.
+        imp.frame.lock_uses.borrow_mut().clear();
         term.process_output(b"\x1b[?2026h\r\ndeadline-text");
         imp.queue_draw_for_test();
         assert!(pump_until(Duration::from_secs(2), || imp
             .frame
-            .hold_deadline
+            .lock_uses
             .borrow()
-            .is_some()));
+            .iter()
+            .any(|u| u.ends_with(":held"))));
+        assert!(imp.frame.hold_deadline.borrow().is_some());
         imp.frame.lock_uses.borrow_mut().clear();
         // Held from now (well before the 1 s deadline) until a draw has blocked on it: no
         // output, no blink, so the deadline timer's draw is the first to try the lock.

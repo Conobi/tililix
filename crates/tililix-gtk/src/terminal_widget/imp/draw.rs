@@ -37,8 +37,9 @@ pub(in crate::terminal_widget) struct FrameState {
     pub(in crate::terminal_widget) painted_fed: Cell<u64>,
     /// The terminal's synchronized-output flags, fetched once.
     pub(in crate::terminal_widget) hold: RefCell<Option<Arc<HoldState>>>,
-    /// One-shot timer that queues a draw at the active hold's deadline.
-    pub(in crate::terminal_widget) hold_deadline: RefCell<Option<glib::SourceId>>,
+    /// One-shot timer that queues a draw at the active hold's deadline, with the hold start it
+    /// was armed for.
+    pub(in crate::terminal_widget) hold_deadline: RefCell<Option<(glib::SourceId, Instant)>>,
     /// An idle that syncs the scrollbar and pointer from the snapshot is queued.
     pub(in crate::terminal_widget) chrome_sync_queued: Cell<bool>,
     /// The font the presenter last accepted; `None` until one was.
@@ -469,6 +470,7 @@ impl super::TerminalWidget {
         self.record_lock_use(Some(mode), refresh, site);
         let since = hold.as_ref().and_then(|h| h.held_since());
         if refresh == Refresh::Skipped {
+            self.drop_stale_hold_deadline(since);
             self.request_after_skip(skip_follow_up(since, Instant::now()));
         } else {
             self.track_hold_deadline(refresh == Refresh::Held, since);
@@ -649,17 +651,17 @@ impl super::TerminalWidget {
     /// While refreshes are held, keeps one one-shot timer that queues a draw
     /// at the hold's deadline, so a program that holds and then goes quiet
     /// is not frozen past `HOLD_TIMEOUT`; the check itself stays in the
-    /// refresh. Removed as soon as a refresh is no longer held.
+    /// refresh. Removed as soon as a refresh is no longer held, and re-armed when the hold
+    /// started again since it was armed.
     fn track_hold_deadline(&self, held: bool, since: Option<Instant>) {
         let since = match (held, since) {
             (true, Some(since)) => since,
             _ => {
-                if let Some(id) = self.frame.hold_deadline.take() {
-                    id.remove();
-                }
+                self.drop_stale_hold_deadline(None);
                 return;
             }
         };
+        self.drop_stale_hold_deadline(Some(since));
         if self.frame.hold_deadline.borrow().is_some() {
             return;
         }
@@ -672,7 +674,23 @@ impl super::TerminalWidget {
                 imp.queue_draw();
             }
         });
-        *self.frame.hold_deadline.borrow_mut() = Some(id);
+        *self.frame.hold_deadline.borrow_mut() = Some((id, since));
+    }
+
+    /// Removes the deadline timer unless it was armed for the hold that started at `since`
+    /// (`None`: no hold is active), so a previous hold's timer never fires into the next one.
+    fn drop_stale_hold_deadline(&self, since: Option<Instant>) {
+        let stale = self
+            .frame
+            .hold_deadline
+            .borrow()
+            .as_ref()
+            .is_some_and(|(_, armed)| Some(*armed) != since);
+        if stale {
+            if let Some((id, _)) = self.frame.hold_deadline.take() {
+                id.remove();
+            }
+        }
     }
 
     /// The frame last copied; hit-testing reads it so what is selected is what is drawn.
