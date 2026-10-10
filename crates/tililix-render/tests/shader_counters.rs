@@ -14,7 +14,7 @@ use shaded::{
     at, decode, inline, library_with, scene, CURSOR_BOX, FEED, HALVES, PASSTHROUGH, TIME_RED,
 };
 use tililix_render::frame::FrameRenderer;
-use tililix_render::shader::library::PassProgram;
+use tililix_render::shader::library::{ChainStatus, PassProgram, ShaderLibrary};
 use tililix_render::testing::apis_under_test;
 use tililix_render::types::{CursorStyle, FrameParams, GlError, PresentMode, RenderError};
 
@@ -168,10 +168,7 @@ fn a_lost_context_forgets_the_shader_targets_and_shading_resumes() {
             (0, 0),
             "{api:?}"
         );
-        assert_eq!(
-            shaded::settle(&mut lib, fx.gl(), chain),
-            tililix_render::shader::library::ChainStatus::Ready
-        );
+        assert_eq!(shaded::settle(&mut lib, fx.gl(), chain), ChainStatus::Ready);
         let stats = fx.frame_shaded(&snap, &p, lib.programs(chain).expect("ready again"));
         assert_eq!(stats.shader_passes, 1, "{api:?}");
     }
@@ -367,13 +364,10 @@ fn chain_failed(err: &RenderError) -> bool {
 fn failures_of_another_chain_or_before_an_unshaded_frame_do_not_count() {
     for api in apis_under_test() {
         let (mut fx, _term, snap) = scene(api);
-        let mut lib = tililix_render::shader::library::ShaderLibrary::new(fx.gl().caps());
+        let mut lib = ShaderLibrary::new(fx.gl().caps());
         let a = lib.request_chain(fx.gl(), &[inline(PASSTHROUGH)]);
         let b = lib.request_chain(fx.gl(), &[inline(HALVES)]);
-        assert_eq!(
-            shaded::settle(&mut lib, fx.gl(), a),
-            tililix_render::shader::library::ChainStatus::Ready
-        );
+        assert_eq!(shaded::settle(&mut lib, fx.gl(), a), ChainStatus::Ready);
         let stale: Vec<PassProgram> = lib.programs(a).expect("ready").to_vec();
         let mut pa = fx.params(&snap);
         let unshaded = pa.clone();
@@ -418,6 +412,49 @@ fn failures_of_another_chain_or_before_an_unshaded_frame_do_not_count() {
         assert!(
             chain_failed(&failing(&mut fx, &snap, &pa, &stale)),
             "{api:?}"
+        );
+    }
+}
+
+#[test]
+fn a_composite_that_fails_to_build_is_not_retried_and_fails_the_chains() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = scene(api);
+        let (mut lib, chain) = library_with(&fx, &[inline(HALVES)]);
+        let passes: Vec<PassProgram> = lib.programs(chain).expect("ready").to_vec();
+        let mut p = fx.params(&snap);
+        p.shader = at(chain, 0, 0);
+        fx.gl().break_composite();
+        let before = fx.gl().composite_attempts();
+        for frame in 0..3 {
+            let stats = fx.frame_shaded(&snap, &p, &passes);
+            assert_eq!(stats.shader_passes, 0, "{api:?} frame {frame}: unshaded");
+        }
+        assert_eq!(
+            fx.gl().composite_attempts(),
+            before + 1,
+            "{api:?}: one failed build, then the cached failure"
+        );
+        let failed = |status: &ChainStatus| {
+            matches!(status, ChainStatus::Failed { file: 0, log }
+                if log.iter().any(|l| l.contains("composite")))
+        };
+        let changes = lib.poll(fx.gl());
+        assert!(
+            changes.iter().any(|(id, s)| *id == chain && failed(s)),
+            "{api:?}: {changes:?}"
+        );
+        assert!(lib.programs(chain).is_none(), "{api:?}");
+        let mut other = ShaderLibrary::new(fx.gl().caps());
+        let next = other.request_chain(fx.gl(), &[inline(PASSTHROUGH)]);
+        assert!(
+            failed(&shaded::settle(&mut other, fx.gl(), next)),
+            "{api:?}"
+        );
+        assert_eq!(
+            fx.gl().composite_attempts(),
+            before + 1,
+            "{api:?}: still cached"
         );
     }
 }

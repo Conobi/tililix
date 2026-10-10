@@ -826,7 +826,8 @@ impl FrameRenderer for Renderer {
     }
 
     /// Unshaded when `params.shader` is None, `passes` is empty or the cell area has no
-    /// height. Three failing shader frames of one chain in a row (GL errors, a lost context
+    /// height, or when the context cannot build the composite program (that failure is cached,
+    /// never retried in a frame). Three failing shader frames of one chain in a row (GL errors, a lost context
     /// excepted) return `GlError::Shader("shader chain failed: …")`; a success, a frame of
     /// another chain or an unshaded frame starts the count over.
     fn render_shaded(
@@ -843,6 +844,10 @@ impl FrameRenderer for Renderer {
             Some(shader) if !passes.is_empty() && cell_height > 0 && params.size_px.0 > 0 => shader,
             _ => return self.render(gl, fonts, grid, snapshot, params),
         };
+        if gl.composite_program().is_err() {
+            // Cached failure, never rebuilt here: the library reports the chain failed.
+            return self.render(gl, fonts, grid, snapshot, params);
+        }
         if self.failing_chain != Some(shader.chain) {
             self.failing_chain = Some(shader.chain);
             self.shader_failures = 0;

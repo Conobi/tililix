@@ -215,6 +215,8 @@ pub struct ShaderLibrary {
     threads_asked: bool,
     /// `context_lost` ran and no `poll` has restarted the chains yet.
     lost: bool,
+    /// The composite program's build failure on this context (cached by `Gl`, never retried).
+    composite_error: Option<Vec<String>>,
     programs: HashMap<ProgramKey, ProgramEntry>,
     chains: BTreeMap<u32, ChainEntry>,
     by_sources: HashMap<Vec<[u8; 32]>, ChainId>,
@@ -232,6 +234,7 @@ impl ShaderLibrary {
             parallel: caps.shader_extensions.parallel_compile,
             threads_asked: false,
             lost: false,
+            composite_error: None,
             programs: HashMap::new(),
             chains: BTreeMap::new(),
             by_sources: HashMap::new(),
@@ -283,6 +286,7 @@ impl ShaderLibrary {
                 reported: ChainStatus::Compiling,
             },
         );
+        self.check_composite(gl);
         self.refresh(id.0);
         id
     }
@@ -312,6 +316,7 @@ impl ShaderLibrary {
             }
         }
         self.warm_up(gl);
+        self.check_composite(gl);
         let ids: Vec<u32> = self.chains.keys().copied().collect();
         let mut changes = Vec::new();
         for id in ids {
@@ -324,19 +329,24 @@ impl ShaderLibrary {
                 }
             }
         }
-        if changes
-            .iter()
-            .any(|(_, status)| *status == ChainStatus::Ready)
-        {
-            if let Err(err) = gl.composite_program() {
-                log::warn!("custom shader composite program: {err}");
-            }
-        }
         changes
     }
 
-    /// `Failed` for an id no live chain has.
+    /// `Failed` for an id no live chain has. A chain whose passes all linked is `Failed`
+    /// (`file` 0, the composite's log) when the context cannot build the composite program
+    /// that presents shaded frames.
     pub fn status(&self, chain: ChainId) -> ChainStatus {
+        match (self.compiled_status(chain), &self.composite_error) {
+            (ChainStatus::Ready, Some(log)) => ChainStatus::Failed {
+                file: 0,
+                log: log.clone(),
+            },
+            (status, _) => status,
+        }
+    }
+
+    /// The chain's status from its own programs alone.
+    fn compiled_status(&self, chain: ChainId) -> ChainStatus {
         let Some(entry) = self.chains.get(&chain.0) else {
             return ChainStatus::Failed {
                 file: 0,
@@ -405,6 +415,7 @@ impl ShaderLibrary {
     /// sources and ids and report `Compiling` until a `poll` on the new context restarts them.
     pub fn context_lost(&mut self) {
         self.programs.clear();
+        self.composite_error = None;
         self.warmup = None;
         self.to_warm.clear();
         self.lost = true;
@@ -529,6 +540,23 @@ impl ShaderLibrary {
         for sources in &lists {
             for source in sources {
                 self.acquire_program(gl, source);
+            }
+        }
+    }
+
+    /// Once any chain's passes all linked, makes sure the composite program exists (built
+    /// here, outside any frame, on first need); a failure is kept and fails every ready chain.
+    fn check_composite(&mut self, gl: &Gl) {
+        if self.composite_error.is_some() {
+            return;
+        }
+        let any_ready = self
+            .chains
+            .keys()
+            .any(|&id| self.compiled_status(ChainId(id)) == ChainStatus::Ready);
+        if any_ready {
+            if let Err(err) = gl.composite_program() {
+                self.composite_error = Some(cap_log(&err.to_string()));
             }
         }
     }

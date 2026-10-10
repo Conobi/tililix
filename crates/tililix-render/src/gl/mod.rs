@@ -10,7 +10,7 @@ pub mod textures;
 mod program;
 mod timer;
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 
@@ -70,8 +70,23 @@ pub struct Gl {
     dummy_rgba: glow::NativeTexture,
     atlases: RefCell<HashMap<GridId, textures::AtlasPair>>,
     timer: RefCell<timer::Timer>,
-    /// Built on first use; dies with the context, as the `Gl` does.
-    composite: Cell<Option<CompositeProgram>>,
+    /// The composite program's build outcome, cached either way; dies with the context, as the
+    /// `Gl` does.
+    composite: RefCell<CompositeSlot>,
+    /// Composite builds started (test seam).
+    #[cfg(feature = "test-egl")]
+    composite_attempts: std::cell::Cell<u32>,
+    /// The next composite build is refused (test seam).
+    #[cfg(feature = "test-egl")]
+    composite_broken: std::cell::Cell<bool>,
+}
+
+/// Where the composite program stands on this context.
+enum CompositeSlot {
+    Unbuilt,
+    Built(CompositeProgram),
+    /// The build failed; the message is returned again and the build is never retried.
+    Failed(String),
 }
 
 impl Gl {
@@ -150,7 +165,11 @@ impl Gl {
             dummy_rgba,
             atlases: RefCell::new(HashMap::new()),
             timer: RefCell::new(timer::Timer::default()),
-            composite: Cell::new(None),
+            composite: RefCell::new(CompositeSlot::Unbuilt),
+            #[cfg(feature = "test-egl")]
+            composite_attempts: std::cell::Cell::new(0),
+            #[cfg(feature = "test-egl")]
+            composite_broken: std::cell::Cell::new(false),
         };
         gl.check_error()?;
         Ok(gl)
@@ -256,15 +275,63 @@ impl Gl {
         }
     }
 
-    /// The composite program of shaded frames, built on first use and kept for the context's
-    /// life. The shader library asks for it when a chain turns ready, outside any frame.
+    /// The composite program of shaded frames, built on first use; the outcome is kept for the
+    /// context's life, a failure included, so a refused build is never retried (and never
+    /// blocks a later frame). The shader library asks for it when a chain turns ready, outside
+    /// any frame.
     pub(crate) fn composite_program(&self) -> Result<CompositeProgram, GlError> {
-        if let Some(program) = self.composite.get() {
-            return Ok(program);
+        let mut slot = self.composite.borrow_mut();
+        match &*slot {
+            CompositeSlot::Built(program) => return Ok(*program),
+            CompositeSlot::Failed(message) => return Err(GlError::Shader(message.clone())),
+            CompositeSlot::Unbuilt => {}
         }
-        let program = CompositeProgram::build(&self.raw, self.caps.api)?;
-        self.composite.set(Some(program));
-        Ok(program)
+        match self.build_composite() {
+            Ok(program) => {
+                *slot = CompositeSlot::Built(program);
+                Ok(program)
+            }
+            Err(err) => {
+                let message = match err {
+                    GlError::Shader(log) => log,
+                    other => format!("composite program, {other}"),
+                };
+                log::warn!("custom shader composite program: {message}");
+                *slot = CompositeSlot::Failed(message.clone());
+                Err(GlError::Shader(message))
+            }
+        }
+    }
+
+    /// One build of the composite program.
+    fn build_composite(&self) -> Result<CompositeProgram, GlError> {
+        #[cfg(feature = "test-egl")]
+        {
+            self.composite_attempts
+                .set(self.composite_attempts.get().saturating_add(1));
+            if self.composite_broken.get() {
+                return Err(GlError::Shader(
+                    "composite program, refused by a test".to_owned(),
+                ));
+            }
+        }
+        CompositeProgram::build(&self.raw, self.caps.api)
+    }
+
+    /// Test seam: forgets the composite program (its GL object stays alive with the context)
+    /// and makes the next build fail.
+    #[cfg(feature = "test-egl")]
+    #[doc(hidden)]
+    pub fn break_composite(&self) {
+        self.composite_broken.set(true);
+        *self.composite.borrow_mut() = CompositeSlot::Unbuilt;
+    }
+
+    /// Test seam: composite builds started on this context.
+    #[cfg(feature = "test-egl")]
+    #[doc(hidden)]
+    pub fn composite_attempts(&self) -> u32 {
+        self.composite_attempts.get()
     }
 }
 
