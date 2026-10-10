@@ -358,6 +358,19 @@ const EMPTY_LIBRARY: &str =
 /// Tooltip of an unticked check box while the chain is full.
 const CHAIN_FULL: &str = "The chain already holds 16 shaders";
 
+/// What a drag of a ticked row's handle carries: the section it left and the entry, so a drop
+/// from another list (or any other payload) is refused and a stale index is caught.
+#[derive(Debug, Clone, PartialEq, glib::Boxed)]
+#[boxed_type(name = "TililixShaderDrag")]
+struct ShaderDrag {
+    list: u64,
+    from: usize,
+    entry: ShaderPath,
+}
+
+/// Hands each Shaders section its own drag identity.
+static NEXT_LIST_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 /// A flat icon button with a tooltip that doubles as its accessible label.
 fn icon_button(icon: &str, label: &str) -> gtk4::Button {
     let button = gtk4::Button::from_icon_name(icon);
@@ -419,6 +432,7 @@ fn build_group_with(
     group.add(&animation_list);
 
     let rows = Rc::new(ShaderRows {
+        id: NEXT_LIST_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         list: list.downgrade(),
         note: note.downgrade(),
         reload: reload.downgrade(),
@@ -536,6 +550,8 @@ fn build_group_with(
 /// chain, the statuses and the library. Holds widgets weakly, so the group owns it and not
 /// the other way round.
 struct ShaderRows {
+    /// This section's identity in drag payloads (see [`ShaderDrag`]).
+    id: u64,
     list: glib::WeakRef<gtk4::ListBox>,
     note: glib::WeakRef<gtk4::Label>,
     reload: glib::WeakRef<gtk4::Button>,
@@ -603,6 +619,23 @@ impl ShaderRows {
             self.focus_after.set(None);
         }
         moved
+    }
+
+    /// Moves the dragged entry onto the ticked row at `to`. Refused (false) when the payload
+    /// left another list, or when its entry is no longer in the chain; when the chain moved
+    /// since the drag began, the entry is found again by value.
+    fn drop_drag(self: &Rc<Self>, drag: &ShaderDrag, to: usize) -> bool {
+        if drag.list != self.id {
+            return false;
+        }
+        self.edit_chain(|chain| {
+            let from = if chain.get(drag.from) == Some(&drag.entry) {
+                Some(drag.from)
+            } else {
+                chain.iter().position(|e| e == &drag.entry)
+            };
+            from.is_some_and(|from| move_entry(chain, from, to))
+        })
     }
 
     /// Reads the library folder again, then shows it.
@@ -748,9 +781,13 @@ impl ShaderRows {
 
         let drag = gtk4::DragSource::new();
         drag.set_actions(gdk4::DragAction::MOVE);
-        let from = u32::try_from(index).unwrap_or(u32::MAX);
+        let payload = ShaderDrag {
+            list: self.id,
+            from: index,
+            entry: entry.clone(),
+        };
         drag.connect_prepare(move |_, _, _| {
-            Some(gdk4::ContentProvider::for_value(&from.to_value()))
+            Some(gdk4::ContentProvider::for_value(&payload.to_value()))
         });
         {
             let row = row.downgrade();
@@ -762,15 +799,14 @@ impl ShaderRows {
         }
         handle.add_controller(drag);
 
-        let drop = gtk4::DropTarget::new(u32::static_type(), gdk4::DragAction::MOVE);
+        let drop = gtk4::DropTarget::new(ShaderDrag::static_type(), gdk4::DragAction::MOVE);
         {
             let rows = Rc::downgrade(self);
             drop.connect_drop(move |_, value, _, _| {
-                let (Some(rows), Ok(from)) = (rows.upgrade(), value.get::<u32>()) else {
+                let (Some(rows), Ok(drag)) = (rows.upgrade(), value.get::<ShaderDrag>()) else {
                     return false;
                 };
-                let from = usize::try_from(from).unwrap_or(usize::MAX);
-                rows.edit_chain(|chain| move_entry(chain, from, index))
+                rows.drop_drag(&drag, index)
             });
         }
         row.add_controller(drop);
@@ -1237,11 +1273,30 @@ mod tests {
         )
     }
 
-    /// Drops the ticked row at `from` onto `target`, as a drag of its handle ends.
-    fn drop_onto(target: &adw::ActionRow, from: u32) -> bool {
+    /// What a drag of `row`'s handle would carry, as its drag source prepares it.
+    fn drag_payload(row: &adw::ActionRow) -> glib::Value {
+        let handle = descendants(row.upcast_ref())
+            .into_iter()
+            .find(|w| {
+                w.downcast_ref::<gtk4::Image>()
+                    .and_then(gtk4::Image::icon_name)
+                    .is_some_and(|name| name == "list-drag-handle-symbolic")
+            })
+            .expect("a drag handle");
+        let source: gtk4::DragSource = controller(&handle).expect("a drag source");
+        let provider = source
+            .emit_by_name::<Option<gdk4::ContentProvider>>("prepare", &[&0.0f64, &0.0f64])
+            .expect("a payload");
+        provider
+            .value(ShaderDrag::static_type())
+            .expect("the payload is a shader drag")
+    }
+
+    /// Drops `payload` onto `target`, as a drag ends there.
+    fn drop_onto(target: &adw::ActionRow, payload: glib::Value) -> bool {
         let drop: gtk4::DropTarget = controller(target).expect("a drop target");
-        // The signal carries a GValue holding the dragged u32.
-        let carried = glib::value::BoxedValue(from.to_value());
+        // The signal carries a GValue holding the payload.
+        let carried = glib::value::BoxedValue(payload);
         drop.emit_by_name::<bool>("drop", &[&carried, &0.0f64, &0.0f64])
     }
 
@@ -1424,11 +1479,23 @@ mod tests {
         );
 
         // Drag: dropping the handle of row 2 onto row 0 moves it to the top.
-        assert!(drop_onto(&list_row(&group, "vhs"), 2));
+        let payload = drag_payload(&list_row(&group, "?~/<b>b.glsl"));
+        assert!(drop_onto(&list_row(&group, "vhs"), payload));
         assert_eq!(
             entries_of(&draft, "work"),
             [entry("?~/<b>b.glsl"), entry("vhs"), entry("crt")]
         );
+
+        // Drops from anywhere else are refused: a bare number, another list's payload.
+        let before = entries_of(&draft, "work");
+        assert!(!drop_onto(&list_row(&group, "vhs"), 2u32.to_value()));
+        let foreign = ShaderDrag {
+            list: u64::MAX,
+            from: 2,
+            entry: entry("crt"),
+        };
+        assert!(!drop_onto(&list_row(&group, "vhs"), foreign.to_value()));
+        assert_eq!(entries_of(&draft, "work"), before, "nothing moved");
 
         // Unticking drops crt back into the alphabetical part; a path entry just goes.
         check_of(&list_row(&group, "crt"))
