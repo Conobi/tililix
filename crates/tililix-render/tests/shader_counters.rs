@@ -445,6 +445,10 @@ fn a_composite_that_fails_to_build_is_not_retried_and_fails_the_chains() {
             "{api:?}: {changes:?}"
         );
         assert!(lib.programs(chain).is_none(), "{api:?}");
+        assert!(
+            lib.composite_failed(chain),
+            "{api:?}: told apart from a pass failure"
+        );
         let mut other = ShaderLibrary::new(fx.gl().caps());
         let next = other.request_chain(fx.gl(), &[inline(PASSTHROUGH)]);
         assert!(

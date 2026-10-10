@@ -348,6 +348,12 @@ impl ShaderLibrary {
         }
     }
 
+    /// The chain's own passes linked but this context cannot build the composite program, so
+    /// it is `Failed` until the context is recreated: no request or reload can fix it.
+    pub fn composite_failed(&self, chain: ChainId) -> bool {
+        self.composite_error.is_some() && self.compiled_status(chain) == ChainStatus::Ready
+    }
+
     /// The chain's status from its own programs alone.
     fn compiled_status(&self, chain: ChainId) -> ChainStatus {
         let Some(entry) = self.chains.get(&chain.0) else {

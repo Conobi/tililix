@@ -142,6 +142,10 @@ fn a_failing_file_fails_the_whole_chain_and_is_named() {
             other => panic!("{api:?}: {other:?}"),
         }
         assert!(lib.programs(chain).is_none());
+        assert!(
+            !lib.composite_failed(chain),
+            "{api:?}: its own pass failed, not the composite"
+        );
         h.gl().check_error().expect("no GL error");
     }
 }

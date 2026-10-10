@@ -27,6 +27,10 @@ use crate::terminal_widget::TerminalWidget;
 pub(crate) const NOTICE_TITLE: &str = "Custom shader failed";
 /// Appended to a compile error when the context is OpenGL ES.
 const ES_NOTE: &str = " (this display offers only OpenGL ES)";
+/// The headline of a chain failed by Tililix's own composite program, which stays broken until
+/// the GL context is recreated.
+const COMPOSITE_FAILED: &str =
+    "built-in shader composite failed; reloading won't help until Tililix restarts";
 /// The error of a chain whose files the loader had no room to read.
 const LOADER_BUSY: &str = "loader busy";
 /// How often compiling chains are polled; the timer exists only while one compiles.
@@ -226,6 +230,14 @@ fn compile_failure(
         }
     }
     Failure { entry, lines }
+}
+
+/// A chain failed by the composite program: no entry is at fault; the driver's log follows
+/// the headline.
+fn composite_failure(log: &[String]) -> Failure {
+    let mut lines = vec![COMPOSITE_FAILED.to_owned()];
+    lines.extend(log.iter().cloned());
+    Failure { entry: None, lines }
 }
 
 /// Each entry's editor status, in list order: `Pending` while its files load or its chain
@@ -762,9 +774,9 @@ impl ShaderRegistry {
             .collect();
         let polled = with_library(|gl, library| {
             library.poll(gl);
-            let statuses: Vec<ChainStatus> = held
+            let statuses: Vec<(ChainStatus, bool)> = held
                 .iter()
-                .map(|(_, chain)| library.status(*chain))
+                .map(|(_, chain)| (library.status(*chain), library.composite_failed(*chain)))
                 .collect();
             let es = gl.caps().api == GlApi::Gles30;
             (statuses, library.is_compiling(), es)
@@ -773,8 +785,8 @@ impl ShaderRegistry {
             self.poll.borrow_mut().take();
             return glib::ControlFlow::Break;
         };
-        for ((key, _), status) in held.iter().zip(statuses) {
-            self.on_chain_status(key, status, es);
+        for ((key, _), (status, composite)) in held.iter().zip(statuses) {
+            self.on_chain_status(key, status, composite, es);
         }
         if compiling || self.any_waiting() {
             return glib::ControlFlow::Continue;
@@ -783,8 +795,9 @@ impl ShaderRegistry {
         glib::ControlFlow::Break
     }
 
-    /// Acts on one held chain's status: linked, restarted after a loss, or failed.
-    fn on_chain_status(&self, key: &ChainKey, status: ChainStatus, es: bool) {
+    /// Acts on one held chain's status: linked, restarted after a loss, or failed (by one of
+    /// its files, or by the composite program when `composite`).
+    fn on_chain_status(&self, key: &ChainKey, status: ChainStatus, composite: bool, es: bool) {
         let transition = {
             let mut keys = self.keys.borrow_mut();
             let Some(state) = keys.get_mut(key) else {
@@ -802,6 +815,9 @@ impl ShaderRegistry {
                 ChainStatus::Compiling if loaded.linked => {
                     loaded.linked = false;
                     Transition::Changed
+                }
+                ChainStatus::Failed { log, .. } if composite => {
+                    Transition::Failed(composite_failure(&log))
                 }
                 ChainStatus::Failed { file, log } => {
                     Transition::Failed(compile_failure(loaded, &entries, file, &log, es))
@@ -1161,6 +1177,18 @@ mod tests {
             empty.lines,
             vec!["a.glsl: compile or link failed".to_owned()]
         );
+    }
+
+    /// The composite is Tililix's own program: no profile entry is blamed, and the headline
+    /// says a reload cannot fix it; the driver's log follows.
+    #[test]
+    fn a_composite_failure_says_reloading_will_not_help() {
+        let log = vec!["0:3(1): error: syntax error".to_owned()];
+        let failure = composite_failure(&log);
+        assert_eq!(failure.entry, None);
+        assert_eq!(failure.headline(), COMPOSITE_FAILED);
+        assert!(COMPOSITE_FAILED.contains("restart"), "{COMPOSITE_FAILED}");
+        assert_eq!(failure.lines[1..], log);
     }
 
     /// `ChainId` cannot be built without GL, so "held and compiling → Pending" is checked by
