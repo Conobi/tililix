@@ -455,6 +455,15 @@ fn build_group_with(
         .activate_on_single_click(true)
         .build();
     choices.add_css_class("navigation-sidebar");
+    choices.set_placeholder(Some(
+        &gtk4::Label::builder()
+            .label("No shader to add")
+            .margin_top(12)
+            .margin_bottom(12)
+            .margin_start(12)
+            .margin_end(12)
+            .build(),
+    ));
     let scroller = gtk4::ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .propagate_natural_height(true)
@@ -514,7 +523,15 @@ fn build_group_with(
         reload.connect_clicked(move |_| {
             if !rows.draft.dirty.get() {
                 rows.status.reload(&rows.current_name.borrow());
-                rows.reread_library();
+            }
+        });
+    }
+    {
+        // Each opening reads the folder again, so a file just dropped there shows at once.
+        let rows = Rc::downgrade(&rows);
+        popover.connect_show(move |_| {
+            if let Some(rows) = rows.upgrade() {
+                rows.reread_add_list();
             }
         });
     }
@@ -644,7 +661,8 @@ struct ShaderRows {
     reload: glib::WeakRef<gtk4::Button>,
     /// The chain rows now in the expander.
     shown: RefCell<Vec<gtk4::Widget>>,
-    /// The library as last read: when the group was built, on Reload and after an import.
+    /// The library as last read: when the group was built, when the Add list opens and after
+    /// an import.
     library_names: RefCell<Vec<String>>,
     /// The names the Add list shows, in row order.
     offered: RefCell<Vec<String>>,
@@ -684,10 +702,13 @@ impl ShaderRows {
         });
     }
 
-    /// Reads the library folder again, then shows it.
-    fn reread_library(self: &Rc<Self>) {
+    /// Reads the library folder again and refills the Add list only: the open popover's row
+    /// stays where it is.
+    fn reread_add_list(&self) {
         *self.library_names.borrow_mut() = self.library.names();
-        self.refresh();
+        if let Some(add_row) = self.add_row.upgrade() {
+            self.refresh_add_list(&add_row, &self.entries());
+        }
     }
 
     /// Copies `path` into the library and appends it to the draft chain (once); an existing
@@ -797,9 +818,9 @@ impl ShaderRows {
         } else {
             "Choose from the shader library"
         });
-        let usable = !full && !offered.is_empty();
-        button.set_sensitive(usable);
-        add_row.set_activatable(usable);
+        // Openable while the list is empty: opening it reads the folder again.
+        button.set_sensitive(!full);
+        add_row.set_activatable(!full);
         drop(library);
         *self.offered.borrow_mut() = offered;
     }
@@ -1340,11 +1361,32 @@ mod tests {
             .expect("the Add list")
     }
 
-    /// The labels of the Add list, in order.
+    /// Pops the Add Shader list up, as a click on its button does.
+    fn open_add_list(root: &impl IsA<gtk4::Widget>) {
+        add_menu_button(root).popup();
+        pump(50);
+    }
+
+    /// Pops the Add Shader list down.
+    fn close_add_list(root: &impl IsA<gtk4::Widget>) {
+        add_menu_button(root).popdown();
+        pump(50);
+    }
+
+    /// The Add Shader drop-down button.
+    fn add_menu_button(root: &impl IsA<gtk4::Widget>) -> gtk4::MenuButton {
+        descendants(root.upcast_ref())
+            .into_iter()
+            .find_map(|w| w.downcast::<gtk4::MenuButton>().ok())
+            .expect("the Add button")
+    }
+
+    /// The labels of the Add list's rows, in order (the empty-list placeholder excluded).
     fn add_choices(root: &impl IsA<gtk4::Widget>) -> Vec<String> {
         let list = add_list(root);
         descendants(list.upcast_ref())
             .into_iter()
+            .filter(|w| w.ancestor(gtk4::ListBoxRow::static_type()).is_some())
             .filter_map(|w| w.downcast::<gtk4::Label>().ok())
             .map(|label| label.text().to_string())
             .collect()
@@ -1364,7 +1406,7 @@ mod tests {
     }
 
     /// The group lists the chain with its statuses, follows status changes,
-    /// reloads (and re-reads the library) only without pending edits, adds
+    /// reloads only without pending edits, re-reads the library when the Add list opens, adds
     /// library names from its list, imports (asking before replacing),
     /// opens the folder, edits the draft (reorder, remove, animation) and
     /// Apply writes the TOML. Names, entries and errors are shown as text,
@@ -1488,14 +1530,18 @@ mod tests {
             Some("Ready")
         );
 
-        // Reload: a new generation, and the library read again.
+        // Reload: a new generation only.
         library.names.borrow_mut().push("bloom".into());
         let reload = button_labelled(&group, "Reload Shaders");
         assert!(reload.is_sensitive(), "nothing pending");
         reload.emit_clicked();
         assert_eq!(*status.reloads.borrow(), ["work"]);
+        assert_eq!(library.listings.get(), 1, "Reload does not list the folder");
+        // Opening the Add list reads the folder again: a new file shows at once.
+        open_add_list(&group);
         assert_eq!(library.listings.get(), 2);
         assert_eq!(add_choices(&group), ["<i>x", "CRT", "vhs", "bloom"]);
+        close_add_list(&group);
 
         // Adding a name drafts it and takes it off the list.
         choose(&group, "vhs");
@@ -1678,14 +1724,15 @@ mod tests {
             }
         }
 
-        // An empty library says so and offers nothing.
+        // An empty library says so and offers nothing until a file appears.
+        let empty_library = Rc::new(FakeLibrary::default());
         let empty_group = build_group_with(
             &profile,
             &name,
             &draft,
             Rc::new(FakeStatus::default()),
             Rc::new(|_: &str| None),
-            Rc::new(FakeLibrary::default()),
+            empty_library.clone(),
         );
         let empty_window = gtk4::Window::new();
         empty_window.set_child(Some(&empty_group));
@@ -1697,6 +1744,15 @@ mod tests {
             Some("The library is empty: import a shader or open its folder")
         );
         assert!(add_choices(&empty_group).is_empty());
+        let open = descendants(empty_group.upcast_ref())
+            .into_iter()
+            .find_map(|w| w.downcast::<gtk4::MenuButton>().ok())
+            .expect("the Add button");
+        assert!(open.is_sensitive(), "openable, to look again");
+        empty_library.names.borrow_mut().push("fresh".into());
+        open_add_list(&empty_group);
+        assert_eq!(add_choices(&empty_group), ["fresh"]);
+        close_add_list(&empty_group);
 
         empty_window.close();
         tricky_window.close();
