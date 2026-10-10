@@ -332,6 +332,7 @@ fn gl_signatures() {
     use tililix_render::gl::targets::{PresentTexture, SceneTarget};
     use tililix_render::gl::textures::ImageTexture;
     use tililix_render::gl::{self, Gl, GlApi, GlCaps, ResetStatus};
+    use tililix_render::shader::dialect::ShaderExtensions;
     use tililix_render::types::{
         AtlasView, FenceHandle, GlError, GridId, PresentMode, SrgbAlpha, TargetId,
     };
@@ -357,6 +358,7 @@ fn gl_signatures() {
         reset_status: false,
         vendor: String::new(),
         renderer: String::new(),
+        shader_extensions: ShaderExtensions::default(),
     };
     let _: fn(&GlCaps) -> bool = GlCaps::is_software;
     let _: fn(GlApi) -> Result<Gl, GlError> = Gl::load;

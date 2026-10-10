@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 
 use crate::ffi::epoxy_gl::{self, Epoxy, RawGl};
+use crate::shader::dialect::ShaderExtensions;
 use crate::types::{AtlasFormat, AtlasView, FenceHandle, GlError, GridId};
 
 /// The dialect of the context; picks the shaders' `#version` line.
@@ -35,6 +36,8 @@ pub struct GlCaps {
     pub reset_status: bool,
     pub vendor: String,
     pub renderer: String,
+    /// Extensions that pick the custom-shader dialect and compile path.
+    pub shader_extensions: ShaderExtensions,
 }
 
 impl GlCaps {
@@ -104,6 +107,7 @@ impl Gl {
         if let Some(name) = reset {
             raw.load_reset_status(lookup, name);
         }
+        raw.load_parallel_compile(lookup);
         Ok((raw, version))
     }
 
@@ -121,6 +125,11 @@ impl Gl {
             reset_status: raw.has_reset_status(),
             vendor: raw.string(glow::VENDOR),
             renderer: raw.string(glow::RENDERER),
+            shader_extensions: shader_extensions(
+                api,
+                raw.extensions(),
+                raw.has_parallel_compile(),
+            ),
         };
         let programs = program::Programs::build(&raw, api)?;
         let vao = raw.vertex_array_new()?;
@@ -307,11 +316,31 @@ fn reset_status_symbol(
     }
 }
 
+/// The custom-shader extensions of a context: 420pack on desktop GL, implicit conversions on
+/// GLES, parallel compile on either when listed and its entry point resolved.
+fn shader_extensions(
+    api: GlApi,
+    extensions: &HashSet<String>,
+    parallel_entry: bool,
+) -> ShaderExtensions {
+    let has = |name: &str| extensions.contains(name);
+    ShaderExtensions {
+        pack420: api == GlApi::Gl33Core && has("GL_ARB_shading_language_420pack"),
+        implicit_conversions: api == GlApi::Gles30 && has("GL_EXT_shader_implicit_conversions"),
+        parallel_compile: parallel_entry
+            && (has("GL_KHR_parallel_shader_compile") || has("GL_ARB_parallel_shader_compile")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
 
-    use super::{check_version, parse_version, reset_status_symbol, shader_prefix, GlApi, GlCaps};
+    use super::{
+        check_version, parse_version, reset_status_symbol, shader_extensions, shader_prefix,
+        GlApi, GlCaps,
+    };
+    use crate::shader::dialect::ShaderExtensions;
     use crate::types::GlError;
 
     fn caps_with_renderer(renderer: &str) -> GlCaps {
@@ -323,6 +352,7 @@ mod tests {
             reset_status: false,
             vendor: "Mesa".to_owned(),
             renderer: renderer.to_owned(),
+            shader_extensions: ShaderExtensions::default(),
         }
     }
 
@@ -396,6 +426,44 @@ mod tests {
         assert!(caps_with_renderer("Mesa X11 swrast").is_software());
         assert!(!caps_with_renderer("Mesa Intel(R) Iris(R) Xe Graphics (TGL GT2)").is_software());
         assert!(!caps_with_renderer("NVIDIA GeForce RTX 4070/PCIe/SSE2").is_software());
+    }
+
+    #[test]
+    fn shader_extensions_follow_the_api_and_the_entry_point() {
+        let ext = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<HashSet<_>>();
+        let all = ext(&[
+            "GL_ARB_shading_language_420pack",
+            "GL_EXT_shader_implicit_conversions",
+            "GL_KHR_parallel_shader_compile",
+        ]);
+        assert_eq!(
+            shader_extensions(GlApi::Gl33Core, &all, true),
+            ShaderExtensions {
+                pack420: true,
+                implicit_conversions: false,
+                parallel_compile: true
+            }
+        );
+        assert_eq!(
+            shader_extensions(GlApi::Gles30, &all, true),
+            ShaderExtensions {
+                pack420: false,
+                implicit_conversions: true,
+                parallel_compile: true
+            }
+        );
+        assert!(
+            !shader_extensions(GlApi::Gl33Core, &all, false).parallel_compile,
+            "listed but no entry point"
+        );
+        assert!(
+            shader_extensions(GlApi::Gl33Core, &ext(&["GL_ARB_parallel_shader_compile"]), true)
+                .parallel_compile
+        );
+        assert_eq!(
+            shader_extensions(GlApi::Gles30, &HashSet::new(), true),
+            ShaderExtensions::default()
+        );
     }
 
     #[test]

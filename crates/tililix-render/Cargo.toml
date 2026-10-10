@@ -57,6 +57,9 @@ required-features = ["test-egl"]
 [[test]]
 name = "render_cpu"
 required-features = ["test-egl"]
+[[test]]
+name = "shader_parallel_compile"
+required-features = ["test-egl"]
 
 [[bench]]
 name = "frame"

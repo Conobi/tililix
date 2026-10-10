@@ -577,6 +577,8 @@ pub(crate) mod epoxy_gl {
     pub(crate) struct RawGl {
         ctx: glow::Context,
         reset: Option<ResetStatusFn>,
+        /// glMaxShaderCompilerThreadsKHR or its ARB alias resolved.
+        parallel_compile: bool,
         library: Option<Epoxy>,
         _not_send: PhantomData<*const ()>,
     }
@@ -591,6 +593,7 @@ pub(crate) mod epoxy_gl {
             Self {
                 ctx,
                 reset: None,
+                parallel_compile: false,
                 library: None,
                 _not_send: PhantomData,
             }
@@ -619,6 +622,24 @@ pub(crate) mod epoxy_gl {
         /// Whether `reset_status` can ask the driver.
         pub(crate) fn has_reset_status(&self) -> bool {
             self.reset.is_some()
+        }
+
+        /// Records whether `glMaxShaderCompilerThreadsKHR` or its ARB alias resolves.
+        pub(crate) fn load_parallel_compile(
+            &mut self,
+            lookup: &mut dyn FnMut(&str) -> *const c_void,
+        ) {
+            self.parallel_compile = [
+                "glMaxShaderCompilerThreadsKHR",
+                "glMaxShaderCompilerThreadsARB",
+            ]
+            .iter()
+            .any(|name| !lookup(name).is_null());
+        }
+
+        /// Whether `max_shader_compiler_threads` reaches the driver.
+        pub(crate) fn has_parallel_compile(&self) -> bool {
+            self.parallel_compile
         }
 
         /// `glGetGraphicsResetStatus`; None when the context has no robustness entry point.
