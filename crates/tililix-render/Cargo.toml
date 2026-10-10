@@ -72,6 +72,9 @@ required-features = ["test-egl"]
 [[test]]
 name = "shader_counters"
 required-features = ["test-egl"]
+[[test]]
+name = "shader_compile_pending"
+required-features = ["test-egl"]
 
 [[bench]]
 name = "frame"
