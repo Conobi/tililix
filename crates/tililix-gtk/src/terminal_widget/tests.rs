@@ -2533,4 +2533,85 @@ mod shader_tests {
             "{renders} renders over {ticks} ticks and {elapsed:?} (cap {cap})"
         );
     }
+
+    /// The shader-failure toasts a window shows.
+    fn notices(window: &crate::window::Window) -> Vec<Vec<String>> {
+        let (layer, _) = window.toast_layer_and_overview();
+        layer
+            .live()
+            .iter()
+            .map(crate::toast::ToastWidget::texts)
+            .filter(|texts| texts.iter().any(|t| t == crate::shaders::NOTICE_TITLE))
+            .collect()
+    }
+
+    /// Two panes in one window and one in another, same failing profile: one notice per
+    /// window. A new tab and an unrelated config save add none; "Reload Shaders" one more each.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_failure_notice"]
+    fn shader_failure_notice() {
+        use crate::preferences::shaders::ShaderStatusSource;
+        // The save below writes the config file: keep it off the developer's.
+        let home =
+            std::env::temp_dir().join(format!("tililix-shader-notice-{}", std::process::id()));
+        std::fs::create_dir_all(&home).expect("scratch config home");
+        std::env::set_var("XDG_CONFIG_HOME", &home);
+
+        let (app, tid) = shader_app(shader_config(
+            "bad",
+            &["error_at_line_12.glsl"],
+            ShaderAnimation::Off,
+        ));
+        let wid_a = app.workspace().borrow().windows()[0].id;
+        let first = focused(&app, tid);
+        let summary = app
+            .workspace()
+            .borrow_mut()
+            .split_pane(tid, first, tililix_core::SplitDirection::Horizontal, None)
+            .expect("a split");
+        crate::reconcile::apply(&app, &summary);
+        crate::cli_ops::open_window(&app, None);
+        pump_for(Duration::from_millis(400));
+        let wid_b = app.workspace().borrow().windows()[1].id;
+        let a = app.window_widget(wid_a).expect("window A");
+        let b = app.window_widget(wid_b).expect("window B");
+
+        assert!(pump_until(Duration::from_secs(20), || {
+            notices(&a).len() == 1 && notices(&b).len() == 1
+        }));
+        let texts = notices(&a).remove(0);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.starts_with("error_at_line_12.glsl:12:")),
+            "{texts:?}"
+        );
+
+        let created = app
+            .workspace()
+            .borrow_mut()
+            .new_tab_in_window(wid_a, 1, None)
+            .expect("a new tab");
+        crate::reconcile::apply(&app, &created);
+        let mut edited = app.config();
+        edited.profiles.get_mut("plain").expect("plain").font_size = 13.0;
+        app.apply_and_persist_config(edited);
+        pump_for(Duration::from_secs(1));
+        assert_eq!(
+            (notices(&a).len(), notices(&b).len()),
+            (1, 1),
+            "no new notice"
+        );
+
+        crate::shaders::registry().reload("bad");
+        assert!(
+            pump_until(Duration::from_secs(20), || {
+                notices(&a).len() == 2 && notices(&b).len() == 2
+            }),
+            "Reload Shaders notifies again: {} and {}",
+            notices(&a).len(),
+            notices(&b).len()
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }

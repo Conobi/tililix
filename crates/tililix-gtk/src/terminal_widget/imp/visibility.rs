@@ -91,6 +91,11 @@ impl super::TerminalWidget {
         if self.is_visible() {
             self.queue_draw();
         }
+        // A window learns of a failed chain key when one of its panes first uses it.
+        let shader = self.frame.shader.borrow().clone();
+        if let Some(shader) = shader {
+            crate::shaders::registry().notify_window(&shader.key, &self.obj());
+        }
     }
 
     /// Whether the last sample allows a blink timer (focused, active window, visible).

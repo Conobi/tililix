@@ -102,6 +102,8 @@ mod imp {
         pub(super) close_page_depth: Cell<u32>,
         /// The notification toasts over the window's content.
         pub(super) toasts: RefCell<Option<crate::toast::ToastLayer>>,
+        /// Chain keys whose failure notice this window showed.
+        pub(super) shader_notices: RefCell<std::collections::HashSet<tililix_core::ChainKey>>,
         /// The tab overview, kept to read and close it.
         pub(super) tab_overview: RefCell<Option<adw::TabOverview>>,
         /// The page a tab drag last detached from this view, with its
@@ -151,6 +153,7 @@ mod imp {
                 menu_button: RefCell::new(None),
                 close_page_depth: Cell::new(0),
                 toasts: RefCell::new(None),
+                shader_notices: RefCell::default(),
                 tab_overview: RefCell::new(None),
                 dragged_page: RefCell::new(None),
                 pacer: RefCell::new(tililix_term::pacing::WindowPacer::new()),
@@ -1791,6 +1794,16 @@ impl Window {
     ) -> Option<crate::toast::ToastWidget> {
         let layer = self.imp().toasts.borrow().clone();
         layer.map(|layer| layer.show(content, position))
+    }
+
+    /// Records that this window shows `key`'s failure notice; false when it already did.
+    pub(crate) fn note_shader_failure(&self, key: &tililix_core::ChainKey) -> bool {
+        self.imp().shader_notices.borrow_mut().insert(key.clone())
+    }
+
+    /// `key` ended (its generation moved on or its profile went).
+    pub(crate) fn forget_shader_notice(&self, key: &tililix_core::ChainKey) {
+        self.imp().shader_notices.borrow_mut().remove(key);
     }
 
     /// Whether the tab overview covers the tabs.

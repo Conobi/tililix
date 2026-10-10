@@ -359,6 +359,14 @@ fn release(chain: ChainId) {
     with_library(|gl, library| library.release_chain(gl, chain));
 }
 
+/// Every window forgets `key`'s notice.
+fn forget_notices(key: &ChainKey) {
+    let app = gio::Application::default().and_downcast::<crate::application::Application>();
+    for window in app.map(|app| app.known_windows()).unwrap_or_default() {
+        window.forget_shader_notice(key);
+    }
+}
+
 impl ShaderRegistry {
     /// Empty; the loader thread starts here.
     fn new() -> Self {
@@ -407,6 +415,7 @@ impl ShaderRegistry {
                     .into_iter()
                     .map(|pane| (key.profile.clone(), pane)),
             );
+            forget_notices(key);
         }
         for key in &change.added {
             self.start_load(key.clone());
@@ -532,13 +541,47 @@ impl ShaderRegistry {
         );
         for pane in &users {
             pane.on_shader_chain_changed();
+            self.notify_window(key, pane);
         }
         self.notify_watchers(&key.profile);
     }
 
+    /// Shows `key`'s failure notice in `pane`'s window unless that window already showed it;
+    /// nothing while the key has not failed or the pane has no window yet.
+    pub(crate) fn notify_window(&self, key: &ChainKey, pane: &TerminalWidget) {
+        let headline = match self.keys.borrow().get(key).map(|state| &state.phase) {
+            Some(Phase::Failed(failure)) => failure.headline().to_owned(),
+            _ => return,
+        };
+        let Some(window) = pane
+            .root()
+            .and_then(|root| root.dynamic_cast::<crate::window::Window>().ok())
+        else {
+            return;
+        };
+        if !window.note_shader_failure(key) {
+            return;
+        }
+        let Some(app) =
+            gio::Application::default().and_downcast::<crate::application::Application>()
+        else {
+            return;
+        };
+        let content = crate::toast::ToastContent {
+            origin: "",
+            dot: None,
+            colors: crate::notifications::window_toast_colors(&app, &window),
+            title: NOTICE_TITLE,
+            body: &headline,
+            target: None,
+        };
+        window.show_toast(&content, app.notifications_global().toast_position);
+    }
+
     /// `pane` draws with `key` from now on; its chain is compiled from an idle when needed.
+    /// A pane on an already failed key tells its window (once per window and key).
     pub(crate) fn attach(&self, key: &ChainKey, pane: &TerminalWidget) {
-        {
+        let failed = {
             let mut keys = self.keys.borrow_mut();
             let Some(state) = keys.get_mut(key) else {
                 return;
@@ -547,8 +590,13 @@ impl ShaderRegistry {
                 .users
                 .retain(|weak| weak.upgrade().is_some_and(|p| &p != pane));
             state.users.push(pane.downgrade());
+            matches!(state.phase, Phase::Failed(_))
+        };
+        if failed {
+            self.notify_window(key, pane);
+        } else {
+            self.schedule_requests();
         }
-        self.schedule_requests();
     }
 
     /// `pane` no longer draws with `key`. The last pane gone frees the chain's programs; the
