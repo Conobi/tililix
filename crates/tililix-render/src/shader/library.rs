@@ -305,6 +305,11 @@ impl ShaderLibrary {
                 }
             }
         }
+        if changes.iter().any(|(_, status)| *status == ChainStatus::Ready) {
+            if let Err(err) = gl.composite_program() {
+                log::warn!("custom shader composite program: {err}");
+            }
+        }
         changes
     }
 

@@ -14,7 +14,7 @@ mod rows;
 use std::marker::PhantomData;
 use std::ops::Range;
 
-use tililix_vt::snapshot::{Snapshot, SnapshotColors};
+use tililix_vt::snapshot::{CursorShape, Snapshot, SnapshotColors};
 use tililix_vt::{PlacementLayer, PlacementRenderInfo};
 
 use crate::font::registry::GridHandle;
@@ -22,12 +22,15 @@ use crate::font::shape::{CellInput, ShapedGlyph};
 use crate::font::system::FontSystem;
 use crate::gl::buffers::{Instance, InstanceBuffer};
 use crate::gl::instances::{BgInstance, GlyphInstance, ImageInstance};
-use crate::gl::paint::{FrameUniforms, PaintStats, Painter};
+use crate::gl::paint::{premultiplied_linear, FrameUniforms, PaintStats, Painter};
 use crate::gl::targets::{PresentTexture, SceneTarget};
 use crate::gl::Gl;
+use crate::shader::chain::{self, ShaderTargets};
+use crate::shader::library::PassProgram;
+use crate::shader::uniforms::{CursorQuad, UniformInputs, UniformState};
 use crate::types::{
-    AtlasFormat, CellMetrics, CursorStyle, FeatureSetId, FenceHandle, GlError, GridId, PaneMemory,
-    PresentMode, SrgbAlpha, TargetId, UnfocusedEffects,
+    AtlasFormat, CellMetrics, CursorStyle, FeatureSetId, FenceHandle, FrameKey, GlError, GridId,
+    PaneMemory, PresentMode, ShaderFrame, SrgbAlpha, TargetId, UnfocusedEffects,
 };
 use colors::FramePalette;
 use rows::RowState;
@@ -62,6 +65,21 @@ pub trait FrameRenderer {
     fn memory(&self) -> PaneMemory;
     /// The encoding of the next frames; free textures of the other format are not reused.
     fn set_present_mode(&mut self, mode: PresentMode);
+    /// `render` through the pass chain `passes` (linked on this context, non-empty) when
+    /// `params.shader` is Some: cell-area scene, the passes, one composite. The default ignores
+    /// the chain and renders unshaded.
+    fn render_shaded(
+        &mut self,
+        gl: &Gl,
+        fonts: &mut FontSystem,
+        grid: &GridHandle,
+        snapshot: &Snapshot,
+        params: &FrameParams,
+        passes: &[PassProgram],
+    ) -> Result<RenderedFrame, RenderError> {
+        let _ = passes;
+        self.render(gl, fonts, grid, snapshot, params)
+    }
 }
 
 /// One pane's GL objects and per-row CPU state. Owner thread only (`!Send`).
@@ -86,6 +104,15 @@ pub struct Renderer {
     images: kitty::ImageCache,
     /// Some(keep) while hidden: released textures other than keep are deleted.
     hidden: Option<Option<TargetId>>,
+    /// Cell-area scene, pass targets and uniform buffer of a shaded pane; None unshaded.
+    shader: Option<ShaderTargets>,
+    /// Ghostty's uniform history: advances on rendered shader frames only and survives hide,
+    /// context loss and path switches, so `iFrame` and the cursor tracks never restart.
+    uniforms: UniformState,
+    /// Snapshot generation of the last shader frame.
+    uniform_generation: Option<u64>,
+    /// Shader frames failed in a row.
+    shader_failures: u32,
     _owner_thread: PhantomData<*const ()>,
 }
 
@@ -128,6 +155,16 @@ struct Inputs<'a> {
     grid: &'a GridHandle,
     snapshot: &'a Snapshot,
     params: &'a FrameParams,
+}
+
+/// One shaded frame's borrowed inputs.
+#[derive(Clone, Copy)]
+struct ChainFrame<'a> {
+    grid: &'a GridHandle,
+    snapshot: &'a Snapshot,
+    params: &'a FrameParams,
+    shader: ShaderFrame,
+    passes: &'a [PassProgram],
 }
 
 /// Inputs shared by every row built in one frame.
@@ -174,6 +211,10 @@ impl Renderer {
             scratch: Scratch::default(),
             images: kitty::ImageCache::default(),
             hidden: None,
+            shader: None,
+            uniforms: UniformState::new(),
+            uniform_generation: None,
+            shader_failures: 0,
             _owner_thread: PhantomData,
         }
     }
@@ -527,6 +568,140 @@ impl Renderer {
         stats.texture_bytes_resident = memory.texture_bytes + memory.image_texture_bytes;
         stats.image_texture_bytes = memory.image_texture_bytes;
     }
+
+    /// Frees the shader targets: the unshaded path and a hidden pane need none.
+    fn drop_shader_targets(&mut self, gl: &Gl) {
+        if let Some(targets) = self.shader.take() {
+            targets.delete(gl);
+        }
+    }
+
+    /// One shaded frame: pool texture, targets at the cell-area size (the full-size scene of
+    /// the unshaded path is freed), then `draw_chain`.
+    fn render_chain(
+        &mut self,
+        gl: &Gl,
+        fonts: &mut FontSystem,
+        frame: &ChainFrame<'_>,
+    ) -> Result<RenderedFrame, RenderError> {
+        let params = frame.params;
+        let mut stats = FrameStats {
+            frames_built: 1,
+            ..FrameStats::default()
+        };
+        self.size_px = Some(params.size_px);
+        let target = self
+            .pool
+            .acquire(gl, params.size_px, self.mode, &mut stats)?;
+        if let Some(full) = self.scene.take() {
+            full.delete(gl);
+        }
+        let cell = (
+            params.size_px.0,
+            params.size_px.1.saturating_sub(params.top_inset_px),
+        );
+        let mut targets = match self.shader.take() {
+            Some(targets) if targets.size_px() == cell => targets,
+            other => {
+                if let Some(old) = other {
+                    old.delete(gl);
+                }
+                ShaderTargets::new(gl, cell, &mut stats)?
+            }
+        };
+        let drawn = self.draw_chain(gl, fonts, frame, &mut targets, target, &mut stats);
+        self.shader = Some(targets);
+        let (fence, paint) = drawn?;
+        self.pool.hold(target);
+        self.hidden = None;
+        stats.shader_passes = idx(frame.passes.len());
+        self.close_stats(fonts, &mut stats, paint);
+        Ok(RenderedFrame {
+            texture: target,
+            size_px: params.size_px,
+            fence,
+            stats,
+            mode: self.mode,
+        })
+    }
+
+    /// Scene (skipped when its frame key without the shader half is unchanged: an
+    /// animation-only frame), uniforms, passes and composite into `target`.
+    fn draw_chain(
+        &mut self,
+        gl: &Gl,
+        fonts: &mut FontSystem,
+        frame: &ChainFrame<'_>,
+        targets: &mut ShaderTargets,
+        target: TargetId,
+        stats: &mut FrameStats,
+    ) -> Result<(FenceHandle, PaintStats), RenderError> {
+        let ChainFrame {
+            grid,
+            snapshot,
+            params,
+            shader,
+            passes,
+        } = *frame;
+        targets.ensure_passes(gl, passes.len(), stats)?;
+        fonts.begin_frame();
+        let metrics = fonts.metrics(grid);
+        let palette = FramePalette::new(snapshot.colors(), snapshot.modes().reverse_video, params);
+        let unshaded = FrameParams {
+            shader: None,
+            ..params.clone()
+        };
+        let scene_key =
+            |fonts: &FontSystem| FrameKey::new(snapshot, &unshaded, fonts.epoch(grid), grid.id(), metrics);
+        stats.rows_in_frame = idx(snapshot.rows());
+        let mut paint = PaintStats::default();
+        if targets.scene_key() != Some(scene_key(fonts)) {
+            let inputs = Inputs {
+                grid,
+                snapshot,
+                params,
+            };
+            let ranges = self.prepare(gl, fonts, &inputs, &palette, stats)?;
+            let uniforms = FrameUniforms {
+                viewport_px: targets.size_px(),
+                grid_origin_px: (0, 0),
+                cell_px: (metrics.width, metrics.height),
+                grid: grid.id(),
+            };
+            let mut painter = Painter::begin(gl, targets.scene(), &uniforms, palette.clear())?;
+            self.paint_layers(&mut painter, &ranges, snapshot, uniforms.cell_px);
+            paint = painter.end_offscreen()?;
+            // Rasterising may have reset the atlas: key the scene with the epoch it was drawn at.
+            targets.set_scene_key(scene_key(fonts));
+        }
+        let generation = snapshot.generation();
+        let cursor = snapshot.cursor();
+        let inputs = UniformInputs {
+            frame_time: shader.frame_time,
+            cell_area_px: targets.size_px(),
+            cursor_drawn: cursor_quad(snapshot, params, &metrics),
+            cursor_rgba: palette.cursor(),
+            requested_shape: cursor.map_or(CursorShape::Block, |c| c.shape),
+            cursor_visible: cursor.is_some_and(|c| c.visible),
+            snapshot_changed: self.uniform_generation != Some(generation),
+            focused: params.focused,
+            colors: snapshot.colors(),
+            selection: params.selection_color,
+        };
+        let block = self.uniforms.advance(&inputs).to_std140();
+        self.uniform_generation = Some(generation);
+        let (last, pass_draws) = targets.run_passes(gl, passes, &block)?;
+        let present = self
+            .pool
+            .texture(target)
+            .ok_or_else(|| RenderError::from(GlError::Other("frame targets missing".into())))?;
+        let background = premultiplied_linear(palette.clear());
+        paint.draw_calls +=
+            pass_draws + chain::composite(gl, present, last, params.top_inset_px, background)?;
+        gl.check_error()?;
+        let fence = gl.raw().fence()?;
+        Ok((FenceHandle::from_raw(fence), paint))
+    }
 }
 
 impl Default for Renderer {
@@ -547,6 +722,8 @@ impl FrameRenderer for Renderer {
         if params.size_px.0 == 0 || params.size_px.1 == 0 {
             return Err(RenderError::ZeroSize);
         }
+        // The unshaded path: a pane that left its chain frees the chain's targets.
+        self.drop_shader_targets(gl);
         let mut stats = FrameStats {
             frames_built: 1,
             ..FrameStats::default()
@@ -609,6 +786,7 @@ impl FrameRenderer for Renderer {
         if let Some(scene) = self.scene.take() {
             scene.delete(gl);
         }
+        self.drop_shader_targets(gl);
         self.pool.delete_free(gl, keep);
         if let Some(buf) = self.bg_buf.take() {
             buf.delete(gl);
@@ -623,6 +801,7 @@ impl FrameRenderer for Renderer {
     fn context_lost(&mut self) {
         // The objects died with the context: drop the handles, never call GL on them.
         self.scene = None;
+        self.shader = None;
         self.bg_buf = None;
         self.glyph_buf = None;
         self.pool.forget();
@@ -639,16 +818,73 @@ impl FrameRenderer for Renderer {
         self.mode = mode;
     }
 
+    /// Unshaded when `params.shader` is None, `passes` is empty or the cell area has no
+    /// height. Three failing shader frames in a row (GL errors, a lost context excepted) return
+    /// `GlError::Shader("shader chain failed: …")`; a success resets the count.
+    fn render_shaded(
+        &mut self,
+        gl: &Gl,
+        fonts: &mut FontSystem,
+        grid: &GridHandle,
+        snapshot: &Snapshot,
+        params: &FrameParams,
+        passes: &[PassProgram],
+    ) -> Result<RenderedFrame, RenderError> {
+        let cell_height = params.size_px.1.saturating_sub(params.top_inset_px);
+        let shader = match params.shader {
+            Some(shader) if !passes.is_empty() && cell_height > 0 && params.size_px.0 > 0 => {
+                shader
+            }
+            _ => return self.render(gl, fonts, grid, snapshot, params),
+        };
+        let frame = ChainFrame {
+            grid,
+            snapshot,
+            params,
+            shader,
+            passes,
+        };
+        match self.render_chain(gl, fonts, &frame) {
+            Ok(rendered) => {
+                self.shader_failures = 0;
+                Ok(rendered)
+            }
+            Err(RenderError::Gl(GlError::ContextLost)) => {
+                Err(RenderError::Gl(GlError::ContextLost))
+            }
+            Err(RenderError::Gl(err)) => {
+                if let Some(targets) = self.shader.as_mut() {
+                    targets.forget_scene();
+                }
+                self.shader_failures += 1;
+                if self.shader_failures < SHADER_FAILURE_LIMIT {
+                    return Err(RenderError::Gl(err));
+                }
+                self.shader_failures = 0;
+                Err(RenderError::Gl(GlError::Shader(format!(
+                    "{SHADER_CHAIN_FAILED}{err}"
+                ))))
+            }
+            Err(other) => Err(other),
+        }
+    }
+
     fn memory(&self) -> PaneMemory {
         let scene = self.scene.as_ref().map_or(0, SceneTarget::bytes);
+        let shader = self.shader.as_ref();
         let rows = self.rows.iter().map(RowState::bytes).sum::<u64>()
             + (self.rows.capacity() * std::mem::size_of::<RowState>()) as u64;
         PaneMemory {
-            textures: self.pool.count() + u32::from(self.scene.is_some()),
-            texture_bytes: self.pool.bytes() + scene,
+            textures: self.pool.count()
+                + u32::from(self.scene.is_some())
+                + shader.map_or(0, ShaderTargets::textures),
+            texture_bytes: self.pool.bytes()
+                + scene
+                + shader.map_or(0, ShaderTargets::texture_bytes),
             row_state_bytes: rows + self.scratch.bytes(),
             instance_bytes: self.bg_buf.as_ref().map_or(0, InstanceBuffer::bytes)
-                + self.glyph_buf.as_ref().map_or(0, InstanceBuffer::bytes),
+                + self.glyph_buf.as_ref().map_or(0, InstanceBuffer::bytes)
+                + shader.map_or(0, ShaderTargets::buffer_bytes),
             image_texture_bytes: self.images.bytes(),
         }
     }
@@ -676,6 +912,24 @@ fn draw_range(painter: &mut Painter<'_>, buf: &InstanceBuffer<GlyphInstance>, ra
     }
 }
 
+/// The cursor rectangle this frame draws, device px from the grid's top-left, y down; None
+/// when no cursor is drawn (hidden, blinked off, outside the grid).
+fn cursor_quad(snapshot: &Snapshot, params: &FrameParams, m: &CellMetrics) -> Option<CursorQuad> {
+    if !params.cursor_visible {
+        return None;
+    }
+    let c = snapshot
+        .cursor()
+        .filter(|c| c.row < snapshot.rows() && c.col < snapshot.cols())?;
+    let span = rows::span(snapshot.screen().cell(c.row, c.col));
+    Some(overlay::cursor_quad(
+        params.cursor_style,
+        (c.row, c.col, span),
+        m,
+        params.scale,
+    ))
+}
+
 /// Empties `cells` and hands its allocation over under another lifetime, so the shaping
 /// input buffer outlives the snapshot its cells borrowed (in-place collect keeps the buffer).
 // `filter` cannot change the lifetime; `filter_map` to None can, and still collects in place.
@@ -691,6 +945,10 @@ fn idx(n: usize) -> u32 {
 
 /// Opacity below which unfocused text is drawn as blocks instead of glyphs.
 const REDACT_THRESHOLD: f32 = 0.2;
+/// Failing shader frames in a row after which the chain is reported failed.
+const SHADER_FAILURE_LIMIT: u32 = 3;
+/// Message prefix of the error that fails a chain.
+const SHADER_CHAIN_FAILED: &str = "shader chain failed: ";
 
 /// Desaturates toward WCAG luminance gray, then lowers alpha; returns (rgb, alpha, redacted)
 /// where redacted = opacity < 0.2 (draw a block, not text). Channels are straight sRGB in 0..=1.

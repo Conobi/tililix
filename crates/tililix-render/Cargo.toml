@@ -66,6 +66,12 @@ required-features = ["test-egl"]
 [[test]]
 name = "shader_corpus"
 required-features = ["test-egl"]
+[[test]]
+name = "shader_golden"
+required-features = ["test-egl"]
+[[test]]
+name = "shader_counters"
+required-features = ["test-egl"]
 
 [[bench]]
 name = "frame"

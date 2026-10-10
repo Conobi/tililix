@@ -10,11 +10,12 @@ pub mod textures;
 mod program;
 mod timer;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 
 use crate::ffi::epoxy_gl::{self, Epoxy, RawGl};
+use crate::shader::chain::CompositeProgram;
 use crate::shader::dialect::ShaderExtensions;
 use crate::types::{AtlasFormat, AtlasView, FenceHandle, GlError, GridId};
 
@@ -69,6 +70,8 @@ pub struct Gl {
     dummy_rgba: glow::NativeTexture,
     atlases: RefCell<HashMap<GridId, textures::AtlasPair>>,
     timer: RefCell<timer::Timer>,
+    /// Built on first use; dies with the context, as the `Gl` does.
+    composite: Cell<Option<CompositeProgram>>,
 }
 
 impl Gl {
@@ -151,6 +154,7 @@ impl Gl {
             dummy_rgba,
             atlases: RefCell::new(HashMap::new()),
             timer: RefCell::new(timer::Timer::default()),
+            composite: Cell::new(None),
         };
         gl.check_error()?;
         Ok(gl)
@@ -254,6 +258,17 @@ impl Gl {
         if self.caps.timer_query {
             self.timer.borrow_mut().end(&self.raw);
         }
+    }
+
+    /// The composite program of shaded frames, built on first use and kept for the context's
+    /// life. The shader library asks for it when a chain turns ready, outside any frame.
+    pub(crate) fn composite_program(&self) -> Result<CompositeProgram, GlError> {
+        if let Some(program) = self.composite.get() {
+            return Ok(program);
+        }
+        let program = CompositeProgram::build(&self.raw, self.caps.api)?;
+        self.composite.set(Some(program));
+        Ok(program)
     }
 }
 
