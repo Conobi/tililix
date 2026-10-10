@@ -114,6 +114,7 @@ impl<K: Copy + Eq + Hash> WindowPacer<K> {
         if focused {
             // A focused pane is never paced; a stale deferral would only redraw it.
             self.deferred.retain(|p| *p != pane);
+            self.reset_hold_when_idle();
             self.last_routed.insert(pane, now);
             return Route::DrawNow;
         }
@@ -150,13 +151,19 @@ impl<K: Copy + Eq + Hash> WindowPacer<K> {
             if self.animating.is_empty() {
                 self.anchor_animation = false;
             }
+            self.reset_hold_when_idle();
         }
     }
 
     /// Input to the focused pane: starts the echo wait only when none is
-    /// pending, so the wait is timed from the first unanswered input.
+    /// pending, so the wait is timed from the first unanswered input. A wait
+    /// already `ECHO_WAIT_MAX` old (left over while no tick checked it) is
+    /// over and gives way to the new one.
     pub fn on_input(&mut self, pane: K, now: Duration) {
-        if self.echo.is_none() {
+        if self
+            .echo
+            .is_none_or(|echo| now.saturating_sub(echo.since) >= ECHO_WAIT_MAX)
+        {
             self.echo = Some(Echo { pane, since: now });
         }
     }
@@ -170,9 +177,8 @@ impl<K: Copy + Eq + Hash> WindowPacer<K> {
     }
 
     /// Hidden, focused, moved to another window or closed: out of both sets,
-    /// its echo wait ended.
-    /// Its last routed time is kept, so leaving and coming back cannot beat
-    /// the cap. True if it was deferred.
+    /// its echo wait ended. Its last routed time is kept, so leaving and
+    /// coming back cannot beat the cap. True if it was deferred.
     pub fn forget(&mut self, pane: K) -> bool {
         self.animating.retain(|p| *p != pane);
         if self.animating.is_empty() {
@@ -183,6 +189,7 @@ impl<K: Copy + Eq + Hash> WindowPacer<K> {
         }
         let before = self.deferred.len();
         self.deferred.retain(|p| *p != pane);
+        self.reset_hold_when_idle();
         self.deferred.len() != before
     }
 
@@ -247,6 +254,14 @@ impl<K: Copy + Eq + Hash> WindowPacer<K> {
     /// Deferred ∪ animating ≠ ∅: the window keeps its slow tick only then.
     pub fn needs_tick(&self) -> bool {
         !self.deferred.is_empty() || !self.animating.is_empty()
+    }
+
+    /// Once nothing is deferred or animating, forgets when the last run of
+    /// held-back ticks began, so it cannot cap the next run.
+    fn reset_hold_when_idle(&mut self) {
+        if !self.needs_tick() {
+            self.postponed_since = None;
+        }
     }
 
     /// Whether `pane` was routed less than `gap` before `now`.
@@ -553,6 +568,47 @@ mod tests {
             fired_at < ms(34) + ECHO_WAIT_MAX + R60,
             "fired at {fired_at:?}"
         );
+    }
+
+    #[test]
+    fn an_unanswered_echo_from_an_emptied_window_cannot_cut_the_next_wait() {
+        let mut p = WindowPacer::new();
+        p.on_output(2u8, false, ms(0));
+        p.on_output(2, false, ms(1));
+        p.on_input(1, ms(20));
+        assert!(p.tick(ms(34), R60).is_empty(), "the echo holds the tick");
+        p.forget(2);
+        assert!(!p.needs_tick());
+        // Much later: a new flood, then a new key.
+        assert_eq!(p.on_output(2, false, ms(1000)), Route::DrawNow);
+        assert_eq!(p.on_output(2, false, ms(1001)), Route::Deferred);
+        p.on_input(1, ms(1020));
+        assert!(
+            p.tick(ms(1034), R60).is_empty(),
+            "the stale wait ended the new one at once"
+        );
+        assert!(p.tick(ms(1051), R60).is_empty());
+        assert_eq!(p.tick(ms(1070), R60).output, vec![2]);
+    }
+
+    #[test]
+    fn a_hold_from_an_emptied_window_cannot_cut_the_next_wait() {
+        let mut p = WindowPacer::new();
+        p.on_output(2u8, false, ms(0));
+        p.on_output(2, false, ms(1));
+        p.on_input(1, ms(20));
+        assert!(p.tick(ms(34), R60).is_empty(), "the echo holds the tick");
+        p.on_echo_painted(1);
+        p.forget(2);
+        assert!(!p.needs_tick());
+        assert_eq!(p.on_output(2, false, ms(1000)), Route::DrawNow);
+        assert_eq!(p.on_output(2, false, ms(1001)), Route::Deferred);
+        p.on_input(1, ms(1020));
+        assert!(
+            p.tick(ms(1034), R60).is_empty(),
+            "the old hold's start capped the new wait"
+        );
+        assert_eq!(p.tick(ms(1070), R60).output, vec![2]);
     }
 
     #[test]
