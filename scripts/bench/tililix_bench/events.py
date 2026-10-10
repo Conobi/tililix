@@ -39,10 +39,18 @@ FRAMESTATS_KEYS = (
 )
 # Keys of a `paint` line after `t=`: one per frame-clock paint phase on the main thread, µs
 # (wall, thread CPU, run-queue delay) for the whole phase, the panes' draws and the
-# `Presenter::frame` calls within them, then the call and rendered-frame counts.
+# `Presenter::frame` calls within them, then the call and rendered-frame counts, then the
+# draw-lock figures since start-up: draw waits, their total ns, draw lock attempts and skips.
 PAINT_KEYS = (
     "wall", "cpu", "rq", "draw_wall", "draw_cpu", "draw_rq", "ours_wall", "ours_cpu", "ours_rq", "calls", "renders",
+    "draw_waits", "draw_wait_ns", "draw_attempts", "draw_skips",
 )
+# Keys of a `drawlock` line after `pane=`: one per pane at the final flush, summing its draws'
+# terminal-lock attempts. A `boosts` line carries `ok` and `refused` (parse-thread boosts).
+DRAWLOCK_KEYS = ("attempts", "skipped", "blocked", "max_consecutive_skips")
+# Keys of a `pacing` line after `pane=`, and of a `pacer` line after its required `window=`.
+PACING_KEYS = ("now", "deferred", "fired", "animate")
+PACER_KEYS = ("ticks", "fires")
 # Values of a `queue` line's `kind`; the event stores it as values["queue"].
 QUEUE_KINDS = ("reply", "events")
 # "timeout" is no key: the runner gave up waiting for the prompt after the last Ctrl+C.
@@ -65,11 +73,14 @@ class Event:
 
 @dataclass(frozen=True)
 class LockHist:
-    """A lock-wait histogram: bucket 0 counts waits under 1 µs, bucket k waits in [2^(k-1), 2^k) µs."""
+    """A lock-wait histogram: bucket 0 counts waits under 1 µs, bucket k waits in [2^(k-1), 2^k) µs.
+    `count` and `sum_ns` (every wait, ns) are None in logs written before they existed."""
 
     site: str
     max_us: int
     buckets: tuple
+    count: int | None = None
+    sum_ns: int | None = None
 
 
 @dataclass
@@ -83,6 +94,14 @@ class AppLog:
     framestats: dict = field(default_factory=dict)
     # One {"t": µs, key: value} per `paint` line, in log order.
     paints: list = field(default_factory=list)
+    # {pane: {key: count}} from the `drawlock` lines.
+    drawlocks: dict = field(default_factory=dict)
+    # {"ok": n, "refused": n} from the `boosts` line; None without one.
+    boosts: dict | None = None
+    # {pane: {key: count}} from the `pacing` lines; one {"window": id, key: count} per
+    # `pacer` line, in log order.
+    pacing: dict = field(default_factory=dict)
+    pacers: list = field(default_factory=list)
 
     def of(self, kind, pane=None):
         """Events of `kind` in log order; only `pane`'s when given."""
@@ -136,7 +155,8 @@ def _lockhist(fields, lineno):
         buckets = tuple(int(n) for n in fields.get("buckets", "").split(","))
     except ValueError:
         raise LogError(f"line {lineno}: buckets={fields.get('buckets')!r} is not a list of counts") from None
-    return LockHist(fields["site"], _int(fields, "max", lineno), buckets)
+    optional = lambda name: _int(fields, name, lineno) if name in fields else None
+    return LockHist(fields["site"], _int(fields, "max", lineno), buckets, optional("count"), optional("sum_ns"))
 
 
 def open_owned(path, uid=None):
@@ -190,6 +210,21 @@ def parse_app_log(text, pid=None):
             continue
         if kind == "paint":
             log.paints.append({name: _int(fields, name, lineno) for name in ("t", *PAINT_KEYS)})
+            continue
+        if kind == "drawlock":
+            pane = _int(fields, "pane", lineno)
+            log.drawlocks[pane] = {name: _int(fields, name, lineno) for name in DRAWLOCK_KEYS}
+            continue
+        if kind == "boosts":
+            log.boosts = {name: _int(fields, name, lineno) for name in ("ok", "refused")}
+            continue
+        if kind == "pacing":
+            pane = _int(fields, "pane", lineno)
+            log.pacing[pane] = {name: _int(fields, name, lineno) for name in PACING_KEYS}
+            continue
+        if kind == "pacer":
+            window = _int(fields, "window", lineno)
+            log.pacers.append({"window": window, **{name: _int(fields, name, lineno) for name in PACER_KEYS}})
             continue
         if kind not in FIELDS:
             raise LogError(f"line {lineno}: unknown event {kind!r}")

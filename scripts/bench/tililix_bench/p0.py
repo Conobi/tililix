@@ -9,6 +9,12 @@ Blocked time is wall minus thread CPU minus run-queue delay, i.e. time the main 
 Each paint phase splits into our `Presenter::frame` calls ("ours"), the rest of the panes'
 draws (snapshot refresh under the terminal lock, "lock") and everything else in the phase:
 GTK's snapshot of the other widgets and `gsk_renderer_render` ("GSK").
+
+It also reports the terminal-lock rows: exact draw-lock waits and skips over the measured
+window, from two `paint` lines (each carries the cumulative figures); the p99 bucket and the
+share of waits ≥ 1 ms from the cumulative `lockhist site=draw` line; blocking draws and the
+longest run of skips from the `drawlock` lines; parse-thread boosts; and any `pacing`/`pacer`
+lines as written.
 """
 
 import argparse
@@ -34,6 +40,14 @@ ROOT = KIT.parents[1]
 
 GATE_P95_MS = 2.0
 GATE_WALL_PCT = 10.0
+# Terminal-lock targets under flood + hog. Bucket k of a lock histogram holds [2^(k-1), 2^k) µs.
+GATE_LOCK_MS_PER_S = 10.0
+GATE_LOCK_P99_US = 1024
+GATE_SLOW_WAITS_PCT = 1.0
+GATE_SKIPPED_PCT = 5.0
+GATE_CONSECUTIVE_SKIPS = 1
+FIRST_SLOW_BUCKET = 11  # every wait in it or above is ≥ 1024 µs
+FIRST_MIXED_BUCKET = 10  # [512, 1024) µs straddles 1 ms
 PANES = 4
 WARMUP_S = 3.0
 HOG_RAMP_S = 1.0
@@ -150,6 +164,99 @@ def analyse(paints, window_us):
         "gsk_ms_mean": sum(gsk) / len(gsk) / 1000,
         "gate_tripped": p95_ms > GATE_P95_MS or wall_pct > GATE_WALL_PCT,
     }
+
+
+def window_reads(paints, t0, t1):
+    """The cumulative figures to subtract: the last paint line before `t0` (else the first one
+    inside the window) and the last one before `t1`; None when no paint line falls inside."""
+    ordered = sorted(paints, key=lambda p: p["t"])
+    before = [p for p in ordered if p["t"] < t0]
+    inside = [p for p in ordered if t0 <= p["t"] < t1]
+    if not inside:
+        return None
+    return (before[-1] if before else inside[0]), inside[-1]
+
+
+def lock_figures(log, t0, t1):
+    """The terminal-lock rows of one run over the window [t0, t1) µs (exact, from two paint
+    reads), plus the histogram and per-pane rows, which count since launch."""
+    figures = {}
+    reads = window_reads(log.paints, t0, t1)
+    if reads:
+        first, last = reads
+        delta = {k: last[k] - first[k] for k in ("draw_waits", "draw_wait_ns", "draw_attempts", "draw_skips")}
+        span_s = max(last["t"] - first["t"], 1) / 1e6
+        figures.update(
+            draw_waits=delta["draw_waits"],
+            draw_wait_ms=delta["draw_wait_ns"] / 1e6,
+            draw_wait_ms_per_s=delta["draw_wait_ns"] / 1e6 / span_s,
+            draw_attempts=delta["draw_attempts"],
+        )
+        if delta["draw_waits"]:
+            figures["draw_wait_mean_us"] = delta["draw_wait_ns"] / delta["draw_waits"] / 1000
+        if delta["draw_attempts"]:
+            figures["draws_skipped_pct"] = 100.0 * delta["draw_skips"] / delta["draw_attempts"]
+    hist = log.lockhists.get("draw")
+    total = sum(hist.buckets) if hist else 0
+    if total:
+        figures.update(
+            draw_wait_p99_us_max=stats.hist_percentile(hist.buckets, 99),
+            draw_wait_max_us=hist.max_us,
+            draw_waits_ge_1ms_pct_min=100.0 * sum(hist.buckets[FIRST_SLOW_BUCKET:]) / total,
+            draw_waits_ge_1ms_pct_max=100.0 * sum(hist.buckets[FIRST_MIXED_BUCKET:]) / total,
+        )
+    panes = list(log.drawlocks.values())
+    attempts = sum(d["attempts"] for d in panes)
+    if attempts:
+        figures.update(
+            draws_blocked_pct=100.0 * sum(d["blocked"] for d in panes) / attempts,
+            max_consecutive_skips=max(d["max_consecutive_skips"] for d in panes),
+        )
+    boosts = log.boosts or {"ok": 0, "refused": 0}
+    figures.update(boosts_ok=boosts["ok"], boosts_refused=boosts["refused"])
+    figures["lock_rows_over"] = lock_rows_over(figures)
+    return figures
+
+
+def lock_rows_over(figures):
+    """Names of the lock rows over their target (the ≥ 1 ms share by its upper end); rows the
+    run did not measure are left out."""
+    limits = (
+        ("draw_wait_ms_per_s", GATE_LOCK_MS_PER_S),
+        ("draw_wait_p99_us_max", GATE_LOCK_P99_US),
+        ("draw_waits_ge_1ms_pct_max", GATE_SLOW_WAITS_PCT),
+        ("draws_skipped_pct", GATE_SKIPPED_PCT),
+        ("max_consecutive_skips", GATE_CONSECUTIVE_SKIPS),
+    )
+    return [name for name, limit in limits if name in figures and figures[name] > limit]
+
+
+def lock_lines(name, f):
+    """The lock rows of one run, then its pacing lines as the build wrote them."""
+    if "draw_waits" in f:
+        mean = f"mean {f['draw_wait_mean_us']:.0f} µs" if "draw_wait_mean_us" in f else "no wait"
+        head = (f"{name}: draw lock wait {f['draw_wait_ms_per_s']:.1f} ms/s over the window "
+                f"({f['draw_wait_ms']:.1f} ms in {f['draw_waits']} waits, {mean})")
+    else:
+        head = f"{name}: no paint line in the window, no windowed draw lock figures"
+    if "draw_wait_p99_us_max" in f:
+        head += (f"; since launch p99 ≤ {f['draw_wait_p99_us_max']} µs, waits ≥ 1 ms "
+                 f"{f['draw_waits_ge_1ms_pct_min']:.2f}–{f['draw_waits_ge_1ms_pct_max']:.2f} %, "
+                 f"max {f['draw_wait_max_us']} µs")
+    out = [head]
+    if "draws_skipped_pct" in f:
+        out.append(f"  draws in the window: {f['draw_attempts']} lock attempts, {f['draws_skipped_pct']:.1f} % skipped")
+    if "max_consecutive_skips" in f:
+        out.append(f"  since launch: {f['draws_blocked_pct']:.1f} % blocking, "
+                   f"max consecutive skips {f['max_consecutive_skips']}")
+    out.append(f"  parse-thread boosts: ok {f['boosts_ok']}, refused {f['boosts_refused']}")
+    over = f.get("lock_rows_over") or []
+    out.append("  lock rows over target: " + (", ".join(over) if over else "none"))
+    for pane, p in sorted(f.get("pacing", {}).items()):
+        out.append(f"  pacing pane={pane} " + " ".join(f"{k}={p[k]}" for k in events.PACING_KEYS))
+    for p in f.get("pacers", []):
+        out.append(f"  pacer window={p['window']} " + " ".join(f"{k}={p[k]}" for k in events.PACER_KEYS))
+    return out
 
 
 def sample_figures(samples, paints, window):
@@ -302,6 +409,8 @@ def run_config(name, gsk, args, out, ctx, pidfile):
         main0, main1 = threads0[app.pid][1], threads1[app.pid][1]
         window_us = t1 - t0
         figures.update(analyse(paints, window_us))
+        figures.update(lock_figures(log, t0, t1))
+        figures.update(pacing=log.pacing, pacers=log.pacers)
         figures.update(
             window_s=window_us / 1e6,
             main_cpu_s=(main1.run_ns - main0.run_ns) / 1e9,
@@ -363,6 +472,9 @@ def table(runs):
                 out.append(f"  {label}: " + "; ".join(f"{k} {v} %" for k, v in s[key]))
         top = list(f["thread_cpu_s"].items())[:5]
         out.append("  thread CPU s: " + ", ".join(f"{k} {v}" for k, v in top))
+        out.extend(lock_lines(run.name, f))
+    out.append(f"Lock targets: wait ≤ {GATE_LOCK_MS_PER_S} ms/s, p99 ≤ {GATE_LOCK_P99_US} µs, waits ≥ 1 ms ≤ "
+               f"{GATE_SLOW_WAITS_PCT} %, skipped ≤ {GATE_SKIPPED_PCT} %, consecutive skips ≤ {GATE_CONSECUTIVE_SKIPS}.")
     out.append(f"Gate: blocked p95 > {GATE_P95_MS} ms per frame or > {GATE_WALL_PCT} % of the main thread's wall.")
     return "\n".join(out) + "\n"
 
