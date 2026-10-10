@@ -1578,7 +1578,7 @@ fn a_font_refused_at_a_new_scale_still_resizes_the_grid() {
 
 /// The bounded draw lock in a real window.
 mod draw_lock_tests {
-    use super::visibility_tests::{focused_pane, pump, seeded_app, shows, terminal};
+    use super::visibility_tests::{focused_pane, pump, seeded_app, shows, split, terminal};
     use super::*;
     use tililix_term::hold::HOLD_TIMEOUT;
     use tililix_term::shared::{LockMode, DRAW_LOCK_BUDGET};
@@ -1686,5 +1686,89 @@ mod draw_lock_tests {
         assert!(holder.released());
         drop(holder);
         assert!(shows(&term, "deadline-text"));
+    }
+
+    /// No try-locked draw comes before a pane's first copy; a resize copies the snapshot in its
+    /// own lock hold, so the next draw, with the terminal held elsewhere, skips once (within its
+    /// budget) and shows the new grid; the draw after it blocks. A hide frees the snapshot and
+    /// the reveal draw blocks.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh draw_snapshot_after_resize"]
+    fn draw_snapshot_after_resize() {
+        let (app, _wid, tid) = seeded_app();
+        let first = focused_pane(&app, tid);
+        let term = terminal(&app, tid, first);
+        let imp = term.imp();
+        imp.force_toplevel_for_test(Some(false), None);
+        pump(200);
+        let uses = imp.frame.lock_uses.borrow().clone();
+        let first_copy = uses
+            .iter()
+            .position(|u| matches!(*u, "resize-copy" | "block:copied"))
+            .unwrap_or_else(|| panic!("no copy yet: {uses:?}"));
+        assert!(
+            uses[..first_copy].iter().all(|u| !u.starts_with("try:")),
+            "a try-locked draw before any copy: {uses:?}"
+        );
+
+        let before = imp.frame.grid.get().expect("a sized grid");
+        imp.frame.lock_uses.borrow_mut().clear();
+        split(&app, tid, first);
+        imp.force_toplevel_for_test(Some(false), None);
+        let after = imp.frame.grid.get().expect("a sized grid");
+        assert_ne!(
+            (after.rows, after.cols),
+            (before.rows, before.cols),
+            "the split resized nothing"
+        );
+        assert!(
+            imp.frame.lock_uses.borrow().contains(&"resize-copy"),
+            "{:?}",
+            imp.frame.lock_uses.borrow()
+        );
+        {
+            let snap = imp.snapshot();
+            assert_eq!((snap.rows(), snap.cols()), (after.rows, after.cols));
+        }
+        assert!(imp.frame.snapshot_usable.get());
+
+        imp.frame.lock_uses.borrow_mut().clear();
+        let holder = imp.hold_lock_elsewhere_for_test();
+        imp.queue_draw_for_test();
+        assert!(
+            pump_until(Duration::from_secs(5), || imp
+                .frame
+                .lock_uses
+                .borrow()
+                .len()
+                >= 3),
+            "{:?}",
+            imp.frame.lock_uses.borrow()
+        );
+        // The draw skipped (a try-lock gives up within its 500 µs budget), then blocked.
+        assert_eq!(
+            imp.frame.lock_uses.borrow()[..3],
+            ["try:skipped", "follow-up:routed", "block:copied"]
+        );
+        assert!(holder.released());
+        drop(holder);
+
+        imp.force_toplevel_for_test(Some(false), Some(true));
+        assert!(
+            !imp.frame.snapshot_usable.get(),
+            "a freed snapshot still counts as usable"
+        );
+        imp.frame.lock_uses.borrow_mut().clear();
+        imp.force_toplevel_for_test(Some(false), None);
+        assert!(pump_until(Duration::from_secs(2), || !imp
+            .frame
+            .lock_uses
+            .borrow()
+            .is_empty()));
+        assert_eq!(
+            imp.frame.lock_uses.borrow()[0],
+            "block:copied",
+            "the reveal draw did not block"
+        );
     }
 }

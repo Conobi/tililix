@@ -509,6 +509,52 @@ impl super::TerminalWidget {
         self.frame.render.borrow().clone()
     }
 
+    /// Runs `resize` under the terminal lock and, when it succeeds, copies the snapshot in the
+    /// same hold, so the next draw has a snapshot of the new size even if its try-lock times
+    /// out. `None` when the lock was refused; the kept snapshot then no longer counts as usable.
+    /// Main thread; never from the frame func.
+    pub(in crate::terminal_widget) fn resize_terminal_and_copy<E>(
+        &self,
+        resize: impl FnOnce(&mut Terminal) -> Result<(), E>,
+    ) -> Option<Result<(), E>> {
+        let render = self.render_handle();
+        let hold = self.hold_state();
+        let shared = self.shared.borrow().clone()?;
+        let mut snap = self.frame.snapshot.borrow_mut();
+        let Some((resized, copy)) = shared.with_terminal(LockSite::Other, |t| {
+            let resized = resize(t);
+            let copy = match (&resized, &render) {
+                (Ok(()), Some(render)) => {
+                    Some(self.begin_copy(t, render, hold.as_deref(), &shared, &mut snap))
+                }
+                _ => None,
+            };
+            (resized, copy)
+        }) else {
+            self.frame.snapshot_usable.set(false);
+            #[cfg(test)]
+            self.frame.lock_uses.borrow_mut().push("resize-refused");
+            return None;
+        };
+        match copy {
+            Some((mut guard, _, outcome)) => {
+                guard.finish_snapshot(&mut snap);
+                if outcome == BeginOutcome::Updated {
+                    self.frame.snapshot_usable.set(true);
+                }
+                #[cfg(test)]
+                self.frame.lock_uses.borrow_mut().push(match outcome {
+                    BeginOutcome::Updated => "resize-copy",
+                    BeginOutcome::Held => "resize-held",
+                });
+            }
+            // Resized but no render handle: nothing of the new size to fall back on.
+            None if resized.is_ok() => self.frame.snapshot_usable.set(false),
+            None => {}
+        }
+        Some(resized)
+    }
+
     /// Feeds what one refresh did with the lock to the pane's policy, the bench and the test log.
     fn record_lock_use(&self, mode: Option<LockMode>, refresh: Refresh) {
         debug_assert!(

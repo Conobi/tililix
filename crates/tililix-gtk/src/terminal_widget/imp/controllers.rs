@@ -3,7 +3,6 @@
 
 use gtk4::prelude::*;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tililix_core::bench::LockSite;
 
 use tililix_render::types::{CellMetrics, FeatureSetId, FontRenderOptions, FontSpec};
 
@@ -182,7 +181,9 @@ impl super::TerminalWidget {
     /// Sizes the terminal (cell size first, so libghostty's pixel sizes use
     /// the new font) and then the PTY to the current font and geometry, in
     /// device px. A no-op when the grid did not change; a refused terminal
-    /// resize is retried at the next geometry change.
+    /// resize is retried at the next geometry change. The snapshot is copied
+    /// in the same terminal lock hold, so a draw whose try-lock then times out
+    /// still shows the new grid.
     pub(in crate::terminal_widget) fn resize_grid(&self) {
         let Some(metrics) = self.cell_metrics() else {
             return;
@@ -196,7 +197,7 @@ impl super::TerminalWidget {
         if self.frame.grid.get() == Some(grid) {
             return;
         }
-        let resized = self.with_terminal(LockSite::Other, |t| {
+        let resized = self.resize_terminal_and_copy(|t| {
             t.set_cell_size(grid.cell_px.0, grid.cell_px.1);
             t.resize(grid.rows, grid.cols)
         });
