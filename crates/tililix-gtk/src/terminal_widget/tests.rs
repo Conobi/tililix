@@ -2040,4 +2040,29 @@ mod pacer_tests {
         pump(100);
         assert!(!window.pacer_tick_installed());
     }
+
+    /// A deferred pane that gains the keyboard leaves the pacer and draws at
+    /// once: no slow tick fires for it.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh pacing_focus_gain_draws_a_deferred_pane"]
+    fn pacing_focus_gain_draws_a_deferred_pane() {
+        let (_app, window, focused, unfocused) = two_panes();
+        unfocused.process_output(b"first\r\n");
+        unfocused.process_output(b"deferred-line\r\n");
+        assert!(
+            window.pacer_tick_installed(),
+            "the second write was deferred"
+        );
+        let (_, fires) = window.pacer_tick_counts();
+        focused.imp().on_focus_change(false);
+        unfocused.imp().on_focus_change(true);
+        pump(150);
+        assert!(shows(&unfocused, "deferred-line"));
+        assert_eq!(
+            window.pacer_tick_counts().1,
+            fires,
+            "a slow tick routed a pane that has the keyboard"
+        );
+        assert!(!window.pacer_tick_installed());
+    }
 }

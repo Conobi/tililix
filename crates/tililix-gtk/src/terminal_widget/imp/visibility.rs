@@ -47,12 +47,17 @@ impl super::TerminalWidget {
         widget.connect_root_notify(|w| w.imp().rewire_toplevel());
     }
 
-    /// Moves the toplevel handlers to the current root window: disconnects
-    /// the old window's first (DnD, tear-off), then connects
-    /// `notify::suspended` and `notify::is-active`, then resamples.
+    /// Moves the toplevel handlers to the current root window: the old
+    /// window's pacer forgets the pane and its handlers are disconnected (DnD,
+    /// tear-off), then `notify::suspended` and `notify::is-active` are
+    /// connected and the pane resampled and redrawn.
     fn rewire_toplevel(&self) {
         if let Some((old, ids)) = self.vis.toplevel.take() {
             if let Some(old) = old.upgrade() {
+                // Moved, torn off or closed: the old window's pacer lets go.
+                if let Some(old) = old.downcast_ref::<crate::window::Window>() {
+                    old.pacer_forget(&self.obj());
+                }
                 for id in ids {
                     old.disconnect(id);
                 }
@@ -77,6 +82,10 @@ impl super::TerminalWidget {
             *self.vis.toplevel.borrow_mut() = Some((window.downgrade(), ids));
         }
         self.refresh_visibility();
+        // Output the old window still held back draws here.
+        if self.is_visible() {
+            self.queue_draw();
+        }
     }
 
     /// Whether the last sample allows a blink timer (focused, active window, visible).
@@ -85,23 +94,39 @@ impl super::TerminalWidget {
     }
 
     /// Resamples, then acts on the edges: hide → free the snapshot and the
-    /// surface's GL targets; reveal → render visible again and draw (a full
-    /// copy, a full rebuild); blink edges → start/stop the timer.
+    /// surface's GL targets, leave the window's pacer; reveal → render visible
+    /// again and draw (a full copy, a full rebuild); focus gain → leave the
+    /// pacer and draw now; blink edges → start/stop the timer.
     pub(super) fn refresh_visibility(&self) {
         let next = self.sample_visibility();
-        let change = transition(self.vis.state.replace(next), next);
+        let prev = self.vis.state.replace(next);
+        let change = transition(prev, next);
         if change.hidden {
             self.release_snapshot();
             self.set_surface_visible(false);
+            self.pacer_forget();
         }
         if change.revealed {
             self.set_surface_visible(true);
+            self.queue_draw();
+        }
+        if next.focused() && !prev.focused() {
+            // It has the keyboard: drawn at once, never paced.
+            self.pacer_forget();
             self.queue_draw();
         }
         match change.blink {
             BlinkChange::Start => self.start_cursor_blink(),
             BlinkChange::Stop => self.stop_cursor_blink(),
             BlinkChange::None => {}
+        }
+    }
+
+    /// Takes the pane out of its window's pacer (nothing outside a Tililix
+    /// window).
+    fn pacer_forget(&self) {
+        if let Some(window) = self.pacing_window() {
+            window.pacer_forget(&self.obj());
         }
     }
 
