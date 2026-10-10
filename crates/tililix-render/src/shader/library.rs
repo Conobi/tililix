@@ -248,17 +248,20 @@ impl ShaderLibrary {
     /// Pre: 1 ≤ `sources.len()` ≤ 16 (otherwise the chain is `Failed` at once, nothing
     /// compiled). Starts the compiles: with parallel compile only issued, else compiled and
     /// linked here, so call it from an idle, never inside a frame. The same source list
-    /// returns the same id and takes one more reference, whatever its status: a `Failed` chain
-    /// is compiled again only once every reference to it was released (release before
-    /// re-requesting to retry, as a shader reload does). A source another live chain still
-    /// lists keeps its failed program until that chain is released too.
+    /// returns the same id and takes one more reference while that chain has not failed. A
+    /// `Failed` one is never handed out again: the request gets a new chain whose failed
+    /// programs compile again (a reload retries), while the old holders keep their id until
+    /// they release it; a recompiled program they share moves their status too.
     pub fn request_chain(&mut self, gl: &Gl, sources: &[Arc<ShaderSource>]) -> ChainId {
         let shas: Vec<[u8; 32]> = sources.iter().map(|s| s.sha256()).collect();
         if let Some(&id) = self.by_sources.get(&shas) {
-            if let Some(chain) = self.chains.get_mut(&id.0) {
-                chain.refs += 1;
+            if !matches!(self.status(id), ChainStatus::Failed { .. }) {
+                if let Some(chain) = self.chains.get_mut(&id.0) {
+                    chain.refs += 1;
+                }
+                return id;
             }
-            return id;
+            self.by_sources.remove(&shas);
         }
         let id = ChainId(self.next_id);
         self.next_id = self.next_id.wrapping_add(1);
@@ -402,7 +405,10 @@ impl ShaderLibrary {
         let Some(entry) = self.chains.remove(&chain.0) else {
             return;
         };
-        self.by_sources.remove(&entry.shas);
+        // A failed chain's sources may map to a newer chain by now; that mapping stays.
+        if self.by_sources.get(&entry.shas) == Some(&chain) {
+            self.by_sources.remove(&entry.shas);
+        }
         if entry.invalid.is_some() {
             return;
         }
@@ -458,11 +464,23 @@ impl ShaderLibrary {
         Some((size, raw.uniform_layout(pass.program, names)))
     }
 
-    /// One more chain slot for `source`'s program, starting its compile when new.
+    /// One more chain slot for `source`'s program, starting its compile when new or when it
+    /// failed before (a failure is retried, never reused by a new chain).
     fn acquire_program(&mut self, gl: &Gl, source: &Arc<ShaderSource>) {
         let key = (source.sha256(), self.dialect);
         if let Some(entry) = self.programs.get_mut(&key) {
             entry.refs += 1;
+            if !matches!(entry.state, ProgramState::Failed(_)) {
+                return;
+            }
+            let state = if self.lost {
+                ProgramState::Unstarted
+            } else {
+                self.start(gl, source)
+            };
+            if let Some(entry) = self.programs.get_mut(&key) {
+                entry.state = state;
+            }
             return;
         }
         let state = if self.lost {

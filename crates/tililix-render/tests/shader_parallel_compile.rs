@@ -224,8 +224,11 @@ fn a_chain_requested_while_the_context_is_lost_compiles_and_releases() {
     }
 }
 
+/// A failed chain is never handed out again: a request for the same sources while the old
+/// one is still held gets a new chain whose failed programs compile again (a reload retries),
+/// and the old holder keeps its own id until it lets go.
 #[test]
-fn a_failed_chain_compiles_again_only_after_its_last_release() {
+fn a_failed_chain_is_compiled_again_by_the_next_request() {
     for api in apis_under_test() {
         let h = harness(api);
         let mut lib = ShaderLibrary::new(h.gl().caps());
@@ -235,25 +238,35 @@ fn a_failed_chain_compiles_again_only_after_its_last_release() {
             ChainStatus::Failed { .. }
         ));
         let again = lib.request_chain(h.gl(), &[inline(BROKEN)]);
-        assert_eq!(again, first, "{api:?}: still referenced, same chain");
-        assert!(matches!(lib.status(again), ChainStatus::Failed { .. }));
-        assert!(
-            !lib.is_compiling(),
-            "{api:?}: no new compile while referenced"
-        );
-        lib.release_chain(h.gl(), again);
-        lib.release_chain(h.gl(), first);
-        let fresh = lib.request_chain(h.gl(), &[inline(BROKEN)]);
-        assert_ne!(fresh, first, "{api:?}: a new chain after the last release");
-        assert_eq!(lib.status(fresh), ChainStatus::Compiling, "{api:?}");
+        assert_ne!(again, first, "{api:?}: a failed chain is not reused");
+        assert_eq!(lib.status(again), ChainStatus::Compiling, "{api:?}");
         assert_eq!(
             lib.live_programs(),
             1,
-            "{api:?}: a fresh compile is in flight"
+            "{api:?}: the failed program compiles again"
         );
         assert!(matches!(
-            settle(&mut lib, h.gl(), fresh),
+            settle(&mut lib, h.gl(), again),
             ChainStatus::Failed { file: 0, .. }
         ));
+
+        // The new chain stays the one handed out for these sources after the old holder
+        // lets go (held, so it is not failed and may be shared).
+        lib.hold_compiling(again, true);
+        lib.release_chain(h.gl(), first);
+        let shared = lib.request_chain(h.gl(), &[inline(BROKEN)]);
+        assert_eq!(
+            shared, again,
+            "{api:?}: the old release kept the new mapping"
+        );
+        lib.release_chain(h.gl(), shared);
+        lib.release_chain(h.gl(), again);
+        assert!(
+            matches!(lib.status(again), ChainStatus::Failed { log, .. }
+                if log == ["unknown shader chain"]),
+            "{api:?}: gone after its last release"
+        );
+        assert_eq!(lib.live_programs(), 0, "{api:?}");
+        h.gl().check_error().expect("no GL error");
     }
 }
