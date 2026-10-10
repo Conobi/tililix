@@ -233,7 +233,7 @@ fn row_text(entry: &ShaderPath, state: &RowState) -> RowText {
         RowState::Status(FileStatus::Pending) => {
             plain(Some(("content-loading-symbolic", "Compiling")))
         }
-        RowState::Status(FileStatus::Ready) => plain(Some(("emblem-ok-symbolic", "Ready"))),
+        RowState::Status(FileStatus::Ready) => plain(Some(("object-select-symbolic", "Ready"))),
         RowState::Status(FileStatus::Skipped) => plain(Some((
             "action-unavailable-symbolic",
             "Skipped: file not found",
@@ -1021,7 +1021,7 @@ mod tests {
         );
         assert_eq!(
             status(FileStatus::Ready),
-            Some(("emblem-ok-symbolic", "Ready"))
+            Some(("object-select-symbolic", "Ready"))
         );
         assert_eq!(
             status(FileStatus::Skipped),
