@@ -12,8 +12,9 @@ mod shaded;
 use fixture::{px, refresh};
 use shaded::{at, decode, inline, library_with, scene, HALVES, PASSTHROUGH, TIME_RED};
 use tililix_render::frame::FrameRenderer;
+use tililix_render::shader::library::PassProgram;
 use tililix_render::testing::apis_under_test;
-use tililix_render::types::{FrameParams, PresentMode};
+use tililix_render::types::{FrameParams, GlError, PresentMode, RenderError};
 
 #[test]
 fn a_shaded_frame_draws_the_scene_then_n_passes_and_one_composite() {
@@ -189,5 +190,48 @@ fn no_cell_area_or_no_pass_renders_unshaded() {
         let unshaded = FrameParams { shader: None, ..p };
         let plain = fx.frame_shaded(&snap, &unshaded, lib.programs(chain).expect("ready"));
         assert_eq!(plain.shader_passes, 0, "{api:?}: no shader frame");
+    }
+}
+
+/// A frame through programs whose GL objects were deleted: a GL error, never a panic.
+fn failing(fx: &mut fixture::Fixture, snap: &tililix_vt::snapshot::Snapshot, p: &tililix_render::types::FrameParams, stale: &[PassProgram]) -> RenderError {
+    match fx.try_render_shaded(snap, p, stale) {
+        Err(err) => err,
+        Ok(frame) => panic!("a deleted program must fail: {:?}", frame.stats),
+    }
+}
+
+#[test]
+fn three_failing_shader_frames_in_a_row_fail_the_chain() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = scene(api);
+        let (mut doomed_lib, doomed) = library_with(&fx, &[inline(PASSTHROUGH)]);
+        let (good_lib, good) = library_with(&fx, &[inline(HALVES)]);
+        let stale: Vec<PassProgram> = doomed_lib.programs(doomed).expect("ready").to_vec();
+        let mut p = fx.params(&snap);
+        p.shader = at(doomed, 0, 0);
+        fx.frame_shaded(&snap, &p, &stale);
+        doomed_lib.release_chain(fx.gl(), doomed);
+        let plain = |err: &RenderError| {
+            matches!(err, RenderError::Gl(e) if !e.to_string().contains("shader chain failed"))
+        };
+        for attempt in 0..2 {
+            let err = failing(&mut fx, &snap, &p, &stale);
+            assert!(plain(&err), "{api:?} attempt {attempt}: {err}");
+        }
+        let mut good_p = p.clone();
+        good_p.shader = at(good, 0, 0);
+        fx.frame_shaded(&snap, &good_p, good_lib.programs(good).expect("ready"));
+        for attempt in 0..2 {
+            let err = failing(&mut fx, &snap, &p, &stale);
+            assert!(plain(&err), "{api:?}: a success reset the count ({attempt}): {err}");
+        }
+        match failing(&mut fx, &snap, &p, &stale) {
+            RenderError::Gl(GlError::Shader(message)) => {
+                assert!(message.starts_with("shader chain failed: "), "{api:?}: {message}")
+            }
+            other => panic!("{api:?}: {other}"),
+        }
+        fx.frame_shaded(&snap, &good_p, good_lib.programs(good).expect("ready"));
     }
 }
