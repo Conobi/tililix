@@ -25,6 +25,7 @@ mod ffi;
 mod gl_context;
 pub mod input;
 mod keybinds;
+mod launcher_env;
 mod logging;
 mod notifications;
 mod pane_launch;
