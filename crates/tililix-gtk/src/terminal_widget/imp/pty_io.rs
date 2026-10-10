@@ -90,7 +90,7 @@ impl super::TerminalWidget {
         if let Some(title) = launch.title() {
             *self.current_title.borrow_mut() = title;
         }
-        let env = tililix_core::child_env::child_env(std::env::vars_os(), pane_number);
+        let env = tililix_core::child_env::child_env(std::env::vars_os(), pane_number, &[]);
         let pty_process = tililix_pty::spawn_pty(
             &launch,
             &env,

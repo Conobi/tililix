@@ -1,10 +1,12 @@
-//! The environment a pane's child process starts with.
+//! The environment a pane's child process starts with, and the `GDK_DEBUG`
+//! value Tililix itself runs with.
 //!
 //! Built in full before `fork` and handed to `execve`, so nothing is
 //! `setenv`'d or allocated in the child. Pure: the caller passes the inherited
 //! environment (normally `std::env::vars_os()`).
 
 use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 /// Other terminals' and multiplexers' identity variables. Inherited, they make
 /// those tools (`kitten @`, `wezterm cli`, `tmux`, VTE's prompt hook) act on
@@ -54,16 +56,58 @@ const FOREIGN_PREFIXES: &[&str] = &["ALACRITTY_", "GHOSTTY_"];
 /// Names the pane a `tililix` verb runs in; the default `--pane` target.
 pub const PANE_VAR: &str = "TILILIX_PANE";
 
+/// GDK's debug variable: Tililix runs with `gl-prefer-gl` added, its children with the user's value.
+pub const GDK_DEBUG_VAR: &str = "GDK_DEBUG";
+
+/// Makes GDK pick desktop GL over GLES for every context, the display's included.
+pub const PREFER_GL_FLAG: &str = "gl-prefer-gl";
+
+/// Separators `gdk_parse_debug_var` splits on; empty tokens are reported as unrecognised.
+const GDK_SEPARATORS: &[u8] = b":;, \t";
+
+/// The user's value plus `gl-prefer-gl`, tokenised like GDK (separators `:` `;` `,` space,
+/// tab; ASCII case-insensitive). Byte-for-byte unchanged when the flag or an `all` token is
+/// present: GDK's `all` means every flag minus the listed ones, so appending would switch the
+/// preference off. Non-UTF-8 bytes are kept; no empty token is ever added.
+pub fn with_prefer_gl(original: Option<&OsStr>) -> OsString {
+    let bytes = original.map(OsStrExt::as_bytes).unwrap_or_default();
+    let listed = |name: &str| {
+        bytes
+            .split(|b| GDK_SEPARATORS.contains(b))
+            .any(|token| token.eq_ignore_ascii_case(name.as_bytes()))
+    };
+    if listed("all") || listed(PREFER_GL_FLAG) {
+        return OsStr::from_bytes(bytes).to_owned();
+    }
+    let mut out = bytes.to_vec();
+    if out.last().is_some_and(|b| !GDK_SEPARATORS.contains(b)) {
+        out.push(b',');
+    }
+    out.extend_from_slice(PREFER_GL_FLAG.as_bytes());
+    OsString::from_vec(out)
+}
+
+/// One variable whose inherited value a child must not see: put back to `original`, or
+/// removed when it is `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Restore<'a> {
+    pub key: &'a str,
+    pub original: Option<&'a OsStr>,
+}
+
 /// Builds a child's environment: `inherited` minus other terminals' identity
-/// variables and any inherited `TILILIX_PANE`, plus `TERM=xterm-256color`,
-/// `COLORTERM=truecolor`, `TERM_PROGRAM=tililix`, `TERM_PROGRAM_VERSION` and,
-/// when `pane` is `Some`, `TILILIX_PANE`. Our values always replace inherited ones.
+/// variables and any inherited `TILILIX_PANE`, then each `restore` applied
+/// (it overrides `inherited`, never our own variables), plus
+/// `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=tililix`,
+/// `TERM_PROGRAM_VERSION` and, when `pane` is `Some`, `TILILIX_PANE`. Our
+/// values always replace inherited ones.
 ///
 /// `TERM` is `xterm-256color` because Tililix ships no terminfo entry and
 /// libghostty-vt speaks xterm; a missing entry would break ncurses.
 pub fn child_env(
     inherited: impl IntoIterator<Item = (OsString, OsString)>,
     pane: Option<u32>,
+    restore: &[Restore<'_>],
 ) -> Vec<(OsString, OsString)> {
     let ours = [
         ("TERM", "xterm-256color"),
@@ -71,10 +115,20 @@ pub fn child_env(
         ("TERM_PROGRAM", "tililix"),
         ("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION")),
     ];
+    let restore: Vec<&Restore<'_>> = restore
+        .iter()
+        .filter(|r| r.key != PANE_VAR && !ours.iter().any(|(k, _)| *k == r.key))
+        .collect();
     let mut env: Vec<(OsString, OsString)> = inherited
         .into_iter()
         .filter(|(key, _)| !is_replaced(key, &ours))
+        .filter(|(key, _)| !restore.iter().any(|r| key.as_os_str() == OsStr::new(r.key)))
         .collect();
+    env.extend(
+        restore
+            .iter()
+            .filter_map(|r| r.original.map(|v| (OsString::from(r.key), v.to_owned()))),
+    );
     env.extend(ours.map(|(k, v)| (OsString::from(k), OsString::from(v))));
     if let Some(n) = pane {
         env.push((PANE_VAR.into(), n.to_string().into()));
@@ -107,7 +161,7 @@ mod tests {
     }
 
     fn env_of(list: &[(&str, &str)], pane: Option<u32>) -> HashMap<String, String> {
-        child_env(pairs(list), pane)
+        child_env(pairs(list), pane, &[])
             .into_iter()
             .map(|(k, v)| {
                 (
@@ -131,7 +185,7 @@ mod tests {
     #[test]
     fn overwrites_inherited_term_and_never_inherits_a_pane() {
         let inherited = [("TERM", "xterm-kitty"), ("TILILIX_PANE", "3")];
-        let raw = child_env(pairs(&inherited), None);
+        let raw = child_env(pairs(&inherited), None, &[]);
         assert_eq!(
             raw.iter().filter(|(k, _)| k == "TERM").count(),
             1,
@@ -190,5 +244,138 @@ mod tests {
         for (key, _) in &inherited[2..] {
             assert!(!env.contains_key(*key), "{key} leaked");
         }
+    }
+
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+    /// `with_prefer_gl` on a UTF-8 value, as a `String`.
+    fn prefer(value: Option<&str>) -> String {
+        with_prefer_gl(value.map(OsStr::new))
+            .into_string()
+            .expect("utf-8 in, utf-8 out")
+    }
+
+    #[test]
+    fn with_prefer_gl_sets_the_flag_when_unset_or_empty() {
+        assert_eq!(prefer(None), "gl-prefer-gl");
+        assert_eq!(prefer(Some("")), "gl-prefer-gl");
+    }
+
+    #[test]
+    fn with_prefer_gl_appends_to_a_value() {
+        assert_eq!(prefer(Some("gl-debug")), "gl-debug,gl-prefer-gl");
+    }
+
+    #[test]
+    fn with_prefer_gl_appends_after_mixed_separators() {
+        for value in [
+            "gl-debug:misc",
+            "gl-debug misc",
+            "gl-debug;misc",
+            "gl-debug\tmisc",
+        ] {
+            assert_eq!(prefer(Some(value)), format!("{value},gl-prefer-gl"));
+        }
+    }
+
+    #[test]
+    fn with_prefer_gl_keeps_the_flag_in_any_case() {
+        for value in [
+            "GL-Prefer-GL",
+            "misc,gl-prefer-gl",
+            "misc gl-prefer-gl:frames",
+        ] {
+            assert_eq!(prefer(Some(value)), value);
+        }
+    }
+
+    #[test]
+    fn with_prefer_gl_keeps_all() {
+        // GDK's `all` is every flag minus the listed ones: the preference is already on.
+        for value in ["all", "ALL", "misc:all"] {
+            assert_eq!(prefer(Some(value)), value);
+        }
+    }
+
+    #[test]
+    fn with_prefer_gl_keeps_all_with_the_flag() {
+        // "Everything except gl-prefer-gl": the user turned the preference off.
+        assert_eq!(prefer(Some("all,gl-prefer-gl")), "all,gl-prefer-gl");
+    }
+
+    #[test]
+    fn with_prefer_gl_appends_to_help() {
+        assert_eq!(prefer(Some("help")), "help,gl-prefer-gl");
+    }
+
+    #[test]
+    fn with_prefer_gl_keeps_non_utf8_bytes() {
+        let original = OsStr::from_bytes(b"gl-debug\xff");
+        let out = with_prefer_gl(Some(original));
+        assert_eq!(out.into_vec(), b"gl-debug\xff,gl-prefer-gl".to_vec());
+    }
+
+    #[test]
+    fn with_prefer_gl_does_not_double_a_trailing_separator() {
+        // An empty token makes GDK print `Unrecognized value ""`.
+        assert_eq!(prefer(Some("gl-debug,")), "gl-debug,gl-prefer-gl");
+        assert_eq!(prefer(Some("gl-debug ")), "gl-debug gl-prefer-gl");
+    }
+
+    #[test]
+    fn with_prefer_gl_matches_whole_tokens_only() {
+        assert_eq!(prefer(Some("gl-prefer-glx")), "gl-prefer-glx,gl-prefer-gl");
+        assert_eq!(prefer(Some("xgl-prefer-gl")), "xgl-prefer-gl,gl-prefer-gl");
+        assert_eq!(prefer(Some("small")), "small,gl-prefer-gl");
+    }
+
+    /// Every value `env` holds for `key`, in order, as raw bytes.
+    fn values_of(env: &[(OsString, OsString)], key: &str) -> Vec<Vec<u8>> {
+        env.iter()
+            .filter(|(k, _)| k == key)
+            .map(|(_, v)| v.clone().into_vec())
+            .collect()
+    }
+
+    #[test]
+    fn child_env_restores_the_original() {
+        let inherited = pairs(&[("GDK_DEBUG", "gl-debug,gl-prefer-gl"), ("PATH", "/usr/bin")]);
+        let original = OsStr::from_bytes(b"gl-debug\xff");
+        let restore = [Restore {
+            key: GDK_DEBUG_VAR,
+            original: Some(original),
+        }];
+        let env = child_env(inherited, None, &restore);
+        assert_eq!(values_of(&env, "GDK_DEBUG"), vec![b"gl-debug\xff".to_vec()]);
+        assert_eq!(values_of(&env, "PATH"), vec![b"/usr/bin".to_vec()]);
+    }
+
+    #[test]
+    fn child_env_removes_an_absent_original() {
+        let inherited = pairs(&[("GDK_DEBUG", "gl-prefer-gl")]);
+        let restore = [Restore {
+            key: GDK_DEBUG_VAR,
+            original: None,
+        }];
+        let env = child_env(inherited, Some(4), &restore);
+        assert!(values_of(&env, "GDK_DEBUG").is_empty(), "{env:?}");
+        assert_eq!(values_of(&env, "TILILIX_PANE"), vec![b"4".to_vec()]);
+    }
+
+    #[test]
+    fn child_env_restore_never_overrides_ours() {
+        let restore = [
+            Restore {
+                key: "TERM",
+                original: Some(OsStr::new("dumb")),
+            },
+            Restore {
+                key: PANE_VAR,
+                original: Some(OsStr::new("9")),
+            },
+        ];
+        let env = child_env(pairs(&[("TERM", "xterm-kitty")]), Some(7), &restore);
+        assert_eq!(values_of(&env, "TERM"), vec![b"xterm-256color".to_vec()]);
+        assert_eq!(values_of(&env, "TILILIX_PANE"), vec![b"7".to_vec()]);
     }
 }
