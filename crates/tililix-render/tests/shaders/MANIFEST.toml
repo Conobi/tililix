@@ -1,0 +1,163 @@
+# Test-only Ghostty custom shaders of tililix-render: compiled and rendered by the tests,
+# never shipped, never offered as presets. Third-party files are byte-identical to their
+# source commit, with their licences next to them; the others belong to this repository.
+
+[[shader]]
+file = "cursor_sweep.glsl"
+source = "https://github.com/sahaj-b/cursor-shaders (ghostty/cursor_sweep.glsl)"
+commit = "9ad9158a93c0de0c045e1c6b27df37da698bc8af"
+licence = "MIT, LICENSE-sahaj-b-cursor-shaders.txt"
+sha256 = "fcbfc323e06c236e8181525566953fbaa127a71ec5355d6226fd006f036c5a19"
+purpose = "cursor uniforms; defines a normalize overload; non-constant global initialiser (fails on GLSL ES)"
+
+[[shader]]
+file = "cursor_tail.glsl"
+source = "https://github.com/sahaj-b/cursor-shaders (ghostty/cursor_tail.glsl)"
+commit = "9ad9158a93c0de0c045e1c6b27df37da698bc8af"
+licence = "MIT, LICENSE-sahaj-b-cursor-shaders.txt"
+sha256 = "0841238911bd512796f22f5cf856c582df11cdcadcd7528534739fbc7d2ca312"
+purpose = "cursor uniforms; defines a normalize overload; non-constant global initialiser (fails on GLSL ES)"
+
+[[shader]]
+file = "cursor_warp.glsl"
+source = "https://github.com/sahaj-b/cursor-shaders (ghostty/cursor_warp.glsl)"
+commit = "9ad9158a93c0de0c045e1c6b27df37da698bc8af"
+licence = "MIT, LICENSE-sahaj-b-cursor-shaders.txt"
+sha256 = "589f71f537cee890a07e408f13d062ff7d93de6d9f742c84e4bde6104c5d51fb"
+purpose = "cursor uniforms; defines a normalize overload; non-constant global initialiser (fails on GLSL ES); golden on desktop GL"
+
+[[shader]]
+file = "rectangle_boom_cursor.glsl"
+source = "https://github.com/sahaj-b/cursor-shaders (ghostty/rectangle_boom_cursor.glsl)"
+commit = "9ad9158a93c0de0c045e1c6b27df37da698bc8af"
+licence = "MIT, LICENSE-sahaj-b-cursor-shaders.txt"
+sha256 = "0c66fc3146734b4ea556118d4c70f4495f9b755bd5ec32b6a964ada90ea7f7ef"
+purpose = "cursor uniforms; defines a normalize overload (GLSL ES needs the prefix's wrapper)"
+
+[[shader]]
+file = "ripple_cursor.glsl"
+source = "https://github.com/sahaj-b/cursor-shaders (ghostty/ripple_cursor.glsl)"
+commit = "9ad9158a93c0de0c045e1c6b27df37da698bc8af"
+licence = "MIT, LICENSE-sahaj-b-cursor-shaders.txt"
+sha256 = "410866d96782dc07c70cf31c58b8740cc22dba0e7817febeedf716dec4d8b884"
+purpose = "cursor uniforms; defines a normalize overload (GLSL ES needs the prefix's wrapper)"
+
+[[shader]]
+file = "ripple_rectangle_cursor.glsl"
+source = "https://github.com/sahaj-b/cursor-shaders (ghostty/ripple_rectangle_cursor.glsl)"
+commit = "9ad9158a93c0de0c045e1c6b27df37da698bc8af"
+licence = "MIT, LICENSE-sahaj-b-cursor-shaders.txt"
+sha256 = "2a7ac9aa32a3cb1364bb7ddbd9e607092aaec0ace26d5b0f3bca41e71c6e80c8"
+purpose = "cursor uniforms; defines a normalize overload (GLSL ES needs the prefix's wrapper)"
+
+[[shader]]
+file = "sonic_boom_cursor.glsl"
+source = "https://github.com/sahaj-b/cursor-shaders (ghostty/sonic_boom_cursor.glsl)"
+commit = "9ad9158a93c0de0c045e1c6b27df37da698bc8af"
+licence = "MIT, LICENSE-sahaj-b-cursor-shaders.txt"
+sha256 = "acd13f38819a7a7737d35eec1396b28562f149619d24e3566ff238e207c17257"
+purpose = "cursor uniforms; defines a normalize overload (GLSL ES needs the prefix's wrapper)"
+
+[[shader]]
+file = "crt.glsl"
+source = "https://github.com/0xhckr/ghostty-shaders (crt.glsl)"
+commit = "85898f08fcf4a9274e418912098e99e00a5f8350"
+licence = "Unlicense, UNLICENSE-0xhckr-crt.txt"
+sha256 = "a963689b984b204bf300db7b3b66e79be7d174d2860b42e800e4399c202c07dd"
+purpose = "CRT effect: sRGB maths and alpha output; compiles in every dialect; golden"
+
+[[shader]]
+file = "vhs.glsl"
+source = "https://github.com/0xhckr/ghostty-shaders (vhs.glsl)"
+commit = "85898f08fcf4a9274e418912098e99e00a5f8350"
+licence = "MIT, LICENSE-0xhckr-vhs.txt"
+sha256 = "bf0f3e4ecfc32c733dc4fb6faf06e1cf433cae8972150e3637de1ae27b17bbe8"
+purpose = "VHS effect: implicit int-to-float (GLSL ES needs the extension)"
+
+[[shader]]
+file = "c_style_init.glsl"
+source = "tililix"
+commit = "-"
+licence = "MIT (this repository)"
+sha256 = "7cf7e21d0f7f72ce735d4d09c78b5b849e1c5e80bbaea1d28f27d3e3ba40e0be"
+purpose = "bloom-like glow with a C-style initialiser (desktop GL only); golden on desktop GL"
+
+[[shader]]
+file = "implicit_conv.glsl"
+source = "tililix"
+commit = "-"
+licence = "MIT (this repository)"
+sha256 = "0b96d8844a1f4b39ae62737f1f9939c1a14e79a0a397b076f1d2a4b7c943a5e5"
+purpose = "implicit int-to-float (fails on 300 es)"
+
+[[shader]]
+file = "two_pass_a.glsl"
+source = "tililix"
+commit = "-"
+licence = "MIT (this repository)"
+sha256 = "f77192daabf8146ab611394968b848498a237c87b2b698a51b93bc44bd083d3b"
+purpose = "first pass of a two-pass chain (inverts)"
+
+[[shader]]
+file = "two_pass_b.glsl"
+source = "tililix"
+commit = "-"
+licence = "MIT (this repository)"
+sha256 = "f461d77d28d31325874a4c0dd82d4146e65551264bdb3954e1c6ffc6255131eb"
+purpose = "second pass of a two-pass chain (halves the left half)"
+
+[[shader]]
+file = "cursor_probe.glsl"
+source = "tililix"
+commit = "-"
+licence = "MIT (this repository)"
+sha256 = "7d3842b222ae74ac3ae1b020be1680912656b055cee9dad88d96b3fbc9941fc7"
+purpose = "paints the current and previous cursor rectangles"
+
+[[shader]]
+file = "uniform_probe.glsl"
+source = "tililix"
+commit = "-"
+licence = "MIT (this repository)"
+sha256 = "d1546ed4a1d34a02b640b641a7bd5a926abaff36adf9d901b06e3b4f04ba9478"
+purpose = "shows the uniform block as eight bands; references every member"
+
+[[shader]]
+file = "error_at_line_12.glsl"
+source = "tililix"
+commit = "-"
+licence = "MIT (this repository)"
+sha256 = "a04bf9515f7b244c10616e2aac32b2b4cf2f8e0d1dca977b89b0f1b067e086a4"
+purpose = "type error on line 12: the mapped log names line 12"
+
+[[shader]]
+file = "version_line.glsl"
+source = "tililix"
+commit = "-"
+licence = "MIT (this repository)"
+sha256 = "b23fa0980299a4924899b7ebcf337fc90ac96ed99290fc53e76517785d6e0548"
+purpose = "refused before compiling: #version on line 2"
+
+[[shader]]
+file = "extension_line.glsl"
+source = "tililix"
+commit = "-"
+licence = "MIT (this repository)"
+sha256 = "95e438397d900330552c037d1ad0c2e0806870b1f0550752e6e309305cba074e"
+purpose = "refused before compiling: #extension on line 2"
+
+[[shader]]
+file = "reserved_ident.glsl"
+source = "tililix"
+commit = "-"
+licence = "MIT (this repository)"
+sha256 = "05ada68cc01e3ce8326a4f7f86ed8bcc14450f420feba2714302675bfe7e2f1a"
+purpose = "refused before compiling: _tl_gain on line 2"
+
+[[shader]]
+file = "nul_byte.glsl"
+source = "tililix"
+commit = "-"
+licence = "MIT (this repository)"
+sha256 = "b8d1b7c17d00db37c923ffb5fc83a3acac821b6be1aba76ca032d4a88905a7cc"
+purpose = "refused before compiling: NUL byte on line 2"
