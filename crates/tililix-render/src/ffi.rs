@@ -393,7 +393,8 @@ mod pango_hb {
         use pango::prelude::*;
 
         /// Pango marks the one glyph of a one-letter run as a cluster start: the bit the
-        /// layout assumption names must hold it, and no other bit may.
+        /// layout assumption names must hold it, and the colour bit must not. Pango writes only
+        /// those two bits of the word; the rest is whatever the heap held, so it is masked off.
         #[test]
         fn the_cluster_start_bit_is_where_the_layout_puts_it() {
             crate::font::fonts::font_common::init();
@@ -410,7 +411,8 @@ mod pango_hb {
                 &mut glyphs,
             );
             let info = glyphs.glyph_info().first().expect("one glyph");
-            assert_eq!(vis_attr_word(info), VIS_ATTR_IS_CLUSTER_START);
+            let written = VIS_ATTR_IS_CLUSTER_START | VIS_ATTR_IS_COLOR;
+            assert_eq!(vis_attr_word(info) & written, VIS_ATTR_IS_CLUSTER_START);
             assert!(!glyph_is_color(info), "Fira Mono has no colour glyphs");
         }
     }
