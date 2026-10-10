@@ -409,6 +409,10 @@ impl ShaderLoader {
     /// `done` attached; a newer generation of the same profile supersedes the older request
     /// (all its callbacks get `Superseded`); queue full → `done(Busy)`. `done` always runs
     /// from a later main-context idle, never inside this call.
+    ///
+    /// `Superseded` covers only requests still queued or in flight. A read that finished just
+    /// before a newer generation arrived is already on its way and still answers `Done`, so
+    /// callers must drop results for keys they have evicted.
     pub(crate) fn request(
         &self,
         key: ChainKey,
@@ -446,8 +450,8 @@ impl ShaderLoader {
 }
 
 impl Drop for ShaderLoader {
-    /// Stops the thread after its current file without joining it; waiting callbacks are
-    /// dropped uncalled.
+    /// Stops the thread without joining it: it finishes the whole request in flight (every
+    /// file of it), discards the result and exits. Waiting callbacks are dropped uncalled.
     fn drop(&mut self) {
         {
             let mut queue = self.shared.lock();
