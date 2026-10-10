@@ -12,12 +12,13 @@ mod shaded;
 
 use fixture::{opaque, premul, px, refresh, BACKGROUND};
 use shaded::{
-    assert_shader_golden, at, changed_fraction, corpus, inline, library_with, rich_scene, scene,
-    worst_diff, HALVES, PASSTHROUGH,
+    as_gtk_sees_it, assert_shader_golden, at, changed_fraction, corpus, inline, library_with,
+    rich_scene, scene, worst_diff, HALVES, PASSTHROUGH, SWAP_RB,
 };
+use tililix_render::frame::FrameRenderer;
 use tililix_render::gl::GlApi;
 use tililix_render::testing::apis_under_test;
-use tililix_render::types::FrameParams;
+use tililix_render::types::{FrameParams, PresentMode};
 
 #[test]
 fn shader_golden_passthrough_matches_the_unshaded_frame() {
@@ -149,4 +150,72 @@ fn shader_golden_bloom_like() {
     let (stats, img) = fx.draw_shaded(&snap, &p, lib.programs(chain).expect("ready"));
     assert_eq!(stats.shader_passes, 1);
     assert_shader_golden("bloom_like", api, &img);
+}
+
+#[test]
+fn shader_golden_inset_opacity() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = rich_scene(api);
+        let (lib, chain) = library_with(&fx, &[inline(PASSTHROUGH), inline(HALVES)]);
+        let mut p = fx.params(&snap);
+        p.top_inset_px = 34;
+        p.size_px.1 += 34;
+        p.background.alpha = 0.92;
+        p.shader = at(chain, 0, 0);
+        let (_, img) = fx.draw_shaded(&snap, &p, lib.programs(chain).expect("ready"));
+        let want = premul(BACKGROUND, 0.92);
+        for xy in [(1, 1), (img.width - 2, 33)] {
+            let got = px(&img, xy);
+            assert!(
+                got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 1),
+                "{api:?}: header at {xy:?} is {got:?}"
+            );
+        }
+        assert_shader_golden("inset_opacity", api, &img);
+    }
+}
+
+#[test]
+fn shader_golden_passes_run_in_order() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = scene(api);
+        let (lib, chain) = library_with(&fx, &[inline(HALVES), inline(SWAP_RB)]);
+        let mut p = fx.params(&snap);
+        p.shader = at(chain, 0, 0);
+        let (_, img) = fx.draw_shaded(&snap, &p, lib.programs(chain).expect("ready"));
+        assert_eq!(px(&img, (1, 1)), opaque([255, 0, 0]), "{api:?}: top swapped to red");
+        assert_eq!(
+            px(&img, (1, img.height - 2)),
+            [0, 0, 255, 255],
+            "{api:?}: bottom swapped to blue"
+        );
+    }
+}
+
+#[test]
+fn shader_golden_direct_matches_final_pass_after_decode() {
+    for api in apis_under_test() {
+        for source in [inline(PASSTHROUGH), corpus("crt.glsl")] {
+            let (mut fx, _term, snap) = rich_scene(api);
+            let (lib, chain) = library_with(&fx, &[source]);
+            let passes = lib.programs(chain).expect("ready");
+            let mut p = fx.params(&snap);
+            p.top_inset_px = 34;
+            p.size_px.1 += 34;
+            p.background.alpha = 0.92;
+            p.cursor_visible = true;
+            p.shader = at(chain, 0, 1_500);
+            let (_, encoded) = fx.draw_shaded(&snap, &p, passes);
+            fx.renderer.set_present_mode(PresentMode::Direct);
+            let (_, direct) = fx.draw_shaded(&snap, &p, passes);
+            let seen = as_gtk_sees_it(&direct.pixels);
+            let worst = seen
+                .iter()
+                .zip(&encoded.pixels)
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap_or(0);
+            assert!(worst <= 2, "{api:?}: worst channel difference {worst}");
+        }
+    }
 }
