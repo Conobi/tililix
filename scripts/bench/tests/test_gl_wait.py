@@ -145,3 +145,32 @@ def test_lock_lines_print_the_rows_and_the_pacing_lines():
     assert "  lock rows over target: none" in lines
     assert "  pacing pane=3 now=1 deferred=2 fired=3 animate=0" in lines
     assert "  pacer window=1 ticks=9 fires=4" in lines
+
+
+OLD_PAINT = ("paint t={t} wall=5000 cpu=1000 rq=500 draw_wall=3000 draw_cpu=800 draw_rq=0 "
+             "ours_wall=2500 ours_cpu=500 ours_rq=0 calls=4 renders=2\n")
+
+
+def test_a_paint_line_without_the_draw_lock_counters_parses_them_as_none():
+    log = events.parse_app_log(HEADER + OLD_PAINT.format(t=100), pid=7)
+    expected = paint(100, 5000, 1000, 500, (3000, 800, 0), (2500, 500, 0), renders=2)
+    expected.update(draw_waits=None, draw_wait_ns=None, draw_attempts=None, draw_skips=None)
+    assert log.paints == [expected]
+
+
+def test_a_paint_line_with_some_draw_lock_counters_is_still_refused():
+    with pytest.raises(events.LogError, match="missing draw_skips"):
+        events.parse_app_log(HEADER + OLD_PAINT.format(t=1).replace("\n", " draw_waits=1 draw_wait_ns=2 draw_attempts=3\n"),
+                             pid=7)
+
+
+def test_a_build_without_the_draw_lock_counters_reports_them_as_n_a():
+    log = events.parse_app_log(HEADER + OLD_PAINT.format(t=0) + OLD_PAINT.format(t=1_000_000), pid=7)
+    f = gl_wait.lock_figures(log, 0, 1_000_001)
+    assert f["draw_waits"] is None and f["draw_attempts"] is None
+    assert "draw_wait_mean_us" not in f and "draws_skipped_pct" not in f
+    assert f["lock_rows_over"] == []
+    lines = gl_wait.lock_lines("default", f)
+    assert lines[0] == "default: draw lock wait n/a (this build writes no draw lock counters)"
+    assert "  draws in the window: n/a" in lines
+    assert not any(" 0 waits" in line or "0.0 ms/s" in line for line in lines)

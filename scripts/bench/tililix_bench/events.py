@@ -41,9 +41,11 @@ FRAMESTATS_KEYS = (
 # (wall, thread CPU, run-queue delay) for the whole phase, the panes' draws and the
 # `Presenter::frame` calls within them, then the call and rendered-frame counts, then the
 # draw-lock figures since start-up: draw waits, their total ns, draw lock attempts and skips.
+# Builds older than the draw-lock counters write none of PAINT_LOCK_KEYS; they parse as None.
+PAINT_LOCK_KEYS = ("draw_waits", "draw_wait_ns", "draw_attempts", "draw_skips")
 PAINT_KEYS = (
     "wall", "cpu", "rq", "draw_wall", "draw_cpu", "draw_rq", "ours_wall", "ours_cpu", "ours_rq", "calls", "renders",
-    "draw_waits", "draw_wait_ns", "draw_attempts", "draw_skips",
+    *PAINT_LOCK_KEYS,
 )
 # Keys of a `drawlock` line after `pane=`: one per pane at the final flush, summing its draws'
 # terminal-lock attempts. A `boosts` line carries `ok` and `refused` (parse-thread boosts).
@@ -159,6 +161,15 @@ def _lockhist(fields, lineno):
     return LockHist(fields["site"], _int(fields, "max", lineno), buckets, optional("count"), optional("sum_ns"))
 
 
+def _paint(fields, lineno):
+    """A `paint` line's figures; the draw-lock counters are all present or all None (an older build)."""
+    absent = not any(name in fields for name in PAINT_LOCK_KEYS)
+    return {
+        name: None if absent and name in PAINT_LOCK_KEYS else _int(fields, name, lineno)
+        for name in ("t", *PAINT_KEYS)
+    }
+
+
 def open_owned(path, uid=None):
     """Opens a log for binary reading, refusing what another user could plant at
     its path in a shared temp directory: a symlink (O_NOFOLLOW), a FIFO or other
@@ -209,7 +220,7 @@ def parse_app_log(text, pid=None):
             log.framestats[pane] = {name: _int(fields, name, lineno) for name in FRAMESTATS_KEYS}
             continue
         if kind == "paint":
-            log.paints.append({name: _int(fields, name, lineno) for name in ("t", *PAINT_KEYS)})
+            log.paints.append(_paint(fields, lineno))
             continue
         if kind == "drawlock":
             pane = _int(fields, "pane", lineno)

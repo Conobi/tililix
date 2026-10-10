@@ -182,9 +182,12 @@ def lock_figures(log, t0, t1):
     reads), plus the histogram and per-pane rows, which count since launch."""
     figures = {}
     reads = window_reads(log.paints, t0, t1)
-    if reads:
+    if reads and any(read[k] is None for read in reads for k in events.PAINT_LOCK_KEYS):
+        # A build without the draw-lock counters: None marks the rows n/a rather than 0.
+        figures.update(draw_waits=None, draw_wait_ms=None, draw_wait_ms_per_s=None, draw_attempts=None)
+    elif reads:
         first, last = reads
-        delta = {k: last[k] - first[k] for k in ("draw_waits", "draw_wait_ns", "draw_attempts", "draw_skips")}
+        delta = {k: last[k] - first[k] for k in events.PAINT_LOCK_KEYS}
         span_s = max(last["t"] - first["t"], 1) / 1e6
         figures.update(
             draw_waits=delta["draw_waits"],
@@ -220,7 +223,7 @@ def lock_figures(log, t0, t1):
 
 def lock_rows_over(figures):
     """Names of the lock rows over their target (the ≥ 1 ms share by its upper end); rows the
-    run did not measure are left out."""
+    run did not measure, or the build does not write (None), are left out."""
     limits = (
         ("draw_wait_ms_per_s", GATE_LOCK_MS_PER_S),
         ("draw_wait_p99_us_max", GATE_LOCK_P99_US),
@@ -228,12 +231,14 @@ def lock_rows_over(figures):
         ("draws_skipped_pct", GATE_SKIPPED_PCT),
         ("max_consecutive_skips", GATE_CONSECUTIVE_SKIPS),
     )
-    return [name for name, limit in limits if name in figures and figures[name] > limit]
+    return [name for name, limit in limits if figures.get(name) is not None and figures[name] > limit]
 
 
 def lock_lines(name, f):
     """The lock rows of one run, then its pacing lines as the build wrote them."""
-    if "draw_waits" in f:
+    if "draw_waits" in f and f["draw_waits"] is None:
+        head = f"{name}: draw lock wait n/a (this build writes no draw lock counters)"
+    elif "draw_waits" in f:
         mean = f"mean {f['draw_wait_mean_us']:.0f} µs" if "draw_wait_mean_us" in f else "no wait"
         head = (f"{name}: draw lock wait {f['draw_wait_ms_per_s']:.1f} ms/s over the window "
                 f"({f['draw_wait_ms']:.1f} ms in {f['draw_waits']} waits, {mean})")
@@ -244,7 +249,9 @@ def lock_lines(name, f):
                  f"{f['draw_waits_ge_1ms_pct_min']:.2f}–{f['draw_waits_ge_1ms_pct_max']:.2f} %, "
                  f"max {f['draw_wait_max_us']} µs")
     out = [head]
-    if "draws_skipped_pct" in f:
+    if "draw_attempts" in f and f["draw_attempts"] is None:
+        out.append("  draws in the window: n/a")
+    elif "draws_skipped_pct" in f:
         out.append(f"  draws in the window: {f['draw_attempts']} lock attempts, {f['draws_skipped_pct']:.1f} % skipped")
     if "max_consecutive_skips" in f:
         out.append(f"  since launch: {f['draws_blocked_pct']:.1f} % blocking, "
