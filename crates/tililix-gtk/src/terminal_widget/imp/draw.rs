@@ -12,6 +12,7 @@ use tililix_core::bench::LockSite;
 use tililix_core::PaneBackground;
 use tililix_render::types::{FeatureSetId, FrameParams, SrgbAlpha, UnfocusedEffects};
 use tililix_term::hold::{self, HoldDecision, HOLD_TIMEOUT};
+use tililix_term::pacing::Route;
 use tililix_term::shared::{DrawLockPolicy, LockMode, LockOutcome, TerminalShared, TryLock};
 use tililix_vt::hold::HoldState;
 use tililix_vt::snapshot::{BeginOutcome, CursorShape, RenderGuard, RenderHandle, Snapshot};
@@ -619,9 +620,19 @@ impl super::TerminalWidget {
         });
     }
 
-    /// New output of this pane wants a frame. Queues a draw when visible.
+    /// New output of this pane wants a frame. Hidden: nothing (the reveal
+    /// draws). In a Tililix window its pacer decides: focused panes draw now,
+    /// unfocused ones at most 30 times a second on one shared slow tick.
+    /// Elsewhere: drawn now.
     pub(in crate::terminal_widget) fn request_output_draw(&self) {
-        if self.is_visible() {
+        if !self.is_visible() {
+            return;
+        }
+        let Some(window) = self.pacing_window() else {
+            self.queue_draw();
+            return;
+        };
+        if window.route_output(&self.obj()) == Route::DrawNow {
             self.queue_draw();
         }
     }

@@ -208,8 +208,9 @@ impl super::TerminalWidget {
     }
 
     /// Main-thread wake callback (`G_PRIORITY_HIGH_IDLE`): applies what was merged
-    /// since the last wake in a fixed order, then queues one draw unless the
-    /// last painted snapshot already holds every feed. Takes no terminal lock
+    /// since the last wake in a fixed order, then asks for one draw (through
+    /// the window's pacer) unless the last painted snapshot already holds
+    /// every feed. Takes no terminal lock
     /// (under a flood each take waits behind a parse slice, and re-posted wakes
     /// would starve the paint); the draw's snapshot moves the scrollbar and
     /// pointer shape. `shell-exited` comes after this wake's other
@@ -264,7 +265,7 @@ impl super::TerminalWidget {
         }
         // A frame already in flight usually copied this output: draw only for newer feeds.
         if self.is_visible() && shared.has_unpainted_output(self.frame.painted_fed.get()) {
-            self.queue_draw();
+            self.request_output_draw();
         }
     }
 

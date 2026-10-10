@@ -35,6 +35,12 @@ mod imp {
     use libadwaita::subclass::prelude::*;
     use tililix_core::WindowId;
 
+    /// Weak handles of the panes this window's pacer knows.
+    pub(super) type PacedPanes = std::collections::HashMap<
+        crate::terminal_widget::PaneKey,
+        glib::WeakRef<crate::terminal_widget::TerminalWidget>,
+    >;
+
     /// Inner implementation for [`super::Window`].
     pub struct Window {
         /// The tab view holding tab pages.
@@ -98,6 +104,16 @@ mod imp {
         /// position. `create-window` names no page, so this is how it learns
         /// which tab is being torn off.
         pub(super) dragged_page: RefCell<Option<(glib::WeakRef<adw::TabPage>, i32)>>,
+        /// Draw pacing of this window's unfocused panes.
+        pub(super) pacer:
+            RefCell<tililix_term::pacing::WindowPacer<crate::terminal_widget::PaneKey>>,
+        /// The panes a slow tick may hand back, by key.
+        pub(super) paced_panes: RefCell<PacedPanes>,
+        /// The slow tick callback is installed on the frame clock.
+        pub(super) pacer_tick: Cell<bool>,
+        /// Slow ticks run, and those that fired.
+        #[cfg(test)]
+        pub(super) pacer_counts: Cell<(u64, u64)>,
     }
 
     impl Default for Window {
@@ -129,6 +145,11 @@ mod imp {
                 toasts: RefCell::new(None),
                 tab_overview: RefCell::new(None),
                 dragged_page: RefCell::new(None),
+                pacer: RefCell::new(tililix_term::pacing::WindowPacer::new()),
+                paced_panes: RefCell::default(),
+                pacer_tick: Cell::new(false),
+                #[cfg(test)]
+                pacer_counts: Cell::new((0, 0)),
             }
         }
     }
@@ -873,6 +894,9 @@ use glib::subclass::types::ObjectSubclassIsExt;
 use glib::Object;
 use gtk4::prelude::*;
 use libadwaita as adw;
+
+use crate::terminal_widget::{PaneKey, TerminalWidget};
+use tililix_term::pacing::Route;
 
 /// Disables libadwaita's tab-page drop target(s) on the tab *view* (the window
 /// body), so a tab released over the body tears off into its own window instead
@@ -2013,6 +2037,162 @@ impl Window {
 /// per-frame cost is a handful of bounds lookups, and no CSS is written unless
 /// an answer actually changed.
 const SCROLL_RESAMPLE_FRAMES: u16 = 60;
+
+/// The frame clock's refresh interval when it reports none (60 Hz).
+const FALLBACK_REFRESH: Duration = Duration::from_micros(16_667);
+
+/// The pacer's clock: `glib::monotonic_time()` as a Duration. Every pacer
+/// call reads it at the call; the frame clock's frame time never feeds it.
+pub(crate) fn pacer_now() -> Duration {
+    Duration::from_micros(glib::monotonic_time() as u64)
+}
+
+/// Clears the window's "slow tick installed" flag when GTK drops the tick
+/// callback: it returned `Break`, or the window was unrealized.
+struct PacerTickGuard(glib::WeakRef<Window>);
+
+impl Drop for PacerTickGuard {
+    fn drop(&mut self) {
+        if let Some(window) = self.0.upgrade() {
+            window.imp().pacer_tick.set(false);
+        }
+    }
+}
+
+impl Window {
+    /// Routes `pane`'s output through this window's pacer; on `Deferred`
+    /// remembers the pane (weak) and installs the one slow tick.
+    pub(crate) fn route_output(&self, pane: &TerminalWidget) -> Route {
+        let imp = self.imp();
+        let key = pane.pane_key();
+        let route = imp
+            .pacer
+            .borrow_mut()
+            .on_output(key, pane.is_focused_pane(), pacer_now());
+        if route == Route::Deferred {
+            imp.paced_panes.borrow_mut().insert(key, pane.downgrade());
+            self.ensure_pacer_tick();
+        }
+        route
+    }
+
+    /// `pane` is hidden, focused, moving to another window or closing: its
+    /// waiting output, its animation and its echo wait are dropped here.
+    pub(crate) fn pacer_forget(&self, pane: &TerminalWidget) {
+        let key = pane.pane_key();
+        self.imp().pacer.borrow_mut().forget(key);
+        self.imp().paced_panes.borrow_mut().remove(&key);
+    }
+
+    /// Input reached the focused `pane`: the next due slow tick waits for its
+    /// echo (`ECHO_WAIT_MAX` at most).
+    pub(crate) fn pacer_input(&self, pane: &TerminalWidget) {
+        self.imp()
+            .pacer
+            .borrow_mut()
+            .on_input(pane.pane_key(), pacer_now());
+    }
+
+    /// `pane` painted output fed after its input, or lost the focus: its echo
+    /// wait ends.
+    pub(crate) fn pacer_echo_painted(&self, pane: &TerminalWidget) {
+        self.imp()
+            .pacer
+            .borrow_mut()
+            .on_echo_painted(pane.pane_key());
+    }
+
+    /// Unfocused `always` shader panes: animated at every slow tick; installs
+    /// the tick when needed.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "called once shader panes animate")
+    )]
+    pub(crate) fn pacer_set_animating(&self, pane: &TerminalWidget, animating: bool) {
+        let imp = self.imp();
+        let key = pane.pane_key();
+        imp.pacer.borrow_mut().set_animating(key, animating);
+        if animating {
+            imp.paced_panes.borrow_mut().insert(key, pane.downgrade());
+            self.ensure_pacer_tick();
+        }
+    }
+
+    /// Installs the one slow tick when the pacer needs it and none runs.
+    fn ensure_pacer_tick(&self) {
+        let imp = self.imp();
+        if imp.pacer_tick.get() || !imp.pacer.borrow().needs_tick() {
+            return;
+        }
+        imp.pacer_tick.set(true);
+        let guard = PacerTickGuard(self.downgrade());
+        self.add_tick_callback(move |window, clock| {
+            let _guard = &guard;
+            window.on_pacer_tick(clock)
+        });
+    }
+
+    /// One frame-clock tick of the slow tick: draws what fired, then removes
+    /// itself once nothing waits or animates.
+    fn on_pacer_tick(&self, clock: &gtk4::gdk::FrameClock) -> glib::ControlFlow {
+        let imp = self.imp();
+        // The frame time is only the base of the refresh query.
+        let refresh = match clock.refresh_info(clock.frame_time()).0 {
+            interval if interval > 0 => Duration::from_micros(interval as u64),
+            _ => FALLBACK_REFRESH,
+        };
+        let draws = imp.pacer.borrow_mut().tick(pacer_now(), refresh);
+        #[cfg(test)]
+        {
+            let (ticks, fires) = imp.pacer_counts.get();
+            imp.pacer_counts
+                .set((ticks + 1, fires + u64::from(!draws.is_empty())));
+        }
+        for key in &draws.output {
+            if let Some(pane) = self.paced_pane(*key) {
+                pane.draw_paced();
+            }
+        }
+        for key in &draws.animate {
+            if let Some(pane) = self.paced_pane(*key) {
+                pane.advance_animation();
+            }
+        }
+        if imp.pacer.borrow().needs_tick() {
+            glib::ControlFlow::Continue
+        } else {
+            glib::ControlFlow::Break
+        }
+    }
+
+    /// The live pane behind `key`; a dropped one is forgotten.
+    fn paced_pane(&self, key: PaneKey) -> Option<TerminalWidget> {
+        let imp = self.imp();
+        let pane = imp
+            .paced_panes
+            .borrow()
+            .get(&key)
+            .and_then(glib::WeakRef::upgrade);
+        if pane.is_none() {
+            imp.pacer.borrow_mut().forget(key);
+            imp.paced_panes.borrow_mut().remove(&key);
+        }
+        pane
+    }
+}
+
+#[cfg(test)]
+impl Window {
+    /// Whether the slow tick callback is installed.
+    pub(crate) fn pacer_tick_installed(&self) -> bool {
+        self.imp().pacer_tick.get()
+    }
+
+    /// Slow ticks run, and those that fired, since the window was built.
+    pub(crate) fn pacer_tick_counts(&self) -> (u64, u64) {
+        self.imp().pacer_counts.get()
+    }
+}
 
 /// CSS class carried by every Tililix window, and by nothing else.
 ///

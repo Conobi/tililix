@@ -121,6 +121,29 @@ impl super::TerminalWidget {
     }
 }
 
+impl super::TerminalWidget {
+    /// Receives the keystrokes now: keyboard focus inside the active window.
+    pub(in crate::terminal_widget) fn is_focused_pane(&self) -> bool {
+        self.vis.state.get().focused()
+    }
+
+    /// The Tililix window whose pacer routes this pane's draws; `None` outside
+    /// one (a bare window draws directly).
+    pub(in crate::terminal_widget) fn pacing_window(&self) -> Option<crate::window::Window> {
+        self.obj()
+            .root()
+            .and_then(|root| root.dynamic_cast::<crate::window::Window>().ok())
+    }
+}
+
+impl crate::terminal_widget::TerminalWidget {
+    /// Whether this pane receives the keystrokes now (keyboard focus inside
+    /// the active window); its output is never paced then.
+    pub(crate) fn is_focused_pane(&self) -> bool {
+        self.imp().is_focused_pane()
+    }
+}
+
 /// X11 sets MINIMIZED together with SUSPENDED (so `notify::suspended`
 /// covers it); Wayland reports only SUSPENDED. Read on each sample.
 fn toplevel_minimized(window: &gtk4::Window) -> bool {

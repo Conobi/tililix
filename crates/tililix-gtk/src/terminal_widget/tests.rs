@@ -1824,3 +1824,220 @@ mod draw_lock_tests {
         assert_eq!((snap.rows(), snap.cols()), (after.rows, after.cols));
     }
 }
+
+/// Draw pacing through the pane's window. Counts frame-clock ticks and
+/// presenter renders, never seconds.
+mod pacer_tests {
+    use super::*;
+    use crate::application::Application;
+    use gtk4::prelude::*;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use tililix_core::SplitDirection;
+
+    /// Pumps the main loop for about `ms` ms.
+    fn pump(ms: usize) {
+        let ctx = glib::MainContext::default();
+        for _ in 0..ms {
+            ctx.iteration(false);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// What every test pane runs: `cat` with the terminal's echo off, so typed
+    /// bytes and mouse reports reach no user shell and print nothing; each
+    /// test feeds the output (and the echo) it needs itself.
+    fn neutral_launch() -> tililix_pty::Launch {
+        let argv = ["sh", "-c", "stty -echo; exec cat"].map(std::ffi::OsString::from);
+        tililix_pty::Launch::command(&argv, std::path::Path::new("/")).expect("sh is on PATH")
+    }
+
+    /// One window, one tab split in two, both panes running
+    /// [`neutral_launch`]. The window is forced active and the keyboard
+    /// pinned on the first pane, so `focused()` holds for it alone whatever
+    /// Xvfb's focus does. Returns the app (keep it alive), the window, the
+    /// focused pane and the unfocused one.
+    fn two_panes() -> (
+        Application,
+        crate::window::Window,
+        TerminalWidget,
+        TerminalWidget,
+    ) {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let app = Application::default();
+        let profile = app.config().default_profile.clone();
+        let first = crate::cli_ops::open_window(
+            &app,
+            Some(crate::cli_ops::NewPane {
+                profile,
+                title: None,
+                launch: neutral_launch(),
+            }),
+        );
+        pump(300);
+        let (wid, tid) = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            (ws.windows()[0].id, ws.windows()[0].tabs[0])
+        };
+        let summary = app
+            .workspace()
+            .borrow_mut()
+            .split_pane(tid, first, SplitDirection::Horizontal, None)
+            .expect("a split");
+        let (_, second) = summary.new_pane.expect("a split mints a pane");
+        // `create_terminal` takes the stashed launch instead of the profile's shell.
+        app.stash_launch(second, neutral_launch());
+        crate::reconcile::apply(&app, &summary);
+        pump(400);
+        let leaves = app
+            .workspace()
+            .borrow()
+            .tab(tid)
+            .expect("tab")
+            .layout
+            .leaves();
+        let tab = app.tab_widget(tid).expect("tab widget");
+        let focused = tab.terminal_for(leaves[0]).expect("first terminal");
+        let unfocused = tab.terminal_for(leaves[1]).expect("second terminal");
+        let _ = focused.grab_focus();
+        pump(100);
+        for pane in [&focused, &unfocused] {
+            pane.imp().force_toplevel_for_test(Some(true), None);
+        }
+        unfocused.imp().on_focus_change(false);
+        focused.imp().on_focus_change(true);
+        assert!(focused.is_focused_pane() && !unfocused.is_focused_pane());
+        let window = app.window_widget(wid).expect("the window");
+        pump(300);
+        (app, window, focused, unfocused)
+    }
+
+    /// The pane's GL surface.
+    fn surface(pane: &TerminalWidget) -> crate::pane_surface::PaneSurface {
+        pane.imp().surface.borrow().clone().expect("a pane surface")
+    }
+
+    /// Frames the pane's presenter rendered so far.
+    fn renders(pane: &TerminalWidget) -> u64 {
+        presenter_counters(&surface(pane)).renders
+    }
+
+    /// Runs `each(k)` at frame-clock tick k of `pane`'s window until `n`
+    /// ticks ran (10 s cap); returns the ticks run.
+    fn on_ticks(pane: &TerminalWidget, n: u32, each: impl Fn(u32) + 'static) -> u32 {
+        let seen = Rc::new(Cell::new(0u32));
+        let counter = Rc::clone(&seen);
+        let id = surface(pane).add_tick_callback(move |_, _| {
+            let k = counter.get();
+            each(k);
+            counter.set(k + 1);
+            glib::ControlFlow::Continue
+        });
+        let done = pump_until(Duration::from_secs(10), || seen.get() >= n);
+        id.remove();
+        assert!(done, "only {} of {n} frame-clock ticks", seen.get());
+        seen.get()
+    }
+
+    /// The 30 Hz cap over `ticks` frame-clock ticks that took `elapsed` on
+    /// the pacer's clock, plus 2: half the ticks, and never more than one
+    /// interval's worth of the elapsed time.
+    fn render_cap(ticks: u32, elapsed: Duration) -> u64 {
+        let by_ticks = u64::from(ticks) * 30 / 60;
+        let interval = tililix_term::pacing::UNFOCUSED_INTERVAL.as_micros();
+        let by_time = u64::try_from(elapsed.as_micros().div_ceil(interval)).unwrap_or(u64::MAX);
+        by_ticks.min(by_time) + 2
+    }
+
+    /// Whether any snapshot row contains `needle`.
+    fn shows(pane: &TerminalWidget, needle: &str) -> bool {
+        pane.imp()
+            .snapshot_text()
+            .iter()
+            .any(|l| l.contains(needle))
+    }
+
+    /// An unfocused pane flooding at every tick renders at most at the 30 Hz
+    /// cap (+2 ticks of slack); the focused pane flooding beside it renders at
+    /// every tick (−2 ticks of slack).
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh pacing_unfocused_flood"]
+    fn pacing_unfocused_flood() {
+        let (_app, _window, focused, unfocused) = two_panes();
+        let before = (renders(&focused), renders(&unfocused));
+        let started = crate::window::pacer_now();
+        let (f, u) = (focused.clone(), unfocused.clone());
+        let ticks = on_ticks(&focused, 120, move |k| {
+            f.process_output(format!("focused {k}\r\n").as_bytes());
+            u.process_output(format!("unfocused {k}\r\n").as_bytes());
+        });
+        let elapsed = crate::window::pacer_now() - started;
+        let focused_renders = renders(&focused) - before.0;
+        let paced = renders(&unfocused) - before.1;
+        let cap = render_cap(ticks, elapsed);
+        assert!(
+            paced > 0 && paced <= cap,
+            "unfocused pane: {paced} renders over {ticks} ticks, cap {cap} ({elapsed:?})"
+        );
+        assert!(
+            focused_renders + 2 >= u64::from(ticks),
+            "focused pane: {focused_renders} renders over {ticks} fed ticks ({elapsed:?})"
+        );
+    }
+
+    /// Once a flood stops, its last output is drawn and the window's slow tick
+    /// goes away: an idle window has no tick callback.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh pacing_tick_removed"]
+    fn pacing_tick_removed() {
+        let (_app, window, _focused, unfocused) = two_panes();
+        let u = unfocused.clone();
+        on_ticks(&unfocused, 30, move |k| {
+            u.process_output(format!("burst {k}\r\n").as_bytes());
+        });
+        pump(300);
+        assert!(
+            window.pacer_tick_counts().0 > 0,
+            "the flood was never paced"
+        );
+        assert!(
+            shows(&unfocused, "burst 29"),
+            "the last deferred output was drawn"
+        );
+        assert!(
+            !window.pacer_tick_installed(),
+            "the slow tick outlived the flood"
+        );
+        let (ticks, _) = window.pacer_tick_counts();
+        pump(200);
+        assert_eq!(
+            window.pacer_tick_counts().0,
+            ticks,
+            "the slow tick still runs"
+        );
+    }
+
+    /// An animating unfocused pane is asked for a frame at every slow tick
+    /// (about every other 60 Hz tick), and the tick goes once it stops.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh pacing_animating_pane_draws_at_the_slow_tick"]
+    fn pacing_animating_pane_draws_at_the_slow_tick() {
+        let (_app, window, focused, unfocused) = two_panes();
+        window.pacer_set_animating(&unfocused, true);
+        let refreshes = unfocused.imp().refresh_count();
+        let started = crate::window::pacer_now();
+        let ticks = on_ticks(&focused, 60, |_| {});
+        let elapsed = crate::window::pacer_now() - started;
+        let draws = unfocused.imp().refresh_count() - refreshes;
+        let cap = render_cap(ticks, elapsed);
+        assert!(
+            draws >= 10 && draws <= cap,
+            "{draws} draws over {ticks} ticks, cap {cap} ({elapsed:?})"
+        );
+        window.pacer_set_animating(&unfocused, false);
+        pump(100);
+        assert!(!window.pacer_tick_installed());
+    }
+}

@@ -29,6 +29,7 @@ mod tests;
 use glib::subclass::types::ObjectSubclassIsExt;
 use glib::Object;
 use gtk4::prelude::WidgetExt;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Sets what the next `TerminalWidget::new()` spawns, and the pane number
 /// exported to it as `TILILIX_PANE` (`None` exports none).
@@ -46,6 +47,20 @@ fn accessible_label(pane_number: Option<u32>) -> String {
     match pane_number {
         Some(n) => format!("Terminal pane {n}"),
         None => "Terminal pane".to_string(),
+    }
+}
+
+/// A pane's pacing identity: a process-wide serial minted at widget
+/// construction, kept across window moves (the widget does not know its
+/// `PaneId`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct PaneKey(u64);
+
+impl PaneKey {
+    /// A key no other pane of this process had.
+    fn mint() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
 }
 
@@ -172,6 +187,28 @@ impl TerminalWidget {
     pub(crate) fn set_top_inset(&self, logical_px: i32) {
         if let Some(surface) = self.imp().surface.borrow().as_ref() {
             surface.set_top_inset(logical_px);
+        }
+    }
+
+    /// This pane's key in its window's pacer.
+    pub(crate) fn pane_key(&self) -> PaneKey {
+        self.imp().pane_key
+    }
+
+    /// A slow tick routed this pane's deferred output: queues a draw.
+    pub(crate) fn draw_paced(&self) {
+        let imp = self.imp();
+        if imp.is_visible() {
+            imp.queue_draw();
+        }
+    }
+
+    /// A slow tick asks an unfocused animated pane for its next frame. Queues
+    /// a draw.
+    pub(crate) fn advance_animation(&self) {
+        let imp = self.imp();
+        if imp.is_visible() {
+            imp.queue_draw();
         }
     }
 

@@ -126,6 +126,8 @@ pub struct TerminalWidget {
     /// The pane's public (CLI / `TILILIX_PANE`) number, fixed at
     /// construction; `None` outside an application.
     pub(super) pane_number: Cell<Option<u32>>,
+    /// This pane's key in its window's pacer; never changes.
+    pub(super) pane_key: super::PaneKey,
     /// Bench scanners and frame bookkeeping.
     #[cfg(feature = "bench")]
     pub(super) bench: RefCell<crate::bench::PaneBench>,
@@ -161,6 +163,7 @@ impl Default for TerminalWidget {
             base_colors: RefCell::new(None),
             pane_background: Cell::new(None),
             pane_number: Cell::new(None),
+            pane_key: super::PaneKey::mint(),
             #[cfg(feature = "bench")]
             bench: RefCell::default(),
         }
