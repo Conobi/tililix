@@ -223,3 +223,37 @@ fn a_chain_requested_while_the_context_is_lost_compiles_and_releases() {
         h.gl().check_error().expect("no GL error");
     }
 }
+
+#[test]
+fn a_failed_chain_compiles_again_only_after_its_last_release() {
+    for api in apis_under_test() {
+        let h = harness(api);
+        let mut lib = ShaderLibrary::new(h.gl().caps());
+        let first = lib.request_chain(h.gl(), &[inline(BROKEN)]);
+        assert!(matches!(
+            settle(&mut lib, h.gl(), first),
+            ChainStatus::Failed { .. }
+        ));
+        let again = lib.request_chain(h.gl(), &[inline(BROKEN)]);
+        assert_eq!(again, first, "{api:?}: still referenced, same chain");
+        assert!(matches!(lib.status(again), ChainStatus::Failed { .. }));
+        assert!(
+            !lib.is_compiling(),
+            "{api:?}: no new compile while referenced"
+        );
+        lib.release_chain(h.gl(), again);
+        lib.release_chain(h.gl(), first);
+        let fresh = lib.request_chain(h.gl(), &[inline(BROKEN)]);
+        assert_ne!(fresh, first, "{api:?}: a new chain after the last release");
+        assert_eq!(lib.status(fresh), ChainStatus::Compiling, "{api:?}");
+        assert_eq!(
+            lib.live_programs(),
+            1,
+            "{api:?}: a fresh compile is in flight"
+        );
+        assert!(matches!(
+            settle(&mut lib, h.gl(), fresh),
+            ChainStatus::Failed { file: 0, .. }
+        ));
+    }
+}
