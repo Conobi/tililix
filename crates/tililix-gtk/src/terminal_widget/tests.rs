@@ -2274,12 +2274,10 @@ mod shader_tests {
         term.last_frame_params().is_some_and(|p| p.shader.is_some())
     }
 
-    /// Redraws the pane until its frames are shaded (20 s cap).
+    /// Waits until the pane's frames are shaded (20 s cap). Draws nothing itself: a linked
+    /// chain must redraw its panes, and a forced draw here would hide a lost redraw.
     fn until_shaded(term: &TerminalWidget) -> bool {
-        pump_until(Duration::from_secs(20), || {
-            term.imp().queue_draw_for_test();
-            shaded(term)
-        })
+        pump_until(Duration::from_secs(20), || shaded(term))
     }
 
     /// A quiet pane whose animation is off renders through its chain once, then nothing over
@@ -2401,6 +2399,56 @@ mod shader_tests {
         app_gl.shaders().hold_compiling(chain, false);
         crate::shaders::registry().hold_new_chains_for_test(false);
         assert!(until_shaded(&term), "linked once released");
+    }
+
+    /// A `Focused` pane switched to a plain profile and back gets a fresh chain: once it links,
+    /// the pane animates and draws shaded on its own, without any output or forced draw.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_relinked_chain_animates"]
+    fn shader_relinked_chain_animates() {
+        let (app, tid) = shader_app(shader_config(
+            "fx",
+            &["uniform_probe.glsl"],
+            ShaderAnimation::Focused,
+        ));
+        let id = focused(&app, tid);
+        let term = pane(&app, tid, id);
+        let tab = app.tab_widget(tid).expect("tab widget");
+        term.imp().force_toplevel_for_test(Some(true), Some(false));
+        term.imp().on_focus_change(true);
+        assert!(until_shaded(&term), "the first chain linked");
+        assert_eq!(term.imp().animation_state(), (true, false));
+        let key = crate::shaders::registry().key("fx").expect("a key");
+        let first = crate::shaders::registry().chain_for_test(&key);
+
+        tab.switch_pane_profile(id, "plain");
+        assert!(
+            pump_until(Duration::from_secs(5), || !shaded(&term)),
+            "plain draws unshaded"
+        );
+        assert_eq!(term.imp().animation_state(), (false, false));
+        assert_eq!(crate::shaders::registry().chain_for_test(&key), None);
+
+        tab.switch_pane_profile(id, "fx");
+        assert!(
+            pump_until(Duration::from_secs(20), || {
+                term.imp().animation_state() == (true, false) && shaded(&term)
+            }),
+            "the relinked chain never restarted the pane: animation {:?}, shaded {}",
+            term.imp().animation_state(),
+            shaded(&term)
+        );
+        assert_ne!(
+            crate::shaders::registry().chain_for_test(&key),
+            first,
+            "a new chain"
+        );
+        use crate::preferences::shaders::{FileStatus, ShaderStatusSource};
+        assert_eq!(
+            crate::shaders::registry().files("fx"),
+            vec![FileStatus::Ready],
+            "the editor reads the relinked chain as ready"
+        );
     }
 
     /// Counts `n` ticks of `widget`'s frame clock, queueing nothing (10 s cap).

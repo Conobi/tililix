@@ -166,7 +166,9 @@ struct Loaded {
     entries: Vec<usize>,
     /// The library chain, one reference held while a pane draws with the key.
     chain: Option<ChainId>,
-    /// Linked on the current context at the last poll; stays true once the programs are freed.
+    /// `chain` was seen linked on the current context. False whenever `chain` changes (taken
+    /// or newly requested), so the poll that sees a new chain linked redraws its panes even
+    /// when it linked at once; the editor reads `Ready` without a chain whatever this says.
     linked: bool,
 }
 
@@ -662,7 +664,10 @@ impl ShaderRegistry {
                 .retain(|weak| weak.upgrade().is_some_and(|p| &p != pane));
             let unused = state.users.is_empty();
             match &mut state.phase {
-                Phase::Loaded(loaded) if unused => loaded.chain.take(),
+                Phase::Loaded(loaded) if unused => {
+                    loaded.linked = false;
+                    loaded.chain.take()
+                }
                 _ => None,
             }
         };
@@ -707,7 +712,8 @@ impl ShaderRegistry {
         glib::idle_add_local_once(|| registry().request_chains());
     }
 
-    /// Requests a chain for each loaded key with panes and none held, then polls.
+    /// Requests a chain for each loaded key with panes and none held, then polls until each is
+    /// seen linked (or failed), even one the library linked inside the request.
     fn request_chains(&self) {
         self.requests_queued.set(false);
         let wanted: Vec<(ChainKey, Vec<Arc<ShaderSource>>)> = self
@@ -739,6 +745,8 @@ impl ShaderRegistry {
             if let Some(state) = self.keys.borrow_mut().get_mut(&key) {
                 if let Phase::Loaded(loaded) = &mut state.phase {
                     loaded.chain = Some(chain);
+                    // Not seen linked yet: the poll below fires the change once it is.
+                    loaded.linked = false;
                 }
             }
             self.notify_watchers(&key.profile);
