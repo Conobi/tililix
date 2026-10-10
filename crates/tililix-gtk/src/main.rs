@@ -152,7 +152,11 @@ fn check() -> ExitCode {
 /// loser forwards like any client. The primary validates
 /// the request before any window exists (failure → exit 1), then runs with
 /// only `argv[0]` so GOption never sees, or strips, our arguments.
+///
+/// Desktop GL is asked of GDK first, while no thread exists yet: logging,
+/// the session bus (GDBus's worker thread) and GTK all start after it.
 fn launch(mut opts: SpawnOpts) -> ExitCode {
+    launcher_env::prefer_desktop_gl();
     logging::init();
     gio::resources_register_include!("tililix.gresource")
         .expect("failed to register bundled resources");

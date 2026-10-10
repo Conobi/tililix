@@ -2,12 +2,23 @@
 //! before GTK starts, and every child sees the user's own `GDK_DEBUG`.
 
 use std::ffi::{OsStr, OsString};
-use std::sync::OnceLock;
+use std::sync::{Once, OnceLock};
 
-use tililix_core::child_env::{Restore, GDK_DEBUG_VAR};
+use tililix_core::child_env::{with_prefer_gl, Restore, GDK_DEBUG_VAR};
 
 /// `GDK_DEBUG` as this process inherited it, byte-exact; `None` when it was unset.
 static ORIGINAL: OnceLock<Option<OsString>> = OnceLock::new();
+
+/// Guards the one `set_var`.
+static PREFERRED: Once = Once::new();
+
+/// First statement of `launch()`, before any thread exists: stores the original `GDK_DEBUG`
+/// once (byte-exact) and sets `with_prefer_gl(original)`. Idempotent. The user's
+/// `GDK_DISABLE=gl-api`, or a display without desktop GL, still ends on GLES.
+pub(crate) fn prefer_desktop_gl() {
+    let original = original();
+    PREFERRED.call_once(|| std::env::set_var(GDK_DEBUG_VAR, with_prefer_gl(original)));
+}
 
 /// The inherited `GDK_DEBUG`. The first caller takes the snapshot; `prefer_desktop_gl` reads it
 /// before changing the variable, so it never sees our own value.
@@ -426,5 +437,87 @@ mod tests {
                 }
             })
             .expect("a fresh context becomes thread-default");
+    }
+
+    use tililix_core::child_env::PREFER_GL_FLAG;
+
+    /// Set in the child process only; the child test does nothing without it.
+    const GL_CHILD_VAR: &str = "TILILIX_TEST_GL_PREFER_CHILD";
+
+    /// Re-runs this test binary on `gl_prefer_gl_child` in `mode`, with no `GDK_DEBUG` and the
+    /// given `GDK_DISABLE`; returns its stdout after asserting it exited 0.
+    fn run_gl_child(mode: &str, gdk_disable: Option<&str>) -> String {
+        let exe = std::env::current_exe().expect("the test binary");
+        let mut child = std::process::Command::new(exe);
+        child
+            .args([
+                "--ignored",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+                "launcher_env::tests::gl_prefer_gl_child",
+            ])
+            .env(GL_CHILD_VAR, mode)
+            .env_remove(GDK_DEBUG_VAR)
+            .env_remove("GDK_DISABLE")
+            // gtk-test.sh provides no private bus: keep the child off the session's.
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
+        if let Some(disable) = gdk_disable {
+            child.env("GDK_DISABLE", disable);
+        }
+        let out = child.output().expect("spawn the child");
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "{mode} child failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        stdout
+    }
+
+    /// The app context is desktop GL once `prefer_desktop_gl` ran; without it the private Xvfb
+    /// gives GLES (so the flag is what changed it); `GDK_DISABLE=gl-api` still wins.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh gl_prefer_gl_picks_desktop_gl"]
+    fn gl_prefer_gl_picks_desktop_gl() {
+        crate::test_display::init_test_display_without_gl();
+        let preferred = run_gl_child("prefer", None);
+        assert!(preferred.contains("api: Gl33Core"), "{preferred}");
+        let control = run_gl_child("control", None);
+        assert!(control.contains("api: Gles30"), "{control}");
+        let disabled = run_gl_child("prefer", Some("gl-api"));
+        assert!(disabled.contains("api: Gles30"), "{disabled}");
+    }
+
+    /// Runs in the child process: sets the preference in `prefer` mode (twice: idempotent),
+    /// then initialises GTK and the app context and prints its API.
+    #[test]
+    #[ignore = "child of gl_prefer_gl_picks_desktop_gl; passes at once when run alone"]
+    fn gl_prefer_gl_child() {
+        let Some(mode) = std::env::var_os(GL_CHILD_VAR) else {
+            return;
+        };
+        if mode == "prefer" {
+            prefer_desktop_gl();
+            prefer_desktop_gl();
+            assert_eq!(
+                std::env::var_os(GDK_DEBUG_VAR).as_deref(),
+                Some(OsStr::new(PREFER_GL_FLAG)),
+                "the preference is set, once"
+            );
+            assert_eq!(
+                child_restores(),
+                [Restore {
+                    key: GDK_DEBUG_VAR,
+                    original: None,
+                }],
+                "children still get no GDK_DEBUG"
+            );
+        }
+        crate::test_display::init_test_display_without_gl();
+        let display = gdk4::Display::default().expect("the wrapper's display");
+        crate::gl_context::init(&display).unwrap_or_else(|e| panic!("{}", e.user_message()));
+        let app = crate::gl_context::app_gl().expect("init stores the AppGl");
+        println!("api: {:?}", app.gl().caps().api);
     }
 }
