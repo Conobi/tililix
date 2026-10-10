@@ -601,3 +601,68 @@ fn shader_signatures() {
         }
     }
 }
+
+#[test]
+fn shader_gl_signatures() {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use tililix_render::font::registry::GridHandle;
+    use tililix_render::font::system::FontSystem;
+    use tililix_render::frame::{FrameRenderer, Renderer};
+    use tililix_render::gl::{Gl, GlCaps};
+    use tililix_render::shader::dialect::ShaderExtensions;
+    use tililix_render::shader::library::{ChainId, ChainStatus, PassProgram, ShaderLibrary};
+    use tililix_render::shader::source::ShaderSource;
+    use tililix_render::types::{FrameParams, FrameStats, RenderError, RenderedFrame, ShaderFrame};
+    use tililix_vt::snapshot::Snapshot;
+
+    let _: fn(&GlCaps) -> ShaderLibrary = ShaderLibrary::new;
+    let _: fn(&mut ShaderLibrary, &Gl, &[Arc<ShaderSource>]) -> ChainId =
+        ShaderLibrary::request_chain;
+    let _: fn(&mut ShaderLibrary, &Gl) -> Vec<(ChainId, ChainStatus)> = ShaderLibrary::poll;
+    let _: fn(&ShaderLibrary, ChainId) -> ChainStatus = ShaderLibrary::status;
+    let _: fn(&ShaderLibrary, ChainId) -> Option<&[PassProgram]> = ShaderLibrary::programs;
+    let _: fn(&ShaderLibrary) -> bool = ShaderLibrary::is_compiling;
+    let _: fn(&mut ShaderLibrary, &Gl, ChainId) = ShaderLibrary::release_chain;
+    let _: fn(&mut ShaderLibrary) = ShaderLibrary::context_lost;
+    let _: fn(&mut ShaderLibrary, ChainId, bool) = ShaderLibrary::hold_compiling;
+    let _ = [
+        ChainStatus::Compiling,
+        ChainStatus::Ready,
+        ChainStatus::Failed {
+            file: 0,
+            log: Vec::new(),
+        },
+    ];
+    let _: fn(
+        &mut Renderer,
+        &Gl,
+        &mut FontSystem,
+        &GridHandle,
+        &Snapshot,
+        &FrameParams,
+        &[PassProgram],
+    ) -> Result<RenderedFrame, RenderError> = <Renderer as FrameRenderer>::render_shaded;
+    /// Pins every `ShaderFrame` field by name and type.
+    fn shader_frame(chain: ChainId) -> ShaderFrame {
+        ShaderFrame {
+            chain,
+            anim_seq: 0,
+            frame_time: Duration::ZERO,
+        }
+    }
+    let _ = shader_frame;
+    let _: u32 = FrameStats::default().shader_passes;
+    let _ = ShaderExtensions {
+        pack420: false,
+        implicit_conversions: false,
+        parallel_compile: false,
+    };
+}
+
+#[test]
+fn shader_library_is_not_send() {
+    use tililix_render::shader::library::ShaderLibrary;
+    let _ = <ShaderLibrary as AmbiguousIfSend<_>>::some_item;
+}
