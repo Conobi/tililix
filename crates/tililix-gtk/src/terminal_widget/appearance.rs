@@ -219,9 +219,10 @@ impl super::TerminalWidget {
 
     /// Feeds the profile's cursor style (`\x1b[N q`) when it differs from the one last
     /// applied, so the relayouts that re-apply every pane's profile never override a shape
-    /// the program set. Called on profile apply and hot reload.
-    pub(crate) fn apply_cursor_config(&self, style: tililix_core::CursorStyle) {
-        if self.imp().applied_cursor_style.replace(Some(style)) == Some(style) {
+    /// the program set. `force` (a config reload) feeds it anyway: the edited config wins over
+    /// the program's shape.
+    pub(crate) fn apply_cursor_config(&self, style: tililix_core::CursorStyle, force: bool) {
+        if self.imp().applied_cursor_style.replace(Some(style)) == Some(style) && !force {
             return;
         }
         let param = style.decscusr_param();

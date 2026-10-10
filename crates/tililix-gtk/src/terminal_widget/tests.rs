@@ -141,7 +141,7 @@ fn no_terminal_path_nests_the_lock() {
     widget.imp().begin_selection((151, 0), 3, true);
     assert!(widget.try_perform_action("terminal.copy"));
     widget.imp().on_typing();
-    widget.apply_cursor_config(tililix_core::CursorStyle::Bar);
+    widget.apply_cursor_config(tililix_core::CursorStyle::Bar, false);
     let scheme = tililix_core::color_scheme::bundled_color_schemes()
         .get(tililix_core::DEFAULT_SCHEME)
         .expect("the default scheme is bundled");

@@ -1368,9 +1368,10 @@ impl TabWidget {
     }
 
     /// Applies `pane_id`'s profile. Font, cursor style and the header/status font always follow
-    /// it (each a no-op when unchanged); the scheme (wrapper class, VT colours) only when the
-    /// class differs or `force` is set (hot reload, where profile fields may change under one
-    /// scheme name). Returns whether the scheme was applied.
+    /// it (each a no-op when unchanged, except the cursor style under `force`); the scheme
+    /// (wrapper class, VT colours) only when the class differs or `force` is set (hot reload,
+    /// where profile fields may change under one scheme name). Returns whether the scheme was
+    /// applied.
     pub(crate) fn ensure_pane_profile(
         &self,
         pane_id: PaneId,
@@ -1398,7 +1399,7 @@ impl TabWidget {
         if let Some(terminal) = self.terminal_for(pane_id) {
             family_changed |= terminal.font_family() != profile.font_family;
             terminal.apply_font_config(profile);
-            terminal.apply_cursor_config(profile.cursor_style);
+            terminal.apply_cursor_config(profile.cursor_style, force);
             terminal.apply_shader_profile(
                 crate::shaders::resolved_profile_name(profile_name, &config),
                 profile,
@@ -6276,6 +6277,62 @@ mod tests {
             Some(terminal.upcast_ref::<gtk4::Widget>()),
             "the survivor lost the focus to {:?}",
             focus.as_ref().map(|w| w.type_().name())
+        );
+    }
+
+    /// A relayout re-applying the pane's profile keeps the cursor shape the program set; a
+    /// config reload (forced) puts the profile's style back.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh cursor_style_reload"]
+    fn cursor_style_reload_wins_over_the_program() {
+        use tililix_vt::snapshot::CursorShape;
+        let (app, tid, tab) = seeded_app();
+        let pane = tab.focused_pane();
+        let mut config = app.config();
+        let name = config.default_profile.clone();
+        config
+            .profiles
+            .entry(name.clone())
+            .or_default()
+            .cursor_style = tililix_core::CursorStyle::Bar;
+        app.set_config_for_test(config);
+        let term = tab.terminal_for(pane).expect("a terminal");
+        let shape = |term: &TerminalWidget| {
+            term.force_repaint();
+            pump(200);
+            term.snapshot_cursor_shape()
+        };
+        let layout = || {
+            app.workspace()
+                .borrow()
+                .tab(tid)
+                .expect("tab")
+                .layout
+                .clone()
+        };
+        tab.switch_pane_profile(pane, &name);
+        pump(200);
+        assert_eq!(shape(&term), Some(CursorShape::Bar), "the profile's style");
+
+        // The program asks for a block cursor (DECSCUSR 2).
+        term.process_output(b"\x1b[2 q");
+        assert_eq!(
+            shape(&term),
+            Some(CursorShape::Block),
+            "the program's shape"
+        );
+        tab.ensure_pane_schemes(&layout());
+        assert_eq!(
+            shape(&term),
+            Some(CursorShape::Block),
+            "a relayout keeps the program's shape"
+        );
+
+        tab.force_apply_profiles(&layout());
+        assert_eq!(
+            shape(&term),
+            Some(CursorShape::Bar),
+            "a config reload re-applies the profile's style"
         );
     }
 
