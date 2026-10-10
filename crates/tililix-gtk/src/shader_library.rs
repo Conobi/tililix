@@ -102,6 +102,19 @@ pub(crate) fn import_name(source: &Path) -> Result<String, ImportError> {
     Ok(name.to_owned())
 }
 
+/// `dir` when it may be handed to `xdg-open`: an absolute path, which can never start with
+/// `-` and be read as an option. Otherwise the reason, for the Shader Library row.
+pub(crate) fn openable_folder(dir: &Path) -> Result<&Path, String> {
+    if dir.is_absolute() {
+        Ok(dir)
+    } else {
+        Err(format!(
+            "the shader library folder {} is not an absolute path",
+            dir.display()
+        ))
+    }
+}
+
 /// Tells temp files of concurrent imports apart.
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -303,6 +316,22 @@ mod tests {
         );
         assert!(list(&dir).names.is_empty(), "not listed either");
         let _ = std::fs::remove_dir_all(&config);
+    }
+
+    /// Adversary: only an absolute folder reaches `xdg-open`, so its argument can never start
+    /// with `-` and be read as an option.
+    #[test]
+    fn shader_library_adversary_only_an_absolute_folder_is_opened() {
+        let ok = Path::new("/h/ann/.config/tililix/shaders");
+        assert_eq!(openable_folder(ok), Ok(ok));
+        for relative in ["-n/tililix/shaders", "--help", "shaders", ""] {
+            let refused = openable_folder(Path::new(relative));
+            assert!(refused.is_err(), "{relative:?}");
+            assert!(
+                refused.unwrap_err().contains("not an absolute path"),
+                "{relative:?}"
+            );
+        }
     }
 
     #[test]

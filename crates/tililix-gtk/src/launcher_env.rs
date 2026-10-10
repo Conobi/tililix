@@ -54,8 +54,16 @@ fn apply_restores(cmd: &mut std::process::Command, restores: &[Restore<'_>]) {
 }
 
 /// Opens `target` (a URL or an absolute path) with `xdg-open`, the user's own `GDK_DEBUG`
-/// restored, reaped like [`spawn_reaped`]. Main thread in the app. Returns the child's pid.
+/// restored, reaped like [`spawn_reaped`]. Main thread in the app. Returns the child's pid. A
+/// target starting with `-` is refused (`InvalidInput`): xdg-open would read it as an option.
 pub(crate) fn xdg_open(target: &OsStr) -> std::io::Result<u32> {
+    use std::os::unix::ffi::OsStrExt;
+    if target.as_bytes().starts_with(b"-") {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "refusing to pass an option-like argument to xdg-open",
+        ));
+    }
     let mut open = std::process::Command::new("xdg-open");
     open.arg(target);
     restore_for_child(&mut open);
@@ -81,6 +89,15 @@ mod tests {
     use super::*;
     use std::os::unix::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
+
+    /// Adversary: a target that xdg-open would read as an option is refused before any spawn.
+    #[test]
+    fn xdg_open_refuses_an_option_like_target() {
+        for target in ["-h", "--manual", "-"] {
+            let error = xdg_open(OsStr::new(target)).expect_err(target);
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{target}");
+        }
+    }
 
     #[test]
     fn restore_for_child_sets_or_removes_each_variable() {
