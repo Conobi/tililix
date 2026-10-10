@@ -1,0 +1,689 @@
+//! Untrusted shader text, checked before it reaches the GL compiler: size, encoding, the
+//! `#version`/`#extension` lines the prefix owns, and the identifier prefix of our helpers.
+//! Syntax, a missing `mainImage` or a redeclared uniform are left to the compiler's log.
+
+use std::borrow::Cow;
+
+use sha2::{Digest, Sha256};
+
+/// Largest accepted shader file (Ghostty reads at most this much).
+pub const MAX_SOURCE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Identifiers starting with this belong to the prefix's helpers. The check prevents
+/// accidental collisions only: it is not a security boundary, and a name built with `##`
+/// escapes it (the compile then fails and the log says why).
+pub const RESERVED_PREFIX: &str = "_tl_";
+
+/// Most bytes of an offending identifier a `Reserved` error repeats.
+const SHOWN_IDENT_BYTES: usize = 64;
+
+/// Validated shader text and its SHA-256; only `validate` builds one. Shared as `Arc`.
+#[derive(PartialEq, Eq)]
+pub struct ShaderSource {
+    text: String,
+    sha256: [u8; 32],
+    defines_normalize: bool,
+}
+
+impl ShaderSource {
+    /// The file's text, byte for byte as read.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// SHA-256 of the text: programs are shared by content, whatever the path.
+    pub fn sha256(&self) -> [u8; 32] {
+        self.sha256
+    }
+
+    /// The source defines (not calls, not declares) a function `normalize`. GLSL ES forbids
+    /// overloading a built-in, so the ES prefix then renames it.
+    pub fn defines_normalize(&self) -> bool {
+        self.defines_normalize
+    }
+}
+
+/// Length, hash prefix and the `normalize` flag: the text itself may be 4 MiB.
+impl std::fmt::Debug for ShaderSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = &self.sha256;
+        f.debug_struct("ShaderSource")
+            .field("len", &self.text.len())
+            .field(
+                "sha256",
+                &format_args!("{:02x}{:02x}{:02x}{:02x}…", s[0], s[1], s[2], s[3]),
+            )
+            .field("defines_normalize", &self.defines_normalize)
+            .finish()
+    }
+}
+
+/// Why a shader file was refused before compiling. Lines are physical lines, 1-based.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SourceError {
+    #[error("larger than 4 MiB")]
+    TooLarge,
+    #[error("line {line}: not UTF-8")]
+    NotUtf8 { line: usize },
+    #[error("line {line}: NUL byte")]
+    Nul { line: usize },
+    #[error("empty or comments only")]
+    Empty,
+    #[error("line {line}: #version is set by Tililix")]
+    VersionDirective { line: usize },
+    #[error("line {line}: #extension is not allowed")]
+    ExtensionDirective { line: usize },
+    #[error("line {line}: `{ident}` uses the reserved prefix _tl_")]
+    Reserved { line: usize, ident: String },
+}
+
+/// Linear, never panics; `bytes` longer than `MAX_SOURCE_BYTES` → `TooLarge`. Checks run in
+/// this order: size, UTF-8, NUL, then one pass over the tokens (first offending token wins),
+/// then emptiness. A `Reserved` error repeats at most 64 bytes of the identifier.
+pub fn validate(bytes: Vec<u8>) -> Result<ShaderSource, SourceError> {
+    if bytes.len() > MAX_SOURCE_BYTES {
+        return Err(SourceError::TooLarge);
+    }
+    let text = String::from_utf8(bytes).map_err(|e| SourceError::NotUtf8 {
+        line: line_at(e.as_bytes(), e.utf8_error().valid_up_to()),
+    })?;
+    if let Some(at) = text.bytes().position(|b| b == 0) {
+        return Err(SourceError::Nul {
+            line: line_at(text.as_bytes(), at),
+        });
+    }
+    let defines_normalize = check(text.as_bytes())?;
+    let mut sha256 = [0u8; 32];
+    sha256.copy_from_slice(&Sha256::digest(text.as_bytes()));
+    Ok(ShaderSource {
+        text,
+        sha256,
+        defines_normalize,
+    })
+}
+
+/// 1-based physical line of byte `offset`.
+fn line_at(bytes: &[u8], offset: usize) -> usize {
+    1 + bytes[..offset.min(bytes.len())]
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count()
+}
+
+/// The directive, prefix and emptiness checks in one pass over the tokens; returns whether
+/// `normalize` is defined.
+fn check(text: &[u8]) -> Result<bool, SourceError> {
+    let spliced = splice(text);
+    let mut checker = Checker::default();
+    for token in Tokens::new(&spliced) {
+        checker.feed(token)?;
+    }
+    if checker.any {
+        Ok(checker.defines_normalize)
+    } else {
+        Err(SourceError::Empty)
+    }
+}
+
+/// Stands for one removed backslash-newline in spliced text (a real NUL is refused before).
+const JOIN: u8 = 0;
+
+/// Each backslash-newline (`\` LF or `\` CR LF) replaced by one `JOIN`, as the GLSL
+/// preprocessor splices lines before anything else. Borrows when there is no backslash.
+fn splice(text: &[u8]) -> Cow<'_, [u8]> {
+    if !text.contains(&b'\\') {
+        return Cow::Borrowed(text);
+    }
+    let mut out = Vec::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(&byte) = text.get(at) {
+        let skip = match (byte, text.get(at + 1), text.get(at + 2)) {
+            (b'\\', Some(&b'\n'), _) => 2,
+            (b'\\', Some(&b'\r'), Some(&b'\n')) => 3,
+            _ => 0,
+        };
+        if skip > 0 {
+            out.push(JOIN);
+            at += skip;
+        } else {
+            out.push(byte);
+            at += 1;
+        }
+    }
+    Cow::Owned(out)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Ident,
+    Number,
+    Punct(u8),
+    /// One byte of a non-ASCII character.
+    Other,
+}
+
+/// One significant token: comments and whitespace skipped, joins removed from its text.
+#[derive(Debug, Clone)]
+struct Token<'a> {
+    kind: Kind,
+    text: Cow<'a, [u8]>,
+    /// Physical line of its first byte, 1-based.
+    line: usize,
+    /// First token of its logical line (only whitespace and comments before it).
+    starts_line: bool,
+}
+
+/// The tokens of spliced text, in order, in one pass.
+struct Tokens<'a> {
+    text: &'a [u8],
+    at: usize,
+    line: usize,
+    starts_line: bool,
+}
+
+impl<'a> Tokens<'a> {
+    fn new(text: &'a [u8]) -> Self {
+        Self {
+            text,
+            at: 0,
+            line: 1,
+            starts_line: true,
+        }
+    }
+
+    /// The first byte at or after `from` that is not a `JOIN`, with its index.
+    fn peek_past_joins(&self, from: usize) -> Option<(u8, usize)> {
+        let rest = self.text.get(from..)?;
+        let skip = rest.iter().position(|&b| b != JOIN)?;
+        Some((rest[skip], from + skip))
+    }
+
+    fn count_joins(&mut self, from: usize, to: usize) {
+        self.line += self.text[from..to].iter().filter(|&&b| b == JOIN).count();
+    }
+
+    /// From the first `/` of `//` up to (not through) the newline.
+    fn skip_line_comment(&mut self) {
+        while let Some(&b) = self.text.get(self.at) {
+            match b {
+                b'\n' => return,
+                JOIN => self.line += 1,
+                _ => {}
+            }
+            self.at += 1;
+        }
+    }
+
+    /// From a `/` whose `*` sits at `star` through the closing `*/`, or to the end of the
+    /// text. Lines inside are counted; the comment never ends a logical line.
+    fn skip_block_comment(&mut self, star: usize) {
+        self.count_joins(self.at + 1, star);
+        let mut at = star + 1;
+        while let Some(&b) = self.text.get(at) {
+            match b {
+                b'\n' | JOIN => self.line += 1,
+                b'*' => {
+                    if let Some((b'/', slash)) = self.peek_past_joins(at + 1) {
+                        self.count_joins(at + 1, slash);
+                        self.at = slash + 1;
+                        return;
+                    }
+                }
+                _ => {}
+            }
+            at += 1;
+        }
+        self.at = at;
+    }
+
+    /// An identifier (`[A-Za-z0-9_]`) or a number (also `.`) starting at `self.at`.
+    fn word(&mut self, kind: Kind) -> Token<'a> {
+        let continues =
+            |b: u8| b.is_ascii_alphanumeric() || b == b'_' || (kind == Kind::Number && b == b'.');
+        let (start, line, starts_line) = (self.at, self.line, self.starts_line);
+        let mut end = start + 1;
+        let mut joined = false;
+        while let Some(&b) = self.text.get(end) {
+            if b == JOIN {
+                joined = true;
+                self.line += 1;
+            } else if !continues(b) {
+                break;
+            }
+            end += 1;
+        }
+        self.at = end;
+        self.starts_line = false;
+        let all: &'a [u8] = self.text;
+        let raw = &all[start..end];
+        let text = if joined {
+            Cow::Owned(raw.iter().copied().filter(|&b| b != JOIN).collect())
+        } else {
+            Cow::Borrowed(raw)
+        };
+        Token {
+            kind,
+            text,
+            line,
+            starts_line,
+        }
+    }
+
+    fn single(&mut self, kind: Kind) -> Token<'a> {
+        let all: &'a [u8] = self.text;
+        let token = Token {
+            kind,
+            text: Cow::Borrowed(&all[self.at..self.at + 1]),
+            line: self.line,
+            starts_line: self.starts_line,
+        };
+        self.at += 1;
+        self.starts_line = false;
+        token
+    }
+}
+
+impl<'a> Iterator for Tokens<'a> {
+    type Item = Token<'a>;
+
+    fn next(&mut self) -> Option<Token<'a>> {
+        loop {
+            let byte = *self.text.get(self.at)?;
+            match byte {
+                JOIN => {
+                    self.line += 1;
+                    self.at += 1;
+                }
+                b'\n' => {
+                    self.line += 1;
+                    self.starts_line = true;
+                    self.at += 1;
+                }
+                b' ' | b'\t' | b'\r' | 0x0b | 0x0c => self.at += 1,
+                b'/' => match self.peek_past_joins(self.at + 1) {
+                    Some((b'/', _)) => self.skip_line_comment(),
+                    Some((b'*', star)) => self.skip_block_comment(star),
+                    _ => return Some(self.single(Kind::Punct(b'/'))),
+                },
+                b'_' | b'a'..=b'z' | b'A'..=b'Z' => return Some(self.word(Kind::Ident)),
+                b'0'..=b'9' => return Some(self.word(Kind::Number)),
+                b'.' if self.text.get(self.at + 1).is_some_and(u8::is_ascii_digit) => {
+                    return Some(self.word(Kind::Number))
+                }
+                0x80..=0xff => return Some(self.single(Kind::Other)),
+                other => return Some(self.single(Kind::Punct(other))),
+            }
+        }
+    }
+}
+
+/// Where a candidate definition of `normalize` stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Normalize {
+    #[default]
+    Idle,
+    /// A type-like identifier then `normalize`.
+    Named,
+    /// Inside its parameter list, at this paren depth.
+    Params(usize),
+    /// The list closed: a `{` next makes it a definition.
+    Closed,
+}
+
+/// Identifiers that may precede `normalize(` in a statement (so it is a call).
+const NOT_TYPES: [&[u8]; 4] = [b"return", b"else", b"case", b"do"];
+
+/// The per-token checks of `validate`, fed in order.
+#[derive(Default)]
+struct Checker<'a> {
+    any: bool,
+    in_directive: bool,
+    /// Line of a directive's `#`, until the token after it.
+    hash_line: Option<usize>,
+    /// Previous token outside directives.
+    prev: Option<Token<'a>>,
+    normalize: Normalize,
+    defines_normalize: bool,
+}
+
+impl<'a> Checker<'a> {
+    fn feed(&mut self, token: Token<'a>) -> Result<(), SourceError> {
+        self.any = true;
+        let directive_line = if token.starts_line {
+            self.in_directive = token.kind == Kind::Punct(b'#');
+            self.hash_line = self.in_directive.then_some(token.line);
+            None
+        } else {
+            self.hash_line.take()
+        };
+        if token.kind == Kind::Ident {
+            if let Some(line) = directive_line {
+                match &*token.text {
+                    b"version" => return Err(SourceError::VersionDirective { line }),
+                    b"extension" => return Err(SourceError::ExtensionDirective { line }),
+                    _ => {}
+                }
+            }
+            if token.text.starts_with(RESERVED_PREFIX.as_bytes()) {
+                return Err(reserved(&token));
+            }
+        }
+        if !self.in_directive {
+            self.step_normalize(&token);
+            self.prev = Some(token);
+        }
+        Ok(())
+    }
+
+    fn step_normalize(&mut self, token: &Token<'a>) {
+        let punct = |c: u8| token.kind == Kind::Punct(c);
+        self.normalize = match self.normalize {
+            Normalize::Named if punct(b'(') => Normalize::Params(1),
+            Normalize::Params(depth) if punct(b'(') => Normalize::Params(depth + 1),
+            Normalize::Params(1) if punct(b')') => Normalize::Closed,
+            Normalize::Params(depth) if punct(b')') => Normalize::Params(depth - 1),
+            Normalize::Params(depth) => Normalize::Params(depth),
+            Normalize::Closed if punct(b'{') => {
+                self.defines_normalize = true;
+                Normalize::Idle
+            }
+            _ if self.names_a_definition(token) => Normalize::Named,
+            _ => Normalize::Idle,
+        };
+    }
+
+    /// `token` is `normalize` right after a type-like identifier.
+    fn names_a_definition(&self, token: &Token<'a>) -> bool {
+        token.kind == Kind::Ident
+            && &*token.text == b"normalize"
+            && self
+                .prev
+                .as_ref()
+                .is_some_and(|p| p.kind == Kind::Ident && !NOT_TYPES.contains(&&*p.text))
+    }
+}
+
+fn reserved(token: &Token<'_>) -> SourceError {
+    let shown = &token.text[..token.text.len().min(SHOWN_IDENT_BYTES)];
+    let mut ident = String::from_utf8_lossy(shown).into_owned();
+    if token.text.len() > SHOWN_IDENT_BYTES {
+        ident.push('…');
+    }
+    SourceError::Reserved {
+        line: token.line,
+        ident,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use proptest::prelude::*;
+    use sha2::{Digest, Sha256};
+
+    use super::{validate, ShaderSource, SourceError, MAX_SOURCE_BYTES};
+    use crate::clock::thread_cpu_time;
+
+    fn check(text: &str) -> Result<ShaderSource, SourceError> {
+        validate(text.as_bytes().to_vec())
+    }
+
+    fn reserved(line: usize, ident: &str) -> Result<ShaderSource, SourceError> {
+        Err(SourceError::Reserved {
+            line,
+            ident: ident.to_owned(),
+        })
+    }
+
+    fn line_of(error: &SourceError) -> Option<usize> {
+        match error {
+            SourceError::NotUtf8 { line }
+            | SourceError::Nul { line }
+            | SourceError::VersionDirective { line }
+            | SourceError::ExtensionDirective { line }
+            | SourceError::Reserved { line, .. } => Some(*line),
+            SourceError::TooLarge | SourceError::Empty => None,
+        }
+    }
+
+    const BODY: &str = "void mainImage(out vec4 c, in vec2 p) { c = vec4(0.0); }\n";
+
+    #[test]
+    fn source_empty_and_comment_only_files_are_empty() {
+        for text in [
+            "",
+            "  \n\t\r\n",
+            "// only a comment\n/* and\n another */\n",
+            "\\\n",
+        ] {
+            assert_eq!(check(text), Err(SourceError::Empty), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn source_size_limit_is_four_mebibytes() {
+        let mut bytes = BODY.as_bytes().to_vec();
+        bytes.resize(MAX_SOURCE_BYTES, b' ');
+        assert!(validate(bytes.clone()).is_ok());
+        bytes.push(b' ');
+        assert_eq!(validate(bytes), Err(SourceError::TooLarge));
+    }
+
+    #[test]
+    fn source_reports_the_line_of_bad_utf8_and_nul() {
+        let mut bad = b"a;\nb;\nc;\nd;\ne;\nf;\ng\xff;\n".to_vec();
+        assert_eq!(validate(bad.clone()), Err(SourceError::NotUtf8 { line: 7 }));
+        bad = b"a;\nb;\nc\0;\n".to_vec();
+        assert_eq!(validate(bad), Err(SourceError::Nul { line: 3 }));
+    }
+
+    #[test]
+    fn source_rejects_version_and_extension_directives() {
+        let version = |line| Err(SourceError::VersionDirective { line });
+        assert_eq!(check("#version 330\n"), version(1));
+        assert_eq!(check("/**/#version 330\n"), version(1));
+        assert_eq!(check("\n\t# /* x */ version 330\n"), version(2));
+        assert_eq!(check("#\\\nversion 330\n"), version(1));
+        assert_eq!(
+            check("\n  # extension GL_X : enable\n"),
+            Err(SourceError::ExtensionDirective { line: 2 })
+        );
+        for accepted in [
+            "// #version 330\nfloat a;",
+            "/* #version 330 */ float a;",
+            "float a; #version 330\n",
+            "#define X 1 \\\n#version 330\n",
+            "#versions\n",
+        ] {
+            assert!(check(accepted).is_ok(), "{accepted:?}");
+        }
+    }
+
+    #[test]
+    fn source_rejects_the_reserved_prefix() {
+        assert_eq!(check("float _tl_x;"), reserved(1, "_tl_x"));
+        assert_eq!(check("#define _tl_m 1\n"), reserved(1, "_tl_m"));
+        assert_eq!(check("float v = a._tl_y;"), reserved(1, "_tl_y"));
+        assert_eq!(check("float _t\\\nl_x;"), reserved(1, "_tl_x"));
+        for accepted in [
+            "float my_tl_x;",
+            "// _tl_x\nfloat a;",
+            "/* _tl_x */ float a;",
+        ] {
+            assert!(check(accepted).is_ok(), "{accepted:?}");
+        }
+        let long = format!("float _tl_{};", "a".repeat(1000));
+        let shown = format!("_tl_{}…", "a".repeat(60));
+        assert_eq!(check(&long), reserved(1, &shown));
+    }
+
+    #[test]
+    fn source_token_pasting_is_not_caught() {
+        assert!(check("#define J(a,b) a##b\nfloat J(_tl,_x);\n").is_ok());
+    }
+
+    #[test]
+    fn source_lines_are_physical_across_continuations_comments_and_crlf() {
+        assert_eq!(
+            check("float a; \\\nfloat b;\n/*\n\n*/ float _tl_c;"),
+            reserved(5, "_tl_c")
+        );
+        assert_eq!(check("float a;\r\nfloat _tl_b;\r\n"), reserved(2, "_tl_b"));
+        assert_eq!(check("float a \\\r\n; float _tl_b;"), reserved(2, "_tl_b"));
+    }
+
+    #[test]
+    fn source_keeps_the_text_and_hashes_it() {
+        let source = check("abc").expect("valid");
+        assert_eq!(source.text(), "abc");
+        let hex: String = source.sha256().iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            hex,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let debug = format!("{source:?}");
+        assert!(
+            debug.contains("len: 3") && debug.contains("ba7816bf"),
+            "{debug}"
+        );
+    }
+
+    #[test]
+    fn defines_normalize_only_for_a_definition() {
+        let defines = |text: &str| check(text).expect("valid").defines_normalize();
+        assert!(defines(
+            "vec2 normalize(vec2 value, float isPosition) {\n    return value;\n}"
+        ));
+        assert!(defines(
+            "highp vec3 normalize(in vec3 v , float k)\n/* body */\n{ return v; }"
+        ));
+        assert!(defines(
+            "vec2 normalize(vec2 v, float k[(2)]) { return v; }"
+        ));
+        assert!(!defines("vec2 normalize(vec2 v, float k);"));
+        assert!(!defines("void f() { vec2 n = normalize(v); }"));
+        assert!(!defines("vec2 f(vec2 v) { return normalize(v); }"));
+        assert!(!defines(
+            "// vec2 normalize(vec2 v) { return v; }\nfloat a;"
+        ));
+        assert!(!defines(
+            "#define N vec2 normalize(vec2 v) { return v; }\nfloat a;"
+        ));
+    }
+
+    #[test]
+    fn source_stays_linear_on_hostile_input() {
+        let patterns: [&[u8]; 9] = [
+            b"vec2 normalize(",
+            b"/*",
+            b"\\\n",
+            b"a\\\n",
+            b"*\\\n",
+            b"/\\\n",
+            b"#\n",
+            b"((((",
+            b"_tl",
+        ];
+        for pattern in patterns {
+            let bytes: Vec<u8> = pattern
+                .iter()
+                .copied()
+                .cycle()
+                .take(MAX_SOURCE_BYTES)
+                .collect();
+            let start = thread_cpu_time();
+            let result = validate(bytes);
+            let spent = thread_cpu_time().saturating_sub(start);
+            assert!(
+                spent < Duration::from_secs(10),
+                "{:?}: {spent:?}",
+                String::from_utf8_lossy(pattern)
+            );
+            if let Err(SourceError::Reserved { ident, .. }) = result {
+                assert!(ident.len() <= 64 + '…'.len_utf8(), "{} bytes", ident.len());
+            }
+        }
+    }
+
+    fn glslish() -> impl Strategy<Value = Vec<u8>> {
+        let piece = prop_oneof![
+            Just(b"/*".to_vec()),
+            Just(b"*/".to_vec()),
+            Just(b"//".to_vec()),
+            Just(b"\\\n".to_vec()),
+            Just(b"\\\r\n".to_vec()),
+            Just(b"#".to_vec()),
+            Just(b"version".to_vec()),
+            Just(b"extension".to_vec()),
+            Just(b"_tl_".to_vec()),
+            Just(b"normalize".to_vec()),
+            Just(b"vec2".to_vec()),
+            Just(b"(".to_vec()),
+            Just(b")".to_vec()),
+            Just(b"{".to_vec()),
+            Just(b"\n".to_vec()),
+            Just(b" ".to_vec()),
+            Just(b"\0".to_vec()),
+            Just(vec![0xc3, 0xa9]),
+            Just(vec![0xff]),
+            prop::collection::vec(any::<u8>(), 0..8),
+        ];
+        prop::collection::vec(piece, 0..64).prop_map(|pieces| pieces.concat())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn validate_never_panics(
+            bytes in prop_oneof![prop::collection::vec(any::<u8>(), 0..2048), glslish()]
+        ) {
+            let physical = 1 + bytes.iter().filter(|&&b| b == b'\n').count();
+            match validate(bytes.clone()) {
+                Ok(source) => {
+                    prop_assert_eq!(source.text().as_bytes(), &bytes[..]);
+                    let digest: Vec<u8> = Sha256::digest(&bytes).to_vec();
+                    prop_assert_eq!(source.sha256().to_vec(), digest);
+                }
+                Err(error) => {
+                    if let Some(line) = line_of(&error) {
+                        prop_assert!((1..=physical).contains(&line), "{error:?} of {physical}");
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn validate_reserved_matches_a_word_scan(
+            words in prop::collection::vec(
+                (
+                    prop_oneof![
+                        Just("_tl_x"), Just("my_tl_x"), Just("x_tl_"), Just("float"),
+                        Just("a1"), Just(";"), Just("1.0"),
+                    ],
+                    prop_oneof![Just(" "), Just("\n")],
+                ),
+                0..40,
+            )
+        ) {
+            let text: String = words.iter().map(|(word, sep)| format!("{word}{sep}")).collect();
+            let mut line = 1;
+            let mut expected = None;
+            for (word, sep) in &words {
+                if expected.is_none() && word.starts_with("_tl_") {
+                    expected = Some(line);
+                }
+                if *sep == "\n" {
+                    line += 1;
+                }
+            }
+            let got = validate(text.into_bytes());
+            match expected {
+                Some(line) => prop_assert_eq!(got, reserved(line, "_tl_x")),
+                None if words.is_empty() => prop_assert_eq!(got, Err(SourceError::Empty)),
+                None => prop_assert!(got.is_ok(), "{got:?}"),
+            }
+        }
+    }
+}

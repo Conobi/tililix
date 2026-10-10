@@ -5,6 +5,7 @@ pub mod clock;
 pub mod font;
 pub mod frame;
 pub mod gl;
+pub mod shader;
 pub mod types;
 
 mod ffi;

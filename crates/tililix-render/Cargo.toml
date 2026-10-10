@@ -20,6 +20,7 @@ bitflags = { workspace = true }
 thiserror = { workspace = true }
 log = { workspace = true }
 libc = { workspace = true }
+sha2 = { workspace = true }
 khronos-egl = { workspace = true, optional = true }
 
 [features]
@@ -30,6 +31,7 @@ test-egl = ["dep:khronos-egl"]
 png = { workspace = true }
 criterion = { workspace = true }
 sha2 = { workspace = true }
+proptest = "1"
 
 [[test]]
 name = "gl_loader"

@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
+use tililix_render::shader::source::{validate, SourceError};
 
 const KEYS: [&str; 6] = ["file", "source", "commit", "licence", "sha256", "purpose"];
 
@@ -132,4 +133,51 @@ fn third_party_licences_are_present() {
     assert!(text("UNLICENSE-0xhckr-crt.txt").contains("LICENSE = UNLICENSE"));
     assert!(text("vhs.glsl").contains("// License: MIT"));
     assert!(text("crt.glsl").contains("LICENSE = UNLICENSE"));
+}
+
+#[test]
+fn the_validator_accepts_the_corpus_and_refuses_the_bad_files() {
+    const DEFINES_NORMALIZE: [&str; 7] = [
+        "cursor_sweep.glsl",
+        "cursor_tail.glsl",
+        "cursor_warp.glsl",
+        "rectangle_boom_cursor.glsl",
+        "ripple_cursor.glsl",
+        "ripple_rectangle_cursor.glsl",
+        "sonic_boom_cursor.glsl",
+    ];
+    for name in shader_files() {
+        let result = validate(read(&name));
+        let expected = match name.as_str() {
+            "version_line.glsl" => Some(SourceError::VersionDirective { line: 2 }),
+            "extension_line.glsl" => Some(SourceError::ExtensionDirective { line: 2 }),
+            "reserved_ident.glsl" => Some(SourceError::Reserved {
+                line: 2,
+                ident: "_tl_gain".to_owned(),
+            }),
+            "nul_byte.glsl" => Some(SourceError::Nul { line: 2 }),
+            _ => None,
+        };
+        match (expected, result) {
+            (Some(error), result) => assert_eq!(result.err(), Some(error), "{name}"),
+            (None, Ok(source)) => assert_eq!(
+                source.defines_normalize(),
+                DEFINES_NORMALIZE.contains(&name.as_str()),
+                "{name}"
+            ),
+            (None, Err(error)) => panic!("{name}: {error}"),
+        }
+    }
+    let ghostty =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../tililix-vt/ghostty/src/renderer/shaders");
+    for name in [
+        "test_shadertoy_crt.glsl",
+        "test_shadertoy_focus.glsl",
+        "test_shadertoy_invalid.glsl",
+    ] {
+        let bytes = std::fs::read(ghostty.join(name))
+            .unwrap_or_else(|e| panic!("{name} (is the Ghostty submodule checked out?): {e}"));
+        let source = validate(bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(!source.defines_normalize(), "{name}");
+    }
 }

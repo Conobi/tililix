@@ -1986,6 +1986,7 @@ dependencies = [
  "pango-sys",
  "pangocairo",
  "png",
+ "proptest",
  "sha2",
  "thiserror",
  "tililix-vt",
