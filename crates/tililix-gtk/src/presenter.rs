@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use glib::prelude::*;
 use tililix_render::clock::thread_cpu_time;
 use tililix_render::font::registry::GridHandle;
-use tililix_render::frame::{FrameRenderer, Renderer};
+use tililix_render::frame::{FrameRenderer, Renderer, SHADER_FAILURE_LIMIT};
 use tililix_render::gl::targets::PresentTexture;
 use tililix_render::gl::{Gl, ResetStatus};
 use tililix_render::shader::library::PassProgram;
@@ -208,7 +208,7 @@ pub(crate) trait Presenter {
     /// Failures are logged at most once per second per pane; the last texture stays. Nothing
     /// renders after a fatal context loss. A frame whose params carry a shader goes through the
     /// chain's passes while the chain is linked; a renderer giving up on the chain fails its
-    /// keys.
+    /// keys, and a failed shaded frame short of that asks for one more frame through the waker.
     fn frame(&mut self, snapshot: &Snapshot, params: &FrameParams);
     /// The newest finished texture, if any.
     fn latest(&self) -> Option<gdk4::Texture>;
@@ -296,6 +296,9 @@ pub(crate) struct InlinePresenter<R: FrameRenderer = Renderer> {
     /// The previous frame was redrawn because its atlas overflowed twice; one retry is enough,
     /// since a frame whose glyphs overflow an emptied atlas cannot draw them anyway.
     overflow_retry: bool,
+    /// Shaded frames that failed in a row short of failing their chain, each followed by one
+    /// more frame asked for; capped below `SHADER_FAILURE_LIMIT`, so a still pane cannot loop.
+    shader_retries: u32,
     _not_send: PhantomData<*const ()>,
 }
 
@@ -326,6 +329,7 @@ impl<R: FrameRenderer> InlinePresenter<R> {
             counters: PresenterCounters::default(),
             failure_log: RateLimit::default(),
             overflow_retry: false,
+            shader_retries: 0,
             _not_send: PhantomData,
         }
     }
@@ -402,6 +406,24 @@ impl<R: FrameRenderer> InlinePresenter<R> {
         if self.failure_log.allow(Instant::now()) {
             log::warn!("pane frame failed, keeping the last one: {err}");
         }
+    }
+
+    /// After a failed shaded frame that did not fail its chain (nor lose the context), asks
+    /// for one more frame from an idle: a still pane draws nothing else, so it would keep its
+    /// old frame and never reach the chain's failure limit. Below that limit only.
+    fn retry_shaded(&mut self, shaded: bool, err: &RenderError) {
+        let final_or_lost = is_chain_failure(err)
+            || matches!(err, RenderError::Gl(GlError::ContextLost))
+            || self.app.is_fatal();
+        if !shaded || final_or_lost {
+            self.shader_retries = 0;
+            return;
+        }
+        if self.shader_retries + 1 >= SHADER_FAILURE_LIMIT {
+            return;
+        }
+        self.shader_retries += 1;
+        self.releases.wake();
     }
 
     /// Rebuilds on a fresh app-wide context, or forgets every GL handle and shows the alert on
@@ -542,6 +564,7 @@ impl<R: FrameRenderer> Presenter for InlinePresenter<R> {
         }
         match result {
             Ok(frame) => {
+                self.shader_retries = 0;
                 self.releases.starved.store(false, Ordering::SeqCst);
                 self.present(frame, cpu);
                 let (epoch, reset_pending) = {
@@ -576,7 +599,9 @@ impl<R: FrameRenderer> Presenter for InlinePresenter<R> {
                 if let Some(shader) = params.shader.filter(|_| is_chain_failure(&err)) {
                     crate::shaders::registry().chain_failed_in_frame(shader.chain, err.to_string());
                 }
+                let shaded = params.shader.is_some() && !passes.is_empty();
                 self.on_failure(&gl, &err);
+                self.retry_shaded(shaded, &err);
             }
         }
         self.counters.memory = self.renderer.memory();
@@ -1508,6 +1533,89 @@ mod tests {
             presenter.counters().shader_renders,
             2,
             "an animation step renders"
+        );
+
+        drop(presenter);
+        app.make_current();
+        app.shaders().release_chain(&app.gl(), chain);
+    }
+    /// A shaded frame that fails short of failing its chain asks for one more frame (a still
+    /// pane would otherwise keep its old frame); the retries stop at the chain's failure limit.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh presenter_shaded_failure"]
+    fn presenter_shaded_failure_asks_for_another_frame() {
+        use tililix_render::frame::SHADER_FAILURE_LIMIT;
+        use tililix_render::types::ShaderFrame;
+        crate::test_display::init_test_display();
+        let app = app_gl();
+        app.make_current();
+        let chain = app
+            .shaders()
+            .request_chain(&app.gl(), &[corpus_source("uniform_probe.glsl")]);
+        assert!(pump_until(Duration::from_secs(10), || {
+            app.make_current();
+            let gl = app.gl();
+            let mut library = app.shaders();
+            library.poll(&gl);
+            library.programs(chain).is_some()
+        }));
+        let size = (64, 32);
+        let (mut presenter, font) = clear_presenter(size, 1.0);
+        let wakes = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let counted = Arc::clone(&wakes);
+        presenter.set_waker(Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }));
+        let snap = snapshot_of(b"still");
+        let mut p = params(size, 1.0, 0, RED, font);
+        p.shader = Some(ShaderFrame {
+            chain,
+            anim_seq: 0,
+            frame_time: Duration::ZERO,
+        });
+        presenter.frame(&snap, &p);
+        assert_eq!(presenter.counters().renders, 1);
+
+        let gl_error = || RenderError::Gl(GlError::Code(0x0505));
+        let mut p2 = p.clone();
+        p2.shader = Some(ShaderFrame {
+            anim_seq: 1,
+            ..p.shader.expect("shaded")
+        });
+        for attempt in 1..=SHADER_FAILURE_LIMIT + 2 {
+            presenter.renderer_mut().fail_next = Some(gl_error());
+            presenter.frame(&snap, &p2);
+            let expected = attempt.min(SHADER_FAILURE_LIMIT - 1);
+            assert_eq!(
+                wakes.load(Ordering::SeqCst),
+                expected,
+                "failure {attempt}: one more frame asked for each, below the limit"
+            );
+        }
+        presenter.frame(&snap, &p2);
+        assert_eq!(
+            presenter.counters().renders,
+            2,
+            "the retried frame rendered"
+        );
+        presenter.renderer_mut().fail_next = Some(gl_error());
+        p2.shader = Some(ShaderFrame {
+            anim_seq: 2,
+            ..p.shader.expect("shaded")
+        });
+        presenter.frame(&snap, &p2);
+        assert_eq!(
+            wakes.load(Ordering::SeqCst),
+            SHADER_FAILURE_LIMIT,
+            "a success starts the retries over"
+        );
+
+        presenter.renderer_mut().fail_next = Some(gl_error());
+        presenter.frame(&snap, &params(size, 1.0, 0, RED, font));
+        assert_eq!(
+            wakes.load(Ordering::SeqCst),
+            SHADER_FAILURE_LIMIT,
+            "an unshaded failure asks for nothing"
         );
 
         drop(presenter);
