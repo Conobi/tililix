@@ -4,7 +4,7 @@
 
 use std::cmp::Ordering;
 
-use crate::profile::{library_entry_text, ShaderPath, MAX_SHADERS};
+use crate::profile::{check_shader_name, library_entry_text, ShaderPath, MAX_SHADERS};
 
 /// One row of the shader list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +23,9 @@ pub enum TickOutcome {
     InChain,
     /// The chain holds [`MAX_SHADERS`] entries: nothing changed.
     Full,
+    /// The name breaks the name rules (`check_shader_name`): nothing changed. Listed and
+    /// imported names never do; this guards any other caller.
+    Invalid,
 }
 
 /// The library's order: case-insensitive, ties broken by bytes, so `CRT` and `crt` are two
@@ -57,8 +60,12 @@ pub fn shader_rows(chain: &[ShaderPath], library: &[String]) -> Vec<ShaderRow> {
 }
 
 /// Appends the entry naming the library shader `name` (see [`library_entry_text`]) to the end
-/// of the ticked group, unless the chain already names it or is full.
+/// of the ticked group, unless the name breaks the name rules, the chain already names it or
+/// the chain is full.
 pub fn tick(chain: &mut Vec<ShaderPath>, name: &str) -> TickOutcome {
+    if check_shader_name(name).is_err() {
+        return TickOutcome::Invalid;
+    }
     if chain.iter().any(|e| e.library_name() == Some(name)) {
         return TickOutcome::InChain;
     }
@@ -70,8 +77,7 @@ pub fn tick(chain: &mut Vec<ShaderPath>, name: &str) -> TickOutcome {
             chain.push(entry);
             TickOutcome::Added
         }
-        // Listed and imported names pass the name rules; anything else is never added.
-        Err(_) => TickOutcome::InChain,
+        Err(_) => TickOutcome::Invalid,
     }
 }
 
@@ -171,6 +177,16 @@ mod tests {
             "named before full"
         );
         assert_eq!(full.len(), MAX_SHADERS);
+    }
+
+    /// Adversary: a name that breaks the name rules is never added, and says so.
+    #[test]
+    fn ticking_an_invalid_name_adds_nothing() {
+        let mut chain = vec![entry("crt")];
+        for bad in [".hidden", "~home", "a/b", "", &"n".repeat(300)] {
+            assert_eq!(tick(&mut chain, bad), TickOutcome::Invalid, "{bad:?}");
+        }
+        assert_eq!(chain, [entry("crt")]);
     }
 
     #[test]
