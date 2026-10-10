@@ -1904,6 +1904,49 @@ mod fontconfig_refresh {
             );
         }
 
+        /// A pane in a background tab (drawn once, then hidden behind another tab) takes the
+        /// new configuration too: its cells grow to Fira Code's height.
+        #[test]
+        #[ignore = "needs a display; run alone via scripts/gtk-test.sh fontconfig_reload_reaches_background_tabs"]
+        fn fontconfig_reload_reaches_background_tabs() {
+            let root = start_with_mono_only();
+            let settings = gtk4::Settings::default().expect("GTK is initialised");
+            watch(&settings);
+
+            let tabs = libadwaita::TabView::new();
+            let window = gtk4::Window::new();
+            window.set_child(Some(&tabs));
+            window.present();
+            let panes = [new_pane(), new_pane()];
+            for pane in &panes {
+                let page = tabs.append(pane);
+                tabs.set_selected_page(&page);
+                pane.apply_font_config(&profile("Fira Code"));
+                assert!(drew(pane), "a tab never drew");
+            }
+            let [background, foreground] = &panes;
+            assert!(
+                !background.is_mapped() && foreground.is_mapped(),
+                "precondition: the first tab is in the background"
+            );
+            let before = background.cell_height();
+            assert!(before.is_some(), "precondition: a font is applied");
+
+            write_conf(&root, true);
+            bump_twice(&settings);
+            let grew = pump_until(Duration::from_secs(5), || {
+                background.cell_height() > before && foreground.cell_height() > before
+            });
+            let heights = (background.cell_height(), foreground.cell_height());
+            window.destroy();
+            let _ = std::fs::remove_dir_all(&root);
+
+            assert!(
+                grew,
+                "from {before:?}, (background, foreground) cell heights are {heights:?}"
+            );
+        }
+
         /// Once the first window is realised and the baseline recorded, neither the toplevel
         /// list watcher nor the realize watchers of windows still unrealised then run again.
         #[test]
