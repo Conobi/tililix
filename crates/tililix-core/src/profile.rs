@@ -156,6 +156,10 @@ pub struct Profile {
     pub ligatures: bool,
     /// Per-feature switches; empty = font defaults. Tags the font lacks are kept, not applied.
     pub font_features: BTreeMap<FeatureTag, bool>,
+    /// Ghostty custom shaders, applied in order to the cell area; empty = none.
+    pub custom_shaders: Vec<ShaderPath>,
+    /// When the custom shaders animate.
+    pub custom_shader_animation: ShaderAnimation,
 }
 
 impl Default for Profile {
@@ -174,6 +178,8 @@ impl Default for Profile {
             notifications: crate::notify::NotificationSettings::default(),
             ligatures: true,
             font_features: BTreeMap::new(),
+            custom_shaders: Vec::new(),
+            custom_shader_animation: ShaderAnimation::Focused,
         }
     }
 }
@@ -591,5 +597,8 @@ mod tests {
     #[test]
     fn shader_animation_defaults_to_focused() {
         assert_eq!(ShaderAnimation::default(), ShaderAnimation::Focused);
+        let p = Profile::default();
+        assert!(p.custom_shaders.is_empty(), "no shaders by default");
+        assert_eq!(p.custom_shader_animation, ShaderAnimation::Focused);
     }
 }

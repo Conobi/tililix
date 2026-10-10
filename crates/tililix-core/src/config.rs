@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
-use crate::profile::{FeatureTag, MAX_FONT_FEATURES};
+use crate::profile::{FeatureTag, ShaderAnimation, ShaderPath, MAX_FONT_FEATURES, MAX_SHADERS};
 
 /// Default maximum scrollback lines.
 pub const DEFAULT_MAX_SCROLLBACK: usize = 100_000;
@@ -536,6 +536,87 @@ fn parse_font_features(
     features
 }
 
+/// Parses `custom_shaders`: a string or an array of strings, each a
+/// [`ShaderPath`]. A bad entry warns (by position, never echoing its text)
+/// and is dropped; past [`MAX_SHADERS`] the first ones are kept, with one
+/// warning. Paths are not resolved here: no environment, no file system.
+fn parse_custom_shaders(
+    value: &toml::Value,
+    section: &str,
+    warnings: &mut Vec<ConfigWarning>,
+) -> Vec<ShaderPath> {
+    let warn = |warnings: &mut Vec<ConfigWarning>, message: String| {
+        warnings.push(ConfigWarning::InvalidValue {
+            section: section.to_string(),
+            key: "custom_shaders".to_string(),
+            message,
+        });
+    };
+    let items: Vec<&toml::Value> = match value {
+        toml::Value::String(_) => vec![value],
+        toml::Value::Array(items) => items.iter().collect(),
+        other => {
+            warn(
+                warnings,
+                format!(
+                    "expected a string or an array of strings, got {}",
+                    toml_type_name(other)
+                ),
+            );
+            return Vec::new();
+        }
+    };
+    let mut shaders = Vec::new();
+    for (index, item) in items.into_iter().enumerate() {
+        let entry = index + 1;
+        match item.as_str().map(ShaderPath::parse) {
+            Some(Ok(path)) => shaders.push(path),
+            Some(Err(error)) => warn(warnings, format!("entry {entry}: {error}")),
+            None => warn(
+                warnings,
+                format!(
+                    "entry {entry}: expected a string, got {}",
+                    toml_type_name(item)
+                ),
+            ),
+        }
+    }
+    if shaders.len() > MAX_SHADERS {
+        let ignored = shaders.len() - MAX_SHADERS;
+        shaders.truncate(MAX_SHADERS);
+        warn(
+            warnings,
+            format!("at most {MAX_SHADERS} shaders apply; ignored the last {ignored}"),
+        );
+    }
+    shaders
+}
+
+/// Parses `custom_shader_animation`: `true` (when focused), `false` or
+/// `"always"`. Anything else warns and keeps the default.
+fn parse_shader_animation(
+    value: &toml::Value,
+    section: &str,
+    warnings: &mut Vec<ConfigWarning>,
+) -> ShaderAnimation {
+    match value {
+        toml::Value::Boolean(true) => ShaderAnimation::Focused,
+        toml::Value::Boolean(false) => ShaderAnimation::Off,
+        toml::Value::String(s) if s == "always" => ShaderAnimation::Always,
+        other => {
+            warnings.push(ConfigWarning::InvalidValue {
+                section: section.to_string(),
+                key: "custom_shader_animation".to_string(),
+                message: format!(
+                    "expected true, false or \"always\", got {}",
+                    toml_type_name(other)
+                ),
+            });
+            ShaderAnimation::default()
+        }
+    }
+}
+
 /// Parses the global `[notifications]` table. A bad value warns and keeps
 /// that key's default; unknown keys are ignored.
 fn parse_global_notifications(
@@ -983,6 +1064,14 @@ impl Config {
                             )
                         })
                         .unwrap_or_else(|| profile_defaults.font_features.clone());
+                    let custom_shaders = profile_table
+                        .get("custom_shaders")
+                        .map(|v| parse_custom_shaders(v, &section, &mut warnings))
+                        .unwrap_or_else(|| profile_defaults.custom_shaders.clone());
+                    let custom_shader_animation = profile_table
+                        .get("custom_shader_animation")
+                        .map(|v| parse_shader_animation(v, &section, &mut warnings))
+                        .unwrap_or(profile_defaults.custom_shader_animation);
 
                     map.insert(
                         name.clone(),
@@ -999,6 +1088,8 @@ impl Config {
                             notifications,
                             ligatures,
                             font_features,
+                            custom_shaders,
+                            custom_shader_animation,
                         },
                     );
                 } else {
@@ -1032,6 +1123,8 @@ impl Config {
                     notifications: profile_defaults.notifications.clone(),
                     ligatures: profile_defaults.ligatures,
                     font_features: profile_defaults.font_features.clone(),
+                    custom_shaders: profile_defaults.custom_shaders.clone(),
+                    custom_shader_animation: profile_defaults.custom_shader_animation,
                 },
             );
             map
@@ -4627,6 +4720,156 @@ context_border = false
             let line = warning.to_string();
             assert!(line.starts_with("[profiles.\\u{1b}[31mevil\\n"), "{line:?}");
             assert!(!line.chars().any(char::is_control), "escaped: {line:?}");
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Custom shaders
+    // -----------------------------------------------------------------------
+
+    /// A shader entry the tests know to be valid.
+    fn shader(text: &str) -> ShaderPath {
+        ShaderPath::parse(text).expect("a valid entry")
+    }
+
+    #[test]
+    fn custom_shaders_are_read_in_order_with_their_optional_marks() {
+        let (cfg, warnings) = Config::from_toml(
+            "default_profile = \"dev\"\n[profiles.dev]\n\
+             custom_shaders = [\"?~/s/a.glsl\", \"b.glsl\", \"/etc/c.glsl\"]\n\
+             custom_shader_animation = \"always\"\n",
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let dev = &cfg.profiles["dev"];
+        assert_eq!(
+            dev.custom_shaders,
+            [
+                shader("?~/s/a.glsl"),
+                shader("b.glsl"),
+                shader("/etc/c.glsl")
+            ]
+        );
+        assert!(dev.custom_shaders[0].optional && !dev.custom_shaders[1].optional);
+        assert_eq!(dev.custom_shader_animation, ShaderAnimation::Always);
+    }
+
+    #[test]
+    fn custom_shaders_accept_a_single_string() {
+        let (cfg, warnings) = Config::from_toml(
+            "default_profile = \"dev\"\n[profiles.dev]\ncustom_shaders = \"crt.glsl\"\n",
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(cfg.profiles["dev"].custom_shaders, [shader("crt.glsl")]);
+    }
+
+    #[test]
+    fn custom_shaders_default_to_none_animated_when_focused() {
+        let (cfg, _) =
+            Config::from_toml("default_profile = \"dev\"\n[profiles.dev]\nfont_size = 13\n");
+        let dev = &cfg.profiles["dev"];
+        assert!(dev.custom_shaders.is_empty());
+        assert_eq!(dev.custom_shader_animation, ShaderAnimation::Focused);
+        let (legacy, _) = Config::from_toml("");
+        let synthesized = &legacy.profiles["default"];
+        assert!(synthesized.custom_shaders.is_empty());
+        assert_eq!(
+            synthesized.custom_shader_animation,
+            ShaderAnimation::Focused
+        );
+    }
+
+    #[test]
+    fn custom_shader_animation_reads_true_false_and_always() {
+        for (text, want) in [
+            ("true", ShaderAnimation::Focused),
+            ("false", ShaderAnimation::Off),
+            ("\"always\"", ShaderAnimation::Always),
+        ] {
+            let (cfg, warnings) = Config::from_toml(&format!(
+                "default_profile = \"dev\"\n[profiles.dev]\ncustom_shader_animation = {text}\n"
+            ));
+            assert!(warnings.is_empty(), "{text}: {warnings:?}");
+            assert_eq!(cfg.profiles["dev"].custom_shader_animation, want, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_bad_custom_shader_animation_warns_and_keeps_focused() {
+        for text in ["\"sometimes\"", "\"Always\"", "1", "[true]"] {
+            let (cfg, warnings) = Config::from_toml(&format!(
+                "default_profile = \"dev\"\n[profiles.dev]\ncustom_shader_animation = {text}\n"
+            ));
+            assert_eq!(
+                cfg.profiles["dev"].custom_shader_animation,
+                ShaderAnimation::Focused,
+                "{text}"
+            );
+            assert!(
+                matches!(&warnings[..], [ConfigWarning::InvalidValue { section, key, .. }]
+                    if section == "profiles.dev" && key == "custom_shader_animation"),
+                "{text}: {warnings:?}"
+            );
+        }
+    }
+
+    /// Adversary: entries that must never reach the loader. A warning names
+    /// the entry by position and never echoes its text.
+    #[test]
+    fn invalid_shader_entries_warn_and_are_dropped() {
+        let long = "a".repeat(crate::profile::MAX_SHADER_PATH_BYTES + 1);
+        let text = format!(
+            "default_profile = \"dev\"\n[profiles.dev]\ncustom_shaders = [\"\", \"?\", \
+             \"a\\u0000b.glsl\", \"{long}\", \"~bob/x.glsl\", 7, [\"nested.glsl\"], \"ok.glsl\"]\n"
+        );
+        let (cfg, warnings) = Config::from_toml(&text);
+        assert_eq!(cfg.profiles["dev"].custom_shaders, [shader("ok.glsl")]);
+        assert_eq!(warnings.len(), 7, "{warnings:?}");
+        for warning in &warnings {
+            let line = warning.to_string();
+            assert!(
+                line.starts_with("[profiles.dev] custom_shaders: entry "),
+                "{line}"
+            );
+            assert!(!line.chars().any(char::is_control), "{line:?}");
+            assert!(line.len() < 200, "the entry text is not echoed: {line}");
+        }
+    }
+
+    #[test]
+    fn shader_entries_past_sixteen_are_dropped_with_one_warning() {
+        for n in [17usize, 1000] {
+            let list: Vec<String> = (0..n).map(|i| format!("\"s{i}.glsl\"")).collect();
+            let (cfg, warnings) = Config::from_toml(&format!(
+                "default_profile = \"dev\"\n[profiles.dev]\ncustom_shaders = [{}]\n",
+                list.join(", ")
+            ));
+            let kept: Vec<&str> = cfg.profiles["dev"]
+                .custom_shaders
+                .iter()
+                .map(|s| s.raw.as_str())
+                .collect();
+            let want: Vec<String> = (0..16).map(|i| format!("s{i}.glsl")).collect();
+            assert_eq!(kept, want, "{n}: the first 16, in order");
+            assert!(
+                matches!(&warnings[..], [ConfigWarning::InvalidValue { key, message, .. }]
+                    if key == "custom_shaders" && message.contains("16")),
+                "{n}: {warnings:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_custom_shaders_value_of_the_wrong_type_warns() {
+        for text in ["1", "true", "{ a = \"b.glsl\" }"] {
+            let (cfg, warnings) = Config::from_toml(&format!(
+                "default_profile = \"dev\"\n[profiles.dev]\ncustom_shaders = {text}\n"
+            ));
+            assert!(cfg.profiles["dev"].custom_shaders.is_empty(), "{text}");
+            assert!(
+                matches!(&warnings[..], [ConfigWarning::InvalidValue { section, key, .. }]
+                    if section == "profiles.dev" && key == "custom_shaders"),
+                "{text}: {warnings:?}"
+            );
         }
     }
 }
