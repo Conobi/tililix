@@ -882,6 +882,7 @@ pub(crate) mod test_support {
             background,
             ligatures: true,
             feature_set: font.feature_set,
+            shader: None,
         }
     }
 

@@ -54,6 +54,7 @@ fn frames(c: &mut Criterion) {
         },
         ligatures: true,
         feature_set,
+        shader: None,
     };
     let mut renderer = Renderer::new();
     let draw = |renderer: &mut Renderer, fonts: &mut FontSystem, params: &FrameParams| {

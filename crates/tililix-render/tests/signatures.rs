@@ -152,6 +152,7 @@ fn types_signatures() {
         background: colour,
         ligatures: true,
         feature_set: FeatureSetId::DEFAULT,
+        shader: None,
     };
     let _ = RenderedFrame {
         texture: TargetId {

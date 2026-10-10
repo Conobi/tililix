@@ -2,8 +2,11 @@
 //! `Send + 'static` (asserted at the bottom) so a render thread can own it later.
 
 use std::hash::{Hash, Hasher};
+use std::time::Duration;
 
 use tililix_vt::snapshot::{SelectionSpan, Snapshot};
+
+use crate::shader::library::ChainId;
 
 /// Interned font (face description at an absolute size, face name, size, scale);
 /// stable across fontmaps.
@@ -325,6 +328,16 @@ pub struct UnfocusedEffects {
     pub desaturation: f32,
 }
 
+/// The shader half of a frame's params. `frame_time` is pane time: the frame clock's time
+/// minus that of the pane's first drawn frame on any path, never reset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShaderFrame {
+    pub chain: ChainId,
+    /// Moves on every animation step, so an animating pane's frame key changes.
+    pub anim_seq: u64,
+    pub frame_time: Duration,
+}
+
 /// Widget-owned half of a frame; the snapshot is the other half. Plain data, Send + 'static.
 /// DECSCNM, the viewport top and the selection are NOT params: they come from the snapshot.
 #[derive(Debug, Clone, PartialEq)]
@@ -348,11 +361,15 @@ pub struct FrameParams {
     pub ligatures: bool,
     /// Interned by `FontSystem::intern_features` with this `ligatures` value.
     pub feature_set: FeatureSetId,
+    /// Some only while the pane's chain is ready; None renders unshaded.
+    pub shader: Option<ShaderFrame>,
 }
 
 impl FrameParams {
-    /// Hash of every field (floats by bit pattern), deterministic within one build; a
-    /// frame-key component. Destructures `self`, so a new field cannot be left out.
+    /// Hash of every field (floats by bit pattern) except `shader.frame_time`, deterministic
+    /// within one build; a frame-key component. Animation moves the key through `anim_seq`, so a
+    /// still shader pane whose input is unchanged renders nothing however much time passed.
+    /// Destructures `self`, so a new field cannot be left out.
     pub fn key_hash(&self) -> u64 {
         let Self {
             size_px,
@@ -367,6 +384,7 @@ impl FrameParams {
             background,
             ligatures,
             feature_set,
+            shader,
         } = self;
         let mut h = std::hash::DefaultHasher::new();
         size_px.hash(&mut h);
@@ -382,6 +400,10 @@ impl FrameParams {
         hash_colour(background, &mut h);
         ligatures.hash(&mut h);
         feature_set.hash(&mut h);
+        shader
+            .as_ref()
+            .map(|s| (s.chain, s.anim_seq))
+            .hash(&mut h);
         h.finish()
     }
 }
@@ -497,6 +519,8 @@ pub struct FrameStats {
     pub glyphs_rasterized: u32,
     pub shape_hits: u32,
     pub shape_misses: u32,
+    /// Shader passes drawn this frame; 0 on the unshaded path.
+    pub shader_passes: u32,
     /// Where a timer query exists (GL 3.3 core; GLES with EXT_disjoint_timer_query);
     /// printed, never gated.
     pub gpu_time_ns: Option<u64>,
@@ -523,6 +547,7 @@ impl FrameStats {
             glyphs_rasterized,
             shape_hits,
             shape_misses,
+            shader_passes,
             gpu_time_ns,
         } = *other;
         self.frames_built = self.frames_built.saturating_add(frames_built);
@@ -547,6 +572,7 @@ impl FrameStats {
         self.glyphs_rasterized = self.glyphs_rasterized.saturating_add(glyphs_rasterized);
         self.shape_hits = self.shape_hits.saturating_add(shape_hits);
         self.shape_misses = self.shape_misses.saturating_add(shape_misses);
+        self.shader_passes = self.shader_passes.saturating_add(shader_passes);
         self.gpu_time_ns = match (self.gpu_time_ns, gpu_time_ns) {
             (Some(a), Some(b)) => Some(a.saturating_add(b)),
             (a, b) => a.or(b),
@@ -622,6 +648,73 @@ pub enum RenderError {
     ZeroSize,
 }
 
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::shader::library::ChainId;
+
+    fn params(shader: Option<ShaderFrame>) -> FrameParams {
+        let colour = SrgbAlpha {
+            rgb: [30, 30, 46],
+            alpha: 1.0,
+        };
+        FrameParams {
+            size_px: (80, 40),
+            scale: 1.0,
+            top_inset_px: 0,
+            focused: true,
+            cursor_visible: true,
+            cursor_style: CursorStyle::Block,
+            selection_color: colour,
+            hovered_url: None,
+            unfocused: UnfocusedEffects::default(),
+            background: colour,
+            ligatures: true,
+            feature_set: FeatureSetId::DEFAULT,
+            shader,
+        }
+    }
+
+    fn frame(chain: u32, anim_seq: u64, ms: u64) -> Option<ShaderFrame> {
+        Some(ShaderFrame {
+            chain: ChainId::from_raw(chain),
+            anim_seq,
+            frame_time: Duration::from_millis(ms),
+        })
+    }
+
+    #[test]
+    fn key_hash_tracks_the_chain_and_the_animation_step() {
+        let base = params(frame(1, 0, 0)).key_hash();
+        assert_ne!(params(None).key_hash(), base, "shaded vs unshaded");
+        assert_ne!(params(frame(2, 0, 0)).key_hash(), base, "another chain");
+        assert_ne!(params(frame(1, 1, 0)).key_hash(), base, "next animation step");
+    }
+
+    #[test]
+    fn key_hash_ignores_pane_time() {
+        assert_eq!(
+            params(frame(1, 3, 10)).key_hash(),
+            params(frame(1, 3, 5_000)).key_hash()
+        );
+    }
+
+    #[test]
+    fn frame_stats_add_sums_shader_passes() {
+        let mut sum = FrameStats {
+            shader_passes: 2,
+            ..FrameStats::default()
+        };
+        sum.add(&FrameStats {
+            shader_passes: 3,
+            ..FrameStats::default()
+        });
+        assert_eq!(sum.shader_passes, 5);
+    }
+}
+
 // Every type of this module may move to another thread.
 const _: () = {
     const fn send_static<T: Send + 'static>() {}
@@ -646,6 +739,7 @@ const _: () = {
     send_static::<SrgbAlpha>();
     send_static::<CursorStyle>();
     send_static::<UnfocusedEffects>();
+    send_static::<ShaderFrame>();
     send_static::<FrameParams>();
     send_static::<FrameKey>();
     send_static::<TargetId>();

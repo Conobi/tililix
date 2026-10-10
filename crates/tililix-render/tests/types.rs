@@ -189,6 +189,7 @@ mod frame_types {
             },
             ligatures: true,
             feature_set: FeatureSetId::DEFAULT,
+            shader: None,
         }
     }
 
@@ -228,6 +229,7 @@ mod frame_types {
             glyphs_rasterized: 7,
             shape_hits: 8,
             shape_misses: 9,
+            shader_passes: 3,
             gpu_time_ns: None,
         };
         let b = FrameStats {
@@ -255,6 +257,7 @@ mod frame_types {
                 glyphs_rasterized: 14,
                 shape_hits: 16,
                 shape_misses: 18,
+                shader_passes: 6,
                 gpu_time_ns: Some(100),
             }
         );

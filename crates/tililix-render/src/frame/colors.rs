@@ -187,6 +187,7 @@ mod tests {
             },
             ligatures: true,
             feature_set: FeatureSetId::DEFAULT,
+            shader: None,
         }
     }
 

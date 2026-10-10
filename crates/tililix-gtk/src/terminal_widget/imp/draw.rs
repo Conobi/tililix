@@ -159,6 +159,7 @@ pub(in crate::terminal_widget) fn frame_params(
         },
         ligatures: inputs.ligatures,
         feature_set: inputs.feature_set,
+        shader: None,
     }
 }
 
