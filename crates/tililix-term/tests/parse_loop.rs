@@ -793,7 +793,7 @@ fn on_started_runs_after_the_nice_reset_with_the_thread_tid() {
     let (tid, own_tid, comm, nice) = rx.recv_timeout(DEADLINE).expect("the hook ran");
     assert_eq!(tid, own_tid, "called with its own thread's id");
     assert_eq!(comm, "tililix-parse-8", "called on the parse thread");
-    assert_eq!(nice, expected_nice, "called before the reset");
+    assert_eq!(nice, expected_nice, "called after the reset");
     assert!(
         matches!(
             rx.recv_timeout(Duration::from_millis(200)),
