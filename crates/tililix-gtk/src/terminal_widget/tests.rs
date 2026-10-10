@@ -1943,10 +1943,10 @@ mod pacer_tests {
     }
 
     /// The 30 Hz cap over `ticks` frame-clock ticks that took `elapsed` on
-    /// the pacer's clock, plus 2: half the ticks, and never more than one
-    /// interval's worth of the elapsed time.
+    /// the pacer's clock, plus 2: one render per elapsed interval, and never
+    /// more than one per tick (Xvfb may tick slower than 60 Hz).
     fn render_cap(ticks: u32, elapsed: Duration) -> u64 {
-        let by_ticks = u64::from(ticks) * 30 / 60;
+        let by_ticks = u64::from(ticks);
         let interval = tililix_term::pacing::UNFOCUSED_INTERVAL.as_micros();
         let by_time = u64::try_from(elapsed.as_micros().div_ceil(interval)).unwrap_or(u64::MAX);
         by_ticks.min(by_time) + 2
@@ -2021,7 +2021,7 @@ mod pacer_tests {
     }
 
     /// An animating unfocused pane is asked for a frame at every slow tick
-    /// (about every other 60 Hz tick), and the tick goes once it stops.
+    /// (at most 30 times a second), and the tick goes once it stops.
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh pacing_animating_pane_draws_at_the_slow_tick"]
     fn pacing_animating_pane_draws_at_the_slow_tick() {
