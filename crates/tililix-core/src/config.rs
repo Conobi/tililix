@@ -1810,8 +1810,9 @@ fn write_font_features(
     Ok(())
 }
 
-/// One shader entry as the config file spells it: `?` marks an optional file.
-fn shader_entry_text(entry: &ShaderPath) -> String {
+/// One shader entry as the config file spells it: `?` marks an optional file. The editor
+/// shows entries this way too.
+pub fn shader_entry_text(entry: &ShaderPath) -> String {
     if entry.optional {
         format!("?{}", entry.raw)
     } else {

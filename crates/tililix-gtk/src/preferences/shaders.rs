@@ -12,6 +12,7 @@ use std::rc::Rc;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
+use tililix_core::config::shader_entry_text;
 use tililix_core::profile::MAX_SHADERS;
 use tililix_core::{ShaderAnimation, ShaderPath};
 
@@ -112,15 +113,6 @@ fn animation_at(index: u32) -> ShaderAnimation {
     }
 }
 
-/// The entry as the config file spells it: `?` marks an optional file.
-fn entry_text(entry: &ShaderPath) -> String {
-    if entry.optional {
-        format!("?{}", entry.raw)
-    } else {
-        entry.raw.clone()
-    }
-}
-
 /// The row title: the file name, or the whole entry when it has none.
 fn file_title(entry: &ShaderPath) -> String {
     Path::new(&entry.raw)
@@ -210,7 +202,7 @@ struct RowText {
 
 /// Draft and failed rows, whose subtitle is not the entry, show it in the tooltip.
 fn row_text(entry: &ShaderPath, state: &RowState) -> RowText {
-    let written = entry_text(entry);
+    let written = shader_entry_text(entry);
     let plain = |icon| RowText {
         subtitle: written.clone(),
         tooltip: None,
