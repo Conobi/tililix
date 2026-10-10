@@ -416,22 +416,23 @@ impl super::TerminalWidget {
             .lock_policy
             .get()
             .mode(self.frame.snapshot_usable.get());
-        self.refresh_in(mode)
+        self.refresh_in(mode, LockSite::Draw)
     }
 
     /// `refresh_snapshot` with a blocking lock whatever the policy: user interaction (starting
     /// or auto-extending a selection) needs the live frame, as key and pointer paths do.
     pub(in crate::terminal_widget) fn refresh_snapshot_blocking(&self) -> Refresh {
-        self.refresh_in(LockMode::Block)
+        self.refresh_in(LockMode::Block, LockSite::Selection)
     }
 
-    /// One refresh taking the lock in `mode`.
-    fn refresh_in(&self, mode: LockMode) -> Refresh {
+    /// One refresh taking the lock in `mode`; `site` tags its bench wait, and only a
+    /// `LockSite::Draw` refresh counts as a draw's lock attempt.
+    fn refresh_in(&self, mode: LockMode, site: LockSite) -> Refresh {
         #[cfg(test)]
         self.frame.refreshes.set(self.frame.refreshes.get() + 1);
         let (Some(render), Some(shared)) = (self.render_handle(), self.shared.borrow().clone())
         else {
-            self.record_lock_use(None, Refresh::NotRead);
+            self.record_lock_use(None, Refresh::NotRead, site);
             return Refresh::NotRead;
         };
         let hold = self.hold_state();
@@ -439,9 +440,9 @@ impl super::TerminalWidget {
         let begin =
             |t: &mut Terminal| self.begin_copy(t, &render, hold.as_deref(), &shared, &mut snap);
         let attempt = match mode {
-            LockMode::Try(budget) => shared.try_with_terminal_for(LockSite::Draw, budget, begin),
+            LockMode::Try(budget) => shared.try_with_terminal_for(site, budget, begin),
             LockMode::Block => shared
-                .with_terminal(LockSite::Draw, begin)
+                .with_terminal(site, begin)
                 .map_or(TryLock::Refused, TryLock::Done),
         };
         let refresh = match attempt {
@@ -465,7 +466,7 @@ impl super::TerminalWidget {
                 .zip(*self.sel.selection_end.borrow()),
         );
         drop(snap);
-        self.record_lock_use(Some(mode), refresh);
+        self.record_lock_use(Some(mode), refresh, site);
         let since = hold.as_ref().and_then(|h| h.held_since());
         if refresh == Refresh::Skipped {
             self.request_after_skip(skip_follow_up(since, Instant::now()));
@@ -564,8 +565,9 @@ impl super::TerminalWidget {
         Some(resized)
     }
 
-    /// Feeds what one refresh did with the lock to the pane's policy, the bench and the test log.
-    fn record_lock_use(&self, mode: Option<LockMode>, refresh: Refresh) {
+    /// Feeds what one refresh did with the lock to the pane's policy, the test log and, for a
+    /// draw (`site` is `LockSite::Draw`), the bench's draw-lock counts.
+    fn record_lock_use(&self, mode: Option<LockMode>, refresh: Refresh, site: LockSite) {
         debug_assert!(
             refresh != Refresh::Skipped || matches!(mode, Some(LockMode::Try(_))),
             "only a try-locked refresh can skip"
@@ -577,8 +579,10 @@ impl super::TerminalWidget {
             Refresh::NotRead => LockOutcome::NotAttempted,
         });
         self.frame.lock_policy.set(policy);
+        #[cfg(not(feature = "bench"))]
+        let _ = site;
         #[cfg(feature = "bench")]
-        if let (Some(mode), false) = (mode, refresh == Refresh::NotRead) {
+        if let (Some(mode), false, LockSite::Draw) = (mode, refresh == Refresh::NotRead, site) {
             crate::bench::record_draw_lock(
                 self.pane_number.get(),
                 mode == LockMode::Block,
