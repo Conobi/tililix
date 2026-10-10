@@ -453,12 +453,26 @@ mod visibility_tests {
         }
     }
 
-    /// One window, one tab, one pane.
+    /// One window, one tab, one pane. The pane runs `cat` with the terminal's echo off, not
+    /// the user's shell: a shell's start-up output (a prompt that clears its line, a banner)
+    /// lands whenever the shell gets there, and on a loaded machine that is after a test's own
+    /// output, which it then overwrites.
     pub(super) fn seeded_app() -> (Application, WindowId, TabId) {
         crate::test_display::init_test_display();
         libadwaita::init().expect("adw init");
         let app = Application::default();
-        crate::cli_ops::open_window(&app, None);
+        let argv = ["sh", "-c", "stty -echo; exec cat"].map(std::ffi::OsString::from);
+        let launch =
+            tililix_pty::Launch::command(&argv, std::path::Path::new("/")).expect("sh is on PATH");
+        let profile = app.config().default_profile.clone();
+        crate::cli_ops::open_window(
+            &app,
+            Some(crate::cli_ops::NewPane {
+                profile,
+                title: None,
+                launch,
+            }),
+        );
         pump(300);
         let (wid, tid) = {
             let ws = app.workspace();
@@ -817,7 +831,11 @@ mod visibility_tests {
             "the user is looking at a frozen frame"
         );
         pump(100);
-        assert!(shows(&term, "live-text"));
+        assert!(
+            shows(&term, "live-text"),
+            "{:?}",
+            term.imp().snapshot_text()
+        );
     }
 
     /// The scrollbar and the pointer shape follow the terminal once its
