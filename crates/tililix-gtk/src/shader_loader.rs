@@ -151,6 +151,40 @@ fn canonical_path(fd: &OwnedFd) -> Option<PathBuf> {
         .filter(|link| !link.as_os_str().as_bytes().ends_with(b" (deleted)"))
 }
 
+/// Opens `path` with `O_PATH`, refuses anything but a regular file before any read, and
+/// reopens the very inode for reading. The checked fd is returned too, for its path.
+fn open_regular(ops: &dyn FileOps, path: &Path) -> Result<(OwnedFd, File), LoadError> {
+    let fd = ops.open_path(path).map_err(open_error)?;
+    let refused = match ops.kind(&fd).map_err(|e| LoadError::Io(e.to_string()))? {
+        FileKind::Regular => None,
+        FileKind::Fifo => Some("FIFO"),
+        FileKind::Device => Some("device"),
+        FileKind::Directory => Some("directory"),
+        FileKind::Socket => Some("socket"),
+        FileKind::Other => Some("special file"),
+    };
+    if let Some(what) = refused {
+        return Err(LoadError::NotRegular(what));
+    }
+    let file = ops.reopen_read(&fd).map_err(reopen_error)?;
+    Ok((fd, file))
+}
+
+/// The first `max` bytes at most of the regular file at `path`, under the same rules as
+/// [`read_regular`] (no device, FIFO or directory is ever opened for reading).
+pub(crate) fn read_prefix(
+    ops: &dyn FileOps,
+    path: &Path,
+    max: usize,
+) -> Result<Vec<u8>, LoadError> {
+    let (_fd, file) = open_regular(ops, path)?;
+    let mut bytes = Vec::with_capacity(max.min(64 * 1024));
+    file.take(max as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| LoadError::Io(e.to_string()))?;
+    Ok(bytes)
+}
+
 /// Shares one `ShaderSource` per (canonical path, content) across requests,
 /// for as long as something holds it.
 #[derive(Default)]
@@ -189,19 +223,7 @@ pub(crate) fn read_regular(
     ops: &dyn FileOps,
     path: &Path,
 ) -> Result<(PathBuf, Vec<u8>), LoadError> {
-    let fd = ops.open_path(path).map_err(open_error)?;
-    let refused = match ops.kind(&fd).map_err(|e| LoadError::Io(e.to_string()))? {
-        FileKind::Regular => None,
-        FileKind::Fifo => Some("FIFO"),
-        FileKind::Device => Some("device"),
-        FileKind::Directory => Some("directory"),
-        FileKind::Socket => Some("socket"),
-        FileKind::Other => Some("special file"),
-    };
-    if let Some(what) = refused {
-        return Err(LoadError::NotRegular(what));
-    }
-    let file = ops.reopen_read(&fd).map_err(reopen_error)?;
+    let (fd, file) = open_regular(ops, path)?;
     let limit = MAX_SOURCE_BYTES as u64 + 1;
     let hint = file.metadata().map_or(0, |m| m.len()).min(limit);
     let mut bytes = Vec::with_capacity(usize::try_from(hint).unwrap_or(0));

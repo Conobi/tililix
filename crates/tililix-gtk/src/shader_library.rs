@@ -12,7 +12,11 @@ use tililix_core::profile::{
     check_shader_name, library_names, shader_library_dir, ShaderPathError, SHADER_SUFFIX,
 };
 
-use crate::shader_loader::{read_regular, LoadError, SystemFileOps};
+use std::collections::HashMap;
+
+use tililix_render::shader::header::{header_description, HEADER_READ_BYTES};
+
+use crate::shader_loader::{read_prefix, read_regular, FileOps, LoadError, SystemFileOps};
 
 /// The library folder: `$XDG_CONFIG_HOME/tililix/shaders`.
 pub(crate) fn library_dir() -> PathBuf {
@@ -113,6 +117,54 @@ pub(crate) fn openable_folder(dir: &Path) -> Result<&Path, String> {
             dir.display()
         ))
     }
+}
+
+/// What a description was read from: the file's modification time and size.
+pub(crate) type Stamp = (std::time::SystemTime, u64);
+
+/// Descriptions already read, by path, with the stamp they were read at.
+pub(crate) type DescriptionCache = HashMap<PathBuf, (Stamp, Option<String>)>;
+
+/// The description of the shader file at `path` (see `header::header_description`), or
+/// `None`. `stat` (which never opens) skips anything but a regular file; the first 8 KiB are
+/// then read with the loader's rules, so a file swapped for a device or FIFO meanwhile is
+/// still refused unread. Cached per path while its modification time and size hold.
+/// Blocking I/O: call it off the main thread.
+pub(crate) fn describe_with(
+    ops: &dyn FileOps,
+    cache: &mut DescriptionCache,
+    path: &Path,
+) -> Option<String> {
+    let meta = std::fs::metadata(path)
+        .ok()
+        .filter(std::fs::Metadata::is_file)?;
+    let stamp = (meta.modified().ok()?, meta.len());
+    if let Some((cached, description)) = cache.get(path) {
+        if *cached == stamp {
+            return description.clone();
+        }
+    }
+    let description = read_prefix(ops, path, HEADER_READ_BYTES)
+        .ok()
+        .and_then(|bytes| header_description(&bytes));
+    cache.insert(path.to_path_buf(), (stamp, description.clone()));
+    description
+}
+
+/// Descriptions read by this process, shared by every editor.
+static DESCRIPTIONS: std::sync::LazyLock<std::sync::Mutex<DescriptionCache>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// [`describe_with`] for each of `paths`, through the real syscalls and the shared cache.
+/// Blocking I/O: call it off the main thread.
+pub(crate) fn describe(paths: &[PathBuf]) -> Vec<Option<String>> {
+    let mut cache = DESCRIPTIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    paths
+        .iter()
+        .map(|path| describe_with(&SystemFileOps, &mut cache, path))
+        .collect()
 }
 
 /// Tells temp files of concurrent imports apart.
@@ -332,6 +384,130 @@ mod tests {
                 "{relative:?}"
             );
         }
+    }
+
+    /// The real syscalls, counting opens and read reopens.
+    #[derive(Default)]
+    struct CountingOps {
+        opened: std::sync::atomic::AtomicUsize,
+        reopened: std::sync::atomic::AtomicUsize,
+        /// Replaces `fstat`'s answer, to stand for a file swapped after the `stat`.
+        forced: Option<crate::shader_loader::FileKind>,
+    }
+
+    impl FileOps for CountingOps {
+        /// Counts, then opens for real.
+        fn open_path(&self, path: &Path) -> io::Result<std::os::fd::OwnedFd> {
+            self.opened.fetch_add(1, Ordering::SeqCst);
+            SystemFileOps.open_path(path)
+        }
+        /// The forced kind, else the real `fstat`.
+        fn kind(&self, fd: &std::os::fd::OwnedFd) -> io::Result<crate::shader_loader::FileKind> {
+            self.forced.map_or_else(|| SystemFileOps.kind(fd), Ok)
+        }
+        /// Counts, then reopens for real.
+        fn reopen_read(&self, fd: &std::os::fd::OwnedFd) -> io::Result<std::fs::File> {
+            self.reopened.fetch_add(1, Ordering::SeqCst);
+            SystemFileOps.reopen_read(fd)
+        }
+    }
+
+    /// A described file gives its comment; special files are skipped from their `stat`
+    /// (never opened); an unchanged file is read once; a changed one again.
+    #[test]
+    fn shader_library_adversary_descriptions_never_open_special_files() {
+        let dir = scratch("describe");
+        let crt = dir.join("crt.glsl");
+        std::fs::write(&crt, "// Old screen glow\nvoid mainImage() {}\n").expect("write");
+        let bare = dir.join("bare.glsl");
+        std::fs::write(&bare, SHADER).expect("write");
+        fifo(&dir.join("pipe.glsl"));
+        symlink("/dev/zero", dir.join("zero.glsl")).expect("symlink");
+        std::fs::create_dir(dir.join("sub.glsl")).expect("dir");
+
+        let ops = CountingOps::default();
+        let mut cache = DescriptionCache::new();
+        let start = std::time::Instant::now();
+        for special in ["pipe.glsl", "zero.glsl", "sub.glsl", "missing.glsl"] {
+            assert_eq!(
+                describe_with(&ops, &mut cache, &dir.join(special)),
+                None,
+                "{special}"
+            );
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "nothing blocked"
+        );
+        assert_eq!(
+            ops.opened.load(Ordering::SeqCst),
+            0,
+            "special files are never opened"
+        );
+
+        assert_eq!(
+            describe_with(&ops, &mut cache, &crt),
+            Some("Old screen glow".into())
+        );
+        assert_eq!(describe_with(&ops, &mut cache, &bare), None, "no comment");
+        assert_eq!(ops.reopened.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            describe_with(&ops, &mut cache, &crt),
+            Some("Old screen glow".into())
+        );
+        assert_eq!(
+            ops.reopened.load(Ordering::SeqCst),
+            2,
+            "cached while unchanged"
+        );
+        std::fs::write(&crt, "// A new description, longer\n").expect("rewrite");
+        assert_eq!(
+            describe_with(&ops, &mut cache, &crt),
+            Some("A new description, longer".into())
+        );
+        assert_eq!(
+            ops.reopened.load(Ordering::SeqCst),
+            3,
+            "read again once changed"
+        );
+
+        // A regular file at stat time that is something else once opened is still refused
+        // before any read.
+        let swapped = CountingOps {
+            forced: Some(crate::shader_loader::FileKind::Device),
+            ..CountingOps::default()
+        };
+        assert_eq!(
+            describe_with(&swapped, &mut DescriptionCache::new(), &crt),
+            None
+        );
+        assert_eq!(swapped.reopened.load(Ordering::SeqCst), 0, "never read");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Only the first 8 KiB are read.
+    #[test]
+    fn a_description_read_stops_at_eight_kib() {
+        let dir = scratch("prefix");
+        let big = dir.join("big.glsl");
+        let mut text = vec![b' '; 3 * tililix_render::shader::header::HEADER_READ_BYTES];
+        text.extend_from_slice(b"// too late\n");
+        std::fs::write(&big, &text).expect("write");
+        let bytes = read_prefix(
+            &SystemFileOps,
+            &big,
+            tililix_render::shader::header::HEADER_READ_BYTES,
+        )
+        .expect("read");
+        assert_eq!(
+            bytes.len(),
+            tililix_render::shader::header::HEADER_READ_BYTES
+        );
+        assert_eq!(
+            describe_with(&SystemFileOps, &mut DescriptionCache::new(), &big),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
