@@ -16,6 +16,7 @@ use gtk4::prelude::*;
 use libadwaita::prelude::*;
 use tililix_render::font::system::FontSystem;
 use tililix_render::gl::{Gl, GlApi};
+use tililix_render::shader::library::ShaderLibrary;
 use tililix_render::types::GlError;
 
 /// The requirement, as the alert words it.
@@ -128,6 +129,8 @@ pub(crate) struct AppGl {
     gl: RefCell<Rc<Gl>>,
     generation: Cell<u64>,
     fonts: RefCell<FontSystem>,
+    /// Custom-shader programs, app-wide; forgotten (never deleted) when the context is lost.
+    shaders: RefCell<ShaderLibrary>,
     losses: RefCell<LossClock>,
     fatal: Cell<bool>,
     surfaces: RefCell<Vec<glib::WeakRef<crate::pane_surface::PaneSurface>>>,
@@ -172,6 +175,14 @@ impl AppGl {
         self.fonts.borrow_mut()
     }
 
+    /// The app's shader programs. The context must be current for every call taking a `Gl`;
+    /// never call one that compiles, polls or releases inside a frame. Release the borrow
+    /// before anything that renders.
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by the shader registry"))]
+    pub(crate) fn shaders(&self) -> RefMut<'_, ShaderLibrary> {
+        self.shaders.borrow_mut()
+    }
+
     /// Weakly registered surfaces are redrawn after a recreation. Idempotent; called only by
     /// `PaneSurface::new`.
     pub(crate) fn register_surface(&self, surface: &crate::pane_surface::PaneSurface) {
@@ -202,7 +213,7 @@ impl AppGl {
     /// feeds `set_max_texture_size`, bumps the generation (atlases re-upload in full, panes
     /// rebuild) and queues a draw on every registered surface once the main loop is idle.
     /// Fatal on a second loss within 10 s or when recreation fails; a fatal loss is latched
-    /// and logged once.
+    /// and logged once. Shader chains are forgotten and recompile from their kept sources.
     pub(crate) fn note_context_loss(&self) -> LossAction {
         self.note_context_loss_with(Gl::load)
     }
@@ -215,6 +226,9 @@ impl AppGl {
         if self.fatal.get() {
             return LossAction::Fatal;
         }
+        // Whatever comes next, no program of this context is ever used again: forget the
+        // handles without a GL call; live chains restart on the fresh context at a poll.
+        self.shaders.borrow_mut().context_lost();
         if self.losses.borrow_mut().note(Instant::now()) == LossAction::Fatal {
             log::error!("the GL context was lost twice within 10 seconds");
             self.fatal.set(true);
@@ -301,12 +315,14 @@ fn init_with(
     }
     let mut fonts = FontSystem::new();
     fonts.set_max_texture_size(gl.caps().max_texture_size);
+    let shaders = ShaderLibrary::new(gl.caps());
     let app = AppGl {
         display: display.clone(),
         context: RefCell::new(context),
         gl: RefCell::new(Rc::new(gl)),
         generation: Cell::new(0),
         fonts: RefCell::new(fonts),
+        shaders: RefCell::new(shaders),
         losses: RefCell::new(LossClock::default()),
         fatal: Cell::new(false),
         surfaces: RefCell::new(Vec::new()),
@@ -711,6 +727,47 @@ mod tests {
         });
         let code = app.run_with_args(&["tililix"]);
         std::process::exit(i32::from(crate::exit_status(&app, code)));
+    }
+
+    /// A linked chain is forgotten (not deleted) by a context loss and links again on the
+    /// fresh context from its kept sources.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_library_recompiles"]
+    fn shader_library_recompiles_after_a_context_loss() {
+        use crate::presenter::test_support::{corpus_source, pump_until};
+        use tililix_render::shader::library::ChainStatus;
+
+        crate::test_display::init_test_display();
+        let display = gdk4::Display::default().expect("the wrapper's display");
+        init(&display).expect("GL on the wrapper's display");
+        let app = app_gl().expect("stored");
+        let source = corpus_source("uniform_probe.glsl");
+        app.make_current();
+        let chain = app.shaders().request_chain(&app.gl(), &[source]);
+        let linked = |app: &AppGl| {
+            app.make_current();
+            let gl = app.gl();
+            let mut library = app.shaders();
+            library.poll(&gl);
+            library.programs(chain).is_some()
+        };
+        assert!(
+            pump_until(Duration::from_secs(10), || linked(&app)),
+            "the probe links"
+        );
+
+        assert_eq!(app.note_context_loss(), LossAction::Recreated);
+        assert!(
+            app.shaders().programs(chain).is_none(),
+            "no program of the lost context is handed out"
+        );
+        assert_eq!(app.shaders().status(chain), ChainStatus::Compiling);
+        assert!(
+            pump_until(Duration::from_secs(10), || linked(&app)),
+            "recompiled on the fresh context"
+        );
+        app.make_current();
+        app.shaders().release_chain(&app.gl(), chain);
     }
 
     /// The first `AlertDialog` at or below `widget`.

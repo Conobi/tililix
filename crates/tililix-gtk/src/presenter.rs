@@ -930,6 +930,24 @@ pub(crate) mod test_support {
         let (bytes, _stride) = downloader.download_bytes();
         [bytes[0], bytes[1], bytes[2], bytes[3]]
     }
+
+    /// A file of the renderer's vendored shader corpus.
+    pub(crate) fn corpus_path(name: &str) -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tililix-render/tests/shaders")
+            .join(name)
+    }
+
+    /// A corpus file, validated as the loader would.
+    pub(crate) fn corpus_source(
+        name: &str,
+    ) -> std::sync::Arc<tililix_render::shader::source::ShaderSource> {
+        let path = corpus_path(name);
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        std::sync::Arc::new(
+            tililix_render::shader::source::validate(bytes).expect("a valid corpus file"),
+        )
+    }
 }
 
 #[cfg(test)]
