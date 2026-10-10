@@ -19,6 +19,7 @@ use tililix_render::font::registry::GridHandle;
 use tililix_render::frame::{FrameRenderer, Renderer};
 use tililix_render::gl::targets::PresentTexture;
 use tililix_render::gl::{Gl, ResetStatus};
+use tililix_render::shader::library::PassProgram;
 use tililix_render::types::{
     CellMetrics, FeatureSetId, FeatureSetting, FenceHandle, FontSpec, FrameKey, FrameParams,
     FrameStats, GlError, PaneMemory, PresentMode, RenderError, RenderedFrame, TargetId,
@@ -179,6 +180,15 @@ pub(crate) fn runtime_gtk() -> (u32, u32) {
 /// Failures are logged at most this often per pane.
 const FAILURE_LOG_INTERVAL: Duration = Duration::from_secs(1);
 
+/// How the renderer words giving up on a pane's shader chain (inside `GlError::Shader`).
+const CHAIN_FAILED_PREFIX: &str = "shader chain failed: ";
+
+/// Whether `err` is the renderer giving up on a shader chain, which fails the chain's keys
+/// for their generation (not a lost context, a pool miss or another GL error).
+fn is_chain_failure(err: &RenderError) -> bool {
+    matches!(err, RenderError::Gl(GlError::Shader(message)) if message.starts_with(CHAIN_FAILED_PREFIX))
+}
+
 /// Produces pane textures for one `PaneSurface`. `InlinePresenter` renders synchronously on
 /// the main thread; a render-thread presenter can replace it behind the same widget.
 pub(crate) trait Presenter {
@@ -199,7 +209,9 @@ pub(crate) trait Presenter {
     fn set_present_mode(&mut self, mode: PresentMode);
     /// Renders iff visible and the `FrameKey` changed (or the GL generation changed).
     /// Failures are logged at most once per second per pane; the last texture stays. Nothing
-    /// renders after a fatal context loss.
+    /// renders after a fatal context loss. A frame whose params carry a shader goes through the
+    /// chain's passes while the chain is linked; a renderer giving up on the chain fails its
+    /// keys.
     fn frame(&mut self, snapshot: &Snapshot, params: &FrameParams);
     /// The newest finished texture, if any.
     fn latest(&self) -> Option<gdk4::Texture>;
@@ -235,6 +247,8 @@ pub(crate) struct PresenterCounters {
     pub(crate) reused: u64,
     pub(crate) skipped: u64,
     pub(crate) failures: u64,
+    /// Frames rendered through a shader chain (a subset of `renders`).
+    pub(crate) shader_renders: u64,
     pub(crate) last_stats: FrameStats,
     pub(crate) last_cpu_ns: u64,
     pub(crate) memory: PaneMemory,
@@ -349,6 +363,9 @@ impl<R: FrameRenderer> InlinePresenter<R> {
         self.latest = Some(built);
         self.latest_target = Some(texture);
         self.counters.renders += 1;
+        if stats.shader_passes > 0 {
+            self.counters.shader_renders += 1;
+        }
         self.counters.last_stats = stats;
         self.counters.last_cpu_ns = u64::try_from(cpu.as_nanos()).unwrap_or(u64::MAX);
     }
@@ -501,10 +518,26 @@ impl<R: FrameRenderer> Presenter for InlinePresenter<R> {
         self.app.make_current();
         let gl = self.app.gl();
         self.reclaim_released(&gl);
+        // The chain's programs, copied out of the library before rendering; none (the plain
+        // path) without a shader or when the chain is not linked on this context.
+        let passes: Vec<PassProgram> = params
+            .shader
+            .and_then(|shader| {
+                self.app
+                    .shaders()
+                    .programs(shader.chain)
+                    .map(<[PassProgram]>::to_vec)
+            })
+            .unwrap_or_default();
         let start = thread_cpu_time();
-        let result = self
-            .renderer
-            .render(&gl, &mut self.app.fonts(), &grid, snapshot, params);
+        let result = self.renderer.render_shaded(
+            &gl,
+            &mut self.app.fonts(),
+            &grid,
+            snapshot,
+            params,
+            &passes,
+        );
         let cpu = thread_cpu_time().saturating_sub(start);
         let dropped = self.app.fonts().take_dropped();
         for grid in dropped {
@@ -543,6 +576,9 @@ impl<R: FrameRenderer> Presenter for InlinePresenter<R> {
             }
             Err(err) => {
                 self.counters.failures += 1;
+                if let Some(shader) = params.shader.filter(|_| is_chain_failure(&err)) {
+                    crate::shaders::registry().chain_failed_in_frame(shader.chain, err.to_string());
+                }
                 self.on_failure(&gl, &err);
             }
         }
@@ -1397,5 +1433,80 @@ mod tests {
             pump_until(Duration::from_secs(1), || orphan_textures() == 0),
             "the orphan outlived its release"
         );
+    }
+
+    #[test]
+    fn only_the_chain_failure_prefix_fails_a_chain() {
+        let shader = |m: &str| RenderError::Gl(GlError::Shader(m.into()));
+        assert!(is_chain_failure(&shader(
+            "shader chain failed: GL error 0x505"
+        )));
+        assert!(!is_chain_failure(&shader("compile failed")));
+        assert!(!is_chain_failure(&RenderError::Gl(GlError::ContextLost)));
+        assert!(!is_chain_failure(&RenderError::PoolExhausted));
+    }
+
+    /// A frame carrying a linked chain renders through it and counts as a shader render; its
+    /// time alone is no new frame, its animation step is.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh presenter_shaded"]
+    fn presenter_shaded_frames_go_through_the_chain() {
+        use tililix_render::types::ShaderFrame;
+        crate::test_display::init_test_display();
+        let app = app_gl();
+        app.make_current();
+        let chain = app
+            .shaders()
+            .request_chain(&app.gl(), &[corpus_source("uniform_probe.glsl")]);
+        assert!(pump_until(Duration::from_secs(10), || {
+            app.make_current();
+            let gl = app.gl();
+            let mut library = app.shaders();
+            library.poll(&gl);
+            library.programs(chain).is_some()
+        }));
+        let mut presenter = InlinePresenter::new(Rc::clone(&app));
+        let font = presenter
+            .set_font(&font_spec(1.0), &[], true)
+            .expect("the test font");
+        presenter.resize((64, 32), 1.0);
+        let snap = snapshot_of(b"hi");
+        let mut p = params((64, 32), 1.0, 0, RED, font);
+        presenter.frame(&snap, &p);
+        assert_eq!(
+            presenter.counters().shader_renders,
+            0,
+            "no chain: the plain path"
+        );
+
+        let step = |anim_seq, ms| ShaderFrame {
+            chain,
+            anim_seq,
+            frame_time: Duration::from_millis(ms),
+        };
+        p.shader = Some(step(0, 0));
+        presenter.frame(&snap, &p);
+        let c = presenter.counters();
+        assert_eq!((c.renders, c.shader_renders), (2, 1));
+        assert_eq!(c.last_stats.shader_passes, 1);
+
+        p.shader = Some(step(0, 500));
+        presenter.frame(&snap, &p);
+        assert_eq!(
+            presenter.counters().renders,
+            2,
+            "time alone is not a new frame"
+        );
+        p.shader = Some(step(1, 500));
+        presenter.frame(&snap, &p);
+        assert_eq!(
+            presenter.counters().shader_renders,
+            2,
+            "an animation step renders"
+        );
+
+        drop(presenter);
+        app.make_current();
+        app.shaders().release_chain(&app.gl(), chain);
     }
 }
