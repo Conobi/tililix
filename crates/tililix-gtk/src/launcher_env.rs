@@ -117,6 +117,11 @@ mod tests {
         "libc::fork",
         "libc::exec",
         "posix_spawn",
+        "process::Command",
+        "vfork",
+        "libc::system",
+        "popen",
+        "nix::unistd",
     ];
 
     /// How a reviewed site shows its child gets the user's `GDK_DEBUG`.
@@ -125,6 +130,8 @@ mod tests {
         Near(&'static str),
         /// The file imports the name from a crate that starts no process.
         NotAProcess(&'static str),
+        /// A helper here that takes a `Command` its caller built: the caller is the reviewed site.
+        CallerBuilt,
     }
 
     /// A reviewed launch site: its file under `src/` and a fragment of the hit's line.
@@ -159,6 +166,11 @@ mod tests {
             file: "completion.rs",
             line: "Command::new(BIN)",
             proof: Proof::NotAProcess("use clap::{Arg, Command};"),
+        },
+        Reviewed {
+            file: "launcher_env.rs",
+            line: "(cmd: &mut std::process::Command",
+            proof: Proof::CallerBuilt,
         },
     ];
 
@@ -257,6 +269,11 @@ mod tests {
         }
     }
 
+    /// Whether `line` starts (or builds) a child process: it holds one of `LAUNCH_NEEDLES`.
+    fn is_launch(line: &str) -> bool {
+        LAUNCH_NEEDLES.iter().any(|n| line.contains(n))
+    }
+
     /// Whether the site at kept-line index `at` carries its `proof`.
     fn proven(proof: &Proof, lines: &[(usize, String)], at: usize) -> bool {
         match proof {
@@ -264,6 +281,7 @@ mod tests {
                 .iter()
                 .any(|(_, l)| l.contains(text)),
             Proof::NotAProcess(import) => lines.iter().any(|(_, l)| l.contains(import)),
+            Proof::CallerBuilt => true,
         }
     }
 
@@ -271,6 +289,7 @@ mod tests {
     // string would end the scan's skip of this very test module early.
     const FIXTURE: &str = "\
     fn kept_a() {}
+    use std::process::Command as Cmd;
     #[cfg(test)]
     pub(crate) const GONE_A: u8 = 1;
     #[cfg(test)]
@@ -315,6 +334,7 @@ mod tests {
             kept,
             [
                 "fn kept_a() {}",
+                "    use std::process::Command as Cmd;",
                 "    enum E {",
                 "        A,",
                 "    }",
@@ -328,7 +348,27 @@ mod tests {
             ]
         );
         assert_eq!(scan.test_modules, ["gone_e"]);
-        assert_eq!(scan.lines.last().map(|(n, _)| *n), Some(36));
+        assert_eq!(scan.lines.last().map(|(n, _)| *n), Some(37));
+    }
+
+    #[test]
+    fn launch_needles_catch_aliases_and_raw_spawners() {
+        let scan = non_test(FIXTURE).expect("every item closes");
+        let flagged: Vec<&str> = scan
+            .lines
+            .iter()
+            .map(|(_, l)| l.as_str())
+            .filter(|l| is_launch(l))
+            .collect();
+        assert_eq!(flagged, ["    use std::process::Command as Cmd;"]);
+        for line in [
+            "let pid = unsafe { libc::vfork() };",
+            "libc::system(command.as_ptr());",
+            "let stream = libc::popen(command, mode);",
+            "use nix::unistd::{execv, fork};",
+        ] {
+            assert!(is_launch(line), "{line}");
+        }
     }
 
     #[test]
@@ -371,7 +411,7 @@ mod tests {
                 .to_string_lossy()
                 .into_owned();
             for (at, (number, text)) in scan.lines.iter().enumerate() {
-                if !LAUNCH_NEEDLES.iter().any(|n| text.contains(n)) {
+                if !is_launch(text) {
                     continue;
                 }
                 match REVIEWED
