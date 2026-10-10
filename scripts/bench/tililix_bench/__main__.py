@@ -15,16 +15,19 @@ KIT = Path(__file__).resolve().parents[1]
 ROOT = KIT.parents[1]
 DEFAULT_SCENARIOS = "flood,hog,flood-hog"
 SHIPPED_SCENARIOS = ("hog-probe", "idle", "memory")
+# Largest idle pane count the kit measures: a 4 × 4 grid.
+MAX_IDLE_PANES = 16
 
 
 def idle_panes(text):
-    """The idle scenario's pane counts; ValueError unless powers of two including 1 and 16."""
+    """The idle scenario's pane counts; ValueError unless distinct powers of two up to MAX_IDLE_PANES.
+    The 16 − 1 panes difference row needs both 1 and 16; without them it reads n/a."""
     try:
         counts = tuple(int(n) for n in text.split(","))
     except ValueError:
         raise ValueError(f"--idle-panes: not a list of integers: {text!r}") from None
-    if any(n < 1 or n & (n - 1) for n in counts) or not {1, 16} <= set(counts):
-        raise ValueError(f"--idle-panes: powers of two including 1 and 16, got {text!r}")
+    if any(n < 1 or n > MAX_IDLE_PANES or n & (n - 1) for n in counts) or len(set(counts)) != len(counts):
+        raise ValueError(f"--idle-panes: distinct powers of two up to {MAX_IDLE_PANES}, got {text!r}")
     return counts
 
 
@@ -52,7 +55,7 @@ def parse_args(argv):
     parser.add_argument("--shipped", action="store_true",
                         help="drive target/release/tililix (no bench feature): only " + ", ".join(SHIPPED_SCENARIOS))
     parser.add_argument("--idle-panes", default=",".join(map(str, scenarios.IDLE_PANES)),
-                        help="pane counts of the idle scenario: powers of two, including 1 and 16")
+                        help="pane counts of the idle scenario: powers of two up to 16 (the 16 − 1 row needs 1 and 16)")
     args = parser.parse_args(argv)
     names = args.scenarios.split(",")
     unknown = [n for n in names if n == "smoke" or (n not in scenarios.SCENARIOS and n not in resources.RUNNERS)]

@@ -134,8 +134,8 @@ def _idle_window(ctx, run_dir, tag, panes):
 
 
 def run_idle(ctx, out_dir, runs, profile):
-    """Scenario 4: idle panes (ctx.idle_panes, which includes 1 and 16), window unfocused, IDLE_S each; wakeups and
-    CPU per thread group."""
+    """Scenario 4: idle panes (ctx.idle_panes), window unfocused, IDLE_S each; wakeups and CPU per thread group.
+    The DIFF_LABEL row needs both 1 and 16 panes; without either it is n/a, with a note."""
     per_run, notes, valid = [], [], 0
     for index in range(1, runs + 1):
         figures, run_notes = {}, []
@@ -151,10 +151,13 @@ def run_idle(ctx, out_dir, runs, profile):
         except (matching.InvalidRun, events.LogError) as e:
             notes.append(f"run {index} invalid: {e}")
             continue
-        figures[DIFF_LABEL] = figures["main wakeups/s, 16 panes"] - figures["main wakeups/s, 1 pane"]
+        many, one = figures.get("main wakeups/s, 16 panes"), figures.get("main wakeups/s, 1 pane")
+        figures[DIFF_LABEL] = None if many is None or one is None else many - one
         per_run.append(figures)
         notes += run_notes
         valid += 1
+    if not {1, 16} <= set(ctx.idle_panes):
+        notes.append(f"{DIFF_LABEL}: n/a, it needs --idle-panes to include 1 and 16")
     notes.append("targets after the parse-thread and visibility changes: parse wakeups 0/s; 16 − 1 panes 0/s")
     return finish("idle", out_dir, profile, valid, runs, per_run, notes)
 

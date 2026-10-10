@@ -61,8 +61,13 @@ def test_idle_panes_default_and_override():
     assert parse_args(["--idle-panes", "1,16"]).idle_panes == (1, 16)
 
 
-@pytest.mark.parametrize("bad", ["1,3,16", "4,16", "1,4", "a,16", "0,1,16"])
-def test_idle_panes_are_powers_of_two_including_1_and_16(bad):
+@pytest.mark.parametrize("good,counts", [("16", (16,)), ("4,16", (4, 16)), ("1,4", (1, 4)), ("1", (1,))])
+def test_idle_panes_need_not_include_1_or_16(good, counts):
+    assert parse_args(["--idle-panes", good]).idle_panes == counts
+
+
+@pytest.mark.parametrize("bad", ["1,3,16", "a,16", "0,1,16", "32", "1,32", "", "16,16"])
+def test_idle_panes_are_distinct_powers_of_two_up_to_16(bad):
     with pytest.raises(SystemExit):
         parse_args(["--idle-panes", bad])
 

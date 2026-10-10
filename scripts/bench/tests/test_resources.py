@@ -147,3 +147,20 @@ def test_idle_measures_only_the_requested_pane_counts(tmp_path, monkeypatch):
     assert seen == [1, 16]
     assert "main wakeups/s, 16 panes − 1 pane" in block
     assert "4 panes" not in block
+
+
+def test_idle_without_1_and_16_panes_skips_the_difference_row_with_a_note(tmp_path, monkeypatch):
+    from tililix_bench import resources
+    from tililix_bench.scenarios import Context
+
+    def fake_window(ctx, run_dir, tag, panes):
+        return resources.IdleFigures((float(panes), 0.0), (0.0, 0.0), {}), {}, []
+
+    monkeypatch.setattr(resources, "_idle_window", fake_window)
+    ctx = Context(binary=Path("/b"), rc=Path("/rc"), cpus=2, perf=False, idle_panes=(16,))
+    block = resources.run_idle(ctx, tmp_path, 1, "normal")
+    rows = {line.rsplit(None, 1)[0].strip(): line.split()[-1] for line in block.splitlines() if line.startswith("main")}
+    assert rows["main wakeups/s, 16 panes"] == "16.00"
+    assert rows[resources.DIFF_LABEL] == "n/a"
+    assert f"  {resources.DIFF_LABEL}: n/a, it needs --idle-panes to include 1 and 16" in block.splitlines()
+    assert not (tmp_path / "summary.json").read_text().count(resources.DIFF_LABEL)
