@@ -1435,6 +1435,7 @@ mod tests {
         );
     }
 
+    /// Lost contexts, pool misses and other shader errors leave the chain's keys alone.
     #[test]
     fn only_the_chain_failure_prefix_fails_a_chain() {
         let shader = |m: &str| RenderError::Gl(GlError::Shader(m.into()));

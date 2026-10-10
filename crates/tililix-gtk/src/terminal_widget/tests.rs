@@ -2210,8 +2210,10 @@ mod shader_tests {
             shell: "cat".into(),
             ..tililix_core::Profile::default()
         };
-        let mut config = Config::default();
-        config.default_profile = name.to_owned();
+        let mut config = Config {
+            default_profile: name.to_owned(),
+            ..Config::default()
+        };
         config.profiles.insert(
             name.to_owned(),
             tililix_core::Profile {
@@ -2244,6 +2246,7 @@ mod shader_tests {
         (app, tid)
     }
 
+    /// The tab's focused pane.
     fn focused(app: &Application, tid: TabId) -> PaneId {
         app.workspace()
             .borrow()
@@ -2253,6 +2256,7 @@ mod shader_tests {
             .focused()
     }
 
+    /// The widget of `pane` in `tid`.
     fn pane(app: &Application, tid: TabId, pane: PaneId) -> TerminalWidget {
         app.tab_widget(tid)
             .expect("tab widget")
@@ -2260,6 +2264,7 @@ mod shader_tests {
             .expect("terminal")
     }
 
+    /// The pane's surface, which owns its presenter.
     fn surface(term: &TerminalWidget) -> crate::pane_surface::PaneSurface {
         term.imp().surface.borrow().clone().expect("a pane surface")
     }

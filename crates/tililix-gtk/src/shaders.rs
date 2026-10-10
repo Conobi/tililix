@@ -258,6 +258,12 @@ fn file_statuses(skipped: &[bool], phase: &Phase) -> Vec<FileStatus> {
         .collect()
 }
 
+/// A status watcher of the profile editor; runs with the profile whose status moved.
+type Watcher = Rc<dyn Fn(&str)>;
+
+/// The live watchers, by watch id; shared with each `StatusWatch` so its drop removes it.
+type Watchers = Rc<RefCell<Vec<(u64, Watcher)>>>;
+
 /// One chain key's state.
 struct KeyState {
     /// The profile's `custom_shaders` when this generation began.
@@ -319,7 +325,7 @@ pub(crate) struct ShaderRegistry {
     config: RefCell<Config>,
     keys: RefCell<BTreeMap<ChainKey, KeyState>>,
     loader: ShaderLoader,
-    watchers: Rc<RefCell<Vec<(u64, Rc<dyn Fn(&str)>)>>>,
+    watchers: Watchers,
     next_watch: Cell<u64>,
     poll: RefCell<Option<glib::SourceId>>,
     requests_queued: Cell<bool>,
@@ -357,6 +363,30 @@ fn with_library<T>(f: impl FnOnce(&Gl, &mut ShaderLibrary) -> T) -> Option<T> {
 /// Gives up the registry's reference to `chain`.
 fn release(chain: ChainId) {
     with_library(|gl, library| library.release_chain(gl, chain));
+}
+
+/// Logs where each file of `key` was read from (the canonical path, symlinks followed) or
+/// that a missing optional one was skipped; failures are logged by `fail`.
+fn log_outcomes(key: &ChainKey, outcomes: &[FileOutcome]) {
+    for outcome in outcomes {
+        match outcome {
+            FileOutcome::Loaded { path, .. } => {
+                log::debug!(
+                    "profile {:?}: shader read from {}",
+                    key.profile,
+                    path.display()
+                );
+            }
+            FileOutcome::SkippedOptional { path } => {
+                log::debug!(
+                    "profile {:?}: optional shader {} is missing, skipped",
+                    key.profile,
+                    path.display()
+                );
+            }
+            FileOutcome::Failed { .. } => {}
+        }
+    }
 }
 
 /// Every window forgets `key`'s notice.
@@ -487,7 +517,10 @@ impl ShaderRegistry {
             // A newer generation replaced this one; its key is gone or going.
             LoadResult::Superseded => return,
             LoadResult::Busy => return self.fail(key, Failure::one(None, LOADER_BUSY.to_owned())),
-            LoadResult::Done(outcomes) => loaded_phase(plan, outcomes),
+            LoadResult::Done(outcomes) => {
+                log_outcomes(key, &outcomes);
+                loaded_phase(plan, outcomes)
+            }
         };
         let known = match self.keys.borrow_mut().get_mut(key) {
             Some(state) => {
@@ -790,7 +823,7 @@ impl ShaderRegistry {
 
     /// Runs every watcher with `profile`.
     fn notify_watchers(&self, profile: &str) {
-        let watchers: Vec<Rc<dyn Fn(&str)>> = self
+        let watchers: Vec<Watcher> = self
             .watchers
             .borrow()
             .iter()
@@ -816,6 +849,7 @@ impl ShaderRegistry {
 }
 
 impl ShaderStatusSource for ShaderRegistry {
+    /// Statuses of the profile's current key; empty for an unknown profile.
     fn files(&self, profile: &str) -> Vec<FileStatus> {
         let Some(key) = self.key(profile) else {
             return Vec::new();
@@ -825,6 +859,8 @@ impl ShaderStatusSource for ShaderRegistry {
         })
     }
 
+    /// A fresh generation: the old key is evicted (chain released, notices forgotten) and the
+    /// files are read again.
     fn reload(&self, profile: &str) {
         let change = self.generations.borrow_mut().reload(profile);
         if let Some(change) = change {
@@ -832,6 +868,7 @@ impl ShaderStatusSource for ShaderRegistry {
         }
     }
 
+    /// The watcher is held by the registry until the returned watch drops.
     fn watch(&self, changed: Box<dyn Fn(&str)>) -> StatusWatch {
         let id = self.next_watch.get();
         self.next_watch.set(id + 1);
@@ -850,6 +887,7 @@ mod tests {
     use super::*;
     use crate::shader_loader::LoadError;
 
+    /// A shader that validates.
     fn valid() -> Arc<ShaderSource> {
         Arc::new(
             tililix_render::shader::source::validate(
@@ -859,10 +897,12 @@ mod tests {
         )
     }
 
+    /// A profile entry as written in the config.
     fn entry(raw: &str) -> ShaderPath {
         ShaderPath::parse(raw).expect("a valid entry")
     }
 
+    /// A sample with neither a suspended nor a minimised toplevel.
     fn vis(focused: bool, active: bool, visible: bool) -> PaneVisibility {
         PaneVisibility {
             mapped: visible,
@@ -873,10 +913,13 @@ mod tests {
         }
     }
 
+    /// `None` asks for the default profile.
     #[test]
     fn resolved_profile_name_prefers_an_existing_requested_profile() {
-        let mut config = Config::default();
-        config.default_profile = "main".into();
+        let mut config = Config {
+            default_profile: "main".into(),
+            ..Config::default()
+        };
         config
             .profiles
             .insert("main".into(), tililix_core::Profile::default());
@@ -887,10 +930,13 @@ mod tests {
         assert_eq!(resolved_profile_name(None, &config), "main");
     }
 
+    /// The fallback name need not exist itself.
     #[test]
     fn resolved_profile_name_falls_back_to_the_default_name() {
-        let mut config = Config::default();
-        config.default_profile = "main".into();
+        let config = Config {
+            default_profile: "main".into(),
+            ..Config::default()
+        };
         assert_eq!(
             resolved_profile_name(Some("gone"), &config),
             "main",
@@ -898,6 +944,7 @@ mod tests {
         );
     }
 
+    /// Unlinked, hidden, backdrop or minimised: no step, whatever the mode.
     #[test]
     fn animation_needs_a_ready_chain_a_visible_pane_and_an_active_window() {
         use ShaderAnimation::Always;
@@ -920,6 +967,7 @@ mod tests {
         );
     }
 
+    /// `focused` and `always` both step a focused pane every frame.
     #[test]
     fn a_focused_pane_animates_on_its_frame_clock_unless_off() {
         let focused = vis(true, true, true);
@@ -937,6 +985,7 @@ mod tests {
         );
     }
 
+    /// `focused` stops when the pane loses the keyboard.
     #[test]
     fn an_unfocused_pane_animates_on_the_slow_tick_only_with_always() {
         let unfocused = vis(false, true, true);
@@ -950,6 +999,7 @@ mod tests {
         );
     }
 
+    /// `~/` joins `HOME`, a relative entry the config directory; the `?` flag is kept.
     #[test]
     fn plan_files_resolves_home_and_config_relative_paths() {
         let plan = plan_files(
@@ -970,6 +1020,7 @@ mod tests {
         assert_eq!(plan.skipped, vec![false; 3]);
     }
 
+    /// Without `HOME`, `~/` cannot resolve.
     #[test]
     fn plan_files_skips_an_unresolvable_optional_entry_and_fails_a_required_one() {
         let cfg = Path::new("/cfg");
@@ -983,6 +1034,7 @@ mod tests {
         assert_eq!(failure.lines, vec!["a.glsl: `~` needs $HOME".to_owned()]);
     }
 
+    /// Each source keeps the profile entry it came from.
     #[test]
     fn loaded_phase_keeps_pass_order_and_skips_missing_optional_files() {
         let plan = FilePlan {
@@ -1023,6 +1075,7 @@ mod tests {
         );
     }
 
+    /// The failure names the file and blames its entry.
     #[test]
     fn loaded_phase_fails_on_the_first_failed_file() {
         let plan = FilePlan {
@@ -1052,6 +1105,7 @@ mod tests {
         );
     }
 
+    /// No source left: no shaders, and no error.
     #[test]
     fn loaded_phase_with_only_skipped_files_is_empty() {
         let plan = FilePlan {
@@ -1069,6 +1123,8 @@ mod tests {
         assert_eq!(skipped, vec![true]);
     }
 
+    /// The source index maps back to the entry past skipped ones; ES adds its note; an empty
+    /// log still yields one line.
     #[test]
     fn a_compile_failure_names_the_entry_file_and_its_line() {
         let loaded = Loaded {
