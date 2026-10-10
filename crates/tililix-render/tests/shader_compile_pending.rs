@@ -1,5 +1,12 @@
 //! A chain held in `Compiling` (the driver never finishing) leaves frames on the unshaded
 //! path with nothing waiting; releasing it shades the next frame.
+//!
+//! The renderer has no GL call counters, so "no compile or link status query in a frame" is not
+//! counted here: it holds by construction. The frame path (`FrameRenderer::render_shaded`)
+//! never sees the `ShaderLibrary`, only the linked `PassProgram`s the caller hands it, and the
+//! only shader build it can reach is the composite program, which the library builds outside
+//! any frame and whose outcome `Gl` caches for the context's life. Every status query lives in
+//! `ShaderLibrary::{request_chain, poll}`, which the caller runs from an idle.
 
 #[path = "gl_runner/fixture.rs"]
 mod fixture;
