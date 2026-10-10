@@ -651,8 +651,9 @@ impl Renderer {
             shader: None,
             ..params.clone()
         };
-        let scene_key =
-            |fonts: &FontSystem| FrameKey::new(snapshot, &unshaded, fonts.epoch(grid), grid.id(), metrics);
+        let scene_key = |fonts: &FontSystem| {
+            FrameKey::new(snapshot, &unshaded, fonts.epoch(grid), grid.id(), metrics)
+        };
         stats.rows_in_frame = idx(snapshot.rows());
         let mut paint = PaintStats::default();
         if targets.scene_key() != Some(scene_key(fonts)) {
@@ -832,9 +833,7 @@ impl FrameRenderer for Renderer {
     ) -> Result<RenderedFrame, RenderError> {
         let cell_height = params.size_px.1.saturating_sub(params.top_inset_px);
         let shader = match params.shader {
-            Some(shader) if !passes.is_empty() && cell_height > 0 && params.size_px.0 > 0 => {
-                shader
-            }
+            Some(shader) if !passes.is_empty() && cell_height > 0 && params.size_px.0 > 0 => shader,
             _ => return self.render(gl, fonts, grid, snapshot, params),
         };
         let frame = ChainFrame {

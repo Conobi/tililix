@@ -29,6 +29,7 @@ struct PassTarget {
 }
 
 impl PassTarget {
+    /// A target at `size` (the cell area); nothing stays allocated on failure.
     fn new(gl: &Gl, size: (u32, u32)) -> Result<Self, GlError> {
         check_size(gl, "shader pass target", size)?;
         let raw = gl.raw();
@@ -45,6 +46,7 @@ impl PassTarget {
         }
     }
 
+    /// Frees the texture and its FBO; the context must be current.
     fn delete(self, raw: &RawGl) {
         raw.framebuffer_delete(self.framebuffer);
         raw.texture_delete(self.texture);
@@ -65,11 +67,7 @@ pub(crate) struct ShaderTargets {
 impl ShaderTargets {
     /// Scene and uniform buffer at `size` (the cell area, device px); pass targets come with
     /// `ensure_passes`.
-    pub(crate) fn new(
-        gl: &Gl,
-        size: (u32, u32),
-        stats: &mut FrameStats,
-    ) -> Result<Self, GlError> {
+    pub(crate) fn new(gl: &Gl, size: (u32, u32), stats: &mut FrameStats) -> Result<Self, GlError> {
         let scene = SceneTarget::new(gl, size)?;
         let raw = gl.raw();
         raw.texture_filter(scene.texture(), glow::LINEAR);

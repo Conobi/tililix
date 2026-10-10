@@ -442,8 +442,16 @@ mod tests {
                 cursor(style, (2, 3, 1), &M, scale, W, &mut out);
                 let left = out.iter().map(|g| i32::from(g.x)).min().expect("quads");
                 let top = out.iter().map(|g| i32::from(g.y)).min().expect("quads");
-                let right = out.iter().map(|g| i32::from(g.x) + i32::from(g.w)).max().expect("quads");
-                let bottom = out.iter().map(|g| i32::from(g.y) + i32::from(g.h)).max().expect("quads");
+                let right = out
+                    .iter()
+                    .map(|g| i32::from(g.x) + i32::from(g.w))
+                    .max()
+                    .expect("quads");
+                let bottom = out
+                    .iter()
+                    .map(|g| i32::from(g.y) + i32::from(g.h))
+                    .max()
+                    .expect("quads");
                 let quad = cursor_quad(style, (2, 3, 1), &M, scale);
                 assert_eq!(
                     (quad.left, quad.top, quad.width as i32, quad.height as i32),

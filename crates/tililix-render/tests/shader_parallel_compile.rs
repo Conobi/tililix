@@ -70,7 +70,11 @@ fn without_parallel_compile_the_request_links_at_once() {
         let chain = lib.request_chain(h.gl(), &[inline(PASSTHROUGH), inline(HALVES)]);
         assert_eq!(lib.status(chain), ChainStatus::Ready, "{api:?}");
         assert_eq!(lib.programs(chain).map(<[_]>::len), Some(2), "{api:?}");
-        assert_eq!(lib.poll(h.gl()), vec![(chain, ChainStatus::Ready)], "{api:?}");
+        assert_eq!(
+            lib.poll(h.gl()),
+            vec![(chain, ChainStatus::Ready)],
+            "{api:?}"
+        );
         assert!(lib.poll(h.gl()).is_empty(), "{api:?}: reported once");
     }
 }
@@ -85,7 +89,11 @@ fn the_same_source_list_is_one_counted_chain() {
         assert_eq!(a, b, "{api:?}");
         assert_eq!(settle(&mut lib, h.gl(), a), ChainStatus::Ready);
         lib.release_chain(h.gl(), a);
-        assert_eq!(lib.status(a), ChainStatus::Ready, "{api:?}: one reference left");
+        assert_eq!(
+            lib.status(a),
+            ChainStatus::Ready,
+            "{api:?}: one reference left"
+        );
         lib.release_chain(h.gl(), b);
         assert!(
             matches!(lib.status(a), ChainStatus::Failed { file: 0, .. }),
@@ -145,7 +153,10 @@ fn chains_of_no_file_or_more_than_16_fail_without_compiling() {
     let empty = lib.request_chain(h.gl(), &[]);
     let long = lib.request_chain(h.gl(), &vec![inline(PASSTHROUGH); 17]);
     for chain in [empty, long] {
-        assert!(matches!(lib.status(chain), ChainStatus::Failed { file: 0, .. }));
+        assert!(matches!(
+            lib.status(chain),
+            ChainStatus::Failed { file: 0, .. }
+        ));
     }
     assert_eq!(lib.live_programs(), 0);
 }
@@ -162,7 +173,11 @@ fn after_a_context_loss_the_next_poll_recompiles() {
         assert!(lib.programs(chain).is_none(), "{api:?}");
         assert!(lib.is_compiling(), "{api:?}: the caller keeps polling");
         assert_eq!(lib.live_programs(), 0, "{api:?}: handles forgotten");
-        assert_eq!(settle(&mut lib, h.gl(), chain), ChainStatus::Ready, "{api:?}");
+        assert_eq!(
+            settle(&mut lib, h.gl(), chain),
+            ChainStatus::Ready,
+            "{api:?}"
+        );
         assert!(lib.programs(chain).is_some());
     }
 }
@@ -181,7 +196,11 @@ fn a_held_chain_reports_compiling_until_released() {
         assert!(lib.programs(chain).is_none());
         assert!(lib.is_compiling());
         lib.hold_compiling(chain, false);
-        assert_eq!(lib.poll(h.gl()), vec![(chain, ChainStatus::Ready)], "{api:?}");
+        assert_eq!(
+            lib.poll(h.gl()),
+            vec![(chain, ChainStatus::Ready)],
+            "{api:?}"
+        );
         assert!(!lib.is_compiling());
     }
 }

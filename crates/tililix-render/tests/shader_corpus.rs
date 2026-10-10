@@ -39,13 +39,33 @@ const TABLE: &[(&str, Origin, [Expect; 4])] = &[
     ("ripple_cursor.glsl", Origin::Corpus, [Builds; 4]),
     ("ripple_rectangle_cursor.glsl", Origin::Corpus, [Builds; 4]),
     ("sonic_boom_cursor.glsl", Origin::Corpus, [Builds; 4]),
-    ("cursor_sweep.glsl", Origin::Corpus, [Builds, Builds, Fails, Fails]),
-    ("cursor_tail.glsl", Origin::Corpus, [Builds, Builds, Fails, Fails]),
-    ("cursor_warp.glsl", Origin::Corpus, [Builds, Builds, Fails, Fails]),
+    (
+        "cursor_sweep.glsl",
+        Origin::Corpus,
+        [Builds, Builds, Fails, Fails],
+    ),
+    (
+        "cursor_tail.glsl",
+        Origin::Corpus,
+        [Builds, Builds, Fails, Fails],
+    ),
+    (
+        "cursor_warp.glsl",
+        Origin::Corpus,
+        [Builds, Builds, Fails, Fails],
+    ),
     ("crt.glsl", Origin::Corpus, [Builds; 4]),
     ("vhs.glsl", Origin::Corpus, [Builds, Builds, Builds, Fails]),
-    ("c_style_init.glsl", Origin::Corpus, [Builds, Builds, Fails, Fails]),
-    ("implicit_conv.glsl", Origin::Corpus, [Builds, Builds, Builds, Fails]),
+    (
+        "c_style_init.glsl",
+        Origin::Corpus,
+        [Builds, Builds, Fails, Fails],
+    ),
+    (
+        "implicit_conv.glsl",
+        Origin::Corpus,
+        [Builds, Builds, Builds, Fails],
+    ),
     ("two_pass_a.glsl", Origin::Corpus, [Builds; 4]),
     ("two_pass_b.glsl", Origin::Corpus, [Builds; 4]),
     ("cursor_probe.glsl", Origin::Corpus, [Builds; 4]),
@@ -133,7 +153,9 @@ fn a_line_12_error_maps_to_line_12_under_every_dialect() {
             assert_eq!(file, 0);
             let mapped = map_info_log(&log.join("\n"), name);
             assert!(
-                mapped.iter().any(|l| l.starts_with("error_at_line_12.glsl:12:")),
+                mapped
+                    .iter()
+                    .any(|l| l.starts_with("error_at_line_12.glsl:12:")),
                 "{}: {mapped:?} from {log:?}",
                 COLUMNS[column]
             );

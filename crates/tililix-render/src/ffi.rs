@@ -1029,7 +1029,10 @@ pub(crate) mod epoxy_gl {
                                     .copied()
                                     .unwrap_or(-1)
                             };
-                            (first(glow::UNIFORM_OFFSET), first(glow::UNIFORM_ARRAY_STRIDE))
+                            (
+                                first(glow::UNIFORM_OFFSET),
+                                first(glow::UNIFORM_ARRAY_STRIDE),
+                            )
                         })
                     })
                     .collect()

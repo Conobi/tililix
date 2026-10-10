@@ -18,6 +18,11 @@ use crate::shader::source::ShaderSource;
 use crate::shader::uniforms::STD140_SIZE;
 use crate::types::GlError;
 
+/// Test seam: `Globals`'s data size and, per queried name, (offset, array stride).
+#[cfg(feature = "test-egl")]
+#[doc(hidden)]
+pub type BlockLayout = (i32, Vec<Option<(i32, i32)>>);
+
 /// Uniform-block binding point of `Globals` in every pass program.
 pub(crate) const GLOBALS_BINDING: u32 = 1;
 /// Most files one chain may list.
@@ -42,7 +47,10 @@ pub enum ChainStatus {
     Ready,
     /// `file` indexes the sources given to `request_chain`; `log` is the driver's raw info
     /// log in lines, at most 8 KiB (the caller maps it with the file name).
-    Failed { file: usize, log: Vec<String> },
+    Failed {
+        file: usize,
+        log: Vec<String>,
+    },
 }
 
 /// One linked pass program (`Globals` bound to binding 1, `iChannel0` to unit 0). A copyable
@@ -164,7 +172,13 @@ impl Warmup {
             }
         };
         let made = raw
-            .texture_new(glow::RGBA8, glow::RGBA, (1, 1), glow::NEAREST, Some(&[0u8; 4][..]))
+            .texture_new(
+                glow::RGBA8,
+                glow::RGBA,
+                (1, 1),
+                glow::NEAREST,
+                Some(&[0u8; 4][..]),
+            )
             .and_then(|input| match raw.uniform_buffer_new(STD140_SIZE) {
                 Ok(ubo) => Ok((input, ubo)),
                 Err(err) => {
@@ -305,7 +319,10 @@ impl ShaderLibrary {
                 }
             }
         }
-        if changes.iter().any(|(_, status)| *status == ChainStatus::Ready) {
+        if changes
+            .iter()
+            .any(|(_, status)| *status == ChainStatus::Ready)
+        {
             if let Err(err) = gl.composite_program() {
                 log::warn!("custom shader composite program: {err}");
             }
@@ -405,7 +422,12 @@ impl ShaderLibrary {
     pub fn live_programs(&self) -> usize {
         self.programs
             .values()
-            .filter(|p| matches!(p.state, ProgramState::Pending { .. } | ProgramState::Linked(_)))
+            .filter(|p| {
+                matches!(
+                    p.state,
+                    ProgramState::Pending { .. } | ProgramState::Linked(_)
+                )
+            })
             .count()
     }
 
@@ -413,12 +435,7 @@ impl ShaderLibrary {
     /// (offset, array stride); None while the chain is not ready.
     #[cfg(feature = "test-egl")]
     #[doc(hidden)]
-    pub fn block_layout(
-        &self,
-        gl: &Gl,
-        chain: ChainId,
-        names: &[&str],
-    ) -> Option<(i32, Vec<Option<(i32, i32)>>)> {
+    pub fn block_layout(&self, gl: &Gl, chain: ChainId, names: &[&str]) -> Option<BlockLayout> {
         let pass = self.programs(chain)?.first()?;
         let raw = gl.raw();
         let size = raw.uniform_block_size(pass.program, "Globals")?;
@@ -678,7 +695,11 @@ mod tests {
     fn the_first_failing_pass_fails_the_chain() {
         let failed = ProgramState::Failed(vec!["boom".to_owned()]);
         assert_eq!(
-            aggregate([Some(&ProgramState::Unstarted), Some(&failed), Some(&linked())]),
+            aggregate([
+                Some(&ProgramState::Unstarted),
+                Some(&failed),
+                Some(&linked())
+            ]),
             ChainStatus::Failed {
                 file: 1,
                 log: vec!["boom".to_owned()]

@@ -400,10 +400,7 @@ impl FrameParams {
         hash_colour(background, &mut h);
         ligatures.hash(&mut h);
         feature_set.hash(&mut h);
-        shader
-            .as_ref()
-            .map(|s| (s.chain, s.anim_seq))
-            .hash(&mut h);
+        shader.as_ref().map(|s| (s.chain, s.anim_seq)).hash(&mut h);
         h.finish()
     }
 }
@@ -648,73 +645,6 @@ pub enum RenderError {
     ZeroSize,
 }
 
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use super::*;
-    use crate::shader::library::ChainId;
-
-    fn params(shader: Option<ShaderFrame>) -> FrameParams {
-        let colour = SrgbAlpha {
-            rgb: [30, 30, 46],
-            alpha: 1.0,
-        };
-        FrameParams {
-            size_px: (80, 40),
-            scale: 1.0,
-            top_inset_px: 0,
-            focused: true,
-            cursor_visible: true,
-            cursor_style: CursorStyle::Block,
-            selection_color: colour,
-            hovered_url: None,
-            unfocused: UnfocusedEffects::default(),
-            background: colour,
-            ligatures: true,
-            feature_set: FeatureSetId::DEFAULT,
-            shader,
-        }
-    }
-
-    fn frame(chain: u32, anim_seq: u64, ms: u64) -> Option<ShaderFrame> {
-        Some(ShaderFrame {
-            chain: ChainId::from_raw(chain),
-            anim_seq,
-            frame_time: Duration::from_millis(ms),
-        })
-    }
-
-    #[test]
-    fn key_hash_tracks_the_chain_and_the_animation_step() {
-        let base = params(frame(1, 0, 0)).key_hash();
-        assert_ne!(params(None).key_hash(), base, "shaded vs unshaded");
-        assert_ne!(params(frame(2, 0, 0)).key_hash(), base, "another chain");
-        assert_ne!(params(frame(1, 1, 0)).key_hash(), base, "next animation step");
-    }
-
-    #[test]
-    fn key_hash_ignores_pane_time() {
-        assert_eq!(
-            params(frame(1, 3, 10)).key_hash(),
-            params(frame(1, 3, 5_000)).key_hash()
-        );
-    }
-
-    #[test]
-    fn frame_stats_add_sums_shader_passes() {
-        let mut sum = FrameStats {
-            shader_passes: 2,
-            ..FrameStats::default()
-        };
-        sum.add(&FrameStats {
-            shader_passes: 3,
-            ..FrameStats::default()
-        });
-        assert_eq!(sum.shader_passes, 5);
-    }
-}
-
 // Every type of this module may move to another thread.
 const _: () = {
     const fn send_static<T: Send + 'static>() {}
@@ -752,3 +682,76 @@ const _: () = {
     send_static::<FontError>();
     send_static::<RenderError>();
 };
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::shader::library::ChainId;
+
+    /// Fixed params differing only in `shader`.
+    fn params(shader: Option<ShaderFrame>) -> FrameParams {
+        let colour = SrgbAlpha {
+            rgb: [30, 30, 46],
+            alpha: 1.0,
+        };
+        FrameParams {
+            size_px: (80, 40),
+            scale: 1.0,
+            top_inset_px: 0,
+            focused: true,
+            cursor_visible: true,
+            cursor_style: CursorStyle::Block,
+            selection_color: colour,
+            hovered_url: None,
+            unfocused: UnfocusedEffects::default(),
+            background: colour,
+            ligatures: true,
+            feature_set: FeatureSetId::DEFAULT,
+            shader,
+        }
+    }
+
+    /// The shader half for chain `chain` at step `anim_seq`, pane time `ms` milliseconds.
+    fn frame(chain: u32, anim_seq: u64, ms: u64) -> Option<ShaderFrame> {
+        Some(ShaderFrame {
+            chain: ChainId::from_raw(chain),
+            anim_seq,
+            frame_time: Duration::from_millis(ms),
+        })
+    }
+
+    #[test]
+    fn key_hash_tracks_the_chain_and_the_animation_step() {
+        let base = params(frame(1, 0, 0)).key_hash();
+        assert_ne!(params(None).key_hash(), base, "shaded vs unshaded");
+        assert_ne!(params(frame(2, 0, 0)).key_hash(), base, "another chain");
+        assert_ne!(
+            params(frame(1, 1, 0)).key_hash(),
+            base,
+            "next animation step"
+        );
+    }
+
+    #[test]
+    fn key_hash_ignores_pane_time() {
+        assert_eq!(
+            params(frame(1, 3, 10)).key_hash(),
+            params(frame(1, 3, 5_000)).key_hash()
+        );
+    }
+
+    #[test]
+    fn frame_stats_add_sums_shader_passes() {
+        let mut sum = FrameStats {
+            shader_passes: 2,
+            ..FrameStats::default()
+        };
+        sum.add(&FrameStats {
+            shader_passes: 3,
+            ..FrameStats::default()
+        });
+        assert_eq!(sum.shader_passes, 5);
+    }
+}

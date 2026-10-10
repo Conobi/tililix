@@ -23,37 +23,41 @@ enum Value {
 
 /// Distinct values in every member, element 255 of the palette included.
 fn uniforms() -> ShaderUniforms {
-    let mut u = ShaderUniforms::default();
-    u.resolution = [1.5, 2.5, 1.0];
-    u.time = 3.5;
-    u.time_delta = 4.5;
-    u.frame_rate = 60.0;
-    u.frame = 7;
-    u.channel_time = [8.5, 0.0, 0.0, 0.0];
-    u.channel_resolution[0] = [9.5, 1.0, 1.0];
-    u.mouse = [10.5, 0.0, 0.0, 0.0];
-    u.date = [11.5, 0.0, 0.0, 0.0];
-    u.sample_rate = 12.5;
-    u.current_cursor = [13.5, 0.0, 0.0, 0.0];
-    u.previous_cursor = [14.5, 0.0, 0.0, 0.0];
-    u.current_cursor_color = [15.5, 0.0, 0.0, 0.0];
-    u.previous_cursor_color = [16.5, 0.0, 0.0, 0.0];
-    u.current_cursor_style = 17;
-    u.previous_cursor_style = 18;
-    u.cursor_visible = 19;
-    u.time_cursor_change = 20.5;
-    u.time_focus = 21.5;
-    u.focus = 22;
-    for (i, entry) in u.palette.iter_mut().enumerate() {
+    let mut palette = [[0.0; 3]; 256];
+    for (i, entry) in palette.iter_mut().enumerate() {
         *entry = [i as f32 + 0.25, 0.0, 0.0];
     }
-    u.background_color = [23.5, 0.0, 0.0];
-    u.foreground_color = [24.5, 0.0, 0.0];
-    u.cursor_color = [25.5, 0.0, 0.0];
-    u.cursor_text = [26.5, 0.0, 0.0];
-    u.selection_foreground_color = [27.5, 0.0, 0.0];
-    u.selection_background_color = [28.5, 0.0, 0.0];
-    u
+    let mut channel_resolution = [[0.0; 3]; 4];
+    channel_resolution[0] = [9.5, 1.0, 1.0];
+    ShaderUniforms {
+        resolution: [1.5, 2.5, 1.0],
+        time: 3.5,
+        time_delta: 4.5,
+        frame_rate: 60.0,
+        frame: 7,
+        channel_time: [8.5, 0.0, 0.0, 0.0],
+        channel_resolution,
+        mouse: [10.5, 0.0, 0.0, 0.0],
+        date: [11.5, 0.0, 0.0, 0.0],
+        sample_rate: 12.5,
+        current_cursor: [13.5, 0.0, 0.0, 0.0],
+        previous_cursor: [14.5, 0.0, 0.0, 0.0],
+        current_cursor_color: [15.5, 0.0, 0.0, 0.0],
+        previous_cursor_color: [16.5, 0.0, 0.0, 0.0],
+        current_cursor_style: 17,
+        previous_cursor_style: 18,
+        cursor_visible: 19,
+        time_cursor_change: 20.5,
+        time_focus: 21.5,
+        focus: 22,
+        palette,
+        background_color: [23.5, 0.0, 0.0],
+        foreground_color: [24.5, 0.0, 0.0],
+        cursor_color: [25.5, 0.0, 0.0],
+        cursor_text: [26.5, 0.0, 0.0],
+        selection_foreground_color: [27.5, 0.0, 0.0],
+        selection_background_color: [28.5, 0.0, 0.0],
+    }
 }
 
 /// GL name, measured offset, first component as packed by `uniforms()`, array stride (0 for
@@ -128,7 +132,10 @@ fn the_block_matches_the_table_and_the_cpu_packing_under_every_dialect() {
                 }
                 assert_eq!(read(&bytes, *offset as usize, *value), *value, "CPU {name}");
             }
-            assert_eq!(read(&bytes, 304 + 255 * 16, Value::F(0.0)), Value::F(255.25));
+            assert_eq!(
+                read(&bytes, 304 + 255 * 16, Value::F(0.0)),
+                Value::F(255.25)
+            );
         }
     }
 }

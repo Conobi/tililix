@@ -36,7 +36,11 @@ fn a_shaded_frame_draws_the_scene_then_n_passes_and_one_composite() {
             let stats = fx.frame_shaded(&snap, &p, lib.programs(chain).expect("ready"));
             assert_eq!(stats.shader_passes, n, "{api:?}");
             assert_eq!(stats.draw_calls, scene_draws + n + 1, "{api:?} n={n}");
-            assert_eq!(stats.draw_calls, final_pass + n, "{api:?}: the composite replaces the final pass");
+            assert_eq!(
+                stats.draw_calls,
+                final_pass + n,
+                "{api:?}: the composite replaces the final pass"
+            );
         }
     }
 }
@@ -59,7 +63,11 @@ fn shader_textures_stay_within_the_pool_scene_and_two_pass_targets() {
                 .map(|_| fx.try_render_shaded(&snap, &p, passes).expect("frame"))
                 .collect();
             let resident = held[2].stats.texture_bytes_resident;
-            assert_eq!(resident, 3 * full + (1 + pass_targets) * cell, "{api:?} n={n}");
+            assert_eq!(
+                resident,
+                3 * full + (1 + pass_targets) * cell,
+                "{api:?} n={n}"
+            );
             assert!(resident <= (3 + 1 + pass_targets) * full);
             held.into_iter().for_each(|f| fx.reclaim(f));
         }
@@ -91,7 +99,10 @@ fn an_animation_only_frame_redraws_no_scene() {
         refresh(&mut term, &mut snap, b"!");
         p.shader = at(chain, 2, 1_300);
         let third = fx.frame_shaded(&snap, &p, passes);
-        assert!(third.rows_rebuilt >= 1 && third.draw_calls > 2, "{api:?}: {third:?}");
+        assert!(
+            third.rows_rebuilt >= 1 && third.draw_calls > 2,
+            "{api:?}: {third:?}"
+        );
     }
 }
 
@@ -112,8 +123,15 @@ fn hiding_frees_the_shader_targets_and_reveal_recreates_them() {
             "{api:?}"
         );
         let stats = fx.frame_shaded(&snap, &p, passes);
-        assert_eq!(stats.rows_rebuilt, 3, "{api:?}: full rebuild after a reveal");
-        assert_eq!(fx.renderer.memory().textures, 3, "{api:?}: pool + scene + one pass target");
+        assert_eq!(
+            stats.rows_rebuilt, 3,
+            "{api:?}: full rebuild after a reveal"
+        );
+        assert_eq!(
+            fx.renderer.memory().textures,
+            3,
+            "{api:?}: pool + scene + one pass target"
+        );
     }
 }
 
@@ -145,7 +163,11 @@ fn a_lost_context_forgets_the_shader_targets_and_shading_resumes() {
         fx.context_lost();
         lib.context_lost();
         let memory = fx.renderer.memory();
-        assert_eq!((memory.texture_bytes, memory.instance_bytes), (0, 0), "{api:?}");
+        assert_eq!(
+            (memory.texture_bytes, memory.instance_bytes),
+            (0, 0),
+            "{api:?}"
+        );
         assert_eq!(
             shaded::settle(&mut lib, fx.gl(), chain),
             tililix_render::shader::library::ChainStatus::Ready
@@ -166,7 +188,10 @@ fn a_resize_reallocates_the_shader_targets() {
         fx.frame_shaded(&snap, &p, passes);
         p.size_px.0 += 10;
         let stats = fx.frame_shaded(&snap, &p, passes);
-        assert_eq!(stats.texture_allocations, 3, "{api:?}: pool texture, scene, pass target");
+        assert_eq!(
+            stats.texture_allocations, 3,
+            "{api:?}: pool texture, scene, pass target"
+        );
         let (w, h) = p.size_px;
         assert_eq!(
             fx.renderer.memory().texture_bytes,
@@ -188,7 +213,10 @@ fn no_cell_area_or_no_pass_renders_unshaded() {
         let mut no_cells = p.clone();
         no_cells.top_inset_px = no_cells.size_px.1;
         let header_only = fx.frame_shaded(&snap, &no_cells, lib.programs(chain).expect("ready"));
-        assert_eq!(header_only.shader_passes, 0, "{api:?}: zero-height cell area");
+        assert_eq!(
+            header_only.shader_passes, 0,
+            "{api:?}: zero-height cell area"
+        );
         let unshaded = FrameParams { shader: None, ..p };
         let plain = fx.frame_shaded(&snap, &unshaded, lib.programs(chain).expect("ready"));
         assert_eq!(plain.shader_passes, 0, "{api:?}: no shader frame");
@@ -196,7 +224,12 @@ fn no_cell_area_or_no_pass_renders_unshaded() {
 }
 
 /// A frame through programs whose GL objects were deleted: a GL error, never a panic.
-fn failing(fx: &mut fixture::Fixture, snap: &tililix_vt::snapshot::Snapshot, p: &tililix_render::types::FrameParams, stale: &[PassProgram]) -> RenderError {
+fn failing(
+    fx: &mut fixture::Fixture,
+    snap: &tililix_vt::snapshot::Snapshot,
+    p: &tililix_render::types::FrameParams,
+    stale: &[PassProgram],
+) -> RenderError {
     match fx.try_render_shaded(snap, p, stale) {
         Err(err) => err,
         Ok(frame) => panic!("a deleted program must fail: {:?}", frame.stats),
@@ -214,9 +247,7 @@ fn three_failing_shader_frames_in_a_row_fail_the_chain() {
         p.shader = at(doomed, 0, 0);
         fx.frame_shaded(&snap, &p, &stale);
         doomed_lib.release_chain(fx.gl(), doomed);
-        let plain = |err: &RenderError| {
-            matches!(err, RenderError::Gl(e) if !e.to_string().contains("shader chain failed"))
-        };
+        let plain = |err: &RenderError| matches!(err, RenderError::Gl(e) if !e.to_string().contains("shader chain failed"));
         for attempt in 0..2 {
             let err = failing(&mut fx, &snap, &p, &stale);
             assert!(plain(&err), "{api:?} attempt {attempt}: {err}");
@@ -226,11 +257,17 @@ fn three_failing_shader_frames_in_a_row_fail_the_chain() {
         fx.frame_shaded(&snap, &good_p, good_lib.programs(good).expect("ready"));
         for attempt in 0..2 {
             let err = failing(&mut fx, &snap, &p, &stale);
-            assert!(plain(&err), "{api:?}: a success reset the count ({attempt}): {err}");
+            assert!(
+                plain(&err),
+                "{api:?}: a success reset the count ({attempt}): {err}"
+            );
         }
         match failing(&mut fx, &snap, &p, &stale) {
             RenderError::Gl(GlError::Shader(message)) => {
-                assert!(message.starts_with("shader chain failed: "), "{api:?}: {message}")
+                assert!(
+                    message.starts_with("shader chain failed: "),
+                    "{api:?}: {message}"
+                )
             }
             other => panic!("{api:?}: {other}"),
         }
@@ -257,13 +294,20 @@ fn uniforms_carry_pane_time_the_cell_area_and_count_shader_frames_only() {
         p.shader = at(chain, 0, 2_500);
         let (_, first) = fx.draw_shaded(&snap, &p, passes);
         let [frame_a, time, height] = linear(&first, (1, 40));
-        assert!((time * 10.0 - 2.5).abs() < 0.05, "{api:?}: iTime {}", time * 10.0);
+        assert!(
+            (time * 10.0 - 2.5).abs() < 0.05,
+            "{api:?}: iTime {}",
+            time * 10.0
+        );
         assert!(
             (height * 1000.0 - cell_height).abs() < 1.5,
             "{api:?}: iResolution.y {} for a {cell_height} px cell area",
             height * 1000.0
         );
-        let unshaded = FrameParams { shader: None, ..p.clone() };
+        let unshaded = FrameParams {
+            shader: None,
+            ..p.clone()
+        };
         fx.frame(&snap, &unshaded);
         p.shader = at(chain, 1, 2_600);
         let (_, second) = fx.draw_shaded(&snap, &p, passes);

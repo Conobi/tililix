@@ -128,11 +128,7 @@ impl Gl {
             reset_status: raw.has_reset_status(),
             vendor: raw.string(glow::VENDOR),
             renderer: raw.string(glow::RENDERER),
-            shader_extensions: shader_extensions(
-                api,
-                raw.extensions(),
-                raw.has_parallel_compile(),
-            ),
+            shader_extensions: shader_extensions(api, raw.extensions(), raw.has_parallel_compile()),
         };
         let programs = program::Programs::build(&raw, api)?;
         let vao = raw.vertex_array_new()?;
@@ -352,8 +348,8 @@ mod tests {
     use std::collections::HashSet;
 
     use super::{
-        check_version, parse_version, reset_status_symbol, shader_extensions, shader_prefix,
-        GlApi, GlCaps,
+        check_version, parse_version, reset_status_symbol, shader_extensions, shader_prefix, GlApi,
+        GlCaps,
     };
     use crate::shader::dialect::ShaderExtensions;
     use crate::types::GlError;
@@ -445,7 +441,12 @@ mod tests {
 
     #[test]
     fn shader_extensions_follow_the_api_and_the_entry_point() {
-        let ext = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<HashSet<_>>();
+        let ext = |names: &[&str]| {
+            names
+                .iter()
+                .map(|n| (*n).to_owned())
+                .collect::<HashSet<_>>()
+        };
         let all = ext(&[
             "GL_ARB_shading_language_420pack",
             "GL_EXT_shader_implicit_conversions",
@@ -472,8 +473,12 @@ mod tests {
             "listed but no entry point"
         );
         assert!(
-            shader_extensions(GlApi::Gl33Core, &ext(&["GL_ARB_parallel_shader_compile"]), true)
-                .parallel_compile
+            shader_extensions(
+                GlApi::Gl33Core,
+                &ext(&["GL_ARB_parallel_shader_compile"]),
+                true
+            )
+            .parallel_compile
         );
         assert_eq!(
             shader_extensions(GlApi::Gles30, &HashSet::new(), true),

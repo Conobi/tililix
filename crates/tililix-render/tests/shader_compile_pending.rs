@@ -21,7 +21,10 @@ fn a_chain_held_compiling_leaves_frames_unshaded() {
         let chain = lib.request_chain(fx.gl(), &[inline(HALVES)]);
         lib.hold_compiling(chain, true);
         for _ in 0..3 {
-            assert!(lib.poll(fx.gl()).iter().all(|(id, _)| *id != chain), "{api:?}");
+            assert!(
+                lib.poll(fx.gl()).iter().all(|(id, _)| *id != chain),
+                "{api:?}"
+            );
         }
         assert_eq!(lib.status(chain), ChainStatus::Compiling);
         assert!(lib.programs(chain).is_none());
@@ -37,9 +40,17 @@ fn a_chain_held_compiling_leaves_frames_unshaded() {
         assert_eq!(worst_diff(&plain, &img), 0, "{api:?}");
 
         lib.hold_compiling(chain, false);
-        assert_eq!(lib.poll(fx.gl()), vec![(chain, ChainStatus::Ready)], "{api:?}");
+        assert_eq!(
+            lib.poll(fx.gl()),
+            vec![(chain, ChainStatus::Ready)],
+            "{api:?}"
+        );
         let (stats, shaded) = fx.draw_shaded(&snap, &p, lib.programs(chain).expect("ready"));
         assert_eq!(stats.shader_passes, 1, "{api:?}");
-        assert_eq!(px(&shaded, (1, 1)), [0, 0, 255, 255], "{api:?}: shaded at last");
+        assert_eq!(
+            px(&shaded, (1, 1)),
+            [0, 0, 255, 255],
+            "{api:?}: shaded at last"
+        );
     }
 }

@@ -33,11 +33,13 @@ fn shader_golden_passthrough_matches_the_unshaded_frame() {
             p.cursor_visible = true;
             let (_, plain) = fx.draw(&snap, &p);
             p.shader = at(chain, 0, 0);
-            let (stats, shaded) =
-                fx.draw_shaded(&snap, &p, lib.programs(chain).expect("ready"));
+            let (stats, shaded) = fx.draw_shaded(&snap, &p, lib.programs(chain).expect("ready"));
             assert_eq!(stats.shader_passes, 1, "{api:?} inset {inset}");
             let worst = worst_diff(&plain, &shaded);
-            assert!(worst <= 2, "{api:?} inset {inset}: worst channel difference {worst}");
+            assert!(
+                worst <= 2,
+                "{api:?} inset {inset}: worst channel difference {worst}"
+            );
         }
     }
 }
@@ -59,7 +61,11 @@ fn shader_golden_halves_are_y_up_and_spare_the_header() {
             header.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 1),
             "{api:?}: header {header:?}, want {want:?}"
         );
-        assert_eq!(px(&img, (1, 35)), [0, 0, 255, 255], "{api:?}: top of the cell area is blue");
+        assert_eq!(
+            px(&img, (1, 35)),
+            [0, 0, 255, 255],
+            "{api:?}: top of the cell area is blue"
+        );
         assert_eq!(
             px(&img, (1, img.height - 2)),
             opaque([255, 0, 0]),
@@ -118,7 +124,13 @@ fn shader_golden_cursor_warp() {
     fx.frame_shaded(&snap, &p, passes);
     p.shader = at(chain, 2, 1_040);
     let (_, img) = fx.draw_shaded(&snap, &p, passes);
-    let (_, plain) = fx.draw(&snap, &FrameParams { shader: None, ..p.clone() });
+    let (_, plain) = fx.draw(
+        &snap,
+        &FrameParams {
+            shader: None,
+            ..p.clone()
+        },
+    );
     let m = fx.metrics;
     let inside = |(x, y): (u32, u32), (row, col): (u32, u32)| {
         (col * m.width..(col + 1) * m.width).contains(&x)
@@ -183,7 +195,11 @@ fn shader_golden_passes_run_in_order() {
         let mut p = fx.params(&snap);
         p.shader = at(chain, 0, 0);
         let (_, img) = fx.draw_shaded(&snap, &p, lib.programs(chain).expect("ready"));
-        assert_eq!(px(&img, (1, 1)), opaque([255, 0, 0]), "{api:?}: top swapped to red");
+        assert_eq!(
+            px(&img, (1, 1)),
+            opaque([255, 0, 0]),
+            "{api:?}: top swapped to red"
+        );
         assert_eq!(
             px(&img, (1, img.height - 2)),
             [0, 0, 255, 255],

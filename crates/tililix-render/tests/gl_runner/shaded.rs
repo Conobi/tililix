@@ -120,7 +120,10 @@ pub fn settle(lib: &mut ShaderLibrary, gl: &Gl, chain: ChainId) -> ChainStatus {
         if status != ChainStatus::Compiling {
             return status;
         }
-        assert!(Instant::now() < deadline, "chain still compiling after 20 s");
+        assert!(
+            Instant::now() < deadline,
+            "chain still compiling after 20 s"
+        );
         std::thread::sleep(Duration::from_millis(2));
     }
 }
@@ -200,8 +203,10 @@ pub fn changed_fraction(a: &Image, b: &Image) -> f64 {
     assert_eq!((a.width, a.height), (b.width, b.height), "image sizes");
     let changed = a
         .pixels
-        .chunks_exact(4)
-        .zip(b.pixels.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.pixels.as_chunks::<4>().0)
         .filter(|(x, y)| x.iter().zip(y.iter()).any(|(p, q)| p.abs_diff(*q) > 8))
         .count();
     changed as f64 / f64::from(a.width * a.height)
@@ -229,7 +234,9 @@ pub fn as_gtk_sees_it(direct: &[u8]) -> Vec<u8> {
     };
     let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     direct
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|px| {
             let a = f64::from(px[3]) / 255.0;
             if a <= 0.0 {
