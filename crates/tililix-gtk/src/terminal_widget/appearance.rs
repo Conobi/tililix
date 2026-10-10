@@ -196,6 +196,12 @@ impl super::TerminalWidget {
         self.force_repaint();
     }
 
+    /// The cursor shape of the last copied snapshot. Test-only.
+    #[cfg(test)]
+    pub(crate) fn snapshot_cursor_shape(&self) -> Option<tililix_vt::snapshot::CursorShape> {
+        self.imp().snapshot().cursor().map(|cursor| cursor.shape)
+    }
+
     /// The pane draws with `profile` from now on (spawn, profile switch, hot reload): takes the
     /// profile's current chain key, reusing a ready or failed chain, and its animation mode.
     /// Does nothing when neither changed.
@@ -209,11 +215,13 @@ impl super::TerminalWidget {
         self.imp().queue_draw();
     }
 
-    /// Feeds a cursor-style DECSCUSR escape sequence to the terminal.
-    ///
-    /// Called by the config hot-reload pipeline when `ConfigChange::CURSOR` is set.
-    /// Sends `\x1b[N q` where N is the DECSCUSR parameter for the given style.
+    /// Feeds the profile's cursor style (`\x1b[N q`) when it differs from the one last
+    /// applied, so the relayouts that re-apply every pane's profile never override a shape
+    /// the program set. Called on profile apply and hot reload.
     pub(crate) fn apply_cursor_config(&self, style: tililix_core::CursorStyle) {
+        if self.imp().applied_cursor_style.replace(Some(style)) == Some(style) {
+            return;
+        }
         let param = style.decscusr_param();
         let escape = format!("\x1b[{param} q");
         self.imp()

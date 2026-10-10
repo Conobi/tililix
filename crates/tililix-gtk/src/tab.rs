@@ -1363,11 +1363,10 @@ impl TabWidget {
         terminal
     }
 
-    /// Applies the full profile (scheme + font + cursor) to `pane_id`'s
-    /// terminal and wrapper. When `force` is false, skips if the wrapper
-    /// already carries the correct scheme CSS class. When `force` is true,
-    /// always re-applies everything (used by the hot-reload path when profile
-    /// fields may have changed without a scheme name change).
+    /// Applies `pane_id`'s profile. Font, cursor style and the header/status font always follow
+    /// it (each a no-op when unchanged); the scheme (wrapper class, VT colours) only when the
+    /// class differs or `force` is set (hot reload, where profile fields may change under one
+    /// scheme name). Returns whether the scheme was applied.
     pub(crate) fn ensure_pane_profile(
         &self,
         pane_id: PaneId,
@@ -1389,6 +1388,23 @@ impl TabWidget {
         let Some(wrapper) = self.wrapper_for(pane_id) else {
             return false;
         };
+        // Font and cursor style follow the profile even when its scheme is the one already
+        // shown (two profiles may share a scheme); each does nothing when unchanged.
+        let mut family_changed = force;
+        if let Some(terminal) = self.terminal_for(pane_id) {
+            family_changed |= terminal.font_family() != profile.font_family;
+            terminal.apply_font_config(profile);
+            terminal.apply_cursor_config(profile.cursor_style);
+        }
+        if family_changed {
+            if let Some(label) = self.imp().header_labels.borrow().get(&pane_id) {
+                apply_font_family(label, &profile.font_family);
+            }
+            let status = self.imp().pane_status.borrow().get(&pane_id).cloned();
+            if let Some(status) = status {
+                status.set_font_family(&profile.font_family);
+            }
+        }
         if !force && wrapper.has_css_class(&class) {
             return false;
         }
@@ -1407,15 +1423,6 @@ impl TabWidget {
         wrapper.add_css_class(&class);
         if let Some(terminal) = self.terminal_for(pane_id) {
             terminal.apply_profile_scheme(scheme);
-            terminal.apply_font_config(profile);
-            terminal.apply_cursor_config(profile.cursor_style);
-        }
-        if let Some(label) = self.imp().header_labels.borrow().get(&pane_id) {
-            apply_font_family(label, &profile.font_family);
-        }
-        let status = self.imp().pane_status.borrow().get(&pane_id).cloned();
-        if let Some(status) = status {
-            status.set_font_family(&profile.font_family);
         }
         true
     }
@@ -6261,6 +6268,56 @@ mod tests {
             Some(terminal.upcast_ref::<gtk4::Widget>()),
             "the survivor lost the focus to {:?}",
             focus.as_ref().map(|w| w.type_().name())
+        );
+    }
+
+    /// Switching a pane between two profiles on one colour scheme applies the new profile's
+    /// font and cursor style (the scheme itself is not re-applied).
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh same_scheme_profile_switch"]
+    fn a_same_scheme_profile_switch_applies_font_and_cursor() {
+        use tililix_vt::snapshot::CursorShape;
+        let (app, _tid, tab) = seeded_app();
+        let pane = tab.focused_pane();
+        let mut config = app.config();
+        let base = config
+            .profiles
+            .get(&config.default_profile)
+            .cloned()
+            .unwrap_or_default();
+        let a = tililix_core::Profile {
+            font_family: "DejaVu Sans Mono".into(),
+            cursor_style: tililix_core::CursorStyle::Bar,
+            ..base.clone()
+        };
+        let b = tililix_core::Profile {
+            font_family: "DejaVu Serif".into(),
+            cursor_style: tililix_core::CursorStyle::Block,
+            ..base
+        };
+        assert_eq!(a.color_scheme, b.color_scheme, "one scheme");
+        config.profiles.insert("A".into(), a);
+        config.profiles.insert("B".into(), b);
+        app.set_config_for_test(config);
+        let term = tab.terminal_for(pane).expect("a terminal");
+        let shape = |term: &TerminalWidget| {
+            term.force_repaint();
+            pump(200);
+            term.snapshot_cursor_shape()
+        };
+
+        tab.switch_pane_profile(pane, "A");
+        pump(200);
+        assert_eq!(term.font_family(), "DejaVu Sans Mono", "A's font");
+        assert_eq!(shape(&term), Some(CursorShape::Bar), "A's cursor style");
+
+        tab.switch_pane_profile(pane, "B");
+        pump(200);
+        assert_eq!(term.font_family(), "DejaVu Serif", "same scheme, B's font");
+        assert_eq!(
+            shape(&term),
+            Some(CursorShape::Block),
+            "same scheme, B's cursor style"
         );
     }
 }

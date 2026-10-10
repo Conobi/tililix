@@ -99,6 +99,9 @@ pub struct TerminalWidget {
     repeat_source: RefCell<Option<glib::SourceId>>,
     /// The font the pane's profile asks for; applied at the surface's scale.
     pub(super) font_request: RefCell<super::appearance::FontRequest>,
+    /// The profile cursor style last fed as DECSCUSR (at construction or by
+    /// `apply_cursor_config`); a program's own DECSCUSR is not tracked.
+    pub(super) applied_cursor_style: Cell<Option<CursorStyle>>,
     /// The font the profile last asked for, refused or not: what a font configuration
     /// change retries. None until a profile font was applied.
     pub(super) wanted_font: RefCell<Option<super::appearance::FontRequest>>,
@@ -152,6 +155,7 @@ impl Default for TerminalWidget {
             key_repeat: RefCell::new(tililix_core::KeyRepeatState::new()),
             repeat_source: RefCell::new(None),
             font_request: RefCell::new(super::appearance::FontRequest::default()),
+            applied_cursor_style: Cell::new(None),
             wanted_font: RefCell::new(None),
             config_unfocused_text_transparency: Cell::new(0.2),
             config_unfocused_text_desaturation: Cell::new(0.1),
@@ -254,6 +258,7 @@ impl ObjectImpl for TerminalWidget {
         // Set cursor style from profile (DECSCUSR escape).
         let cursor_escape = format!("\x1b[{} q", cursor_style.decscusr_param());
         terminal.feed(cursor_escape.as_bytes());
+        self.applied_cursor_style.set(Some(cursor_style));
 
         // VT color overrides are set by apply_profile_scheme in
         // create_terminal, which always runs before the first frame.
