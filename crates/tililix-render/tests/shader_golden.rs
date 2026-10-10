@@ -11,7 +11,10 @@ mod golden_common;
 mod shaded;
 
 use fixture::{opaque, premul, px, BACKGROUND};
-use shaded::{at, inline, library_with, rich_scene, worst_diff, HALVES, PASSTHROUGH};
+use shaded::{
+    assert_shader_golden, at, changed_fraction, corpus, inline, library_with, rich_scene, scene,
+    worst_diff, HALVES, PASSTHROUGH,
+};
 use tililix_render::testing::apis_under_test;
 
 #[test]
@@ -59,5 +62,37 @@ fn shader_golden_halves_are_y_up_and_spare_the_header() {
             opaque([255, 0, 0]),
             "{api:?}: bottom is red"
         );
+    }
+}
+
+#[test]
+fn shader_golden_crt() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = scene(api);
+        let (lib, chain) = library_with(&fx, &[corpus("crt.glsl")]);
+        let mut p = fx.params(&snap);
+        let (_, plain) = fx.draw(&snap, &p);
+        p.shader = at(chain, 0, 1_500);
+        let (stats, img) = fx.draw_shaded(&snap, &p, lib.programs(chain).expect("ready"));
+        assert_eq!(stats.shader_passes, 1);
+        assert!(
+            changed_fraction(&plain, &img) > 0.10,
+            "{api:?}: the CRT effect changes the frame"
+        );
+        assert_shader_golden("crt", api, &img);
+    }
+}
+
+#[test]
+fn shader_golden_two_pass() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = scene(api);
+        let (lib, chain) =
+            library_with(&fx, &[corpus("two_pass_a.glsl"), corpus("two_pass_b.glsl")]);
+        let mut p = fx.params(&snap);
+        p.shader = at(chain, 0, 1_500);
+        let (stats, img) = fx.draw_shaded(&snap, &p, lib.programs(chain).expect("ready"));
+        assert_eq!(stats.shader_passes, 2, "{api:?}");
+        assert_shader_golden("two_pass", api, &img);
     }
 }
