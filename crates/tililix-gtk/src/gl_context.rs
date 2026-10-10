@@ -83,6 +83,17 @@ fn dialect(api: gdk4::GLAPI, version: (i32, i32)) -> Result<GlApi, GlUnavailable
     .into())
 }
 
+/// What `init` logs, once, when the display gave GLES: some custom shaders need desktop GL.
+fn gles_warning(api: GlApi, version: (u32, u32)) -> Option<String> {
+    (api == GlApi::Gles30).then(|| {
+        format!(
+            "desktop OpenGL is not available on this display; using OpenGL ES {}.{} \
+             — some custom shaders may not compile",
+            version.0, version.1
+        )
+    })
+}
+
 /// Remembers the last context loss so a second one within `LOSS_WINDOW` is fatal.
 #[derive(Debug, Default)]
 struct LossClock {
@@ -285,6 +296,9 @@ fn init_with(
     }
     let (context, api) = create_context(display)?;
     let gl = load_on(&context, api, load)?;
+    if let Some(warning) = gles_warning(gl.caps().api, gl.caps().version) {
+        log::warn!("{warning}");
+    }
     let mut fonts = FontSystem::new();
     fonts.set_max_texture_size(gl.caps().max_texture_size);
     let app = AppGl {
@@ -334,6 +348,18 @@ pub(crate) fn show_unavailable(app: &crate::application::Application, err: &GlUn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gles_warning_names_the_es_version() {
+        assert_eq!(
+            gles_warning(GlApi::Gles30, (3, 2)).as_deref(),
+            Some(
+                "desktop OpenGL is not available on this display; using OpenGL ES 3.2 \
+                 — some custom shaders may not compile"
+            )
+        );
+        assert_eq!(gles_warning(GlApi::Gl33Core, (4, 6)), None);
+    }
 
     #[test]
     fn the_message_names_the_requirement_and_what_the_display_offers() {
