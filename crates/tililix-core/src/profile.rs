@@ -76,7 +76,7 @@ impl ShaderPath {
         };
         check_shader_path(raw)?;
         if is_name_form(raw) {
-            check_shader_name(raw)?;
+            check_shader_name(entry_name(raw))?;
         }
         Ok(Self {
             raw: raw.to_owned(),
@@ -84,10 +84,10 @@ impl ShaderPath {
         })
     }
 
-    /// The library name this entry stands for; `None` for a path (it holds a `/` or starts
-    /// with `~`).
+    /// The library name this entry stands for, one trailing `.glsl` dropped (`crt.glsl` is
+    /// `crt`); `None` for a path (it holds a `/` or starts with `~`).
     pub fn library_name(&self) -> Option<&str> {
-        is_name_form(&self.raw).then_some(self.raw.as_str())
+        is_name_form(&self.raw).then(|| entry_name(&self.raw))
     }
 }
 
@@ -320,9 +320,25 @@ impl ShaderGenerations {
     }
 }
 
+/// The `custom_shaders` entry for the library shader `name`: the name itself, or with
+/// `.glsl` added when the name already ends in one (an entry loses one trailing `.glsl`).
+pub fn library_entry_text(name: &str) -> String {
+    if name.ends_with(SHADER_SUFFIX) {
+        format!("{name}{SHADER_SUFFIX}")
+    } else {
+        name.to_owned()
+    }
+}
+
 /// An entry without a `/` that does not start with `~` names a library shader.
 fn is_name_form(raw: &str) -> bool {
     !raw.contains('/') && !raw.starts_with('~')
+}
+
+/// The library name a name-form entry stands for: one trailing `.glsl` dropped, so `crt` and
+/// `crt.glsl` are the same shader.
+fn entry_name(raw: &str) -> &str {
+    raw.strip_suffix(SHADER_SUFFIX).unwrap_or(raw)
 }
 
 /// The checks every shader path passes before it is stored or resolved.
@@ -479,9 +495,9 @@ pub fn resolve_color_scheme<'a>(
     (fallback, warnings)
 }
 
-/// A library name → `<config_dir>/shaders/<name>.glsl`; a path: `~/` → `home`, relative →
-/// `config_dir`, absolute unchanged. No I/O, no canonicalisation; an empty `home` counts as
-/// none.
+/// A library name (one trailing `.glsl` dropped) → `<config_dir>/shaders/<name>.glsl`; a
+/// path: `~/` → `home`, relative → `config_dir`, absolute unchanged. No I/O, no
+/// canonicalisation; an empty `home` counts as none.
 pub fn resolve_shader_path(
     raw: &str,
     home: Option<&Path>,
@@ -489,8 +505,9 @@ pub fn resolve_shader_path(
 ) -> Result<PathBuf, ShaderPathError> {
     check_shader_path(raw)?;
     if is_name_form(raw) {
-        check_shader_name(raw)?;
-        return Ok(shader_library_dir(config_dir).join(format!("{raw}{SHADER_SUFFIX}")));
+        let name = entry_name(raw);
+        check_shader_name(name)?;
+        return Ok(shader_library_dir(config_dir).join(format!("{name}{SHADER_SUFFIX}")));
     }
     if let Some(rest) = raw.strip_prefix('~') {
         let home = home
@@ -830,7 +847,18 @@ mod tests {
         assert_eq!(name("vhs").as_deref(), Some("vhs"));
         assert_eq!(name("?cursor_tail").as_deref(), Some("cursor_tail"));
         assert_eq!(name("crt.v2").as_deref(), Some("crt.v2"));
-        assert_eq!(name("x.glsl.glsl").as_deref(), Some("x.glsl.glsl"));
+        assert_eq!(name("x.glsl.glsl").as_deref(), Some("x.glsl"));
+        assert_eq!(
+            name("crt.glsl").as_deref(),
+            Some("crt"),
+            "one .glsl is dropped"
+        );
+        assert_eq!(name("?crt.glsl").as_deref(), Some("crt"));
+        assert_eq!(
+            name("crt.GLSL").as_deref(),
+            Some("crt.GLSL"),
+            "case matters"
+        );
         assert_eq!(name("a b").as_deref(), Some("a b"));
         for path in [
             "a/b",
@@ -901,7 +929,15 @@ mod tests {
         assert_eq!(shader_library_dir(config), library);
         assert_eq!(resolve("vhs"), Ok(library.join("vhs.glsl")));
         assert_eq!(resolve("crt.v2"), Ok(library.join("crt.v2.glsl")));
-        assert_eq!(resolve("x.glsl"), Ok(library.join("x.glsl.glsl")));
+        assert_eq!(
+            resolve("crt.glsl"),
+            Ok(library.join("crt.glsl")),
+            "same as \"crt\""
+        );
+        assert_eq!(resolve("x.glsl"), Ok(library.join("x.glsl")));
+        assert_eq!(resolve("x.glsl.glsl"), Ok(library.join("x.glsl.glsl")));
+        assert_eq!(resolve(".hidden.glsl"), Err(ShaderPathError::HiddenName));
+        assert_eq!(resolve(".glsl"), Err(ShaderPathError::Empty));
         assert_eq!(
             resolve("../x"),
             Ok(config.join("../x")),
@@ -946,6 +982,19 @@ mod tests {
             LibraryEntry::Ignored,
             "not a shader, whatever its encoding"
         );
+    }
+
+    /// The entry the editor stores for a listed name names that file back, `x.glsl` (the
+    /// file `x.glsl.glsl`) included.
+    #[test]
+    fn library_entry_text_round_trips_every_name() {
+        for name in ["crt", "crt.v2", "x.glsl", "a b"] {
+            let text = library_entry_text(name);
+            let entry = ShaderPath::parse(&text).expect("a valid entry");
+            assert_eq!(entry.library_name(), Some(name), "{text:?}");
+        }
+        assert_eq!(library_entry_text("crt"), "crt");
+        assert_eq!(library_entry_text("x.glsl"), "x.glsl.glsl");
     }
 
     #[test]
@@ -1204,6 +1253,9 @@ mod tests {
             let (names, _) = library_names(files.iter().map(std::ffi::OsString::from));
             for name in &names {
                 prop_assert_eq!(check_shader_name(name), Ok(()));
+                let stored = ShaderPath::parse(&library_entry_text(name))
+                    .expect("a listed name is a valid entry");
+                prop_assert_eq!(stored.library_name(), Some(name.as_str()));
                 prop_assert_eq!(
                     library_entry(std::ffi::OsStr::new(&format!("{name}.glsl"))),
                     LibraryEntry::Name(name.clone())

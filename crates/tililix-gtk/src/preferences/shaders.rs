@@ -14,7 +14,7 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use tililix_core::config::shader_entry_text;
-use tililix_core::profile::MAX_SHADERS;
+use tililix_core::profile::{library_entry_text, MAX_SHADERS};
 use tililix_core::{ShaderAnimation, ShaderPath};
 use tililix_render::text::display_safe;
 
@@ -138,6 +138,19 @@ fn available_names(library: &[String], chain: &[ShaderPath]) -> Vec<String> {
         })
         .cloned()
         .collect()
+}
+
+/// Appends the entry naming the library shader `name` (see [`library_entry_text`]) below the
+/// 16-entry cap; false when nothing was added.
+fn push_library_name(list: &mut Vec<ShaderPath>, name: &str) -> bool {
+    let Ok(entry) = ShaderPath::parse(&library_entry_text(name)) else {
+        return false;
+    };
+    if list.len() >= MAX_SHADERS {
+        return false;
+    }
+    list.push(entry);
+    true
 }
 
 /// The library folder as the editor shows it: `~/…` under `home`, plain text.
@@ -665,13 +678,9 @@ impl ShaderRows {
 
     /// Appends the library shader `name` to the draft chain, below the 16-entry cap.
     fn add_name(self: &Rc<Self>, name: &str) {
-        let Ok(entry) = ShaderPath::parse(name) else {
-            return;
-        };
+        let name = name.to_owned();
         self.change(move |list| {
-            if list.len() < MAX_SHADERS {
-                list.push(entry.clone());
-            }
+            push_library_name(list, &name);
         });
     }
 
@@ -875,18 +884,35 @@ mod tests {
             .map(String::from)
             .to_vec();
         let chain = [
-            entry("?crt"),
+            entry("?crt.glsl"),
             entry("~/s/vhs.glsl"),
-            entry("x.glsl"),
+            entry("x.glsl.glsl"),
             entry("missing"),
         ];
         assert_eq!(
             available_names(&library, &chain),
             ["Aurora", "CRT", "vhs"],
-            "a path entry does not hide a name; case matters"
+            "`crt.glsl` is `crt`; a path entry does not hide a name; case matters"
+        );
+        assert_eq!(
+            available_names(&library, &[entry("x.glsl")]),
+            ["Aurora", "CRT", "crt", "vhs", "x.glsl"],
+            "the entry `x.glsl` is the shader `x`, not `x.glsl`"
         );
         assert_eq!(available_names(&library, &[]), library);
         assert!(available_names(&[], &chain).is_empty(), "empty by default");
+    }
+
+    #[test]
+    fn adding_a_library_name_stores_an_entry_that_names_it_back() {
+        let mut list = vec![entry("crt")];
+        assert!(push_library_name(&mut list, "vhs"));
+        assert!(push_library_name(&mut list, "x.glsl"));
+        assert_eq!(list, [entry("crt"), entry("vhs"), entry("x.glsl.glsl")]);
+        assert_eq!(list[2].library_name(), Some("x.glsl"));
+        let mut full: Vec<ShaderPath> = (0..MAX_SHADERS).map(|i| entry(&format!("s{i}"))).collect();
+        assert!(!push_library_name(&mut full, "vhs"), "16 at most");
+        assert_eq!(full.len(), MAX_SHADERS);
     }
 
     #[test]
