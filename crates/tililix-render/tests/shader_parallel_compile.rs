@@ -204,3 +204,22 @@ fn a_held_chain_reports_compiling_until_released() {
         assert!(!lib.is_compiling());
     }
 }
+
+#[test]
+fn a_chain_requested_while_the_context_is_lost_compiles_and_releases() {
+    for api in apis_under_test() {
+        let h = harness(api);
+        let mut lib = ShaderLibrary::new(h.gl().caps());
+        let old = lib.request_chain(h.gl(), &[inline(HALVES)]);
+        assert_eq!(settle(&mut lib, h.gl(), old), ChainStatus::Ready);
+        lib.context_lost();
+        let new = lib.request_chain(h.gl(), &[inline(PASSTHROUGH)]);
+        assert_eq!(lib.status(new), ChainStatus::Compiling, "{api:?}");
+        assert_eq!(settle(&mut lib, h.gl(), new), ChainStatus::Ready, "{api:?}");
+        assert_eq!(settle(&mut lib, h.gl(), old), ChainStatus::Ready, "{api:?}");
+        lib.release_chain(h.gl(), new);
+        lib.release_chain(h.gl(), old);
+        assert_eq!(lib.live_programs(), 0, "{api:?}: every reference released");
+        h.gl().check_error().expect("no GL error");
+    }
+}

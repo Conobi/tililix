@@ -81,7 +81,9 @@ enum ProgramState {
     Linked(PassProgram),
     /// The driver's log (or why GL refused to create an object), capped.
     Failed(Vec<String>),
-    /// No GL object yet (requested while the context was lost): the next `poll` starts it.
+    /// No GL object yet (requested while the context was lost). The next `poll` drops every
+    /// entry and starts each live chain's programs from scratch, so this state never outlives
+    /// it.
     Unstarted,
 }
 
@@ -505,13 +507,16 @@ impl ShaderLibrary {
     }
 
     /// After a loss: the dialect and compile path of the new context, then every live chain's
-    /// programs started again.
+    /// programs started again. The program table is rebuilt from scratch, refcounts included:
+    /// entries added while the context was lost hold no GL object and are dropped, so a chain
+    /// requested in that window counts once and compiles here like the others.
     fn restart(&mut self, gl: &Gl) {
         let caps = gl.caps();
         self.dialect = select_dialect(caps.api, caps.version, &caps.shader_extensions);
         self.parallel = caps.shader_extensions.parallel_compile;
         self.threads_asked = false;
         self.lost = false;
+        self.programs.clear();
         let lists: Vec<Vec<Arc<ShaderSource>>> = self
             .chains
             .values()
