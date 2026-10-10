@@ -429,10 +429,15 @@ impl ShaderRegistry {
     }
 
     /// Evicts (state, chain reference) and adds (file reads) keys; panes of an evicted key whose
-    /// profile still exists take its new key.
+    /// profile still exists take its new key. A deleted profile's pending reads are cancelled.
     fn apply_change(&self, change: GenerationChange) {
         let mut moved = Vec::new();
         for key in &change.evicted {
+            let deleted = self.generations.borrow().key(&key.profile).is_none();
+            if deleted {
+                // Its files are no longer wanted: a queued or running read is cancelled.
+                self.loader.forget_profile(&key.profile);
+            }
             let Some(mut state) = self.keys.borrow_mut().remove(key) else {
                 continue;
             };

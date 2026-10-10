@@ -346,6 +346,27 @@ impl Queue {
     }
 }
 
+impl Queue {
+    /// `profile` is gone: its queued and in-flight requests go to `superseded` and its newest
+    /// generation is forgotten, so the map holds only live profiles.
+    fn forget(&mut self, profile: &str, superseded: &mut Vec<u64>) {
+        self.jobs.retain(|job| {
+            let gone = job.key.profile == profile;
+            if gone {
+                superseded.push(job.id);
+            }
+            !gone
+        });
+        if let Some((running, running_key, moot)) = &mut self.in_flight {
+            if running_key.profile == profile && !*moot {
+                *moot = true;
+                superseded.push(*running);
+            }
+        }
+        self.latest.remove(profile);
+    }
+}
+
 /// The queue and the loader thread's wake-up.
 struct Shared {
     queue: Mutex<Queue>,
@@ -444,6 +465,19 @@ impl ShaderLoader {
             Admit::Stale => post(&self.ctx, self.id, id, LoadResult::Superseded),
             Admit::Busy => post(&self.ctx, self.id, id, LoadResult::Busy),
             Admit::Attach(_) => {}
+        }
+    }
+}
+
+impl ShaderLoader {
+    /// The profile was deleted: every request of it still queued or in flight is answered
+    /// `Superseded` (from a later idle) and never read further, and its newest generation is
+    /// forgotten. A read that finished just before is already on its way and answers `Done`.
+    pub(crate) fn forget_profile(&self, profile: &str) {
+        let mut superseded = Vec::new();
+        self.shared.lock().forget(profile, &mut superseded);
+        for old in superseded {
+            post(&self.ctx, self.id, old, LoadResult::Superseded);
         }
     }
 }
@@ -1270,6 +1304,49 @@ mod tests {
                 kinds(&answers),
                 [("old", "superseded"), ("new", "done")],
                 "the discarded read never answers"
+            );
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn loader_forgetting_a_profile_cancels_its_requests() {
+        let dir = scratch("forget");
+        let one = vec![(file(&dir, "a.glsl", SHADER), false)];
+        on_own_context(|ctx| {
+            let ops = Arc::new(GatedOps::default());
+            let loader = ShaderLoader::with_ops(ops.clone(), LOADER_QUEUE);
+            let answers: Answers = Rc::default();
+            loader.request(key("gone", 5), one.clone(), answer(&answers, "in flight"));
+            ops.wait_entered(1);
+            loader.request(key("gone", 6), one.clone(), answer(&answers, "queued"));
+            loader.request(key("kept", 1), one.clone(), answer(&answers, "kept"));
+            loader.forget_profile("gone");
+            pump_until(ctx, "the cancelled answers", || answers.borrow().len() == 2);
+            assert_eq!(
+                kinds(&answers),
+                [("in flight", "superseded"), ("queued", "superseded")],
+                "answered while the loader is still blocked"
+            );
+            ops.release();
+            pump_until(ctx, "the kept answer", || answers.borrow().len() == 3);
+            pump_for(ctx, 50);
+            assert_eq!(
+                kinds(&answers)[2..],
+                [("kept", "done")],
+                "the cancelled read never answers"
+            );
+            assert_eq!(
+                ops.reads.load(Ordering::SeqCst),
+                2,
+                "the queued one was never read"
+            );
+            loader.request(key("gone", 1), one.clone(), answer(&answers, "re-added"));
+            pump_until(ctx, "the re-added answer", || answers.borrow().len() == 4);
+            assert_eq!(
+                kinds(&answers)[3],
+                ("re-added", "done"),
+                "a profile of that name later is not compared to the deleted one's generations"
             );
         });
         let _ = std::fs::remove_dir_all(&dir);
