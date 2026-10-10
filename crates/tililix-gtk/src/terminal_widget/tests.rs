@@ -1771,4 +1771,58 @@ mod draw_lock_tests {
             "the reveal draw did not block"
         );
     }
+
+    /// A hidden pane whose grid changes (here a bigger font) resizes without copying: the
+    /// hide's release holds, nothing counts as a usable snapshot, and the reveal draw blocks
+    /// and copies the new grid.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_hidden_pane_resized_copies_on_reveal"]
+    fn a_hidden_pane_resized_copies_on_reveal() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        let imp = term.imp();
+        imp.force_toplevel_for_test(Some(false), None);
+        pump(200);
+        let before = imp.frame.grid.get().expect("a sized grid");
+
+        imp.force_toplevel_for_test(Some(false), Some(true));
+        imp.frame.lock_uses.borrow_mut().clear();
+        let mut bigger = imp.font_request.borrow().clone();
+        bigger.points *= 2.0;
+        assert!(
+            imp.apply_font_request(bigger),
+            "the bigger font was refused"
+        );
+        pump(100);
+        let after = imp.frame.grid.get().expect("a sized grid");
+        assert_ne!(
+            (after.rows, after.cols),
+            (before.rows, before.cols),
+            "the font change resized nothing"
+        );
+        assert_eq!(imp.frame.lock_uses.borrow()[..], ["resize-hidden"]);
+        assert!(
+            !imp.frame.snapshot_usable.get(),
+            "a hidden resize made the snapshot usable"
+        );
+        assert!(
+            imp.snapshot_text().is_empty(),
+            "a hidden resize refilled the freed snapshot"
+        );
+
+        imp.force_toplevel_for_test(Some(false), None);
+        assert!(pump_until(Duration::from_secs(2), || imp
+            .frame
+            .lock_uses
+            .borrow()
+            .len()
+            > 1));
+        assert_eq!(
+            imp.frame.lock_uses.borrow()[1],
+            "block:copied",
+            "the reveal draw did not block"
+        );
+        let snap = imp.snapshot();
+        assert_eq!((snap.rows(), snap.cols()), (after.rows, after.cols));
+    }
 }

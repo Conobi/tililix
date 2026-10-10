@@ -511,13 +511,15 @@ impl super::TerminalWidget {
 
     /// Runs `resize` under the terminal lock and, when it succeeds, copies the snapshot in the
     /// same hold, so the next draw has a snapshot of the new size even if its try-lock times
-    /// out. `None` when the lock was refused; the kept snapshot then no longer counts as usable.
-    /// Main thread; never from the frame func.
+    /// out. A hidden pane only resizes: its snapshot stays released and unusable, so the reveal
+    /// draw blocks and copies the new grid. `None` when the lock was refused; the kept snapshot
+    /// then no longer counts as usable. Main thread; never from the frame func.
     pub(in crate::terminal_widget) fn resize_terminal_and_copy<E>(
         &self,
         resize: impl FnOnce(&mut Terminal) -> Result<(), E>,
     ) -> Option<Result<(), E>> {
-        let render = self.render_handle();
+        let visible = self.is_visible();
+        let render = if visible { self.render_handle() } else { None };
         let hold = self.hold_state();
         let shared = self.shared.borrow().clone()?;
         let mut snap = self.frame.snapshot.borrow_mut();
@@ -548,8 +550,15 @@ impl super::TerminalWidget {
                     BeginOutcome::Held => "resize-held",
                 });
             }
-            // Resized but no render handle: nothing of the new size to fall back on.
-            None if resized.is_ok() => self.frame.snapshot_usable.set(false),
+            // Resized but hidden or without a render handle: nothing of the new size to fall
+            // back on.
+            None if resized.is_ok() => {
+                self.frame.snapshot_usable.set(false);
+                #[cfg(test)]
+                if !visible {
+                    self.frame.lock_uses.borrow_mut().push("resize-hidden");
+                }
+            }
             None => {}
         }
         Some(resized)
