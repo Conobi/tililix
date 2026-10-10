@@ -1999,6 +1999,7 @@ dependencies = [
  "log",
  "parking_lot",
  "png",
+ "proptest",
  "tililix-core",
  "tililix-pty",
  "tililix-vt",

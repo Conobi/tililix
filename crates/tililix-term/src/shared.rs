@@ -6,6 +6,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use parking_lot::{Mutex, MutexGuard};
 use tililix_core::bench::LockSite;
@@ -13,6 +14,22 @@ use tililix_pty::lock_flag::InsideTerminalLock;
 use tililix_vt::{Terminal, TerminalEvent};
 
 use crate::events::{EventBatch, PendingEvents};
+
+/// Longest one try-locked draw waits for the terminal; past it the pane shows its previous
+/// snapshot and its next attempt blocks. Tunable.
+pub const DRAW_LOCK_BUDGET: Duration = Duration::from_micros(500);
+
+/// Outcome of a bounded acquisition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TryLock<T> {
+    /// `f` ran exactly once under the lock.
+    Done(T),
+    /// The budget passed: `f` did not run, the lock was never held, `demand` is back to its
+    /// value before the call.
+    TimedOut,
+    /// Nested on this thread (a bug): nothing ran. Debug builds panic first, as `lock` does.
+    Refused,
+}
 
 /// A pane's terminal and the count of UI-thread callers waiting for it.
 ///
@@ -49,13 +66,7 @@ impl TerminalShared {
     /// deadlock: it panics in debug builds and, in release, logs an error and
     /// returns `None`. The flag is checked before the mutex is touched.
     pub fn lock(&self) -> Option<TermGuard<'_>> {
-        let Some(inside) = InsideTerminalLock::enter() else {
-            if cfg!(debug_assertions) {
-                panic!("nested terminal lock on this thread");
-            }
-            log::error!("refused a nested terminal lock on this thread");
-            return None;
-        };
+        let inside = enter_once()?;
         Some(TermGuard {
             guard: self.terminal.lock(),
             shared: self,
@@ -82,6 +93,38 @@ impl TerminalShared {
         #[cfg(not(feature = "bench"))]
         let _ = site;
         Some(f(&mut guard))
+    }
+
+    /// UI thread: like `with_terminal`, but gives up after `budget`. Raises `demand` only while
+    /// it waits or holds, so `release` hands over fairly only to a live waiter. Bench builds
+    /// record the wait (a timeout as `budget`) under `site`.
+    pub fn try_with_terminal_for<T>(
+        &self,
+        site: LockSite,
+        budget: Duration,
+        f: impl FnOnce(&mut Terminal) -> T,
+    ) -> TryLock<T> {
+        let Some(inside) = enter_once() else {
+            return TryLock::Refused;
+        };
+        let _demand = Demand::raise(&self.demand);
+        #[cfg(feature = "bench")]
+        let started = std::time::Instant::now();
+        let Some(raw) = self.terminal.try_lock_for(budget) else {
+            #[cfg(feature = "bench")]
+            record_wait(site, budget);
+            return TryLock::TimedOut;
+        };
+        #[cfg(feature = "bench")]
+        record_wait(site, started.elapsed());
+        #[cfg(not(feature = "bench"))]
+        let _ = site;
+        let mut guard = TermGuard {
+            guard: raw,
+            shared: self,
+            _inside: inside,
+        };
+        TryLock::Done(f(&mut guard))
     }
 
     /// Feeds counted so far. Read it inside the lock that copies a snapshot
@@ -167,6 +210,64 @@ impl<'a> Demand<'a> {
 impl Drop for Demand<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Marks this thread as inside the terminal lock, or refuses a nested acquisition: a debug
+/// panic, else an error log and `None`.
+fn enter_once() -> Option<InsideTerminalLock> {
+    let inside = InsideTerminalLock::enter();
+    if inside.is_none() {
+        if cfg!(debug_assertions) {
+            panic!("nested terminal lock on this thread");
+        }
+        log::error!("refused a nested terminal lock on this thread");
+    }
+    inside
+}
+
+/// How the next draw of one pane takes the lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockMode {
+    Try(Duration),
+    Block,
+}
+
+/// What a draw attempt did with the lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockOutcome {
+    /// Any acquisition, try or blocking.
+    Acquired,
+    /// A try-lock ran out of budget; the draw showed the kept snapshot.
+    TimedOut,
+    /// Refused (nested) or never reached (hidden pane): the skip state is unchanged.
+    NotAttempted,
+}
+
+/// Per pane: a try-locked draw may give up once; the attempt after a timeout blocks, so a pane
+/// never skips two draws in a row. Kept until an acquisition, however many frames later.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DrawLockPolicy {
+    skip_pending: bool,
+}
+
+impl DrawLockPolicy {
+    /// `Block` after a timeout or without a usable kept snapshot; else `Try(DRAW_LOCK_BUDGET)`.
+    pub fn mode(&self, usable_snapshot: bool) -> LockMode {
+        if self.skip_pending || !usable_snapshot {
+            LockMode::Block
+        } else {
+            LockMode::Try(DRAW_LOCK_BUDGET)
+        }
+    }
+
+    /// Folds in what the last attempt did.
+    pub fn record(&mut self, outcome: LockOutcome) {
+        match outcome {
+            LockOutcome::Acquired => self.skip_pending = false,
+            LockOutcome::TimedOut => self.skip_pending = true,
+            LockOutcome::NotAttempted => {}
+        }
     }
 }
 
@@ -358,5 +459,183 @@ mod wake_tests {
         let s = shared();
         let _guard = s.lock().expect("first lock");
         s.merge_events(&mut vec![TerminalEvent::Bell]);
+    }
+}
+
+#[cfg(test)]
+mod draw_lock_tests {
+    use super::*;
+    use proptest::prelude::*;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    fn shared() -> Arc<TerminalShared> {
+        TerminalShared::new(Terminal::new(4, 10, 0).expect("terminal"))
+    }
+
+    /// Runs `body` while another thread holds `s`'s lock; the holder lets go once `body` returned.
+    fn while_held<T>(s: &Arc<TerminalShared>, body: impl FnOnce() -> T) -> T {
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let holder = Arc::clone(s);
+        let thread = std::thread::spawn(move || {
+            let _guard = holder.lock().expect("lock");
+            locked_tx.send(()).expect("the test waits");
+            let _ = release_rx.recv();
+        });
+        locked_rx.recv().expect("the holder locked");
+        let out = body();
+        drop(release_tx);
+        thread.join().expect("holder");
+        out
+    }
+
+    /// A busy lock gives up within the budget (50 ms only catches a hang) and never runs `f`.
+    #[test]
+    fn try_lock_times_out_and_never_runs_f() {
+        let s = shared();
+        let mut ran = false;
+        let (outcome, took) = while_held(&s, || {
+            let started = Instant::now();
+            let outcome = s.try_with_terminal_for(LockSite::Draw, DRAW_LOCK_BUDGET, |_| ran = true);
+            (outcome, started.elapsed())
+        });
+        assert_eq!(outcome, TryLock::TimedOut);
+        assert!(!ran, "f ran without the lock");
+        assert!(took < Duration::from_millis(50), "waited {took:?}");
+    }
+
+    /// A waiter that gave up no longer counts: the feeder would otherwise hand the lock to nobody.
+    #[test]
+    fn try_lock_restores_demand_after_a_timeout() {
+        let s = shared();
+        let outcome = while_held(&s, || {
+            s.try_with_terminal_for(LockSite::Draw, DRAW_LOCK_BUDGET, |_| ())
+        });
+        assert_eq!(outcome, TryLock::TimedOut);
+        assert_eq!(s.demand(), 0);
+    }
+
+    #[test]
+    fn try_lock_runs_f_once_when_free() {
+        let s = shared();
+        let mut calls = 0;
+        let outcome = s.try_with_terminal_for(LockSite::Draw, DRAW_LOCK_BUDGET, |t| {
+            calls += 1;
+            t.rows()
+        });
+        assert_eq!(outcome, TryLock::Done(4));
+        assert_eq!(calls, 1);
+        assert_eq!(s.demand(), 0);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "nested terminal lock")]
+    fn try_lock_nested_panics_in_debug() {
+        let s = shared();
+        let _guard = s.lock().expect("first lock");
+        let _ = s.try_with_terminal_for(LockSite::Draw, DRAW_LOCK_BUDGET, |_| ());
+    }
+
+    /// Bench builds count a timed-out wait as the whole budget.
+    #[cfg(feature = "bench")]
+    #[test]
+    fn try_lock_records_a_timeout_as_the_budget() {
+        static WAITS: std::sync::Mutex<Vec<(LockSite, u64)>> = std::sync::Mutex::new(Vec::new());
+        fn record(site: LockSite, us: u64) {
+            WAITS.lock().expect("waits").push((site, us));
+        }
+        set_lock_wait_recorder(record);
+        let s = shared();
+        let budget = Duration::from_micros(700);
+        let outcome = while_held(&s, || {
+            s.try_with_terminal_for(LockSite::Draw, budget, |_| ())
+        });
+        assert_eq!(outcome, TryLock::TimedOut);
+        assert!(WAITS
+            .lock()
+            .expect("waits")
+            .contains(&(LockSite::Draw, 700)));
+    }
+
+    #[test]
+    fn draw_lock_policy_tries_by_default() {
+        assert_eq!(
+            DrawLockPolicy::default().mode(true),
+            LockMode::Try(DRAW_LOCK_BUDGET)
+        );
+    }
+
+    #[test]
+    fn draw_lock_policy_blocks_without_a_usable_snapshot() {
+        assert_eq!(DrawLockPolicy::default().mode(false), LockMode::Block);
+    }
+
+    #[test]
+    fn draw_lock_policy_blocks_after_a_timeout() {
+        let mut policy = DrawLockPolicy::default();
+        policy.record(LockOutcome::TimedOut);
+        assert_eq!(policy.mode(true), LockMode::Block);
+    }
+
+    #[test]
+    fn draw_lock_policy_acquired_clears_the_skip() {
+        let mut policy = DrawLockPolicy::default();
+        policy.record(LockOutcome::TimedOut);
+        policy.record(LockOutcome::Acquired);
+        assert_eq!(policy.mode(true), LockMode::Try(DRAW_LOCK_BUDGET));
+    }
+
+    /// A pane deferred or hidden for many frames still blocks on its next real attempt.
+    #[test]
+    fn draw_lock_policy_not_attempted_keeps_the_skip() {
+        let mut policy = DrawLockPolicy::default();
+        policy.record(LockOutcome::TimedOut);
+        for _ in 0..10 {
+            policy.record(LockOutcome::NotAttempted);
+        }
+        assert_eq!(policy.mode(true), LockMode::Block);
+    }
+
+    /// What the lock does to one draw attempt in the model below.
+    #[derive(Debug, Clone, Copy)]
+    enum Lock {
+        Free,
+        Contended,
+        Unreached,
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        /// Whatever the contention and snapshot history, a timeout is followed by an
+        /// acquisition before the next timeout: a pane never skips two draws in a row.
+        #[test]
+        fn draw_lock_policy_never_skips_twice(
+            steps in proptest::collection::vec(
+                (any::<bool>(), prop_oneof![Just(Lock::Free), Just(Lock::Contended), Just(Lock::Unreached)]),
+                0..200,
+            )
+        ) {
+            let mut policy = DrawLockPolicy::default();
+            let mut skipped_since_acquired = false;
+            for (usable, lock) in steps {
+                let outcome = match (lock, policy.mode(usable)) {
+                    (Lock::Unreached, _) => LockOutcome::NotAttempted,
+                    (Lock::Contended, LockMode::Try(_)) => LockOutcome::TimedOut,
+                    (Lock::Contended, LockMode::Block) | (Lock::Free, _) => LockOutcome::Acquired,
+                };
+                match outcome {
+                    LockOutcome::TimedOut => {
+                        prop_assert!(!skipped_since_acquired, "two skips with no acquisition between them");
+                        skipped_since_acquired = true;
+                    }
+                    LockOutcome::Acquired => skipped_since_acquired = false,
+                    LockOutcome::NotAttempted => {}
+                }
+                policy.record(outcome);
+            }
+        }
     }
 }

@@ -20,3 +20,4 @@ bench = []
 
 [dev-dependencies]
 png = { workspace = true }
+proptest = "1"
