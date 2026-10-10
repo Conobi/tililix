@@ -721,6 +721,10 @@ mod imp {
             // delays startup; shells forked later start at nice 0 either way.
             crate::priority::boost_main_thread(&crate::priority::Rtkit);
 
+            // Fonts installed or removed while running: the panes draw through the
+            // renderer's own font map, which GTK's reload never reaches.
+            super::fontconfig_refresh::watch(&gtk4::Settings::for_display(&display));
+
             // `startup` runs only in the primary instance, so `Cli1` is never
             // exported by a process that merely forwards or lost the race.
             let app = self.obj();
@@ -1566,6 +1570,273 @@ fn show_save_error(banner: &libadwaita::Banner, message: Option<&str>) {
         banner.set_title(message);
     }
     banner.set_revealed(message.is_some());
+}
+
+/// Fonts installed or removed while Tililix runs. On a `gtk-fontconfig-timestamp` bump GTK
+/// reloads Fontconfig only when Fontconfig reports its files changed (a change within the same
+/// second, or a file dated in the future, defeats that check) and refreshes only its own
+/// default font map. The panes draw through the renderer's private font map, which keeps the
+/// old configuration until it is rebuilt.
+mod fontconfig_refresh {
+    use std::cell::Cell;
+
+    use gtk4::prelude::*;
+
+    use crate::ffi;
+
+    thread_local! {
+        /// The FcConfig current after the last reload seen (GTK's or ours); None until the
+        /// first window is realised.
+        static BASELINE: Cell<Option<usize>> = const { Cell::new(None) };
+        /// An idle is queued: later bumps ride on it.
+        static QUEUED: Cell<bool> = const { Cell::new(false) };
+        /// Reloads run, for the coalescing test.
+        #[cfg(test)]
+        static REFRESHES: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// Who reloads Fontconfig for a bump.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Reload {
+        /// GTK made a new config current first: only the renderer and the panes follow.
+        DoneByGtk,
+        /// Nobody did: reload, then clear GTK's default font map as GTK would have.
+        Ours,
+    }
+
+    /// A current config other than the recorded one means GTK reloaded. Without a record, or
+    /// when Fontconfig reused the old address, we reload: at worst once too often, never a
+    /// missed reload.
+    fn reload_for(baseline: Option<usize>, current: usize) -> Reload {
+        match baseline {
+            Some(seen) if seen != current => Reload::DoneByGtk,
+            _ => Reload::Ours,
+        }
+    }
+
+    /// Main thread, once per process, before the first window: every later bump of
+    /// `gtk-fontconfig-timestamp` reaches every pane through one idle.
+    pub(super) fn watch(settings: &gtk4::Settings) {
+        settings.connect_gtk_fontconfig_timestamp_notify(|_| schedule());
+        gtk4::Window::toplevels().connect_items_changed(|model, position, _removed, added| {
+            if BASELINE.get().is_some() {
+                return;
+            }
+            for index in position..position.saturating_add(added) {
+                let Some(window) = model.item(index).and_downcast::<gtk4::Window>() else {
+                    continue;
+                };
+                if window.is_realized() {
+                    note_baseline();
+                    return;
+                }
+                window.connect_realize(|_| note_baseline());
+            }
+        });
+    }
+
+    /// Records the current config once. Fontconfig is loaded by the time a window is
+    /// realised, so this read never starts its first scan on the main thread.
+    fn note_baseline() {
+        if BASELINE.get().is_none() {
+            BASELINE.set(Some(ffi::fc_current_config()));
+        }
+    }
+
+    /// One reload per burst of bumps.
+    fn schedule() {
+        if QUEUED.replace(true) {
+            return;
+        }
+        glib::idle_add_local_once(|| {
+            QUEUED.set(false);
+            reload();
+        });
+    }
+
+    /// Reloads Fontconfig unless GTK just did, then rebuilds the renderer's font map and has
+    /// every pane re-apply its font (cell metrics may change: grid and PTY follow).
+    fn reload() {
+        #[cfg(test)]
+        REFRESHES.set(REFRESHES.get() + 1);
+        let by = reload_for(BASELINE.get(), ffi::fc_current_config());
+        if by == Reload::Ours && !ffi::fc_reinitialize() {
+            log::warn!("Fontconfig could not reload its configuration; fonts stay as they were");
+            return;
+        }
+        BASELINE.set(Some(ffi::fc_current_config()));
+        if by == Reload::Ours {
+            ffi::fc_font_map_config_changed(&pangocairo::FontMap::default());
+        }
+        if let Some(app) = crate::gl_context::app_gl() {
+            app.fonts().fontconfig_changed();
+        }
+        let panes = terminals();
+        for pane in &panes {
+            pane.reload_font();
+        }
+        log::info!(
+            "font configuration reloaded ({by:?}): {} panes re-applied their font",
+            panes.len()
+        );
+    }
+
+    /// Every pane under GTK's toplevel windows, background tabs included (a tab view keeps
+    /// every page in the widget tree).
+    fn terminals() -> Vec<crate::terminal_widget::TerminalWidget> {
+        let mut found = Vec::new();
+        let mut pending = gtk4::Window::list_toplevels();
+        while let Some(widget) = pending.pop() {
+            if let Some(pane) = widget.downcast_ref::<crate::terminal_widget::TerminalWidget>() {
+                found.push(pane.clone());
+                continue;
+            }
+            let mut child = widget.first_child();
+            while let Some(next) = child {
+                child = next.next_sibling();
+                pending.push(next);
+            }
+        }
+        found
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::presenter::test_support::pump_until;
+        use std::path::{Path, PathBuf};
+        use std::time::{Duration, SystemTime};
+
+        #[test]
+        fn reload_for_reloads_unless_the_config_moved() {
+            assert_eq!(
+                reload_for(None, 0x10),
+                Reload::Ours,
+                "no record yet: reload"
+            );
+            assert_eq!(
+                reload_for(Some(0x10), 0x10),
+                Reload::Ours,
+                "same config: GTK skipped (or Fontconfig reused the address)"
+            );
+            assert_eq!(
+                reload_for(Some(0x10), 0x20),
+                Reload::DoneByGtk,
+                "a new current config: GTK reloaded"
+            );
+        }
+
+        /// Bundled fonts by the directory they are copied to: `mono` is listed from the
+        /// start, `code` only once the configuration is rewritten.
+        const FONTS: [(&str, &str); 4] = [
+            ("mono", "FiraMono-Regular.ttf"),
+            ("mono", "FiraMono-Bold.ttf"),
+            ("code", "FiraCode-Regular.ttf"),
+            ("code", "FiraCode-Bold.ttf"),
+        ];
+
+        /// Writes `root/fonts.conf` listing `mono` (and `code` when asked), its cache under
+        /// `root`, dated a minute ago: Fontconfig's own staleness check, which gates GTK's
+        /// reload, sees nothing newer than its last scan.
+        fn write_conf(root: &Path, with_code: bool) -> PathBuf {
+            let dir = |name: &str| format!("  <dir>{}</dir>\n", root.join(name).display());
+            let mut dirs = dir("mono");
+            if with_code {
+                dirs.push_str(&dir("code"));
+            }
+            let text = format!(
+                "<?xml version=\"1.0\"?>\n\
+                 <!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\">\n\
+                 <fontconfig>\n{dirs}  <cachedir>{}</cachedir>\n</fontconfig>\n",
+                root.join("cache").display()
+            );
+            let conf = root.join("fonts.conf");
+            std::fs::write(&conf, text).expect("fonts.conf written");
+            std::fs::File::options()
+                .write(true)
+                .open(&conf)
+                .expect("fonts.conf reopened")
+                .set_modified(SystemTime::now() - Duration::from_secs(60))
+                .expect("mtime set in the past");
+            conf
+        }
+
+        /// A pane on "Fira Code" while only Fira Mono is configured resolves Fira Mono; once
+        /// the configuration lists Fira Code and the timestamp is bumped (twice, as a burst),
+        /// the pane resolves Fira Code and its cells grow to Fira Code's height.
+        #[test]
+        #[ignore = "needs a display; run alone via scripts/gtk-test.sh fontconfig_reload_reaches_panes"]
+        fn fontconfig_reload_reaches_panes() {
+            let root =
+                std::env::temp_dir().join(format!("tililix-fontconfig-{}", std::process::id()));
+            let bundled = crate::test_display::test_fonts_conf()
+                .parent()
+                .expect("the bundled fonts directory")
+                .to_path_buf();
+            for (dir, file) in FONTS {
+                std::fs::create_dir_all(root.join(dir)).expect("font dir");
+                std::fs::copy(bundled.join(file), root.join(dir).join(file)).expect("font copied");
+            }
+            let conf = write_conf(&root, false);
+            std::env::set_var("FONTCONFIG_FILE", &conf);
+            crate::test_display::init_test_display();
+            let settings = gtk4::Settings::default().expect("GTK is initialised");
+            watch(&settings);
+
+            let launch = tililix_pty::Launch::command(&["cat".into()], Path::new("/"))
+                .expect("cat is on PATH");
+            crate::terminal_widget::set_pending_launch(launch, None);
+            let term = crate::terminal_widget::TerminalWidget::new();
+            let window = gtk4::Window::new();
+            window.set_child(Some(&term));
+            window.present();
+            term.apply_font_config(&tililix_core::Profile {
+                font_family: "Fira Code".into(),
+                font_size: 11.0,
+                ..tililix_core::Profile::default()
+            });
+            assert!(
+                pump_until(Duration::from_secs(5), || term
+                    .last_frame_params()
+                    .is_some()),
+                "the pane never drew"
+            );
+            let before = term.cell_height();
+            assert!(before.is_some(), "precondition: a font is applied");
+            assert_eq!(
+                term.resolved_font_family().as_deref(),
+                Some("Fira Mono"),
+                "precondition: Fira Code is not configured yet"
+            );
+
+            let runs = REFRESHES.get();
+            write_conf(&root, true);
+            let stamp = settings.gtk_fontconfig_timestamp();
+            settings.set_gtk_fontconfig_timestamp(stamp.wrapping_add(1));
+            settings.set_gtk_fontconfig_timestamp(stamp.wrapping_add(2));
+            let reached = pump_until(Duration::from_secs(5), || {
+                term.resolved_font_family().as_deref() == Some("Fira Code")
+            });
+            let family = term.resolved_font_family();
+            let after = term.cell_height();
+            window.destroy();
+            let _ = std::fs::remove_dir_all(&root);
+
+            assert!(
+                reached,
+                "the pane still resolves {family:?} after the font configuration changed"
+            );
+            assert!(
+                after > before,
+                "the pane kept its old cell height: {before:?} -> {after:?}"
+            );
+            assert_eq!(
+                REFRESHES.get() - runs,
+                1,
+                "a burst of two bumps reloads once"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

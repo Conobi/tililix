@@ -597,3 +597,82 @@ mod gl_texture_tests {
         }
     }
 }
+
+// == fontconfig ==
+
+/// Fontconfig and PangoFT2 entry points. The binary reaches both libraries only through
+/// Pango, and no sys crate declares them, so they are linked here by name.
+mod fontconfig_sys {
+    use std::ffi::{c_int, c_void};
+
+    #[link(name = "fontconfig")]
+    extern "C" {
+        /// The current config, loading the default one on first use; owned by Fontconfig.
+        pub(super) fn FcConfigGetCurrent() -> *mut c_void;
+        /// Loads the configuration again and makes it current; FcFalse keeps the old one.
+        pub(super) fn FcInitReinitialize() -> c_int;
+    }
+
+    #[link(name = "pangoft2-1.0")]
+    extern "C" {
+        /// Clears a PangoFcFontMap's caches, so its next lookup reads the current config.
+        pub(super) fn pango_fc_font_map_config_changed(fcfontmap: *mut c_void);
+    }
+}
+
+/// The current FcConfig's address as an identity token (never dereferenced).
+pub(crate) fn fc_current_config() -> usize {
+    // SAFETY: no preconditions; Fontconfig is thread-safe and the pointer is only compared.
+    unsafe { fontconfig_sys::FcConfigGetCurrent() }.addr()
+}
+
+/// `FcInitReinitialize()`; false when fontconfig refused.
+pub(crate) fn fc_reinitialize() -> bool {
+    // SAFETY: no preconditions; on failure Fontconfig keeps the current config.
+    unsafe { fontconfig_sys::FcInitReinitialize() != 0 }
+}
+
+/// `pango_fc_font_map_config_changed` when `map` is a PangoFcFontMap; otherwise nothing.
+pub(crate) fn fc_font_map_config_changed(map: &pango::FontMap) {
+    use glib::prelude::ObjectExt;
+    use glib::translate::ToGlibPtr;
+    // Unregistered means no Fontconfig font map was ever made, so `map` is not one.
+    let Some(fc_map) = glib::Type::from_name("PangoFcFontMap") else {
+        return;
+    };
+    if !map.type_().is_a(fc_map) {
+        return;
+    }
+    let raw = ToGlibPtr::<*mut pango::ffi::PangoFontMap>::to_glib_none(map).0;
+    // SAFETY: `raw` is a live PangoFcFontMap (type checked above) borrowed from `map` for the
+    // call; the function only clears its caches and keeps no reference.
+    unsafe { fontconfig_sys::pango_fc_font_map_config_changed(raw.cast()) }
+}
+
+#[cfg(test)]
+mod fontconfig_tests {
+    use super::*;
+
+    #[test]
+    fn the_current_config_is_stable_without_a_reload() {
+        let first = fc_current_config();
+        assert_ne!(first, 0, "Fontconfig loaded a configuration");
+        assert_eq!(fc_current_config(), first);
+    }
+
+    #[test]
+    fn a_pango_cairo_map_is_a_fontconfig_map() {
+        use glib::prelude::ObjectExt;
+        use pango::prelude::*;
+        let map = pangocairo::FontMap::new();
+        let fc_map = glib::Type::from_name("PangoFcFontMap").expect("registered with the map");
+        assert!(map.type_().is_a(fc_map), "the cache clear would be skipped");
+        fc_font_map_config_changed(&map);
+        let ctx = map.create_context();
+        assert!(
+            ctx.load_font(&pango::FontDescription::from_string("monospace 11"))
+                .is_some(),
+            "the map still resolves fonts after its caches were cleared"
+        );
+    }
+}

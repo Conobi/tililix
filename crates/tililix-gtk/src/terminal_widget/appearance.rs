@@ -73,6 +73,36 @@ impl super::TerminalWidget {
         imp.apply_font_request(request);
     }
 
+    /// Re-applies the current font request even when unchanged (new font configuration).
+    /// The applied font is forgotten first: its grid is gone, so a refusal now falls back to
+    /// the fallback family instead of keeping it.
+    pub(crate) fn reload_font(&self) {
+        let imp = self.imp();
+        imp.frame.font.set(None);
+        imp.apply_font();
+    }
+
+    /// The family the app's font system matched for this pane's current request at its
+    /// current scale (the pane draws with that entry); None before a font was applied.
+    /// Test-only.
+    #[cfg(test)]
+    pub(crate) fn resolved_font_family(&self) -> Option<String> {
+        use gtk4::prelude::WidgetExt;
+        let imp = self.imp();
+        let scale = imp.frame.font.get()?.scale;
+        let surface = imp.surface.borrow().clone()?;
+        let ctx = surface.pango_context();
+        let spec = imp.font_request.borrow().spec(
+            pangocairo::functions::context_get_resolution(&ctx),
+            scale,
+            FontRenderOptions::from_context(&ctx),
+        );
+        let app = crate::gl_context::app_gl()?;
+        let mut fonts = app.fonts();
+        let grid = fonts.acquire(&spec).ok()?;
+        fonts.family(&grid)
+    }
+
     /// Sets the VT engine's colour overrides from `colors`; the renderer reads
     /// the default fg, cursor and palette back from the snapshot.
     pub(crate) fn apply_color_config(&self, colors: &tililix_core::ColorConfig) {
