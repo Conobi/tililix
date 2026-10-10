@@ -139,18 +139,33 @@ fn available_names(library: &[String], chain: &[ShaderPath]) -> Vec<String> {
         .collect()
 }
 
+/// What adding a library name to the chain did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AddOutcome {
+    Added,
+    /// The chain already names it: nothing to do.
+    InChain,
+    /// The chain holds [`MAX_SHADERS`] entries.
+    Full,
+}
+
 /// Appends the entry naming the library shader `name` (see [`library_entry_text`]) unless the
-/// chain already names it or holds 16 entries; false when nothing was added.
-fn push_library_name(list: &mut Vec<ShaderPath>, name: &str) -> bool {
-    let Ok(entry) = ShaderPath::parse(&library_entry_text(name)) else {
-        return false;
-    };
-    let named = list.iter().any(|e| e.library_name() == Some(name));
-    if named || list.len() >= MAX_SHADERS {
-        return false;
+/// chain already names it or holds 16 entries.
+fn push_library_name(list: &mut Vec<ShaderPath>, name: &str) -> AddOutcome {
+    if list.iter().any(|e| e.library_name() == Some(name)) {
+        return AddOutcome::InChain;
     }
-    list.push(entry);
-    true
+    if list.len() >= MAX_SHADERS {
+        return AddOutcome::Full;
+    }
+    match ShaderPath::parse(&library_entry_text(name)) {
+        Ok(entry) => {
+            list.push(entry);
+            AddOutcome::Added
+        }
+        // Listed and imported names pass the name rules; nothing to add otherwise.
+        Err(_) => AddOutcome::InChain,
+    }
 }
 
 /// The library folder as the editor shows it: `~/…` under `home`, plain text.
@@ -694,12 +709,15 @@ impl ShaderRows {
         self.refresh();
     }
 
-    /// Appends the library shader `name` to the draft chain, below the 16-entry cap.
-    fn add_name(self: &Rc<Self>, name: &str) {
-        let name = name.to_owned();
-        self.change(move |list| {
-            push_library_name(list, &name);
-        });
+    /// Appends the library shader `name` to the draft chain. Only a real addition edits the
+    /// draft (and enables Apply); a name already in the chain or a full chain changes nothing.
+    fn add_name(self: &Rc<Self>, name: &str) -> AddOutcome {
+        let mut list = self.entries();
+        let outcome = push_library_name(&mut list, name);
+        if outcome == AddOutcome::Added {
+            self.change(move |entries| entries.clone_from(&list));
+        }
+        outcome
     }
 
     /// Reads the library folder again and refills the Add list only: the open popover's row
@@ -726,10 +744,16 @@ impl ShaderRows {
                 };
                 match result {
                     Ok(Imported::Copied(name) | Imported::AlreadyThere(name)) => {
-                        *rows.library_note.borrow_mut() = None;
                         *rows.library_names.borrow_mut() = rows.library.names();
                         // Into the chain as an unapplied draft, once.
-                        rows.add_name(&name);
+                        let full = rows.add_name(&name) == AddOutcome::Full;
+                        *rows.library_note.borrow_mut() = full.then(|| {
+                            format!(
+                                "Imported {name}; not added: the chain already holds \
+                                 {MAX_SHADERS} shaders"
+                            )
+                        });
+                        rows.refresh();
                     }
                     Err(ImportError::Exists(name)) if !replace => {
                         let weak = Rc::downgrade(&rows);
@@ -929,20 +953,27 @@ mod tests {
 
     #[test]
     fn adding_a_library_name_stores_an_entry_that_names_it_back() {
+        use AddOutcome::{Added, Full, InChain};
         let mut list = vec![entry("crt")];
-        assert!(push_library_name(&mut list, "vhs"));
-        assert!(push_library_name(&mut list, "x.glsl"));
+        assert_eq!(push_library_name(&mut list, "vhs"), Added);
+        assert_eq!(push_library_name(&mut list, "x.glsl"), Added);
         assert_eq!(list, [entry("crt"), entry("vhs"), entry("x.glsl.glsl")]);
         assert_eq!(list[2].library_name(), Some("x.glsl"));
-        assert!(!push_library_name(&mut list, "vhs"), "already in the chain");
+        assert_eq!(push_library_name(&mut list, "vhs"), InChain);
         let mut written = vec![entry("?crt.glsl")];
-        assert!(
-            !push_library_name(&mut written, "crt"),
+        assert_eq!(
+            push_library_name(&mut written, "crt"),
+            InChain,
             "`?crt.glsl` is `crt`"
         );
         assert_eq!(written, [entry("?crt.glsl")]);
         let mut full: Vec<ShaderPath> = (0..MAX_SHADERS).map(|i| entry(&format!("s{i}"))).collect();
-        assert!(!push_library_name(&mut full, "vhs"), "16 at most");
+        assert_eq!(push_library_name(&mut full, "vhs"), Full, "16 at most");
+        assert_eq!(
+            push_library_name(&mut full, "s3"),
+            InChain,
+            "in the chain first"
+        );
         assert_eq!(full.len(), MAX_SHADERS);
     }
 
@@ -1543,6 +1574,17 @@ mod tests {
         assert_eq!(add_choices(&group), ["<i>x", "CRT", "vhs", "bloom"]);
         close_add_list(&group);
 
+        // Importing a shader the applied chain already holds is no edit: Apply stays off.
+        library
+            .answers
+            .borrow_mut()
+            .push_back(Ok(Imported::AlreadyThere("crt".into())));
+        button_labelled(&group, "Import…").emit_clicked();
+        assert!(!draft.dirty.get(), "a no-op import leaves the draft clean");
+        assert!(reload.is_sensitive(), "and Reload Shaders usable");
+        assert_eq!(entries_of(&draft, "work").len(), 2);
+        library.imports.borrow_mut().clear();
+
         // Adding a name drafts it and takes it off the list.
         choose(&group, "vhs");
         assert!(draft.dirty.get(), "an edit enables Apply");
@@ -1723,6 +1765,41 @@ mod tests {
                 assert!(!label.uses_markup(), "{:?} uses markup", label.text());
             }
         }
+
+        // A full chain: the file is imported, the chain left alone, and the row says why.
+        let sixteen: Vec<ShaderPath> = (0..MAX_SHADERS).map(|i| entry(&format!("s{i}"))).collect();
+        let full_draft = super::super::DraftState::new(app.config());
+        full_draft.config.borrow_mut().profiles.insert(
+            "full".to_string(),
+            tililix_core::Profile {
+                custom_shaders: sixteen.clone(),
+                ..Default::default()
+            },
+        );
+        let full_library = Rc::new(FakeLibrary::default());
+        let full_group = build_group_with(
+            &full_draft.config.borrow().profiles["full"].clone(),
+            &Rc::new(RefCell::new("full".to_string())),
+            &full_draft,
+            Rc::new(FakeStatus::default()),
+            Rc::new(move |_: &str| Some(sixteen.clone())),
+            full_library.clone(),
+        );
+        let full_window = gtk4::Window::new();
+        full_window.set_child(Some(&full_group));
+        full_window.present();
+        pump(50);
+        button_labelled(&full_group, "Import…").emit_clicked();
+        assert_eq!(full_library.imports.borrow().len(), 1, "still imported");
+        assert!(!full_draft.dirty.get(), "the chain is unchanged");
+        assert_eq!(entries_of(&full_draft, "full").len(), MAX_SHADERS);
+        assert_eq!(
+            row_titled::<adw::ActionRow>(&full_group, "Shader Library")
+                .subtitle()
+                .as_deref(),
+            Some("Imported new; not added: the chain already holds 16 shaders")
+        );
+        full_window.close();
 
         // An empty library says so and offers nothing until a file appears.
         let empty_library = Rc::new(FakeLibrary::default());
