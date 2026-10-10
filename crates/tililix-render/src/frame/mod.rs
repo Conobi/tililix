@@ -26,7 +26,7 @@ use crate::gl::paint::{premultiplied_linear, FrameUniforms, PaintStats, Painter}
 use crate::gl::targets::{PresentTexture, SceneTarget};
 use crate::gl::Gl;
 use crate::shader::chain::{self, ShaderTargets};
-use crate::shader::library::PassProgram;
+use crate::shader::library::{ChainId, PassProgram};
 use crate::shader::uniforms::{CursorQuad, UniformInputs, UniformState};
 use crate::types::{
     AtlasFormat, CellMetrics, CursorStyle, FeatureSetId, FenceHandle, FrameKey, GlError, GridId,
@@ -111,8 +111,11 @@ pub struct Renderer {
     uniforms: UniformState,
     /// Snapshot generation of the last shader frame.
     uniform_generation: Option<u64>,
-    /// Shader frames failed in a row.
+    /// Shader frames of `failing_chain` failed in a row; another chain or an unshaded frame
+    /// starts the count over, so failures never carry from one chain to the next.
     shader_failures: u32,
+    /// The chain of the last shaded frame attempted.
+    failing_chain: Option<ChainId>,
     _owner_thread: PhantomData<*const ()>,
 }
 
@@ -215,6 +218,7 @@ impl Renderer {
             uniforms: UniformState::new(),
             uniform_generation: None,
             shader_failures: 0,
+            failing_chain: None,
             _owner_thread: PhantomData,
         }
     }
@@ -723,8 +727,10 @@ impl FrameRenderer for Renderer {
         if params.size_px.0 == 0 || params.size_px.1 == 0 {
             return Err(RenderError::ZeroSize);
         }
-        // The unshaded path: a pane that left its chain frees the chain's targets.
+        // The unshaded path: a pane that left its chain frees the chain's targets, and the
+        // failure count starts over.
         self.drop_shader_targets(gl);
+        self.shader_failures = 0;
         let mut stats = FrameStats {
             frames_built: 1,
             ..FrameStats::default()
@@ -820,8 +826,9 @@ impl FrameRenderer for Renderer {
     }
 
     /// Unshaded when `params.shader` is None, `passes` is empty or the cell area has no
-    /// height. Three failing shader frames in a row (GL errors, a lost context excepted) return
-    /// `GlError::Shader("shader chain failed: …")`; a success resets the count.
+    /// height. Three failing shader frames of one chain in a row (GL errors, a lost context
+    /// excepted) return `GlError::Shader("shader chain failed: …")`; a success, a frame of
+    /// another chain or an unshaded frame starts the count over.
     fn render_shaded(
         &mut self,
         gl: &Gl,
@@ -836,6 +843,10 @@ impl FrameRenderer for Renderer {
             Some(shader) if !passes.is_empty() && cell_height > 0 && params.size_px.0 > 0 => shader,
             _ => return self.render(gl, fonts, grid, snapshot, params),
         };
+        if self.failing_chain != Some(shader.chain) {
+            self.failing_chain = Some(shader.chain);
+            self.shader_failures = 0;
+        }
         let frame = ChainFrame {
             grid,
             snapshot,

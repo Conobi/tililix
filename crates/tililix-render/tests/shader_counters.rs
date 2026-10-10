@@ -352,3 +352,72 @@ fn the_cursor_uniform_frames_the_drawn_cursor() {
         }
     }
 }
+
+/// True for a frame error that has not (yet) failed the chain.
+fn not_yet_failed(err: &RenderError) -> bool {
+    matches!(err, RenderError::Gl(e) if !e.to_string().contains("shader chain failed"))
+}
+
+/// True for the error that fails the chain.
+fn chain_failed(err: &RenderError) -> bool {
+    matches!(err, RenderError::Gl(GlError::Shader(m)) if m.starts_with("shader chain failed: "))
+}
+
+#[test]
+fn failures_of_another_chain_or_before_an_unshaded_frame_do_not_count() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = scene(api);
+        let mut lib = tililix_render::shader::library::ShaderLibrary::new(fx.gl().caps());
+        let a = lib.request_chain(fx.gl(), &[inline(PASSTHROUGH)]);
+        let b = lib.request_chain(fx.gl(), &[inline(HALVES)]);
+        assert_eq!(
+            shaded::settle(&mut lib, fx.gl(), a),
+            tililix_render::shader::library::ChainStatus::Ready
+        );
+        let stale: Vec<PassProgram> = lib.programs(a).expect("ready").to_vec();
+        let mut pa = fx.params(&snap);
+        let unshaded = pa.clone();
+        pa.shader = at(a, 0, 0);
+        let mut pb = pa.clone();
+        pb.shader = at(b, 0, 0);
+        fx.frame_shaded(&snap, &pa, &stale);
+        lib.release_chain(fx.gl(), a);
+
+        for _ in 0..2 {
+            assert!(
+                not_yet_failed(&failing(&mut fx, &snap, &pa, &stale)),
+                "{api:?}"
+            );
+        }
+        for attempt in 0..2 {
+            let err = failing(&mut fx, &snap, &pb, &stale);
+            assert!(
+                not_yet_failed(&err),
+                "{api:?}: another chain starts over ({attempt}): {err}"
+            );
+        }
+        assert!(
+            chain_failed(&failing(&mut fx, &snap, &pb, &stale)),
+            "{api:?}"
+        );
+
+        for _ in 0..2 {
+            assert!(
+                not_yet_failed(&failing(&mut fx, &snap, &pa, &stale)),
+                "{api:?}"
+            );
+        }
+        fx.frame(&snap, &unshaded);
+        for attempt in 0..2 {
+            let err = failing(&mut fx, &snap, &pa, &stale);
+            assert!(
+                not_yet_failed(&err),
+                "{api:?}: an unshaded frame starts over ({attempt}): {err}"
+            );
+        }
+        assert!(
+            chain_failed(&failing(&mut fx, &snap, &pa, &stale)),
+            "{api:?}"
+        );
+    }
+}
