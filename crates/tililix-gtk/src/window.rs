@@ -2126,7 +2126,8 @@ impl Window {
     }
 
     /// Unfocused `always` shader panes: animated at every slow tick; installs
-    /// the tick when needed.
+    /// the tick when needed. A pane leaving the animating set with no output
+    /// waiting is forgotten here.
     pub(crate) fn pacer_set_animating(&self, pane: &TerminalWidget, animating: bool) {
         let imp = self.imp();
         let key = pane.pane_key();
@@ -2134,6 +2135,8 @@ impl Window {
         if animating {
             imp.paced_panes.borrow_mut().insert(key, pane.downgrade());
             self.ensure_pacer_tick();
+        } else if !imp.pacer.borrow().tracks(key) {
+            imp.paced_panes.borrow_mut().remove(&key);
         }
     }
 
@@ -2209,6 +2212,14 @@ impl Window {
 
 #[cfg(test)]
 impl Window {
+    /// Whether the window still holds `pane` for its slow tick.
+    pub(crate) fn tracks_paced_pane_for_test(&self, pane: &TerminalWidget) -> bool {
+        self.imp()
+            .paced_panes
+            .borrow()
+            .contains_key(&pane.pane_key())
+    }
+
     /// Whether the slow tick callback is installed.
     pub(crate) fn pacer_tick_installed(&self) -> bool {
         self.imp().pacer_tick.get()

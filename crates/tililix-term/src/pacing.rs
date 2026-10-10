@@ -251,6 +251,11 @@ impl<K: Copy + Eq + Hash> WindowPacer<K> {
         TickDraws { output, animate }
     }
 
+    /// `pane` waits for a slow tick or animates on it: its window still needs the pane.
+    pub fn tracks(&self, pane: K) -> bool {
+        self.deferred.contains(&pane) || self.animating.contains(&pane)
+    }
+
     /// Deferred ∪ animating ≠ ∅: the window keeps its slow tick only then.
     pub fn needs_tick(&self) -> bool {
         !self.deferred.is_empty() || !self.animating.is_empty()
@@ -327,6 +332,23 @@ mod tests {
             "a full interval later"
         );
         assert!(!p.needs_tick());
+    }
+
+    #[test]
+    fn a_pane_is_tracked_while_deferred_or_animating() {
+        let mut p = WindowPacer::new();
+        assert!(!p.tracks(1u8));
+        p.set_animating(1, true);
+        assert!(p.tracks(1));
+        p.set_animating(1, false);
+        assert!(!p.tracks(1), "neither deferred nor animating");
+        assert_eq!(p.on_output(1, false, ms(0)), Route::DrawNow);
+        assert_eq!(p.on_output(1, false, ms(1)), Route::Deferred);
+        p.set_animating(1, true);
+        p.set_animating(1, false);
+        assert!(p.tracks(1), "still deferred");
+        p.forget(1);
+        assert!(!p.tracks(1));
     }
 
     #[test]

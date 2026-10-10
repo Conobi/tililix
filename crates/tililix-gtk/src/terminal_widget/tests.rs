@@ -1988,6 +1988,34 @@ mod pacer_tests {
         );
     }
 
+    /// A pane leaving the animating set is forgotten by the window unless its output still
+    /// waits for a slow tick.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh pacing_animation_stop_forgets"]
+    fn pacing_animation_stop_forgets_the_pane() {
+        let (_app, window, _focused, unfocused) = two_panes();
+        window.pacer_set_animating(&unfocused, true);
+        assert!(window.tracks_paced_pane_for_test(&unfocused));
+        window.pacer_set_animating(&unfocused, false);
+        assert!(
+            !window.tracks_paced_pane_for_test(&unfocused),
+            "neither deferred nor animating, still remembered"
+        );
+
+        window.route_output(&unfocused);
+        assert_eq!(
+            window.route_output(&unfocused),
+            tililix_term::pacing::Route::Deferred,
+            "a second output within the interval waits"
+        );
+        window.pacer_set_animating(&unfocused, true);
+        window.pacer_set_animating(&unfocused, false);
+        assert!(
+            window.tracks_paced_pane_for_test(&unfocused),
+            "its deferred output still needs the pane"
+        );
+    }
+
     /// Once a flood stops, its last output is drawn and the window's slow tick
     /// goes away: an idle window has no tick callback.
     #[test]
