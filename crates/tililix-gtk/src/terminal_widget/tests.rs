@@ -2619,4 +2619,72 @@ mod shader_tests {
         );
         let _ = std::fs::remove_dir_all(&home);
     }
+
+    /// Two profiles list one failing file, a pane on each. Once the file is fixed, "Reload
+    /// Shaders" on one profile shades its pane; the other keeps its failure until reloaded.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_reload_after_a_fix"]
+    fn shader_reload_after_a_fix_shades_the_pane() {
+        use crate::preferences::shaders::{FileStatus, ShaderStatusSource};
+        let dir =
+            std::env::temp_dir().join(format!("tililix-shader-reload-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let file = dir.join("shared.glsl");
+        std::fs::copy(corpus_path("error_at_line_12.glsl"), &file).expect("broken shader");
+        let mut config = shader_config("a", &[], ShaderAnimation::Off);
+        for name in ["a", "b"] {
+            config.profiles.insert(
+                name.into(),
+                tililix_core::Profile {
+                    shell: "cat".into(),
+                    custom_shaders: vec![ShaderPath {
+                        raw: file.display().to_string(),
+                        optional: false,
+                    }],
+                    ..tililix_core::Profile::default()
+                },
+            );
+        }
+        let (app, tid) = shader_app(config);
+        let first = focused(&app, tid);
+        let summary = app
+            .workspace()
+            .borrow_mut()
+            .split_pane(tid, first, tililix_core::SplitDirection::Horizontal, None)
+            .expect("a split");
+        crate::reconcile::apply(&app, &summary);
+        pump_for(Duration::from_millis(400));
+        let leaves = app
+            .workspace()
+            .borrow()
+            .tab(tid)
+            .expect("tab")
+            .layout
+            .leaves();
+        let second = *leaves.iter().find(|p| **p != first).expect("a second pane");
+        app.tab_widget(tid)
+            .expect("tab widget")
+            .switch_pane_profile(second, "b");
+        let (a, b) = (pane(&app, tid, first), pane(&app, tid, second));
+        let registry = crate::shaders::registry();
+        let failed = |profile: &str| {
+            matches!(
+                registry.files(profile).first(),
+                Some(FileStatus::Failed { .. })
+            )
+        };
+        assert!(
+            pump_until(Duration::from_secs(20), || failed("a") && failed("b")),
+            "both profiles fail on the shared file"
+        );
+
+        std::fs::copy(corpus_path("uniform_probe.glsl"), &file).expect("fixed shader");
+        registry.reload("a");
+        assert!(until_shaded(&a), "the reloaded profile's pane is shaded");
+        b.imp().queue_draw_for_test();
+        pump_for(Duration::from_millis(300));
+        assert!(failed("b"), "the other profile is not reloaded");
+        assert!(!shaded(&b), "its pane stays unshaded");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
