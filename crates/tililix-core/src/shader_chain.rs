@@ -109,6 +109,31 @@ pub fn move_entry(chain: &mut [ShaderPath], from: usize, to: usize) -> bool {
     true
 }
 
+/// A library name as a row title: underscores and dashes become spaces and the first
+/// character is capitalised; the rest is kept as written (`cursor_tail` → "Cursor tail").
+pub fn readable_title(name: &str) -> String {
+    let spaced: String = name
+        .chars()
+        .map(|c| if c == '_' || c == '-' { ' ' } else { c })
+        .collect();
+    let mut chars = spaced.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// The collapsed shader list's subtitle: how many shaders are ticked and how many more the
+/// library offers ("2 active · 13 available"; "No shaders yet" when there is neither).
+pub fn list_summary(active: usize, available: usize) -> String {
+    match (active, available) {
+        (0, 0) => "No shaders yet".to_owned(),
+        (0, n) => format!("None active · {n} available"),
+        (k, 0) => format!("{k} active"),
+        (k, n) => format!("{k} active · {n} available"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,6 +239,36 @@ mod tests {
         assert!(move_entry(&mut chain, 0, 9), "past the end: to the end");
         assert_eq!(chain, [entry("b"), entry("c"), entry("a")]);
         assert!(!move_entry(&mut chain, 2, 9), "already last");
+    }
+
+    #[test]
+    fn titles_read_like_words() {
+        assert_eq!(readable_title("cursor_tail"), "Cursor tail");
+        assert_eq!(readable_title("retro-terminal"), "Retro terminal");
+        assert_eq!(
+            readable_title("in-game-crt"),
+            "In game crt",
+            "the rest is kept"
+        );
+        assert_eq!(readable_title("CRT"), "CRT");
+        assert_eq!(readable_title("crt.v2"), "Crt.v2");
+        assert_eq!(readable_title("élan_vital"), "Élan vital");
+        assert_eq!(
+            readable_title("_x"),
+            " x",
+            "only the first character is raised"
+        );
+        assert_eq!(readable_title("ß_x"), "SS x", "uppercase may grow");
+        assert_eq!(readable_title(""), "");
+    }
+
+    #[test]
+    fn the_list_summary_counts_active_and_available() {
+        assert_eq!(list_summary(0, 0), "No shaders yet");
+        assert_eq!(list_summary(0, 13), "None active · 13 available");
+        assert_eq!(list_summary(2, 13), "2 active · 13 available");
+        assert_eq!(list_summary(1, 0), "1 active");
+        assert_eq!(list_summary(16, 1), "16 active · 1 available");
     }
 
     #[test]
