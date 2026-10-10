@@ -10,6 +10,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -52,7 +53,8 @@ pub(crate) enum LoadError {
 /// One requested file's fate.
 #[derive(Debug, Clone)]
 pub(crate) enum FileOutcome {
-    /// `path` is the canonical path read back from the opened fd.
+    /// `path` is the canonical path read back from the opened fd, or the path opened when
+    /// that cannot be read or the file was deleted meanwhile.
     Loaded {
         path: PathBuf,
         source: Arc<ShaderSource>,
@@ -132,6 +134,14 @@ fn open_error(error: io::Error) -> LoadError {
     }
 }
 
+/// The path `fd` was opened at, read back from `/proc`; `None` when unreadable or when the
+/// file has since been deleted (the kernel then appends " (deleted)", which names nothing).
+fn canonical_path(fd: &OwnedFd) -> Option<PathBuf> {
+    std::fs::read_link(fd_link(fd))
+        .ok()
+        .filter(|link| !link.as_os_str().as_bytes().ends_with(b" (deleted)"))
+}
+
 /// Shares one `ShaderSource` per (canonical path, content) across requests,
 /// for as long as something holds it.
 #[derive(Default)]
@@ -182,7 +192,7 @@ fn load_one(
     if bytes.len() > MAX_SOURCE_BYTES {
         return Err(LoadError::TooLarge);
     }
-    let canonical = std::fs::read_link(fd_link(&fd)).unwrap_or_else(|_| path.to_path_buf());
+    let canonical = canonical_path(&fd).unwrap_or_else(|| path.to_path_buf());
     let source = validate(bytes)?;
     Ok((canonical.clone(), interner.intern(canonical, source)))
 }
@@ -1299,6 +1309,56 @@ mod tests {
             pump_for(ctx, 100);
             assert!(answers.borrow().is_empty(), "{:?}", kinds(&answers));
         });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Unlinks the opened file before it is read, as if deleted mid-load.
+    struct DeletingOps;
+
+    impl FileOps for DeletingOps {
+        /// The real open.
+        fn open_path(&self, path: &Path) -> io::Result<OwnedFd> {
+            SystemFileOps.open_path(path)
+        }
+        /// Unlinks the file the fd names, then `fstat`s the fd.
+        fn kind(&self, fd: &OwnedFd) -> io::Result<FileKind> {
+            std::fs::remove_file(std::fs::read_link(fd_link(fd))?)?;
+            SystemFileOps.kind(fd)
+        }
+        /// The real reopen: the inode lives on through the fd.
+        fn reopen_read(&self, fd: &OwnedFd) -> io::Result<File> {
+            SystemFileOps.reopen_read(fd)
+        }
+    }
+
+    /// The kernel names a deleted file's fd "<path> (deleted)": that name is
+    /// never reported nor used as the intern key.
+    #[test]
+    fn shader_loader_adversary_a_file_deleted_while_loading_keeps_its_opened_path() {
+        let dir = scratch("deleted");
+        let path = std::fs::canonicalize(&dir)
+            .expect("canonical")
+            .join("a.glsl");
+        std::fs::write(&path, SHADER).expect("write");
+        let mut interner = Interner::default();
+        let outcomes = load_files(&DeletingOps, &[(path.clone(), false)], &mut interner);
+        let [FileOutcome::Loaded {
+            path: loaded,
+            source,
+        }] = &outcomes[..]
+        else {
+            panic!("{outcomes:?}");
+        };
+        assert_eq!(
+            loaded, &path,
+            "the path opened, not the fd's (deleted) name"
+        );
+        assert_eq!(source.text(), SHADER);
+        assert!(
+            interner.0.keys().all(|(key, _)| *key == path),
+            "{:?}",
+            interner.0.keys()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
