@@ -176,8 +176,10 @@ impl super::TerminalWidget {
 
     /// Writes `bytes` to the PTY from this (main) thread, or queues them
     /// behind earlier input while the kernel buffer is full (the parse thread
-    /// drains the queue); input is never dropped. Then queues a draw when the
-    /// pane is visible (echo fallback). Debug builds also append the bytes to
+    /// drains the queue); input is never dropped. Input to the focused pane
+    /// holds its window's slow tick until its echo is painted. Then asks for
+    /// a draw (echo fallback), paced like output when the pane is unfocused
+    /// (mouse reports). Debug builds also append the bytes to
     /// `TILILIX_PTY_LOG`.
     pub(super) fn send_pty_bytes(&self, bytes: Vec<u8>) {
         let Some(writer) = self.io.writer.borrow().clone() else {
@@ -186,10 +188,23 @@ impl super::TerminalWidget {
         if let Err(e) = writer.write_input(&bytes) {
             self.note_write_error(&e);
         }
+        if self.is_focused_pane() {
+            self.note_input();
+        }
         // Echo fallback: the draw does its own lock and dirty-row copy, so an echo
         // is painted even if the wake callback has not been dispatched yet.
-        if self.is_visible() {
-            self.queue_draw();
+        self.request_output_draw();
+    }
+
+    /// Input reached the focused pane: remembers the feed count at its first
+    /// unanswered input and opens its window's echo wait.
+    fn note_input(&self) {
+        if self.frame.echo_fed.get().is_none() {
+            let fed = self.shared.borrow().as_ref().map_or(0, |s| s.fed_count());
+            self.frame.echo_fed.set(Some(fed));
+        }
+        if let Some(window) = self.pacing_window() {
+            window.pacer_input(&self.obj());
         }
     }
 

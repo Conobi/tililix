@@ -96,7 +96,8 @@ impl super::TerminalWidget {
     /// Resamples, then acts on the edges: hide → free the snapshot and the
     /// surface's GL targets, leave the window's pacer; reveal → render visible
     /// again and draw (a full copy, a full rebuild); focus gain → leave the
-    /// pacer and draw now; blink edges → start/stop the timer.
+    /// pacer and draw now; focus loss → end its echo wait; blink edges →
+    /// start/stop the timer.
     pub(super) fn refresh_visibility(&self) {
         let next = self.sample_visibility();
         let prev = self.vis.state.replace(next);
@@ -114,6 +115,8 @@ impl super::TerminalWidget {
             // It has the keyboard: drawn at once, never paced.
             self.pacer_forget();
             self.queue_draw();
+        } else if prev.focused() && !next.focused() {
+            self.end_echo_wait();
         }
         match change.blink {
             BlinkChange::Start => self.start_cursor_blink(),
@@ -127,6 +130,15 @@ impl super::TerminalWidget {
     fn pacer_forget(&self) {
         if let Some(window) = self.pacing_window() {
             window.pacer_forget(&self.obj());
+        }
+    }
+
+    /// The pane lost the keyboard: its echo no longer holds back its window's
+    /// slow tick, which now paints its output.
+    fn end_echo_wait(&self) {
+        self.frame.echo_fed.set(None);
+        if let Some(window) = self.pacing_window() {
+            window.pacer_echo_painted(&self.obj());
         }
     }
 

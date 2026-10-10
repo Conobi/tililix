@@ -1831,7 +1831,7 @@ mod pacer_tests {
     use super::*;
     use crate::application::Application;
     use gtk4::prelude::*;
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use tililix_core::SplitDirection;
 
@@ -2064,5 +2064,102 @@ mod pacer_tests {
             "a slow tick routed a pane that has the keyboard"
         );
         assert!(!window.pacer_tick_installed());
+    }
+
+    /// While the focused pane's echo is pending, the slow tick does not fire:
+    /// no frame that paints an echo also renders the flooding unfocused pane.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh pacing_input_first"]
+    fn pacing_input_first() {
+        let (_app, _window, focused, unfocused) = two_panes();
+        let clock = surface(&focused).frame_clock().expect("a realized surface");
+        // Per frame: (an echo was painted in it, the unfocused pane rendered in it).
+        let frames: Rc<RefCell<Vec<(bool, bool)>>> = Rc::default();
+        let pending = Rc::new(Cell::new(false));
+        let last = Rc::new(Cell::new(renders(&unfocused)));
+        let count = Rc::new(Cell::new(0u32));
+        let handler = {
+            let (frames, pending, last, count) =
+                (frames.clone(), pending.clone(), last.clone(), count.clone());
+            let (f, u) = (focused.clone(), unfocused.clone());
+            clock.connect_after_paint(move |_| {
+                let now_pending = f.imp().frame.echo_fed.get().is_some();
+                let rendered = renders(&u);
+                frames
+                    .borrow_mut()
+                    .push((pending.get() && !now_pending, rendered > last.get()));
+                last.set(rendered);
+                // Typed at the end of a frame, so the next frame's slow tick
+                // sees the wait whatever order the tick callbacks run in.
+                let k = count.get();
+                count.set(k + 1);
+                if k % 6 == 0 && !now_pending {
+                    f.type_bytes(b"a");
+                }
+                pending.set(f.imp().frame.echo_fed.get().is_some());
+            })
+        };
+        let (f, u) = (focused.clone(), unfocused.clone());
+        let ticks = on_ticks(&focused, 120, move |k| {
+            u.process_output(format!("flood {k}\r\n").as_bytes());
+            // The echo, one frame after the key.
+            if f.imp().frame.echo_fed.get().is_some() {
+                f.process_output(b"a");
+            }
+        });
+        clock.disconnect(handler);
+        let frames = frames.borrow();
+        let echoes = frames.iter().filter(|(echo, _)| *echo).count();
+        let paced = frames.iter().filter(|(_, rendered)| *rendered).count();
+        let shared = frames
+            .iter()
+            .filter(|(echo, rendered)| *echo && *rendered)
+            .count();
+        assert!(
+            echoes >= 10,
+            "only {echoes} echoes painted over {ticks} ticks"
+        );
+        assert!(paced > 0, "the unfocused pane stopped rendering");
+        assert_eq!(
+            shared, 0,
+            "{shared} of {echoes} echo frames also rendered the paced pane"
+        );
+    }
+
+    /// Mouse reports written to an unfocused mouse-tracking pane start no
+    /// echo wait: slow ticks keep firing and its redraws stay paced.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh pacing_unfocused_mouse_report"]
+    fn pacing_unfocused_mouse_report() {
+        let (_app, window, _focused, unfocused) = two_panes();
+        unfocused.process_output(b"\x1b[?1003h\x1b[?1006h");
+        pump(100);
+        let before = renders(&unfocused);
+        let (_, fires_before) = window.pacer_tick_counts();
+        let waited = Rc::new(Cell::new(false));
+        let (u, w) = (unfocused.clone(), waited.clone());
+        let started = crate::window::pacer_now();
+        let ticks = on_ticks(&unfocused, 120, move |k| {
+            // What the pointer controller writes on motion, then the program's redraw.
+            u.type_bytes(b"\x1b[<35;10;5M");
+            u.process_output(format!("redraw {k}\r\n").as_bytes());
+            w.set(w.get() || u.imp().frame.echo_fed.get().is_some());
+        });
+        let elapsed = crate::window::pacer_now() - started;
+        let fires = window.pacer_tick_counts().1 - fires_before;
+        let paced = renders(&unfocused) - before;
+        let cap = render_cap(ticks, elapsed);
+        assert!(
+            !waited.get(),
+            "a report to an unfocused pane started an echo wait"
+        );
+        assert!(
+            fires * 3 + 6 >= u64::from(ticks),
+            "{fires} slow ticks fired over {ticks} ticks"
+        );
+        assert!(
+            paced > 0 && paced <= cap,
+            "{paced} renders over {ticks} ticks, cap {cap} ({elapsed:?})"
+        );
     }
 }

@@ -36,6 +36,10 @@ pub(in crate::terminal_widget) struct FrameState {
     /// the output it did not show still gets its frame. A skipped draw
     /// (`Refresh::Skipped`) leaves it too.
     pub(in crate::terminal_widget) painted_fed: Cell<u64>,
+    /// Feed count when the focused pane's first unanswered input was written;
+    /// cleared once a paint holds a later feed (its echo) or the pane loses
+    /// the keyboard.
+    pub(in crate::terminal_widget) echo_fed: Cell<Option<u64>>,
     /// The terminal's synchronized-output flags, fetched once.
     pub(in crate::terminal_widget) hold: RefCell<Option<Arc<HoldState>>>,
     /// One-shot timer that queues a draw at the active hold's deadline, with the hold start it
@@ -304,6 +308,7 @@ impl super::TerminalWidget {
         }
         if let Refresh::Copied(fed) = self.refresh_snapshot() {
             self.frame.painted_fed.set(fed);
+            self.note_echo_painted(fed);
             self.queue_sync_from_snapshot();
         }
         // After the refresh: the frame logs the echo count of the snapshot it paints.
@@ -634,6 +639,18 @@ impl super::TerminalWidget {
         };
         if window.route_output(&self.obj()) == Route::DrawNow {
             self.queue_draw();
+        }
+    }
+
+    /// A paint that holds output fed after the first unanswered input (its
+    /// echo) ends the window's echo wait. Runs inside `snapshot()`: no draw
+    /// is queued.
+    fn note_echo_painted(&self, fed: u64) {
+        if self.frame.echo_fed.get().is_some_and(|at| fed > at) {
+            self.frame.echo_fed.set(None);
+            if let Some(window) = self.pacing_window() {
+                window.pacer_echo_painted(&self.obj());
+            }
         }
     }
 
