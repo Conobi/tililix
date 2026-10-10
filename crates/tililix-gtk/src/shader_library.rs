@@ -7,6 +7,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use tililix_core::profile::{
     check_shader_name, library_names, shader_library_dir, ShaderPathError, SHADER_SUFFIX,
@@ -129,41 +130,42 @@ pub(crate) type DescriptionCache = HashMap<PathBuf, (FileStamp, Option<String>)>
 /// then read with the loader's rules, so a file swapped for a device or FIFO meanwhile is
 /// still refused unread. Cached per path while the file's stamp (device, inode, change and
 /// modification times, size, from `fstat` on the `O_PATH` fd) holds, so a file replaced in
-/// place or a re-pointed symlink is read again. Blocking I/O: call it off the main thread.
+/// place or a re-pointed symlink is read again. The cache is locked only to look up and to
+/// store, never across file I/O. Blocking I/O: call it off the main thread.
 pub(crate) fn describe_with(
     ops: &dyn FileOps,
-    cache: &mut DescriptionCache,
+    cache: &Mutex<DescriptionCache>,
     path: &Path,
 ) -> Option<String> {
+    let lock = || cache.lock().unwrap_or_else(PoisonError::into_inner);
     std::fs::metadata(path)
         .ok()
         .filter(std::fs::Metadata::is_file)?;
     let (fd, stamp) = open_stamped(ops, path).ok()?;
-    if let Some((cached, description)) = cache.get(path) {
-        if *cached == stamp {
-            return description.clone();
-        }
+    let hit = lock()
+        .get(path)
+        .filter(|(cached, _)| *cached == stamp)
+        .map(|(_, description)| description.clone());
+    if let Some(description) = hit {
+        return description;
     }
     let description = read_prefix_of(ops, &fd, HEADER_READ_BYTES)
         .ok()
         .and_then(|bytes| header_description(&bytes));
-    cache.insert(path.to_path_buf(), (stamp, description.clone()));
+    lock().insert(path.to_path_buf(), (stamp, description.clone()));
     description
 }
 
 /// Descriptions read by this process, shared by every editor.
-static DESCRIPTIONS: std::sync::LazyLock<std::sync::Mutex<DescriptionCache>> =
+static DESCRIPTIONS: std::sync::LazyLock<Mutex<DescriptionCache>> =
     std::sync::LazyLock::new(Default::default);
 
 /// [`describe_with`] for each of `paths`, through the real syscalls and the shared cache.
 /// Blocking I/O: call it off the main thread.
 pub(crate) fn describe(paths: &[PathBuf]) -> Vec<Option<String>> {
-    let mut cache = DESCRIPTIONS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     paths
         .iter()
-        .map(|path| describe_with(&SystemFileOps, &mut cache, path))
+        .map(|path| describe_with(&SystemFileOps, &DESCRIPTIONS, path))
         .collect()
 }
 
@@ -426,11 +428,11 @@ mod tests {
         std::fs::create_dir(dir.join("sub.glsl")).expect("dir");
 
         let ops = CountingOps::default();
-        let mut cache = DescriptionCache::new();
+        let cache = std::sync::Mutex::new(DescriptionCache::new());
         let start = std::time::Instant::now();
         for special in ["pipe.glsl", "zero.glsl", "sub.glsl", "missing.glsl"] {
             assert_eq!(
-                describe_with(&ops, &mut cache, &dir.join(special)),
+                describe_with(&ops, &cache, &dir.join(special)),
                 None,
                 "{special}"
             );
@@ -446,13 +448,13 @@ mod tests {
         );
 
         assert_eq!(
-            describe_with(&ops, &mut cache, &crt),
+            describe_with(&ops, &cache, &crt),
             Some("Old screen glow".into())
         );
-        assert_eq!(describe_with(&ops, &mut cache, &bare), None, "no comment");
+        assert_eq!(describe_with(&ops, &cache, &bare), None, "no comment");
         assert_eq!(ops.reopened.load(Ordering::SeqCst), 2);
         assert_eq!(
-            describe_with(&ops, &mut cache, &crt),
+            describe_with(&ops, &cache, &crt),
             Some("Old screen glow".into())
         );
         assert_eq!(
@@ -462,7 +464,7 @@ mod tests {
         );
         std::fs::write(&crt, "// A new description, longer\n").expect("rewrite");
         assert_eq!(
-            describe_with(&ops, &mut cache, &crt),
+            describe_with(&ops, &cache, &crt),
             Some("A new description, longer".into())
         );
         assert_eq!(
@@ -478,7 +480,11 @@ mod tests {
             ..CountingOps::default()
         };
         assert_eq!(
-            describe_with(&swapped, &mut DescriptionCache::new(), &crt),
+            describe_with(
+                &swapped,
+                &std::sync::Mutex::new(DescriptionCache::new()),
+                &crt
+            ),
             None
         );
         assert_eq!(swapped.reopened.load(Ordering::SeqCst), 0, "never read");
@@ -502,16 +508,16 @@ mod tests {
                 .expect("set mtime");
         };
         write(&crt, "// first take\n");
-        let mut cache = DescriptionCache::new();
+        let cache = std::sync::Mutex::new(DescriptionCache::new());
         assert_eq!(
-            describe_with(&SystemFileOps, &mut cache, &crt),
+            describe_with(&SystemFileOps, &cache, &crt),
             Some("first take".into())
         );
         let other = dir.join("other.glsl");
         write(&other, "// other take\n");
         std::fs::rename(&other, &crt).expect("replace in place");
         assert_eq!(
-            describe_with(&SystemFileOps, &mut cache, &crt),
+            describe_with(&SystemFileOps, &cache, &crt),
             Some("other take".into()),
             "same size and mtime, another inode"
         );
@@ -523,15 +529,63 @@ mod tests {
         let link = dir.join("link.glsl");
         symlink(&a, &link).expect("symlink");
         assert_eq!(
-            describe_with(&SystemFileOps, &mut cache, &link),
+            describe_with(&SystemFileOps, &cache, &link),
             Some("from a".into())
         );
         std::fs::remove_file(&link).expect("unlink");
         symlink(&b, &link).expect("re-point");
         assert_eq!(
-            describe_with(&SystemFileOps, &mut cache, &link),
+            describe_with(&SystemFileOps, &cache, &link),
             Some("from b".into()),
             "the link now names another file"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Checks, while reading, that the description cache is free.
+    struct LockProbe {
+        cache: std::sync::Arc<std::sync::Mutex<DescriptionCache>>,
+        reads: std::sync::atomic::AtomicUsize,
+        free: std::sync::atomic::AtomicBool,
+    }
+
+    impl FileOps for LockProbe {
+        /// Opens for real.
+        fn open_path(&self, path: &Path) -> io::Result<std::os::fd::OwnedFd> {
+            SystemFileOps.open_path(path)
+        }
+        /// The real `fstat`.
+        fn kind(&self, fd: &std::os::fd::OwnedFd) -> io::Result<crate::shader_loader::FileKind> {
+            SystemFileOps.kind(fd)
+        }
+        /// Records whether the cache could be locked during the read.
+        fn reopen_read(&self, fd: &std::os::fd::OwnedFd) -> io::Result<std::fs::File> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            if self.cache.try_lock().is_err() {
+                self.free.store(false, Ordering::SeqCst);
+            }
+            SystemFileOps.reopen_read(fd)
+        }
+    }
+
+    /// The shared cache is never held across file I/O, so one slow file cannot stall every
+    /// other editor's descriptions.
+    #[test]
+    fn the_description_cache_is_free_while_a_file_is_read() {
+        let dir = scratch("lock");
+        let crt = dir.join("crt.glsl");
+        std::fs::write(&crt, "// glow\n").expect("write");
+        let cache = std::sync::Arc::new(std::sync::Mutex::new(DescriptionCache::new()));
+        let probe = LockProbe {
+            cache: std::sync::Arc::clone(&cache),
+            reads: std::sync::atomic::AtomicUsize::new(0),
+            free: std::sync::atomic::AtomicBool::new(true),
+        };
+        assert_eq!(describe_with(&probe, &cache, &crt), Some("glow".into()));
+        assert_eq!(probe.reads.load(Ordering::SeqCst), 1);
+        assert!(
+            probe.free.load(Ordering::SeqCst),
+            "the cache was locked during the read"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -556,7 +610,11 @@ mod tests {
             tililix_render::shader::header::HEADER_READ_BYTES
         );
         assert_eq!(
-            describe_with(&SystemFileOps, &mut DescriptionCache::new(), &big),
+            describe_with(
+                &SystemFileOps,
+                &std::sync::Mutex::new(DescriptionCache::new()),
+                &big
+            ),
             None
         );
         let _ = std::fs::remove_dir_all(&dir);
