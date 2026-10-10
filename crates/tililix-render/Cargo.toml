@@ -60,6 +60,9 @@ required-features = ["test-egl"]
 [[test]]
 name = "shader_parallel_compile"
 required-features = ["test-egl"]
+[[test]]
+name = "shader_block_introspection"
+required-features = ["test-egl"]
 
 [[bench]]
 name = "frame"

@@ -1006,6 +1006,57 @@ pub(crate) mod epoxy_gl {
             }
         }
 
+        /// (offset, array stride) of each named member of `program`'s active uniform blocks;
+        /// None for a name the program does not have.
+        #[cfg(feature = "test-egl")]
+        pub(crate) fn uniform_layout(
+            &self,
+            program: glow::NativeProgram,
+            names: &[&str],
+        ) -> Vec<Option<(i32, i32)>> {
+            // SAFETY: context current; names are test identifiers (no NUL); each query reads
+            // one index and glow sizes the result from it.
+            unsafe {
+                let indices = self.ctx.get_uniform_indices(program, names);
+                indices
+                    .iter()
+                    .map(|index| {
+                        index.map(|i| {
+                            let first = |pname| {
+                                self.ctx
+                                    .get_active_uniforms_parameter(program, &[i], pname)
+                                    .first()
+                                    .copied()
+                                    .unwrap_or(-1)
+                            };
+                            (first(glow::UNIFORM_OFFSET), first(glow::UNIFORM_ARRAY_STRIDE))
+                        })
+                    })
+                    .collect()
+            }
+        }
+
+        /// `GL_UNIFORM_BLOCK_DATA_SIZE` of block `name`; None when it is not active.
+        #[cfg(feature = "test-egl")]
+        pub(crate) fn uniform_block_size(
+            &self,
+            program: glow::NativeProgram,
+            name: &str,
+        ) -> Option<i32> {
+            // SAFETY: context current; `name` has no NUL.
+            unsafe {
+                self.ctx
+                    .get_uniform_block_index(program, name)
+                    .map(|index| {
+                        self.ctx.get_active_uniform_block_parameter_i32(
+                            program,
+                            index,
+                            glow::UNIFORM_BLOCK_DATA_SIZE,
+                        )
+                    })
+            }
+        }
+
         /// Makes `program` current, or none.
         pub(crate) fn use_program(&self, program: Option<glow::NativeProgram>) {
             // SAFETY: context current; programs are linked before use.

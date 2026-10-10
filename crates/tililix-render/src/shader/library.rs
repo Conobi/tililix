@@ -404,6 +404,22 @@ impl ShaderLibrary {
             .count()
     }
 
+    /// Test seam: GL's view of `Globals` in `chain`'s first pass: its data size and, per name,
+    /// (offset, array stride); None while the chain is not ready.
+    #[cfg(feature = "test-egl")]
+    #[doc(hidden)]
+    pub fn block_layout(
+        &self,
+        gl: &Gl,
+        chain: ChainId,
+        names: &[&str],
+    ) -> Option<(i32, Vec<Option<(i32, i32)>>)> {
+        let pass = self.programs(chain)?.first()?;
+        let raw = gl.raw();
+        let size = raw.uniform_block_size(pass.program, "Globals")?;
+        Some((size, raw.uniform_layout(pass.program, names)))
+    }
+
     /// One more chain slot for `source`'s program, starting its compile when new.
     fn acquire_program(&mut self, gl: &Gl, source: &Arc<ShaderSource>) {
         let key = (source.sha256(), self.dialect);
