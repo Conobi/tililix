@@ -1,10 +1,13 @@
-//! Raises the GTK main thread to nice −10 so input and Ctrl+C stay prompt
-//! while panes hog the CPU. rtkit is the backend today; a Flatpak build adds
-//! the xdg-desktop-portal Realtime backend behind the same trait. Children
-//! and threads created after the boost start at nice 0: rtkit sets
-//! SCHED_RESET_ON_FORK, and the PTY child resets its nice before exec.
+//! Raises the GTK main thread to nice −10, so input and Ctrl+C stay prompt while panes hog
+//! the CPU, and each parse thread to −5, so a flooding pane is not preempted inside the
+//! terminal lock by nice-0 work while the main thread waits for it. rtkit is the backend today;
+//! a Flatpak build adds the xdg-desktop-portal Realtime backend behind the same trait.
+//! Children and threads created after a boost start at nice 0: rtkit sets
+//! SCHED_RESET_ON_FORK, the PTY child resets its nice before exec, and a parse thread resets
+//! itself before it is boosted.
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gio::prelude::*;
@@ -12,6 +15,19 @@ use gio::prelude::*;
 /// The GTK main thread's target nice. rtkit allows down to −15 by default;
 /// −10 keeps headroom below mutter's KMS thread.
 pub(crate) const MAIN_THREAD_NICE: i32 = -10;
+
+/// A parse thread's target nice: 5 levels below the main thread and 5 above nice-0 work.
+pub(crate) const PARSE_THREAD_NICE: i32 = -5;
+
+/// Which thread a boost is for; it decides how the answer is logged and counted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BoostTarget {
+    Main,
+    Parse,
+}
+
+/// Set once a parse-thread refusal was logged at info.
+static PARSE_REFUSAL_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// Why the boost did not happen; startup carries on unboosted in every case.
 #[derive(Debug)]
@@ -50,22 +66,60 @@ pub(crate) fn boost_main_thread(backend: &dyn PriorityBackend) {
         log::info!("main thread runs at normal priority: invalid thread id {tid}");
         return;
     };
+    boost_thread(backend, thread, MAIN_THREAD_NICE, BoostTarget::Main);
+}
+
+/// Asks `backend` for `nice` on `tid`; never blocks. Main: logged as before. Parse: first
+/// refusal per process at info, later ones at debug; bench builds count ok/refused. No retry.
+pub(crate) fn boost_thread(backend: &dyn PriorityBackend, tid: u64, nice: i32, what: BoostTarget) {
     backend.boost(
-        thread,
-        MAIN_THREAD_NICE,
-        Box::new(move |outcome| report(tid, outcome)),
+        tid,
+        nice,
+        Box::new(move |outcome| match what {
+            BoostTarget::Main => report_main(tid, outcome),
+            BoostTarget::Parse => report_parse(tid, nice, outcome),
+        }),
     );
 }
 
-/// Logs the boost's outcome with the nice the kernel now reports.
-fn report(tid: i32, outcome: Result<(), BoostError>) {
+/// Logs the main thread's boost with the nice the kernel now reports.
+fn report_main(tid: u64, outcome: Result<(), BoostError>) {
     match outcome {
-        Ok(()) => match crate::ffi::thread_nice(tid) {
-            Ok(nice) => log::debug!("main thread {tid} raised to nice {nice}"),
-            Err(e) => log::debug!("main thread {tid} raised; its nice is unreadable: {e}"),
+        Ok(()) => match i32::try_from(tid).ok().map(crate::ffi::thread_nice) {
+            Some(Ok(nice)) => log::debug!("main thread {tid} raised to nice {nice}"),
+            Some(Err(e)) => log::debug!("main thread {tid} raised; its nice is unreadable: {e}"),
+            None => log::debug!("main thread {tid} raised"),
         },
         Err(e) => log::info!("main thread runs at normal priority: {e}"),
     }
+}
+
+/// Counts a parse thread's boost (bench) and logs it.
+fn report_parse(tid: u64, nice: i32, outcome: Result<(), BoostError>) {
+    #[cfg(feature = "bench")]
+    crate::bench::record_boost(outcome.is_ok());
+    match outcome {
+        Ok(()) => log::debug!("parse thread {tid} raised to nice {nice}"),
+        Err(e) => log::log!(
+            parse_refusal_level(&PARSE_REFUSAL_LOGGED, thread_alive(tid)),
+            "parse thread {tid} runs at normal priority: {e}"
+        ),
+    }
+}
+
+/// Info for the first refusal of a live thread, debug for the rest and for threads already
+/// gone (their pane closed before the answer); a dead thread leaves `logged` alone.
+fn parse_refusal_level(logged: &AtomicBool, alive: bool) -> log::Level {
+    if alive && !logged.swap(true, Ordering::Relaxed) {
+        log::Level::Info
+    } else {
+        log::Level::Debug
+    }
+}
+
+/// Whether thread `tid` of this process still exists.
+fn thread_alive(tid: u64) -> bool {
+    std::path::Path::new(&format!("/proc/self/task/{tid}")).exists()
 }
 
 /// Sorts a D-Bus call failure: a timeout, a missing service, or a refusal.
@@ -177,6 +231,36 @@ mod tests {
         });
         let tid = u64::try_from(crate::ffi::current_tid()).expect("a thread id is positive");
         assert_eq!(*calls.borrow(), vec![(tid, -10)]);
+    }
+
+    #[test]
+    fn parse_thread_boost_asks_for_nice_minus_5() {
+        let calls = Rc::default();
+        boost_thread(
+            &FakeBackend {
+                calls: Rc::clone(&calls),
+            },
+            4242,
+            PARSE_THREAD_NICE,
+            BoostTarget::Parse,
+        );
+        assert_eq!(*calls.borrow(), vec![(4242, -5)]);
+    }
+
+    /// One info line per process for a live thread; the rest, and threads already gone (their
+    /// pane closed before rtkit answered), at debug.
+    #[test]
+    fn parse_boost_refusal_is_logged_once() {
+        let logged = AtomicBool::new(false);
+        assert_eq!(parse_refusal_level(&logged, true), log::Level::Info);
+        assert_eq!(parse_refusal_level(&logged, true), log::Level::Debug);
+        let fresh = AtomicBool::new(false);
+        assert_eq!(parse_refusal_level(&fresh, false), log::Level::Debug);
+        assert_eq!(
+            parse_refusal_level(&fresh, true),
+            log::Level::Info,
+            "a dead thread used up the info line"
+        );
     }
 
     #[test]
@@ -413,6 +497,38 @@ mod tests {
                     started.elapsed() < Duration::from_secs(2),
                     "the call timeout bounds the wait"
                 );
+            });
+        }
+
+        /// Asks the fake rtkit named `name` on the private bus.
+        struct PrivateRtkit {
+            client: gio::DBusConnection,
+            name: String,
+        }
+
+        impl PriorityBackend for PrivateRtkit {
+            fn boost(&self, tid: u64, nice: i32, done: Box<dyn FnOnce(Result<(), BoostError>)>) {
+                make_thread_high_priority(&self.client, &self.name, tid, nice, RTKIT_TIMEOUT, done);
+            }
+        }
+
+        #[test]
+        #[ignore = "needs the private bus; run via scripts/bus-test.sh priority::tests::bus_tests"]
+        fn a_parse_thread_boost_reaches_rtkit() {
+            on_own_context(|| {
+                let rtkit = FakeRtkit::start(Answer::Accept);
+                let backend = PrivateRtkit {
+                    client: private_bus(),
+                    name: rtkit.name(),
+                };
+                boost_thread(&backend, 4242, PARSE_THREAD_NICE, BoostTarget::Parse);
+                let ctx = glib::MainContext::ref_thread_default();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while rtkit.calls.borrow().is_empty() && Instant::now() < deadline {
+                    ctx.iteration(false);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                assert_eq!(*rtkit.calls.borrow(), vec![(4242, PARSE_THREAD_NICE)]);
             });
         }
     }

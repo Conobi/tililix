@@ -129,6 +129,18 @@ impl super::TerminalWidget {
             .map(|tap| tap as Arc<dyn tililix_term::parse::FeedTap>);
         #[cfg(not(feature = "bench"))]
         let tap = None;
+        // Once the parse thread has reset its nice, the main loop asks rtkit to raise it.
+        let main_ctx = glib::MainContext::default();
+        let on_started: Box<dyn FnOnce(u64) + Send> = Box::new(move |tid| {
+            post_wake(&main_ctx, move || {
+                crate::priority::boost_thread(
+                    &crate::priority::Rtkit,
+                    tid,
+                    crate::priority::PARSE_THREAD_NICE,
+                    crate::priority::BoostTarget::Parse,
+                );
+            });
+        });
         let parse = tililix_term::parse::ParseThread::spawn(
             shared,
             tililix_term::parse::ParseIo {
@@ -141,7 +153,7 @@ impl super::TerminalWidget {
                 hostname: local_hostname().to_owned(),
                 wake,
                 tap,
-                on_started: None,
+                on_started: Some(on_started),
             },
         )
         .expect("the parse thread should start");
