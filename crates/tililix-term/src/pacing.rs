@@ -28,6 +28,13 @@ const REFRESH_MAX: Duration = Duration::from_millis(50);
 /// no longer change an answer.
 const PRUNE_AT: usize = 64;
 
+/// The focused pane's first unanswered input.
+#[derive(Debug, Clone, Copy)]
+struct Echo<K> {
+    pane: K,
+    since: Duration,
+}
+
 /// What the window does with one draw request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route {
@@ -54,8 +61,8 @@ impl<K> TickDraws<K> {
 }
 
 /// Per-window state: each pane's last routed draw, the deferred and animating
-/// sets, and one `next_due` kept across empty periods. Owned by its window on
-/// the main thread.
+/// sets, one `next_due` kept across empty periods, and at most one pending
+/// echo. Owned by its window on the main thread.
 pub struct WindowPacer<K> {
     /// When each pane was last routed. An entry a full interval old answers
     /// like no entry, so such entries are pruned.
@@ -69,6 +76,10 @@ pub struct WindowPacer<K> {
     /// The first pane started animating with nothing deferred: the next tick
     /// anchors `next_due` at its own `now`.
     anchor_animation: bool,
+    /// The focused pane's first unanswered input.
+    echo: Option<Echo<K>>,
+    /// When the current run of due ticks held back by echoes began.
+    postponed_since: Option<Duration>,
 }
 
 impl<K: Copy + Eq + Hash> Default for WindowPacer<K> {
@@ -87,6 +98,8 @@ impl<K: Copy + Eq + Hash> WindowPacer<K> {
             animating: Vec::new(),
             next_due: Duration::ZERO,
             anchor_animation: false,
+            echo: None,
+            postponed_since: None,
         }
     }
 
@@ -140,13 +153,33 @@ impl<K: Copy + Eq + Hash> WindowPacer<K> {
         }
     }
 
-    /// Hidden, focused, moved to another window or closed: out of both sets.
+    /// Input to the focused pane: starts the echo wait only when none is
+    /// pending, so the wait is timed from the first unanswered input.
+    pub fn on_input(&mut self, pane: K, now: Duration) {
+        if self.echo.is_none() {
+            self.echo = Some(Echo { pane, since: now });
+        }
+    }
+
+    /// `pane` painted output fed after its input, or lost the focus: ends its
+    /// echo wait.
+    pub fn on_echo_painted(&mut self, pane: K) {
+        if self.echo.is_some_and(|echo| echo.pane == pane) {
+            self.echo = None;
+        }
+    }
+
+    /// Hidden, focused, moved to another window or closed: out of both sets,
+    /// its echo wait ended.
     /// Its last routed time is kept, so leaving and coming back cannot beat
     /// the cap. True if it was deferred.
     pub fn forget(&mut self, pane: K) -> bool {
         self.animating.retain(|p| *p != pane);
         if self.animating.is_empty() {
             self.anchor_animation = false;
+        }
+        if self.echo.is_some_and(|echo| echo.pane == pane) {
+            self.echo = None;
         }
         let before = self.deferred.len();
         self.deferred.retain(|p| *p != pane);
@@ -159,7 +192,8 @@ impl<K: Copy + Eq + Hash> WindowPacer<K> {
     /// the interval); a fire returns every deferred or animating pane routed
     /// at least `interval − slack` ago, keeps the others deferred, and moves
     /// `next_due` one interval on (to `now + interval` when it fell behind:
-    /// one catch-up, never a burst).
+    /// one catch-up, never a burst). A due tick is postponed (empty, `next_due`
+    /// unchanged) while the focused pane's echo is pending.
     pub fn tick(&mut self, now: Duration, refresh: Duration) -> TickDraws<K> {
         if !self.needs_tick() {
             return TickDraws {
@@ -177,6 +211,13 @@ impl<K: Copy + Eq + Hash> WindowPacer<K> {
                 animate: Vec::new(),
             };
         }
+        if self.echo_holds(now) {
+            return TickDraws {
+                output: Vec::new(),
+                animate: Vec::new(),
+            };
+        }
+        self.postponed_since = None;
         let floor = UNFOCUSED_INTERVAL - slack;
         let (output, still): (Vec<K>, Vec<K>) = self
             .deferred
@@ -210,6 +251,25 @@ impl<K: Copy + Eq + Hash> WindowPacer<K> {
         self.last_routed
             .get(&pane)
             .is_some_and(|at| now.saturating_sub(*at) < gap)
+    }
+
+    /// Whether a pending echo still holds back this due tick. The wait ends at
+    /// the echo's paint, `ECHO_WAIT_MAX` after the first unanswered input, or
+    /// once due ticks were held back `ECHO_WAIT_MAX` in all, so a fresh key
+    /// after each answered echo cannot starve the deferred panes. An ended
+    /// wait is dropped: the next input starts a new one.
+    fn echo_holds(&mut self, now: Duration) -> bool {
+        let Some(echo) = self.echo else {
+            return false;
+        };
+        let held_since = *self.postponed_since.get_or_insert(now);
+        if now.saturating_sub(echo.since) < ECHO_WAIT_MAX
+            && now.saturating_sub(held_since) < ECHO_WAIT_MAX
+        {
+            return true;
+        }
+        self.echo = None;
+        false
     }
 
     /// Drops routed times a full interval old: every rule answers the same
@@ -416,5 +476,106 @@ mod tests {
         assert_eq!(p.on_output(1000, false, ms(100)), Route::DrawNow);
         assert_eq!(p.last_routed.len(), 1, "times a full interval old were kept");
         assert_eq!(p.on_output(5, false, ms(100)), Route::DrawNow);
+    }
+
+    #[test]
+    fn an_echo_postpones_a_due_tick_until_painted() {
+        let mut p = WindowPacer::new();
+        p.on_output(2u8, false, ms(0));
+        p.on_output(2, false, ms(1));
+        p.on_input(1, ms(20));
+        assert!(
+            p.tick(ms(34), R60).is_empty(),
+            "the echo frame carried a paced pane"
+        );
+        p.on_echo_painted(1);
+        assert_eq!(p.tick(ms(51), R60).output, vec![2]);
+    }
+
+    #[test]
+    fn an_unanswered_echo_holds_a_due_tick_for_echo_wait_max() {
+        let mut p = WindowPacer::new();
+        p.on_output(2u8, false, ms(0));
+        p.on_output(2, false, ms(1));
+        p.on_input(1, ms(20));
+        let mut t = ms(34);
+        while p.tick(t, R60).is_empty() {
+            t += R60;
+            assert!(t < ms(200), "never fired");
+        }
+        assert!(
+            t >= ms(70) && t < ms(70) + R60,
+            "fired at {t:?}, the wait ends at 70 ms"
+        );
+    }
+
+    #[test]
+    fn answered_echoes_cannot_postpone_a_due_tick_forever() {
+        let mut p = WindowPacer::new();
+        p.on_output(2u8, false, ms(0));
+        p.on_output(2, false, ms(1));
+        let mut t = ms(34);
+        let fired_at = loop {
+            // A key just before each tick, its echo painted just after.
+            p.on_input(1, t - ms(1));
+            if !p.tick(t, R60).is_empty() {
+                break t;
+            }
+            p.on_echo_painted(1);
+            t += R60;
+            assert!(t < ms(500), "answered echoes starved the paced pane");
+        };
+        assert!(
+            fired_at < ms(34) + ECHO_WAIT_MAX + R60,
+            "fired at {fired_at:?}"
+        );
+    }
+
+    #[test]
+    fn forget_ends_the_echo_wait() {
+        let mut p = WindowPacer::new();
+        p.on_output(2u8, false, ms(0));
+        p.on_output(2, false, ms(1));
+        p.on_input(1, ms(20));
+        assert!(!p.forget(1), "pane 1 was not deferred");
+        assert_eq!(p.tick(ms(34), R60).output, vec![2]);
+    }
+
+    /// Key repeat (one write every 33 ms) into a program that never echoes,
+    /// beside a flooding pane: a slow tick still fires at least every
+    /// `ECHO_WAIT_MAX + interval`, and the wait is timed from the first
+    /// unanswered input, never refreshed by the next keys.
+    #[test]
+    fn pacer_echo_starvation() {
+        let mut p = WindowPacer::new();
+        let mut fires = Vec::new();
+        let mut next_key = ms(100);
+        let mut t = Duration::ZERO;
+        while t < ms(3000) {
+            p.on_output(2u8, false, t);
+            if t >= next_key {
+                p.on_input(1, t);
+                next_key += ms(33);
+            }
+            if !p.tick(t, R60).is_empty() {
+                fires.push(t);
+            }
+            t += R60;
+        }
+        let after: Vec<Duration> = fires.into_iter().filter(|f| *f >= ms(100)).collect();
+        assert!(
+            after[0] <= ms(100) + ECHO_WAIT_MAX + R60,
+            "the first unanswered input held the tick until {:?}",
+            after[0]
+        );
+        for pair in after.windows(2) {
+            assert!(
+                pair[1] - pair[0] <= ECHO_WAIT_MAX + UNFOCUSED_INTERVAL + R60,
+                "no slow tick between {:?} and {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+        assert!(after.len() >= 30, "{} slow ticks in 2.9 s", after.len());
     }
 }
