@@ -309,6 +309,28 @@ mod tests {
         assert_eq!(name("/"), Err(ImportError::BadName(ShaderPathError::Empty)));
     }
 
+    /// A file without `.glsl` is accepted and gains it: `foo.frag` is stored as
+    /// `foo.frag.glsl`, listed as `foo.frag`, and the entry `foo.frag` names it.
+    #[test]
+    fn importing_a_file_without_the_glsl_extension_adds_it() {
+        let root = scratch("frag");
+        let config = root.join("config");
+        let lib = tililix_core::profile::shader_library_dir(&config);
+        let frag = root.join("foo.frag");
+        std::fs::write(&frag, SHADER).expect("write");
+        assert_eq!(
+            import(&frag, &lib, false),
+            Ok(Imported::Copied("foo.frag".into()))
+        );
+        assert!(lib.join("foo.frag.glsl").is_file());
+        assert_eq!(list(&lib).names, ["foo.frag"]);
+        assert_eq!(
+            tililix_core::profile::resolve_shader_path("foo.frag", None, &config),
+            Ok(lib.join("foo.frag.glsl"))
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Import copies into the library (creating it), refuses what the loader refuses, asks
     /// before replacing, and replaces a symlink rather than writing through it.
     #[test]
