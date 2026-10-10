@@ -16,7 +16,9 @@ use std::collections::HashMap;
 
 use tililix_render::shader::header::{header_description, HEADER_READ_BYTES};
 
-use crate::shader_loader::{read_prefix, read_regular, FileOps, LoadError, SystemFileOps};
+use crate::shader_loader::{
+    open_stamped, read_prefix_of, read_regular, FileOps, FileStamp, LoadError, SystemFileOps,
+};
 
 /// The library folder: `$XDG_CONFIG_HOME/tililix/shaders`.
 pub(crate) fn library_dir() -> PathBuf {
@@ -119,32 +121,30 @@ pub(crate) fn openable_folder(dir: &Path) -> Result<&Path, String> {
     }
 }
 
-/// What a description was read from: the file's modification time and size.
-pub(crate) type Stamp = (std::time::SystemTime, u64);
-
-/// Descriptions already read, by path, with the stamp they were read at.
-pub(crate) type DescriptionCache = HashMap<PathBuf, (Stamp, Option<String>)>;
+/// Descriptions already read, by path, with the stamp of the file they were read from.
+pub(crate) type DescriptionCache = HashMap<PathBuf, (FileStamp, Option<String>)>;
 
 /// The description of the shader file at `path` (see `header::header_description`), or
 /// `None`. `stat` (which never opens) skips anything but a regular file; the first 8 KiB are
 /// then read with the loader's rules, so a file swapped for a device or FIFO meanwhile is
-/// still refused unread. Cached per path while its modification time and size hold.
-/// Blocking I/O: call it off the main thread.
+/// still refused unread. Cached per path while the file's stamp (device, inode, change and
+/// modification times, size, from `fstat` on the `O_PATH` fd) holds, so a file replaced in
+/// place or a re-pointed symlink is read again. Blocking I/O: call it off the main thread.
 pub(crate) fn describe_with(
     ops: &dyn FileOps,
     cache: &mut DescriptionCache,
     path: &Path,
 ) -> Option<String> {
-    let meta = std::fs::metadata(path)
+    std::fs::metadata(path)
         .ok()
         .filter(std::fs::Metadata::is_file)?;
-    let stamp = (meta.modified().ok()?, meta.len());
+    let (fd, stamp) = open_stamped(ops, path).ok()?;
     if let Some((cached, description)) = cache.get(path) {
         if *cached == stamp {
             return description.clone();
         }
     }
-    let description = read_prefix(ops, path, HEADER_READ_BYTES)
+    let description = read_prefix_of(ops, &fd, HEADER_READ_BYTES)
         .ok()
         .and_then(|bytes| header_description(&bytes));
     cache.insert(path.to_path_buf(), (stamp, description.clone()));
@@ -485,6 +485,57 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Adversary: a file replaced in place, or a symlink re-pointed, with the same size and
+    /// modification time is read again, not served from the cache.
+    #[test]
+    fn shader_library_adversary_a_replaced_file_is_described_afresh() {
+        let dir = scratch("replaced");
+        let crt = dir.join("crt.glsl");
+        let when =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let write = |path: &Path, text: &str| {
+            std::fs::write(path, text).expect("write");
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .and_then(|f| f.set_modified(when))
+                .expect("set mtime");
+        };
+        write(&crt, "// first take\n");
+        let mut cache = DescriptionCache::new();
+        assert_eq!(
+            describe_with(&SystemFileOps, &mut cache, &crt),
+            Some("first take".into())
+        );
+        let other = dir.join("other.glsl");
+        write(&other, "// other take\n");
+        std::fs::rename(&other, &crt).expect("replace in place");
+        assert_eq!(
+            describe_with(&SystemFileOps, &mut cache, &crt),
+            Some("other take".into()),
+            "same size and mtime, another inode"
+        );
+
+        let a = dir.join("a.glsl");
+        let b = dir.join("b.glsl");
+        write(&a, "// from a\n");
+        write(&b, "// from b\n");
+        let link = dir.join("link.glsl");
+        symlink(&a, &link).expect("symlink");
+        assert_eq!(
+            describe_with(&SystemFileOps, &mut cache, &link),
+            Some("from a".into())
+        );
+        std::fs::remove_file(&link).expect("unlink");
+        symlink(&b, &link).expect("re-point");
+        assert_eq!(
+            describe_with(&SystemFileOps, &mut cache, &link),
+            Some("from b".into()),
+            "the link now names another file"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Only the first 8 KiB are read.
     #[test]
     fn a_description_read_stops_at_eight_kib() {
@@ -493,9 +544,10 @@ mod tests {
         let mut text = vec![b' '; 3 * tililix_render::shader::header::HEADER_READ_BYTES];
         text.extend_from_slice(b"// too late\n");
         std::fs::write(&big, &text).expect("write");
-        let bytes = read_prefix(
+        let (fd, _) = open_stamped(&SystemFileOps, &big).expect("a regular file");
+        let bytes = read_prefix_of(
             &SystemFileOps,
-            &big,
+            &fd,
             tililix_render::shader::header::HEADER_READ_BYTES,
         )
         .expect("read");

@@ -154,6 +154,13 @@ fn canonical_path(fd: &OwnedFd) -> Option<PathBuf> {
 /// Opens `path` with `O_PATH`, refuses anything but a regular file before any read, and
 /// reopens the very inode for reading. The checked fd is returned too, for its path.
 fn open_regular(ops: &dyn FileOps, path: &Path) -> Result<(OwnedFd, File), LoadError> {
+    let fd = open_checked(ops, path)?;
+    let file = ops.reopen_read(&fd).map_err(reopen_error)?;
+    Ok((fd, file))
+}
+
+/// `O_PATH` open of `path`, refused (unread) unless `fstat` says it is a regular file.
+fn open_checked(ops: &dyn FileOps, path: &Path) -> Result<OwnedFd, LoadError> {
     let fd = ops.open_path(path).map_err(open_error)?;
     let refused = match ops.kind(&fd).map_err(|e| LoadError::Io(e.to_string()))? {
         FileKind::Regular => None,
@@ -163,21 +170,54 @@ fn open_regular(ops: &dyn FileOps, path: &Path) -> Result<(OwnedFd, File), LoadE
         FileKind::Socket => Some("socket"),
         FileKind::Other => Some("special file"),
     };
-    if let Some(what) = refused {
-        return Err(LoadError::NotRegular(what));
+    match refused {
+        Some(what) => Err(LoadError::NotRegular(what)),
+        None => Ok(fd),
     }
-    let file = ops.reopen_read(&fd).map_err(reopen_error)?;
-    Ok((fd, file))
 }
 
-/// The first `max` bytes at most of the regular file at `path`, under the same rules as
-/// [`read_regular`] (no device, FIFO or directory is ever opened for reading).
-pub(crate) fn read_prefix(
+/// Which file an opened fd holds, and which version of it: a file replaced in place or a
+/// re-pointed symlink changes the device or inode, an edit the change time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    dev: u64,
+    ino: u64,
+    ctime: (i64, i64),
+    mtime: (i64, i64),
+    size: u64,
+}
+
+/// The regular file at `path`, opened `O_PATH` (never read), and its stamp from `fstat` on
+/// that very fd.
+pub(crate) fn open_stamped(
     ops: &dyn FileOps,
     path: &Path,
+) -> Result<(OwnedFd, FileStamp), LoadError> {
+    use std::os::unix::fs::MetadataExt;
+    let fd = open_checked(ops, path)?;
+    let meta = fd
+        .try_clone()
+        .map(File::from)
+        .and_then(|file| file.metadata())
+        .map_err(|e| LoadError::Io(e.to_string()))?;
+    let stamp = FileStamp {
+        dev: meta.dev(),
+        ino: meta.ino(),
+        ctime: (meta.ctime(), meta.ctime_nsec()),
+        mtime: (meta.mtime(), meta.mtime_nsec()),
+        size: meta.size(),
+    };
+    Ok((fd, stamp))
+}
+
+/// The first `max` bytes at most of the regular file `fd` holds, checked by
+/// [`open_stamped`]: only that inode is reopened for reading.
+pub(crate) fn read_prefix_of(
+    ops: &dyn FileOps,
+    fd: &OwnedFd,
     max: usize,
 ) -> Result<Vec<u8>, LoadError> {
-    let (_fd, file) = open_regular(ops, path)?;
+    let file = ops.reopen_read(fd).map_err(reopen_error)?;
     let mut bytes = Vec::with_capacity(max.min(64 * 1024));
     file.take(max as u64)
         .read_to_end(&mut bytes)
