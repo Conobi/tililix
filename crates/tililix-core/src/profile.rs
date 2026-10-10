@@ -4,6 +4,7 @@
 //! reference, shell, icon, badge.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 
 use crate::color_scheme::{bundled_color_schemes, ColorScheme};
 use crate::config::{ConfigWarning, CursorStyle};
@@ -49,6 +50,81 @@ pub const LIGATURE_TAGS: [FeatureTag; 3] = [
     FeatureTag(*b"liga"),
     FeatureTag(*b"dlig"),
 ];
+
+/// At most this many shader files apply per profile; extras are dropped with a warning,
+/// since each file is one full-pane draw per frame.
+pub const MAX_SHADERS: usize = 16;
+
+/// Longest shader path accepted, in bytes, the `?` marker not counted.
+pub const MAX_SHADER_PATH_BYTES: usize = 4096;
+
+/// One `custom_shaders` entry as written; `?path` makes a missing file skippable (Ghostty).
+/// `raw` excludes the marker and is never expanded or canonicalised here.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ShaderPath {
+    pub raw: String,
+    pub optional: bool,
+}
+
+impl ShaderPath {
+    /// Strips one leading `?`; rejects empty, NUL, over `MAX_SHADER_PATH_BYTES`, `~user/`.
+    pub fn parse(entry: &str) -> Result<Self, ShaderPathError> {
+        let (raw, optional) = match entry.strip_prefix('?') {
+            Some(rest) => (rest, true),
+            None => (entry, false),
+        };
+        check_shader_path(raw)?;
+        Ok(Self {
+            raw: raw.to_owned(),
+            optional,
+        })
+    }
+}
+
+/// Why a shader path is refused, at parse or at resolution time.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ShaderPathError {
+    #[error("empty shader path")]
+    Empty,
+    #[error("shader path contains a NUL byte")]
+    Nul,
+    #[error("shader path longer than 4096 bytes")]
+    TooLong,
+    #[error("`~user/` paths are not supported")]
+    OtherUser,
+    #[error("`~` needs $HOME")]
+    NoHome,
+}
+
+/// `custom_shader_animation`: `false` | `true` | `"always"` (Ghostty's values).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ShaderAnimation {
+    /// `false`: a shader frame only when the pane redraws for another reason.
+    Off,
+    /// `true`: animated while the pane has the keyboard focus in an active window.
+    #[default]
+    Focused,
+    /// `"always"`: also animated while visible and unfocused, at the paced rate.
+    Always,
+}
+
+/// The checks every shader path passes before it is stored or resolved.
+fn check_shader_path(raw: &str) -> Result<(), ShaderPathError> {
+    if raw.is_empty() {
+        return Err(ShaderPathError::Empty);
+    }
+    if raw.contains('\0') {
+        return Err(ShaderPathError::Nul);
+    }
+    if raw.len() > MAX_SHADER_PATH_BYTES {
+        return Err(ShaderPathError::TooLong);
+    }
+    if raw.starts_with('~') && raw != "~" && !raw.starts_with("~/") {
+        return Err(ShaderPathError::OtherUser);
+    }
+    Ok(())
+}
+
 
 /// A named terminal profile — the single source of truth for per-terminal settings.
 ///
@@ -179,6 +255,33 @@ pub fn resolve_color_scheme<'a>(
         .get(crate::color_scheme::DEFAULT_SCHEME)
         .expect("default scheme must always be bundled");
     (fallback, warnings)
+}
+
+/// `~/` → `home`, relative → `config_dir`, absolute unchanged. No I/O, no canonicalisation;
+/// an empty `home` counts as none.
+pub fn resolve_shader_path(
+    raw: &str,
+    home: Option<&Path>,
+    config_dir: &Path,
+) -> Result<PathBuf, ShaderPathError> {
+    check_shader_path(raw)?;
+    if let Some(rest) = raw.strip_prefix('~') {
+        let home = home
+            .filter(|h| !h.as_os_str().is_empty())
+            .ok_or(ShaderPathError::NoHome)?;
+        let rest = rest.trim_start_matches('/');
+        return Ok(if rest.is_empty() {
+            home.to_path_buf()
+        } else {
+            home.join(rest)
+        });
+    }
+    let path = Path::new(raw);
+    Ok(if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        config_dir.join(path)
+    })
 }
 
 #[cfg(test)]
@@ -343,5 +446,150 @@ mod tests {
         let (legacy, _) = crate::config::Config::from_toml("");
         let synthesized = &legacy.profiles["default"];
         assert!(synthesized.ligatures && synthesized.font_features.is_empty());
+    }
+
+    // -----------------------------------------------------------------------
+    // Custom shader paths
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn shader_path_strips_one_question_mark() {
+        assert_eq!(
+            ShaderPath::parse("a.glsl"),
+            Ok(ShaderPath {
+                raw: "a.glsl".into(),
+                optional: false
+            })
+        );
+        assert_eq!(
+            ShaderPath::parse("?~/s/a.glsl"),
+            Ok(ShaderPath {
+                raw: "~/s/a.glsl".into(),
+                optional: true
+            })
+        );
+        assert_eq!(
+            ShaderPath::parse("??a.glsl"),
+            Ok(ShaderPath {
+                raw: "?a.glsl".into(),
+                optional: true
+            }),
+            "only the first ? is the marker"
+        );
+    }
+
+    #[test]
+    fn shader_path_rejects_empty_nul_long_and_other_users() {
+        assert_eq!(ShaderPath::parse(""), Err(ShaderPathError::Empty));
+        assert_eq!(ShaderPath::parse("?"), Err(ShaderPathError::Empty));
+        assert_eq!(ShaderPath::parse("a\0.glsl"), Err(ShaderPathError::Nul));
+        assert_eq!(
+            ShaderPath::parse("~bob/a.glsl"),
+            Err(ShaderPathError::OtherUser)
+        );
+        assert_eq!(ShaderPath::parse("?~bob"), Err(ShaderPathError::OtherUser));
+        let longest = "a".repeat(MAX_SHADER_PATH_BYTES);
+        assert!(ShaderPath::parse(&longest).is_ok());
+        assert!(
+            ShaderPath::parse(&format!("?{longest}")).is_ok(),
+            "the marker does not count"
+        );
+        assert_eq!(
+            ShaderPath::parse(&format!("{longest}a")),
+            Err(ShaderPathError::TooLong)
+        );
+        assert_eq!(
+            ShaderPath::parse(&"é".repeat(2049)),
+            Err(ShaderPathError::TooLong),
+            "bytes, not characters"
+        );
+    }
+
+    #[test]
+    fn shader_path_keeps_home_absolute_and_relative_forms() {
+        for raw in [
+            "~",
+            "~/",
+            "~/s/a.glsl",
+            "/etc/a.glsl",
+            "s/../a.glsl",
+            "a b.glsl",
+            "\u{1b}[31m.glsl",
+        ] {
+            assert_eq!(
+                ShaderPath::parse(raw).map(|p| p.raw),
+                Ok(raw.to_owned()),
+                "{raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_shader_path_expands_home_and_joins_the_config_dir() {
+        let home = Path::new("/h/ann");
+        let config = Path::new("/h/ann/.config/tililix");
+        let resolve = |raw| resolve_shader_path(raw, Some(home), config);
+        assert_eq!(
+            resolve("~/s/a.glsl"),
+            Ok(PathBuf::from("/h/ann/s/a.glsl"))
+        );
+        assert_eq!(resolve("~"), Ok(PathBuf::from("/h/ann")));
+        assert_eq!(resolve("~/"), Ok(PathBuf::from("/h/ann")));
+        assert_eq!(resolve("a.glsl"), Ok(config.join("a.glsl")));
+        assert_eq!(
+            resolve("../s/a.glsl"),
+            Ok(PathBuf::from("/h/ann/.config/tililix/../s/a.glsl")),
+            "no canonicalisation"
+        );
+        assert_eq!(resolve("/etc/a.glsl"), Ok(PathBuf::from("/etc/a.glsl")));
+    }
+
+    #[test]
+    fn resolve_shader_path_tilde_without_home_is_no_home() {
+        let config = Path::new("/cfg");
+        assert_eq!(
+            resolve_shader_path("~/a.glsl", None, config),
+            Err(ShaderPathError::NoHome)
+        );
+        assert_eq!(
+            resolve_shader_path("~", None, config),
+            Err(ShaderPathError::NoHome)
+        );
+        assert_eq!(
+            resolve_shader_path("~/a.glsl", Some(Path::new("")), config),
+            Err(ShaderPathError::NoHome),
+            "an empty HOME is no HOME"
+        );
+        assert_eq!(
+            resolve_shader_path("a.glsl", None, config),
+            Ok(PathBuf::from("/cfg/a.glsl")),
+            "only ~ needs it"
+        );
+    }
+
+    #[test]
+    fn resolve_shader_path_rejects_what_parse_rejects() {
+        let (home, config) = (Some(Path::new("/h")), Path::new("/cfg"));
+        assert_eq!(
+            resolve_shader_path("", home, config),
+            Err(ShaderPathError::Empty)
+        );
+        assert_eq!(
+            resolve_shader_path("a\0b", home, config),
+            Err(ShaderPathError::Nul)
+        );
+        assert_eq!(
+            resolve_shader_path("~bob/a.glsl", home, config),
+            Err(ShaderPathError::OtherUser)
+        );
+        assert_eq!(
+            resolve_shader_path(&"a".repeat(MAX_SHADER_PATH_BYTES + 1), home, config),
+            Err(ShaderPathError::TooLong)
+        );
+    }
+
+    #[test]
+    fn shader_animation_defaults_to_focused() {
+        assert_eq!(ShaderAnimation::default(), ShaderAnimation::Focused);
     }
 }
