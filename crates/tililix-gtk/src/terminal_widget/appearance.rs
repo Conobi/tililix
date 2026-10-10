@@ -210,9 +210,11 @@ impl super::TerminalWidget {
         self.imp().set_shader(key, profile.custom_shader_animation);
     }
 
-    /// The pane's chain linked, failed or restarted: redraws.
+    /// The pane's chain linked, failed or restarted: re-decides its animation and redraws.
     pub(crate) fn on_shader_chain_changed(&self) {
-        self.imp().queue_draw();
+        let imp = self.imp();
+        imp.update_animation();
+        imp.queue_draw();
     }
 
     /// Feeds the profile's cursor style (`\x1b[N q`) when it differs from the one last

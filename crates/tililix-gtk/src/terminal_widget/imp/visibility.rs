@@ -33,6 +33,11 @@ impl super::TerminalWidget {
         self.vis.state.get().visible()
     }
 
+    /// The last sample, as the shader animation reads it.
+    pub(super) fn visibility_sample(&self) -> PaneVisibility {
+        self.vis.state.get()
+    }
+
     /// Connects map/unmap and root changes; called once from `constructed`.
     pub(super) fn install_visibility_tracking(&self) {
         let widget = self.obj();
@@ -123,6 +128,9 @@ impl super::TerminalWidget {
             BlinkChange::Stop => self.stop_cursor_blink(),
             BlinkChange::None => {}
         }
+        // Every sample may start or stop the shader animation (hide, reveal, focus, backdrop,
+        // minimise, a new root window).
+        self.update_animation();
     }
 
     /// Takes the pane out of its window's pacer (nothing outside a Tililix

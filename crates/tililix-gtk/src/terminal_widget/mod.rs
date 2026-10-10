@@ -211,13 +211,15 @@ impl TerminalWidget {
         self.imp().pane_number.get()
     }
 
-    /// A slow tick asks an unfocused animated pane for its next frame. Queues
-    /// a draw.
+    /// One animation step: moves `anim_seq` so the frame key changes, then queues a draw.
+    /// Called by the pane's surface tick (focused) and the window's slow tick (unfocused
+    /// `always`).
     pub(crate) fn advance_animation(&self) {
         let imp = self.imp();
-        if imp.is_visible() {
-            imp.queue_draw();
-        }
+        imp.frame
+            .anim_seq
+            .set(imp.frame.anim_seq.get().wrapping_add(1));
+        imp.queue_draw();
     }
 
     /// Params of the last frame handed to the presenter. Test-only.

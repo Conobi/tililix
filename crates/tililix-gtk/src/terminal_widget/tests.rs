@@ -1945,7 +1945,7 @@ mod pacer_tests {
     /// The 30 Hz cap over `ticks` frame-clock ticks that took `elapsed` on
     /// the pacer's clock, plus 2: one render per elapsed interval, and never
     /// more than one per tick (Xvfb may tick slower than 60 Hz).
-    fn render_cap(ticks: u32, elapsed: Duration) -> u64 {
+    pub(super) fn render_cap(ticks: u32, elapsed: Duration) -> u64 {
         let by_ticks = u64::from(ticks);
         let interval = tililix_term::pacing::UNFOCUSED_INTERVAL.as_micros();
         let by_time = u64::try_from(elapsed.as_micros().div_ceil(interval)).unwrap_or(u64::MAX);
@@ -2396,5 +2396,141 @@ mod shader_tests {
         app_gl.shaders().hold_compiling(chain, false);
         crate::shaders::registry().hold_new_chains_for_test(false);
         assert!(until_shaded(&term), "linked once released");
+    }
+
+    /// Counts `n` ticks of `widget`'s frame clock, queueing nothing (10 s cap).
+    fn count_ticks(widget: &impl IsA<gtk4::Widget>, n: u32) -> u32 {
+        let seen = std::rc::Rc::new(std::cell::Cell::new(0u32));
+        let counter = std::rc::Rc::clone(&seen);
+        let id = widget.add_tick_callback(move |_, _| {
+            counter.set(counter.get() + 1);
+            glib::ControlFlow::Continue
+        });
+        let done = pump_until(Duration::from_secs(10), || seen.get() >= n);
+        id.remove();
+        assert!(done, "only {} of {n} frame-clock ticks", seen.get());
+        seen.get()
+    }
+
+    /// A focused pane in an active window with `true` renders once per frame-clock tick.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_animation_focused_ticks"]
+    fn shader_animation_focused_ticks() {
+        let (app, tid) = shader_app(shader_config(
+            "fx",
+            &["uniform_probe.glsl"],
+            ShaderAnimation::Focused,
+        ));
+        let term = pane(&app, tid, focused(&app, tid));
+        term.imp().force_toplevel_for_test(Some(true), Some(false));
+        term.imp().on_focus_change(true);
+        assert!(until_shaded(&term));
+        assert_eq!(
+            term.imp().animation_state(),
+            (true, false),
+            "the surface tick"
+        );
+        let surface = surface(&term);
+        let before = presenter_counters(&surface).shader_renders;
+        let ticks = count_ticks(&surface, 120);
+        let renders = presenter_counters(&surface).shader_renders - before;
+        assert!(
+            renders + 2 >= u64::from(ticks) && renders <= u64::from(ticks) + 2,
+            "{renders} shader renders over {ticks} ticks"
+        );
+    }
+
+    /// Backdrop and a suspended toplevel stop the animation; an active window starts it again.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_animation_backdrop_stops"]
+    fn shader_animation_backdrop_stops() {
+        let (app, tid) = shader_app(shader_config(
+            "fx",
+            &["uniform_probe.glsl"],
+            ShaderAnimation::Always,
+        ));
+        let term = pane(&app, tid, focused(&app, tid));
+        term.imp().force_toplevel_for_test(Some(true), Some(false));
+        term.imp().on_focus_change(true);
+        assert!(until_shaded(&term));
+        assert_eq!(term.imp().animation_state(), (true, false));
+        let surface = surface(&term);
+
+        term.imp().force_toplevel_for_test(Some(false), Some(false));
+        assert_eq!(term.imp().animation_state(), (false, false), "backdrop");
+        pump_for(Duration::from_millis(100));
+        let before = presenter_counters(&surface).renders;
+        count_ticks(&surface, 120);
+        assert_eq!(
+            presenter_counters(&surface).renders,
+            before,
+            "backdrop rendered"
+        );
+
+        term.imp().force_toplevel_for_test(Some(true), Some(true));
+        assert_eq!(term.imp().animation_state(), (false, false), "suspended");
+
+        term.imp().force_toplevel_for_test(Some(true), Some(false));
+        assert_eq!(term.imp().animation_state(), (true, false), "active again");
+        let before = presenter_counters(&surface).renders;
+        count_ticks(&surface, 30);
+        assert!(
+            presenter_counters(&surface).renders > before,
+            "animating again"
+        );
+    }
+
+    /// An unfocused `always` pane renders on the window's slow tick: some frames, at most
+    /// min(ticks, ⌈elapsed / UNFOCUSED_INTERVAL⌉) + 2 over 120 ticks.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_always_unfocused_is_paced"]
+    fn shader_always_unfocused_is_paced() {
+        let (app, tid) = shader_app(shader_config(
+            "fx",
+            &["uniform_probe.glsl"],
+            ShaderAnimation::Always,
+        ));
+        let first = focused(&app, tid);
+        let summary = app
+            .workspace()
+            .borrow_mut()
+            .split_pane(tid, first, tililix_core::SplitDirection::Horizontal, None)
+            .expect("a split");
+        crate::reconcile::apply(&app, &summary);
+        pump_for(Duration::from_millis(400));
+        let leaves = app
+            .workspace()
+            .borrow()
+            .tab(tid)
+            .expect("tab")
+            .layout
+            .leaves();
+        let second = *leaves.iter().find(|p| **p != first).expect("a second pane");
+        let (a, b) = (pane(&app, tid, first), pane(&app, tid, second));
+        for term in [&a, &b] {
+            term.imp().force_toplevel_for_test(Some(true), Some(false));
+        }
+        a.imp().on_focus_change(true);
+        b.imp().on_focus_change(false);
+        assert!(until_shaded(&a) && until_shaded(&b));
+        assert_eq!(a.imp().animation_state(), (true, false));
+        assert_eq!(b.imp().animation_state(), (false, true), "on the slow tick");
+
+        let window = b
+            .root()
+            .and_then(|root| root.dynamic_cast::<crate::window::Window>().ok())
+            .expect("a window");
+        let surface = surface(&b);
+        let before = presenter_counters(&surface).renders;
+        let started = crate::window::pacer_now();
+        let ticks = count_ticks(&window, 120);
+        let elapsed = crate::window::pacer_now() - started;
+        let renders = presenter_counters(&surface).renders - before;
+        let cap = super::pacer_tests::render_cap(ticks, elapsed);
+        assert!(renders > 0, "the slow tick animates it");
+        assert!(
+            renders <= cap,
+            "{renders} renders over {ticks} ticks and {elapsed:?} (cap {cap})"
+        );
     }
 }

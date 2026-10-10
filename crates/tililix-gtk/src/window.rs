@@ -2114,10 +2114,6 @@ impl Window {
 
     /// Unfocused `always` shader panes: animated at every slow tick; installs
     /// the tick when needed.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "called once shader panes animate")
-    )]
     pub(crate) fn pacer_set_animating(&self, pane: &TerminalWidget, animating: bool) {
         let imp = self.imp();
         let key = pane.pane_key();

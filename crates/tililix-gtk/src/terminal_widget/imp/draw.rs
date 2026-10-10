@@ -21,6 +21,7 @@ use tililix_vt::Terminal;
 use super::controllers::GridSize;
 use crate::pane_surface::{PaneSurface, SurfaceGeometry};
 use crate::presenter::{InlinePresenter, Presenter};
+use crate::shaders::AnimationDriver;
 
 /// Per-pane drawing state: the snapshot the surface draws, the terminal's
 /// render handle, and the font and grid the surface was last sized with.
@@ -60,6 +61,10 @@ pub(in crate::terminal_widget) struct FrameState {
     /// Frame-clock time (µs) of the pane's first drawn frame: the origin of its shader time,
     /// never reset by focus, hide, reload or profile switch.
     pub(in crate::terminal_widget) first_frame_us: Cell<Option<i64>>,
+    /// The surface tick that steps a focused shader pane every frame.
+    pub(in crate::terminal_widget) anim_tick: RefCell<Option<gtk4::TickCallbackId>>,
+    /// The window whose 30 Hz slow tick steps this unfocused `always` pane.
+    pub(in crate::terminal_widget) paced_by: RefCell<Option<glib::WeakRef<crate::window::Window>>>,
     /// Whether the next draw may give up on the terminal lock (one skip, then a blocking draw).
     pub(in crate::terminal_widget) lock_policy: Cell<DrawLockPolicy>,
     /// The kept snapshot can stand in for a skipped copy: false until the first copy, after
@@ -446,7 +451,69 @@ impl super::TerminalWidget {
                 registry.attach(key, &widget);
             }
         }
+        self.update_animation();
         self.queue_draw();
+    }
+
+    /// Starts or stops the pane's shader animation from its chain, its visibility sample and
+    /// its profile's mode: the surface's tick while focused, the window's slow tick while
+    /// unfocused with `always`, nothing otherwise (hidden, minimised, backdrop, off, unlinked).
+    pub(in crate::terminal_widget) fn update_animation(&self) {
+        let shader = self.frame.shader.borrow().clone();
+        let ready = shader
+            .as_ref()
+            .is_some_and(|s| crate::shaders::registry().ready_chain(&s.key).is_some());
+        let mode = shader.map_or(ShaderAnimation::Off, |s| s.animation);
+        let driver = crate::shaders::animation_driver(ready, self.visibility_sample(), mode);
+        self.set_frame_tick(driver == AnimationDriver::FrameClock);
+        self.set_slow_tick(driver == AnimationDriver::SlowTick);
+    }
+
+    /// Installs or removes the surface tick that steps the animation every frame.
+    fn set_frame_tick(&self, on: bool) {
+        if !on {
+            if let Some(id) = self.frame.anim_tick.take() {
+                id.remove();
+            }
+            return;
+        }
+        if self.frame.anim_tick.borrow().is_some() {
+            return;
+        }
+        let Some(surface) = self.surface.borrow().clone() else {
+            return;
+        };
+        let weak = self.obj().downgrade();
+        let id = surface.add_tick_callback(move |_, _| {
+            if let Some(widget) = weak.upgrade() {
+                widget.advance_animation();
+            }
+            glib::ControlFlow::Continue
+        });
+        *self.frame.anim_tick.borrow_mut() = Some(id);
+    }
+
+    /// Registers the pane on its current window's slow tick, or takes it off the window that
+    /// had it (a root change re-registers on the new window).
+    fn set_slow_tick(&self, on: bool) {
+        let window = if on { self.pacing_window() } else { None };
+        let previous = self
+            .frame
+            .paced_by
+            .borrow()
+            .as_ref()
+            .and_then(glib::WeakRef::upgrade);
+        if previous == window {
+            return;
+        }
+        let widget = self.obj();
+        if let Some(previous) = &previous {
+            previous.pacer_set_animating(&widget, false);
+        }
+        if let Some(window) = &window {
+            window.pacer_set_animating(&widget, true);
+        }
+        *self.frame.paced_by.borrow_mut() = window.map(|w| w.downgrade());
     }
 
     /// The shader half of this frame: `Some` only while the pane's chain is linked. Pane time
@@ -473,6 +540,8 @@ impl super::TerminalWidget {
 
     /// Dispose: leaves the registry, so the last pane of a key frees its chain.
     pub(super) fn forget_shader(&self) {
+        self.set_frame_tick(false);
+        self.set_slow_tick(false);
         let shader = self.frame.shader.take();
         if let Some(shader) = shader {
             crate::shaders::registry().detach(&shader.key, &self.obj());
@@ -830,6 +899,14 @@ impl super::TerminalWidget {
 
 #[cfg(test)]
 impl super::TerminalWidget {
+    /// (surface tick installed, registered on a window's slow tick) of the shader animation.
+    pub(in crate::terminal_widget) fn animation_state(&self) -> (bool, bool) {
+        (
+            self.frame.anim_tick.borrow().is_some(),
+            self.frame.paced_by.borrow().is_some(),
+        )
+    }
+
     /// Snapshot refreshes so far.
     pub(in crate::terminal_widget) fn refresh_count(&self) -> u64 {
         self.frame.refreshes.get()
