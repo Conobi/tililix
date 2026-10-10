@@ -21,7 +21,7 @@ use tililix_render::text::display_safe;
 use tililix_term::visibility::PaneVisibility;
 
 use crate::preferences::shaders::{FileStatus, ShaderStatusSource, StatusWatch};
-use crate::shader_loader::{FileOutcome, LoadResult, ShaderLoader};
+use crate::shader_loader::{FileOutcome, LoadError, LoadResult, ShaderLoader};
 use crate::terminal_widget::TerminalWidget;
 
 /// Title of every failure notice; its body is the first error line.
@@ -34,6 +34,8 @@ const COMPOSITE_FAILED: &str =
     "built-in shader composite failed; reloading won't help until Tililix restarts";
 /// The error of a chain whose files the loader had no room to read.
 const LOADER_BUSY: &str = "loader busy";
+/// The error of a library name with no file behind it.
+const NOT_IN_LIBRARY: &str = "not in the shader library";
 /// How often compiling chains are polled; the timer exists only while one compiles.
 const POLL_INTERVAL: Duration = Duration::from_millis(16);
 
@@ -122,6 +124,8 @@ struct FilePlan {
     entries: Vec<usize>,
     /// Entries skipped as optional (unresolvable here, or missing once loaded).
     skipped: Vec<bool>,
+    /// The library name of each requested file; `None` for a path entry.
+    library: Vec<Option<String>>,
 }
 
 /// Resolves every entry (`~/` against `home`, relative against `config_dir`). An optional
@@ -140,6 +144,7 @@ fn plan_files(
             Ok(path) => {
                 plan.files.push((path, entry.optional));
                 plan.entries.push(index);
+                plan.library.push(entry.library_name().map(str::to_owned));
             }
             Err(_) if entry.optional => plan.skipped[index] = true,
             Err(error) => {
@@ -186,7 +191,7 @@ fn loaded_phase(plan: &FilePlan, outcomes: Vec<FileOutcome>) -> (Phase, Vec<bool
     let mut skipped = plan.skipped.clone();
     let mut sources = Vec::new();
     let mut entries = Vec::new();
-    for (outcome, &entry) in outcomes.into_iter().zip(&plan.entries) {
+    for (file, (outcome, &entry)) in outcomes.into_iter().zip(&plan.entries).enumerate() {
         match outcome {
             FileOutcome::Loaded { source, .. } => {
                 sources.push(source);
@@ -198,7 +203,13 @@ fn loaded_phase(plan: &FilePlan, outcomes: Vec<FileOutcome>) -> (Phase, Vec<bool
                 }
             }
             FileOutcome::Failed { path, error } => {
-                let line = format!("{}: {error}", file_label(&path));
+                let line = match plan.library.get(file).cloned().flatten() {
+                    Some(name) if error == LoadError::NotFound => {
+                        format!("{name}: {NOT_IN_LIBRARY}")
+                    }
+                    Some(name) => format!("{name}: {error}"),
+                    None => format!("{}: {error}", file_label(&path)),
+                };
                 return (Phase::Failed(Failure::one(Some(entry), line)), skipped);
             }
         }
@@ -925,7 +936,6 @@ impl ShaderStatusSource for ShaderRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shader_loader::LoadError;
 
     /// A shader that validates.
     fn valid() -> Arc<ShaderSource> {
@@ -1039,11 +1049,17 @@ mod tests {
         );
     }
 
-    /// `~/` joins `HOME`, a relative entry the config directory; the `?` flag is kept.
+    /// `~/` joins `HOME`, a relative path the config directory, a name the library; the `?`
+    /// flag is kept.
     #[test]
     fn plan_files_resolves_home_and_config_relative_paths() {
         let plan = plan_files(
-            &[entry("~/s/a.glsl"), entry("b.glsl"), entry("?/abs/c.glsl")],
+            &[
+                entry("~/s/a.glsl"),
+                entry("s/b.glsl"),
+                entry("?/abs/c.glsl"),
+                entry("?vhs"),
+            ],
             Some(Path::new("/h/me")),
             Path::new("/cfg/tililix"),
         )
@@ -1052,12 +1068,63 @@ mod tests {
             plan.files,
             vec![
                 (PathBuf::from("/h/me/s/a.glsl"), false),
-                (PathBuf::from("/cfg/tililix/b.glsl"), false),
+                (PathBuf::from("/cfg/tililix/s/b.glsl"), false),
                 (PathBuf::from("/abs/c.glsl"), true),
+                (PathBuf::from("/cfg/tililix/shaders/vhs.glsl"), true),
             ]
         );
-        assert_eq!(plan.entries, vec![0, 1, 2]);
-        assert_eq!(plan.skipped, vec![false; 3]);
+        assert_eq!(plan.entries, vec![0, 1, 2, 3]);
+        assert_eq!(plan.skipped, vec![false; 4]);
+        assert_eq!(plan.library, vec![None, None, None, Some("vhs".to_owned())]);
+    }
+
+    /// A name missing from the library fails like a missing file, told by its name; an
+    /// optional one is skipped.
+    #[test]
+    fn a_missing_library_name_fails_its_entry_by_name() {
+        let plan = plan_files(
+            &[entry("?gone"), entry("crt")],
+            None,
+            Path::new("/cfg/tililix"),
+        )
+        .expect("names need no HOME");
+        let path = |name: &str| PathBuf::from(format!("/cfg/tililix/shaders/{name}.glsl"));
+        let (phase, skipped) = loaded_phase(
+            &plan,
+            vec![
+                FileOutcome::SkippedOptional { path: path("gone") },
+                FileOutcome::Failed {
+                    path: path("crt"),
+                    error: LoadError::NotFound,
+                },
+            ],
+        );
+        assert_eq!(skipped, vec![true, false]);
+        assert_eq!(
+            phase,
+            Phase::Failed(Failure {
+                entry: Some(1),
+                lines: vec!["crt: not in the shader library".into()],
+            })
+        );
+        let (phase, _) = loaded_phase(
+            &plan,
+            vec![
+                FileOutcome::SkippedOptional { path: path("gone") },
+                FileOutcome::Failed {
+                    path: path("crt"),
+                    error: LoadError::NotRegular("device"),
+                },
+            ],
+        );
+        assert_eq!(
+            phase,
+            Phase::Failed(Failure {
+                entry: Some(1),
+                lines: vec!["crt: not a regular file (device)".into()],
+            }),
+            "other errors keep the loader's words, under the name"
+        );
     }
 
     /// Without `HOME`, `~/` cannot resolve.
@@ -1085,6 +1152,7 @@ mod tests {
             ],
             entries: vec![0, 1, 2],
             skipped: vec![false; 3],
+            ..FilePlan::default()
         };
         let (a, c) = (valid(), valid());
         let (phase, skipped) = loaded_phase(
@@ -1122,6 +1190,7 @@ mod tests {
             files: vec![("/s/a.glsl".into(), false), ("/s/b.glsl".into(), false)],
             entries: vec![0, 1],
             skipped: vec![false; 2],
+            ..FilePlan::default()
         };
         let (phase, _) = loaded_phase(
             &plan,
@@ -1152,6 +1221,7 @@ mod tests {
             files: vec![("/s/a.glsl".into(), true)],
             entries: vec![0],
             skipped: vec![false],
+            ..FilePlan::default()
         };
         let (phase, skipped) = loaded_phase(
             &plan,
@@ -1243,6 +1313,7 @@ mod tests {
                 files: vec![(PathBuf::from("/x/b\u{202E}ad\u{1b}.glsl"), false)],
                 entries: vec![0],
                 skipped: vec![false],
+                ..FilePlan::default()
             },
             vec![FileOutcome::Failed {
                 path: PathBuf::from("/x/b\u{202E}ad\u{1b}.glsl"),

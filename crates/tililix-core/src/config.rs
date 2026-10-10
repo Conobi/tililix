@@ -4868,6 +4868,32 @@ context_border = false
         }
     }
 
+    /// Adversary: names that would hide, traverse or overflow are dropped with a warning that
+    /// never echoes them; paths holding `..` stay paths.
+    #[test]
+    fn invalid_shader_names_warn_and_are_dropped() {
+        let long = "n".repeat(300);
+        let text = format!(
+            "default_profile = \"dev\"\n[profiles.dev]\ncustom_shaders = [\".hidden\", \"..\", \
+             \"?.\", \"{long}\", \"vhs\", \"?cursor_tail\", \"../x.glsl\", \"x.glsl.glsl\"]\n"
+        );
+        let (cfg, warnings) = Config::from_toml(&text);
+        assert_eq!(
+            cfg.profiles["dev"].custom_shaders,
+            [
+                shader("vhs"),
+                shader("?cursor_tail"),
+                shader("../x.glsl"),
+                shader("x.glsl.glsl")
+            ]
+        );
+        assert_eq!(warnings.len(), 4, "{warnings:?}");
+        for warning in &warnings {
+            let line = warning.to_string();
+            assert!(line.len() < 200, "the entry text is not echoed: {line}");
+        }
+    }
+
     #[test]
     fn shader_entries_past_sixteen_are_dropped_with_one_warning() {
         for n in [17usize, 1000] {

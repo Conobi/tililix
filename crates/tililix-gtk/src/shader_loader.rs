@@ -171,14 +171,24 @@ impl Interner {
     }
 }
 
-/// Opens, checks, reads and validates one file. A device, FIFO, directory or
-/// socket is refused before any read; the read is bounded at
-/// `MAX_SOURCE_BYTES + 1`.
+/// Opens, checks, reads and validates one file, interning its source.
 fn load_one(
     ops: &dyn FileOps,
     path: &Path,
     interner: &mut Interner,
 ) -> Result<(PathBuf, Arc<ShaderSource>), LoadError> {
+    let (canonical, bytes) = read_regular(ops, path)?;
+    let source = validate(bytes)?;
+    Ok((canonical.clone(), interner.intern(canonical, source)))
+}
+
+/// The bytes of the regular file at `path` and its canonical path (the opened one when that
+/// cannot be read back). A device, FIFO, directory or socket is refused before any read; the
+/// read stops at `MAX_SOURCE_BYTES + 1`. Shared by the loader and the library import.
+pub(crate) fn read_regular(
+    ops: &dyn FileOps,
+    path: &Path,
+) -> Result<(PathBuf, Vec<u8>), LoadError> {
     let fd = ops.open_path(path).map_err(open_error)?;
     let refused = match ops.kind(&fd).map_err(|e| LoadError::Io(e.to_string()))? {
         FileKind::Regular => None,
@@ -202,8 +212,7 @@ fn load_one(
         return Err(LoadError::TooLarge);
     }
     let canonical = canonical_path(&fd).unwrap_or_else(|| path.to_path_buf());
-    let source = validate(bytes)?;
-    Ok((canonical.clone(), interner.intern(canonical, source)))
+    Ok((canonical, bytes))
 }
 
 /// Loads `files` in order: a path listed twice is read once, a missing

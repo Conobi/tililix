@@ -1,0 +1,412 @@
+//! The shader library folder on disk: listing it, creating it, and importing a file into it.
+//! Names and their rules live in `tililix_core::profile`; this module only does the I/O.
+//! Listing uses `read_dir` and `stat` (which never opens a file); an import reads its source
+//! with the shader loader's rules and writes through a temp file renamed into place.
+
+use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use tililix_core::profile::{
+    check_shader_name, library_names, shader_library_dir, ShaderPathError, SHADER_SUFFIX,
+};
+
+use crate::shader_loader::{read_regular, LoadError, SystemFileOps};
+
+/// The library folder: `$XDG_CONFIG_HOME/tililix/shaders`.
+pub(crate) fn library_dir() -> PathBuf {
+    shader_library_dir(&crate::config_watcher::config_dir())
+}
+
+/// The library's names, and a warning to log when part of it could not be read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Listing {
+    pub(crate) names: Vec<String>,
+    pub(crate) warning: Option<String>,
+}
+
+/// The names in `dir`, read flat. A missing folder is an empty library; an unreadable one is
+/// empty with a warning. Symlinks count when `stat` (which never opens) says their target is
+/// a regular file, so a symlink to a device or a FIFO is not offered.
+pub(crate) fn list(dir: &Path) -> Listing {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Listing::default(),
+        Err(error) => {
+            return Listing {
+                names: Vec::new(),
+                warning: Some(format!("cannot read the shader library: {error}")),
+            }
+        }
+    };
+    let files = entries.filter_map(Result::ok).filter_map(|entry| {
+        let kind = entry.file_type().ok()?;
+        let regular = kind.is_file()
+            || (kind.is_symlink() && std::fs::metadata(entry.path()).is_ok_and(|m| m.is_file()));
+        regular.then(|| entry.file_name())
+    });
+    let (names, not_utf8) = library_names(files);
+    let warning = (not_utf8 > 0).then(|| {
+        format!("skipped {not_utf8} shader file name(s) in the library that are not UTF-8")
+    });
+    Listing { names, warning }
+}
+
+/// Creates the library folder and its parents (`0755`) when missing.
+pub(crate) fn ensure_dir(dir: &Path) -> io::Result<()> {
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o755)
+        .create(dir)
+}
+
+/// Why an import wrote nothing.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum ImportError {
+    #[error("its file name is not UTF-8")]
+    NotUtf8Name,
+    #[error(transparent)]
+    BadName(#[from] ShaderPathError),
+    #[error(transparent)]
+    Load(#[from] LoadError),
+    /// The library already holds this name; the caller asks before replacing it.
+    #[error("the library already has a shader named {0}")]
+    Exists(String),
+    #[error("{0}")]
+    Io(String),
+}
+
+/// What an import did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Imported {
+    Copied(String),
+    /// The chosen file already is that library file: nothing copied.
+    AlreadyThere(String),
+}
+
+/// The name `source` gets in the library: its file name without `.glsl` (the whole file name
+/// when it lacks one, `.glsl` then being added), under the name rules.
+pub(crate) fn import_name(source: &Path) -> Result<String, ImportError> {
+    let file_name = source.file_name().unwrap_or_default();
+    let text = file_name.to_str().ok_or(ImportError::NotUtf8Name)?;
+    if text.starts_with('.') {
+        // A hidden file, `.glsl` itself included.
+        return Err(ShaderPathError::HiddenName.into());
+    }
+    let name = text.strip_suffix(SHADER_SUFFIX).unwrap_or(text);
+    check_shader_name(name)?;
+    Ok(name.to_owned())
+}
+
+/// Tells temp files of concurrent imports apart.
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Copies `source` into `dir` as `<name>.glsl`, creating `dir`. The source is read with the
+/// loader's rules (regular files only, ≤ 4 MiB, no device ever read). An existing name is
+/// `Exists` unless `replace`; the copy goes to a hidden temp file (`O_EXCL`) renamed into
+/// place, so a symlink at the destination is replaced, never written through. Blocking I/O:
+/// call it off the main thread.
+pub(crate) fn import(source: &Path, dir: &Path, replace: bool) -> Result<Imported, ImportError> {
+    let name = import_name(source)?;
+    let (canonical, bytes) = read_regular(&SystemFileOps, source)?;
+    let io = |error: io::Error| ImportError::Io(error.to_string());
+    ensure_dir(dir).map_err(io)?;
+    let dest = dir.join(format!("{name}{SHADER_SUFFIX}"));
+    if std::fs::canonicalize(&dest).is_ok_and(|existing| existing == canonical) {
+        return Ok(Imported::AlreadyThere(name));
+    }
+    if !replace && dest.symlink_metadata().is_ok() {
+        return Err(ImportError::Exists(name));
+    }
+    let temp = dir.join(format!(
+        ".tililix-import-{}-{}.tmp",
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o644)
+        .custom_flags(libc::O_CLOEXEC)
+        .open(&temp)
+        .and_then(|mut file| {
+            file.write_all(&bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&temp, &dest));
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&temp);
+        return Err(io(error));
+    }
+    Ok(Imported::Copied(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    use tililix_render::shader::source::MAX_SOURCE_BYTES;
+
+    const SHADER: &str = "void mainImage(out vec4 c, in vec2 p) { c = vec4(1.0); }\n";
+
+    /// A fresh scratch directory for one test.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "tililix-shader-library-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        dir
+    }
+
+    /// Makes a FIFO at `path`.
+    fn fifo(path: &Path) {
+        let made = std::process::Command::new("mkfifo")
+            .arg(path)
+            .status()
+            .expect("run mkfifo");
+        assert!(made.success(), "mkfifo failed");
+    }
+
+    #[test]
+    fn the_library_is_the_shaders_folder_of_the_config_dir() {
+        assert_eq!(
+            library_dir(),
+            crate::config_watcher::config_dir().join("shaders")
+        );
+    }
+
+    /// Only regular `*.glsl` files (or symlinks `stat` says are one) are listed; a FIFO, a
+    /// device symlink, a dangling symlink, a folder, hidden and non-UTF-8 names are not.
+    #[test]
+    fn shader_library_adversary_listing_keeps_regular_glsl_files_only() {
+        let dir = scratch("list");
+        let outside = scratch("list-outside");
+        for name in [
+            "crt.glsl",
+            "CRT.glsl",
+            "crt.v2.glsl",
+            ".hidden.glsl",
+            "notes.txt",
+        ] {
+            std::fs::write(dir.join(name), SHADER).expect("write");
+        }
+        std::fs::write(outside.join("real.glsl"), SHADER).expect("write");
+        symlink(outside.join("real.glsl"), dir.join("linked.glsl")).expect("symlink");
+        symlink("/dev/zero", dir.join("zero.glsl")).expect("symlink");
+        symlink(dir.join("missing.glsl"), dir.join("dangling.glsl")).expect("symlink");
+        std::fs::create_dir(dir.join("sub.glsl")).expect("subfolder");
+        std::fs::write(dir.join("sub.glsl/inner.glsl"), SHADER).expect("write");
+        fifo(&dir.join("pipe.glsl"));
+        std::fs::write(dir.join(OsStr::from_bytes(b"\xffbad.glsl")), SHADER).expect("write");
+
+        let listing = list(&dir);
+        assert_eq!(listing.names, ["CRT", "crt", "crt.v2", "linked"]);
+        let warning = listing.warning.expect("the non-UTF-8 name is reported");
+        assert!(warning.contains('1'), "{warning}");
+        assert!(
+            !warning.contains('\u{fffd}'),
+            "never echoes the bytes: {warning}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    /// A missing folder is an empty library without a warning; a symlinked folder is
+    /// followed; an unreadable one is empty with a warning.
+    #[test]
+    fn shader_library_folder_missing_symlinked_or_unreadable() {
+        let root = scratch("folder");
+        assert_eq!(list(&root.join("absent")), Listing::default());
+
+        let real = root.join("real");
+        std::fs::create_dir(&real).expect("dir");
+        std::fs::write(real.join("vhs.glsl"), SHADER).expect("write");
+        symlink(&real, root.join("linked")).expect("symlink");
+        assert_eq!(list(&root.join("linked")).names, ["vhs"]);
+
+        let file = root.join("plain");
+        std::fs::write(&file, "x").expect("write");
+        let listing = list(&file);
+        assert!(listing.names.is_empty());
+        assert!(listing.warning.is_some(), "not a folder: warned");
+
+        // Root reads anything: the check only means something for a normal user.
+        let locked = root.join("locked");
+        std::fs::create_dir(&locked).expect("dir");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        if std::fs::read_dir(&locked).is_err() {
+            let listing = list(&locked);
+            assert!(listing.names.is_empty());
+            assert!(listing.warning.is_some(), "unreadable: warned");
+        }
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A library symlink to `/dev/zero`, named by hand, is refused by the loader unread.
+    #[test]
+    fn shader_library_adversary_a_device_symlink_is_refused_by_the_loader() {
+        let config = scratch("zero");
+        let dir = tililix_core::profile::shader_library_dir(&config);
+        ensure_dir(&dir).expect("create the library");
+        symlink("/dev/zero", dir.join("zero.glsl")).expect("symlink");
+        let path = tililix_core::profile::resolve_shader_path("zero", None, &config)
+            .expect("a valid name");
+        assert_eq!(path, dir.join("zero.glsl"));
+        assert_eq!(
+            crate::shader_loader::read_regular(&crate::shader_loader::SystemFileOps, &path)
+                .map(|_| ()),
+            Err(LoadError::NotRegular("device"))
+        );
+        assert!(list(&dir).names.is_empty(), "not listed either");
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    #[test]
+    fn ensure_dir_creates_the_folder_and_its_parents() {
+        let root = scratch("ensure");
+        let dir = root.join("a/b/shaders");
+        ensure_dir(&dir).expect("created");
+        assert!(dir.is_dir());
+        ensure_dir(&dir).expect("idempotent");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Adversary: the imported name follows the name rules; `.glsl` is added when missing.
+    #[test]
+    fn shader_library_adversary_import_names() {
+        let name = |p: &str| import_name(Path::new(p));
+        assert_eq!(name("/x/crt.glsl"), Ok("crt".into()));
+        assert_eq!(name("/x/x.glsl.glsl"), Ok("x.glsl".into()));
+        assert_eq!(name("/x/foo.frag"), Ok("foo.frag".into()));
+        assert_eq!(
+            name("/x/.hidden.glsl"),
+            Err(ImportError::BadName(ShaderPathError::HiddenName))
+        );
+        assert_eq!(
+            name("/x/.glsl"),
+            Err(ImportError::BadName(ShaderPathError::HiddenName))
+        );
+        assert_eq!(
+            name(&format!("/x/{}.glsl", "n".repeat(300))),
+            Err(ImportError::BadName(ShaderPathError::NameTooLong))
+        );
+        assert_eq!(
+            name(&format!("/x/{}", "n".repeat(251))),
+            Err(ImportError::BadName(ShaderPathError::NameTooLong)),
+            "no .glsl: the whole name must fit with it"
+        );
+        assert_eq!(
+            import_name(Path::new(OsStr::from_bytes(b"/x/\xff.glsl"))),
+            Err(ImportError::NotUtf8Name)
+        );
+        assert_eq!(name("/"), Err(ImportError::BadName(ShaderPathError::Empty)));
+    }
+
+    /// Import copies into the library (creating it), refuses what the loader refuses, asks
+    /// before replacing, and replaces a symlink rather than writing through it.
+    #[test]
+    fn shader_library_adversary_import() {
+        let root = scratch("import");
+        let lib = root.join("config/shaders");
+        let src = root.join("src");
+        std::fs::create_dir(&src).expect("dir");
+        let crt = src.join("crt.glsl");
+        std::fs::write(&crt, SHADER).expect("write");
+
+        assert_eq!(
+            import(&crt, &lib, false),
+            Ok(Imported::Copied("crt".into()))
+        );
+        assert_eq!(
+            std::fs::read_to_string(lib.join("crt.glsl")).expect("copied"),
+            SHADER
+        );
+        assert_eq!(list(&lib).names, ["crt"]);
+
+        std::fs::write(&crt, "// v2\n").expect("write");
+        assert_eq!(
+            import(&crt, &lib, false),
+            Err(ImportError::Exists("crt".into()))
+        );
+        assert_eq!(
+            std::fs::read_to_string(lib.join("crt.glsl")).expect("kept"),
+            SHADER,
+            "nothing written before the user agrees"
+        );
+        assert_eq!(import(&crt, &lib, true), Ok(Imported::Copied("crt".into())));
+        assert_eq!(
+            std::fs::read_to_string(lib.join("crt.glsl")).expect("replaced"),
+            "// v2\n"
+        );
+
+        assert_eq!(
+            import(&lib.join("crt.glsl"), &lib, false),
+            Ok(Imported::AlreadyThere("crt".into())),
+            "a library file imported again"
+        );
+
+        // A destination symlink is replaced, its target left alone.
+        let victim = root.join("victim.txt");
+        std::fs::write(&victim, "keep me").expect("write");
+        symlink(&victim, lib.join("vhs.glsl")).expect("symlink");
+        let vhs = src.join("vhs.glsl");
+        std::fs::write(&vhs, SHADER).expect("write");
+        assert_eq!(
+            import(&vhs, &lib, false),
+            Err(ImportError::Exists("vhs".into()))
+        );
+        assert_eq!(import(&vhs, &lib, true), Ok(Imported::Copied("vhs".into())));
+        assert_eq!(std::fs::read_to_string(&victim).expect("victim"), "keep me");
+        assert!(!lib
+            .join("vhs.glsl")
+            .symlink_metadata()
+            .expect("there")
+            .file_type()
+            .is_symlink());
+
+        // The loader's file rules.
+        let pipe = src.join("pipe.glsl");
+        fifo(&pipe);
+        assert_eq!(
+            import(&pipe, &lib, false),
+            Err(ImportError::Load(LoadError::NotRegular("FIFO")))
+        );
+        let zero = src.join("zero.glsl");
+        symlink("/dev/zero", &zero).expect("symlink");
+        assert_eq!(
+            import(&zero, &lib, false),
+            Err(ImportError::Load(LoadError::NotRegular("device")))
+        );
+        let big = src.join("big.glsl");
+        std::fs::write(&big, vec![b' '; MAX_SOURCE_BYTES + 1]).expect("write");
+        assert_eq!(
+            import(&big, &lib, false),
+            Err(ImportError::Load(LoadError::TooLarge))
+        );
+        let hidden = src.join(".hidden.glsl");
+        std::fs::write(&hidden, SHADER).expect("write");
+        assert_eq!(
+            import(&hidden, &lib, false),
+            Err(ImportError::BadName(ShaderPathError::HiddenName))
+        );
+        assert_eq!(
+            import(&src.join("absent.glsl"), &lib, false),
+            Err(ImportError::Load(LoadError::NotFound))
+        );
+
+        let mut left: Vec<String> = std::fs::read_dir(&lib)
+            .expect("lib")
+            .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["crt.glsl", "vhs.glsl"], "no temp file left behind");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

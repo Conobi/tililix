@@ -67,18 +67,115 @@ pub struct ShaderPath {
 }
 
 impl ShaderPath {
-    /// Strips one leading `?`; rejects empty, NUL, over `MAX_SHADER_PATH_BYTES`, `~user/`.
+    /// Strips one leading `?`; rejects empty, NUL, over `MAX_SHADER_PATH_BYTES`, `~user/`,
+    /// and a library name that breaks [`check_shader_name`].
     pub fn parse(entry: &str) -> Result<Self, ShaderPathError> {
         let (raw, optional) = match entry.strip_prefix('?') {
             Some(rest) => (rest, true),
             None => (entry, false),
         };
         check_shader_path(raw)?;
+        if is_name_form(raw) {
+            check_shader_name(raw)?;
+        }
         Ok(Self {
             raw: raw.to_owned(),
             optional,
         })
     }
+
+    /// The library name this entry stands for; `None` for a path (it holds a `/` or starts
+    /// with `~`).
+    pub fn library_name(&self) -> Option<&str> {
+        is_name_form(&self.raw).then_some(self.raw.as_str())
+    }
+}
+
+/// The library folder's name inside the config directory.
+pub const SHADER_LIBRARY_DIR: &str = "shaders";
+
+/// Longest shader name, in bytes: a file name holds at most 255 (`NAME_MAX`), `.glsl` included.
+pub const MAX_SHADER_NAME_BYTES: usize = 250;
+
+/// What a library name gains to become its file name.
+pub const SHADER_SUFFIX: &str = ".glsl";
+
+/// The shader library: `<config dir>/shaders`, read flat. The caller's `config_dir` is
+/// `$XDG_CONFIG_HOME/tililix`.
+pub fn shader_library_dir(config_dir: &Path) -> PathBuf {
+    config_dir.join(SHADER_LIBRARY_DIR)
+}
+
+/// The rules that make a name exactly one normal path component, so
+/// `<library>/<name>.glsl` cannot leave the library: not empty, no NUL, no `/`, no leading
+/// `.` (which also rules out `.`, `..` and hidden files), at most [`MAX_SHADER_NAME_BYTES`].
+pub fn check_shader_name(name: &str) -> Result<(), ShaderPathError> {
+    if name.is_empty() {
+        return Err(ShaderPathError::Empty);
+    }
+    if name.contains('\0') {
+        return Err(ShaderPathError::Nul);
+    }
+    if name.starts_with('.') {
+        return Err(ShaderPathError::HiddenName);
+    }
+    if name.contains('/') {
+        return Err(ShaderPathError::NameSlash);
+    }
+    if name.len() > MAX_SHADER_NAME_BYTES {
+        return Err(ShaderPathError::NameTooLong);
+    }
+    Ok(())
+}
+
+/// What one file name in the library folder contributes to the list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LibraryEntry {
+    /// A shader, named by its stem.
+    Name(String),
+    /// Hidden, not `*.glsl`, or a stem that breaks the name rules.
+    Ignored,
+    /// A `*.glsl` file whose name is not UTF-8: skipped, and worth a warning.
+    NotUtf8,
+}
+
+/// Classifies a file name of the library folder; says nothing about the file's type, which
+/// the caller checks.
+pub fn library_entry(file_name: &std::ffi::OsStr) -> LibraryEntry {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = file_name.as_bytes();
+    if bytes.starts_with(b".") || !bytes.ends_with(SHADER_SUFFIX.as_bytes()) {
+        return LibraryEntry::Ignored;
+    }
+    let Some(text) = file_name.to_str() else {
+        return LibraryEntry::NotUtf8;
+    };
+    let stem = &text[..text.len() - SHADER_SUFFIX.len()];
+    match check_shader_name(stem) {
+        Ok(()) => LibraryEntry::Name(stem.to_owned()),
+        Err(_) => LibraryEntry::Ignored,
+    }
+}
+
+/// The names among the library folder's file names, sorted case-insensitively (ties by
+/// bytes, so `CRT` and `crt` keep a stable order), and how many `*.glsl` names were not UTF-8.
+pub fn library_names(files: impl IntoIterator<Item = std::ffi::OsString>) -> (Vec<String>, usize) {
+    let mut names = Vec::new();
+    let mut not_utf8 = 0;
+    for file in files {
+        match library_entry(&file) {
+            LibraryEntry::Name(name) => names.push(name),
+            LibraryEntry::NotUtf8 => not_utf8 += 1,
+            LibraryEntry::Ignored => {}
+        }
+    }
+    names.sort_by(|a, b| {
+        a.to_lowercase()
+            .cmp(&b.to_lowercase())
+            .then_with(|| a.cmp(b))
+    });
+    names.dedup();
+    (names, not_utf8)
 }
 
 /// Why a shader path is refused, at parse or at resolution time.
@@ -94,6 +191,12 @@ pub enum ShaderPathError {
     OtherUser,
     #[error("`~` needs $HOME")]
     NoHome,
+    #[error("a shader name cannot start with `.`")]
+    HiddenName,
+    #[error("a shader name cannot hold `/`")]
+    NameSlash,
+    #[error("shader name longer than 250 bytes")]
+    NameTooLong,
 }
 
 /// `custom_shader_animation`: `false` | `true` | `"always"` (Ghostty's values).
@@ -215,6 +318,11 @@ impl ShaderGenerations {
             generation: self.next,
         });
     }
+}
+
+/// An entry without a `/` that does not start with `~` names a library shader.
+fn is_name_form(raw: &str) -> bool {
+    !raw.contains('/') && !raw.starts_with('~')
 }
 
 /// The checks every shader path passes before it is stored or resolved.
@@ -371,14 +479,19 @@ pub fn resolve_color_scheme<'a>(
     (fallback, warnings)
 }
 
-/// `~/` → `home`, relative → `config_dir`, absolute unchanged. No I/O, no canonicalisation;
-/// an empty `home` counts as none.
+/// A library name → `<config_dir>/shaders/<name>.glsl`; a path: `~/` → `home`, relative →
+/// `config_dir`, absolute unchanged. No I/O, no canonicalisation; an empty `home` counts as
+/// none.
 pub fn resolve_shader_path(
     raw: &str,
     home: Option<&Path>,
     config_dir: &Path,
 ) -> Result<PathBuf, ShaderPathError> {
     check_shader_path(raw)?;
+    if is_name_form(raw) {
+        check_shader_name(raw)?;
+        return Ok(shader_library_dir(config_dir).join(format!("{raw}{SHADER_SUFFIX}")));
+    }
     if let Some(rest) = raw.strip_prefix('~') {
         let home = home
             .filter(|h| !h.as_os_str().is_empty())
@@ -603,7 +716,7 @@ mod tests {
             Err(ShaderPathError::OtherUser)
         );
         assert_eq!(ShaderPath::parse("?~bob"), Err(ShaderPathError::OtherUser));
-        let longest = "a".repeat(MAX_SHADER_PATH_BYTES);
+        let longest = format!("/{}", "a".repeat(MAX_SHADER_PATH_BYTES - 1));
         assert!(ShaderPath::parse(&longest).is_ok());
         assert!(
             ShaderPath::parse(&format!("?{longest}")).is_ok(),
@@ -614,7 +727,7 @@ mod tests {
             Err(ShaderPathError::TooLong)
         );
         assert_eq!(
-            ShaderPath::parse(&"é".repeat(2049)),
+            ShaderPath::parse(&format!("/{}", "é".repeat(2048))),
             Err(ShaderPathError::TooLong),
             "bytes, not characters"
         );
@@ -647,7 +760,8 @@ mod tests {
         assert_eq!(resolve("~/s/a.glsl"), Ok(PathBuf::from("/h/ann/s/a.glsl")));
         assert_eq!(resolve("~"), Ok(PathBuf::from("/h/ann")));
         assert_eq!(resolve("~/"), Ok(PathBuf::from("/h/ann")));
-        assert_eq!(resolve("a.glsl"), Ok(config.join("a.glsl")));
+        assert_eq!(resolve("s/a.glsl"), Ok(config.join("s/a.glsl")));
+        assert_eq!(resolve("./a.glsl"), Ok(config.join("./a.glsl")));
         assert_eq!(
             resolve("../s/a.glsl"),
             Ok(PathBuf::from("/h/ann/.config/tililix/../s/a.glsl")),
@@ -673,9 +787,14 @@ mod tests {
             "an empty HOME is no HOME"
         );
         assert_eq!(
-            resolve_shader_path("a.glsl", None, config),
-            Ok(PathBuf::from("/cfg/a.glsl")),
+            resolve_shader_path("s/a.glsl", None, config),
+            Ok(PathBuf::from("/cfg/s/a.glsl")),
             "only ~ needs it"
+        );
+        assert_eq!(
+            resolve_shader_path("crt", None, config),
+            Ok(PathBuf::from("/cfg/shaders/crt.glsl")),
+            "nor does a name"
         );
     }
 
@@ -697,6 +816,160 @@ mod tests {
         assert_eq!(
             resolve_shader_path(&"a".repeat(MAX_SHADER_PATH_BYTES + 1), home, config),
             Err(ShaderPathError::TooLong)
+        );
+    }
+
+    #[test]
+    fn an_entry_without_a_slash_or_leading_tilde_is_a_library_name() {
+        let name = |entry: &str| {
+            ShaderPath::parse(entry)
+                .expect("a valid entry")
+                .library_name()
+                .map(str::to_owned)
+        };
+        assert_eq!(name("vhs").as_deref(), Some("vhs"));
+        assert_eq!(name("?cursor_tail").as_deref(), Some("cursor_tail"));
+        assert_eq!(name("crt.v2").as_deref(), Some("crt.v2"));
+        assert_eq!(name("x.glsl.glsl").as_deref(), Some("x.glsl.glsl"));
+        assert_eq!(name("a b").as_deref(), Some("a b"));
+        for path in [
+            "a/b",
+            "../x",
+            "./x.glsl",
+            "/etc/x.glsl",
+            "~",
+            "~/x.glsl",
+            "s/",
+        ] {
+            assert_eq!(name(path), None, "{path:?} is a path");
+        }
+    }
+
+    /// Adversary: names that would leave the library, hide or overflow a file name.
+    #[test]
+    fn shader_names_follow_the_name_rules() {
+        assert_eq!(check_shader_name("vhs"), Ok(()));
+        assert_eq!(check_shader_name("x.glsl"), Ok(()));
+        assert_eq!(check_shader_name(""), Err(ShaderPathError::Empty));
+        assert_eq!(check_shader_name("a\0b"), Err(ShaderPathError::Nul));
+        assert_eq!(check_shader_name("a/b"), Err(ShaderPathError::NameSlash));
+        assert_eq!(check_shader_name("../x"), Err(ShaderPathError::HiddenName));
+        for hidden in [".hidden", ".", "..", ".glsl"] {
+            assert_eq!(
+                check_shader_name(hidden),
+                Err(ShaderPathError::HiddenName),
+                "{hidden:?}"
+            );
+        }
+        assert_eq!(
+            check_shader_name(&"a".repeat(MAX_SHADER_NAME_BYTES)),
+            Ok(())
+        );
+        assert_eq!(
+            check_shader_name(&"a".repeat(MAX_SHADER_NAME_BYTES + 1)),
+            Err(ShaderPathError::NameTooLong)
+        );
+        assert_eq!(
+            check_shader_name(&"a".repeat(300)),
+            Err(ShaderPathError::NameTooLong)
+        );
+        assert_eq!(
+            check_shader_name(&"é".repeat(126)),
+            Err(ShaderPathError::NameTooLong),
+            "bytes, not characters"
+        );
+        // Parsing applies the rules to name entries only.
+        assert_eq!(
+            ShaderPath::parse(".hidden"),
+            Err(ShaderPathError::HiddenName)
+        );
+        assert_eq!(ShaderPath::parse("?.."), Err(ShaderPathError::HiddenName));
+        assert_eq!(
+            ShaderPath::parse(&"a".repeat(300)),
+            Err(ShaderPathError::NameTooLong)
+        );
+        assert!(ShaderPath::parse("./.hidden.glsl").is_ok(), "a path");
+        assert!(ShaderPath::parse(&format!("/{}", "a".repeat(300))).is_ok());
+    }
+
+    #[test]
+    fn resolve_shader_path_names_the_library() {
+        let home = Some(Path::new("/h/ann"));
+        let config = Path::new("/h/ann/.config/tililix");
+        let resolve = |raw| resolve_shader_path(raw, home, config);
+        let library = config.join("shaders");
+        assert_eq!(shader_library_dir(config), library);
+        assert_eq!(resolve("vhs"), Ok(library.join("vhs.glsl")));
+        assert_eq!(resolve("crt.v2"), Ok(library.join("crt.v2.glsl")));
+        assert_eq!(resolve("x.glsl"), Ok(library.join("x.glsl.glsl")));
+        assert_eq!(
+            resolve("../x"),
+            Ok(config.join("../x")),
+            "a path, as before the library"
+        );
+        assert_eq!(resolve("a/b"), Ok(config.join("a/b")));
+        assert_eq!(resolve(".hidden"), Err(ShaderPathError::HiddenName));
+        assert_eq!(resolve(".."), Err(ShaderPathError::HiddenName));
+        assert_eq!(resolve(&"n".repeat(300)), Err(ShaderPathError::NameTooLong));
+    }
+
+    #[test]
+    fn library_entries_are_visible_glsl_files_named_by_their_stem() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let entry = |name: &str| library_entry(OsStr::new(name));
+        assert_eq!(entry("crt.glsl"), LibraryEntry::Name("crt".into()));
+        assert_eq!(entry("crt.v2.glsl"), LibraryEntry::Name("crt.v2".into()));
+        assert_eq!(entry("x.glsl.glsl"), LibraryEntry::Name("x.glsl".into()));
+        for ignored in [
+            ".crt.glsl",
+            ".glsl",
+            "crt.GLSL",
+            "crt.frag",
+            "crt",
+            "glsl",
+            "",
+        ] {
+            assert_eq!(entry(ignored), LibraryEntry::Ignored, "{ignored:?}");
+        }
+        assert_eq!(
+            library_entry(OsStr::from_bytes(b"\xffcrt.glsl")),
+            LibraryEntry::NotUtf8
+        );
+        assert_eq!(
+            library_entry(OsStr::from_bytes(b".\xff.glsl")),
+            LibraryEntry::Ignored,
+            "hidden first"
+        );
+        assert_eq!(
+            library_entry(OsStr::from_bytes(b"\xff.frag")),
+            LibraryEntry::Ignored,
+            "not a shader, whatever its encoding"
+        );
+    }
+
+    #[test]
+    fn library_names_sort_case_insensitively_and_count_non_utf8() {
+        use std::os::unix::ffi::OsStringExt;
+        let files = [
+            "vhs.glsl",
+            "crt.glsl",
+            "CRT.glsl",
+            "bloom.glsl",
+            ".hidden.glsl",
+            "notes.txt",
+            "Aurora.glsl",
+        ]
+        .map(std::ffi::OsString::from)
+        .into_iter()
+        .chain([std::ffi::OsString::from_vec(b"\xfe.glsl".to_vec())]);
+        let (names, not_utf8) = library_names(files);
+        assert_eq!(names, ["Aurora", "bloom", "CRT", "crt", "vhs"]);
+        assert_eq!(not_utf8, 1);
+        assert_eq!(
+            library_names(Vec::new()),
+            (Vec::new(), 0),
+            "empty by default"
         );
     }
 
@@ -890,6 +1163,56 @@ mod tests {
             );
         }
         config
+    }
+
+    proptest! {
+        /// Any entry that parses as a name resolves to exactly one file directly inside the
+        /// library, `<name>.glsl`: no traversal, whatever the text.
+        #[test]
+        fn a_parsed_name_never_leaves_the_library(
+            text in prop_oneof![
+                "[a-z./~?é \\x00-\\x1f]{0,24}",
+                "\\PC{0,300}",
+                Just("..".to_owned()),
+                Just("x.glsl.glsl".to_owned()),
+            ]
+        ) {
+            let config = Path::new("/cfg/tililix");
+            let library = shader_library_dir(config);
+            if let Ok(entry) = ShaderPath::parse(&text) {
+                if let Some(name) = entry.library_name() {
+                    prop_assert_eq!(check_shader_name(name), Ok(()));
+                    let path = resolve_shader_path(&entry.raw, None, config)
+                        .expect("a valid name resolves");
+                    prop_assert_eq!(path.parent(), Some(library.as_path()));
+                    let file = format!("{name}.glsl");
+                    prop_assert_eq!(path.file_name(), Some(std::ffi::OsStr::new(&file)));
+                    prop_assert!(path
+                        .components()
+                        .all(|c| matches!(c, std::path::Component::RootDir
+                            | std::path::Component::Normal(_))));
+                }
+            }
+        }
+
+        /// Every listed name passes the name rules and names its own file back; the list is
+        /// sorted case-insensitively.
+        #[test]
+        fn listed_names_round_trip_and_are_sorted(
+            files in proptest::collection::vec("[A-Za-z0-9._ é-]{0,12}(\\.glsl)?", 0..24)
+        ) {
+            let (names, _) = library_names(files.iter().map(std::ffi::OsString::from));
+            for name in &names {
+                prop_assert_eq!(check_shader_name(name), Ok(()));
+                prop_assert_eq!(
+                    library_entry(std::ffi::OsStr::new(&format!("{name}.glsl"))),
+                    LibraryEntry::Name(name.clone())
+                );
+            }
+            prop_assert!(names
+                .windows(2)
+                .all(|w| w[0].to_lowercase() <= w[1].to_lowercase()));
+        }
     }
 
     proptest! {
