@@ -432,6 +432,9 @@ struct FocusSpot {
     on_check: bool,
 }
 
+/// The focus key of the "Import…" row (no shader key starts like this).
+const IMPORT_KEY: &str = "import";
+
 /// A library shader's identity across ticking and unticking.
 fn name_key(name: &str) -> String {
     format!("name:{name}")
@@ -805,9 +808,17 @@ impl ShaderRows {
         }
     }
 
-    /// Where the keyboard focus is in the list, by the shader it belongs to.
+    /// Where the keyboard focus is in the list: the shader it belongs to, or the Import row.
     fn focus_spot(&self, within: &impl IsA<gtk4::Widget>) -> Option<FocusSpot> {
         let focus = within.root().and_then(|root| root.focus())?;
+        if let Some(import) = self.import_row.upgrade() {
+            if &focus == import.upcast_ref::<gtk4::Widget>() || focus.is_ancestor(&import) {
+                return Some(FocusSpot {
+                    key: IMPORT_KEY.to_owned(),
+                    on_check: false,
+                });
+            }
+        }
         self.shown.borrow().iter().find_map(|shown| {
             let check = shown.check.upcast_ref::<gtk4::Widget>();
             let on_check = &focus == check || focus.is_ancestor(check);
@@ -939,7 +950,9 @@ impl ShaderRows {
         expander.add_row(&import);
         expander.set_subtitle(&list_summary(entries.len(), available));
         if let Some(spot) = focus {
-            if let Some(target) = shown.iter().find(|s| s.key == spot.key) {
+            if spot.key == IMPORT_KEY {
+                import.grab_focus();
+            } else if let Some(target) = shown.iter().find(|s| s.key == spot.key) {
                 if spot.on_check {
                     target.check.grab_focus();
                 } else {
@@ -1996,6 +2009,20 @@ mod tests {
         library.hold.set(false);
         assert_eq!(description_of(&group, "Crt"), "Rewritten header");
         assert!(unticked.has_focus(), "filled in place: the focus stays");
+
+        // A rebuild while Import… has the focus leaves it there.
+        let import = descendants(group.upcast_ref())
+            .into_iter()
+            .find(|w| w.widget_name() == IMPORT_ROW_NAME)
+            .expect("the Import row");
+        assert!(import.grab_focus());
+        library.names.borrow_mut().push("aurora".into());
+        button_labelled(&group, "Reload shaders").emit_clicked();
+        assert!(
+            list_rows(&group).iter().any(|r| r.title() == "Aurora"),
+            "rebuilt with the new shader"
+        );
+        assert!(import.has_focus(), "the focus stays on Import…");
 
         // A full chain: the file is imported, the chain left alone, and the note says why;
         // unticked boxes cannot tick.
