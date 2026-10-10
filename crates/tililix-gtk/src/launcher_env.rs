@@ -29,7 +29,8 @@ fn original() -> Option<&'static OsStr> {
 }
 
 /// `[Restore { key: GDK_DEBUG_VAR, original }]`, `original` being the inherited value: a child
-/// gets exactly what this process inherited, whether or not the preference was set.
+/// gets exactly what this process inherited, whether or not the preference was set. `None`
+/// (it was unset) removes the variable from the child's environment.
 pub(crate) fn child_restores() -> [Restore<'static>; 1] {
     [Restore {
         key: GDK_DEBUG_VAR,
