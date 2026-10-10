@@ -178,11 +178,7 @@ pub fn library_names(files: impl IntoIterator<Item = std::ffi::OsString>) -> (Ve
             LibraryEntry::Ignored => {}
         }
     }
-    names.sort_by(|a, b| {
-        a.to_lowercase()
-            .cmp(&b.to_lowercase())
-            .then_with(|| a.cmp(b))
-    });
+    names.sort_by(|a, b| crate::shader_chain::library_order(a, b));
     names.dedup();
     (names, skipped)
 }
