@@ -10,11 +10,13 @@ mod golden_common;
 mod shaded;
 
 use fixture::{px, refresh};
-use shaded::{at, decode, inline, library_with, scene, HALVES, PASSTHROUGH, TIME_RED};
+use shaded::{
+    at, decode, inline, library_with, scene, CURSOR_BOX, FEED, HALVES, PASSTHROUGH, TIME_RED,
+};
 use tililix_render::frame::FrameRenderer;
 use tililix_render::shader::library::PassProgram;
 use tililix_render::testing::apis_under_test;
-use tililix_render::types::{FrameParams, GlError, PresentMode, RenderError};
+use tililix_render::types::{CursorStyle, FrameParams, GlError, PresentMode, RenderError};
 
 #[test]
 fn a_shaded_frame_draws_the_scene_then_n_passes_and_one_composite() {
@@ -233,5 +235,76 @@ fn three_failing_shader_frames_in_a_row_fail_the_chain() {
             other => panic!("{api:?}: {other}"),
         }
         fx.frame_shaded(&snap, &good_p, good_lib.programs(good).expect("ready"));
+    }
+}
+
+/// Linear (red, green, blue) at `xy`.
+fn linear(img: &golden_common::Image, xy: (u32, u32)) -> [f64; 3] {
+    let c = px(img, xy);
+    [decode(c[0]), decode(c[1]), decode(c[2])]
+}
+
+#[test]
+fn uniforms_carry_pane_time_the_cell_area_and_count_shader_frames_only() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = scene(api);
+        let (lib, chain) = library_with(&fx, &[inline(FEED)]);
+        let passes = lib.programs(chain).expect("ready");
+        let mut p = fx.params(&snap);
+        p.top_inset_px = 34;
+        p.size_px.1 += 34;
+        let cell_height = f64::from(p.size_px.1 - 34);
+        p.shader = at(chain, 0, 2_500);
+        let (_, first) = fx.draw_shaded(&snap, &p, passes);
+        let [frame_a, time, height] = linear(&first, (1, 40));
+        assert!((time * 10.0 - 2.5).abs() < 0.05, "{api:?}: iTime {}", time * 10.0);
+        assert!(
+            (height * 1000.0 - cell_height).abs() < 1.5,
+            "{api:?}: iResolution.y {} for a {cell_height} px cell area",
+            height * 1000.0
+        );
+        let unshaded = FrameParams { shader: None, ..p.clone() };
+        fx.frame(&snap, &unshaded);
+        p.shader = at(chain, 1, 2_600);
+        let (_, second) = fx.draw_shaded(&snap, &p, passes);
+        let [frame_b, ..] = linear(&second, (1, 40));
+        assert_eq!(
+            (frame_b * 255.0).round() - (frame_a * 255.0).round(),
+            1.0,
+            "{api:?}: iFrame counts shader frames only"
+        );
+    }
+}
+
+#[test]
+fn the_cursor_uniform_frames_the_drawn_cursor() {
+    for api in apis_under_test() {
+        for style in [CursorStyle::Block, CursorStyle::Bar, CursorStyle::Underline] {
+            let (mut fx, mut term, mut snap) = scene(api);
+            refresh(&mut term, &mut snap, b"\x1b[2;4H");
+            let (lib, chain) = library_with(&fx, &[inline(CURSOR_BOX)]);
+            let mut p = fx.params(&snap);
+            p.top_inset_px = 34;
+            p.size_px.1 += 34;
+            p.cursor_visible = true;
+            p.cursor_style = style;
+            p.shader = at(chain, 0, 0);
+            let (_, img) = fx.draw_shaded(&snap, &p, lib.programs(chain).expect("ready"));
+            let m = fx.metrics;
+            let (w, h, dy) = match style {
+                CursorStyle::Bar => (2, m.height, 0),
+                CursorStyle::Underline => (m.width, 2, m.height - 2),
+                _ => (m.width, m.height, 0),
+            };
+            let (x0, y0) = (3 * m.width, 34 + m.height + dy);
+            let white: Vec<(u32, u32)> = (0..img.height)
+                .flat_map(|y| (0..img.width).map(move |x| (x, y)))
+                .filter(|&xy| px(&img, xy) == [255; 4])
+                .collect();
+            let expected: Vec<(u32, u32)> = (y0..y0 + h)
+                .flat_map(|y| (x0..x0 + w).map(move |x| (x, y)))
+                .collect();
+            assert_eq!(white, expected, "{api:?} {style:?}");
+        }
     }
 }
