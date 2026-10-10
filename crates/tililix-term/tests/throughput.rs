@@ -98,6 +98,7 @@ fn one_run(path: &str) -> (Vec<(String, Usage)>, u64, u64) {
             hostname: "benchhost".into(),
             wake: Arc::new(ChannelWake(tx)),
             tap: Some(counter.clone()),
+            on_started: None,
         },
     )
     .expect("I/O threads start");

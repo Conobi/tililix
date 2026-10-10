@@ -80,10 +80,17 @@ impl Pane {
             Terminal::new(24, 80, 1_000).expect("terminal"),
             argv,
             tap,
+            None,
         )
     }
 
-    fn start_with(pane: u32, term: Terminal, argv: &[&str], tap: Option<Arc<dyn FeedTap>>) -> Self {
+    fn start_with(
+        pane: u32,
+        term: Terminal,
+        argv: &[&str],
+        tap: Option<Arc<dyn FeedTap>>,
+        on_started: Option<Box<dyn FnOnce(u64) + Send>>,
+    ) -> Self {
         let process = spawn_child(argv);
         let shared = TerminalShared::new(term);
         let wakeup = Arc::new(EventFd::new().expect("eventfd"));
@@ -107,6 +114,7 @@ impl Pane {
                 hostname: "testhost".into(),
                 wake,
                 tap,
+                on_started,
             },
         )
         .expect("parse thread starts");
@@ -575,7 +583,7 @@ fn a_kitty_png_decodes_on_the_parse_thread_stack() {
     let term = Terminal::new(24, 80, 1_000).expect("terminal");
     tililix_vt::enable_kitty_graphics(&term, 64 << 20).expect("kitty graphics");
     let payload = Payload::new("kitty", &kitty_png_sequence(&pattern_png(512)));
-    let pane = Pane::start_with(50, term, &["cat", payload.path()], None);
+    let pane = Pane::start_with(50, term, &["cat", payload.path()], None, None);
     pane.pump_to_exit();
     let images = pane
         .shared
@@ -758,4 +766,40 @@ fn main_side_waits_stay_short_and_lock_order_holds_under_a_flood() {
         assert!(p99 < Duration::from_millis(4), "p99 {p99:?}");
         assert!(max < Duration::from_millis(25), "max {max:?}");
     }
+}
+
+/// The hook runs once, on the parse thread, with that thread's kernel id, at the nice the
+/// thread has after its reset (a boost asked for from the hook is never undone by it).
+#[test]
+fn on_started_runs_after_the_nice_reset_with_the_thread_tid() {
+    let (tx, rx) = mpsc::channel();
+    let hook: Box<dyn FnOnce(u64) + Send> = Box::new(move |tid| {
+        let comm = std::fs::read_to_string("/proc/thread-self/comm").unwrap_or_default();
+        let _ = tx.send((
+            tid,
+            tililix_pty::sched::current_tid(),
+            comm.trim_end().to_owned(),
+            own_nice(),
+        ));
+    });
+    let expected_nice = own_nice().max(0);
+    let pane = Pane::start_with(
+        8,
+        Terminal::new(24, 80, 1_000).expect("terminal"),
+        &["cat"],
+        None,
+        Some(hook),
+    );
+    let (tid, own_tid, comm, nice) = rx.recv_timeout(DEADLINE).expect("the hook ran");
+    assert_eq!(tid, own_tid, "called with its own thread's id");
+    assert_eq!(comm, "tililix-parse-8", "called on the parse thread");
+    assert_eq!(nice, expected_nice, "called before the reset");
+    assert!(
+        matches!(
+            rx.recv_timeout(Duration::from_millis(200)),
+            Err(RecvTimeoutError::Disconnected)
+        ),
+        "called more than once"
+    );
+    drop(pane);
 }

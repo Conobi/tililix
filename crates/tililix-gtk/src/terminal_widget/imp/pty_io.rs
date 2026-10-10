@@ -141,6 +141,7 @@ impl super::TerminalWidget {
                 hostname: local_hostname().to_owned(),
                 wake,
                 tap,
+                on_started: None,
             },
         )
         .expect("the parse thread should start");

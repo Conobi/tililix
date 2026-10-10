@@ -80,6 +80,9 @@ pub struct ParseConfig {
     pub hostname: String,
     pub wake: Arc<dyn WakeSink>,
     pub tap: Option<Arc<dyn FeedTap>>,
+    /// Called once on the parse thread with its kernel tid, after the thread reset its nice
+    /// (so the reset never undoes a boost). Must not block.
+    pub on_started: Option<Box<dyn FnOnce(u64) + Send>>,
 }
 
 /// The pane's PTY I/O. The main thread writes keystrokes through the same `writer`;
@@ -98,20 +101,22 @@ pub struct ParseThread {
 }
 
 impl ParseThread {
-    /// Spawns `tililix-parse-<pane>` (256 KiB stack); it calls
-    /// `sched::reset_thread_nice` first.
+    /// Spawns `tililix-parse-<pane>` (256 KiB stack). The thread resets its nice to 0, then
+    /// hands its kernel tid to `config.on_started`, so its owner can raise it above nice-0 work.
     pub fn spawn(
         shared: Arc<TerminalShared>,
         io: ParseIo,
         config: ParseConfig,
     ) -> std::io::Result<Self> {
+        let mut config = config;
+        let on_started = config.on_started.take();
         let wakeup = io.wakeup.clone();
         let shutdown = Arc::new(AtomicBool::new(false));
         let stop = shutdown.clone();
         let handle = std::thread::Builder::new()
             .name(format!("{THREAD_NAME_PREFIX}{}", config.pane))
             .stack_size(PARSE_STACK_SIZE)
-            .spawn(move || run(&shared, &io, &config, &stop))?;
+            .spawn(move || run(&shared, &io, &config, on_started, &stop))?;
         Ok(Self {
             wakeup,
             shutdown,
@@ -158,9 +163,18 @@ enum Flow {
 ///
 /// EOF, EIO and other errors end it like a shell exit: everything read is fed,
 /// then `exited` is marked after the last events and one final wake is posted.
-fn run(shared: &TerminalShared, io: &ParseIo, config: &ParseConfig, shutdown: &AtomicBool) {
+fn run(
+    shared: &TerminalShared,
+    io: &ParseIo,
+    config: &ParseConfig,
+    on_started: Option<Box<dyn FnOnce(u64) + Send>>,
+    shutdown: &AtomicBool,
+) {
     if let Err(e) = tililix_pty::sched::reset_thread_nice() {
         log::debug!("parse thread {} keeps its inherited nice: {e}", config.pane);
+    }
+    if let Some(started) = on_started {
+        started(tililix_pty::sched::current_tid());
     }
     let reader = PtyReader::new(io.master.clone());
     let mut buf = vec![0u8; READ_BUF_LEN];

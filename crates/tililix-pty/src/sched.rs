@@ -1,5 +1,11 @@
-//! Parse threads run at nice 0 whatever their creator's priority, so a flooding
-//! child never competes with a boosted GTK main thread.
+//! Parse threads reset themselves to nice 0 at start, whatever their creator's priority; the
+//! UI then asks rtkit to raise each to −5, below the boosted main thread and above nice-0 work.
+//! Shell children still start at nice 0.
+
+/// The calling thread's kernel id (gettid), the form rtkit's MakeThreadHighPriority takes.
+pub fn current_tid() -> u64 {
+    u64::from(crate::ffi::gettid().unsigned_abs())
+}
 
 /// Sets the calling thread's nice to 0 (does not rely on SCHED_RESET_ON_FORK).
 ///
@@ -23,6 +29,30 @@ mod tests {
             .expect("nice field")
             .parse()
             .expect("number")
+    }
+
+    /// rtkit takes the kernel tid; procfs names it under /proc/thread-self.
+    #[test]
+    fn current_tid_matches_proc_thread_self() {
+        let (tid, link) = std::thread::spawn(|| {
+            (
+                current_tid(),
+                std::fs::read_link("/proc/thread-self").expect("procfs"),
+            )
+        })
+        .join()
+        .expect("thread");
+        let from_proc: u64 = link
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.parse().ok())
+            .expect("…/task/<tid>");
+        assert_eq!(tid, from_proc);
+        assert_ne!(
+            tid,
+            u64::from(std::process::id()),
+            "a spawned thread has its own id"
+        );
     }
 
     #[test]

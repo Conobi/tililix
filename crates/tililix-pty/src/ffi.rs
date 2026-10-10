@@ -385,10 +385,15 @@ pub(crate) fn poll_forever(fds: &mut [libc::pollfd]) -> std::io::Result<()> {
     }
 }
 
+/// The calling thread's kernel id.
+pub(crate) fn gettid() -> libc::pid_t {
+    // SAFETY: gettid has no arguments and cannot fail.
+    unsafe { libc::gettid() }
+}
+
 /// Sets the calling thread's nice (setpriority on its tid: Linux nice is per thread).
 pub(crate) fn set_thread_nice(nice: libc::c_int) -> std::io::Result<()> {
-    // SAFETY: gettid has no arguments and cannot fail.
-    let tid = unsafe { libc::gettid() };
+    let tid = gettid();
     // SAFETY: setpriority only reads its integer arguments.
     let rc = unsafe { libc::setpriority(libc::PRIO_PROCESS, tid.unsigned_abs(), nice) };
     if rc == 0 {
