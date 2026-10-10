@@ -254,6 +254,8 @@ impl LockWaitHistogram {
         self.add(ns / 1_000, ns);
     }
 
+    /// Buckets `wait_us` (the last bucket is open-ended), raises the max and adds `wait_ns`
+    /// to the saturating sum; both arguments describe the same wait.
     fn add(&mut self, wait_us: u64, wait_ns: u64) {
         let bucket = (u64::BITS - wait_us.leading_zeros()) as usize;
         self.buckets[bucket.min(LOCK_BUCKETS - 1)] += 1;

@@ -229,7 +229,9 @@ fn enter_once() -> Option<InsideTerminalLock> {
 /// How the next draw of one pane takes the lock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LockMode {
+    /// Give up after this long; the draw then shows the kept snapshot.
     Try(Duration),
+    /// Wait until the terminal is free.
     Block,
 }
 

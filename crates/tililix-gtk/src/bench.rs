@@ -394,6 +394,7 @@ pub(crate) struct Mark {
 }
 
 impl Mark {
+    /// Reads all four clocks back to back on the calling (main) thread.
     fn now() -> Self {
         Self {
             t_us: glib::monotonic_time(),
@@ -414,6 +415,7 @@ struct Span {
 }
 
 impl Span {
+    /// `to` minus `from` per clock, in ns; CPU and run-queue deltas saturate at 0.
     fn between(from: &Mark, to: &Mark) -> Self {
         let ns = |d: std::time::Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
         Self {
@@ -423,6 +425,7 @@ impl Span {
         }
     }
 
+    /// Accumulates `other` field by field, saturating.
     fn add(&mut self, other: Self) {
         self.wall_ns = self.wall_ns.saturating_add(other.wall_ns);
         self.cpu_ns = self.cpu_ns.saturating_add(other.cpu_ns);
