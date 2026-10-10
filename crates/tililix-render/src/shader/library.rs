@@ -245,7 +245,10 @@ impl ShaderLibrary {
     /// Pre: 1 ≤ `sources.len()` ≤ 16 (otherwise the chain is `Failed` at once, nothing
     /// compiled). Starts the compiles: with parallel compile only issued, else compiled and
     /// linked here, so call it from an idle, never inside a frame. The same source list
-    /// returns the same id and takes one more reference.
+    /// returns the same id and takes one more reference, whatever its status: a `Failed` chain
+    /// is compiled again only once every reference to it was released (release before
+    /// re-requesting to retry, as a shader reload does). A source another live chain still
+    /// lists keeps its failed program until that chain is released too.
     pub fn request_chain(&mut self, gl: &Gl, sources: &[Arc<ShaderSource>]) -> ChainId {
         let shas: Vec<[u8; 32]> = sources.iter().map(|s| s.sha256()).collect();
         if let Some(&id) = self.by_sources.get(&shas) {
