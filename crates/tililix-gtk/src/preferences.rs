@@ -28,6 +28,7 @@ fn strip_scroll_controller(widget: &gtk4::Scale) {
 use libadwaita::prelude::*;
 
 mod font_features;
+pub(crate) mod shaders;
 use font_features::{FeatureLister, ShownFeatures};
 
 /// Shared mutable state for the deferred-apply dialog.
@@ -664,6 +665,12 @@ fn build_profile_editor(
         &current_name,
         draft,
         list_features,
+    ));
+    prefs_page.add(&shaders::build_shaders_group(
+        &profile,
+        &current_name,
+        draft,
+        shaders::status_source(),
     ));
 
     // ── Appearance group ─────────────────────────────────────────────
