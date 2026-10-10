@@ -1578,7 +1578,7 @@ fn show_save_error(banner: &libadwaita::Banner, message: Option<&str>) {
 /// default font map. The panes draw through the renderer's private font map, which keeps the
 /// old configuration until it is rebuilt.
 mod fontconfig_refresh {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
 
     use gtk4::prelude::*;
 
@@ -1588,11 +1588,27 @@ mod fontconfig_refresh {
         /// The FcConfig current after the last reload seen (GTK's or ours); None until the
         /// first window is realised.
         static BASELINE: Cell<Option<usize>> = const { Cell::new(None) };
+        /// Watchers waiting for the first realised window; disconnected once it is.
+        static WATCHERS: RefCell<Watchers> = const {
+            RefCell::new(Watchers {
+                toplevels: None,
+                realize: Vec::new(),
+            })
+        };
         /// An idle is queued: later bumps ride on it.
         static QUEUED: Cell<bool> = const { Cell::new(false) };
         /// Reloads run, for the coalescing test.
         #[cfg(test)]
         static REFRESHES: Cell<u32> = const { Cell::new(0) };
+        /// Baseline watchers run after the baseline was recorded, for the disconnect test.
+        #[cfg(test)]
+        static LATE_WATCHER_RUNS: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// Handlers that only exist to record the baseline.
+    struct Watchers {
+        toplevels: Option<glib::SignalHandlerId>,
+        realize: Vec<(glib::WeakRef<gtk4::Window>, glib::SignalHandlerId)>,
     }
 
     /// Who reloads Fontconfig for a bump.
@@ -1618,28 +1634,54 @@ mod fontconfig_refresh {
     /// `gtk-fontconfig-timestamp` reaches every pane through one idle.
     pub(super) fn watch(settings: &gtk4::Settings) {
         settings.connect_gtk_fontconfig_timestamp_notify(|_| schedule());
-        gtk4::Window::toplevels().connect_items_changed(|model, position, _removed, added| {
-            if BASELINE.get().is_some() {
-                return;
-            }
-            for index in position..position.saturating_add(added) {
-                let Some(window) = model.item(index).and_downcast::<gtk4::Window>() else {
-                    continue;
-                };
-                if window.is_realized() {
-                    note_baseline();
-                    return;
+        let id =
+            gtk4::Window::toplevels().connect_items_changed(|model, position, _removed, added| {
+                count_late_run();
+                for index in position..position.saturating_add(added) {
+                    let Some(window) = model.item(index).and_downcast::<gtk4::Window>() else {
+                        continue;
+                    };
+                    if window.is_realized() {
+                        note_baseline();
+                        return;
+                    }
+                    let id = window.connect_realize(|_| {
+                        count_late_run();
+                        note_baseline();
+                    });
+                    WATCHERS.with_borrow_mut(|w| w.realize.push((window.downgrade(), id)));
                 }
-                window.connect_realize(|_| note_baseline());
-            }
-        });
+            });
+        WATCHERS.with_borrow_mut(|w| w.toplevels = Some(id));
     }
 
-    /// Records the current config once. Fontconfig is loaded by the time a window is
-    /// realised, so this read never starts its first scan on the main thread.
+    /// Counts a watcher run once the baseline is recorded; nothing outside tests.
+    fn count_late_run() {
+        #[cfg(test)]
+        if BASELINE.get().is_some() {
+            LATE_WATCHER_RUNS.set(LATE_WATCHER_RUNS.get() + 1);
+        }
+    }
+
+    /// Records the current config once, then disconnects every baseline watcher. Fontconfig is
+    /// loaded by the time a window is realised, so this read never starts its first scan on
+    /// the main thread.
     fn note_baseline() {
-        if BASELINE.get().is_none() {
-            BASELINE.set(Some(ffi::fc_current_config()));
+        if BASELINE.get().is_some() {
+            return;
+        }
+        BASELINE.set(Some(ffi::fc_current_config()));
+        let watchers = WATCHERS.with_borrow_mut(|w| Watchers {
+            toplevels: w.toplevels.take(),
+            realize: std::mem::take(&mut w.realize),
+        });
+        if let Some(id) = watchers.toplevels {
+            gtk4::Window::toplevels().disconnect(id);
+        }
+        for (window, id) in watchers.realize {
+            if let Some(window) = window.upgrade() {
+                window.disconnect(id);
+            }
         }
     }
 
@@ -1860,6 +1902,31 @@ mod fontconfig_refresh {
                 1,
                 "a burst of two bumps reloads once"
             );
+        }
+
+        /// Once the first window is realised and the baseline recorded, neither the toplevel
+        /// list watcher nor the realize watchers of windows still unrealised then run again.
+        #[test]
+        #[ignore = "needs a display; run alone via scripts/gtk-test.sh fontconfig_reload_stops_watching_windows"]
+        fn fontconfig_reload_stops_watching_windows_once_the_baseline_is_set() {
+            crate::test_display::init_test_display();
+            watch(&gtk4::Settings::default().expect("GTK is initialised"));
+            let first = gtk4::Window::new();
+            let waiting = gtk4::Window::new();
+            first.present();
+            assert!(
+                pump_until(Duration::from_secs(5), || BASELINE.get().is_some()),
+                "the first realised window set no baseline"
+            );
+            waiting.present();
+            let later = gtk4::Window::new();
+            later.present();
+            pump_until(Duration::from_millis(200), || false);
+            let late = LATE_WATCHER_RUNS.get();
+            for window in [first, waiting, later] {
+                window.destroy();
+            }
+            assert_eq!(late, 0, "a watcher still ran after the baseline was set");
         }
 
         /// A profile font refused while the pane kept its previous one (as a family not
