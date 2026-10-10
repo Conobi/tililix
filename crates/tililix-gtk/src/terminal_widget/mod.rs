@@ -222,6 +222,22 @@ impl TerminalWidget {
         imp.queue_draw();
     }
 
+    /// The newest texture of the pane's presenter. Test-only.
+    #[cfg(test)]
+    pub(crate) fn latest_texture_for_test(&self) -> Option<gdk4::Texture> {
+        self.imp()
+            .surface
+            .borrow()
+            .as_ref()?
+            .with_presenter(|p| p.latest())
+    }
+
+    /// The presenter's cell size in device px, once a font is applied. Test-only.
+    #[cfg(test)]
+    pub(crate) fn device_cell_for_test(&self) -> Option<(u32, u32)> {
+        self.imp().cell_metrics().map(|m| (m.width, m.height))
+    }
+
     /// Params of the last frame handed to the presenter. Test-only.
     #[cfg(test)]
     pub(crate) fn last_frame_params(&self) -> Option<tililix_render::types::FrameParams> {

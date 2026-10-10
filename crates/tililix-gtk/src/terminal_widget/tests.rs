@@ -2561,16 +2561,18 @@ mod shader_tests {
         );
     }
 
-    /// An unfocused `always` pane renders on the window's slow tick: some frames, at most
-    /// min(ticks, ⌈elapsed / UNFOCUSED_INTERVAL⌉) + 2 over 120 ticks.
-    #[test]
-    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_always_unfocused_is_paced"]
-    fn shader_always_unfocused_is_paced() {
-        let (app, tid) = shader_app(shader_config(
-            "fx",
-            &["uniform_probe.glsl"],
-            ShaderAnimation::Always,
-        ));
+    /// One tab split in two on profile "fx" (`uniform_probe.glsl`, `animation`) in an active
+    /// window: the first pane focused, the second not, both shaded. Returns the app (keep it
+    /// alive), the window, the focused pane and the unfocused one.
+    fn two_shader_panes(
+        animation: ShaderAnimation,
+    ) -> (
+        Application,
+        crate::window::Window,
+        TerminalWidget,
+        TerminalWidget,
+    ) {
+        let (app, tid) = shader_app(shader_config("fx", &["uniform_probe.glsl"], animation));
         let first = focused(&app, tid);
         let summary = app
             .workspace()
@@ -2594,13 +2596,143 @@ mod shader_tests {
         a.imp().on_focus_change(true);
         b.imp().on_focus_change(false);
         assert!(until_shaded(&a) && until_shaded(&b));
-        assert_eq!(a.imp().animation_state(), (true, false));
-        assert_eq!(b.imp().animation_state(), (false, true), "on the slow tick");
-
         let window = b
             .root()
             .and_then(|root| root.dynamic_cast::<crate::window::Window>().ok())
             .expect("a window");
+        (app, window, a, b)
+    }
+
+    /// Runs `body` while counting `window`'s frame-clock ticks; returns (ticks, elapsed on the
+    /// pacer's clock).
+    fn ticks_during(window: &crate::window::Window, body: impl FnOnce()) -> (u32, Duration) {
+        let seen = std::rc::Rc::new(std::cell::Cell::new(0u32));
+        let counter = std::rc::Rc::clone(&seen);
+        let id = window.add_tick_callback(move |_, _| {
+            counter.set(counter.get() + 1);
+            glib::ControlFlow::Continue
+        });
+        let started = crate::window::pacer_now();
+        body();
+        let elapsed = crate::window::pacer_now() - started;
+        id.remove();
+        (seen.get(), elapsed)
+    }
+
+    /// The longest run of skipped draws in `uses` with no lock acquisition between them (the
+    /// re-requests in between do not count).
+    fn longest_skip_run(uses: &[&str]) -> usize {
+        let mut run = 0;
+        let mut longest = 0;
+        for used in uses {
+            if *used == "try:skipped" {
+                run += 1;
+                longest = longest.max(run);
+            } else if !used.starts_with("follow-up:") {
+                run = 0;
+            }
+        }
+        longest
+    }
+
+    /// With its terminal held by another thread, the focused animating pane skips at most one
+    /// draw in a row, keeps rendering shaded frames (the skipped one on its kept snapshot) and
+    /// its next draw blocks; the unfocused `always` pane beside it stays within the 30 Hz cap.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_lock_skip_while_animating"]
+    fn shader_lock_skip_while_animating() {
+        let (_app, window, a, b) = two_shader_panes(ShaderAnimation::Always);
+        assert_eq!(a.imp().animation_state(), (true, false));
+        assert_eq!(b.imp().animation_state(), (false, true));
+        let (a_surface, b_surface) = (surface(&a), surface(&b));
+        let b_before = presenter_counters(&b_surface).renders;
+        let mut skips = 0;
+        let (ticks, elapsed) = ticks_during(&window, || {
+            for round in 0..5 {
+                let rendered = presenter_counters(&a_surface).shader_renders;
+                a.imp().frame.lock_uses.borrow_mut().clear();
+                let holder = a.imp().hold_lock_elsewhere_for_test();
+                assert!(
+                    pump_until(Duration::from_secs(5), || holder.released()),
+                    "round {round}: no draw blocked on the held terminal"
+                );
+                drop(holder);
+                assert!(
+                    pump_until(Duration::from_secs(2), || {
+                        presenter_counters(&a_surface).shader_renders > rendered
+                    }),
+                    "round {round}: no shaded frame"
+                );
+                let uses = a.imp().frame.lock_uses.borrow().clone();
+                assert!(longest_skip_run(&uses) <= 1, "round {round}: {uses:?}");
+                skips += uses.iter().filter(|u| **u == "try:skipped").count();
+            }
+        });
+        assert!(
+            skips > 0,
+            "no draw ever skipped: the lock was never contended"
+        );
+        let renders = presenter_counters(&b_surface).renders - b_before;
+        let cap = super::pacer_tests::render_cap(ticks, elapsed);
+        assert!(
+            renders > 0 && renders <= cap,
+            "unfocused pane: {renders} renders over {ticks} ticks and {elapsed:?} (cap {cap})"
+        );
+    }
+
+    /// A mode-2026 hold that never ends, on an unfocused `always` pane: its slow-tick frames
+    /// end the hold at the deadline, and it animates within the 30 Hz cap during and after it.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_hold_deadline_while_animating"]
+    fn shader_hold_deadline_while_animating() {
+        use tililix_term::hold::HOLD_TIMEOUT;
+        let (_app, window, _a, b) = two_shader_panes(ShaderAnimation::Always);
+        assert_eq!(b.imp().animation_state(), (false, true));
+        let surface = surface(&b);
+        b.process_output(b"\x1b[?2026h\r\nheld");
+        assert!(b.imp().hold_active_for_test());
+        let before = presenter_counters(&surface).renders;
+        let mut ended = false;
+        let (ticks, elapsed) = ticks_during(&window, || {
+            ended = pump_until(HOLD_TIMEOUT * 3, || !b.imp().hold_active_for_test());
+        });
+        assert!(ended, "the hold outlived its deadline");
+        let renders = presenter_counters(&surface).renders - before;
+        let cap = super::pacer_tests::render_cap(ticks, elapsed);
+        assert!(
+            renders > 0 && renders <= cap,
+            "during the hold: {renders} renders over {ticks} ticks and {elapsed:?} (cap {cap})"
+        );
+        assert!(
+            super::visibility_tests::shows(&b, "held"),
+            "the held output was drawn at the deadline"
+        );
+
+        assert_eq!(
+            b.imp().animation_state(),
+            (false, true),
+            "still on the slow tick"
+        );
+        let before = presenter_counters(&surface).renders;
+        let (ticks, elapsed) = ticks_during(&window, || {
+            count_ticks(&window, 60);
+        });
+        let renders = presenter_counters(&surface).renders - before;
+        let cap = super::pacer_tests::render_cap(ticks, elapsed);
+        assert!(
+            renders > 0 && renders <= cap,
+            "after the hold: {renders} renders over {ticks} ticks and {elapsed:?} (cap {cap})"
+        );
+    }
+
+    /// An unfocused `always` pane renders on the window's slow tick: some frames, at most
+    /// min(ticks, ⌈elapsed / UNFOCUSED_INTERVAL⌉) + 2 over 120 ticks.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_always_unfocused_is_paced"]
+    fn shader_always_unfocused_is_paced() {
+        let (_app, window, a, b) = two_shader_panes(ShaderAnimation::Always);
+        assert_eq!(a.imp().animation_state(), (true, false));
+        assert_eq!(b.imp().animation_state(), (false, true), "on the slow tick");
         let surface = surface(&b);
         let before = presenter_counters(&surface).renders;
         let started = crate::window::pacer_now();

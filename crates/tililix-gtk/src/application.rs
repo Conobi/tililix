@@ -1908,6 +1908,107 @@ mod fontconfig_refresh {
             );
         }
 
+        /// The bounding box (width, height) of the magenta pixels `cursor_probe.glsl` paints
+        /// where the current-cursor uniform points; None when there are none.
+        fn probed_cursor(texture: &gdk4::Texture) -> Option<(usize, usize)> {
+            let mut downloader = gdk4::TextureDownloader::new(texture);
+            downloader.set_format(gdk4::MemoryFormat::R8g8b8a8Premultiplied);
+            let (bytes, stride) = downloader.download_bytes();
+            let width = usize::try_from(texture.width()).unwrap_or(0);
+            let height = usize::try_from(texture.height()).unwrap_or(0);
+            let mut cols = (usize::MAX, 0);
+            let mut rows = (usize::MAX, 0);
+            for y in 0..height {
+                for x in 0..width {
+                    let at = y * stride + x * 4;
+                    if bytes.get(at..at + 4) == Some(&[255, 0, 255, 255][..]) {
+                        cols = (cols.0.min(x), cols.1.max(x));
+                        rows = (rows.0.min(y), rows.1.max(y));
+                    }
+                }
+            }
+            (cols.0 != usize::MAX).then(|| (cols.1 - cols.0 + 1, rows.1 - rows.0 + 1))
+        }
+
+        /// Whether the pane's newest frame is shaded and its probed cursor (a bar: only its
+        /// height is a cell's) is as tall as a cell of the presenter's current metrics.
+        fn cursor_matches_cells(term: &TerminalWidget) -> bool {
+            let shaded = term
+                .last_frame_params()
+                .is_some_and(|params| params.shader.is_some());
+            let cell_height = term.device_cell_for_test().map(|(_, h)| h as usize);
+            let probed_height = term
+                .latest_texture_for_test()
+                .as_ref()
+                .and_then(probed_cursor)
+                .map(|(_, h)| h);
+            shaded && cell_height.is_some() && probed_height == cell_height
+        }
+
+        /// A shaded pane whose cells grow with the font configuration: the reload rebuilds its
+        /// scene (rows drawn again through the chain) and moves the cursor uniform to the new
+        /// cell size.
+        #[test]
+        #[ignore = "needs a display; run alone via scripts/gtk-test.sh fontconfig_reload_reaches_shaded_panes"]
+        fn fontconfig_reload_reaches_shaded_panes() {
+            use crate::presenter::test_support::corpus_path;
+            let root = start_with_mono_only();
+            let settings = gtk4::Settings::default().expect("GTK is initialised");
+            watch(&settings);
+            let shaded = tililix_core::Profile {
+                custom_shaders: vec![tililix_core::ShaderPath {
+                    raw: corpus_path("cursor_probe.glsl").display().to_string(),
+                    optional: false,
+                }],
+                custom_shader_animation: tililix_core::ShaderAnimation::Off,
+                ..profile("Fira Code")
+            };
+            let mut config = tililix_core::Config::default();
+            config.profiles.insert("fx".into(), shaded.clone());
+            crate::shaders::registry().on_config_replaced(None, &config);
+
+            let term = new_pane();
+            let window = gtk4::Window::new();
+            window.set_child(Some(&term));
+            window.present();
+            term.apply_font_config(&shaded);
+            term.apply_shader_profile("fx", &shaded);
+            let linked = pump_until(Duration::from_secs(20), || cursor_matches_cells(&term));
+            let before = term.device_cell_for_test();
+            let first = term.latest_texture_for_test();
+
+            write_conf(&root, true);
+            bump_twice(&settings);
+            let followed = pump_until(Duration::from_secs(5), || {
+                term.device_cell_for_test() != before && cursor_matches_cells(&term)
+            });
+            let after = term.device_cell_for_test();
+            let probed = (
+                first.as_ref().and_then(probed_cursor),
+                term.latest_texture_for_test()
+                    .as_ref()
+                    .and_then(probed_cursor),
+            );
+            let family = term.resolved_font_family();
+            window.destroy();
+            let _ = std::fs::remove_dir_all(&root);
+
+            assert!(linked, "the chain never shaded the pane: probed {probed:?}");
+            assert_eq!(
+                family.as_deref(),
+                Some("Fira Code"),
+                "precondition: reloaded"
+            );
+            assert!(
+                followed,
+                "cells {before:?} -> {after:?}, probed cursor (before, after) {probed:?}"
+            );
+            assert!(
+                after.map(|c| c.1) > before.map(|c| c.1),
+                "the cells did not grow: {before:?} -> {after:?}"
+            );
+        }
+
         /// A pane in a background tab (drawn once, then hidden behind another tab) takes the
         /// new configuration too: its cells grow to Fira Code's height.
         #[test]
