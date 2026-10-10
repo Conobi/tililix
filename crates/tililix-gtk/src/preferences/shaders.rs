@@ -319,8 +319,8 @@ impl ShaderLibrarySource for DiskLibrary {
 /// The applied profile's shader list; `None` when no profile of that name is applied.
 type AppliedShaders = Rc<dyn Fn(&str) -> Option<Vec<ShaderPath>>>;
 
-/// The "Shaders" group: expander, chain rows, Add Shader, Shader Library, Animation combo,
-/// Reload Shaders. Edits go to the draft until Apply.
+/// The "Shaders" section: header icon buttons (import, open folder, reload), a note line,
+/// the ticked/unticked shader list and "Shaders animation". Edits go to the draft until Apply.
 pub(super) fn build_shaders_group(
     profile: &tililix_core::Profile,
     current_name: &Rc<RefCell<String>>,
