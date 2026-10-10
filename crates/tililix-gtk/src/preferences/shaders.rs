@@ -123,14 +123,18 @@ fn animation_at(index: u32) -> ShaderAnimation {
     }
 }
 
-/// The row title: the library name made readable (`cursor_tail` → "Cursor tail") for a name
-/// entry, the entry as written for a path; without control or bidi characters (a file name
-/// may hold any).
+/// The row title: the library name, or a path entry's file stem, made readable
+/// (`cursor_tail` → "Cursor tail"); the entry as written when a path has no file stem (the
+/// tooltip always shows it). Without control or bidi characters (a file name may hold any).
 fn file_title(entry: &ShaderPath) -> String {
-    match entry.library_name() {
-        Some(name) => display_safe(&readable_title(name)),
-        None => display_safe(&shader_entry_text(entry)),
-    }
+    let readable = match entry.library_name() {
+        Some(name) => readable_title(name),
+        None => Path::new(&entry.raw)
+            .file_stem()
+            .map(|stem| readable_title(&stem.to_string_lossy()))
+            .unwrap_or_else(|| shader_entry_text(entry)),
+    };
+    display_safe(&readable)
 }
 
 /// What one draft row shows.
@@ -1205,7 +1209,15 @@ mod tests {
     fn hostile_entries_are_shown_without_controls_or_bidi_overrides() {
         let clean = |text: &str| !text.chars().any(|c| c.is_control() || c == '\u{202E}');
         let hostile = entry("~/s/ev\u{202E}il\u{7}\u{1b}[2J.glsl");
-        assert_eq!(file_title(&hostile), "~/s/evil[2J.glsl");
+        assert_eq!(file_title(&hostile), "Evil[2J");
+        assert_eq!(file_title(&entry("?~/s/cursor_tail.glsl")), "Cursor tail");
+        assert_eq!(file_title(&entry("/p/a.frag.glsl")), "A.frag");
+        assert_eq!(
+            file_title(&entry("~")),
+            "~",
+            "no file stem: the entry as written"
+        );
+        assert_eq!(file_title(&entry("/")), "/");
         let failed = RowState::Status(FileStatus::Failed {
             first: "x".into(),
             more: vec![],
@@ -1681,10 +1693,7 @@ mod tests {
             "Tape <b>noise</b>",
             "unticked too"
         );
-        assert_eq!(
-            description_of(&group, "?~/<b>b.glsl"),
-            "A path's own comment"
-        );
+        assert_eq!(description_of(&group, "<b>b"), "A path's own comment");
         assert_eq!(
             description_of(&group, "CRT"),
             "",
@@ -1697,7 +1706,7 @@ mod tests {
             listed(&group),
             [
                 row("Crt", true, "Compiling…"),
-                row("?~/<b>b.glsl", true, "Compiling…"),
+                row("<b>b", true, "Compiling…"),
                 row("<i>x", false, ""),
                 row("CRT", false, ""),
                 row("Vhs", false, ""),
@@ -1710,7 +1719,7 @@ mod tests {
             "no handle when unticked"
         );
         assert_eq!(
-            list_row(&group, "?~/<b>b.glsl").tooltip_text().as_deref(),
+            list_row(&group, "<b>b").tooltip_text().as_deref(),
             Some("?~/<b>b.glsl")
         );
         let animation = row_titled::<adw::ComboRow>(&group, "Shaders animation");
@@ -1735,7 +1744,7 @@ mod tests {
             "Old screen glow",
             "the status sits on the right; the description stays"
         );
-        let failed = list_row(&group, "?~/<b>b.glsl");
+        let failed = list_row(&group, "<b>b");
         assert_eq!(status_of(&failed), "b.glsl:12: error: x");
         assert_eq!(
             failed.tooltip_text().as_deref(),
@@ -1778,7 +1787,7 @@ mod tests {
             listed(&group)[..3],
             [
                 row("Crt", true, "Ready"),
-                row("?~/<b>b.glsl", true, "b.glsl:12: error: x"),
+                row("<b>b", true, "b.glsl:12: error: x"),
                 row("Vhs", true, "Not applied yet"),
             ]
         );
@@ -1810,7 +1819,7 @@ mod tests {
         );
 
         // Drag: dropping the handle of row 2 onto row 0 moves it to the top.
-        let payload = drag_payload(&list_row(&group, "?~/<b>b.glsl"));
+        let payload = drag_payload(&list_row(&group, "<b>b"));
         assert!(drop_onto(&list_row(&group, "Vhs"), payload));
         assert_eq!(
             entries_of(&draft, "work"),
@@ -1832,7 +1841,7 @@ mod tests {
         check_of(&list_row(&group, "Crt"))
             .expect("a check box")
             .set_active(false);
-        check_of(&list_row(&group, "?~/<b>b.glsl"))
+        check_of(&list_row(&group, "<b>b"))
             .expect("a check box")
             .set_active(false);
         assert_eq!(entries_of(&draft, "work"), [entry("vhs")]);
@@ -2062,7 +2071,7 @@ mod tests {
         tricky_window.present();
         pump(100);
         let shown = shown_texts(&tricky_group);
-        for text in ["<b>x", "<b>x:1: error: <i>", "/p/a&b.glsl", "<u>y</u>", "Z"] {
+        for text in ["<b>x", "<b>x:1: error: <i>", "A&b", "<u>y</u>", "Z"] {
             assert!(
                 shown.iter().any(|s| s == text),
                 "{text:?} not shown as text: {shown:?}"
