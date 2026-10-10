@@ -140,13 +140,14 @@ fn available_names(library: &[String], chain: &[ShaderPath]) -> Vec<String> {
         .collect()
 }
 
-/// Appends the entry naming the library shader `name` (see [`library_entry_text`]) below the
-/// 16-entry cap; false when nothing was added.
+/// Appends the entry naming the library shader `name` (see [`library_entry_text`]) unless the
+/// chain already names it or holds 16 entries; false when nothing was added.
 fn push_library_name(list: &mut Vec<ShaderPath>, name: &str) -> bool {
     let Ok(entry) = ShaderPath::parse(&library_entry_text(name)) else {
         return false;
     };
-    if list.len() >= MAX_SHADERS {
+    let named = list.iter().any(|e| e.library_name() == Some(name));
+    if named || list.len() >= MAX_SHADERS {
         return false;
     }
     list.push(entry);
@@ -690,7 +691,8 @@ impl ShaderRows {
         self.refresh();
     }
 
-    /// Copies `path` into the library; an existing name is replaced only once the user agrees.
+    /// Copies `path` into the library and appends it to the draft chain (once); an existing
+    /// name is replaced only once the user agrees.
     fn import(self: &Rc<Self>, anchor: &gtk4::Widget, path: PathBuf, replace: bool) {
         let rows = Rc::downgrade(self);
         let anchor = anchor.clone();
@@ -703,9 +705,11 @@ impl ShaderRows {
                     return;
                 };
                 match result {
-                    Ok(Imported::Copied(_) | Imported::AlreadyThere(_)) => {
+                    Ok(Imported::Copied(name) | Imported::AlreadyThere(name)) => {
                         *rows.library_note.borrow_mut() = None;
-                        rows.reread_library();
+                        *rows.library_names.borrow_mut() = rows.library.names();
+                        // Into the chain as an unapplied draft, once.
+                        rows.add_name(&name);
                     }
                     Err(ImportError::Exists(name)) if !replace => {
                         let weak = Rc::downgrade(&rows);
@@ -910,6 +914,13 @@ mod tests {
         assert!(push_library_name(&mut list, "x.glsl"));
         assert_eq!(list, [entry("crt"), entry("vhs"), entry("x.glsl.glsl")]);
         assert_eq!(list[2].library_name(), Some("x.glsl"));
+        assert!(!push_library_name(&mut list, "vhs"), "already in the chain");
+        let mut written = vec![entry("?crt.glsl")];
+        assert!(
+            !push_library_name(&mut written, "crt"),
+            "`?crt.glsl` is `crt`"
+        );
+        assert_eq!(written, [entry("?crt.glsl")]);
         let mut full: Vec<ShaderPath> = (0..MAX_SHADERS).map(|i| entry(&format!("s{i}"))).collect();
         assert!(!push_library_name(&mut full, "vhs"), "16 at most");
         assert_eq!(full.len(), MAX_SHADERS);
@@ -1482,11 +1493,20 @@ mod tests {
                 (PathBuf::from("/src/new.glsl"), true)
             ]
         );
-        assert!(add_choices(&group).contains(&"new".to_owned()), "listed");
         assert_eq!(
-            entries_of(&draft, "work").len(),
-            3,
-            "an import does not add to the chain"
+            entries_of(&draft, "work").last(),
+            Some(&entry("new")),
+            "an import joins the chain as a draft"
+        );
+        assert!(
+            !add_choices(&group).contains(&"new".to_owned()),
+            "in the chain: not offered"
+        );
+        assert_eq!(
+            row_titled::<adw::ActionRow>(&group, "new")
+                .subtitle()
+                .as_deref(),
+            Some("Not applied yet")
         );
         // Declining replaces nothing.
         library
@@ -1496,6 +1516,17 @@ mod tests {
         library.agree.set(false);
         button_labelled(&group, "Import…").emit_clicked();
         assert_eq!(library.imports.borrow().len(), 3, "no second try");
+        // Importing it again (the same file) does not add it twice.
+        button_labelled(&group, "Import…").emit_clicked();
+        assert_eq!(
+            entries_of(&draft, "work")
+                .iter()
+                .filter(|e| e.library_name() == Some("new"))
+                .count(),
+            1,
+            "never twice in the chain"
+        );
+        button_labelled(&row_titled::<adw::ActionRow>(&group, "new"), "Remove").emit_clicked();
         // A refused file says why, as text, where the folder was.
         library
             .answers
