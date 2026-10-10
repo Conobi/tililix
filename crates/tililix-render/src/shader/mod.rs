@@ -4,6 +4,7 @@
 //! shared by every pane (`library`) and one pane's pass chain (`chain`).
 
 pub mod dialect;
+pub mod header;
 pub mod source;
 pub mod uniforms;
 
