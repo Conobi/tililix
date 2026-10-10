@@ -134,6 +134,16 @@ fn open_error(error: io::Error) -> LoadError {
     }
 }
 
+/// A reopen error as the user reads it. The inode is held by the `O_PATH` fd, so a missing
+/// `/proc/self/fd` link means `/proc` is unusable, not that the file is gone: never
+/// `NotFound`, which would skip an optional file silently.
+fn reopen_error(error: io::Error) -> LoadError {
+    match open_error(error) {
+        LoadError::NotFound => LoadError::Io("cannot reopen through /proc/self/fd".to_owned()),
+        other => other,
+    }
+}
+
 /// The path `fd` was opened at, read back from `/proc`; `None` when unreadable or when the
 /// file has since been deleted (the kernel then appends " (deleted)", which names nothing).
 fn canonical_path(fd: &OwnedFd) -> Option<PathBuf> {
@@ -182,7 +192,7 @@ fn load_one(
     if let Some(what) = refused {
         return Err(LoadError::NotRegular(what));
     }
-    let file = ops.reopen_read(&fd).map_err(open_error)?;
+    let file = ops.reopen_read(&fd).map_err(reopen_error)?;
     let limit = MAX_SOURCE_BYTES as u64 + 1;
     let hint = file.metadata().map_or(0, |m| m.len()).min(limit);
     let mut bytes = Vec::with_capacity(usize::try_from(hint).unwrap_or(0));
@@ -1359,6 +1369,50 @@ mod tests {
             "{:?}",
             interner.0.keys()
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Opens for real; the reopen fails as it does where `/proc` is not mounted.
+    struct NoProcOps;
+
+    impl FileOps for NoProcOps {
+        /// The real open.
+        fn open_path(&self, path: &Path) -> io::Result<OwnedFd> {
+            SystemFileOps.open_path(path)
+        }
+        /// The real `fstat`.
+        fn kind(&self, fd: &OwnedFd) -> io::Result<FileKind> {
+            SystemFileOps.kind(fd)
+        }
+        /// `ENOENT` on the `/proc/self/fd` link.
+        fn reopen_read(&self, _: &OwnedFd) -> io::Result<File> {
+            Err(io::Error::from_raw_os_error(libc::ENOENT))
+        }
+    }
+
+    /// Without `/proc` the file exists but cannot be read: an error, never
+    /// "missing", so an optional file is not skipped silently.
+    #[test]
+    fn shader_loader_adversary_no_proc_is_an_error_not_a_missing_file() {
+        let dir = scratch("no-proc");
+        let path = file(&dir, "a.glsl", SHADER);
+        for optional in [false, true] {
+            let outcomes = load_files(
+                &NoProcOps,
+                &[(path.clone(), optional)],
+                &mut Interner::default(),
+            );
+            assert!(
+                matches!(
+                    &outcomes[..],
+                    [FileOutcome::Failed {
+                        error: LoadError::Io(_),
+                        ..
+                    }]
+                ),
+                "optional {optional}: {outcomes:?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
