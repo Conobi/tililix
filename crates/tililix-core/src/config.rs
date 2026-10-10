@@ -1356,7 +1356,7 @@ bitflags::bitflags! {
     pub struct ConfigChange: u32 {
         /// Keybinding overrides changed.
         const KEYBINDINGS   = 0b0000_0100;
-        /// Profile definitions changed (font, ligatures and font features, cursor, shell, scrollback).
+        /// Profile definitions changed (font, ligatures and font features, custom shaders, cursor, shell, scrollback).
         const PROFILES      = 0b0100_0000;
         /// Color scheme definitions changed.
         const COLOR_SCHEMES = 0b1000_0000;
@@ -1810,6 +1810,15 @@ fn write_font_features(
     Ok(())
 }
 
+/// One shader entry as the config file spells it: `?` marks an optional file.
+fn shader_entry_text(entry: &ShaderPath) -> String {
+    if entry.optional {
+        format!("?{}", entry.raw)
+    } else {
+        entry.raw.clone()
+    }
+}
+
 impl Config {
     /// Edits `existing_toml` in place to hold the profiles, `default_profile`
     /// and `profile_order`.
@@ -1941,6 +1950,29 @@ impl Config {
                 profile.ligatures == defaults.ligatures,
             );
             write_font_features(item, &path, &profile.font_features, &mut orphans)?;
+            put(
+                item,
+                "custom_shaders",
+                Value::Array(
+                    profile
+                        .custom_shaders
+                        .iter()
+                        .map(shader_entry_text)
+                        .collect(),
+                ),
+                profile.custom_shaders.is_empty(),
+            );
+            let animation: Value = match profile.custom_shader_animation {
+                ShaderAnimation::Off => false.into(),
+                ShaderAnimation::Focused => true.into(),
+                ShaderAnimation::Always => "always".into(),
+            };
+            put(
+                item,
+                "custom_shader_animation",
+                animation,
+                profile.custom_shader_animation == defaults.custom_shader_animation,
+            );
 
             let (n, n_defaults) = (&profile.notifications, &defaults.notifications);
             // The header the notifications keys sit under, before any edit.
@@ -4871,6 +4903,116 @@ context_border = false
                 "{text}: {warnings:?}"
             );
         }
+    }
+
+    #[test]
+    fn custom_shaders_writer_round_trip() {
+        let mut cfg = Config::default();
+        let dev = crate::profile::Profile {
+            custom_shaders: vec![
+                shader("?~/s/a.glsl"),
+                shader("b.glsl"),
+                shader("??odd.glsl"),
+            ],
+            custom_shader_animation: ShaderAnimation::Off,
+            ..Default::default()
+        };
+        let crt = crate::profile::Profile {
+            custom_shaders: vec![shader("crt.glsl")],
+            custom_shader_animation: ShaderAnimation::Always,
+            ..Default::default()
+        };
+        cfg.add_profile("my dev".to_string(), dev).unwrap();
+        cfg.add_profile("crt".to_string(), crt).unwrap();
+        cfg.add_profile("plain".to_string(), crate::profile::Profile::default())
+            .unwrap();
+        let text = Config::write_profiles_to_toml(
+            "",
+            &cfg.default_profile,
+            &cfg.profile_order,
+            &cfg.profiles,
+        )
+        .unwrap();
+        assert!(text.contains("custom_shader_animation = false"), "{text}");
+        assert!(
+            text.contains("custom_shader_animation = \"always\""),
+            "{text}"
+        );
+        assert_eq!(
+            text.matches("custom_shaders").count(),
+            2,
+            "nothing for the profile without shaders: {text}"
+        );
+        let (parsed, warnings) = Config::from_toml(&text);
+        assert!(warnings.is_empty(), "{warnings:?}\n{text}");
+        for name in ["my dev", "crt", "plain"] {
+            assert_eq!(parsed.profiles[name], cfg.profiles[name], "{name}\n{text}");
+        }
+    }
+
+    #[test]
+    fn the_shader_writer_keeps_comments_and_drops_defaults() {
+        let existing = "default_profile = \"dev\"\n[profiles.dev]\n# my shaders\n\
+                        custom_shaders = \"crt.glsl\" # the CRT one\n\
+                        custom_shader_animation = \"always\"\n";
+        let (mut cfg, warnings) = Config::from_toml(existing);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let dev = cfg.profiles.get_mut("dev").unwrap();
+        dev.custom_shaders.push(shader("glow.glsl"));
+        dev.custom_shader_animation = ShaderAnimation::Focused;
+        let text = Config::write_profiles_to_toml(
+            existing,
+            &cfg.default_profile,
+            &cfg.profile_order,
+            &cfg.profiles,
+        )
+        .unwrap();
+        assert!(
+            text.contains("# my shaders") && text.contains("# the CRT one"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("custom_shader_animation"),
+            "the default is not written: {text}"
+        );
+        let (back, _) = Config::from_toml(&text);
+        assert_eq!(
+            back.profiles["dev"].custom_shaders,
+            [shader("crt.glsl"), shader("glow.glsl")],
+            "the single string became the array: {text}"
+        );
+
+        let plain = "default_profile = \"dev\"\n[profiles.dev]\ncustom_shaders = [\"crt.glsl\"]\n";
+        let (mut cfg, _) = Config::from_toml(plain);
+        cfg.profiles.get_mut("dev").unwrap().custom_shaders.clear();
+        let text = Config::write_profiles_to_toml(
+            plain,
+            &cfg.default_profile,
+            &cfg.profile_order,
+            &cfg.profiles,
+        )
+        .unwrap();
+        assert!(
+            !text.contains("custom_shaders"),
+            "an emptied list goes: {text}"
+        );
+    }
+
+    #[test]
+    fn custom_shader_edits_are_profile_changes() {
+        let mut a = Config::default();
+        a.add_profile("dev".to_string(), crate::profile::Profile::default())
+            .unwrap();
+        let mut b = a.clone();
+        b.profiles
+            .get_mut("dev")
+            .unwrap()
+            .custom_shaders
+            .push(shader("crt.glsl"));
+        assert_eq!(a.diff(&b), ConfigChange::PROFILES);
+        let mut c = a.clone();
+        c.profiles.get_mut("dev").unwrap().custom_shader_animation = ShaderAnimation::Always;
+        assert_eq!(a.diff(&c), ConfigChange::PROFILES);
     }
 }
 
