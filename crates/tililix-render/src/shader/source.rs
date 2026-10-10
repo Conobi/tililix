@@ -198,6 +198,7 @@ impl<'a> Tokens<'a> {
         Some((rest[skip], from + skip))
     }
 
+    /// Adds the `JOIN`s in `from..to` to the line count (skipped bytes still end lines).
     fn count_joins(&mut self, from: usize, to: usize) {
         self.line += self.text[from..to].iter().filter(|&&b| b == JOIN).count();
     }
@@ -269,6 +270,7 @@ impl<'a> Tokens<'a> {
         }
     }
 
+    /// The one-byte token at `self.at` (punctuation, or one byte of a non-ASCII character).
     fn single(&mut self, kind: Kind) -> Token<'a> {
         let all: &'a [u8] = self.text;
         let token = Token {
@@ -375,6 +377,8 @@ impl<'a> Checker<'a> {
         Ok(())
     }
 
+    /// Advances the `normalize` definition matcher: type, name, balanced parameter list, `{`.
+    /// Directives never reach it, so a `#define` body is not a definition.
     fn step_normalize(&mut self, token: &Token<'a>) {
         let punct = |c: u8| token.kind == Kind::Punct(c);
         self.normalize = match self.normalize {
@@ -403,6 +407,9 @@ impl<'a> Checker<'a> {
     }
 }
 
+/// The error for an identifier with the reserved prefix, cut to 64 bytes plus `…`. Every
+/// identifier outside comments counts, `#error`/`#pragma` text included: an accepted
+/// over-rejection, since the check guards against collisions only.
 fn reserved(token: &Token<'_>) -> SourceError {
     let shown = &token.text[..token.text.len().min(SHOWN_IDENT_BYTES)];
     let mut ident = String::from_utf8_lossy(shown).into_owned();

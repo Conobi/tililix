@@ -114,6 +114,7 @@ void main() { mainImage(_fragColor, gl_FragCoord.xy); }
 /// The fullscreen triangle every pass draws (the final pass's vertex shader).
 const FULLSCREEN: &str = include_str!("../gl/shaders/final.vert.glsl");
 
+/// GLSL ES dialects need precision qualifiers and cannot overload built-ins.
 fn is_es(dialect: ShaderDialect) -> bool {
     matches!(
         dialect,
@@ -132,6 +133,7 @@ fn version_line(dialect: ShaderDialect) -> &'static str {
     }
 }
 
+/// Default precisions, required by GLSL ES; empty on desktop GL.
 fn precision(dialect: ShaderDialect) -> &'static str {
     if is_es(dialect) {
         ES_PRECISION
@@ -206,6 +208,8 @@ pub fn map_info_log(log: &str, file: &str) -> Vec<String> {
     lines
 }
 
+/// One log line in `file:LINE:` form; None when it is in neither Mesa form, and the caller
+/// passes it through.
 fn map_line(line: &str, file: &str) -> Option<String> {
     for (tag, severity) in [("ERROR: ", "error"), ("WARNING: ", "warning")] {
         if let Some(rest) = line.strip_prefix(tag) {
@@ -222,6 +226,7 @@ fn map_line(line: &str, file: &str) -> Option<String> {
         .then(|| format!("{file}:{number}: {message}"))
 }
 
+/// Non-empty and ASCII digits only (a source-string or line number).
 fn digits(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
 }

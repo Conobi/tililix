@@ -116,12 +116,14 @@ impl Default for ShaderUniforms {
 struct Std140([u8; STD140_SIZE]);
 
 impl Std140 {
+    /// Consecutive floats from `at`; arrays of vec3 call it once per 16-byte element.
     fn f32s(&mut self, at: usize, values: &[f32]) {
         for (k, value) in values.iter().enumerate() {
             self.0[at + 4 * k..at + 4 * k + 4].copy_from_slice(&value.to_ne_bytes());
         }
     }
 
+    /// One `int` at `at`.
     fn i32(&mut self, at: usize, value: i32) {
         self.0[at..at + 4].copy_from_slice(&value.to_ne_bytes());
     }
@@ -314,6 +316,7 @@ fn style_code(shape: CursorShape) -> i32 {
     }
 }
 
+/// Raw sRGB / 255, not linearised, as Ghostty passes colours.
 fn rgb(colour: Rgb) -> [f32; 3] {
     [colour.r, colour.g, colour.b].map(|c| f32::from(c) / 255.0)
 }
