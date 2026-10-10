@@ -41,6 +41,20 @@ fn apply_restores(cmd: &mut std::process::Command, restores: &[Restore<'_>]) {
     }
 }
 
+/// Spawns `cmd` and has the thread-default main context reap it when it exits (a GLib
+/// child-watch source), so no zombie is left and no thread blocks in `wait`. Main thread in
+/// the app. Returns the child's pid.
+pub(crate) fn spawn_reaped(cmd: &mut std::process::Command) -> std::io::Result<u32> {
+    let child = cmd.spawn()?;
+    let pid = child.id();
+    let watched = glib::Pid(i32::try_from(pid).expect("Linux pids fit in an i32"));
+    // GLib waits for this pid only, and only once it has exited; dropping `Child` neither
+    // waits nor kills.
+    glib::child_watch_source_new(watched, None, glib::Priority::DEFAULT_IDLE, |_, _| {})
+        .attach(Some(&glib::MainContext::ref_thread_default()));
+    Ok(pid)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -378,5 +392,39 @@ mod tests {
             "every child must see the user's GDK_DEBUG:\n{}",
             problems.join("\n")
         );
+    }
+
+    /// The `/proc` state letter of `pid` (`Z` = zombie), or `gone` once reaped.
+    fn proc_state(pid: u32) -> String {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|stat| {
+                let (_, after_name) = stat.rsplit_once(") ")?;
+                after_name.split(' ').next().map(str::to_owned)
+            })
+            .unwrap_or_else(|| "gone".to_owned())
+    }
+
+    #[test]
+    fn spawn_reaped_leaves_no_zombie() {
+        use std::time::{Duration, Instant};
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let pid =
+                    spawn_reaped(&mut std::process::Command::new("true")).expect("spawn `true`");
+                // Bounded: only catches a child that is never reaped.
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while proc_state(pid) != "gone" {
+                    assert!(
+                        Instant::now() < deadline,
+                        "pid {pid} not reaped after 10 s, state {}",
+                        proc_state(pid)
+                    );
+                    context.iteration(false);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            })
+            .expect("a fresh context becomes thread-default");
     }
 }

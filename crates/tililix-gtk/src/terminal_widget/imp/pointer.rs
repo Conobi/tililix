@@ -268,7 +268,7 @@ impl super::TerminalWidget {
                         let mut open = std::process::Command::new("xdg-open");
                         open.arg(url);
                         crate::launcher_env::restore_for_child(&mut open);
-                        match open.spawn() {
+                        match crate::launcher_env::spawn_reaped(&mut open) {
                             Ok(_) => {}
                             Err(e) => log::warn!("failed to open URL with xdg-open: {e}"),
                         }
