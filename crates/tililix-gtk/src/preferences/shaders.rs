@@ -368,6 +368,31 @@ struct ShaderDrag {
     entry: ShaderPath,
 }
 
+/// A row on screen and the shader it shows, which identifies it across rebuilds.
+struct Shown {
+    key: String,
+    row: adw::ActionRow,
+    check: gtk4::CheckButton,
+}
+
+/// Where the keyboard focus was before a rebuild: the shader's row, or its check box.
+struct FocusSpot {
+    key: String,
+    on_check: bool,
+}
+
+/// A library shader's identity across ticking and unticking.
+fn name_key(name: &str) -> String {
+    format!("name:{name}")
+}
+
+/// A chain entry's identity: its library name (shared with its unticked row), else its path.
+fn entry_key(entry: &ShaderPath) -> String {
+    entry
+        .library_name()
+        .map_or_else(|| format!("path:{}", shader_entry_text(entry)), name_key)
+}
+
 /// Hands each Shaders section its own drag identity.
 static NEXT_LIST_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -438,7 +463,8 @@ fn build_group_with(
         reload: reload.downgrade(),
         library_names: RefCell::new(library.names()),
         library_note: RefCell::default(),
-        focus_after: std::cell::Cell::new(None),
+        shown: RefCell::default(),
+        built: RefCell::default(),
         current_name: Rc::clone(current_name),
         draft: Rc::clone(draft),
         status: Rc::clone(&status),
@@ -507,7 +533,7 @@ fn build_group_with(
         status.watch(Box::new(move |changed: &str| {
             if let Some(rows) = rows.upgrade() {
                 if *rows.current_name.borrow() == changed {
-                    rows.refresh();
+                    rows.update_statuses();
                 }
             }
         }))
@@ -532,7 +558,7 @@ fn build_group_with(
                     let rows = Rc::downgrade(&rows);
                     button.connect_sensitive_notify(move |_| {
                         if let Some(rows) = rows.upgrade() {
-                            rows.refresh();
+                            rows.update_statuses();
                         }
                     });
                     followed.borrow_mut().push(button.downgrade());
@@ -560,8 +586,11 @@ struct ShaderRows {
     library_names: RefCell<Vec<String>>,
     /// Why the last import or "Open shader folder" failed, or why an import was not ticked.
     library_note: RefCell<Option<String>>,
-    /// The ticked row to focus after the next rebuild (a keyboard move keeps its focus).
-    focus_after: std::cell::Cell<Option<usize>>,
+    /// The rows on screen, in list order, ticked first.
+    shown: RefCell<Vec<Shown>>,
+    /// The chain and library the rows were built from: while they hold, a status or Apply
+    /// change only updates subtitles in place.
+    built: RefCell<(Vec<ShaderPath>, Vec<String>)>,
     current_name: Rc<RefCell<String>>,
     draft: Rc<DraftState>,
     status: ShaderStatus,
@@ -604,8 +633,8 @@ impl ShaderRows {
         outcome
     }
 
-    /// Moves the ticked row at `from` by `delta` places and keeps the keyboard focus on it;
-    /// false when it cannot move that way.
+    /// Moves the ticked row at `from` by `delta` places (the focus follows it, as after any
+    /// rebuild); false when it cannot move that way.
     fn move_by(self: &Rc<Self>, from: usize, delta: isize) -> bool {
         let Some(to) = from.checked_add_signed(delta) else {
             return false;
@@ -613,12 +642,7 @@ impl ShaderRows {
         if to >= self.entries().len() {
             return false;
         }
-        self.focus_after.set(Some(to));
-        let moved = self.edit_chain(|chain| move_entry(chain, from, to));
-        if !moved {
-            self.focus_after.set(None);
-        }
-        moved
+        self.edit_chain(|chain| move_entry(chain, from, to))
     }
 
     /// Moves the dragged entry onto the ticked row at `to`. Refused (false) when the payload
@@ -638,10 +662,57 @@ impl ShaderRows {
         })
     }
 
-    /// Reads the library folder again, then shows it.
+    /// Reads the library folder again; the list is rebuilt only when it changed.
     fn reread_library(self: &Rc<Self>) {
         *self.library_names.borrow_mut() = self.library.names();
-        self.refresh();
+        self.update_statuses();
+    }
+
+    /// Updates the ticked rows' subtitles and tooltips, the note and Reload in place, so the
+    /// keyboard focus stays where it is; rebuilds instead when the chain or the library no
+    /// longer match the rows on screen.
+    fn update_statuses(self: &Rc<Self>) {
+        let entries = self.entries();
+        let library = self.library_names.borrow().clone();
+        if *self.built.borrow() != (entries.clone(), library) {
+            return self.refresh();
+        }
+        let name = self.current_name.borrow().clone();
+        let applied = (self.applied)(&name);
+        let states = row_states(&entries, applied.as_deref(), &self.status.files(&name));
+        for ((entry, state), shown) in entries.iter().zip(&states).zip(self.shown.borrow().iter()) {
+            let text = row_text(entry, state);
+            shown.row.set_subtitle(&text.subtitle);
+            shown.row.set_tooltip_text(text.tooltip.as_deref());
+        }
+        self.show_note_and_reload();
+    }
+
+    /// The note line (hidden when empty) and Reload's sensitivity.
+    fn show_note_and_reload(&self) {
+        if let Some(note) = self.note.upgrade() {
+            let text = self.library_note.borrow().clone();
+            note.set_text(&text.as_deref().map(display_safe).unwrap_or_default());
+            note.set_visible(text.is_some());
+        }
+        if let Some(reload) = self.reload.upgrade() {
+            reload.set_sensitive(!self.draft.dirty.get());
+        }
+    }
+
+    /// Where the keyboard focus is in the list, by the shader it belongs to.
+    fn focus_spot(&self, list: &gtk4::ListBox) -> Option<FocusSpot> {
+        let focus = list.root().and_then(|root| root.focus())?;
+        self.shown.borrow().iter().find_map(|shown| {
+            let check = shown.check.upcast_ref::<gtk4::Widget>();
+            let on_check = &focus == check || focus.is_ancestor(check);
+            let on_row =
+                &focus == shown.row.upcast_ref::<gtk4::Widget>() || focus.is_ancestor(&shown.row);
+            (on_check || on_row).then(|| FocusSpot {
+                key: shown.key.clone(),
+                on_check,
+            })
+        })
     }
 
     /// Copies `path` into the library and ticks it (once); an existing name is replaced only
@@ -696,13 +767,10 @@ impl ShaderRows {
     /// Rebuilds the list (ticked rows, unticked rows, or the empty-library row), the note and
     /// Reload's sensitivity.
     fn refresh(self: &Rc<Self>) {
-        let (Some(list), Some(note), Some(reload)) = (
-            self.list.upgrade(),
-            self.note.upgrade(),
-            self.reload.upgrade(),
-        ) else {
+        let Some(list) = self.list.upgrade() else {
             return;
         };
+        let focus = self.focus_spot(&list);
         list.remove_all();
         let name = self.current_name.borrow().clone();
         let entries = self.entries();
@@ -710,22 +778,43 @@ impl ShaderRows {
         let states = row_states(&entries, applied.as_deref(), &self.status.files(&name));
         let full = entries.len() >= MAX_SHADERS;
         let library = self.library_names.borrow().clone();
-        let focus = self.focus_after.take();
+        let mut shown = Vec::new();
         for row in shader_rows(&entries, &library) {
             match row {
                 ShaderRow::Ticked { index } => {
                     let (Some(entry), Some(state)) = (entries.get(index), states.get(index)) else {
                         continue;
                     };
-                    let row = self.ticked_row(index, entry, state);
+                    let (row, check) = self.ticked_row(index, entry, state);
                     list.append(&row);
-                    if focus == Some(index) {
-                        row.grab_focus();
-                    }
+                    shown.push(Shown {
+                        key: entry_key(entry),
+                        row,
+                        check,
+                    });
                 }
-                ShaderRow::Unticked { name } => list.append(&self.unticked_row(&name, full)),
+                ShaderRow::Unticked { name } => {
+                    let (row, check) = self.unticked_row(&name, full);
+                    list.append(&row);
+                    shown.push(Shown {
+                        key: name_key(&name),
+                        row,
+                        check,
+                    });
+                }
             }
         }
+        if let Some(spot) = focus {
+            if let Some(target) = shown.iter().find(|s| s.key == spot.key) {
+                if spot.on_check {
+                    target.check.grab_focus();
+                } else {
+                    target.row.grab_focus();
+                }
+            }
+        }
+        *self.shown.borrow_mut() = shown;
+        *self.built.borrow_mut() = (entries, library.clone());
         if library.is_empty() {
             let empty = adw::ActionRow::builder()
                 .title(EMPTY_LIBRARY)
@@ -735,10 +824,7 @@ impl ShaderRows {
             empty.add_css_class("dim-label");
             list.append(&empty);
         }
-        let text = self.library_note.borrow().clone();
-        note.set_text(&text.as_deref().map(display_safe).unwrap_or_default());
-        note.set_visible(text.is_some());
-        reload.set_sensitive(!self.draft.dirty.get());
+        self.show_note_and_reload();
     }
 
     /// A ticked row: check box, name or path, status subtitle, drag handle; Alt+Up/Down and
@@ -748,7 +834,7 @@ impl ShaderRows {
         index: usize,
         entry: &ShaderPath,
         state: &RowState,
-    ) -> adw::ActionRow {
+    ) -> (adw::ActionRow, gtk4::CheckButton) {
         let text = row_text(entry, state);
         let title = file_title(entry);
         let row = adw::ActionRow::builder()
@@ -829,12 +915,16 @@ impl ShaderRows {
             });
         }
         row.add_controller(keys);
-        row
+        (row, check)
     }
 
     /// An unticked row: check box and name; ticking appends it to the chain. Insensitive
     /// while the chain is full.
-    fn unticked_row(self: &Rc<Self>, name: &str, full: bool) -> adw::ActionRow {
+    fn unticked_row(
+        self: &Rc<Self>,
+        name: &str,
+        full: bool,
+    ) -> (adw::ActionRow, gtk4::CheckButton) {
         let title = display_safe(name);
         let row = adw::ActionRow::builder()
             .title(title.as_str())
@@ -858,7 +948,7 @@ impl ShaderRows {
                 rows.tick_name(&name);
             }
         });
-        row
+        (row, check)
     }
 }
 
@@ -1455,6 +1545,7 @@ mod tests {
         assert!(has_handle(&list_row(&group, "vhs")));
 
         // Keyboard reorder: Alt+Up moves vhs above the path entry, focus follows.
+        assert!(list_row(&group, "vhs").grab_focus());
         assert!(alt_key(&list_row(&group, "vhs"), gdk4::Key::Up));
         assert_eq!(
             entries_of(&draft, "work"),
@@ -1613,6 +1704,31 @@ mod tests {
             .set_active(false);
         assert!(!drop_onto(&list_row(&group, "bloom"), payload));
         assert_eq!(entries_of(&draft, "work"), [entry("bloom")]);
+
+        // Keyboard focus survives every rebuild: ticking with the focused check box (as Space
+        // does) leaves the focus on that shader's check box, a status update does not move
+        // it, and neither does unticking.
+        let crt = check_of(&list_row(&group, "crt")).expect("a check box");
+        assert!(crt.grab_focus());
+        assert!(crt.activate(), "toggled as by Space");
+        assert_eq!(entries_of(&draft, "work"), [entry("bloom"), entry("crt")]);
+        let ticked = check_of(&list_row(&group, "crt")).expect("a check box");
+        assert!(ticked.is_active());
+        assert!(
+            ticked.has_focus(),
+            "the focus followed crt into the ticked group"
+        );
+        *status.files.borrow_mut() = vec![FileStatus::Ready];
+        status.changed("work");
+        assert!(
+            ticked.has_focus(),
+            "a status update keeps the very same check box focused"
+        );
+        assert!(ticked.parent().is_some(), "updated in place, not rebuilt");
+        assert!(ticked.activate(), "untick as by Space");
+        let unticked = check_of(&list_row(&group, "crt")).expect("a check box");
+        assert!(!unticked.is_active());
+        assert!(unticked.has_focus(), "the focus followed crt back down");
 
         // A full chain: the file is imported, the chain left alone, and the note says why;
         // unticked boxes cannot tick.
