@@ -10,12 +10,14 @@ mod golden_common;
 #[path = "gl_runner/shaded.rs"]
 mod shaded;
 
-use fixture::{opaque, premul, px, BACKGROUND};
+use fixture::{opaque, premul, px, refresh, BACKGROUND};
 use shaded::{
     assert_shader_golden, at, changed_fraction, corpus, inline, library_with, rich_scene, scene,
     worst_diff, HALVES, PASSTHROUGH,
 };
+use tililix_render::gl::GlApi;
 use tililix_render::testing::apis_under_test;
+use tililix_render::types::FrameParams;
 
 #[test]
 fn shader_golden_passthrough_matches_the_unshaded_frame() {
@@ -95,4 +97,56 @@ fn shader_golden_two_pass() {
         assert_eq!(stats.shader_passes, 2, "{api:?}");
         assert_shader_golden("two_pass", api, &img);
     }
+}
+
+#[test]
+fn shader_golden_cursor_warp() {
+    let api = GlApi::Gl33Core;
+    let (mut fx, mut term, mut snap) = scene(api);
+    refresh(&mut term, &mut snap, b"\x1b[1;1H");
+    let (lib, chain) = library_with(&fx, &[corpus("cursor_warp.glsl")]);
+    let passes = lib.programs(chain).expect("ready");
+    let mut p = fx.params(&snap);
+    p.cursor_visible = true;
+    // Pane time drives iTime and iTimeCursorChange: the move is first drawn at 1.000 s, so
+    // the last frame shows the warp 40 ms into its animation whatever the wall clock did.
+    p.shader = at(chain, 0, 960);
+    fx.frame_shaded(&snap, &p, passes);
+    refresh(&mut term, &mut snap, b"\x1b[3;15H");
+    p.shader = at(chain, 1, 1_000);
+    fx.frame_shaded(&snap, &p, passes);
+    p.shader = at(chain, 2, 1_040);
+    let (_, img) = fx.draw_shaded(&snap, &p, passes);
+    let (_, plain) = fx.draw(&snap, &FrameParams { shader: None, ..p.clone() });
+    let m = fx.metrics;
+    let inside = |(x, y): (u32, u32), (row, col): (u32, u32)| {
+        (col * m.width..(col + 1) * m.width).contains(&x)
+            && (row * m.height..(row + 1) * m.height).contains(&y)
+    };
+    let trail = (0..img.height)
+        .flat_map(|y| (0..img.width).map(move |x| (x, y)))
+        .filter(|&xy| !inside(xy, (0, 0)) && !inside(xy, (2, 14)))
+        .any(|xy| {
+            px(&plain, xy)
+                .iter()
+                .zip(px(&img, xy))
+                .any(|(a, b)| a.abs_diff(b) > 8)
+        });
+    assert!(
+        trail,
+        "40 ms of pane time after the move, the warp spans the cells between the old and new cursor"
+    );
+    assert_shader_golden("cursor_warp", api, &img);
+}
+
+#[test]
+fn shader_golden_bloom_like() {
+    let api = GlApi::Gl33Core;
+    let (mut fx, _term, snap) = scene(api);
+    let (lib, chain) = library_with(&fx, &[corpus("c_style_init.glsl")]);
+    let mut p = fx.params(&snap);
+    p.shader = at(chain, 0, 1_500);
+    let (stats, img) = fx.draw_shaded(&snap, &p, lib.programs(chain).expect("ready"));
+    assert_eq!(stats.shader_passes, 1);
+    assert_shader_golden("bloom_like", api, &img);
 }
