@@ -1,6 +1,6 @@
-"""Step-3 P0: is the GTK main thread blocked in GL/GSK waits enough to justify a render thread?
+"""GL wait bench: is the GTK main thread blocked in GL/GSK waits enough to justify a render thread?
 
-Run only by scripts/bench/p0.sh. Per GSK configuration, it starts a bench build of Tililix on
+Run only by scripts/bench/gl-wait.sh. Per GSK configuration, it starts a bench build of Tililix on
 the current display with a copy of the user's Tililix config, floods four panes, loads every
 CPU with stress-ng and, over a fixed window, samples the main thread from /proc while the
 build logs one `paint` line per frame-clock paint phase.
@@ -364,7 +364,7 @@ def run_config(name, gsk, args, out, ctx, pidfile):
     run_dir.mkdir(parents=True, exist_ok=True)
     cfg = run_dir / "config"
     copied = config_home(cfg)
-    app_id = f"bi.cono.tililix.Tililix.P0x{os.getpid()}x{name}"
+    app_id = f"bi.cono.tililix.Tililix.GlWaitx{os.getpid()}x{name}"
     env = {k: v for k, v in os.environ.items() if k not in ("TILILIX_PANE", "GSK_RENDERER")}
     if gsk:
         env["GSK_RENDERER"] = gsk
@@ -481,10 +481,10 @@ def table(runs):
 
 def main(argv=None):
     """Runs every configuration and prints the verdict; exit 0 when every one measured."""
-    parser = argparse.ArgumentParser(prog="p0.sh")
+    parser = argparse.ArgumentParser(prog="gl-wait.sh")
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--duration", type=float, default=30.0)
-    parser.add_argument("--out", type=Path, default=ROOT / "bench-results" / "step3-p0")
+    parser.add_argument("--out", type=Path, default=ROOT / "bench-results" / "gl-wait")
     parser.add_argument("--configs", default=",".join(n for n, _ in CONFIGS))
     parser.add_argument("--pidfile")
     args = parser.parse_args(argv)
@@ -498,15 +498,15 @@ def main(argv=None):
     # A Ctrl+C or SIGTERM unwinds through run_config's cleanup.
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     if os.environ.get("GSK_RENDERER"):
-        print(f"p0: note: your environment sets GSK_RENDERER={os.environ['GSK_RENDERER']}; "
+        print(f"gl-wait: note: your environment sets GSK_RENDERER={os.environ['GSK_RENDERER']}; "
               "the 'default' configuration unsets it to see GTK's own choice", flush=True)
     runs = []
     try:
         for name, gsk in chosen:
-            print(f"p0: {name} (GSK_RENDERER={gsk or 'unset'}): {args.duration:.0f} s window ...", flush=True)
+            print(f"gl-wait: {name} (GSK_RENDERER={gsk or 'unset'}): {args.duration:.0f} s window ...", flush=True)
             runs.append(run_config(name, gsk, args, out, ctx, args.pidfile))
     except KeyboardInterrupt:
-        print("p0: interrupted; the app and stress-ng were stopped", file=sys.stderr)
+        print("gl-wait: interrupted; the app and stress-ng were stopped", file=sys.stderr)
         return 130
     text = table(runs)
     (out / "verdict.txt").write_text(text)

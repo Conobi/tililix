@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Step-3 P0: does the GTK main thread block in GL/GSK waits enough to build a render thread?
+# GL wait bench: does the GTK main thread block in GL/GSK waits enough to build a render thread?
 #
 # Runs a bench build of Tililix ON YOUR CURRENT SESSION (a window opens), floods 4 panes and
 # loads every CPU with stress-ng, once with GTK's default GSK renderer and once with
-# GSK_RENDERER=ngl, then prints a verdict table. Raw data: bench-results/step3-p0/<time>/.
+# GSK_RENDERER=ngl, then prints a verdict table. Raw data: bench-results/gl-wait/<time>/.
 # Needs no root: it samples /proc and reads the build's own `paint` timings.
 #
 # Usage:
-#   scripts/bench/p0.sh [--duration S] [--yes]     # S: measured window per config, 5-60 (default 30)
-#   scripts/bench/p0.sh --private-display [...]    # dry run on a private Xvfb (llvmpipe), for development
+#   scripts/bench/gl-wait.sh [--duration S] [--yes]     # S: measured window per config, 5-60 (default 30)
+#   scripts/bench/gl-wait.sh --private-display [...]    # dry run on a private Xvfb (llvmpipe), for development
 set -euo pipefail
 
 KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -18,7 +18,7 @@ ZIG_DIR="${ZIG_DIR:-$HOME/.local/zig-x86_64-linux-0.16.0}"
 BUILD_CMD="ZIG_PATH=$ZIG_DIR/zig PATH=$ZIG_DIR:\$PATH cargo build --release -p tililix-gtk --features bench --target-dir target/bench"
 
 fail() {
-  echo "p0: $1" >&2
+  echo "gl-wait: $1" >&2
   exit 2
 }
 
@@ -47,7 +47,7 @@ command -v stress-ng >/dev/null 2>&1 || fail "stress-ng not found (install: sudo
 # The bench build (release profile + `bench` feature), built only when missing.
 if [ ! -x "$BIN" ]; then
   if [ -x "$ZIG_DIR/zig" ]; then
-    echo "p0: no bench build yet; building it (first build takes ~5 min):"
+    echo "gl-wait: no bench build yet; building it (first build takes ~5 min):"
     echo "    (cd $ROOT && $BUILD_CMD)"
     (cd "$ROOT" && ZIG_PATH="$ZIG_DIR/zig" PATH="$ZIG_DIR:$PATH" \
       cargo build --release -p tililix-gtk --features bench --target-dir "$ROOT/target/bench")
@@ -57,7 +57,7 @@ if [ ! -x "$BIN" ]; then
   fi
 fi
 if [ -n "$(find "$ROOT/crates" -name '*.rs' -newer "$BIN" -print -quit)" ]; then
-  echo "p0: warning: sources are newer than $BIN; rebuild with:"
+  echo "gl-wait: warning: sources are newer than $BIN; rebuild with:"
   echo "    (cd $ROOT && $BUILD_CMD)"
 fi
 
@@ -76,7 +76,7 @@ visible and leave the machine alone meanwhile (a hidden window stops drawing).
 Ctrl+C stops everything.
 EOF
   read -r -p "Start? [y/N] " answer
-  case "$answer" in y|Y|yes) ;; *) echo "p0: cancelled"; exit 0 ;; esac
+  case "$answer" in y|Y|yes) ;; *) echo "gl-wait: cancelled"; exit 0 ;; esac
 fi
 
 # Defence in depth: the runner stops its processes itself; if it dies, this kills the process
@@ -97,7 +97,7 @@ trap 'exit 130' INT TERM
 
 export PYTHONPATH="$KIT${PYTHONPATH:+:$PYTHONPATH}"
 unset TILILIX_PANE
-RUNNER=("$PY" -m tililix_bench.p0 --binary "$BIN" --duration "$DURATION" --pidfile "$PIDFILE" "${PASS[@]}")
+RUNNER=("$PY" -m tililix_bench.gl_wait --binary "$BIN" --duration "$DURATION" --pidfile "$PIDFILE" "${PASS[@]}")
 
 if [ "$PRIVATE" = 0 ]; then
   cd "$ROOT"

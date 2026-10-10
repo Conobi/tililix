@@ -1,8 +1,8 @@
-"""The P0 analysis: paint-line parsing, the ours/lock/GSK split and the gate."""
+"""The GL wait analysis: paint-line parsing, the ours/lock/GSK split and the gate."""
 
 import pytest
 
-from tililix_bench import events, p0
+from tililix_bench import events, gl_wait
 
 HEADER = "bench v=1 pid=7\n"
 
@@ -27,36 +27,36 @@ def test_paint_lines_are_parsed_and_kept_apart_from_events():
 
 def test_split_attributes_sleep_to_ours_lock_and_gsk():
     # Phase sleeps 3500; draw sleeps 2200 of it, ours 2000 of that.
-    assert p0.split_paint(paint(0, 5000, 1000, 500, (3000, 800, 0), (2500, 500, 0))) == (3500, 2000, 200, 1300)
+    assert gl_wait.split_paint(paint(0, 5000, 1000, 500, (3000, 800, 0), (2500, 500, 0))) == (3500, 2000, 200, 1300)
 
 
 def test_cpu_and_runqueue_never_count_as_blocked():
-    assert p0.split_paint(paint(0, 1000, 700, 400)) == (0, 0, 0, 0)
+    assert gl_wait.split_paint(paint(0, 1000, 700, 400)) == (0, 0, 0, 0)
 
 
 def test_gate_trips_on_the_p95_alone():
     paints = [paint(i * 10_000, 3000, 0) for i in range(100)]  # 3 ms asleep per frame
-    quiet = p0.analyse(paints, window_us=10_000_000)  # 3 % of 10 s
+    quiet = gl_wait.analyse(paints, window_us=10_000_000)  # 3 % of 10 s
     assert quiet["blocked_ms_p95"] == 3.0 and quiet["blocked_wall_pct"] < 10
     assert quiet["gate_tripped"]
 
 
 def test_gate_trips_on_the_wall_share_alone():
     paints = [paint(i * 1000, 1500, 0) for i in range(1000)]  # 1.5 ms asleep per frame
-    figures = p0.analyse(paints, window_us=10_000_000)  # 15 % of 10 s
-    assert figures["blocked_ms_p95"] < p0.GATE_P95_MS and figures["blocked_wall_pct"] > p0.GATE_WALL_PCT
+    figures = gl_wait.analyse(paints, window_us=10_000_000)  # 15 % of 10 s
+    assert figures["blocked_ms_p95"] < gl_wait.GATE_P95_MS and figures["blocked_wall_pct"] > gl_wait.GATE_WALL_PCT
     assert figures["gate_tripped"]
 
 
 def test_gate_holds_under_both_bounds():
     paints = [paint(i * 10_000, 1500, 0) for i in range(100)]
-    assert not p0.analyse(paints, window_us=10_000_000)["gate_tripped"]
+    assert not gl_wait.analyse(paints, window_us=10_000_000)["gate_tripped"]
 
 
 def test_samples_are_placed_inside_or_outside_paint_phases():
     paints = [paint(1000, 500, 0), paint(3000, 500, 0)]
     samples = [(1200, "S", "__futex_wait", "futex"), (2000, "S", "do_sys_poll", "poll"), (3100, "R", "-", "running")]
-    figures = p0.sample_figures(samples, paints, (0, 10_000))
+    figures = gl_wait.sample_figures(samples, paints, (0, 10_000))
     assert figures["samples"] == 3
     assert round(figures["in_paint_pct"], 1) == 66.7
     assert figures["sleep_in_paint_top_pct_of_all"] == [["S __futex_wait [futex]", 33.33]]
@@ -101,7 +101,7 @@ def test_window_figures_come_from_two_paint_reads():
         paint(1_000_500, 0, 0, lock=(110, 6_000_000, 210, 4)),  # last read inside it
         paint(2_000_000, 0, 0, lock=(999, 9_000_000, 999, 99)),  # after it
     ]
-    f = p0.lock_figures(log, 1_000, 1_001_000)
+    f = gl_wait.lock_figures(log, 1_000, 1_001_000)
     assert f["draw_waits"] == 100
     assert f["draw_wait_ms"] == pytest.approx(5.0)
     assert f["draw_wait_ms_per_s"] == pytest.approx(5.0)  # 5 ms over the 1 s between the reads
@@ -116,7 +116,7 @@ def test_histogram_rows_and_per_pane_counts_name_the_rows_over_target():
         "drawlock pane=2 attempts=40 skipped=4 blocked=5 max_consecutive_skips=2\n"
     ), pid=7)
     log.lockhists["draw"] = draw_hist({9: 98, 10: 1, 12: 1})  # <512 µs, <1024 µs, <4096 µs
-    f = p0.lock_figures(log, 0, 1_000_000)
+    f = gl_wait.lock_figures(log, 0, 1_000_000)
     assert f["draw_wait_p99_us_max"] == 1024
     assert (f["draw_waits_ge_1ms_pct_min"], f["draw_waits_ge_1ms_pct_max"]) == (1.0, 2.0)
     assert (f["draws_blocked_pct"], f["max_consecutive_skips"]) == (8.0, 2)
@@ -134,9 +134,9 @@ def test_lock_lines_print_the_rows_and_the_pacing_lines():
     ), pid=7)
     log.lockhists["draw"] = draw_hist({8: 10})
     log.paints = [paint(0, 0, 0), paint(1_000_000, 0, 0, lock=(10, 2_500_000, 10, 0))]
-    f = p0.lock_figures(log, 0, 1_000_001)
+    f = gl_wait.lock_figures(log, 0, 1_000_001)
     f.update(pacing=log.pacing, pacers=log.pacers)
-    lines = p0.lock_lines("default", f)
+    lines = gl_wait.lock_lines("default", f)
     assert lines[0] == ("default: draw lock wait 2.5 ms/s over the window (2.5 ms in 10 waits, mean 250 µs); "
                         "since launch p99 ≤ 256 µs, waits ≥ 1 ms 0.00–0.00 %, max 0 µs")
     assert "  draws in the window: 10 lock attempts, 0.0 % skipped" in lines
