@@ -666,12 +666,6 @@ fn build_profile_editor(
         draft,
         list_features,
     ));
-    prefs_page.add(&shaders::build_shaders_group(
-        &profile,
-        &current_name,
-        draft,
-        shaders::status_source(),
-    ));
 
     // ── Appearance group ─────────────────────────────────────────────
     let appearance_group = adw::PreferencesGroup::builder().title("Appearance").build();
@@ -946,6 +940,13 @@ fn build_profile_editor(
     prefs_page.add(&terminal_group);
     prefs_page.add(&build_notifications_group(&profile, &current_name, draft));
     prefs_page.add(&build_bell_group(&profile, &current_name, draft));
+    // Shaders last: an optional effect, after everything that shapes the terminal itself.
+    prefs_page.add(&shaders::build_shaders_group(
+        &profile,
+        &current_name,
+        draft,
+        shaders::status_source(),
+    ));
 
     // ── Bottom actions ───────────────────────────────────────────────
     let actions_group = adw::PreferencesGroup::new();
@@ -1930,6 +1931,60 @@ mod tests {
             ctx.iteration(false);
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+    }
+
+    /// The Shaders section is the last titled section of the profile page; only the
+    /// Clone/Delete buttons follow it.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shaders_is_the_last_section"]
+    fn shaders_is_the_last_section() {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let home = std::env::temp_dir().join(format!("tililix-prefs-order-{}", std::process::id()));
+        std::fs::create_dir_all(&home).expect("scratch config home");
+        std::env::set_var("XDG_CONFIG_HOME", &home);
+        assert!(crate::config_watcher::config_path().starts_with(&home));
+
+        let app = crate::application::Application::default();
+        let _ = app.seed_workspace();
+        app.set_config_for_test(three_profiles());
+        let window = crate::window::Window::new_empty(&app);
+        window.present();
+        let draft = DraftState::new(app.config());
+        let dialog = show_preferences_from_draft(&window, &draft, Some("work"));
+        pump(300);
+        let nav = find_nav(dialog.upcast_ref()).expect("the navigation view");
+        let page = nav.visible_page().expect("the editor page");
+        let mut titles = Vec::new();
+        let mut stack = vec![page.upcast::<gtk4::Widget>()];
+        while let Some(widget) = stack.pop() {
+            if let Some(group) = widget.downcast_ref::<adw::PreferencesGroup>() {
+                titles.push(group.title().to_string());
+                continue;
+            }
+            let mut children = Vec::new();
+            let mut child = widget.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                children.push(c);
+            }
+            stack.extend(children.into_iter().rev());
+        }
+        let titled: Vec<&str> = titles
+            .iter()
+            .map(String::as_str)
+            .filter(|t| !t.is_empty())
+            .collect();
+        assert_eq!(titled.last(), Some(&"Shaders"), "{titled:?}");
+        assert!(titled.contains(&"Appearance") && titled.contains(&"Shell"));
+        assert_eq!(
+            titles.last().map(String::as_str),
+            Some(""),
+            "the actions close the page"
+        );
+
+        dialog.force_close();
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// Clicking Apply disables it; the keyboard focus it held must land back
