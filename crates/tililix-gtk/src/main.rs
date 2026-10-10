@@ -38,6 +38,7 @@ mod profile_picker;
 mod reconcile;
 mod scoped_css;
 mod shader_loader;
+mod shaders;
 mod shortcuts_window;
 mod sound_picker;
 mod tab;
