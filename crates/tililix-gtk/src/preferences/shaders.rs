@@ -116,14 +116,13 @@ fn animation_at(index: u32) -> ShaderAnimation {
     }
 }
 
-/// The row title: the file name, or the whole entry when it has none; without control or
-/// bidi characters (a file name may hold any).
+/// The row title: the library name for a name entry, the entry as written for a path; without
+/// control or bidi characters (a file name may hold any).
 fn file_title(entry: &ShaderPath) -> String {
-    let title = Path::new(&entry.raw)
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| entry.raw.clone());
-    display_safe(&title)
+    match entry.library_name() {
+        Some(name) => display_safe(name),
+        None => display_safe(&shader_entry_text(entry)),
+    }
 }
 
 /// The library names the "Add Shader" list offers: those no chain entry names (`?name`
@@ -228,30 +227,30 @@ struct RowText {
     icon: Option<(&'static str, &'static str)>,
 }
 
-/// Draft and failed rows, whose subtitle is not the entry, show it in the tooltip. The entry
-/// is shown without control or bidi characters; failure lines arrive already cleaned.
+/// The subtitle is the status only (never the name, which is the title); the tooltip shows
+/// the entry as written, then a failure's next lines. The entry is shown without control or
+/// bidi characters; failure lines arrive already cleaned.
 fn row_text(entry: &ShaderPath, state: &RowState) -> RowText {
     let written = display_safe(&shader_entry_text(entry));
-    let plain = |icon| RowText {
-        subtitle: written.clone(),
-        tooltip: None,
+    let status = |subtitle: &str, icon| RowText {
+        subtitle: subtitle.to_owned(),
+        tooltip: Some(written.clone()),
         icon,
     };
     match state {
-        RowState::NotApplied => RowText {
-            subtitle: "Not applied yet".to_owned(),
-            tooltip: Some(written.clone()),
-            icon: None,
-        },
-        RowState::Unknown => plain(None),
-        RowState::Status(FileStatus::Pending) => {
-            plain(Some(("content-loading-symbolic", "Compiling")))
+        RowState::NotApplied => status("Not applied yet", None),
+        RowState::Unknown => status("", None),
+        RowState::Status(FileStatus::Pending) => status(
+            "Compiling…",
+            Some(("content-loading-symbolic", "Compiling")),
+        ),
+        RowState::Status(FileStatus::Ready) => {
+            status("Ready", Some(("object-select-symbolic", "Ready")))
         }
-        RowState::Status(FileStatus::Ready) => plain(Some(("object-select-symbolic", "Ready"))),
-        RowState::Status(FileStatus::Skipped) => plain(Some((
-            "action-unavailable-symbolic",
+        RowState::Status(FileStatus::Skipped) => status(
             "Skipped: file not found",
-        ))),
+            Some(("action-unavailable-symbolic", "Skipped: file not found")),
+        ),
         RowState::Status(FileStatus::Failed { first, more }) => RowText {
             subtitle: first.clone(),
             tooltip: Some(
@@ -1023,34 +1022,55 @@ mod tests {
                     RowState::Status(failed)
                 ]
             ),
-            "Failed: crt.glsl"
+            "Failed: ~/s/crt.glsl"
         );
+        assert_eq!(file_title(&entry("~")), "~", "a path as written");
         assert_eq!(
-            file_title(&entry("~")),
-            "~",
-            "no file name: the entry itself"
+            file_title(&entry("?crt.glsl")),
+            "crt",
+            "a name: just the name"
         );
+        assert_eq!(file_title(&entry("?/s/crt.glsl")), "?/s/crt.glsl");
     }
 
     #[test]
-    fn row_text_shows_the_entry_or_the_status() {
+    fn row_text_shows_the_status_and_never_the_name() {
         let b = entry("?~/s/b.glsl");
+        let subtitle = |state: RowState| row_text(&b, &state).subtitle;
+        assert_eq!(subtitle(RowState::Unknown), "");
+        assert_eq!(subtitle(RowState::NotApplied), "Not applied yet");
         assert_eq!(
-            row_text(&b, &RowState::Unknown),
-            RowText {
-                subtitle: "?~/s/b.glsl".into(),
-                tooltip: None,
-                icon: None
-            }
+            subtitle(RowState::Status(FileStatus::Pending)),
+            "Compiling…"
         );
+        assert_eq!(subtitle(RowState::Status(FileStatus::Ready)), "Ready");
         assert_eq!(
-            row_text(&b, &RowState::NotApplied),
-            RowText {
-                subtitle: "Not applied yet".into(),
-                tooltip: Some("?~/s/b.glsl".into()),
-                icon: None
-            }
+            subtitle(RowState::Status(FileStatus::Skipped)),
+            "Skipped: file not found"
         );
+        for state in [
+            RowState::Unknown,
+            RowState::NotApplied,
+            RowState::Status(FileStatus::Ready),
+        ] {
+            assert_eq!(
+                row_text(&b, &state).tooltip.as_deref(),
+                Some("?~/s/b.glsl"),
+                "the entry as written, in the tooltip only"
+            );
+        }
+        let crt = entry("crt");
+        for state in [
+            RowState::Unknown,
+            RowState::NotApplied,
+            RowState::Status(FileStatus::Pending),
+            RowState::Status(FileStatus::Ready),
+        ] {
+            assert!(
+                !row_text(&crt, &state).subtitle.contains("crt"),
+                "{state:?}"
+            );
+        }
         let status = |s| row_text(&b, &RowState::Status(s)).icon;
         assert_eq!(
             status(FileStatus::Pending),
@@ -1064,6 +1084,7 @@ mod tests {
             status(FileStatus::Skipped),
             Some(("action-unavailable-symbolic", "Skipped: file not found"))
         );
+        assert_eq!(row_text(&b, &RowState::NotApplied).icon, None);
         let failed = FileStatus::Failed {
             first: "b.glsl:12: error: x".into(),
             more: (13..20).map(|l| format!("b.glsl:{l}: error")).collect(),
@@ -1078,14 +1099,6 @@ mod tests {
             "the entry, then the next few lines"
         );
         assert_eq!(text.icon, Some(("dialog-error-symbolic", "Failed")));
-        let alone = FileStatus::Failed {
-            first: "x".into(),
-            more: vec![],
-        };
-        assert_eq!(
-            row_text(&b, &RowState::Status(alone)).tooltip.as_deref(),
-            Some("?~/s/b.glsl")
-        );
     }
 
     /// Adversary: an entry whose file name carries a bidi override, a C0 byte and an escape
@@ -1094,7 +1107,7 @@ mod tests {
     fn hostile_entries_are_shown_without_controls_or_bidi_overrides() {
         let clean = |text: &str| !text.chars().any(|c| c.is_control() || c == '\u{202E}');
         let hostile = entry("~/s/ev\u{202E}il\u{7}\u{1b}[2J.glsl");
-        assert_eq!(file_title(&hostile), "evil[2J.glsl");
+        assert_eq!(file_title(&hostile), "~/s/evil[2J.glsl");
         let failed = RowState::Status(FileStatus::Failed {
             first: "x".into(),
             more: vec![],
@@ -1106,7 +1119,7 @@ mod tests {
             assert!(tooltip.lines().all(clean), "{tooltip:?}");
         }
         let subtitle = expander_subtitle(std::slice::from_ref(&hostile), &[failed]);
-        assert_eq!(subtitle, "Failed: evil[2J.glsl");
+        assert_eq!(subtitle, "Failed: ~/s/evil[2J.glsl");
     }
 
     #[test]
@@ -1419,13 +1432,18 @@ mod tests {
         assert!(!expander.is_expanded(), "collapsed");
         assert_eq!(expander.property::<String>("subtitle"), "2 shaders");
         let crt = row_titled::<adw::ActionRow>(&group, "crt");
-        assert_eq!(crt.subtitle().as_deref(), Some("crt"), "a name as written");
-        let markup = row_titled::<adw::ActionRow>(&group, "<b>b.glsl");
+        assert_eq!(
+            crt.subtitle().as_deref(),
+            Some("Compiling…"),
+            "the status, never the name again"
+        );
+        let markup = row_titled::<adw::ActionRow>(&group, "?~/<b>b.glsl");
         assert!(
             !markup.property::<bool>("use-markup"),
             "a file name is text, never markup"
         );
-        assert_eq!(markup.subtitle().as_deref(), Some("?~/<b>b.glsl"));
+        assert_eq!(markup.subtitle().as_deref(), Some("Compiling…"));
+        assert_eq!(markup.tooltip_text().as_deref(), Some("?~/<b>b.glsl"));
         assert!(has_icon(&markup, "Compiling"));
         let library_row = row_titled::<adw::ActionRow>(&group, "Shader Library");
         assert_eq!(
@@ -1449,8 +1467,11 @@ mod tests {
             },
         ];
         status.changed("work");
-        assert_eq!(expander.property::<String>("subtitle"), "Failed: <b>b.glsl");
-        let failed = row_titled::<adw::ActionRow>(&group, "<b>b.glsl");
+        assert_eq!(
+            expander.property::<String>("subtitle"),
+            "Failed: ?~/<b>b.glsl"
+        );
+        let failed = row_titled::<adw::ActionRow>(&group, "?~/<b>b.glsl");
         assert_eq!(failed.subtitle().as_deref(), Some("b.glsl:12: error: x"));
         assert_eq!(
             failed.tooltip_text().as_deref(),
@@ -1460,6 +1481,12 @@ mod tests {
             &row_titled::<adw::ActionRow>(&group, "crt"),
             "Ready"
         ));
+        assert_eq!(
+            row_titled::<adw::ActionRow>(&group, "crt")
+                .subtitle()
+                .as_deref(),
+            Some("Ready")
+        );
 
         // Reload: a new generation, and the library read again.
         library.names.borrow_mut().push("bloom".into());
@@ -1629,7 +1656,7 @@ mod tests {
             "Failed: <b>x",
             "<b>x",
             "<b>x:1: error: <i>",
-            "a&b.glsl",
+            "a&b",
             "<u>y</u>",
             "z",
         ] {
