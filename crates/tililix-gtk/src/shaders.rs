@@ -715,6 +715,9 @@ impl ShaderRegistry {
         for (key, sources) in wanted {
             let Some(chain) = with_library(|gl, library| library.request_chain(gl, &sources))
             else {
+                // No usable context: panes exist, so GL was initialised, which leaves only a
+                // fatal context loss. The alert is up and nothing draws again; the keys keep
+                // no chain and nothing is retried.
                 return;
             };
             #[cfg(test)]
