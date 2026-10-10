@@ -18,7 +18,8 @@ use shaded::{
 use tililix_render::frame::FrameRenderer;
 use tililix_render::gl::GlApi;
 use tililix_render::testing::apis_under_test;
-use tililix_render::types::{FrameParams, PresentMode};
+use tililix_render::types::{CursorStyle, FrameParams, PresentMode};
+use tililix_vt::snapshot::{CursorShape, Snapshot};
 
 #[test]
 fn shader_golden_passthrough_matches_the_unshaded_frame() {
@@ -234,4 +235,117 @@ fn shader_golden_direct_matches_final_pass_after_decode() {
             assert!(worst <= 2, "{api:?}: worst channel difference {worst}");
         }
     }
+}
+
+/// Green over the whole pane while the ripple shaders' trigger holds: the cursor width moved
+/// by at least half the wider of the two rects, less than 150 ms of pane time ago.
+const WIDTH_CHANGE_PROBE: &str = "void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    float widthChange = abs(iCurrentCursor.z - iPreviousCursor.z);
+    float threshold = 0.5 * max(iCurrentCursor.z, iPreviousCursor.z);
+    bool animating = (iTime - iTimeCursorChange) / 0.15 < 1.0;
+    fragColor = widthChange >= threshold && animating
+        ? vec4(0.0, 1.0, 0.0, 1.0)
+        : texture(iChannel0, fragCoord / iResolution.xy);
+}";
+
+/// `p` with the cursor style the pane draws for the snapshot's DECSCUSR shape (focused).
+fn styled(mut p: FrameParams, snap: &Snapshot) -> FrameParams {
+    p.cursor_style = match snap.cursor().expect("cursor").shape {
+        CursorShape::Block => CursorStyle::Block,
+        CursorShape::BlockHollow => CursorStyle::Hollow,
+        CursorShape::Bar => CursorStyle::Bar,
+        CursorShape::Underline => CursorStyle::Underline,
+    };
+    p
+}
+
+#[test]
+fn shader_cursor_shape_change_in_place_fires_the_width_change_trigger() {
+    let api = GlApi::Gl33Core;
+    let (mut fx, mut term, mut snap) = scene(api);
+    let (lib, chain) = library_with(&fx, &[inline(WIDTH_CHANGE_PROBE)]);
+    let passes = lib.programs(chain).expect("ready");
+    let corner = (0, 0);
+    let fired = |fx: &mut fixture::Fixture, snap: &Snapshot, seq, ms| {
+        let mut p = styled(fx.params(snap), snap);
+        p.cursor_visible = true;
+        p.shader = at(chain, seq, ms);
+        let (_, img) = fx.draw_shaded(snap, &p, passes);
+        px(&img, corner) == [0, 255, 0, 255]
+    };
+    // Block from the start; the first frame's change from the zero rect has died out by 500 ms.
+    refresh(&mut term, &mut snap, b"\x1b[2;5H\x1b[2 q");
+    fired(&mut fx, &snap, 0, 0);
+    assert!(!fired(&mut fx, &snap, 1, 500), "no change, no trigger");
+    // Insert mode as vim's t_SI and Neovim send it: same cell, block to bar.
+    refresh(&mut term, &mut snap, b"\x1b[?25l\x1b[6 q\x1b[?25h");
+    assert!(
+        fired(&mut fx, &snap, 2, 1_000),
+        "block to bar fires at once"
+    );
+    assert!(fired(&mut fx, &snap, 3, 1_100), "and still 100 ms later");
+    assert!(!fired(&mut fx, &snap, 4, 1_200), "and is over after 150 ms");
+    // Back to normal mode: bar to block.
+    refresh(&mut term, &mut snap, b"\x1b[2 q");
+    assert!(fired(&mut fx, &snap, 5, 2_000), "bar to block fires");
+    assert!(!fired(&mut fx, &snap, 6, 2_200), "once");
+}
+
+#[test]
+fn shader_ripple_cursor_rings_on_a_block_to_bar_change() {
+    let api = GlApi::Gl33Core;
+    let (mut fx, mut term, mut snap) = scene(api);
+    let (lib, chain) = library_with(&fx, &[corpus("ripple_cursor.glsl")]);
+    let passes = lib.programs(chain).expect("ready");
+    let draw = |fx: &mut fixture::Fixture, snap: &Snapshot, seq, ms| {
+        let mut p = styled(fx.params(snap), snap);
+        p.cursor_visible = true;
+        p.shader = at(chain, seq, ms);
+        fx.draw_shaded(snap, &p, passes).1
+    };
+    refresh(&mut term, &mut snap, b"\x1b[2;5H\x1b[2 q");
+    draw(&mut fx, &snap, 0, 0);
+    draw(&mut fx, &snap, 1, 500);
+    refresh(&mut term, &mut snap, b"\x1b[6 q");
+    draw(&mut fx, &snap, 2, 1_000);
+    let ringing = draw(&mut fx, &snap, 3, 1_040);
+    let settled = draw(&mut fx, &snap, 4, 1_500);
+    assert!(
+        worst_diff(&ringing, &settled) > 8,
+        "40 ms after the bar replaced the block, the ripple shows around the cursor"
+    );
+}
+
+#[test]
+fn shader_cursor_width_change_is_judged_frame_to_frame() {
+    let api = GlApi::Gl33Core;
+    let (mut fx, mut term, mut snap) = scene(api);
+    let (lib, chain) = library_with(&fx, &[inline(WIDTH_CHANGE_PROBE)]);
+    let passes = lib.programs(chain).expect("ready");
+    let fired = |fx: &mut fixture::Fixture, snap: &Snapshot, seq, ms| {
+        let mut p = styled(fx.params(snap), snap);
+        p.cursor_visible = true;
+        p.shader = at(chain, seq, ms);
+        let (_, img) = fx.draw_shaded(snap, &p, passes);
+        px(&img, (0, 0)) == [0, 255, 0, 255]
+    };
+    refresh(&mut term, &mut snap, b"\x1b[2;5H\x1b[2 q");
+    fired(&mut fx, &snap, 0, 0);
+    // Block to bar, then a move a frame later (a shell redrawing its prompt): the move is
+    // the newest change, bar to bar, so the width trigger ends early, as in Ghostty.
+    refresh(&mut term, &mut snap, b"\x1b[6 q");
+    assert!(fired(&mut fx, &snap, 1, 1_000), "the shape change fires");
+    refresh(&mut term, &mut snap, b"\x1b[3;8H");
+    assert!(
+        !fired(&mut fx, &snap, 2, 1_005),
+        "the next frame's move replaces it"
+    );
+    // Both in one frame: the drawn rect goes from block to a bar elsewhere, which fires.
+    refresh(&mut term, &mut snap, b"\x1b[2 q");
+    fired(&mut fx, &snap, 3, 2_000);
+    refresh(&mut term, &mut snap, b"\x1b[6 q\x1b[1;2H");
+    assert!(
+        fired(&mut fx, &snap, 4, 3_000),
+        "shape change and move in one frame fire"
+    );
 }
