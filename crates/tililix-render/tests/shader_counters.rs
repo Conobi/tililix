@@ -244,7 +244,7 @@ fn three_failing_shader_frames_in_a_row_fail_the_chain() {
         p.shader = at(doomed, 0, 0);
         fx.frame_shaded(&snap, &p, &stale);
         doomed_lib.release_chain(fx.gl(), doomed);
-        let plain = |err: &RenderError| matches!(err, RenderError::Gl(e) if !e.to_string().contains("shader chain failed"));
+        let plain = not_yet_failed;
         for attempt in 0..2 {
             let err = failing(&mut fx, &snap, &p, &stale);
             assert!(plain(&err), "{api:?} attempt {attempt}: {err}");
@@ -259,15 +259,8 @@ fn three_failing_shader_frames_in_a_row_fail_the_chain() {
                 "{api:?}: a success reset the count ({attempt}): {err}"
             );
         }
-        match failing(&mut fx, &snap, &p, &stale) {
-            RenderError::Gl(GlError::Shader(message)) => {
-                assert!(
-                    message.starts_with("shader chain failed: "),
-                    "{api:?}: {message}"
-                )
-            }
-            other => panic!("{api:?}: {other}"),
-        }
+        let err = failing(&mut fx, &snap, &p, &stale);
+        assert!(chain_failed(&err), "{api:?}: {err}");
         fx.frame_shaded(&snap, &good_p, good_lib.programs(good).expect("ready"));
     }
 }
@@ -350,14 +343,14 @@ fn the_cursor_uniform_frames_the_drawn_cursor() {
     }
 }
 
-/// True for a frame error that has not (yet) failed the chain.
+/// True for a GL frame error that has not (yet) failed the chain.
 fn not_yet_failed(err: &RenderError) -> bool {
-    matches!(err, RenderError::Gl(e) if !e.to_string().contains("shader chain failed"))
+    matches!(err, RenderError::Gl(e) if !matches!(e, GlError::ShaderChainFailed(_)))
 }
 
-/// True for the error that fails the chain.
+/// True for the error that fails the chain, whatever its wording.
 fn chain_failed(err: &RenderError) -> bool {
-    matches!(err, RenderError::Gl(GlError::Shader(m)) if m.starts_with("shader chain failed: "))
+    matches!(err, RenderError::Gl(GlError::ShaderChainFailed(_)))
 }
 
 #[test]

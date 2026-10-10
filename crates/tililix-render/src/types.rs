@@ -609,6 +609,11 @@ pub enum GlError {
     Version { found: String },
     #[error("shader compile/link failed: {0}")]
     Shader(String),
+    /// The renderer gave up on a pane's custom shader chain after failing frames in a row
+    /// (`SHADER_FAILURE_LIMIT`); the chain's profile draws unshaded until it changes. Carries
+    /// the last frame's error.
+    #[error("shader chain failed: {0}")]
+    ShaderChainFailed(String),
     #[error("framebuffer incomplete: {0:#x}")]
     Framebuffer(u32),
     #[error("GL error {0:#x}")]

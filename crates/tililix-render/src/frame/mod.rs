@@ -827,9 +827,9 @@ impl FrameRenderer for Renderer {
 
     /// Unshaded when `params.shader` is None, `passes` is empty or the cell area has no
     /// height, or when the context cannot build the composite program (that failure is cached,
-    /// never retried in a frame). Three failing shader frames of one chain in a row (GL errors, a lost context
-    /// excepted) return `GlError::Shader("shader chain failed: …")`; a success, a frame of
-    /// another chain or an unshaded frame starts the count over.
+    /// never retried in a frame). `SHADER_FAILURE_LIMIT` failing shader frames of one chain in a
+    /// row (GL errors, a lost context excepted) return `GlError::ShaderChainFailed`; a success,
+    /// a frame of another chain or an unshaded frame starts the count over.
     fn render_shaded(
         &mut self,
         gl: &Gl,
@@ -876,9 +876,7 @@ impl FrameRenderer for Renderer {
                     return Err(RenderError::Gl(err));
                 }
                 self.shader_failures = 0;
-                Err(RenderError::Gl(GlError::Shader(format!(
-                    "{SHADER_CHAIN_FAILED}{err}"
-                ))))
+                Err(RenderError::Gl(GlError::ShaderChainFailed(err.to_string())))
             }
             Err(other) => Err(other),
         }
@@ -961,9 +959,7 @@ fn idx(n: usize) -> u32 {
 /// Opacity below which unfocused text is drawn as blocks instead of glyphs.
 const REDACT_THRESHOLD: f32 = 0.2;
 /// Failing shader frames in a row after which the chain is reported failed.
-const SHADER_FAILURE_LIMIT: u32 = 3;
-/// Message prefix of the error that fails a chain.
-const SHADER_CHAIN_FAILED: &str = "shader chain failed: ";
+pub const SHADER_FAILURE_LIMIT: u32 = 3;
 
 /// Desaturates toward WCAG luminance gray, then lowers alpha; returns (rgb, alpha, redacted)
 /// where redacted = opacity < 0.2 (draw a block, not text). Channels are straight sRGB in 0..=1.

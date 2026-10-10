@@ -180,13 +180,10 @@ pub(crate) fn runtime_gtk() -> (u32, u32) {
 /// Failures are logged at most this often per pane.
 const FAILURE_LOG_INTERVAL: Duration = Duration::from_secs(1);
 
-/// How the renderer words giving up on a pane's shader chain (inside `GlError::Shader`).
-const CHAIN_FAILED_PREFIX: &str = "shader chain failed: ";
-
 /// Whether `err` is the renderer giving up on a shader chain, which fails the chain's keys
 /// for their generation (not a lost context, a pool miss or another GL error).
 fn is_chain_failure(err: &RenderError) -> bool {
-    matches!(err, RenderError::Gl(GlError::Shader(message)) if message.starts_with(CHAIN_FAILED_PREFIX))
+    matches!(err, RenderError::Gl(GlError::ShaderChainFailed(_)))
 }
 
 /// Produces pane textures for one `PaneSurface`. `InlinePresenter` renders synchronously on
@@ -1435,11 +1432,18 @@ mod tests {
         );
     }
 
-    /// Lost contexts, pool misses and other shader errors leave the chain's keys alone.
+    /// Only the renderer's typed give-up fails a chain, whatever either message says; lost
+    /// contexts, pool misses and other shader errors leave the chain's keys alone.
     #[test]
-    fn only_the_chain_failure_prefix_fails_a_chain() {
+    fn only_the_typed_chain_failure_fails_a_chain() {
+        let given_up = |m: &str| RenderError::Gl(GlError::ShaderChainFailed(m.into()));
+        assert!(is_chain_failure(&given_up("GL error 0x505")));
+        assert!(
+            is_chain_failure(&given_up("")),
+            "the wording is not the contract"
+        );
         let shader = |m: &str| RenderError::Gl(GlError::Shader(m.into()));
-        assert!(is_chain_failure(&shader(
+        assert!(!is_chain_failure(&shader(
             "shader chain failed: GL error 0x505"
         )));
         assert!(!is_chain_failure(&shader("compile failed")));
