@@ -9,10 +9,11 @@ mod golden_common;
 #[path = "gl_runner/shaded.rs"]
 mod shaded;
 
-use shaded::{at, inline, library_with, scene, PASSTHROUGH};
+use fixture::{px, refresh};
+use shaded::{at, decode, inline, library_with, scene, HALVES, PASSTHROUGH, TIME_RED};
 use tililix_render::frame::FrameRenderer;
 use tililix_render::testing::apis_under_test;
-use tililix_render::types::PresentMode;
+use tililix_render::types::{FrameParams, PresentMode};
 
 #[test]
 fn a_shaded_frame_draws_the_scene_then_n_passes_and_one_composite() {
@@ -34,5 +35,159 @@ fn a_shaded_frame_draws_the_scene_then_n_passes_and_one_composite() {
             assert_eq!(stats.draw_calls, scene_draws + n + 1, "{api:?} n={n}");
             assert_eq!(stats.draw_calls, final_pass + n, "{api:?}: the composite replaces the final pass");
         }
+    }
+}
+
+#[test]
+fn shader_textures_stay_within_the_pool_scene_and_two_pass_targets() {
+    for api in apis_under_test() {
+        for (n, pass_targets) in [(1usize, 1u64), (3, 2)] {
+            let (mut fx, _term, snap) = scene(api);
+            let (lib, chain) = library_with(&fx, &vec![inline(PASSTHROUGH); n]);
+            let passes = lib.programs(chain).expect("ready");
+            let mut p = fx.params(&snap);
+            p.top_inset_px = 34;
+            p.size_px.1 += 34;
+            p.shader = at(chain, 0, 0);
+            let (w, h) = p.size_px;
+            let full = u64::from(w) * u64::from(h) * 4;
+            let cell = u64::from(w) * u64::from(h - 34) * 4;
+            let held: Vec<_> = (0..3)
+                .map(|_| fx.try_render_shaded(&snap, &p, passes).expect("frame"))
+                .collect();
+            let resident = held[2].stats.texture_bytes_resident;
+            assert_eq!(resident, 3 * full + (1 + pass_targets) * cell, "{api:?} n={n}");
+            assert!(resident <= (3 + 1 + pass_targets) * full);
+            held.into_iter().for_each(|f| fx.reclaim(f));
+        }
+    }
+}
+
+#[test]
+fn an_animation_only_frame_redraws_no_scene() {
+    for api in apis_under_test() {
+        let (mut fx, mut term, mut snap) = scene(api);
+        let (lib, chain) = library_with(&fx, &[inline(TIME_RED)]);
+        let passes = lib.programs(chain).expect("ready");
+        let mut p = fx.params(&snap);
+        p.shader = at(chain, 0, 1_000);
+        let (first, img1) = fx.draw_shaded(&snap, &p, passes);
+        assert_eq!(first.rows_rebuilt, 3, "{api:?}");
+        p.shader = at(chain, 1, 1_250);
+        let (second, img2) = fx.draw_shaded(&snap, &p, passes);
+        assert_eq!(second.rows_rebuilt, 0, "{api:?}");
+        assert_eq!(second.upload_instance_bytes, 0, "{api:?}");
+        assert_eq!(second.upload_atlas_bytes, 0, "{api:?}");
+        assert_eq!(second.draw_calls, 2, "{api:?}: one pass and the composite");
+        assert!(px(&img1, (2, 2))[0] <= 1, "{api:?}: fract(1.0) = 0");
+        assert!(
+            (decode(px(&img2, (2, 2))[0]) - 0.25).abs() < 0.01,
+            "{api:?}: fract(1.25) = 0.25, got {:?}",
+            px(&img2, (2, 2))
+        );
+        refresh(&mut term, &mut snap, b"!");
+        p.shader = at(chain, 2, 1_300);
+        let third = fx.frame_shaded(&snap, &p, passes);
+        assert!(third.rows_rebuilt >= 1 && third.draw_calls > 2, "{api:?}: {third:?}");
+    }
+}
+
+#[test]
+fn hiding_frees_the_shader_targets_and_reveal_recreates_them() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = scene(api);
+        let (lib, chain) = library_with(&fx, &[inline(HALVES)]);
+        let passes = lib.programs(chain).expect("ready");
+        let mut p = fx.params(&snap);
+        p.shader = at(chain, 0, 0);
+        fx.frame_shaded(&snap, &p, passes);
+        fx.hide(None);
+        let memory = fx.renderer.memory();
+        assert_eq!(
+            (memory.textures, memory.texture_bytes, memory.instance_bytes),
+            (0, 0, 0),
+            "{api:?}"
+        );
+        let stats = fx.frame_shaded(&snap, &p, passes);
+        assert_eq!(stats.rows_rebuilt, 3, "{api:?}: full rebuild after a reveal");
+        assert_eq!(fx.renderer.memory().textures, 3, "{api:?}: pool + scene + one pass target");
+    }
+}
+
+#[test]
+fn leaving_the_chain_frees_its_targets() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = scene(api);
+        let (lib, chain) = library_with(&fx, &[inline(HALVES)]);
+        let mut p = fx.params(&snap);
+        let unshaded = p.clone();
+        p.shader = at(chain, 0, 0);
+        fx.frame_shaded(&snap, &p, lib.programs(chain).expect("ready"));
+        fx.frame(&snap, &unshaded);
+        let memory = fx.renderer.memory();
+        let full = u64::from(p.size_px.0) * u64::from(p.size_px.1) * 4;
+        assert_eq!(memory.textures, 2, "{api:?}: pool + full-size scene");
+        assert_eq!(memory.texture_bytes, 2 * full, "{api:?}");
+    }
+}
+
+#[test]
+fn a_lost_context_forgets_the_shader_targets_and_shading_resumes() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = scene(api);
+        let (mut lib, chain) = library_with(&fx, &[inline(HALVES)]);
+        let mut p = fx.params(&snap);
+        p.shader = at(chain, 0, 0);
+        fx.frame_shaded(&snap, &p, lib.programs(chain).expect("ready"));
+        fx.context_lost();
+        lib.context_lost();
+        let memory = fx.renderer.memory();
+        assert_eq!((memory.texture_bytes, memory.instance_bytes), (0, 0), "{api:?}");
+        assert_eq!(
+            shaded::settle(&mut lib, fx.gl(), chain),
+            tililix_render::shader::library::ChainStatus::Ready
+        );
+        let stats = fx.frame_shaded(&snap, &p, lib.programs(chain).expect("ready again"));
+        assert_eq!(stats.shader_passes, 1, "{api:?}");
+    }
+}
+
+#[test]
+fn a_resize_reallocates_the_shader_targets() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = scene(api);
+        let (lib, chain) = library_with(&fx, &[inline(HALVES)]);
+        let passes = lib.programs(chain).expect("ready");
+        let mut p = fx.params(&snap);
+        p.shader = at(chain, 0, 0);
+        fx.frame_shaded(&snap, &p, passes);
+        p.size_px.0 += 10;
+        let stats = fx.frame_shaded(&snap, &p, passes);
+        assert_eq!(stats.texture_allocations, 3, "{api:?}: pool texture, scene, pass target");
+        let (w, h) = p.size_px;
+        assert_eq!(
+            fx.renderer.memory().texture_bytes,
+            3 * u64::from(w) * u64::from(h) * 4,
+            "{api:?}: one pool texture of each size freed"
+        );
+    }
+}
+
+#[test]
+fn no_cell_area_or_no_pass_renders_unshaded() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = scene(api);
+        let (lib, chain) = library_with(&fx, &[inline(HALVES)]);
+        let mut p = fx.params(&snap);
+        p.shader = at(chain, 0, 0);
+        let empty = fx.frame_shaded(&snap, &p, &[]);
+        assert_eq!(empty.shader_passes, 0, "{api:?}: no passes");
+        let mut no_cells = p.clone();
+        no_cells.top_inset_px = no_cells.size_px.1;
+        let header_only = fx.frame_shaded(&snap, &no_cells, lib.programs(chain).expect("ready"));
+        assert_eq!(header_only.shader_passes, 0, "{api:?}: zero-height cell area");
+        let unshaded = FrameParams { shader: None, ..p };
+        let plain = fx.frame_shaded(&snap, &unshaded, lib.programs(chain).expect("ready"));
+        assert_eq!(plain.shader_passes, 0, "{api:?}: no shader frame");
     }
 }
