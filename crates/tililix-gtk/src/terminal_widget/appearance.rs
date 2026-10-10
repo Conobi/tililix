@@ -196,6 +196,19 @@ impl super::TerminalWidget {
         self.force_repaint();
     }
 
+    /// The pane draws with `profile` from now on (spawn, profile switch, hot reload): takes the
+    /// profile's current chain key, reusing a ready or failed chain, and its animation mode.
+    /// Does nothing when neither changed.
+    pub(crate) fn apply_shader_profile(&self, profile_name: &str, profile: &tililix_core::Profile) {
+        let key = crate::shaders::registry().key(profile_name);
+        self.imp().set_shader(key, profile.custom_shader_animation);
+    }
+
+    /// The pane's chain linked, failed or restarted: redraws.
+    pub(crate) fn on_shader_chain_changed(&self) {
+        self.imp().queue_draw();
+    }
+
     /// Feeds a cursor-style DECSCUSR escape sequence to the terminal.
     ///
     /// Called by the config hot-reload pipeline when `ConfigChange::CURSOR` is set.

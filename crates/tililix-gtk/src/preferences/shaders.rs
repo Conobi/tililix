@@ -19,7 +19,6 @@ use tililix_core::{ShaderAnimation, ShaderPath};
 use super::{profile_editor, DraftState, ProfileEdit};
 
 /// One file row's status for the applied profile.
-#[cfg_attr(not(test), expect(dead_code, reason = "built by the shader registry"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FileStatus {
     /// Read; its chain is compiling.
@@ -50,7 +49,6 @@ pub(crate) struct StatusWatch(pub(crate) Option<Box<dyn FnOnce()>>);
 
 impl StatusWatch {
     /// A watch that runs `on_drop` once when it goes.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by the shader registry"))]
     pub(crate) fn new(on_drop: impl FnOnce() + 'static) -> Self {
         Self(Some(Box::new(on_drop)))
     }
@@ -69,8 +67,10 @@ impl Drop for StatusWatch {
 pub(crate) type ShaderStatus = Rc<dyn ShaderStatusSource>;
 
 /// No running app behind the editor: no statuses, reload does nothing.
+#[cfg(test)]
 pub(crate) struct NoShaderStatus;
 
+#[cfg(test)]
 impl ShaderStatusSource for NoShaderStatus {
     /// Always empty: every status is unknown.
     fn files(&self, _profile: &str) -> Vec<FileStatus> {
@@ -84,9 +84,9 @@ impl ShaderStatusSource for NoShaderStatus {
     }
 }
 
-/// The app's status source: [`NoShaderStatus`], so every status is unknown.
+/// The app's status source: the shader registry.
 pub(super) fn status_source() -> ShaderStatus {
-    Rc::new(NoShaderStatus)
+    crate::shaders::registry()
 }
 
 /// The Animation combo's entries, in [`animation_index`] order.
@@ -762,7 +762,7 @@ mod tests {
 
     #[test]
     fn no_status_source_knows_nothing() {
-        let status = status_source();
+        let status: ShaderStatus = Rc::new(NoShaderStatus);
         assert!(status.files("work").is_empty());
         status.reload("work");
         let _watch = status.watch(Box::new(|_| panic!("no source ever calls back")));

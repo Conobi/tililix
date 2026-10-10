@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tililix_core::bench::LockSite;
-use tililix_core::PaneBackground;
+use tililix_core::{ChainKey, PaneBackground, ShaderAnimation};
 use tililix_render::types::{FeatureSetId, FrameParams, SrgbAlpha, UnfocusedEffects};
 use tililix_term::hold::{self, HoldDecision, HOLD_TIMEOUT};
 use tililix_term::pacing::Route;
@@ -53,6 +53,13 @@ pub(in crate::terminal_widget) struct FrameState {
     pub(in crate::terminal_widget) grid: Cell<Option<GridSize>>,
     /// The fallback colour last handed to the surface.
     pub(in crate::terminal_widget) fallback: Cell<Option<SrgbAlpha>>,
+    /// The chain key and animation mode of the pane's profile; `None` without one.
+    pub(in crate::terminal_widget) shader: RefCell<Option<PaneShader>>,
+    /// Moves at every animation step, so an animating pane's frame key changes.
+    pub(in crate::terminal_widget) anim_seq: Cell<u64>,
+    /// Frame-clock time (µs) of the pane's first drawn frame: the origin of its shader time,
+    /// never reset by focus, hide, reload or profile switch.
+    pub(in crate::terminal_widget) first_frame_us: Cell<Option<i64>>,
     /// Whether the next draw may give up on the terminal lock (one skip, then a blocking draw).
     pub(in crate::terminal_widget) lock_policy: Cell<DrawLockPolicy>,
     /// The kept snapshot can stand in for a skipped copy: false until the first copy, after
@@ -85,6 +92,13 @@ pub(in crate::terminal_widget) struct AppliedFont {
     pub(in crate::terminal_widget) feature_set: FeatureSetId,
     pub(in crate::terminal_widget) ligatures: bool,
     pub(in crate::terminal_widget) scale: f64,
+}
+
+/// What the pane's profile asks of the shader registry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::terminal_widget) struct PaneShader {
+    pub(in crate::terminal_widget) key: ChainKey,
+    pub(in crate::terminal_widget) animation: ShaderAnimation,
 }
 
 /// The widget-owned half of a frame, gathered before the snapshot is read.
@@ -402,6 +416,33 @@ impl super::TerminalWidget {
         if let Some(surface) = self.surface.borrow().as_ref() {
             surface.queue_draw();
         }
+    }
+
+    /// The pane now draws with `key` (`None`: no shader). Moves its registration when the key
+    /// changed (the registry compiles the new chain from an idle), then redraws.
+    pub(in crate::terminal_widget) fn set_shader(
+        &self,
+        key: Option<ChainKey>,
+        animation: ShaderAnimation,
+    ) {
+        let next = key.map(|key| PaneShader { key, animation });
+        let previous = self.frame.shader.replace(next.clone());
+        if previous == next {
+            return;
+        }
+        let previous_key = previous.map(|p| p.key);
+        let next_key = next.map(|p| p.key);
+        if previous_key != next_key {
+            let registry = crate::shaders::registry();
+            let widget = self.obj();
+            if let Some(key) = &previous_key {
+                registry.detach(key, &widget);
+            }
+            if let Some(key) = &next_key {
+                registry.attach(key, &widget);
+            }
+        }
+        self.queue_draw();
     }
 
     /// Frees the snapshot's grid and image cache (pane hidden); the next

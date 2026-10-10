@@ -964,6 +964,8 @@ mod imp {
                 crate::keybinds::reload_keybinds(&initial_config.keybindings);
             }
 
+            // Every profile gets its shader generation before any pane exists.
+            crate::shaders::registry().on_config_replaced(None, &initial_config);
             // Store initial config and start file watcher.
             *self.config.borrow_mut() = initial_config;
             *self.config_watcher.borrow_mut() = crate::config_watcher::ConfigWatcher::start();
@@ -1263,7 +1265,8 @@ impl Application {
         }
 
         log::info!("config changed: {changes:?}");
-        *imp.config.borrow_mut() = new_config.clone();
+        let old = std::mem::replace(&mut *imp.config.borrow_mut(), new_config.clone());
+        crate::shaders::registry().on_config_replaced(Some(&old), &new_config);
         self.apply_config_changes(&new_config, changes);
     }
 
@@ -1431,7 +1434,8 @@ impl Application {
         if changes.is_empty() {
             return;
         }
-        *self.imp().config.borrow_mut() = new_config.clone();
+        let old = std::mem::replace(&mut *self.imp().config.borrow_mut(), new_config.clone());
+        crate::shaders::registry().on_config_replaced(Some(&old), &new_config);
         self.apply_config_changes(&new_config, changes);
         self.schedule_config_write();
     }

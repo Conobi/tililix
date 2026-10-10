@@ -3,7 +3,6 @@
 //! a FIFO), checked with `fstat`, and only a regular file is reopened for
 //! reading through `/proc/self/fd`, so the bytes read are those of the inode
 //! checked. A read stops at `MAX_SOURCE_BYTES + 1`; then the text is validated.
-#![cfg_attr(not(test), expect(dead_code, reason = "used by the shader registry"))]
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};

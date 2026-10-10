@@ -178,7 +178,6 @@ impl AppGl {
     /// The app's shader programs. The context must be current for every call taking a `Gl`;
     /// never call one that compiles, polls or releases inside a frame. Release the borrow
     /// before anything that renders.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by the shader registry"))]
     pub(crate) fn shaders(&self) -> RefMut<'_, ShaderLibrary> {
         self.shaders.borrow_mut()
     }
@@ -247,6 +246,7 @@ impl AppGl {
                 *self.gl.borrow_mut() = Rc::new(gl);
                 self.generation.set(self.generation.get() + 1);
                 self.redraw_surfaces();
+                crate::shaders::resume_after_context_loss();
                 LossAction::Recreated
             }
             Err(e) => {
