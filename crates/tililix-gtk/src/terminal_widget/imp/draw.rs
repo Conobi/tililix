@@ -4,14 +4,18 @@
 use glib::subclass::prelude::*;
 use gtk4::prelude::*;
 use std::cell::{Cell, Ref, RefCell};
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tililix_core::bench::LockSite;
 use tililix_core::PaneBackground;
 use tililix_render::types::{FeatureSetId, FrameParams, SrgbAlpha, UnfocusedEffects};
 use tililix_term::hold::{self, HoldDecision, HOLD_TIMEOUT};
+use tililix_term::shared::{DrawLockPolicy, LockMode, LockOutcome, TerminalShared, TryLock};
 use tililix_vt::hold::HoldState;
-use tililix_vt::snapshot::{BeginOutcome, CursorShape, RenderHandle, Snapshot};
+use tililix_vt::snapshot::{BeginOutcome, CursorShape, RenderGuard, RenderHandle, Snapshot};
+use tililix_vt::Terminal;
 
 use super::controllers::GridSize;
 use crate::pane_surface::{PaneSurface, SurfaceGeometry};
@@ -28,7 +32,8 @@ pub(in crate::terminal_widget) struct FrameState {
     /// Feed count of the snapshot the last draw painted; the wake callback
     /// queues a draw only when more output was fed since. Only a draw that
     /// copied the terminal updates it: a hidden or held draw leaves it, so
-    /// the output it did not show still gets its frame.
+    /// the output it did not show still gets its frame. A skipped draw
+    /// (`Refresh::Skipped`) leaves it too.
     pub(in crate::terminal_widget) painted_fed: Cell<u64>,
     /// The terminal's synchronized-output flags, fetched once.
     pub(in crate::terminal_widget) hold: RefCell<Option<Arc<HoldState>>>,
@@ -42,6 +47,14 @@ pub(in crate::terminal_widget) struct FrameState {
     pub(in crate::terminal_widget) grid: Cell<Option<GridSize>>,
     /// The fallback colour last handed to the surface.
     pub(in crate::terminal_widget) fallback: Cell<Option<SrgbAlpha>>,
+    /// Whether the next draw may give up on the terminal lock (one skip, then a blocking draw).
+    pub(in crate::terminal_widget) lock_policy: Cell<DrawLockPolicy>,
+    /// The kept snapshot can stand in for a skipped copy: false until the first copy, after
+    /// a hide freed it, and when the resize copy could not run.
+    pub(in crate::terminal_widget) snapshot_usable: Cell<bool>,
+    /// Each draw's and resize's use of the terminal lock, and each skip's follow-up, as labels (tests).
+    #[cfg(test)]
+    pub(in crate::terminal_widget) lock_uses: RefCell<Vec<&'static str>>,
     /// Snapshot refreshes so far (tests count copies with it).
     #[cfg(test)]
     pub(in crate::terminal_widget) refreshes: Cell<u64>,
@@ -170,6 +183,51 @@ fn global_background_opacity() -> f64 {
         )
 }
 
+/// What one snapshot refresh did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::terminal_widget) enum Refresh {
+    /// Copied; carries the feed count the copy holds.
+    Copied(u64),
+    /// The lock was taken but a mode-2026 hold froze the frame.
+    Held,
+    /// Try-lock timed out: the kept snapshot is drawn and a redraw re-requested.
+    Skipped,
+    /// The terminal was not read (no handle, refused lock).
+    NotRead,
+}
+
+/// How a skipped draw asks for its next frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SkipFollowUp {
+    /// Like new output, through `request_output_draw`.
+    Routed,
+    /// A plain `queue_draw`: the skipped draw was the one meant to end a hold.
+    Direct,
+}
+
+/// `Direct` when a hold is active and at or past `HOLD_TIMEOUT` at `now` (its blocking retry
+/// then ends it on the next frame); `Routed` otherwise.
+fn skip_follow_up(held_since: Option<Instant>, now: Instant) -> SkipFollowUp {
+    match hold::decide(held_since, now, false) {
+        HoldDecision::End => SkipFollowUp::Direct,
+        HoldDecision::Keep => SkipFollowUp::Routed,
+    }
+}
+
+/// A draw's use of the terminal lock as the tests read it.
+#[cfg(test)]
+fn lock_use_label(mode: Option<LockMode>, refresh: Refresh) -> &'static str {
+    match (mode, refresh) {
+        (_, Refresh::NotRead) | (None, _) => "not-read",
+        (Some(LockMode::Try(_)), Refresh::Copied(_)) => "try:copied",
+        (Some(LockMode::Try(_)), Refresh::Held) => "try:held",
+        (Some(LockMode::Try(_)), Refresh::Skipped) => "try:skipped",
+        (Some(LockMode::Block), Refresh::Copied(_)) => "block:copied",
+        (Some(LockMode::Block), Refresh::Held) => "block:held",
+        (Some(LockMode::Block), Refresh::Skipped) => "block:skipped",
+    }
+}
+
 impl super::TerminalWidget {
     /// Creates the pane's `PaneSurface` on an inline GL presenter (the surface
     /// registers itself for a redraw after a GL context recreation), wires its
@@ -242,7 +300,7 @@ impl super::TerminalWidget {
         if !self.is_visible() {
             return;
         }
-        if let Some(fed) = self.refresh_snapshot() {
+        if let Refresh::Copied(fed) = self.refresh_snapshot() {
             self.frame.painted_fed.set(fed);
             self.queue_sync_from_snapshot();
         }
@@ -336,51 +394,70 @@ impl super::TerminalWidget {
     }
 
     /// Frees the snapshot's grid and image cache (pane hidden); the next
-    /// refresh, on reveal, copies every row.
+    /// refresh, on reveal, copies every row, under a blocking lock.
     pub(super) fn release_snapshot(&self) {
         self.frame.snapshot.borrow_mut().release_memory();
+        self.frame.snapshot_usable.set(false);
     }
 
-    /// Brings the snapshot up to date: the render mutex is taken inside the
-    /// terminal lock and kept after it is released, so rows are copied while
-    /// the terminal is free. Then, with no
-    /// lock held, it stores the widget's selection for the renderer. Main thread.
+    /// Brings the snapshot up to date for a frame: the render mutex is taken inside the
+    /// terminal lock and kept after it is released, so rows are copied while the terminal is
+    /// free. Then, with no lock held, it stores the widget's selection for the renderer. Main
+    /// thread.
     ///
-    /// A synchronized-output hold older than `HOLD_TIMEOUT` is ended first;
-    /// while one stays active the copy is the frame frozen at hold begin.
-    ///
-    /// Returns the feed count the copy holds (`TerminalShared::fed_count`,
-    /// read under the same lock), or `None` when the terminal was not read:
-    /// nothing copied, or a held frame, which shows none of the newer output.
-    pub(super) fn refresh_snapshot(&self) -> Option<u64> {
+    /// The lock is taken as the pane's `DrawLockPolicy` says: a try-lock of `DRAW_LOCK_BUDGET`,
+    /// or a blocking one after a skip or without a usable kept snapshot. On a timeout the kept
+    /// snapshot stays (`Skipped`), the hold's deadline timer is left alone and the next frame is
+    /// asked for from an idle. A synchronized-output hold older than `HOLD_TIMEOUT` is ended
+    /// first; while one stays active the copy is the frame frozen at hold begin (`Held`).
+    pub(super) fn refresh_snapshot(&self) -> Refresh {
+        let mode = self
+            .frame
+            .lock_policy
+            .get()
+            .mode(self.frame.snapshot_usable.get());
+        self.refresh_in(mode)
+    }
+
+    /// `refresh_snapshot` with a blocking lock whatever the policy: user interaction (starting
+    /// or auto-extending a selection) needs the live frame, as key and pointer paths do.
+    pub(in crate::terminal_widget) fn refresh_snapshot_blocking(&self) -> Refresh {
+        self.refresh_in(LockMode::Block)
+    }
+
+    /// One refresh taking the lock in `mode`.
+    fn refresh_in(&self, mode: LockMode) -> Refresh {
         #[cfg(test)]
         self.frame.refreshes.set(self.frame.refreshes.get() + 1);
-        if self.frame.render.borrow().is_none() {
-            let handle = self.with_terminal(LockSite::Draw, |t| t.render_handle());
-            *self.frame.render.borrow_mut() = handle;
-        }
-        let render = self.frame.render.borrow().clone()?;
+        let (Some(render), Some(shared)) = (self.render_handle(), self.shared.borrow().clone())
+        else {
+            self.record_lock_use(None, Refresh::NotRead);
+            return Refresh::NotRead;
+        };
         let hold = self.hold_state();
-        let shared = self.shared.borrow().clone();
         let mut snap = self.frame.snapshot.borrow_mut();
-        let copied = self.with_terminal(LockSite::Draw, |t| {
-            #[cfg(feature = "bench")]
-            self.bench.borrow_mut().note_snapshot();
-            let fed = shared.as_ref().map_or(0, |s| s.fed_count());
-            let mut guard = render.lock();
-            if let Some(hold) = &hold {
-                if hold::decide(hold.held_since(), Instant::now(), false) == HoldDecision::End {
-                    // OPT_MODE invokes no callback, so holding render here is safe.
-                    t.end_render_hold();
+        let begin =
+            |t: &mut Terminal| self.begin_copy(t, &render, hold.as_deref(), &shared, &mut snap);
+        let attempt = match mode {
+            LockMode::Try(budget) => shared.try_with_terminal_for(LockSite::Draw, budget, begin),
+            LockMode::Block => shared
+                .with_terminal(LockSite::Draw, begin)
+                .map_or(TryLock::Refused, TryLock::Done),
+        };
+        let refresh = match attempt {
+            TryLock::Done((mut guard, fed, outcome)) => {
+                guard.finish_snapshot(&mut snap);
+                match outcome {
+                    BeginOutcome::Updated => {
+                        self.frame.snapshot_usable.set(true);
+                        Refresh::Copied(fed)
+                    }
+                    BeginOutcome::Held => Refresh::Held,
                 }
             }
-            let outcome = t.begin_snapshot(&mut guard, &mut snap);
-            (guard, fed, outcome)
-        });
-        let copied = copied.map(|(mut guard, fed, outcome)| {
-            guard.finish_snapshot(&mut snap);
-            (fed, outcome)
-        });
+            TryLock::TimedOut => Refresh::Skipped,
+            TryLock::Refused => Refresh::NotRead,
+        };
         snap.set_selection(
             self.sel
                 .selection_start
@@ -388,11 +465,103 @@ impl super::TerminalWidget {
                 .zip(*self.sel.selection_end.borrow()),
         );
         drop(snap);
-        let held = matches!(copied, Some((_, BeginOutcome::Held)));
-        self.track_hold_deadline(held, hold.as_ref().and_then(|h| h.held_since()));
-        match copied {
-            Some((fed, BeginOutcome::Updated)) => Some(fed),
-            _ => None,
+        self.record_lock_use(Some(mode), refresh);
+        let since = hold.as_ref().and_then(|h| h.held_since());
+        if refresh == Refresh::Skipped {
+            self.request_after_skip(skip_follow_up(since, Instant::now()));
+        } else {
+            self.track_hold_deadline(refresh == Refresh::Held, since);
+        }
+        refresh
+    }
+
+    /// Phase 2 of a snapshot copy, under the terminal lock the caller holds: ends a hold past
+    /// `HOLD_TIMEOUT`, reads the feed count and begins the copy into `snap`. The caller calls
+    /// `finish_snapshot` on the returned guard once the terminal lock is released.
+    fn begin_copy<'r>(
+        &self,
+        t: &mut Terminal,
+        render: &'r RenderHandle,
+        hold: Option<&HoldState>,
+        shared: &TerminalShared,
+        snap: &mut Snapshot,
+    ) -> (RenderGuard<'r>, u64, BeginOutcome) {
+        #[cfg(feature = "bench")]
+        self.bench.borrow_mut().note_snapshot();
+        let fed = shared.fed_count();
+        let mut guard = render.lock();
+        if let Some(hold) = hold {
+            if hold::decide(hold.held_since(), Instant::now(), false) == HoldDecision::End {
+                // OPT_MODE invokes no callback, so holding render here is safe.
+                t.end_render_hold();
+            }
+        }
+        let outcome = t.begin_snapshot(&mut guard, snap);
+        (guard, fed, outcome)
+    }
+
+    /// The terminal's render handle, fetched once (one blocking lock) and kept.
+    fn render_handle(&self) -> Option<RenderHandle> {
+        if self.frame.render.borrow().is_none() {
+            let handle = self.with_terminal(LockSite::Draw, |t| t.render_handle());
+            *self.frame.render.borrow_mut() = handle;
+        }
+        self.frame.render.borrow().clone()
+    }
+
+    /// Feeds what one refresh did with the lock to the pane's policy, the bench and the test log.
+    fn record_lock_use(&self, mode: Option<LockMode>, refresh: Refresh) {
+        debug_assert!(
+            refresh != Refresh::Skipped || matches!(mode, Some(LockMode::Try(_))),
+            "only a try-locked refresh can skip"
+        );
+        let mut policy = self.frame.lock_policy.get();
+        policy.record(match refresh {
+            Refresh::Copied(_) | Refresh::Held => LockOutcome::Acquired,
+            Refresh::Skipped => LockOutcome::TimedOut,
+            Refresh::NotRead => LockOutcome::NotAttempted,
+        });
+        self.frame.lock_policy.set(policy);
+        #[cfg(feature = "bench")]
+        if let (Some(mode), false) = (mode, refresh == Refresh::NotRead) {
+            crate::bench::record_draw_lock(
+                self.pane_number.get(),
+                mode == LockMode::Block,
+                refresh == Refresh::Skipped,
+            );
+        }
+        #[cfg(test)]
+        self.frame
+            .lock_uses
+            .borrow_mut()
+            .push(lock_use_label(mode, refresh));
+    }
+
+    /// After a skipped draw: asks for the next frame from an idle at default priority (a
+    /// `queue_draw` from inside `snapshot()` may be dropped by GTK). `Direct` queues the draw
+    /// itself; `Routed` goes through `request_output_draw`, like new output.
+    fn request_after_skip(&self, follow_up: SkipFollowUp) {
+        #[cfg(test)]
+        self.frame.lock_uses.borrow_mut().push(match follow_up {
+            SkipFollowUp::Routed => "follow-up:routed",
+            SkipFollowUp::Direct => "follow-up:direct",
+        });
+        let weak = self.obj().downgrade();
+        glib::idle_add_local_full(glib::Priority::DEFAULT, move || {
+            if let Some(widget) = weak.upgrade() {
+                match follow_up {
+                    SkipFollowUp::Direct => widget.imp().queue_draw(),
+                    SkipFollowUp::Routed => widget.imp().request_output_draw(),
+                }
+            }
+            glib::ControlFlow::Break
+        });
+    }
+
+    /// New output of this pane wants a frame. Queues a draw when visible.
+    pub(in crate::terminal_widget) fn request_output_draw(&self) {
+        if self.is_visible() {
+            self.queue_draw();
         }
     }
 
@@ -479,6 +648,64 @@ impl super::TerminalWidget {
     /// Queues a draw whatever the visibility (callers normally gate on it).
     pub(in crate::terminal_widget) fn queue_draw_for_test(&self) {
         self.queue_draw();
+    }
+
+    /// Another thread takes this pane's terminal lock and returns once it holds it. It lets go
+    /// once a waiter has stayed blocked on the lock for 100 ms (a try-lock gives up after
+    /// 500 µs, so only a blocking draw counts), or after 10 s as a safety cap.
+    pub(in crate::terminal_widget) fn hold_lock_elsewhere_for_test(&self) -> LockHolder {
+        let shared = self.shared.borrow().clone().expect("the terminal exists");
+        let released = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&released);
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let guard = shared.lock().expect("the terminal lock");
+            locked_tx.send(()).expect("the test waits");
+            let started = Instant::now();
+            let mut blocked_since = None;
+            while started.elapsed() < Duration::from_secs(10) {
+                if shared.demand() > 0 {
+                    let since = *blocked_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= Duration::from_millis(100) {
+                        break;
+                    }
+                } else {
+                    blocked_since = None;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            flag.store(true, Ordering::Release);
+            drop(guard);
+        });
+        locked_rx.recv().expect("the holder locked the terminal");
+        LockHolder {
+            released,
+            thread: Some(thread),
+        }
+    }
+}
+
+/// Another thread holding a pane's terminal lock until a draw blocks on it (tests); joined on drop.
+#[cfg(test)]
+pub(in crate::terminal_widget) struct LockHolder {
+    released: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(test)]
+impl LockHolder {
+    /// Set just before the other thread unlocks, so a draw that got the lock afterwards sees it.
+    pub(in crate::terminal_widget) fn released(&self) -> bool {
+        self.released.load(Ordering::Acquire)
+    }
+}
+
+#[cfg(test)]
+impl Drop for LockHolder {
+    fn drop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -597,5 +824,34 @@ mod frame_params_tests {
     #[test]
     fn dectcem_off_hides_the_cursor() {
         assert!(!frame_params(&snapshot_after(b"\x1b[?25l"), &inputs()).cursor_visible);
+    }
+}
+
+#[cfg(test)]
+mod skip_follow_up_tests {
+    use super::*;
+
+    #[test]
+    fn skip_follow_up_without_a_hold_is_routed() {
+        assert_eq!(skip_follow_up(None, Instant::now()), SkipFollowUp::Routed);
+    }
+
+    #[test]
+    fn skip_follow_up_before_the_deadline_is_routed() {
+        let since = Instant::now();
+        assert_eq!(
+            skip_follow_up(Some(since), since + HOLD_TIMEOUT - Duration::from_millis(1)),
+            SkipFollowUp::Routed
+        );
+    }
+
+    /// The skipped draw was the one meant to end the hold: its retry must not wait for pacing.
+    #[test]
+    fn skip_follow_up_at_the_deadline_draws_directly() {
+        let since = Instant::now();
+        assert_eq!(
+            skip_follow_up(Some(since), since + HOLD_TIMEOUT),
+            SkipFollowUp::Direct
+        );
     }
 }

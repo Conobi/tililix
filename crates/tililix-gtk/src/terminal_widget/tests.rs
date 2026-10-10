@@ -445,7 +445,7 @@ mod visibility_tests {
     use tililix_core::{PaneId, SplitDirection, TabId, WindowId};
 
     /// Pumps the main loop for about `rounds` ms.
-    fn pump(rounds: usize) {
+    pub(super) fn pump(rounds: usize) {
         let ctx = glib::MainContext::default();
         for _ in 0..rounds {
             ctx.iteration(false);
@@ -454,7 +454,7 @@ mod visibility_tests {
     }
 
     /// One window, one tab, one pane.
-    fn seeded_app() -> (Application, WindowId, TabId) {
+    pub(super) fn seeded_app() -> (Application, WindowId, TabId) {
         crate::test_display::init_test_display();
         libadwaita::init().expect("adw init");
         let app = Application::default();
@@ -468,7 +468,7 @@ mod visibility_tests {
         (app, wid, tid)
     }
 
-    fn focused_pane(app: &Application, tid: TabId) -> PaneId {
+    pub(super) fn focused_pane(app: &Application, tid: TabId) -> PaneId {
         app.workspace()
             .borrow()
             .tab(tid)
@@ -477,7 +477,7 @@ mod visibility_tests {
             .focused()
     }
 
-    fn terminal(app: &Application, tid: TabId, pane: PaneId) -> TerminalWidget {
+    pub(super) fn terminal(app: &Application, tid: TabId, pane: PaneId) -> TerminalWidget {
         app.tab_widget(tid)
             .expect("tab widget")
             .terminal_for(pane)
@@ -509,7 +509,7 @@ mod visibility_tests {
     }
 
     /// Splits `pane`; returns the new pane.
-    fn split(app: &Application, tid: TabId, pane: PaneId) -> PaneId {
+    pub(super) fn split(app: &Application, tid: TabId, pane: PaneId) -> PaneId {
         let before = app
             .workspace()
             .borrow()
@@ -538,7 +538,7 @@ mod visibility_tests {
     }
 
     /// Whether any snapshot row contains `needle`.
-    fn shows(term: &TerminalWidget, needle: &str) -> bool {
+    pub(super) fn shows(term: &TerminalWidget, needle: &str) -> bool {
         term.imp()
             .snapshot_text()
             .iter()
@@ -1574,4 +1574,117 @@ fn a_font_refused_at_a_new_scale_still_resizes_the_grid() {
         "the refused scale change was not recorded"
     );
     window.close();
+}
+
+/// The bounded draw lock in a real window.
+mod draw_lock_tests {
+    use super::visibility_tests::{focused_pane, pump, seeded_app, shows, terminal};
+    use super::*;
+    use tililix_term::hold::HOLD_TIMEOUT;
+    use tililix_term::shared::{LockMode, DRAW_LOCK_BUDGET};
+
+    /// Another thread holds the terminal while a held frame draws: the draw skips without
+    /// touching the hold's deadline timer or the painted count, shows the kept texture, and the
+    /// re-requested draw blocks until the lock is free. A skip at the hold's deadline is
+    /// re-requested directly, and its blocking retry ends the hold. Only the order of lock uses
+    /// is asserted; every bound is a generous timeout, not a timing window.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh draw_skip_keeps_hold_timer"]
+    fn draw_skip_keeps_hold_timer() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        let imp = term.imp();
+        // Inactive window: no cursor blink, so only the draws this test causes run.
+        imp.force_toplevel_for_test(Some(false), None);
+        pump(200);
+        let surface = imp.surface.borrow().clone().expect("a pane surface");
+
+        term.process_output(b"\x1b[?2026h\r\nheld-text");
+        imp.queue_draw_for_test();
+        assert!(
+            pump_until(Duration::from_secs(2), || imp
+                .frame
+                .hold_deadline
+                .borrow()
+                .is_some()),
+            "the held draw armed no deadline timer"
+        );
+        let painted = imp.frame.painted_fed.get();
+        let reused = presenter_counters(&surface).reused;
+        imp.frame.lock_uses.borrow_mut().clear();
+        let holder = imp.hold_lock_elsewhere_for_test();
+        imp.queue_draw_for_test();
+        assert!(
+            pump_until(Duration::from_secs(5), || imp
+                .frame
+                .lock_uses
+                .borrow()
+                .len()
+                >= 3),
+            "{:?}",
+            imp.frame.lock_uses.borrow()
+        );
+        assert_eq!(
+            imp.frame.lock_uses.borrow()[..3],
+            ["try:skipped", "follow-up:routed", "block:held"],
+            "a skip, its re-request, then a blocking retry"
+        );
+        assert!(
+            holder.released(),
+            "the retry ran while the other thread held the lock"
+        );
+        assert!(
+            imp.frame.hold_deadline.borrow().is_some(),
+            "the skip removed the deadline timer"
+        );
+        assert_eq!(
+            imp.frame.painted_fed.get(),
+            painted,
+            "a skip counted output as painted"
+        );
+        assert!(
+            presenter_counters(&surface).reused > reused,
+            "the skipped draw did not show the kept texture"
+        );
+        assert_eq!(
+            imp.frame.lock_policy.get().mode(true),
+            LockMode::Try(DRAW_LOCK_BUDGET),
+            "the retry's acquisition did not clear the skip"
+        );
+        drop(holder);
+
+        term.process_output(b"\x1b[?2026l");
+        assert!(pump_until(Duration::from_secs(2), || !imp.hold_active_for_test()));
+        // A copied draw removes the first hold's deadline timer, so only the next hold's fires.
+        imp.queue_draw_for_test();
+        assert!(pump_until(Duration::from_secs(2), || imp
+            .frame
+            .hold_deadline
+            .borrow()
+            .is_none()));
+        term.process_output(b"\x1b[?2026h\r\ndeadline-text");
+        imp.queue_draw_for_test();
+        assert!(pump_until(Duration::from_secs(2), || imp
+            .frame
+            .hold_deadline
+            .borrow()
+            .is_some()));
+        imp.frame.lock_uses.borrow_mut().clear();
+        // Held from now (well before the 1 s deadline) until a draw has blocked on it: no
+        // output, no blink, so the deadline timer's draw is the first to try the lock.
+        let holder = imp.hold_lock_elsewhere_for_test();
+        assert!(
+            pump_until(HOLD_TIMEOUT * 5, || !imp.hold_active_for_test()),
+            "the hold outlived its deadline: {:?}",
+            imp.frame.lock_uses.borrow()
+        );
+        assert_eq!(
+            imp.frame.lock_uses.borrow()[..],
+            ["try:skipped", "follow-up:direct", "block:copied"],
+            "the deadline draw skipped, was re-requested directly, and its blocking retry ended the hold"
+        );
+        assert!(holder.released());
+        drop(holder);
+        assert!(shows(&term, "deadline-text"));
+    }
 }

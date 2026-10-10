@@ -345,7 +345,7 @@ impl super::TerminalWidget {
     /// refreshed, so word and line bounds come from the live frame.
     pub(crate) fn begin_selection(&self, pos: (usize, usize), n_press: i32, shift: bool) {
         self.end_hold_for_interaction();
-        self.refresh_snapshot();
+        self.refresh_snapshot_blocking();
         self.sel.is_selecting.set(true);
         if shift && self.sel.selection_start.borrow().is_some() {
             self.extend_selection_to(pos.0, pos.1);
@@ -472,7 +472,7 @@ impl super::TerminalWidget {
             }
             imp.sync_adjustment_from_terminal();
             // Extend against the rows the next frame will show.
-            imp.refresh_snapshot();
+            imp.refresh_snapshot_blocking();
             let (vp, rows, cols) = {
                 let snap = imp.snapshot();
                 (snap.viewport().offset as usize, snap.rows(), snap.cols())
