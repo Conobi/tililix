@@ -488,6 +488,10 @@ pub(crate) mod epoxy_gl {
         "glDeleteProgram",
         "glUseProgram",
         "glGetUniformLocation",
+        "glGetUniformBlockIndex",
+        "glUniformBlockBinding",
+        "glBindBufferBase",
+        "glBufferSubData",
         "glUniform1i",
         "glUniform2f",
         "glUniform4f",
@@ -829,9 +833,177 @@ pub(crate) mod epoxy_gl {
         }
 
         /// Frees a shader object (programs keep their own copy once linked).
-        fn shader_delete(&self, shader: glow::NativeShader) {
+        pub(crate) fn shader_delete(&self, shader: glow::NativeShader) {
             // SAFETY: context current; the shader is detached from every program.
             unsafe { self.ctx.delete_shader(shader) }
+        }
+
+        /// Starts compiling one stage and returns at once; the result is read later with
+        /// `shader_done` / `shader_compiled`.
+        pub(crate) fn shader_start(
+            &self,
+            kind: u32,
+            source: &str,
+        ) -> Result<glow::NativeShader, GlError> {
+            // SAFETY: context current; `kind` is VERTEX_SHADER or FRAGMENT_SHADER; GL copies
+            // `source` before returning.
+            unsafe {
+                let shader = self.ctx.create_shader(kind).map_err(GlError::Other)?;
+                self.ctx.shader_source(shader, source);
+                self.ctx.compile_shader(shader);
+                Ok(shader)
+            }
+        }
+
+        /// `GL_COMPLETION_STATUS` of a shader; never waits. Only on a context with parallel
+        /// shader compile.
+        pub(crate) fn shader_done(&self, shader: glow::NativeShader) -> bool {
+            // SAFETY: context current; callers ask only when the context lists the extension.
+            unsafe { self.ctx.get_shader_completion_status(shader) }
+        }
+
+        /// `GL_COMPILE_STATUS`; waits for the compile.
+        pub(crate) fn shader_compiled(&self, shader: glow::NativeShader) -> bool {
+            // SAFETY: context current; the shader is live.
+            unsafe { self.ctx.get_shader_compile_status(shader) }
+        }
+
+        /// The shader's info log.
+        pub(crate) fn shader_log(&self, shader: glow::NativeShader) -> String {
+            // SAFETY: context current; glow sizes the buffer from GL_INFO_LOG_LENGTH.
+            unsafe { self.ctx.get_shader_info_log(shader) }
+        }
+
+        /// A new program with `vs` and `fs` attached, link started; returns at once.
+        pub(crate) fn program_start(
+            &self,
+            vs: glow::NativeShader,
+            fs: glow::NativeShader,
+        ) -> Result<glow::NativeProgram, GlError> {
+            // SAFETY: context current; both shaders are live objects of this context.
+            unsafe {
+                let program = self.ctx.create_program().map_err(GlError::Other)?;
+                self.ctx.attach_shader(program, vs);
+                self.ctx.attach_shader(program, fs);
+                self.ctx.link_program(program);
+                Ok(program)
+            }
+        }
+
+        /// `GL_COMPLETION_STATUS` of a program; never waits. Only with parallel shader compile.
+        pub(crate) fn program_done(&self, program: glow::NativeProgram) -> bool {
+            // SAFETY: as `shader_done`.
+            unsafe { self.ctx.get_program_completion_status(program) }
+        }
+
+        /// `GL_LINK_STATUS`; waits for the link.
+        pub(crate) fn program_linked(&self, program: glow::NativeProgram) -> bool {
+            // SAFETY: context current; the program is live.
+            unsafe { self.ctx.get_program_link_status(program) }
+        }
+
+        /// The program's info log.
+        pub(crate) fn program_log(&self, program: glow::NativeProgram) -> String {
+            // SAFETY: context current; glow sizes the buffer from GL_INFO_LOG_LENGTH.
+            unsafe { self.ctx.get_program_info_log(program) }
+        }
+
+        /// Detaches `shader` from `program`.
+        pub(crate) fn program_detach(
+            &self,
+            program: glow::NativeProgram,
+            shader: glow::NativeShader,
+        ) {
+            // SAFETY: context current; detaching a shader that is not attached is a GL error only.
+            unsafe { self.ctx.detach_shader(program, shader) }
+        }
+
+        /// Frees a program.
+        pub(crate) fn program_delete(&self, program: glow::NativeProgram) {
+            // SAFETY: context current; deleting a stale name is a GL error only.
+            unsafe { self.ctx.delete_program(program) }
+        }
+
+        /// Binds uniform block `name` of `program` to `binding`; false when the program has
+        /// no such active block.
+        pub(crate) fn uniform_block_bind(
+            &self,
+            program: glow::NativeProgram,
+            name: &str,
+            binding: u32,
+        ) -> bool {
+            // SAFETY: context current; `name` is one of the crate's identifiers (no NUL).
+            unsafe {
+                match self.ctx.get_uniform_block_index(program, name) {
+                    Some(index) => {
+                        self.ctx.uniform_block_binding(program, index, binding);
+                        true
+                    }
+                    None => false,
+                }
+            }
+        }
+
+        /// A uniform buffer of `size` bytes; contents undefined until written.
+        pub(crate) fn uniform_buffer_new(
+            &self,
+            size: usize,
+        ) -> Result<glow::NativeBuffer, GlError> {
+            let size = i32::try_from(size)
+                .map_err(|_| GlError::Other(format!("{size} bytes exceed GLsizeiptr")))?;
+            // SAFETY: context current; GL allocates `size` bytes and reads no client memory.
+            unsafe {
+                let buffer = self.ctx.create_buffer().map_err(GlError::Other)?;
+                self.ctx.bind_buffer(glow::UNIFORM_BUFFER, Some(buffer));
+                self.ctx
+                    .buffer_data_size(glow::UNIFORM_BUFFER, size, glow::DYNAMIC_DRAW);
+                self.ctx.bind_buffer(glow::UNIFORM_BUFFER, None);
+                Ok(buffer)
+            }
+        }
+
+        /// Writes `bytes` at offset 0 of `buffer`. GL checks the range against the buffer's
+        /// size (a longer slice is `GL_INVALID_VALUE`), so nothing is written outside it.
+        pub(crate) fn uniform_buffer_write(&self, buffer: glow::NativeBuffer, bytes: &[u8]) {
+            // SAFETY: context current; GL copies `bytes`, a valid slice, before returning.
+            unsafe {
+                self.ctx.bind_buffer(glow::UNIFORM_BUFFER, Some(buffer));
+                self.ctx
+                    .buffer_sub_data_u8_slice(glow::UNIFORM_BUFFER, 0, bytes);
+                self.ctx.bind_buffer(glow::UNIFORM_BUFFER, None);
+            }
+        }
+
+        /// Binds `buffer` (or none) to uniform-block binding point `binding`.
+        pub(crate) fn bind_uniform_buffer(&self, binding: u32, buffer: Option<glow::NativeBuffer>) {
+            // SAFETY: context current; GL 3.3 / GLES 3.0 have at least 24 / 36 binding points.
+            unsafe {
+                self.ctx
+                    .bind_buffer_base(glow::UNIFORM_BUFFER, binding, buffer)
+            }
+        }
+
+        /// Minification and magnification filter (`NEAREST` or `LINEAR`) of `texture`.
+        pub(crate) fn texture_filter(&self, texture: glow::NativeTexture, filter: u32) {
+            // SAFETY: context current; `texture` is a live 2D texture.
+            unsafe {
+                self.ctx.bind_texture(glow::TEXTURE_2D, Some(texture));
+                for parameter in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
+                    self.ctx
+                        .tex_parameter_i32(glow::TEXTURE_2D, parameter, filter as i32);
+                }
+                self.ctx.bind_texture(glow::TEXTURE_2D, None);
+            }
+        }
+
+        /// Lets the driver use as many compiler threads as it likes; nothing without the entry
+        /// point.
+        pub(crate) fn max_shader_compiler_threads(&self, count: u32) {
+            if self.parallel_compile {
+                // SAFETY: context current; the KHR or ARB entry point resolved (glow calls the
+                // one that loaded).
+                unsafe { self.ctx.max_shader_compiler_threads(count) }
+            }
         }
 
         /// Makes `program` current, or none.
