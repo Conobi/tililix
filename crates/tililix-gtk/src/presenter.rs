@@ -140,8 +140,10 @@ fn orphan_textures() -> usize {
 /// a context sharing ours (`gskglframe.c`) and honours its colour state: `GskNglRenderer`
 /// (GPU-based since 4.14), and `GskGLRenderer` from GTK 4.18, when it replaced the old GL
 /// renderer that samples the texture id as sRGB whatever its colour state. `FinalPass` under
-/// any other renderer (Vulkan and Cairo download GL textures, which reads the encoded bytes)
-/// or before the surface has one. `gtk` is the runtime (major, minor).
+/// any other renderer, or before the surface has one: Vulkan imports an RGBA8 GdkGLTexture as
+/// a dmabuf without colour conversion (so a `Direct` srgb-linear texture would be sampled as
+/// raw bytes) and downloads only when the export fails (`SRGB8_ALPHA8`, or no
+/// `EGL_MESA_image_dma_buf_export`); Cairo downloads. `gtk` is the runtime (major, minor).
 pub(crate) fn present_mode_for(renderer_type: Option<&str>, gtk: (u32, u32)) -> PresentMode {
     match renderer_type {
         Some("GskNglRenderer") => PresentMode::Direct,

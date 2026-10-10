@@ -447,8 +447,11 @@ impl FenceHandle {
     }
 }
 
-/// How a frame reaches GDK. Both are top-down and premultiplied; they differ in encoding,
-/// and only `FinalPass` survives a download (the Vulkan and Cairo renderers download GL textures).
+/// How a frame reaches GDK. Both are top-down and premultiplied; they differ in encoding, and
+/// only `FinalPass` is right for a renderer that does not sample the texture through GL:
+/// Vulkan imports an RGBA8 texture as a dmabuf without colour conversion (downloading only
+/// when the export fails: `SRGB8_ALPHA8`, or no `EGL_MESA_image_dma_buf_export`), and Cairo
+/// downloads it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum PresentMode {
     /// Scene target, then a final pass into premultiplied sRGB RGBA8. Correct for any renderer.
