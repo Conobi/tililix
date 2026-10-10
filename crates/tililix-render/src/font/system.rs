@@ -101,6 +101,15 @@ impl FontSystem {
         }
     }
 
+    /// Fontconfig changed: a fresh private font map; every registry entry dropped (ids reported
+    /// by `take_dropped`, so their atlases go) and every handle issued before reaches no entry.
+    /// Callers re-acquire their fonts. The texture cap and blank-break setting carry over.
+    pub fn fontconfig_changed(&mut self) {
+        self.font_map = pangocairo::FontMap::new();
+        self.fonts = FontTable::new();
+        self.grids.clear();
+    }
+
     /// Same registry key → same entry (refcount + 1). Measures metrics once per entry.
     pub fn acquire(&mut self, spec: &FontSpec) -> Result<GridHandle, FontError> {
         if !(spec.size_px.is_finite() && spec.size_px > 0.0) {
@@ -530,6 +539,59 @@ mod tests {
         );
         let (_, foreign, _) = setup(20.0);
         assert_eq!(fonts.family(&foreign), None);
+    }
+
+    #[test]
+    fn fontconfig_changed_drops_every_entry_and_moves_epochs() {
+        let spec = |points: f64| {
+            FontSpec::new(
+                "Fira Mono",
+                points,
+                96.0,
+                1.0,
+                FontRenderOptions {
+                    hint_style: HintStyle::Slight,
+                },
+            )
+        };
+        let (mut fonts, grid, id) = setup(20.0);
+        fonts.begin_frame();
+        let m = key(id, glyph_id(&fonts, &grid, 'M'));
+        assert!(fonts.glyph(&grid, m).is_some(), "M has ink");
+        // Released at once: the warm entry.
+        let warm = fonts.acquire(&spec(30.0)).expect("bundled font").id();
+        assert!(
+            fonts.take_dropped().is_empty(),
+            "precondition: one live, one warm"
+        );
+        let old_map = fonts.font_map.clone();
+
+        fonts.fontconfig_changed();
+
+        let mut dropped = fonts.take_dropped();
+        dropped.sort_unstable_by_key(|id| id.0);
+        let mut expected = vec![grid.id(), warm];
+        expected.sort_unstable_by_key(|id| id.0);
+        assert_eq!(
+            dropped, expected,
+            "live and warm entries go, and their atlases with them"
+        );
+        assert_ne!(fonts.font_map, old_map, "a fresh font map");
+        assert!(fonts.fonts.is_empty(), "no font of the old map is kept");
+        assert_eq!(
+            fonts.glyph(&grid, m),
+            None,
+            "the old handle reaches no entry"
+        );
+        assert_eq!(fonts.epoch(&grid), 0);
+        assert_eq!(fonts.atlas(&grid, AtlasFormat::R8).side, 0);
+        let again = fonts.acquire(&spec(20.0)).expect("bundled font");
+        assert_ne!(
+            again.id(),
+            grid.id(),
+            "a new grid id: every frame keyed by (grid, epoch) rebuilds"
+        );
+        assert_eq!(fonts.family(&again).as_deref(), Some("Fira Mono"));
     }
 
     #[test]

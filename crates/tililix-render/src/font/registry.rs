@@ -162,6 +162,13 @@ impl<T> Registry<T> {
         }
     }
 
+    /// Drops every entry, referenced or not: ids go to `take_dropped`, and every handle issued
+    /// so far reaches no entry any more.
+    pub(crate) fn clear(&mut self) {
+        self.by_key.clear();
+        self.dropped.extend(self.slots.drain().map(|(id, _)| id));
+    }
+
     /// Ids dropped by sweeps since the last call.
     pub(crate) fn take_dropped(&mut self) -> Vec<GridId> {
         std::mem::take(&mut self.dropped)
@@ -252,6 +259,32 @@ mod tests {
         assert_ne!(
             one.insert(key(11.0), metrics(), ()).id(),
             two.insert(key(11.0), metrics(), ()).id()
+        );
+    }
+
+    #[test]
+    fn clear_drops_referenced_and_warm_entries() {
+        let mut reg = Registry::new();
+        let live = reg.insert(key(10.0), metrics(), 'a');
+        let warm = reg.insert(key(11.0), metrics(), 'b').id();
+        reg.sweep();
+        assert!(
+            reg.take_dropped().is_empty(),
+            "precondition: one live, one warm"
+        );
+        reg.clear();
+        let mut dropped = reg.take_dropped();
+        dropped.sort_unstable_by_key(|id| id.0);
+        assert_eq!(dropped, vec![live.id(), warm]);
+        assert!(
+            reg.get(live.id()).is_none(),
+            "a live handle no longer reaches an entry"
+        );
+        assert!(reg.find(&key(10.0)).is_none() && reg.find(&key(11.0)).is_none());
+        reg.sweep();
+        assert!(
+            reg.take_dropped().is_empty(),
+            "a cleared entry is reported once, even while a handle to it lives"
         );
     }
 }
