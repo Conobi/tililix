@@ -414,4 +414,41 @@ mod tests {
             "/bi/cono/tililix/Tililix/Test_1"
         );
     }
+
+    /// Shader paths never travel over D-Bus: the interface's methods are
+    /// pinned, none names a shader, and the options dict refuses shader keys.
+    #[test]
+    fn cli1_methods_are_pinned() {
+        gio::DBusNodeInfo::for_xml(XML).expect("valid introspection data");
+        let methods: Vec<&str> = XML
+            .split("<method name=\"")
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next())
+            .collect();
+        assert_eq!(
+            methods,
+            [
+                "OpenWindow",
+                "NewTab",
+                "Split",
+                "Focus",
+                "Close",
+                "Maximize",
+                "Rename",
+                "ListPanes"
+            ]
+        );
+        assert!(!XML.to_ascii_lowercase().contains("shader"));
+        for key in ["shader", "custom_shaders", "custom-shader"] {
+            let dict = glib::VariantDict::new(None);
+            dict.insert_value(key, &"a.glsl".to_variant());
+            assert!(
+                matches!(
+                    decode_opts(&dict.end(), true),
+                    Err(CliError::InvalidArgs(_))
+                ),
+                "{key}"
+            );
+        }
+    }
 }

@@ -1630,4 +1630,38 @@ mod tests {
         assert_eq!(cut(&["split", "right"]), None);
         assert_eq!(cut(&["--pane", "--"]), None);
     }
+
+    /// Shader paths come only from the config file and the profile editor: no
+    /// spawn option, flag or subcommand may carry one.
+    #[test]
+    fn spawn_opts_carry_no_shader_path() {
+        // Exhaustive on purpose: a new field fails to compile here and gets reviewed.
+        let SpawnOpts {
+            argv: _,
+            cwd: _,
+            profile: _,
+            title: _,
+        } = SpawnOpts::default();
+        /// Fails on any argument or subcommand under `cmd` that names a shader.
+        fn walk(cmd: &Command, path: &str) {
+            for arg in cmd.get_arguments() {
+                for name in [Some(arg.get_id().as_str()), arg.get_long()]
+                    .into_iter()
+                    .flatten()
+                {
+                    assert!(
+                        !name.to_ascii_lowercase().contains("shader"),
+                        "{path}: {name}"
+                    );
+                }
+            }
+            for sub in cmd.get_subcommands() {
+                let path = format!("{path} {}", sub.get_name());
+                assert!(!sub.get_name().contains("shader"), "{path}");
+                walk(sub, &path);
+            }
+        }
+        walk(&command(), "tililix");
+        usage(&["--custom-shaders", "a.glsl"]);
+    }
 }
