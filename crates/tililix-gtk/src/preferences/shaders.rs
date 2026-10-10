@@ -1,10 +1,12 @@
-//! The profile editor's "Shaders" group: the profile's custom shader chain in
-//! order, built from the shader library folder (an "Add Shader" list of its
-//! names, "Import…" and "Open Folder"), the animation mode and "Reload
-//! Shaders". Edits go to the draft until Apply; file statuses come from the
-//! running app through [`ShaderStatusSource`] and describe the applied profile.
-//! The editor never touches GL or the loader, and adds library names only:
-//! path entries come from the config file.
+//! The profile editor's "Shaders" section, the last of the profile page: one list
+//! of every library shader with a check box, the ticked ones first in apply
+//! order (drag handle, Alt+Up/Down), the rest alphabetically; header icon
+//! buttons to import a shader, open the shader folder and reload; "Shaders
+//! animation" below. Edits go to the draft until Apply; file statuses come from
+//! the running app through [`ShaderStatusSource`] and describe the applied
+//! profile. The ordering rules live in `tililix_core::shader_chain`. The editor
+//! never touches GL or the loader, and adds library names only: path entries
+//! come from the config file.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -14,7 +16,8 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use tililix_core::config::shader_entry_text;
-use tililix_core::profile::{library_entry_text, MAX_SHADERS};
+use tililix_core::profile::MAX_SHADERS;
+use tililix_core::shader_chain::{move_entry, shader_rows, tick, untick, ShaderRow, TickOutcome};
 use tililix_core::{ShaderAnimation, ShaderPath};
 use tililix_render::text::display_safe;
 
@@ -125,61 +128,6 @@ fn file_title(entry: &ShaderPath) -> String {
     }
 }
 
-/// The library names the "Add Shader" list offers: those no chain entry names (`?name`
-/// included), in library order.
-fn available_names(library: &[String], chain: &[ShaderPath]) -> Vec<String> {
-    library
-        .iter()
-        .filter(|name| {
-            !chain
-                .iter()
-                .any(|e| e.library_name() == Some(name.as_str()))
-        })
-        .cloned()
-        .collect()
-}
-
-/// What adding a library name to the chain did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AddOutcome {
-    Added,
-    /// The chain already names it: nothing to do.
-    InChain,
-    /// The chain holds [`MAX_SHADERS`] entries.
-    Full,
-}
-
-/// Appends the entry naming the library shader `name` (see [`library_entry_text`]) unless the
-/// chain already names it or holds 16 entries.
-fn push_library_name(list: &mut Vec<ShaderPath>, name: &str) -> AddOutcome {
-    if list.iter().any(|e| e.library_name() == Some(name)) {
-        return AddOutcome::InChain;
-    }
-    if list.len() >= MAX_SHADERS {
-        return AddOutcome::Full;
-    }
-    match ShaderPath::parse(&library_entry_text(name)) {
-        Ok(entry) => {
-            list.push(entry);
-            AddOutcome::Added
-        }
-        // Listed and imported names pass the name rules; nothing to add otherwise.
-        Err(_) => AddOutcome::InChain,
-    }
-}
-
-/// The library folder as the editor shows it: `~/…` under `home`, plain text.
-fn folder_label(folder: &Path, home: Option<&Path>) -> String {
-    let under_home = home
-        .filter(|h| !h.as_os_str().is_empty())
-        .and_then(|h| folder.strip_prefix(h).ok());
-    let text = match under_home {
-        Some(rest) => format!("~/{}", rest.display()),
-        None => folder.display().to_string(),
-    };
-    display_safe(&text)
-}
-
 /// What one draft row shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RowState {
@@ -218,28 +166,11 @@ fn row_states(
     states
 }
 
-/// "Failed: <file>" for the first failed row, else how many files the draft lists.
-fn expander_subtitle(draft: &[ShaderPath], states: &[RowState]) -> String {
-    let failed = draft.iter().zip(states).find_map(|(entry, state)| {
-        matches!(state, RowState::Status(FileStatus::Failed { .. })).then_some(entry)
-    });
-    if let Some(entry) = failed {
-        return format!("Failed: {}", file_title(entry));
-    }
-    match draft.len() {
-        0 => "None".to_owned(),
-        1 => "1 shader".to_owned(),
-        n => format!("{n} shaders"),
-    }
-}
-
 /// A file row's text: plain text, never markup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RowText {
     subtitle: String,
     tooltip: Option<String>,
-    /// Icon name and its accessible label.
-    icon: Option<(&'static str, &'static str)>,
 }
 
 /// The subtitle is the status only (never the name, which is the title); the tooltip shows
@@ -247,25 +178,16 @@ struct RowText {
 /// bidi characters; failure lines arrive already cleaned.
 fn row_text(entry: &ShaderPath, state: &RowState) -> RowText {
     let written = display_safe(&shader_entry_text(entry));
-    let status = |subtitle: &str, icon| RowText {
+    let status = |subtitle: &str| RowText {
         subtitle: subtitle.to_owned(),
         tooltip: Some(written.clone()),
-        icon,
     };
     match state {
-        RowState::NotApplied => status("Not applied yet", None),
-        RowState::Unknown => status("", None),
-        RowState::Status(FileStatus::Pending) => status(
-            "Compiling…",
-            Some(("content-loading-symbolic", "Compiling")),
-        ),
-        RowState::Status(FileStatus::Ready) => {
-            status("Ready", Some(("object-select-symbolic", "Ready")))
-        }
-        RowState::Status(FileStatus::Skipped) => status(
-            "Skipped: file not found",
-            Some(("action-unavailable-symbolic", "Skipped: file not found")),
-        ),
+        RowState::NotApplied => status("Not applied yet"),
+        RowState::Unknown => status(""),
+        RowState::Status(FileStatus::Pending) => status("Compiling…"),
+        RowState::Status(FileStatus::Ready) => status("Ready"),
+        RowState::Status(FileStatus::Skipped) => status("Skipped: file not found"),
         RowState::Status(FileStatus::Failed { first, more }) => RowText {
             subtitle: first.clone(),
             tooltip: Some(
@@ -275,7 +197,6 @@ fn row_text(entry: &ShaderPath, state: &RowState) -> RowText {
                     .collect::<Vec<_>>()
                     .join("\n"),
             ),
-            icon: Some(("dialog-error-symbolic", "Failed")),
         },
     }
 }
@@ -427,6 +348,16 @@ fn applied_from_app() -> AppliedShaders {
     })
 }
 
+/// Widget name of the shader list box (tests find it by this name).
+const SHADER_LIST_NAME: &str = "shader-list";
+
+/// The empty library's one row.
+const EMPTY_LIBRARY: &str =
+    "No shaders yet. Import a .glsl file or drop it into the shader folder.";
+
+/// Tooltip of an unticked check box while the chain is full.
+const CHAIN_FULL: &str = "The chain already holds 16 shaders";
+
 /// A flat icon button with a tooltip that doubles as its accessible label.
 fn icon_button(icon: &str, label: &str) -> gtk4::Button {
     let button = gtk4::Button::from_icon_name(icon);
@@ -435,14 +366,6 @@ fn icon_button(icon: &str, label: &str) -> gtk4::Button {
     button.set_tooltip_text(Some(label));
     button.update_property(&[gtk4::accessible::Property::Label(label)]);
     button
-}
-
-/// A text button sized for a row's suffix.
-fn row_text_button(label: &str) -> gtk4::Button {
-    gtk4::Button::builder()
-        .label(label)
-        .valign(gtk4::Align::Center)
-        .build()
 }
 
 /// [`build_shaders_group`] with its app-facing parts injected.
@@ -455,77 +378,53 @@ fn build_group_with(
     library: ShaderLibrary,
 ) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder().title("Shaders").build();
-    let expander = adw::ExpanderRow::builder()
-        .title("Custom Shaders")
-        .expanded(false)
-        // The subtitle names a file ("Failed: <file>"): text, never markup.
-        .use_markup(false)
-        .build();
-    let reload = row_text_button("Reload Shaders");
-    expander.add_suffix(&reload);
+    let import = icon_button("document-open-symbolic", "Import shader…");
+    let open_folder = icon_button("folder-open-symbolic", "Open shader folder");
+    let reload = icon_button("view-refresh-symbolic", "Reload shaders");
+    let header = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    header.append(&import);
+    header.append(&open_folder);
+    header.append(&reload);
+    group.set_header_suffix(Some(&header));
 
-    // "Add Shader": a drop-down button listing the library names not in the chain. A
-    // ComboRow cannot show "nothing selected", so an add action uses a menu button.
-    let choices = gtk4::ListBox::builder()
+    // Why the last import or Open shader folder failed; hidden when there is nothing to say.
+    let note = gtk4::Label::builder()
+        .use_markup(false)
+        .wrap(true)
+        .xalign(0.0)
+        .visible(false)
+        .build();
+    note.add_css_class("dim-label");
+    note.add_css_class("caption");
+    group.add(&note);
+
+    let list = gtk4::ListBox::builder()
         .selection_mode(gtk4::SelectionMode::None)
-        .activate_on_single_click(true)
+        .name(SHADER_LIST_NAME)
         .build();
-    choices.add_css_class("navigation-sidebar");
-    choices.set_placeholder(Some(
-        &gtk4::Label::builder()
-            .label("No shader to add")
-            .margin_top(12)
-            .margin_bottom(12)
-            .margin_start(12)
-            .margin_end(12)
-            .build(),
-    ));
-    let scroller = gtk4::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk4::PolicyType::Never)
-        .propagate_natural_height(true)
-        .max_content_height(320)
-        .child(&choices)
-        .build();
-    let popover = gtk4::Popover::builder().child(&scroller).build();
-    popover.add_css_class("menu");
-    let add_button = gtk4::MenuButton::builder()
-        .icon_name("pan-down-symbolic")
-        .popover(&popover)
-        .valign(gtk4::Align::Center)
-        .tooltip_text("Choose a Shader")
-        .build();
-    add_button.add_css_class("flat");
-    add_button.update_property(&[gtk4::accessible::Property::Label("Choose a Shader")]);
-    let add_row = adw::ActionRow::builder()
-        .title("Add Shader")
-        .use_markup(false)
-        .build();
-    add_row.add_suffix(&add_button);
-    add_row.set_activatable_widget(Some(&add_button));
-    expander.add_row(&add_row);
+    list.add_css_class("boxed-list");
+    group.add(&list);
 
-    // "Shader Library": the folder, Import… and Open Folder.
-    let import = row_text_button("Import…");
-    let open_folder = row_text_button("Open Folder");
-    let library_row = adw::ActionRow::builder()
-        .title("Shader Library")
+    let animation = adw::ComboRow::builder()
+        .title("Shaders animation")
+        .model(&gtk4::StringList::new(&ANIMATION_LABELS))
+        .selected(animation_index(profile.custom_shader_animation))
         .use_markup(false)
         .build();
-    library_row.add_suffix(&import);
-    library_row.add_suffix(&open_folder);
-    expander.add_row(&library_row);
+    let animation_list = gtk4::ListBox::builder()
+        .selection_mode(gtk4::SelectionMode::None)
+        .build();
+    animation_list.add_css_class("boxed-list");
+    animation_list.append(&animation);
+    group.add(&animation_list);
 
     let rows = Rc::new(ShaderRows {
-        expander: expander.downgrade(),
-        add_row: add_row.downgrade(),
-        add_button: add_button.downgrade(),
-        choices: choices.downgrade(),
-        library_row: library_row.downgrade(),
+        list: list.downgrade(),
+        note: note.downgrade(),
         reload: reload.downgrade(),
-        shown: RefCell::default(),
         library_names: RefCell::new(library.names()),
-        offered: RefCell::default(),
         library_note: RefCell::default(),
+        focus_after: std::cell::Cell::new(None),
         current_name: Rc::clone(current_name),
         draft: Rc::clone(draft),
         status: Rc::clone(&status),
@@ -535,37 +434,13 @@ fn build_group_with(
     });
 
     {
-        let rows = Rc::clone(&rows);
+        let rows = Rc::downgrade(&rows);
         reload.connect_clicked(move |_| {
-            if !rows.draft.dirty.get() {
-                rows.status.reload(&rows.current_name.borrow());
-            }
-        });
-    }
-    {
-        // Each opening reads the folder again, so a file just dropped there shows at once.
-        let rows = Rc::downgrade(&rows);
-        popover.connect_show(move |_| {
             if let Some(rows) = rows.upgrade() {
-                rows.reread_add_list();
-            }
-        });
-    }
-    {
-        let rows = Rc::downgrade(&rows);
-        let popover = popover.downgrade();
-        choices.connect_row_activated(move |_, row| {
-            let Some(rows) = rows.upgrade() else {
-                return;
-            };
-            let chosen = usize::try_from(row.index())
-                .ok()
-                .and_then(|at| rows.offered.borrow().get(at).cloned());
-            if let Some(popover) = popover.upgrade() {
-                popover.popdown();
-            }
-            if let Some(name) = chosen {
-                rows.add_name(&name);
+                if !rows.draft.dirty.get() {
+                    rows.status.reload(&rows.current_name.borrow());
+                }
+                rows.reread_library();
             }
         });
     }
@@ -604,13 +479,6 @@ fn build_group_with(
             }
         });
     }
-
-    let animation = adw::ComboRow::builder()
-        .title("Animation")
-        .model(&gtk4::StringList::new(&ANIMATION_LABELS))
-        .selected(animation_index(profile.custom_shader_animation))
-        .use_markup(false)
-        .build();
     {
         let edit = Rc::clone(&rows.edit);
         animation.connect_selected_notify(move |row| {
@@ -635,7 +503,8 @@ fn build_group_with(
         watch.take();
     });
 
-    // Apply buttons register after the page is built: follow them once shown.
+    // Each showing reads the library again; Apply buttons register after the page is built,
+    // so they are followed from here too.
     {
         let rows = Rc::clone(&rows);
         let followed: RefCell<Vec<glib::WeakRef<gtk4::Button>>> = RefCell::default();
@@ -655,35 +524,28 @@ fn build_group_with(
                     followed.borrow_mut().push(button.downgrade());
                 }
             }
-            rows.refresh();
+            rows.reread_library();
         });
     }
 
-    group.add(&expander);
-    group.add(&animation);
     rows.refresh();
     group
 }
 
-/// The group's live part: rebuilds the chain rows and the Add list from the draft, the
-/// applied list, the statuses and the library. Holds widgets weakly, so the group owns it
-/// and not the other way round.
+/// The section's live part: rebuilds the shader list from the draft chain, the applied
+/// chain, the statuses and the library. Holds widgets weakly, so the group owns it and not
+/// the other way round.
 struct ShaderRows {
-    expander: glib::WeakRef<adw::ExpanderRow>,
-    add_row: glib::WeakRef<adw::ActionRow>,
-    add_button: glib::WeakRef<gtk4::MenuButton>,
-    choices: glib::WeakRef<gtk4::ListBox>,
-    library_row: glib::WeakRef<adw::ActionRow>,
+    list: glib::WeakRef<gtk4::ListBox>,
+    note: glib::WeakRef<gtk4::Label>,
     reload: glib::WeakRef<gtk4::Button>,
-    /// The chain rows now in the expander.
-    shown: RefCell<Vec<gtk4::Widget>>,
-    /// The library as last read: when the group was built, when the Add list opens and after
-    /// an import.
+    /// The library as last read: when the section was built or shown, on Reload and after an
+    /// import.
     library_names: RefCell<Vec<String>>,
-    /// The names the Add list shows, in row order.
-    offered: RefCell<Vec<String>>,
-    /// Why the last import or "Open Folder" failed; shown instead of the folder.
+    /// Why the last import or "Open shader folder" failed, or why an import was not ticked.
     library_note: RefCell<Option<String>>,
+    /// The ticked row to focus after the next rebuild (a keyboard move keeps its focus).
+    focus_after: std::cell::Cell<Option<usize>>,
     current_name: Rc<RefCell<String>>,
     draft: Rc<DraftState>,
     status: ShaderStatus,
@@ -693,7 +555,7 @@ struct ShaderRows {
 }
 
 impl ShaderRows {
-    /// The draft profile's list.
+    /// The draft profile's chain.
     fn entries(&self) -> Vec<ShaderPath> {
         self.draft
             .config
@@ -704,34 +566,53 @@ impl ShaderRows {
             .unwrap_or_default()
     }
 
-    /// Edits the draft list (enabling Apply), then shows it.
-    fn change(self: &Rc<Self>, change: impl Fn(&mut Vec<ShaderPath>)) {
-        (self.edit)(&|p| change(&mut p.custom_shaders));
+    /// Runs `edit` on a copy of the chain and stores it in the draft (enabling Apply) only
+    /// when `edit` reports a change, so a no-op never dirties the draft. Returns that report.
+    fn edit_chain(self: &Rc<Self>, edit: impl FnOnce(&mut Vec<ShaderPath>) -> bool) -> bool {
+        let mut chain = self.entries();
+        let changed = edit(&mut chain);
+        if changed {
+            (self.edit)(&|p| p.custom_shaders.clone_from(&chain));
+        }
         self.refresh();
+        changed
     }
 
-    /// Appends the library shader `name` to the draft chain. Only a real addition edits the
-    /// draft (and enables Apply); a name already in the chain or a full chain changes nothing.
-    fn add_name(self: &Rc<Self>, name: &str) -> AddOutcome {
-        let mut list = self.entries();
-        let outcome = push_library_name(&mut list, name);
-        if outcome == AddOutcome::Added {
-            self.change(move |entries| entries.clone_from(&list));
-        }
+    /// Ticks the library shader `name`: appended to the end of the ticked group, once.
+    fn tick_name(self: &Rc<Self>, name: &str) -> TickOutcome {
+        let mut outcome = TickOutcome::InChain;
+        self.edit_chain(|chain| {
+            outcome = tick(chain, name);
+            outcome == TickOutcome::Added
+        });
         outcome
     }
 
-    /// Reads the library folder again and refills the Add list only: the open popover's row
-    /// stays where it is.
-    fn reread_add_list(&self) {
-        *self.library_names.borrow_mut() = self.library.names();
-        if let Some(add_row) = self.add_row.upgrade() {
-            self.refresh_add_list(&add_row, &self.entries());
+    /// Moves the ticked row at `from` by `delta` places and keeps the keyboard focus on it;
+    /// false when it cannot move that way.
+    fn move_by(self: &Rc<Self>, from: usize, delta: isize) -> bool {
+        let Some(to) = from.checked_add_signed(delta) else {
+            return false;
+        };
+        if to >= self.entries().len() {
+            return false;
         }
+        self.focus_after.set(Some(to));
+        let moved = self.edit_chain(|chain| move_entry(chain, from, to));
+        if !moved {
+            self.focus_after.set(None);
+        }
+        moved
     }
 
-    /// Copies `path` into the library and appends it to the draft chain (once); an existing
-    /// name is replaced only once the user agrees.
+    /// Reads the library folder again, then shows it.
+    fn reread_library(self: &Rc<Self>) {
+        *self.library_names.borrow_mut() = self.library.names();
+        self.refresh();
+    }
+
+    /// Copies `path` into the library and ticks it (once); an existing name is replaced only
+    /// once the user agrees; a full chain gets a note instead.
     fn import(self: &Rc<Self>, anchor: &gtk4::Widget, path: PathBuf, replace: bool) {
         let rows = Rc::downgrade(self);
         let anchor = anchor.clone();
@@ -746,8 +627,7 @@ impl ShaderRows {
                 match result {
                     Ok(Imported::Copied(name) | Imported::AlreadyThere(name)) => {
                         *rows.library_names.borrow_mut() = rows.library.names();
-                        // Into the chain as an unapplied draft, once.
-                        let full = rows.add_name(&name) == AddOutcome::Full;
+                        let full = rows.tick_name(&name) == TickOutcome::Full;
                         *rows.library_note.borrow_mut() = full.then(|| {
                             format!(
                                 "Imported {name}; not added: the chain already holds \
@@ -780,141 +660,169 @@ impl ShaderRows {
         );
     }
 
-    /// Rebuilds the chain rows, the Add list, the subtitles and the buttons' sensitivity.
+    /// Rebuilds the list (ticked rows, unticked rows, or the empty-library row), the note and
+    /// Reload's sensitivity.
     fn refresh(self: &Rc<Self>) {
-        let (Some(expander), Some(add_row), Some(library_row), Some(reload)) = (
-            self.expander.upgrade(),
-            self.add_row.upgrade(),
-            self.library_row.upgrade(),
+        let (Some(list), Some(note), Some(reload)) = (
+            self.list.upgrade(),
+            self.note.upgrade(),
             self.reload.upgrade(),
         ) else {
             return;
         };
-        for row in self.shown.take() {
-            expander.remove(&row);
-        }
-        expander.remove(&add_row);
-        expander.remove(&library_row);
+        list.remove_all();
         let name = self.current_name.borrow().clone();
         let entries = self.entries();
         let applied = (self.applied)(&name);
         let states = row_states(&entries, applied.as_deref(), &self.status.files(&name));
-        expander.set_subtitle(&expander_subtitle(&entries, &states));
-        for (index, (entry, state)) in entries.iter().zip(&states).enumerate() {
-            let row = self.file_row(index, entries.len(), entry, state);
-            expander.add_row(&row);
-            self.shown.borrow_mut().push(row.upcast());
+        let full = entries.len() >= MAX_SHADERS;
+        let library = self.library_names.borrow().clone();
+        let focus = self.focus_after.take();
+        for row in shader_rows(&entries, &library) {
+            match row {
+                ShaderRow::Ticked { index } => {
+                    let (Some(entry), Some(state)) = (entries.get(index), states.get(index)) else {
+                        continue;
+                    };
+                    let row = self.ticked_row(index, entry, state);
+                    list.append(&row);
+                    if focus == Some(index) {
+                        row.grab_focus();
+                    }
+                }
+                ShaderRow::Unticked { name } => list.append(&self.unticked_row(&name, full)),
+            }
         }
-        expander.add_row(&add_row);
-        expander.add_row(&library_row);
-        self.refresh_add_list(&add_row, &entries);
-        let note = self.library_note.borrow().clone();
-        library_row.set_subtitle(&note.map_or_else(
-            || folder_label(&self.library.folder(), Some(glib::home_dir().as_path())),
-            |note| display_safe(&note),
-        ));
+        if library.is_empty() {
+            let empty = adw::ActionRow::builder()
+                .title(EMPTY_LIBRARY)
+                .use_markup(false)
+                .activatable(false)
+                .build();
+            empty.add_css_class("dim-label");
+            list.append(&empty);
+        }
+        let text = self.library_note.borrow().clone();
+        note.set_text(&text.as_deref().map(display_safe).unwrap_or_default());
+        note.set_visible(text.is_some());
         reload.set_sensitive(!self.draft.dirty.get());
     }
 
-    /// Fills the Add list with the names not in `entries` and says why it is empty.
-    fn refresh_add_list(&self, add_row: &adw::ActionRow, entries: &[ShaderPath]) {
-        let (Some(choices), Some(button)) = (self.choices.upgrade(), self.add_button.upgrade())
-        else {
-            return;
-        };
-        choices.remove_all();
-        let library = self.library_names.borrow();
-        let offered = available_names(&library, entries);
-        for name in &offered {
-            let label = gtk4::Label::builder()
-                .label(display_safe(name))
-                .use_markup(false)
-                .xalign(0.0)
-                .build();
-            choices.append(&gtk4::ListBoxRow::builder().child(&label).build());
-        }
-        let full = entries.len() >= MAX_SHADERS;
-        add_row.set_subtitle(if full {
-            "The chain holds 16 shaders, the most it can"
-        } else if library.is_empty() {
-            "The library is empty: import a shader or open its folder"
-        } else if offered.is_empty() {
-            "Every library shader is in the chain"
-        } else {
-            "Choose from the shader library"
-        });
-        // Openable while the list is empty: opening it reads the folder again.
-        button.set_sensitive(!full);
-        add_row.set_activatable(!full);
-        drop(library);
-        *self.offered.borrow_mut() = offered;
-    }
-
-    /// One chain row: name, entry or status, status icon, move and remove buttons.
-    fn file_row(
+    /// A ticked row: check box, name or path, status subtitle, drag handle; Alt+Up/Down and
+    /// drops reorder it.
+    fn ticked_row(
         self: &Rc<Self>,
         index: usize,
-        count: usize,
         entry: &ShaderPath,
         state: &RowState,
     ) -> adw::ActionRow {
         let text = row_text(entry, state);
+        let title = file_title(entry);
         let row = adw::ActionRow::builder()
-            .title(file_title(entry))
+            .title(title.as_str())
             .subtitle(text.subtitle.as_str())
             .use_markup(false)
             .build();
         row.set_tooltip_text(text.tooltip.as_deref());
-        if let Some((icon, label)) = text.icon {
-            let image = gtk4::Image::from_icon_name(icon);
-            image.set_tooltip_text(Some(label));
-            image.update_property(&[gtk4::accessible::Property::Label(label)]);
-            row.add_suffix(&image);
+        let check = gtk4::CheckButton::builder()
+            .active(true)
+            .valign(gtk4::Align::Center)
+            .build();
+        check.update_property(&[gtk4::accessible::Property::Label(&title)]);
+        row.add_prefix(&check);
+        row.set_activatable_widget(Some(&check));
+        {
+            let rows = Rc::downgrade(self);
+            check.connect_toggled(move |check| {
+                if let Some(rows) = rows.upgrade().filter(|_| !check.is_active()) {
+                    rows.edit_chain(|chain| untick(chain, index));
+                }
+            });
         }
-        row.add_suffix(
-            &self.row_button("go-up-symbolic", "Move Up", index > 0, move |list| {
-                if index > 0 && index < list.len() {
-                    list.swap(index - 1, index);
+
+        let handle = gtk4::Image::from_icon_name("list-drag-handle-symbolic");
+        handle.set_tooltip_text(Some("Drag to reorder (Alt+Up / Alt+Down)"));
+        handle.update_property(&[gtk4::accessible::Property::Label("Reorder")]);
+        handle.set_cursor_from_name(Some("grab"));
+        row.add_suffix(&handle);
+
+        let drag = gtk4::DragSource::new();
+        drag.set_actions(gdk4::DragAction::MOVE);
+        let from = u32::try_from(index).unwrap_or(u32::MAX);
+        drag.connect_prepare(move |_, _, _| {
+            Some(gdk4::ContentProvider::for_value(&from.to_value()))
+        });
+        {
+            let row = row.downgrade();
+            drag.connect_drag_begin(move |source, _| {
+                if let Some(row) = row.upgrade() {
+                    source.set_icon(Some(&gtk4::WidgetPaintable::new(Some(&row))), 0, 0);
                 }
-            }),
-        );
-        row.add_suffix(&self.row_button(
-            "go-down-symbolic",
-            "Move Down",
-            index + 1 < count,
-            move |list| {
-                if index + 1 < list.len() {
-                    list.swap(index, index + 1);
+            });
+        }
+        handle.add_controller(drag);
+
+        let drop = gtk4::DropTarget::new(u32::static_type(), gdk4::DragAction::MOVE);
+        {
+            let rows = Rc::downgrade(self);
+            drop.connect_drop(move |_, value, _, _| {
+                let (Some(rows), Ok(from)) = (rows.upgrade(), value.get::<u32>()) else {
+                    return false;
+                };
+                let from = usize::try_from(from).unwrap_or(usize::MAX);
+                rows.edit_chain(|chain| move_entry(chain, from, index))
+            });
+        }
+        row.add_controller(drop);
+
+        let keys = gtk4::EventControllerKey::new();
+        {
+            let rows = Rc::downgrade(self);
+            keys.connect_key_pressed(move |_, key, _, state| {
+                let delta = match key {
+                    gdk4::Key::Up => -1,
+                    gdk4::Key::Down => 1,
+                    _ => return glib::Propagation::Proceed,
+                };
+                let alt_only = state & gtk4::accelerator_get_default_mod_mask()
+                    == gdk4::ModifierType::ALT_MASK;
+                match rows.upgrade() {
+                    Some(rows) if alt_only && rows.move_by(index, delta) => glib::Propagation::Stop,
+                    _ => glib::Propagation::Proceed,
                 }
-            },
-        ));
-        row.add_suffix(
-            &self.row_button("list-remove-symbolic", "Remove", true, move |list| {
-                if index < list.len() {
-                    list.remove(index);
-                }
-            }),
-        );
+            });
+        }
+        row.add_controller(keys);
         row
     }
 
-    /// A flat icon button of a chain row that applies `change` to the draft list.
-    fn row_button(
-        self: &Rc<Self>,
-        icon: &str,
-        label: &str,
-        sensitive: bool,
-        change: impl Fn(&mut Vec<ShaderPath>) + 'static,
-    ) -> gtk4::Button {
-        let button = icon_button(icon, label);
-        button.set_sensitive(sensitive);
+    /// An unticked row: check box and name; ticking appends it to the chain. Insensitive
+    /// while the chain is full.
+    fn unticked_row(self: &Rc<Self>, name: &str, full: bool) -> adw::ActionRow {
+        let title = display_safe(name);
+        let row = adw::ActionRow::builder()
+            .title(title.as_str())
+            .use_markup(false)
+            .build();
+        let check = gtk4::CheckButton::builder()
+            .active(false)
+            .sensitive(!full)
+            .valign(gtk4::Align::Center)
+            .build();
+        check.update_property(&[gtk4::accessible::Property::Label(&title)]);
+        if full {
+            row.set_tooltip_text(Some(CHAIN_FULL));
+        }
+        row.add_prefix(&check);
+        row.set_activatable_widget(Some(&check));
         let rows = Rc::downgrade(self);
-        button.connect_clicked(move |_| {
-            if let Some(rows) = rows.upgrade() {
-                rows.change(&change);
+        let name = name.to_owned();
+        check.connect_toggled(move |check| {
+            if let Some(rows) = rows.upgrade().filter(|_| check.is_active()) {
+                rows.tick_name(&name);
             }
         });
-        button
+        row
     }
 }
 
@@ -925,79 +833,6 @@ mod tests {
     /// A shader entry the tests know to be valid.
     fn entry(text: &str) -> ShaderPath {
         ShaderPath::parse(text).expect("a valid entry")
-    }
-
-    #[test]
-    fn the_add_list_offers_library_names_not_in_the_chain() {
-        let library: Vec<String> = ["Aurora", "CRT", "crt", "vhs", "x.glsl"]
-            .map(String::from)
-            .to_vec();
-        let chain = [
-            entry("?crt.glsl"),
-            entry("~/s/vhs.glsl"),
-            entry("x.glsl.glsl"),
-            entry("missing"),
-        ];
-        assert_eq!(
-            available_names(&library, &chain),
-            ["Aurora", "CRT", "vhs"],
-            "`crt.glsl` is `crt`; a path entry does not hide a name; case matters"
-        );
-        assert_eq!(
-            available_names(&library, &[entry("x.glsl")]),
-            ["Aurora", "CRT", "crt", "vhs", "x.glsl"],
-            "the entry `x.glsl` is the shader `x`, not `x.glsl`"
-        );
-        assert_eq!(available_names(&library, &[]), library);
-        assert!(available_names(&[], &chain).is_empty(), "empty by default");
-    }
-
-    #[test]
-    fn adding_a_library_name_stores_an_entry_that_names_it_back() {
-        use AddOutcome::{Added, Full, InChain};
-        let mut list = vec![entry("crt")];
-        assert_eq!(push_library_name(&mut list, "vhs"), Added);
-        assert_eq!(push_library_name(&mut list, "x.glsl"), Added);
-        assert_eq!(list, [entry("crt"), entry("vhs"), entry("x.glsl.glsl")]);
-        assert_eq!(list[2].library_name(), Some("x.glsl"));
-        assert_eq!(push_library_name(&mut list, "vhs"), InChain);
-        let mut written = vec![entry("?crt.glsl")];
-        assert_eq!(
-            push_library_name(&mut written, "crt"),
-            InChain,
-            "`?crt.glsl` is `crt`"
-        );
-        assert_eq!(written, [entry("?crt.glsl")]);
-        let mut full: Vec<ShaderPath> = (0..MAX_SHADERS).map(|i| entry(&format!("s{i}"))).collect();
-        assert_eq!(push_library_name(&mut full, "vhs"), Full, "16 at most");
-        assert_eq!(
-            push_library_name(&mut full, "s3"),
-            InChain,
-            "in the chain first"
-        );
-        assert_eq!(full.len(), MAX_SHADERS);
-    }
-
-    #[test]
-    fn the_library_folder_is_shown_under_home() {
-        let home = Path::new("/h/ann");
-        assert_eq!(
-            folder_label(Path::new("/h/ann/.config/tililix/shaders"), Some(home)),
-            "~/.config/tililix/shaders"
-        );
-        assert_eq!(
-            folder_label(Path::new("/h/annex/shaders"), Some(home)),
-            "/h/annex/shaders"
-        );
-        assert_eq!(
-            folder_label(Path::new("/cfg/shaders"), None),
-            "/cfg/shaders"
-        );
-        assert_eq!(
-            folder_label(Path::new("/h/ann/ev\u{202E}il\u{7}/shaders"), Some(home)),
-            "~/evil/shaders",
-            "no control or bidi characters"
-        );
     }
 
     #[test]
@@ -1050,43 +885,6 @@ mod tests {
     }
 
     #[test]
-    fn the_expander_subtitle_counts_or_names_the_failure() {
-        let failed = FileStatus::Failed {
-            first: "crt.glsl:1: error".into(),
-            more: vec![],
-        };
-        assert_eq!(expander_subtitle(&[], &[]), "None");
-        assert_eq!(
-            expander_subtitle(&[entry("a.glsl")], &[RowState::Unknown]),
-            "1 shader"
-        );
-        assert_eq!(
-            expander_subtitle(
-                &[entry("a.glsl"), entry("b.glsl")],
-                &[RowState::NotApplied, RowState::Unknown]
-            ),
-            "2 shaders"
-        );
-        assert_eq!(
-            expander_subtitle(
-                &[entry("a.glsl"), entry("~/s/crt.glsl")],
-                &[
-                    RowState::Status(FileStatus::Ready),
-                    RowState::Status(failed)
-                ]
-            ),
-            "Failed: ~/s/crt.glsl"
-        );
-        assert_eq!(file_title(&entry("~")), "~", "a path as written");
-        assert_eq!(
-            file_title(&entry("?crt.glsl")),
-            "crt",
-            "a name: just the name"
-        );
-        assert_eq!(file_title(&entry("?/s/crt.glsl")), "?/s/crt.glsl");
-    }
-
-    #[test]
     fn row_text_shows_the_status_and_never_the_name() {
         let b = entry("?~/s/b.glsl");
         let subtitle = |state: RowState| row_text(&b, &state).subtitle;
@@ -1124,20 +922,6 @@ mod tests {
                 "{state:?}"
             );
         }
-        let status = |s| row_text(&b, &RowState::Status(s)).icon;
-        assert_eq!(
-            status(FileStatus::Pending),
-            Some(("content-loading-symbolic", "Compiling"))
-        );
-        assert_eq!(
-            status(FileStatus::Ready),
-            Some(("object-select-symbolic", "Ready"))
-        );
-        assert_eq!(
-            status(FileStatus::Skipped),
-            Some(("action-unavailable-symbolic", "Skipped: file not found"))
-        );
-        assert_eq!(row_text(&b, &RowState::NotApplied).icon, None);
         let failed = FileStatus::Failed {
             first: "b.glsl:12: error: x".into(),
             more: (13..20).map(|l| format!("b.glsl:{l}: error")).collect(),
@@ -1151,7 +935,6 @@ mod tests {
             ),
             "the entry, then the next few lines"
         );
-        assert_eq!(text.icon, Some(("dialog-error-symbolic", "Failed")));
     }
 
     /// Adversary: an entry whose file name carries a bidi override, a C0 byte and an escape
@@ -1165,14 +948,12 @@ mod tests {
             first: "x".into(),
             more: vec![],
         });
-        for state in [RowState::NotApplied, RowState::Unknown, failed.clone()] {
+        for state in [RowState::NotApplied, RowState::Unknown, failed] {
             let text = row_text(&hostile, &state);
             assert!(clean(&text.subtitle), "{:?}", text.subtitle);
             let tooltip = text.tooltip.unwrap_or_default();
             assert!(tooltip.lines().all(clean), "{tooltip:?}");
         }
-        let subtitle = expander_subtitle(std::slice::from_ref(&hostile), &[failed]);
-        assert_eq!(subtitle, "Failed: ~/s/evil[2J.glsl");
     }
 
     #[test]
@@ -1303,13 +1084,6 @@ mod tests {
             .collect()
     }
 
-    /// Whether `root` holds a status icon labelled `label`.
-    fn has_icon(root: &impl IsA<gtk4::Widget>, label: &str) -> bool {
-        descendants(root.upcast_ref())
-            .iter()
-            .any(|w| w.is::<gtk4::Image>() && w.tooltip_text().as_deref() == Some(label))
-    }
-
     /// Runs the default main context for about `ms` milliseconds.
     fn pump(ms: u64) {
         let ctx = glib::MainContext::default();
@@ -1384,65 +1158,98 @@ mod tests {
         }
     }
 
-    /// The Add list: the list box inside the Add Shader popover.
-    fn add_list(root: &impl IsA<gtk4::Widget>) -> gtk4::ListBox {
+    /// The shader list box of `root`.
+    fn shader_list(root: &impl IsA<gtk4::Widget>) -> gtk4::ListBox {
         descendants(root.upcast_ref())
             .into_iter()
-            .filter(|w| w.ancestor(gtk4::Popover::static_type()).is_some())
-            .find_map(|w| w.downcast::<gtk4::ListBox>().ok())
-            .expect("the Add list")
+            .filter_map(|w| w.downcast::<gtk4::ListBox>().ok())
+            .find(|list| list.widget_name() == SHADER_LIST_NAME)
+            .expect("the shader list")
     }
 
-    /// Pops the Add Shader list up, as a click on its button does.
-    fn open_add_list(root: &impl IsA<gtk4::Widget>) {
-        add_menu_button(root).popup();
-        pump(50);
+    /// The rows of the shader list, in order.
+    fn list_rows(root: &impl IsA<gtk4::Widget>) -> Vec<adw::ActionRow> {
+        let list = shader_list(root);
+        let mut rows = Vec::new();
+        let mut index = 0;
+        while let Some(row) = list.row_at_index(index) {
+            if let Ok(row) = row.downcast::<adw::ActionRow>() {
+                rows.push(row);
+            }
+            index += 1;
+        }
+        rows
     }
 
-    /// Pops the Add Shader list down.
-    fn close_add_list(root: &impl IsA<gtk4::Widget>) {
-        add_menu_button(root).popdown();
-        pump(50);
-    }
-
-    /// The Add Shader drop-down button.
-    fn add_menu_button(root: &impl IsA<gtk4::Widget>) -> gtk4::MenuButton {
-        descendants(root.upcast_ref())
+    /// The check box of a shader row; `None` for the placeholder.
+    fn check_of(row: &adw::ActionRow) -> Option<gtk4::CheckButton> {
+        descendants(row.upcast_ref())
             .into_iter()
-            .find_map(|w| w.downcast::<gtk4::MenuButton>().ok())
-            .expect("the Add button")
+            .find_map(|w| w.downcast::<gtk4::CheckButton>().ok())
     }
 
-    /// The labels of the Add list's rows, in order (the empty-list placeholder excluded).
-    fn add_choices(root: &impl IsA<gtk4::Widget>) -> Vec<String> {
-        let list = add_list(root);
-        descendants(list.upcast_ref())
-            .into_iter()
-            .filter(|w| w.ancestor(gtk4::ListBoxRow::static_type()).is_some())
-            .filter_map(|w| w.downcast::<gtk4::Label>().ok())
-            .map(|label| label.text().to_string())
+    /// (title, ticked, subtitle) of every row: what the user reads, in order.
+    fn listed(root: &impl IsA<gtk4::Widget>) -> Vec<(String, Option<bool>, String)> {
+        list_rows(root)
+            .iter()
+            .map(|row| {
+                (
+                    row.title().to_string(),
+                    check_of(row).map(|c| c.is_active()),
+                    row.subtitle().map(|s| s.to_string()).unwrap_or_default(),
+                )
+            })
             .collect()
     }
 
-    /// Activates the Add list's row showing `name`.
-    fn choose(root: &impl IsA<gtk4::Widget>, name: &str) {
-        let list = add_list(root);
-        let at = add_choices(root)
-            .iter()
-            .position(|label| label == name)
-            .unwrap_or_else(|| panic!("{name:?} not offered"));
-        let row = list
-            .row_at_index(i32::try_from(at).expect("small"))
-            .expect("a row");
-        list.emit_by_name::<()>("row-activated", &[&row]);
+    /// The row titled `title` in the shader list.
+    fn list_row(root: &impl IsA<gtk4::Widget>, title: &str) -> adw::ActionRow {
+        list_rows(root)
+            .into_iter()
+            .find(|row| row.title() == title)
+            .unwrap_or_else(|| panic!("no shader row {title:?}"))
     }
 
-    /// The group lists the chain with its statuses, follows status changes,
-    /// reloads only without pending edits, re-reads the library when the Add list opens, adds
-    /// library names from its list, imports (asking before replacing),
-    /// opens the folder, edits the draft (reorder, remove, animation) and
-    /// Apply writes the TOML. Names, entries and errors are shown as text,
-    /// never markup.
+    /// Whether `row` carries a drag handle.
+    fn has_handle(row: &adw::ActionRow) -> bool {
+        descendants(row.upcast_ref()).iter().any(|w| {
+            w.downcast_ref::<gtk4::Image>()
+                .and_then(gtk4::Image::icon_name)
+                .is_some_and(|name| name == "list-drag-handle-symbolic")
+        })
+    }
+
+    /// The first controller of type `T` on `widget`.
+    fn controller<T: IsA<glib::Object>>(widget: &impl IsA<gtk4::Widget>) -> Option<T> {
+        let list = widget.observe_controllers();
+        (0..list.n_items())
+            .filter_map(|i| list.item(i))
+            .find_map(|item| item.downcast::<T>().ok())
+    }
+
+    /// Presses Alt+`key` on `row` through its key controller.
+    fn alt_key(row: &adw::ActionRow, key: gdk4::Key) -> bool {
+        use glib::translate::IntoGlib;
+        let keys: gtk4::EventControllerKey = controller(row).expect("a key controller");
+        keys.emit_by_name::<bool>(
+            "key-pressed",
+            &[&key.into_glib(), &0u32, &gdk4::ModifierType::ALT_MASK],
+        )
+    }
+
+    /// Drops the ticked row at `from` onto `target`, as a drag of its handle ends.
+    fn drop_onto(target: &adw::ActionRow, from: u32) -> bool {
+        let drop: gtk4::DropTarget = controller(target).expect("a drop target");
+        // The signal carries a GValue holding the dragged u32.
+        let carried = glib::value::BoxedValue(from.to_value());
+        drop.emit_by_name::<bool>("drop", &[&carried, &0.0f64, &0.0f64])
+    }
+
+    /// The one-shaders-list section: ticked rows first in chain order with status and a
+    /// handle, unticked rows alphabetical; tick, untick, drag and Alt+Up/Down edit the draft
+    /// (no-ops never do); header icon buttons import (ticking, asking before replacing, a
+    /// note when full), open the folder and reload (re-reading the library); "Shaders
+    /// animation" below; Apply writes the TOML; all text plain.
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_editor_group"]
     fn shader_editor_group() {
@@ -1500,38 +1307,39 @@ mod tests {
         window.present();
         pump(100);
         assert!(!draft.dirty.get(), "building the group edits nothing");
-        assert_eq!(library.listings.get(), 1, "the library is read on open");
-
-        let expander = row_titled::<adw::ExpanderRow>(&group, "Custom Shaders");
-        assert!(!expander.is_expanded(), "collapsed");
-        assert_eq!(expander.property::<String>("subtitle"), "2 shaders");
-        let crt = row_titled::<adw::ActionRow>(&group, "crt");
-        assert_eq!(
-            crt.subtitle().as_deref(),
-            Some("Compiling…"),
-            "the status, never the name again"
-        );
-        let markup = row_titled::<adw::ActionRow>(&group, "?~/<b>b.glsl");
         assert!(
-            !markup.property::<bool>("use-markup"),
-            "a file name is text, never markup"
-        );
-        assert_eq!(markup.subtitle().as_deref(), Some("Compiling…"));
-        assert_eq!(markup.tooltip_text().as_deref(), Some("?~/<b>b.glsl"));
-        assert!(has_icon(&markup, "Compiling"));
-        let library_row = row_titled::<adw::ActionRow>(&group, "Shader Library");
-        assert_eq!(
-            library_row.subtitle().as_deref(),
-            Some("~/.config/tililix/shaders")
+            library.listings.get() >= 1,
+            "the library is read when shown"
         );
 
-        // The Add list offers the library names not in the chain, as text.
-        assert_eq!(add_choices(&group), ["<i>x", "CRT", "vhs"]);
-        let add = row_titled::<adw::ActionRow>(&group, "Add Shader");
+        let row = |t: &str, ticked: bool, sub: &str| (t.to_owned(), Some(ticked), sub.to_owned());
         assert_eq!(
-            add.subtitle().as_deref(),
-            Some("Choose from the shader library")
+            listed(&group),
+            [
+                row("crt", true, "Compiling…"),
+                row("?~/<b>b.glsl", true, "Compiling…"),
+                row("<i>x", false, ""),
+                row("CRT", false, ""),
+                row("vhs", false, ""),
+            ],
+            "ticked in chain order with a status, then the rest alphabetically"
         );
+        assert!(has_handle(&list_row(&group, "crt")));
+        assert!(
+            !has_handle(&list_row(&group, "vhs")),
+            "no handle when unticked"
+        );
+        assert_eq!(
+            list_row(&group, "?~/<b>b.glsl").tooltip_text().as_deref(),
+            Some("?~/<b>b.glsl")
+        );
+        let animation = row_titled::<adw::ComboRow>(&group, "Shaders animation");
+        assert!(!animation.uses_markup());
+        for tip in ["Import shader…", "Open shader folder", "Reload shaders"] {
+            let button = button_labelled(&group, tip);
+            assert!(button.label().is_none(), "{tip}: an icon button");
+            assert!(button.has_css_class("flat"), "{tip}: flat");
+        }
 
         *status.files.borrow_mut() = vec![
             FileStatus::Ready,
@@ -1541,66 +1349,113 @@ mod tests {
             },
         ];
         status.changed("work");
-        assert_eq!(
-            expander.property::<String>("subtitle"),
-            "Failed: ?~/<b>b.glsl"
-        );
-        let failed = row_titled::<adw::ActionRow>(&group, "?~/<b>b.glsl");
+        assert_eq!(list_row(&group, "crt").subtitle().as_deref(), Some("Ready"));
+        let failed = list_row(&group, "?~/<b>b.glsl");
         assert_eq!(failed.subtitle().as_deref(), Some("b.glsl:12: error: x"));
         assert_eq!(
             failed.tooltip_text().as_deref(),
             Some("?~/<b>b.glsl\nb.glsl:13: error: y")
         );
-        assert!(has_icon(
-            &row_titled::<adw::ActionRow>(&group, "crt"),
-            "Ready"
-        ));
-        assert_eq!(
-            row_titled::<adw::ActionRow>(&group, "crt")
-                .subtitle()
-                .as_deref(),
-            Some("Ready")
-        );
 
-        // Reload: a new generation only.
+        // Reload: a new generation and a fresh read of the library.
         library.names.borrow_mut().push("bloom".into());
-        let reload = button_labelled(&group, "Reload Shaders");
+        let reads = library.listings.get();
+        let reload = button_labelled(&group, "Reload shaders");
         assert!(reload.is_sensitive(), "nothing pending");
         reload.emit_clicked();
         assert_eq!(*status.reloads.borrow(), ["work"]);
-        assert_eq!(library.listings.get(), 1, "Reload does not list the folder");
-        // Opening the Add list reads the folder again: a new file shows at once.
-        open_add_list(&group);
-        assert_eq!(library.listings.get(), 2);
-        assert_eq!(add_choices(&group), ["<i>x", "CRT", "vhs", "bloom"]);
-        close_add_list(&group);
+        assert_eq!(library.listings.get(), reads + 1);
+        assert_eq!(
+            listed(&group)[2..]
+                .iter()
+                .map(|r| r.0.as_str())
+                .collect::<Vec<_>>(),
+            ["<i>x", "bloom", "CRT", "vhs"]
+        );
 
-        // Importing a shader the applied chain already holds is no edit: Apply stays off.
+        // Re-importing a ticked shader is no edit.
         library
             .answers
             .borrow_mut()
             .push_back(Ok(Imported::AlreadyThere("crt".into())));
-        button_labelled(&group, "Import…").emit_clicked();
+        button_labelled(&group, "Import shader…").emit_clicked();
         assert!(!draft.dirty.get(), "a no-op import leaves the draft clean");
-        assert!(reload.is_sensitive(), "and Reload Shaders usable");
-        assert_eq!(entries_of(&draft, "work").len(), 2);
+        assert!(reload.is_sensitive());
         library.imports.borrow_mut().clear();
 
-        // Adding a name drafts it and takes it off the list.
-        choose(&group, "vhs");
+        // Ticking appends to the ticked group.
+        check_of(&list_row(&group, "vhs"))
+            .expect("a check box")
+            .set_active(true);
         assert!(draft.dirty.get(), "an edit enables Apply");
         assert!(!reload.is_sensitive(), "insensitive with unapplied edits");
-        let added = row_titled::<adw::ActionRow>(&group, "vhs");
-        assert_eq!(added.subtitle().as_deref(), Some("Not applied yet"));
-        assert_eq!(add_choices(&group), ["<i>x", "CRT", "bloom"]);
+        assert_eq!(
+            listed(&group)[..3],
+            [
+                row("crt", true, "Ready"),
+                row("?~/<b>b.glsl", true, "b.glsl:12: error: x"),
+                row("vhs", true, "Not applied yet"),
+            ]
+        );
+        assert!(has_handle(&list_row(&group, "vhs")));
 
-        // Import: an existing name asks first; agreeing replaces it.
+        // Keyboard reorder: Alt+Up moves vhs above the path entry, focus follows.
+        assert!(alt_key(&list_row(&group, "vhs"), gdk4::Key::Up));
+        assert_eq!(
+            entries_of(&draft, "work"),
+            [entry("crt"), entry("vhs"), entry("?~/<b>b.glsl")]
+        );
+        assert!(
+            list_row(&group, "vhs").has_focus(),
+            "the moved row keeps the focus"
+        );
+        assert!(
+            !alt_key(&list_row(&group, "crt"), gdk4::Key::Up),
+            "the first row cannot go up"
+        );
+        assert!(alt_key(&list_row(&group, "crt"), gdk4::Key::Down));
+        assert_eq!(
+            entries_of(&draft, "work"),
+            [entry("vhs"), entry("crt"), entry("?~/<b>b.glsl")]
+        );
+        assert!(
+            controller::<gtk4::EventControllerKey>(&list_row(&group, "bloom")).is_none(),
+            "unticked rows do not move"
+        );
+
+        // Drag: dropping the handle of row 2 onto row 0 moves it to the top.
+        assert!(drop_onto(&list_row(&group, "vhs"), 2));
+        assert_eq!(
+            entries_of(&draft, "work"),
+            [entry("?~/<b>b.glsl"), entry("vhs"), entry("crt")]
+        );
+
+        // Unticking drops crt back into the alphabetical part; a path entry just goes.
+        check_of(&list_row(&group, "crt"))
+            .expect("a check box")
+            .set_active(false);
+        check_of(&list_row(&group, "?~/<b>b.glsl"))
+            .expect("a check box")
+            .set_active(false);
+        assert_eq!(entries_of(&draft, "work"), [entry("vhs")]);
+        assert_eq!(
+            listed(&group),
+            [
+                row("vhs", true, "Not applied yet"),
+                row("<i>x", false, ""),
+                row("bloom", false, ""),
+                row("CRT", false, ""),
+                row("crt", false, ""),
+            ]
+        );
+
+        // Import: an existing name asks first; agreeing replaces it and ticks it.
         library
             .answers
             .borrow_mut()
             .push_back(Err(ImportError::Exists("new".into())));
         library.agree.set(true);
-        button_labelled(&group, "Import…").emit_clicked();
+        button_labelled(&group, "Import shader…").emit_clicked();
         assert_eq!(*library.asked.borrow(), ["new"]);
         assert_eq!(
             *library.imports.borrow(),
@@ -1609,78 +1464,36 @@ mod tests {
                 (PathBuf::from("/src/new.glsl"), true)
             ]
         );
-        assert_eq!(
-            entries_of(&draft, "work").last(),
-            Some(&entry("new")),
-            "an import joins the chain as a draft"
-        );
-        assert!(
-            !add_choices(&group).contains(&"new".to_owned()),
-            "in the chain: not offered"
-        );
-        assert_eq!(
-            row_titled::<adw::ActionRow>(&group, "new")
-                .subtitle()
-                .as_deref(),
-            Some("Not applied yet")
-        );
-        // Declining replaces nothing.
-        library
-            .answers
-            .borrow_mut()
-            .push_back(Err(ImportError::Exists("new".into())));
-        library.agree.set(false);
-        button_labelled(&group, "Import…").emit_clicked();
-        assert_eq!(library.imports.borrow().len(), 3, "no second try");
-        // Importing it again (the same file) does not add it twice.
-        button_labelled(&group, "Import…").emit_clicked();
-        assert_eq!(
-            entries_of(&draft, "work")
-                .iter()
-                .filter(|e| e.library_name() == Some("new"))
-                .count(),
-            1,
-            "never twice in the chain"
-        );
-        button_labelled(&row_titled::<adw::ActionRow>(&group, "new"), "Remove").emit_clicked();
-        // A refused file says why, as text, where the folder was.
+        assert_eq!(entries_of(&draft, "work"), [entry("vhs"), entry("new")]);
+        assert_eq!(listed(&group)[1], row("new", true, "Not applied yet"));
+        // A refused file says why, as text, in the note.
         library
             .answers
             .borrow_mut()
             .push_back(Err(ImportError::Load(
                 crate::shader_loader::LoadError::NotRegular("device"),
             )));
-        button_labelled(&group, "Import…").emit_clicked();
-        assert_eq!(
-            library_row.subtitle().as_deref(),
-            Some("Import failed: not a regular file (device)")
-        );
+        button_labelled(&group, "Import shader…").emit_clicked();
+        assert!(shown_texts(&group)
+            .iter()
+            .any(|t| t == "Import failed: not a regular file (device)"));
 
-        // Open Folder.
-        button_labelled(&group, "Open Folder").emit_clicked();
-        assert_eq!(library.opened.get(), 1);
-        assert_eq!(
-            library_row.subtitle().as_deref(),
-            Some("~/.config/tililix/shaders"),
-            "success clears the note"
-        );
+        // Open shader folder: an error shows in the note; success clears it.
         *library.open_error.borrow_mut() = Some("no xdg-open".into());
-        button_labelled(&group, "Open Folder").emit_clicked();
-        assert_eq!(
-            library_row.subtitle().as_deref(),
-            Some("Could not open the folder: no xdg-open")
-        );
+        button_labelled(&group, "Open shader folder").emit_clicked();
+        assert!(shown_texts(&group)
+            .iter()
+            .any(|t| t == "Could not open the folder: no xdg-open"));
+        *library.open_error.borrow_mut() = None;
+        button_labelled(&group, "Open shader folder").emit_clicked();
+        assert_eq!(library.opened.get(), 2);
+        assert!(!shown_texts(&group)
+            .iter()
+            .any(|t| t.starts_with("Could not")));
 
-        let added = row_titled::<adw::ActionRow>(&group, "vhs");
-        button_labelled(&added, "Move Up").emit_clicked();
-        button_labelled(&row_titled::<adw::ActionRow>(&group, "crt"), "Remove").emit_clicked();
-        assert!(
-            add_choices(&group).contains(&"crt".to_owned()),
-            "removed: offered again"
-        );
-        row_titled::<adw::ComboRow>(&group, "Animation").set_selected(2);
+        animation.set_selected(2);
         let stored = draft.config.borrow().profiles["work"].clone();
-        assert_eq!(stored.custom_shaders, [entry("vhs"), entry("?~/<b>b.glsl")]);
+        assert_eq!(stored.custom_shaders, [entry("vhs"), entry("new")]);
         assert_eq!(stored.custom_shader_animation, ShaderAnimation::Always);
 
         draft.commit(&app);
@@ -1693,21 +1506,52 @@ mod tests {
         let work = saved["profiles"]["work"].as_table().expect("work");
         assert_eq!(
             work["custom_shaders"],
-            toml::Value::Array(vec!["vhs".into(), "?~/<b>b.glsl".into()])
+            toml::Value::Array(vec!["vhs".into(), "new".into()])
         );
         assert_eq!(work["custom_shader_animation"].as_str(), Some("always"));
         assert!(reload.is_sensitive(), "applied: Reload is back");
-        assert_ne!(
-            row_titled::<adw::ActionRow>(&group, "vhs")
-                .subtitle()
-                .as_deref(),
-            Some("Not applied yet"),
-            "the applied list now holds it"
-        );
 
-        // Markup in a failed file's name and error, and in library names, stays text in
-        // every row, the expander's subtitle and the Add list included.
-        let tricky = vec![entry("<b>x"), entry("a&b.glsl")];
+        // A full chain: the file is imported, the chain left alone, and the note says why;
+        // unticked boxes cannot tick.
+        let sixteen: Vec<ShaderPath> = (0..MAX_SHADERS).map(|i| entry(&format!("s{i}"))).collect();
+        let full_draft = super::super::DraftState::new(app.config());
+        full_draft.config.borrow_mut().profiles.insert(
+            "full".to_string(),
+            tililix_core::Profile {
+                custom_shaders: sixteen.clone(),
+                ..Default::default()
+            },
+        );
+        let full_library = Rc::new(FakeLibrary::default());
+        *full_library.names.borrow_mut() = vec!["zz".into()];
+        let full_group = build_group_with(
+            &full_draft.config.borrow().profiles["full"].clone(),
+            &Rc::new(RefCell::new("full".to_string())),
+            &full_draft,
+            Rc::new(FakeStatus::default()),
+            Rc::new(move |_: &str| Some(sixteen.clone())),
+            full_library.clone(),
+        );
+        let full_window = gtk4::Window::new();
+        full_window.set_child(Some(&full_group));
+        full_window.present();
+        pump(50);
+        assert!(
+            !check_of(&list_row(&full_group, "zz"))
+                .expect("a check box")
+                .is_sensitive(),
+            "16 ticked: no room"
+        );
+        button_labelled(&full_group, "Import shader…").emit_clicked();
+        assert_eq!(full_library.imports.borrow().len(), 1, "still imported");
+        assert!(!full_draft.dirty.get(), "the chain is unchanged");
+        assert!(shown_texts(&full_group)
+            .iter()
+            .any(|t| t == "Imported new; not added: the chain already holds 16 shaders"));
+        full_window.close();
+
+        // Markup in names, paths and errors stays text everywhere.
+        let tricky = vec![entry("<b>x"), entry("/p/a&b.glsl")];
         draft.config.borrow_mut().profiles.insert(
             "tricky".to_string(),
             tililix_core::Profile {
@@ -1741,96 +1585,39 @@ mod tests {
         tricky_window.present();
         pump(100);
         let shown = shown_texts(&tricky_group);
-        for text in [
-            "Failed: <b>x",
-            "<b>x",
-            "<b>x:1: error: <i>",
-            "a&b",
-            "<u>y</u>",
-            "z",
-        ] {
+        for text in ["<b>x", "<b>x:1: error: <i>", "/p/a&b.glsl", "<u>y</u>", "z"] {
             assert!(
                 shown.iter().any(|s| s == text),
                 "{text:?} not shown as text: {shown:?}"
             );
         }
-        assert_eq!(add_choices(&tricky_group), ["<u>y</u>", "z"]);
         for widget in descendants(tricky_group.upcast_ref()) {
             if let Some(row) = widget.downcast_ref::<adw::PreferencesRow>() {
                 assert!(!row.uses_markup(), "{:?} uses markup", row.title());
             }
-            let in_add_list = widget
-                .ancestor(gtk4::ListBox::static_type())
-                .is_some_and(|list| list.ancestor(gtk4::Popover::static_type()).is_some());
-            if let Some(label) = widget.downcast_ref::<gtk4::Label>().filter(|_| in_add_list) {
-                assert!(!label.uses_markup(), "{:?} uses markup", label.text());
-            }
         }
 
-        // A full chain: the file is imported, the chain left alone, and the row says why.
-        let sixteen: Vec<ShaderPath> = (0..MAX_SHADERS).map(|i| entry(&format!("s{i}"))).collect();
-        let full_draft = super::super::DraftState::new(app.config());
-        full_draft.config.borrow_mut().profiles.insert(
-            "full".to_string(),
-            tililix_core::Profile {
-                custom_shaders: sixteen.clone(),
-                ..Default::default()
-            },
-        );
-        let full_library = Rc::new(FakeLibrary::default());
-        let full_group = build_group_with(
-            &full_draft.config.borrow().profiles["full"].clone(),
-            &Rc::new(RefCell::new("full".to_string())),
-            &full_draft,
-            Rc::new(FakeStatus::default()),
-            Rc::new(move |_: &str| Some(sixteen.clone())),
-            full_library.clone(),
-        );
-        let full_window = gtk4::Window::new();
-        full_window.set_child(Some(&full_group));
-        full_window.present();
-        pump(50);
-        button_labelled(&full_group, "Import…").emit_clicked();
-        assert_eq!(full_library.imports.borrow().len(), 1, "still imported");
-        assert!(!full_draft.dirty.get(), "the chain is unchanged");
-        assert_eq!(entries_of(&full_draft, "full").len(), MAX_SHADERS);
-        assert_eq!(
-            row_titled::<adw::ActionRow>(&full_group, "Shader Library")
-                .subtitle()
-                .as_deref(),
-            Some("Imported new; not added: the chain already holds 16 shaders")
-        );
-        full_window.close();
-
-        // An empty library says so and offers nothing until a file appears.
-        let empty_library = Rc::new(FakeLibrary::default());
+        // An empty library shows one placeholder row.
         let empty_group = build_group_with(
-            &profile,
-            &name,
-            &draft,
+            &tililix_core::Profile::default(),
+            &Rc::new(RefCell::new("work".to_string())),
+            &super::super::DraftState::new(tililix_core::Config::default()),
             Rc::new(FakeStatus::default()),
             Rc::new(|_: &str| None),
-            empty_library.clone(),
+            Rc::new(FakeLibrary::default()),
         );
         let empty_window = gtk4::Window::new();
         empty_window.set_child(Some(&empty_group));
         empty_window.present();
         pump(50);
-        let add = row_titled::<adw::ActionRow>(&empty_group, "Add Shader");
         assert_eq!(
-            add.subtitle().as_deref(),
-            Some("The library is empty: import a shader or open its folder")
+            listed(&empty_group),
+            [(
+                "No shaders yet. Import a .glsl file or drop it into the shader folder.".to_owned(),
+                None,
+                String::new()
+            )]
         );
-        assert!(add_choices(&empty_group).is_empty());
-        let open = descendants(empty_group.upcast_ref())
-            .into_iter()
-            .find_map(|w| w.downcast::<gtk4::MenuButton>().ok())
-            .expect("the Add button");
-        assert!(open.is_sensitive(), "openable, to look again");
-        empty_library.names.borrow_mut().push("fresh".into());
-        open_add_list(&empty_group);
-        assert_eq!(add_choices(&empty_group), ["fresh"]);
-        close_add_list(&empty_group);
 
         empty_window.close();
         tricky_window.close();
