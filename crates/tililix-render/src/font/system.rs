@@ -4,6 +4,8 @@
 use std::collections::HashMap;
 use std::marker::PhantomData;
 
+use pango::prelude::FontExt;
+
 use crate::font::atlas::{AtlasPair, Insert};
 use crate::font::features::{self, FeatureRegistry};
 use crate::font::fonts::{FaceSet, FontTable};
@@ -135,6 +137,17 @@ impl FontSystem {
     /// Device px; measured when the entry was created.
     pub fn metrics(&self, grid: &GridHandle) -> CellMetrics {
         grid.metrics()
+    }
+
+    /// The family Fontconfig matched for the entry's regular face, which is a fallback when the
+    /// requested family is not installed; None for a handle this system did not issue.
+    pub fn family(&self, grid: &GridHandle) -> Option<String> {
+        let entry = self.grids.get(grid.id())?;
+        entry
+            .regular
+            .describe()
+            .family()
+            .map(|family| family.to_string())
     }
 
     /// Against the entry's regular-face tags: absent tags are not passed. The tag list and the
@@ -494,6 +507,29 @@ mod tests {
         assert!(out.is_empty(), "an empty row shapes to nothing");
         let entry = fonts.grids.get(grid.id()).expect("entry");
         assert!(entry.shaper.is_some() && entry.features.is_some() && entry.feature_tags.is_some());
+    }
+
+    #[test]
+    fn family_names_the_match_not_the_request() {
+        let (mut fonts, grid, _) = setup(20.0);
+        assert_eq!(fonts.family(&grid).as_deref(), Some("Fira Mono"));
+        let unknown = FontSpec::new(
+            "Tililix No Such Family",
+            20.0,
+            96.0,
+            1.0,
+            FontRenderOptions::default(),
+        );
+        let fallback = fonts
+            .acquire(&unknown)
+            .expect("Fontconfig always matches a font");
+        let family = fonts.family(&fallback).expect("an entry of this system");
+        assert_ne!(
+            family, "Tililix No Such Family",
+            "the match, not the request"
+        );
+        let (_, foreign, _) = setup(20.0);
+        assert_eq!(fonts.family(&foreign), None);
     }
 
     #[test]
