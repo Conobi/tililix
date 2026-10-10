@@ -46,9 +46,12 @@ pub(crate) fn list(dir: &Path) -> Listing {
             || (kind.is_symlink() && std::fs::metadata(entry.path()).is_ok_and(|m| m.is_file()));
         regular.then(|| entry.file_name())
     });
-    let (names, not_utf8) = library_names(files);
-    let warning = (not_utf8 > 0).then(|| {
-        format!("skipped {not_utf8} shader file name(s) in the library that are not UTF-8")
+    let (names, skipped) = library_names(files);
+    let warning = (skipped > 0).then(|| {
+        format!(
+            "skipped {skipped} shader file(s) in the library whose name is not UTF-8 or \
+             starts with ~"
+        )
     });
     Listing { names, warning }
 }
@@ -204,11 +207,15 @@ mod tests {
         std::fs::write(dir.join("sub.glsl/inner.glsl"), SHADER).expect("write");
         fifo(&dir.join("pipe.glsl"));
         std::fs::write(dir.join(OsStr::from_bytes(b"\xffbad.glsl")), SHADER).expect("write");
+        std::fs::write(dir.join("~home.glsl"), SHADER).expect("write");
 
         let listing = list(&dir);
         assert_eq!(listing.names, ["CRT", "crt", "crt.v2", "linked"]);
-        let warning = listing.warning.expect("the non-UTF-8 name is reported");
-        assert!(warning.contains('1'), "{warning}");
+        let warning = listing
+            .warning
+            .expect("the non-UTF-8 and ~ names are reported");
+        assert!(warning.contains('2'), "{warning}");
+        assert!(!warning.contains("home"), "never echoes a name: {warning}");
         assert!(
             !warning.contains('\u{fffd}'),
             "never echoes the bytes: {warning}"
@@ -285,6 +292,10 @@ mod tests {
         assert_eq!(name("/x/crt.glsl"), Ok("crt".into()));
         assert_eq!(name("/x/x.glsl.glsl"), Ok("x.glsl".into()));
         assert_eq!(name("/x/foo.frag"), Ok("foo.frag".into()));
+        assert_eq!(
+            name("/x/~crt.glsl"),
+            Err(ImportError::BadName(ShaderPathError::TildeName))
+        );
         assert_eq!(
             name("/x/.hidden.glsl"),
             Err(ImportError::BadName(ShaderPathError::HiddenName))

@@ -107,8 +107,10 @@ pub fn shader_library_dir(config_dir: &Path) -> PathBuf {
 }
 
 /// The rules that make a name exactly one normal path component, so
-/// `<library>/<name>.glsl` cannot leave the library: not empty, no NUL, no `/`, no leading
-/// `.` (which also rules out `.`, `..` and hidden files), at most [`MAX_SHADER_NAME_BYTES`].
+/// `<library>/<name>.glsl` cannot leave the library and the name never reads as a path:
+/// not empty, no NUL, no `/`, no leading `.` (which also rules out `.`, `..` and hidden
+/// files), no leading `~` (an entry starting with `~` is a home path), at most
+/// [`MAX_SHADER_NAME_BYTES`].
 pub fn check_shader_name(name: &str) -> Result<(), ShaderPathError> {
     if name.is_empty() {
         return Err(ShaderPathError::Empty);
@@ -118,6 +120,9 @@ pub fn check_shader_name(name: &str) -> Result<(), ShaderPathError> {
     }
     if name.starts_with('.') {
         return Err(ShaderPathError::HiddenName);
+    }
+    if name.starts_with('~') {
+        return Err(ShaderPathError::TildeName);
     }
     if name.contains('/') {
         return Err(ShaderPathError::NameSlash);
@@ -133,10 +138,13 @@ pub fn check_shader_name(name: &str) -> Result<(), ShaderPathError> {
 pub enum LibraryEntry {
     /// A shader, named by its stem.
     Name(String),
-    /// Hidden, not `*.glsl`, or a stem that breaks the name rules.
+    /// Hidden or not `*.glsl`.
     Ignored,
     /// A `*.glsl` file whose name is not UTF-8: skipped, and worth a warning.
     NotUtf8,
+    /// A visible `*.glsl` file whose stem breaks the name rules (a leading `~`): skipped, and
+    /// worth a warning.
+    Invalid,
 }
 
 /// Classifies a file name of the library folder; says nothing about the file's type, which
@@ -153,19 +161,20 @@ pub fn library_entry(file_name: &std::ffi::OsStr) -> LibraryEntry {
     let stem = &text[..text.len() - SHADER_SUFFIX.len()];
     match check_shader_name(stem) {
         Ok(()) => LibraryEntry::Name(stem.to_owned()),
-        Err(_) => LibraryEntry::Ignored,
+        Err(_) => LibraryEntry::Invalid,
     }
 }
 
 /// The names among the library folder's file names, sorted case-insensitively (ties by
-/// bytes, so `CRT` and `crt` keep a stable order), and how many `*.glsl` names were not UTF-8.
+/// bytes, so `CRT` and `crt` keep a stable order), and how many visible `*.glsl` files were
+/// skipped for a name that is not UTF-8 or breaks the name rules.
 pub fn library_names(files: impl IntoIterator<Item = std::ffi::OsString>) -> (Vec<String>, usize) {
     let mut names = Vec::new();
-    let mut not_utf8 = 0;
+    let mut skipped = 0;
     for file in files {
         match library_entry(&file) {
             LibraryEntry::Name(name) => names.push(name),
-            LibraryEntry::NotUtf8 => not_utf8 += 1,
+            LibraryEntry::NotUtf8 | LibraryEntry::Invalid => skipped += 1,
             LibraryEntry::Ignored => {}
         }
     }
@@ -175,7 +184,7 @@ pub fn library_names(files: impl IntoIterator<Item = std::ffi::OsString>) -> (Ve
             .then_with(|| a.cmp(b))
     });
     names.dedup();
-    (names, not_utf8)
+    (names, skipped)
 }
 
 /// Why a shader path is refused, at parse or at resolution time.
@@ -195,6 +204,8 @@ pub enum ShaderPathError {
     HiddenName,
     #[error("a shader name cannot hold `/`")]
     NameSlash,
+    #[error("a shader name cannot start with `~`")]
+    TildeName,
     #[error("shader name longer than 250 bytes")]
     NameTooLong,
 }
@@ -881,6 +892,9 @@ mod tests {
         assert_eq!(check_shader_name(""), Err(ShaderPathError::Empty));
         assert_eq!(check_shader_name("a\0b"), Err(ShaderPathError::Nul));
         assert_eq!(check_shader_name("a/b"), Err(ShaderPathError::NameSlash));
+        assert_eq!(check_shader_name("~crt"), Err(ShaderPathError::TildeName));
+        assert_eq!(check_shader_name("~"), Err(ShaderPathError::TildeName));
+        assert_eq!(check_shader_name("a~b"), Ok(()), "only a leading ~");
         assert_eq!(check_shader_name("../x"), Err(ShaderPathError::HiddenName));
         for hidden in [".hidden", ".", "..", ".glsl"] {
             assert_eq!(
@@ -973,6 +987,11 @@ mod tests {
             LibraryEntry::NotUtf8
         );
         assert_eq!(
+            entry("~crt.glsl"),
+            LibraryEntry::Invalid,
+            "a leading ~ would read as a home path"
+        );
+        assert_eq!(
             library_entry(OsStr::from_bytes(b".\xff.glsl")),
             LibraryEntry::Ignored,
             "hidden first"
@@ -1011,10 +1030,13 @@ mod tests {
         ]
         .map(std::ffi::OsString::from)
         .into_iter()
-        .chain([std::ffi::OsString::from_vec(b"\xfe.glsl".to_vec())]);
-        let (names, not_utf8) = library_names(files);
+        .chain([
+            std::ffi::OsString::from_vec(b"\xfe.glsl".to_vec()),
+            std::ffi::OsString::from("~home.glsl"),
+        ]);
+        let (names, skipped) = library_names(files);
         assert_eq!(names, ["Aurora", "bloom", "CRT", "crt", "vhs"]);
-        assert_eq!(not_utf8, 1);
+        assert_eq!(skipped, 2, "the non-UTF-8 name and the ~ name");
         assert_eq!(
             library_names(Vec::new()),
             (Vec::new(), 0),
@@ -1248,7 +1270,7 @@ mod tests {
         /// sorted case-insensitively.
         #[test]
         fn listed_names_round_trip_and_are_sorted(
-            files in proptest::collection::vec("[A-Za-z0-9._ é-]{0,12}(\\.glsl)?", 0..24)
+            files in proptest::collection::vec("[A-Za-z0-9._ é~-]{0,12}(\\.glsl)?", 0..24)
         ) {
             let (names, _) = library_names(files.iter().map(std::ffi::OsString::from));
             for name in &names {

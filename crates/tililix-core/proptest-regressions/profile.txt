@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 0af3e0440f3cf279765c61275e3806f5270c5a1520e3356c6558ed49c15239bc # shrinks to files = ["~.glsl"]
