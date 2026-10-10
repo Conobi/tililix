@@ -204,7 +204,10 @@ impl<K: Copy + Eq + Hash> WindowPacer<K> {
         if std::mem::take(&mut self.anchor_animation) && self.deferred.is_empty() {
             self.next_due = self.next_due.max(now);
         }
-        let slack = refresh.clamp(REFRESH_MIN, REFRESH_MAX).min(UNFOCUSED_INTERVAL) / 2;
+        let slack = refresh
+            .clamp(REFRESH_MIN, REFRESH_MAX)
+            .min(UNFOCUSED_INTERVAL)
+            / 2;
         if now + slack < self.next_due {
             return TickDraws {
                 output: Vec::new(),
@@ -283,6 +286,8 @@ impl<K: Copy + Eq + Hash> WindowPacer<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+    use std::collections::{HashMap, HashSet};
 
     /// 60 Hz.
     const R60: Duration = Duration::from_micros(16_667);
@@ -357,7 +362,11 @@ mod tests {
         let mut p = WindowPacer::new();
         p.on_output(1u8, false, ms(0));
         p.on_output(1, false, ms(1));
-        assert_eq!(p.tick(ms(1000), R60).output, vec![1], "no tick for a second");
+        assert_eq!(
+            p.tick(ms(1000), R60).output,
+            vec![1],
+            "no tick for a second"
+        );
         p.on_output(1, false, ms(1001));
         assert!(
             p.tick(ms(1017), R60).is_empty(),
@@ -380,7 +389,12 @@ mod tests {
             t += ms(1);
             assert!(t < ms(600), "never routed");
         }
-        assert_eq!(t, ms(525), "routed {:?} after its leading edge", t - ms(500));
+        assert_eq!(
+            t,
+            ms(525),
+            "routed {:?} after its leading edge",
+            t - ms(500)
+        );
     }
 
     #[test]
@@ -404,7 +418,10 @@ mod tests {
         assert_eq!(p.on_output(2, false, ms(10)), Route::DrawNow);
         p.on_output(2, false, ms(11));
         assert_eq!(p.tick(ms(25), R60).output, vec![1]);
-        assert!(p.needs_tick(), "pane 2 was routed 15 ms ago and stays deferred");
+        assert!(
+            p.needs_tick(),
+            "pane 2 was routed 15 ms ago and stays deferred"
+        );
         assert!(p.tick(ms(42), R60).is_empty());
         assert_eq!(p.tick(ms(59), R60).output, vec![2]);
     }
@@ -446,7 +463,10 @@ mod tests {
             }
             t += R60;
         }
-        assert!((28..=32).contains(&steps), "{steps} animation steps in one second");
+        assert!(
+            (28..=32).contains(&steps),
+            "{steps} animation steps in one second"
+        );
         p.set_animating(1, false);
         assert!(!p.needs_tick());
     }
@@ -474,7 +494,11 @@ mod tests {
             p.on_output(pane, false, ms(0));
         }
         assert_eq!(p.on_output(1000, false, ms(100)), Route::DrawNow);
-        assert_eq!(p.last_routed.len(), 1, "times a full interval old were kept");
+        assert_eq!(
+            p.last_routed.len(),
+            1,
+            "times a full interval old were kept"
+        );
         assert_eq!(p.on_output(5, false, ms(100)), Route::DrawNow);
     }
 
@@ -577,5 +601,352 @@ mod tests {
             );
         }
         assert!(after.len() >= 30, "{} slow ticks in 2.9 s", after.len());
+    }
+
+    /// The 60 Hz worked example: every paint is skipped and re-requested at
+    /// once; the skip loop routes the pane once per fire.
+    #[test]
+    fn pacer_all_skip_60hz() {
+        let mut p = WindowPacer::new();
+        assert_eq!(p.on_output(1u8, false, us(0)), Route::DrawNow);
+        assert_eq!(
+            p.on_output(1, false, us(1_000)),
+            Route::Deferred,
+            "the skipped paint's re-request"
+        );
+        assert!(p.tick(us(8_333), R60).is_empty());
+        assert_eq!(
+            p.tick(us(25_000), R60).output,
+            vec![1],
+            "due at 33.3 ms less the 8.3 ms slack, routed 25 ms ago"
+        );
+        assert_eq!(p.on_output(1, false, us(26_000)), Route::Deferred);
+        assert!(p.tick(us(41_667), R60).is_empty());
+        assert_eq!(p.tick(us(58_333), R60).output, vec![1]);
+        assert_eq!(p.on_output(1, false, us(59_000)), Route::Deferred);
+        assert!(p.tick(us(75_000), R60).is_empty());
+        assert_eq!(p.tick(us(91_667), R60).output, vec![1]);
+        // Four routed draws in 91.7 ms: within ⌈91.7 / 33.3⌉ + 2.
+        assert_bound(1, &[us(0), us(25_000), us(58_333), us(91_667)]);
+    }
+
+    /// A deferred pane's wait: when it began, whether an input could hold a
+    /// tick back during it, and the first tick two intervals after it began.
+    #[derive(Debug, Clone, Copy)]
+    struct Wait {
+        since: Duration,
+        echo: bool,
+        overdue_at: Option<Duration>,
+    }
+
+    /// One step of a window's life, as the GTK side drives the pacer.
+    #[derive(Debug, Clone)]
+    enum Op {
+        /// That many µs pass; the frame clock ticks on the way.
+        Wait(u32),
+        /// New output of a pane, or the reveal of a hidden one.
+        Output(u8),
+        /// Input to the focused pane, if any.
+        Input,
+        /// The focused pane paints its echo.
+        EchoPainted,
+        /// The keyboard moves to a pane, or away from every pane.
+        Focus(Option<u8>),
+        /// A shown unfocused pane starts or stops animating.
+        Animate(u8, bool),
+        /// Hidden, moved away or closed.
+        Hide(u8),
+        /// From now on each routed draw of the pane gives up on the lock and
+        /// asks again at once.
+        SkipPaints(u8, bool),
+    }
+
+    /// One window on a fake clock: checks liveness at every tick and records
+    /// each pane's routed draws while unfocused.
+    struct Sim {
+        pacer: WindowPacer<u8>,
+        now: Duration,
+        /// Each tick passes the next of these as its refresh; the next tick
+        /// comes that much later.
+        refresh: Vec<Duration>,
+        next_tick: Duration,
+        ticks: usize,
+        focused: Option<u8>,
+        hidden: HashSet<u8>,
+        skipping: HashSet<u8>,
+        routed: HashMap<u8, Vec<Duration>>,
+        waiting: HashMap<u8, Wait>,
+        last_input: Option<Duration>,
+    }
+
+    impl Sim {
+        /// A window at time zero whose first tick comes `refresh[0]` later.
+        fn new(refresh: Vec<Duration>) -> Self {
+            Self {
+                pacer: WindowPacer::new(),
+                now: Duration::ZERO,
+                next_tick: refresh[0],
+                refresh,
+                ticks: 0,
+                focused: None,
+                hidden: HashSet::new(),
+                skipping: HashSet::new(),
+                routed: HashMap::new(),
+                waiting: HashMap::new(),
+                last_input: None,
+            }
+        }
+
+        /// Applies one step as the GTK side would.
+        fn run(&mut self, op: &Op) {
+            match *op {
+                Op::Wait(micros) => self.wait(Duration::from_micros(u64::from(micros))),
+                Op::Output(pane) => {
+                    // A hidden pane's next draw is its reveal, never paced.
+                    if !self.hidden.remove(&pane) {
+                        self.output(pane, true);
+                    }
+                }
+                Op::Input => {
+                    if let Some(pane) = self.focused {
+                        self.pacer.on_input(pane, self.now);
+                        self.last_input = Some(self.now);
+                        for wait in self.waiting.values_mut() {
+                            wait.echo = true;
+                        }
+                    }
+                }
+                Op::EchoPainted => {
+                    if let Some(pane) = self.focused {
+                        self.pacer.on_echo_painted(pane);
+                    }
+                }
+                Op::Focus(next) => self.focus(next),
+                Op::Animate(pane, on) => {
+                    if !self.hidden.contains(&pane) && self.focused != Some(pane) {
+                        self.pacer.set_animating(pane, on);
+                    }
+                }
+                Op::Hide(pane) => {
+                    self.pacer.forget(pane);
+                    self.hidden.insert(pane);
+                    self.waiting.remove(&pane);
+                }
+                Op::SkipPaints(pane, on) => {
+                    if on {
+                        self.skipping.insert(pane);
+                    } else {
+                        self.skipping.remove(&pane);
+                    }
+                }
+            }
+        }
+
+        /// Lets `span` pass, running every frame-clock tick on the way.
+        fn wait(&mut self, span: Duration) {
+            let end = self.now + span;
+            while self.next_tick <= end {
+                self.now = self.next_tick;
+                let refresh = self.refresh[self.ticks % self.refresh.len()];
+                self.ticks += 1;
+                self.next_tick += refresh;
+                self.tick(refresh);
+            }
+            self.now = end;
+        }
+
+        /// One frame-clock tick: routes what fired, then checks every waiting
+        /// pane against the liveness bound.
+        fn tick(&mut self, refresh: Duration) {
+            let draws = self.pacer.tick(self.now, refresh);
+            let mut routed: Vec<u8> = draws.output.iter().chain(&draws.animate).copied().collect();
+            routed.sort_unstable();
+            routed.dedup();
+            for pane in routed {
+                self.waiting.remove(&pane);
+                self.routed_draw(pane, true);
+            }
+            let now = self.now;
+            for (pane, wait) in &mut self.waiting {
+                if wait.overdue_at.is_none() && now >= wait.since + UNFOCUSED_INTERVAL * 2 {
+                    wait.overdue_at = Some(now);
+                }
+                if let Some(at) = wait.overdue_at {
+                    let grace = if wait.echo {
+                        ECHO_WAIT_MAX
+                    } else {
+                        Duration::ZERO
+                    };
+                    assert!(
+                        now < at + grace,
+                        "pane {pane} deferred at {:?} still waits at {now:?} ({wait:?})",
+                        wait.since
+                    );
+                }
+            }
+        }
+
+        /// Records a routed draw; a pane whose paints skip asks once more, as
+        /// the re-request idle does.
+        fn routed_draw(&mut self, pane: u8, may_skip: bool) {
+            if self.focused != Some(pane) {
+                self.routed.entry(pane).or_default().push(self.now);
+            }
+            if may_skip && self.skipping.contains(&pane) && !self.hidden.contains(&pane) {
+                self.output(pane, false);
+            }
+        }
+
+        /// New output of `pane` (or a skip's re-request when `may_skip` is false).
+        fn output(&mut self, pane: u8, may_skip: bool) {
+            let focused = self.focused == Some(pane);
+            match self.pacer.on_output(pane, focused, self.now) {
+                Route::DrawNow => {
+                    self.waiting.remove(&pane);
+                    self.routed_draw(pane, may_skip);
+                }
+                Route::Deferred => {
+                    assert!(!focused, "focused output was deferred");
+                    let echo = self
+                        .last_input
+                        .is_some_and(|at| self.now.saturating_sub(at) < ECHO_WAIT_MAX);
+                    self.waiting.entry(pane).or_insert(Wait {
+                        since: self.now,
+                        echo,
+                        overdue_at: None,
+                    });
+                }
+            }
+        }
+
+        /// Moves the keyboard as a focus edge does on the GTK side.
+        fn focus(&mut self, next: Option<u8>) {
+            if next == self.focused {
+                return;
+            }
+            if let Some(old) = self.focused {
+                // Losing the keyboard ends the old pane's echo wait.
+                self.pacer.on_echo_painted(old);
+            }
+            if let Some(pane) = next {
+                // Gaining it: shown, forgotten by the pacer, drawn at once.
+                self.hidden.remove(&pane);
+                self.pacer.forget(pane);
+                self.waiting.remove(&pane);
+            }
+            self.focused = next;
+        }
+
+        /// Stops every skipping paint and lets `span` pass with no new event.
+        fn settle(&mut self, span: Duration) {
+            self.skipping.clear();
+            self.wait(span);
+        }
+    }
+
+    /// Every run of n routed draws spanning T fits the cap:
+    /// n ≤ ⌈T / interval⌉ + 2.
+    fn assert_bound(pane: u8, times: &[Duration]) {
+        let interval = UNFOCUSED_INTERVAL.as_micros();
+        for (a, first) in times.iter().enumerate() {
+            for (b, last) in times.iter().enumerate().skip(a) {
+                let span = last.saturating_sub(*first).as_micros();
+                let allowed = span.div_ceil(interval) + 2;
+                let n = (b - a + 1) as u128;
+                assert!(
+                    n <= allowed,
+                    "pane {pane}: {n} routed draws within {span} µs ({times:?})"
+                );
+            }
+        }
+    }
+
+    /// One pane flooding before every frame for 3 s: the cap holds at 40, 60,
+    /// 100 and 144 Hz, and the pane still draws at least 20 times a second.
+    #[test]
+    fn pacer_rates_40_60_100_144() {
+        for hz in [40u64, 60, 100, 144] {
+            let mut sim = Sim::new(vec![Duration::from_micros(1_000_000 / hz)]);
+            while sim.now < Duration::from_secs(3) {
+                sim.run(&Op::Output(0));
+                let to_next = sim.next_tick - sim.now;
+                sim.wait(to_next);
+            }
+            let times = sim.routed.get(&0).cloned().unwrap_or_default();
+            assert_bound(0, &times);
+            assert!(
+                (60..=93).contains(&times.len()),
+                "{hz} Hz: {} routed draws in 3 s",
+                times.len()
+            );
+        }
+    }
+
+    /// Two panes flooding in turns, 50 ms each, out of phase: each one's
+    /// leading edge lands while the other waits; both keep the cap and both
+    /// stay live.
+    #[test]
+    fn pacer_bound_two_panes_out_of_phase() {
+        let mut sim = Sim::new(vec![R60]);
+        for step in 0..500u64 {
+            let pane = u8::from((step * 4 / 50) % 2 == 1);
+            sim.run(&Op::Output(pane));
+            sim.run(&Op::Wait(4_000));
+        }
+        sim.settle(ms(200));
+        assert!(sim.waiting.is_empty(), "{:?}", sim.waiting);
+        for pane in 0..2u8 {
+            let times = sim.routed.get(&pane).cloned().unwrap_or_default();
+            assert!(
+                times.len() >= 20,
+                "pane {pane}: {} routed draws in 2 s",
+                times.len()
+            );
+            assert_bound(pane, &times);
+        }
+    }
+
+    /// One random step over `panes` panes, waits and outputs weighted most.
+    fn op(panes: u8) -> impl Strategy<Value = Op> {
+        let pane = 0..panes;
+        prop_oneof![
+            6 => (0u32..40_000).prop_map(Op::Wait),
+            6 => pane.clone().prop_map(Op::Output),
+            1 => Just(Op::Input),
+            1 => Just(Op::EchoPainted),
+            1 => proptest::option::of(pane.clone()).prop_map(Op::Focus),
+            1 => (pane.clone(), any::<bool>()).prop_map(|(p, on)| Op::Animate(p, on)),
+            1 => pane.clone().prop_map(Op::Hide),
+            1 => (pane, any::<bool>()).prop_map(|(p, on)| Op::SkipPaints(p, on)),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        /// Any mix of outputs, inputs, echoes, focus moves, animation toggles,
+        /// forgets and skip re-requests, refresh 4–50 ms (irregular when there
+        /// are several), 1–8 panes: each unfocused pane's routed draws fit
+        /// ⌈T / interval⌉ + 2, focused output always draws now, and every
+        /// deferred pane is routed by the first tick two intervals after its
+        /// wait began (that tick + `ECHO_WAIT_MAX` when an input could hold
+        /// the tick back).
+        #[test]
+        fn pacer_bound(
+            (panes, ops) in (1u8..=8).prop_flat_map(|n| (Just(n), prop::collection::vec(op(n), 1..300))),
+            refresh in prop::collection::vec(4_000u64..=50_000, 1..5),
+        ) {
+            let mut sim = Sim::new(refresh.into_iter().map(Duration::from_micros).collect());
+            for op in &ops {
+                sim.run(op);
+            }
+            sim.settle(Duration::from_millis(300));
+            prop_assert!(sim.waiting.is_empty(), "still deferred after 300 ms of quiet: {:?}", sim.waiting);
+            for pane in 0..panes {
+                if let Some(times) = sim.routed.get(&pane) {
+                    assert_bound(pane, times);
+                }
+            }
+        }
     }
 }
