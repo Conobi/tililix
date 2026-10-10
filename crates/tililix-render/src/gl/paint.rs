@@ -235,6 +235,22 @@ impl<'g> Painter<'g> {
         Ok((FenceHandle::from_raw(fence), self.stats))
     }
 
+    /// Ends a frame drawn into a scene target that a later pass reads (a shader chain): no
+    /// final pass, no fence. A direct painter has no scene to hand on and is refused.
+    pub(crate) fn end_offscreen(mut self) -> Result<PaintStats, GlError> {
+        if matches!(self.destination, Destination::Direct(_)) {
+            return Err(GlError::Other(
+                "a direct frame has no scene to hand on".to_owned(),
+            ));
+        }
+        self.end_scene();
+        let raw = self.gl.raw();
+        raw.use_program(None);
+        raw.bind_vertex_array(None);
+        raw.bind_framebuffer(None);
+        Ok(self.stats)
+    }
+
     /// Viewport size and grid origin for the program about to draw.
     fn set_grid_uniforms(&self, program: &Program) {
         let raw = self.gl.raw();

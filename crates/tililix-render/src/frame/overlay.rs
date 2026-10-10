@@ -4,6 +4,7 @@ use tililix_vt::snapshot::SelectionSpan;
 
 use super::rows::{cell_x, cell_y, solid, RowState, DECORATION};
 use crate::gl::instances::{glyph_flags, GlyphInstance};
+use crate::shader::uniforms::CursorQuad;
 use crate::types::{CellMetrics, CursorStyle};
 
 /// Columns `(first, last)` of viewport row `row` covered by `span` (end inclusive, ends
@@ -182,6 +183,32 @@ pub(super) fn cursor(
                 out.push(solid(right, at(1), 1, h - 2, color));
             }
         }
+    }
+}
+
+/// The rectangle `cursor` covers at `(row, col, span)`, device px from the grid's top-left,
+/// y down: what the shader uniforms report as the drawn cursor.
+pub(super) fn cursor_quad(
+    style: CursorStyle,
+    (row, col, span): (usize, usize, u32),
+    m: &CellMetrics,
+    scale: f64,
+) -> CursorQuad {
+    let (w, h) = (m.width.saturating_mul(span), m.height);
+    let thick = ((2.0 * scale).round() as u32).max(1);
+    let (dy, width, height) = match style {
+        CursorStyle::Block | CursorStyle::Hollow => (0, w, h),
+        CursorStyle::Bar => (0, thick.min(w), h),
+        CursorStyle::Underline => {
+            let t = thick.min(h);
+            (h - t, w, t)
+        }
+    };
+    CursorQuad {
+        left: cell_x(col, m),
+        top: cell_y(row, m).saturating_add(i32::try_from(dy).unwrap_or(i32::MAX)),
+        width,
+        height,
     }
 }
 
@@ -400,5 +427,30 @@ mod tests {
             [255, 0, 0, 255],
         );
         assert_eq!(glyphs[0].bg, under, "another row is untouched");
+    }
+
+    #[test]
+    fn the_cursor_quad_bounds_the_drawn_cursor() {
+        for style in [
+            CursorStyle::Block,
+            CursorStyle::Bar,
+            CursorStyle::Underline,
+            CursorStyle::Hollow,
+        ] {
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                let mut out = Vec::new();
+                cursor(style, (2, 3, 1), &M, scale, W, &mut out);
+                let left = out.iter().map(|g| i32::from(g.x)).min().expect("quads");
+                let top = out.iter().map(|g| i32::from(g.y)).min().expect("quads");
+                let right = out.iter().map(|g| i32::from(g.x) + i32::from(g.w)).max().expect("quads");
+                let bottom = out.iter().map(|g| i32::from(g.y) + i32::from(g.h)).max().expect("quads");
+                let quad = cursor_quad(style, (2, 3, 1), &M, scale);
+                assert_eq!(
+                    (quad.left, quad.top, quad.width as i32, quad.height as i32),
+                    (left, top, right - left, bottom - top),
+                    "{style:?} at {scale}"
+                );
+            }
+        }
     }
 }

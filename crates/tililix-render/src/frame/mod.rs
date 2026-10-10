@@ -122,6 +122,14 @@ struct Ranges {
     cursor: Range<u32>,
 }
 
+/// The borrowed inputs of one frame.
+#[derive(Clone, Copy)]
+struct Inputs<'a> {
+    grid: &'a GridHandle,
+    snapshot: &'a Snapshot,
+    params: &'a FrameParams,
+}
+
 /// Inputs shared by every row built in one frame.
 struct RowCtx<'s> {
     grid: &'s GridHandle,
@@ -413,10 +421,47 @@ impl Renderer {
         }
     }
 
-    /// Clear, Kitty below-bg, backgrounds, Kitty below-text, glyphs, Kitty above-text,
-    /// selection, URL, cursor, then the final pass into `target` (a direct frame drew there).
-    /// Backgrounds go before every glyph so ligature ink may spill into neighbour cells.
-    /// Images are cropped to the grid so none paints over the inset strip or the slivers.
+    /// Kitty below-bg, backgrounds, Kitty below-text, glyphs, Kitty above-text, selection,
+    /// URL, cursor: everything after the clear. Backgrounds go before every glyph so ligature
+    /// ink may spill into neighbour cells. Images are cropped to the grid so none paints over
+    /// the inset strip or the slivers.
+    fn paint_layers(
+        &self,
+        painter: &mut Painter<'_>,
+        ranges: &Ranges,
+        snapshot: &Snapshot,
+        cell_px: (u32, u32),
+    ) {
+        let kitty = snapshot.kitty();
+        let grid_px = (
+            idx(snapshot.cols()).saturating_mul(cell_px.0),
+            idx(snapshot.rows()).saturating_mul(cell_px.1),
+        );
+        self.images.draw(
+            painter,
+            kitty,
+            PlacementLayer::BelowBackground,
+            cell_px,
+            grid_px,
+        );
+        if let Some(bg) = self.bg_buf.as_ref().filter(|_| !self.scratch.bg.is_empty()) {
+            painter.backgrounds(bg);
+        }
+        self.images
+            .draw(painter, kitty, PlacementLayer::BelowText, cell_px, grid_px);
+        if let Some(glyphs) = self.glyph_buf.as_ref() {
+            draw_range(painter, glyphs, &ranges.text);
+        }
+        self.images
+            .draw(painter, kitty, PlacementLayer::AboveText, cell_px, grid_px);
+        if let Some(glyphs) = self.glyph_buf.as_ref() {
+            draw_range(painter, glyphs, &ranges.selection);
+            draw_range(painter, glyphs, &ranges.url);
+            draw_range(painter, glyphs, &ranges.cursor);
+        }
+    }
+
+    /// Clear, `paint_layers`, then the final pass into `target` (a direct frame drew there).
     fn paint(
         &self,
         gl: &Gl,
@@ -435,45 +480,52 @@ impl Renderer {
             }
             PresentMode::Direct => Painter::begin_direct(gl, present, uniforms, clear)?,
         };
-        let kitty = snapshot.kitty();
-        let cell_px = uniforms.cell_px;
-        let grid_px = (
-            idx(snapshot.cols()).saturating_mul(cell_px.0),
-            idx(snapshot.rows()).saturating_mul(cell_px.1),
-        );
-        self.images.draw(
-            &mut painter,
-            kitty,
-            PlacementLayer::BelowBackground,
-            cell_px,
-            grid_px,
-        );
-        if let Some(bg) = self.bg_buf.as_ref().filter(|_| !self.scratch.bg.is_empty()) {
-            painter.backgrounds(bg);
-        }
-        self.images.draw(
-            &mut painter,
-            kitty,
-            PlacementLayer::BelowText,
-            cell_px,
-            grid_px,
-        );
-        if let Some(glyphs) = self.glyph_buf.as_ref() {
-            draw_range(&mut painter, glyphs, &ranges.text);
-        }
-        self.images.draw(
-            &mut painter,
-            kitty,
-            PlacementLayer::AboveText,
-            cell_px,
-            grid_px,
-        );
-        if let Some(glyphs) = self.glyph_buf.as_ref() {
-            draw_range(&mut painter, glyphs, &ranges.selection);
-            draw_range(&mut painter, glyphs, &ranges.url);
-            draw_range(&mut painter, glyphs, &ranges.cursor);
-        }
+        self.paint_layers(&mut painter, ranges, snapshot, uniforms.cell_px);
         painter.finish(present).map_err(RenderError::from)
+    }
+
+    /// Rows, atlas sync, overlays, instance uploads and Kitty textures: everything a scene
+    /// draw reads.
+    fn prepare(
+        &mut self,
+        gl: &Gl,
+        fonts: &mut FontSystem,
+        inputs: &Inputs<'_>,
+        palette: &FramePalette,
+        stats: &mut FrameStats,
+    ) -> Result<Ranges, RenderError> {
+        let Inputs {
+            grid,
+            snapshot,
+            params,
+        } = *inputs;
+        let metrics = fonts.metrics(grid);
+        stats.rows_in_frame = idx(snapshot.rows());
+        stats.rows_rebuilt = self.update_rows(fonts, grid, snapshot, params, metrics, palette);
+        for format in [AtlasFormat::R8, AtlasFormat::Rgba8] {
+            stats.upload_atlas_bytes += gl.sync_atlas(grid.id(), &fonts.atlas(grid, format))?;
+            fonts.mark_synced(grid, format);
+        }
+        let ranges = self.assemble(snapshot, params, &metrics, palette);
+        stats.upload_instance_bytes += upload(gl, &mut self.bg_buf, &self.scratch.bg)?;
+        stats.upload_instance_bytes += upload(gl, &mut self.glyph_buf, &self.scratch.glyphs)?;
+        self.images.sync(gl, snapshot.kitty(), stats)?;
+        Ok(ranges)
+    }
+
+    /// Font counters, draw calls, GPU time and what the pane holds after the frame.
+    fn close_stats(&self, fonts: &mut FontSystem, stats: &mut FrameStats, paint: PaintStats) {
+        let font = fonts.take_stats();
+        stats.glyphs_rasterized = font.glyphs_rasterized;
+        stats.atlas_growths = font.atlas_growths;
+        stats.atlas_resets = font.atlas_resets;
+        stats.shape_hits = font.shape_hits;
+        stats.shape_misses = font.shape_misses;
+        stats.draw_calls = paint.draw_calls;
+        stats.gpu_time_ns = paint.gpu_time_ns;
+        let memory = self.memory();
+        stats.texture_bytes_resident = memory.texture_bytes + memory.image_texture_bytes;
+        stats.image_texture_bytes = memory.image_texture_bytes;
     }
 }
 
@@ -508,17 +560,12 @@ impl FrameRenderer for Renderer {
         fonts.begin_frame();
         let metrics = fonts.metrics(grid);
         let palette = FramePalette::new(snapshot.colors(), snapshot.modes().reverse_video, params);
-        stats.rows_in_frame = idx(snapshot.rows());
-        stats.rows_rebuilt = self.update_rows(fonts, grid, snapshot, params, metrics, &palette);
-        for format in [AtlasFormat::R8, AtlasFormat::Rgba8] {
-            stats.upload_atlas_bytes += gl.sync_atlas(grid.id(), &fonts.atlas(grid, format))?;
-            fonts.mark_synced(grid, format);
-        }
-        let ranges = self.assemble(snapshot, params, &metrics, &palette);
-        stats.upload_instance_bytes += upload(gl, &mut self.bg_buf, &self.scratch.bg)?;
-        stats.upload_instance_bytes += upload(gl, &mut self.glyph_buf, &self.scratch.glyphs)?;
-        self.images.sync(gl, snapshot.kitty(), &mut stats)?;
-
+        let inputs = Inputs {
+            grid,
+            snapshot,
+            params,
+        };
+        let ranges = self.prepare(gl, fonts, &inputs, &palette, &mut stats)?;
         let uniforms = FrameUniforms {
             viewport_px: params.size_px,
             grid_origin_px: (0, i32::try_from(params.top_inset_px).unwrap_or(i32::MAX)),
@@ -530,18 +577,7 @@ impl FrameRenderer for Renderer {
         self.pool.hold(target);
         // Drawn: the pane is visible again. A frame that failed above leaves it hidden.
         self.hidden = None;
-
-        let font = fonts.take_stats();
-        stats.glyphs_rasterized = font.glyphs_rasterized;
-        stats.atlas_growths = font.atlas_growths;
-        stats.atlas_resets = font.atlas_resets;
-        stats.shape_hits = font.shape_hits;
-        stats.shape_misses = font.shape_misses;
-        stats.draw_calls = paint.draw_calls;
-        stats.gpu_time_ns = paint.gpu_time_ns;
-        let memory = self.memory();
-        stats.texture_bytes_resident = memory.texture_bytes + memory.image_texture_bytes;
-        stats.image_texture_bytes = memory.image_texture_bytes;
+        self.close_stats(fonts, &mut stats, paint);
         Ok(RenderedFrame {
             texture: target,
             size_px: params.size_px,
