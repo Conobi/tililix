@@ -1578,6 +1578,42 @@ mod tests {
         assert_eq!(work["custom_shader_animation"].as_str(), Some("always"));
         assert!(reload.is_sensitive(), "applied: Reload is back");
 
+        // A drop onto itself is no edit; unticked rows take no drops.
+        let payload = drag_payload(&list_row(&group, "vhs"));
+        assert!(!drop_onto(&list_row(&group, "vhs"), payload));
+        assert!(
+            !draft.dirty.get(),
+            "dropping a row onto itself leaves the draft clean"
+        );
+        assert!(
+            controller::<gtk4::DropTarget>(&list_row(&group, "bloom")).is_none(),
+            "unticked rows are no drop targets"
+        );
+
+        // A library re-read between drag start and drop still moves the dragged entry.
+        let payload = drag_payload(&list_row(&group, "new"));
+        button_labelled(&group, "Reload shaders").emit_clicked();
+        assert!(drop_onto(&list_row(&group, "vhs"), payload));
+        assert_eq!(entries_of(&draft, "work"), [entry("new"), entry("vhs")]);
+        // The chain moved since the drag began: the dragged entry is found again by value.
+        check_of(&list_row(&group, "bloom"))
+            .expect("a check box")
+            .set_active(true);
+        let payload = drag_payload(&list_row(&group, "bloom"));
+        check_of(&list_row(&group, "new"))
+            .expect("a check box")
+            .set_active(false);
+        assert_eq!(entries_of(&draft, "work"), [entry("vhs"), entry("bloom")]);
+        assert!(drop_onto(&list_row(&group, "vhs"), payload));
+        assert_eq!(entries_of(&draft, "work"), [entry("bloom"), entry("vhs")]);
+        // An entry gone since the drag began: the drop does nothing.
+        let payload = drag_payload(&list_row(&group, "vhs"));
+        check_of(&list_row(&group, "vhs"))
+            .expect("a check box")
+            .set_active(false);
+        assert!(!drop_onto(&list_row(&group, "bloom"), payload));
+        assert_eq!(entries_of(&draft, "work"), [entry("bloom")]);
+
         // A full chain: the file is imported, the chain left alone, and the note says why;
         // unticked boxes cannot tick.
         let sixteen: Vec<ShaderPath> = (0..MAX_SHADERS).map(|i| entry(&format!("s{i}"))).collect();
