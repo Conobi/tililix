@@ -225,7 +225,8 @@ impl super::TerminalWidget {
     /// Main-thread wake callback (`G_PRIORITY_HIGH_IDLE`): applies what was merged
     /// since the last wake in a fixed order, then asks for one draw (through
     /// the window's pacer) unless the last painted snapshot already holds
-    /// every feed. Takes no terminal lock
+    /// every feed or the program holds its frame (mode 2026), which arms the
+    /// hold's deadline timer instead. Takes no terminal lock
     /// (under a flood each take waits behind a parse slice, and re-posted wakes
     /// would starve the paint); the draw's snapshot moves the scrollbar and
     /// pointer shape. `shell-exited` comes after this wake's other
@@ -279,9 +280,19 @@ impl super::TerminalWidget {
             }
         }
         // A frame already in flight usually copied this output: draw only for newer feeds.
-        if self.is_visible() && shared.has_unpainted_output(self.frame.painted_fed.get()) {
-            self.request_output_draw();
+        if !self.is_visible() || !shared.has_unpainted_output(self.frame.painted_fed.get()) {
+            return;
         }
+        // The program holds its frame: the hold's end (its own wake) or the
+        // deadline draws. A pane that has not drawn since the hold began has
+        // no timer yet, so arm it here.
+        if let Some(since) = self.young_hold() {
+            self.track_hold_deadline(true, Some(since));
+            return;
+        }
+        #[cfg(test)]
+        self.frame.wake_draws.set(self.frame.wake_draws.get() + 1);
+        self.request_output_draw();
     }
 
     /// Logs this pane's first failed write; the program is gone and the pane closes at EOF.

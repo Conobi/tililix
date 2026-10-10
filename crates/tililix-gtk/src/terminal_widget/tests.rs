@@ -779,10 +779,11 @@ mod visibility_tests {
         let painted = term.imp().frame.painted_fed.get();
         let refreshes = term.imp().refresh_count();
         term.process_output(b"\r\nheld-output");
+        term.imp().queue_draw_for_test();
         pump(100);
         assert!(
             term.imp().refresh_count() > refreshes,
-            "the wake drew the held frame"
+            "no draw ran during the hold"
         );
         assert!(!shows(&term, "held-output"), "drawn during the hold");
         assert_eq!(
@@ -2161,5 +2162,35 @@ mod pacer_tests {
             paced > 0 && paced <= cap,
             "{paced} renders over {ticks} ticks, cap {cap} ({elapsed:?})"
         );
+    }
+
+    /// Output during a mode-2026 hold asks for no draw: the hold's end or its
+    /// deadline draws, and the deadline timer is armed by the wake.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh hold_no_draw_while_held"]
+    fn hold_no_draw_while_held() {
+        let (_app, _window, _focused, unfocused) = two_panes();
+        unfocused.process_output(b"\x1b[?2026h");
+        assert!(unfocused.imp().hold_active_for_test());
+        let asked = unfocused.imp().frame.wake_draws.get();
+        for i in 0..20 {
+            unfocused.process_output(format!("held {i}\r\n").as_bytes());
+        }
+        pump(200);
+        assert_eq!(
+            unfocused.imp().frame.wake_draws.get(),
+            asked,
+            "a wake asked for a draw during the hold"
+        );
+        assert!(
+            unfocused.imp().frame.hold_deadline.borrow().is_some(),
+            "no deadline timer while held"
+        );
+        pump(1100);
+        assert!(
+            !unfocused.imp().hold_active_for_test(),
+            "the deadline ended the hold"
+        );
+        assert!(shows(&unfocused, "held 19"));
     }
 }

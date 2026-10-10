@@ -64,6 +64,9 @@ pub(in crate::terminal_widget) struct FrameState {
     /// Snapshot refreshes so far (tests count copies with it).
     #[cfg(test)]
     pub(in crate::terminal_widget) refreshes: Cell<u64>,
+    /// Draws the wake callback asked for (tests).
+    #[cfg(test)]
+    pub(in crate::terminal_widget) wake_draws: Cell<u64>,
     /// Params of the first frame handed to the presenter (tests).
     #[cfg(test)]
     pub(in crate::terminal_widget) first_params: RefCell<Option<FrameParams>>,
@@ -676,12 +679,25 @@ impl super::TerminalWidget {
         Some(hold)
     }
 
-    /// While refreshes are held, keeps one one-shot timer that queues a draw
-    /// at the hold's deadline, so a program that holds and then goes quiet
-    /// is not frozen past `HOLD_TIMEOUT`; the check itself stays in the
-    /// refresh. Removed as soon as a refresh is no longer held, and re-armed when the hold
-    /// started again since it was armed.
-    fn track_hold_deadline(&self, held: bool, since: Option<Instant>) {
+    /// When the active hold began, if one is active and younger than
+    /// `HOLD_TIMEOUT`. Reads only the flags a draw already fetched, so it
+    /// never takes the terminal lock; `None` before the pane's first draw.
+    pub(in crate::terminal_widget) fn young_hold(&self) -> Option<Instant> {
+        let since = self.frame.hold.borrow().as_ref()?.held_since()?;
+        (hold::decide(Some(since), Instant::now(), false) == HoldDecision::Keep).then_some(since)
+    }
+
+    /// While refreshes are held, keeps one one-shot timer that asks for a draw
+    /// (through the pacer when unfocused) at the hold's deadline, so a program
+    /// that holds and then goes quiet is not frozen past `HOLD_TIMEOUT`; the
+    /// check itself stays in the refresh. Removed as soon as a refresh is no
+    /// longer held, and re-armed when the hold started again since it was
+    /// armed.
+    pub(in crate::terminal_widget) fn track_hold_deadline(
+        &self,
+        held: bool,
+        since: Option<Instant>,
+    ) {
         let since = match (held, since) {
             (true, Some(since)) => since,
             _ => {
@@ -699,7 +715,7 @@ impl super::TerminalWidget {
             if let Some(widget) = weak.upgrade() {
                 let imp = widget.imp();
                 imp.frame.hold_deadline.take();
-                imp.queue_draw();
+                imp.request_output_draw();
             }
         });
         *self.frame.hold_deadline.borrow_mut() = Some((id, since));
