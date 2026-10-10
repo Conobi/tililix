@@ -53,6 +53,15 @@ fn apply_restores(cmd: &mut std::process::Command, restores: &[Restore<'_>]) {
     }
 }
 
+/// Opens `target` (a URL or an absolute path) with `xdg-open`, the user's own `GDK_DEBUG`
+/// restored, reaped like [`spawn_reaped`]. Main thread in the app. Returns the child's pid.
+pub(crate) fn xdg_open(target: &OsStr) -> std::io::Result<u32> {
+    let mut open = std::process::Command::new("xdg-open");
+    open.arg(target);
+    restore_for_child(&mut open);
+    spawn_reaped(&mut open)
+}
+
 /// Spawns `cmd` and has the thread-default main context reap it when it exits (a GLib
 /// child-watch source), so no zombie is left and no thread blocks in `wait`. Main thread in
 /// the app. Returns the child's pid.
@@ -159,7 +168,7 @@ mod tests {
             proof: Proof::Near("child_restores()"),
         },
         Reviewed {
-            file: "terminal_widget/imp/pointer.rs",
+            file: "launcher_env.rs",
             line: "Command::new(\"xdg-open\")",
             proof: Proof::Near("restore_for_child("),
         },

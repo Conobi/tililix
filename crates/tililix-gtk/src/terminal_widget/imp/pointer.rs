@@ -265,12 +265,8 @@ impl super::TerminalWidget {
                         .any(|s| url.to_lowercase().starts_with(s));
                     if scheme_ok {
                         log::info!("opening URL: {url}");
-                        let mut open = std::process::Command::new("xdg-open");
-                        open.arg(url);
-                        crate::launcher_env::restore_for_child(&mut open);
-                        match crate::launcher_env::spawn_reaped(&mut open) {
-                            Ok(_) => {}
-                            Err(e) => log::warn!("failed to open URL with xdg-open: {e}"),
+                        if let Err(e) = crate::launcher_env::xdg_open(url.as_ref()) {
+                            log::warn!("failed to open URL with xdg-open: {e}");
                         }
                     } else {
                         log::warn!("refusing to open URL with disallowed scheme: {url}");
