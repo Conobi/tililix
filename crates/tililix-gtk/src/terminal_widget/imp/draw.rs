@@ -640,7 +640,16 @@ impl super::TerminalWidget {
             self.queue_draw();
             return;
         };
-        if window.route_output(&self.obj()) == Route::DrawNow {
+        let route = window.route_output(&self.obj());
+        #[cfg(feature = "bench")]
+        crate::bench::record_pacing(
+            self.pane_number.get(),
+            match route {
+                Route::DrawNow => crate::bench::PacingEvent::Now,
+                Route::Deferred => crate::bench::PacingEvent::Deferred,
+            },
+        );
+        if route == Route::DrawNow {
             self.queue_draw();
         }
     }

@@ -201,6 +201,14 @@ impl TerminalWidget {
         if imp.is_visible() {
             imp.queue_draw();
         }
+        #[cfg(feature = "bench")]
+        crate::bench::record_pacing(imp.pane_number.get(), crate::bench::PacingEvent::Fired);
+    }
+
+    /// The pane's public number for the bench log; `None` outside an application.
+    #[cfg(feature = "bench")]
+    pub(crate) fn bench_pane_number(&self) -> Option<u32> {
+        self.imp().pane_number.get()
     }
 
     /// A slow tick asks an unfocused animated pane for its next frame. Queues

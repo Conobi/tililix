@@ -16,6 +16,10 @@ pub(crate) static NEXT_TAB_NUMBER: AtomicU32 = AtomicU32::new(1);
 /// Counter for unique per-window CSS class names.
 static NEXT_WINDOW_CSS_ID: AtomicU32 = AtomicU32::new(1);
 
+/// Source of each window's pacer id in the bench log.
+#[cfg(feature = "bench")]
+static NEXT_PACER_ID: AtomicU32 = AtomicU32::new(1);
+
 thread_local! {
     /// When true, Window::constructed() skips create_tab().
     /// Set by new_empty(), cleared immediately after construction.
@@ -111,6 +115,10 @@ mod imp {
         pub(super) paced_panes: RefCell<PacedPanes>,
         /// The slow tick callback is installed on the frame clock.
         pub(super) pacer_tick: Cell<bool>,
+        /// This window's id in the bench log's `pacer` lines; set once, when
+        /// its pacer is created.
+        #[cfg(feature = "bench")]
+        pub(super) pacer_id: u32,
         /// Slow ticks run, and those that fired.
         #[cfg(test)]
         pub(super) pacer_counts: Cell<(u64, u64)>,
@@ -148,6 +156,8 @@ mod imp {
                 pacer: RefCell::new(tililix_term::pacing::WindowPacer::new()),
                 paced_panes: RefCell::default(),
                 pacer_tick: Cell::new(false),
+                #[cfg(feature = "bench")]
+                pacer_id: super::NEXT_PACER_ID.fetch_add(1, Ordering::Relaxed),
                 #[cfg(test)]
                 pacer_counts: Cell::new((0, 0)),
             }
@@ -2148,6 +2158,8 @@ impl Window {
             imp.pacer_counts
                 .set((ticks + 1, fires + u64::from(!draws.is_empty())));
         }
+        #[cfg(feature = "bench")]
+        crate::bench::record_pacer_tick(imp.pacer_id, !draws.is_empty());
         for key in &draws.output {
             if let Some(pane) = self.paced_pane(*key) {
                 pane.draw_paced();
@@ -2155,6 +2167,11 @@ impl Window {
         }
         for key in &draws.animate {
             if let Some(pane) = self.paced_pane(*key) {
+                #[cfg(feature = "bench")]
+                crate::bench::record_pacing(
+                    pane.bench_pane_number(),
+                    crate::bench::PacingEvent::Animate,
+                );
                 pane.advance_animation();
             }
         }

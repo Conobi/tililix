@@ -77,6 +77,12 @@ struct Recorder {
     frames: Mutex<BTreeMap<u32, FrameTotals>>,
     /// Per-pane draw-lock attempts, written at the final flush only.
     draw_locks: Mutex<BTreeMap<u32, DrawLockCounts>>,
+    /// Per-pane pacing counts (now, deferred, fired, animate), written at the
+    /// final flush only.
+    pacing: Mutex<BTreeMap<u32, [u64; 4]>>,
+    /// Per-window slow ticks run and those that fired, keyed by the window's
+    /// pacer id.
+    pacer: Mutex<BTreeMap<u32, [u64; 2]>>,
     /// Parse-thread boost answers: accepted, refused.
     boosts: [AtomicU64; 2],
 }
@@ -99,6 +105,8 @@ impl Recorder {
             lock_waits: Mutex::new(Default::default()),
             frames: Mutex::new(BTreeMap::new()),
             draw_locks: Mutex::new(BTreeMap::new()),
+            pacing: Mutex::new(BTreeMap::new()),
+            pacer: Mutex::new(BTreeMap::new()),
             boosts: Default::default(),
         })
     }
@@ -187,9 +195,32 @@ impl Recorder {
         }
     }
 
+    /// Counts one pacing decision of `pane`; sums saturate.
+    fn record_pacing(&self, pane: u32, event: PacingEvent) {
+        let slot = match event {
+            PacingEvent::Now => 0,
+            PacingEvent::Deferred => 1,
+            PacingEvent::Fired => 2,
+            PacingEvent::Animate => 3,
+        };
+        let mut pacing = self.pacing.lock().unwrap_or_else(|e| e.into_inner());
+        let counts = pacing.entry(pane).or_insert([0; 4]);
+        counts[slot] = counts[slot].saturating_add(1);
+    }
+
+    /// Counts one slow tick of `window`, and whether it fired.
+    fn record_pacer_tick(&self, window: u32, fired: bool) {
+        let mut pacer = self.pacer.lock().unwrap_or_else(|e| e.into_inner());
+        let counts = pacer.entry(window).or_insert([0; 2]);
+        counts[0] = counts[0].saturating_add(1);
+        counts[1] = counts[1].saturating_add(u64::from(fired));
+    }
+
     /// Writes one `lockhist` line per site (every wait since start-up, never
     /// reset), then one `framestats` line per pane in pane order, then the
-    /// `drawlock` lines and the `boosts` line, then every buffered event. Called only at application stop; marker flushes go
+    /// `drawlock` lines and the `boosts` line, then one `pacing` line per paced
+    /// pane and one `pacer` line per window whose slow tick ran, then every
+    /// buffered event. Called only at application stop; marker flushes go
     /// through `write` and add neither. A failure voids the run like a failed
     /// write does; it is never returned.
     fn flush(&self) {
@@ -209,6 +240,12 @@ impl Recorder {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        let pacing = self
+            .pacing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let pacer = self.pacer.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let boosts = self.boosts.each_ref().map(|n| n.load(Ordering::Relaxed));
         let result = bench::LockSite::ALL
             .iter()
@@ -225,6 +262,7 @@ impl Recorder {
                     .try_for_each(|(pane, counts)| counts.write_line(&mut *out, *pane))
             })
             .and_then(|()| write_boosts(&mut *out, boosts))
+            .and_then(|()| write_pacing(&mut *out, &pacing, &pacer))
             .and_then(|()| out.flush());
         if let Err(e) = result {
             self.fail(&e);
@@ -275,6 +313,55 @@ fn write_framestats(out: &mut impl Write, pane: u32, sums: &FrameTotals) -> io::
         write!(out, " {key}={value}")?;
     }
     writeln!(out)
+}
+
+/// Writes `pacing pane=<n> now=<n> deferred=<n> fired=<n> animate=<n>` per
+/// pane, then `pacer window=<n> ticks=<n> fires=<n>` per window whose slow
+/// tick ran.
+fn write_pacing(
+    out: &mut impl Write,
+    pacing: &BTreeMap<u32, [u64; 4]>,
+    pacer: &BTreeMap<u32, [u64; 2]>,
+) -> io::Result<()> {
+    for (pane, [now, deferred, fired, animate]) in pacing {
+        writeln!(
+            out,
+            "pacing pane={pane} now={now} deferred={deferred} fired={fired} animate={animate}"
+        )?;
+    }
+    for (window, [ticks, fires]) in pacer {
+        writeln!(out, "pacer window={window} ticks={ticks} fires={fires}")?;
+    }
+    Ok(())
+}
+
+/// What the pacer did with one draw request of a pane, or what a slow tick
+/// asked of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PacingEvent {
+    /// Drawn at once (focused, or a leading edge).
+    Now,
+    /// Held for the slow tick.
+    Deferred,
+    /// Drawn by a slow tick.
+    Fired,
+    /// Animated by a slow tick.
+    Animate,
+}
+
+/// Counts one pacing decision of `pane`; nothing happens before `init`.
+pub(crate) fn record_pacing(pane: Option<u32>, event: PacingEvent) {
+    if let Some(recorder) = RECORDER.get() {
+        recorder.record_pacing(pane.unwrap_or(0), event);
+    }
+}
+
+/// Counts one slow tick of the window whose pacer id is `window`; nothing
+/// happens before `init`.
+pub(crate) fn record_pacer_tick(window: u32, fired: bool) {
+    if let Some(recorder) = RECORDER.get() {
+        recorder.record_pacer_tick(window, fired);
+    }
 }
 
 /// One pane's draw-lock attempts: how many skipped (try-lock timed out) or blocked (no
@@ -989,6 +1076,54 @@ mod tests {
                  up_inst=0 up_img=0 tex_alloc=0 growths=0 resets=0 raster=0 hits=0 misses=0",
                 "lockhist site=other max=0 buckets=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 count=0 sum_ns=0",
             ],
+            "{text:?}"
+        );
+    }
+
+    /// Pacing counts are summed per pane and written once, at the final flush.
+    #[test]
+    fn pacing_lines_are_written_at_the_final_flush() {
+        let path = temp_log("pacing");
+        let recorder = Recorder::open(&path).expect("open the log");
+        recorder.record_pacing(3, PacingEvent::Now);
+        recorder.record_pacing(3, PacingEvent::Deferred);
+        recorder.record_pacing(3, PacingEvent::Deferred);
+        recorder.record_pacing(3, PacingEvent::Fired);
+        recorder.record_pacing(1, PacingEvent::Animate);
+        recorder.record_pacer_tick(2, true);
+        recorder.record_pacer_tick(2, false);
+        recorder.record_pacer_tick(1, false);
+        recorder.flush();
+        let text = std::fs::read_to_string(&path).expect("read the log");
+        std::fs::remove_file(&path).expect("remove the log");
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|l| l.starts_with("pacing ") || l.starts_with("pacer "))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "pacing pane=1 now=0 deferred=0 fired=0 animate=1",
+                "pacing pane=3 now=1 deferred=2 fired=1 animate=0",
+                "pacer window=1 ticks=1 fires=0",
+                "pacer window=2 ticks=2 fires=1",
+            ],
+            "{text:?}"
+        );
+    }
+
+    /// A run that never paced writes no pacing line.
+    #[test]
+    fn no_pacing_no_pacing_lines() {
+        let path = temp_log("pacing-none");
+        let recorder = Recorder::open(&path).expect("open the log");
+        recorder.flush();
+        let text = std::fs::read_to_string(&path).expect("read the log");
+        std::fs::remove_file(&path).expect("remove the log");
+        assert!(
+            !text
+                .lines()
+                .any(|l| l.starts_with("pacing ") || l.starts_with("pacer ")),
             "{text:?}"
         );
     }
