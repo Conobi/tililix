@@ -524,14 +524,19 @@ mod tests {
         crate::test_display::init_test_display_without_gl();
         let preferred = run_gl_child("prefer", None);
         assert!(preferred.contains("api: Gl33Core"), "{preferred}");
+        assert!(preferred.contains("chain: Ready"), "{preferred}");
         let control = run_gl_child("control", None);
         assert!(control.contains("api: Gles30"), "{control}");
+        assert!(control.contains("chain: Failed"), "{control}");
         let disabled = run_gl_child("prefer", Some("gl-api"));
         assert!(disabled.contains("api: Gles30"), "{disabled}");
+        assert!(disabled.contains("chain: Failed"), "{disabled}");
     }
 
     /// Runs in the child process: sets the preference in `prefer` mode (twice: idempotent),
-    /// then initialises GTK and the app context and prints its API.
+    /// then initialises GTK and the app context, prints its API, and compiles a corpus shader
+    /// that builds only under desktop GL through the app context's shader library, printing
+    /// the chain's status.
     #[test]
     #[ignore = "child of gl_prefer_gl_picks_desktop_gl; passes at once when run alone"]
     fn gl_prefer_gl_child() {
@@ -560,5 +565,28 @@ mod tests {
         crate::gl_context::init(&display).unwrap_or_else(|e| panic!("{}", e.user_message()));
         let app = crate::gl_context::app_gl().expect("init stores the AppGl");
         println!("api: {:?}", app.gl().caps().api);
+
+        use crate::presenter::test_support::{corpus_source, pump_until};
+        use tililix_render::shader::library::ChainStatus;
+        app.make_current();
+        let chain = app
+            .shaders()
+            .request_chain(&app.gl(), &[corpus_source("c_style_init.glsl")]);
+        let status = || {
+            app.make_current();
+            let gl = app.gl();
+            let mut library = app.shaders();
+            library.poll(&gl);
+            library.status(chain)
+        };
+        pump_until(std::time::Duration::from_secs(10), || {
+            status() != ChainStatus::Compiling
+        });
+        let shown = match status() {
+            ChainStatus::Compiling => "Compiling",
+            ChainStatus::Ready => "Ready",
+            ChainStatus::Failed { .. } => "Failed",
+        };
+        println!("chain: {shown}");
     }
 }
