@@ -512,3 +512,89 @@ fn neutral_renderer_neither_panics_nor_holds_memory() {
     let fx = UnfocusedEffects::default();
     let _ = frame::apply_unfocused_effects([0.5; 3], 1.0, fx);
 }
+
+#[test]
+fn shader_signatures() {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use tililix_render::gl::GlApi;
+    use tililix_render::shader::dialect::{self, ShaderDialect, ShaderExtensions};
+    use tililix_render::shader::source::{self, ShaderSource, SourceError};
+    use tililix_render::shader::uniforms::{
+        self, CursorQuad, ShaderUniforms, UniformInputs, UniformState, STD140_MEMBERS, STD140_SIZE,
+    };
+    use tililix_render::types::SrgbAlpha;
+    use tililix_vt::snapshot::{CursorShape, SnapshotColors};
+
+    fn send_sync<T: Send + Sync>() {}
+    send_sync::<ShaderSource>();
+    send_sync::<Arc<ShaderSource>>();
+
+    let _: (usize, &str) = (source::MAX_SOURCE_BYTES, source::RESERVED_PREFIX);
+    let _: fn(Vec<u8>) -> Result<ShaderSource, SourceError> = source::validate;
+    let _: fn(&ShaderSource) -> &str = ShaderSource::text;
+    let _: fn(&ShaderSource) -> [u8; 32] = ShaderSource::sha256;
+    let _: fn(&ShaderSource) -> bool = ShaderSource::defines_normalize;
+    let _ = [
+        SourceError::TooLarge,
+        SourceError::NotUtf8 { line: 1 },
+        SourceError::Nul { line: 1 },
+        SourceError::Empty,
+        SourceError::VersionDirective { line: 1 },
+        SourceError::ExtensionDirective { line: 1 },
+        SourceError::Reserved {
+            line: 1,
+            ident: String::new(),
+        },
+    ];
+
+    let _: fn(GlApi, (u32, u32), &ShaderExtensions) -> ShaderDialect = dialect::select_dialect;
+    let _: fn(ShaderDialect, &ShaderSource) -> String = dialect::assemble_fragment;
+    let _: fn(ShaderDialect) -> String = dialect::pass_vertex;
+    let _: fn(&str, &str) -> Vec<String> = dialect::map_info_log;
+    let _ = [
+        ShaderDialect::Glsl430Core,
+        ShaderDialect::Glsl330Core { pack420: true },
+        ShaderDialect::Essl31 {
+            version: (3, 1),
+            implicit_conversions: true,
+        },
+        ShaderDialect::Essl30,
+    ];
+    let _ = ShaderExtensions {
+        pack420: false,
+        implicit_conversions: false,
+        parallel_compile: false,
+    };
+
+    let _: usize = STD140_SIZE;
+    let _: [(&str, usize); 27] = STD140_MEMBERS;
+    let _: fn(&ShaderUniforms) -> [u8; STD140_SIZE] = ShaderUniforms::to_std140;
+    let _: fn() -> ShaderUniforms = ShaderUniforms::default;
+    let _: fn(CursorQuad, u32) -> [f32; 4] = uniforms::cursor_uniform;
+    let _: fn() -> UniformState = UniformState::new;
+    let _: fn(&mut UniformState, &UniformInputs<'_>) -> ShaderUniforms = UniformState::advance;
+    fn _inputs(colors: &SnapshotColors) -> UniformInputs<'_> {
+        UniformInputs {
+            frame_time: Duration::ZERO,
+            cell_area_px: (0, 0),
+            cursor_drawn: Some(CursorQuad {
+                left: 0,
+                top: 0,
+                width: 0,
+                height: 0,
+            }),
+            cursor_rgba: [0; 4],
+            requested_shape: CursorShape::Block,
+            cursor_visible: true,
+            snapshot_changed: true,
+            focused: true,
+            colors,
+            selection: SrgbAlpha {
+                rgb: [0; 3],
+                alpha: 1.0,
+            },
+        }
+    }
+}
