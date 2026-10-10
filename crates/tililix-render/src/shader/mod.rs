@@ -4,3 +4,4 @@
 
 pub mod dialect;
 pub mod source;
+pub mod uniforms;
