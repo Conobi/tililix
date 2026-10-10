@@ -232,21 +232,33 @@ impl LockSite {
 /// Histogram buckets; the last is open-ended (waits of 2^22 µs ≈ 4.2 s and more).
 pub const LOCK_BUCKETS: usize = 24;
 
-/// Lock waits in power-of-two microsecond buckets. Bucket 0 holds waits under
-/// 1 µs and bucket k holds [2^(k-1), 2^k) µs. The size is fixed, so recording
+/// Lock waits in power-of-two microsecond buckets, with their exact total. Bucket 0 holds
+/// waits under 1 µs and bucket k holds [2^(k-1), 2^k) µs. The size is fixed, so recording
 /// never allocates.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct LockWaitHistogram {
     buckets: [u64; LOCK_BUCKETS],
     max_us: u64,
+    sum_ns: u64,
 }
 
 impl LockWaitHistogram {
     /// Counts one wait of `wait_us` microseconds.
     pub fn record(&mut self, wait_us: u64) {
+        self.add(wait_us, wait_us.saturating_mul(1_000));
+    }
+
+    /// Counts one wait: its whole microseconds pick the bucket, its nanoseconds join the sum.
+    pub fn record_wait(&mut self, wait: std::time::Duration) {
+        let ns = u64::try_from(wait.as_nanos()).unwrap_or(u64::MAX);
+        self.add(ns / 1_000, ns);
+    }
+
+    fn add(&mut self, wait_us: u64, wait_ns: u64) {
         let bucket = (u64::BITS - wait_us.leading_zeros()) as usize;
         self.buckets[bucket.min(LOCK_BUCKETS - 1)] += 1;
         self.max_us = self.max_us.max(wait_us);
+        self.sum_ns = self.sum_ns.saturating_add(wait_ns);
     }
 
     /// Waits recorded.
@@ -254,8 +266,13 @@ impl LockWaitHistogram {
         self.buckets.iter().sum()
     }
 
-    /// Writes `lockhist site=<name> max=<µs> buckets=<n0>,…,<n23>`; the kit
-    /// derives percentiles from the buckets.
+    /// Every wait recorded, in nanoseconds; saturates instead of wrapping.
+    pub fn sum_ns(&self) -> u64 {
+        self.sum_ns
+    }
+
+    /// Writes `lockhist site=<name> max=<µs> buckets=<n0>,…,<n23> count=<n> sum_ns=<n>`; the kit
+    /// derives percentiles from the buckets and the mean from the sum.
     pub fn write_line(&self, out: &mut impl Write, site: LockSite) -> io::Result<()> {
         write!(
             out,
@@ -269,7 +286,7 @@ impl LockWaitHistogram {
             }
             write!(out, "{n}")?;
         }
-        writeln!(out)
+        writeln!(out, " count={} sum_ns={}", self.count(), self.sum_ns)
     }
 }
 
@@ -460,10 +477,29 @@ mod tests {
         assert_eq!(
             String::from_utf8(out).expect("utf-8"),
             format!(
-                "lockhist site=key max={} buckets=1,1,1,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,1\n",
+                "lockhist site=key max={} buckets=1,1,1,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,1 count=5 sum_ns={}\n",
+                u64::MAX,
                 u64::MAX
             )
         );
+    }
+
+    /// The sum keeps nanoseconds; the bucket and the max take whole microseconds.
+    #[test]
+    fn the_histogram_sums_waits_in_nanoseconds() {
+        let mut h = LockWaitHistogram::default();
+        h.record_wait(std::time::Duration::from_nanos(1_500));
+        h.record_wait(std::time::Duration::from_micros(300));
+        assert_eq!((h.count(), h.sum_ns()), (2, 301_500));
+        let mut out = Vec::new();
+        h.write_line(&mut out, LockSite::Draw)
+            .expect("write to a Vec");
+        let line = String::from_utf8(out).expect("utf-8");
+        assert!(
+            line.starts_with("lockhist site=draw max=300 buckets=0,1,0,0,0,0,0,0,0,1,"),
+            "{line}"
+        );
+        assert!(line.ends_with(" count=2 sum_ns=301500\n"), "{line}");
     }
 
     #[test]

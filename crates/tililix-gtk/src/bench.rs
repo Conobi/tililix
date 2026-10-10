@@ -4,8 +4,11 @@
 //! `$XDG_RUNTIME_DIR/tililix-bench-<pid>.log` at each prompt marker and
 //! when the application stops; the final write adds one `lockhist` line per
 //! lock site, cumulative since start-up (the kit keeps the last line per site),
-//! then one `framestats` line per pane that drew a GL frame. Each frame-clock
-//! paint phase on the main thread adds one buffered `paint` line ([`PaintSplit`]).
+//! then one `framestats` line per pane that drew a GL frame, one `drawlock` line per pane
+//! whose draws took the terminal lock, and a `boosts` line once a parse-thread boost was
+//! answered. Each frame-clock paint phase on the main thread adds one buffered `paint` line
+//! ([`PaintSplit`]). Each `paint` line ends in the cumulative draw-lock figures, so any
+//! window's figures are the difference of two lines.
 //! CLI clients never initialise the recorder, so a client run from a bench
 //! build writes nothing.
 
@@ -72,6 +75,10 @@ struct Recorder {
     lock_waits: Mutex<[bench::LockWaitHistogram; 4]>,
     /// Per-pane frame sums, written at the final flush only.
     frames: Mutex<BTreeMap<u32, FrameTotals>>,
+    /// Per-pane draw-lock attempts, written at the final flush only.
+    draw_locks: Mutex<BTreeMap<u32, DrawLockCounts>>,
+    /// Parse-thread boost answers: accepted, refused.
+    boosts: [AtomicU64; 2],
 }
 
 impl Recorder {
@@ -91,6 +98,8 @@ impl Recorder {
             failed: AtomicBool::new(false),
             lock_waits: Mutex::new(Default::default()),
             frames: Mutex::new(BTreeMap::new()),
+            draw_locks: Mutex::new(BTreeMap::new()),
+            boosts: Default::default(),
         })
     }
 
@@ -112,11 +121,45 @@ impl Recorder {
         }
     }
 
-    /// Counts one main-thread lock wait of `wait_us` µs at `site`.
-    fn record_lock_wait(&self, site: bench::LockSite, wait_us: u64) {
+    /// Counts one main-thread lock wait at `site`.
+    fn record_lock_wait(&self, site: bench::LockSite, wait: std::time::Duration) {
         if let Some(i) = bench::LockSite::ALL.iter().position(|s| *s == site) {
-            self.lock_waits.lock().unwrap_or_else(|e| e.into_inner())[i].record(wait_us);
+            self.lock_waits.lock().unwrap_or_else(|e| e.into_inner())[i].record_wait(wait);
         }
+    }
+
+    /// Counts one draw's terminal-lock attempt of `pane`.
+    fn record_draw_lock(&self, pane: u32, blocked: bool, skipped: bool) {
+        self.draw_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(pane)
+            .or_default()
+            .note(blocked, skipped);
+    }
+
+    /// Counts one answer to a parse-thread boost.
+    fn record_boost(&self, ok: bool) {
+        self.boosts[usize::from(!ok)].fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Draw-site waits and their total (ns), then draw-lock attempts and skips over every
+    /// pane, all since start-up.
+    fn draw_lock_totals(&self) -> [u64; 4] {
+        let (waits, wait_ns) = bench::LockSite::ALL
+            .iter()
+            .position(|s| *s == bench::LockSite::Draw)
+            .map_or((0, 0), |i| {
+                let hists = self.lock_waits.lock().unwrap_or_else(|e| e.into_inner());
+                (hists[i].count(), hists[i].sum_ns())
+            });
+        let (attempts, skips) = self
+            .draw_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .fold((0, 0), |(a, s), c| (a + c.attempts, s + c.skipped));
+        [waits, wait_ns, attempts, skips]
     }
 
     /// Adds one frame of `pane`; sums saturate, so a long session cannot wrap them.
@@ -145,8 +188,8 @@ impl Recorder {
     }
 
     /// Writes one `lockhist` line per site (every wait since start-up, never
-    /// reset), then one `framestats` line per pane in pane order, then every
-    /// buffered event. Called only at application stop; marker flushes go
+    /// reset), then one `framestats` line per pane in pane order, then the
+    /// `drawlock` lines and the `boosts` line, then every buffered event. Called only at application stop; marker flushes go
     /// through `write` and add neither. A failure voids the run like a failed
     /// write does; it is never returned.
     fn flush(&self) {
@@ -161,6 +204,12 @@ impl Recorder {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        let draw_locks = self
+            .draw_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let boosts = self.boosts.each_ref().map(|n| n.load(Ordering::Relaxed));
         let result = bench::LockSite::ALL
             .iter()
             .zip(&waits)
@@ -170,21 +219,29 @@ impl Recorder {
                     .iter()
                     .try_for_each(|(pane, sums)| write_framestats(&mut *out, *pane, sums))
             })
+            .and_then(|()| {
+                draw_locks
+                    .iter()
+                    .try_for_each(|(pane, counts)| counts.write_line(&mut *out, *pane))
+            })
+            .and_then(|()| write_boosts(&mut *out, boosts))
             .and_then(|()| out.flush());
         if let Err(e) = result {
             self.fail(&e);
         }
     }
 
-    /// Appends one `paint` line; it reaches the file with the next flush, or earlier
-    /// when the buffer fills.
+    /// Appends one `paint` line, ending in the cumulative draw-lock figures; it reaches the
+    /// file with the next flush, or earlier when the buffer fills.
     fn write_paint(&self, t_us: i64, split: &PaintSplit) {
+        let [waits, wait_ns, attempts, skips] = self.draw_lock_totals();
         let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
         let (all, draw, ours) = (split.phase, split.draw, split.ours);
         let result = writeln!(
             out,
             "paint t={t_us} wall={} cpu={} rq={} draw_wall={} draw_cpu={} draw_rq={} \
-             ours_wall={} ours_cpu={} ours_rq={} calls={} renders={}",
+             ours_wall={} ours_cpu={} ours_rq={} calls={} renders={} draw_waits={waits} \
+             draw_wait_ns={wait_ns} draw_attempts={attempts} draw_skips={skips}",
             all.wall_ns / 1_000,
             all.cpu_ns / 1_000,
             all.rq_ns / 1_000,
@@ -220,6 +277,49 @@ fn write_framestats(out: &mut impl Write, pane: u32, sums: &FrameTotals) -> io::
     writeln!(out)
 }
 
+/// One pane's draw-lock attempts: how many skipped (try-lock timed out) or blocked (no
+/// budget), and the longest run of skips with no acquisition between them.
+#[derive(Debug, Default, Clone, Copy)]
+struct DrawLockCounts {
+    attempts: u64,
+    skipped: u64,
+    blocked: u64,
+    run: u64,
+    max_run: u64,
+}
+
+impl DrawLockCounts {
+    /// Folds in one attempt; any attempt that did not skip acquired the lock and ends a run.
+    fn note(&mut self, blocked: bool, skipped: bool) {
+        self.attempts += 1;
+        self.blocked += u64::from(blocked);
+        if skipped {
+            self.skipped += 1;
+            self.run += 1;
+            self.max_run = self.max_run.max(self.run);
+        } else {
+            self.run = 0;
+        }
+    }
+
+    /// `drawlock pane=<n> attempts=<n> skipped=<n> blocked=<n> max_consecutive_skips=<n>`.
+    fn write_line(&self, out: &mut impl Write, pane: u32) -> io::Result<()> {
+        writeln!(
+            out,
+            "drawlock pane={pane} attempts={} skipped={} blocked={} max_consecutive_skips={}",
+            self.attempts, self.skipped, self.blocked, self.max_run
+        )
+    }
+}
+
+/// `boosts ok=<n> refused=<n>`, written only once a boost was answered.
+fn write_boosts(out: &mut impl Write, [ok, refused]: [u64; 2]) -> io::Result<()> {
+    if ok + refused == 0 {
+        return Ok(());
+    }
+    writeln!(out, "boosts ok={ok} refused={refused}")
+}
+
 /// Opens this process's bench log. Call once, in the primary instance,
 /// before the first pane exists.
 pub(crate) fn init() {
@@ -242,9 +342,9 @@ pub(crate) fn flush() {
 }
 
 /// Receives each main-thread terminal-lock wait from `tililix-term`.
-fn record_lock_wait(site: bench::LockSite, wait_us: u64) {
+fn record_lock_wait(site: bench::LockSite, wait: std::time::Duration) {
     if let Some(recorder) = RECORDER.get() {
-        recorder.record_lock_wait(site, wait_us);
+        recorder.record_lock_wait(site, wait);
     }
 }
 
@@ -266,6 +366,21 @@ pub(crate) fn record_frame(
 ) {
     if let Some(recorder) = RECORDER.get() {
         recorder.record_frame(pane.unwrap_or(0), cpu, stats);
+    }
+}
+
+/// Counts one draw's terminal-lock attempt of `pane` (0 when unnumbered): `blocked` when it
+/// waited without a budget, `skipped` when its try-lock timed out. Nothing happens before `init`.
+pub(crate) fn record_draw_lock(pane: Option<u32>, blocked: bool, skipped: bool) {
+    if let Some(recorder) = RECORDER.get() {
+        recorder.record_draw_lock(pane.unwrap_or(0), blocked, skipped);
+    }
+}
+
+/// Counts one answer to a parse-thread boost. Nothing happens before `init`.
+pub(crate) fn record_boost(ok: bool) {
+    if let Some(recorder) = RECORDER.get() {
+        recorder.record_boost(ok);
     }
 }
 
@@ -697,6 +812,7 @@ impl tililix_pty::writer::WriteObserver for PtyWriteObserver {
 mod tests {
     use super::*;
     use std::ffi::OsString;
+    use std::time::Duration;
     use tililix_core::bench::Event;
     use tililix_core::bench::LockSite;
 
@@ -800,10 +916,10 @@ mod tests {
             text,
             format!(
                 "bench v=1 pid={} clock=monotonic-us\nmarker t=42 pane=1\n\
-                 lockhist site=key max=0 buckets={zero}\n\
-                 lockhist site=draw max=0 buckets={zero}\n\
-                 lockhist site=selection max=0 buckets={zero}\n\
-                 lockhist site=other max=0 buckets={zero}\n",
+                 lockhist site=key max=0 buckets={zero} count=0 sum_ns=0\n\
+                 lockhist site=draw max=0 buckets={zero} count=0 sum_ns=0\n\
+                 lockhist site=selection max=0 buckets={zero} count=0 sum_ns=0\n\
+                 lockhist site=other max=0 buckets={zero} count=0 sum_ns=0\n",
                 std::process::id()
             )
         );
@@ -813,8 +929,8 @@ mod tests {
     fn the_final_flush_writes_each_sites_lock_waits() {
         let path = temp_log("lockhist");
         let recorder = Recorder::open(&path).expect("open the log");
-        recorder.record_lock_wait(LockSite::Draw, 300);
-        recorder.record_lock_wait(LockSite::Draw, 5);
+        recorder.record_lock_wait(LockSite::Draw, Duration::from_micros(300));
+        recorder.record_lock_wait(LockSite::Draw, Duration::from_micros(5));
         recorder.flush();
         let text = std::fs::read_to_string(&path).expect("read the log");
         std::fs::remove_file(&path).expect("remove the log");
@@ -825,7 +941,7 @@ mod tests {
         assert_eq!(lines.len(), 4, "{lines:?}");
         assert_eq!(
             lines[1],
-            "lockhist site=draw max=300 buckets=0,0,0,1,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0"
+            "lockhist site=draw max=300 buckets=0,0,0,1,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0 count=2 sum_ns=305000"
         );
     }
 
@@ -868,9 +984,62 @@ mod tests {
                  raster=6 hits=14 misses=2",
                 "framestats pane=1 frames=1 cpu_us=10 draws=0 rows=0 rebuilt=0 up_atlas=0 \
                  up_inst=0 up_img=0 tex_alloc=0 growths=0 resets=0 raster=0 hits=0 misses=0",
-                "lockhist site=other max=0 buckets=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0",
+                "lockhist site=other max=0 buckets=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 count=0 sum_ns=0",
             ],
             "{text:?}"
+        );
+    }
+
+    /// Draw-lock attempts are summed per pane with their longest run of skips, and boost
+    /// answers are counted; both come after the frame sums, at the final flush only.
+    #[test]
+    fn drawlock_and_boost_lines_are_written() {
+        let path = temp_log("drawlock");
+        let recorder = Recorder::open(&path).expect("open the log");
+        recorder.record_draw_lock(2, false, true);
+        recorder.record_draw_lock(2, true, false);
+        recorder.record_draw_lock(2, false, true);
+        recorder.record_draw_lock(2, false, true);
+        recorder.record_draw_lock(1, false, false);
+        recorder.record_boost(true);
+        recorder.record_boost(false);
+        recorder.record_boost(false);
+        recorder.flush();
+        let text = std::fs::read_to_string(&path).expect("read the log");
+        std::fs::remove_file(&path).expect("remove the log");
+        let tail: Vec<&str> = text.lines().rev().take(3).collect();
+        assert_eq!(
+            tail,
+            [
+                "boosts ok=1 refused=2",
+                "drawlock pane=2 attempts=4 skipped=3 blocked=1 max_consecutive_skips=2",
+                "drawlock pane=1 attempts=1 skipped=0 blocked=0 max_consecutive_skips=0",
+            ],
+            "{text:?}"
+        );
+    }
+
+    /// Each paint line carries the cumulative draw-lock figures, so the kit can subtract two
+    /// reads around any window.
+    #[test]
+    fn paint_lines_carry_the_cumulative_draw_lock_figures() {
+        let path = temp_log("paint-lock");
+        let recorder = Recorder::open(&path).expect("open the log");
+        recorder.record_lock_wait(LockSite::Draw, Duration::from_micros(300));
+        recorder.record_lock_wait(LockSite::Key, Duration::from_micros(9));
+        recorder.record_draw_lock(1, false, true);
+        recorder.record_draw_lock(2, true, false);
+        recorder.write_paint(5, &PaintSplit::default());
+        recorder.flush();
+        let text = std::fs::read_to_string(&path).expect("read the log");
+        std::fs::remove_file(&path).expect("remove the log");
+        let paint = text
+            .lines()
+            .find(|l| l.starts_with("paint "))
+            .expect("a paint line");
+        assert!(
+            paint.ends_with(" draw_waits=1 draw_wait_ns=300000 draw_attempts=2 draw_skips=1"),
+            "{paint}"
         );
     }
 

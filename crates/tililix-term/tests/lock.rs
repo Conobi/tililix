@@ -178,7 +178,7 @@ fn ui_waits_stay_bounded_while_another_thread_feeds() {
 #[test]
 fn ui_lock_waits_reach_the_bench_recorder() {
     static SEEN: std::sync::Mutex<Vec<LockSite>> = std::sync::Mutex::new(Vec::new());
-    fn record(site: LockSite, _wait_us: u64) {
+    fn record(site: LockSite, _wait: std::time::Duration) {
         SEEN.lock().expect("seen").push(site);
     }
     tililix_term::shared::set_lock_wait_recorder(record);

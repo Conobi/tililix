@@ -337,22 +337,22 @@ pub struct EventStats {
 }
 
 #[cfg(feature = "bench")]
-static LOCK_WAIT_RECORDER: std::sync::OnceLock<fn(LockSite, u64)> = std::sync::OnceLock::new();
+static LOCK_WAIT_RECORDER: std::sync::OnceLock<fn(LockSite, Duration)> = std::sync::OnceLock::new();
 
-/// Bench builds only: called with each main-thread wait in µs (default build has no timestamp).
+/// Bench builds only: called with each main-thread wait (a default build takes no timestamp).
 ///
 /// The first call wins; later calls are ignored.
 #[cfg(feature = "bench")]
-pub fn set_lock_wait_recorder(record: fn(LockSite, u64)) {
+pub fn set_lock_wait_recorder(record: fn(LockSite, Duration)) {
     let _ = LOCK_WAIT_RECORDER.set(record);
 }
 
-/// Hands one UI-thread wait, measured from just before `lock()` to just
-/// after it, to the recorder if one is set.
+/// Hands one UI-thread wait, measured from just before the acquisition to just after it (a
+/// timed-out try as its budget), to the recorder if one is set.
 #[cfg(feature = "bench")]
-fn record_wait(site: LockSite, waited: std::time::Duration) {
+fn record_wait(site: LockSite, waited: Duration) {
     if let Some(record) = LOCK_WAIT_RECORDER.get() {
-        record(site, u64::try_from(waited.as_micros()).unwrap_or(u64::MAX));
+        record(site, waited);
     }
 }
 
@@ -542,9 +542,10 @@ mod draw_lock_tests {
     #[cfg(feature = "bench")]
     #[test]
     fn try_lock_records_a_timeout_as_the_budget() {
-        static WAITS: std::sync::Mutex<Vec<(LockSite, u64)>> = std::sync::Mutex::new(Vec::new());
-        fn record(site: LockSite, us: u64) {
-            WAITS.lock().expect("waits").push((site, us));
+        static WAITS: std::sync::Mutex<Vec<(LockSite, Duration)>> =
+            std::sync::Mutex::new(Vec::new());
+        fn record(site: LockSite, wait: Duration) {
+            WAITS.lock().expect("waits").push((site, wait));
         }
         set_lock_wait_recorder(record);
         let s = shared();
@@ -556,7 +557,7 @@ mod draw_lock_tests {
         assert!(WAITS
             .lock()
             .expect("waits")
-            .contains(&(LockSite::Draw, 700)));
+            .contains(&(LockSite::Draw, budget)));
     }
 
     #[test]
