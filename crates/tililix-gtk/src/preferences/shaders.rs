@@ -916,10 +916,10 @@ impl ShaderRows {
                     });
                 }
                 ShaderRow::Unticked { name } => {
-                    available += 1;
                     let Ok(entry) = ShaderPath::parse(&library_entry_text(&name)) else {
                         continue;
                     };
+                    available += 1;
                     let (row, check) = self.unticked_row(&name, full);
                     shown.push(Shown {
                         key: name_key(&name),
@@ -2082,7 +2082,8 @@ mod tests {
         ];
         let applied_tricky: AppliedShaders = Rc::new(move |_: &str| Some(tricky.clone()));
         let tricky_library = Rc::new(FakeLibrary::default());
-        *tricky_library.names.borrow_mut() = ["<b>x", "<u>y</u>", "z\u{202E}\u{7}"]
+        // "~bad" breaks the name rules: listed by the fake, but never a row nor counted.
+        *tricky_library.names.borrow_mut() = ["<b>x", "<u>y</u>", "z\u{202E}\u{7}", "~bad"]
             .map(String::from)
             .to_vec();
         let tricky_group = build_group_with(
@@ -2097,6 +2098,12 @@ mod tests {
         tricky_window.set_child(Some(&tricky_group));
         tricky_window.present();
         pump(100);
+        assert_eq!(
+            row_titled::<adw::ExpanderRow>(&tricky_group, "Shaders list")
+                .property::<String>("subtitle"),
+            "2 active · 2 available",
+            "an unusable name is not counted"
+        );
         let shown = shown_texts(&tricky_group);
         for text in ["<b>x", "<b>x:1: error: <i>", "A&b", "<u>y</u>", "Z"] {
             assert!(
