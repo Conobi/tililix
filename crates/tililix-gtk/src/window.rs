@@ -2058,7 +2058,7 @@ pub(crate) fn pacer_now() -> Duration {
 }
 
 /// Clears the window's "slow tick installed" flag when GTK drops the tick
-/// callback: it returned `Break`, or the window was unrealized.
+/// callback: it returned `Break`, or the window was destroyed.
 struct PacerTickGuard(glib::WeakRef<Window>);
 
 impl Drop for PacerTickGuard {
