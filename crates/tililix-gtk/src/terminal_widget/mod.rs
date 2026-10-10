@@ -200,9 +200,9 @@ impl TerminalWidget {
         let imp = self.imp();
         if imp.is_visible() {
             imp.queue_draw();
+            #[cfg(feature = "bench")]
+            crate::bench::record_pacing(imp.pane_number.get(), crate::bench::PacingEvent::Fired);
         }
-        #[cfg(feature = "bench")]
-        crate::bench::record_pacing(imp.pane_number.get(), crate::bench::PacingEvent::Fired);
     }
 
     /// The pane's public number for the bench log; `None` outside an application.
