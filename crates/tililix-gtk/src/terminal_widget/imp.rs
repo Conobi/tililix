@@ -298,6 +298,7 @@ impl ObjectImpl for TerminalWidget {
         // Stop blink and fallback key repeat timers.
         self.stop_cursor_blink();
         self.cancel_repeat_timer();
+        self.forget_shader();
 
         self.stop_pty_io();
 

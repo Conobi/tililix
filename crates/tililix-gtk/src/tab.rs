@@ -1335,6 +1335,10 @@ impl TabWidget {
         }
         terminal.apply_profile_scheme(scheme);
         terminal.apply_font_config(profile);
+        terminal.apply_shader_profile(
+            crate::shaders::resolved_profile_name(profile_name, &config),
+            profile,
+        );
 
         let exit_id = self.connect_shell_exit(&terminal, pane_id);
         self.connect_focus_sync(&terminal, pane_id);
@@ -1388,13 +1392,17 @@ impl TabWidget {
         let Some(wrapper) = self.wrapper_for(pane_id) else {
             return false;
         };
-        // Font and cursor style follow the profile even when its scheme is the one already
-        // shown (two profiles may share a scheme); each does nothing when unchanged.
+        // Font, cursor style and shaders follow the profile even when its scheme is the one
+        // already shown (two profiles may share a scheme); each does nothing when unchanged.
         let mut family_changed = force;
         if let Some(terminal) = self.terminal_for(pane_id) {
             family_changed |= terminal.font_family() != profile.font_family;
             terminal.apply_font_config(profile);
             terminal.apply_cursor_config(profile.cursor_style);
+            terminal.apply_shader_profile(
+                crate::shaders::resolved_profile_name(profile_name, &config),
+                profile,
+            );
         }
         if family_changed {
             if let Some(label) = self.imp().header_labels.borrow().get(&pane_id) {

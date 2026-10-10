@@ -2194,3 +2194,207 @@ mod pacer_tests {
         assert!(shows(&unfocused, "held 19"));
     }
 }
+
+/// Custom-shader display tests on real panes. Run each via `scripts/gtk-test.sh <name>`.
+mod shader_tests {
+    use super::*;
+    use crate::application::Application;
+    use crate::presenter::test_support::corpus_path;
+    use gtk4::prelude::*;
+    use tililix_core::{Config, PaneId, ShaderAnimation, ShaderPath, TabId};
+
+    /// Default profile `name` runs the corpus `shaders` with `animation`; "plain" runs none.
+    /// Both run `cat` on the same scheme.
+    fn shader_config(name: &str, shaders: &[&str], animation: ShaderAnimation) -> Config {
+        let quiet = tililix_core::Profile {
+            shell: "cat".into(),
+            ..tililix_core::Profile::default()
+        };
+        let mut config = Config::default();
+        config.default_profile = name.to_owned();
+        config.profiles.insert(
+            name.to_owned(),
+            tililix_core::Profile {
+                custom_shaders: shaders
+                    .iter()
+                    .map(|file| ShaderPath {
+                        raw: corpus_path(file).display().to_string(),
+                        optional: false,
+                    })
+                    .collect(),
+                custom_shader_animation: animation,
+                ..quiet.clone()
+            },
+        );
+        config.profiles.insert("plain".into(), quiet);
+        config
+    }
+
+    /// An app on `config`, seeded as startup seeds it, with one window; returns its first tab.
+    fn shader_app(config: Config) -> (Application, TabId) {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        crate::toast::set_lifetime_for_test(Duration::from_secs(120));
+        let app = Application::default();
+        app.set_config_for_test(config.clone());
+        crate::shaders::registry().on_config_replaced(None, &config);
+        crate::cli_ops::open_window(&app, None);
+        pump_for(Duration::from_millis(300));
+        let tid = app.workspace().borrow().windows()[0].tabs[0];
+        (app, tid)
+    }
+
+    fn focused(app: &Application, tid: TabId) -> PaneId {
+        app.workspace()
+            .borrow()
+            .tab(tid)
+            .expect("tab")
+            .layout
+            .focused()
+    }
+
+    fn pane(app: &Application, tid: TabId, pane: PaneId) -> TerminalWidget {
+        app.tab_widget(tid)
+            .expect("tab widget")
+            .terminal_for(pane)
+            .expect("terminal")
+    }
+
+    fn surface(term: &TerminalWidget) -> crate::pane_surface::PaneSurface {
+        term.imp().surface.borrow().clone().expect("a pane surface")
+    }
+
+    /// The last frame went through a linked chain.
+    fn shaded(term: &TerminalWidget) -> bool {
+        term.last_frame_params().is_some_and(|p| p.shader.is_some())
+    }
+
+    /// Redraws the pane until its frames are shaded (20 s cap).
+    fn until_shaded(term: &TerminalWidget) -> bool {
+        pump_until(Duration::from_secs(20), || {
+            term.imp().queue_draw_for_test();
+            shaded(term)
+        })
+    }
+
+    /// A quiet pane whose animation is off renders through its chain once, then nothing over
+    /// 120 ticks of requested paints.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_idle_no_renders"]
+    fn shader_idle_no_renders() {
+        let (app, tid) = shader_app(shader_config("fx", &["crt.glsl"], ShaderAnimation::Off));
+        let term = pane(&app, tid, focused(&app, tid));
+        // An inactive window: no cursor blink.
+        term.imp().force_toplevel_for_test(Some(false), Some(false));
+        assert!(until_shaded(&term), "the chain linked");
+        let surfaces = [surface(&term)];
+        paint_for_ticks(&surfaces, 10);
+        let before = presenter_counters(&surfaces[0]);
+        paint_for_ticks(&surfaces, 120);
+        let after = presenter_counters(&surfaces[0]);
+        assert!(before.shader_renders > 0, "drawn through the chain");
+        assert_eq!(
+            after.renders, before.renders,
+            "an idle shader pane rendered"
+        );
+        assert!(after.reused > before.reused, "the surface asked for frames");
+    }
+
+    /// Switching to a shader profile on the same scheme shades the pane; switching back frees
+    /// the chain; pane time keeps running across switches.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_profile_switch"]
+    fn shader_profile_switch() {
+        let mut config = shader_config("fx", &["crt.glsl"], ShaderAnimation::Off);
+        config.default_profile = "plain".into();
+        let (app, tid) = shader_app(config);
+        let id = focused(&app, tid);
+        let term = pane(&app, tid, id);
+        let tab = app.tab_widget(tid).expect("tab widget");
+        pump_for(Duration::from_millis(300));
+        assert!(!shaded(&term), "plain has no shaders");
+
+        tab.switch_pane_profile(id, "fx");
+        assert!(until_shaded(&term), "same scheme, still switched");
+        let first = term
+            .last_frame_params()
+            .and_then(|p| p.shader)
+            .expect("a shader frame")
+            .frame_time;
+        let key = crate::shaders::registry().key("fx").expect("a key");
+        assert!(crate::shaders::registry().chain_for_test(&key).is_some());
+
+        tab.switch_pane_profile(id, "plain");
+        assert!(pump_until(Duration::from_secs(5), || {
+            term.imp().queue_draw_for_test();
+            !shaded(&term)
+        }));
+        assert_eq!(
+            crate::shaders::registry().chain_for_test(&key),
+            None,
+            "the last pane gone frees the chain"
+        );
+
+        pump_for(Duration::from_millis(300));
+        tab.switch_pane_profile(id, "fx");
+        assert!(until_shaded(&term), "recompiled from the kept sources");
+        let later = term
+            .last_frame_params()
+            .and_then(|p| p.shader)
+            .expect("a shader frame")
+            .frame_time;
+        assert!(
+            later > first,
+            "pane time continues: {first:?} then {later:?}"
+        );
+    }
+
+    /// A chain held in `Compiling` leaves the pane drawing unshaded: every change renders at
+    /// once and no frame waits; releasing the hold shades it.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_compile_never_blocks"]
+    fn shader_compile_never_blocks() {
+        crate::shaders::registry().hold_new_chains_for_test(true);
+        let (app, tid) = shader_app(shader_config("fx", &["crt.glsl"], ShaderAnimation::Off));
+        let term = pane(&app, tid, focused(&app, tid));
+        term.imp().force_toplevel_for_test(Some(false), Some(false));
+        let key = crate::shaders::registry().key("fx").expect("a key");
+        assert!(pump_until(Duration::from_secs(10), || {
+            crate::shaders::registry().chain_for_test(&key).is_some()
+        }));
+        let chain = crate::shaders::registry()
+            .chain_for_test(&key)
+            .expect("held");
+        let app_gl = crate::gl_context::app_gl().expect("GL");
+        assert!(app_gl.shaders().is_compiling(), "held in Compiling");
+        {
+            use crate::preferences::shaders::{FileStatus, ShaderStatusSource};
+            assert_eq!(
+                crate::shaders::registry().files("fx"),
+                vec![FileStatus::Pending],
+                "a held, compiling chain reads as pending in the editor"
+            );
+        }
+
+        let surface = surface(&term);
+        let started = Instant::now();
+        for n in 1..=5 {
+            let before = presenter_counters(&surface).renders;
+            term.imp().set_selection((0, 0), (0, n));
+            term.imp().queue_draw_for_test();
+            assert!(
+                pump_until(Duration::from_secs(5), || presenter_counters(&surface)
+                    .renders
+                    > before),
+                "frame {n} rendered while compiling"
+            );
+            assert!(!shaded(&term), "unshaded while compiling");
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "frames waited");
+        assert_eq!(presenter_counters(&surface).shader_renders, 0);
+
+        app_gl.shaders().hold_compiling(chain, false);
+        crate::shaders::registry().hold_new_chains_for_test(false);
+        assert!(until_shaded(&term), "linked once released");
+    }
+}

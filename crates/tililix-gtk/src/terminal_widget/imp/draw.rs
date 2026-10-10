@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tililix_core::bench::LockSite;
 use tililix_core::{ChainKey, PaneBackground, ShaderAnimation};
-use tililix_render::types::{FeatureSetId, FrameParams, SrgbAlpha, UnfocusedEffects};
+use tililix_render::types::{FeatureSetId, FrameParams, ShaderFrame, SrgbAlpha, UnfocusedEffects};
 use tililix_term::hold::{self, HoldDecision, HOLD_TIMEOUT};
 use tililix_term::pacing::Route;
 use tililix_term::shared::{DrawLockPolicy, LockMode, LockOutcome, TerminalShared, TryLock};
@@ -120,6 +120,8 @@ pub(in crate::terminal_widget) struct FrameInputs {
     pub(in crate::terminal_widget) background: Option<PaneBackground>,
     /// Global `background_opacity`; read only for the fallback background.
     pub(in crate::terminal_widget) opacity: f64,
+    /// Set by the frame after the snapshot is read; `None` draws the plain path.
+    pub(in crate::terminal_widget) shader: Option<ShaderFrame>,
 }
 
 /// The frame's params. The default background is always filled: the pushed
@@ -173,7 +175,7 @@ pub(in crate::terminal_widget) fn frame_params(
         },
         ligatures: inputs.ligatures,
         feature_set: inputs.feature_set,
-        shader: None,
+        shader: inputs.shader,
     }
 }
 
@@ -334,9 +336,10 @@ impl super::TerminalWidget {
         if let Some(clock) = surface.frame_clock() {
             self.bench.borrow_mut().on_draw(clock.frame_counter());
         }
-        let Some(inputs) = self.frame_inputs(surface.geometry()) else {
+        let Some(mut inputs) = self.frame_inputs(surface.geometry()) else {
             return;
         };
+        inputs.shader = self.shader_frame(surface);
         let snap = self.snapshot();
         let params = frame_params(&snap, &inputs);
         // What the surface paints where the texture does not reach (stale
@@ -399,6 +402,7 @@ impl super::TerminalWidget {
             } else {
                 global_background_opacity()
             },
+            shader: None,
         })
     }
 
@@ -443,6 +447,36 @@ impl super::TerminalWidget {
             }
         }
         self.queue_draw();
+    }
+
+    /// The shader half of this frame: `Some` only while the pane's chain is linked. Pane time
+    /// runs from the pane's first drawn frame on any path, on the frame clock.
+    fn shader_frame(&self, surface: &PaneSurface) -> Option<ShaderFrame> {
+        let now = surface
+            .frame_clock()
+            .map_or_else(glib::monotonic_time, |clock| clock.frame_time());
+        let origin = match self.frame.first_frame_us.get() {
+            Some(origin) => origin,
+            None => {
+                self.frame.first_frame_us.set(Some(now));
+                now
+            }
+        };
+        let key = self.frame.shader.borrow().as_ref()?.key.clone();
+        let chain = crate::shaders::registry().ready_chain(&key)?;
+        Some(ShaderFrame {
+            chain,
+            anim_seq: self.frame.anim_seq.get(),
+            frame_time: Duration::from_micros(u64::try_from(now - origin).unwrap_or(0)),
+        })
+    }
+
+    /// Dispose: leaves the registry, so the last pane of a key frees its chain.
+    pub(super) fn forget_shader(&self) {
+        let shader = self.frame.shader.take();
+        if let Some(shader) = shader {
+            crate::shaders::registry().detach(&shader.key, &self.obj());
+        }
     }
 
     /// Frees the snapshot's grid and image cache (pane hidden); the next
@@ -909,6 +943,7 @@ mod frame_params_tests {
             unfocused: (0.2, 0.1),
             background: None,
             opacity: 0.92,
+            shader: None,
         }
     }
 
