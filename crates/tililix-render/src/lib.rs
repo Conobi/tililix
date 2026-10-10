@@ -6,6 +6,7 @@ pub mod font;
 pub mod frame;
 pub mod gl;
 pub mod shader;
+pub mod text;
 pub mod types;
 
 mod ffi;

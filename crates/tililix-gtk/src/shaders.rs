@@ -17,6 +17,7 @@ use tililix_render::gl::{Gl, GlApi};
 use tililix_render::shader::dialect::map_info_log;
 use tililix_render::shader::library::{ChainId, ChainStatus, ShaderLibrary};
 use tililix_render::shader::source::ShaderSource;
+use tililix_render::text::display_safe;
 use tililix_term::visibility::PaneVisibility;
 
 use crate::preferences::shaders::{FileStatus, ShaderStatusSource, StatusWatch};
@@ -83,12 +84,18 @@ pub(crate) struct Failure {
 }
 
 impl Failure {
-    /// A failure told in one line.
-    fn one(entry: Option<usize>, line: String) -> Self {
+    /// A failure told in `lines` (at least one), each made safe to show: its text comes from
+    /// files, paths and the GL driver, and ends up in toasts, editor rows and the log.
+    fn new(entry: Option<usize>, lines: Vec<String>) -> Self {
         Self {
             entry,
-            lines: vec![line],
+            lines: lines.iter().map(|line| display_safe(line)).collect(),
         }
+    }
+
+    /// A failure told in one line.
+    fn one(entry: Option<usize>, line: String) -> Self {
+        Self::new(entry, vec![line])
     }
 
     /// The notice body and the editor row's subtitle.
@@ -97,12 +104,13 @@ impl Failure {
     }
 }
 
-/// The name a file is shown by: its last component.
+/// The name a file is shown by: its last component, without control or bidi characters.
 fn file_label(path: &Path) -> String {
-    path.file_name().map_or_else(
+    let name = path.file_name().map_or_else(
         || path.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
-    )
+    );
+    display_safe(&name)
 }
 
 /// What the loader is asked to read for one chain key.
@@ -231,7 +239,7 @@ fn compile_failure(
             first.push_str(ES_NOTE);
         }
     }
-    Failure { entry, lines }
+    Failure::new(entry, lines)
 }
 
 /// A chain failed by the composite program: no entry is at fault; the driver's log follows
@@ -239,7 +247,7 @@ fn compile_failure(
 fn composite_failure(log: &[String]) -> Failure {
     let mut lines = vec![COMPOSITE_FAILED.to_owned()];
     lines.extend(log.iter().cloned());
-    Failure { entry: None, lines }
+    Failure::new(None, lines)
 }
 
 /// Each entry's editor status, in list order: `Pending` while its files load or its chain
@@ -1184,6 +1192,70 @@ mod tests {
         assert_eq!(
             empty.lines,
             vec!["a.glsl: compile or link failed".to_owned()]
+        );
+    }
+
+    /// Adversary: a driver log and a file name carrying a bidi override, C0 bytes and an
+    /// escape sequence reach the toast, the editor and the log without them.
+    #[test]
+    fn failure_text_is_shown_without_controls_or_bidi_overrides() {
+        let clean = |line: &str| !line.chars().any(|c| c.is_control() || c == '\u{202E}');
+        let loaded = Loaded {
+            sources: vec![valid()],
+            entries: vec![0],
+            chain: None,
+            linked: false,
+        };
+        let entries = [entry("/x/ev\u{202E}il\u{7}.glsl")];
+        let log = vec![
+            "0:2(1): error: \u{202E}gnp.exe\u{1b}[31m red".to_owned(),
+            "\u{7}\u{202E}more".to_owned(),
+        ];
+        for failure in [
+            compile_failure(&loaded, &entries, 0, &log, false),
+            compile_failure(&loaded, &entries, 0, &[], true),
+            composite_failure(&log),
+            Failure::one(None, "GL \u{202E}error\u{0}".to_owned()),
+        ] {
+            assert!(
+                failure.lines.iter().all(|l| clean(l)),
+                "{:?}",
+                failure.lines
+            );
+        }
+        let mapped = compile_failure(&loaded, &entries, 0, &log, false);
+        assert!(
+            mapped.lines[0].starts_with("evil.glsl:2:"),
+            "{:?}",
+            mapped.lines
+        );
+        assert!(
+            mapped.lines[0].contains("gnp.exe[31m red"),
+            "{:?}",
+            mapped.lines
+        );
+        assert_eq!(
+            file_label(Path::new("/x/ev\u{202E}il\u{7}.glsl")),
+            "evil.glsl"
+        );
+        let (phase, _) = loaded_phase(
+            &FilePlan {
+                files: vec![(PathBuf::from("/x/b\u{202E}ad\u{1b}.glsl"), false)],
+                entries: vec![0],
+                skipped: vec![false],
+            },
+            vec![FileOutcome::Failed {
+                path: PathBuf::from("/x/b\u{202E}ad\u{1b}.glsl"),
+                error: LoadError::Io("x\u{202E}y".into()),
+            }],
+        );
+        let Phase::Failed(failure) = phase else {
+            panic!("{phase:?}");
+        };
+        assert!(
+            failure.lines.iter().all(|l| clean(l)),
+            "{:?}",
+            failure.lines
         );
     }
 

@@ -7,6 +7,7 @@ use std::ops::Range;
 use pango::prelude::*;
 
 use crate::ffi::{self, OtTable};
+use crate::text::display_safe;
 use crate::types::{FeatureInfo, FeatureSetId, FeatureSetting};
 
 /// User switches applied at most: Pango's 32 features per item minus calt/liga/dlig.
@@ -397,46 +398,11 @@ fn feature_name(font: &pango::Font, indexes: &[u32], tag: [u8; 4]) -> String {
         .unwrap_or_else(|| String::from_utf8_lossy(&tag).into_owned())
 }
 
-/// Font text made safe to show as plain text: control (Cc) and format (Cf) characters
-/// dropped, so bidi overrides and invisible characters cannot reorder or hide UI text; at
-/// most `MAX_NAME_CHARS` chars; None when nothing is left. Markup is not escaped.
+/// Font text made safe to show as plain text (`text::display_safe`), at most
+/// `MAX_NAME_CHARS` chars; None when nothing is left. Markup is not escaped.
 fn sanitized_name(raw: &str) -> Option<String> {
-    let name: String = raw
-        .chars()
-        .filter(|&c| !c.is_control() && !is_format(c))
-        .take(MAX_NAME_CHARS)
-        .collect();
+    let name: String = display_safe(raw).chars().take(MAX_NAME_CHARS).collect();
     (!name.is_empty()).then_some(name)
-}
-
-/// Unicode general category Cf (format), as of Unicode 16; std has no category lookup.
-const FORMAT_RANGES: &[(char, char)] = &[
-    ('\u{AD}', '\u{AD}'),
-    ('\u{600}', '\u{605}'),
-    ('\u{61C}', '\u{61C}'),
-    ('\u{6DD}', '\u{6DD}'),
-    ('\u{70F}', '\u{70F}'),
-    ('\u{890}', '\u{891}'),
-    ('\u{8E2}', '\u{8E2}'),
-    ('\u{180E}', '\u{180E}'),
-    ('\u{200B}', '\u{200F}'),
-    ('\u{202A}', '\u{202E}'),
-    ('\u{2060}', '\u{2064}'),
-    ('\u{2066}', '\u{206F}'),
-    ('\u{FEFF}', '\u{FEFF}'),
-    ('\u{FFF9}', '\u{FFFB}'),
-    ('\u{110BD}', '\u{110BD}'),
-    ('\u{110CD}', '\u{110CD}'),
-    ('\u{13430}', '\u{1343F}'),
-    ('\u{1BCA0}', '\u{1BCA3}'),
-    ('\u{1D173}', '\u{1D17A}'),
-    ('\u{E0001}', '\u{E0001}'),
-    ('\u{E0020}', '\u{E007F}'),
-];
-
-/// Whether `c` is a format character (Cf): invisible, may change how nearby text displays.
-fn is_format(c: char) -> bool {
-    FORMAT_RANGES.iter().any(|&(lo, hi)| (lo..=hi).contains(&c))
 }
 
 /// "Stylistic set N" (01–20), "Character variant N" (01–99), "Slashed zero" or "Old-style

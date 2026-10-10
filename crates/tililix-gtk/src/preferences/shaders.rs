@@ -15,6 +15,7 @@ use libadwaita::prelude::*;
 use tililix_core::config::shader_entry_text;
 use tililix_core::profile::MAX_SHADERS;
 use tililix_core::{ShaderAnimation, ShaderPath};
+use tililix_render::text::display_safe;
 
 use super::{profile_editor, DraftState, ProfileEdit};
 
@@ -113,12 +114,14 @@ fn animation_at(index: u32) -> ShaderAnimation {
     }
 }
 
-/// The row title: the file name, or the whole entry when it has none.
+/// The row title: the file name, or the whole entry when it has none; without control or
+/// bidi characters (a file name may hold any).
 fn file_title(entry: &ShaderPath) -> String {
-    Path::new(&entry.raw)
+    let title = Path::new(&entry.raw)
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| entry.raw.clone())
+        .unwrap_or_else(|| entry.raw.clone());
+    display_safe(&title)
 }
 
 /// How a picked file is stored: `~/…` under `home`, else absolute. `None` when the path
@@ -200,9 +203,10 @@ struct RowText {
     icon: Option<(&'static str, &'static str)>,
 }
 
-/// Draft and failed rows, whose subtitle is not the entry, show it in the tooltip.
+/// Draft and failed rows, whose subtitle is not the entry, show it in the tooltip. The entry
+/// is shown without control or bidi characters; failure lines arrive already cleaned.
 fn row_text(entry: &ShaderPath, state: &RowState) -> RowText {
-    let written = shader_entry_text(entry);
+    let written = display_safe(&shader_entry_text(entry));
     let plain = |icon| RowText {
         subtitle: written.clone(),
         tooltip: None,
@@ -737,6 +741,27 @@ mod tests {
             row_text(&b, &RowState::Status(alone)).tooltip.as_deref(),
             Some("?~/s/b.glsl")
         );
+    }
+
+    /// Adversary: an entry whose file name carries a bidi override, a C0 byte and an escape
+    /// sequence is shown without them in titles, subtitles and tooltips.
+    #[test]
+    fn hostile_entries_are_shown_without_controls_or_bidi_overrides() {
+        let clean = |text: &str| !text.chars().any(|c| c.is_control() || c == '\u{202E}');
+        let hostile = entry("~/s/ev\u{202E}il\u{7}\u{1b}[2J.glsl");
+        assert_eq!(file_title(&hostile), "evil[2J.glsl");
+        let failed = RowState::Status(FileStatus::Failed {
+            first: "x".into(),
+            more: vec![],
+        });
+        for state in [RowState::NotApplied, RowState::Unknown, failed.clone()] {
+            let text = row_text(&hostile, &state);
+            assert!(clean(&text.subtitle), "{:?}", text.subtitle);
+            let tooltip = text.tooltip.unwrap_or_default();
+            assert!(tooltip.lines().all(clean), "{tooltip:?}");
+        }
+        let subtitle = expander_subtitle(std::slice::from_ref(&hostile), &[failed]);
+        assert_eq!(subtitle, "Failed: evil[2J.glsl");
     }
 
     #[test]
