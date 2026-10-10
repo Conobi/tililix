@@ -1704,6 +1704,7 @@ mod fontconfig_refresh {
     mod tests {
         use super::*;
         use crate::presenter::test_support::pump_until;
+        use crate::terminal_widget::TerminalWidget;
         use std::path::{Path, PathBuf};
         use std::time::{Duration, SystemTime};
 
@@ -1761,12 +1762,9 @@ mod fontconfig_refresh {
             conf
         }
 
-        /// A pane on "Fira Code" while only Fira Mono is configured resolves Fira Mono; once
-        /// the configuration lists Fira Code and the timestamp is bumped (twice, as a burst),
-        /// the pane resolves Fira Code and its cells grow to Fira Code's height.
-        #[test]
-        #[ignore = "needs a display; run alone via scripts/gtk-test.sh fontconfig_reload_reaches_panes"]
-        fn fontconfig_reload_reaches_panes() {
+        /// Copies the bundled fonts under a fresh directory, configures only `mono`, points
+        /// Fontconfig at it and starts GTK; returns the directory for `write_conf`.
+        fn start_with_mono_only() -> PathBuf {
             let root =
                 std::env::temp_dir().join(format!("tililix-fontconfig-{}", std::process::id()));
             let bundled = crate::test_display::test_fonts_conf()
@@ -1780,27 +1778,56 @@ mod fontconfig_refresh {
             let conf = write_conf(&root, false);
             std::env::set_var("FONTCONFIG_FILE", &conf);
             crate::test_display::init_test_display();
-            let settings = gtk4::Settings::default().expect("GTK is initialised");
-            watch(&settings);
+            root
+        }
 
+        /// A pane running `cat`, not yet in a window.
+        fn new_pane() -> TerminalWidget {
             let launch = tililix_pty::Launch::command(&["cat".into()], Path::new("/"))
                 .expect("cat is on PATH");
             crate::terminal_widget::set_pending_launch(launch, None);
-            let term = crate::terminal_widget::TerminalWidget::new();
+            TerminalWidget::new()
+        }
+
+        /// A profile asking for `family` at 11 pt.
+        fn profile(family: &str) -> tililix_core::Profile {
+            tililix_core::Profile {
+                font_family: family.into(),
+                font_size: 11.0,
+                ..tililix_core::Profile::default()
+            }
+        }
+
+        /// Pumps until `pane` drew a frame.
+        fn drew(pane: &TerminalWidget) -> bool {
+            pump_until(Duration::from_secs(5), || {
+                pane.last_frame_params().is_some()
+            })
+        }
+
+        /// Two timestamp bumps in a row, as a burst.
+        fn bump_twice(settings: &gtk4::Settings) {
+            let stamp = settings.gtk_fontconfig_timestamp();
+            settings.set_gtk_fontconfig_timestamp(stamp.wrapping_add(1));
+            settings.set_gtk_fontconfig_timestamp(stamp.wrapping_add(2));
+        }
+
+        /// A pane on "Fira Code" while only Fira Mono is configured resolves Fira Mono; once
+        /// the configuration lists Fira Code and the timestamp is bumped (twice, as a burst),
+        /// the pane resolves Fira Code and its cells grow to Fira Code's height.
+        #[test]
+        #[ignore = "needs a display; run alone via scripts/gtk-test.sh fontconfig_reload_reaches_panes"]
+        fn fontconfig_reload_reaches_panes() {
+            let root = start_with_mono_only();
+            let settings = gtk4::Settings::default().expect("GTK is initialised");
+            watch(&settings);
+
+            let term = new_pane();
             let window = gtk4::Window::new();
             window.set_child(Some(&term));
             window.present();
-            term.apply_font_config(&tililix_core::Profile {
-                font_family: "Fira Code".into(),
-                font_size: 11.0,
-                ..tililix_core::Profile::default()
-            });
-            assert!(
-                pump_until(Duration::from_secs(5), || term
-                    .last_frame_params()
-                    .is_some()),
-                "the pane never drew"
-            );
+            term.apply_font_config(&profile("Fira Code"));
+            assert!(drew(&term), "the pane never drew");
             let before = term.cell_height();
             assert!(before.is_some(), "precondition: a font is applied");
             assert_eq!(
@@ -1811,9 +1838,7 @@ mod fontconfig_refresh {
 
             let runs = REFRESHES.get();
             write_conf(&root, true);
-            let stamp = settings.gtk_fontconfig_timestamp();
-            settings.set_gtk_fontconfig_timestamp(stamp.wrapping_add(1));
-            settings.set_gtk_fontconfig_timestamp(stamp.wrapping_add(2));
+            bump_twice(&settings);
             let reached = pump_until(Duration::from_secs(5), || {
                 term.resolved_font_family().as_deref() == Some("Fira Code")
             });
@@ -1834,6 +1859,44 @@ mod fontconfig_refresh {
                 REFRESHES.get() - runs,
                 1,
                 "a burst of two bumps reloads once"
+            );
+        }
+
+        /// A profile font refused while the pane kept its previous one (as a family not
+        /// installed yet can be) is requested again once the configuration changes.
+        #[test]
+        #[ignore = "needs a display; run alone via scripts/gtk-test.sh fontconfig_reload_retries_a_refused_font"]
+        fn fontconfig_reload_retries_a_refused_font() {
+            use crate::presenter::test_support::refuse_family;
+            let root = start_with_mono_only();
+            let settings = gtk4::Settings::default().expect("GTK is initialised");
+            watch(&settings);
+
+            let term = new_pane();
+            let window = gtk4::Window::new();
+            window.set_child(Some(&term));
+            window.present();
+            term.apply_font_config(&profile("Fira Mono"));
+            assert!(drew(&term), "the pane never drew");
+            refuse_family(Some("Fira Code"));
+            term.apply_font_config(&profile("Fira Code"));
+            assert_eq!(
+                term.font_family(),
+                "Fira Mono",
+                "precondition: the pane kept its previous font"
+            );
+
+            refuse_family(None);
+            write_conf(&root, true);
+            bump_twice(&settings);
+            let retried = pump_until(Duration::from_secs(5), || term.font_family() == "Fira Code");
+            let family = term.font_family();
+            window.destroy();
+            let _ = std::fs::remove_dir_all(&root);
+
+            assert!(
+                retried,
+                "the refused profile font was not retried: the pane is on {family:?}"
             );
         }
     }

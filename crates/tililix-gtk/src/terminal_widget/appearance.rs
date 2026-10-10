@@ -67,18 +67,27 @@ impl super::TerminalWidget {
     pub(crate) fn apply_font_config(&self, profile: &tililix_core::Profile) {
         let imp = self.imp();
         let request = FontRequest::from_profile(profile);
+        *imp.wanted_font.borrow_mut() = Some(request.clone());
         if imp.frame.font.get().is_some() && *imp.font_request.borrow() == request {
             return;
         }
         imp.apply_font_request(request);
     }
 
-    /// Re-applies the current font request even when unchanged (new font configuration).
-    /// The applied font is forgotten first: its grid is gone, so a refusal now falls back to
-    /// the fallback family instead of keeping it.
+    /// Re-applies the pane's font after a font configuration change: the profile's request
+    /// first, even one refused before, then the last accepted one. The applied font is
+    /// forgotten first (its grid is gone), so when both are refused the pane falls back to the
+    /// fallback family instead of keeping a dropped grid.
     pub(crate) fn reload_font(&self) {
         let imp = self.imp();
         imp.frame.font.set(None);
+        let wanted = imp.wanted_font.borrow().clone();
+        let retry = wanted.filter(|wanted| *wanted != *imp.font_request.borrow());
+        if let Some(wanted) = retry {
+            if imp.apply_font_request(wanted) {
+                return;
+            }
+        }
         imp.apply_font();
     }
 

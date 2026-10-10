@@ -99,6 +99,9 @@ pub struct TerminalWidget {
     repeat_source: RefCell<Option<glib::SourceId>>,
     /// The font the pane's profile asks for; applied at the surface's scale.
     pub(super) font_request: RefCell<super::appearance::FontRequest>,
+    /// The font the profile last asked for, refused or not: what a font configuration
+    /// change retries. None until a profile font was applied.
+    pub(super) wanted_font: RefCell<Option<super::appearance::FontRequest>>,
     /// Cached unfocused text transparency from appearance config.
     pub(super) config_unfocused_text_transparency: Cell<f64>,
     /// Cached unfocused text desaturation from appearance config.
@@ -147,6 +150,7 @@ impl Default for TerminalWidget {
             key_repeat: RefCell::new(tililix_core::KeyRepeatState::new()),
             repeat_source: RefCell::new(None),
             font_request: RefCell::new(super::appearance::FontRequest::default()),
+            wanted_font: RefCell::new(None),
             config_unfocused_text_transparency: Cell::new(0.2),
             config_unfocused_text_desaturation: Cell::new(0.1),
             scroll_adjustment: gtk4::Adjustment::new(0.0, 0.0, 0.0, 1.0, 0.0, 0.0),
