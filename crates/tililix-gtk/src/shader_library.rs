@@ -107,10 +107,21 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Copies `source` into `dir` as `<name>.glsl`, creating `dir`. The source is read with the
 /// loader's rules (regular files only, ≤ 4 MiB, no device ever read). An existing name is
-/// `Exists` unless `replace`; the copy goes to a hidden temp file (`O_EXCL`) renamed into
-/// place, so a symlink at the destination is replaced, never written through. Blocking I/O:
-/// call it off the main thread.
+/// `Exists` unless `replace`, including one created while the copy was written; the copy
+/// goes to a hidden temp file (`O_EXCL`) then is put in place by [`publish`], never written
+/// through a symlink. Blocking I/O: call it off the main thread.
 pub(crate) fn import(source: &Path, dir: &Path, replace: bool) -> Result<Imported, ImportError> {
+    import_with(source, dir, replace, |_| {})
+}
+
+/// [`import`] with `before_publish` run on the destination once the temp file is written,
+/// just before it is put in place: the seam a test uses to create the name meanwhile.
+fn import_with(
+    source: &Path,
+    dir: &Path,
+    replace: bool,
+    before_publish: impl FnOnce(&Path),
+) -> Result<Imported, ImportError> {
     let name = import_name(source)?;
     let (canonical, bytes) = read_regular(&SystemFileOps, source)?;
     let io = |error: io::Error| ImportError::Io(error.to_string());
@@ -137,12 +148,31 @@ pub(crate) fn import(source: &Path, dir: &Path, replace: bool) -> Result<Importe
             file.write_all(&bytes)?;
             file.sync_all()
         })
-        .and_then(|()| std::fs::rename(&temp, &dest));
-    if let Err(error) = written {
-        let _ = std::fs::remove_file(&temp);
-        return Err(io(error));
+        .and_then(|()| {
+            before_publish(&dest);
+            publish(&temp, &dest, replace)
+        });
+    // After a link (or a failure) the temp name is left over; after a rename it is gone.
+    let _ = std::fs::remove_file(&temp);
+    match written {
+        Ok(()) => Ok(Imported::Copied(name)),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            Err(ImportError::Exists(name))
+        }
+        Err(error) => Err(io(error)),
     }
-    Ok(Imported::Copied(name))
+}
+
+/// Puts the written `temp` file in place at `dest`. Without `replace` it is hard-linked, which
+/// fails atomically (`EEXIST`) when anything, a symlink included, took the name since the
+/// check; with `replace` it is renamed over whatever is there (a symlink is replaced, never
+/// written through).
+fn publish(temp: &Path, dest: &Path, replace: bool) -> io::Result<()> {
+    if replace {
+        std::fs::rename(temp, dest)
+    } else {
+        std::fs::hard_link(temp, dest)
+    }
 }
 
 #[cfg(test)]
@@ -318,6 +348,40 @@ mod tests {
             Err(ImportError::NotUtf8Name)
         );
         assert_eq!(name("/"), Err(ImportError::BadName(ShaderPathError::Empty)));
+    }
+
+    /// A name that appears between the existence check and the publish is never overwritten
+    /// without the user's say: the import reports `Exists`, the newcomer stays, no temp file
+    /// is left. With `replace`, the copy wins.
+    #[test]
+    fn shader_library_adversary_a_name_created_during_import_is_not_overwritten() {
+        let root = scratch("race");
+        let lib = root.join("shaders");
+        let crt = root.join("crt.glsl");
+        std::fs::write(&crt, SHADER).expect("write");
+        let racer = |dest: &Path| std::fs::write(dest, "// theirs\n").expect("racer writes");
+        assert_eq!(
+            import_with(&crt, &lib, false, racer),
+            Err(ImportError::Exists("crt".into()))
+        );
+        assert_eq!(
+            std::fs::read_to_string(lib.join("crt.glsl")).expect("there"),
+            "// theirs\n"
+        );
+        assert_eq!(
+            import_with(&crt, &lib, true, |_| {}),
+            Ok(Imported::Copied("crt".into()))
+        );
+        assert_eq!(
+            std::fs::read_to_string(lib.join("crt.glsl")).expect("there"),
+            SHADER
+        );
+        let left: Vec<_> = std::fs::read_dir(&lib)
+            .expect("lib")
+            .map(|e| e.expect("entry").file_name())
+            .collect();
+        assert_eq!(left, ["crt.glsl"], "no temp file left behind");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A file without `.glsl` is accepted and gains it: `foo.frag` is stored as
