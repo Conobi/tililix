@@ -4,10 +4,13 @@
 //! `TerminalWidget::pane_inputs` turns it into one frame's `PaneInputs`. Titles, tab names
 //! and directories reach shaders only as hashes.
 
-use tililix_core::shader_inputs::{MouseTrack, OutputMeter, OutputRate as MeterRate};
+use gtk4::prelude::*;
+use tililix_core::shader_inputs::{text_hash, MouseTrack, OutputMeter, OutputRate as MeterRate};
 use tililix_render::shader::inputs::{
     Click, MouseInputs, OutputRate, PaneInputs, PaneLayout, TextTrack,
 };
+
+use crate::terminal_widget::TerminalWidget;
 
 /// Something a pane's shaders may react to. Recording one wakes the pane; `TabName` and
 /// `Layout` reach every pane of the tab, `Focus` the two panes the focus moved between.
@@ -148,6 +151,83 @@ fn local_date() -> [f32; 4] {
     })
 }
 
+impl TerminalWidget {
+    /// Records `event` for this pane's shaders at the current monotonic time, then wakes the
+    /// pane. A title or directory event whose hash did not change records and wakes nothing.
+    pub(crate) fn note_shader_event(&self, event: ShaderEvent) {
+        let now_us = glib::monotonic_time();
+        let hash = match event {
+            ShaderEvent::Title => Some(text_hash(self.current_title().as_bytes())),
+            ShaderEvent::Directory => Some(self.directory_hash()),
+            _ => None,
+        };
+        let wake = {
+            let mut track = self.shader_track().borrow_mut();
+            let wake = match hash {
+                Some(hash) => track.set_text(event, hash, now_us),
+                None => {
+                    track.record(event, now_us);
+                    true
+                }
+            };
+            #[cfg(test)]
+            if wake {
+                track.wakes += 1;
+            }
+            wake
+        };
+        if wake {
+            self.wake_for_event();
+        }
+    }
+
+    /// Wakes the pane for an event. For now: one animation step (`anim_seq` + 1) and one
+    /// draw, whatever the pane's animation setting.
+    pub(crate) fn wake_for_event(&self) {
+        self.advance_animation();
+    }
+
+    /// The GTK-known inputs of the frame being built at `now_us` (frame-clock µs). Consumes
+    /// the mouse's "just clicked" sign: call it once per built frame.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "frames carry these inputs once panes run shader stacks")
+    )]
+    pub(crate) fn pane_inputs(&self, now_us: i64) -> PaneInputs {
+        let (tab_origin_us, tab_name) = self.tab_facts();
+        let around = Around {
+            tab_origin_us,
+            tab_name,
+            window_maximized: self
+                .root()
+                .and_downcast::<gtk4::Window>()
+                .is_some_and(|window| window.is_maximized()),
+            date: local_date(),
+        };
+        self.shader_track().borrow_mut().frame(now_us, around)
+    }
+
+    /// The tab clock's origin and the tab name track this pane reads. None yet: origin 0,
+    /// no name.
+    fn tab_facts(&self) -> (i64, TextTrack) {
+        (0, TextTrack::default())
+    }
+
+    /// An output wake saw the terminal's running byte count `bytes_fed`. Never wakes the pane:
+    /// output draws its own frame.
+    pub(crate) fn note_output(&self, bytes_fed: u64) {
+        self.shader_track()
+            .borrow_mut()
+            .note_output(bytes_fed, glib::monotonic_time());
+    }
+
+    /// Wakes asked for by shader events so far. Test-only.
+    #[cfg(test)]
+    pub(crate) fn shader_wakes_for_test(&self) -> u64 {
+        self.shader_track().borrow().wakes
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,5 +296,85 @@ mod tests {
     #[test]
     fn shadertoy_date_counts_months_from_zero_and_seconds_from_midnight() {
         assert_eq!(shadertoy_date(2026, 10, 11, 13, 30, 15.5), [2026.0, 9.0, 11.0, 48_615.5]);
+    }
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::*;
+    use crate::tab::TabWidget;
+    use gtk4::prelude::*;
+    use tililix_core::{PaneId, SplitDirection, TabId};
+
+    fn pump(rounds: usize) {
+        let ctx = glib::MainContext::default();
+        for _ in 0..rounds {
+            ctx.iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    fn now() -> i64 {
+        glib::monotonic_time()
+    }
+
+    /// A `cat` pane alone in a 600×400 window, laid out and drawn.
+    fn quiet_pane_in_window() -> (gtk4::Window, TerminalWidget) {
+        crate::test_display::init_test_display();
+        let launch = tililix_pty::Launch::command(&["cat".into()], std::path::Path::new("/"))
+            .expect("cat is on PATH");
+        crate::terminal_widget::set_pending_launch(launch, None);
+        let pane = TerminalWidget::new();
+        let window = gtk4::Window::new();
+        window.set_default_size(600, 400);
+        window.set_child(Some(&pane));
+        window.present();
+        pump(200);
+        (window, pane)
+    }
+
+    /// One window, one tab.
+    fn seeded_app() -> (crate::application::Application, TabId, TabWidget) {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let app = crate::application::Application::default();
+        crate::cli_ops::open_window(&app, None);
+        pump(300);
+        let tid = app.workspace().borrow().windows()[0].tabs[0];
+        let tab = app.tab_widget(tid).expect("seed tab widget");
+        (app, tid, tab)
+    }
+
+    fn leaves(app: &crate::application::Application, tid: TabId) -> Vec<PaneId> {
+        app.workspace().borrow().tab(tid).expect("tab").layout.leaves()
+    }
+
+    fn terminal(tab: &TabWidget, pane: PaneId) -> TerminalWidget {
+        tab.terminal_for(pane).expect("the pane's terminal")
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_inputs_pane_events_reach_pane_inputs"]
+    fn shader_inputs_pane_events_reach_pane_inputs() {
+        let (_window, pane) = quiet_pane_in_window();
+        let before = now();
+        pane.process_output(
+            b"\x1b]2;vim\x07\x1b]7;file://elsewhere/home/user\x07\x07\x1b]9;build done\x07",
+        );
+        pump(20);
+        let inputs = pane.pane_inputs(now());
+        assert_eq!(inputs.title.hash, 0xD503_D7BF);
+        assert!(inputs.title.changed_us.is_some_and(|at| at >= before));
+        assert_eq!(inputs.directory.hash, 0xF448_83B6);
+        assert!(inputs.directory.changed_us.is_some_and(|at| at >= before));
+        assert!(inputs.bell_us.is_some_and(|at| at >= before));
+        assert!(inputs.notification_us.is_some_and(|at| at >= before));
+        assert!(inputs.output_us.is_some_and(|at| at >= before));
+        assert_eq!(inputs.tab_origin_us, 0, "a pane outside any tab has no tab clock");
+        let wakes = pane.shader_wakes_for_test();
+        pane.process_output(b"\x1b]2;vim\x07");
+        pump(20);
+        assert_eq!(pane.pane_inputs(now()).title, inputs.title, "the same title is no change");
+        assert_eq!(pane.shader_wakes_for_test(), wakes, "and wakes nothing");
     }
 }

@@ -61,6 +61,8 @@ pub(in crate::terminal_widget) struct FrameState {
     /// Frame-clock time (µs) of the pane's first drawn frame: the origin of its shader time,
     /// never reset by focus, hide, reload or profile switch.
     pub(in crate::terminal_widget) first_frame_us: Cell<Option<i64>>,
+    /// What shaders read that GTK knows: event times, hashes, mouse, layout, context colours.
+    pub(in crate::terminal_widget) shader_inputs: RefCell<crate::shader_inputs::PaneTrack>,
     /// The surface tick that steps a focused shader pane every frame.
     pub(in crate::terminal_widget) anim_tick: RefCell<Option<gtk4::TickCallbackId>>,
     /// The window whose 30 Hz slow tick steps this unfocused `always` pane.
@@ -894,6 +896,14 @@ impl super::TerminalWidget {
     /// The frame last copied; hit-testing reads it so what is selected is what is drawn.
     pub(in crate::terminal_widget) fn snapshot(&self) -> Ref<'_, Snapshot> {
         self.frame.snapshot.borrow()
+    }
+}
+
+impl crate::terminal_widget::TerminalWidget {
+    /// The pane's shader input track. Borrow it for plain reads and writes only: no GTK call
+    /// while it is borrowed.
+    pub(crate) fn shader_track(&self) -> &RefCell<crate::shader_inputs::PaneTrack> {
+        &self.imp().frame.shader_inputs
     }
 }
 

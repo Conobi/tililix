@@ -11,6 +11,8 @@ use glib::subclass::prelude::*;
 use gtk4::prelude::*;
 use tililix_core::bench::LockSite;
 
+use crate::shader_inputs::ShaderEvent;
+
 use super::{INITIAL_COLS, INITIAL_ROWS, PENDING_LAUNCH};
 
 /// The pane's PTY side. Field order is drop order: the parse thread stops
@@ -256,12 +258,14 @@ impl super::TerminalWidget {
             );
         }
         let obj = self.obj();
+        obj.note_output(shared.bytes_fed());
         for event in batch.into_ordered() {
             match event {
-                // pwd is already stored on the parse thread; nothing in the UI follows it yet.
-                AppliedEvent::PwdChanged => {}
+                // pwd and its hash are stored on the parse thread; shaders read the hash.
+                AppliedEvent::PwdChanged => obj.note_shader_event(ShaderEvent::Directory),
                 AppliedEvent::Title(title) => {
                     *self.current_title.borrow_mut() = title.clone();
+                    obj.note_shader_event(ShaderEvent::Title);
                     obj.emit_by_name::<()>("title-changed", &[&title]);
                 }
                 AppliedEvent::Progress(state) => {
@@ -269,9 +273,13 @@ impl super::TerminalWidget {
                     obj.emit_by_name::<()>("progress", &[&kind, &value]);
                 }
                 AppliedEvent::Notification(note) => {
+                    obj.note_shader_event(ShaderEvent::Notification);
                     obj.emit_by_name::<()>("desktop-notification", &[&note.title, &note.body]);
                 }
-                AppliedEvent::Bell => obj.emit_by_name::<()>("bell", &[]),
+                AppliedEvent::Bell => {
+                    obj.note_shader_event(ShaderEvent::Bell);
+                    obj.emit_by_name::<()>("bell", &[]);
+                }
                 AppliedEvent::Exited => {
                     log::info!("shell exited, emitting shell-exited signal");
                     obj.emit_by_name::<()>("shell-exited", &[]);
@@ -364,6 +372,16 @@ impl crate::terminal_widget::TerminalWidget {
             .with_terminal(LockSite::Other, |t| t.pwd())
             .flatten();
         reported.or_else(|| self.child_dir())
+    }
+
+    /// Hash of the last directory the shell reported, as the parse thread computed it; 0
+    /// when none or once the terminal is gone.
+    pub(crate) fn directory_hash(&self) -> u32 {
+        self.imp()
+            .shared
+            .borrow()
+            .as_ref()
+            .map_or(0, |shared| shared.directory_hash())
     }
 
     /// The `/proc` directory of the job in the foreground on this pane's PTY.
