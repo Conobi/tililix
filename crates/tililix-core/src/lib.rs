@@ -39,6 +39,7 @@ pub mod paned_model;
 pub mod profile;
 pub mod shader_chain;
 pub mod shader_inputs;
+pub mod shader_loads;
 pub mod spawn_dir;
 pub mod tab;
 pub mod types;
@@ -67,6 +68,7 @@ pub use profile::{
     resolve_color_scheme, resolve_profile, ChainKey, FeatureTag, Profile, ShaderAnimation,
     ShaderGenerations, ShaderPath,
 };
+pub use shader_loads::{LoadTicket, ShaderLoads};
 pub use tab::{check_title, Tab, TabMetadata, TitleError, MAX_TITLE_CHARS};
 pub use types::{
     hit_test_panes, Direction, DragQuadrant, HeaderMode, PaneDropOutcome, PaneId, PaneRect,
