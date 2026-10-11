@@ -247,8 +247,9 @@ impl TerminalWidget {
             .tab_id()
             .zip(application())
             .map_or(0, |(id, app)| app.tab_origin_us(id));
-        (origin, TextTrack::default())
+        (origin, tab.shader_tab_name())
     }
+
 
     /// An output wake saw the terminal's running byte count `bytes_fed`. Never wakes the pane:
     /// output draws its own frame.
@@ -592,5 +593,21 @@ mod display_tests {
         let holder = app.tab_widget(tid).expect("the tab is still registered");
         assert_eq!(app.tab_origin_us(tid), origin);
         assert_eq!(terminal(&holder, pane).pane_inputs(now()).tab_origin_us, origin);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_inputs_tab_name_reaches_every_pane"]
+    fn shader_inputs_tab_name_reaches_every_pane() {
+        let (app, tid, tab) = seeded_app();
+        tab.split_focused(SplitDirection::Horizontal, None);
+        pump(600);
+        let before = now();
+        terminal(&tab, tab.focused_pane()).process_output(b"\x1b]2;vim\x07");
+        pump(50);
+        for pane in leaves(&app, tid) {
+            let name = terminal(&tab, pane).pane_inputs(now()).tab_name;
+            assert_eq!(name.hash, 0xD503_D7BF);
+            assert!(name.changed_us.is_some_and(|at| at >= before), "{name:?}");
+        }
     }
 }

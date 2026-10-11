@@ -89,6 +89,8 @@ mod imp {
         >,
         /// The colour of this tab's needs-attention mark in the tab bar.
         pub(super) attention_style: crate::scoped_css::ScopedStyle,
+        /// The hashed tab name (its full effective title) shaders read, and when it changed.
+        pub(super) shader_tab_name: Cell<tililix_render::shader::inputs::TextTrack>,
     }
 
     impl Default for TabWidget {
@@ -123,6 +125,7 @@ mod imp {
                 pane_status: RefCell::new(HashMap::new()),
                 notify_indicator: RefCell::new(None),
                 attention_style: crate::scoped_css::ScopedStyle::new("tililix-tab-attention"),
+                shader_tab_name: Cell::default(),
             }
         }
     }
@@ -177,6 +180,16 @@ mod imp {
                         tab.repaint_pane_tints();
                     }
                 });
+            });
+
+            // Every title this tab shows passes through here: the tab name shaders read.
+            widget.connect_local("focused-title-changed", false, |values| {
+                if let (Ok(tab), Ok(title)) =
+                    (values[0].get::<super::TabWidget>(), values[1].get::<String>())
+                {
+                    tab.note_tab_name(&title);
+                }
+                None
             });
 
             // Seed the pane tree with its root. Whether that root gets a
@@ -3222,6 +3235,35 @@ impl TabWidget {
             ws.tab(tid).and_then(|s| s.meta.custom_title.clone())
         });
         custom.unwrap_or_else(|| auto.to_owned())
+    }
+
+    /// Records `event` on every pane of this tab (tab name, layout).
+    pub(crate) fn note_tab_event(&self, event: crate::shader_inputs::ShaderEvent) {
+        let panes: Vec<TerminalWidget> = self.imp().terminals.borrow().values().cloned().collect();
+        for pane in panes {
+            pane.note_shader_event(event);
+        }
+    }
+
+    /// The hashed tab name and when it last changed.
+    pub(crate) fn shader_tab_name(&self) -> tililix_render::shader::inputs::TextTrack {
+        self.imp().shader_tab_name.get()
+    }
+
+    /// The tab shows `title` (its effective title, before shortening): a new hash is a
+    /// `TabName` event for every pane. An empty title hashes to 0.
+    fn note_tab_name(&self, title: &str) {
+        let hash = tililix_core::shader_inputs::text_hash(title.as_bytes());
+        if self.imp().shader_tab_name.get().hash == hash {
+            return;
+        }
+        self.imp()
+            .shader_tab_name
+            .set(tililix_render::shader::inputs::TextTrack {
+                hash,
+                changed_us: Some(glib::monotonic_time()),
+            });
+        self.note_tab_event(crate::shader_inputs::ShaderEvent::TabName);
     }
 
     /// The pane the model shows alone (`tab.maximized`), if any.
