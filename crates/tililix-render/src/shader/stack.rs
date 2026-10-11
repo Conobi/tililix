@@ -1283,6 +1283,13 @@ impl PaneStack {
             current ^= 1;
             drawn.draw_calls += 1;
             drawn.user_passes += 1;
+            if front.alpha_to_limit {
+                raw.bind_framebuffer(Some(t.limit.1));
+                raw.use_program(Some(programs.alpha));
+                raw.bind_texture_unit(0, t.pictures[current].0);
+                raw.draw_fullscreen_triangle();
+                drawn.draw_calls += 1;
+            }
         }
         Ok(t.pictures[current].0)
     }

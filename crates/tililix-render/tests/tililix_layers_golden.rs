@@ -278,3 +278,27 @@ fn tililix_golden_cursor_steps_chain_and_lay_over_the_text() {
         assert_tililix_golden("cursor_glow", api, &glow);
     }
 }
+
+#[test]
+fn tililix_golden_a_ghostty_pass_limits_the_front_steps_after_it() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = scene(api);
+        let mut p = fx.params(&snap);
+        let (w, h) = p.size_px;
+        let (top, bottom) = ((w / 2, 2), (w - 2, h - 2));
+        let alone = shaded_frame(&mut fx, &snap, &mut p, &[RED_POND, GREEN_FRONT]);
+        assert_eq!(
+            px(&alone, top),
+            [0, 255, 0, 255],
+            "{api:?}: an opaque front on an opaque profile"
+        );
+        let img = shaded_frame(&mut fx, &snap, &mut p, &[RED_POND, CLEAR_TOP, GREEN_FRONT]);
+        assert_eq!(
+            px(&img, top),
+            [0, 0, 0, 0],
+            "{api:?}: the Ghostty pass cleared it, so the limit is 0"
+        );
+        assert_eq!(px(&img, bottom), [0, 255, 0, 255], "{api:?}");
+        assert_tililix_golden("ghostty_then_front", api, &img);
+    }
+}
