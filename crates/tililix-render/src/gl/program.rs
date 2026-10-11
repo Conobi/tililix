@@ -32,8 +32,8 @@ const GLYPH: ProgramDesc = ProgramDesc {
     name: "glyph",
     vertex: include_str!("shaders/glyph.vert.glsl"),
     fragment: include_str!("shaders/glyph.frag.glsl"),
-    uniforms: &["u_viewport", "u_flip_y", "u_grid_origin"],
-    samplers: &[("u_atlas_r8", 0), ("u_atlas_rgba", 1)],
+    uniforms: &["u_viewport", "u_flip_y", "u_grid_origin", "u_moves"],
+    samplers: &[("u_atlas_r8", 0), ("u_atlas_rgba", 1), ("u_shift", 2)],
 };
 
 const IMAGE: ProgramDesc = ProgramDesc {
@@ -156,6 +156,16 @@ mod tests {
             assert!(!desc.vertex.contains("#version"), "{}", desc.name);
             assert!(!desc.fragment.contains("#version"), "{}", desc.name);
         }
+    }
+
+    #[test]
+    fn the_glyph_stage_reads_its_anchor_cell_and_the_shift() {
+        assert!(GLYPH
+            .vertex
+            .contains("layout(location = 5) in uvec2 a_cell;"));
+        assert!(GLYPH.vertex.contains("uniform sampler2D u_shift;"));
+        assert!(GLYPH.uniforms.contains(&"u_moves"));
+        assert!(GLYPH.samplers.contains(&("u_shift", 2)));
     }
 }
 

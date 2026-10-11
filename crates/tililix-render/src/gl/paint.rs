@@ -164,7 +164,8 @@ impl<'g> Painter<'g> {
 
     /// Atlas glyphs (R8 with luminance correction against each instance's `bg`, RGBA without)
     /// and SOLID quads over `range`; both atlases of `uniforms.grid` bound. A range past the
-    /// buffer's end is clipped to it; an empty range draws nothing.
+    /// buffer's end is clipped to it; an empty range draws nothing. With a shift (`set_shift`),
+    /// every quad not flagged STATIC moves by its anchor cell's shift.
     pub fn glyphs(&mut self, buf: &InstanceBuffer<GlyphInstance>, range: Range<u32>) {
         let end = range.end.min(buf.len());
         if range.start >= end {
@@ -178,6 +179,14 @@ impl<'g> Painter<'g> {
         let (r8, rgba) = gl.atlas_textures(self.uniforms.grid);
         raw.bind_texture_unit(0, r8);
         raw.bind_texture_unit(1, rgba);
+        let moves = match self.shift {
+            Some(shift) => {
+                raw.bind_texture_unit(2, shift);
+                1
+            }
+            None => 0,
+        };
+        raw.uniform_i32(program.uniform("u_moves"), moves);
         buf.bind_attribs(raw, range.start);
         raw.draw_quads(end - range.start);
         self.stats.draw_calls += 1;
