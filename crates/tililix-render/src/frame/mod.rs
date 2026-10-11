@@ -140,8 +140,8 @@ struct Scratch {
     bg: Vec<BgInstance>,
     glyphs: Vec<GlyphInstance>,
     dirty: Vec<bool>,
-    /// Per cell of the row being rebuilt: it drew ink of its own (`rows::anchor_clusters`).
-    inked: Vec<bool>,
+    /// Per cell of the row being rebuilt: the x extent of its own ink (`rows::anchor_clusters`).
+    inked: Vec<Option<(i64, i64)>>,
     /// Shaping input of one row; empty between frames (its cells borrow the snapshot).
     cells_in: Vec<CellInput<'static>>,
 }
@@ -155,7 +155,7 @@ impl Scratch {
             + self.bg.capacity() * size_of::<BgInstance>()
             + self.glyphs.capacity() * size_of::<GlyphInstance>()
             + self.dirty.capacity()
-            + self.inked.capacity()
+            + self.inked.capacity() * size_of::<Option<(i64, i64)>>()
             + self.cells_in.capacity() * size_of::<CellInput<'static>>()) as u64
     }
 }

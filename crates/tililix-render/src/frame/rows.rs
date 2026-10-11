@@ -84,28 +84,35 @@ pub(super) fn lead_col(cells: &[Cell], col: usize) -> usize {
 }
 
 /// Fills `state.anchors` and moves every quad of the row onto its cell's anchor, so a glyph
-/// cluster moves as one piece. A wide character's second half belongs to its first cell. A
-/// text cell that drew no ink of its own is a ligature part (Fira Code inks `=>` from its last
-/// cell, Cascadia Code from its first): it joins an inked glyph whose ink covers its centre,
-/// through a run of such cells next to that glyph's cell. Overhangs into an inked or blank
-/// neighbour join nothing. Run after every quad of the row is pushed; `inked` is scratch.
+/// cluster moves as one piece. A wide character's second half belongs to its first cell.
+/// Pango reports ligatures as one-cell clusters, so they are found from ink:
+/// - a text cell that drew no ink of its own is a ligature part (Fira Code inks `==>` from its
+///   last cell, Cascadia Code `->` from its first): it joins an inked glyph whose ink covers
+///   its centre, through a run of such cells next to that glyph's cell;
+/// - two inked neighbours whose ink both crosses their shared edge are halves of one
+///   ligature (Fira Code's `=>`).
+///
+/// An overhang into an inked or blank neighbour (`f` reaching over `i`) joins nothing. Run
+/// after every quad of the row is pushed; `ink` is scratch (per cell, its ink's x extent).
 pub(super) fn anchor_clusters(
     cells: &[Cell],
     m: &CellMetrics,
-    inked: &mut Vec<bool>,
+    ink: &mut Vec<Option<(i64, i64)>>,
     state: &mut RowState,
 ) {
     let n = cells.len();
     let atlas = |g: &GlyphInstance| g.flags & glyph_flags::SOLID == 0;
-    inked.clear();
-    inked.resize(n, false);
+    let extent = |g: &GlyphInstance| (i64::from(g.x), i64::from(g.x) + i64::from(g.w));
+    ink.clear();
+    ink.resize(n, None);
     for (g, &cell) in state.glyphs.iter().zip(&state.glyph_cells) {
-        if let (true, Some(slot)) = (atlas(g), inked.get_mut(usize::from(cell))) {
-            *slot = true;
+        if let (true, Some(slot)) = (atlas(g), ink.get_mut(usize::from(cell))) {
+            let (left, right) = extent(g);
+            *slot = Some(slot.map_or((left, right), |(l, r)| (l.min(left), r.max(right))));
         }
     }
     let spacer = |c: usize| cells[c].flags.contains(CellFlags::WIDE_CHAR_SPACER);
-    let part = |c: usize| cells[c].has_text() && !spacer(c) && !inked[c];
+    let part = |c: usize| cells[c].has_text() && !spacer(c) && ink[c].is_none();
     let centre = |c: usize| i64::from(cell_x(c, m)) + i64::from(m.width / 2);
     let anchors = &mut state.anchors;
     anchors.clear();
@@ -115,7 +122,7 @@ pub(super) fn anchor_clusters(
         if !atlas(g) || c >= n {
             continue;
         }
-        let (left, right) = (i64::from(g.x), i64::from(g.x) + i64::from(g.w));
+        let (left, right) = extent(g);
         let mut first = c;
         while first > 0 && part(first - 1) && centre(first - 1) >= left {
             first -= 1;
@@ -130,9 +137,15 @@ pub(super) fn anchor_clusters(
         }
     }
     for c in 1..n {
-        if spacer(c) {
-            anchors[c] = anchors[c - 1];
+        let edge = i64::from(cell_x(c, m));
+        let halves = match (ink[c - 1], ink[c]) {
+            (Some((_, right)), Some((left, _))) => right > edge && left < edge,
+            _ => false,
+        };
+        if spacer(c) || (halves && !spacer(c - 1)) {
+            anchors[c] = anchors[c].min(anchors[c - 1]);
         }
+        anchors[c] = anchors[usize::from(anchors[c])];
     }
     for g in &mut state.glyphs {
         if let Some(&anchor) = anchors.get(usize::from(g.cell[0])) {
@@ -720,6 +733,21 @@ pub(super) mod tests {
         let (anchors, cells) = clusters(&text("fi j"), &quads);
         assert_eq!(anchors, vec![0, 1, 2, 3]);
         assert_eq!(cells, vec![[0, 1], [1, 1], [3, 1]]);
+    }
+
+    #[test]
+    fn a_ligature_drawn_as_two_halves_reaching_across_anchors_to_its_first_cell() {
+        // Fira Code's `=>`: each half inks its own cell and reaches into the other's.
+        let quads = [(ink(1, 12), 0, 0), (ink(9, 13), 1, 1)];
+        let (anchors, cells) = clusters(&text("=>"), &quads);
+        assert_eq!((anchors, cells), (vec![0, 0], vec![[0, 1], [0, 1]]));
+    }
+
+    #[test]
+    fn a_three_cell_ligature_in_halves_chains_to_its_first_cell() {
+        let quads = [(ink(1, 12), 0, 0), (ink(9, 13), 1, 1), (ink(19, 8), 2, 2)];
+        let (anchors, _) = clusters(&text("==>"), &quads);
+        assert_eq!(anchors, vec![0, 0, 0]);
     }
 
     #[test]
