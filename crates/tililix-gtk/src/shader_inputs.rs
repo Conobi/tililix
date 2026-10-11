@@ -174,6 +174,13 @@ fn in_cell_area(geometry: SurfaceGeometry, at: [f32; 2]) -> bool {
     (0.0..width).contains(&at[0]) && at[1] > 0.0 && at[1] <= height
 }
 
+/// A context colour as shaders read it: sRGB / 255 with alpha 1; transparent without one.
+fn context_rgba(rgb: Option<(u8, u8, u8)>) -> [f32; 4] {
+    rgb.map_or([0.0; 4], |(r, g, b)| {
+        [f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0]
+    })
+}
+
 /// The running Tililix application; `None` without one (unit tests).
 fn application() -> Option<crate::application::Application> {
     gio::Application::default()
@@ -316,6 +323,15 @@ impl TerminalWidget {
         }
     }
 
+    /// The colour the pane shows (its own context, else its tab's) and its tab's own, each
+    /// harmonized for this pane's scheme; `None`: no context. Pushed by the tab with the
+    /// pane background, which queues the draw.
+    pub(crate) fn set_shader_context(&self, pane: Option<(u8, u8, u8)>, tab: Option<(u8, u8, u8)>) {
+        let mut track = self.shader_track().borrow_mut();
+        track.pane_context = context_rgba(pane);
+        track.tab_context = context_rgba(tab);
+    }
+
     /// Wakes asked for by shader events so far. Test-only.
     #[cfg(test)]
     pub(crate) fn shader_wakes_for_test(&self) -> u64 {
@@ -403,6 +419,12 @@ mod tests {
         assert!(!in_cell_area(geometry, strip), "the header strip is not the cell area");
         assert!(!in_cell_area(geometry, [250.0, 10.0]), "right of the cells");
         assert_eq!(cell_area_point(SurfaceGeometry { scale: 0.0, ..geometry }, 1.0, 1.0), None);
+    }
+
+    #[test]
+    fn context_rgba_is_srgb_over_255_or_transparent() {
+        assert_eq!(context_rgba(None), [0.0; 4]);
+        assert_eq!(context_rgba(Some((255, 0, 51))), [1.0, 0.0, 0.2, 1.0]);
     }
 }
 
@@ -644,5 +666,41 @@ mod display_tests {
         pump(600);
         let alone = terminal(&tab, panes[0]).pane_inputs(now()).layout;
         assert_eq!((alone.pane_count, alone.pane_index, alone.edges, alone.neighbours), (1, 1, 15, 0));
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_inputs_context_colours_reach_pane_inputs"]
+    fn shader_inputs_context_colours_reach_pane_inputs() {
+        use tililix_core::context::{ContextColorSpec, ContextTag};
+        let tag = |hue| ContextTag { color: ContextColorSpec::Harmonized { hue, chroma: 48.0 } };
+        let (app, tid, tab) = seeded_app();
+        tab.split_focused(SplitDirection::Horizontal, None);
+        pump(400);
+        let panes = leaves(&app, tid);
+        let plain = terminal(&tab, panes[0]).pane_inputs(now());
+        assert_eq!((plain.pane_context, plain.tab_context), ([0.0; 4], [0.0; 4]));
+        let summary = app.workspace().borrow_mut().set_tab_context(tid, Some(tag(25.0))).expect("a tab colour");
+        crate::reconcile::apply(&app, &summary);
+        pump(100);
+        let [first, second] = [panes[0], panes[1]].map(|p| terminal(&tab, p).pane_inputs(now()));
+        assert_eq!(first.tab_context[3], 1.0, "the tab's colour");
+        for inputs in [&first, &second] {
+            assert_eq!(inputs.pane_context, first.tab_context, "no own colour: the tab's");
+            assert_eq!(inputs.tab_context, first.tab_context);
+        }
+        // A pane colour unlike the tab's dissolves the tab colour: the other pane keeps it as
+        // its own and the tab no longer has one.
+        let summary = app
+            .workspace()
+            .borrow_mut()
+            .set_pane_context(tid, panes[0], Some(tag(200.0)))
+            .expect("a pane colour");
+        crate::reconcile::apply(&app, &summary);
+        pump(100);
+        let own = terminal(&tab, panes[0]).pane_inputs(now());
+        let kept = terminal(&tab, panes[1]).pane_inputs(now());
+        assert_eq!((own.pane_context[3], own.tab_context), (1.0, [0.0; 4]));
+        assert_ne!(own.pane_context, first.tab_context, "the pane's own colour");
+        assert_eq!((kept.pane_context, kept.tab_context), (first.tab_context, [0.0; 4]));
     }
 }

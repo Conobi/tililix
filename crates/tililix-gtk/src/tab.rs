@@ -2499,13 +2499,17 @@ impl TabWidget {
         // The strength is resolved per pane: a profile may override the global
         // one, because how much tint a scheme carries before it stops looking
         // like itself varies with the scheme.
-        let shown: Vec<(PaneId, Option<tililix_core::context::ContextColorSpec>, f32)> = {
+        let (tab_spec, shown): (
+            Option<tililix_core::context::ContextColorSpec>,
+            Vec<(PaneId, Option<tililix_core::context::ContextColorSpec>, f32)>,
+        ) = {
             let ws = app.workspace();
             let ws = ws.borrow();
             let Some(tab) = ws.tab(tid) else {
                 return;
             };
-            tab.context_view()
+            let view = tab.context_view();
+            let shown = view
                 .panes
                 .iter()
                 .map(|(id, resolved)| {
@@ -2520,7 +2524,8 @@ impl TabWidget {
                     );
                     (*id, resolved.color().cloned(), profile.context_tint)
                 })
-                .collect()
+                .collect();
+            (view.tab.cloned(), shown)
         };
         let opacity = config.appearance.background_opacity;
         for (pane_id, spec, strength) in &shown {
@@ -2535,6 +2540,12 @@ impl TabWidget {
                     .scheme_color_profile()
                     .map(|profile| profile.resolve_context_color(spec))
             });
+            let tab_context = tab_spec.as_ref().and_then(|spec| {
+                terminal
+                    .scheme_color_profile()
+                    .map(|profile| profile.resolve_context_color(spec))
+            });
+            terminal.set_shader_context(context, tab_context);
             let tint = context
                 .filter(|_| *strength > 0.0)
                 .map(|rgb| (rgb, *strength));
