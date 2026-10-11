@@ -70,6 +70,11 @@ struct PaneState {
     /// `Some(fresh)` while the profile's current list waits to replace `stack`; `fresh`
     /// (Reload) gives every shader a new slot.
     pending: Option<bool>,
+    /// The pane asked for `profile` itself (spawn, switch) and has not taken its list yet.
+    /// A profile that vanished from the config (renamed, deleted) is only left on such a
+    /// request: until the pane moves to its fallback, its stack keeps running, so the
+    /// fallback keeps every shader that is the same and no frame runs unshaded in between.
+    requested: bool,
 }
 
 /// A status watcher of the profile editor; runs with the profile whose status moved.
@@ -386,6 +391,13 @@ impl ShaderRegistry {
             .collect()
     }
 
+    /// `ticket`'s read still matters. A slot keeps a dropped ticket (Reload, a list edit)
+    /// until its pane takes the new list; its failures then stay silent, so an old notice,
+    /// which the windows forgot with the ticket, never shows again.
+    fn live(&self, ticket: LoadTicket) -> bool {
+        self.tickets.borrow().contains_key(&ticket)
+    }
+
     /// A slot id never handed out before.
     fn new_slot(&self) -> SlotId {
         let next = self.next_slot.get() + 1;
@@ -406,13 +418,21 @@ impl ShaderRegistry {
                 let Some(fresh) = state.pending else {
                     continue;
                 };
-                let Some(wanted) = settle_list(&loads.entries(&state.profile), &tickets) else {
+                let wanted = if loads.knows(&state.profile) {
+                    match settle_list(&loads.entries(&state.profile), &tickets) {
+                        Some(wanted) => wanted,
+                        None => continue,
+                    }
+                } else if state.requested {
+                    Vec::new()
+                } else {
                     continue;
                 };
                 let old = std::mem::take(&mut state.stack);
                 let (stack, left) = commit_stack(old, wanted, fresh, || self.new_slot());
                 state.stack = stack;
                 state.pending = None;
+                state.requested = false;
                 released.extend(left.into_iter().filter_map(|slot| slot.shader));
                 committed.extend(state.pane.upgrade());
             }
@@ -446,12 +466,14 @@ impl ShaderRegistry {
                 Some(state) => {
                     state.profile = profile.to_owned();
                     state.pending = Some(false);
+                    state.requested = true;
                 }
                 None => panes.push(PaneState {
                     pane: pane.downgrade(),
                     profile: profile.to_owned(),
                     stack: Vec::new(),
                     pending: Some(false),
+                    requested: true,
                 }),
             }
         }
@@ -547,17 +569,20 @@ impl ShaderRegistry {
                 let text = body(&slot.label);
                 slot.skipped = Some(text.clone());
                 if let Some(pane) = state.pane.upgrade() {
-                    hits.push((pane, (state.profile.clone(), Some(slot.ticket)), text));
+                    let live = self.live(slot.ticket);
+                    hits.push((pane, (state.profile.clone(), Some(slot.ticket)), text, live));
                 }
             }
         }
         let mut told: Vec<TerminalWidget> = Vec::new();
-        for (pane, key, text) in hits {
+        for (pane, key, text, live) in hits {
             if told.contains(&pane) {
                 continue;
             }
             log::warn!("{text}");
-            notify_window(&pane, &key, &text);
+            if live {
+                notify_window(&pane, &key, &text);
+            }
             pane.on_shader_chain_changed();
             told.push(pane);
         }
@@ -756,7 +781,7 @@ impl ShaderRegistry {
                 state
                     .stack
                     .iter()
-                    .filter(|slot| slot.shader == Some(shader))
+                    .filter(|slot| slot.shader == Some(shader) && self.live(slot.ticket))
                     .filter_map(|slot| {
                         Some((
                             state.pane.upgrade()?,
@@ -813,7 +838,7 @@ impl ShaderRegistry {
         }
         let es = opengl_es();
         let app = crate::gl_context::app_gl();
-        for slot in slots {
+        for slot in slots.into_iter().filter(|slot| self.live(slot.ticket)) {
             let key = (profile.clone(), Some(slot.ticket));
             if let Some(body) = slot.skipped {
                 out.push((key, body));

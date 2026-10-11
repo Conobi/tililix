@@ -3229,4 +3229,38 @@ mod shader_tests {
             alert()
         );
     }
+
+    /// A profile renamed under its pane: the pane moves to the renamed profile, which lists the
+    /// same file, and keeps its slot; no frame runs unshaded in between.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_renamed_profile_keeps_the_slot"]
+    fn shader_renamed_profile_keeps_the_slot() {
+        let home = scratch_config_home("rename");
+        let (app, tid) = shader_app(shader_config(
+            "fx",
+            &["uniform_probe.glsl"],
+            ShaderAnimation::Off,
+        ));
+        let term = pane(&app, tid, focused(&app, tid));
+        assert!(until_shaded(&term));
+        let before = stack(&term);
+        let surface = surface(&term);
+        let unshaded = || {
+            let counters = presenter_counters(&surface);
+            counters.renders - counters.shader_renders
+        };
+        let plain_before = unshaded();
+        let mut renamed = app.config();
+        let fx = renamed.profiles.remove("fx").expect("fx");
+        renamed.profiles.insert("night".into(), fx);
+        renamed.default_profile = "night".into();
+        app.apply_and_persist_config(renamed);
+        for _ in 0..10 {
+            term.imp().queue_draw_for_test();
+            pump_for(Duration::from_millis(50));
+        }
+        assert_eq!(stack(&term), before, "the same slot and program");
+        assert_eq!(unshaded(), plain_before, "no unshaded frame");
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }

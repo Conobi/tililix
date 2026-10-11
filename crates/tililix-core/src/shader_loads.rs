@@ -169,6 +169,11 @@ impl ShaderLoads {
         Some(change)
     }
 
+    /// The config has `profile` (its list is held here, used or not).
+    pub fn knows(&self, profile: &str) -> bool {
+        self.lists.contains_key(profile)
+    }
+
     /// `profile`'s list in order; empty for an unknown profile.
     pub fn entries(&self, profile: &str) -> Vec<ListEntry> {
         let Some(list) = self.lists.get(profile) else {
@@ -394,6 +399,7 @@ mod tests {
         assert!(change.read.is_empty(), "night is not used yet: {change:?}");
         assert_eq!(change.lists_changed, ["dev", "night"]);
         assert!(loads.entries("dev").is_empty());
+        assert!(!loads.knows("dev") && loads.knows("night"));
         assert_eq!(tickets(&loads, "night"), [None]);
     }
 
