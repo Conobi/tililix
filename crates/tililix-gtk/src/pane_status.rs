@@ -361,7 +361,7 @@ impl PaneStatusWidgets {
             corner_css(class, &colors),
             attention_css(class, colors.accent)
         ));
-        let badge = pane_badge(status);
+        let badge = pane_badge(status, false);
         let empty = PaneBadge::default();
         let (in_header, in_corner) = if header_exists {
             (&badge, &empty)

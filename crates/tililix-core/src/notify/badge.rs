@@ -28,17 +28,20 @@ pub struct ProgressBadge {
 pub struct PaneBadge {
     pub progress: Option<ProgressBadge>,
     pub attention: Option<AttentionKind>,
+    /// Custom shaders run in the pane; set for the pane focused in its window only.
+    pub shaders: bool,
 }
 
 impl PaneBadge {
     /// Nothing to show: the badge hides.
     pub fn is_empty(&self) -> bool {
-        self.progress.is_none() && self.attention.is_none()
+        self.progress.is_none() && self.attention.is_none() && !self.shaders
     }
 }
 
-/// Maps `status` to its badge.
-pub fn pane_badge(status: &PaneStatus) -> PaneBadge {
+/// Maps `status` to its badge. `shaders_running`: the pane has the focus in its window and at
+/// least one custom shader runs there.
+pub fn pane_badge(status: &PaneStatus, shaders_running: bool) -> PaneBadge {
     let pct = |p: u8| format!("{}%", p.min(100));
     let progress = status.progress.and_then(|state| {
         let (glyph, text) = match state {
@@ -53,6 +56,7 @@ pub fn pane_badge(status: &PaneStatus) -> PaneBadge {
     PaneBadge {
         progress,
         attention: status.highlight,
+        shaders: shaders_running,
     }
 }
 
@@ -109,27 +113,30 @@ mod tests {
         ];
         for (state, glyph, text) in cases {
             assert_eq!(
-                pane_badge(&status(Some(state))).progress,
+                pane_badge(&status(Some(state)), false).progress,
                 Some(ProgressBadge { glyph, text }),
                 "{state:?}"
             );
         }
         assert_eq!(
-            pane_badge(&status(Some(ProgressState::Remove))),
+            pane_badge(&status(Some(ProgressState::Remove)), false),
             PaneBadge::default()
         );
     }
 
     #[test]
     fn attention_and_progress_show_together() {
-        let badge = pane_badge(&PaneStatus {
-            highlight: Some(AttentionKind::Bell),
-            progress: Some(ProgressState::Set(5)),
-        });
+        let badge = pane_badge(
+            &PaneStatus {
+                highlight: Some(AttentionKind::Bell),
+                progress: Some(ProgressState::Set(5)),
+            },
+            false,
+        );
         assert_eq!(badge.attention, Some(AttentionKind::Bell));
         assert!(badge.progress.is_some());
         assert!(!badge.is_empty());
-        assert!(pane_badge(&PaneStatus::default()).is_empty());
+        assert!(pane_badge(&PaneStatus::default(), false).is_empty());
     }
 
     #[test]
@@ -146,5 +153,13 @@ mod tests {
             !header_exists(2, Some(a), b),
             "a pane hidden behind it has none"
         );
+    }
+
+    #[test]
+    fn the_shader_mark_alone_keeps_the_badge_shown() {
+        let badge = pane_badge(&PaneStatus::default(), true);
+        assert!(badge.shaders);
+        assert!(!badge.is_empty());
+        assert!(!pane_badge(&PaneStatus::default(), false).shaders);
     }
 }
