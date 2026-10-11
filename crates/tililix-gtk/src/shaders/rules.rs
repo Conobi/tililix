@@ -33,6 +33,42 @@ const COMPOSITE_FAILED: &str =
 pub(crate) const LOADER_BUSY: &str = "loader busy";
 /// A library name with no file behind it.
 const NOT_IN_LIBRARY: &str = "not in the shader library";
+/// A shader that needs float render targets on an OpenGL ES without them.
+pub(crate) const NEEDS_FLOAT_BUFFERS: &str =
+    "{file}: needs float buffers, which this display's OpenGL ES does not offer";
+/// A shader the renderer stopped in one pane after GL errors; `{detail}` is the error.
+pub(crate) const STOPPED_IN_PANE: &str =
+    "{file}: stopped in this pane after graphics errors ({detail})";
+/// A shader whose allocations ran out of graphics memory in one pane.
+pub(crate) const OUT_OF_MEMORY: &str = "{file}: stopped in this pane: out of graphics memory";
+/// A shader whose pane-sized buffer `{name}` is over the card's largest texture.
+pub(crate) const TOO_LARGE: &str = "{file}: buffer {name} is too large for this graphics card";
+/// A pane whose whole stack the renderer stopped without knowing which shader failed.
+pub(crate) const STACK_STOPPED: &str =
+    "shaders stopped in this pane after graphics errors ({detail})";
+
+/// `template` with each `{key}` of `values` replaced in one pass: inserted text is never
+/// scanned again, so a file name holding `{detail}` stays as written.
+fn fill(template: &str, values: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    'scan: while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let tail = &rest[open..];
+        for (key, value) in values {
+            let token = format!("{{{key}}}");
+            if let Some(after) = tail.strip_prefix(token.as_str()) {
+                out.push_str(value);
+                rest = after;
+                continue 'scan;
+            }
+        }
+        out.push('{');
+        rest = &tail[1..];
+    }
+    out.push_str(rest);
+    out
+}
 
 /// Why a shader does not run, told in lines; the first is the notice body.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,9 +143,9 @@ pub(crate) fn compile_failure(label: &str, failure: &ShaderFailure, es: bool) ->
             }
             Failure::new(lines)
         }
-        FailureKind::NeedsFloatBuffers => Failure::one(format!(
-            "{label}: needs float buffers, which this display's OpenGL ES does not offer"
-        )),
+        FailureKind::NeedsFloatBuffers => {
+            Failure::one(fill(NEEDS_FLOAT_BUFFERS, &[("file", label)]))
+        }
         FailureKind::Composite => {
             let mut lines = vec![COMPOSITE_FAILED.to_owned()];
             lines.extend(failure.log.iter().cloned());
@@ -122,22 +158,21 @@ pub(crate) fn compile_failure(label: &str, failure: &ShaderFailure, es: bool) ->
 /// or the GL errors in `message`.
 pub(crate) fn runtime_notice(label: &str, message: &str) -> String {
     if message == stack::OUT_OF_MEMORY_MESSAGE {
-        return format!("{label}: stopped in this pane: out of graphics memory");
+        return fill(OUT_OF_MEMORY, &[("file", label)]);
     }
     if let Some(name) = stack::too_large_buffer(message) {
-        return format!("{label}: buffer {name} is too large for this graphics card");
+        return fill(TOO_LARGE, &[("file", label), ("name", &name.to_string())]);
     }
-    let message = display_safe(message);
-    format!("{label}: stopped in this pane after graphics errors ({message})")
+    fill(
+        STOPPED_IN_PANE,
+        &[("file", label), ("detail", &display_safe(message))],
+    )
 }
 
 /// The notice of a pane whose whole stack the renderer stopped without knowing which shader
 /// failed.
 pub(crate) fn stack_notice(message: &str) -> String {
-    format!(
-        "shaders stopped in this pane after graphics errors ({})",
-        display_safe(message)
-    )
+    fill(STACK_STOPPED, &[("detail", &display_safe(message))])
 }
 
 /// The editor row of a failed entry: the headline as subtitle, the rest in the tooltip.
@@ -839,5 +874,15 @@ mod tests {
             "a changed list may tell its path errors again"
         );
         assert!(!book.note(&("p".to_owned(), Some(LoadTicket(2)))));
+    }
+
+    /// A file name or GL message holding a placeholder is shown as written.
+    #[test]
+    fn notice_placeholders_are_filled_once() {
+        assert_eq!(
+            runtime_notice("{detail}.glsl", "{file}"),
+            "{detail}.glsl: stopped in this pane after graphics errors ({file})"
+        );
+        assert_eq!(fill("{a}{b}{", &[("a", "{b}"), ("b", "x")]), "{b}x{");
     }
 }
