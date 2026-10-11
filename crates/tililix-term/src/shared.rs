@@ -48,6 +48,9 @@ pub struct TerminalShared {
     fed: AtomicU64,
     /// Bytes fed so far, bumped with `fed` under the terminal lock.
     bytes: AtomicU64,
+    /// `text_hash` of the last directory the shell reported (0: none or cleared), written by
+    /// `merge_events` before the report's event is merged.
+    directory: AtomicU32,
 }
 
 impl TerminalShared {
@@ -60,6 +63,7 @@ impl TerminalShared {
             events: Mutex::new(PendingEvents::default()),
             fed: AtomicU64::new(0),
             bytes: AtomicU64::new(0),
+            directory: AtomicU32::new(0),
         })
     }
 
@@ -141,6 +145,13 @@ impl TerminalShared {
         self.bytes.load(Ordering::Acquire)
     }
 
+    /// `text_hash` of the last directory the shell reported (OSC 7 / OSC 9;9, any host), 0
+    /// before any or after an empty report. The wake that applies `PwdChanged` reads the new
+    /// value.
+    pub fn directory_hash(&self) -> u32 {
+        self.directory.load(Ordering::Acquire)
+    }
+
     /// True when a feed landed after the snapshot that counted `painted`.
     ///
     /// The wake callback draws only then: a frame already in flight when the
@@ -155,8 +166,8 @@ impl TerminalShared {
         self.demand.load(Ordering::Acquire)
     }
 
-    /// Parse thread: merges events (never with the terminal lock held).
-    /// PwdReported only sets the flag.
+    /// Parse thread: merges events (never with the terminal lock held). A `PwdReported`
+    /// first moves the directory hash, then sets the flag.
     ///
     /// Leaves `events` empty with its capacity, ready for the next slice.
     pub fn merge_events(&self, events: &mut Vec<TerminalEvent>) {
@@ -167,9 +178,27 @@ impl TerminalShared {
         if events.is_empty() {
             return;
         }
+        for event in events.iter() {
+            if let TerminalEvent::PwdReported(raw) = event {
+                self.note_directory(raw);
+            }
+        }
         let mut pending = self.events.lock();
         for event in events.drain(..) {
             pending.merge(event);
+        }
+    }
+
+    /// Folds one directory report into the hash: a path (host dropped) → its hash, an empty
+    /// report → 0, anything else leaves it.
+    fn note_directory(&self, raw: &[u8]) {
+        use tililix_core::osc7::{hashed_path, HashedPath};
+        match hashed_path(raw) {
+            HashedPath::Path(path) => self
+                .directory
+                .store(tililix_core::shader_inputs::text_hash(&path), Ordering::Release),
+            HashedPath::Clear => self.directory.store(0, Ordering::Release),
+            HashedPath::Ignore => {}
         }
     }
 
@@ -462,6 +491,30 @@ mod wake_tests {
         s.lock().expect("lock").note_fed(16 * 1024);
         assert_eq!(s.bytes_fed(), 5 + 16 * 1024);
         assert_eq!(s.fed_count(), 2, "feeds are still counted one by one");
+    }
+
+    #[test]
+    fn directory_hash_follows_reports_from_any_host() {
+        let s = shared();
+        assert_eq!(s.directory_hash(), 0);
+        s.merge_events(&mut vec![TerminalEvent::PwdReported(
+            b"file://elsewhere/home/user".to_vec(),
+        )]);
+        assert_eq!(s.directory_hash(), 0xF448_83B6);
+        // Split so the literal does not read as a machine's home path.
+        let nested = concat!("kitty-shell-cwd://h/home/user", "/src");
+        s.merge_events(&mut vec![TerminalEvent::PwdReported(nested.as_bytes().to_vec())]);
+        assert_eq!(s.directory_hash(), 0x8204_9EB8);
+    }
+
+    #[test]
+    fn directory_hash_ignores_a_malformed_report_and_clears_on_an_empty_one() {
+        let s = shared();
+        s.merge_events(&mut vec![TerminalEvent::PwdReported(b"file:///home/user".to_vec())]);
+        s.merge_events(&mut vec![TerminalEvent::PwdReported(b"http://h/x".to_vec())]);
+        assert_eq!(s.directory_hash(), 0xF448_83B6);
+        s.merge_events(&mut vec![TerminalEvent::PwdReported(Vec::new())]);
+        assert_eq!(s.directory_hash(), 0);
     }
 
     #[test]
