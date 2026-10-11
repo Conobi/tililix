@@ -304,6 +304,18 @@ impl TerminalWidget {
         self.note_shader_event(ShaderEvent::Click);
     }
 
+    /// The layout the tab measured for this pane; the tab sends the `Layout` event itself.
+    pub(crate) fn set_shader_layout(&self, slot: PaneLayout) {
+        self.shader_track().borrow_mut().layout = slot;
+    }
+
+    /// The pane's size, scale or header changed: its tab re-measures the layout.
+    pub(crate) fn queue_tab_shader_layout(&self) {
+        if let Some(tab) = self.ancestor(TabWidget::static_type()).and_downcast::<TabWidget>() {
+            tab.queue_shader_layout();
+        }
+    }
+
     /// Wakes asked for by shader events so far. Test-only.
     #[cfg(test)]
     pub(crate) fn shader_wakes_for_test(&self) -> u64 {
@@ -609,5 +621,28 @@ mod display_tests {
             assert_eq!(name.hash, 0xD503_D7BF);
             assert!(name.changed_us.is_some_and(|at| at >= before), "{name:?}");
         }
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_inputs_layout_numbers_the_panes"]
+    fn shader_inputs_layout_numbers_the_panes() {
+        let (app, tid, tab) = seeded_app();
+        tab.split_focused(SplitDirection::Horizontal, None);
+        pump(600);
+        let panes = leaves(&app, tid);
+        let at = now();
+        let [left, right] = [panes[0], panes[1]].map(|p| terminal(&tab, p).pane_inputs(at).layout);
+        assert_eq!((left.pane_count, right.pane_count), (2, 2));
+        assert_eq!((left.pane_index, right.pane_index), (1, 2));
+        assert_eq!((left.edges, left.neighbours), (1 | 4 | 8, 2));
+        assert_eq!((right.edges, right.neighbours), (2 | 4 | 8, 1));
+        assert!(left.rect[0].abs() < 0.01 && right.rect[0] > 0.4, "{left:?} {right:?}");
+        assert!(left.rect[1].abs() < 0.01, "cell areas reach the tab's bottom: {left:?}");
+        assert!(left.rect[3] < 1.0, "the header is not cell area: {left:?}");
+        assert!(left.tab_size_px[0] > 0.0 && left.tab_size_px == right.tab_size_px);
+        tab.toggle_maximize(panes[0]);
+        pump(600);
+        let alone = terminal(&tab, panes[0]).pane_inputs(now()).layout;
+        assert_eq!((alone.pane_count, alone.pane_index, alone.edges, alone.neighbours), (1, 1, 15, 0));
     }
 }

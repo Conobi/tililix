@@ -317,6 +317,7 @@ impl super::TerminalWidget {
         surface.set_geometry_func(move |_, geometry| {
             if let Some(widget) = weak.upgrade() {
                 widget.imp().on_geometry(geometry);
+                widget.queue_tab_shader_layout();
             }
         });
         *self.surface.borrow_mut() = Some(surface);

@@ -91,6 +91,10 @@ mod imp {
         pub(super) attention_style: crate::scoped_css::ScopedStyle,
         /// The hashed tab name (its full effective title) shaders read, and when it changed.
         pub(super) shader_tab_name: Cell<tililix_render::shader::inputs::TextTrack>,
+        /// A layout measure is queued on the frame clock.
+        pub(super) shader_layout_queued: Cell<bool>,
+        /// The layouts last pushed to the panes, by pane id.
+        pub(super) shader_layouts: RefCell<Vec<(PaneId, tililix_render::shader::inputs::PaneLayout)>>,
     }
 
     impl Default for TabWidget {
@@ -126,6 +130,8 @@ mod imp {
                 notify_indicator: RefCell::new(None),
                 attention_style: crate::scoped_css::ScopedStyle::new("tililix-tab-attention"),
                 shader_tab_name: Cell::default(),
+                shader_layout_queued: Cell::new(false),
+                shader_layouts: RefCell::default(),
             }
         }
     }
@@ -174,6 +180,7 @@ mod imp {
             // idle, because map is emitted inside page transfers and
             // selections, where a caller may still hold the workspace.
             widget.connect_map(|tab| {
+                tab.queue_shader_layout();
                 let tab = tab.downgrade();
                 glib::idle_add_local_once(move || {
                     if let Some(tab) = tab.upgrade() {
@@ -3266,6 +3273,102 @@ impl TabWidget {
         self.note_tab_event(crate::shader_inputs::ShaderEvent::TabName);
     }
 
+    /// Queues one layout measure two frames from now: the next frame lays out the panes, the
+    /// one after reads them. An unmapped tab measures once it maps.
+    pub(crate) fn queue_shader_layout(&self) {
+        if self.imp().shader_layout_queued.replace(true) {
+            return;
+        }
+        let ticks = Cell::new(0u8);
+        self.add_tick_callback(move |tab, _| {
+            ticks.set(ticks.get() + 1);
+            if ticks.get() < 2 {
+                return glib::ControlFlow::Continue;
+            }
+            tab.imp().shader_layout_queued.set(false);
+            tab.push_shader_layout();
+            glib::ControlFlow::Break
+        });
+    }
+
+    /// Measures the shown panes in this tab's area (logical px) and hands each its layout; a
+    /// change is a `Layout` event for every pane. A maximised tab measures its one pane; a
+    /// tab with no shown pane keeps the last layout.
+    fn push_shader_layout(&self) {
+        use tililix_core::shader_inputs::{tab_layout, PaneBox, Rect};
+        use tililix_render::shader::inputs::PaneLayout;
+        let (width, height) = (f64::from(self.width()), f64::from(self.height()));
+        if width <= 0.0 || height <= 0.0 {
+            return;
+        }
+        let maximized = self.maximized_pane();
+        let candidates: Vec<(PaneId, gtk4::Overlay, TerminalWidget)> = {
+            let imp = self.imp();
+            let terminals = imp.terminals.borrow();
+            imp.wrappers
+                .borrow()
+                .iter()
+                .filter_map(|(id, wrapper)| Some((*id, wrapper.clone(), terminals.get(id)?.clone())))
+                .collect()
+        };
+        let mut panes: Vec<(PaneId, TerminalWidget, PaneBox)> = candidates
+            .into_iter()
+            .filter(|(id, wrapper, _)| wrapper.is_mapped() && maximized.is_none_or(|z| z == *id))
+            .filter_map(|(id, wrapper, terminal)| {
+                let bounds = wrapper.compute_bounds(self)?;
+                let whole = Rect {
+                    x: f64::from(bounds.x()),
+                    y: f64::from(bounds.y()),
+                    w: f64::from(bounds.width()),
+                    h: f64::from(bounds.height()),
+                };
+                let inset = terminal
+                    .surface_geometry()
+                    .filter(|g| g.scale > 0.0)
+                    .map_or(0.0, |g| f64::from(g.top_inset_px) / g.scale);
+                let cells = Rect { y: whole.y + inset, h: (whole.h - inset).max(0.0), ..whole };
+                Some((id, terminal, PaneBox { whole, cells }))
+            })
+            .collect();
+        if panes.is_empty() {
+            return;
+        }
+        panes.sort_by_key(|(id, _, _)| *id);
+        let scale = self
+            .native()
+            .and_then(|native| native.surface())
+            .map_or_else(|| f64::from(self.scale_factor()), |surface| surface.scale());
+        let tab_size_px = [(width * scale) as f32, (height * scale) as f32];
+        let boxes: Vec<PaneBox> = panes.iter().map(|(_, _, b)| *b).collect();
+        let shown = maximized.and_then(|z| panes.iter().position(|(id, _, _)| *id == z));
+        let slots = tab_layout(Rect { x: 0.0, y: 0.0, w: width, h: height }, &boxes, shown);
+        let layouts: Vec<(PaneId, PaneLayout)> = panes
+            .iter()
+            .zip(&slots)
+            .map(|((id, _, _), slot)| {
+                (
+                    *id,
+                    PaneLayout {
+                        rect: slot.rect,
+                        tab_size_px,
+                        edges: slot.edges,
+                        neighbours: slot.neighbours,
+                        pane_count: slot.pane_count,
+                        pane_index: slot.pane_index,
+                    },
+                )
+            })
+            .collect();
+        if *self.imp().shader_layouts.borrow() == layouts {
+            return;
+        }
+        for ((_, terminal, _), (_, layout)) in panes.iter().zip(&layouts) {
+            terminal.set_shader_layout(*layout);
+        }
+        *self.imp().shader_layouts.borrow_mut() = layouts;
+        self.note_tab_event(crate::shader_inputs::ShaderEvent::Layout);
+    }
+
     /// The pane the model shows alone (`tab.maximized`), if any.
     pub(crate) fn maximized_pane(&self) -> Option<PaneId> {
         let tid = self.tab_id()?;
@@ -3628,6 +3731,7 @@ impl TabWidget {
     /// traversal and stray grabs cannot land on a hidden pane. Idempotent.
     /// Registries are snapshotted before any widget call.
     pub(crate) fn apply_maximize_visibility(&self, maximized: Option<PaneId>) {
+        self.queue_shader_layout();
         let imp = self.imp();
         let wrappers: Vec<(PaneId, gtk4::Overlay)> = imp
             .wrappers
@@ -3989,6 +4093,7 @@ impl TabWidget {
         self.sync_projection(layout);
         self.refresh_focus_visuals(focused);
         self.update_header_visibility();
+        self.queue_shader_layout();
     }
 
     /// Forces a re-layout of this tab and a repaint of all its terminals.
