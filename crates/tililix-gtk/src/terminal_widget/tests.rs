@@ -3136,6 +3136,7 @@ mod shader_tests {
         );
     }
 
+    /// The shader icon marks the focused pane while a shader runs there, and follows the
     /// focus; a pane without shaders shows none.
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_icon_follows_pane_focus"]
@@ -3228,6 +3229,60 @@ mod shader_tests {
             "{}",
             alert()
         );
+    }
+
+    /// A lone pane has no header: its shader icon shows in the corner indicator.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_icon_in_the_corner_of_a_lone_pane"]
+    fn shader_icon_in_the_corner_of_a_lone_pane() {
+        let (app, tid) = shader_app(shader_config(
+            "fx",
+            &["uniform_probe.glsl"],
+            ShaderAnimation::Off,
+        ));
+        let id = focused(&app, tid);
+        assert!(until_shaded(&pane(&app, tid, id)));
+        let tab = app.tab_widget(tid).expect("tab widget");
+        assert!(
+            pump_until(Duration::from_secs(5), || tab
+                .pane_status_widgets(id)
+                .is_some_and(|widgets| widgets.shader_icon_in_corner())),
+            "the corner shows the icon"
+        );
+    }
+
+    /// In an inactive window (the pane lost the keyboard focus but stays its tab's focused
+    /// pane), a shader ticked into the pane's profile shows the icon, and it stays.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_icon_while_the_window_is_inactive"]
+    fn shader_icon_while_the_window_is_inactive() {
+        let home = scratch_config_home("icon-inactive");
+        let (app, tid) = shader_app(shader_config("fx", &[], ShaderAnimation::Off));
+        let id = focused(&app, tid);
+        let term = pane(&app, tid, id);
+        let tab = app.tab_widget(tid).expect("tab widget");
+        term.imp().force_toplevel_for_test(Some(false), Some(false));
+        term.imp().on_focus_change(false);
+        let icon = || {
+            tab.pane_status_widgets(id)
+                .is_some_and(|widgets| widgets.shader_icon_shown())
+        };
+        pump_for(Duration::from_millis(300));
+        assert!(!icon(), "no shader, no icon");
+        let mut ticked = app.config();
+        ticked.profiles.get_mut("fx").expect("fx").custom_shaders = vec![ShaderPath {
+            raw: corpus_path("uniform_probe.glsl").display().to_string(),
+            optional: false,
+        }];
+        app.apply_and_persist_config(ticked);
+        assert!(until_shaded(&term));
+        assert!(
+            pump_until(Duration::from_secs(5), icon),
+            "the icon shows while the window is inactive"
+        );
+        pump_for(Duration::from_millis(500));
+        assert!(icon(), "and stays");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// A profile renamed under its pane: the pane moves to the renamed profile, which lists the

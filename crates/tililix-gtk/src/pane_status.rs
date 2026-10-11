@@ -429,6 +429,12 @@ impl PaneStatusWidgets {
         *self.0.flash_timer.borrow_mut() = Some(id);
     }
 
+    /// The shader icon shows in the corner indicator (a pane without a header).
+    #[cfg(test)]
+    pub(crate) fn shader_icon_in_corner(&self) -> bool {
+        self.0.corner.root.is_visible() && self.0.corner.shaders.is_visible()
+    }
+
     /// The shader icon shows, in the header or in the corner.
     #[cfg(test)]
     pub(crate) fn shader_icon_shown(&self) -> bool {
