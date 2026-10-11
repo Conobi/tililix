@@ -449,6 +449,7 @@ pub(crate) mod epoxy_gl {
         "glDisable",
         "glBlendFunc",
         "glViewport",
+        "glScissor",
         "glClearColor",
         "glClear",
         "glPixelStorei",
@@ -1515,6 +1516,16 @@ pub(crate) mod epoxy_gl {
             let height = i32::try_from(size.1).expect("targets are capped at GL_MAX_TEXTURE_SIZE");
             // SAFETY: context current.
             unsafe { self.ctx.viewport(0, 0, width, height) }
+        }
+
+        /// Scissor test on with an empty rectangle: draws issued until it is disabled rasterise
+        /// no fragment, yet the driver still readies every program they bind.
+        pub(crate) fn scissor_nothing(&self) {
+            // SAFETY: context current; a zero-sized scissor box is valid.
+            unsafe {
+                self.ctx.enable(glow::SCISSOR_TEST);
+                self.ctx.scissor(0, 0, 0, 0);
+            }
         }
 
         /// Clears the bound framebuffer's colour to `rgba` (premultiplied; linear for sRGB targets).

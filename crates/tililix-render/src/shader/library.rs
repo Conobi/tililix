@@ -734,9 +734,10 @@ impl ShaderLibrary {
         }
     }
 
-    /// One 1×1 draw of each newly linked program, outside any frame, every block and sampler
-    /// bound, so a driver that defers backend compilation to the first draw does it now.
-    /// Errors are logged and drained.
+    /// One draw of each newly linked program, outside any frame, every block and sampler
+    /// bound, so a driver that defers backend compilation to the first draw does it now. The
+    /// draws are scissored to nothing: no fragment of user code runs here, so a shader that
+    /// never returns cannot hang a compile. Errors are logged and drained.
     fn warm_up(&mut self, gl: &Gl) {
         if self.to_warm.is_empty() {
             return;
@@ -773,10 +774,12 @@ impl ShaderLibrary {
             raw.bind_texture_unit(unit, warmup.input);
         }
         raw.bind_texture_unit(4, warmup.grid);
+        raw.scissor_nothing();
         for pass in self.to_warm.drain(..) {
             raw.use_program(Some(pass.program));
             raw.draw_fullscreen_triangle();
         }
+        raw.disable(glow::SCISSOR_TEST);
         raw.use_program(None);
         for binding in [
             GLOBALS_BINDING,
