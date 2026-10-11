@@ -39,6 +39,12 @@ pub struct GlCaps {
     pub renderer: String,
     /// Extensions that pick the custom-shader dialect and compile path.
     pub shader_extensions: ShaderExtensions,
+    /// Float colour targets (`RGBA16F`, `RGBA32F`, `RG32F`) are renderable: desktop GL always;
+    /// GLES 3.2, or GLES with `GL_EXT_color_buffer_float`. Buffers and letter moves need them.
+    pub float_targets: bool,
+    /// 32-bit float textures filter linearly: desktop GL always; GLES with
+    /// `GL_OES_texture_float_linear`. Without it 32-bit buffers are read with nearest filtering.
+    pub float32_linear: bool,
 }
 
 impl GlCaps {
@@ -132,6 +138,7 @@ impl Gl {
     /// Probes capabilities, then builds the programs, the shared vertex array and the 1×1
     /// transparent stand-ins bound for a grid whose atlases were never synced.
     fn build(api: GlApi, raw: RawGl, version: (u32, u32)) -> Result<Gl, GlError> {
+        let (float_targets, float32_linear) = float_caps(api, version, raw.extensions());
         let caps = GlCaps {
             api,
             version,
@@ -144,6 +151,8 @@ impl Gl {
             vendor: raw.string(glow::VENDOR),
             renderer: raw.string(glow::RENDERER),
             shader_extensions: shader_extensions(api, raw.extensions(), raw.has_parallel_compile()),
+            float_targets,
+            float32_linear,
         };
         let programs = program::Programs::build(&raw, api)?;
         let vao = raw.vertex_array_new()?;
@@ -410,13 +419,24 @@ fn shader_extensions(
     }
 }
 
+/// (`float_targets`, `float32_linear`) of a context speaking `api` at `version`.
+fn float_caps(api: GlApi, version: (u32, u32), extensions: &HashSet<String>) -> (bool, bool) {
+    match api {
+        GlApi::Gl33Core => (true, true),
+        GlApi::Gles30 => (
+            version >= (3, 2) || extensions.contains("GL_EXT_color_buffer_float"),
+            extensions.contains("GL_OES_texture_float_linear"),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
 
     use super::{
-        check_version, parse_version, reset_status_symbol, shader_extensions, shader_prefix, GlApi,
-        GlCaps,
+        check_version, float_caps, parse_version, reset_status_symbol, shader_extensions,
+        shader_prefix, GlApi, GlCaps,
     };
     use crate::shader::dialect::ShaderExtensions;
     use crate::types::GlError;
@@ -431,7 +451,28 @@ mod tests {
             vendor: "Mesa".to_owned(),
             renderer: renderer.to_owned(),
             shader_extensions: ShaderExtensions::default(),
+            float_targets: true,
+            float32_linear: false,
         }
+    }
+
+    #[test]
+    fn float_caps_follow_the_api_the_version_and_the_extensions() {
+        let ext = |names: &[&str]| -> HashSet<String> {
+            names.iter().map(|n| (*n).to_owned()).collect()
+        };
+        let none = ext(&[]);
+        assert_eq!(float_caps(GlApi::Gl33Core, (3, 3), &none), (true, true));
+        assert_eq!(float_caps(GlApi::Gles30, (3, 0), &none), (false, false));
+        assert_eq!(float_caps(GlApi::Gles30, (3, 2), &none), (true, false));
+        assert_eq!(
+            float_caps(GlApi::Gles30, (3, 0), &ext(&["GL_EXT_color_buffer_float"])),
+            (true, false)
+        );
+        assert_eq!(
+            float_caps(GlApi::Gles30, (3, 1), &ext(&["GL_OES_texture_float_linear"])),
+            (false, true)
+        );
     }
 
     #[test]

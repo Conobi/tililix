@@ -360,6 +360,8 @@ fn gl_signatures() {
         vendor: String::new(),
         renderer: String::new(),
         shader_extensions: ShaderExtensions::default(),
+        float_targets: false,
+        float32_linear: false,
     };
     let _: fn(&GlCaps) -> bool = GlCaps::is_software;
     let _: fn(GlApi) -> Result<Gl, GlError> = Gl::load;
