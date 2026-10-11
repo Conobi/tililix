@@ -197,8 +197,9 @@ impl CellGrid {
         sent
     }
 
-    /// The texture as of the last successful `sync`; None before it, after `forget`, or for
-    /// an empty grid.
+    /// The grid texture; None before the first `sync`, after `forget`, or for an empty grid.
+    /// After a failed `sync` it may hold only some of the changed rows (the next sync resends
+    /// every row).
     pub(crate) fn texture(&self) -> Option<glow::NativeTexture> {
         self.texture
     }
