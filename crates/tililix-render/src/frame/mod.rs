@@ -158,6 +158,8 @@ struct Inputs<'a> {
     grid: &'a GridHandle,
     snapshot: &'a Snapshot,
     params: &'a FrameParams,
+    /// Scheme-coloured cells draw no background (`FramePalette::cell`).
+    pond: bool,
 }
 
 /// One shaded frame's borrowed inputs.
@@ -178,6 +180,8 @@ struct RowCtx<'s> {
     metrics: CellMetrics,
     palette: &'s FramePalette,
     cursor: Option<(usize, usize)>,
+    /// Scheme-coloured cells draw no background.
+    pond: bool,
 }
 
 /// Everything every row's instances depend on besides its cells; any change rebuilds all rows.
@@ -192,6 +196,7 @@ struct FrameInputs {
     feature_set: FeatureSetId,
     ligatures: bool,
     effects: UnfocusedEffects,
+    pond: bool,
     size_px: (u32, u32),
     rows: usize,
     cols: usize,
@@ -262,17 +267,21 @@ impl Renderer {
     /// on a grid-size change or for a snapshot older than the one last drawn), plus the rows
     /// the cursor entered or left (its cell is its own shaping run, visible or not); every row
     /// when a frame-wide input changed (grid entry, atlas epoch, metrics, default colours,
-    /// DECSCNM, background, features, ligatures, effects, size). Restarts once, rebuilding
+    /// DECSCNM, background, features, ligatures, effects, size, pond switch). Restarts once, rebuilding
     /// every row, when the atlas resets mid-frame. Returns how many rows were rebuilt.
     fn update_rows(
         &mut self,
         fonts: &mut FontSystem,
-        grid: &GridHandle,
-        snap: &Snapshot,
-        params: &FrameParams,
+        inputs: &Inputs<'_>,
         metrics: CellMetrics,
         palette: &FramePalette,
     ) -> u32 {
+        let Inputs {
+            grid,
+            snapshot: snap,
+            params,
+            pond,
+        } = *inputs;
         let (rows, cols) = (snap.rows(), snap.cols());
         let cursor = snap
             .cursor()
@@ -289,6 +298,7 @@ impl Renderer {
             feature_set: params.feature_set,
             ligatures: params.ligatures,
             effects: palette.effects(),
+            pond,
             size_px: params.size_px,
             rows,
             cols,
@@ -319,6 +329,7 @@ impl Renderer {
             metrics,
             palette,
             cursor,
+            pond,
         };
         let mut cells_in = recycle(std::mem::take(&mut self.scratch.cells_in));
         cells_in.reserve(cols);
@@ -356,7 +367,7 @@ impl Renderer {
         let cells = ctx.snap.screen().row(row);
         let colors = &mut self.scratch.colors;
         colors.clear();
-        colors.extend(cells.iter().map(|cell| ctx.palette.cell(cell, false)));
+        colors.extend(cells.iter().map(|cell| ctx.palette.cell(cell, ctx.pond)));
         let Some(state) = self.rows.get_mut(row) else {
             return;
         };
@@ -407,6 +418,7 @@ impl Renderer {
         params: &FrameParams,
         metrics: &CellMetrics,
         palette: &FramePalette,
+        pond: bool,
     ) -> Ranges {
         let (rows, cols) = (snap.rows(), snap.cols());
         let selected = snap.visible_selection();
@@ -452,7 +464,7 @@ impl Renderer {
             );
             if params.cursor_style == CursorStyle::Block {
                 if let Some(state) = self.rows.get(row) {
-                    let [r, g, b] = palette.cell(cell, false).plain_bg;
+                    let [r, g, b] = palette.cell(cell, pond).plain_bg;
                     overlay::recolored_glyphs(state, col, [r, g, b, 255], palette.cursor(), glyphs);
                 }
             }
@@ -543,15 +555,16 @@ impl Renderer {
             grid,
             snapshot,
             params,
+            pond,
         } = *inputs;
         let metrics = fonts.metrics(grid);
         stats.rows_in_frame = idx(snapshot.rows());
-        stats.rows_rebuilt = self.update_rows(fonts, grid, snapshot, params, metrics, palette);
+        stats.rows_rebuilt = self.update_rows(fonts, inputs, metrics, palette);
         for format in [AtlasFormat::R8, AtlasFormat::Rgba8] {
             stats.upload_atlas_bytes += gl.sync_atlas(grid.id(), &fonts.atlas(grid, format))?;
             fonts.mark_synced(grid, format);
         }
-        let ranges = self.assemble(snapshot, params, &metrics, palette);
+        let ranges = self.assemble(snapshot, params, &metrics, palette, pond);
         stats.upload_instance_bytes += upload(gl, &mut self.bg_buf, &self.scratch.bg)?;
         stats.upload_instance_bytes += upload(gl, &mut self.glyph_buf, &self.scratch.glyphs)?;
         self.images.sync(gl, snapshot.kitty(), stats)?;
@@ -665,6 +678,7 @@ impl Renderer {
                 grid,
                 snapshot,
                 params,
+                pond: false,
             };
             let ranges = self.prepare(gl, fonts, &inputs, &palette, stats)?;
             let uniforms = FrameUniforms {
@@ -751,6 +765,7 @@ impl FrameRenderer for Renderer {
             grid,
             snapshot,
             params,
+            pond: false,
         };
         let ranges = self.prepare(gl, fonts, &inputs, &palette, &mut stats)?;
         let uniforms = FrameUniforms {
