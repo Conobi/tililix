@@ -253,11 +253,10 @@ impl TerminalWidget {
         }
     }
 
-    /// Wakes the pane for an event. For now: when a shader runs in the pane, one animation
-    /// step (`anim_seq` + 1) and one paced draw, whatever the pane's animation setting;
-    /// nothing otherwise.
+    /// Wakes the pane's shaders for an event: one frame, a one-second burst, or nothing
+    /// (`wake_shaders`).
     pub(crate) fn wake_for_event(&self) {
-        self.wake_shader_frame();
+        self.wake_shaders();
     }
 
     /// The GTK-known inputs of the frame being built at `now_us` (frame-clock µs). Consumes

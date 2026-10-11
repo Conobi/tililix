@@ -21,7 +21,7 @@ use tililix_vt::Terminal;
 use super::controllers::GridSize;
 use crate::pane_surface::{PaneSurface, SurfaceGeometry};
 use crate::presenter::{InlinePresenter, Presenter};
-use crate::shaders::AnimationDriver;
+use crate::shaders::{AnimationDriver, WakeAction};
 
 /// Per-pane drawing state: the snapshot the surface draws, the terminal's
 /// render handle, and the font and grid the surface was last sized with.
@@ -481,6 +481,25 @@ impl super::TerminalWidget {
         self.set_slow_tick(driver == AnimationDriver::SlowTick);
     }
 
+    /// Animates a still pane for `BURST` after a wake event: (re)starts the end timer, then
+    /// re-decides the animation, which a running burst steps on the frame clock or slow tick.
+    fn start_burst(&self) {
+        if let Some(id) = self.frame.burst.take() {
+            id.remove();
+        }
+        let weak = self.obj().downgrade();
+        let id = glib::timeout_add_local_once(crate::shaders::BURST, move || {
+            if let Some(widget) = weak.upgrade() {
+                let imp = widget.imp();
+                // Fired: forget the id, a finished source is never removed.
+                imp.frame.burst.take();
+                imp.update_animation();
+            }
+        });
+        *self.frame.burst.borrow_mut() = Some(id);
+        self.update_animation();
+    }
+
     /// At least one shader of the pane's stack runs (linked, not skipped).
     fn shader_running(&self) -> bool {
         crate::shaders::registry().pane_running(&self.obj())
@@ -930,9 +949,31 @@ impl crate::terminal_widget::TerminalWidget {
         &self.imp().frame.shader_inputs
     }
 
-    /// One shader wake: when the pane's shader chain is linked, moves `anim_seq` and asks
-    /// for a draw through the pane's output pacing (an unfocused pane waits for its window's
-    /// slow tick). A pane without a running shader draws nothing and takes no lock.
+    /// A wake event for shaders (key, bell, click, title…): nothing for a hidden pane or one
+    /// without a running shader, one frame under animation Off, a `BURST` of animation for a
+    /// visible pane that does not animate already.
+    pub(crate) fn wake_shaders(&self) {
+        let imp = self.imp();
+        let running = imp.shader_running();
+        let mode = imp
+            .frame
+            .shader
+            .borrow()
+            .as_ref()
+            .map_or(ShaderAnimation::Off, |s| s.animation);
+        match crate::shaders::wake_action(running, imp.visibility_sample(), mode) {
+            WakeAction::Nothing => {}
+            WakeAction::OneFrame => self.wake_shader_frame(),
+            WakeAction::Burst => {
+                imp.start_burst();
+                self.wake_shader_frame();
+            }
+        }
+    }
+
+    /// One shader frame: when a shader of the pane runs, moves `anim_seq` and asks for a draw
+    /// through the pane's output pacing (an unfocused pane waits for its window's slow tick).
+    /// A pane without a running shader draws nothing and takes no lock.
     pub(crate) fn wake_shader_frame(&self) {
         let imp = self.imp();
         if !imp.shader_running() {

@@ -3097,4 +3097,42 @@ mod shader_tests {
         pump_for(Duration::from_millis(500));
         assert_eq!(notices(&window).len(), 1, "one notice per window");
     }
+
+    /// A bell in a still, unfocused pane plays a one-second burst on the slow tick; a hidden
+    /// pane gets none.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_bell_bursts_an_unfocused_pane"]
+    fn shader_bell_bursts_an_unfocused_pane() {
+        let (_app, _window, a, b) = two_shader_panes(ShaderAnimation::Focused);
+        assert_eq!(a.imp().animation_state(), (true, false));
+        assert_eq!(
+            b.imp().animation_state(),
+            (false, false),
+            "an unfocused pane is still under When focused"
+        );
+        let surface = surface(&b);
+        let before = presenter_counters(&surface).renders;
+        b.note_shader_event(crate::shader_inputs::ShaderEvent::Bell);
+        assert_eq!(
+            b.imp().animation_state(),
+            (false, true),
+            "the burst steps it on the slow tick"
+        );
+        assert!(
+            pump_until(Duration::from_secs(3), || b.imp().animation_state()
+                == (false, false)),
+            "the burst ends"
+        );
+        assert!(
+            presenter_counters(&surface).renders > before + 1,
+            "the burst drew frames"
+        );
+        b.imp().force_toplevel_for_test(Some(true), Some(true));
+        b.note_shader_event(crate::shader_inputs::ShaderEvent::Bell);
+        assert_eq!(
+            b.imp().animation_state(),
+            (false, false),
+            "a hidden pane gets no burst"
+        );
+    }
 }
