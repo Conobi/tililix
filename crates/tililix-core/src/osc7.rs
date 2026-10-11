@@ -6,6 +6,10 @@
 //! rejects possibly truncated payloads, requires this host, an absolute path
 //! and no NUL. The result is only ever used to pick an existing directory for
 //! a new child's `chdir`, never passed through a shell.
+//!
+//! [`hashed_path`] reads the same payload for the shader directory hash: same scheme, length
+//! and decoding rules, but any host is accepted and dropped, since the hash never picks a
+//! directory to enter.
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
@@ -33,11 +37,46 @@ pub enum PwdReport {
 /// host, bad percent-encoding, relative path or NUL. Paths are bytes, so
 /// non-UTF-8 directories survive.
 pub fn parse(url: &[u8], local_hostname: &str) -> Option<PwdReport> {
+    match decode(url)? {
+        Decoded::Clear => Some(PwdReport::Clear),
+        Decoded::Set { host, path } => is_local(host, local_hostname)
+            .then(|| PwdReport::Set(PathBuf::from(OsString::from_vec(path)))),
+    }
+}
+
+/// What the shader directory hash is computed from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HashedPath {
+    /// The decoded absolute path; the host is dropped.
+    Path(Vec<u8>),
+    /// An empty report: the directory is unknown again (hash 0).
+    Clear,
+    /// Not a report the hash follows: it stays as it was.
+    Ignore,
+}
+
+/// Same scheme, length and decoding rules as [`parse`], any host accepted and dropped.
+pub fn hashed_path(url: &[u8]) -> HashedPath {
+    match decode(url) {
+        Some(Decoded::Clear) => HashedPath::Clear,
+        Some(Decoded::Set { path, .. }) => HashedPath::Path(path),
+        None => HashedPath::Ignore,
+    }
+}
+
+/// A payload decoded up to, not including, the host check.
+enum Decoded<'a> {
+    Clear,
+    Set { host: &'a [u8], path: Vec<u8> },
+}
+
+/// The rules shared by [`parse`] and [`hashed_path`]; `None` = ignore.
+fn decode(url: &[u8]) -> Option<Decoded<'_>> {
     if url.len() >= MAX_PAYLOAD {
         return None;
     }
     if url.is_empty() {
-        return Some(PwdReport::Clear);
+        return Some(Decoded::Clear);
     }
     let sep = find(url, b"://")?;
     let (scheme, rest) = (&url[..sep], &url[sep + 3..]);
@@ -50,9 +89,6 @@ pub fn parse(url: &[u8], local_hostname: &str) -> Option<PwdReport> {
     };
     let slash = rest.iter().position(|&b| b == b'/')?;
     let (host, path) = (&rest[..slash], &rest[slash..]);
-    if !is_local(host, local_hostname) {
-        return None;
-    }
     let path = if raw {
         path.to_vec()
     } else {
@@ -65,7 +101,7 @@ pub fn parse(url: &[u8], local_hostname: &str) -> Option<PwdReport> {
     if path.first() != Some(&b'/') || path.contains(&0) {
         return None;
     }
-    Some(PwdReport::Set(PathBuf::from(OsString::from_vec(path))))
+    Some(Decoded::Set { host, path })
 }
 
 /// Whether an OSC 7 host names this machine.
@@ -165,5 +201,36 @@ mod tests {
     #[test]
     fn an_empty_report_clears() {
         assert_eq!(parse(b"", "myhost"), Some(PwdReport::Clear));
+    }
+
+    #[test]
+    fn hashed_path_keeps_the_path_of_any_host() {
+        assert_eq!(hashed_path(b"file://elsewhere/home/user"), HashedPath::Path(b"/home/user".to_vec()));
+        assert_eq!(hashed_path(b"file://user@host:22/tmp"), HashedPath::Path(b"/tmp".to_vec()));
+        assert_eq!(hashed_path(b"kitty-shell-cwd://h/a%20b"), HashedPath::Path(b"/a%20b".to_vec()));
+        assert_eq!(hashed_path(b"file:///caf%C3%A9?q#f"), HashedPath::Path(b"/caf\xc3\xa9".to_vec()));
+    }
+
+    #[test]
+    fn hashed_path_clears_on_an_empty_report() {
+        assert_eq!(hashed_path(b""), HashedPath::Clear);
+    }
+
+    #[test]
+    fn hashed_path_ignores_what_parse_rejects_for_any_reason_but_the_host() {
+        for url in [
+            &b"http://localhost/tmp"[..],
+            b"/tmp",
+            b"file://localhost",
+            b"file://h/a%2",
+            b"file://h/a%zz",
+            b"file://h/a%00b",
+            b"file:relative",
+        ] {
+            assert_eq!(hashed_path(url), HashedPath::Ignore, "{:?}", String::from_utf8_lossy(url));
+        }
+        let mut long = b"file:///".to_vec();
+        long.resize(MAX_PAYLOAD, b'a');
+        assert_eq!(hashed_path(&long), HashedPath::Ignore);
     }
 }
