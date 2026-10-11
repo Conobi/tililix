@@ -3178,4 +3178,30 @@ mod shader_tests {
             "no shader, no icon"
         );
     }
+
+    /// In a `--no-shaders` session nothing is read, compiled or run; Reload does nothing.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_no_shaders_session"]
+    fn shader_no_shaders_session() {
+        use crate::preferences::shaders::ShaderStatusSource;
+        let registry = crate::shaders::registry();
+        registry.set_disabled(true);
+        let (app, tid) = shader_app(shader_config(
+            "fx",
+            &["uniform_probe.glsl"],
+            ShaderAnimation::Always,
+        ));
+        let term = pane(&app, tid, focused(&app, tid));
+        pump_for(Duration::from_secs(1));
+        term.imp().queue_draw_for_test();
+        pump_for(Duration::from_millis(300));
+        assert!(term.last_frame_params().is_some(), "the pane draws");
+        assert!(!shaded(&term), "no shader runs");
+        assert!(registry.slots_for_test(&term).is_empty());
+        assert!(registry.files("fx").is_empty(), "nothing is read");
+        registry.reload("fx");
+        pump_for(Duration::from_millis(300));
+        assert!(!shaded(&term));
+        assert_eq!(term.imp().animation_state(), (false, false));
+    }
 }

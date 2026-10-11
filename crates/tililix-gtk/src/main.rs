@@ -59,6 +59,21 @@ use gio::prelude::*;
 use tililix_core::cli::offline::{self, ConfigSource};
 use tililix_core::cli::{self, Invocation, SpawnOpts};
 
+/// What `tililix --no-shaders` says when Tililix is already running (it only acts at startup).
+const ALREADY_RUNNING: &str = "Tililix is already running; close every Tililix window, then run tililix --no-shaders to start without shaders.";
+
+/// `--no-shaders` while an instance owns the app name on `bus`: refused, the running instance
+/// is left alone.
+fn no_shaders_refused(bus: &gio::DBusConnection, no_shaders: bool) -> bool {
+    no_shaders && cli_client::instance_running(bus)
+}
+
+/// Prints the refusal on stderr; exit 1.
+fn refuse_no_shaders() -> ExitCode {
+    eprintln!("{}", cli_client::stderr_paint().error(ALREADY_RUNNING));
+    ExitCode::from(1)
+}
+
 /// Answers a completion request, or parses argv and dispatches: usage,
 /// offline verb, bare launch, or online verb.
 fn main() -> ExitCode {
@@ -158,16 +173,24 @@ fn check() -> ExitCode {
 ///
 /// Desktop GL is asked of GDK first, while no thread exists yet: logging,
 /// the session bus (GDBus's worker thread) and GTK all start after it.
+///
+/// `--no-shaders` starts this process without shaders; with an instance running it prints
+/// one line and exits 1. Without a session bus the instance is always separate, so it simply
+/// starts without shaders.
 fn launch(mut opts: SpawnOpts, no_shaders: bool) -> ExitCode {
-    let _ = no_shaders;
     launcher_env::prefer_desktop_gl();
     logging::init();
     gio::resources_register_include!("tililix.gresource")
         .expect("failed to register bundled resources");
 
     let bus = cli_client::session_bus().ok();
-    if let Some(bus) = bus.as_ref().filter(|bus| cli_client::instance_running(bus)) {
-        return cli_client::open_window(bus, opts);
+    if let Some(bus) = bus.as_ref() {
+        if no_shaders_refused(bus, no_shaders) {
+            return refuse_no_shaders();
+        }
+        if cli_client::instance_running(bus) {
+            return cli_client::open_window(bus, opts);
+        }
     }
     let flags = match bus {
         Some(_) => gio::ApplicationFlags::FLAGS_NONE,
@@ -185,6 +208,10 @@ fn launch(mut opts: SpawnOpts, no_shaders: bool) -> ExitCode {
         // nothing of ours; forward like any client. Dropping a registered
         // GApplication that never ran makes GLib warn on stderr, and the
         // process exits right away, so its finalizer is skipped.
+        if no_shaders {
+            std::mem::forget(app);
+            return refuse_no_shaders();
+        }
         let code = cli_client::open_window(bus, opts);
         std::mem::forget(app);
         return code;
@@ -201,6 +228,7 @@ fn launch(mut opts: SpawnOpts, no_shaders: bool) -> ExitCode {
             return ExitCode::from(1);
         }
     }
+    app.set_shaders_disabled(no_shaders);
     #[cfg(feature = "bench")]
     {
         bench::init();
@@ -222,5 +250,65 @@ fn exit_status(app: &application::Application, run: glib::ExitCode) -> u8 {
         1
     } else {
         u8::try_from(run.value()).unwrap_or(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gio::prelude::*;
+
+    /// A connection to the private bus `scripts/bus-test.sh` started.
+    fn private_bus() -> gio::DBusConnection {
+        assert_eq!(
+            std::env::var("TILILIX_TEST_BUS").as_deref(),
+            Ok("1"),
+            "D-Bus tests run only through scripts/bus-test.sh, on a private bus"
+        );
+        let address = std::env::var("DBUS_SESSION_BUS_ADDRESS")
+            .expect("dbus-run-session sets the bus address");
+        gio::DBusConnection::for_address_sync(
+            &address,
+            gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+                | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
+            None,
+            gio::Cancellable::NONE,
+        )
+        .expect("connect to the private bus")
+    }
+
+    #[test]
+    #[ignore = "needs a private session bus; run via scripts/bus-test.sh no_shaders_refused_while_running"]
+    fn no_shaders_refused_while_running() {
+        let client = private_bus();
+        assert!(
+            !super::no_shaders_refused(&client, true),
+            "nobody owns the name yet"
+        );
+        let owner = private_bus();
+        owner
+            .call_sync(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "RequestName",
+                Some(&(crate::application::app_id(), 4u32).to_variant()),
+                Some(glib::VariantTy::new("(u)").expect("valid type string")),
+                gio::DBusCallFlags::NONE,
+                -1,
+                gio::Cancellable::NONE,
+            )
+            .expect("own the app name");
+        assert!(
+            super::no_shaders_refused(&client, true),
+            "a running instance refuses it"
+        );
+        assert!(
+            !super::no_shaders_refused(&client, false),
+            "a normal launch forwards"
+        );
+        assert_eq!(
+            super::ALREADY_RUNNING,
+            "Tililix is already running; close every Tililix window, then run tililix --no-shaders to start without shaders."
+        );
     }
 }

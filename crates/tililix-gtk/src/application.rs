@@ -696,6 +696,8 @@ mod imp {
         pub(super) attention: crate::notifications::Runtime,
         /// OpenGL is unusable: the alert is the only window and the process exits 1.
         pub(super) gl_unavailable: Cell<bool>,
+        /// Started with `--no-shaders`: the shader registry reads, compiles and runs nothing.
+        pub(super) shaders_disabled: Cell<bool>,
         /// Shader tab clock origins (µs of `glib::monotonic_time`), by the `TabId`'s first
         /// registration in this process; never removed, so a tab moved between windows keeps
         /// its clock.
@@ -969,6 +971,7 @@ mod imp {
             }
 
             // Every profile gets its shader generation before any pane exists.
+            crate::shaders::registry().set_disabled(self.shaders_disabled.get());
             crate::shaders::registry().on_config_replaced(None, &initial_config);
             // Store initial config and start file watcher.
             *self.config.borrow_mut() = initial_config;
@@ -1137,6 +1140,11 @@ impl Application {
     /// Keeps bare `tililix`'s validated request for the first `activate`.
     pub(crate) fn set_startup_request(&self, request: crate::cli_ops::NewPane) {
         *self.imp().startup_request.borrow_mut() = Some(request);
+    }
+
+    /// `--no-shaders`: no custom shader runs in this process. Before `run`.
+    pub(crate) fn set_shaders_disabled(&self, disabled: bool) {
+        self.imp().shaders_disabled.set(disabled);
     }
 
     /// Marks this run as failed for lack of OpenGL: no window opens and `main` exits 1.
