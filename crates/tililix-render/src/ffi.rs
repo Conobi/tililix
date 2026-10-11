@@ -506,6 +506,7 @@ pub(crate) mod epoxy_gl {
         "glFlush",
         "glFinish",
         "glReadPixels",
+        "glCopyBufferSubData",
     ];
 
     /// Highest attribute count of an instance type; inputs 0..this are reset before each draw.
@@ -610,6 +611,8 @@ pub(crate) mod epoxy_gl {
         pub(crate) const RGBA16F: Self = Self::new(glow::RGBA16F, glow::RGBA, glow::HALF_FLOAT, 8);
         /// 32-bit buffers.
         pub(crate) const RGBA32F: Self = Self::new(glow::RGBA32F, glow::RGBA, glow::FLOAT, 16);
+        /// Letter-shift sums (x, y device px).
+        pub(crate) const RG32F: Self = Self::new(glow::RG32F, glow::RG, glow::FLOAT, 8);
         /// The cell grid and its blank stand-in.
         pub(crate) const RGBA32UI: Self =
             Self::new(glow::RGBA32UI, glow::RGBA_INTEGER, glow::UNSIGNED_INT, 16);
@@ -1032,6 +1035,79 @@ pub(crate) mod epoxy_gl {
                     .buffer_sub_data_u8_slice(glow::UNIFORM_BUFFER, 0, bytes);
                 self.ctx.bind_buffer(glow::UNIFORM_BUFFER, None);
             }
+        }
+
+        /// A pixel-pack buffer of `size` bytes, contents undefined: where
+        /// `read_pixels_to_buffer` lands on the GPU.
+        pub(crate) fn pack_buffer_new(&self, size: u32) -> Result<glow::NativeBuffer, GlError> {
+            let size = gl_int(size)?;
+            // SAFETY: context current; GL allocates `size` bytes and reads no client memory.
+            unsafe {
+                let buffer = self.ctx.create_buffer().map_err(GlError::Other)?;
+                self.ctx.bind_buffer(glow::PIXEL_PACK_BUFFER, Some(buffer));
+                self.ctx
+                    .buffer_data_size(glow::PIXEL_PACK_BUFFER, size, glow::STREAM_COPY);
+                self.ctx.bind_buffer(glow::PIXEL_PACK_BUFFER, None);
+                Ok(buffer)
+            }
+        }
+
+        /// Reads the `size` RGBA float texels at the origin of the bound read framebuffer into
+        /// `buffer` at offset 0, on the GPU: nothing reaches client memory, nothing waits.
+        /// `buffer` holds at least size.0 × size.1 × 16 bytes (GL refuses a shorter one).
+        pub(crate) fn read_pixels_to_buffer(
+            &self,
+            buffer: glow::NativeBuffer,
+            size: (u32, u32),
+        ) -> Result<(), GlError> {
+            let (width, height) = (gl_int(size.0)?, gl_int(size.1)?);
+            // SAFETY: context current; with a pack buffer bound the pointer argument is offset
+            // 0 into that buffer, which GL bounds-checks; the binding is cleared afterwards so
+            // later client-memory reads are not redirected.
+            unsafe {
+                self.ctx.bind_buffer(glow::PIXEL_PACK_BUFFER, Some(buffer));
+                self.ctx.read_pixels(
+                    0,
+                    0,
+                    width,
+                    height,
+                    glow::RGBA,
+                    glow::FLOAT,
+                    glow::PixelPackData::BufferOffset(0),
+                );
+                self.ctx.bind_buffer(glow::PIXEL_PACK_BUFFER, None);
+            }
+            Ok(())
+        }
+
+        /// Copies `len` bytes of `src` at `src_offset` to `dst` at `dst_offset` on the GPU.
+        /// GL checks both ranges against the buffers' sizes and refuses overlapping ranges
+        /// within one buffer (`GL_INVALID_VALUE`), so nothing outside them is touched.
+        pub(crate) fn copy_buffer_sub_data(
+            &self,
+            src: glow::NativeBuffer,
+            src_offset: u32,
+            dst: glow::NativeBuffer,
+            dst_offset: u32,
+            len: u32,
+        ) -> Result<(), GlError> {
+            let (from, to, len) = (gl_int(src_offset)?, gl_int(dst_offset)?, gl_int(len)?);
+            // SAFETY: context current; both buffers belong to this context and GL validates
+            // the ranges before copying.
+            unsafe {
+                self.ctx.bind_buffer(glow::COPY_READ_BUFFER, Some(src));
+                self.ctx.bind_buffer(glow::COPY_WRITE_BUFFER, Some(dst));
+                self.ctx.copy_buffer_sub_data(
+                    glow::COPY_READ_BUFFER,
+                    glow::COPY_WRITE_BUFFER,
+                    from,
+                    to,
+                    len,
+                );
+                self.ctx.bind_buffer(glow::COPY_READ_BUFFER, None);
+                self.ctx.bind_buffer(glow::COPY_WRITE_BUFFER, None);
+            }
+            Ok(())
         }
 
         /// Binds `buffer` (or none) to uniform-block binding point `binding`.
@@ -1847,5 +1923,13 @@ pub(crate) mod egl_harness {
                 log::warn!("eglDestroyContext: {e}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod copy_symbol_tests {
+    #[test]
+    fn buffer_copies_are_a_required_entry_point() {
+        assert!(super::epoxy_gl::REQUIRED_SYMBOLS.contains(&"glCopyBufferSubData"));
     }
 }
