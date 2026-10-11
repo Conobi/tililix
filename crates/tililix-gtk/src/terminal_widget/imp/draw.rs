@@ -640,7 +640,8 @@ impl super::TerminalWidget {
     }
 
     /// One refresh taking the lock in `mode`; `site` tags its bench wait, and only a
-    /// `LockSite::Draw` refresh counts as a draw's lock attempt.
+    /// `LockSite::Draw` refresh counts as a draw's lock attempt. Bench builds also add a draw's
+    /// time under the lock to `draw_hold_ns`.
     fn refresh_in(&self, mode: LockMode, site: LockSite) -> Refresh {
         #[cfg(test)]
         self.frame.refreshes.set(self.frame.refreshes.get() + 1);
@@ -651,8 +652,18 @@ impl super::TerminalWidget {
         };
         let hold = self.hold_state();
         let mut snap = self.frame.snapshot.borrow_mut();
+        #[cfg(not(feature = "bench"))]
         let begin =
             |t: &mut Terminal| self.begin_copy(t, &render, hold.as_deref(), &shared, &mut snap);
+        #[cfg(feature = "bench")]
+        let held = Cell::new(None);
+        #[cfg(feature = "bench")]
+        let begin = |t: &mut Terminal| {
+            let locked_at = Instant::now();
+            let copy = self.begin_copy(t, &render, hold.as_deref(), &shared, &mut snap);
+            held.set(Some(locked_at.elapsed()));
+            copy
+        };
         let attempt = match mode {
             LockMode::Try(budget) => shared.try_with_terminal_for(site, budget, begin),
             LockMode::Block => shared
@@ -673,6 +684,10 @@ impl super::TerminalWidget {
             TryLock::TimedOut => Refresh::Skipped,
             TryLock::Refused => Refresh::NotRead,
         };
+        #[cfg(feature = "bench")]
+        if let (LockSite::Draw, Some(held)) = (site, held.get()) {
+            crate::bench::record_draw_hold(held);
+        }
         snap.set_selection(
             self.sel
                 .selection_start
