@@ -227,6 +227,77 @@ impl OutputMeter {
     }
 }
 
+/// One pane's mouse as Shadertoy's `iMouse` sees it, plus held buttons and the last click.
+/// Positions are cell-area px, y up.
+#[derive(Debug, Default)]
+pub struct MouseTrack {
+    position: [f32; 2],
+    left_press: [f32; 2],
+    left_held: bool,
+    /// The left press has not been seen by a frame yet.
+    fresh: bool,
+    buttons: u32,
+    click: Option<([f32; 2], i64)>,
+}
+
+/// GDK button → shader bit: left 1, middle 2, right 4; others 0 (not counted).
+fn button_bit(button: u32) -> u32 {
+    match button {
+        1 => 1,
+        2 => 2,
+        3 => 4,
+        _ => 0,
+    }
+}
+
+impl MouseTrack {
+    /// A press of GDK `button` at `at`, `now_us`. Only presses inside the cell area reach it;
+    /// buttons other than 1–3 are ignored. Any counted press is the last click; a left press
+    /// also moves Shadertoy's position and press point.
+    pub fn press(&mut self, button: u32, at: [f32; 2], now_us: i64) {
+        let bit = button_bit(button);
+        if bit == 0 {
+            return;
+        }
+        self.buttons |= bit;
+        self.click = Some((at, now_us));
+        if bit == 1 {
+            self.position = at;
+            self.left_press = at;
+            self.left_held = true;
+            self.fresh = true;
+        }
+    }
+
+    /// The pointer is at `at` (may lie outside the cell area). True while a counted button
+    /// is held: the motion is a drag. Shadertoy's position follows a held left button only.
+    pub fn motion(&mut self, at: [f32; 2]) -> bool {
+        if self.left_held {
+            self.position = at;
+        }
+        self.buttons != 0
+    }
+
+    /// GDK `button` went up; releasing a button never pressed here changes nothing.
+    pub fn release(&mut self, button: u32) {
+        let bit = button_bit(button);
+        self.buttons &= !bit;
+        if bit == 1 {
+            self.left_held = false;
+        }
+    }
+
+    /// Shadertoy `iMouse` for the frame being built (xy position, z press x positive while
+    /// held, w press y positive only in this first frame after the press), the held buttons
+    /// and the last click `(position, µs)`. Consumes the "just clicked" sign.
+    pub fn take_frame(&mut self) -> ([f32; 4], u32, Option<([f32; 2], i64)>) {
+        let z = if self.left_held { self.left_press[0] } else { -self.left_press[0] };
+        let w = if self.fresh { self.left_press[1] } else { -self.left_press[1] };
+        self.fresh = false;
+        ([self.position[0], self.position[1], z, w], self.buttons, self.click)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -435,5 +506,47 @@ mod tests {
         meter.sample(2_000_000, 20);
         assert_eq!(meter.samples.len(), 1);
         assert_eq!(meter.rate(2_000_001), OutputRate::Normal, "10 bytes since the dropped sample");
+    }
+
+    #[test]
+    fn mouse_track_shadertoy_starts_at_zero() {
+        assert_eq!(MouseTrack::default().take_frame(), ([0.0; 4], 0, None));
+    }
+
+    #[test]
+    fn mouse_track_shadertoy_press_drag_release() {
+        let mut mouse = MouseTrack::default();
+        mouse.press(1, [10.0, 20.0], 5);
+        assert_eq!(mouse.take_frame(), ([10.0, 20.0, 10.0, 20.0], 1, Some(([10.0, 20.0], 5))));
+        assert!(mouse.motion([30.0, 40.0]), "a held press makes motion a drag");
+        assert_eq!(mouse.take_frame().0, [30.0, 40.0, 10.0, -20.0]);
+        mouse.release(1);
+        assert_eq!(mouse.take_frame().0, [30.0, 40.0, -10.0, -20.0]);
+        assert!(!mouse.motion([50.0, 60.0]), "no button: plain motion");
+        assert_eq!(mouse.take_frame(), ([30.0, 40.0, -10.0, -20.0], 0, Some(([10.0, 20.0], 5))));
+    }
+
+    #[test]
+    fn mouse_track_shadertoy_click_sign_is_consumed_once() {
+        let mut mouse = MouseTrack::default();
+        mouse.press(1, [10.0, 20.0], 5);
+        mouse.release(1);
+        assert_eq!(mouse.take_frame().0, [10.0, 20.0, -10.0, 20.0], "first frame after the press");
+        assert_eq!(mouse.take_frame().0, [10.0, 20.0, -10.0, -20.0]);
+    }
+
+    #[test]
+    fn mouse_track_shadertoy_other_buttons_are_held_and_clicked_only() {
+        let mut mouse = MouseTrack::default();
+        mouse.press(3, [1.0, 2.0], 7);
+        assert!(mouse.motion([5.0, 6.0]));
+        assert_eq!(mouse.take_frame(), ([0.0; 4], 4, Some(([1.0, 2.0], 7))));
+        mouse.press(2, [3.0, 4.0], 8);
+        assert_eq!(mouse.take_frame().1, 4 | 2);
+        mouse.release(3);
+        mouse.release(2);
+        assert!(!mouse.motion([5.0, 6.0]));
+        mouse.press(8, [9.0, 9.0], 9);
+        assert_eq!(mouse.take_frame(), ([0.0; 4], 0, Some(([3.0, 4.0], 8))), "button 8 is not counted");
     }
 }
