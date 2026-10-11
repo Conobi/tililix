@@ -1,5 +1,5 @@
 //! Colour rules of one frame: the colour each default role takes (tinted background, DECSCNM
-//! swap), inverse through the vt cell flags, dim, and unfocused effects.
+//! swap), inverse through the vt cell flags, dim, unfocused effects, and the pond rule.
 
 use tililix_vt::snapshot::{Rgb, SnapshotColors};
 use tililix_vt::{Cell, CellFlags, Color};
@@ -26,6 +26,10 @@ pub(super) struct CellColors {
 pub(super) struct FramePalette {
     default_fg: [u8; 3],
     default_bg: [u8; 3],
+    /// The default-fg role before tint (snapshot colours, DECSCNM swap applied).
+    plain_fg: [u8; 3],
+    /// The base's colour before tint: the snapshot background, its foreground under DECSCNM.
+    scheme_bg: [u8; 3],
     clear_alpha: f32,
     cursor: [u8; 3],
     effects: UnfocusedEffects,
@@ -39,6 +43,12 @@ impl FramePalette {
     pub(super) fn new(colors: &SnapshotColors, reverse_video: bool, params: &FrameParams) -> Self {
         let (fg, bg) = (rgb(colors.foreground), params.background.rgb);
         let (default_fg, default_bg) = if reverse_video { (bg, fg) } else { (fg, bg) };
+        let scheme = rgb(colors.background);
+        let (plain_fg, scheme_bg) = if reverse_video {
+            (scheme, fg)
+        } else {
+            (fg, scheme)
+        };
         let effects = if params.focused {
             UnfocusedEffects::default()
         } else {
@@ -47,6 +57,8 @@ impl FramePalette {
         Self {
             default_fg,
             default_bg,
+            plain_fg,
+            scheme_bg,
             clear_alpha: params.background.alpha,
             cursor: colors.cursor.map_or(default_fg, rgb),
             effects,
@@ -72,11 +84,24 @@ impl FramePalette {
         self.with_effects(self.cursor, 1.0)
     }
 
-    /// Colours of one cell. Roles come from the vt flags, not from `attrs`, which carry
-    /// libghostty's untinted defaults after an inverse swap; explicit colours are kept.
-    pub(super) fn cell(&self, cell: &Cell) -> CellColors {
+    /// Whether the cell's background before tint and effects is the base's colour before
+    /// tint: a default background, an explicit colour equal to it, or (`BG_IS_DEFAULT_FG`) the
+    /// untinted default-fg role equal to it. Selection plays no part.
+    pub(super) fn is_scheme_background(&self, cell: &Cell) -> bool {
+        if cell.flags.contains(CellFlags::BG_IS_DEFAULT_FG) {
+            return self.plain_fg == self.scheme_bg;
+        }
+        match cell.attrs.bg {
+            Color::Rgb(r, g, b) => [r, g, b] == self.scheme_bg,
+            Color::Default => true,
+        }
+    }
+
+    /// Text colour after inverse and DECSCNM, before dim and effects. Roles come from the vt
+    /// flags, not from `attrs`, which carry libghostty's untinted defaults after an inverse swap.
+    pub(super) fn text_color(&self, cell: &Cell) -> [u8; 3] {
         let flags = cell.flags;
-        let fg = if flags.contains(CellFlags::FG_IS_DEFAULT_FG) {
+        if flags.contains(CellFlags::FG_IS_DEFAULT_FG) {
             self.default_fg
         } else if flags.contains(CellFlags::FG_IS_DEFAULT_BG) {
             self.default_bg
@@ -85,8 +110,17 @@ impl FramePalette {
                 Color::Rgb(r, g, b) => [r, g, b],
                 Color::Default => self.default_fg,
             }
-        };
-        let bg = if flags.contains(CellFlags::BG_IS_DEFAULT_FG) {
+        }
+    }
+
+    /// Colours of one cell; explicit colours are kept. With `pond` (a Tililix shader paints
+    /// under the text), a scheme-coloured cell (`is_scheme_background`) draws no background and
+    /// sits on the tinted default role, like a default-background cell.
+    pub(super) fn cell(&self, cell: &Cell, pond: bool) -> CellColors {
+        let fg = self.text_color(cell);
+        let bg = if pond && self.is_scheme_background(cell) {
+            None
+        } else if cell.flags.contains(CellFlags::BG_IS_DEFAULT_FG) {
             Some(self.default_fg)
         } else {
             match cell.attrs.bg {
@@ -266,11 +300,14 @@ mod tests {
     #[test]
     fn default_bg_cell_has_no_background_instance() {
         let p = FramePalette::new(&colors(None), false, &params());
-        let c = p.cell(&cell(
-            CellFlags::FG_IS_DEFAULT_FG,
-            Color::Rgb(9, 9, 9),
-            Color::Default,
-        ));
+        let c = p.cell(
+            &cell(
+                CellFlags::FG_IS_DEFAULT_FG,
+                Color::Rgb(9, 9, 9),
+                Color::Default,
+            ),
+            false,
+        );
         assert_eq!(
             c,
             CellColors {
@@ -285,11 +322,14 @@ mod tests {
     #[test]
     fn explicit_colours_are_opaque_and_untouched() {
         let p = FramePalette::new(&colors(None), true, &params());
-        let c = p.cell(&cell(
-            CellFlags::empty(),
-            Color::Rgb(10, 20, 30),
-            Color::Rgb(40, 50, 60),
-        ));
+        let c = p.cell(
+            &cell(
+                CellFlags::empty(),
+                Color::Rgb(10, 20, 30),
+                Color::Rgb(40, 50, 60),
+            ),
+            false,
+        );
         assert_eq!(
             c,
             CellColors {
@@ -305,7 +345,10 @@ mod tests {
     fn inverted_default_cell_uses_the_tinted_roles() {
         let p = FramePalette::new(&colors(None), false, &params());
         let flags = CellFlags::FG_IS_DEFAULT_BG | CellFlags::BG_IS_DEFAULT_FG;
-        let c = p.cell(&cell(flags, Color::Rgb(0, 0, 0), Color::Rgb(9, 9, 9)));
+        let c = p.cell(
+            &cell(flags, Color::Rgb(0, 0, 0), Color::Rgb(9, 9, 9)),
+            false,
+        );
         assert_eq!(c.fg, [30, 31, 46, 255]);
         assert_eq!(c.bg, Some([200, 201, 202, 255]));
     }
@@ -313,20 +356,26 @@ mod tests {
     #[test]
     fn reverse_video_swaps_flagged_roles_only() {
         let p = FramePalette::new(&colors(None), true, &params());
-        let plain = p.cell(&cell(
-            CellFlags::FG_IS_DEFAULT_FG,
-            Color::Rgb(9, 9, 9),
-            Color::Default,
-        ));
+        let plain = p.cell(
+            &cell(
+                CellFlags::FG_IS_DEFAULT_FG,
+                Color::Rgb(9, 9, 9),
+                Color::Default,
+            ),
+            false,
+        );
         assert_eq!(
             (plain.fg, plain.bg, plain.under),
             ([30, 31, 46, 255], None, [200, 201, 202, 235])
         );
-        let inverted = p.cell(&cell(
-            CellFlags::BG_IS_DEFAULT_FG,
-            Color::Rgb(5, 6, 7),
-            Color::Rgb(9, 9, 9),
-        ));
+        let inverted = p.cell(
+            &cell(
+                CellFlags::BG_IS_DEFAULT_FG,
+                Color::Rgb(5, 6, 7),
+                Color::Rgb(9, 9, 9),
+            ),
+            false,
+        );
         assert_eq!(inverted.bg, Some([30, 31, 46, 255]));
         assert_eq!(inverted.fg, [5, 6, 7, 255]);
     }
@@ -336,7 +385,7 @@ mod tests {
         let p = FramePalette::new(&colors(None), false, &params());
         let mut c = cell(CellFlags::empty(), Color::Rgb(10, 20, 30), Color::Default);
         c.attrs.dim = true;
-        assert_eq!(p.cell(&c).fg, [10, 20, 30, 128]);
+        assert_eq!(p.cell(&c, false).fg, [10, 20, 30, 128]);
     }
 
     #[test]
@@ -348,11 +397,14 @@ mod tests {
             desaturation: 1.0,
         };
         let p = FramePalette::new(&colors(None), false, &pr);
-        let c = p.cell(&cell(
-            CellFlags::empty(),
-            Color::Rgb(255, 0, 0),
-            Color::Rgb(0, 255, 0),
-        ));
+        let c = p.cell(
+            &cell(
+                CellFlags::empty(),
+                Color::Rgb(255, 0, 0),
+                Color::Rgb(0, 255, 0),
+            ),
+            false,
+        );
         assert_eq!(c.fg, [54, 54, 54, 255]);
         assert_eq!(c.bg, Some([182, 182, 182, 255]));
         assert_eq!(
@@ -374,11 +426,10 @@ mod tests {
         let p = FramePalette::new(&colors(None), false, &pr);
         assert!(p.redacted());
         assert_eq!(
-            p.cell(&cell(
-                CellFlags::empty(),
-                Color::Rgb(9, 9, 9),
-                Color::Default
-            ))
+            p.cell(
+                &cell(CellFlags::empty(), Color::Rgb(9, 9, 9), Color::Default),
+                false
+            )
             .fg[3],
             51
         );
@@ -396,11 +447,95 @@ mod tests {
         assert!(snap.modes().reverse_video);
         let p = FramePalette::new(snap.colors(), true, &params());
         assert_eq!(p.clear().rgb, [200, 201, 202]);
-        assert_eq!(p.cell(snap.screen().cell(0, 0)).fg, [30, 31, 46, 255]);
-        let inverted = p.cell(snap.screen().cell(0, 1));
+        assert_eq!(
+            p.cell(snap.screen().cell(0, 0), false).fg,
+            [30, 31, 46, 255]
+        );
+        let inverted = p.cell(snap.screen().cell(0, 1), false);
         assert_eq!(
             (inverted.fg, inverted.bg),
             ([200, 201, 202, 255], Some([30, 31, 46, 255]))
         );
+    }
+
+    fn bg(color: Color) -> Cell {
+        cell(CellFlags::FG_IS_DEFAULT_FG, Color::Rgb(1, 1, 1), color)
+    }
+
+    #[test]
+    fn pond_clears_only_an_exact_scheme_colour() {
+        let pal = FramePalette::new(&colors(None), false, &params());
+        let scheme = bg(Color::Rgb(0, 0, 0));
+        assert!(pal.is_scheme_background(&scheme));
+        assert_eq!(
+            pal.cell(&scheme, false).bg,
+            Some([0, 0, 0, 255]),
+            "solid without pond"
+        );
+        let cleared = pal.cell(&scheme, true);
+        assert_eq!(
+            (cleared.bg, cleared.plain_bg, cleared.under),
+            (None, TINT, [30, 31, 46, 235]),
+            "sits on the tinted clear like a default cell"
+        );
+        let off = bg(Color::Rgb(0, 0, 1));
+        assert!(!pal.is_scheme_background(&off));
+        assert_eq!(
+            pal.cell(&off, true).bg,
+            Some([0, 0, 1, 255]),
+            "one shade off covers"
+        );
+    }
+
+    #[test]
+    fn pond_follows_decscnm() {
+        let pal = FramePalette::new(&colors(None), true, &params());
+        let swapped = bg(Color::Rgb(200, 201, 202));
+        assert!(pal.is_scheme_background(&swapped));
+        assert_eq!(pal.cell(&swapped, true).bg, None);
+        let black = bg(Color::Rgb(0, 0, 0));
+        assert!(!pal.is_scheme_background(&black));
+        assert_eq!(pal.cell(&black, true).bg, Some([0, 0, 0, 255]));
+    }
+
+    #[test]
+    fn pond_compares_the_untinted_default_fg_for_bg_is_default_fg() {
+        let c = cell(
+            CellFlags::BG_IS_DEFAULT_FG,
+            Color::Rgb(5, 6, 7),
+            Color::Rgb(9, 9, 9),
+        );
+        let pal = FramePalette::new(&colors(None), false, &params());
+        assert!(!pal.is_scheme_background(&c));
+        assert_eq!(pal.cell(&c, true).bg, Some([200, 201, 202, 255]));
+        let mut same = colors(None);
+        same.foreground = same.background;
+        let pal = FramePalette::new(&same, false, &params());
+        assert!(pal.is_scheme_background(&c));
+        assert_eq!(pal.cell(&c, true).bg, None);
+    }
+
+    #[test]
+    fn pond_leaves_default_background_cells_as_they_are() {
+        let pal = FramePalette::new(&colors(None), false, &params());
+        let c = bg(Color::Default);
+        assert!(pal.is_scheme_background(&c));
+        assert_eq!(pal.cell(&c, true), pal.cell(&c, false));
+        assert_eq!(pal.cell(&c, true).bg, None);
+    }
+
+    #[test]
+    fn text_colour_is_taken_before_dim_and_effects() {
+        let mut pr = params();
+        pr.focused = false;
+        pr.unfocused = UnfocusedEffects {
+            transparency: 0.0,
+            desaturation: 1.0,
+        };
+        let pal = FramePalette::new(&colors(None), false, &pr);
+        let mut c = cell(CellFlags::empty(), Color::Rgb(255, 0, 0), Color::Default);
+        c.attrs.dim = true;
+        assert_eq!(pal.text_color(&c), [255, 0, 0]);
+        assert_ne!(pal.cell(&c, false).fg, [255, 0, 0, 255]);
     }
 }

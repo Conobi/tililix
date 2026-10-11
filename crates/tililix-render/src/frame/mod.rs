@@ -356,7 +356,7 @@ impl Renderer {
         let cells = ctx.snap.screen().row(row);
         let colors = &mut self.scratch.colors;
         colors.clear();
-        colors.extend(cells.iter().map(|cell| ctx.palette.cell(cell)));
+        colors.extend(cells.iter().map(|cell| ctx.palette.cell(cell, false)));
         let Some(state) = self.rows.get_mut(row) else {
             return;
         };
@@ -452,7 +452,7 @@ impl Renderer {
             );
             if params.cursor_style == CursorStyle::Block {
                 if let Some(state) = self.rows.get(row) {
-                    let [r, g, b] = palette.cell(cell).plain_bg;
+                    let [r, g, b] = palette.cell(cell, false).plain_bg;
                     overlay::recolored_glyphs(state, col, [r, g, b, 255], palette.cursor(), glyphs);
                 }
             }
