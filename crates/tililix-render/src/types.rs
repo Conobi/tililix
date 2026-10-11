@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use tililix_vt::snapshot::{SelectionSpan, Snapshot};
 
-use crate::shader::library::ChainId;
+use crate::shader::inputs::PaneInputs;
+use crate::shader::library::{ShaderId, StackProgram};
 
 /// Interned font (face description at an absolute size, face name, size, scale);
 /// stable across fontmaps.
@@ -328,14 +329,39 @@ pub struct UnfocusedEffects {
     pub desaturation: f32,
 }
 
-/// The shader half of a frame's params. `frame_time` is pane time: the frame clock's time
-/// minus that of the pane's first drawn frame on any path, never reset.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A pane's running shader instance: names its per-pane state (buffers, load time). Minted by
+/// the caller from a process-wide counter, never reused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SlotId(pub u64);
+
+/// One running shader of a pane's stack: `slot` names its per-pane state (buffers, load time).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StackEntry {
+    pub slot: SlotId,
+    pub shader: ShaderId,
+}
+
+/// The shader half of a frame's params.
+#[derive(Debug, Clone, PartialEq)]
 pub struct ShaderFrame {
-    pub chain: ChainId,
-    /// Moves on every animation step, so an animating pane's frame key changes.
+    /// Running entries only (skipped ones left out), list order; never empty.
+    pub stack: Vec<StackEntry>,
+    /// Moves on every animation step and every wake event.
     pub anim_seq: u64,
+    /// Pane time (Ghostty clocks): frame-clock time minus that of the pane's first drawn frame
+    /// on any path, never reset.
     pub frame_time: Duration,
+    /// This frame's instant: `glib::monotonic_time()` µs, the surface frame clock's
+    /// `frame_time`.
+    pub now_us: i64,
+    pub inputs: PaneInputs,
+}
+
+/// One step handed to `render_shaded`: a stack entry's slot with its linked programs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StackStep {
+    pub slot: SlotId,
+    pub program: StackProgram,
 }
 
 /// Widget-owned half of a frame; the snapshot is the other half. Plain data, Send + 'static.
@@ -366,9 +392,10 @@ pub struct FrameParams {
 }
 
 impl FrameParams {
-    /// Hash of every field (floats by bit pattern) except `shader.frame_time`, deterministic
-    /// within one build; a frame-key component. Animation moves the key through `anim_seq`, so a
-    /// still shader pane whose input is unchanged renders nothing however much time passed.
+    /// Hash of every field (floats by bit pattern) except `shader.frame_time`, `shader.now_us`
+    /// and `shader.inputs`, deterministic within one build; a frame-key component. Animation
+    /// and wake events move the key through `anim_seq`, so a still shader pane whose input is
+    /// unchanged renders nothing however much time passed.
     /// Destructures `self`, so a new field cannot be left out.
     pub fn key_hash(&self) -> u64 {
         let Self {
@@ -400,7 +427,7 @@ impl FrameParams {
         hash_colour(background, &mut h);
         ligatures.hash(&mut h);
         feature_set.hash(&mut h);
-        shader.as_ref().map(|s| (s.chain, s.anim_seq)).hash(&mut h);
+        shader.as_ref().map(|s| (&s.stack, s.anim_seq)).hash(&mut h);
         h.finish()
     }
 }
@@ -613,11 +640,14 @@ pub enum GlError {
     Version { found: String },
     #[error("shader compile/link failed: {0}")]
     Shader(String),
-    /// The renderer gave up on a pane's custom shader chain after failing frames in a row
-    /// (`SHADER_FAILURE_LIMIT`); the chain's profile draws unshaded until it changes. Carries
-    /// the last frame's error.
-    #[error("shader chain failed: {0}")]
-    ShaderChainFailed(String),
+    /// One shader stopped in this pane: `SHADER_FAILURE_LIMIT` failing frames blamed on
+    /// `slot`, or a buffer larger than the card allows. `message` says which.
+    #[error("shader stopped in this pane: {message}")]
+    ShaderFailed { slot: SlotId, message: String },
+    /// `SHADER_FAILURE_LIMIT` failing frames no step could be blamed for: every shader of the
+    /// pane stops.
+    #[error("shaders stopped in this pane: {0}")]
+    StackFailed(String),
     #[error("framebuffer incomplete: {0:#x}")]
     Framebuffer(u32),
     #[error("GL error {0:#x}")]
@@ -679,6 +709,9 @@ const _: () = {
     send_static::<CursorStyle>();
     send_static::<UnfocusedEffects>();
     send_static::<ShaderFrame>();
+    send_static::<SlotId>();
+    send_static::<StackEntry>();
+    send_static::<StackStep>();
     send_static::<FrameParams>();
     send_static::<FrameKey>();
     send_static::<TargetId>();
@@ -697,7 +730,8 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::shader::library::ChainId;
+    use crate::shader::inputs::PaneInputs;
+    use crate::shader::library::ShaderId;
 
     /// Fixed params differing only in `shader`.
     fn params(shader: Option<ShaderFrame>) -> FrameParams {
@@ -722,32 +756,59 @@ mod tests {
         }
     }
 
-    /// The shader half for chain `chain` at step `anim_seq`, pane time `ms` milliseconds.
-    fn frame(chain: u32, anim_seq: u64, ms: u64) -> Option<ShaderFrame> {
+    /// The shader half: `(slot, shader)` entries at step `anim_seq`, pane time `ms`, instant `us`.
+    fn frame(entries: &[(u64, u32)], anim_seq: u64, ms: u64, us: i64) -> Option<ShaderFrame> {
         Some(ShaderFrame {
-            chain: ChainId::from_raw(chain),
+            stack: entries
+                .iter()
+                .map(|&(slot, shader)| StackEntry {
+                    slot: SlotId(slot),
+                    shader: ShaderId::from_raw(shader),
+                })
+                .collect(),
             anim_seq,
             frame_time: Duration::from_millis(ms),
+            now_us: us,
+            inputs: PaneInputs::default(),
         })
     }
 
     #[test]
-    fn key_hash_tracks_the_chain_and_the_animation_step() {
-        let base = params(frame(1, 0, 0)).key_hash();
+    fn key_hash_tracks_the_stack_and_the_animation_step() {
+        let base = params(frame(&[(1, 7)], 0, 0, 0)).key_hash();
         assert_ne!(params(None).key_hash(), base, "shaded vs unshaded");
-        assert_ne!(params(frame(2, 0, 0)).key_hash(), base, "another chain");
         assert_ne!(
-            params(frame(1, 1, 0)).key_hash(),
+            params(frame(&[(2, 7)], 0, 0, 0)).key_hash(),
             base,
-            "next animation step"
+            "another slot"
+        );
+        assert_ne!(
+            params(frame(&[(1, 8)], 0, 0, 0)).key_hash(),
+            base,
+            "another shader"
+        );
+        assert_ne!(
+            params(frame(&[(1, 7), (2, 9)], 0, 0, 0)).key_hash(),
+            base,
+            "a longer stack"
+        );
+        assert_ne!(
+            params(frame(&[(1, 7)], 1, 0, 0)).key_hash(),
+            base,
+            "next step"
         );
     }
 
     #[test]
-    fn key_hash_ignores_pane_time() {
+    fn key_hash_ignores_pane_time_the_instant_and_the_inputs() {
+        let mut moved = frame(&[(1, 7)], 3, 5_000, 9_999_999);
+        if let Some(shader) = moved.as_mut() {
+            shader.inputs.window_maximized = true;
+            shader.inputs.key_us = Some(5);
+        }
         assert_eq!(
-            params(frame(1, 3, 10)).key_hash(),
-            params(frame(1, 3, 5_000)).key_hash()
+            params(frame(&[(1, 7)], 3, 10, 100)).key_hash(),
+            params(moved).key_hash()
         );
     }
 

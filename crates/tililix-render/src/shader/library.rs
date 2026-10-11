@@ -15,6 +15,7 @@ use crate::ffi::epoxy_gl::RawGl;
 use crate::gl::{Gl, GlCaps};
 use crate::shader::dialect::{assemble_fragment, pass_vertex, select_dialect, ShaderDialect};
 use crate::shader::source::ShaderSource;
+use crate::shader::tililix::{TililixFunction, TililixLayout};
 use crate::shader::uniforms::STD140_SIZE;
 use crate::types::GlError;
 
@@ -53,17 +54,91 @@ pub enum ChainStatus {
     },
 }
 
-/// One linked pass program (`Globals` bound to binding 1, `iChannel0` to unit 0). A copyable
-/// handle, valid while its chain lives on the current context.
+/// One shader of this library: one per source content while referenced; never reused within
+/// a library, so a re-request after the last release gets a new id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ShaderId(u32);
+
+impl ShaderId {
+    /// Any id, for unit tests of other modules.
+    #[cfg(test)]
+    pub(crate) fn from_raw(raw: u32) -> Self {
+        Self(raw)
+    }
+}
+
+/// Why a shader cannot run on this context.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FailureKind {
+    /// The driver refused one of its programs; the log is the driver's.
+    Compile,
+    /// It has buffers or letter moves and the context cannot render into float textures.
+    NeedsFloatBuffers,
+    /// Tililix's own composite or stack programs cannot be built on this context; only a new
+    /// context can fix it.
+    Composite,
+}
+
+/// A failed shader: why, and the lines to show (at most 8 KiB in total).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShaderFailure {
+    pub kind: FailureKind,
+    pub log: Vec<String>,
+}
+
+/// Where a shader stands on this context.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShaderStatus {
+    Compiling,
+    Ready,
+    Failed(ShaderFailure),
+}
+
+/// A linked Tililix shader: its layout and one pass program per function it defines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TililixProgram {
+    layout: TililixLayout,
+    /// Indexed by `TililixFunction as usize`.
+    passes: [Option<PassProgram>; 9],
+}
+
+impl TililixProgram {
+    /// What the file defines and declares, as `validate` found it.
+    pub fn layout(&self) -> &TililixLayout {
+        &self.layout
+    }
+
+    /// The program running `function`; None when the file does not define it.
+    pub(crate) fn pass(&self, function: TililixFunction) -> Option<PassProgram> {
+        self.passes.get(function as usize).copied().flatten()
+    }
+}
+
+/// A ready shader's programs, as one step of a stack runs them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StackProgram {
+    Ghostty(PassProgram),
+    Tililix(TililixProgram),
+}
+
+/// One linked pass program: Ghostty's (`Globals` at binding 1, `iChannel0` at unit 0) or one
+/// Tililix function's. A copyable handle, valid while its shader lives on the current context.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PassProgram {
     program: glow::NativeProgram,
+    /// `tililixPassSize`, set per draw (Tililix programs only).
+    pass_size: Option<glow::NativeUniformLocation>,
 }
 
 impl PassProgram {
     /// The GL program the pass loop binds.
     pub(crate) fn program(self) -> glow::NativeProgram {
         self.program
+    }
+
+    /// Location of `tililixPassSize`; None for a Ghostty pass.
+    pub(crate) fn pass_size(self) -> Option<glow::NativeUniformLocation> {
+        self.pass_size
     }
 }
 
@@ -705,7 +780,10 @@ fn settle(
     raw.use_program(Some(program));
     raw.uniform_i32(raw.uniform_location(program, "iChannel0").as_ref(), 0);
     raw.use_program(None);
-    ProgramState::Linked(PassProgram { program })
+    ProgramState::Linked(PassProgram {
+        program,
+        pass_size: None,
+    })
 }
 
 #[cfg(test)]
@@ -718,6 +796,7 @@ mod tests {
     fn linked() -> ProgramState {
         ProgramState::Linked(PassProgram {
             program: glow::NativeProgram(NonZeroU32::new(7).expect("non-zero")),
+            pass_size: None,
         })
     }
 

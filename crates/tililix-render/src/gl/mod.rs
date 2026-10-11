@@ -540,9 +540,8 @@ mod tests {
 
     #[test]
     fn float_caps_follow_the_api_the_version_and_the_extensions() {
-        let ext = |names: &[&str]| -> HashSet<String> {
-            names.iter().map(|n| (*n).to_owned()).collect()
-        };
+        let ext =
+            |names: &[&str]| -> HashSet<String> { names.iter().map(|n| (*n).to_owned()).collect() };
         let none = ext(&[]);
         assert_eq!(float_caps(GlApi::Gl33Core, (3, 3), &none), (true, true));
         assert_eq!(float_caps(GlApi::Gles30, (3, 0), &none), (false, false));
@@ -552,7 +551,11 @@ mod tests {
             (true, false)
         );
         assert_eq!(
-            float_caps(GlApi::Gles30, (3, 1), &ext(&["GL_OES_texture_float_linear"])),
+            float_caps(
+                GlApi::Gles30,
+                (3, 1),
+                &ext(&["GL_OES_texture_float_linear"])
+            ),
             (false, true)
         );
     }

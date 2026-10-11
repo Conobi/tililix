@@ -27,11 +27,11 @@ use crate::gl::paint::{premultiplied_linear, FrameUniforms, PaintStats, Painter}
 use crate::gl::targets::{PresentTexture, SceneTarget};
 use crate::gl::Gl;
 use crate::shader::chain::{self, ShaderTargets};
-use crate::shader::library::{ChainId, PassProgram};
+use crate::shader::library::{PassProgram, StackProgram};
 use crate::shader::uniforms::{CursorQuad, UniformInputs, UniformState};
 use crate::types::{
     AtlasFormat, CellMetrics, CursorStyle, FeatureSetId, FenceHandle, FrameKey, GlError, GridId,
-    PaneMemory, PresentMode, ShaderFrame, SrgbAlpha, TargetId, UnfocusedEffects,
+    PaneMemory, PresentMode, ShaderFrame, SlotId, SrgbAlpha, StackStep, TargetId, UnfocusedEffects,
 };
 use colors::FramePalette;
 use rows::RowState;
@@ -66,9 +66,9 @@ pub trait FrameRenderer {
     fn memory(&self) -> PaneMemory;
     /// The encoding of the next frames; free textures of the other format are not reused.
     fn set_present_mode(&mut self, mode: PresentMode);
-    /// `render` through the pass chain `passes` (linked on this context, non-empty) when
-    /// `params.shader` is Some: cell-area scene, the passes, one composite. The default ignores
-    /// the chain and renders unshaded.
+    /// `render` through `stack` (programs linked on this context, list order) when
+    /// `params.shader` is Some: cell-area pictures, the steps, one composite. The default
+    /// ignores the stack and renders unshaded.
     fn render_shaded(
         &mut self,
         gl: &Gl,
@@ -76,9 +76,9 @@ pub trait FrameRenderer {
         grid: &GridHandle,
         snapshot: &Snapshot,
         params: &FrameParams,
-        passes: &[PassProgram],
+        stack: &[StackStep],
     ) -> Result<RenderedFrame, RenderError> {
-        let _ = passes;
+        let _ = stack;
         self.render(gl, fonts, grid, snapshot, params)
     }
 }
@@ -114,11 +114,12 @@ pub struct Renderer {
     uniforms: UniformState,
     /// Snapshot generation of the last shader frame.
     uniform_generation: Option<u64>,
-    /// Shader frames of `failing_chain` failed in a row; another chain or an unshaded frame
-    /// starts the count over, so failures never carry from one chain to the next.
+    /// Shader frames of `failing_stack` failed in a row; another stack or an unshaded frame
+    /// starts the count over, so failures never carry from one stack to the next.
     shader_failures: u32,
-    /// The chain of the last shaded frame attempted.
-    failing_chain: Option<ChainId>,
+    /// Slots of the last shaded frame attempted; another stack or an unshaded frame starts the
+    /// count over.
+    failing_stack: Vec<SlotId>,
     _owner_thread: PhantomData<*const ()>,
 }
 
@@ -171,7 +172,7 @@ struct ChainFrame<'a> {
     grid: &'a GridHandle,
     snapshot: &'a Snapshot,
     params: &'a FrameParams,
-    shader: ShaderFrame,
+    shader: &'a ShaderFrame,
     passes: &'a [PassProgram],
 }
 
@@ -227,7 +228,7 @@ impl Renderer {
             uniforms: UniformState::new(),
             uniform_generation: None,
             shader_failures: 0,
-            failing_chain: None,
+            failing_stack: Vec::new(),
             _owner_thread: PhantomData,
         }
     }
@@ -710,9 +711,8 @@ impl Renderer {
             focused: params.focused,
             colors: snapshot.colors(),
             selection: params.selection_color,
-            // The pane's mouse and date join the frame with its Tililix inputs.
-            mouse: [0.0; 4],
-            date: [0.0; 4],
+            mouse: shader.inputs.mouse.shadertoy,
+            date: shader.inputs.date,
         };
         let block = self.uniforms.advance(&inputs).to_std140();
         self.uniform_generation = Some(generation);
@@ -849,11 +849,11 @@ impl FrameRenderer for Renderer {
         self.mode = mode;
     }
 
-    /// Unshaded when `params.shader` is None, `passes` is empty or the cell area has no
-    /// height, or when the context cannot build the composite program (that failure is cached,
-    /// never retried in a frame). `SHADER_FAILURE_LIMIT` failing shader frames of one chain in a
-    /// row (GL errors, a lost context excepted) return `GlError::ShaderChainFailed`; a success,
-    /// a frame of another chain or an unshaded frame starts the count over.
+    /// Unshaded when `params.shader` is None, `stack` is empty or holds a Tililix step, the
+    /// cell area has no height, or the context cannot build the composite program (cached,
+    /// never retried in a frame). `SHADER_FAILURE_LIMIT` failing frames of one stack in a row
+    /// (GL errors, a lost context excepted) return `GlError::StackFailed`; a success, another
+    /// stack or an unshaded frame starts the count over.
     fn render_shaded(
         &mut self,
         gl: &Gl,
@@ -861,19 +861,30 @@ impl FrameRenderer for Renderer {
         grid: &GridHandle,
         snapshot: &Snapshot,
         params: &FrameParams,
-        passes: &[PassProgram],
+        stack: &[StackStep],
     ) -> Result<RenderedFrame, RenderError> {
         let cell_height = params.size_px.1.saturating_sub(params.top_inset_px);
-        let shader = match params.shader {
-            Some(shader) if !passes.is_empty() && cell_height > 0 && params.size_px.0 > 0 => shader,
+        let passes: Option<Vec<PassProgram>> = stack
+            .iter()
+            .map(|step| match step.program {
+                StackProgram::Ghostty(pass) => Some(pass),
+                StackProgram::Tililix(_) => None,
+            })
+            .collect();
+        let (shader, passes) = match (params.shader.as_ref(), passes) {
+            (Some(shader), Some(passes))
+                if !passes.is_empty() && cell_height > 0 && params.size_px.0 > 0 =>
+            {
+                (shader, passes)
+            }
             _ => return self.render(gl, fonts, grid, snapshot, params),
         };
         if gl.composite_program().is_err() {
-            // Cached failure, never rebuilt here: the library reports the chain failed.
             return self.render(gl, fonts, grid, snapshot, params);
         }
-        if self.failing_chain != Some(shader.chain) {
-            self.failing_chain = Some(shader.chain);
+        let slots: Vec<SlotId> = stack.iter().map(|step| step.slot).collect();
+        if self.failing_stack != slots {
+            self.failing_stack = slots;
             self.shader_failures = 0;
         }
         let frame = ChainFrame {
@@ -881,7 +892,7 @@ impl FrameRenderer for Renderer {
             snapshot,
             params,
             shader,
-            passes,
+            passes: &passes,
         };
         match self.render_chain(gl, fonts, &frame) {
             Ok(rendered) => {
@@ -900,7 +911,7 @@ impl FrameRenderer for Renderer {
                     return Err(RenderError::Gl(err));
                 }
                 self.shader_failures = 0;
-                Err(RenderError::Gl(GlError::ShaderChainFailed(err.to_string())))
+                Err(RenderError::Gl(GlError::StackFailed(err.to_string())))
             }
             Err(other) => Err(other),
         }

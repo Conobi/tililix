@@ -104,7 +104,13 @@ pub(crate) struct ColorTarget {
 impl ColorTarget {
     /// A premultiplied-linear picture of the cell area, sampled with linear filtering.
     pub(crate) fn picture(gl: &Gl, size: (u32, u32)) -> Result<Self, GlError> {
-        Self::new(gl, "shader picture", size, TexelFormat::SRGB8_ALPHA8, glow::LINEAR)
+        Self::new(
+            gl,
+            "shader picture",
+            size,
+            TexelFormat::SRGB8_ALPHA8,
+            glow::LINEAR,
+        )
     }
 
     /// The opacity limit of the cell area: one 8-bit channel.

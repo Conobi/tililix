@@ -33,7 +33,11 @@ impl StackPrograms {
         let prefix = shader_prefix(api);
         let vertex = format!("{prefix}{FULLSCREEN_VERT}");
         let mut built = Vec::with_capacity(3);
-        for (name, body) in [("lay", LAY_FRAG), ("alpha", ALPHA_FRAG), ("limit", LIMIT_FRAG)] {
+        for (name, body) in [
+            ("lay", LAY_FRAG),
+            ("alpha", ALPHA_FRAG),
+            ("limit", LIMIT_FRAG),
+        ] {
             match raw.program_new(&vertex, &format!("{prefix}{body}")) {
                 Ok(id) => built.push(id),
                 Err(err) => {
