@@ -39,6 +39,7 @@ use crate::types::{
     PaneMemory, PresentMode, ShaderFrame, SlotId, SrgbAlpha, StackStep, TargetId, UnfocusedEffects,
 };
 use colors::FramePalette;
+use grid::GridView;
 use moves::{MoveFrame, Moves};
 use rows::RowState;
 
@@ -746,12 +747,13 @@ impl Renderer {
         let base = premultiplied_linear(palette.clear());
         let facts = self.frame_facts(frame, uniforms, &metrics, cell);
         let pane = pane_block(&shader.inputs, &facts, shader.now_us);
+        let grid = self.sync_grid(gl, snapshot, palette, steps, stats)?;
         let inputs = TililixInputs {
             globals,
             pane: &pane,
             base,
             opacity: base[3],
-            grid: None,
+            grid,
         };
         let (globals_buffer, pane_buffer) = self.stack.upload_tililix(gl, &inputs)?;
         let letters = slots_with(steps, TililixFunction::MoveLetter);
@@ -799,6 +801,27 @@ impl Renderer {
                 user_passes: buffers.user_passes + moved + layers.user_passes,
             },
         ))
+    }
+
+    /// Uploads the cell grid's changed rows when a step of `steps` reads it (its layout says
+    /// `uses_grid`); the grid's texture then, None otherwise (the stack binds a blank one).
+    fn sync_grid(
+        &mut self,
+        gl: &Gl,
+        snapshot: &Snapshot,
+        palette: &FramePalette,
+        steps: &[StackStep],
+        stats: &mut FrameStats,
+    ) -> Result<Option<glow::NativeTexture>, GlError> {
+        let wanted = steps.iter().any(|step| {
+            matches!(&step.program, StackProgram::Tililix(program) if program.layout().uses_grid)
+        });
+        if !wanted {
+            return Ok(None);
+        }
+        let view = GridView::new(palette);
+        stats.grid_upload_bytes += self.cell_grid.sync(gl, snapshot, &view)?;
+        Ok(self.cell_grid.texture())
     }
 
     /// What the renderer knows of this frame for `TililixPane`: grid and cell size, when the

@@ -302,3 +302,50 @@ fn tililix_golden_a_ghostty_pass_limits_the_front_steps_after_it() {
         assert_tililix_golden("ghostty_then_front", api, &img);
     }
 }
+
+/// White when the grid and the renderer's facts read as the scene says: first cell `r`, 20×3
+/// cells, cursor after `three`, no history.
+const FACTS_PROBE: &str = "#pragma tililix
+vec4 background(vec2 fragCoord, vec4 picture) {
+    TililixCell first = tililixCell(ivec2(0, 0));
+    bool grid = first.codepoint == 114u && tililixGridSize == ivec2(20, 3);
+    bool cell = tililixCellSize.x > 0.0 && tililixCursorCell == ivec2(5, 2);
+    bool scroll = tililixScrollbackRows == 0 && tililixScrollOffset == 0;
+    return vec4(grid ? 1.0 : 0.0, cell ? 1.0 : 0.0, scroll ? 1.0 : 0.0, 1.0);
+}
+";
+
+#[test]
+fn the_grid_and_the_frame_facts_reach_a_shader_that_reads_the_grid() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = scene(api);
+        let p0 = fx.params(&snap);
+        let (lib, chain) = library_with(&fx, &[inline(FACTS_PROBE)]);
+        let stack = steps(&lib, &chain).expect("ready");
+        let mut p = p0.clone();
+        p.shader = at(&chain, 0, 0);
+        let (stats, img) = fx.draw_shaded(&snap, &p, &stack);
+        assert_eq!(
+            px(&img, fx.center(&p, 1, 15)),
+            [255, 255, 255, 255],
+            "{api:?}"
+        );
+        assert_eq!(
+            stats.grid_upload_bytes,
+            20 * 3 * 16,
+            "{api:?}: every row once"
+        );
+        p.shader = at(&chain, 1, 16);
+        let (still, _) = fx.draw_shaded(&snap, &p, &stack);
+        assert_eq!(
+            still.grid_upload_bytes, 0,
+            "{api:?}: a still frame sends nothing"
+        );
+        let mut pond = p0.clone();
+        let (pond_lib, pond_chain) = library_with(&fx, &[inline(BLUE_POND)]);
+        pond.shader = at(&pond_chain, 0, 0);
+        let (none, _) =
+            fx.draw_shaded(&snap, &pond, &steps(&pond_lib, &pond_chain).expect("ready"));
+        assert_eq!(none.grid_upload_bytes, 0, "{api:?}: no step reads the grid");
+    }
+}

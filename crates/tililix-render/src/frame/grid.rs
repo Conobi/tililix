@@ -2,14 +2,6 @@
 //! texel y 0, packed from the snapshot (after the terminal lock is released) and sent row by
 //! row as rows change. Owner thread; every method taking a `&Gl` needs that context current.
 
-#![cfg_attr(
-    not(feature = "test-egl"),
-    expect(
-        dead_code,
-        reason = "the shader stack is the first caller of CellGrid::sync"
-    )
-)]
-
 use tililix_vt::snapshot::{SelectionSpan, Snapshot};
 use tililix_vt::{Cell, CellFlags};
 
