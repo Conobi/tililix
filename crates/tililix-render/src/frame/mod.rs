@@ -237,7 +237,7 @@ impl Renderer {
             cell_grid: grid::CellGrid::default(),
             hidden: None,
             stack: PaneStack::new(),
-            moves: Moves,
+            moves: Moves::default(),
             uniforms: UniformState::new(),
             uniform_generation: None,
             _owner_thread: PhantomData,
