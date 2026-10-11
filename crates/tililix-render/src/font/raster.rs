@@ -6,7 +6,7 @@ use pango::prelude::*;
 use crate::types::{AtlasFormat, CellMetrics, GlyphBitmap, GlyphFlags, GlyphKey};
 
 /// Transparent border around the ink, device px.
-const PAD: f64 = 1.0;
+pub(crate) const PAD: f64 = 1.0;
 /// Share of a cell left empty on each side of a colour glyph (Ghostty's emoji padding).
 const COVER_SIDE_PAD: f64 = 0.025;
 

@@ -6,6 +6,7 @@ use std::mem::size_of;
 use tililix_vt::{Cell, CellFlags};
 
 use super::colors::CellColors;
+use crate::font::raster::PAD;
 use crate::font::shape::{CellInput, CellKind, ShapedGlyph};
 use crate::gl::instances::{glyph_flags, BgInstance, GlyphInstance};
 use crate::types::{AtlasFormat, CellMetrics, FontStyle, GlyphEntry, GlyphKey};
@@ -89,8 +90,9 @@ pub(super) fn lead_col(cells: &[Cell], col: usize) -> usize {
 /// - a text cell that drew no ink of its own is a ligature part (Fira Code inks `==>` from its
 ///   last cell, Cascadia Code `->` from its first): it joins an inked glyph whose ink covers
 ///   its centre, through a run of such cells next to that glyph's cell;
-/// - two inked neighbours whose ink both crosses their shared edge are halves of one
-///   ligature (Fira Code's `=>`).
+/// - two upright inked neighbours whose ink (the atlas quad less its border) both crosses
+///   their shared edge are halves of one ligature (Fira Code's `=>`, `__`). Italic cells are
+///   left out: slanted letters reach both ways without being ligatures.
 ///
 /// An overhang into an inked or blank neighbour (`f` reaching over `i`) joins nothing. Run
 /// after every quad of the row is pushed; `ink` is scratch (per cell, its ink's x extent).
@@ -102,7 +104,12 @@ pub(super) fn anchor_clusters(
 ) {
     let n = cells.len();
     let atlas = |g: &GlyphInstance| g.flags & glyph_flags::SOLID == 0;
-    let extent = |g: &GlyphInstance| (i64::from(g.x), i64::from(g.x) + i64::from(g.w));
+    // Atlas quads carry a transparent border; ink starts inside it.
+    let pad = PAD as i64;
+    let extent = |g: &GlyphInstance| {
+        let (left, right) = (i64::from(g.x), i64::from(g.x) + i64::from(g.w));
+        (left + pad, (right - pad).max(left + pad))
+    };
     ink.clear();
     ink.resize(n, None);
     for (g, &cell) in state.glyphs.iter().zip(&state.glyph_cells) {
@@ -138,8 +145,9 @@ pub(super) fn anchor_clusters(
     }
     for c in 1..n {
         let edge = i64::from(cell_x(c, m));
+        let upright = !cells[c - 1].attrs.italic && !cells[c].attrs.italic;
         let halves = match (ink[c - 1], ink[c]) {
-            (Some((_, right)), Some((left, _))) => right > edge && left < edge,
+            (Some((_, right)), Some((left, _))) => upright && right > edge && left < edge,
             _ => false,
         };
         if spacer(c) || (halves && !spacer(c - 1)) {
@@ -686,7 +694,8 @@ pub(super) mod tests {
         assert!(s.glyphs.is_empty());
     }
 
-    /// An inked atlas quad `w` px wide at `x`, as `place_glyphs` emits it.
+    /// An inked atlas quad `w` px wide at `x` (ink plus the 1 px border), as `place_glyphs`
+    /// emits it.
     fn ink(x: i16, w: u16) -> GlyphInstance {
         GlyphInstance {
             x,
@@ -738,14 +747,14 @@ pub(super) mod tests {
     #[test]
     fn a_ligature_drawn_as_two_halves_reaching_across_anchors_to_its_first_cell() {
         // Fira Code's `=>`: each half inks its own cell and reaches into the other's.
-        let quads = [(ink(1, 12), 0, 0), (ink(9, 13), 1, 1)];
+        let quads = [(ink(1, 12), 0, 0), (ink(8, 13), 1, 1)];
         let (anchors, cells) = clusters(&text("=>"), &quads);
         assert_eq!((anchors, cells), (vec![0, 0], vec![[0, 1], [0, 1]]));
     }
 
     #[test]
     fn a_three_cell_ligature_in_halves_chains_to_its_first_cell() {
-        let quads = [(ink(1, 12), 0, 0), (ink(9, 13), 1, 1), (ink(19, 8), 2, 2)];
+        let quads = [(ink(1, 12), 0, 0), (ink(8, 14), 1, 1), (ink(18, 9), 2, 2)];
         let (anchors, _) = clusters(&text("==>"), &quads);
         assert_eq!(anchors, vec![0, 0, 0]);
     }
@@ -792,5 +801,71 @@ pub(super) mod tests {
             vt_cell('a', CellFlags::empty()),
         ];
         assert_eq!([0, 1, 2, 7].map(|c| lead_col(&cells, c)), [0, 0, 2, 7]);
+    }
+
+    /// Bundled `family` at `points` (96 dpi, scale 1, ligatures on) shaping `row`, italic or
+    /// not, as `build_row` does; the row after `anchor_clusters` and the metrics.
+    fn shaped_row(family: &str, points: f64, row: &str, italic: bool) -> (RowState, CellMetrics) {
+        use crate::font::fonts::font_common;
+        use crate::font::system::FontSystem;
+        use crate::types::{FontRenderOptions, FontSpec, HintStyle};
+        font_common::init();
+        let mut fonts = FontSystem::new();
+        let options = FontRenderOptions {
+            hint_style: HintStyle::Slight,
+        };
+        let spec = FontSpec::new(family, points, 96.0, 1.0, options);
+        let grid = fonts.acquire(&spec).expect("bundled font");
+        let features = fonts.intern_features(&grid, &[], true);
+        let m = fonts.metrics(&grid);
+        fonts.begin_frame();
+        let mut cells = text(row);
+        cells.iter_mut().for_each(|c| c.attrs.italic = italic);
+        let colors = vec![cc(W, None); cells.len()];
+        let mut inputs = Vec::new();
+        cell_inputs(&cells, &colors, None, &mut inputs);
+        let mut shaped = Vec::new();
+        fonts.shape_row(&grid, features, &inputs, &mut shaped);
+        let mut s = RowState::default();
+        place_glyphs(
+            0,
+            &shaped,
+            &colors,
+            &m,
+            &mut |key| fonts.glyph(&grid, key),
+            &mut s,
+        );
+        anchor_clusters(&cells, &m, &mut Vec::new(), &mut s);
+        (s, m)
+    }
+
+    /// Whether cell 1 of `row` joined cell 0's cluster.
+    fn joined(family: &str, row: &str, italic: bool) -> bool {
+        shaped_row(family, 14.0, row, italic).0.anchors.get(1) == Some(&0)
+    }
+
+    #[test]
+    fn real_ligatures_in_halves_join_and_plain_letters_do_not() {
+        assert!(
+            joined("Fira Code", "=>", false),
+            "Fira Code's => is one ligature"
+        );
+        assert!(joined("Fira Code", "__", false), "Fira Code ligates __ too");
+        for pair in ["mm", "ww", "WW", "MM", "__"] {
+            assert!(!joined("Fira Mono", pair, false), "{pair} in Fira Mono");
+        }
+        for pair in ["mm", "ww", "WW", "MM"] {
+            assert!(!joined("Fira Code", pair, false), "{pair} in Fira Code");
+        }
+    }
+
+    #[test]
+    fn slanted_letters_reaching_both_ways_stay_apart() {
+        for pair in ["@@", "QQ", "//", "%%"] {
+            assert!(!joined("Fira Mono", pair, true), "italic {pair}");
+        }
+        for pair in ["gg", "qq", "yy", "@@"] {
+            assert!(!joined("Cascadia Code", pair, true), "italic {pair}");
+        }
     }
 }
