@@ -84,17 +84,21 @@ pub(crate) const GLOBALS: &str = "layout(std140) uniform Globals {
 };
 ";
 
-/// Ghostty's cursor-style macros, `iChannel0` (unit 0, set by the caller), the output and
-/// the `texture2D` alias.
-const DECLARATIONS: &str = "#define CURSORSTYLE_BLOCK        0
+/// Ghostty's cursor-style macros, shared by Ghostty and Tililix programs.
+pub(crate) const CURSOR_STYLES: &str = "#define CURSORSTYLE_BLOCK        0
 #define CURSORSTYLE_BLOCK_HOLLOW 1
 #define CURSORSTYLE_BAR          2
 #define CURSORSTYLE_UNDERLINE    3
 #define CURSORSTYLE_LOCK         4
-uniform sampler2D iChannel0;
-layout(location = 0) out vec4 _fragColor;
-#define texture2D texture
 ";
+
+/// A Ghostty pass's `iChannel0` (unit 0, set by the caller) and output.
+const CHANNEL_AND_OUTPUT: &str = "uniform sampler2D iChannel0;
+layout(location = 0) out vec4 _fragColor;
+";
+
+/// Shadertoy's `texture2D` spelling, kept working.
+pub(crate) const TEXTURE2D: &str = "#define texture2D texture\n";
 
 /// GLSL ES cannot overload a built-in: a user `normalize` becomes `_tl_normalize`, and these
 /// wrappers (defined before the macro, so they call the built-in) keep one-argument calls.
@@ -123,7 +127,7 @@ fn is_es(dialect: ShaderDialect) -> bool {
 }
 
 /// The `#version` line; both stages of a program share it (GLSL ES requires one version).
-fn version_line(dialect: ShaderDialect) -> &'static str {
+pub(crate) fn version_line(dialect: ShaderDialect) -> &'static str {
     match dialect {
         ShaderDialect::Glsl430Core => "#version 430 core\n",
         ShaderDialect::Glsl330Core { .. } => "#version 330 core\n",
@@ -134,7 +138,7 @@ fn version_line(dialect: ShaderDialect) -> &'static str {
 }
 
 /// Default precisions, required by GLSL ES; empty on desktop GL.
-fn precision(dialect: ShaderDialect) -> &'static str {
+pub(crate) fn precision(dialect: ShaderDialect) -> &'static str {
     if is_es(dialect) {
         ES_PRECISION
     } else {
@@ -142,9 +146,9 @@ fn precision(dialect: ShaderDialect) -> &'static str {
     }
 }
 
-/// Ghostty's prefix adapted to `dialect`, `#line 1`, then the user text.
-pub fn assemble_fragment(dialect: ShaderDialect, source: &ShaderSource) -> String {
-    let extension = match dialect {
+/// The extension line `dialect` enables (420pack, implicit conversions), or nothing.
+pub(crate) fn extension_line(dialect: ShaderDialect) -> &'static str {
+    match dialect {
         ShaderDialect::Glsl330Core { pack420: true } => {
             "#extension GL_ARB_shading_language_420pack : enable\n"
         }
@@ -153,19 +157,29 @@ pub fn assemble_fragment(dialect: ShaderDialect, source: &ShaderSource) -> Strin
             ..
         } => "#extension GL_EXT_shader_implicit_conversions : enable\n",
         _ => "",
-    };
-    let wrappers = if is_es(dialect) && source.defines_normalize() {
+    }
+}
+
+/// The `_tl_normalize` wrappers when `dialect` is ES and `source` defines `normalize`.
+pub(crate) fn normalize_wrappers(dialect: ShaderDialect, source: &ShaderSource) -> &'static str {
+    if is_es(dialect) && source.defines_normalize() {
         NORMALIZE_WRAPPERS
     } else {
         ""
-    };
+    }
+}
+
+/// Ghostty's prefix adapted to `dialect`, `#line 1`, then the user text.
+pub fn assemble_fragment(dialect: ShaderDialect, source: &ShaderSource) -> String {
     [
         version_line(dialect),
-        extension,
+        extension_line(dialect),
         precision(dialect),
         GLOBALS,
-        DECLARATIONS,
-        wrappers,
+        CURSOR_STYLES,
+        CHANNEL_AND_OUTPUT,
+        TEXTURE2D,
+        normalize_wrappers(dialect, source),
         MAIN,
         source.text(),
     ]
@@ -234,8 +248,9 @@ fn digits(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        assemble_fragment, map_info_log, pass_vertex, select_dialect, ShaderDialect,
-        ShaderExtensions, GLOBALS,
+        assemble_fragment, extension_line, map_info_log, normalize_wrappers, pass_vertex,
+        precision, select_dialect, version_line, ShaderDialect, ShaderExtensions, CURSOR_STYLES,
+        GLOBALS, TEXTURE2D,
     };
     use crate::gl::GlApi;
     use crate::shader::source::{validate, ShaderSource};
@@ -363,6 +378,26 @@ void main() { mainImage(_fragColor, gl_FragCoord.xy); }
         for (dialect, head) in all_dialects().into_iter().zip(heads) {
             let expected = format!("{head}{GLOBALS}{TAIL}{ENTRY}{PLAIN}");
             assert_eq!(assemble_fragment(dialect, &user), expected, "{dialect:?}");
+        }
+    }
+
+    #[test]
+    fn dialect_pieces_rebuild_the_ghostty_prefix() {
+        let user = source(DEFINES);
+        for dialect in all_dialects() {
+            let head = [
+                version_line(dialect),
+                extension_line(dialect),
+                precision(dialect),
+            ]
+            .concat();
+            let text = assemble_fragment(dialect, &user);
+            assert!(
+                text.starts_with(&format!("{head}{GLOBALS}{CURSOR_STYLES}")),
+                "{dialect:?}"
+            );
+            let tail = format!("{TEXTURE2D}{}{ENTRY}", normalize_wrappers(dialect, &user));
+            assert!(text.contains(&tail), "{dialect:?}");
         }
     }
 
