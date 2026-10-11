@@ -348,9 +348,14 @@ fn gl_signatures() {
     instance::<BgInstance>();
     instance::<GlyphInstance>();
     instance::<ImageInstance>();
-    let _: [u8; 2] = [glyph_flags::COLOR_ATLAS, glyph_flags::SOLID];
+    let _: [u8; 3] = [
+        glyph_flags::COLOR_ATLAS,
+        glyph_flags::SOLID,
+        glyph_flags::STATIC,
+    ];
     let _ = GlyphInstance {
         bg: [0; 4],
+        cell: [0u16; 2],
         ..GlyphInstance::default()
     };
 
