@@ -319,3 +319,27 @@ fn tililix_cursor_track_a_non_finite_shift_moves_nothing() {
         );
     }
 }
+
+/// Cell (5, 0) moves 8 px down. Red = `iCurrentCursor`, green = `tililixCursorMoved` are
+/// `MOVED`, blue = the cursor picture is drawn at that quad's top-left.
+const DOWN: &str = r#"#pragma tililix
+float near4(vec4 a, vec4 b) { return all(lessThan(abs(a - b), vec4(0.5))) ? 1.0 : 0.0; }
+vec2 moveLetter(ivec2 cell) { return cell == ivec2(5, 0) ? vec2(0.0, -8.0) : vec2(0.0); }
+vec4 front(vec2 fragCoord, vec4 picture) {
+    vec4 moved = MOVED;
+    float drawn = texelFetch(tililixCursor, ivec2(moved.xy) + ivec2(1, -1), 0).a;
+    return vec4(near4(iCurrentCursor, moved), near4(tililixCursorMoved, moved), step(0.5, drawn), 1.0);
+}
+"#;
+
+#[test]
+fn tililix_cursor_track_follows_a_vertical_shift() {
+    for api in apis_under_test() {
+        let text = |fx: &Fixture| {
+            let r = real(fx, 0, 5);
+            DOWN.replace("MOVED", &glsl([r[0], r[1] - 8.0, r[2], r[3]]))
+        };
+        let frames = run(api, text, &[(0, &b"\x1b[1;6H"[..])]);
+        assert_eq!(frames[0].0, [255, 255, 255, 255], "{api:?}");
+    }
+}

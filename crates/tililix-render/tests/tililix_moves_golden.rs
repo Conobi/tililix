@@ -294,3 +294,90 @@ fn tililix_moves_golden_cursor_on_a_wide_second_half_follows_its_first_half() {
         assert_moves_golden("cursor_wide_second_half", &img);
     }
 }
+
+/// A warp taking ink from half the x: the picture stretches to twice its width.
+fn halve_x() -> String {
+    "#pragma tililix\nvec2 warp(vec2 fragCoord) {\n    return vec2(fragCoord.x * 0.5, fragCoord.y);\n}\n"
+        .to_owned()
+}
+
+/// Whether cell (row, col)'s centre shows the red background of `RED_AT_COL_4`.
+fn red(sc: &Scene, p: &FrameParams, img: &Image, row: u32, col: u32) -> bool {
+    near(px(img, sc.fx.center(p, row, col)), [200, 30, 40, 255], 2)
+}
+
+const RED_AT_COL_4: &[u8] = b"\x1b[1;5H\x1b[48;2;200;30;40m \x1b[0m";
+
+#[test]
+fn tililix_moves_two_letter_shaders_add_their_shifts() {
+    for api in apis_under_test() {
+        let mut sc = scene(api, (3, 10), b"Ab");
+        let p = sc.params();
+        let m = sc.fx.metrics;
+        let first = letters(&m, &[((0, 0), (3, 0))]);
+        let second = letters(&m, &[((0, 0), (2, 1))]);
+        let (_, img) = sc.draw(&[first, second], &p);
+        assert_eq!(sc.ink(&p, &img, 0, 0), 0, "{api:?}: A left its cell");
+        assert_eq!(
+            sc.ink(&p, &img, 0, 3),
+            0,
+            "{api:?}: not the first shift alone"
+        );
+        assert!(
+            sc.ink(&p, &img, 1, 5) > 5,
+            "{api:?}: A moved by both shifts"
+        );
+    }
+}
+
+#[test]
+fn tililix_moves_warps_apply_in_list_order() {
+    for api in apis_under_test() {
+        let mut sc = scene(api, (2, 10), RED_AT_COL_4);
+        let p = sc.params();
+        let (_, plain) = sc.fx.draw(&sc.snap, &p);
+        assert!(red(&sc, &p, &plain, 0, 4), "{api:?}: the plain frame");
+        let slide = slide_left(&sc.fx.metrics, 2);
+        let (_, img) = sc.draw(&[slide.clone(), halve_x()], &p);
+        let at = |col| red(&sc, &p, &img, 0, col);
+        assert_eq!(
+            [4, 5, 6, 7].map(at),
+            [true, true, false, false],
+            "{api:?}: the second warp reads the first one's picture"
+        );
+        let (_, img) = sc.draw(&[halve_x(), slide], &p);
+        let at = |col| red(&sc, &p, &img, 0, col);
+        assert_eq!(
+            [4, 5, 6, 7].map(at),
+            [false, false, true, true],
+            "{api:?}: swapped, the other way round"
+        );
+    }
+}
+
+#[test]
+fn tililix_moves_a_warp_bends_moved_letters_and_the_cursor() {
+    for api in apis_under_test() {
+        let mut sc = scene(api, (3, 10), b"a\x1b[1;3H");
+        let mut p = sc.params();
+        p.cursor_visible = true;
+        p.cursor_style = CursorStyle::Block;
+        let m = sc.fx.metrics;
+        let moves = letters(&m, &[((0, 0), (4, 1)), ((2, 0), (3, 0))]);
+        let (plain, img) = sc.draw(&[moves, slide_left(&m, 2)], &p);
+        let (cursor, base) = (sc.at(&p, &plain, 0, 2), sc.at(&p, &plain, 2, 9));
+        assert!(
+            near(sc.at(&p, &img, 0, 3), cursor, 2),
+            "{api:?}: cursor 2 + 3 - 2"
+        );
+        assert!(
+            near(sc.at(&p, &img, 0, 2), base, 2),
+            "{api:?}: its cell is empty"
+        );
+        assert!(
+            sc.ink(&p, &img, 1, 2) > 5,
+            "{api:?}: a at 0 + 4 - 2, one row down"
+        );
+        assert_eq!(sc.ink(&p, &img, 0, 0), 0, "{api:?}: a left its cell");
+    }
+}
