@@ -647,8 +647,9 @@ impl Renderer {
         })
     }
 
-    /// Pictures, uniforms, the stack's steps and the composite into `target`. GL errors left
-    /// by earlier work are drained first, so none is blamed on this frame's steps. A
+    /// Pictures, uniforms, the stack's steps and the composite into `target`. While a recent
+    /// failure is being diagnosed, GL errors left by earlier work are drained first, so none is
+    /// blamed on this frame's steps. A
     /// Ghostty-only stack paints its scene and runs its passes as the unshaded path's
     /// successor always did; a stack with a Tililix step goes through `draw_tililix`.
     fn draw_stack(
@@ -659,8 +660,10 @@ impl Renderer {
         target: TargetId,
         stats: &mut FrameStats,
     ) -> Result<(FenceHandle, PaintStats), StackError> {
-        if let Err(GlError::ContextLost) = gl.check_error() {
-            return Err(GlError::ContextLost.into());
+        if self.stack.diagnose() {
+            if let Err(GlError::ContextLost) = gl.check_error() {
+                return Err(GlError::ContextLost.into());
+            }
         }
         let StackFrame {
             grid,
@@ -885,12 +888,8 @@ impl Renderer {
             steps,
             ..
         } = *frame;
-        let unshaded = FrameParams {
-            shader: None,
-            ..params.clone()
-        };
         let key = |fonts: &FontSystem| {
-            FrameKey::new(snapshot, &unshaded, fonts.epoch(grid), grid.id(), metrics)
+            FrameKey::unshaded(snapshot, params, fonts.epoch(grid), grid.id(), metrics)
         };
         stats.rows_in_frame = idx(snapshot.rows());
         if !moving(steps) && self.stack.pictures_hold(key(fonts), tililix) {
@@ -1133,7 +1132,7 @@ impl FrameRenderer for Renderer {
         };
         match self.render_stack(gl, fonts, &frame) {
             Ok(rendered) => {
-                self.stack.succeeded();
+                self.stack.succeeded(shader.now_us);
                 Ok(rendered)
             }
             Err(err) => Err(self.stack.conclude(err)),

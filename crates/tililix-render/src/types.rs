@@ -398,6 +398,16 @@ impl FrameParams {
     /// unchanged renders nothing however much time passed.
     /// Destructures `self`, so a new field cannot be left out.
     pub fn key_hash(&self) -> u64 {
+        self.hash_with(self.shader.as_ref())
+    }
+
+    /// `key_hash` of these params with `shader` None, without copying them.
+    pub(crate) fn unshaded_key_hash(&self) -> u64 {
+        self.hash_with(None)
+    }
+
+    /// `key_hash` with `shader` standing for the shader half.
+    fn hash_with(&self, shader: Option<&ShaderFrame>) -> u64 {
         let Self {
             size_px,
             scale,
@@ -411,7 +421,7 @@ impl FrameParams {
             background,
             ligatures,
             feature_set,
-            shader,
+            shader: _,
         } = self;
         let mut h = std::hash::DefaultHasher::new();
         size_px.hash(&mut h);
@@ -427,7 +437,7 @@ impl FrameParams {
         hash_colour(background, &mut h);
         ligatures.hash(&mut h);
         feature_set.hash(&mut h);
-        shader.as_ref().map(|s| (&s.stack, s.anim_seq)).hash(&mut h);
+        shader.map(|s| (&s.stack, s.anim_seq)).hash(&mut h);
         h.finish()
     }
 }
@@ -462,6 +472,24 @@ impl FrameKey {
             generation: snapshot.generation(),
             selection: snapshot.visible_selection(),
             params: params.key_hash(),
+            atlas_epoch,
+            grid,
+            metrics,
+        }
+    }
+
+    /// `new` for `params` with its shader half left out.
+    pub(crate) fn unshaded(
+        snapshot: &Snapshot,
+        params: &FrameParams,
+        atlas_epoch: u32,
+        grid: GridId,
+        metrics: CellMetrics,
+    ) -> Self {
+        Self {
+            generation: snapshot.generation(),
+            selection: snapshot.visible_selection(),
+            params: params.unshaded_key_hash(),
             atlas_epoch,
             grid,
             metrics,
@@ -796,6 +824,14 @@ mod tests {
             params(frame(&[(1, 7)], 1, 0, 0)).key_hash(),
             base,
             "next step"
+        );
+    }
+
+    #[test]
+    fn the_unshaded_hash_is_that_of_the_params_without_a_shader() {
+        assert_eq!(
+            params(frame(&[(1, 7)], 3, 10, 100)).unshaded_key_hash(),
+            params(None).key_hash()
         );
     }
 

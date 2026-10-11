@@ -343,6 +343,8 @@ pub(crate) struct FailureTally {
     slots: BTreeMap<SlotId, u32>,
     unattributed: u32,
     diagnose: bool,
+    /// The slots of the last frame's stack, list order.
+    stack: Vec<SlotId>,
 }
 
 impl FailureTally {
@@ -360,7 +362,7 @@ impl FailureTally {
             if self.unattributed < SHADER_FAILURE_LIMIT {
                 return Verdict::Retry;
             }
-            *self = Self::default();
+            self.succeeded();
             return Verdict::StackFailed;
         };
         let taken = std::mem::take(&mut self.unattributed);
@@ -373,14 +375,32 @@ impl FailureTally {
         Verdict::SlotFailed(slot)
     }
 
-    /// A frame drew: every count starts over.
+    /// A frame drew: every count starts over (the stack's slots are kept).
     pub(crate) fn succeeded(&mut self) {
-        *self = Self::default();
+        self.slots.clear();
+        self.unattributed = 0;
+        self.diagnose = false;
     }
 
-    /// Drops the counts of slots that left the stack.
-    pub(crate) fn retain(&mut self, live: &[SlotId]) {
+    /// Whether `steps` are the slots of the last frame's stack, in order.
+    pub(crate) fn same_stack(&self, steps: &[StackStep]) -> bool {
+        self.stack
+            .iter()
+            .copied()
+            .eq(steps.iter().map(|step| step.slot))
+    }
+
+    /// Records this frame's slots. When they differ from the last frame's, drops the counts
+    /// of slots that left and starts the unattributed count over (those failures belonged to
+    /// another stack); returns whether they differed.
+    pub(crate) fn retain(&mut self, live: &[SlotId]) -> bool {
+        if self.stack == live {
+            return false;
+        }
         self.slots.retain(|slot, _| live.contains(slot));
+        self.unattributed = 0;
+        self.stack = live.to_vec();
+        true
     }
 }
 
@@ -710,8 +730,12 @@ impl PaneStack {
         self.tally.diagnose()
     }
 
-    /// Frees the state and counts of slots absent from `steps` (they left the stack).
+    /// Frees the state and counts of slots absent from `steps` (they left the stack). Nothing
+    /// to do, and nothing allocated, while the stack's slots are unchanged.
     pub(crate) fn retain_slots(&mut self, gl: &Gl, steps: &[StackStep]) {
+        if self.tally.same_stack(steps) {
+            return;
+        }
         let live: Vec<SlotId> = steps.iter().map(|step| step.slot).collect();
         let gone: Vec<SlotId> = self
             .slots
@@ -760,6 +784,10 @@ impl PaneStack {
                 result = Err(missing());
                 break;
             };
+            if let Err(error) = before_step(gl, diagnose) {
+                result = Err(error);
+                break;
+            }
             raw.bind_framebuffer(Some(out.framebuffer()));
             raw.clear([0.0; 4]);
             raw.use_program(Some(pass.program()));
@@ -785,9 +813,13 @@ impl PaneStack {
         })
     }
 
-    /// A frame drew: every failure count starts over.
-    pub(crate) fn succeeded(&mut self) {
+    /// A frame drew at `now_us`: every failure count starts over, and a slot drawn for the
+    /// first time takes `now_us` as its load origin.
+    pub(crate) fn succeeded(&mut self, now_us: i64) {
         self.tally.succeeded();
+        for slot in self.slots.values_mut() {
+            slot.load_origin_us.get_or_insert(now_us);
+        }
     }
 
     /// Counts a failed frame (`conclude`); the next frame repaints the pictures.
@@ -836,7 +868,8 @@ impl PaneStack {
             + usize::from(self.cursor.is_some())
             + self.pictures.len()
             + self.cursor_layers.len()
-            + usize::from(self.limit.is_some());
+            + usize::from(self.limit.is_some())
+            + usize::from(self.blank_uint.is_some());
         let slots: u32 = self
             .slots
             .values()
@@ -864,7 +897,12 @@ impl PaneStack {
             .values()
             .map(|slot| slot.buffers.bytes())
             .sum::<u64>();
-        scenes + targets + slots
+        let blank = if self.blank_uint.is_some() {
+            TexelFormat::RGBA32UI.bytes as u64
+        } else {
+            0
+        };
+        scenes + targets + slots + blank
     }
 
     /// GPU bytes of the uniform buffers.
@@ -934,7 +972,8 @@ impl PaneStack {
                     })
                 }
             }
-            let origin = *slot.load_origin_us.get_or_insert(now_us);
+            // Kept by `succeeded`: a slot whose first frames fail starts its clock later.
+            let origin = slot.load_origin_us.unwrap_or(now_us);
             let block = match slot.block {
                 Some(block) => block,
                 None => {
@@ -1084,16 +1123,21 @@ impl PaneStack {
             user_passes: 0,
         };
         let mut result = Ok(());
+        let mut failed_at = None;
         for &(index, function) in &plan.buffers {
             if let Err(error) = self.buffer_draw(gl, steps, index, function, &bound, diagnose) {
                 result = Err(error);
+                failed_at = Some(index);
                 break;
             }
             drawn.draw_calls += 1;
             drawn.user_passes += 1;
         }
-        for slot in self.slots.values_mut() {
-            slot.buffers.count_frame();
+        // Buffers draw step by step: the steps before a failing one drew all of theirs.
+        for step in steps.iter().take(failed_at.unwrap_or(steps.len())) {
+            if let Some(slot) = self.slots.get_mut(&step.slot) {
+                slot.buffers.count_frame();
+            }
         }
         unbind_frame_state(gl);
         result.map(|()| drawn)
@@ -1116,6 +1160,7 @@ impl PaneStack {
         };
         let pass = program.pass(function).ok_or_else(missing)?;
         let buffer = buffer_index(function).ok_or_else(missing)?;
+        before_step(gl, diagnose)?;
         let raw = gl.raw();
         let slot = self.slots.get_mut(&step.slot).ok_or_else(missing)?;
         let size = slot.buffers.begin_draw(raw, buffer).ok_or_else(missing)?;
@@ -1302,6 +1347,7 @@ impl PaneStack {
                     )?;
                 }
                 StackProgram::Ghostty(pass) => {
+                    before_step(gl, diagnose)?;
                     raw.bind_framebuffer(Some(onto));
                     raw.clear([0.0; 4]);
                     raw.blend_premultiplied();
@@ -1383,6 +1429,7 @@ impl PaneStack {
         };
         let pass = program.pass(function).ok_or_else(missing)?;
         let slot = self.slots.get(&step.slot).ok_or_else(missing)?;
+        before_step(gl, diagnose)?;
         let raw = gl.raw();
         raw.bind_framebuffer(Some(out));
         bind_draw(
@@ -1460,6 +1507,16 @@ fn fit(
 fn count(stats: &mut FrameStats, bytes: u64) {
     stats.texture_allocations += 1;
     stats.texture_bytes_allocated += bytes;
+}
+
+/// With `diagnose`, right before a user step: an error still pending comes from the built-in
+/// work since the last check (pictures, the limit, lays, target allocation), so it is
+/// returned unattributed rather than blamed on the step about to run.
+fn before_step(gl: &Gl, diagnose: bool) -> Result<(), StackError> {
+    if !diagnose {
+        return Ok(());
+    }
+    gl.check_error().map_err(StackError::from)
 }
 
 /// With `diagnose`, a pending GL error is blamed on `slot`.
@@ -1558,6 +1615,33 @@ pub(crate) fn composite(
 #[cfg(all(test, feature = "test-egl"))]
 mod gl_tests {
     use crate::testing::{apis_under_test, Driver, EglHarness};
+
+    #[test]
+    fn an_error_pending_before_a_step_is_blamed_on_no_step() {
+        use super::{before_step, check, StackError};
+        use crate::types::{GlError, RenderError, SlotId};
+
+        for api in apis_under_test() {
+            let h = EglHarness::new(api, Driver::Software).expect("surfaceless EGL context");
+            let raw = h.gl().raw();
+            raw.enable(0xFFFF);
+            assert!(
+                before_step(h.gl(), false).is_ok(),
+                "{api:?}: only when diagnosing"
+            );
+            assert!(
+                matches!(
+                    before_step(h.gl(), true),
+                    Err(StackError::Render(RenderError::Gl(GlError::Code(0x0500))))
+                ),
+                "{api:?}: built-in work's error, unattributed"
+            );
+            assert!(
+                check(h.gl(), true, SlotId(1)).is_ok(),
+                "{api:?}: the step starts clean"
+            );
+        }
+    }
 
     #[test]
     fn the_stack_programs_build_once_per_context() {
@@ -1769,6 +1853,28 @@ mod failure_tests {
         tally.succeeded();
         assert!(!tally.diagnose());
         assert_eq!(tally.failed(Some(slot(1))), Verdict::Retry);
+    }
+
+    #[test]
+    fn a_new_slot_set_starts_the_unattributed_count_over() {
+        let mut tally = FailureTally::default();
+        assert!(tally.retain(&[slot(1)]));
+        tally.failed(None);
+        tally.failed(None);
+        assert!(!tally.retain(&[slot(1)]), "the same stack");
+        assert!(tally.retain(&[slot(2)]), "another stack");
+        assert_eq!(tally.failed(None), Verdict::Retry);
+        assert_eq!(tally.failed(None), Verdict::Retry);
+        assert_eq!(tally.failed(None), Verdict::StackFailed);
+    }
+
+    #[test]
+    fn a_success_keeps_the_stack_it_drew() {
+        let mut tally = FailureTally::default();
+        tally.retain(&[slot(1), slot(2)]);
+        tally.failed(None);
+        tally.succeeded();
+        assert!(!tally.retain(&[slot(1), slot(2)]));
     }
 
     #[test]
