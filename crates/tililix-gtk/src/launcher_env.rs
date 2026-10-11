@@ -593,26 +593,26 @@ mod tests {
         println!("api: {:?}", app.gl().caps().api);
 
         use crate::presenter::test_support::{corpus_source, pump_until};
-        use tililix_render::shader::library::ChainStatus;
+        use tililix_render::shader::library::ShaderStatus;
         app.make_current();
-        let chain = app
+        let shader = app
             .shaders()
-            .request_chain(&app.gl(), &[corpus_source("c_style_init.glsl")]);
+            .request(&app.gl(), &corpus_source("c_style_init.glsl"));
         let status = || {
             app.make_current();
             let gl = app.gl();
             let mut library = app.shaders();
             library.poll(&gl);
-            library.status(chain)
+            library.status(shader)
         };
         pump_until(std::time::Duration::from_secs(10), || {
-            status() != ChainStatus::Compiling
+            status() != ShaderStatus::Compiling
         });
         let shown = match status() {
-            ChainStatus::Compiling => "Compiling",
-            ChainStatus::Ready => "Ready",
-            ChainStatus::Failed { .. } => "Failed",
+            ShaderStatus::Compiling => "Compiling",
+            ShaderStatus::Ready => "Ready",
+            ShaderStatus::Failed(_) => "Failed",
         };
-        println!("chain: {shown}");
+        println!("shader: {shown}");
     }
 }

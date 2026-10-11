@@ -2442,7 +2442,9 @@ mod shader_tests {
         assert!(started.elapsed() < Duration::from_secs(10), "frames waited");
         assert_eq!(presenter_counters(&surface).shader_renders, 0);
 
-        app_gl.shaders().hold_compiling(chain, false);
+        chain
+            .iter()
+            .for_each(|shader| app_gl.shaders().hold_compiling(*shader, false));
         crate::shaders::registry().hold_new_chains_for_test(false);
         assert!(until_shaded(&term), "linked once released");
     }

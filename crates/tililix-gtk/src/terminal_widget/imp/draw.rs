@@ -10,7 +10,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tililix_core::bench::LockSite;
 use tililix_core::{ChainKey, PaneBackground, ShaderAnimation};
-use tililix_render::types::{FeatureSetId, FrameParams, ShaderFrame, SrgbAlpha, UnfocusedEffects};
+use tililix_render::shader::inputs::PaneInputs;
+use tililix_render::types::{
+    FeatureSetId, FrameParams, ShaderFrame, SlotId, SrgbAlpha, StackEntry, UnfocusedEffects,
+};
 use tililix_term::hold::{self, HoldDecision, HOLD_TIMEOUT};
 use tililix_term::pacing::Route;
 use tililix_term::shared::{DrawLockPolicy, LockMode, LockOutcome, TerminalShared, TryLock};
@@ -58,6 +61,9 @@ pub(in crate::terminal_widget) struct FrameState {
     pub(in crate::terminal_widget) shader: RefCell<Option<PaneShader>>,
     /// Moves at every animation step, so an animating pane's frame key changes.
     pub(in crate::terminal_widget) anim_seq: Cell<u64>,
+    /// The pane's slots for its key's shaders, by list index: kept while the key and its
+    /// shader count stay, fresh otherwise (buffers and load times then start over).
+    pub(in crate::terminal_widget) slots: RefCell<Option<(ChainKey, Vec<SlotId>)>>,
     /// Frame-clock time (µs) of the pane's first drawn frame: the origin of its shader time,
     /// never reset by focus, hide, reload or profile switch.
     pub(in crate::terminal_widget) first_frame_us: Cell<Option<i64>>,
@@ -185,7 +191,7 @@ pub(in crate::terminal_widget) fn frame_params(
         },
         ligatures: inputs.ligatures,
         feature_set: inputs.feature_set,
-        shader: inputs.shader,
+        shader: inputs.shader.clone(),
     }
 }
 
@@ -528,8 +534,9 @@ impl super::TerminalWidget {
         *self.frame.paced_by.borrow_mut() = window.map(|w| w.downgrade());
     }
 
-    /// The shader half of this frame: `Some` only while the pane's chain is linked. Pane time
-    /// runs from the pane's first drawn frame on any path, on the frame clock.
+    /// The shader half of this frame: `Some` only while every shader of the pane's chain is
+    /// linked. Pane time runs from the pane's first drawn frame on any path, on the frame
+    /// clock; the pane's inputs are the defaults until they are wired.
     fn shader_frame(&self, surface: &PaneSurface) -> Option<ShaderFrame> {
         let now = surface
             .frame_clock()
@@ -543,11 +550,31 @@ impl super::TerminalWidget {
         };
         let key = self.frame.shader.borrow().as_ref()?.key.clone();
         let chain = crate::shaders::registry().ready_chain(&key)?;
+        let slots = self.shader_slots(&key, chain.len());
         Some(ShaderFrame {
-            chain,
+            stack: slots
+                .into_iter()
+                .zip(chain)
+                .map(|(slot, shader)| StackEntry { slot, shader })
+                .collect(),
             anim_seq: self.frame.anim_seq.get(),
             frame_time: Duration::from_micros(u64::try_from(now - origin).unwrap_or(0)),
+            now_us: now,
+            inputs: PaneInputs::default(),
         })
+    }
+
+    /// The pane's slots for `key`'s `count` shaders (`FrameState::slots`).
+    fn shader_slots(&self, key: &ChainKey, count: usize) -> Vec<SlotId> {
+        let mut held = self.frame.slots.borrow_mut();
+        match held.as_ref() {
+            Some((kept, slots)) if kept == key && slots.len() == count => slots.clone(),
+            _ => {
+                let slots: Vec<SlotId> = (0..count).map(|_| crate::shaders::fresh_slot()).collect();
+                *held = Some((key.clone(), slots.clone()));
+                slots
+            }
+        }
     }
 
     /// Dispose: leaves the registry, so the last pane of a key frees its chain.

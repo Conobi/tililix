@@ -735,7 +735,7 @@ mod tests {
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_library_recompiles"]
     fn shader_library_recompiles_after_a_context_loss() {
         use crate::presenter::test_support::{corpus_source, pump_until};
-        use tililix_render::shader::library::ChainStatus;
+        use tililix_render::shader::library::ShaderStatus;
 
         crate::test_display::init_test_display();
         let display = gdk4::Display::default().expect("the wrapper's display");
@@ -743,13 +743,13 @@ mod tests {
         let app = app_gl().expect("stored");
         let source = corpus_source("uniform_probe.glsl");
         app.make_current();
-        let chain = app.shaders().request_chain(&app.gl(), &[source]);
+        let shader = app.shaders().request(&app.gl(), &source);
         let linked = |app: &AppGl| {
             app.make_current();
             let gl = app.gl();
             let mut library = app.shaders();
             library.poll(&gl);
-            library.programs(chain).is_some()
+            library.program(shader).is_some()
         };
         assert!(
             pump_until(Duration::from_secs(10), || linked(&app)),
@@ -758,16 +758,16 @@ mod tests {
 
         assert_eq!(app.note_context_loss(), LossAction::Recreated);
         assert!(
-            app.shaders().programs(chain).is_none(),
+            app.shaders().program(shader).is_none(),
             "no program of the lost context is handed out"
         );
-        assert_eq!(app.shaders().status(chain), ChainStatus::Compiling);
+        assert_eq!(app.shaders().status(shader), ShaderStatus::Compiling);
         assert!(
             pump_until(Duration::from_secs(10), || linked(&app)),
             "recompiled on the fresh context"
         );
         app.make_current();
-        app.shaders().release_chain(&app.gl(), chain);
+        app.shaders().release(&app.gl(), shader);
     }
 
     /// The first `AlertDialog` at or below `widget`.

@@ -19,10 +19,10 @@ use tililix_render::font::registry::GridHandle;
 use tililix_render::frame::{FrameRenderer, Renderer, SHADER_FAILURE_LIMIT};
 use tililix_render::gl::targets::PresentTexture;
 use tililix_render::gl::{Gl, ResetStatus};
-use tililix_render::shader::library::PassProgram;
+use tililix_render::shader::library::ShaderId;
 use tililix_render::types::{
     CellMetrics, FeatureSetId, FeatureSetting, FenceHandle, FontSpec, FrameKey, FrameParams,
-    FrameStats, GlError, PaneMemory, PresentMode, RenderError, RenderedFrame, TargetId,
+    FrameStats, GlError, PaneMemory, PresentMode, RenderError, RenderedFrame, StackStep, TargetId,
 };
 use tililix_vt::snapshot::Snapshot;
 
@@ -180,10 +180,13 @@ pub(crate) fn runtime_gtk() -> (u32, u32) {
 /// Failures are logged at most this often per pane.
 const FAILURE_LOG_INTERVAL: Duration = Duration::from_secs(1);
 
-/// Whether `err` is the renderer giving up on a shader chain, which fails the chain's keys
-/// for their generation (not a lost context, a pool miss or another GL error).
+/// Whether `err` is the renderer stopping a shader or the whole stack, which fails the keys
+/// drawing with it for their generation (not a lost context, a pool miss or another GL error).
 fn is_chain_failure(err: &RenderError) -> bool {
-    matches!(err, RenderError::Gl(GlError::ShaderChainFailed(_)))
+    matches!(
+        err,
+        RenderError::Gl(GlError::ShaderFailed { .. } | GlError::StackFailed(_))
+    )
 }
 
 /// Produces pane textures for one `PaneSurface`. `InlinePresenter` renders synchronously on
@@ -537,15 +540,23 @@ impl<R: FrameRenderer> Presenter for InlinePresenter<R> {
         self.app.make_current();
         let gl = self.app.gl();
         self.reclaim_released(&gl);
-        // The chain's programs, copied out of the library before rendering; none (the plain
-        // path) without a shader or when the chain is not linked on this context.
-        let passes: Vec<PassProgram> = params
+        // The stack's programs, copied out of the library before rendering; none (the plain
+        // path) without a shader or while any of its shaders is not linked on this context.
+        let steps: Vec<StackStep> = params
             .shader
+            .as_ref()
             .and_then(|shader| {
-                self.app
-                    .shaders()
-                    .programs(shader.chain)
-                    .map(<[PassProgram]>::to_vec)
+                let library = self.app.shaders();
+                shader
+                    .stack
+                    .iter()
+                    .map(|entry| {
+                        library.program(entry.shader).map(|program| StackStep {
+                            slot: entry.slot,
+                            program,
+                        })
+                    })
+                    .collect()
             })
             .unwrap_or_default();
         let start = thread_cpu_time();
@@ -555,7 +566,7 @@ impl<R: FrameRenderer> Presenter for InlinePresenter<R> {
             &grid,
             snapshot,
             params,
-            &passes,
+            &steps,
         );
         let cpu = thread_cpu_time().saturating_sub(start);
         let dropped = self.app.fonts().take_dropped();
@@ -596,10 +607,11 @@ impl<R: FrameRenderer> Presenter for InlinePresenter<R> {
             }
             Err(err) => {
                 self.counters.failures += 1;
-                if let Some(shader) = params.shader.filter(|_| is_chain_failure(&err)) {
-                    crate::shaders::registry().chain_failed_in_frame(shader.chain, err.to_string());
+                if let Some(shader) = params.shader.as_ref().filter(|_| is_chain_failure(&err)) {
+                    let chain: Vec<ShaderId> = shader.stack.iter().map(|e| e.shader).collect();
+                    crate::shaders::registry().chain_failed_in_frame(chain, err.to_string());
                 }
-                let shaded = params.shader.is_some() && !passes.is_empty();
+                let shaded = params.shader.is_some() && !steps.is_empty();
                 self.on_failure(&gl, &err);
                 self.retry_shaded(shaded, &err);
             }
@@ -1014,7 +1026,8 @@ mod tests {
 
     use super::test_support::*;
     use gdk4::prelude::*;
-    use tililix_render::types::SrgbAlpha;
+    use tililix_render::shader::inputs::PaneInputs;
+    use tililix_render::types::{ShaderFrame, SlotId, SrgbAlpha, StackEntry};
 
     #[test]
     fn only_a_gpu_gl_renderer_gets_direct_frames() {
@@ -1457,23 +1470,42 @@ mod tests {
         );
     }
 
-    /// Only the renderer's typed give-up fails a chain, whatever either message says; lost
-    /// contexts, pool misses and other shader errors leave the chain's keys alone.
+    /// Only the renderer's typed stops fail a key, whatever their message says; lost contexts,
+    /// pool misses and other shader errors leave the keys alone.
     #[test]
-    fn only_the_typed_chain_failure_fails_a_chain() {
-        let given_up = |m: &str| RenderError::Gl(GlError::ShaderChainFailed(m.into()));
-        assert!(is_chain_failure(&given_up("GL error 0x505")));
+    fn only_the_typed_stops_fail_a_key() {
+        let slot_stopped = |m: &str| {
+            RenderError::Gl(GlError::ShaderFailed {
+                slot: SlotId(3),
+                message: m.into(),
+            })
+        };
+        let stack_stopped = |m: &str| RenderError::Gl(GlError::StackFailed(m.into()));
+        assert!(is_chain_failure(&slot_stopped("out of graphics memory")));
         assert!(
-            is_chain_failure(&given_up("")),
+            is_chain_failure(&stack_stopped("")),
             "the wording is not the contract"
         );
         let shader = |m: &str| RenderError::Gl(GlError::Shader(m.into()));
         assert!(!is_chain_failure(&shader(
-            "shader chain failed: GL error 0x505"
+            "shader stopped in this pane: GL error 0x505"
         )));
-        assert!(!is_chain_failure(&shader("compile failed")));
         assert!(!is_chain_failure(&RenderError::Gl(GlError::ContextLost)));
         assert!(!is_chain_failure(&RenderError::PoolExhausted));
+    }
+
+    /// A one-shader stack frame of `shader` at animation step `anim_seq`, pane time `ms`.
+    fn stack_frame(shader: ShaderId, anim_seq: u64, ms: u64) -> ShaderFrame {
+        ShaderFrame {
+            stack: vec![StackEntry {
+                slot: SlotId(1),
+                shader,
+            }],
+            anim_seq,
+            frame_time: Duration::from_millis(ms),
+            now_us: i64::try_from(ms).unwrap_or(i64::MAX).saturating_mul(1_000),
+            inputs: PaneInputs::default(),
+        }
     }
 
     /// A frame carrying a linked chain renders through it and counts as a shader render; its
@@ -1481,19 +1513,18 @@ mod tests {
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh presenter_shaded"]
     fn presenter_shaded_frames_go_through_the_chain() {
-        use tililix_render::types::ShaderFrame;
         crate::test_display::init_test_display();
         let app = app_gl();
         app.make_current();
-        let chain = app
+        let shader = app
             .shaders()
-            .request_chain(&app.gl(), &[corpus_source("uniform_probe.glsl")]);
+            .request(&app.gl(), &corpus_source("uniform_probe.glsl"));
         assert!(pump_until(Duration::from_secs(10), || {
             app.make_current();
             let gl = app.gl();
             let mut library = app.shaders();
             library.poll(&gl);
-            library.programs(chain).is_some()
+            library.program(shader).is_some()
         }));
         let mut presenter = InlinePresenter::new(Rc::clone(&app));
         let font = presenter
@@ -1509,11 +1540,7 @@ mod tests {
             "no chain: the plain path"
         );
 
-        let step = |anim_seq, ms| ShaderFrame {
-            chain,
-            anim_seq,
-            frame_time: Duration::from_millis(ms),
-        };
+        let step = |anim_seq, ms| stack_frame(shader, anim_seq, ms);
         p.shader = Some(step(0, 0));
         presenter.frame(&snap, &p);
         let c = presenter.counters();
@@ -1537,7 +1564,7 @@ mod tests {
 
         drop(presenter);
         app.make_current();
-        app.shaders().release_chain(&app.gl(), chain);
+        app.shaders().release(&app.gl(), shader);
     }
     /// A shaded frame that fails short of failing its chain asks for one more frame (a still
     /// pane would otherwise keep its old frame); the retries stop at the chain's failure limit.
@@ -1545,19 +1572,18 @@ mod tests {
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh presenter_shaded_failure"]
     fn presenter_shaded_failure_asks_for_another_frame() {
         use tililix_render::frame::SHADER_FAILURE_LIMIT;
-        use tililix_render::types::ShaderFrame;
         crate::test_display::init_test_display();
         let app = app_gl();
         app.make_current();
-        let chain = app
+        let shader = app
             .shaders()
-            .request_chain(&app.gl(), &[corpus_source("uniform_probe.glsl")]);
+            .request(&app.gl(), &corpus_source("uniform_probe.glsl"));
         assert!(pump_until(Duration::from_secs(10), || {
             app.make_current();
             let gl = app.gl();
             let mut library = app.shaders();
             library.poll(&gl);
-            library.programs(chain).is_some()
+            library.program(shader).is_some()
         }));
         let size = (64, 32);
         let (mut presenter, font) = clear_presenter(size, 1.0);
@@ -1568,20 +1594,13 @@ mod tests {
         }));
         let snap = snapshot_of(b"still");
         let mut p = params(size, 1.0, 0, RED, font);
-        p.shader = Some(ShaderFrame {
-            chain,
-            anim_seq: 0,
-            frame_time: Duration::ZERO,
-        });
+        p.shader = Some(stack_frame(shader, 0, 0));
         presenter.frame(&snap, &p);
         assert_eq!(presenter.counters().renders, 1);
 
         let gl_error = || RenderError::Gl(GlError::Code(0x0505));
         let mut p2 = p.clone();
-        p2.shader = Some(ShaderFrame {
-            anim_seq: 1,
-            ..p.shader.expect("shaded")
-        });
+        p2.shader = Some(stack_frame(shader, 1, 0));
         for attempt in 1..=SHADER_FAILURE_LIMIT + 2 {
             presenter.renderer_mut().fail_next = Some(gl_error());
             presenter.frame(&snap, &p2);
@@ -1599,10 +1618,7 @@ mod tests {
             "the retried frame rendered"
         );
         presenter.renderer_mut().fail_next = Some(gl_error());
-        p2.shader = Some(ShaderFrame {
-            anim_seq: 2,
-            ..p.shader.expect("shaded")
-        });
+        p2.shader = Some(stack_frame(shader, 2, 0));
         presenter.frame(&snap, &p2);
         assert_eq!(
             wakes.load(Ordering::SeqCst),
@@ -1620,6 +1636,6 @@ mod tests {
 
         drop(presenter);
         app.make_current();
-        app.shaders().release_chain(&app.gl(), chain);
+        app.shaders().release(&app.gl(), shader);
     }
 }

@@ -15,9 +15,10 @@ use tililix_core::profile::{resolve_shader_path, GenerationChange};
 use tililix_core::{ChainKey, Config, ShaderAnimation, ShaderGenerations, ShaderPath};
 use tililix_render::gl::{Gl, GlApi};
 use tililix_render::shader::dialect::map_info_log;
-use tililix_render::shader::library::{ChainId, ChainStatus, ShaderLibrary};
+use tililix_render::shader::library::{FailureKind, ShaderId, ShaderLibrary, ShaderStatus};
 use tililix_render::shader::source::ShaderSource;
 use tililix_render::text::display_safe;
+use tililix_render::types::SlotId;
 use tililix_term::visibility::PaneVisibility;
 
 use crate::preferences::shaders::{FileStatus, ShaderStatusSource, StatusWatch};
@@ -57,6 +58,58 @@ pub(crate) enum AnimationDriver {
     FrameClock,
     /// One step per firing of the window's 30 Hz slow tick.
     SlowTick,
+}
+
+/// A key's shaders in the library, one per loaded file in list order. The key draws only while
+/// all of them are ready, and any of them stopping fails the key.
+pub(crate) type Chain = Vec<ShaderId>;
+
+/// A key's chain read as one: the first failing shader (its index, its log, and whether
+/// Tililix's own programs failed), else compiling until every shader is ready.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ChainStatus {
+    Compiling,
+    Ready,
+    Failed {
+        file: usize,
+        log: Vec<String>,
+        composite: bool,
+    },
+}
+
+/// `chain` read as one (`ChainStatus`).
+fn chain_status(library: &ShaderLibrary, chain: &[ShaderId]) -> ChainStatus {
+    let mut compiling = false;
+    for (file, shader) in chain.iter().enumerate() {
+        match library.status(*shader) {
+            ShaderStatus::Ready => {}
+            ShaderStatus::Compiling => compiling = true,
+            ShaderStatus::Failed(failure) => {
+                return ChainStatus::Failed {
+                    file,
+                    composite: failure.kind == FailureKind::Composite,
+                    log: failure.log,
+                }
+            }
+        }
+    }
+    if compiling {
+        ChainStatus::Compiling
+    } else {
+        ChainStatus::Ready
+    }
+}
+
+/// A pane slot id this process never handed out before (main thread).
+pub(crate) fn fresh_slot() -> SlotId {
+    thread_local! {
+        static NEXT: Cell<u64> = const { Cell::new(1) };
+    }
+    NEXT.with(|next| {
+        let id = next.get();
+        next.set(id.wrapping_add(1));
+        SlotId(id)
+    })
 }
 
 /// Animation needs a linked chain on a visible pane of an active window; then a focused pane
@@ -177,8 +230,8 @@ struct Loaded {
     sources: Vec<Arc<ShaderSource>>,
     /// The profile entry of each source.
     entries: Vec<usize>,
-    /// The library chain, one reference held while a pane draws with the key.
-    chain: Option<ChainId>,
+    /// The library shaders, one reference each held while a pane draws with the key.
+    chain: Option<Chain>,
     /// `chain` was seen linked on the current context. False whenever `chain` changes (taken
     /// or newly requested), so the poll that sees a new chain linked redraws its panes even
     /// when it linked at once; the editor reads `Ready` without a chain whatever this says.
@@ -329,9 +382,9 @@ impl KeyState {
     }
 
     /// The chain held for the key's panes.
-    fn held_chain(&self) -> Option<ChainId> {
+    fn held_chain(&self) -> Option<Chain> {
         match &self.phase {
-            Phase::Loaded(loaded) => loaded.chain,
+            Phase::Loaded(loaded) => loaded.chain.clone(),
             _ => None,
         }
     }
@@ -393,9 +446,9 @@ fn with_library<T>(f: impl FnOnce(&Gl, &mut ShaderLibrary) -> T) -> Option<T> {
     Some(f(&gl, &mut library))
 }
 
-/// Gives up the registry's reference to `chain`.
-fn release(chain: ChainId) {
-    with_library(|gl, library| library.release_chain(gl, chain));
+/// Gives up the registry's references to `chain`'s shaders.
+fn release(chain: Chain) {
+    with_library(|gl, library| chain.iter().for_each(|shader| library.release(gl, *shader)));
 }
 
 /// Logs where each file of `key` was read from (the canonical path, symlinks followed) or
@@ -698,23 +751,26 @@ impl ShaderRegistry {
 
     /// The chain to draw `key` with this frame: `Some` only while it is linked on the current
     /// context. Reads cached state only, so it is safe inside a frame.
-    pub(crate) fn ready_chain(&self, key: &ChainKey) -> Option<ChainId> {
+    pub(crate) fn ready_chain(&self, key: &ChainKey) -> Option<Chain> {
         let chain = self.keys.borrow().get(key)?.held_chain()?;
         let app = crate::gl_context::app_gl()?;
-        let ready = app.shaders().programs(chain).is_some();
+        let library = app.shaders();
+        let ready = chain
+            .iter()
+            .all(|shader| library.program(*shader).is_some());
         ready.then_some(chain)
     }
 
-    /// The renderer gave up on `chain` inside a frame: every key drawing with it fails, from
-    /// an idle.
-    pub(crate) fn chain_failed_in_frame(&self, chain: ChainId, message: String) {
+    /// The renderer stopped a shader or the stack of `chain` inside a frame: every key drawing
+    /// with it fails, from an idle.
+    pub(crate) fn chain_failed_in_frame(&self, chain: Chain, message: String) {
         glib::idle_add_local_once(move || {
             let registry = registry();
             let keys: Vec<ChainKey> = registry
                 .keys
                 .borrow()
                 .iter()
-                .filter(|(_, state)| state.held_chain() == Some(chain))
+                .filter(|(_, state)| state.held_chain().as_ref() == Some(&chain))
                 .map(|(key, _)| key.clone())
                 .collect();
             for key in keys {
@@ -750,8 +806,12 @@ impl ShaderRegistry {
             })
             .collect();
         for (key, sources) in wanted {
-            let Some(chain) = with_library(|gl, library| library.request_chain(gl, &sources))
-            else {
+            let Some(chain) = with_library(|gl, library| {
+                sources
+                    .iter()
+                    .map(|source| library.request(gl, source))
+                    .collect::<Chain>()
+            }) else {
                 // No usable context: panes exist, so GL was initialised, which leaves only a
                 // fatal context loss. The alert is up and nothing draws again; the keys keep
                 // no chain and nothing is retried.
@@ -759,7 +819,11 @@ impl ShaderRegistry {
             };
             #[cfg(test)]
             if self.hold_new_chains.get() {
-                with_library(|_, library| library.hold_compiling(chain, true));
+                with_library(|_, library| {
+                    chain
+                        .iter()
+                        .for_each(|shader| library.hold_compiling(*shader, true))
+                });
             }
             if let Some(state) = self.keys.borrow_mut().get_mut(&key) {
                 if let Phase::Loaded(loaded) = &mut state.phase {
@@ -793,7 +857,7 @@ impl ShaderRegistry {
 
     /// One poll: advances compiles, then reads the status of every held chain.
     fn poll_once(&self) -> glib::ControlFlow {
-        let held: Vec<(ChainKey, ChainId)> = self
+        let held: Vec<(ChainKey, Chain)> = self
             .keys
             .borrow()
             .iter()
@@ -801,9 +865,9 @@ impl ShaderRegistry {
             .collect();
         let polled = with_library(|gl, library| {
             library.poll(gl);
-            let statuses: Vec<(ChainStatus, bool)> = held
+            let statuses: Vec<ChainStatus> = held
                 .iter()
-                .map(|(_, chain)| (library.status(*chain), library.composite_failed(*chain)))
+                .map(|(_, chain)| chain_status(library, chain))
                 .collect();
             let es = gl.caps().api == GlApi::Gles30;
             (statuses, library.is_compiling(), es)
@@ -812,8 +876,8 @@ impl ShaderRegistry {
             self.poll.borrow_mut().take();
             return glib::ControlFlow::Break;
         };
-        for ((key, _), (status, composite)) in held.iter().zip(statuses) {
-            self.on_chain_status(key, status, composite, es);
+        for ((key, _), status) in held.iter().zip(statuses) {
+            self.on_chain_status(key, status, es);
         }
         if compiling || self.any_waiting() {
             return glib::ControlFlow::Continue;
@@ -823,8 +887,8 @@ impl ShaderRegistry {
     }
 
     /// Acts on one held chain's status: linked, restarted after a loss, or failed (by one of
-    /// its files, or by the composite program when `composite`).
-    fn on_chain_status(&self, key: &ChainKey, status: ChainStatus, composite: bool, es: bool) {
+    /// its files, or by Tililix's own programs).
+    fn on_chain_status(&self, key: &ChainKey, status: ChainStatus, es: bool) {
         let transition = {
             let mut keys = self.keys.borrow_mut();
             let Some(state) = keys.get_mut(key) else {
@@ -843,10 +907,12 @@ impl ShaderRegistry {
                     loaded.linked = false;
                     Transition::Changed
                 }
-                ChainStatus::Failed { log, .. } if composite => {
-                    Transition::Failed(composite_failure(&log))
-                }
-                ChainStatus::Failed { file, log } => {
+                ChainStatus::Failed {
+                    log,
+                    composite: true,
+                    ..
+                } => Transition::Failed(composite_failure(&log)),
+                ChainStatus::Failed { file, log, .. } => {
                     Transition::Failed(compile_failure(loaded, &entries, file, &log, es))
                 }
                 _ => return,
@@ -886,7 +952,7 @@ impl ShaderRegistry {
     }
 
     /// Test seam: chains requested from now on stay `Compiling` until released by
-    /// `ShaderLibrary::hold_compiling(chain, false)`.
+    /// `ShaderLibrary::hold_compiling(shader, false)` on each of their shaders.
     #[cfg(test)]
     pub(crate) fn hold_new_chains_for_test(&self, hold: bool) {
         self.hold_new_chains.set(hold);
@@ -894,7 +960,7 @@ impl ShaderRegistry {
 
     /// The chain held for `key`'s panes.
     #[cfg(test)]
-    pub(crate) fn chain_for_test(&self, key: &ChainKey) -> Option<ChainId> {
+    pub(crate) fn chain_for_test(&self, key: &ChainKey) -> Option<Chain> {
         self.keys.borrow().get(key)?.held_chain()
     }
 }
@@ -1342,7 +1408,7 @@ mod tests {
         assert_eq!(failure.lines[1..], log);
     }
 
-    /// `ChainId` cannot be built without GL, so "held and compiling → Pending" is checked by
+    /// A `ShaderId` cannot be built without GL, so "held and compiling → Pending" is checked by
     /// the display test `shader_compile_never_blocks` instead.
     #[test]
     fn file_statuses_follow_the_phase() {
