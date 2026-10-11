@@ -749,15 +749,17 @@ impl ShaderRegistry {
         }
     }
 
-    /// The chain to draw `key` with this frame: `Some` only while it is linked on the current
-    /// context. Reads cached state only, so it is safe inside a frame.
+    /// The chain to draw `key` with this frame: `Some` only while it holds at least one shader
+    /// and every one is linked on the current context. Reads cached state only, so it is safe
+    /// inside a frame.
     pub(crate) fn ready_chain(&self, key: &ChainKey) -> Option<Chain> {
         let chain = self.keys.borrow().get(key)?.held_chain()?;
         let app = crate::gl_context::app_gl()?;
         let library = app.shaders();
-        let ready = chain
-            .iter()
-            .all(|shader| library.program(*shader).is_some());
+        let ready = !chain.is_empty()
+            && chain
+                .iter()
+                .all(|shader| library.program(*shader).is_some());
         ready.then_some(chain)
     }
 

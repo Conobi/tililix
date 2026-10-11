@@ -353,12 +353,12 @@ impl super::TerminalWidget {
         if let Some(clock) = surface.frame_clock() {
             self.bench.borrow_mut().on_draw(clock.frame_counter());
         }
-        let Some(mut inputs) = self.frame_inputs(surface.geometry()) else {
+        let Some(inputs) = self.frame_inputs(surface.geometry()) else {
             return;
         };
-        inputs.shader = self.shader_frame(surface);
         let snap = self.snapshot();
-        let params = frame_params(&snap, &inputs);
+        let mut params = frame_params(&snap, &inputs);
+        params.shader = self.shader_frame(surface);
         // What the surface paints where the texture does not reach (stale
         // size during a resize) and for a hidden pane with no frame yet. The
         // setter queues a draw, so it runs only when the colour moved.
