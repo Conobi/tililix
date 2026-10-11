@@ -62,6 +62,14 @@ pub(super) fn solid(x: i32, y: i32, w: u32, h: u32, color: [u8; 4]) -> GlyphInst
     }
 }
 
+/// `glyph` moved by the letter shift of cell (`col`, `row`).
+pub(super) fn anchored(glyph: GlyphInstance, col: usize, row: usize) -> GlyphInstance {
+    GlyphInstance {
+        cell: [sat_u16(col as u64), sat_u16(row as u64)],
+        ..glyph
+    }
+}
+
 /// Left edge of column `col`.
 pub(super) fn cell_x(col: usize, m: &CellMetrics) -> i32 {
     px(col, m.width)
@@ -173,7 +181,7 @@ pub(super) fn place_glyphs(
                 bg: cell.under,
                 flags,
                 _pad: [0; 3],
-                cell: [0; 2],
+                cell: [g.cell, sat_u16(row as u64)],
             },
             g.cell,
         );
@@ -218,7 +226,10 @@ pub(super) fn decorations(
         };
         if on && !cell.attrs.invisible && !cell.flags.contains(CellFlags::WIDE_CHAR_SPACER) {
             let width = span(cell).saturating_mul(m.width);
-            out.push(solid(cell_x(col, m), y, width, thickness, c.fg), DECORATION);
+            out.push(
+                anchored(solid(cell_x(col, m), y, width, thickness, c.fg), col, row),
+                DECORATION,
+            );
         }
     }
 }
@@ -239,7 +250,7 @@ pub(super) fn redacted_blocks(
         {
             let width = span(cell).saturating_mul(m.width);
             let block = solid(cell_x(col, m), cell_y(row, m), width, m.height, c.fg);
-            out.push(block, sat_u16(col as u64));
+            out.push(anchored(block, col, row), sat_u16(col as u64));
         }
     }
 }
@@ -453,7 +464,7 @@ pub(super) mod tests {
             bg: B,
             flags: 0,
             _pad: [0; 3],
-            cell: [0; 2],
+            cell: [2, 1],
         };
         assert_eq!(s.glyphs, vec![expected]);
         assert_eq!(s.glyph_cells, vec![2]);
@@ -532,15 +543,15 @@ pub(super) mod tests {
         assert_eq!(
             s.glyphs,
             vec![
-                solid(0, 38, 10, 1, R),
-                solid(10, 38, 20, 1, W),
-                solid(30, 38, 10, 1, W)
+                anchored(solid(0, 38, 10, 1, R), 0, 1),
+                anchored(solid(10, 38, 20, 1, W), 1, 1),
+                anchored(solid(30, 38, 10, 1, W), 3, 1)
             ]
         );
         assert_eq!(s.glyph_cells, vec![DECORATION; 3]);
         s.clear();
         decorations(1, &cells, &colors, &M, Decoration::Strikethrough, &mut s);
-        assert_eq!(s.glyphs, vec![solid(10, 30, 20, 2, W)]);
+        assert_eq!(s.glyphs, vec![anchored(solid(10, 30, 20, 2, W), 1, 1)]);
     }
 
     #[test]
@@ -556,7 +567,10 @@ pub(super) mod tests {
         redacted_blocks(0, &cells, &colors, &M, &mut s);
         assert_eq!(
             s.glyphs,
-            vec![solid(0, 0, 10, 20, R), solid(20, 0, 20, 20, B)]
+            vec![
+                anchored(solid(0, 0, 10, 20, R), 0, 0),
+                anchored(solid(20, 0, 20, 20, B), 2, 0)
+            ]
         );
         assert_eq!(s.glyph_cells, vec![0, 2]);
     }
