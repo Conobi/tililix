@@ -204,3 +204,41 @@ fn tililix_moves_golden_clip_at_the_pane_edge() {
         assert_moves_golden("clip_at_the_edge", &img);
     }
 }
+
+#[test]
+fn tililix_moves_golden_warp_bends_the_text_layer() {
+    for api in apis_under_test() {
+        let bytes = b"\x1b[1;5H\x1b[48;2;200;30;40m  \x1b[0m\x1b[1;9H\x1b[48;2;30;40;200mAB\x1b[0m";
+        let mut sc = scene(api, (2, 10), bytes);
+        sc.snap.set_selection(Some(((1, 6), (1, 7))));
+        let p = sc.params();
+        let shader = slide_left(&sc.fx.metrics, 2);
+        let (plain, img) = sc.draw(&[shader], &p);
+        for ((row, col), (from_row, from_col), what) in [
+            ((0, 2), (0, 4), "red background"),
+            ((0, 3), (0, 5), "red background"),
+            ((1, 4), (1, 6), "selection"),
+            ((0, 6), (0, 8), "blue background"),
+            (
+                (0, 8),
+                (1, 0),
+                "ink from outside the pane (empty: the base)",
+            ),
+            (
+                (0, 9),
+                (1, 0),
+                "ink from outside the pane (empty: the base)",
+            ),
+        ] {
+            let (want, got) = (
+                sc.at(&p, &plain, from_row, from_col),
+                sc.at(&p, &img, row, col),
+            );
+            assert!(
+                near(got, want, 2),
+                "{api:?}: {what} at {row},{col}: {got:?} vs {want:?}"
+            );
+        }
+        assert_moves_golden("warp_slide", &img);
+    }
+}

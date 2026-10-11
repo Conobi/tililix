@@ -456,8 +456,47 @@ impl Moves {
         bind: &mut BindStep<'_>,
         pictures: (NativeTexture, NativeTexture),
     ) -> Result<((NativeTexture, NativeTexture), u32), StepError> {
-        let _ = (gl, frame, bind);
-        Ok((pictures, 0))
+        let Some(warp) = self.warp.as_ref().filter(|_| !frame.warps.is_empty()) else {
+            return Ok((pictures, 0));
+        };
+        let raw = gl.raw();
+        let desktop = gl.caps().api == GlApi::Gl33Core;
+        raw.bind_vertex_array(Some(gl.vao()));
+        raw.no_attribs();
+        raw.disable(glow::BLEND);
+        if desktop {
+            raw.enable(glow::FRAMEBUFFER_SRGB);
+        }
+        raw.viewport(warp.size);
+        let mut input = pictures;
+        let mut failed = None;
+        for (i, &slot) in frame.warps.iter().enumerate() {
+            let out = &warp.targets[i % 2];
+            raw.bind_framebuffer(Some(out.framebuffer));
+            if let Err(err) = bind(slot, TililixFunction::Warp, warp.size) {
+                failed = Some(StepError::of(slot, err));
+                break;
+            }
+            raw.bind_texture_unit(WARP_TEXT_UNIT, input.0);
+            raw.bind_texture_unit(WARP_CURSOR_UNIT, input.1);
+            raw.draw_fullscreen_triangle();
+            input = (out.text, out.cursor);
+            if frame.diagnose {
+                if let Err(err) = gl.check_error() {
+                    failed = Some(StepError::of(slot, err));
+                    break;
+                }
+            }
+        }
+        if desktop {
+            raw.disable(glow::FRAMEBUFFER_SRGB);
+        }
+        raw.use_program(None);
+        raw.bind_framebuffer(None);
+        match failed {
+            Some(err) => Err(err),
+            None => Ok((input, count(frame.warps.len()))),
+        }
     }
 
     /// After the warps, with letter moves: one built-in pass writes the real cursor vector
@@ -730,6 +769,49 @@ mod gl_tests {
             moves.context_lost();
             assert_eq!(moves.textures(), 0, "{api:?}");
             gl.check_error().expect("no GL error");
+        }
+    }
+
+    #[test]
+    fn warps_write_the_picture_pairs_in_turn() {
+        for api in apis_under_test() {
+            let h = EglHarness::new(api, Driver::Software).expect("surfaceless EGL context");
+            let (gl, raw) = (h.gl(), h.gl().raw());
+            let (snap, u, ubo) = (view(4, 10), ShaderUniforms::default(), blocks(raw));
+            let program = constant(&h);
+            let mut bind = |_: SlotId, _: TililixFunction, _: (u32, u32)| -> Result<(), GlError> {
+                raw.use_program(Some(program));
+                Ok(())
+            };
+            let picture = || {
+                raw.texture_new_typed(TexelFormat::SRGB8_ALPHA8, AREA, glow::LINEAR, None)
+                    .expect("picture")
+            };
+            let pictures = (picture(), picture());
+            let warps = [SlotId(1), SlotId(2), SlotId(3)];
+            let f = frame(&snap, &u, &[], &warps, ubo);
+            let mut moves = Moves::default();
+            moves
+                .begin(gl, &f, &mut FrameStats::default())
+                .expect("begin");
+            assert_eq!(
+                (moves.textures(), moves.texture_bytes()),
+                (4, 4 * 80 * 40 * 4),
+                "{api:?}"
+            );
+            let (out, draws) = moves.warp(gl, &f, &mut bind, pictures).expect("warp");
+            assert_eq!(draws, 3, "{api:?}");
+            assert_ne!(out, pictures, "{api:?}: the last warp wrote a warp target");
+            gl.check_error().expect("no GL error");
+            let none = frame(&snap, &u, &[], &[], ubo);
+            moves
+                .begin(gl, &none, &mut FrameStats::default())
+                .expect("begin");
+            assert_eq!(
+                moves.warp(gl, &none, &mut bind, pictures).expect("warp"),
+                (pictures, 0)
+            );
+            assert_eq!(moves.textures(), 0, "{api:?}");
         }
     }
 }
