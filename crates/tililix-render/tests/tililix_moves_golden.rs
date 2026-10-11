@@ -93,3 +93,114 @@ fn tililix_moves_golden_one_letter_far() {
         assert_moves_golden("one_letter_far", &img);
     }
 }
+
+#[test]
+fn tililix_moves_golden_ligature_and_wide_move_whole() {
+    for api in apis_under_test() {
+        // `=>` (Fira Code inks it from its last cell), a blank, a two-cell emoji.
+        let mut sc = scene(api, (2, 6), "=> 😀".as_bytes());
+        let p = sc.params();
+        let shader = letters(&sc.fx.metrics, &[((0, 0), (0, 1)), ((3, 0), (0, 1))]);
+        let (_, img) = sc.draw(&[shader], &p);
+        let row = |r| sc.ink(&p, &img, r, 0) + sc.ink(&p, &img, r, 1);
+        assert_eq!(
+            row(0),
+            0,
+            "{api:?}: the ligature left by its first cell's shift"
+        );
+        assert!(row(1) > 10, "{api:?}: the ligature landed one row down");
+        let emoji = |r| sc.colour(&p, &img, r, 3) + sc.colour(&p, &img, r, 4);
+        assert_eq!(emoji(0), 0, "{api:?}: the emoji left");
+        assert!(emoji(1) > 20, "{api:?}: the emoji landed one row down");
+        assert_moves_golden("ligature_and_wide", &img);
+    }
+}
+
+#[test]
+fn tililix_moves_golden_decorations_follow() {
+    for api in apis_under_test() {
+        let mut sc = scene(api, (4, 12), b"\x1b[4mAB\x1b[0m\r\nhttp://a.b");
+        let mut p = sc.params();
+        p.hovered_url = Some((1, 0, 10));
+        let shader = all_down(&sc.fx.metrics);
+        let (_, img) = sc.draw(&[shader], &p);
+        let m = sc.fx.metrics;
+        let lit = |row: u32, cols: std::ops::Range<u32>| {
+            let y = row * m.height + m.underline_position;
+            (cols.start * m.width..cols.end * m.width)
+                .filter(|&x| luma(px(&img, (x, y))) > 120)
+                .count() as u32
+        };
+        assert_eq!(lit(0, 0..2), 0, "{api:?}: no underline left in row 0");
+        assert!(
+            lit(1, 0..2) >= m.width,
+            "{api:?}: AB's underline moved to row 1"
+        );
+        assert_eq!(lit(1, 2..10), 0, "{api:?}: the URL underline left row 1");
+        assert!(
+            lit(2, 0..10) >= 8 * m.width,
+            "{api:?}: the URL underline moved to row 2"
+        );
+        assert_moves_golden("decorations_follow", &img);
+    }
+}
+
+#[test]
+fn tililix_moves_golden_backgrounds_selection_and_images_stay() {
+    for api in apis_under_test() {
+        let mut bytes = b"\x1b[1;9H\x1b[48;2;200;30;40m  \x1b[0m\x1b[2;1HXY".to_vec();
+        KITTY_LAYERS.iter().for_each(|l| bytes.extend_from_slice(l));
+        let mut sc = scene(api, (4, 10), &bytes);
+        sc.snap.set_selection(Some(((3, 0), (3, 4))));
+        let p = sc.params();
+        let shader = all_down(&sc.fx.metrics);
+        let (plain, img) = sc.draw(&[shader], &p);
+        for (row, col, what) in [
+            (0, 8, "cell background"),
+            (0, 0, "image below the backgrounds"),
+            (0, 3, "image below the text"),
+            (0, 6, "image above the text"),
+            (3, 1, "selection"),
+        ] {
+            let (want, got) = (sc.at(&p, &plain, row, col), sc.at(&p, &img, row, col));
+            assert!(
+                near(got, want, 2),
+                "{api:?}: {what} moved: {got:?} vs {want:?}"
+            );
+        }
+        assert_eq!(sc.ink(&p, &img, 1, 0), 0, "{api:?}: X left row 1");
+        assert!(sc.ink(&p, &img, 2, 0) > 5, "{api:?}: X moved to row 2");
+        assert_moves_golden("static_layers", &img);
+    }
+}
+
+#[test]
+fn tililix_moves_golden_clip_at_the_pane_edge() {
+    for api in apis_under_test() {
+        let mut sc = scene(api, (3, 10), b"AB");
+        let mut p = sc.params();
+        p.top_inset_px = 34;
+        p.size_px.1 += 34;
+        let shader = letters(&sc.fx.metrics, &[((0, 0), (0, -2)), ((1, 0), (20, 0))]);
+        let (plain, img) = sc.draw(&[shader], &p);
+        let header = (img.width * 34 * 4) as usize;
+        let worst = plain.pixels[..header]
+            .iter()
+            .zip(&img.pixels[..header])
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        assert!(
+            worst <= 1,
+            "{api:?}: a letter moved up reached the header ({worst})"
+        );
+        let lit = img.pixels[header..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|c| luma(**c) > 120)
+            .count();
+        assert_eq!(lit, 0, "{api:?}: letters moved out of the pane are clipped");
+        assert_moves_golden("clip_at_the_edge", &img);
+    }
+}
