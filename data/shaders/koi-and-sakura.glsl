@@ -28,15 +28,16 @@
 const float TAU = 6.28318530718;
 
 // Buffer A, one texel per item: the column is the item, the row its kind.
-const int ROW_KOI = 0;    // xy position (px, y up), z heading (radians), w seed in [0, 1)
+const int ROW_KOI = 0;    // xy position (px, y up), z heading (radians), w seed in [0, 1);
+                          // columns 0-3 the pane koi, 4-6 the tab koi
 const int ROW_PETAL = 1;  // xy position (px), z height (1 high, 0 on the water, -1 sunk),
                           // w seconds spent floating on the water
 const int ROW_POND = 2;   // column 0: rgb the water's tint (linear)
-const int ROW_WORD = 3;   // column x: x = 1 when "error" was found in grid rows x, x + 32, ...;
+const int ROW_WORD = 3;   // column n: x = 1 when "error" was found in grid rows n, n + 32, ...;
                           // yz the word's centre (px)
 
 const int PANE_KOI = 4;   // simulated in buffer A; they stay in their pane
-const int TAB_KOI = 3;    // follow fixed paths across the whole tab
+const int TAB_KOI = 3;    // follow fixed paths across the whole tab, placed once per frame
 const int KOI = PANE_KOI + TAB_KOI;
 const int PETALS = 12;
 const int WORD_SCANNERS = 32;
@@ -50,8 +51,9 @@ const float SCATTER_SECONDS = 2.5;
 
 // The phase (radians) of a motion repeating about `perSecond` times a second on the tab
 // clock, `ahead` seconds from now. The rate is rounded to a whole number of turns per clock
-// period, so the motion is seamless when the clock wraps. Dividing the turns by the period
-// before multiplying keeps the product small enough for full float precision.
+// period, so the motion is seamless when the clock wraps. Dividing by the period, a power of
+// two, is exact; the precision limit is tililixTabTime itself, which steps by about 0.5 ms
+// near 8192 s.
 float cycleAhead(float perSecond, float ahead) {
     float turns = floor(perSecond * TILILIX_CLOCK_PERIOD + 0.5);
     return TAU * fract((tililixTabTime + ahead) * (turns / TILILIX_CLOCK_PERIOD));
@@ -150,19 +152,24 @@ vec2 tabKoiPath(int j, float ahead) {
     return (0.5 + 0.46 * loop) * tabSize();
 }
 
-// Koi `i`: the pane koi come from buffer A, the tab koi from their paths.
-Koi koiAt(int i) {
-    float unit = cellHeight();
-    if (i < PANE_KOI) {
-        vec4 state = texelFetch(BufferA, ivec2(i, ROW_KOI), 0);
-        return Koi(state.xy, state.z, state.w, 0.2 + 0.4 * state.w, unit * (2.8 + 1.2 * state.w));
-    }
-    int j = i - PANE_KOI;
+// Tab koi `j` in this pane's cell area: position, heading toward where its path goes next,
+// seed. Buffer A works this out once per frame; every pixel then reads it.
+vec4 placeTabKoi(int j) {
     vec2 here = tabKoiPath(j, 0.0) - paneOrigin();
     vec2 way = tabKoiPath(j, 0.25) - paneOrigin() - here + vec2(1e-4, 0.0);
+    return vec4(here, atan(way.y, way.x), 0.3 * float(j + 1));
+}
+
+// Koi `i`, as buffer A placed it this frame (pane koi first, then the tab koi).
+Koi koiAt(int i) {
+    float unit = cellHeight();
+    vec4 state = texelFetch(BufferA, ivec2(i, ROW_KOI), 0);
+    if (i < PANE_KOI) {
+        return Koi(state.xy, state.z, state.w, 0.2 + 0.4 * state.w, unit * (2.8 + 1.2 * state.w));
+    }
     // After a bell the tab koi dive for a moment: deeper water hides them a little.
     float depth = 0.45 + 0.4 * scatterStrength();
-    return Koi(here, atan(way.y, way.x), 0.3 * float(j + 1), depth, unit * 3.6);
+    return Koi(state.xy, state.z, state.w, depth, unit * 3.6);
 }
 
 // One koi's colour (rgb, linear) and coverage (a) at pixel `p`, seen from above.
@@ -273,7 +280,11 @@ vec4 swimKoi(int i) {
     wish += 2.0 * (step(position, margin) - step(iResolution.xy - margin, position));
 
     // Turn toward the wish, at most 2.5 radians a second, then swim on.
-    float turn = mod(atan(wish.y, wish.x) - heading + 0.5 * TAU, TAU) - 0.5 * TAU;
+    // A wish that cancels out (atan(0, 0) is undefined) keeps the heading.
+    float turn = 0.0;
+    if (dot(wish, wish) > 1e-8) {
+        turn = mod(atan(wish.y, wish.x) - heading + 0.5 * TAU, TAU) - 0.5 * TAU;
+    }
     heading += clamp(turn, -2.5 * dt, 2.5 * dt);
     position += speed * dt * vec2(cos(heading), sin(heading));
     position = clamp(position, vec2(0.0), iResolution.xy);
@@ -361,6 +372,9 @@ vec4 bufferA(vec2 fragCoord) {
     bool firstFrame = tililixBufferFrame.x == 0;
     if (texel.y == ROW_KOI && texel.x < PANE_KOI) {
         return firstFrame ? spawnKoi(texel.x) : swimKoi(texel.x);
+    }
+    if (texel.y == ROW_KOI && texel.x < KOI) {
+        return placeTabKoi(texel.x - PANE_KOI);
     }
     if (texel.y == ROW_PETAL && texel.x < PETALS) {
         return firstFrame ? spawnPetal(texel.x, true) : driftPetal(texel.x);
