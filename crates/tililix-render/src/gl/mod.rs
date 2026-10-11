@@ -15,9 +15,8 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 
 use crate::ffi::epoxy_gl::{self, Epoxy, RawGl};
-use crate::shader::chain::CompositeProgram;
 use crate::shader::dialect::ShaderExtensions;
-use crate::shader::stack::StackPrograms;
+use crate::shader::stack::{CompositeProgram, StackPrograms};
 use crate::types::{AtlasFormat, AtlasView, FenceHandle, GlError, GridId};
 
 /// The dialect of the context; picks the shaders' `#version` line.

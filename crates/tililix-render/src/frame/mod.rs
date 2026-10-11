@@ -26,15 +26,24 @@ use crate::gl::instances::{BgInstance, GlyphInstance, ImageInstance};
 use crate::gl::paint::{premultiplied_linear, FrameUniforms, PaintStats, Painter};
 use crate::gl::targets::{PresentTexture, SceneTarget};
 use crate::gl::Gl;
-use crate::shader::chain::{self, ShaderTargets};
-use crate::shader::library::{PassProgram, StackProgram};
-use crate::shader::uniforms::{CursorQuad, UniformInputs, UniformState};
+use crate::shader::library::StackProgram;
+use crate::shader::stack::{self, PaneStack, Shape, StackError};
+use crate::shader::tililix::TililixFunction;
+use crate::shader::uniforms::{
+    CursorQuad, ShaderUniforms, UniformInputs, UniformState, STD140_SIZE,
+};
 use crate::types::{
     AtlasFormat, CellMetrics, CursorStyle, FeatureSetId, FenceHandle, FrameKey, GlError, GridId,
-    PaneMemory, PresentMode, ShaderFrame, SlotId, SrgbAlpha, StackStep, TargetId, UnfocusedEffects,
+    PaneMemory, PresentMode, ShaderFrame, SrgbAlpha, StackStep, TargetId, UnfocusedEffects,
 };
 use colors::FramePalette;
 use rows::RowState;
+
+/// A transparent clear: the text and cursor pictures start empty.
+const TRANSPARENT: SrgbAlpha = SrgbAlpha {
+    rgb: [0, 0, 0],
+    alpha: 0.0,
+};
 
 /// One pane's GL objects and per-row CPU state behind a swappable seam. Owner thread; the
 /// context is current for every call.
@@ -107,19 +116,13 @@ pub struct Renderer {
     cell_grid: grid::CellGrid,
     /// Some(keep) while hidden: released textures other than keep are deleted.
     hidden: Option<Option<TargetId>>,
-    /// Cell-area scene, pass targets and uniform buffer of a shaded pane; None unshaded.
-    shader: Option<ShaderTargets>,
+    /// The shader stack: cell-area pictures, uniform buffers, per-slot state, failure counts.
+    stack: PaneStack,
     /// Ghostty's uniform history: advances on rendered shader frames only and survives hide,
     /// context loss and path switches, so `iFrame` and the cursor tracks never restart.
     uniforms: UniformState,
     /// Snapshot generation of the last shader frame.
     uniform_generation: Option<u64>,
-    /// Shader frames of `failing_stack` failed in a row; another stack or an unshaded frame
-    /// starts the count over, so failures never carry from one stack to the next.
-    shader_failures: u32,
-    /// Slots of the last shaded frame attempted; another stack or an unshaded frame starts the
-    /// count over.
-    failing_stack: Vec<SlotId>,
     _owner_thread: PhantomData<*const ()>,
 }
 
@@ -168,12 +171,12 @@ struct Inputs<'a> {
 
 /// One shaded frame's borrowed inputs.
 #[derive(Clone, Copy)]
-struct ChainFrame<'a> {
+struct StackFrame<'a> {
     grid: &'a GridHandle,
     snapshot: &'a Snapshot,
     params: &'a FrameParams,
     shader: &'a ShaderFrame,
-    passes: &'a [PassProgram],
+    steps: &'a [StackStep],
 }
 
 /// Inputs shared by every row built in one frame.
@@ -224,11 +227,9 @@ impl Renderer {
             images: kitty::ImageCache::default(),
             cell_grid: grid::CellGrid::default(),
             hidden: None,
-            shader: None,
+            stack: PaneStack::new(),
             uniforms: UniformState::new(),
             uniform_generation: None,
-            shader_failures: 0,
-            failing_stack: Vec::new(),
             _owner_thread: PhantomData,
         }
     }
@@ -494,6 +495,21 @@ impl Renderer {
         snapshot: &Snapshot,
         cell_px: (u32, u32),
     ) {
+        self.paint_text(painter, ranges, snapshot, cell_px);
+        if let Some(glyphs) = self.glyph_buf.as_ref() {
+            draw_range(painter, glyphs, &ranges.cursor);
+        }
+    }
+
+    /// `paint_layers` without the cursor: the text layer a Tililix stack lays over its
+    /// background.
+    fn paint_text(
+        &self,
+        painter: &mut Painter<'_>,
+        ranges: &Ranges,
+        snapshot: &Snapshot,
+        cell_px: (u32, u32),
+    ) {
         let kitty = snapshot.kitty();
         let grid_px = (
             idx(snapshot.cols()).saturating_mul(cell_px.0),
@@ -519,7 +535,6 @@ impl Renderer {
         if let Some(glyphs) = self.glyph_buf.as_ref() {
             draw_range(painter, glyphs, &ranges.selection);
             draw_range(painter, glyphs, &ranges.url);
-            draw_range(painter, glyphs, &ranges.cursor);
         }
     }
 
@@ -591,21 +606,14 @@ impl Renderer {
         stats.image_texture_bytes = memory.image_texture_bytes;
     }
 
-    /// Frees the shader targets: the unshaded path and a hidden pane need none.
-    fn drop_shader_targets(&mut self, gl: &Gl) {
-        if let Some(targets) = self.shader.take() {
-            targets.delete(gl);
-        }
-    }
-
-    /// One shaded frame: pool texture, targets at the cell-area size (the full-size scene of
-    /// the unshaded path is freed), then `draw_chain`.
-    fn render_chain(
+    /// One shaded frame: pool texture, the full-size scene of the unshaded path freed, slots
+    /// that left the stack freed, then `draw_stack`.
+    fn render_stack(
         &mut self,
         gl: &Gl,
         fonts: &mut FontSystem,
-        frame: &ChainFrame<'_>,
-    ) -> Result<RenderedFrame, RenderError> {
+        frame: &StackFrame<'_>,
+    ) -> Result<RenderedFrame, StackError> {
         let params = frame.params;
         let mut stats = FrameStats {
             frames_built: 1,
@@ -618,25 +626,10 @@ impl Renderer {
         if let Some(full) = self.scene.take() {
             full.delete(gl);
         }
-        let cell = (
-            params.size_px.0,
-            params.size_px.1.saturating_sub(params.top_inset_px),
-        );
-        let mut targets = match self.shader.take() {
-            Some(targets) if targets.size_px() == cell => targets,
-            other => {
-                if let Some(old) = other {
-                    old.delete(gl);
-                }
-                ShaderTargets::new(gl, cell, &mut stats)?
-            }
-        };
-        let drawn = self.draw_chain(gl, fonts, frame, &mut targets, target, &mut stats);
-        self.shader = Some(targets);
-        let (fence, paint) = drawn?;
+        self.stack.retain_slots(gl, frame.steps);
+        let (fence, paint) = self.draw_stack(gl, fonts, frame, target, &mut stats)?;
         self.pool.hold(target);
         self.hidden = None;
-        stats.shader_passes = idx(frame.passes.len());
         self.close_stats(fonts, &mut stats, paint);
         Ok(RenderedFrame {
             texture: target,
@@ -647,63 +640,155 @@ impl Renderer {
         })
     }
 
-    /// Scene (skipped when its frame key without the shader half is unchanged: an
-    /// animation-only frame), uniforms, passes and composite into `target`.
-    fn draw_chain(
+    /// Pictures, uniforms, the stack's steps and the composite into `target`. GL errors left
+    /// by earlier work are drained first, so none is blamed on this frame's steps.
+    fn draw_stack(
         &mut self,
         gl: &Gl,
         fonts: &mut FontSystem,
-        frame: &ChainFrame<'_>,
-        targets: &mut ShaderTargets,
+        frame: &StackFrame<'_>,
         target: TargetId,
         stats: &mut FrameStats,
-    ) -> Result<(FenceHandle, PaintStats), RenderError> {
-        let ChainFrame {
+    ) -> Result<(FenceHandle, PaintStats), StackError> {
+        if let Err(GlError::ContextLost) = gl.check_error() {
+            return Err(GlError::ContextLost.into());
+        }
+        let StackFrame {
             grid,
             snapshot,
             params,
-            shader,
-            passes,
+            steps,
+            ..
         } = *frame;
-        targets.ensure_passes(gl, passes.len(), stats)?;
+        let cell = (
+            params.size_px.0,
+            params.size_px.1.saturating_sub(params.top_inset_px),
+        );
+        let shape = Shape::Ghostty {
+            passes: steps.len(),
+        };
+        self.stack.ensure_targets(gl, cell, shape, stats)?;
         fonts.begin_frame();
         let metrics = fonts.metrics(grid);
         let palette = FramePalette::new(snapshot.colors(), snapshot.modes().reverse_video, params);
+        let mut paint =
+            self.paint_pictures(gl, fonts, frame, &palette, metrics, false, None, stats)?;
+        let (_, globals) = self.advance_uniforms(frame, &palette, &metrics, cell);
+        let drawn = self
+            .stack
+            .run_ghostty(gl, steps, &globals, self.stack.diagnose())?;
+        stats.shader_passes = drawn.user_passes;
+        let present = self
+            .pool
+            .texture(target)
+            .ok_or_else(|| StackError::from(GlError::Other("frame targets missing".into())))?;
+        let background = premultiplied_linear(palette.clear());
+        paint.draw_calls += drawn.draw_calls
+            + stack::composite(gl, present, drawn.last, params.top_inset_px, background)?;
+        gl.check_error()?;
+        let fence = gl.raw().fence()?;
+        Ok((FenceHandle::from_raw(fence), paint))
+    }
+
+    /// Paints the pictures a stack frame starts from: Ghostty-only, the scene (base clear,
+    /// every layer, the cursor); with a Tililix step, the text picture (every layer but the
+    /// cursor, on transparent; scheme-coloured cells leave the pond clear) and the cursor
+    /// picture (the cursor alone, on transparent). Glyphs move by `shift` (None: in place).
+    /// Reused while the frame key without the shader half and the stack's kind are unchanged
+    /// and no step has `moveLetter` or `warp`; repainted every frame otherwise.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_pictures(
+        &mut self,
+        gl: &Gl,
+        fonts: &mut FontSystem,
+        frame: &StackFrame<'_>,
+        palette: &FramePalette,
+        metrics: CellMetrics,
+        tililix: bool,
+        shift: Option<glow::NativeTexture>,
+        stats: &mut FrameStats,
+    ) -> Result<PaintStats, RenderError> {
+        let StackFrame {
+            grid,
+            snapshot,
+            params,
+            steps,
+            ..
+        } = *frame;
         let unshaded = FrameParams {
             shader: None,
             ..params.clone()
         };
-        let scene_key = |fonts: &FontSystem| {
+        let key = |fonts: &FontSystem| {
             FrameKey::new(snapshot, &unshaded, fonts.epoch(grid), grid.id(), metrics)
         };
         stats.rows_in_frame = idx(snapshot.rows());
-        let mut paint = PaintStats::default();
-        if targets.scene_key() != Some(scene_key(fonts)) {
-            let inputs = Inputs {
-                grid,
-                snapshot,
-                params,
-                pond: false,
-            };
-            let ranges = self.prepare(gl, fonts, &inputs, &palette, stats)?;
-            let uniforms = FrameUniforms {
-                viewport_px: targets.size_px(),
-                grid_origin_px: (0, 0),
-                cell_px: (metrics.width, metrics.height),
-                grid: grid.id(),
-            };
-            let mut painter = Painter::begin(gl, targets.scene(), &uniforms, palette.clear())?;
-            self.paint_layers(&mut painter, &ranges, snapshot, uniforms.cell_px);
-            paint = painter.end_offscreen()?;
-            // Rasterising may have reset the atlas: key the scene with the epoch it was drawn at.
-            targets.set_scene_key(scene_key(fonts));
+        if !moving(steps) && self.stack.pictures_hold(key(fonts), tililix) {
+            return Ok(PaintStats::default());
         }
+        let inputs = Inputs {
+            grid,
+            snapshot,
+            params,
+            pond: tililix,
+        };
+        let ranges = self.prepare(gl, fonts, &inputs, palette, stats)?;
+        let uniforms = FrameUniforms {
+            viewport_px: self.stack.size_px(),
+            grid_origin_px: (0, 0),
+            cell_px: (metrics.width, metrics.height),
+            grid: grid.id(),
+        };
+        let missing = || RenderError::from(GlError::Other("shader pictures missing".into()));
+        let scene = self.stack.scene().ok_or_else(missing)?;
+        let clear = if tililix {
+            TRANSPARENT
+        } else {
+            palette.clear()
+        };
+        let mut painter = Painter::begin(gl, scene, &uniforms, clear)?;
+        painter.set_shift(shift);
+        if tililix {
+            self.paint_text(&mut painter, &ranges, snapshot, uniforms.cell_px);
+        } else {
+            self.paint_layers(&mut painter, &ranges, snapshot, uniforms.cell_px);
+        }
+        let mut paint = painter.end_offscreen()?;
+        if tililix {
+            let cursor = self.stack.cursor_picture().ok_or_else(missing)?;
+            let mut painter = Painter::begin(gl, cursor, &uniforms, TRANSPARENT)?;
+            painter.set_shift(shift);
+            if let Some(glyphs) = self.glyph_buf.as_ref() {
+                draw_range(&mut painter, glyphs, &ranges.cursor);
+            }
+            paint.draw_calls += painter.end_offscreen()?.draw_calls;
+        }
+        // Rasterising may have reset the atlas: key the pictures with the epoch drawn at.
+        self.stack.set_pictures_key(key(fonts), tililix);
+        Ok(paint)
+    }
+
+    /// Advances Ghostty's uniform history for this frame (mouse and date from the pane's
+    /// inputs); the uniforms and their std140 block.
+    fn advance_uniforms(
+        &mut self,
+        frame: &StackFrame<'_>,
+        palette: &FramePalette,
+        metrics: &CellMetrics,
+        cell: (u32, u32),
+    ) -> (ShaderUniforms, [u8; STD140_SIZE]) {
+        let StackFrame {
+            snapshot,
+            params,
+            shader,
+            ..
+        } = *frame;
         let generation = snapshot.generation();
         let cursor = snapshot.cursor();
         let inputs = UniformInputs {
             frame_time: shader.frame_time,
-            cell_area_px: targets.size_px(),
-            cursor_drawn: cursor_quad(snapshot, params, &metrics),
+            cell_area_px: cell,
+            cursor_drawn: cursor_quad(snapshot, params, metrics),
             cursor_rgba: palette.cursor(),
             requested_shape: cursor.map_or(CursorShape::Block, |c| c.shape),
             cursor_visible: cursor.is_some_and(|c| c.visible),
@@ -714,19 +799,10 @@ impl Renderer {
             mouse: shader.inputs.mouse.shadertoy,
             date: shader.inputs.date,
         };
-        let block = self.uniforms.advance(&inputs).to_std140();
+        let uniforms = self.uniforms.advance(&inputs);
         self.uniform_generation = Some(generation);
-        let (last, pass_draws) = targets.run_passes(gl, passes, &block)?;
-        let present = self
-            .pool
-            .texture(target)
-            .ok_or_else(|| RenderError::from(GlError::Other("frame targets missing".into())))?;
-        let background = premultiplied_linear(palette.clear());
-        paint.draw_calls +=
-            pass_draws + chain::composite(gl, present, last, params.top_inset_px, background)?;
-        gl.check_error()?;
-        let fence = gl.raw().fence()?;
-        Ok((FenceHandle::from_raw(fence), paint))
+        let block = uniforms.to_std140();
+        (uniforms, block)
     }
 }
 
@@ -748,10 +824,9 @@ impl FrameRenderer for Renderer {
         if params.size_px.0 == 0 || params.size_px.1 == 0 {
             return Err(RenderError::ZeroSize);
         }
-        // The unshaded path: a pane that left its chain frees the chain's targets, and the
-        // failure count starts over.
-        self.drop_shader_targets(gl);
-        self.shader_failures = 0;
+        // The unshaded path: a pane that left its stack frees its targets and slots, and the
+        // failure counts start over.
+        self.stack.leave(gl);
         let mut stats = FrameStats {
             frames_built: 1,
             ..FrameStats::default()
@@ -815,7 +890,7 @@ impl FrameRenderer for Renderer {
         if let Some(scene) = self.scene.take() {
             scene.delete(gl);
         }
-        self.drop_shader_targets(gl);
+        self.stack.hide(gl);
         self.pool.delete_free(gl, keep);
         if let Some(buf) = self.bg_buf.take() {
             buf.delete(gl);
@@ -831,7 +906,7 @@ impl FrameRenderer for Renderer {
     fn context_lost(&mut self) {
         // The objects died with the context: drop the handles, never call GL on them.
         self.scene = None;
-        self.shader = None;
+        self.stack.forget();
         self.bg_buf = None;
         self.glyph_buf = None;
         self.pool.forget();
@@ -842,6 +917,7 @@ impl FrameRenderer for Renderer {
 
     fn destroy(&mut self, gl: &Gl) -> Vec<PresentTexture> {
         self.hide(gl, None);
+        self.stack.leave(gl);
         self.pool.take_all()
     }
 
@@ -849,11 +925,13 @@ impl FrameRenderer for Renderer {
         self.mode = mode;
     }
 
-    /// Unshaded when `params.shader` is None, `stack` is empty or holds a Tililix step, the
-    /// cell area has no height, or the context cannot build the composite program (cached,
-    /// never retried in a frame). `SHADER_FAILURE_LIMIT` failing frames of one stack in a row
-    /// (GL errors, a lost context excepted) return `GlError::StackFailed`; a success, another
-    /// stack or an unshaded frame starts the count over.
+    /// Unshaded when `params.shader` is None, `stack` is empty, the cell area has no height, or
+    /// the context cannot build the composite program or (with a Tililix step) the stack
+    /// programs: those failures are cached, never retried in a frame. Failing frames are
+    /// counted per slot when a step is to blame, else for the whole stack; at
+    /// `SHADER_FAILURE_LIMIT` they return `GlError::ShaderFailed` or `GlError::StackFailed`.
+    /// A lost context never counts; a success, another stack or an unshaded frame starts the
+    /// counts over.
     fn render_shaded(
         &mut self,
         gl: &Gl,
@@ -864,77 +942,52 @@ impl FrameRenderer for Renderer {
         stack: &[StackStep],
     ) -> Result<RenderedFrame, RenderError> {
         let cell_height = params.size_px.1.saturating_sub(params.top_inset_px);
-        let passes: Option<Vec<PassProgram>> = stack
-            .iter()
-            .map(|step| match step.program {
-                StackProgram::Ghostty(pass) => Some(pass),
-                StackProgram::Tililix(_) => None,
-            })
-            .collect();
-        let (shader, passes) = match (params.shader.as_ref(), passes) {
-            (Some(shader), Some(passes))
-                if !passes.is_empty() && cell_height > 0 && params.size_px.0 > 0 =>
-            {
-                (shader, passes)
-            }
+        let shader = match params.shader.as_ref() {
+            Some(shader) if !stack.is_empty() && cell_height > 0 && params.size_px.0 > 0 => shader,
             _ => return self.render(gl, fonts, grid, snapshot, params),
         };
+        let tililix = stack
+            .iter()
+            .any(|step| matches!(step.program, StackProgram::Tililix(_)));
+        if tililix {
+            return self.render(gl, fonts, grid, snapshot, params);
+        }
         if gl.composite_program().is_err() {
             return self.render(gl, fonts, grid, snapshot, params);
         }
-        let slots: Vec<SlotId> = stack.iter().map(|step| step.slot).collect();
-        if self.failing_stack != slots {
-            self.failing_stack = slots;
-            self.shader_failures = 0;
-        }
-        let frame = ChainFrame {
+        let frame = StackFrame {
             grid,
             snapshot,
             params,
             shader,
-            passes: &passes,
+            steps: stack,
         };
-        match self.render_chain(gl, fonts, &frame) {
+        match self.render_stack(gl, fonts, &frame) {
             Ok(rendered) => {
-                self.shader_failures = 0;
+                self.stack.succeeded();
                 Ok(rendered)
             }
-            Err(RenderError::Gl(GlError::ContextLost)) => {
-                Err(RenderError::Gl(GlError::ContextLost))
-            }
-            Err(RenderError::Gl(err)) => {
-                if let Some(targets) = self.shader.as_mut() {
-                    targets.forget_scene();
-                }
-                self.shader_failures += 1;
-                if self.shader_failures < SHADER_FAILURE_LIMIT {
-                    return Err(RenderError::Gl(err));
-                }
-                self.shader_failures = 0;
-                Err(RenderError::Gl(GlError::StackFailed(err.to_string())))
-            }
-            Err(other) => Err(other),
+            Err(err) => Err(self.stack.conclude(err)),
         }
     }
 
     fn memory(&self) -> PaneMemory {
         let scene = self.scene.as_ref().map_or(0, SceneTarget::bytes);
-        let shader = self.shader.as_ref();
         let rows = self.rows.iter().map(RowState::bytes).sum::<u64>()
             + (self.rows.capacity() * std::mem::size_of::<RowState>()) as u64;
         PaneMemory {
             textures: self.pool.count()
                 + u32::from(self.scene.is_some())
                 + u32::from(self.cell_grid.texture().is_some())
-                + shader.map_or(0, ShaderTargets::textures),
+                + self.stack.textures(),
             texture_bytes: self.pool.bytes()
                 + scene
                 + self.cell_grid.bytes()
-                + shader.map_or(0, ShaderTargets::texture_bytes),
+                + self.stack.texture_bytes(),
             row_state_bytes: rows + self.scratch.bytes(),
             instance_bytes: self.bg_buf.as_ref().map_or(0, InstanceBuffer::bytes)
                 + self.glyph_buf.as_ref().map_or(0, InstanceBuffer::bytes)
-                + shader.map_or(0, ShaderTargets::buffer_bytes),
+                + self.stack.buffer_bytes(),
             image_texture_bytes: self.images.bytes(),
         }
     }
@@ -978,6 +1031,15 @@ fn cursor_quad(snapshot: &Snapshot, params: &FrameParams, m: &CellMetrics) -> Op
         m,
         params.scale,
     ))
+}
+
+/// Some step moves letters or warps: the pictures change every frame.
+fn moving(steps: &[StackStep]) -> bool {
+    steps.iter().any(|step| {
+        matches!(&step.program, StackProgram::Tililix(program)
+            if program.layout().functions.has(TililixFunction::MoveLetter)
+                || program.layout().functions.has(TililixFunction::Warp))
+    })
 }
 
 /// Empties `cells` and hands its allocation over under another lifetime, so the shaping

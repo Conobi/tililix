@@ -7,18 +7,25 @@ use std::collections::BTreeMap;
 
 use tililix_vt::snapshot::Viewport;
 
-use crate::ffi::epoxy_gl::RawGl;
+use crate::ffi::epoxy_gl::{RawGl, TexelFormat};
 use crate::frame::SHADER_FAILURE_LIMIT;
-use crate::gl::{shader_prefix, GlApi};
-use crate::shader::library::StackProgram;
+use crate::gl::targets::{ColorTarget, PresentTexture, SceneTarget};
+use crate::gl::{shader_prefix, Gl, GlApi};
+use crate::shader::buffers::SlotBuffers;
+use crate::shader::inputs::{TILILIX_PANE_SIZE, TILILIX_SHADER_SIZE};
+use crate::shader::library::{StackProgram, GLOBALS_BINDING};
 use crate::shader::tililix::{TililixFunction, TililixFunctions};
-use crate::types::{GlError, RenderError, SlotId};
+use crate::shader::uniforms::STD140_SIZE;
+use crate::types::{FrameKey, FrameStats, GlError, PresentMode, RenderError, SlotId, StackStep};
 
+/// sRGB helpers the composite's encode uses.
+const COMMON: &str = include_str!("../gl/shaders/common.glsl");
 /// One triangle covering the viewport.
 const FULLSCREEN_VERT: &str = include_str!("../gl/shaders/final.vert.glsl");
 const LAY_FRAG: &str = include_str!("../gl/shaders/stack_lay.frag.glsl");
 const LIMIT_FRAG: &str = include_str!("../gl/shaders/stack_limit.frag.glsl");
 const ALPHA_FRAG: &str = include_str!("../gl/shaders/stack_alpha.frag.glsl");
+const COMPOSITE_FRAG: &str = include_str!("../gl/shaders/composite.frag.glsl");
 
 /// The built-in passes of a stack holding a Tililix step; one set per context, built outside
 /// any frame by the library when a Tililix shader first links (`Gl::stack_programs` caches it).
@@ -408,6 +415,521 @@ fn describe(error: &GlError) -> String {
     }
 }
 
+/// Renderer state of one Tililix step in this pane, kept while its slot stays in the stack.
+#[derive(Default)]
+struct Slot {
+    buffers: SlotBuffers,
+    /// `now_us` of the slot's first rendered frame: the origin of `tililixLoadTime`.
+    load_origin_us: Option<i64>,
+    /// Its `TililixShader` block.
+    block: Option<glow::NativeBuffer>,
+}
+
+impl Slot {
+    /// Frees every GL object of the slot.
+    fn delete(&mut self, raw: &RawGl) {
+        self.buffers.delete_all(raw);
+        if let Some(block) = self.block.take() {
+            raw.buffer_delete(block);
+        }
+    }
+}
+
+/// The cell-area targets one frame needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shape {
+    /// The scene and one pass target per pass, at most two.
+    Ghostty { passes: usize },
+    /// Text and cursor pictures, two pictures, one cursor-layer target per `cursor()` step (at
+    /// most two), the limit, the `TililixPane` block and the blank grid.
+    Tililix { cursor_steps: usize },
+}
+
+/// A stack frame's last picture and its draw counts.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Drawn {
+    pub(crate) last: glow::NativeTexture,
+    /// Every draw of the stack, built-in passes included.
+    pub(crate) draw_calls: u32,
+    /// Draws of user programs (Ghostty passes and Tililix functions).
+    pub(crate) user_passes: u32,
+}
+
+/// One pane's stack state (module doc). Everything cell-area sized is freed on a size change.
+pub(crate) struct PaneStack {
+    /// Cell area of the targets, device px.
+    size: (u32, u32),
+    /// Ghostty-only stacks: the scene (base, every layer, the cursor). With a Tililix step: the
+    /// text picture.
+    scene: Option<SceneTarget>,
+    /// The cursor picture (stacks with a Tililix step).
+    cursor: Option<SceneTarget>,
+    /// Ping-pong pictures; the pass targets of a Ghostty-only stack.
+    pictures: Vec<ColorTarget>,
+    cursor_layers: Vec<ColorTarget>,
+    limit: Option<ColorTarget>,
+    globals: Option<glow::NativeBuffer>,
+    pane_block: Option<glow::NativeBuffer>,
+    /// 1×1 zero `RGBA32UI` bound as the grid when no step reads it.
+    blank_uint: Option<glow::NativeTexture>,
+    /// Frame key (shader half excluded) and kind (with a Tililix step) of what the scene and
+    /// cursor picture hold; None until painted.
+    pictures_key: Option<(FrameKey, bool)>,
+    slots: BTreeMap<SlotId, Slot>,
+    tally: FailureTally,
+    area: ChangeClock<(u32, u32)>,
+    cell: ChangeClock<(u32, u32)>,
+}
+
+impl PaneStack {
+    /// Holds no GL object until the first frame.
+    pub(crate) fn new() -> Self {
+        Self {
+            size: (0, 0),
+            scene: None,
+            cursor: None,
+            pictures: Vec::new(),
+            cursor_layers: Vec::new(),
+            limit: None,
+            globals: None,
+            pane_block: None,
+            blank_uint: None,
+            pictures_key: None,
+            slots: BTreeMap::new(),
+            tally: FailureTally::default(),
+            area: ChangeClock::default(),
+            cell: ChangeClock::default(),
+        }
+    }
+
+    /// The cell area of the targets, device px.
+    pub(crate) fn size_px(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// Makes the targets `shape` needs at `size` (the cell area) and frees the others;
+    /// everything is remade on a size change.
+    pub(crate) fn ensure_targets(
+        &mut self,
+        gl: &Gl,
+        size: (u32, u32),
+        shape: Shape,
+        stats: &mut FrameStats,
+    ) -> Result<(), GlError> {
+        if self.size != size {
+            self.free_targets(gl);
+            self.size = size;
+        }
+        let raw = gl.raw();
+        let (tililix, pictures, layers) = match shape {
+            Shape::Ghostty { passes } => (false, passes.min(2), 0),
+            Shape::Tililix { cursor_steps } => (true, 2, cursor_steps.min(2)),
+        };
+        if self.scene.is_none() {
+            self.scene = Some(new_scene(gl, size, stats)?);
+        }
+        match (tililix, self.cursor.take()) {
+            (true, Some(cursor)) => self.cursor = Some(cursor),
+            (true, None) => self.cursor = Some(new_scene(gl, size, stats)?),
+            (false, Some(cursor)) => cursor.delete(gl),
+            (false, None) => {}
+        }
+        fit(gl, &mut self.pictures, pictures, size, stats)?;
+        fit(gl, &mut self.cursor_layers, layers, size, stats)?;
+        match (tililix, self.limit.take()) {
+            (true, Some(limit)) => self.limit = Some(limit),
+            (true, None) => {
+                let limit = ColorTarget::limit(gl, size)?;
+                count(stats, limit.bytes());
+                self.limit = Some(limit);
+            }
+            (false, Some(limit)) => limit.delete(raw),
+            (false, None) => {}
+        }
+        if self.globals.is_none() {
+            self.globals = Some(raw.uniform_buffer_new(STD140_SIZE)?);
+        }
+        match (tililix, self.pane_block.take()) {
+            (true, Some(block)) => self.pane_block = Some(block),
+            (true, None) => self.pane_block = Some(raw.uniform_buffer_new(TILILIX_PANE_SIZE)?),
+            (false, Some(block)) => raw.buffer_delete(block),
+            (false, None) => {}
+        }
+        match (tililix, self.blank_uint.take()) {
+            (true, Some(blank)) => self.blank_uint = Some(blank),
+            (true, None) => {
+                self.blank_uint = Some(raw.texture_new_typed(
+                    TexelFormat::RGBA32UI,
+                    (1, 1),
+                    glow::NEAREST,
+                    Some(&[0u8; 16][..]),
+                )?)
+            }
+            (false, Some(blank)) => raw.texture_delete(blank),
+            (false, None) => {}
+        }
+        Ok(())
+    }
+
+    /// The scene (Ghostty-only) or text picture.
+    pub(crate) fn scene(&self) -> Option<&SceneTarget> {
+        self.scene.as_ref()
+    }
+
+    /// The cursor picture (stacks with a Tililix step).
+    pub(crate) fn cursor_picture(&self) -> Option<&SceneTarget> {
+        self.cursor.as_ref()
+    }
+
+    /// The pictures hold the frame of `key`, painted for a stack of this kind.
+    pub(crate) fn pictures_hold(&self, key: FrameKey, tililix: bool) -> bool {
+        self.pictures_key == Some((key, tililix))
+    }
+
+    /// The pictures now hold the frame of `key`.
+    pub(crate) fn set_pictures_key(&mut self, key: FrameKey, tililix: bool) {
+        self.pictures_key = Some((key, tililix));
+    }
+
+    /// The next frame checks GL errors after every step (a recent frame failed).
+    pub(crate) fn diagnose(&self) -> bool {
+        self.tally.diagnose()
+    }
+
+    /// Frees the state and counts of slots absent from `steps` (they left the stack).
+    pub(crate) fn retain_slots(&mut self, gl: &Gl, steps: &[StackStep]) {
+        let live: Vec<SlotId> = steps.iter().map(|step| step.slot).collect();
+        let gone: Vec<SlotId> = self
+            .slots
+            .keys()
+            .filter(|slot| !live.contains(slot))
+            .copied()
+            .collect();
+        for id in gone {
+            if let Some(mut slot) = self.slots.remove(&id) {
+                slot.delete(gl.raw());
+            }
+        }
+        self.tally.retain(&live);
+    }
+
+    /// A Ghostty-only stack: uploads `globals`, then each pass in order, the first sampling
+    /// the scene and each later one the previous output (clear to transparent, blend ONE /
+    /// ONE_MINUS_SRC_ALPHA, sRGB-encoded on write). With `diagnose`, a GL error right after a
+    /// pass is blamed on its slot.
+    pub(crate) fn run_ghostty(
+        &self,
+        gl: &Gl,
+        steps: &[StackStep],
+        globals: &[u8; STD140_SIZE],
+        diagnose: bool,
+    ) -> Result<Drawn, StackError> {
+        let missing = || StackError::from(GlError::Other("shader stack targets missing".into()));
+        let ubo = self.globals.ok_or_else(missing)?;
+        let mut input = self.scene.as_ref().ok_or_else(missing)?.texture();
+        let raw = gl.raw();
+        let desktop = gl.caps().api == GlApi::Gl33Core;
+        raw.uniform_buffer_write(ubo, globals);
+        raw.bind_uniform_buffer(GLOBALS_BINDING, Some(ubo));
+        raw.bind_vertex_array(Some(gl.vao()));
+        raw.no_attribs();
+        raw.viewport(self.size);
+        if desktop {
+            raw.enable(glow::FRAMEBUFFER_SRGB);
+        }
+        raw.blend_premultiplied();
+        let mut passes = 0;
+        let mut result = Ok(());
+        for (i, step) in steps.iter().enumerate() {
+            let (StackProgram::Ghostty(pass), Some(out)) = (step.program, self.pictures.get(i % 2))
+            else {
+                result = Err(missing());
+                break;
+            };
+            raw.bind_framebuffer(Some(out.framebuffer()));
+            raw.clear([0.0; 4]);
+            raw.use_program(Some(pass.program()));
+            raw.bind_texture_unit(0, input);
+            raw.draw_fullscreen_triangle();
+            passes += 1;
+            input = out.texture();
+            if let Err(error) = check(gl, diagnose, step.slot) {
+                result = Err(error);
+                break;
+            }
+        }
+        raw.disable(glow::BLEND);
+        if desktop {
+            raw.disable(glow::FRAMEBUFFER_SRGB);
+        }
+        raw.use_program(None);
+        raw.bind_uniform_buffer(GLOBALS_BINDING, None);
+        result.map(|()| Drawn {
+            last: input,
+            draw_calls: passes,
+            user_passes: passes,
+        })
+    }
+
+    /// A frame drew: every failure count starts over.
+    pub(crate) fn succeeded(&mut self) {
+        self.tally.succeeded();
+    }
+
+    /// Counts a failed frame (`conclude`); the next frame repaints the pictures.
+    pub(crate) fn conclude(&mut self, error: StackError) -> RenderError {
+        self.pictures_key = None;
+        conclude(&mut self.tally, error)
+    }
+
+    /// Hidden: frees the cell-area targets, the uniform buffers and every slot's pane-sized
+    /// buffers; fixed buffers, counters and load times stay.
+    pub(crate) fn hide(&mut self, gl: &Gl) {
+        self.free_targets(gl);
+        let raw = gl.raw();
+        for slot in self.slots.values_mut() {
+            slot.buffers.free_pane_sized(raw);
+            if let Some(block) = slot.block.take() {
+                raw.buffer_delete(block);
+            }
+        }
+    }
+
+    /// The pane left its stack (an unshaded frame, or disposal): frees everything, slots
+    /// included; failure counts start over.
+    pub(crate) fn leave(&mut self, gl: &Gl) {
+        self.free_targets(gl);
+        let raw = gl.raw();
+        for (_, mut slot) in std::mem::take(&mut self.slots) {
+            slot.delete(raw);
+        }
+        self.tally = FailureTally::default();
+    }
+
+    /// The context is gone: forgets every handle without a GL call; slots restart (load times,
+    /// buffers). The size-change clocks stay.
+    pub(crate) fn forget(&mut self) {
+        *self = Self {
+            area: self.area,
+            cell: self.cell,
+            ..Self::new()
+        };
+    }
+
+    /// Textures held: targets and every slot's buffers.
+    pub(crate) fn textures(&self) -> u32 {
+        let own = usize::from(self.scene.is_some())
+            + usize::from(self.cursor.is_some())
+            + self.pictures.len()
+            + self.cursor_layers.len()
+            + usize::from(self.limit.is_some());
+        let slots: u32 = self
+            .slots
+            .values()
+            .map(|slot| slot.buffers.textures())
+            .sum();
+        u32::try_from(own).unwrap_or(u32::MAX).saturating_add(slots)
+    }
+
+    /// GPU bytes of those textures.
+    pub(crate) fn texture_bytes(&self) -> u64 {
+        let scenes = [&self.scene, &self.cursor]
+            .into_iter()
+            .flatten()
+            .map(SceneTarget::bytes)
+            .sum::<u64>();
+        let targets = self
+            .pictures
+            .iter()
+            .chain(&self.cursor_layers)
+            .chain(&self.limit)
+            .map(ColorTarget::bytes)
+            .sum::<u64>();
+        let slots = self
+            .slots
+            .values()
+            .map(|slot| slot.buffers.bytes())
+            .sum::<u64>();
+        scenes + targets + slots
+    }
+
+    /// GPU bytes of the uniform buffers.
+    pub(crate) fn buffer_bytes(&self) -> u64 {
+        let blocks = self
+            .slots
+            .values()
+            .filter(|slot| slot.block.is_some())
+            .count();
+        let globals = if self.globals.is_some() {
+            STD140_SIZE
+        } else {
+            0
+        };
+        let pane = if self.pane_block.is_some() {
+            TILILIX_PANE_SIZE
+        } else {
+            0
+        };
+        (globals + pane + blocks * TILILIX_SHADER_SIZE) as u64
+    }
+
+    /// Frees every cell-area target and uniform buffer (not the slots).
+    fn free_targets(&mut self, gl: &Gl) {
+        let raw = gl.raw();
+        for scene in [self.scene.take(), self.cursor.take()]
+            .into_iter()
+            .flatten()
+        {
+            scene.delete(gl);
+        }
+        for target in self
+            .pictures
+            .drain(..)
+            .chain(self.cursor_layers.drain(..))
+            .chain(self.limit.take())
+        {
+            target.delete(raw);
+        }
+        for buffer in [self.globals.take(), self.pane_block.take()]
+            .into_iter()
+            .flatten()
+        {
+            raw.buffer_delete(buffer);
+        }
+        if let Some(blank) = self.blank_uint.take() {
+            raw.texture_delete(blank);
+        }
+        self.pictures_key = None;
+    }
+}
+
+/// A cell-area scene target, linear filtering for the steps that sample it.
+fn new_scene(gl: &Gl, size: (u32, u32), stats: &mut FrameStats) -> Result<SceneTarget, GlError> {
+    let scene = SceneTarget::linear(gl, size)?;
+    count(stats, scene.bytes());
+    Ok(scene)
+}
+
+/// `wanted` pictures in `targets`: extra ones freed, missing ones made.
+fn fit(
+    gl: &Gl,
+    targets: &mut Vec<ColorTarget>,
+    wanted: usize,
+    size: (u32, u32),
+    stats: &mut FrameStats,
+) -> Result<(), GlError> {
+    while targets.len() > wanted {
+        if let Some(target) = targets.pop() {
+            target.delete(gl.raw());
+        }
+    }
+    while targets.len() < wanted {
+        let target = ColorTarget::picture(gl, size)?;
+        count(stats, target.bytes());
+        targets.push(target);
+    }
+    Ok(())
+}
+
+/// One texture allocated this frame.
+fn count(stats: &mut FrameStats, bytes: u64) {
+    stats.texture_allocations += 1;
+    stats.texture_bytes_allocated += bytes;
+}
+
+/// With `diagnose`, a pending GL error is blamed on `slot`.
+fn check(gl: &Gl, diagnose: bool, slot: SlotId) -> Result<(), StackError> {
+    if !diagnose {
+        return Ok(());
+    }
+    gl.check_error()
+        .map_err(|error| StackError::Step { slot, error })
+}
+
+/// The composite program and its uniform locations; one per context.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CompositeProgram {
+    id: glow::NativeProgram,
+    inset: Option<glow::NativeUniformLocation>,
+    background: Option<glow::NativeUniformLocation>,
+    encode: Option<glow::NativeUniformLocation>,
+}
+
+impl CompositeProgram {
+    /// Compiles and links the composite for `api`, `u_pass` bound to unit 0.
+    pub(crate) fn build(raw: &RawGl, api: GlApi) -> Result<Self, GlError> {
+        let (vertex, fragment) = composite_sources(api);
+        let id = raw
+            .program_new(&vertex, &fragment)
+            .map_err(|err| match err {
+                GlError::Shader(log) => GlError::Shader(format!("composite program, {log}")),
+                other => other,
+            })?;
+        raw.use_program(Some(id));
+        raw.uniform_i32(raw.uniform_location(id, "u_pass").as_ref(), 0);
+        raw.use_program(None);
+        Ok(Self {
+            id,
+            inset: raw.uniform_location(id, "u_inset"),
+            background: raw.uniform_location(id, "u_background"),
+            encode: raw.uniform_location(id, "u_encode"),
+        })
+    }
+}
+
+/// The composite's vertex and fragment sources for `api`.
+fn composite_sources(api: GlApi) -> (String, String) {
+    let prefix = shader_prefix(api);
+    (
+        format!("{prefix}{FULLSCREEN_VERT}"),
+        format!("{prefix}{COMMON}\n{COMPOSITE_FRAG}"),
+    )
+}
+
+/// Writes all of `out` in one draw: the header strip `[0, inset)` in `background`
+/// (premultiplied linear), below it `last` (the final pass output, y-up) flipped, encoded for
+/// `out`'s mode. Returns the draw calls issued.
+pub(crate) fn composite(
+    gl: &Gl,
+    out: &PresentTexture,
+    last: glow::NativeTexture,
+    inset: u32,
+    background: [f32; 4],
+) -> Result<u32, GlError> {
+    #[cfg(feature = "test-egl")]
+    if gl.take_composite_failure() {
+        return Err(GlError::Code(glow::INVALID_OPERATION));
+    }
+    let program = gl.composite_program()?;
+    let raw = gl.raw();
+    let direct = out.mode() == PresentMode::Direct;
+    let srgb_writes = direct && gl.caps().api == GlApi::Gl33Core;
+    raw.bind_framebuffer(Some(out.framebuffer()));
+    raw.viewport(out.size_px());
+    if srgb_writes {
+        raw.enable(glow::FRAMEBUFFER_SRGB);
+    }
+    raw.bind_vertex_array(Some(gl.vao()));
+    raw.no_attribs();
+    raw.clear([0.0; 4]);
+    raw.use_program(Some(program.id));
+    raw.uniform_i32(
+        program.inset.as_ref(),
+        i32::try_from(inset).unwrap_or(i32::MAX),
+    );
+    raw.uniform_vec4(program.background.as_ref(), background);
+    raw.uniform_i32(program.encode.as_ref(), i32::from(!direct));
+    raw.bind_texture_unit(0, last);
+    raw.draw_fullscreen_triangle();
+    if srgb_writes {
+        raw.disable(glow::FRAMEBUFFER_SRGB);
+    }
+    raw.use_program(None);
+    raw.bind_vertex_array(None);
+    raw.bind_framebuffer(None);
+    Ok(1)
+}
+
 #[cfg(all(test, feature = "test-egl"))]
 mod gl_tests {
     use crate::testing::{apis_under_test, Driver, EglHarness};
@@ -709,6 +1231,26 @@ mod failure_tests {
             "",
         ] {
             assert_eq!(too_large_buffer(other), None, "{other:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod composite_tests {
+    use super::{composite_sources, COMPOSITE_FRAG};
+    use crate::gl::GlApi;
+
+    #[test]
+    fn the_composite_sources_carry_one_version_line_and_the_srgb_helpers() {
+        assert!(!COMPOSITE_FRAG.contains("#version"));
+        for api in [GlApi::Gl33Core, GlApi::Gles30] {
+            let (vertex, fragment) = composite_sources(api);
+            assert_eq!(vertex.matches("#version").count(), 1, "{api:?}");
+            assert_eq!(fragment.matches("#version").count(), 1, "{api:?}");
+            assert!(fragment.contains("vec3 unlinearize("), "{api:?}");
+            for name in ["u_pass", "u_inset", "u_background", "u_encode"] {
+                assert!(fragment.contains(name), "{api:?}: {name}");
+            }
         }
     }
 }

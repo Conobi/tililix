@@ -50,6 +50,8 @@ pub struct Painter<'g> {
     uniforms: FrameUniforms,
     stats: PaintStats,
     scene_open: bool,
+    /// The letter-shift texture the glyph stage reads (None: letters stay in place).
+    shift: Option<glow::NativeTexture>,
 }
 
 impl<'g> Painter<'g> {
@@ -129,7 +131,14 @@ impl<'g> Painter<'g> {
                 gpu_time_ns,
             },
             scene_open: true,
+            shift: None,
         })
+    }
+
+    /// Letters this painter draws move by `shift`, a cols×rows `RG32F` texture of device-px
+    /// shifts; None draws them in place. Set before the first glyph draw.
+    pub(crate) fn set_shift(&mut self, shift: Option<glow::NativeTexture>) {
+        self.shift = shift;
     }
 
     /// Cell background runs, one instanced draw; nothing when `buf` is empty.

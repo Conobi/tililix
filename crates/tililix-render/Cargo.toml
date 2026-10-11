@@ -78,6 +78,9 @@ required-features = ["test-egl"]
 [[test]]
 name = "grid_texture"
 required-features = ["test-egl"]
+[[test]]
+name = "tililix_failures"
+required-features = ["test-egl"]
 
 [[bench]]
 name = "frame"
