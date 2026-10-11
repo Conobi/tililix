@@ -31,17 +31,59 @@ pub fn header_description(bytes: &[u8]) -> Option<String> {
     }
 }
 
-/// `text` without one leading `#pragma tililix` line and the blank lines after it.
+/// `text` without one leading `#pragma tililix` line and the blank lines after it. The line
+/// may be spliced with `\` and carry comments after the marker.
 fn after_marker(text: &str) -> &str {
-    let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
-    let marker = first
+    let mut directive = String::new();
+    let mut rest = text;
+    loop {
+        let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
+        rest = after;
+        match line.trim_end_matches('\r').strip_suffix('\\') {
+            Some(spliced) if !after.is_empty() => directive.push_str(spliced),
+            _ => {
+                directive.push_str(line);
+                break;
+            }
+        }
+    }
+    let code = without_comments(&directive);
+    let marker = code
         .trim()
         .strip_prefix('#')
-        .is_some_and(|directive| directive.split_whitespace().eq(["pragma", "tililix"]));
+        .is_some_and(|words| words.split_whitespace().eq(["pragma", "tililix"]));
     if marker {
         rest.trim_start()
     } else {
         text
+    }
+}
+
+/// One line with its `/* */` comments made spaces and a `//` comment dropped.
+fn without_comments(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    loop {
+        let block = rest.find("/*");
+        let to_end = rest.find("//");
+        match (block, to_end) {
+            (Some(open), to_end) if to_end.is_none_or(|end| open < end) => {
+                out.push_str(&rest[..open]);
+                out.push(' ');
+                match rest[open + 2..].find("*/") {
+                    Some(close) => rest = &rest[open + 2 + close + 2..],
+                    None => return out,
+                }
+            }
+            (_, Some(end)) => {
+                out.push_str(&rest[..end]);
+                return out;
+            }
+            _ => {
+                out.push_str(rest);
+                return out;
+            }
+        }
     }
 }
 
@@ -72,6 +114,27 @@ mod tests {
     /// The description of `text`.
     fn describe(text: &str) -> Option<String> {
         header_description(text.as_bytes())
+    }
+
+    #[test]
+    fn header_description_after_a_commented_or_spliced_marker() {
+        assert_eq!(
+            describe("#pragma tililix // the marker\n// Koi pond\n"),
+            Some("Koi pond".into())
+        );
+        assert_eq!(
+            describe("#pragma tililix /* marker */\n// Koi pond\n"),
+            Some("Koi pond".into())
+        );
+        assert_eq!(
+            describe("#pragma \\\ntililix\n\n// Koi pond\n"),
+            Some("Koi pond".into())
+        );
+        assert_eq!(
+            describe("# pragma \\\r\n tililix \\\n\n// Koi pond\n"),
+            Some("Koi pond".into())
+        );
+        assert_eq!(describe("#pragma tililix buffer A // x\n// late\n"), None);
     }
 
     #[test]
