@@ -102,6 +102,13 @@ impl sealed::Sealed for GlyphInstance {
             kind: AttribKind::Float { normalized: true },
             offset: 16,
         },
+        Attrib {
+            location: 5,
+            size: 2,
+            ty: glow::UNSIGNED_SHORT,
+            kind: AttribKind::Int,
+            offset: 24,
+        },
     ];
 }
 
@@ -202,7 +209,7 @@ mod tests {
     #[test]
     fn instances_have_no_implicit_padding() {
         assert_eq!(size_of::<BgInstance>(), 2 * 4 + 4);
-        assert_eq!(size_of::<GlyphInstance>(), 2 * 6 + 4 + 4 + 1 + 3);
+        assert_eq!(size_of::<GlyphInstance>(), 2 * 6 + 4 + 4 + 1 + 3 + 2 * 2);
         assert_eq!(size_of::<ImageInstance>(), 4 * 8);
     }
 
@@ -228,6 +235,7 @@ mod tests {
                 offset_of!(GlyphInstance, color),
                 offset_of!(GlyphInstance, flags),
                 offset_of!(GlyphInstance, bg),
+                offset_of!(GlyphInstance, cell),
             ]
         );
         assert_eq!(

@@ -509,7 +509,7 @@ pub(crate) mod epoxy_gl {
     ];
 
     /// Highest attribute count of an instance type; inputs 0..this are reset before each draw.
-    const MAX_INSTANCE_ATTRIBS: u32 = 5;
+    const MAX_INSTANCE_ATTRIBS: u32 = 6;
 
     /// `GL_GPU_DISJOINT_EXT` (EXT_disjoint_timer_query); glow does not define it.
     const GPU_DISJOINT_EXT: u32 = 0x8FBB;

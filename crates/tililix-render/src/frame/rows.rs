@@ -58,6 +58,7 @@ pub(super) fn solid(x: i32, y: i32, w: u32, h: u32, color: [u8; 4]) -> GlyphInst
         bg: [0; 4],
         flags: glyph_flags::SOLID,
         _pad: [0; 3],
+        cell: [0; 2],
     }
 }
 
@@ -172,6 +173,7 @@ pub(super) fn place_glyphs(
                 bg: cell.under,
                 flags,
                 _pad: [0; 3],
+                cell: [0; 2],
             },
             g.cell,
         );
@@ -451,6 +453,7 @@ pub(super) mod tests {
             bg: B,
             flags: 0,
             _pad: [0; 3],
+            cell: [0; 2],
         };
         assert_eq!(s.glyphs, vec![expected]);
         assert_eq!(s.glyph_cells, vec![2]);

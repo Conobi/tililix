@@ -83,6 +83,7 @@ fn solid(x: i16, y: i16, w: u16, h: u16, color: [u8; 4]) -> GlyphInstance {
         bg: [0; 4],
         flags: glyph_flags::SOLID,
         _pad: [0; 3],
+        cell: [0; 2],
     }
 }
 
@@ -315,6 +316,7 @@ fn glyph(
         bg,
         flags,
         _pad: [0; 3],
+        cell: [0; 2],
     }
 }
 

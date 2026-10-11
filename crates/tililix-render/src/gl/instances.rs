@@ -14,10 +14,12 @@ pub struct BgInstance {
     pub color: [u8; 4],
 }
 
-/// Atlas glyph or solid quad, device px relative to the grid origin (24 bytes).
+/// Atlas glyph or solid quad, device px relative to the grid origin (28 bytes).
 /// `bg`: straight sRGB + alpha of what lies under the glyph's anchor cell (explicit cell
 /// background, selection-blended where the selection covers it, else the pane background);
 /// the luminance correction blends against it. Ignored for SOLID and COLOR_ATLAS.
+/// `cell`: (col, row) whose letter shift moves the quad, the first cell of its glyph cluster;
+/// unused without letter moves and for `STATIC` quads.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct GlyphInstance {
@@ -31,6 +33,7 @@ pub struct GlyphInstance {
     pub bg: [u8; 4],
     pub flags: u8,
     pub _pad: [u8; 3],
+    pub cell: [u16; 2],
 }
 
 /// Bits of `GlyphInstance::flags`; neither set = R8 atlas with luminance correction.
@@ -39,6 +42,8 @@ pub mod glyph_flags {
     pub const COLOR_ATLAS: u8 = 1;
     /// No atlas sample: decoration, selection, URL underline, cursor quad.
     pub const SOLID: u8 = 2;
+    /// Never moved by letter shifts: the selection highlight stays on its cells.
+    pub const STATIC: u8 = 4;
 }
 
 /// Kitty placement: destination (x, y, w, h) device px relative to the grid origin; source texels.
@@ -65,12 +70,13 @@ mod tests {
         assert_eq!(offset_of!(BgInstance, color), 8);
         assert_eq!(
             (size_of::<GlyphInstance>(), align_of::<GlyphInstance>()),
-            (24, 2)
+            (28, 2)
         );
         assert_eq!(offset_of!(GlyphInstance, atlas_x), 8);
         assert_eq!(offset_of!(GlyphInstance, color), 12);
         assert_eq!(offset_of!(GlyphInstance, bg), 16);
         assert_eq!(offset_of!(GlyphInstance, flags), 20);
+        assert_eq!(offset_of!(GlyphInstance, cell), 24);
         assert_eq!(
             (size_of::<ImageInstance>(), align_of::<ImageInstance>()),
             (32, 4)

@@ -28,12 +28,12 @@ fn instance_buffers_count_what_they_upload() {
             glyphs
                 .upload(gl, &[GlyphInstance::default(); 10])
                 .expect("upload"),
-            240,
+            280,
             "{api:?}"
         );
         assert_eq!(
             (glyphs.len(), glyphs.bytes(), glyphs.is_empty()),
-            (10, 240, false),
+            (10, 280, false),
             "{api:?}"
         );
         assert_eq!(glyphs.upload(gl, &[]).expect("empty upload"), 0, "{api:?}");
@@ -358,6 +358,7 @@ fn draw_atlas_r8(h: &EglHarness, grid: GridId, side: u16) -> Vec<u8> {
         bg: [0, 0, 0, 255],
         flags: 0,
         _pad: [0; 3],
+        cell: [0; 2],
     };
     glyphs.upload(gl, &[quad]).expect("upload");
     let uniforms = FrameUniforms {

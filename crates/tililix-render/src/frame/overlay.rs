@@ -349,6 +349,7 @@ mod tests {
             bg: W,
             flags: 0,
             _pad: [0; 3],
+            cell: [0; 2],
         };
         let mut s = RowState::default();
         s.push(glyph(10), 1);
