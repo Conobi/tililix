@@ -2,10 +2,11 @@
 //! texel y 0, packed from the snapshot (after the terminal lock is released) and sent row by
 //! row as rows change. Owner thread; every method taking a `&Gl` needs that context current.
 
-use tililix_vt::snapshot::Snapshot;
+use tililix_vt::snapshot::{SelectionSpan, Snapshot};
 use tililix_vt::{Cell, CellFlags};
 
 use super::colors::FramePalette;
+use super::overlay::selected_cols;
 
 /// Bytes of one cell's texel: four 32-bit words (code point, text, background, reserved).
 pub const GRID_TEXEL_BYTES: usize = 16;
@@ -82,6 +83,111 @@ fn bit(on: bool, value: u32) -> u32 {
 /// `r | g << 8 | b << 16`, the colour bits of a texel word.
 fn word([r, g, b]: [u8; 3]) -> u32 {
     u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16
+}
+
+/// The packing inputs of the last repack.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Synced {
+    generation: u64,
+    view: GridView,
+    cursor: Option<(usize, usize)>,
+    selection: Option<SelectionSpan>,
+}
+
+/// One pane's grid texture and its CPU copy. Owner thread (it lives in the `!Send` renderer).
+#[derive(Debug, Default)]
+pub(crate) struct CellGrid {
+    /// `cols × rows` texels, `GRID_TEXEL_BYTES` native-endian bytes each, row 0 first.
+    texels: Vec<u8>,
+    /// (cols, rows) of `texels`.
+    size: (usize, usize),
+    texture: Option<glow::NativeTexture>,
+    /// None: the next repack packs every row.
+    synced: Option<Synced>,
+    /// Rows the last repack rewrote.
+    dirty: Vec<bool>,
+}
+
+impl CellGrid {
+    /// Repacks into `texels` the rows changed since the last repack and marks them in `dirty`:
+    /// rows the snapshot rewrote, rows whose selected columns changed, the old and new cursor
+    /// rows; every row after `forget`, on a size or view change, or for a snapshot older than
+    /// the last one. The cursor mark follows the snapshot's cursor cell whatever its
+    /// visibility or blink phase. Returns whether the size changed.
+    fn repack(&mut self, snapshot: &Snapshot, view: &GridView) -> bool {
+        let (rows, cols) = (snapshot.rows(), snapshot.cols());
+        let now = Synced {
+            generation: snapshot.generation(),
+            view: *view,
+            cursor: snapshot
+                .cursor()
+                .filter(|c| c.row < rows && c.col < cols)
+                .map(|c| (c.row, c.col)),
+            selection: snapshot.visible_selection(),
+        };
+        let resized = self.size != (cols, rows);
+        let old = self
+            .synced
+            .filter(|old| !resized && old.view == now.view && old.generation <= now.generation);
+        self.dirty.clear();
+        self.dirty.resize(rows, old.is_none());
+        if let Some(old) = old {
+            for row in snapshot.rows_changed_since(old.generation) {
+                mark(&mut self.dirty, row);
+            }
+            if old.cursor != now.cursor {
+                for (row, _) in [old.cursor, now.cursor].into_iter().flatten() {
+                    mark(&mut self.dirty, row);
+                }
+            }
+            if old.selection != now.selection {
+                let picked = |s: Option<SelectionSpan>, row: usize| {
+                    s.and_then(|s| selected_cols(s, rows, cols, row))
+                };
+                for row in 0..rows {
+                    if picked(old.selection, row) != picked(now.selection, row) {
+                        mark(&mut self.dirty, row);
+                    }
+                }
+            }
+        }
+        if resized {
+            self.texels = vec![0; rows * cols * GRID_TEXEL_BYTES];
+            self.size = (cols, rows);
+        }
+        for row in 0..rows {
+            if self.dirty.get(row) == Some(&true) {
+                self.pack_row(snapshot, view, &now, row);
+            }
+        }
+        self.synced = Some(now);
+        resized
+    }
+
+    /// Packs viewport row `row` of `snapshot` into `texels`.
+    fn pack_row(&mut self, snapshot: &Snapshot, view: &GridView, now: &Synced, row: usize) {
+        let (cols, rows) = self.size;
+        let picked = now
+            .selection
+            .and_then(|s| selected_cols(s, rows, cols, row));
+        for (col, cell) in snapshot.screen().row(row).iter().enumerate().take(cols) {
+            let selected = picked.is_some_and(|(first, last)| (first..=last).contains(&col));
+            let texel = pack_cell(cell, view, selected, now.cursor == Some((row, col)));
+            let at = (row * cols + col) * GRID_TEXEL_BYTES;
+            if let Some(out) = self.texels.get_mut(at..at + GRID_TEXEL_BYTES) {
+                for (bytes, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(texel) {
+                    *bytes = word.to_ne_bytes();
+                }
+            }
+        }
+    }
+}
+
+/// Marks `row` when it exists.
+fn mark(dirty: &mut [bool], row: usize) {
+    if let Some(d) = dirty.get_mut(row) {
+        *d = true;
+    }
 }
 
 #[cfg(test)]
@@ -270,5 +376,120 @@ mod tests {
             word([10, 11, 13]) | FLAG_SELECTED << 24,
             "one shade off"
         );
+    }
+
+    /// Texel `(row, col)` of `grid`'s CPU copy.
+    fn texel(grid: &CellGrid, row: usize, col: usize) -> [u32; 4] {
+        let at = (row * grid.size.0 + col) * GRID_TEXEL_BYTES;
+        let t = &grid.texels[at..at + GRID_TEXEL_BYTES];
+        let w = |i: usize| u32::from_ne_bytes([t[i], t[i + 1], t[i + 2], t[i + 3]]);
+        [w(0), w(4), w(8), w(12)]
+    }
+
+    /// Rows the last repack rewrote.
+    fn dirty(grid: &CellGrid) -> Vec<usize> {
+        grid.dirty
+            .iter()
+            .enumerate()
+            .filter_map(|(row, &d)| d.then_some(row))
+            .collect()
+    }
+
+    /// A 4×6 terminal fed `bytes` and its grid after a first repack.
+    fn synced(bytes: &[u8]) -> (Terminal, Snapshot, CellGrid) {
+        let mut term = terminal(4, 6);
+        let mut snap = Snapshot::new();
+        refresh(&mut term, &mut snap, bytes);
+        let mut grid = CellGrid::default();
+        grid.repack(&snap, &view(&snap, &params()));
+        (term, snap, grid)
+    }
+
+    /// Feeds `bytes`, refreshes and repacks with `params()`; whether the size changed.
+    fn step(term: &mut Terminal, snap: &mut Snapshot, grid: &mut CellGrid, bytes: &[u8]) -> bool {
+        refresh(term, snap, bytes);
+        grid.repack(snap, &view(snap, &params()))
+    }
+
+    #[test]
+    fn grid_pack_marks_selection_and_cursor_from_the_snapshot() {
+        let (_term, mut snap, mut grid) = synced(b"ab");
+        snap.set_selection(Some(((0, 0), (0, 0))));
+        grid.repack(&snap, &view(&snap, &params()));
+        assert_eq!(texel(&grid, 0, 0)[0], u32::from('a'));
+        assert_eq!(
+            texel(&grid, 0, 0)[2] >> 24,
+            FLAG_SELECTED | FLAG_SCHEME_BACKGROUND
+        );
+        assert_eq!(texel(&grid, 0, 1)[2] >> 24, FLAG_SCHEME_BACKGROUND);
+        assert_eq!(
+            texel(&grid, 0, 2)[2] >> 24,
+            FLAG_CURSOR | FLAG_SCHEME_BACKGROUND
+        );
+    }
+
+    #[test]
+    fn grid_dirty_first_repack_packs_every_row() {
+        let (_term, _snap, grid) = synced(b"ab");
+        assert_eq!(dirty(&grid), [0, 1, 2, 3]);
+        assert_eq!(texel(&grid, 0, 1)[0], u32::from('b'));
+    }
+
+    #[test]
+    fn grid_dirty_still_frame_packs_nothing() {
+        let (mut term, mut snap, mut grid) = synced(b"ab");
+        assert!(!step(&mut term, &mut snap, &mut grid, b""));
+        assert!(dirty(&grid).is_empty());
+    }
+
+    #[test]
+    fn grid_dirty_typing_marks_one_row() {
+        let (mut term, mut snap, mut grid) = synced(b"ab");
+        step(&mut term, &mut snap, &mut grid, b"c");
+        assert_eq!(dirty(&grid), [0]);
+    }
+
+    #[test]
+    fn grid_dirty_cursor_move_marks_old_and_new_rows() {
+        let (mut term, mut snap, mut grid) = synced(b"ab");
+        step(&mut term, &mut snap, &mut grid, b"\x1b[3;1H");
+        assert_eq!(dirty(&grid), [0, 2]);
+    }
+
+    #[test]
+    fn grid_dirty_selection_marks_rows_entering_and_leaving() {
+        let (_term, mut snap, mut grid) = synced(b"ab");
+        let v = view(&snap, &params());
+        snap.set_selection(Some(((1, 0), (1, 2))));
+        grid.repack(&snap, &v);
+        assert_eq!(dirty(&grid), [1]);
+        snap.set_selection(Some(((2, 0), (2, 2))));
+        grid.repack(&snap, &v);
+        assert_eq!(dirty(&grid), [1, 2]);
+        snap.set_selection(None);
+        grid.repack(&snap, &v);
+        assert_eq!(dirty(&grid), [2]);
+    }
+
+    #[test]
+    fn grid_dirty_view_change_marks_every_row() {
+        let (_term, snap, mut grid) = synced(b"ab");
+        let mut p = params();
+        p.focused = false;
+        p.unfocused = UnfocusedEffects {
+            transparency: 0.0,
+            desaturation: 0.5,
+        };
+        assert!(!grid.repack(&snap, &view(&snap, &p)));
+        assert_eq!(dirty(&grid), [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn grid_dirty_resize_marks_every_row() {
+        let (mut term, mut snap, mut grid) = synced(b"ab");
+        term.resize(5, 6).expect("resize");
+        assert!(step(&mut term, &mut snap, &mut grid, b""));
+        assert_eq!(dirty(&grid), [0, 1, 2, 3, 4]);
+        assert_eq!(grid.texels.len(), 5 * 6 * GRID_TEXEL_BYTES);
     }
 }
