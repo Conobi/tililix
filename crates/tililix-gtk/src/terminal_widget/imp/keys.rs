@@ -61,6 +61,7 @@ impl super::TerminalWidget {
             let imp = widget.imp();
             #[cfg(feature = "bench")]
             crate::bench::key_pressed(imp.pane_number.get(), keyval);
+            widget.note_shader_event(crate::shader_inputs::ShaderEvent::KeyPress);
 
             let is_modifier = matches!(
                 keyval,

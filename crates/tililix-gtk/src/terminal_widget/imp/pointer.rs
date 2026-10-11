@@ -5,6 +5,8 @@ use glib::subclass::prelude::*;
 use gtk4::prelude::*;
 use tililix_core::bench::LockSite;
 
+use crate::shader_inputs::ShaderEvent;
+
 /// Number of lines to scroll per mouse wheel tick.
 const SCROLL_LINES: f64 = 3.0;
 
@@ -163,7 +165,10 @@ impl super::TerminalWidget {
             Some(ScrollOutcome::Write(bytes)) => self.send_pty_bytes(bytes),
             // The user moved the viewport: show them live content. Wheel
             // events sent to the program leave its hold alone.
-            Some(ScrollOutcome::Scrolled) => self.end_hold_for_interaction(),
+            Some(ScrollOutcome::Scrolled) => {
+                self.end_hold_for_interaction();
+                self.obj().note_shader_event(ShaderEvent::Scroll);
+            }
             Some(ScrollOutcome::Dropped) => return glib::Propagation::Stop,
         }
 
@@ -213,6 +218,7 @@ impl super::TerminalWidget {
                 .map(|ev| ev.modifier_state())
                 .unwrap_or(gdk4::ModifierType::empty());
             let gdk_button = gesture.current_button();
+            widget.note_pointer_press(gdk_button, x, y);
 
             // A click on an unfocused pane focuses it first, as Ghostty
             // does: a program tracking the mouse would otherwise consume
@@ -291,6 +297,7 @@ impl super::TerminalWidget {
                 .map(|ev| ev.modifier_state())
                 .unwrap_or(gdk4::ModifierType::empty());
             let gdk_button = gesture.current_button();
+            widget.note_pointer_release(gdk_button);
 
             if gdk_button == gdk4::BUTTON_PRIMARY && imp.suppress_primary_release.replace(false) {
                 return;
@@ -319,6 +326,7 @@ impl super::TerminalWidget {
             };
             let imp = widget.imp();
             imp.last_mouse_pos.set((x, y));
+            widget.note_pointer_motion(x, y);
 
             // Forward motion to PTY when mouse tracking is active.
             let modifier = ctrl

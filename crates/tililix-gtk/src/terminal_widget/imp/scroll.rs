@@ -120,6 +120,7 @@ impl super::TerminalWidget {
                 imp.end_hold_for_interaction();
                 imp.sync_adjustment_from_terminal();
                 imp.queue_draw();
+                widget.note_shader_event(crate::shader_inputs::ShaderEvent::Scroll);
             }
         });
     }

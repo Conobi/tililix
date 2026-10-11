@@ -10,6 +10,7 @@ use tililix_render::shader::inputs::{
     Click, MouseInputs, OutputRate, PaneInputs, PaneLayout, TextTrack,
 };
 
+use crate::pane_surface::SurfaceGeometry;
 use crate::terminal_widget::TerminalWidget;
 
 /// Something a pane's shaders may react to. Recording one wakes the pane; `TabName` and
@@ -151,6 +152,27 @@ fn local_date() -> [f32; 4] {
     })
 }
 
+/// GDK buttons whose presses shaders see: left, middle, right.
+const COUNTED_BUTTONS: std::ops::RangeInclusive<u32> = 1..=3;
+
+/// A logical surface point → cell-area px, y up from the cell area's bottom; `None` before
+/// the surface has a scale.
+fn cell_area_point(geometry: SurfaceGeometry, x: f64, y: f64) -> Option<[f32; 2]> {
+    if geometry.scale <= 0.0 {
+        return None;
+    }
+    let height = f64::from(geometry.size_px.1.saturating_sub(geometry.top_inset_px));
+    let down = y * geometry.scale - f64::from(geometry.top_inset_px);
+    Some([(x * geometry.scale) as f32, (height - down) as f32])
+}
+
+/// Whether `at` (cell-area px, y up) lies on the cell area: never the header strip.
+fn in_cell_area(geometry: SurfaceGeometry, at: [f32; 2]) -> bool {
+    let width = geometry.size_px.0 as f32;
+    let height = geometry.size_px.1.saturating_sub(geometry.top_inset_px) as f32;
+    (0.0..width).contains(&at[0]) && at[1] > 0.0 && at[1] <= height
+}
+
 impl TerminalWidget {
     /// Records `event` for this pane's shaders at the current monotonic time, then wakes the
     /// pane. A title or directory event whose hash did not change records and wakes nothing.
@@ -219,6 +241,51 @@ impl TerminalWidget {
         self.shader_track()
             .borrow_mut()
             .note_output(bytes_fed, glib::monotonic_time());
+    }
+
+    /// GDK `button` went down at logical `(x, y)`: counted for shaders (a `Click` event) only
+    /// for buttons 1–3 on the cell area, never on the header strip.
+    pub(crate) fn note_pointer_press(&self, button: u32, x: f64, y: f64) {
+        if !COUNTED_BUTTONS.contains(&button) {
+            return;
+        }
+        let Some(geometry) = self.surface_geometry() else {
+            return;
+        };
+        let Some(at) = cell_area_point(geometry, x, y).filter(|&at| in_cell_area(geometry, at))
+        else {
+            return;
+        };
+        self.shader_track()
+            .borrow_mut()
+            .mouse
+            .press(button, at, glib::monotonic_time());
+        self.note_shader_event(ShaderEvent::Click);
+    }
+
+    /// The pointer moved to logical `(x, y)`: a `Drag` event while a counted press is held;
+    /// plain motion wakes nothing.
+    pub(crate) fn note_pointer_motion(&self, x: f64, y: f64) {
+        let Some(at) = self
+            .surface_geometry()
+            .and_then(|geometry| cell_area_point(geometry, x, y))
+        else {
+            return;
+        };
+        let held = self.shader_track().borrow_mut().mouse.motion(at);
+        if held {
+            self.note_shader_event(ShaderEvent::Drag);
+        }
+    }
+
+    /// GDK `button` went up: the end of a press is part of its click (`Click` event, so a
+    /// still pane shows Shadertoy's released sign).
+    pub(crate) fn note_pointer_release(&self, button: u32) {
+        if !COUNTED_BUTTONS.contains(&button) {
+            return;
+        }
+        self.shader_track().borrow_mut().mouse.release(button);
+        self.note_shader_event(ShaderEvent::Click);
     }
 
     /// Wakes asked for by shader events so far. Test-only.
@@ -296,6 +363,18 @@ mod tests {
     #[test]
     fn shadertoy_date_counts_months_from_zero_and_seconds_from_midnight() {
         assert_eq!(shadertoy_date(2026, 10, 11, 13, 30, 15.5), [2026.0, 9.0, 11.0, 48_615.5]);
+    }
+
+    #[test]
+    fn a_surface_point_maps_to_the_cell_area_y_up() {
+        let geometry = SurfaceGeometry { size_px: (200, 100), scale: 2.0, top_inset_px: 20 };
+        let at = cell_area_point(geometry, 10.0, 20.0).expect("a scale");
+        assert_eq!(at, [20.0, 60.0]);
+        assert!(in_cell_area(geometry, at));
+        let strip = cell_area_point(geometry, 10.0, 5.0).expect("a scale");
+        assert!(!in_cell_area(geometry, strip), "the header strip is not the cell area");
+        assert!(!in_cell_area(geometry, [250.0, 10.0]), "right of the cells");
+        assert_eq!(cell_area_point(SurfaceGeometry { scale: 0.0, ..geometry }, 1.0, 1.0), None);
     }
 }
 
@@ -376,5 +455,41 @@ mod display_tests {
         pump(20);
         assert_eq!(pane.pane_inputs(now()).title, inputs.title, "the same title is no change");
         assert_eq!(pane.shader_wakes_for_test(), wakes, "and wakes nothing");
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_inputs_a_press_on_the_header_strip_is_not_counted"]
+    fn shader_inputs_a_press_on_the_header_strip_is_not_counted() {
+        let (_window, pane) = quiet_pane_in_window();
+        pane.set_top_inset(30);
+        pump(100);
+        let geometry = pane.surface_geometry().expect("a surface");
+        assert!(geometry.top_inset_px > 0, "{geometry:?}");
+        let inset = f64::from(geometry.top_inset_px) / geometry.scale;
+        pane.note_pointer_press(1, 50.0, inset / 2.0);
+        pane.note_pointer_release(1);
+        let missed = pane.pane_inputs(now()).mouse;
+        assert_eq!((missed.click, missed.buttons, missed.shadertoy), (None, 0, [0.0; 4]));
+        pane.note_pointer_press(1, 50.0, inset + 10.0);
+        let hit = pane.pane_inputs(now()).mouse;
+        assert_eq!(hit.buttons, 1);
+        let click = hit.click.expect("a press on the cells counts");
+        assert!((click.position[0] - (50.0 * geometry.scale) as f32).abs() < 0.01, "{click:?}");
+        assert!(hit.shadertoy[3] > 0.0, "just clicked: {hit:?}");
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_inputs_scrolling_wakes_the_pane"]
+    fn shader_inputs_scrolling_wakes_the_pane() {
+        let (_window, pane) = quiet_pane_in_window();
+        let lines: Vec<u8> = (0..200).flat_map(|n| format!("line {n}\r\n").into_bytes()).collect();
+        pane.process_output(&lines);
+        pump(100);
+        let adjustment = pane.scroll_adjustment();
+        assert!(adjustment.upper() > adjustment.page_size(), "precondition: there is history");
+        let before = pane.shader_wakes_for_test();
+        adjustment.set_value(adjustment.value() - 10.0);
+        pump(20);
+        assert_eq!(pane.shader_wakes_for_test(), before + 1);
     }
 }
