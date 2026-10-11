@@ -692,6 +692,9 @@ impl Renderer {
             focused: params.focused,
             colors: snapshot.colors(),
             selection: params.selection_color,
+            // The pane's mouse and date join the frame with its Tililix inputs.
+            mouse: [0.0; 4],
+            date: [0.0; 4],
         };
         let block = self.uniforms.advance(&inputs).to_std140();
         self.uniform_generation = Some(generation);

@@ -598,6 +598,8 @@ fn shader_signatures() {
                 rgb: [0; 3],
                 alpha: 1.0,
             },
+            mouse: [0.0; 4],
+            date: [0.0; 4],
         }
     }
 }

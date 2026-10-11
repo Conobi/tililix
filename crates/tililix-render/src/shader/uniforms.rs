@@ -208,6 +208,10 @@ pub struct UniformInputs<'a> {
     pub focused: bool,
     pub colors: &'a SnapshotColors,
     pub selection: SrgbAlpha,
+    /// Shadertoy `iMouse` (cell-area px, y up, Shadertoy signs).
+    pub mouse: [f32; 4],
+    /// Shadertoy `iDate`: year, month 0–11, day 1–31, local seconds since midnight.
+    pub date: [f32; 4],
 }
 
 /// Per-pane uniform history (frame count, previous frame time, cursor and focus tracks), as
@@ -239,7 +243,8 @@ impl UniformState {
     /// first), `iFrame` += 1. The cursor vectors move only on a drawn quad whose position or
     /// colour changed (previous ← current, `iTimeCursorChange` = `iTime`); the style shifts on
     /// a snapshot change; `iTimeFocus` = `iTime` of the first frame after regaining focus;
-    /// `iCursorColor` keeps its last value when the snapshot has no cursor colour.
+    /// `iCursorColor` keeps its last value when the snapshot has no cursor colour. `iMouse` and
+    /// `iDate` are the inputs' values.
     pub fn advance(&mut self, inputs: &UniformInputs<'_>) -> ShaderUniforms {
         let time = inputs.frame_time.as_secs_f32();
         let time_delta = self.last_time.map_or(0.0, |last| {
@@ -282,8 +287,8 @@ impl UniformState {
             frame: self.frame,
             channel_time: [0.0; 4],
             channel_resolution: [resolution, [0.0; 3], [0.0; 3], [0.0; 3]],
-            mouse: [0.0; 4],
-            date: [0.0; 4],
+            mouse: inputs.mouse,
+            date: inputs.date,
             sample_rate: 0.0,
             current_cursor: self.cursor,
             previous_cursor: self.previous_cursor,
@@ -567,7 +572,27 @@ mod tests {
                 rgb: [51, 102, 153],
                 alpha: 0.5,
             },
+            mouse: [0.0; 4],
+            date: [0.0; 4],
         }
+    }
+
+    #[test]
+    fn uniforms_mouse_and_date_reach_globals() {
+        let colors = colors();
+        let mouse = [12.5, 40.0, 10.0, -30.0];
+        let date = [2026.0, 9.0, 11.0, 45_296.5];
+        let u = UniformState::new().advance(&UniformInputs {
+            mouse,
+            date,
+            ..inputs(&colors, 1_000)
+        });
+        assert_eq!((u.mouse, u.date), (mouse, date));
+        let bytes = u.to_std140();
+        let read =
+            |at: usize| -> Vec<f32> { (0..4).map(|k| read_f32(&bytes, at + 4 * k)).collect() };
+        assert_eq!(read(160), mouse);
+        assert_eq!(read(176), date);
     }
 
     #[test]
