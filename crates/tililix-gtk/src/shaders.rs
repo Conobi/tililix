@@ -3,6 +3,9 @@
 //! notices. Files are read on the loader thread; programs compile in the app context's
 //! `ShaderLibrary` from idles and a poll timer, never inside a frame.
 
+#[allow(dead_code, reason = "the per-shader registry calls them")]
+mod rules;
+
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
