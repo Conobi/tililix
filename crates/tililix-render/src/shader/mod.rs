@@ -14,3 +14,4 @@ pub mod uniforms;
 
 pub(crate) mod chain;
 pub mod library;
+pub mod stack;

@@ -17,6 +17,7 @@ use std::ffi::c_void;
 use crate::ffi::epoxy_gl::{self, Epoxy, RawGl};
 use crate::shader::chain::CompositeProgram;
 use crate::shader::dialect::ShaderExtensions;
+use crate::shader::stack::StackPrograms;
 use crate::types::{AtlasFormat, AtlasView, FenceHandle, GlError, GridId};
 
 /// The dialect of the context; picks the shaders' `#version` line.
@@ -79,12 +80,28 @@ pub struct Gl {
     /// The composite program's build outcome, cached either way; dies with the context, as the
     /// `Gl` does.
     composite: RefCell<CompositeSlot>,
+    /// The stack programs' build outcome, cached like the composite's.
+    stack: RefCell<StackSlot>,
+    /// Shader buffer allocations fail as `GL_OUT_OF_MEMORY` would (test seam).
+    #[cfg(feature = "test-egl")]
+    float_refused: std::cell::Cell<bool>,
+    /// Shaded-frame composites left to fail (test seam).
+    #[cfg(feature = "test-egl")]
+    composite_failures: std::cell::Cell<u32>,
     /// Composite builds started (test seam).
     #[cfg(feature = "test-egl")]
     composite_attempts: std::cell::Cell<u32>,
     /// The next composite build is refused (test seam).
     #[cfg(feature = "test-egl")]
     composite_broken: std::cell::Cell<bool>,
+}
+
+/// The stack programs' build state on this context.
+enum StackSlot {
+    Unbuilt,
+    Built(StackPrograms),
+    /// The driver's log; kept so no frame retries a build that failed.
+    Failed(String),
 }
 
 /// Where the composite program stands on this context.
@@ -175,6 +192,11 @@ impl Gl {
             atlases: RefCell::new(HashMap::new()),
             timer: RefCell::new(timer::Timer::default()),
             composite: RefCell::new(CompositeSlot::Unbuilt),
+            stack: RefCell::new(StackSlot::Unbuilt),
+            #[cfg(feature = "test-egl")]
+            float_refused: std::cell::Cell::new(false),
+            #[cfg(feature = "test-egl")]
+            composite_failures: std::cell::Cell::new(0),
             #[cfg(feature = "test-egl")]
             composite_attempts: std::cell::Cell::new(0),
             #[cfg(feature = "test-egl")]
@@ -325,6 +347,66 @@ impl Gl {
             }
         }
         CompositeProgram::build(&self.raw, self.caps.api)
+    }
+
+    /// The built-in stack programs, built on first need and cached for the context's life, a
+    /// failure included (never retried until the context is recreated).
+    pub(crate) fn stack_programs(&self) -> Result<StackPrograms, GlError> {
+        let mut slot = self.stack.borrow_mut();
+        match &*slot {
+            StackSlot::Built(programs) => return Ok(*programs),
+            StackSlot::Failed(message) => return Err(GlError::Shader(message.clone())),
+            StackSlot::Unbuilt => {}
+        }
+        match StackPrograms::build(&self.raw, self.caps.api) {
+            Ok(programs) => {
+                *slot = StackSlot::Built(programs);
+                Ok(programs)
+            }
+            Err(err) => {
+                let message = match err {
+                    GlError::Shader(log) => log,
+                    other => format!("stack programs, {other}"),
+                };
+                log::warn!("custom shader stack programs: {message}");
+                *slot = StackSlot::Failed(message.clone());
+                Err(GlError::Shader(message))
+            }
+        }
+    }
+
+    /// The 1×1 transparent texture bound where a shader may sample nothing.
+    pub(crate) fn blank_texture(&self) -> glow::NativeTexture {
+        self.dummy_rgba
+    }
+
+    /// Test seam: while on, shader buffer allocations fail as `GL_OUT_OF_MEMORY` would.
+    #[cfg(feature = "test-egl")]
+    #[doc(hidden)]
+    pub fn refuse_float_textures(&self, refuse: bool) {
+        self.float_refused.set(refuse);
+    }
+
+    /// Whether `refuse_float_textures` is on.
+    #[cfg(feature = "test-egl")]
+    pub(crate) fn float_textures_refused(&self) -> bool {
+        self.float_refused.get()
+    }
+
+    /// Test seam: the next `count` composites of shaded frames fail with a GL error after every
+    /// shader step ran, a failure no step can be blamed for.
+    #[cfg(feature = "test-egl")]
+    #[doc(hidden)]
+    pub fn fail_composites(&self, count: u32) {
+        self.composite_failures.set(count);
+    }
+
+    /// Consumes one failure armed by `fail_composites`.
+    #[cfg(feature = "test-egl")]
+    pub(crate) fn take_composite_failure(&self) -> bool {
+        let left = self.composite_failures.get();
+        self.composite_failures.set(left.saturating_sub(1));
+        left > 0
     }
 
     /// Test seam: forgets the composite program (its GL object stays alive with the context)
