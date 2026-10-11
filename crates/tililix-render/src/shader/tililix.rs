@@ -470,6 +470,79 @@ void main() {
         )
     }
 
+    /// Every fixture of `tests/shaders/tililix`, sorted: (file name, text, expect line). Line 1
+    /// is `// expect: builds`, `// expect: compile error` or `// expect: invalid: <error>`.
+    pub(super) fn fixtures() -> Vec<(String, String, String)> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/shaders/tililix");
+        let mut out: Vec<(String, String, String)> = std::fs::read_dir(&dir)
+            .expect("the fixture folder")
+            .map(|entry| entry.expect("an entry").path())
+            .filter(|path| path.extension().is_some_and(|e| e == "glsl"))
+            .map(|path| {
+                let text = std::fs::read_to_string(&path).expect("a UTF-8 fixture");
+                let expect = text
+                    .lines()
+                    .next()
+                    .and_then(|line| line.strip_prefix("// expect: "))
+                    .expect("an expect line")
+                    .to_owned();
+                let name = path
+                    .file_name()
+                    .expect("a name")
+                    .to_string_lossy()
+                    .into_owned();
+                (name, text, expect)
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Fixtures without the marker: Ghostty shaders whatever their function names.
+    const UNMARKED: [&str; 1] = ["ghostty_named_background.glsl"];
+
+    #[test]
+    fn tililix_fixtures_validate_as_their_expect_line() {
+        let fixtures = fixtures();
+        assert_eq!(fixtures.len(), 25);
+        for (name, text, expect) in &fixtures {
+            let got = validate(text.as_bytes().to_vec());
+            match expect.as_str() {
+                "builds" | "compile error" => {
+                    let marked = !UNMARKED.contains(&name.as_str());
+                    assert!(
+                        got.as_ref().is_ok_and(|s| s.tililix().is_some() == marked),
+                        "{name}: {got:?}"
+                    )
+                }
+                other => {
+                    let error = other
+                        .strip_prefix("invalid: ")
+                        .unwrap_or_else(|| panic!("{name}: unknown expect line {other:?}"));
+                    assert_eq!(
+                        got.map(|_| ()).map_err(|e| e.to_string()),
+                        Err(error.to_owned()),
+                        "{name}"
+                    )
+                }
+            }
+        }
+        let grid = |name: &str| {
+            let (_, text, _) = fixtures.iter().find(|f| f.0 == name).expect("the fixture");
+            source(text).tililix().map(|layout| layout.uses_grid)
+        };
+        assert_eq!(
+            [
+                "flood_grid.glsl",
+                "flood_nogrid.glsl",
+                "grid_reader.glsl",
+                "background_only.glsl"
+            ]
+            .map(grid),
+            [Some(true), Some(false), Some(true), Some(false)]
+        );
+    }
+
     #[test]
     fn tililix_assemble_exact_prelude_per_dialect() {
         let text = "#pragma tililix\n#pragma tililix buffer C size 4x4\n\
@@ -718,5 +791,87 @@ void main() {
             TililixFunctions(0x1ff).iter().collect::<Vec<_>>(),
             TililixFunction::ALL
         );
+    }
+}
+
+#[cfg(all(test, feature = "test-egl"))]
+mod gl_tests {
+    use super::assemble_tililix;
+    use super::tests::fixtures;
+    use crate::gl::GlApi;
+    use crate::shader::dialect::{pass_vertex, select_dialect, ShaderDialect};
+    use crate::shader::source::validate;
+    use crate::testing::{apis_under_test, Driver, EglHarness};
+
+    /// The context's own dialect and the lowest of its API.
+    fn dialects(h: &EglHarness, api: GlApi) -> Vec<ShaderDialect> {
+        let caps = h.gl().caps();
+        let lowest = match api {
+            GlApi::Gl33Core => (3, 3),
+            GlApi::Gles30 => (3, 0),
+        };
+        let mut out = vec![select_dialect(api, caps.version, &caps.shader_extensions)];
+        let low = select_dialect(api, lowest, &caps.shader_extensions);
+        if !out.contains(&low) {
+            out.push(low);
+        }
+        out
+    }
+
+    /// Compiles and links `fragment` with the pass vertex shader; the driver's log on failure.
+    fn build(h: &EglHarness, dialect: ShaderDialect, fragment: &str) -> Result<(), String> {
+        let raw = h.gl().raw();
+        let vs = raw
+            .shader_start(glow::VERTEX_SHADER, &pass_vertex(dialect))
+            .map_err(|e| format!("{e:?}"))?;
+        let fs = raw
+            .shader_start(glow::FRAGMENT_SHADER, fragment)
+            .map_err(|e| format!("{e:?}"))?;
+        let program = raw.program_start(vs, fs).map_err(|e| format!("{e:?}"))?;
+        let result = if raw.program_linked(program) {
+            Ok(())
+        } else if !raw.shader_compiled(fs) {
+            Err(raw.shader_log(fs))
+        } else {
+            Err(raw.program_log(program))
+        };
+        for shader in [vs, fs] {
+            raw.program_detach(program, shader);
+            raw.shader_delete(shader);
+        }
+        raw.program_delete(program);
+        result
+    }
+
+    #[test]
+    fn tililix_programs_compile_under_every_dialect() {
+        let mut failures = Vec::new();
+        for api in apis_under_test() {
+            let h = EglHarness::new(api, Driver::Software).expect("surfaceless EGL context");
+            for dialect in dialects(&h, api) {
+                for (name, text, expect) in fixtures() {
+                    let Ok(source) = validate(text.into_bytes()) else {
+                        continue;
+                    };
+                    let Some(layout) = source.tililix().copied() else {
+                        continue;
+                    };
+                    for function in layout.functions.iter() {
+                        let built =
+                            build(&h, dialect, &assemble_tililix(dialect, &source, function));
+                        match (expect.as_str(), built) {
+                            ("builds", Err(log)) => {
+                                failures.push(format!("{name} {function:?} {dialect:?}: {log}"))
+                            }
+                            ("compile error", Ok(())) => {
+                                failures.push(format!("{name} {function:?} {dialect:?}: compiled"))
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }
