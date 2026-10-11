@@ -848,6 +848,7 @@ fn resolve_cell(
         strikethrough: style.strikethrough,
         inverse: false,
         dim: style.faint,
+        invisible: style.invisible,
     };
     (c, flags, attrs, extra)
 }
@@ -1026,6 +1027,16 @@ mod tests {
         let cell = snap_of(b"\x1b[7mI").screen().cell(0, 0).clone();
         assert!(matches!(cell.attrs.bg, Color::Rgb(..)));
         assert!(!cell.attrs.inverse, "inverse is resolved by the swap");
+    }
+
+    /// SGR 8 marks concealed text and SGR 28 ends it; the character is kept for copying.
+    #[test]
+    fn sgr_8_conceals_and_28_reveals() {
+        let snap = snap_of(b"\x1b[8mA\x1b[28mB");
+        let (hidden, shown) = (snap.screen().cell(0, 0), snap.screen().cell(0, 1));
+        assert!(hidden.attrs.invisible, "SGR 8");
+        assert_eq!(hidden.c, 'A', "the character stays");
+        assert!(!shown.attrs.invisible, "SGR 28");
     }
 
     #[test]

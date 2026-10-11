@@ -44,6 +44,8 @@ pub struct CellAttributes {
     pub inverse: bool,
     /// Dim/faint text.
     pub dim: bool,
+    /// Concealed (SGR 8): drawn hidden; the character stays for copying.
+    pub invisible: bool,
 }
 
 /// Bitflags for cell-level rendering hints.
