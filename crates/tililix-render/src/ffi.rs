@@ -1295,6 +1295,90 @@ pub(crate) mod epoxy_gl {
             Ok(())
         }
 
+        /// Allocates an `RGBA32UI` texture of `size` texels, nearest-filtered and clamped, its
+        /// contents undefined until `texture_upload_rows_rgba32ui` writes them.
+        pub(crate) fn texture_new_rgba32ui(
+            &self,
+            size: (u32, u32),
+        ) -> Result<glow::NativeTexture, GlError> {
+            let (width, height) = (gl_int(size.0)?, gl_int(size.1)?);
+            // SAFETY: context current; no client memory is read (no pixel data).
+            unsafe {
+                let texture = self.ctx.create_texture().map_err(GlError::Other)?;
+                self.ctx.bind_texture(glow::TEXTURE_2D, Some(texture));
+                for (parameter, value) in [
+                    (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
+                    (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
+                    (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+                    (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+                ] {
+                    self.ctx
+                        .tex_parameter_i32(glow::TEXTURE_2D, parameter, value as i32);
+                }
+                self.ctx.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::RGBA32UI as i32,
+                    width,
+                    height,
+                    0,
+                    glow::RGBA_INTEGER,
+                    glow::UNSIGNED_INT,
+                    glow::PixelUnpackData::Slice(None),
+                );
+                self.ctx.bind_texture(glow::TEXTURE_2D, None);
+                Ok(texture)
+            }
+        }
+
+        /// Uploads rows `first..first + count` of an `RGBA32UI` texture `width` texels wide;
+        /// `texels` holds the whole texture, 16 native-endian bytes per texel, row 0 first.
+        pub(crate) fn texture_upload_rows_rgba32ui(
+            &self,
+            texture: glow::NativeTexture,
+            width: u32,
+            first: u32,
+            count: u32,
+            texels: &[u8],
+        ) -> Result<(), GlError> {
+            if width == 0 || count == 0 {
+                return Ok(());
+            }
+            let row_bytes = u64::from(width) * 16;
+            let start = u64::from(first).saturating_mul(row_bytes);
+            let end = (u64::from(first) + u64::from(count)).saturating_mul(row_bytes);
+            let rows = usize::try_from(start)
+                .ok()
+                .zip(usize::try_from(end).ok())
+                .and_then(|(start, end)| texels.get(start..end))
+                .ok_or_else(|| {
+                    GlError::Other(format!(
+                        "rows {first}+{count} outside a {width}-texel-wide grid of {} bytes",
+                        texels.len()
+                    ))
+                })?;
+            let (gwidth, gfirst, gcount) = (gl_int(width)?, gl_int(first)?, gl_int(count)?);
+            // SAFETY: context current; `rows` holds exactly width × count RGBA32UI texels (checked
+            // above) and unpacking is reset to tight rows before the upload.
+            unsafe {
+                self.ctx.bind_texture(glow::TEXTURE_2D, Some(texture));
+                self.unpack_rows(0, 0, 0);
+                self.ctx.tex_sub_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    0,
+                    gfirst,
+                    gwidth,
+                    gcount,
+                    glow::RGBA_INTEGER,
+                    glow::UNSIGNED_INT,
+                    glow::PixelUnpackData::Slice(Some(rows)),
+                );
+                self.ctx.bind_texture(glow::TEXTURE_2D, None);
+            }
+            Ok(())
+        }
+
         /// Binds `texture` on texture unit `unit` (0-based).
         pub(crate) fn bind_texture_unit(&self, unit: u32, texture: glow::NativeTexture) {
             // SAFETY: context current; the painter uses units 0 and 1 (GL 3.3 / GLES 3.0 have ≥ 16).

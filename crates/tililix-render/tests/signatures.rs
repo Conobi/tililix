@@ -808,3 +808,17 @@ fn grid_signatures() {
     let _: u64 = FrameStats::default().grid_upload_bytes;
     let _: usize = tililix_render::frame::grid::GRID_TEXEL_BYTES;
 }
+
+#[cfg(feature = "test-egl")]
+#[test]
+fn grid_probe_signatures() {
+    use tililix_render::frame::grid::GridProbe;
+    use tililix_render::gl::Gl;
+    use tililix_render::types::{FrameParams, GlError};
+    use tililix_vt::snapshot::Snapshot;
+
+    let _: fn() -> GridProbe = GridProbe::new;
+    let _: fn(&mut GridProbe, &Gl, &Snapshot, &FrameParams) -> Result<u64, GlError> =
+        GridProbe::sync;
+    let _: fn(GridProbe, &Gl) = GridProbe::delete;
+}

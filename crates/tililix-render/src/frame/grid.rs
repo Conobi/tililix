@@ -2,11 +2,24 @@
 //! texel y 0, packed from the snapshot (after the terminal lock is released) and sent row by
 //! row as rows change. Owner thread; every method taking a `&Gl` needs that context current.
 
+#![cfg_attr(
+    not(feature = "test-egl"),
+    expect(
+        dead_code,
+        reason = "the shader stack is the first caller of CellGrid::sync"
+    )
+)]
+
 use tililix_vt::snapshot::{SelectionSpan, Snapshot};
 use tililix_vt::{Cell, CellFlags};
 
 use super::colors::FramePalette;
 use super::overlay::selected_cols;
+use crate::gl::targets::check_size;
+use crate::gl::Gl;
+#[cfg(feature = "test-egl")]
+use crate::types::FrameParams;
+use crate::types::GlError;
 
 /// Bytes of one cell's texel: four 32-bit words (code point, text, background, reserved).
 pub const GRID_TEXEL_BYTES: usize = 16;
@@ -164,6 +177,77 @@ impl CellGrid {
         resized
     }
 
+    /// Repacks changed rows and uploads them; returns bytes uploaded. Pre: context current.
+    /// The first sync, and the first after `forget` or a size change, sends every row; after a
+    /// failed upload the next sync sends every row again.
+    pub(crate) fn sync(
+        &mut self,
+        gl: &Gl,
+        snapshot: &Snapshot,
+        view: &GridView,
+    ) -> Result<u64, GlError> {
+        if self.texture.is_none() {
+            self.synced = None;
+        }
+        let resized = self.repack(snapshot, view);
+        let sent = self.upload(gl, resized);
+        if sent.is_err() {
+            self.synced = None;
+        }
+        sent
+    }
+
+    /// Sends the dirty rows, one upload per run of adjacent rows, (re)creating the texture
+    /// after a size change; an empty grid holds no texture.
+    fn upload(&mut self, gl: &Gl, resized: bool) -> Result<u64, GlError> {
+        let (cols, rows) = self.size;
+        if resized || cols == 0 || rows == 0 {
+            if let Some(old) = self.texture.take() {
+                gl.raw().texture_delete(old);
+            }
+        }
+        if cols == 0 || rows == 0 {
+            return Ok(0);
+        }
+        let size = texture_size(self.size)?;
+        let texture = match self.texture {
+            Some(texture) => texture,
+            None => {
+                check_size(gl, "cell grid", size)?;
+                let texture = gl.raw().texture_new_rgba32ui(size)?;
+                self.texture = Some(texture);
+                texture
+            }
+        };
+        let (mut sent, mut row) = (0, 0);
+        while row < rows {
+            if self.dirty.get(row) != Some(&true) {
+                row += 1;
+                continue;
+            }
+            let first = row;
+            while self.dirty.get(row) == Some(&true) {
+                row += 1;
+            }
+            gl.raw().texture_upload_rows_rgba32ui(
+                texture,
+                size.0,
+                super::idx(first),
+                super::idx(row - first),
+                &self.texels,
+            )?;
+            sent += row - first;
+        }
+        Ok((sent * cols * GRID_TEXEL_BYTES) as u64)
+    }
+
+    /// Frees the texture; the context must be current.
+    pub(crate) fn delete(self, gl: &Gl) {
+        if let Some(texture) = self.texture {
+            gl.raw().texture_delete(texture);
+        }
+    }
+
     /// Packs viewport row `row` of `snapshot` into `texels`.
     fn pack_row(&mut self, snapshot: &Snapshot, view: &GridView, now: &Synced, row: usize) {
         let (cols, rows) = self.size;
@@ -187,6 +271,46 @@ impl CellGrid {
 fn mark(dirty: &mut [bool], row: usize) {
     if let Some(d) = dirty.get_mut(row) {
         *d = true;
+    }
+}
+
+/// `(cols, rows)` as GL texture sides.
+fn texture_size((cols, rows): (usize, usize)) -> Result<(u32, u32), GlError> {
+    let side = |n: usize| {
+        u32::try_from(n).map_err(|_| GlError::Other(format!("cell grid side {n} exceeds u32")))
+    };
+    Ok((side(cols)?, side(rows)?))
+}
+
+/// Test seam (feature `test-egl`): one pane's cell grid without a renderer, so GL tests can
+/// count what each sync sends and read the texture back.
+#[cfg(feature = "test-egl")]
+#[derive(Debug, Default)]
+pub struct GridProbe {
+    grid: CellGrid,
+}
+
+#[cfg(feature = "test-egl")]
+impl GridProbe {
+    /// No texture until the first `sync`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Syncs as a frame drawn with `params` would; bytes sent. Pre: context current.
+    pub fn sync(
+        &mut self,
+        gl: &Gl,
+        snapshot: &Snapshot,
+        params: &FrameParams,
+    ) -> Result<u64, GlError> {
+        let palette = FramePalette::new(snapshot.colors(), snapshot.modes().reverse_video, params);
+        self.grid.sync(gl, snapshot, &GridView::new(&palette))
+    }
+
+    /// Frees the texture; the context must be current.
+    pub fn delete(self, gl: &Gl) {
+        self.grid.delete(gl);
     }
 }
 
