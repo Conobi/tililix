@@ -381,7 +381,7 @@ fn to_call(invocation: Invocation) -> Result<(&'static str, glib::Variant, Outpu
                 json,
             },
         ),
-        Invocation::Open(_)
+        Invocation::Open { .. }
         | Invocation::Check
         | Invocation::Completions { .. }
         | Invocation::Man => {

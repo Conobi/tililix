@@ -69,7 +69,7 @@ fn main() -> ExitCode {
         Err(usage) => return print_usage(&usage),
     };
     match invocation {
-        Invocation::Open(opts) => launch(opts),
+        Invocation::Open { spawn, no_shaders } => launch(spawn, no_shaders),
         Invocation::Check => check(),
         Invocation::Completions { shell } => completion::print_registration(shell),
         Invocation::Man => {
@@ -158,7 +158,8 @@ fn check() -> ExitCode {
 ///
 /// Desktop GL is asked of GDK first, while no thread exists yet: logging,
 /// the session bus (GDBus's worker thread) and GTK all start after it.
-fn launch(mut opts: SpawnOpts) -> ExitCode {
+fn launch(mut opts: SpawnOpts, no_shaders: bool) -> ExitCode {
+    let _ = no_shaders;
     launcher_env::prefer_desktop_gl();
     logging::init();
     gio::resources_register_include!("tililix.gresource")

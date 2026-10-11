@@ -114,7 +114,11 @@ pub enum Shell {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Invocation {
     /// Bare `tililix`: open a window, in the running instance if there is one.
-    Open(SpawnOpts),
+    /// `no_shaders` starts a new instance without custom shaders (refused while one runs).
+    Open {
+        spawn: SpawnOpts,
+        no_shaders: bool,
+    },
     Tab {
         target: Target,
         spawn: SpawnOpts,
@@ -163,7 +167,7 @@ impl Invocation {
     /// The verb as typed (`"tililix"` for a bare invocation), for messages.
     pub fn verb(&self) -> &'static str {
         match self {
-            Invocation::Open(_) => "tililix",
+            Invocation::Open { .. } => "tililix",
             Invocation::Tab { .. } => "tab",
             Invocation::Split { .. } => "split",
             Invocation::Focus { .. } => "focus",
@@ -262,6 +266,11 @@ const FLAGS: &[Flag] = &[
         help: "Set the tab title (window and tab only)",
     },
     Flag {
+        id: "no-shaders",
+        spelling: "--no-shaders",
+        help: "Start without custom shaders",
+    },
+    Flag {
         id: "clear",
         spelling: "--clear",
         help: "Remove the custom title: the tab shows its focused pane's title again",
@@ -286,7 +295,7 @@ const FLAGS: &[Flag] = &[
 ];
 
 /// The flags bare `tililix` uses.
-const OPEN_FLAGS: &[&str] = &["cwd", "profile", "title", "exec"];
+const OPEN_FLAGS: &[&str] = &["cwd", "profile", "title", "exec", "no-shaders"];
 
 /// A verb: its name, its line in the help index, the flags it uses, and its
 /// help-index group (`None`: hidden from the help and the man page).
@@ -406,7 +415,7 @@ fn flag_arg(flag: &Flag, used: bool) -> Arg {
             .num_args(1..)
             .value_hint(ValueHint::CommandName)
             .value_parser(clap::value_parser!(OsString)),
-        "json" | "clear" => arg.long(flag.id).action(ArgAction::SetTrue),
+        "json" | "clear" | "no-shaders" => arg.long(flag.id).action(ArgAction::SetTrue),
         "cwd" => arg
             .long("cwd")
             .value_name("DIR")
@@ -653,6 +662,7 @@ pub fn parse(args: Vec<OsString>, env_pane: Option<&OsStr>) -> Result<Invocation
             .transpose()?
             .flatten(),
     };
+    let no_shaders = levels.iter().any(|m| given(m, "no-shaders"));
     let pane = string("pane");
     let target = || resolve_target(pane.as_deref(), env_pane);
     let sub = sub.unwrap_or(&root);
@@ -718,7 +728,7 @@ pub fn parse(args: Vec<OsString>, env_pane: Option<&OsStr>) -> Result<Invocation
             )?,
         },
         "man" => Invocation::Man,
-        _ => Invocation::Open(spawn),
+        _ => Invocation::Open { spawn, no_shaders },
     })
 }
 
@@ -971,7 +981,13 @@ mod tests {
 
     #[test]
     fn bare_tililix_opens_a_window() {
-        assert_eq!(ok(&[]), Invocation::Open(SpawnOpts::default()));
+        assert_eq!(
+            ok(&[]),
+            Invocation::Open {
+                spawn: SpawnOpts::default(),
+                no_shaders: false
+            }
+        );
     }
 
     #[test]
@@ -1075,11 +1091,12 @@ mod tests {
 
     #[test]
     fn exec_and_double_dash_pass_argv_verbatim() {
-        let open = |argv: &[&str]| {
-            Invocation::Open(SpawnOpts {
+        let open = |argv: &[&str]| Invocation::Open {
+            spawn: SpawnOpts {
                 argv: Some(os(argv)),
                 ..SpawnOpts::default()
-            })
+            },
+            no_shaders: false,
         };
         assert_eq!(ok(&["-e", "vim", "--version"]), open(&["vim", "--version"]));
         assert_eq!(ok(&["--", "ls", "-la"]), open(&["ls", "-la"]));
@@ -1138,11 +1155,14 @@ mod tests {
         assert_eq!(with_bad(&["--title"]).expect_err("non-UTF-8 title").code, 2);
         assert!(matches!(
             with_bad(&["-e", "printf"]),
-            Ok(Invocation::Open(SpawnOpts { argv: Some(ref argv), .. })) if argv[1] == bad
+            Ok(Invocation::Open { spawn: SpawnOpts { argv: Some(ref argv), .. }, .. }) if argv[1] == bad
         ));
         assert!(matches!(
             with_bad(&["--cwd"]),
-            Ok(Invocation::Open(SpawnOpts { cwd: Some(_), .. }))
+            Ok(Invocation::Open {
+                spawn: SpawnOpts { cwd: Some(_), .. },
+                ..
+            })
         ));
     }
 
@@ -1632,7 +1652,8 @@ mod tests {
     }
 
     /// Shader paths come only from the config file and the profile editor: no
-    /// spawn option, flag or subcommand may carry one.
+    /// spawn option, flag or subcommand may carry one. `--no-shaders` is a switch
+    /// that takes no value.
     #[test]
     fn spawn_opts_carry_no_shader_path() {
         // Exhaustive on purpose: a new field fails to compile here and gets reviewed.
@@ -1649,6 +1670,10 @@ mod tests {
                     .into_iter()
                     .flatten()
                 {
+                    if name == "no-shaders" {
+                        assert!(!arg.get_action().takes_values(), "{path}: {name}");
+                        continue;
+                    }
                     assert!(
                         !name.to_ascii_lowercase().contains("shader"),
                         "{path}: {name}"
@@ -1663,5 +1688,42 @@ mod tests {
         }
         walk(&command(), "tililix");
         usage(&["--custom-shaders", "a.glsl"]);
+    }
+
+    #[test]
+    fn no_shaders_is_for_a_bare_launch_only() {
+        assert_eq!(
+            ok(&["--no-shaders"]),
+            Invocation::Open {
+                spawn: SpawnOpts::default(),
+                no_shaders: true,
+            }
+        );
+        assert_eq!(
+            ok(&["--no-shaders", "--cwd", "/tmp"]),
+            Invocation::Open {
+                spawn: SpawnOpts {
+                    cwd: Some(PathBuf::from("/tmp")),
+                    ..SpawnOpts::default()
+                },
+                no_shaders: true,
+            }
+        );
+        assert!(usage(&["tab", "--no-shaders"])
+            .text
+            .contains("--no-shaders is not used by 'tab'"));
+        assert!(usage(&["--no-shaders", "split"])
+            .text
+            .contains("--no-shaders is not used by 'split'"));
+    }
+
+    #[test]
+    fn the_help_lists_no_shaders() {
+        let root = usage(&["--help"]).text;
+        assert!(
+            root.contains("--no-shaders") && root.contains("Start without custom shaders"),
+            "{root}"
+        );
+        assert!(!usage(&["help", "tab"]).text.contains("--no-shaders"));
     }
 }
