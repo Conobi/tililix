@@ -359,20 +359,25 @@ type AppliedShaders = Rc<dyn Fn(&str) -> Option<Vec<ShaderPath>>>;
 
 /// The "Shaders" section: header icon buttons (import, open folder, reload), a note line,
 /// the ticked/unticked shader list and "Shaders animation". Edits go to the draft until Apply.
+/// In a `--no-shaders` session its description says shaders are off.
 pub(super) fn build_shaders_group(
     profile: &tililix_core::Profile,
     current_name: &Rc<RefCell<String>>,
     draft: &Rc<DraftState>,
     status: ShaderStatus,
 ) -> adw::PreferencesGroup {
-    build_group_with(
+    let group = build_group_with(
         profile,
         current_name,
         draft,
         status,
         applied_from_app(),
         Rc::new(DiskLibrary),
-    )
+    );
+    if let Some(note) = session_note(crate::shaders::registry().disabled()) {
+        group.set_description(Some(note));
+    }
+    group
 }
 
 /// The shader lists of the live app's config.
@@ -404,6 +409,14 @@ const EMPTY_LIBRARY: &str =
 
 /// Tooltip of an unticked check box while the chain is full.
 const CHAIN_FULL: &str = "The chain already holds 16 shaders";
+
+/// The section's description in a session started with `--no-shaders`.
+const OFF_FOR_SESSION: &str = "Shaders are off for this session (started with --no-shaders). Changes are saved and apply at the next normal start.";
+
+/// What the section says above its list: why no shader runs, in a `--no-shaders` session.
+fn session_note(disabled: bool) -> Option<&'static str> {
+    disabled.then_some(OFF_FOR_SESSION)
+}
 
 /// What a drag of a ticked row's handle carries: the section it left and the entry, so a drop
 /// from another list (or any other payload) is refused and a stale index is caught.
@@ -1108,6 +1121,15 @@ impl ShaderRows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_section_says_when_shaders_are_off_for_the_session() {
+        assert_eq!(session_note(false), None);
+        assert_eq!(
+            session_note(true),
+            Some("Shaders are off for this session (started with --no-shaders). Changes are saved and apply at the next normal start.")
+        );
+    }
 
     /// A shader entry the tests know to be valid.
     fn entry(text: &str) -> ShaderPath {
