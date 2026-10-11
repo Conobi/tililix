@@ -291,3 +291,31 @@ fn tililix_cursor_track_rounds_a_half_pixel_like_the_glyphs() {
         );
     }
 }
+
+/// Cell (5, 0) gets an infinite x shift and a NaN y shift. Red = `iCurrentCursor` is still
+/// `REAL`, green = the cursor is drawn on its own cell.
+const NOT_FINITE: &str = r#"#pragma tililix
+float near4(vec4 a, vec4 b) { return all(lessThan(abs(a - b), vec4(0.5))) ? 1.0 : 0.0; }
+vec2 moveLetter(ivec2 cell) {
+    float inf = 1.0 / (iTime * 0.0);
+    return cell == ivec2(5, 0) ? vec2(inf, inf - inf) : vec2(0.0);
+}
+vec4 front(vec2 fragCoord, vec4 picture) {
+    vec4 real = REAL;
+    float drawn = texelFetch(tililixCursor, ivec2(real.xy) + ivec2(1, -1), 0).a;
+    return vec4(near4(iCurrentCursor, real), step(0.5, drawn), 0.0, 1.0);
+}
+"#;
+
+#[test]
+fn tililix_cursor_track_a_non_finite_shift_moves_nothing() {
+    for api in apis_under_test() {
+        let text = |fx: &Fixture| NOT_FINITE.replace("REAL", &glsl(real(fx, 0, 5)));
+        let frames = run(api, text, &[(0, &b"\x1b[1;6H"[..])]);
+        assert_eq!(
+            frames[0].0,
+            [255, 255, 0, 255],
+            "{api:?}: red = the moved cursor stays real, green = the cursor stays drawn"
+        );
+    }
+}

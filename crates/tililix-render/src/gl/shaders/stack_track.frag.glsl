@@ -9,7 +9,10 @@ void main() {
     vec2 shift = vec2(0.0);
     if (u_cell.x >= 0.0) {
         ivec2 last = textureSize(u_shift, 0) - ivec2(1);
-        shift = floor(texelFetch(u_shift, clamp(ivec2(u_cell), ivec2(0), last), 0).rg + 0.5);
+        vec2 s = texelFetch(u_shift, clamp(ivec2(u_cell), ivec2(0), last), 0).rg;
+        if (!any(isnan(s)) && !any(isinf(s))) {
+            shift = floor(s + 0.5);   // a non-finite shift moves nothing, as in the glyph stage
+        }
     }
     o_track = u_cursor + vec4(shift, 0.0, 0.0);
 }
