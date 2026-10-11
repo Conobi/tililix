@@ -645,3 +645,46 @@ fn kitty_images_cropped_to_the_grid() {
         assert_frame_golden("kitty_cropped", &img);
     }
 }
+
+/// Concealed cells keep their background but show no letter and no underline; a block cursor
+/// on one shows no letter either.
+#[test]
+fn concealed_text() {
+    let scene = Scene {
+        name: "concealed_text",
+        family: "Fira Code",
+        rows: 1,
+        cols: 6,
+        bytes: b"A\x1b[8;4;48;2;200;40;40mBC\x1b[0mD\x1b[8mE\x1b[0m\x1b[1;5H",
+        kitty: false,
+    };
+    run(
+        scene,
+        |_, p| p.cursor_visible = true,
+        |fx, p, img| {
+            let ink = |col: u32| fx.in_cell(p, img, 0, col, |c| near(c, opaque(FOREGROUND), 60));
+            assert!(ink(0) > 0, "plain 'A' is drawn");
+            assert!(ink(3) > 0, "plain 'D' is drawn");
+            for col in [1, 2] {
+                assert!(
+                    near(px(img, fx.corner(p, 0, col)), opaque([200, 40, 40]), 2),
+                    "concealed cell {col} keeps its background"
+                );
+                assert_eq!(
+                    ink(col),
+                    0,
+                    "no letter or underline in concealed cell {col}"
+                );
+            }
+            assert!(
+                near(px(img, fx.corner(p, 0, 4)), opaque(FOREGROUND), 2),
+                "block cursor on the concealed 'E'"
+            );
+            assert_eq!(
+                fx.in_cell(p, img, 0, 4, |c| near(c, opaque(BACKGROUND), 40)),
+                0,
+                "no letter redrawn under the cursor"
+            );
+        },
+    );
+}

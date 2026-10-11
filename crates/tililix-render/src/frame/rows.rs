@@ -94,8 +94,8 @@ pub(super) fn backgrounds(row: usize, colors: &[CellColors], out: &mut Vec<BgIns
     }
 }
 
-/// Replaces `out` with one shaping input per cell. The cursor cell is marked whatever its
-/// visibility, so blinking never changes the runs.
+/// Replaces `out` with one shaping input per cell; a concealed cell shapes as a blank. The
+/// cursor cell is marked whatever its visibility, so blinking never changes the runs.
 pub(super) fn cell_inputs<'a>(
     cells: &'a [Cell],
     colors: &[CellColors],
@@ -109,12 +109,12 @@ pub(super) fn cell_inputs<'a>(
             .zip(colors)
             .enumerate()
             .map(|(col, (cell, colors))| CellInput {
-                c: cell.c,
+                c: if cell.attrs.invisible { ' ' } else { cell.c },
                 extra: cell
                     .extra
                     .as_deref()
                     .map(Vec::as_slice)
-                    .filter(|_| cell.flags.contains(CellFlags::HAS_EXTRA)),
+                    .filter(|_| !cell.attrs.invisible && cell.flags.contains(CellFlags::HAS_EXTRA)),
                 kind: if cell.flags.contains(CellFlags::WIDE_CHAR_SPACER) {
                     CellKind::Spacer
                 } else if cell.flags.contains(CellFlags::WIDE_CHAR) {
@@ -194,8 +194,8 @@ pub(super) fn span(cell: &Cell) -> u32 {
     }
 }
 
-/// Appends one quad per decorated cell (blank cells included, spacers skipped). Never breaks
-/// a shaping run: decorations are separate quads.
+/// Appends one quad per decorated cell (blank cells included, spacers and concealed cells
+/// skipped). Never breaks a shaping run: decorations are separate quads.
 pub(super) fn decorations(
     row: usize,
     cells: &[Cell],
@@ -214,14 +214,15 @@ pub(super) fn decorations(
             Decoration::Underline => cell.attrs.underline,
             Decoration::Strikethrough => cell.attrs.strikethrough,
         };
-        if on && !cell.flags.contains(CellFlags::WIDE_CHAR_SPACER) {
+        if on && !cell.attrs.invisible && !cell.flags.contains(CellFlags::WIDE_CHAR_SPACER) {
             let width = span(cell).saturating_mul(m.width);
             out.push(solid(cell_x(col, m), y, width, thickness, c.fg), DECORATION);
         }
     }
 }
 
-/// Unfocused panes past the redaction threshold: one block per text cell in its fg, no glyph.
+/// Unfocused panes past the redaction threshold: one block per text cell in its fg (concealed
+/// cells excepted), no glyph.
 pub(super) fn redacted_blocks(
     row: usize,
     cells: &[Cell],
@@ -230,7 +231,10 @@ pub(super) fn redacted_blocks(
     out: &mut RowState,
 ) {
     for (col, (cell, c)) in cells.iter().zip(colors).enumerate() {
-        if cell.has_text() && !cell.flags.contains(CellFlags::WIDE_CHAR_SPACER) {
+        if cell.has_text()
+            && !cell.attrs.invisible
+            && !cell.flags.contains(CellFlags::WIDE_CHAR_SPACER)
+        {
             let width = span(cell).saturating_mul(m.width);
             let block = solid(cell_x(col, m), cell_y(row, m), width, m.height, c.fg);
             out.push(block, sat_u16(col as u64));
@@ -552,5 +556,32 @@ pub(super) mod tests {
             vec![solid(0, 0, 10, 20, R), solid(20, 0, 20, 20, B)]
         );
         assert_eq!(s.glyph_cells, vec![0, 2]);
+    }
+
+    #[test]
+    fn concealed_cells_shape_as_blanks() {
+        let mut hidden = Cell {
+            extra: Some(Arc::new(vec!['e', '\u{301}'])),
+            ..vt_cell('e', CellFlags::HAS_EXTRA)
+        };
+        hidden.attrs.invisible = true;
+        let cells = [hidden];
+        let mut out = Vec::new();
+        cell_inputs(&cells, &[cc(W, None)], None, &mut out);
+        assert_eq!((out[0].c, out[0].extra), (' ', None));
+    }
+
+    #[test]
+    fn concealed_cells_get_no_decoration_and_no_redaction_block() {
+        let mut hidden = vt_cell('a', CellFlags::empty());
+        hidden.attrs.invisible = true;
+        hidden.attrs.underline = true;
+        hidden.attrs.strikethrough = true;
+        let (cells, colors) = ([hidden], [cc(W, Some(R))]);
+        let mut s = RowState::default();
+        decorations(0, &cells, &colors, &M, Decoration::Underline, &mut s);
+        decorations(0, &cells, &colors, &M, Decoration::Strikethrough, &mut s);
+        redacted_blocks(0, &cells, &colors, &M, &mut s);
+        assert!(s.glyphs.is_empty());
     }
 }
