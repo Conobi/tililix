@@ -5,35 +5,16 @@
 //! Owner thread; the context is current for every call taking `&Gl`. No `Drop`: `hide` frees,
 //! `context_lost` forgets.
 
-use glow::{NativeBuffer, NativeFramebuffer, NativeProgram, NativeTexture, NativeUniformLocation};
+use glow::{NativeBuffer, NativeFramebuffer, NativeTexture};
 use tililix_vt::snapshot::Snapshot;
 
 use super::rows;
 use crate::ffi::epoxy_gl::{RawGl, TexelFormat};
 use crate::gl::targets::check_size;
-use crate::gl::{shader_prefix, Gl, GlApi};
+use crate::gl::{Gl, GlApi};
 use crate::shader::tililix::TililixFunction;
 use crate::shader::uniforms::ShaderUniforms;
 use crate::types::{FrameStats, GlError, SlotId};
-
-/// One triangle covering the viewport.
-const FULLSCREEN_VERT: &str = include_str!("../gl/shaders/final.vert.glsl");
-/// The moved cursor: Ghostty's cursor vector (y up) plus the whole-px shift of the cursor's
-/// lead cell, into one RGBA32F texel.
-const TRACK_FRAG: &str = r#"uniform sampler2D u_shift;   // RG32F, cols x rows, row 0 = top row; device px, y up
-uniform vec4 u_cursor;
-uniform vec2 u_cell;         // lead cell (col, row); negative: no cursor in the grid
-layout(location = 0) out vec4 o_track;
-
-void main() {
-    vec2 shift = vec2(0.0);
-    if (u_cell.x >= 0.0) {
-        ivec2 last = textureSize(u_shift, 0) - ivec2(1);
-        shift = floor(texelFetch(u_shift, clamp(ivec2(u_cell), ivec2(0), last), 0).rg + 0.5);
-    }
-    o_track = u_cursor + vec4(shift, 0.0, 0.0);
-}
-"#;
 
 /// Unit of `_tl_shift_in`, the shift sum the `moveLetter` wrapper adds to.
 const SHIFT_IN_UNIT: u32 = 10;
@@ -215,42 +196,10 @@ impl<T: Target> Pair<T> {
     }
 }
 
-/// The track pass's program, `u_shift` on unit 0.
-#[derive(Debug)]
-struct TrackProgram {
-    id: NativeProgram,
-    cursor: Option<NativeUniformLocation>,
-    cell: Option<NativeUniformLocation>,
-}
-
-impl TrackProgram {
-    fn build(raw: &RawGl, api: GlApi) -> Result<Self, GlError> {
-        let prefix = shader_prefix(api);
-        let id = raw
-            .program_new(
-                &format!("{prefix}{FULLSCREEN_VERT}"),
-                &format!("{prefix}{TRACK_FRAG}"),
-            )
-            .map_err(|err| match err {
-                GlError::Shader(log) => GlError::Shader(format!("cursor track program, {log}")),
-                other => other,
-            })?;
-        raw.use_program(Some(id));
-        raw.uniform_i32(raw.uniform_location(id, "u_shift").as_ref(), 0);
-        raw.use_program(None);
-        Ok(Self {
-            id,
-            cursor: raw.uniform_location(id, "u_cursor"),
-            cell: raw.uniform_location(id, "u_cell"),
-        })
-    }
-}
-
-/// The cursor track: its pass, the 1×1 RGBA32F target, the pack buffer that target is read
-/// into, and the 48-byte track.
+/// The cursor track: the 1×1 RGBA32F target of its pass (the context's `StackPrograms::track`),
+/// the pack buffer that target is read into, and the 48-byte track.
 #[derive(Debug)]
 struct Track {
-    program: TrackProgram,
     target: FloatTarget,
     pack: NativeBuffer,
     buffer: NativeBuffer,
@@ -260,9 +209,7 @@ impl Track {
     /// Nothing stays allocated on failure.
     fn new(gl: &Gl) -> Result<Self, GlError> {
         let raw = gl.raw();
-        let program = TrackProgram::build(raw, gl.caps().api)?;
-        let target = FloatTarget::new(gl, "cursor track", TexelFormat::RGBA32F, (1, 1))
-            .inspect_err(|_| raw.program_delete(program.id))?;
+        let target = FloatTarget::new(gl, "cursor track", TexelFormat::RGBA32F, (1, 1))?;
         let buffers = raw.pack_buffer_new(VEC4).and_then(|pack| {
             raw.uniform_buffer_new(TRACK_BYTES)
                 .map(|track| (pack, track))
@@ -270,14 +217,12 @@ impl Track {
         });
         match buffers {
             Ok((pack, buffer)) => Ok(Self {
-                program,
                 target,
                 pack,
                 buffer,
             }),
             Err(err) => {
                 target.delete(raw);
-                raw.program_delete(program.id);
                 Err(err)
             }
         }
@@ -287,7 +232,6 @@ impl Track {
         raw.buffer_delete(self.buffer);
         raw.buffer_delete(self.pack);
         self.target.delete(raw);
-        raw.program_delete(self.program.id);
     }
 }
 
@@ -507,18 +451,19 @@ impl Moves {
         let (Some(track), Some(shift)) = (self.track.as_ref(), self.shift_out) else {
             return Ok(0);
         };
+        let program = gl.stack_programs().map_err(StepError::pane)?;
         let raw = gl.raw();
         raw.bind_framebuffer(Some(track.target.framebuffer));
         raw.viewport((1, 1));
         raw.disable(glow::BLEND);
         raw.bind_vertex_array(Some(gl.vao()));
         raw.no_attribs();
-        raw.use_program(Some(track.program.id));
+        raw.use_program(Some(program.track));
         raw.bind_texture_unit(0, shift);
-        raw.uniform_vec4(track.program.cursor.as_ref(), frame.uniforms.current_cursor);
+        raw.uniform_vec4(program.track_cursor.as_ref(), frame.uniforms.current_cursor);
         let cell =
             cursor_lead(frame.snapshot).map_or([-1.0, -1.0], |(col, row)| [col as f32, row as f32]);
-        raw.uniform_vec2(track.program.cell.as_ref(), cell);
+        raw.uniform_vec2(program.track_cell.as_ref(), cell);
         raw.draw_fullscreen_triangle();
         let read = raw.read_pixels_to_buffer(track.pack, (1, 1));
         raw.use_program(None);
@@ -683,6 +628,7 @@ mod gl_tests {
     use tililix_vt::Terminal;
 
     use super::*;
+    use crate::gl::shader_prefix;
     use crate::shader::inputs::TILILIX_PANE_SIZE;
     use crate::shader::uniforms::STD140_SIZE;
     use crate::testing::{apis_under_test, Driver, EglHarness};
@@ -878,6 +824,23 @@ mod gl_tests {
                 .begin(gl, &none, &mut FrameStats::default())
                 .expect("begin");
             assert_eq!(moves.finish(gl, &none).expect("finish"), 0, "{api:?}");
+        }
+    }
+
+    #[test]
+    fn the_track_program_is_one_per_context() {
+        for api in apis_under_test() {
+            let h = EglHarness::new(api, Driver::Software).expect("surfaceless EGL context");
+            let programs = h.gl().stack_programs().expect("stack programs");
+            assert_eq!(
+                (
+                    programs.track_cursor.is_some(),
+                    programs.track_cell.is_some()
+                ),
+                (true, true),
+                "{api:?}"
+            );
+            assert_eq!(h.gl().stack_programs().expect("cached"), programs);
         }
     }
 }

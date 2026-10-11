@@ -27,6 +27,7 @@ const FULLSCREEN_VERT: &str = include_str!("../gl/shaders/final.vert.glsl");
 const LAY_FRAG: &str = include_str!("../gl/shaders/stack_lay.frag.glsl");
 const LIMIT_FRAG: &str = include_str!("../gl/shaders/stack_limit.frag.glsl");
 const ALPHA_FRAG: &str = include_str!("../gl/shaders/stack_alpha.frag.glsl");
+const TRACK_FRAG: &str = include_str!("../gl/shaders/stack_track.frag.glsl");
 const COMPOSITE_FRAG: &str = include_str!("../gl/shaders/composite.frag.glsl");
 
 /// The built-in passes of a stack holding a Tililix step; one set per context, built outside
@@ -40,19 +41,25 @@ pub(crate) struct StackPrograms {
     /// The limit from `u_text` (unit 0), `u_cursor` (unit 1) and `opacity`.
     pub(crate) limit: glow::NativeProgram,
     pub(crate) opacity: Option<glow::NativeUniformLocation>,
+    /// The moved cursor of letter moves: `u_cursor` plus the shift (`u_shift`, unit 0) of
+    /// cell `u_cell`, into one float texel.
+    pub(crate) track: glow::NativeProgram,
+    pub(crate) track_cursor: Option<glow::NativeUniformLocation>,
+    pub(crate) track_cell: Option<glow::NativeUniformLocation>,
 }
 
 impl StackPrograms {
-    /// Compiles and links the three programs for `api`, samplers bound to their units; nothing
+    /// Compiles and links the four programs for `api`, samplers bound to their units; nothing
     /// stays allocated on failure.
     pub(crate) fn build(raw: &RawGl, api: GlApi) -> Result<Self, GlError> {
         let prefix = shader_prefix(api);
         let vertex = format!("{prefix}{FULLSCREEN_VERT}");
-        let mut built = Vec::with_capacity(3);
+        let mut built = Vec::with_capacity(4);
         for (name, body) in [
             ("lay", LAY_FRAG),
             ("alpha", ALPHA_FRAG),
             ("limit", LIMIT_FRAG),
+            ("cursor track", TRACK_FRAG),
         ] {
             match raw.program_new(&vertex, &format!("{prefix}{body}")) {
                 Ok(id) => built.push(id),
@@ -67,12 +74,13 @@ impl StackPrograms {
                 }
             }
         }
-        let [lay, alpha, limit] = <[glow::NativeProgram; 3]>::try_from(built)
+        let [lay, alpha, limit, track] = <[glow::NativeProgram; 4]>::try_from(built)
             .map_err(|_| GlError::Other("stack programs missing".to_owned()))?;
         for (program, samplers) in [
             (lay, &["u_src", "u_limit"][..]),
             (alpha, &["u_src"][..]),
             (limit, &["u_text", "u_cursor"][..]),
+            (track, &["u_shift"][..]),
         ] {
             raw.use_program(Some(program));
             for (unit, name) in (0..).zip(samplers) {
@@ -85,6 +93,9 @@ impl StackPrograms {
             alpha,
             limit,
             opacity: raw.uniform_location(limit, "u_opacity"),
+            track,
+            track_cursor: raw.uniform_location(track, "u_cursor"),
+            track_cell: raw.uniform_location(track, "u_cell"),
         })
     }
 }
