@@ -240,3 +240,41 @@ fn pictures_are_repainted_every_frame_while_letters_may_move() {
         );
     }
 }
+
+/// Translucent green everywhere Tililix's cursor picture is empty.
+const GREEN_GLOW: &str = "#pragma tililix
+vec4 cursor(vec2 fragCoord, vec4 picture) {
+    return picture.a > 0.0 ? picture : vec4(0.0, 0.25, 0.0, 0.25);
+}
+";
+/// Doubles a translucent cursor layer: reads the previous `cursor()` step's result.
+const MORE_GLOW: &str = "#pragma tililix
+vec4 cursor(vec2 fragCoord, vec4 picture) {
+    return picture.a > 0.0 && picture.a < 1.0 ? picture * 2.0 : picture;
+}
+";
+
+#[test]
+fn tililix_golden_cursor_steps_chain_and_lay_over_the_text() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = scene(api);
+        let mut p = fx.params(&snap);
+        p.cursor_visible = true;
+        let plain = shaded_frame(&mut fx, &snap, &mut p, &[SAME_BACKGROUND]);
+        let glow = shaded_frame(&mut fx, &snap, &mut p, &[GREEN_GLOW]);
+        let doubled = shaded_frame(&mut fx, &snap, &mut p, &[GREEN_GLOW, MORE_GLOW]);
+        let empty = fx.center(&p, 1, 15);
+        let (base, one, two) = (px(&plain, empty), px(&glow, empty), px(&doubled, empty));
+        assert!(
+            one[1] > base[1] && two[1] > one[1],
+            "{api:?}: {base:?} {one:?} {two:?}"
+        );
+        let cursor = fx.center(&p, 2, 5);
+        assert_eq!(
+            px(&glow, cursor),
+            px(&plain, cursor),
+            "{api:?}: the cursor itself is kept"
+        );
+        assert_tililix_golden("cursor_glow", api, &glow);
+    }
+}

@@ -1238,7 +1238,8 @@ impl PaneStack {
         lay(raw, programs, t.pictures[current].1, t.text, t.limit.0);
         drawn.draw_calls += 1;
 
-        let cursor_layer = t.cursor;
+        let cursor_layer = self.draw_cursor_layer(gl, steps, plan, t, bound, diagnose, drawn)?;
+        raw.viewport(self.size);
         lay(
             raw,
             programs,
@@ -1284,6 +1285,43 @@ impl PaneStack {
             drawn.user_passes += 1;
         }
         Ok(t.pictures[current].0)
+    }
+
+    /// The cursor layer: Tililix's cursor picture through each `cursor()` step in list order
+    /// (ping-pong over the cursor-layer targets); its last texture.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_cursor_layer(
+        &self,
+        gl: &Gl,
+        steps: &[StackStep],
+        plan: &FramePlan,
+        t: &Targets,
+        bound: Bound,
+        diagnose: bool,
+        drawn: &mut Drawn,
+    ) -> Result<glow::NativeTexture, StackError> {
+        let missing = || StackError::from(GlError::Other("cursor layer targets missing".into()));
+        let mut layer = t.cursor;
+        for (k, &index) in plan.cursor.iter().enumerate() {
+            let out = self.cursor_layers.get(k % 2).ok_or_else(missing)?;
+            let read = Bound {
+                picture: layer,
+                ..bound
+            };
+            self.layer(
+                gl,
+                steps,
+                index,
+                TililixFunction::Cursor,
+                read,
+                out.framebuffer(),
+                diagnose,
+            )?;
+            layer = out.texture();
+            drawn.draw_calls += 1;
+            drawn.user_passes += 1;
+        }
+        Ok(layer)
     }
 
     /// One Tililix layer draw: step `index`'s `function` into `out` (the cell area, blending
