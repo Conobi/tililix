@@ -12,9 +12,11 @@ use crate::frame::SHADER_FAILURE_LIMIT;
 use crate::gl::targets::{ColorTarget, PresentTexture, SceneTarget};
 use crate::gl::{shader_prefix, Gl, GlApi};
 use crate::shader::buffers::SlotBuffers;
-use crate::shader::inputs::{TILILIX_PANE_SIZE, TILILIX_SHADER_SIZE};
-use crate::shader::library::{StackProgram, GLOBALS_BINDING};
-use crate::shader::tililix::{TililixFunction, TililixFunctions};
+use crate::shader::inputs::{shader_block, TILILIX_PANE_SIZE, TILILIX_SHADER_SIZE};
+use crate::shader::library::{PassProgram, StackProgram, GLOBALS_BINDING};
+use crate::shader::tililix::{
+    TililixFunction, TililixFunctions, TILILIX_PANE_BINDING, TILILIX_SHADER_BINDING,
+};
 use crate::shader::uniforms::STD140_SIZE;
 use crate::types::{FrameKey, FrameStats, GlError, PresentMode, RenderError, SlotId, StackStep};
 
@@ -415,6 +417,118 @@ fn describe(error: &GlError) -> String {
     }
 }
 
+/// What a Tililix stack frame's phases read besides the steps.
+pub(crate) struct TililixInputs<'a> {
+    pub(crate) globals: &'a [u8; STD140_SIZE],
+    pub(crate) pane: &'a [u8; TILILIX_PANE_SIZE],
+    /// The base picture: scheme background with tint and opacity, premultiplied linear.
+    pub(crate) base: [f32; 4],
+    /// The pane background's alpha: the limit where neither text nor cursor covers a pixel.
+    pub(crate) opacity: f32,
+    /// The cell grid's texture when a step reads it.
+    pub(crate) grid: Option<glow::NativeTexture>,
+}
+
+/// The handles one frame's layer phases use, copied so the draws may read slots freely.
+#[derive(Debug, Clone, Copy)]
+struct Targets {
+    text: glow::NativeTexture,
+    cursor: glow::NativeTexture,
+    pictures: [(glow::NativeTexture, glow::NativeFramebuffer); 2],
+    limit: (glow::NativeTexture, glow::NativeFramebuffer),
+    grid: glow::NativeTexture,
+    blank: glow::NativeTexture,
+}
+
+/// What a draw binds for each `Source` besides the slot's buffers.
+#[derive(Debug, Clone, Copy)]
+struct Bound {
+    picture: glow::NativeTexture,
+    text: glow::NativeTexture,
+    cursor: glow::NativeTexture,
+    cursor_layer: glow::NativeTexture,
+    grid: glow::NativeTexture,
+    limit: glow::NativeTexture,
+    blank: glow::NativeTexture,
+}
+
+/// Binds units 0–12 of a draw of `function`: `bound` per source, the slot's newest buffers.
+fn bind_sources(
+    raw: &RawGl,
+    function: TililixFunction,
+    bound: &Bound,
+    buffers: &[Option<glow::NativeTexture>; 4],
+) {
+    for (unit, source) in (0u32..).zip(sources(function)) {
+        let texture = match source {
+            Source::Blank => bound.blank,
+            Source::Picture => bound.picture,
+            Source::Text => bound.text,
+            Source::CursorPicture => bound.cursor,
+            Source::CursorLayer => bound.cursor_layer,
+            Source::Grid => bound.grid,
+            Source::Buffer(i) => buffers.get(i).copied().flatten().unwrap_or(bound.blank),
+            Source::Limit => bound.limit,
+        };
+        raw.bind_texture_unit(unit, texture);
+    }
+}
+
+/// Readies one Tililix draw of `function`: `pass` in use, the slot's `TililixShader` `block`
+/// at binding 3, units 0–12 per `sources(function)`, `tililixPassSize` = `size`. Leaves the
+/// FBO, viewport and the blocks at 1–2 as they are.
+fn bind_draw(
+    raw: &RawGl,
+    pass: PassProgram,
+    block: Option<glow::NativeBuffer>,
+    function: TililixFunction,
+    bound: &Bound,
+    buffers: &[Option<glow::NativeTexture>; 4],
+    size: (u32, u32),
+) {
+    raw.use_program(Some(pass.program()));
+    raw.bind_uniform_buffer(TILILIX_SHADER_BINDING, block);
+    bind_sources(raw, function, bound, buffers);
+    raw.uniform_vec2(pass.pass_size().as_ref(), [size.0 as f32, size.1 as f32]);
+}
+
+/// Lays `src` over the target `onto`, clamped by `limit` (premultiplied over).
+fn lay(
+    raw: &RawGl,
+    programs: StackPrograms,
+    onto: glow::NativeFramebuffer,
+    src: glow::NativeTexture,
+    limit: glow::NativeTexture,
+) {
+    raw.bind_framebuffer(Some(onto));
+    raw.blend_premultiplied();
+    raw.use_program(Some(programs.lay));
+    raw.bind_texture_unit(0, src);
+    raw.bind_texture_unit(1, limit);
+    raw.draw_fullscreen_triangle();
+    raw.disable(glow::BLEND);
+}
+
+/// Leaves what a Tililix phase set: no program, block, FBO or VAO bound, blending and sRGB
+/// writes off.
+fn unbind_frame_state(gl: &Gl) {
+    let raw = gl.raw();
+    raw.disable(glow::BLEND);
+    if gl.caps().api == GlApi::Gl33Core {
+        raw.disable(glow::FRAMEBUFFER_SRGB);
+    }
+    raw.use_program(None);
+    for binding in [
+        GLOBALS_BINDING,
+        TILILIX_PANE_BINDING,
+        TILILIX_SHADER_BINDING,
+    ] {
+        raw.bind_uniform_buffer(binding, None);
+    }
+    raw.bind_framebuffer(None);
+    raw.bind_vertex_array(None);
+}
+
 /// Renderer state of one Tililix step in this pane, kept while its slot stays in the stack.
 #[derive(Default)]
 struct Slot {
@@ -771,6 +885,440 @@ impl PaneStack {
             0
         };
         (globals + pane + blocks * TILILIX_SHADER_SIZE) as u64
+    }
+
+    /// Each Tililix step's slot ready for this frame: its load origin set on its first frame
+    /// and its `TililixShader` block written. Run before any draw of the frame, so a failure
+    /// here is blamed on its slot.
+    pub(crate) fn prepare_slots(
+        &mut self,
+        gl: &Gl,
+        steps: &[StackStep],
+        now_us: i64,
+    ) -> Result<(), StackError> {
+        let raw = gl.raw();
+        for step in steps {
+            if !matches!(step.program, StackProgram::Tililix(_)) {
+                continue;
+            }
+            let slot = self.slots.entry(step.slot).or_default();
+            let origin = *slot.load_origin_us.get_or_insert(now_us);
+            let block = match slot.block {
+                Some(block) => block,
+                None => {
+                    let block = raw
+                        .uniform_buffer_new(TILILIX_SHADER_SIZE)
+                        .map_err(|error| StackError::Step {
+                            slot: step.slot,
+                            error,
+                        })?;
+                    slot.block = Some(block);
+                    block
+                }
+            };
+            raw.uniform_buffer_write(block, &shader_block(origin, slot.buffers.frames(), now_us));
+        }
+        Ok(())
+    }
+
+    /// When the cell area's pixel size last changed (None: never since the first frame).
+    pub(crate) fn observe_area(&mut self, size: (u32, u32), now_us: i64) -> Option<i64> {
+        self.area.observe(size, now_us)
+    }
+
+    /// When the cell (font) size last changed (None: never since the first frame).
+    pub(crate) fn observe_cell(&mut self, cell_px: (u32, u32), now_us: i64) -> Option<i64> {
+        self.cell.observe(cell_px, now_us)
+    }
+
+    /// Writes this frame's `Globals` and `TililixPane`, once per frame before any Tililix draw
+    /// (letter moves included); returns both buffers, which every later phase only binds.
+    pub(crate) fn upload_tililix(
+        &mut self,
+        gl: &Gl,
+        input: &TililixInputs<'_>,
+    ) -> Result<(glow::NativeBuffer, glow::NativeBuffer), StackError> {
+        let missing = || StackError::from(GlError::Other("shader uniform buffers missing".into()));
+        let globals = self.globals.ok_or_else(missing)?;
+        let pane = self.pane_block.ok_or_else(missing)?;
+        let raw = gl.raw();
+        raw.uniform_buffer_write(globals, input.globals);
+        raw.uniform_buffer_write(pane, input.pane);
+        Ok((globals, pane))
+    }
+
+    /// The grid texture draws bind at unit 4: `grid`, else the blank integer texture.
+    pub(crate) fn grid_texture(
+        &self,
+        grid: Option<glow::NativeTexture>,
+    ) -> Result<glow::NativeTexture, StackError> {
+        grid.or(self.blank_uint)
+            .ok_or_else(|| StackError::from(GlError::Other("blank grid missing".into())))
+    }
+
+    /// The (text, cursor) pictures `paint_pictures` drew this frame.
+    pub(crate) fn pictures(
+        &self,
+    ) -> Result<(glow::NativeTexture, glow::NativeTexture), StackError> {
+        let missing = || StackError::from(GlError::Other("shader pictures missing".into()));
+        let text = self.scene.as_ref().ok_or_else(missing)?.texture();
+        let cursor = self.cursor.as_ref().ok_or_else(missing)?.texture();
+        Ok((text, cursor))
+    }
+
+    /// Readies a draw of `slot`'s `function` for the letter-move hooks: its program in use,
+    /// `Globals`, `TililixPane` and the slot's `TililixShader` at 1, 2 and 3, units 0–12 per
+    /// `sources(function)` (`grid` at unit 4, the slot's newest buffers, blanks elsewhere),
+    /// `tililixPassSize` = `size`. No FBO or viewport change: the caller draws.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn bind_step(
+        &self,
+        gl: &Gl,
+        steps: &[StackStep],
+        grid: glow::NativeTexture,
+        slot: SlotId,
+        function: TililixFunction,
+        size: (u32, u32),
+    ) -> Result<(), GlError> {
+        let missing = || GlError::Other("shader stack step missing".into());
+        let step = steps
+            .iter()
+            .find(|step| step.slot == slot)
+            .ok_or_else(missing)?;
+        let StackProgram::Tililix(program) = step.program else {
+            return Err(missing());
+        };
+        let pass = program.pass(function).ok_or_else(missing)?;
+        let state = self.slots.get(&slot).ok_or_else(missing)?;
+        let raw = gl.raw();
+        raw.bind_uniform_buffer(GLOBALS_BINDING, Some(self.globals.ok_or_else(missing)?));
+        raw.bind_uniform_buffer(
+            TILILIX_PANE_BINDING,
+            Some(self.pane_block.ok_or_else(missing)?),
+        );
+        let blank = gl.blank_texture();
+        let bound = Bound {
+            picture: blank,
+            text: blank,
+            cursor: blank,
+            cursor_layer: blank,
+            grid,
+            limit: blank,
+            blank,
+        };
+        bind_draw(
+            raw,
+            pass,
+            state.block,
+            function,
+            &bound,
+            &state.buffers.newest(),
+            size,
+        );
+        Ok(())
+    }
+
+    /// The buffer draws of every Tililix step, in list order and A to D within a step: into
+    /// the buffer's older texture, reading the grid and the slot's newest buffers (this
+    /// frame's for earlier buffers, last frame's for itself and later ones), then swapped;
+    /// afterwards every slot counts one more frame. With `diagnose`, a GL error right after a
+    /// draw is blamed on its slot. Pre: `upload_tililix` ran this frame.
+    pub(crate) fn run_buffers(
+        &mut self,
+        gl: &Gl,
+        steps: &[StackStep],
+        input: &TililixInputs<'_>,
+        diagnose: bool,
+    ) -> Result<Drawn, StackError> {
+        let kinds: Vec<StepKind> = steps
+            .iter()
+            .map(|step| StepKind::of(&step.program))
+            .collect();
+        let plan = plan(&kinds);
+        let blank = gl.blank_texture();
+        let bound = Bound {
+            picture: blank,
+            text: blank,
+            cursor: blank,
+            cursor_layer: blank,
+            grid: self.grid_texture(input.grid)?,
+            limit: blank,
+            blank,
+        };
+        self.bind_frame_state(gl)?;
+        let mut drawn = Drawn {
+            last: blank,
+            draw_calls: 0,
+            user_passes: 0,
+        };
+        let mut result = Ok(());
+        for &(index, function) in &plan.buffers {
+            if let Err(error) = self.buffer_draw(gl, steps, index, function, &bound, diagnose) {
+                result = Err(error);
+                break;
+            }
+            drawn.draw_calls += 1;
+            drawn.user_passes += 1;
+        }
+        for slot in self.slots.values_mut() {
+            slot.buffers.count_frame();
+        }
+        unbind_frame_state(gl);
+        result.map(|()| drawn)
+    }
+
+    /// One buffer draw of step `index`'s `function` (`run_buffers`).
+    fn buffer_draw(
+        &mut self,
+        gl: &Gl,
+        steps: &[StackStep],
+        index: usize,
+        function: TililixFunction,
+        bound: &Bound,
+        diagnose: bool,
+    ) -> Result<(), StackError> {
+        let missing = || StackError::from(GlError::Other("shader buffer missing".into()));
+        let step = steps.get(index).ok_or_else(missing)?;
+        let StackProgram::Tililix(program) = step.program else {
+            return Err(missing());
+        };
+        let pass = program.pass(function).ok_or_else(missing)?;
+        let buffer = buffer_index(function).ok_or_else(missing)?;
+        let raw = gl.raw();
+        let slot = self.slots.get_mut(&step.slot).ok_or_else(missing)?;
+        let size = slot.buffers.begin_draw(raw, buffer).ok_or_else(missing)?;
+        bind_draw(
+            raw,
+            pass,
+            slot.block,
+            function,
+            bound,
+            &slot.buffers.newest(),
+            size,
+        );
+        raw.draw_fullscreen_triangle();
+        slot.buffers.swap(buffer);
+        check(gl, diagnose, step.slot)
+    }
+
+    /// The layer phases of a stack holding a Tililix step, reading the (text, cursor)
+    /// `pictures` as they land after letter moves and warps: the limit, the base, each
+    /// `background()`, the text lay, the cursor layer and its lay, and the front steps
+    /// (Tililix `front()` and Ghostty passes in list order). Binds `Globals` and `TililixPane`
+    /// again but never rewrites them. Pre: `ensure_targets` with `Shape::Tililix`,
+    /// `prepare_slots` and `upload_tililix` ran this frame. With `diagnose`, a GL error right
+    /// after a step is blamed on its slot.
+    pub(crate) fn run_tililix(
+        &mut self,
+        gl: &Gl,
+        steps: &[StackStep],
+        input: &TililixInputs<'_>,
+        pictures: (glow::NativeTexture, glow::NativeTexture),
+        programs: StackPrograms,
+        diagnose: bool,
+    ) -> Result<Drawn, StackError> {
+        let targets = self.targets(gl, input.grid, pictures)?;
+        let kinds: Vec<StepKind> = steps
+            .iter()
+            .map(|step| StepKind::of(&step.program))
+            .collect();
+        let plan = plan(&kinds);
+        self.bind_frame_state(gl)?;
+        let mut drawn = Drawn {
+            last: targets.pictures[0].0,
+            draw_calls: 0,
+            user_passes: 0,
+        };
+        let result = self.tililix_draws(
+            gl, steps, &plan, &targets, input, programs, diagnose, &mut drawn,
+        );
+        unbind_frame_state(gl);
+        result.map(|last| Drawn { last, ..drawn })
+    }
+
+    /// Binds this frame's `Globals` and `TililixPane` at 1 and 2 (written by
+    /// `upload_tililix`), the empty VAO, sRGB writes on desktop, blending off.
+    fn bind_frame_state(&self, gl: &Gl) -> Result<(), StackError> {
+        let missing = || StackError::from(GlError::Other("shader uniform buffers missing".into()));
+        let raw = gl.raw();
+        raw.bind_uniform_buffer(GLOBALS_BINDING, Some(self.globals.ok_or_else(missing)?));
+        raw.bind_uniform_buffer(
+            TILILIX_PANE_BINDING,
+            Some(self.pane_block.ok_or_else(missing)?),
+        );
+        raw.bind_vertex_array(Some(gl.vao()));
+        raw.no_attribs();
+        if gl.caps().api == GlApi::Gl33Core {
+            raw.enable(glow::FRAMEBUFFER_SRGB);
+        }
+        raw.disable(glow::BLEND);
+        Ok(())
+    }
+
+    /// The handles of this frame's layer phases; an error when `ensure_targets` did not make
+    /// them.
+    fn targets(
+        &self,
+        gl: &Gl,
+        grid: Option<glow::NativeTexture>,
+        pictures: (glow::NativeTexture, glow::NativeTexture),
+    ) -> Result<Targets, StackError> {
+        let missing = || StackError::from(GlError::Other("shader stack targets missing".into()));
+        let picture = |i: usize| {
+            self.pictures
+                .get(i)
+                .map(|t| (t.texture(), t.framebuffer()))
+                .ok_or_else(missing)
+        };
+        let limit = self.limit.as_ref().ok_or_else(missing)?;
+        Ok(Targets {
+            text: pictures.0,
+            cursor: pictures.1,
+            pictures: [picture(0)?, picture(1)?],
+            limit: (limit.texture(), limit.framebuffer()),
+            grid: self.grid_texture(grid)?,
+            blank: gl.blank_texture(),
+        })
+    }
+
+    /// The draws of `run_tililix`, in order; the last picture.
+    #[allow(clippy::too_many_arguments)]
+    fn tililix_draws(
+        &self,
+        gl: &Gl,
+        steps: &[StackStep],
+        plan: &FramePlan,
+        t: &Targets,
+        input: &TililixInputs<'_>,
+        programs: StackPrograms,
+        diagnose: bool,
+        drawn: &mut Drawn,
+    ) -> Result<glow::NativeTexture, StackError> {
+        let missing = || StackError::from(GlError::Other("shader stack targets missing".into()));
+        let raw = gl.raw();
+        raw.viewport(self.size);
+        raw.bind_framebuffer(Some(t.limit.1));
+        raw.use_program(Some(programs.limit));
+        raw.uniform_f32(programs.opacity.as_ref(), input.opacity);
+        raw.bind_texture_unit(0, t.text);
+        raw.bind_texture_unit(1, t.cursor);
+        raw.draw_fullscreen_triangle();
+        drawn.draw_calls += 1;
+
+        let mut current = 0;
+        raw.bind_framebuffer(Some(t.pictures[0].1));
+        raw.clear(input.base);
+        let bound = Bound {
+            picture: t.blank,
+            text: t.text,
+            cursor: t.cursor,
+            cursor_layer: t.blank,
+            grid: t.grid,
+            limit: t.limit.0,
+            blank: t.blank,
+        };
+        for &index in &plan.background {
+            let read = Bound {
+                picture: t.pictures[current].0,
+                ..bound
+            };
+            self.layer(
+                gl,
+                steps,
+                index,
+                TililixFunction::Background,
+                read,
+                t.pictures[current ^ 1].1,
+                diagnose,
+            )?;
+            current ^= 1;
+            drawn.draw_calls += 1;
+            drawn.user_passes += 1;
+        }
+        lay(raw, programs, t.pictures[current].1, t.text, t.limit.0);
+        drawn.draw_calls += 1;
+
+        let cursor_layer = t.cursor;
+        lay(
+            raw,
+            programs,
+            t.pictures[current].1,
+            cursor_layer,
+            t.limit.0,
+        );
+        drawn.draw_calls += 1;
+
+        for front in &plan.front {
+            let step = steps.get(front.step).ok_or_else(missing)?;
+            let (from, onto) = (t.pictures[current].0, t.pictures[current ^ 1].1);
+            match step.program {
+                StackProgram::Tililix(_) => {
+                    let read = Bound {
+                        picture: from,
+                        cursor_layer,
+                        ..bound
+                    };
+                    self.layer(
+                        gl,
+                        steps,
+                        front.step,
+                        TililixFunction::Front,
+                        read,
+                        onto,
+                        diagnose,
+                    )?;
+                }
+                StackProgram::Ghostty(pass) => {
+                    raw.bind_framebuffer(Some(onto));
+                    raw.clear([0.0; 4]);
+                    raw.blend_premultiplied();
+                    raw.use_program(Some(pass.program()));
+                    raw.bind_texture_unit(0, from);
+                    raw.draw_fullscreen_triangle();
+                    raw.disable(glow::BLEND);
+                    check(gl, diagnose, step.slot)?;
+                }
+            }
+            current ^= 1;
+            drawn.draw_calls += 1;
+            drawn.user_passes += 1;
+        }
+        Ok(t.pictures[current].0)
+    }
+
+    /// One Tililix layer draw: step `index`'s `function` into `out` (the cell area, blending
+    /// off), reading `bound` and the slot's newest buffers, its `TililixShader` at binding 3.
+    #[allow(clippy::too_many_arguments)]
+    fn layer(
+        &self,
+        gl: &Gl,
+        steps: &[StackStep],
+        index: usize,
+        function: TililixFunction,
+        bound: Bound,
+        out: glow::NativeFramebuffer,
+        diagnose: bool,
+    ) -> Result<(), StackError> {
+        let missing = || StackError::from(GlError::Other("shader stack step missing".into()));
+        let step = steps.get(index).ok_or_else(missing)?;
+        let StackProgram::Tililix(program) = step.program else {
+            return Err(missing());
+        };
+        let pass = program.pass(function).ok_or_else(missing)?;
+        let slot = self.slots.get(&step.slot).ok_or_else(missing)?;
+        let raw = gl.raw();
+        raw.bind_framebuffer(Some(out));
+        bind_draw(
+            raw,
+            pass,
+            slot.block,
+            function,
+            &bound,
+            &slot.buffers.newest(),
+            self.size,
+        );
+        raw.draw_fullscreen_triangle();
+        check(gl, diagnose, step.slot)
     }
 
     /// Frees every cell-area target and uniform buffer (not the slots).

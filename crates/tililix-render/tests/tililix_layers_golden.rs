@@ -1,0 +1,242 @@
+//! Tililix layers on a real context: what `background()`, the text lay, the cursor lay and
+//! `front()` paint, the opacity limit, the pond through scheme-coloured cells, Kitty images
+//! under cell colours, and Ghostty passes among the front steps.
+
+#[path = "gl_runner/fixture.rs"]
+mod fixture;
+mod font_common;
+mod golden_common;
+#[path = "gl_runner/shaded.rs"]
+mod shaded;
+
+use fixture::{near, px, refresh, Fixture, BACKGROUND, KITTY_LAYERS};
+use shaded::{
+    assert_tililix_golden, at, inline, library_with, scene, steps, BLUE_POND, PASSTHROUGH,
+};
+use tililix_render::testing::apis_under_test;
+use tililix_vt::snapshot::Snapshot;
+
+/// Opaque red behind the text.
+const RED_POND: &str = "#pragma tililix
+vec4 background(vec2 fragCoord, vec4 picture) {
+    return vec4(1.0, 0.0, 0.0, 1.0);
+}
+";
+/// White where the text layer has ink (cell colours included), black elsewhere: `front()`
+/// sees the text picture.
+const INK_FRONT: &str = "#pragma tililix
+vec4 front(vec2 fragCoord, vec4 picture) {
+    float ink = texture(tililixText, fragCoord / tililixPassSize).a;
+    return vec4(vec3(ink), 1.0);
+}
+";
+/// Opaque green in front of everything.
+const GREEN_FRONT: &str = "#pragma tililix
+vec4 front(vec2 fragCoord, vec4 picture) {
+    return vec4(0.0, 1.0, 0.0, 1.0);
+}
+";
+/// The picture unchanged: the base shows wherever the text layer is clear.
+const SAME_BACKGROUND: &str = "#pragma tililix
+vec4 background(vec2 fragCoord, vec4 picture) {
+    return picture;
+}
+";
+/// A Ghostty pass clearing the top half (y up) and keeping the bottom one.
+const CLEAR_TOP: &str = "void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    fragColor = fragCoord.y > iResolution.y * 0.5 ? vec4(0.0) : texture(iChannel0, fragCoord / iResolution.xy);
+}
+";
+
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+
+/// One shaded frame of `sources` over `snap`, read back.
+fn shaded_frame(
+    fx: &mut Fixture,
+    snap: &Snapshot,
+    p: &mut tililix_render::types::FrameParams,
+    sources: &[&str],
+) -> golden_common::Image {
+    let sources: Vec<_> = sources.iter().map(|text| inline(text)).collect();
+    let (lib, chain) = library_with(fx, &sources);
+    p.shader = at(&chain, 0, 0);
+    let (stats, img) = fx.draw_shaded(snap, p, &steps(&lib, &chain).expect("ready"));
+    assert!(stats.shader_passes >= 1, "{:?}: {stats:?}", fx.api);
+    img
+}
+
+#[test]
+fn tililix_golden_background_paints_behind_the_text() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = scene(api);
+        let mut p = fx.params(&snap);
+        p.cursor_visible = true;
+        let img = shaded_frame(&mut fx, &snap, &mut p, &[BLUE_POND]);
+        assert_eq!(
+            px(&img, fx.center(&p, 1, 15)),
+            BLUE,
+            "{api:?}: an empty cell shows it"
+        );
+        let run = px(&img, fx.center(&p, 0, 11));
+        assert!(
+            run != BLUE && run[3] == 255,
+            "{api:?}: a coloured cell covers it: {run:?}"
+        );
+        let cursor = px(&img, fx.center(&p, 2, 5));
+        assert!(
+            cursor != BLUE && cursor[3] == 255,
+            "{api:?}: the cursor is laid over: {cursor:?}"
+        );
+        assert_tililix_golden("background_only", api, &img);
+    }
+}
+
+#[test]
+fn the_opacity_limit_keeps_a_see_through_profile_see_through_where_there_is_no_text() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = scene(api);
+        let mut p = fx.params(&snap);
+        p.background.alpha = 0.8;
+        let img = shaded_frame(&mut fx, &snap, &mut p, &[RED_POND]);
+        let empty = px(&img, fx.center(&p, 1, 15));
+        assert!(near(empty, [204, 0, 0, 204], 1), "{api:?}: {empty:?}");
+        assert_eq!(
+            px(&img, fx.center(&p, 0, 11))[3],
+            255,
+            "{api:?}: a coloured cell stays solid"
+        );
+    }
+}
+
+#[test]
+fn tililix_golden_front_reads_the_text_picture() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = scene(api);
+        let mut p = fx.params(&snap);
+        let img = shaded_frame(&mut fx, &snap, &mut p, &[INK_FRONT]);
+        assert_eq!(
+            px(&img, fx.center(&p, 1, 15)),
+            [0, 0, 0, 255],
+            "{api:?}: no ink"
+        );
+        assert_eq!(
+            px(&img, fx.center(&p, 0, 11)),
+            [255, 255, 255, 255],
+            "{api:?}: a cell colour is ink"
+        );
+        assert_tililix_golden("front_over_text", api, &img);
+    }
+}
+
+#[test]
+fn tililix_golden_the_pond_shows_through_cells_in_the_scheme_colour_only() {
+    for api in apis_under_test() {
+        let mut fx = Fixture::new(api, "Fira Code", 12.0);
+        let mut term = fx.terminal(2, 10);
+        let mut snap = Snapshot::new();
+        let [r, g, b] = BACKGROUND;
+        let bytes = format!(
+            "\x1b[48;2;{r};{g};{b}m    \x1b[48;2;{r};{g};{}m    \x1b[0m",
+            b + 1
+        );
+        refresh(&mut term, &mut snap, bytes.as_bytes());
+        let mut p = fx.params(&snap);
+        let img = shaded_frame(&mut fx, &snap, &mut p, &[BLUE_POND]);
+        assert_eq!(
+            px(&img, fx.center(&p, 0, 1)),
+            BLUE,
+            "{api:?}: the scheme colour is clear"
+        );
+        let off = px(&img, fx.center(&p, 0, 5));
+        assert_eq!(
+            off,
+            [r, g, b + 1, 255],
+            "{api:?}: one shade off covers the pond"
+        );
+        assert_tililix_golden("pond", api, &img);
+    }
+}
+
+#[test]
+fn kitty_images_under_the_cells_show_through_scheme_coloured_cells() {
+    for api in apis_under_test() {
+        let mut fx = Fixture::new(api, "Fira Code", 12.0);
+        let mut term = fx.kitty_terminal(3, 20);
+        let mut snap = Snapshot::new();
+        refresh(&mut term, &mut snap, KITTY_LAYERS[0]);
+        let [r, g, b] = BACKGROUND;
+        refresh(
+            &mut term,
+            &mut snap,
+            format!("\x1b[1;1H\x1b[48;2;{r};{g};{b}m  \x1b[0m").as_bytes(),
+        );
+        let mut p = fx.params(&snap);
+        let plain = shaded_frame(&mut fx, &snap, &mut p, &[PASSTHROUGH]);
+        assert_eq!(
+            px(&plain, fx.center(&p, 0, 0)),
+            [r, g, b, 255],
+            "{api:?}: Ghostty only: the cell hides it"
+        );
+        let pond = shaded_frame(&mut fx, &snap, &mut p, &[SAME_BACKGROUND]);
+        assert_eq!(
+            px(&pond, fx.center(&p, 0, 0)),
+            [255, 0, 0, 255],
+            "{api:?}: Tililix: the image shows"
+        );
+    }
+}
+
+#[test]
+fn ghostty_passes_run_in_list_order_among_front_steps() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = scene(api);
+        let mut p = fx.params(&snap);
+        let img = shaded_frame(&mut fx, &snap, &mut p, &[RED_POND, CLEAR_TOP]);
+        let (w, h) = p.size_px;
+        assert_eq!(
+            px(&img, (w / 2, 2)),
+            [0, 0, 0, 0],
+            "{api:?}: the Ghostty pass ran after the background"
+        );
+        assert_eq!(
+            px(&img, (w - 2, h - 2)),
+            [255, 0, 0, 255],
+            "{api:?}: the bottom half kept"
+        );
+    }
+}
+
+/// Warps nothing (ink comes from where it is); a frame with it still repaints its pictures.
+const STILL_WARP: &str = "#pragma tililix
+vec2 warp(vec2 fragCoord) {
+    return fragCoord;
+}
+";
+
+#[test]
+fn pictures_are_repainted_every_frame_while_letters_may_move() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = scene(api);
+        let first_params = fx.params(&snap);
+        let draws = |fx: &mut Fixture, sources: &[&str]| -> (u32, u32) {
+            let sources: Vec<_> = sources.iter().map(|text| inline(text)).collect();
+            let (lib, chain) = library_with(fx, &sources);
+            let stack = steps(&lib, &chain).expect("ready");
+            let mut p = first_params.clone();
+            p.shader = at(&chain, 0, 0);
+            let first = fx.frame_shaded(&snap, &p, &stack).draw_calls;
+            p.shader = at(&chain, 1, 16);
+            (first, fx.frame_shaded(&snap, &p, &stack).draw_calls)
+        };
+        let (first, still) = draws(&mut fx, &[BLUE_POND]);
+        assert!(
+            still < first,
+            "{api:?}: still pictures are reused ({first} then {still})"
+        );
+        let (first, warping) = draws(&mut fx, &[BLUE_POND, STILL_WARP]);
+        assert_eq!(
+            warping, first,
+            "{api:?}: with a warp they are painted every frame"
+        );
+    }
+}

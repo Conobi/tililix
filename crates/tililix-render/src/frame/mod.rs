@@ -8,6 +8,7 @@ pub use crate::types::{FrameParams, FrameStats, RenderError, RenderedFrame};
 mod colors;
 pub mod grid;
 mod kitty;
+mod moves;
 mod overlay;
 mod pool;
 mod rows;
@@ -26,17 +27,19 @@ use crate::gl::instances::{BgInstance, GlyphInstance, ImageInstance};
 use crate::gl::paint::{premultiplied_linear, FrameUniforms, PaintStats, Painter};
 use crate::gl::targets::{PresentTexture, SceneTarget};
 use crate::gl::Gl;
+use crate::shader::inputs::{pane_block, FrameFacts};
 use crate::shader::library::StackProgram;
-use crate::shader::stack::{self, PaneStack, Shape, StackError};
+use crate::shader::stack::{self, Drawn, PaneStack, Shape, StackError, TililixInputs};
 use crate::shader::tililix::TililixFunction;
 use crate::shader::uniforms::{
     CursorQuad, ShaderUniforms, UniformInputs, UniformState, STD140_SIZE,
 };
 use crate::types::{
     AtlasFormat, CellMetrics, CursorStyle, FeatureSetId, FenceHandle, FrameKey, GlError, GridId,
-    PaneMemory, PresentMode, ShaderFrame, SrgbAlpha, StackStep, TargetId, UnfocusedEffects,
+    PaneMemory, PresentMode, ShaderFrame, SlotId, SrgbAlpha, StackStep, TargetId, UnfocusedEffects,
 };
 use colors::FramePalette;
+use moves::{MoveFrame, Moves};
 use rows::RowState;
 
 /// A transparent clear: the text and cursor pictures start empty.
@@ -118,6 +121,8 @@ pub struct Renderer {
     hidden: Option<Option<TargetId>>,
     /// The shader stack: cell-area pictures, uniform buffers, per-slot state, failure counts.
     stack: PaneStack,
+    /// Letter moves and warps of stack frames (their targets and cursor track).
+    moves: Moves,
     /// Ghostty's uniform history: advances on rendered shader frames only and survives hide,
     /// context loss and path switches, so `iFrame` and the cursor tracks never restart.
     uniforms: UniformState,
@@ -228,6 +233,7 @@ impl Renderer {
             cell_grid: grid::CellGrid::default(),
             hidden: None,
             stack: PaneStack::new(),
+            moves: Moves,
             uniforms: UniformState::new(),
             uniform_generation: None,
             _owner_thread: PhantomData,
@@ -641,7 +647,9 @@ impl Renderer {
     }
 
     /// Pictures, uniforms, the stack's steps and the composite into `target`. GL errors left
-    /// by earlier work are drained first, so none is blamed on this frame's steps.
+    /// by earlier work are drained first, so none is blamed on this frame's steps. A
+    /// Ghostty-only stack paints its scene and runs its passes as the unshaded path's
+    /// successor always did; a stack with a Tililix step goes through `draw_tililix`.
     fn draw_stack(
         &mut self,
         gl: &Gl,
@@ -657,37 +665,176 @@ impl Renderer {
             grid,
             snapshot,
             params,
+            shader,
             steps,
-            ..
         } = *frame;
         let cell = (
             params.size_px.0,
             params.size_px.1.saturating_sub(params.top_inset_px),
         );
-        let shape = Shape::Ghostty {
-            passes: steps.len(),
+        let tililix = steps
+            .iter()
+            .any(|step| matches!(step.program, StackProgram::Tililix(_)));
+        let shape = if tililix {
+            Shape::Tililix {
+                cursor_steps: slots_with(steps, TililixFunction::Cursor).len(),
+            }
+        } else {
+            Shape::Ghostty {
+                passes: steps.len(),
+            }
         };
         self.stack.ensure_targets(gl, cell, shape, stats)?;
+        if tililix {
+            self.stack.prepare_slots(gl, steps, shader.now_us)?;
+        }
         fonts.begin_frame();
         let metrics = fonts.metrics(grid);
         let palette = FramePalette::new(snapshot.colors(), snapshot.modes().reverse_video, params);
-        let mut paint =
-            self.paint_pictures(gl, fonts, frame, &palette, metrics, false, None, stats)?;
-        let (_, globals) = self.advance_uniforms(frame, &palette, &metrics, cell);
-        let drawn = self
-            .stack
-            .run_ghostty(gl, steps, &globals, self.stack.diagnose())?;
+        let (uniforms, globals) = self.advance_uniforms(frame, &palette, &metrics, cell);
+        let (mut paint, drawn) = if tililix {
+            self.draw_tililix(
+                gl, fonts, frame, &palette, metrics, &uniforms, &globals, stats,
+            )?
+        } else {
+            let paint =
+                self.paint_pictures(gl, fonts, frame, &palette, metrics, false, None, stats)?;
+            let drawn = self
+                .stack
+                .run_ghostty(gl, steps, &globals, self.stack.diagnose())?;
+            (paint, drawn)
+        };
         stats.shader_passes = drawn.user_passes;
         let present = self
             .pool
             .texture(target)
             .ok_or_else(|| StackError::from(GlError::Other("frame targets missing".into())))?;
-        let background = premultiplied_linear(palette.clear());
+        let base = premultiplied_linear(palette.clear());
         paint.draw_calls += drawn.draw_calls
-            + stack::composite(gl, present, drawn.last, params.top_inset_px, background)?;
+            + stack::composite(gl, present, drawn.last, params.top_inset_px, base)?;
         gl.check_error()?;
         let fence = gl.raw().fence()?;
         Ok((FenceHandle::from_raw(fence), paint))
+    }
+
+    /// A stack frame with a Tililix step, in its order: `TililixPane` packed from the pane's
+    /// inputs and this frame's facts, `Globals` and `TililixPane` written once, the move
+    /// targets made, the buffers, the letter shifts, the pictures painted with the shift, the
+    /// warps over them, the moved-cursor fix-up, then the layer phases. Returns the pictures'
+    /// paint counters and the stack's draws (shift and warp passes count as shader passes,
+    /// the fix-up only as draw calls).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_tililix(
+        &mut self,
+        gl: &Gl,
+        fonts: &mut FontSystem,
+        frame: &StackFrame<'_>,
+        palette: &FramePalette,
+        metrics: CellMetrics,
+        uniforms: &ShaderUniforms,
+        globals: &[u8; STD140_SIZE],
+        stats: &mut FrameStats,
+    ) -> Result<(PaintStats, Drawn), StackError> {
+        let StackFrame {
+            snapshot,
+            shader,
+            steps,
+            ..
+        } = *frame;
+        let cell = self.stack.size_px();
+        let diagnose = self.stack.diagnose();
+        let base = premultiplied_linear(palette.clear());
+        let facts = self.frame_facts(frame, uniforms, &metrics, cell);
+        let pane = pane_block(&shader.inputs, &facts, shader.now_us);
+        let inputs = TililixInputs {
+            globals,
+            pane: &pane,
+            base,
+            opacity: base[3],
+            grid: None,
+        };
+        let (globals_buffer, pane_buffer) = self.stack.upload_tililix(gl, &inputs)?;
+        let letters = slots_with(steps, TililixFunction::MoveLetter);
+        let warps = slots_with(steps, TililixFunction::Warp);
+        let move_frame = MoveFrame {
+            cell_area: cell,
+            letters: &letters,
+            warps: &warps,
+            uniforms,
+            snapshot,
+            globals: globals_buffer,
+            pane: pane_buffer,
+            diagnose,
+        };
+        self.moves.begin(gl, &move_frame, stats)?;
+        let buffers = self.stack.run_buffers(gl, steps, &inputs, diagnose)?;
+        let bound_grid = self.stack.grid_texture(inputs.grid)?;
+        let (shift, shift_passes) = {
+            let stack = &self.stack;
+            let mut bind = |slot: SlotId, function: TililixFunction, size: (u32, u32)| {
+                stack.bind_step(gl, steps, bound_grid, slot, function, size)
+            };
+            self.moves.shift(gl, &move_frame, &mut bind)?
+        };
+        let paint = self.paint_pictures(gl, fonts, frame, palette, metrics, true, shift, stats)?;
+        let painted = self.stack.pictures()?;
+        let (pictures, warp_passes) = {
+            let stack = &self.stack;
+            let mut bind = |slot: SlotId, function: TililixFunction, size: (u32, u32)| {
+                stack.bind_step(gl, steps, bound_grid, slot, function, size)
+            };
+            self.moves.warp(gl, &move_frame, &mut bind, painted)?
+        };
+        let fixups = self.moves.finish(gl, &move_frame)?;
+        let programs = gl.stack_programs()?;
+        let layers = self
+            .stack
+            .run_tililix(gl, steps, &inputs, pictures, programs, diagnose)?;
+        let moved = shift_passes + warp_passes;
+        Ok((
+            paint,
+            Drawn {
+                last: layers.last,
+                draw_calls: buffers.draw_calls + moved + fixups + layers.draw_calls,
+                user_passes: buffers.user_passes + moved + layers.user_passes,
+            },
+        ))
+    }
+
+    /// What the renderer knows of this frame for `TililixPane`: grid and cell size, when the
+    /// cell area and the cell size last changed, the cursor's real cell and quad, scrolling,
+    /// and Ghostty's time step.
+    fn frame_facts(
+        &mut self,
+        frame: &StackFrame<'_>,
+        uniforms: &ShaderUniforms,
+        metrics: &CellMetrics,
+        cell: (u32, u32),
+    ) -> FrameFacts {
+        let StackFrame {
+            snapshot,
+            params,
+            shader,
+            ..
+        } = *frame;
+        let (rows, cols) = (snapshot.rows(), snapshot.cols());
+        let cell_px = (metrics.width, metrics.height);
+        let (scroll_offset, scrollback_rows) = stack::scroll_rows(snapshot.viewport());
+        FrameFacts {
+            grid_size: (idx(cols), idx(rows)),
+            cell_px,
+            size_changed_us: self.stack.observe_area(cell, shader.now_us),
+            cell_changed_us: self.stack.observe_cell(cell_px, shader.now_us),
+            cursor_cell: snapshot
+                .cursor()
+                .filter(|c| c.row < rows && c.col < cols)
+                .map(|c| (idx(c.col), idx(c.row))),
+            cursor_quad: uniforms.current_cursor,
+            cursor_drawn: cursor_quad(snapshot, params, metrics).is_some(),
+            scroll_offset,
+            scrollback_rows,
+            time_delta: uniforms.time_delta,
+        }
     }
 
     /// Paints the pictures a stack frame starts from: Ghostty-only, the scene (base clear,
@@ -891,6 +1038,7 @@ impl FrameRenderer for Renderer {
             scene.delete(gl);
         }
         self.stack.hide(gl);
+        self.moves.hide(gl);
         self.pool.delete_free(gl, keep);
         if let Some(buf) = self.bg_buf.take() {
             buf.delete(gl);
@@ -907,6 +1055,7 @@ impl FrameRenderer for Renderer {
         // The objects died with the context: drop the handles, never call GL on them.
         self.scene = None;
         self.stack.forget();
+        self.moves.context_lost();
         self.bg_buf = None;
         self.glyph_buf = None;
         self.pool.forget();
@@ -949,10 +1098,7 @@ impl FrameRenderer for Renderer {
         let tililix = stack
             .iter()
             .any(|step| matches!(step.program, StackProgram::Tililix(_)));
-        if tililix {
-            return self.render(gl, fonts, grid, snapshot, params);
-        }
-        if gl.composite_program().is_err() {
+        if gl.composite_program().is_err() || (tililix && gl.stack_programs().is_err()) {
             return self.render(gl, fonts, grid, snapshot, params);
         }
         let frame = StackFrame {
@@ -979,16 +1125,31 @@ impl FrameRenderer for Renderer {
             textures: self.pool.count()
                 + u32::from(self.scene.is_some())
                 + u32::from(self.cell_grid.texture().is_some())
-                + self.stack.textures(),
+                + self.stack.textures()
+                + self.moves.textures(),
             texture_bytes: self.pool.bytes()
                 + scene
                 + self.cell_grid.bytes()
-                + self.stack.texture_bytes(),
+                + self.stack.texture_bytes()
+                + self.moves.texture_bytes(),
             row_state_bytes: rows + self.scratch.bytes(),
             instance_bytes: self.bg_buf.as_ref().map_or(0, InstanceBuffer::bytes)
                 + self.glyph_buf.as_ref().map_or(0, InstanceBuffer::bytes)
-                + self.stack.buffer_bytes(),
+                + self.stack.buffer_bytes()
+                + self.moves.buffer_bytes(),
             image_texture_bytes: self.images.bytes(),
+        }
+    }
+}
+
+impl From<moves::StepError> for StackError {
+    fn from(error: moves::StepError) -> Self {
+        match error.slot {
+            Some(slot) => Self::Step {
+                slot,
+                error: error.error,
+            },
+            None => Self::from(error.error),
         }
     }
 }
@@ -1040,6 +1201,18 @@ fn moving(steps: &[StackStep]) -> bool {
             if program.layout().functions.has(TililixFunction::MoveLetter)
                 || program.layout().functions.has(TililixFunction::Warp))
     })
+}
+
+/// Slots of the steps defining `function`, in list order.
+fn slots_with(steps: &[StackStep], function: TililixFunction) -> Vec<SlotId> {
+    steps
+        .iter()
+        .filter(|step| {
+            matches!(&step.program, StackProgram::Tililix(program)
+                if program.layout().functions.has(function))
+        })
+        .map(|step| step.slot)
+        .collect()
 }
 
 /// Empties `cells` and hands its allocation over under another lifetime, so the shaping

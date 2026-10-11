@@ -363,3 +363,19 @@ pub fn assert_shader_golden(name: &str, api: GlApi, img: &Image) {
     };
     golden_common::assert_golden("shader", &format!("{name}_{tag}"), img, golden_common::GL);
 }
+
+/// Compares with `goldens/tililix/<name>_<es|gl>.png`: one golden per API.
+pub fn assert_tililix_golden(name: &str, api: GlApi, img: &Image) {
+    let tag = match api {
+        GlApi::Gles30 => "es",
+        GlApi::Gl33Core => "gl",
+    };
+    golden_common::assert_golden("tililix", &format!("{name}_{tag}"), img, golden_common::GL);
+}
+
+/// A Tililix shader whose `background()` is opaque blue.
+pub const BLUE_POND: &str = "#pragma tililix
+vec4 background(vec2 fragCoord, vec4 picture) {
+    return vec4(0.0, 0.0, 1.0, 1.0);
+}
+";
