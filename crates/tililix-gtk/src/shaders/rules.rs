@@ -2,18 +2,21 @@
 //! pane's list changes, when a pane animates, and which notices a window already showed. No
 //! GTK, no GL: the registry in the parent module makes the calls.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use tililix_core::profile::SHADER_SUFFIX;
 use tililix_core::shader_loads::{ListEntry, LoadTicket};
+use tililix_core::ShaderAnimation;
 use tililix_render::shader::dialect::map_info_log;
 use tililix_render::shader::library::{FailureKind, ShaderFailure, ShaderId};
 use tililix_render::shader::source::ShaderSource;
 use tililix_render::shader::stack;
 use tililix_render::text::display_safe;
 use tililix_render::types::SlotId;
+use tililix_term::visibility::PaneVisibility;
 
 use crate::preferences::shaders::FileStatus;
 use crate::shader_loader::LoadError;
@@ -279,6 +282,90 @@ pub(crate) fn reset_slots(slots: &mut [PaneSlot]) -> Vec<ShaderId> {
         .collect()
 }
 
+/// How long a wake event animates a still pane.
+pub(crate) const BURST: Duration = Duration::from_secs(1);
+
+/// What steps a shader pane's animation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AnimationDriver {
+    /// No steps: the pane renders only when its content changes.
+    Still,
+    /// One step per frame of the pane surface's frame clock.
+    FrameClock,
+    /// One step per firing of the window's 30 Hz slow tick.
+    SlowTick,
+}
+
+/// Animation needs a running shader on a visible pane and an animation mode other than Off.
+/// A focused pane (keyboard focus in an active window) steps every frame; an unfocused one in
+/// an active window only with `always`; any other visible pane while `bursting`, on the slow
+/// tick.
+pub(crate) fn animation_driver(
+    running: bool,
+    vis: PaneVisibility,
+    mode: ShaderAnimation,
+    bursting: bool,
+) -> AnimationDriver {
+    if !running || !vis.visible() || mode == ShaderAnimation::Off {
+        return AnimationDriver::Still;
+    }
+    if vis.focused() {
+        return AnimationDriver::FrameClock;
+    }
+    if (vis.window_active && mode == ShaderAnimation::Always) || bursting {
+        return AnimationDriver::SlowTick;
+    }
+    AnimationDriver::Still
+}
+
+/// What a wake event (key, bell, click, title…) does to a pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WakeAction {
+    Nothing,
+    /// One more frame (animation Off).
+    OneFrame,
+    /// [`BURST`] of animation.
+    Burst,
+}
+
+/// Nothing for a pane without a running shader, a hidden one, or one already animating; one
+/// frame under Off; a burst otherwise.
+pub(crate) fn wake_action(running: bool, vis: PaneVisibility, mode: ShaderAnimation) -> WakeAction {
+    if !running || !vis.visible() {
+        return WakeAction::Nothing;
+    }
+    if mode == ShaderAnimation::Off {
+        return WakeAction::OneFrame;
+    }
+    match animation_driver(running, vis, mode, false) {
+        AnimationDriver::Still => WakeAction::Burst,
+        AnimationDriver::FrameClock | AnimationDriver::SlowTick => WakeAction::Nothing,
+    }
+}
+
+/// A notice's identity: the profile and the read at fault (`None`: the list's unresolvable
+/// entries).
+pub(crate) type NoticeKey = (String, Option<LoadTicket>);
+
+/// The notices one window showed; each shows once per window.
+#[derive(Debug, Default)]
+pub(crate) struct NoticeBook(HashSet<NoticeKey>);
+
+impl NoticeBook {
+    /// Records `key`; false when this window already showed it.
+    pub(crate) fn note(&mut self, key: &NoticeKey) -> bool {
+        self.0.insert(key.clone())
+    }
+
+    /// Dropped reads, and the path errors of lists that changed, may notice again.
+    pub(crate) fn forget(&mut self, tickets: &[LoadTicket], profiles: &[String]) {
+        self.0.retain(|(profile, ticket)| match ticket {
+            Some(ticket) => !tickets.contains(ticket),
+            None => !profiles.contains(profile),
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -328,10 +415,14 @@ mod tests {
     fn each_failure_kind_says_what_stopped_the_shader() {
         let log = ["0:12(5): error: `foo' undeclared"];
         let compile = compile_failure("crt.glsl", &failure(FailureKind::Compile, &log), false);
-        assert!(compile.headline().starts_with("crt.glsl:12:"), "{compile:?}");
+        assert!(
+            compile.headline().starts_with("crt.glsl:12:"),
+            "{compile:?}"
+        );
         let es = compile_failure("crt.glsl", &failure(FailureKind::Compile, &log), true);
         assert!(
-            es.headline().ends_with(" (this display offers only OpenGL ES)"),
+            es.headline()
+                .ends_with(" (this display offers only OpenGL ES)"),
             "{es:?}"
         );
         assert_eq!(
@@ -339,7 +430,12 @@ mod tests {
             ["a.glsl: compile or link failed"]
         );
         assert_eq!(
-            compile_failure("koi.glsl", &failure(FailureKind::NeedsFloatBuffers, &[]), true).lines,
+            compile_failure(
+                "koi.glsl",
+                &failure(FailureKind::NeedsFloatBuffers, &[]),
+                true
+            )
+            .lines,
             ["koi.glsl: needs float buffers, which this display's OpenGL ES does not offer"]
         );
         let composite = compile_failure(
@@ -383,7 +479,10 @@ mod tests {
             Path::new("/cfg/shaders"),
         );
         assert_eq!(label, "evil.glsl");
-        let log = ["0:2(1): error: \u{202E}gnp.exe\u{1b}[31m red", "\u{7}\u{202E}more"];
+        let log = [
+            "0:2(1): error: \u{202E}gnp.exe\u{1b}[31m red",
+            "\u{7}\u{202E}more",
+        ];
         for shown in [
             compile_failure(&label, &failure(FailureKind::Compile, &log), false),
             compile_failure(&label, &failure(FailureKind::Composite, &log), false),
@@ -564,8 +663,12 @@ mod tests {
             wanted(1, "/koi.glsl", CRT),
             wanted(1, "/elsewhere/koi.glsl", KOI),
         ] {
-            let (stack, left) =
-                commit_stack(vec![running(1, "/koi.glsl", KOI)], vec![other], false, counter());
+            let (stack, left) = commit_stack(
+                vec![running(1, "/koi.glsl", KOI)],
+                vec![other],
+                false,
+                counter(),
+            );
             assert_eq!(ids(&stack), [101]);
             assert_eq!(ids(&left), [1]);
         }
@@ -586,8 +689,7 @@ mod tests {
     #[test]
     fn a_shader_listed_twice_runs_in_two_slots() {
         let old = vec![running(1, "/koi.glsl", KOI), running(2, "/koi.glsl", KOI)];
-        let (stack, _) =
-            commit_stack(old, vec![wanted(5, "/koi.glsl", KOI); 3], false, counter());
+        let (stack, _) = commit_stack(old, vec![wanted(5, "/koi.glsl", KOI); 3], false, counter());
         assert_eq!(ids(&stack), [1, 2, 101]);
     }
 
@@ -598,5 +700,144 @@ mod tests {
         assert!(reset_slots(&mut slots).is_empty(), "no program held here");
         assert_eq!(slots[0].skipped, None);
         assert_eq!(slots[0].shader, None);
+    }
+
+    use ShaderAnimation::{Always, Focused, Off};
+
+    /// A sample with neither a suspended nor a minimised toplevel.
+    fn vis(focused: bool, active: bool, visible: bool) -> PaneVisibility {
+        PaneVisibility {
+            mapped: visible,
+            toplevel_suspended: false,
+            toplevel_minimized: false,
+            has_focus: focused,
+            window_active: active,
+        }
+    }
+
+    /// Not running, hidden, backdrop or minimised: no step, whatever the mode.
+    #[test]
+    fn animation_needs_a_running_shader_a_visible_pane_and_an_active_window() {
+        let on = vis(true, true, true);
+        assert_eq!(
+            animation_driver(false, on, Always, false),
+            AnimationDriver::Still
+        );
+        assert_eq!(
+            animation_driver(true, vis(true, true, false), Always, false),
+            AnimationDriver::Still
+        );
+        assert_eq!(
+            animation_driver(true, vis(true, false, true), Always, false),
+            AnimationDriver::Still,
+            "backdrop"
+        );
+        let mut minimized = on;
+        minimized.toplevel_minimized = true;
+        assert_eq!(
+            animation_driver(true, minimized, Always, true),
+            AnimationDriver::Still
+        );
+    }
+
+    #[test]
+    fn a_focused_pane_animates_on_its_frame_clock_unless_off() {
+        let focused = vis(true, true, true);
+        assert_eq!(
+            animation_driver(true, focused, Focused, false),
+            AnimationDriver::FrameClock
+        );
+        assert_eq!(
+            animation_driver(true, focused, Always, false),
+            AnimationDriver::FrameClock
+        );
+        assert_eq!(
+            animation_driver(true, focused, Off, true),
+            AnimationDriver::Still
+        );
+    }
+
+    #[test]
+    fn an_unfocused_pane_animates_on_the_slow_tick_only_with_always() {
+        let unfocused = vis(false, true, true);
+        assert_eq!(
+            animation_driver(true, unfocused, Always, false),
+            AnimationDriver::SlowTick
+        );
+        assert_eq!(
+            animation_driver(true, unfocused, Focused, false),
+            AnimationDriver::Still
+        );
+    }
+
+    #[test]
+    fn a_burst_steps_a_still_visible_pane_on_the_slow_tick() {
+        assert_eq!(
+            animation_driver(true, vis(false, true, true), Focused, true),
+            AnimationDriver::SlowTick
+        );
+        assert_eq!(
+            animation_driver(true, vis(true, false, true), Focused, true),
+            AnimationDriver::SlowTick,
+            "an inactive window's focused pane"
+        );
+        assert_eq!(
+            animation_driver(true, vis(false, true, false), Always, true),
+            AnimationDriver::Still
+        );
+        assert_eq!(
+            animation_driver(false, vis(false, true, true), Always, true),
+            AnimationDriver::Still
+        );
+    }
+
+    /// The wake policy, one row per case.
+    #[test]
+    fn a_wake_event_draws_a_frame_or_plays_a_burst() {
+        let mut minimized = vis(false, true, true);
+        minimized.toplevel_minimized = true;
+        let table = [
+            (false, vis(true, true, true), Focused, WakeAction::Nothing),
+            (true, vis(true, true, false), Always, WakeAction::Nothing),
+            (true, minimized, Focused, WakeAction::Nothing),
+            (true, vis(false, true, true), Off, WakeAction::OneFrame),
+            (true, vis(true, true, true), Focused, WakeAction::Nothing),
+            (true, vis(false, true, true), Always, WakeAction::Nothing),
+            (true, vis(false, true, true), Focused, WakeAction::Burst),
+            (true, vis(true, false, true), Always, WakeAction::Burst),
+        ];
+        for (running, sample, mode, expected) in table {
+            assert_eq!(
+                wake_action(running, sample, mode),
+                expected,
+                "{running} {sample:?} {mode:?}"
+            );
+        }
+        assert_eq!(BURST, Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_window_shows_each_notice_once_per_read() {
+        let mut book = NoticeBook::default();
+        let crt = ("p".to_owned(), Some(LoadTicket(1)));
+        assert!(book.note(&crt));
+        assert!(!book.note(&crt), "once per window");
+        assert!(
+            book.note(&("q".to_owned(), Some(LoadTicket(1)))),
+            "per profile"
+        );
+        assert!(
+            book.note(&("p".to_owned(), Some(LoadTicket(2)))),
+            "a reload's new read notices again"
+        );
+        let path_error = ("p".to_owned(), None);
+        assert!(book.note(&path_error));
+        book.forget(&[LoadTicket(1)], &["p".to_owned()]);
+        assert!(book.note(&crt), "a dropped read is forgotten");
+        assert!(
+            book.note(&path_error),
+            "a changed list may tell its path errors again"
+        );
+        assert!(!book.note(&("p".to_owned(), Some(LoadTicket(2)))));
     }
 }
