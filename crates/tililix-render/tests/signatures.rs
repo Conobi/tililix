@@ -861,3 +861,14 @@ fn grid_probe_signatures() {
     let _: fn(&GridProbe, &Gl) -> Result<Vec<[u32; 4]>, GlError> = GridProbe::texels;
     let _: fn(GridProbe, &Gl) = GridProbe::delete;
 }
+
+#[test]
+fn shader_stack_signatures() {
+    use tililix_render::shader::stack::{
+        too_large_buffer, too_large_message, OUT_OF_MEMORY_MESSAGE,
+    };
+
+    let _: &str = OUT_OF_MEMORY_MESSAGE;
+    let _: fn(char) -> String = too_large_message;
+    let _: fn(&str) -> Option<char> = too_large_buffer;
+}

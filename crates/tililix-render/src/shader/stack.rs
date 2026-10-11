@@ -3,13 +3,16 @@
 //! thread; the context is current for every call taking `&Gl`. No `Drop`: `delete` frees, a
 //! lost context forgets.
 
+use std::collections::BTreeMap;
+
 use tililix_vt::snapshot::Viewport;
 
 use crate::ffi::epoxy_gl::RawGl;
+use crate::frame::SHADER_FAILURE_LIMIT;
 use crate::gl::{shader_prefix, GlApi};
 use crate::shader::library::StackProgram;
 use crate::shader::tililix::{TililixFunction, TililixFunctions};
-use crate::types::GlError;
+use crate::types::{GlError, RenderError, SlotId};
 
 /// One triangle covering the viewport.
 const FULLSCREEN_VERT: &str = include_str!("../gl/shaders/final.vert.glsl");
@@ -270,6 +273,141 @@ pub(crate) fn scroll_rows(viewport: Viewport) -> (u32, u32) {
     (rows(offset), rows(history))
 }
 
+/// The `ShaderFailed` message of a slot that ran out of graphics memory.
+pub const OUT_OF_MEMORY_MESSAGE: &str = "out of graphics memory";
+
+/// The `ShaderFailed` message of a slot whose buffer `name` (A–D) is larger than the card
+/// allows.
+pub fn too_large_message(name: char) -> String {
+    format!("buffer {name} is too large")
+}
+
+/// The buffer a `too_large_message` names; None for any other message.
+pub fn too_large_buffer(message: &str) -> Option<char> {
+    let name = message
+        .strip_prefix("buffer ")?
+        .strip_suffix(" is too large")?;
+    let mut chars = name.chars();
+    match (chars.next(), chars.next()) {
+        (Some(name @ 'A'..='D'), None) => Some(name),
+        _ => None,
+    }
+}
+
+/// A failed stack frame before it is counted.
+#[derive(Debug)]
+pub(crate) enum StackError {
+    /// Found outside any step (or a non-GL failure).
+    Render(RenderError),
+    /// Found right after `slot`'s step, or its buffers could not be made.
+    Step { slot: SlotId, error: GlError },
+    /// `slot` can never run in this pane (a buffer over the card's texture size).
+    Fatal { slot: SlotId, message: String },
+}
+
+impl From<GlError> for StackError {
+    fn from(error: GlError) -> Self {
+        Self::Render(RenderError::Gl(error))
+    }
+}
+
+impl From<RenderError> for StackError {
+    fn from(error: RenderError) -> Self {
+        Self::Render(error)
+    }
+}
+
+/// What a counted failure leads to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    /// Below the limit: the frame's own error is returned.
+    Retry,
+    SlotFailed(SlotId),
+    StackFailed,
+}
+
+/// Failing frames of one pane: per slot when a step was blamed, else unattributed. Any failure
+/// makes the following frames check errors after every step until one succeeds. A slot blamed
+/// after unattributed failures takes them over (they were most likely its own).
+#[derive(Debug, Default)]
+pub(crate) struct FailureTally {
+    slots: BTreeMap<SlotId, u32>,
+    unattributed: u32,
+    diagnose: bool,
+}
+
+impl FailureTally {
+    /// The next frame checks errors after every step.
+    pub(crate) fn diagnose(&self) -> bool {
+        self.diagnose
+    }
+
+    /// Counts one failing frame, blamed on `slot` or on no step; the count reaching
+    /// `SHADER_FAILURE_LIMIT` gives a verdict and starts that count over.
+    pub(crate) fn failed(&mut self, slot: Option<SlotId>) -> Verdict {
+        self.diagnose = true;
+        let Some(slot) = slot else {
+            self.unattributed += 1;
+            if self.unattributed < SHADER_FAILURE_LIMIT {
+                return Verdict::Retry;
+            }
+            *self = Self::default();
+            return Verdict::StackFailed;
+        };
+        let taken = std::mem::take(&mut self.unattributed);
+        let count = self.slots.entry(slot).or_insert(0);
+        *count += 1 + taken;
+        if *count < SHADER_FAILURE_LIMIT {
+            return Verdict::Retry;
+        }
+        self.slots.remove(&slot);
+        Verdict::SlotFailed(slot)
+    }
+
+    /// A frame drew: every count starts over.
+    pub(crate) fn succeeded(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Drops the counts of slots that left the stack.
+    pub(crate) fn retain(&mut self, live: &[SlotId]) {
+        self.slots.retain(|slot, _| live.contains(slot));
+    }
+}
+
+/// The error a failed frame returns once counted: a lost context, a pool miss or a font error
+/// passes through uncounted; a GL error counts against its slot (or no step) and becomes
+/// `ShaderFailed` / `StackFailed` at the limit; a fatal slot error stops that slot at once.
+pub(crate) fn conclude(tally: &mut FailureTally, error: StackError) -> RenderError {
+    let (slot, error) = match error {
+        StackError::Fatal { slot, message } => {
+            return RenderError::Gl(GlError::ShaderFailed { slot, message })
+        }
+        StackError::Render(RenderError::Gl(error)) => (None, error),
+        StackError::Render(other) => return other,
+        StackError::Step { slot, error } => (Some(slot), error),
+    };
+    if matches!(error, GlError::ContextLost) {
+        return RenderError::Gl(error);
+    }
+    match tally.failed(slot) {
+        Verdict::Retry => RenderError::Gl(error),
+        Verdict::SlotFailed(slot) => RenderError::Gl(GlError::ShaderFailed {
+            slot,
+            message: describe(&error),
+        }),
+        Verdict::StackFailed => RenderError::Gl(GlError::StackFailed(describe(&error))),
+    }
+}
+
+/// What a notice says about `error`: running out of memory by name, else the GL error.
+fn describe(error: &GlError) -> String {
+    match error {
+        GlError::Code(code) if *code == glow::OUT_OF_MEMORY => OUT_OF_MEMORY_MESSAGE.to_owned(),
+        other => other.to_string(),
+    }
+}
+
 #[cfg(all(test, feature = "test-egl"))]
 mod gl_tests {
     use crate::testing::{apis_under_test, Driver, EglHarness};
@@ -437,5 +575,140 @@ mod plan_tests {
         assert_eq!(buffer_index(TililixFunction::BufferA), Some(0));
         assert_eq!(buffer_index(TililixFunction::BufferD), Some(3));
         assert_eq!(buffer_index(TililixFunction::Front), None);
+    }
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+
+    fn slot(n: u64) -> SlotId {
+        SlotId(n)
+    }
+
+    #[test]
+    fn three_unattributed_failures_stop_the_stack() {
+        let mut tally = FailureTally::default();
+        assert!(!tally.diagnose());
+        assert_eq!(tally.failed(None), Verdict::Retry);
+        assert!(tally.diagnose(), "the next frame checks after every step");
+        assert_eq!(tally.failed(None), Verdict::Retry);
+        assert_eq!(tally.failed(None), Verdict::StackFailed);
+    }
+
+    #[test]
+    fn a_failure_blamed_after_an_unattributed_one_stops_that_slot_on_the_third_frame() {
+        let mut tally = FailureTally::default();
+        assert_eq!(tally.failed(None), Verdict::Retry);
+        assert_eq!(tally.failed(Some(slot(1))), Verdict::Retry);
+        assert_eq!(tally.failed(Some(slot(1))), Verdict::SlotFailed(slot(1)));
+    }
+
+    #[test]
+    fn counts_are_per_slot() {
+        let mut tally = FailureTally::default();
+        for blamed in [1, 2, 1, 2] {
+            assert_eq!(tally.failed(Some(slot(blamed))), Verdict::Retry, "{blamed}");
+        }
+        assert_eq!(tally.failed(Some(slot(1))), Verdict::SlotFailed(slot(1)));
+        assert_eq!(tally.failed(Some(slot(2))), Verdict::SlotFailed(slot(2)));
+    }
+
+    #[test]
+    fn a_success_starts_every_count_over() {
+        let mut tally = FailureTally::default();
+        tally.failed(Some(slot(1)));
+        tally.failed(Some(slot(1)));
+        tally.succeeded();
+        assert!(!tally.diagnose());
+        assert_eq!(tally.failed(Some(slot(1))), Verdict::Retry);
+    }
+
+    #[test]
+    fn a_slot_leaving_the_stack_loses_its_count() {
+        let mut tally = FailureTally::default();
+        tally.failed(Some(slot(1)));
+        tally.failed(Some(slot(1)));
+        tally.retain(&[slot(2)]);
+        assert_eq!(tally.failed(Some(slot(1))), Verdict::Retry);
+    }
+
+    #[test]
+    fn a_lost_context_and_a_pool_miss_pass_uncounted() {
+        let mut tally = FailureTally::default();
+        for _ in 0..5 {
+            let lost = StackError::Step {
+                slot: slot(1),
+                error: GlError::ContextLost,
+            };
+            assert!(matches!(
+                conclude(&mut tally, lost),
+                RenderError::Gl(GlError::ContextLost)
+            ));
+        }
+        let missed = StackError::Render(RenderError::PoolExhausted);
+        assert!(matches!(
+            conclude(&mut tally, missed),
+            RenderError::PoolExhausted
+        ));
+        assert!(!tally.diagnose(), "nothing was counted");
+    }
+
+    #[test]
+    fn out_of_memory_is_named_and_a_too_large_buffer_stops_at_once() {
+        let mut tally = FailureTally::default();
+        let oom = || StackError::Step {
+            slot: slot(4),
+            error: GlError::Code(glow::OUT_OF_MEMORY),
+        };
+        for _ in 0..2 {
+            assert!(matches!(
+                conclude(&mut tally, oom()),
+                RenderError::Gl(GlError::Code(_))
+            ));
+        }
+        match conclude(&mut tally, oom()) {
+            RenderError::Gl(GlError::ShaderFailed { slot: s, message }) => {
+                assert_eq!((s, message.as_str()), (slot(4), OUT_OF_MEMORY_MESSAGE));
+            }
+            other => panic!("{other:?}"),
+        }
+        let fatal = StackError::Fatal {
+            slot: slot(5),
+            message: too_large_message('C'),
+        };
+        match conclude(&mut tally, fatal) {
+            RenderError::Gl(GlError::ShaderFailed { slot: s, message }) => {
+                assert_eq!((s, too_large_buffer(&message)), (slot(5), Some('C')));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn unattributed_failures_end_as_stack_failed_with_the_last_error() {
+        let mut tally = FailureTally::default();
+        let error = || StackError::from(GlError::Code(glow::INVALID_OPERATION));
+        conclude(&mut tally, error());
+        conclude(&mut tally, error());
+        assert!(matches!(
+            conclude(&mut tally, error()),
+            RenderError::Gl(GlError::StackFailed(message)) if message.contains("0x502")
+        ));
+    }
+
+    #[test]
+    fn too_large_messages_round_trip_and_nothing_else_parses() {
+        for name in ['A', 'B', 'C', 'D'] {
+            assert_eq!(too_large_buffer(&too_large_message(name)), Some(name));
+        }
+        for other in [
+            OUT_OF_MEMORY_MESSAGE,
+            "buffer E is too large",
+            "buffer AB is too large",
+            "",
+        ] {
+            assert_eq!(too_large_buffer(other), None, "{other:?}");
+        }
     }
 }
