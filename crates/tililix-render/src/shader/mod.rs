@@ -7,6 +7,7 @@
 
 pub mod dialect;
 pub mod header;
+pub mod inputs;
 pub mod source;
 pub mod tililix;
 pub mod uniforms;
