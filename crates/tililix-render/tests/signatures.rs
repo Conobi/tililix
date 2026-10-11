@@ -800,3 +800,10 @@ fn tililix_shader_signatures() {
         SourceError::NoTililixFunction,
     ];
 }
+
+#[test]
+fn grid_signatures() {
+    use tililix_render::types::FrameStats;
+
+    let _: u64 = FrameStats::default().grid_upload_bytes;
+}

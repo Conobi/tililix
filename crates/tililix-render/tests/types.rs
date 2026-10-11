@@ -230,6 +230,7 @@ mod frame_types {
             shape_hits: 8,
             shape_misses: 9,
             shader_passes: 3,
+            grid_upload_bytes: 70,
             gpu_time_ns: None,
         };
         let b = FrameStats {
@@ -258,6 +259,7 @@ mod frame_types {
                 shape_hits: 16,
                 shape_misses: 18,
                 shader_passes: 6,
+                grid_upload_bytes: 140,
                 gpu_time_ns: Some(100),
             }
         );

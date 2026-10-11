@@ -518,6 +518,8 @@ pub struct FrameStats {
     pub shape_misses: u32,
     /// Shader passes drawn this frame; 0 on the unshaded path.
     pub shader_passes: u32,
+    /// Cell-grid bytes sent to the GPU this frame: changed rows × columns × 16.
+    pub grid_upload_bytes: u64,
     /// Where a timer query exists (GL 3.3 core; GLES with EXT_disjoint_timer_query);
     /// printed, never gated.
     pub gpu_time_ns: Option<u64>,
@@ -545,6 +547,7 @@ impl FrameStats {
             shape_hits,
             shape_misses,
             shader_passes,
+            grid_upload_bytes,
             gpu_time_ns,
         } = *other;
         self.frames_built = self.frames_built.saturating_add(frames_built);
@@ -570,6 +573,7 @@ impl FrameStats {
         self.shape_hits = self.shape_hits.saturating_add(shape_hits);
         self.shape_misses = self.shape_misses.saturating_add(shape_misses);
         self.shader_passes = self.shader_passes.saturating_add(shader_passes);
+        self.grid_upload_bytes = self.grid_upload_bytes.saturating_add(grid_upload_bytes);
         self.gpu_time_ns = match (self.gpu_time_ns, gpu_time_ns) {
             (Some(a), Some(b)) => Some(a.saturating_add(b)),
             (a, b) => a.or(b),
