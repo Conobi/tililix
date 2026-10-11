@@ -96,6 +96,9 @@ required-features = ["test-egl"]
 [[test]]
 name = "tililix_moves_golden"
 required-features = ["test-egl"]
+[[test]]
+name = "tililix_cursor_track"
+required-features = ["test-egl"]
 
 [[bench]]
 name = "frame"

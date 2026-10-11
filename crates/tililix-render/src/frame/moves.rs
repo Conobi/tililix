@@ -504,8 +504,43 @@ impl Moves {
     /// `tililixCursorMoved` (and `iPreviousCursor` after a real change), so the layers and
     /// Ghostty passes read the cursor where it is drawn. Returns the draw calls (0 or 1).
     pub(crate) fn finish(&mut self, gl: &Gl, frame: &MoveFrame<'_>) -> Result<u32, StepError> {
-        let _ = (gl, frame);
-        Ok(0)
+        let (Some(track), Some(shift)) = (self.track.as_ref(), self.shift_out) else {
+            return Ok(0);
+        };
+        let raw = gl.raw();
+        raw.bind_framebuffer(Some(track.target.framebuffer));
+        raw.viewport((1, 1));
+        raw.disable(glow::BLEND);
+        raw.bind_vertex_array(Some(gl.vao()));
+        raw.no_attribs();
+        raw.use_program(Some(track.program.id));
+        raw.bind_texture_unit(0, shift);
+        raw.uniform_vec4(track.program.cursor.as_ref(), frame.uniforms.current_cursor);
+        let cell =
+            cursor_lead(frame.snapshot).map_or([-1.0, -1.0], |(col, row)| [col as f32, row as f32]);
+        raw.uniform_vec2(track.program.cell.as_ref(), cell);
+        raw.draw_fullscreen_triangle();
+        let read = raw.read_pixels_to_buffer(track.pack, (1, 1));
+        raw.use_program(None);
+        raw.bind_framebuffer(None);
+        read.map_err(StepError::pane)?;
+        let copy = |src, from, dst, at| {
+            raw.copy_buffer_sub_data(src, from, dst, at, VEC4)
+                .map_err(StepError::pane)
+        };
+        copy(track.pack, 0, track.buffer, TRACK_CURRENT)?;
+        if self.changed && !self.fresh {
+            copy(track.buffer, TRACK_LAST, track.buffer, TRACK_PREVIOUS)?;
+        }
+        copy(track.buffer, TRACK_CURRENT, frame.globals, CURRENT_CURSOR)?;
+        copy(track.buffer, TRACK_PREVIOUS, frame.globals, PREVIOUS_CURSOR)?;
+        copy(track.buffer, TRACK_CURRENT, frame.pane, CURSOR_MOVED)?;
+        copy(track.buffer, TRACK_CURRENT, track.buffer, TRACK_LAST)?;
+        if frame.diagnose {
+            gl.check_error().map_err(StepError::pane)?;
+        }
+        self.tracking = true;
+        Ok(1)
     }
 
     /// GL textures held.
@@ -812,6 +847,36 @@ mod gl_tests {
                 (pictures, 0)
             );
             assert_eq!(moves.textures(), 0, "{api:?}");
+        }
+    }
+
+    #[test]
+    fn the_track_pass_runs_and_copies_without_gl_errors() {
+        for api in apis_under_test() {
+            let h = EglHarness::new(api, Driver::Software).expect("surfaceless EGL context");
+            let (gl, raw) = (h.gl(), h.gl().raw());
+            let (snap, u, ubo) = (view(4, 10), ShaderUniforms::default(), blocks(raw));
+            let program = constant(&h);
+            let mut bind = |_: SlotId, _: TililixFunction, _: (u32, u32)| -> Result<(), GlError> {
+                raw.use_program(Some(program));
+                Ok(())
+            };
+            let letters = [SlotId(1)];
+            let f = frame(&snap, &u, &letters, &[], ubo);
+            let mut moves = Moves::default();
+            for _ in 0..2 {
+                moves
+                    .begin(gl, &f, &mut FrameStats::default())
+                    .expect("begin");
+                moves.shift(gl, &f, &mut bind).expect("shift");
+                assert_eq!(moves.finish(gl, &f).expect("finish"), 1, "{api:?}");
+            }
+            gl.check_error().expect("no GL error");
+            let none = frame(&snap, &u, &[], &[], ubo);
+            moves
+                .begin(gl, &none, &mut FrameStats::default())
+                .expect("begin");
+            assert_eq!(moves.finish(gl, &none).expect("finish"), 0, "{api:?}");
         }
     }
 }
