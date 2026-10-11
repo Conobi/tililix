@@ -467,15 +467,29 @@ impl Renderer {
         }
         let selection = text.end..idx(glyphs.len());
         if let Some(url) = params.hovered_url {
-            overlay::url_underline(url, rows, cols, metrics, palette.default_fg(), glyphs);
+            let anchors = self
+                .rows
+                .get(url.0)
+                .map_or(&[][..], |s| s.anchors.as_slice());
+            overlay::url_underline(
+                url,
+                rows,
+                cols,
+                metrics,
+                palette.default_fg(),
+                anchors,
+                glyphs,
+            );
         }
         let url = selection.end..idx(glyphs.len());
         if let (true, Some((row, col))) = (params.cursor_visible, self.cursor_at) {
             let cell = snap.screen().cell(row, col);
             let span = rows::span(cell);
+            let lead = rows::lead_col(snap.screen().row(row), col);
             overlay::cursor(
                 params.cursor_style,
                 (row, col, span),
+                lead,
                 metrics,
                 params.scale,
                 palette.cursor(),
