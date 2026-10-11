@@ -820,5 +820,6 @@ fn grid_probe_signatures() {
     let _: fn() -> GridProbe = GridProbe::new;
     let _: fn(&mut GridProbe, &Gl, &Snapshot, &FrameParams) -> Result<u64, GlError> =
         GridProbe::sync;
+    let _: fn(&GridProbe, &Gl) -> Result<Vec<[u32; 4]>, GlError> = GridProbe::texels;
     let _: fn(GridProbe, &Gl) = GridProbe::delete;
 }

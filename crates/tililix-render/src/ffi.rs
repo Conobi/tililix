@@ -1489,6 +1489,29 @@ pub(crate) mod epoxy_gl {
             Ok(pixels)
         }
 
+        /// Reads `size` texels of the bound read framebuffer's `RGBA32UI` colour buffer: 16
+        /// native-endian bytes per texel, rows in memory order.
+        #[cfg(feature = "test-egl")]
+        pub(crate) fn read_rgba32ui(&self, size: (u32, u32)) -> Result<Vec<u8>, GlError> {
+            let (width, height) = (gl_int(size.0)?, gl_int(size.1)?);
+            let mut texels = vec![0u8; size.0 as usize * size.1 as usize * 16];
+            // SAFETY: context current; `texels` holds exactly width × height RGBA32UI texels with
+            // pack alignment 1 and no pack row length or skips (never changed by this crate).
+            unsafe {
+                self.ctx.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
+                self.ctx.read_pixels(
+                    0,
+                    0,
+                    width,
+                    height,
+                    glow::RGBA_INTEGER,
+                    glow::UNSIGNED_INT,
+                    glow::PixelPackData::Slice(Some(&mut texels[..])),
+                );
+            }
+            Ok(texels)
+        }
+
         /// A new query object for `GL_TIME_ELAPSED`; only when `GlCaps::timer_query`.
         pub(crate) fn query_new(&self) -> Result<glow::NativeQuery, GlError> {
             // SAFETY: context current; callers check `timer_query` first.

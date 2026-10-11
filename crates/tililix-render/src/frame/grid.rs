@@ -197,6 +197,12 @@ impl CellGrid {
         sent
     }
 
+    /// The texture as of the last successful `sync`; None before it, after `forget`, or for
+    /// an empty grid.
+    pub(crate) fn texture(&self) -> Option<glow::NativeTexture> {
+        self.texture
+    }
+
     /// Sends the dirty rows, one upload per run of adjacent rows, (re)creating the texture
     /// after a size change; an empty grid holds no texture.
     fn upload(&mut self, gl: &Gl, resized: bool) -> Result<u64, GlError> {
@@ -306,6 +312,31 @@ impl GridProbe {
     ) -> Result<u64, GlError> {
         let palette = FramePalette::new(snapshot.colors(), snapshot.modes().reverse_video, params);
         self.grid.sync(gl, snapshot, &GridView::new(&palette))
+    }
+
+    /// The texture's texels, row 0 first, as `[code point, text word, background word, 0]`.
+    /// Pre: context current, after a `sync`.
+    pub fn texels(&self, gl: &Gl) -> Result<Vec<[u32; 4]>, GlError> {
+        let texture = self
+            .grid
+            .texture()
+            .ok_or_else(|| GlError::Other("no cell grid texture".to_owned()))?;
+        let size = texture_size(self.grid.size)?;
+        let raw = gl.raw();
+        let framebuffer = raw.framebuffer_for(texture)?;
+        raw.bind_framebuffer(Some(framebuffer));
+        let bytes = raw.read_rgba32ui(size);
+        raw.bind_framebuffer(None);
+        raw.framebuffer_delete(framebuffer);
+        Ok(bytes?
+            .as_chunks::<GRID_TEXEL_BYTES>()
+            .0
+            .iter()
+            .map(|t| {
+                let w = |i: usize| u32::from_ne_bytes([t[i], t[i + 1], t[i + 2], t[i + 3]]);
+                [w(0), w(4), w(8), w(12)]
+            })
+            .collect())
     }
 
     /// Frees the texture; the context must be current.

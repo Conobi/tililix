@@ -51,3 +51,36 @@ fn only_changed_rows_are_sent() {
         grid.delete(fx.gl());
     }
 }
+
+#[test]
+fn texels_read_back_as_packed_with_row_zero_on_top() {
+    for api in apis_under_test() {
+        let fx = Fixture::new(api, "Fira Code", 12.0);
+        let mut term = fx.terminal(ROWS, COLS);
+        let mut snap = Snapshot::new();
+        refresh(&mut term, &mut snap, b"a\r\n\x1b[1mb");
+        let p = fx.params(&snap);
+        let mut grid = GridProbe::new();
+        grid.sync(fx.gl(), &snap, &p).expect("sync");
+        let t = grid.texels(fx.gl()).expect("read back");
+        assert_eq!(t.len(), ROWS * COLS, "{api:?}");
+        assert_eq!(t[0][0], u32::from('a'), "{api:?}: row 0 is the top row");
+        assert_eq!(t[COLS][0], u32::from('b'), "{api:?}");
+        assert_eq!(t[COLS][1] >> 24, 1, "{api:?}: bold");
+        assert_eq!(t[COLS + 1][2] >> 24 & 2, 2, "{api:?}: cursor after 'b'");
+        assert_eq!(t[0][3], 0, "{api:?}: reserved word");
+        refresh(&mut term, &mut snap, b"\x1b[1;1Hz");
+        assert_eq!(
+            grid.sync(fx.gl(), &snap, &p).expect("sync"),
+            2 * ROW,
+            "{api:?}"
+        );
+        let t = grid.texels(fx.gl()).expect("read back");
+        assert_eq!(
+            (t[0][0], t[COLS][0]),
+            (u32::from('z'), u32::from('b')),
+            "{api:?}"
+        );
+        grid.delete(fx.gl());
+    }
+}
