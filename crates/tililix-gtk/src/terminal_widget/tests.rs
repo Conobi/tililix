@@ -3204,4 +3204,29 @@ mod shader_tests {
         assert!(!shaded(&term));
         assert_eq!(term.imp().animation_state(), (false, false));
     }
+
+    /// Once a frame ran a shader, the fatal-loss alert names custom shaders.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_alert_mentions_no_shaders"]
+    fn shader_alert_mentions_no_shaders() {
+        use tililix_render::types::GlError;
+        let alert = || {
+            crate::gl_context::GlUnavailable::Load(GlError::ContextLost)
+                .user_message(crate::gl_context::shaders_ran())
+        };
+        assert!(!alert().contains("--no-shaders"), "no shader ran yet");
+        let (app, tid) = shader_app(shader_config(
+            "fx",
+            &["uniform_probe.glsl"],
+            ShaderAnimation::Off,
+        ));
+        let term = pane(&app, tid, focused(&app, tid));
+        assert!(until_shaded(&term));
+        pump_for(Duration::from_millis(100));
+        assert!(
+            alert().ends_with("\n\nA custom shader may have caused this. To start Tililix without shaders, run: tililix --no-shaders"),
+            "{}",
+            alert()
+        );
+    }
 }

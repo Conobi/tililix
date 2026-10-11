@@ -21,6 +21,9 @@ use tililix_render::types::GlError;
 
 /// The requirement, as the alert words it.
 const REQUIREMENT: &str = "Tililix needs OpenGL 3.3 or OpenGL ES 3.0";
+/// Appended to the alert, after a blank line, once a custom shader ran in this process.
+const ALERT_SHADERS: &str =
+    "A custom shader may have caused this. To start Tililix without shaders, run: tililix --no-shaders";
 
 /// A second context loss within this window is fatal.
 const LOSS_WINDOW: Duration = Duration::from_secs(10);
@@ -44,8 +47,9 @@ pub(crate) enum GlUnavailable {
 }
 
 impl GlUnavailable {
-    /// "Tililix needs OpenGL 3.3 or OpenGL ES 3.0; this display offers …".
-    pub(crate) fn user_message(&self) -> String {
+    /// "Tililix needs OpenGL 3.3 or OpenGL ES 3.0; this display offers …", then, when
+    /// `shaders_ran`, a blank line and how to start without shaders.
+    pub(crate) fn user_message(&self, shaders_ran: bool) -> String {
         let offer = match self {
             Self::Create(e) => format!("this display offers no OpenGL context ({e})"),
             Self::Realize(e) => format!("this display's OpenGL context failed to start ({e})"),
@@ -59,7 +63,12 @@ impl GlUnavailable {
             }
             Self::Load(other) => format!("this display's OpenGL failed: {other}"),
         };
-        format!("{REQUIREMENT}; {offer}.")
+        let message = format!("{REQUIREMENT}; {offer}.");
+        if shaders_ran {
+            format!("{message}\n\n{ALERT_SHADERS}")
+        } else {
+            message
+        }
     }
 }
 
@@ -119,6 +128,8 @@ thread_local! {
     static APP_GL: RefCell<Option<Rc<AppGl>>> = const { RefCell::new(None) };
     /// The alert shows once per process, however many failures report it.
     static ALERT_SHOWN: Cell<bool> = const { Cell::new(false) };
+    /// A frame ran through a custom shader in this process.
+    static SHADERS_RAN: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The app-wide GdkGLContext (allowed APIs GL|GLES, required version 3.0, realized; desktop
@@ -337,6 +348,17 @@ pub(crate) fn app_gl() -> Option<Rc<AppGl>> {
     APP_GL.with(|slot| slot.borrow().clone())
 }
 
+/// A frame rendered through a custom shader (the presenter, at every shaded frame): from now
+/// on the fatal-loss alert names custom shaders.
+pub(crate) fn note_shaders_ran() {
+    SHADERS_RAN.with(|ran| ran.set(true));
+}
+
+/// A frame ever rendered through a custom shader in this process.
+pub(crate) fn shaders_ran() -> bool {
+    SHADERS_RAN.with(Cell::get)
+}
+
 /// Once per process: log::error!, one Adw alert with Quit; every call marks the run for
 /// exit status 1.
 pub(crate) fn show_unavailable(app: &crate::application::Application, err: &GlUnavailable) {
@@ -345,7 +367,10 @@ pub(crate) fn show_unavailable(app: &crate::application::Application, err: &GlUn
         return;
     }
     log::error!("{err}; {REQUIREMENT}");
-    let alert = libadwaita::AlertDialog::new(Some("OpenGL Unavailable"), Some(&err.user_message()));
+    let alert = libadwaita::AlertDialog::new(
+        Some("OpenGL Unavailable"),
+        Some(&err.user_message(shaders_ran())),
+    );
     alert.add_response("quit", "_Quit");
     alert.set_default_response(Some("quit"));
     alert.set_close_response("quit");
@@ -366,6 +391,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn after_shaders_ran_the_alert_says_how_to_start_without_them() {
+        let lost = GlUnavailable::Load(GlError::ContextLost);
+        assert_eq!(
+            lost.user_message(true),
+            "Tililix needs OpenGL 3.3 or OpenGL ES 3.0; the OpenGL context was lost twice within \
+             10 seconds.\n\nA custom shader may have caused this. To start Tililix without \
+             shaders, run: tililix --no-shaders"
+        );
+        assert!(!lost.user_message(false).contains("--no-shaders"));
+    }
+
+    #[test]
     fn gles_warning_names_the_es_version() {
         assert_eq!(
             gles_warning(GlApi::Gles30, (3, 2)).as_deref(),
@@ -383,22 +420,22 @@ mod tests {
             found: "OpenGL ES 2.0".into(),
         });
         assert_eq!(
-            old.user_message(),
+            old.user_message(false),
             "Tililix needs OpenGL 3.3 or OpenGL ES 3.0; this display offers OpenGL ES 2.0."
         );
         let none = GlUnavailable::Create("GL support disabled via GDK_DISABLE".into());
         assert_eq!(
-            none.user_message(),
+            none.user_message(false),
             "Tililix needs OpenGL 3.3 or OpenGL ES 3.0; this display offers no OpenGL \
              context (GL support disabled via GDK_DISABLE)."
         );
         let epoxy = GlUnavailable::Load(GlError::Load("libepoxy.so.0".into()));
         assert!(
             epoxy
-                .user_message()
+                .user_message(false)
                 .ends_with("; libepoxy.so.0 could not be loaded."),
             "{}",
-            epoxy.user_message()
+            epoxy.user_message(false)
         );
     }
 
@@ -408,7 +445,7 @@ mod tests {
             .err()
             .expect("no symbol resolves");
         assert!(matches!(err, GlError::MissingSymbol(_)), "{err:?}");
-        let message = GlUnavailable::from(err).user_message();
+        let message = GlUnavailable::from(err).user_message(false);
         assert!(message.starts_with(REQUIREMENT), "{message}");
         assert!(message.contains("this display's OpenGL lacks"), "{message}");
     }
@@ -422,11 +459,14 @@ mod tests {
         assert_eq!(dialect(GLAPI::GL, (4, 6)).ok(), Some(GlApi::Gl33Core));
         let gles2 = dialect(GLAPI::GLES, (2, 0)).expect_err("GLES 2 is refused");
         assert!(
-            gles2.user_message().contains("offers OpenGL ES 2.0"),
+            gles2.user_message(false).contains("offers OpenGL ES 2.0"),
             "{gles2}"
         );
         let gl32 = dialect(GLAPI::GL, (3, 2)).expect_err("GL 3.2 is refused");
-        assert!(gl32.user_message().contains("offers OpenGL 3.2"), "{gl32}");
+        assert!(
+            gl32.user_message(false).contains("offers OpenGL 3.2"),
+            "{gl32}"
+        );
     }
 
     #[test]
@@ -451,7 +491,7 @@ mod tests {
     fn xvfb_has_gl() {
         crate::test_display::init_test_display();
         let display = gdk4::Display::default().expect("the wrapper's display");
-        init(&display).unwrap_or_else(|e| panic!("{}", e.user_message()));
+        init(&display).unwrap_or_else(|e| panic!("{}", e.user_message(false)));
         let app = app_gl().expect("init stores the AppGl");
         let gl = app.gl();
         let caps = gl.caps();

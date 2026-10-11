@@ -588,7 +588,7 @@ mod tests {
         }
         crate::test_display::init_test_display_without_gl();
         let display = gdk4::Display::default().expect("the wrapper's display");
-        crate::gl_context::init(&display).unwrap_or_else(|e| panic!("{}", e.user_message()));
+        crate::gl_context::init(&display).unwrap_or_else(|e| panic!("{}", e.user_message(false)));
         let app = crate::gl_context::app_gl().expect("init stores the AppGl");
         println!("api: {:?}", app.gl().caps().api);
 

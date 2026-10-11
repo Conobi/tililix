@@ -577,6 +577,10 @@ impl<R: FrameRenderer> Presenter for InlinePresenter<R> {
                 self.shader_retries = 0;
                 self.releases.starved.store(false, Ordering::SeqCst);
                 self.present(frame, cpu);
+                if params.shader.is_some() {
+                    // The alert of a fatal context loss names custom shaders from now on.
+                    crate::gl_context::note_shaders_ran();
+                }
                 let (epoch, reset_pending) = {
                     let fonts = self.app.fonts();
                     (fonts.epoch(&grid), fonts.reset_pending(&grid))
@@ -915,7 +919,7 @@ pub(crate) mod test_support {
     /// The app GL context of the wrapper's display, created on first use.
     pub(crate) fn app_gl() -> Rc<AppGl> {
         let display = gdk4::Display::default().expect("the wrapper's display");
-        crate::gl_context::init(&display).unwrap_or_else(|e| panic!("{}", e.user_message()));
+        crate::gl_context::init(&display).unwrap_or_else(|e| panic!("{}", e.user_message(false)));
         crate::gl_context::app_gl().expect("init stores the AppGl")
     }
 
