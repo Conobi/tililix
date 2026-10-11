@@ -2,8 +2,9 @@
 # Grid flood bench: does reading the cell grid slow a flooded pane down?
 #
 # Runs a bench build of Tililix with one pane flooded by `seq 1000000` (repeated), alternating
-# a shader that reads the cell grid with the same shader minus the grid read, and prints the
-# medians and the verdict: frame CPU p95 and mean terminal-lock hold with the grid at most
+# a shader that reads the cell grid, the same shader minus the grid read, and that baseline
+# again as a control (its ratio to the baseline is the run-to-run noise), and prints the
+# medians and the verdict: frame CPU p95 and median terminal-lock hold with the grid at most
 # 1.10 x without. Raw data: bench-results/grid-flood/<time>/.
 #
 # Usage:
@@ -55,8 +56,8 @@ fi
 
 if [ "$PRIVATE" = 0 ] && [ "$ASSUME_YES" = 0 ]; then
   cat <<EOF
-This opens a Tililix window on your session $((RUNS * 2)) times, each flooding one pane for a
-few seconds (about $((RUNS * 2 * 12)) s in total). Keep each window visible and leave the
+This opens a Tililix window on your session $((RUNS * 3)) times, each flooding one pane for
+about 20 s (about $((RUNS * 3 * 25)) s in total). Keep each window visible and leave the
 machine alone meanwhile. Ctrl+C stops everything.
 EOF
   read -r -p "Start? [y/N] " answer

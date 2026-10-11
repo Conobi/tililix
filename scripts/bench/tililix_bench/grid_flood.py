@@ -4,12 +4,17 @@ Run only by scripts/bench/grid-flood.sh. Each run starts a bench build of Tilili
 pane whose profile runs one shader, floods it with `seq 1000000` repeated, and reads the
 build's `paint` lines between the marker echoed before the flood and the prompt after it.
 The two shaders are identical except that one reads the cell grid and the other uses a
-constant, so the difference is the grid's cost and nothing else. Runs alternate between them.
+constant, so the difference is the grid's cost and nothing else. Runs alternate between the
+grid shader, the baseline and a control: the baseline again, whose ratio to the baseline shows
+the run-to-run noise the verdict sits in.
 
 Per shader, the median over its runs of: frame CPU p95 and mean (`ours_cpu` of the paint
-phases that rendered), mean terminal-lock hold per drawn frame (`draw_hold_ns` over lock
-attempts that were not skipped), grid bytes uploaded per second (`grid_bytes`). Pass: frame
-p95 and mean hold with the grid at most GATE_RATIO × without.
+phases that rendered), the whole run's mean frame CPU from `framestats`, the terminal-lock
+hold per paint phase (median, p95, max and mean, from `draw_hold_ns` / `draw_holds` deltas and
+`draw_hold_max_ns`), grid bytes uploaded per second of flood (`grid_bytes`). The lock is held
+for a few µs, so one preempted hold moves the mean by more than the grid ever could: the gate
+uses the median. Pass: frame CPU p95 and median hold with the grid at most GATE_RATIO ×
+without.
 """
 
 import argparse
@@ -27,11 +32,14 @@ from . import events, gl_wait, matching, scenarios, stats
 KIT = Path(__file__).resolve().parents[1]
 ROOT = KIT.parents[1]
 SHADERS = ROOT / "crates" / "tililix-render" / "tests" / "shaders" / "tililix"
-CONFIGS = (("grid", "flood_grid.glsl"), ("nogrid", "flood_nogrid.glsl"))
+CONFIGS = (("grid", "flood_grid.glsl"), ("nogrid", "flood_nogrid.glsl"), ("control", "flood_nogrid.glsl"))
 GATE_RATIO = 1.10
-GATED = ("frame_cpu_p95_us", "hold_mean_us")
-FIGURE_KEYS = ("frames", "frame_cpu_p95_us", "frame_cpu_mean_us", "hold_mean_us", "grid_bytes_per_s", "flood_s")
-EXTRA_KEYS = ("draw_hold_ns", "grid_bytes")
+GATED = ("frame_cpu_p95_us", "hold_median_us")
+# Reported beside the gated ratios, never gated.
+INFO = ("frame_cpu_mean_us", "framestats_cpu_mean_us", "hold_p95_us", "hold_max_us", "hold_mean_us")
+FIGURE_KEYS = ("frames", "frame_cpu_p95_us", "frame_cpu_mean_us", "framestats_cpu_mean_us", "hold_median_us",
+               "hold_p95_us", "hold_max_us", "hold_mean_us", "grid_bytes_per_s", "flood_s")
+EXTRA_KEYS = ("draw_hold_ns", "draw_holds", "draw_hold_max_ns", "grid_bytes")
 SEQ_LINES = 1_000_000
 START_DELAY_S = 3
 FLOOD_TIMEOUT_S = 90.0
@@ -52,8 +60,8 @@ def config_text(shader):
 
 
 def paint_extras(text):
-    """{t: {draw_hold_ns, grid_bytes}} of the log's `paint` lines; LogError for a line without
-    them (a build older than these counters)."""
+    """{t: {draw_hold_ns, draw_holds, draw_hold_max_ns, grid_bytes}} of the log's `paint` lines;
+    LogError for a line without them (a build older than these counters)."""
     extras = {}
     for lineno, line in enumerate(text.splitlines(), 1):
         if not line.startswith("paint "):
@@ -74,6 +82,21 @@ def flood_window(log):
     return marks[0], marks[1]
 
 
+def phase_holds(extras, first_t, last_t):
+    """(per-phase mean hold µs, longest hold µs) of the paint phases after `first_t` up to
+    `last_t`; a phase without a hold is left out. One pane draws once per phase, so a phase's
+    mean is its single hold."""
+    times = sorted(t for t in extras if first_t <= t <= last_t)
+    holds, longest = [], 0.0
+    for before, t in zip(times, times[1:]):
+        count = extras[t]["draw_holds"] - extras[before]["draw_holds"]
+        held = extras[t]["draw_hold_ns"] - extras[before]["draw_hold_ns"]
+        if count > 0 and held > 0:
+            holds.append(held / count / 1000)
+            longest = max(longest, extras[t]["draw_hold_max_ns"] / 1000)
+    return holds, longest
+
+
 def run_figures(log, extras, window):
     """One run's figures over the flood window; InvalidRun when it drew fewer than MIN_FRAMES
     frames or recorded no lock hold (the counter is missing from the draw path)."""
@@ -82,45 +105,67 @@ def run_figures(log, extras, window):
     if len(drawn) < MIN_FRAMES:
         raise matching.InvalidRun(f"only {len(drawn)} drawn frames in the flood, {MIN_FRAMES} needed")
     first, last = gl_wait.window_reads(log.paints, t0, t1)
-    holds = (last["draw_attempts"] - last["draw_skips"]) - (first["draw_attempts"] - first["draw_skips"])
+    holds, longest = phase_holds(extras, first["t"], last["t"])
     hold_ns = extras[last["t"]]["draw_hold_ns"] - extras[first["t"]]["draw_hold_ns"]
-    grid = extras[last["t"]]["grid_bytes"] - extras[first["t"]]["grid_bytes"]
-    if holds <= 0 or hold_ns <= 0:
+    hold_count = extras[last["t"]]["draw_holds"] - extras[first["t"]]["draw_holds"]
+    if not holds or hold_count <= 0 or hold_ns <= 0:
         raise matching.InvalidRun("no terminal-lock hold recorded during the flood")
-    span_s = max(last["t"] - first["t"], 1) / 1e6
+    grid = extras[last["t"]]["grid_bytes"] - extras[first["t"]]["grid_bytes"]
+    totals = [sums for sums in log.framestats.values() if sums["frames"] > 0]
+    if not totals:
+        raise matching.InvalidRun("no framestats line: the app did not stop cleanly")
     return {
         "frames": len(drawn),
         "frame_cpu_p95_us": stats.percentile(drawn, 95),
         "frame_cpu_mean_us": sum(drawn) / len(drawn),
-        "hold_mean_us": hold_ns / holds / 1000,
-        "grid_bytes_per_s": grid / span_s,
+        "framestats_cpu_mean_us": sum(s["cpu_us"] for s in totals) / sum(s["frames"] for s in totals),
+        "hold_median_us": median(holds),
+        "hold_p95_us": stats.percentile(holds, 95),
+        "hold_max_us": longest,
+        "hold_mean_us": hold_ns / hold_count / 1000,
+        "grid_bytes_per_s": grid / (max(t1 - t0, 1) / 1e6),
         "flood_s": (t1 - t0) / 1e6,
     }
 
 
 def verdict(runs):
-    """Medians per shader over `runs` ({"grid": [figures…], "nogrid": [figures…]}), the
-    grid/nogrid ratios of the gated figures and the pass rule. InvalidRun when the pair does not
-    isolate the grid: a baseline run uploaded grid bytes, or a grid run uploaded none."""
-    if any(r["grid_bytes_per_s"] != 0 for r in runs["nogrid"]) or any(r["grid_bytes_per_s"] <= 0 for r in runs["grid"]):
+    """Medians per shader over `runs` ({"grid": […], "nogrid": […], "control": […]}), the
+    grid/nogrid ratios of the gated figures (`ratios`) and of the others (`info`), the
+    control/nogrid ratios (`noise`: what two identical configs differ by) and the pass rule.
+    InvalidRun when the configs do not isolate the grid: a baseline or control run uploaded grid
+    bytes, or a grid run uploaded none."""
+    no_grid = runs["nogrid"] + runs["control"]
+    if any(r["grid_bytes_per_s"] != 0 for r in no_grid) or any(r["grid_bytes_per_s"] <= 0 for r in runs["grid"]):
         raise matching.InvalidRun("the shader pair does not isolate the grid (grid bytes where none or none where some)")
     medians = {name: {k: median(r[k] for r in rs) for k in FIGURE_KEYS} for name, rs in runs.items()}
-    ratios = {k: medians["grid"][k] / medians["nogrid"][k] for k in GATED}
+    ratio = lambda name, k: medians[name][k] / medians["nogrid"][k]
+    ratios = {k: ratio("grid", k) for k in GATED}
     return {"runs": {name: len(rs) for name, rs in runs.items()}, "medians": medians, "ratios": ratios,
+            "info": {k: ratio("grid", k) for k in INFO},
+            "noise": {k: ratio("control", k) for k in (*GATED, *INFO)},
             "pass": all(r <= GATE_RATIO for r in ratios.values())}
 
 
 def report(result):
-    """The verdict as text: one row per shader, the ratios, PASS or FAIL."""
-    lines = ["| shader | runs | drawn frames | frame CPU p95 µs | frame CPU mean µs | lock hold mean µs | grid KB/s |",
-             "|---|---|---|---|---|---|---|"]
+    """The verdict as text: one row per shader, the gated ratios, the others, the control's
+    noise, PASS or FAIL."""
+    lines = ["| shader | runs | drawn frames | frame CPU p95 µs | frame CPU mean µs | framestats mean µs "
+             "| hold median µs | hold p95 µs | hold max µs | hold mean µs | grid KB/s |",
+             "|---|---|---|---|---|---|---|---|---|---|---|"]
     for name, _ in CONFIGS:
         m = result["medians"][name]
         lines.append(f"| {name} | {result['runs'][name]} | {m['frames']:.0f} | {m['frame_cpu_p95_us']:.0f} | "
-                     f"{m['frame_cpu_mean_us']:.0f} | {m['hold_mean_us']:.1f} | {m['grid_bytes_per_s'] / 1000:.0f} |")
-    r = result["ratios"]
-    lines.append(f"grid / nogrid: frame CPU p95 {r['frame_cpu_p95_us']:.3f}, lock hold {r['hold_mean_us']:.3f} "
-                 f"(pass at ≤ {GATE_RATIO:.2f})")
+                     f"{m['frame_cpu_mean_us']:.0f} | {m['framestats_cpu_mean_us']:.0f} | {m['hold_median_us']:.1f} | "
+                     f"{m['hold_p95_us']:.1f} | {m['hold_max_us']:.1f} | {m['hold_mean_us']:.1f} | "
+                     f"{m['grid_bytes_per_s'] / 1000:.0f} |")
+    r, i, n = result["ratios"], result["info"], result["noise"]
+    lines.append(f"grid / nogrid: frame CPU p95 {r['frame_cpu_p95_us']:.3f}, hold median {r['hold_median_us']:.3f} "
+                 f"(pass at ≤ {GATE_RATIO:.2f}); not gated: frame CPU mean {i['frame_cpu_mean_us']:.3f}, "
+                 f"framestats mean {i['framestats_cpu_mean_us']:.3f}, hold p95 {i['hold_p95_us']:.3f}, "
+                 f"hold mean {i['hold_mean_us']:.3f}")
+    lines.append(f"control / nogrid (noise, same shader): frame CPU p95 {n['frame_cpu_p95_us']:.3f}, "
+                 f"hold median {n['hold_median_us']:.3f}, hold p95 {n['hold_p95_us']:.3f}, "
+                 f"hold mean {n['hold_mean_us']:.3f}")
     lines.append("PASS" if result["pass"] else "FAIL")
     return "\n".join(lines) + "\n"
 
