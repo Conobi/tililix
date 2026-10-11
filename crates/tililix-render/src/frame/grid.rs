@@ -247,6 +247,22 @@ impl CellGrid {
         Ok((sent * cols * GRID_TEXEL_BYTES) as u64)
     }
 
+    /// GPU bytes held: `GRID_TEXEL_BYTES` per cell while a texture exists.
+    pub(crate) fn bytes(&self) -> u64 {
+        if self.texture.is_some() {
+            self.texels.len() as u64
+        } else {
+            0
+        }
+    }
+
+    /// The context is gone: drops the texture name without a GL call; the next sync sends
+    /// every row.
+    pub(crate) fn forget(&mut self) {
+        self.texture = None;
+        self.synced = None;
+    }
+
     /// Frees the texture; the context must be current.
     pub(crate) fn delete(self, gl: &Gl) {
         if let Some(texture) = self.texture {
@@ -646,5 +662,14 @@ mod tests {
         assert!(step(&mut term, &mut snap, &mut grid, b""));
         assert_eq!(dirty(&grid), [0, 1, 2, 3, 4]);
         assert_eq!(grid.texels.len(), 5 * 6 * GRID_TEXEL_BYTES);
+    }
+
+    #[test]
+    fn grid_dirty_forget_resends_every_row() {
+        let (mut term, mut snap, mut grid) = synced(b"ab");
+        grid.forget();
+        step(&mut term, &mut snap, &mut grid, b"");
+        assert_eq!(dirty(&grid), [0, 1, 2, 3]);
+        assert_eq!(grid.bytes(), 0, "no texture, no GPU bytes");
     }
 }

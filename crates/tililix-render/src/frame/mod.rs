@@ -55,7 +55,7 @@ pub trait FrameRenderer {
     /// callers pass every release on, whatever context it was drawn on.
     fn reclaim(&mut self, gl: &Gl, target: TargetId, fence: FenceHandle);
     /// Hidden: frees the scene target, pool textures not lent to GDK except `keep`, row
-    /// state, instance buffers and Kitty textures. The shared atlas is untouched.
+    /// state, instance buffers, Kitty textures, the cell grid. The shared atlas is untouched.
     fn hide(&mut self, gl: &Gl, keep: Option<TargetId>);
     /// The context is gone: forget every GL handle without a GL call; the next render recreates.
     fn context_lost(&mut self);
@@ -103,6 +103,8 @@ pub struct Renderer {
     inputs: Option<FrameInputs>,
     scratch: Scratch,
     images: kitty::ImageCache,
+    /// Cell grid the shaders read; synced only for a stack that reads it.
+    cell_grid: grid::CellGrid,
     /// Some(keep) while hidden: released textures other than keep are deleted.
     hidden: Option<Option<TargetId>>,
     /// Cell-area scene, pass targets and uniform buffer of a shaded pane; None unshaded.
@@ -219,6 +221,7 @@ impl Renderer {
             inputs: None,
             scratch: Scratch::default(),
             images: kitty::ImageCache::default(),
+            cell_grid: grid::CellGrid::default(),
             hidden: None,
             shader: None,
             uniforms: UniformState::new(),
@@ -821,6 +824,7 @@ impl FrameRenderer for Renderer {
             buf.delete(gl);
         }
         self.images.clear(gl);
+        std::mem::take(&mut self.cell_grid).delete(gl);
         self.forget_rows();
     }
 
@@ -832,6 +836,7 @@ impl FrameRenderer for Renderer {
         self.glyph_buf = None;
         self.pool.forget();
         self.images.forget();
+        self.cell_grid.forget();
         self.forget_rows();
     }
 
@@ -909,9 +914,11 @@ impl FrameRenderer for Renderer {
         PaneMemory {
             textures: self.pool.count()
                 + u32::from(self.scene.is_some())
+                + u32::from(self.cell_grid.texture().is_some())
                 + shader.map_or(0, ShaderTargets::textures),
             texture_bytes: self.pool.bytes()
                 + scene
+                + self.cell_grid.bytes()
                 + shader.map_or(0, ShaderTargets::texture_bytes),
             row_state_bytes: rows + self.scratch.bytes(),
             instance_bytes: self.bg_buf.as_ref().map_or(0, InstanceBuffer::bytes)
