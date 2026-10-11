@@ -21,6 +21,8 @@ pub(super) struct RowState {
     pub glyphs: Vec<GlyphInstance>,
     /// Column each `glyphs` entry is anchored to, or `DECORATION`.
     pub glyph_cells: Vec<u16>,
+    /// Per cell: the first cell of the glyph cluster covering it (see `anchor_clusters`).
+    pub anchors: Vec<u16>,
 }
 
 impl RowState {
@@ -29,13 +31,15 @@ impl RowState {
         self.bg.clear();
         self.glyphs.clear();
         self.glyph_cells.clear();
+        self.anchors.clear();
     }
 
     /// Heap bytes held (capacity, not length).
     pub(super) fn bytes(&self) -> u64 {
         (self.bg.capacity() * size_of::<BgInstance>()
             + self.glyphs.capacity() * size_of::<GlyphInstance>()
-            + self.glyph_cells.capacity() * size_of::<u16>()) as u64
+            + self.glyph_cells.capacity() * size_of::<u16>()
+            + self.anchors.capacity() * size_of::<u16>()) as u64
     }
 
     /// Appends `glyph`, anchored to column `cell` (or `DECORATION`).
@@ -67,6 +71,73 @@ pub(super) fn anchored(glyph: GlyphInstance, col: usize, row: usize) -> GlyphIns
     GlyphInstance {
         cell: [sat_u16(col as u64), sat_u16(row as u64)],
         ..glyph
+    }
+}
+
+/// The cell whose shift moves a cursor on `col`: its own, or the first half of the wide
+/// character whose second half it is.
+pub(super) fn lead_col(cells: &[Cell], col: usize) -> usize {
+    match cells.get(col) {
+        Some(cell) if col > 0 && cell.flags.contains(CellFlags::WIDE_CHAR_SPACER) => col - 1,
+        _ => col,
+    }
+}
+
+/// Fills `state.anchors` and moves every quad of the row onto its cell's anchor, so a glyph
+/// cluster moves as one piece. A wide character's second half belongs to its first cell. A
+/// text cell that drew no ink of its own is a ligature part (Fira Code inks `=>` from its last
+/// cell, Cascadia Code from its first): it joins an inked glyph whose ink covers its centre,
+/// through a run of such cells next to that glyph's cell. Overhangs into an inked or blank
+/// neighbour join nothing. Run after every quad of the row is pushed; `inked` is scratch.
+pub(super) fn anchor_clusters(
+    cells: &[Cell],
+    m: &CellMetrics,
+    inked: &mut Vec<bool>,
+    state: &mut RowState,
+) {
+    let n = cells.len();
+    let atlas = |g: &GlyphInstance| g.flags & glyph_flags::SOLID == 0;
+    inked.clear();
+    inked.resize(n, false);
+    for (g, &cell) in state.glyphs.iter().zip(&state.glyph_cells) {
+        if let (true, Some(slot)) = (atlas(g), inked.get_mut(usize::from(cell))) {
+            *slot = true;
+        }
+    }
+    let spacer = |c: usize| cells[c].flags.contains(CellFlags::WIDE_CHAR_SPACER);
+    let part = |c: usize| cells[c].has_text() && !spacer(c) && !inked[c];
+    let centre = |c: usize| i64::from(cell_x(c, m)) + i64::from(m.width / 2);
+    let anchors = &mut state.anchors;
+    anchors.clear();
+    anchors.extend((0..n).map(|c| sat_u16(c as u64)));
+    for (g, &cell) in state.glyphs.iter().zip(&state.glyph_cells) {
+        let c = usize::from(cell);
+        if !atlas(g) || c >= n {
+            continue;
+        }
+        let (left, right) = (i64::from(g.x), i64::from(g.x) + i64::from(g.w));
+        let mut first = c;
+        while first > 0 && part(first - 1) && centre(first - 1) >= left {
+            first -= 1;
+        }
+        let mut last = c;
+        while last + 1 < n && part(last + 1) && centre(last + 1) < right {
+            last += 1;
+        }
+        let anchor = anchors[first];
+        for a in &mut anchors[first..=last] {
+            *a = (*a).min(anchor);
+        }
+    }
+    for c in 1..n {
+        if spacer(c) {
+            anchors[c] = anchors[c - 1];
+        }
+    }
+    for g in &mut state.glyphs {
+        if let Some(&anchor) = anchors.get(usize::from(g.cell[0])) {
+            g.cell[0] = anchor;
+        }
     }
 }
 
@@ -600,5 +671,98 @@ pub(super) mod tests {
         decorations(0, &cells, &colors, &M, Decoration::Strikethrough, &mut s);
         redacted_blocks(0, &cells, &colors, &M, &mut s);
         assert!(s.glyphs.is_empty());
+    }
+
+    /// An inked atlas quad `w` px wide at `x`, as `place_glyphs` emits it.
+    fn ink(x: i16, w: u16) -> GlyphInstance {
+        GlyphInstance {
+            x,
+            w,
+            h: 5,
+            ..GlyphInstance::default()
+        }
+    }
+
+    /// Row 1 holding `quads` (each with its `glyph_cells` entry) after `anchor_clusters`:
+    /// the per-cell anchors and each quad's anchor cell.
+    fn clusters(
+        cells: &[Cell],
+        quads: &[(GlyphInstance, usize, u16)],
+    ) -> (Vec<u16>, Vec<[u16; 2]>) {
+        let mut s = RowState::default();
+        for &(g, col, entry) in quads {
+            s.push(anchored(g, col, 1), entry);
+        }
+        anchor_clusters(cells, &M, &mut Vec::new(), &mut s);
+        (s.anchors.clone(), s.glyphs.iter().map(|g| g.cell).collect())
+    }
+
+    fn text(s: &str) -> Vec<Cell> {
+        s.chars().map(|c| vt_cell(c, CellFlags::empty())).collect()
+    }
+
+    #[test]
+    fn a_ligature_inked_from_its_last_cell_anchors_to_its_first() {
+        let (anchors, quads) = clusters(&text("=>"), &[(ink(1, 18), 1, 1)]);
+        assert_eq!((anchors, quads), (vec![0, 0], vec![[0, 1]]));
+    }
+
+    #[test]
+    fn a_ligature_inked_from_its_first_cell_covers_the_next() {
+        let (anchors, quads) = clusters(&text("=>"), &[(ink(1, 18), 0, 0)]);
+        assert_eq!((anchors, quads), (vec![0, 0], vec![[0, 1]]));
+    }
+
+    #[test]
+    fn an_overhang_joins_no_inked_or_blank_neighbour() {
+        // `f` reaches into an inked `i`; `j` reaches back into a blank cell.
+        let quads = [(ink(0, 16), 0, 0), (ink(12, 6), 1, 1), (ink(22, 10), 3, 3)];
+        let (anchors, cells) = clusters(&text("fi j"), &quads);
+        assert_eq!(anchors, vec![0, 1, 2, 3]);
+        assert_eq!(cells, vec![[0, 1], [1, 1], [3, 1]]);
+    }
+
+    #[test]
+    fn ink_short_of_a_cell_centre_leaves_it_alone() {
+        let (anchors, _) = clusters(&text("=>"), &[(ink(7, 13), 1, 1)]);
+        assert_eq!(anchors, vec![0, 1]);
+    }
+
+    #[test]
+    fn a_wide_second_half_and_its_decorations_follow_the_first_half() {
+        let cells = [
+            vt_cell('漢', CellFlags::WIDE_CHAR),
+            vt_cell('\0', CellFlags::WIDE_CHAR_SPACER),
+            vt_cell('a', CellFlags::empty()),
+        ];
+        let quads = [
+            (ink(0, 20), 0, 0),
+            (solid(10, 18, 10, 1, W), 1, DECORATION),
+            (ink(21, 8), 2, 2),
+        ];
+        let (anchors, cells) = clusters(&cells, &quads);
+        assert_eq!(anchors, vec![0, 0, 2]);
+        assert_eq!(cells, vec![[0, 1], [0, 1], [2, 1]]);
+    }
+
+    #[test]
+    fn decorations_of_a_ligature_move_with_it() {
+        let quads = [
+            (solid(0, 18, 10, 1, W), 0, DECORATION),
+            (ink(1, 18), 1, 1),
+            (solid(10, 18, 10, 1, W), 1, DECORATION),
+        ];
+        let (_, cells) = clusters(&text("=>"), &quads);
+        assert_eq!(cells, vec![[0, 1]; 3]);
+    }
+
+    #[test]
+    fn the_lead_of_a_second_half_is_its_first_half() {
+        let cells = [
+            vt_cell('漢', CellFlags::WIDE_CHAR),
+            vt_cell('\0', CellFlags::WIDE_CHAR_SPACER),
+            vt_cell('a', CellFlags::empty()),
+        ];
+        assert_eq!([0, 1, 2, 7].map(|c| lead_col(&cells, c)), [0, 0, 2, 7]);
     }
 }
