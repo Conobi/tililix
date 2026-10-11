@@ -26,6 +26,25 @@ pub(crate) fn library_dir() -> PathBuf {
     shader_library_dir(&crate::config_watcher::config_dir())
 }
 
+/// The first `<dir>/tililix/shaders` of `data_dirs` that `is_dir` accepts.
+pub(crate) fn first_examples_dir(
+    data_dirs: &[PathBuf],
+    is_dir: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    data_dirs
+        .iter()
+        .map(|dir| dir.join("tililix").join("shaders"))
+        .find(|dir| is_dir(dir))
+}
+
+/// The examples folder Import… opens in: the user data folder's first, then the system ones';
+/// `None` when no such folder exists.
+pub(crate) fn examples_dir() -> Option<PathBuf> {
+    let mut dirs = vec![glib::user_data_dir()];
+    dirs.extend(glib::system_data_dirs());
+    first_examples_dir(&dirs, Path::is_dir)
+}
+
 /// The library's names, and a warning to log when part of it could not be read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Listing {
@@ -248,6 +267,22 @@ mod tests {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{symlink, PermissionsExt};
+
+    #[test]
+    fn the_examples_folder_is_the_first_existing_one() {
+        let dirs = [PathBuf::from("/var/user-data"), PathBuf::from("/usr/share")];
+        let only_system = |p: &Path| p == Path::new("/usr/share/tililix/shaders");
+        assert_eq!(
+            first_examples_dir(&dirs, only_system),
+            Some(PathBuf::from("/usr/share/tililix/shaders"))
+        );
+        assert_eq!(
+            first_examples_dir(&dirs, |_| true),
+            Some(PathBuf::from("/var/user-data/tililix/shaders")),
+            "the user's data folder comes first"
+        );
+        assert_eq!(first_examples_dir(&dirs, |_| false), None);
+    }
 
     use tililix_render::shader::source::MAX_SOURCE_BYTES;
 

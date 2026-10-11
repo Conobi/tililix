@@ -239,6 +239,31 @@ pub(crate) trait ShaderLibrarySource {
 /// The library source the editor holds.
 pub(crate) type ShaderLibrary = Rc<dyn ShaderLibrarySource>;
 
+/// The Import Shader dialog: "GLSL shaders" first, then "All files"; opens in `examples`
+/// when given.
+fn import_dialog(examples: Option<&Path>) -> gtk4::FileDialog {
+    let glsl = gtk4::FileFilter::new();
+    glsl.set_name(Some("GLSL shaders"));
+    glsl.add_pattern("*.glsl");
+    let all = gtk4::FileFilter::new();
+    all.set_name(Some("All files"));
+    all.add_pattern("*");
+    let filters = gio::ListStore::new::<gtk4::FileFilter>();
+    filters.append(&glsl);
+    filters.append(&all);
+    let dialog = gtk4::FileDialog::builder()
+        .title("Import Shader")
+        .accept_label("Import")
+        .modal(true)
+        .filters(&filters)
+        .default_filter(&glsl)
+        .build();
+    if let Some(folder) = examples {
+        dialog.set_initial_folder(Some(&gio::File::for_path(folder)));
+    }
+    dialog
+}
+
 /// The app's library: `$XDG_CONFIG_HOME/tililix/shaders`.
 struct DiskLibrary;
 
@@ -257,24 +282,10 @@ impl ShaderLibrarySource for DiskLibrary {
         crate::shader_library::library_dir()
     }
 
-    /// `gtk::FileDialog` with "GLSL shaders" first, then "All files".
+    /// The import dialog, in the examples folder when one is installed.
     fn pick_import(&self, anchor: &gtk4::Widget, chosen: Box<dyn FnOnce(PathBuf)>) {
-        let glsl = gtk4::FileFilter::new();
-        glsl.set_name(Some("GLSL shaders"));
-        glsl.add_pattern("*.glsl");
-        let all = gtk4::FileFilter::new();
-        all.set_name(Some("All files"));
-        all.add_pattern("*");
-        let filters = gio::ListStore::new::<gtk4::FileFilter>();
-        filters.append(&glsl);
-        filters.append(&all);
-        let dialog = gtk4::FileDialog::builder()
-            .title("Import Shader")
-            .accept_label("Import")
-            .modal(true)
-            .filters(&filters)
-            .default_filter(&glsl)
-            .build();
+        let examples = crate::shader_library::examples_dir();
+        let dialog = import_dialog(examples.as_deref());
         let parent = anchor.root().and_downcast::<gtk4::Window>();
         dialog.open(parent.as_ref(), gio::Cancellable::NONE, move |result| {
             if let Some(path) = result.ok().and_then(|file| file.path()) {
@@ -1121,6 +1132,29 @@ impl ShaderRows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Import… opens in the examples folder when one exists, else where GTK chooses.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_import_opens_the_examples_folder"]
+    fn shader_import_opens_the_examples_folder() {
+        // Before GTK starts: GLib reads the data folders once.
+        let data = std::env::temp_dir().join(format!("tililix-examples-{}", std::process::id()));
+        let examples = data.join("tililix").join("shaders");
+        std::fs::create_dir_all(&examples).expect("examples folder");
+        std::env::set_var("XDG_DATA_HOME", &data);
+        crate::test_display::init_test_display();
+        assert_eq!(
+            crate::shader_library::examples_dir(),
+            Some(examples.clone())
+        );
+        let dialog = import_dialog(Some(&examples));
+        assert_eq!(
+            dialog.initial_folder().and_then(|f| f.path()),
+            Some(examples)
+        );
+        assert!(import_dialog(None).initial_folder().is_none());
+        let _ = std::fs::remove_dir_all(&data);
+    }
 
     #[test]
     fn the_section_says_when_shaders_are_off_for_the_session() {
