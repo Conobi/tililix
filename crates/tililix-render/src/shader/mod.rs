@@ -12,6 +12,7 @@ pub mod source;
 pub mod tililix;
 pub mod uniforms;
 
+pub(crate) mod buffers;
 pub(crate) mod chain;
 pub mod library;
 pub mod stack;
