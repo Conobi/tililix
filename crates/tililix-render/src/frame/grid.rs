@@ -53,8 +53,8 @@ impl GridView {
 /// One cell's texel: `[code point, text rgb | style << 24, background rgb | flags << 24, 0]`.
 /// Colours are taken before dimming and focus effects; the background is the one shown under
 /// a running Tililix shader (a scheme-coloured cell reads as the tinted default role).
-/// Concealed and redacted cells keep their colours and style but lose their character and
-/// their `more` mark.
+/// Concealed and redacted cells keep their colours but lose their character and their `more`
+/// mark; concealed cells also lose underline and strikethrough, which they never draw.
 fn pack_cell(cell: &Cell, view: &GridView, selected: bool, cursor: bool) -> [u32; 4] {
     let palette = &view.palette;
     let hidden = cell.attrs.invisible || palette.redacted();
@@ -69,8 +69,8 @@ fn pack_cell(cell: &Cell, view: &GridView, selected: bool, cursor: bool) -> [u32
     let style = bit(a.bold, STYLE_BOLD)
         | bit(a.italic, STYLE_ITALIC)
         | bit(a.dim, STYLE_FAINT)
-        | bit(a.underline, STYLE_UNDERLINE)
-        | bit(a.strikethrough, STYLE_STRIKETHROUGH);
+        | bit(a.underline && !a.invisible, STYLE_UNDERLINE)
+        | bit(a.strikethrough && !a.invisible, STYLE_STRIKETHROUGH);
     let flags = bit(selected, FLAG_SELECTED)
         | bit(cursor, FLAG_CURSOR)
         | bit(spacer, FLAG_WIDE_SECOND_HALF)
@@ -521,6 +521,42 @@ mod tests {
         let v = view(&snap, &params());
         let b = pack_cell(snap.screen().cell(0, 1), &v, false, false);
         assert_eq!(b[0], u32::from('b'));
+    }
+
+    #[test]
+    fn grid_pack_concealed_and_redacted_graphemes_lose_more() {
+        let t = row0(&mut terminal(1, 2), "\x1b[8me\u{301}".as_bytes(), &params());
+        assert_eq!(t[0][0], 0, "concealed");
+        assert_eq!(
+            t[0][2] >> 24,
+            FLAG_SCHEME_BACKGROUND,
+            "concealed: no more mark"
+        );
+        let mut p = params();
+        p.focused = false;
+        p.unfocused = UnfocusedEffects {
+            transparency: 0.9,
+            desaturation: 0.0,
+        };
+        let t = row0(&mut terminal(1, 2), "e\u{301}".as_bytes(), &p);
+        assert_eq!(t[0][0], 0, "redacted");
+        assert_eq!(
+            t[0][2] >> 24,
+            FLAG_SCHEME_BACKGROUND,
+            "redacted: no more mark"
+        );
+    }
+
+    #[test]
+    fn grid_pack_concealed_cells_drop_their_lines() {
+        let t = row0(&mut terminal(1, 2), b"\x1b[1;4;9;8mS\x1b[28mT", &params());
+        assert_eq!(
+            t[0][1] >> 24,
+            STYLE_BOLD,
+            "concealed: no underline or strikethrough"
+        );
+        let lines = STYLE_BOLD | STYLE_UNDERLINE | STYLE_STRIKETHROUGH;
+        assert_eq!(t[1][1] >> 24, lines, "revealed");
     }
 
     #[test]
