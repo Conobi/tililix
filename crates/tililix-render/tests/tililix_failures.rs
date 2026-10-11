@@ -10,7 +10,8 @@ mod golden_common;
 mod shaded;
 
 use fixture::Fixture;
-use shaded::{at, inline, library_with, scene, steps, HALVES, PASSTHROUGH};
+use shaded::{at, inline, library_with, scene, steps, BLUE_POND, HALVES, PASSTHROUGH};
+use tililix_render::shader::stack::OUT_OF_MEMORY_MESSAGE;
 use tililix_render::testing::apis_under_test;
 use tililix_render::types::{FrameParams, GlError, RenderError, StackStep};
 use tililix_vt::snapshot::Snapshot;
@@ -125,6 +126,49 @@ fn a_success_another_stack_or_an_unshaded_frame_starts_the_counts_over() {
         assert!(
             matches!(failure(&mut fx, &snap, &p, &other), RenderError::Gl(GlError::ShaderFailed { slot, .. }) if slot == moved.slot),
             "{api:?}"
+        );
+    }
+}
+
+/// One small buffer and a front step.
+const BUFFERED: &str = "#pragma tililix
+#pragma tililix buffer A size 4x4
+vec4 bufferA(vec2 fragCoord) { return vec4(1.0); }
+vec4 front(vec2 fragCoord, vec4 picture) { return picture; }
+";
+
+#[test]
+fn an_allocation_failure_stops_its_shader_on_the_third_frame() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = scene(api);
+        let (lib, chain) = library_with(&fx, &[inline(BLUE_POND), inline(BUFFERED)]);
+        let stack = steps(&lib, &chain).expect("ready");
+        let mut p = fx.params(&snap);
+        p.shader = at(&chain, 0, 0);
+        fx.gl().refuse_float_textures(true);
+        for frame in 0..2 {
+            let err = failure(&mut fx, &snap, &p, &stack);
+            assert!(
+                matches!(err, RenderError::Gl(GlError::Code(0x0505))),
+                "{api:?} frame {frame}: {err}"
+            );
+        }
+        let err = failure(&mut fx, &snap, &p, &stack);
+        fx.gl().refuse_float_textures(false);
+        match err {
+            RenderError::Gl(GlError::ShaderFailed { slot, message }) => {
+                assert_eq!(
+                    slot, chain.slots[1],
+                    "{api:?}: the buffered shader, not the pond"
+                );
+                assert_eq!(message, OUT_OF_MEMORY_MESSAGE);
+            }
+            other => panic!("{api:?}: {other}"),
+        }
+        let stats = fx.frame_shaded(&snap, &p, &stack);
+        assert_eq!(
+            stats.shader_passes, 3,
+            "{api:?}: buffer A, background, front"
         );
     }
 }

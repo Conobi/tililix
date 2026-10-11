@@ -11,7 +11,7 @@ use crate::ffi::epoxy_gl::{RawGl, TexelFormat};
 use crate::frame::SHADER_FAILURE_LIMIT;
 use crate::gl::targets::{ColorTarget, PresentTexture, SceneTarget};
 use crate::gl::{shader_prefix, Gl, GlApi};
-use crate::shader::buffers::SlotBuffers;
+use crate::shader::buffers::{BufferError, SlotBuffers};
 use crate::shader::inputs::{shader_block, TILILIX_PANE_SIZE, TILILIX_SHADER_SIZE};
 use crate::shader::library::{PassProgram, StackProgram, GLOBALS_BINDING};
 use crate::shader::tililix::{
@@ -887,21 +887,53 @@ impl PaneStack {
         (globals + pane + blocks * TILILIX_SHADER_SIZE) as u64
     }
 
-    /// Each Tililix step's slot ready for this frame: its load origin set on its first frame
-    /// and its `TililixShader` block written. Run before any draw of the frame, so a failure
-    /// here is blamed on its slot.
+    /// Each Tililix step's slot ready for this frame: its buffers made at the cell area (new,
+    /// resized, or remade after `hide`), its load origin set on its first frame and its
+    /// `TililixShader` block written. Run before any draw of the frame, so a failure here is
+    /// blamed on its slot: a buffer over the card's size stops the slot at once, running out
+    /// of memory frees its buffers and counts as a failing frame.
     pub(crate) fn prepare_slots(
         &mut self,
         gl: &Gl,
         steps: &[StackStep],
         now_us: i64,
+        stats: &mut FrameStats,
     ) -> Result<(), StackError> {
         let raw = gl.raw();
+        let max_side = gl.caps().max_texture_size;
         for step in steps {
-            if !matches!(step.program, StackProgram::Tililix(_)) {
+            let StackProgram::Tililix(program) = step.program else {
                 continue;
-            }
+            };
             let slot = self.slots.entry(step.slot).or_default();
+            match slot
+                .buffers
+                .ensure(gl, program.layout(), self.size, max_side)
+            {
+                Ok(made) => {
+                    stats.texture_allocations += made.textures;
+                    stats.texture_bytes_allocated += made.bytes;
+                }
+                Err(BufferError::TooLarge(name)) => {
+                    return Err(StackError::Fatal {
+                        slot: step.slot,
+                        message: too_large_message(name),
+                    })
+                }
+                Err(BufferError::OutOfMemory) => {
+                    slot.buffers.delete_all(raw);
+                    return Err(StackError::Step {
+                        slot: step.slot,
+                        error: GlError::Code(glow::OUT_OF_MEMORY),
+                    });
+                }
+                Err(BufferError::Gl(error)) => {
+                    return Err(StackError::Step {
+                        slot: step.slot,
+                        error,
+                    })
+                }
+            }
             let origin = *slot.load_origin_us.get_or_insert(now_us);
             let block = match slot.block {
                 Some(block) => block,

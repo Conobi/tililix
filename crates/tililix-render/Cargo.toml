@@ -84,6 +84,9 @@ required-features = ["test-egl"]
 [[test]]
 name = "tililix_layers_golden"
 required-features = ["test-egl"]
+[[test]]
+name = "tililix_buffers"
+required-features = ["test-egl"]
 
 [[bench]]
 name = "frame"

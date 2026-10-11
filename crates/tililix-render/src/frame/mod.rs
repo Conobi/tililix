@@ -686,7 +686,7 @@ impl Renderer {
         };
         self.stack.ensure_targets(gl, cell, shape, stats)?;
         if tililix {
-            self.stack.prepare_slots(gl, steps, shader.now_us)?;
+            self.stack.prepare_slots(gl, steps, shader.now_us, stats)?;
         }
         fonts.begin_frame();
         let metrics = fonts.metrics(grid);
