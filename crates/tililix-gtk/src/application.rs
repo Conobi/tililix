@@ -696,6 +696,10 @@ mod imp {
         pub(super) attention: crate::notifications::Runtime,
         /// OpenGL is unusable: the alert is the only window and the process exits 1.
         pub(super) gl_unavailable: Cell<bool>,
+        /// Shader tab clock origins (µs of `glib::monotonic_time`), by the `TabId`'s first
+        /// registration in this process; never removed, so a tab moved between windows keeps
+        /// its clock.
+        pub(super) tab_origins: RefCell<HashMap<TabId, i64>>,
     }
 
     #[glib::object_subclass]
@@ -1169,6 +1173,11 @@ impl Application {
     /// Registers a tab widget under its `TabId`.
     pub(crate) fn register_tab(&self, id: tililix_core::TabId, widget: &crate::tab::TabWidget) {
         self.imp()
+            .tab_origins
+            .borrow_mut()
+            .entry(id)
+            .or_insert_with(glib::monotonic_time);
+        self.imp()
             .tab_widgets
             .borrow_mut()
             .insert(id, widget.clone());
@@ -1177,6 +1186,17 @@ impl Application {
     /// Drops a tab widget from the registry.
     pub(crate) fn unregister_tab(&self, id: tililix_core::TabId) {
         self.imp().tab_widgets.borrow_mut().remove(&id);
+    }
+
+    /// Origin of `tab`'s shader clock: the instant it was first registered in this process
+    /// (µs of `glib::monotonic_time`). A tab never registered gets this instant.
+    pub(crate) fn tab_origin_us(&self, tab: tililix_core::TabId) -> i64 {
+        *self
+            .imp()
+            .tab_origins
+            .borrow_mut()
+            .entry(tab)
+            .or_insert_with(glib::monotonic_time)
     }
 
     /// Resolves a `TabId` to a clone of its live tab widget, if any.

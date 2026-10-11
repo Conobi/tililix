@@ -11,6 +11,7 @@ use tililix_render::shader::inputs::{
 };
 
 use crate::pane_surface::SurfaceGeometry;
+use crate::tab::TabWidget;
 use crate::terminal_widget::TerminalWidget;
 
 /// Something a pane's shaders may react to. Recording one wakes the pane; `TabName` and
@@ -173,6 +174,12 @@ fn in_cell_area(geometry: SurfaceGeometry, at: [f32; 2]) -> bool {
     (0.0..width).contains(&at[0]) && at[1] > 0.0 && at[1] <= height
 }
 
+/// The running Tililix application; `None` without one (unit tests).
+fn application() -> Option<crate::application::Application> {
+    gio::Application::default()
+        .and_then(|app| app.downcast::<crate::application::Application>().ok())
+}
+
 impl TerminalWidget {
     /// Records `event` for this pane's shaders at the current monotonic time, then wakes the
     /// pane. A title or directory event whose hash did not change records and wakes nothing.
@@ -229,10 +236,18 @@ impl TerminalWidget {
         self.shader_track().borrow_mut().frame(now_us, around)
     }
 
-    /// The tab clock's origin and the tab name track this pane reads. None yet: origin 0,
-    /// no name.
+    /// The tab clock's origin (µs) and the tab name track, from the tab holding the pane now:
+    /// a moved pane takes its new tab's. No tab or application: origin 0, no name.
     fn tab_facts(&self) -> (i64, TextTrack) {
-        (0, TextTrack::default())
+        let Some(tab) = self.ancestor(TabWidget::static_type()).and_downcast::<TabWidget>()
+        else {
+            return (0, TextTrack::default());
+        };
+        let origin = tab
+            .tab_id()
+            .zip(application())
+            .map_or(0, |(id, app)| app.tab_origin_us(id));
+        (origin, TextTrack::default())
     }
 
     /// An output wake saw the terminal's running byte count `bytes_fed`. Never wakes the pane:
@@ -491,5 +506,91 @@ mod display_tests {
         adjustment.set_value(adjustment.value() - 10.0);
         pump(20);
         assert_eq!(pane.shader_wakes_for_test(), before + 1);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_inputs_two_panes_of_a_tab_read_one_tab_origin"]
+    fn shader_inputs_two_panes_of_a_tab_read_one_tab_origin() {
+        let (app, tid, tab) = seeded_app();
+        tab.split_focused(SplitDirection::Horizontal, None);
+        pump(400);
+        let at = now();
+        let origins: Vec<i64> = leaves(&app, tid)
+            .into_iter()
+            .map(|pane| terminal(&tab, pane).pane_inputs(at).tab_origin_us)
+            .collect();
+        assert_eq!(origins.len(), 2);
+        assert_eq!(origins[0], origins[1]);
+        assert_eq!(origins[0], app.tab_origin_us(tid));
+        assert!(origins[0] > 0 && origins[0] <= at, "{origins:?}");
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_inputs_a_moved_pane_takes_its_new_tab_origin"]
+    fn shader_inputs_a_moved_pane_takes_its_new_tab_origin() {
+        let (app, first, first_tab) = seeded_app();
+        let wid = app.workspace().borrow().windows()[0].id;
+        let created = app
+            .workspace()
+            .borrow_mut()
+            .new_tab_in_window(wid, 1, None)
+            .expect("a second tab");
+        let second = created.created_tabs[0];
+        crate::reconcile::apply(&app, &created);
+        pump(300);
+        let second_tab = app.tab_widget(second).expect("the second tab's widget");
+        second_tab.split_focused(SplitDirection::Horizontal, None);
+        pump(400);
+        assert_ne!(app.tab_origin_us(first), app.tab_origin_us(second), "precondition");
+        let pane = leaves(&app, second)[1];
+        let moving = terminal(&second_tab, pane);
+        assert_eq!(moving.pane_inputs(now()).tab_origin_us, app.tab_origin_us(second));
+        let target = app.workspace().borrow().tab(first).expect("first tab").layout.focused();
+        let moved = app
+            .workspace()
+            .borrow_mut()
+            .move_pane_to_tab(second, pane, first, target, tililix_core::DragQuadrant::Right)
+            .expect("a move");
+        crate::reconcile::apply(&app, &moved);
+        pump(400);
+        let arrived = terminal(&first_tab, pane);
+        assert_eq!(arrived, moving, "the pane kept its widget");
+        assert_eq!(arrived.pane_inputs(now()).tab_origin_us, app.tab_origin_us(first));
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_inputs_a_moved_tab_keeps_its_origin"]
+    fn shader_inputs_a_moved_tab_keeps_its_origin() {
+        let (app, tid, _tab) = seeded_app();
+        let source = app.workspace().borrow().windows()[0].id;
+        let created = app
+            .workspace()
+            .borrow_mut()
+            .new_tab_in_window(source, 1, None)
+            .expect("a second tab keeps the source window open");
+        crate::reconcile::apply(&app, &created);
+        pump(300);
+        crate::cli_ops::open_window(&app, None);
+        pump(300);
+        let dest = app
+            .workspace()
+            .borrow()
+            .windows()
+            .iter()
+            .map(|w| w.id)
+            .find(|&id| id != source)
+            .expect("a second window");
+        let pane = leaves(&app, tid)[0];
+        let origin = app.tab_origin_us(tid);
+        let moved = app
+            .workspace()
+            .borrow_mut()
+            .move_tab_to_window(tid, dest, 1)
+            .expect("a cross-window move");
+        crate::reconcile::apply(&app, &moved);
+        pump(400);
+        let holder = app.tab_widget(tid).expect("the tab is still registered");
+        assert_eq!(app.tab_origin_us(tid), origin);
+        assert_eq!(terminal(&holder, pane).pane_inputs(now()).tab_origin_us, origin);
     }
 }
