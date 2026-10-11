@@ -38,6 +38,7 @@ pub mod pane_numbers;
 pub mod paned_model;
 pub mod profile;
 pub mod shader_chain;
+pub mod shader_inputs;
 pub mod spawn_dir;
 pub mod tab;
 pub mod types;
