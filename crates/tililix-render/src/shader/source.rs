@@ -7,7 +7,7 @@ use std::borrow::Cow;
 
 use sha2::{Digest, Sha256};
 
-use super::tililix::{TililixFunctions, TililixLayout};
+use super::tililix::{BufferSpec, TililixFunction, TililixFunctions, TililixLayout};
 
 /// Largest accepted shader file (Ghostty reads at most this much).
 pub const MAX_SOURCE_BYTES: usize = 4 * 1024 * 1024;
@@ -386,18 +386,29 @@ impl<'a> Iterator for Tokens<'a> {
     }
 }
 
-/// Where a candidate definition of `normalize` stands.
+/// A definition the checker looks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Defined {
+    Normalize,
+    MainImage,
+    Tililix(TililixFunction),
+}
+
+/// Where a candidate definition stands; the last `usize` of each state is its name's line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum Normalize {
+enum Definition {
     #[default]
     Idle,
-    /// A type-like identifier then `normalize`.
-    Named,
+    /// A type-like identifier then the name.
+    Named(Defined, usize),
     /// Inside its parameter list, at this paren depth.
-    Params(usize),
+    Params(Defined, usize, usize),
     /// The list closed: a `{` next makes it a definition.
-    Closed,
+    Closed(Defined, usize),
 }
+
+/// Either name outside comments (directives included) means the shader reads the cell grid.
+const GRID_NAMES: [&[u8]; 2] = [b"tililixCell", b"tililixGrid"];
 
 /// Identifiers that may precede `normalize(` in a statement (so it is a call).
 const NOT_TYPES: [&[u8]; 4] = [b"return", b"else", b"case", b"do"];
@@ -414,7 +425,11 @@ struct Checker<'a> {
     hash_line: Option<usize>,
     /// Previous token outside directives.
     prev: Option<Token<'a>>,
-    normalize: Normalize,
+    definition: Definition,
+    /// `{` minus `}` outside directives.
+    braces: usize,
+    functions: TililixFunctions,
+    uses_grid: bool,
     defines_normalize: bool,
     /// The current directive's first `PRAGMA_TOKENS` tokens; `overflow` when it had more.
     directive: Vec<Token<'a>>,
@@ -450,9 +465,12 @@ impl<'a> Checker<'a> {
             if token.text.starts_with(RESERVED_PREFIX.as_bytes()) {
                 return Err(reserved(&token));
             }
+            if GRID_NAMES.contains(&&*token.text) {
+                self.uses_grid = true;
+            }
         }
         if !self.in_directive {
-            self.step_normalize(&token);
+            self.step_definition(&token)?;
             self.prev = Some(token);
         } else if self.directive.len() < PRAGMA_TOKENS {
             self.directive.push(token);
@@ -503,11 +521,11 @@ impl<'a> Checker<'a> {
         if !self.any {
             return Err(SourceError::Empty);
         }
-        let tililix = self.marker.then(|| TililixLayout {
-            functions: TililixFunctions::default(),
-            buffers: [None; 4],
-            uses_grid: false,
-        });
+        let tililix = if self.marker {
+            Some(self.layout()?)
+        } else {
+            None
+        };
         Ok(Findings {
             defines_normalize: self.defines_normalize,
             tililix,
@@ -515,33 +533,79 @@ impl<'a> Checker<'a> {
         })
     }
 
-    /// Advances the `normalize` definition matcher: type, name, balanced parameter list, `{`.
-    /// Directives never reach it, so a `#define` body is not a definition.
-    fn step_normalize(&mut self, token: &Token<'a>) {
-        let punct = |c: u8| token.kind == Kind::Punct(c);
-        self.normalize = match self.normalize {
-            Normalize::Named if punct(b'(') => Normalize::Params(1),
-            Normalize::Params(depth) if punct(b'(') => Normalize::Params(depth + 1),
-            Normalize::Params(1) if punct(b')') => Normalize::Closed,
-            Normalize::Params(depth) if punct(b')') => Normalize::Params(depth - 1),
-            Normalize::Params(depth) => Normalize::Params(depth),
-            Normalize::Closed if punct(b'{') => {
-                self.defines_normalize = true;
-                Normalize::Idle
-            }
-            _ if self.names_a_definition(token) => Normalize::Named,
-            _ => Normalize::Idle,
-        };
+    /// A marked file's layout: at least one function draws; a buffer function gets the
+    /// defaults.
+    fn layout(&self) -> Result<TililixLayout, SourceError> {
+        if !TililixFunction::DRAWING
+            .into_iter()
+            .any(|f| self.functions.has(f))
+        {
+            return Err(SourceError::NoTililixFunction);
+        }
+        let buffers =
+            TililixFunction::BUFFERS.map(|f| self.functions.has(f).then_some(BufferSpec::DEFAULT));
+        Ok(TililixLayout {
+            functions: self.functions,
+            buffers,
+            uses_grid: self.uses_grid,
+        })
     }
 
-    /// `token` is `normalize` right after a type-like identifier.
-    fn names_a_definition(&self, token: &Token<'a>) -> bool {
-        token.kind == Kind::Ident
-            && &*token.text == b"normalize"
-            && self
-                .prev
-                .as_ref()
-                .is_some_and(|p| p.kind == Kind::Ident && !NOT_TYPES.contains(&&*p.text))
+    /// Advances the definition matcher (type, name, balanced parameter list, `{`) and the brace
+    /// depth. Directives never reach it, so a `#define` body is not a definition.
+    fn step_definition(&mut self, token: &Token<'a>) -> Result<(), SourceError> {
+        let punct = |c: u8| token.kind == Kind::Punct(c);
+        self.definition = match self.definition {
+            Definition::Named(d, line) if punct(b'(') => Definition::Params(d, line, 1),
+            Definition::Params(d, line, n) if punct(b'(') => Definition::Params(d, line, n + 1),
+            Definition::Params(d, line, 1) if punct(b')') => Definition::Closed(d, line),
+            Definition::Params(d, line, n) if punct(b')') => Definition::Params(d, line, n - 1),
+            Definition::Params(d, line, n) => Definition::Params(d, line, n),
+            Definition::Closed(d, line) if punct(b'{') => {
+                self.defined(d, line)?;
+                Definition::Idle
+            }
+            _ => self
+                .names_a_definition(token)
+                .map_or(Definition::Idle, |d| Definition::Named(d, token.line)),
+        };
+        if punct(b'{') {
+            self.braces += 1;
+        } else if punct(b'}') {
+            self.braces = self.braces.saturating_sub(1);
+        }
+        Ok(())
+    }
+
+    /// What `token` would define after a type-like identifier; Tililix functions and
+    /// `mainImage` count at file scope only.
+    fn names_a_definition(&self, token: &Token<'a>) -> Option<Defined> {
+        let after_type = self
+            .prev
+            .as_ref()
+            .is_some_and(|p| p.kind == Kind::Ident && !NOT_TYPES.contains(&&*p.text));
+        if token.kind != Kind::Ident || !after_type {
+            return None;
+        }
+        match &*token.text {
+            b"normalize" => Some(Defined::Normalize),
+            _ if self.braces > 0 => None,
+            b"mainImage" => Some(Defined::MainImage),
+            name => TililixFunction::from_name(name).map(Defined::Tililix),
+        }
+    }
+
+    /// A definition's `{` was reached.
+    fn defined(&mut self, defined: Defined, line: usize) -> Result<(), SourceError> {
+        match defined {
+            Defined::Normalize => self.defines_normalize = true,
+            Defined::MainImage if self.marker => {
+                return Err(SourceError::MainImageInTililix { line })
+            }
+            Defined::MainImage => {}
+            Defined::Tililix(function) => self.functions.insert(function),
+        }
+        Ok(())
     }
 }
 
@@ -595,6 +659,7 @@ mod tests {
 
     use super::{validate, ShaderSource, SourceError, MAX_SOURCE_BYTES};
     use crate::clock::thread_cpu_time;
+    use crate::shader::tililix::{TililixFunction, TililixLayout};
 
     fn check(text: &str) -> Result<ShaderSource, SourceError> {
         validate(text.as_bytes().to_vec())
@@ -634,6 +699,89 @@ mod tests {
     /// `head` then `DRAW`.
     fn marked(head: &str) -> Result<ShaderSource, SourceError> {
         check(&format!("{head}{DRAW}"))
+    }
+
+    fn layout(text: &str) -> TililixLayout {
+        *check(text)
+            .unwrap_or_else(|e| panic!("{text:?}: {e}"))
+            .tililix()
+            .expect("a marked file")
+    }
+
+    #[test]
+    fn source_tililix_functions_are_found_at_file_scope_only() {
+        let text = "#pragma tililix\n\
+            vec2 moveLetter(ivec2 cell) { return vec2(0.0); }\n\
+            highp vec2 warp(in vec2 p)\n{ return p; }\n\
+            vec4 front(vec2 p, vec4 c) { vec4 background = c; return background; }\n\
+            struct S { float cursor; };\n\
+            vec4 cursor(vec2 p, vec4 c);\n\
+            #define BG vec4 background(vec2 p, vec4 c) { return c; }\n";
+        let found: Vec<TililixFunction> = layout(text).functions.iter().collect();
+        assert_eq!(
+            found,
+            [
+                TililixFunction::MoveLetter,
+                TililixFunction::Warp,
+                TililixFunction::Front
+            ]
+        );
+        let buffers = layout(&format!(
+            "#pragma tililix\nvec4 bufferB(vec2 p) {{ return vec4(0.0); }}\n{DRAW}"
+        ))
+        .buffers;
+        assert!(buffers[0].is_none() && buffers[1].is_some() && buffers[2].is_none());
+    }
+
+    #[test]
+    fn source_tililix_needs_a_drawing_function() {
+        for text in [
+            "#pragma tililix\nfloat helper(float x) { return x; }\n",
+            "#pragma tililix\nvec4 bufferA(vec2 p) { return vec4(0.0); }\n",
+            "#pragma tililix\nvec4 cursor(vec2 p, vec4 c);\n",
+        ] {
+            assert_eq!(check(text), Err(SourceError::NoTililixFunction), "{text:?}");
+        }
+        for name in ["moveLetter", "warp", "background", "cursor", "front"] {
+            assert!(
+                check(&format!("#pragma tililix\nvoid {name}() {{}}\n")).is_ok(),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn source_tililix_cannot_define_main_image() {
+        assert_eq!(
+            check(&format!(
+                "#pragma tililix\n{DRAW}\nvoid mainImage(out vec4 c, in vec2 p)\n{{ c = vec4(0.0); }}\n"
+            )),
+            Err(SourceError::MainImageInTililix { line: 4 })
+        );
+        assert!(check(&format!(
+            "#pragma tililix\n{DRAW}void f(vec4 c, vec2 p) {{ mainImage(c, p); }}\n"
+        ))
+        .is_ok());
+    }
+
+    #[test]
+    fn source_tililix_uses_grid_when_a_grid_name_is_outside_comments() {
+        let uses = |body: &str| layout(&format!("#pragma tililix\n{body}\n{DRAW}")).uses_grid;
+        assert!(uses(
+            "float f(ivec2 c) { return float(tililixCell(c).codepoint); }"
+        ));
+        assert!(uses(
+            "uint g() { return texelFetch(tililixGrid, ivec2(0), 0).r; }"
+        ));
+        assert!(uses("#define GRID tililixGrid"));
+        assert!(uses(
+            "float h() { return float(tililix\\\nCell(ivec2(0)).codepoint); }"
+        ));
+        assert!(!uses("// tililixCell\n/* tililixGrid */"));
+        assert!(!uses("ivec2 f(vec2 p) { return tililixCellAt(p); }"));
+        assert!(!uses(
+            "TililixCell f() { return TililixCell(0u, vec3(0.0), vec3(0.0), 0u, 0u); }"
+        ));
     }
 
     #[test]

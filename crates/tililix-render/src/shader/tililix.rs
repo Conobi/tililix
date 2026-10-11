@@ -30,6 +30,39 @@ impl TililixFunction {
         Self::Front,
     ];
 
+    /// The buffers, A to D.
+    pub(crate) const BUFFERS: [Self; 4] =
+        [Self::BufferA, Self::BufferB, Self::BufferC, Self::BufferD];
+
+    /// The functions that draw: a marked file needs one (buffers alone draw nothing).
+    pub(crate) const DRAWING: [Self; 5] = [
+        Self::MoveLetter,
+        Self::Warp,
+        Self::Background,
+        Self::Cursor,
+        Self::Front,
+    ];
+
+    /// The GLSL name the author defines.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::BufferA => "bufferA",
+            Self::BufferB => "bufferB",
+            Self::BufferC => "bufferC",
+            Self::BufferD => "bufferD",
+            Self::MoveLetter => "moveLetter",
+            Self::Warp => "warp",
+            Self::Background => "background",
+            Self::Cursor => "cursor",
+            Self::Front => "front",
+        }
+    }
+
+    /// The function a GLSL identifier names, exact case.
+    pub(crate) fn from_name(name: &[u8]) -> Option<Self> {
+        Self::ALL.into_iter().find(|f| f.name().as_bytes() == name)
+    }
+
     fn bit(self) -> u16 {
         1 << self as u16
     }
@@ -43,6 +76,10 @@ impl TililixFunctions {
     /// Whether the file defines `function`.
     pub fn has(self, function: TililixFunction) -> bool {
         self.0 & function.bit() != 0
+    }
+
+    pub(crate) fn insert(&mut self, function: TililixFunction) {
+        self.0 |= function.bit();
     }
 
     /// The functions present, in run order (`TililixFunction`'s declaration order).
@@ -77,6 +114,14 @@ pub struct BufferSpec {
     pub precision: BufferPrecision,
 }
 
+impl BufferSpec {
+    /// A buffer function without a pragma: pane-sized, 16-bit.
+    pub(crate) const DEFAULT: Self = Self {
+        size: BufferSize::Pane,
+        precision: BufferPrecision::Half,
+    };
+}
+
 /// What `validate` found in a file with the marker. Invariants: `buffers[i]` is `Some`
 /// exactly when `functions` has buffer i (A = 0), and `functions` holds at least one of
 /// `moveLetter`, `warp`, `background`, `cursor`, `front`.
@@ -97,6 +142,39 @@ pub const TILILIX_SHADER_BINDING: u32 = 3;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tililix_functions_set_and_names_round_trip() {
+        let mut set = TililixFunctions::default();
+        for f in [
+            TililixFunction::Front,
+            TililixFunction::BufferB,
+            TililixFunction::BufferB,
+        ] {
+            set.insert(f);
+        }
+        assert_eq!(set, TililixFunctions(0b1_0000_0010));
+        let names: Vec<&str> = TililixFunction::ALL.iter().map(|f| f.name()).collect();
+        assert_eq!(
+            names,
+            [
+                "bufferA",
+                "bufferB",
+                "bufferC",
+                "bufferD",
+                "moveLetter",
+                "warp",
+                "background",
+                "cursor",
+                "front"
+            ]
+        );
+        for f in TililixFunction::ALL {
+            assert_eq!(TililixFunction::from_name(f.name().as_bytes()), Some(f));
+        }
+        assert_eq!(TililixFunction::from_name(b"mainImage"), None);
+        assert_eq!(TililixFunction::from_name(b"Background"), None);
+    }
 
     #[test]
     fn tililix_functions_iterate_in_run_order() {
