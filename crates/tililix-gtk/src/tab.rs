@@ -94,7 +94,8 @@ mod imp {
         /// A layout measure is queued on the frame clock.
         pub(super) shader_layout_queued: Cell<bool>,
         /// The layouts last pushed to the panes, by pane id.
-        pub(super) shader_layouts: RefCell<Vec<(PaneId, tililix_render::shader::inputs::PaneLayout)>>,
+        pub(super) shader_layouts:
+            RefCell<Vec<(PaneId, tililix_render::shader::inputs::PaneLayout)>>,
     }
 
     impl Default for TabWidget {
@@ -191,9 +192,10 @@ mod imp {
 
             // Every title this tab shows passes through here: the tab name shaders read.
             widget.connect_local("focused-title-changed", false, |values| {
-                if let (Ok(tab), Ok(title)) =
-                    (values[0].get::<super::TabWidget>(), values[1].get::<String>())
-                {
+                if let (Ok(tab), Ok(title)) = (
+                    values[0].get::<super::TabWidget>(),
+                    values[1].get::<String>(),
+                ) {
                     tab.note_tab_name(&title);
                 }
                 None
@@ -2499,17 +2501,14 @@ impl TabWidget {
         // The strength is resolved per pane: a profile may override the global
         // one, because how much tint a scheme carries before it stops looking
         // like itself varies with the scheme.
-        let (tab_spec, shown): (
-            Option<tililix_core::context::ContextColorSpec>,
-            Vec<(PaneId, Option<tililix_core::context::ContextColorSpec>, f32)>,
-        ) = {
+        let (tab_spec, shown) = {
             let ws = app.workspace();
             let ws = ws.borrow();
             let Some(tab) = ws.tab(tid) else {
                 return;
             };
             let view = tab.context_view();
-            let shown = view
+            let shown: Vec<(PaneId, Option<tililix_core::context::ContextColorSpec>, f32)> = view
                 .panes
                 .iter()
                 .map(|(id, resolved)| {
@@ -3319,7 +3318,9 @@ impl TabWidget {
             imp.wrappers
                 .borrow()
                 .iter()
-                .filter_map(|(id, wrapper)| Some((*id, wrapper.clone(), terminals.get(id)?.clone())))
+                .filter_map(|(id, wrapper)| {
+                    Some((*id, wrapper.clone(), terminals.get(id)?.clone()))
+                })
                 .collect()
         };
         let mut panes: Vec<(PaneId, TerminalWidget, PaneBox)> = candidates
@@ -3337,7 +3338,11 @@ impl TabWidget {
                     .surface_geometry()
                     .filter(|g| g.scale > 0.0)
                     .map_or(0.0, |g| f64::from(g.top_inset_px) / g.scale);
-                let cells = Rect { y: whole.y + inset, h: (whole.h - inset).max(0.0), ..whole };
+                let cells = Rect {
+                    y: whole.y + inset,
+                    h: (whole.h - inset).max(0.0),
+                    ..whole
+                };
                 Some((id, terminal, PaneBox { whole, cells }))
             })
             .collect();
@@ -3352,7 +3357,16 @@ impl TabWidget {
         let tab_size_px = [(width * scale) as f32, (height * scale) as f32];
         let boxes: Vec<PaneBox> = panes.iter().map(|(_, _, b)| *b).collect();
         let shown = maximized.and_then(|z| panes.iter().position(|(id, _, _)| *id == z));
-        let slots = tab_layout(Rect { x: 0.0, y: 0.0, w: width, h: height }, &boxes, shown);
+        let slots = tab_layout(
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: width,
+                h: height,
+            },
+            &boxes,
+            shown,
+        );
         let layouts: Vec<(PaneId, PaneLayout)> = panes
             .iter()
             .zip(&slots)

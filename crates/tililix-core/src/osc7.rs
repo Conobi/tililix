@@ -205,10 +205,22 @@ mod tests {
 
     #[test]
     fn hashed_path_keeps_the_path_of_any_host() {
-        assert_eq!(hashed_path(b"file://elsewhere/home/user"), HashedPath::Path(b"/home/user".to_vec()));
-        assert_eq!(hashed_path(b"file://user@host:22/tmp"), HashedPath::Path(b"/tmp".to_vec()));
-        assert_eq!(hashed_path(b"kitty-shell-cwd://h/a%20b"), HashedPath::Path(b"/a%20b".to_vec()));
-        assert_eq!(hashed_path(b"file:///caf%C3%A9?q#f"), HashedPath::Path(b"/caf\xc3\xa9".to_vec()));
+        assert_eq!(
+            hashed_path(b"file://elsewhere/home/user"),
+            HashedPath::Path(b"/home/user".to_vec())
+        );
+        assert_eq!(
+            hashed_path(b"file://user@host:22/tmp"),
+            HashedPath::Path(b"/tmp".to_vec())
+        );
+        assert_eq!(
+            hashed_path(b"kitty-shell-cwd://h/a%20b"),
+            HashedPath::Path(b"/a%20b".to_vec())
+        );
+        assert_eq!(
+            hashed_path(b"file:///caf%C3%A9?q#f"),
+            HashedPath::Path(b"/caf\xc3\xa9".to_vec())
+        );
     }
 
     #[test]
@@ -227,7 +239,12 @@ mod tests {
             b"file://h/a%00b",
             b"file:relative",
         ] {
-            assert_eq!(hashed_path(url), HashedPath::Ignore, "{:?}", String::from_utf8_lossy(url));
+            assert_eq!(
+                hashed_path(url),
+                HashedPath::Ignore,
+                "{:?}",
+                String::from_utf8_lossy(url)
+            );
         }
         let mut long = b"file:///".to_vec();
         long.resize(MAX_PAYLOAD, b'a');

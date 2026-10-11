@@ -80,7 +80,13 @@ pub fn tab_layout(tab: Rect, panes: &[PaneBox], maximized: Option<usize>) -> Vec
                         pane_index: 1,
                     }
                 } else {
-                    LayoutSlot { rect: [0.0; 4], edges: 0, neighbours: 0, pane_count: 1, pane_index: 0 }
+                    LayoutSlot {
+                        rect: [0.0; 4],
+                        edges: 0,
+                        neighbours: 0,
+                        pane_count: 1,
+                        pane_index: 0,
+                    }
                 }
             })
             .collect();
@@ -215,10 +221,10 @@ impl OutputMeter {
         let base = self
             .samples
             .iter()
-            .filter(|s| now_us - s.0 >= OUTPUT_WINDOW_US)
-            .map(|s| s.1)
-            .last()
-            .unwrap_or(self.before);
+            .rev()
+            .find(|s| now_us - s.0 >= OUTPUT_WINDOW_US)
+            .map_or(self.before, |s| s.1);
+
         match latest.saturating_sub(base) {
             0 => OutputRate::Quiet,
             n if n >= FLOOD_BYTES => OutputRate::Flooding,
@@ -290,11 +296,27 @@ impl MouseTrack {
     /// Shadertoy `iMouse` for the frame being built (xy position, z press x positive while
     /// held, w press y positive only in this first frame after the press), the held buttons
     /// and the last click `(position, µs)`. Consumes the "just clicked" sign.
+    #[expect(
+        clippy::type_complexity,
+        reason = "the shape callers destructure at once: iMouse, buttons, last click"
+    )]
     pub fn take_frame(&mut self) -> ([f32; 4], u32, Option<([f32; 2], i64)>) {
-        let z = if self.left_held { self.left_press[0] } else { -self.left_press[0] };
-        let w = if self.fresh { self.left_press[1] } else { -self.left_press[1] };
+        let z = if self.left_held {
+            self.left_press[0]
+        } else {
+            -self.left_press[0]
+        };
+        let w = if self.fresh {
+            self.left_press[1]
+        } else {
+            -self.left_press[1]
+        };
         self.fresh = false;
-        ([self.position[0], self.position[1], z, w], self.buttons, self.click)
+        (
+            [self.position[0], self.position[1], z, w],
+            self.buttons,
+            self.click,
+        )
     }
 }
 
@@ -309,8 +331,10 @@ mod tests {
         assert_eq!(text_hash(b"vim"), 0xD503_D7BF);
         assert_eq!(text_hash(b"/home/user"), 0xF448_83B6);
         // Split so the literal does not read as a machine's home path.
-        assert_eq!(text_hash(concat!("/home/user", "/src").as_bytes()), 0x8204_9EB8);
-
+        assert_eq!(
+            text_hash(concat!("/home/user", "/src").as_bytes()),
+            0x8204_9EB8
+        );
     }
 
     #[test]
@@ -341,7 +365,11 @@ mod tests {
     fn pane(whole: Rect, header: f64) -> PaneBox {
         PaneBox {
             whole,
-            cells: Rect { y: whole.y + header, h: whole.h - header, ..whole },
+            cells: Rect {
+                y: whole.y + header,
+                h: whole.h - header,
+                ..whole
+            },
         }
     }
 
@@ -361,9 +389,16 @@ mod tests {
         let index: Vec<u32> = slots.iter().map(|s| s.pane_index).collect();
         assert_eq!(index, [3, 1, 2]);
         assert!(slots.iter().all(|s| s.pane_count == 3));
-        assert!(close(slots[1].rect, [0.0, 0.0, 0.5, 570.0 / 600.0]), "{:?}", slots[1]);
         assert!(
-            close(slots[2].rect, [454.0 / 900.0, 302.0 / 600.0, 446.0 / 900.0, 268.0 / 600.0]),
+            close(slots[1].rect, [0.0, 0.0, 0.5, 570.0 / 600.0]),
+            "{:?}",
+            slots[1]
+        );
+        assert!(
+            close(
+                slots[2].rect,
+                [454.0 / 900.0, 302.0 / 600.0, 446.0 / 900.0, 268.0 / 600.0]
+            ),
             "{:?}",
             slots[2]
         );
@@ -379,9 +414,19 @@ mod tests {
             pane(rect(502.0, 402.0, 498.0, 398.5), 0.0),
         ];
         let slots = tab_layout(tab, &panes, None);
-        let got: Vec<(u32, u32, u32)> =
-            slots.iter().map(|s| (s.edges, s.neighbours, s.pane_index)).collect();
-        assert_eq!(got, [(1 | 4, 2 | 8, 1), (2 | 4, 1 | 8, 2), (1 | 8, 2 | 4, 3), (2 | 8, 1 | 4, 4)]);
+        let got: Vec<(u32, u32, u32)> = slots
+            .iter()
+            .map(|s| (s.edges, s.neighbours, s.pane_index))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (1 | 4, 2 | 8, 1),
+                (2 | 4, 1 | 8, 2),
+                (1 | 8, 2 | 4, 3),
+                (2 | 8, 1 | 4, 4)
+            ]
+        );
     }
 
     #[test]
@@ -390,14 +435,29 @@ mod tests {
         let hidden = pane(rect(0.0, 0.0, 398.0, 600.0), 30.0);
         let shown = pane(rect(0.0, 0.0, 800.0, 600.0), 30.0);
         let slots = tab_layout(tab, &[hidden, shown], Some(1));
-        assert!(close(slots[1].rect, [0.0, 0.0, 1.0, 0.95]), "{:?}", slots[1]);
+        assert!(
+            close(slots[1].rect, [0.0, 0.0, 1.0, 0.95]),
+            "{:?}",
+            slots[1]
+        );
         assert_eq!(
-            (slots[1].edges, slots[1].neighbours, slots[1].pane_count, slots[1].pane_index),
+            (
+                slots[1].edges,
+                slots[1].neighbours,
+                slots[1].pane_count,
+                slots[1].pane_index
+            ),
             (15, 0, 1, 1)
         );
         assert_eq!(
             slots[0],
-            LayoutSlot { rect: [0.0; 4], edges: 0, neighbours: 0, pane_count: 1, pane_index: 0 }
+            LayoutSlot {
+                rect: [0.0; 4],
+                edges: 0,
+                neighbours: 0,
+                pane_count: 1,
+                pane_index: 0
+            }
         );
     }
 
@@ -410,15 +470,25 @@ mod tests {
                 pane(rect(0.0, 0.0, 450.0, left_split), 0.0),
                 pane(rect(0.0, left_split + 4.0, 450.0, 596.0 - left_split), 0.0),
                 pane(rect(454.0, 0.0, 446.0, right_split), 0.0),
-                pane(rect(454.0, right_split + 4.0, 446.0, 596.0 - right_split), 0.0),
+                pane(
+                    rect(454.0, right_split + 4.0, 446.0, 596.0 - right_split),
+                    0.0,
+                ),
             ]
         };
         let index = |panes: [PaneBox; 4]| -> Vec<u32> {
-            tab_layout(tab, &panes, None).iter().map(|s| s.pane_index).collect()
+            tab_layout(tab, &panes, None)
+                .iter()
+                .map(|s| s.pane_index)
+                .collect()
         };
         assert_eq!(index(columns(300.0, 200.0)), [1, 4, 2, 3]);
         assert_eq!(index(columns(300.0, 400.0)), [1, 3, 2, 4]);
-        assert_eq!(index(columns(300.0, 300.5)), [1, 3, 2, 4], "tops within 1 px are level");
+        assert_eq!(
+            index(columns(300.0, 300.5)),
+            [1, 3, 2, 4],
+            "tops within 1 px are level"
+        );
     }
 
     /// `(box index, split left/right, fraction)`: splits a box of the partition in two with a
@@ -433,13 +503,19 @@ mod tests {
                     continue;
                 }
                 let w = (b.w - 4.0) * fraction;
-                (rect(b.x, b.y, w, b.h), rect(b.x + w + 4.0, b.y, b.w - w - 4.0, b.h))
+                (
+                    rect(b.x, b.y, w, b.h),
+                    rect(b.x + w + 4.0, b.y, b.w - w - 4.0, b.h),
+                )
             } else {
                 if b.h < 60.0 {
                     continue;
                 }
                 let h = (b.h - 4.0) * fraction;
-                (rect(b.x, b.y, b.w, h), rect(b.x, b.y + h + 4.0, b.w, b.h - h - 4.0))
+                (
+                    rect(b.x, b.y, b.w, h),
+                    rect(b.x, b.y + h + 4.0, b.w, b.h - h - 4.0),
+                )
             };
             boxes[i] = first;
             boxes.insert(i + 1, second);
@@ -484,7 +560,11 @@ mod tests {
         meter.sample(0, 100);
         assert_eq!(meter.rate(500_000), OutputRate::Normal);
         assert_eq!(meter.rate(999_999), OutputRate::Normal);
-        assert_eq!(meter.rate(1_000_000), OutputRate::Quiet, "a sample exactly 1 s old is out");
+        assert_eq!(
+            meter.rate(1_000_000),
+            OutputRate::Quiet,
+            "a sample exactly 1 s old is out"
+        );
     }
 
     #[test]
@@ -493,7 +573,11 @@ mod tests {
         meter.sample(100, 512 * 1024);
         meter.sample(200, 1024 * 1024);
         assert_eq!(meter.rate(300), OutputRate::Flooding);
-        assert_eq!(meter.rate(1_000_150), OutputRate::Normal, "only the second half is recent");
+        assert_eq!(
+            meter.rate(1_000_150),
+            OutputRate::Normal,
+            "only the second half is recent"
+        );
         assert_eq!(meter.rate(1_000_250), OutputRate::Quiet);
     }
 
@@ -505,7 +589,11 @@ mod tests {
         assert_eq!(meter.samples.len(), 1, "an unchanged count adds no sample");
         meter.sample(2_000_000, 20);
         assert_eq!(meter.samples.len(), 1);
-        assert_eq!(meter.rate(2_000_001), OutputRate::Normal, "10 bytes since the dropped sample");
+        assert_eq!(
+            meter.rate(2_000_001),
+            OutputRate::Normal,
+            "10 bytes since the dropped sample"
+        );
     }
 
     #[test]
@@ -517,13 +605,22 @@ mod tests {
     fn mouse_track_shadertoy_press_drag_release() {
         let mut mouse = MouseTrack::default();
         mouse.press(1, [10.0, 20.0], 5);
-        assert_eq!(mouse.take_frame(), ([10.0, 20.0, 10.0, 20.0], 1, Some(([10.0, 20.0], 5))));
-        assert!(mouse.motion([30.0, 40.0]), "a held press makes motion a drag");
+        assert_eq!(
+            mouse.take_frame(),
+            ([10.0, 20.0, 10.0, 20.0], 1, Some(([10.0, 20.0], 5)))
+        );
+        assert!(
+            mouse.motion([30.0, 40.0]),
+            "a held press makes motion a drag"
+        );
         assert_eq!(mouse.take_frame().0, [30.0, 40.0, 10.0, -20.0]);
         mouse.release(1);
         assert_eq!(mouse.take_frame().0, [30.0, 40.0, -10.0, -20.0]);
         assert!(!mouse.motion([50.0, 60.0]), "no button: plain motion");
-        assert_eq!(mouse.take_frame(), ([30.0, 40.0, -10.0, -20.0], 0, Some(([10.0, 20.0], 5))));
+        assert_eq!(
+            mouse.take_frame(),
+            ([30.0, 40.0, -10.0, -20.0], 0, Some(([10.0, 20.0], 5)))
+        );
     }
 
     #[test]
@@ -531,7 +628,11 @@ mod tests {
         let mut mouse = MouseTrack::default();
         mouse.press(1, [10.0, 20.0], 5);
         mouse.release(1);
-        assert_eq!(mouse.take_frame().0, [10.0, 20.0, -10.0, 20.0], "first frame after the press");
+        assert_eq!(
+            mouse.take_frame().0,
+            [10.0, 20.0, -10.0, 20.0],
+            "first frame after the press"
+        );
         assert_eq!(mouse.take_frame().0, [10.0, 20.0, -10.0, -20.0]);
     }
 
@@ -547,6 +648,10 @@ mod tests {
         mouse.release(2);
         assert!(!mouse.motion([5.0, 6.0]));
         mouse.press(8, [9.0, 9.0], 9);
-        assert_eq!(mouse.take_frame(), ([0.0; 4], 0, Some(([3.0, 4.0], 8))), "button 8 is not counted");
+        assert_eq!(
+            mouse.take_frame(),
+            ([0.0; 4], 0, Some(([3.0, 4.0], 8))),
+            "button 8 is not counted"
+        );
     }
 }

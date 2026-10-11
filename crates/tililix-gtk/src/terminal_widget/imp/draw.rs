@@ -909,7 +909,11 @@ impl crate::terminal_widget::TerminalWidget {
 
     /// The pane surface's last geometry; `None` before the surface exists.
     pub(crate) fn surface_geometry(&self) -> Option<SurfaceGeometry> {
-        self.imp().surface.borrow().as_ref().map(PaneSurface::geometry)
+        self.imp()
+            .surface
+            .borrow()
+            .as_ref()
+            .map(PaneSurface::geometry)
     }
 }
 

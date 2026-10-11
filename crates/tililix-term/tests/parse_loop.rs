@@ -821,7 +821,11 @@ fn bytes_fed_matches_the_fed_slices() {
 fn directory_hash_follows_a_remote_osc_7_report() {
     let pane = Pane::start(
         61,
-        &["sh", "-c", "printf '\\033]7;file://elsewhere/home/user\\007'"],
+        &[
+            "sh",
+            "-c",
+            "printf '\\033]7;file://elsewhere/home/user\\007'",
+        ],
         None,
     );
     let seen = pane.pump_until(|event| *event == AppliedEvent::PwdChanged);

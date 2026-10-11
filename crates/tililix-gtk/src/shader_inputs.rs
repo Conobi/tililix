@@ -85,7 +85,10 @@ impl PaneTrack {
         if track.hash == hash {
             return false;
         }
-        *track = TextTrack { hash, changed_us: Some(now_us) };
+        *track = TextTrack {
+            hash,
+            changed_us: Some(now_us),
+        };
         true
     }
 
@@ -137,7 +140,14 @@ fn render_rate(rate: MeterRate) -> OutputRate {
 }
 
 /// Shadertoy's `iDate`: year, month 0–11, day 1–31, seconds since local midnight.
-fn shadertoy_date(year: i32, month: i32, day: i32, hour: i32, minute: i32, seconds: f64) -> [f32; 4] {
+fn shadertoy_date(
+    year: i32,
+    month: i32,
+    day: i32,
+    hour: i32,
+    minute: i32,
+    seconds: f64,
+) -> [f32; 4] {
     [
         year as f32,
         (month - 1) as f32,
@@ -149,7 +159,14 @@ fn shadertoy_date(year: i32, month: i32, day: i32, hour: i32, minute: i32, secon
 /// `iDate` now, in local time; zeros if the local time zone cannot be read.
 fn local_date() -> [f32; 4] {
     glib::DateTime::now_local().map_or([0.0; 4], |d| {
-        shadertoy_date(d.year(), d.month(), d.day_of_month(), d.hour(), d.minute(), d.seconds())
+        shadertoy_date(
+            d.year(),
+            d.month(),
+            d.day_of_month(),
+            d.hour(),
+            d.minute(),
+            d.seconds(),
+        )
     })
 }
 
@@ -177,7 +194,12 @@ fn in_cell_area(geometry: SurfaceGeometry, at: [f32; 2]) -> bool {
 /// A context colour as shaders read it: sRGB / 255 with alpha 1; transparent without one.
 fn context_rgba(rgb: Option<(u8, u8, u8)>) -> [f32; 4] {
     rgb.map_or([0.0; 4], |(r, g, b)| {
-        [f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0]
+        [
+            f32::from(r) / 255.0,
+            f32::from(g) / 255.0,
+            f32::from(b) / 255.0,
+            1.0,
+        ]
     })
 }
 
@@ -227,7 +249,10 @@ impl TerminalWidget {
     /// the mouse's "just clicked" sign: call it once per built frame.
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "frames carry these inputs once panes run shader stacks")
+        expect(
+            dead_code,
+            reason = "frames carry these inputs once panes run shader stacks"
+        )
     )]
     pub(crate) fn pane_inputs(&self, now_us: i64) -> PaneInputs {
         let (tab_origin_us, tab_name) = self.tab_facts();
@@ -246,7 +271,9 @@ impl TerminalWidget {
     /// The tab clock's origin (µs) and the tab name track, from the tab holding the pane now:
     /// a moved pane takes its new tab's. No tab or application: origin 0, no name.
     fn tab_facts(&self) -> (i64, TextTrack) {
-        let Some(tab) = self.ancestor(TabWidget::static_type()).and_downcast::<TabWidget>()
+        let Some(tab) = self
+            .ancestor(TabWidget::static_type())
+            .and_downcast::<TabWidget>()
         else {
             return (0, TextTrack::default());
         };
@@ -256,7 +283,6 @@ impl TerminalWidget {
             .map_or(0, |(id, app)| app.tab_origin_us(id));
         (origin, tab.shader_tab_name())
     }
-
 
     /// An output wake saw the terminal's running byte count `bytes_fed`. Never wakes the pane:
     /// output draws its own frame.
@@ -318,7 +344,10 @@ impl TerminalWidget {
 
     /// The pane's size, scale or header changed: its tab re-measures the layout.
     pub(crate) fn queue_tab_shader_layout(&self) {
-        if let Some(tab) = self.ancestor(TabWidget::static_type()).and_downcast::<TabWidget>() {
+        if let Some(tab) = self
+            .ancestor(TabWidget::static_type())
+            .and_downcast::<TabWidget>()
+        {
             tab.queue_shader_layout();
         }
     }
@@ -346,7 +375,10 @@ mod tests {
     fn around() -> Around {
         Around {
             tab_origin_us: 7,
-            tab_name: TextTrack { hash: 9, changed_us: Some(3) },
+            tab_name: TextTrack {
+                hash: 9,
+                changed_us: Some(3),
+            },
             window_maximized: true,
             date: [2026.0, 9.0, 11.0, 60.0],
         }
@@ -360,25 +392,46 @@ mod tests {
         track.record(ShaderEvent::Notification, 30);
         track.record(ShaderEvent::Scroll, 40);
         let frame = track.frame(50, around());
-        assert_eq!((frame.key_us, frame.bell_us, frame.notification_us), (Some(10), Some(20), Some(30)));
+        assert_eq!(
+            (frame.key_us, frame.bell_us, frame.notification_us),
+            (Some(10), Some(20), Some(30))
+        );
         assert_eq!(frame.tab_origin_us, 7);
         assert_eq!(frame.tab_name, around().tab_name);
         assert!(frame.window_maximized);
         assert_eq!(frame.date, around().date);
         assert_eq!(frame.layout, PaneLayout::default());
-        assert_eq!((frame.pane_context, frame.tab_context), ([0.0; 4], [0.0; 4]));
+        assert_eq!(
+            (frame.pane_context, frame.tab_context),
+            ([0.0; 4], [0.0; 4])
+        );
     }
 
     #[test]
     fn a_text_moves_only_when_its_hash_changes() {
         let mut track = PaneTrack::default();
-        assert!(!track.set_text(ShaderEvent::Title, 0, 5), "no title is the starting state");
+        assert!(
+            !track.set_text(ShaderEvent::Title, 0, 5),
+            "no title is the starting state"
+        );
         assert!(track.set_text(ShaderEvent::Title, 0xD503_D7BF, 10));
         assert!(!track.set_text(ShaderEvent::Title, 0xD503_D7BF, 20));
         assert!(track.set_text(ShaderEvent::Directory, 0xF448_83B6, 30));
         let frame = track.frame(40, Around::default());
-        assert_eq!(frame.title, TextTrack { hash: 0xD503_D7BF, changed_us: Some(10) });
-        assert_eq!(frame.directory, TextTrack { hash: 0xF448_83B6, changed_us: Some(30) });
+        assert_eq!(
+            frame.title,
+            TextTrack {
+                hash: 0xD503_D7BF,
+                changed_us: Some(10)
+            }
+        );
+        assert_eq!(
+            frame.directory,
+            TextTrack {
+                hash: 0xF448_83B6,
+                changed_us: Some(30)
+            }
+        );
     }
 
     #[test]
@@ -389,8 +442,14 @@ mod tests {
         track.note_output(100, 20);
         track.note_output(100, 30);
         let frame = track.frame(40, Around::default());
-        assert_eq!((frame.output_us, frame.output_rate), (Some(20), OutputRate::Normal));
-        assert_eq!(track.frame(1_000_020, Around::default()).output_rate, OutputRate::Quiet);
+        assert_eq!(
+            (frame.output_us, frame.output_rate),
+            (Some(20), OutputRate::Normal)
+        );
+        assert_eq!(
+            track.frame(1_000_020, Around::default()).output_rate,
+            OutputRate::Quiet
+        );
     }
 
     #[test]
@@ -400,25 +459,54 @@ mod tests {
         let first = track.frame(6, Around::default()).mouse;
         assert_eq!(first.shadertoy, [10.0, 20.0, 10.0, 20.0]);
         assert_eq!(first.buttons, 1);
-        assert_eq!(first.click, Some(Click { position: [10.0, 20.0], at_us: 5 }));
-        assert_eq!(track.frame(7, Around::default()).mouse.shadertoy, [10.0, 20.0, 10.0, -20.0]);
+        assert_eq!(
+            first.click,
+            Some(Click {
+                position: [10.0, 20.0],
+                at_us: 5
+            })
+        );
+        assert_eq!(
+            track.frame(7, Around::default()).mouse.shadertoy,
+            [10.0, 20.0, 10.0, -20.0]
+        );
     }
 
     #[test]
     fn shadertoy_date_counts_months_from_zero_and_seconds_from_midnight() {
-        assert_eq!(shadertoy_date(2026, 10, 11, 13, 30, 15.5), [2026.0, 9.0, 11.0, 48_615.5]);
+        assert_eq!(
+            shadertoy_date(2026, 10, 11, 13, 30, 15.5),
+            [2026.0, 9.0, 11.0, 48_615.5]
+        );
     }
 
     #[test]
     fn a_surface_point_maps_to_the_cell_area_y_up() {
-        let geometry = SurfaceGeometry { size_px: (200, 100), scale: 2.0, top_inset_px: 20 };
+        let geometry = SurfaceGeometry {
+            size_px: (200, 100),
+            scale: 2.0,
+            top_inset_px: 20,
+        };
         let at = cell_area_point(geometry, 10.0, 20.0).expect("a scale");
         assert_eq!(at, [20.0, 60.0]);
         assert!(in_cell_area(geometry, at));
         let strip = cell_area_point(geometry, 10.0, 5.0).expect("a scale");
-        assert!(!in_cell_area(geometry, strip), "the header strip is not the cell area");
+        assert!(
+            !in_cell_area(geometry, strip),
+            "the header strip is not the cell area"
+        );
         assert!(!in_cell_area(geometry, [250.0, 10.0]), "right of the cells");
-        assert_eq!(cell_area_point(SurfaceGeometry { scale: 0.0, ..geometry }, 1.0, 1.0), None);
+        assert_eq!(
+            cell_area_point(
+                SurfaceGeometry {
+                    scale: 0.0,
+                    ..geometry
+                },
+                1.0,
+                1.0
+            ),
+            None
+        );
     }
 
     #[test]
@@ -431,8 +519,7 @@ mod tests {
 #[cfg(test)]
 mod display_tests {
     use super::*;
-    use tililix_core::{PaneId
-, SplitDirection, TabId};
+    use tililix_core::{PaneId, SplitDirection, TabId};
 
     fn pump(rounds: usize) {
         let ctx = glib::MainContext::default();
@@ -474,7 +561,12 @@ mod display_tests {
     }
 
     fn leaves(app: &crate::application::Application, tid: TabId) -> Vec<PaneId> {
-        app.workspace().borrow().tab(tid).expect("tab").layout.leaves()
+        app.workspace()
+            .borrow()
+            .tab(tid)
+            .expect("tab")
+            .layout
+            .leaves()
     }
 
     fn terminal(tab: &TabWidget, pane: PaneId) -> TerminalWidget {
@@ -498,11 +590,18 @@ mod display_tests {
         assert!(inputs.bell_us.is_some_and(|at| at >= before));
         assert!(inputs.notification_us.is_some_and(|at| at >= before));
         assert!(inputs.output_us.is_some_and(|at| at >= before));
-        assert_eq!(inputs.tab_origin_us, 0, "a pane outside any tab has no tab clock");
+        assert_eq!(
+            inputs.tab_origin_us, 0,
+            "a pane outside any tab has no tab clock"
+        );
         let wakes = pane.shader_wakes_for_test();
         pane.process_output(b"\x1b]2;vim\x07");
         pump(20);
-        assert_eq!(pane.pane_inputs(now()).title, inputs.title, "the same title is no change");
+        assert_eq!(
+            pane.pane_inputs(now()).title,
+            inputs.title,
+            "the same title is no change"
+        );
         assert_eq!(pane.shader_wakes_for_test(), wakes, "and wakes nothing");
     }
 
@@ -518,12 +617,18 @@ mod display_tests {
         pane.note_pointer_press(1, 50.0, inset / 2.0);
         pane.note_pointer_release(1);
         let missed = pane.pane_inputs(now()).mouse;
-        assert_eq!((missed.click, missed.buttons, missed.shadertoy), (None, 0, [0.0; 4]));
+        assert_eq!(
+            (missed.click, missed.buttons, missed.shadertoy),
+            (None, 0, [0.0; 4])
+        );
         pane.note_pointer_press(1, 50.0, inset + 10.0);
         let hit = pane.pane_inputs(now()).mouse;
         assert_eq!(hit.buttons, 1);
         let click = hit.click.expect("a press on the cells counts");
-        assert!((click.position[0] - (50.0 * geometry.scale) as f32).abs() < 0.01, "{click:?}");
+        assert!(
+            (click.position[0] - (50.0 * geometry.scale) as f32).abs() < 0.01,
+            "{click:?}"
+        );
         assert!(hit.shadertoy[3] > 0.0, "just clicked: {hit:?}");
     }
 
@@ -531,11 +636,16 @@ mod display_tests {
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_inputs_scrolling_wakes_the_pane"]
     fn shader_inputs_scrolling_wakes_the_pane() {
         let (_window, pane) = quiet_pane_in_window();
-        let lines: Vec<u8> = (0..200).flat_map(|n| format!("line {n}\r\n").into_bytes()).collect();
+        let lines: Vec<u8> = (0..200)
+            .flat_map(|n| format!("line {n}\r\n").into_bytes())
+            .collect();
         pane.process_output(&lines);
         pump(100);
         let adjustment = pane.scroll_adjustment();
-        assert!(adjustment.upper() > adjustment.page_size(), "precondition: there is history");
+        assert!(
+            adjustment.upper() > adjustment.page_size(),
+            "precondition: there is history"
+        );
         let before = pane.shader_wakes_for_test();
         adjustment.set_value(adjustment.value() - 10.0);
         pump(20);
@@ -575,21 +685,43 @@ mod display_tests {
         let second_tab = app.tab_widget(second).expect("the second tab's widget");
         second_tab.split_focused(SplitDirection::Horizontal, None);
         pump(400);
-        assert_ne!(app.tab_origin_us(first), app.tab_origin_us(second), "precondition");
+        assert_ne!(
+            app.tab_origin_us(first),
+            app.tab_origin_us(second),
+            "precondition"
+        );
         let pane = leaves(&app, second)[1];
         let moving = terminal(&second_tab, pane);
-        assert_eq!(moving.pane_inputs(now()).tab_origin_us, app.tab_origin_us(second));
-        let target = app.workspace().borrow().tab(first).expect("first tab").layout.focused();
+        assert_eq!(
+            moving.pane_inputs(now()).tab_origin_us,
+            app.tab_origin_us(second)
+        );
+        let target = app
+            .workspace()
+            .borrow()
+            .tab(first)
+            .expect("first tab")
+            .layout
+            .focused();
         let moved = app
             .workspace()
             .borrow_mut()
-            .move_pane_to_tab(second, pane, first, target, tililix_core::DragQuadrant::Right)
+            .move_pane_to_tab(
+                second,
+                pane,
+                first,
+                target,
+                tililix_core::DragQuadrant::Right,
+            )
             .expect("a move");
         crate::reconcile::apply(&app, &moved);
         pump(400);
         let arrived = terminal(&first_tab, pane);
         assert_eq!(arrived, moving, "the pane kept its widget");
-        assert_eq!(arrived.pane_inputs(now()).tab_origin_us, app.tab_origin_us(first));
+        assert_eq!(
+            arrived.pane_inputs(now()).tab_origin_us,
+            app.tab_origin_us(first)
+        );
     }
 
     #[test]
@@ -625,7 +757,10 @@ mod display_tests {
         pump(400);
         let holder = app.tab_widget(tid).expect("the tab is still registered");
         assert_eq!(app.tab_origin_us(tid), origin);
-        assert_eq!(terminal(&holder, pane).pane_inputs(now()).tab_origin_us, origin);
+        assert_eq!(
+            terminal(&holder, pane).pane_inputs(now()).tab_origin_us,
+            origin
+        );
     }
 
     #[test]
@@ -657,34 +792,60 @@ mod display_tests {
         assert_eq!((left.pane_index, right.pane_index), (1, 2));
         assert_eq!((left.edges, left.neighbours), (1 | 4 | 8, 2));
         assert_eq!((right.edges, right.neighbours), (2 | 4 | 8, 1));
-        assert!(left.rect[0].abs() < 0.01 && right.rect[0] > 0.4, "{left:?} {right:?}");
-        assert!(left.rect[1].abs() < 0.01, "cell areas reach the tab's bottom: {left:?}");
+        assert!(
+            left.rect[0].abs() < 0.01 && right.rect[0] > 0.4,
+            "{left:?} {right:?}"
+        );
+        assert!(
+            left.rect[1].abs() < 0.01,
+            "cell areas reach the tab's bottom: {left:?}"
+        );
         assert!(left.rect[3] < 1.0, "the header is not cell area: {left:?}");
         assert!(left.tab_size_px[0] > 0.0 && left.tab_size_px == right.tab_size_px);
         tab.toggle_maximize(panes[0]);
         pump(600);
         let alone = terminal(&tab, panes[0]).pane_inputs(now()).layout;
-        assert_eq!((alone.pane_count, alone.pane_index, alone.edges, alone.neighbours), (1, 1, 15, 0));
+        assert_eq!(
+            (
+                alone.pane_count,
+                alone.pane_index,
+                alone.edges,
+                alone.neighbours
+            ),
+            (1, 1, 15, 0)
+        );
     }
 
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_inputs_context_colours_reach_pane_inputs"]
     fn shader_inputs_context_colours_reach_pane_inputs() {
         use tililix_core::context::{ContextColorSpec, ContextTag};
-        let tag = |hue| ContextTag { color: ContextColorSpec::Harmonized { hue, chroma: 48.0 } };
+        let tag = |hue| ContextTag {
+            color: ContextColorSpec::Harmonized { hue, chroma: 48.0 },
+        };
         let (app, tid, tab) = seeded_app();
         tab.split_focused(SplitDirection::Horizontal, None);
         pump(400);
         let panes = leaves(&app, tid);
         let plain = terminal(&tab, panes[0]).pane_inputs(now());
-        assert_eq!((plain.pane_context, plain.tab_context), ([0.0; 4], [0.0; 4]));
-        let summary = app.workspace().borrow_mut().set_tab_context(tid, Some(tag(25.0))).expect("a tab colour");
+        assert_eq!(
+            (plain.pane_context, plain.tab_context),
+            ([0.0; 4], [0.0; 4])
+        );
+        let summary = app
+            .workspace()
+            .borrow_mut()
+            .set_tab_context(tid, Some(tag(25.0)))
+            .expect("a tab colour");
         crate::reconcile::apply(&app, &summary);
         pump(100);
         let [first, second] = [panes[0], panes[1]].map(|p| terminal(&tab, p).pane_inputs(now()));
         assert_eq!(first.tab_context[3], 1.0, "the tab's colour");
         for inputs in [&first, &second] {
-            assert_eq!(inputs.pane_context, first.tab_context, "no own colour: the tab's");
+            assert_eq!(
+                inputs.pane_context, first.tab_context,
+                "no own colour: the tab's"
+            );
             assert_eq!(inputs.tab_context, first.tab_context);
         }
         // A pane colour unlike the tab's dissolves the tab colour: the other pane keeps it as
@@ -700,7 +861,10 @@ mod display_tests {
         let kept = terminal(&tab, panes[1]).pane_inputs(now());
         assert_eq!((own.pane_context[3], own.tab_context), (1.0, [0.0; 4]));
         assert_ne!(own.pane_context, first.tab_context, "the pane's own colour");
-        assert_eq!((kept.pane_context, kept.tab_context), (first.tab_context, [0.0; 4]));
+        assert_eq!(
+            (kept.pane_context, kept.tab_context),
+            (first.tab_context, [0.0; 4])
+        );
     }
 
     /// Moves the tab's outermost divider to `fraction` of its span, as a drag does.
@@ -734,28 +898,69 @@ mod display_tests {
         pump(600);
         let focused_id = tab.focused_pane();
         let focused = terminal(&tab, focused_id);
-        let other_id = leaves(&app, tid).into_iter().find(|&p| p != focused_id).expect("two panes");
+        let other_id = leaves(&app, tid)
+            .into_iter()
+            .find(|&p| p != focused_id)
+            .expect("two panes");
         let other = terminal(&tab, other_id);
         // Equal titles: moving the focus leaves the tab name as it is.
         for pane in [&focused, &other] {
             pane.process_output(b"\x1b]2;same\x07");
         }
         pump(50);
-        let wakes = || (focused.shader_wakes_for_test(), other.shader_wakes_for_test());
+        let wakes = || {
+            (
+                focused.shader_wakes_for_test(),
+                other.shader_wakes_for_test(),
+            )
+        };
         let step = |act: &dyn Fn(), what: &str, focused_wakes: bool, other_wakes: bool| {
             let before = wakes();
             act();
             pump(100);
             let after = wakes();
-            assert_eq!(after.0 > before.0, focused_wakes, "{what}: focused pane {before:?} → {after:?}");
-            assert_eq!(after.1 > before.1, other_wakes, "{what}: other pane {before:?} → {after:?}");
+            assert_eq!(
+                after.0 > before.0,
+                focused_wakes,
+                "{what}: focused pane {before:?} → {after:?}"
+            );
+            assert_eq!(
+                after.1 > before.1,
+                other_wakes,
+                "{what}: other pane {before:?} → {after:?}"
+            );
         };
-        step(&|| other.process_output(b"\x1b]2;other\x07"), "title of the other pane", false, true);
-        step(&|| other.process_output(b"\x1b]7;file:///tmp\x07"), "directory of the other pane", false, true);
-        step(&|| other.note_shader_event(ShaderEvent::KeyPress), "key press", false, true);
-        step(&|| other.process_output(b"\x1b]2;same\x07"), "title back", false, true);
+        step(
+            &|| other.process_output(b"\x1b]2;other\x07"),
+            "title of the other pane",
+            false,
+            true,
+        );
+        step(
+            &|| other.process_output(b"\x1b]7;file:///tmp\x07"),
+            "directory of the other pane",
+            false,
+            true,
+        );
+        step(
+            &|| other.note_shader_event(ShaderEvent::KeyPress),
+            "key press",
+            false,
+            true,
+        );
+        step(
+            &|| other.process_output(b"\x1b]2;same\x07"),
+            "title back",
+            false,
+            true,
+        );
         step(&|| tab.request_focus(other_id), "focus move", true, true);
-        step(&|| other.process_output(b"\x1b]2;renamed\x07"), "tab name", true, true);
+        step(
+            &|| other.process_output(b"\x1b]2;renamed\x07"),
+            "tab name",
+            true,
+            true,
+        );
         step(&|| drag_first_divider(&tab, 0.7), "layout", true, true);
     }
 }

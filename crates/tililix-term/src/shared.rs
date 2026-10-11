@@ -194,9 +194,10 @@ impl TerminalShared {
     fn note_directory(&self, raw: &[u8]) {
         use tililix_core::osc7::{hashed_path, HashedPath};
         match hashed_path(raw) {
-            HashedPath::Path(path) => self
-                .directory
-                .store(tililix_core::shader_inputs::text_hash(&path), Ordering::Release),
+            HashedPath::Path(path) => self.directory.store(
+                tililix_core::shader_inputs::text_hash(&path),
+                Ordering::Release,
+            ),
             HashedPath::Clear => self.directory.store(0, Ordering::Release),
             HashedPath::Ignore => {}
         }
@@ -503,15 +504,21 @@ mod wake_tests {
         assert_eq!(s.directory_hash(), 0xF448_83B6);
         // Split so the literal does not read as a machine's home path.
         let nested = concat!("kitty-shell-cwd://h/home/user", "/src");
-        s.merge_events(&mut vec![TerminalEvent::PwdReported(nested.as_bytes().to_vec())]);
+        s.merge_events(&mut vec![TerminalEvent::PwdReported(
+            nested.as_bytes().to_vec(),
+        )]);
         assert_eq!(s.directory_hash(), 0x8204_9EB8);
     }
 
     #[test]
     fn directory_hash_ignores_a_malformed_report_and_clears_on_an_empty_one() {
         let s = shared();
-        s.merge_events(&mut vec![TerminalEvent::PwdReported(b"file:///home/user".to_vec())]);
-        s.merge_events(&mut vec![TerminalEvent::PwdReported(b"http://h/x".to_vec())]);
+        s.merge_events(&mut vec![TerminalEvent::PwdReported(
+            b"file:///home/user".to_vec(),
+        )]);
+        s.merge_events(&mut vec![TerminalEvent::PwdReported(
+            b"http://h/x".to_vec(),
+        )]);
         assert_eq!(s.directory_hash(), 0xF448_83B6);
         s.merge_events(&mut vec![TerminalEvent::PwdReported(Vec::new())]);
         assert_eq!(s.directory_hash(), 0);

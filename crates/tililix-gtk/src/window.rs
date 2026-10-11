@@ -105,7 +105,8 @@ mod imp {
         /// Chain keys whose failure notice this window showed.
         pub(super) shader_notices: RefCell<std::collections::HashSet<tililix_core::ChainKey>>,
         /// The pane that last held the keyboard focus in this window.
-        pub(super) shader_focus: RefCell<Option<glib::WeakRef<crate::terminal_widget::TerminalWidget>>>,
+        pub(super) shader_focus:
+            RefCell<Option<glib::WeakRef<crate::terminal_widget::TerminalWidget>>>,
         /// The tab overview, kept to read and close it.
         pub(super) tab_overview: RefCell<Option<adw::TabOverview>>,
         /// The page a tab drag last detached from this view, with its
@@ -2118,11 +2119,15 @@ impl Window {
     fn on_pane_focus_moved(&self) {
         use crate::terminal_widget::TerminalWidget;
         let next = gtk4::prelude::GtkWindowExt::focus(self).and_then(|widget| {
-            widget.clone().downcast::<TerminalWidget>().ok().or_else(|| {
-                widget
-                    .ancestor(TerminalWidget::static_type())
-                    .and_downcast::<TerminalWidget>()
-            })
+            widget
+                .clone()
+                .downcast::<TerminalWidget>()
+                .ok()
+                .or_else(|| {
+                    widget
+                        .ancestor(TerminalWidget::static_type())
+                        .and_downcast::<TerminalWidget>()
+                })
         });
         let previous = self
             .imp()
