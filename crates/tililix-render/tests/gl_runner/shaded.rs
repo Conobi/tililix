@@ -379,3 +379,11 @@ vec4 background(vec2 fragCoord, vec4 picture) {
     return vec4(0.0, 0.0, 1.0, 1.0);
 }
 ";
+
+/// The context's own caps and the lowest dialect of its API forced on the same context.
+pub fn dialect_caps(api: GlApi, caps: &GlCaps) -> [GlCaps; 2] {
+    match api {
+        GlApi::Gl33Core => [caps.clone(), at_version(caps, (3, 3))],
+        GlApi::Gles30 => [caps.clone(), at_version(caps, (3, 0))],
+    }
+}
