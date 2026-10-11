@@ -2,6 +2,12 @@
 //! cell grid) and the GLSL program of each function: a prelude (uniform blocks, samplers, cell
 //! helpers) and a wrapper `main()` around the author's function.
 
+use super::dialect::{
+    extension_line, normalize_wrappers, precision, version_line, ShaderDialect, CURSOR_STYLES,
+    GLOBALS, TEXTURE2D,
+};
+use super::source::ShaderSource;
+
 /// One function a Tililix shader may define, by its GLSL name (`bufferA` … `front`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TililixFunction {
@@ -261,9 +267,358 @@ bool tililixCellIs(TililixCell c, uint flag) { return (c.flags & flag) != 0u; }
 bool tililixCellStyled(TililixCell c, uint style) { return (c.style & style) != 0u; }
 ";
 
+/// Every wrapper's colour output.
+const OUTPUT: &str = "layout(location = 0) out vec4 _fragColor;\n";
+
+/// `moveLetter`'s pass: one texel per cell (row 0 at y 0), adding its shift to the sum so far.
+const MOVE_LETTER_MAIN: &str = "void main() {
+    ivec2 cell = ivec2(gl_FragCoord.xy);
+    _fragColor = vec4(texelFetch(_tl_shift_in, cell, 0).xy + moveLetter(cell), 0.0, 0.0);
+}
+";
+
+/// `warp`'s pass: text and cursor pictures taken at `warp(p)`, transparent on both outputs
+/// when that point leaves `[0, tililixPassSize)`.
+const WARP_MAIN: &str = "layout(location = 1) out vec4 _tl_cursor_out;
+void main() {
+    vec2 ink = warp(gl_FragCoord.xy);
+    if (any(lessThan(ink, vec2(0.0))) || any(greaterThanEqual(ink, tililixPassSize))) {
+        _fragColor = vec4(0.0);
+        _tl_cursor_out = vec4(0.0);
+        return;
+    }
+    _fragColor = texture(_tl_warp_text, ink / tililixPassSize);
+    _tl_cursor_out = texture(_tl_warp_cursor, ink / tililixPassSize);
+}
+";
+
+/// The prototype of `function` and the `main()` that calls it.
+fn wrapper(function: TililixFunction) -> String {
+    let name = function.name();
+    match function {
+        TililixFunction::BufferA
+        | TililixFunction::BufferB
+        | TililixFunction::BufferC
+        | TililixFunction::BufferD => format!(
+            "vec4 {name}(vec2 fragCoord);\n{OUTPUT}void main() {{ _fragColor = {name}(gl_FragCoord.xy); }}\n"
+        ),
+        TililixFunction::MoveLetter => {
+            format!("vec2 moveLetter(ivec2 cell);\n{OUTPUT}{MOVE_LETTER_MAIN}")
+        }
+        TililixFunction::Warp => format!("vec2 warp(vec2 fragCoord);\n{OUTPUT}{WARP_MAIN}"),
+        TililixFunction::Background | TililixFunction::Cursor | TililixFunction::Front => format!(
+            "vec4 {name}(vec2 fragCoord, vec4 picture);\n{OUTPUT}void main() {{\n    \
+             ivec2 pixel = ivec2(gl_FragCoord.xy);\n    \
+             vec4 c = {name}(gl_FragCoord.xy, texelFetch(tililixPicture, pixel, 0));\n    \
+             float l = texelFetch(_tl_limit, pixel, 0).r;\n    \
+             _fragColor = c.a > l ? c * (l / c.a) : c;\n}}\n"
+        ),
+    }
+}
+
+/// `text` with each physical line inside `lines` (first, last; 1-based) emptied, newlines
+/// kept, so line numbers do not move.
+fn blank_lines(text: &str, lines: &[(usize, usize)]) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (index, line) in text.split_inclusive('\n').enumerate() {
+        let number = index + 1;
+        if lines
+            .iter()
+            .any(|&(first, last)| (first..=last).contains(&number))
+        {
+            if line.ends_with('\n') {
+                out.push('\n');
+            }
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+/// One function's fragment program text: the dialect head, Ghostty's `Globals`, both Tililix
+/// blocks, the prelude, the samplers of the file's buffers, the ES `normalize` wrappers when
+/// needed, the wrapper `main()`, `#line 1`, then the user text with every `#pragma tililix…`
+/// line emptied. Pre: `source.tililix()` has `function` (else the program fails to link).
+pub fn assemble_tililix(
+    dialect: ShaderDialect,
+    source: &ShaderSource,
+    function: TililixFunction,
+) -> String {
+    let buffers = source.tililix().map_or([None; 4], |layout| layout.buffers);
+    let mut text = [
+        version_line(dialect),
+        extension_line(dialect),
+        precision(dialect),
+        GLOBALS,
+        TILILIX_BLOCKS,
+        CURSOR_STYLES,
+        TEXTURE2D,
+        CONSTANTS,
+        SAMPLERS,
+    ]
+    .concat();
+    for (spec, sampler) in buffers.iter().zip(BUFFER_SAMPLERS) {
+        if spec.is_some() {
+            text.push_str(sampler);
+        }
+    }
+    for piece in [
+        PRIVATE_SAMPLERS,
+        PASS_SIZE,
+        HELPERS,
+        normalize_wrappers(dialect, source),
+    ] {
+        text.push_str(piece);
+    }
+    text.push_str(&wrapper(function));
+    text.push_str("#line 1\n");
+    text.push_str(&blank_lines(source.text(), source.pragma_lines()));
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shader::dialect::{ShaderDialect, CURSOR_STYLES, GLOBALS};
+    use crate::shader::source::{validate, ShaderSource};
+
+    const ES: &str = "precision highp float;\nprecision highp int;\nprecision highp sampler2D;\n";
+
+    const BACKGROUND_WRAPPER: &str = "vec4 background(vec2 fragCoord, vec4 picture);
+layout(location = 0) out vec4 _fragColor;
+void main() {
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    vec4 c = background(gl_FragCoord.xy, texelFetch(tililixPicture, pixel, 0));
+    float l = texelFetch(_tl_limit, pixel, 0).r;
+    _fragColor = c.a > l ? c * (l / c.a) : c;
+}
+";
+
+    const MOVE_LETTER_WRAPPER: &str = "vec2 moveLetter(ivec2 cell);
+layout(location = 0) out vec4 _fragColor;
+void main() {
+    ivec2 cell = ivec2(gl_FragCoord.xy);
+    _fragColor = vec4(texelFetch(_tl_shift_in, cell, 0).xy + moveLetter(cell), 0.0, 0.0);
+}
+";
+
+    const WARP_WRAPPER: &str = "vec2 warp(vec2 fragCoord);
+layout(location = 0) out vec4 _fragColor;
+layout(location = 1) out vec4 _tl_cursor_out;
+void main() {
+    vec2 ink = warp(gl_FragCoord.xy);
+    if (any(lessThan(ink, vec2(0.0))) || any(greaterThanEqual(ink, tililixPassSize))) {
+        _fragColor = vec4(0.0);
+        _tl_cursor_out = vec4(0.0);
+        return;
+    }
+    _fragColor = texture(_tl_warp_text, ink / tililixPassSize);
+    _tl_cursor_out = texture(_tl_warp_cursor, ink / tililixPassSize);
+}
+";
+
+    fn heads() -> Vec<(ShaderDialect, String)> {
+        vec![
+            (ShaderDialect::Glsl430Core, "#version 430 core\n".to_owned()),
+            (
+                ShaderDialect::Glsl330Core { pack420: false },
+                "#version 330 core\n".to_owned(),
+            ),
+            (
+                ShaderDialect::Glsl330Core { pack420: true },
+                "#version 330 core\n#extension GL_ARB_shading_language_420pack : enable\n"
+                    .to_owned(),
+            ),
+            (
+                ShaderDialect::Essl31 {
+                    version: (3, 1),
+                    implicit_conversions: true,
+                },
+                format!(
+                    "#version 310 es\n#extension GL_EXT_shader_implicit_conversions : enable\n{ES}"
+                ),
+            ),
+            (
+                ShaderDialect::Essl31 {
+                    version: (3, 2),
+                    implicit_conversions: false,
+                },
+                format!("#version 320 es\n{ES}"),
+            ),
+            (ShaderDialect::Essl30, format!("#version 300 es\n{ES}")),
+        ]
+    }
+
+    fn source(text: &str) -> ShaderSource {
+        validate(text.as_bytes().to_vec()).unwrap_or_else(|e| panic!("{text:?}: {e}"))
+    }
+
+    /// A marked file with every function and all four buffers.
+    fn every() -> ShaderSource {
+        source(
+            "#pragma tililix\n\
+             vec4 bufferA(vec2 p) { return vec4(0.0); }\n\
+             vec4 bufferB(vec2 p) { return vec4(0.0); }\n\
+             vec4 bufferC(vec2 p) { return vec4(0.0); }\n\
+             vec4 bufferD(vec2 p) { return vec4(0.0); }\n\
+             vec2 moveLetter(ivec2 c) { return vec2(0.0); }\n\
+             vec2 warp(vec2 p) { return p; }\n\
+             vec4 background(vec2 p, vec4 c) { return c; }\n\
+             vec4 cursor(vec2 p, vec4 c) { return c; }\n\
+             vec4 front(vec2 p, vec4 c) { return c; }\n",
+        )
+    }
+
+    #[test]
+    fn tililix_assemble_exact_prelude_per_dialect() {
+        let text = "#pragma tililix\n#pragma tililix buffer C size 4x4\n\
+                    vec4 bufferA(vec2 p) { return vec4(0.0); }\n\
+                    vec4 bufferC(vec2 p) { return vec4(1.0); }\n\
+                    vec4 background(vec2 p, vec4 c) { return c; }\n";
+        let user = "\n\nvec4 bufferA(vec2 p) { return vec4(0.0); }\n\
+                    vec4 bufferC(vec2 p) { return vec4(1.0); }\n\
+                    vec4 background(vec2 p, vec4 c) { return c; }\n";
+        let marked = source(text);
+        for (dialect, head) in heads() {
+            let expected = format!(
+                "{head}{GLOBALS}{TILILIX_BLOCKS}{CURSOR_STYLES}#define texture2D texture\n\
+                 {CONSTANTS}{SAMPLERS}uniform sampler2D BufferA;\nuniform sampler2D BufferC;\n\
+                 {PRIVATE_SAMPLERS}uniform vec2 tililixPassSize;\n{HELPERS}{BACKGROUND_WRAPPER}\
+                 #line 1\n{user}"
+            );
+            assert_eq!(
+                assemble_tililix(dialect, &marked, TililixFunction::Background),
+                expected,
+                "{dialect:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tililix_assemble_wrapper_per_function() {
+        let every = every();
+        let wrapper = |f| {
+            let program = assemble_tililix(ShaderDialect::Essl30, &every, f);
+            let start = program.find(HELPERS).expect("helpers") + HELPERS.len();
+            let end = program.find("#line 1\n").expect("the line directive");
+            program[start..end].to_owned()
+        };
+        assert_eq!(
+            wrapper(TililixFunction::BufferB),
+            "vec4 bufferB(vec2 fragCoord);\nlayout(location = 0) out vec4 _fragColor;\n\
+             void main() { _fragColor = bufferB(gl_FragCoord.xy); }\n"
+        );
+        assert_eq!(wrapper(TililixFunction::MoveLetter), MOVE_LETTER_WRAPPER);
+        assert_eq!(wrapper(TililixFunction::Warp), WARP_WRAPPER);
+        assert_eq!(wrapper(TililixFunction::Background), BACKGROUND_WRAPPER);
+        assert_eq!(
+            wrapper(TililixFunction::Cursor),
+            BACKGROUND_WRAPPER.replace("background", "cursor")
+        );
+        assert_eq!(
+            wrapper(TililixFunction::Front),
+            BACKGROUND_WRAPPER.replace("background", "front")
+        );
+        for f in TililixFunction::ALL {
+            let program = assemble_tililix(ShaderDialect::Glsl430Core, &every, f);
+            assert!(
+                !program.contains("iChannel0") && !program.contains("mainImage"),
+                "{f:?}"
+            );
+            assert_eq!(program.matches("out vec4 _fragColor;").count(), 1, "{f:?}");
+            assert_eq!(
+                program.contains("_tl_cursor_out"),
+                f == TililixFunction::Warp
+            );
+            for buffer in ["BufferA", "BufferB", "BufferC", "BufferD"] {
+                assert!(program.contains(&format!("uniform sampler2D {buffer};\n")));
+            }
+        }
+    }
+
+    #[test]
+    fn tililix_assemble_blanks_pragma_lines_and_keeps_line_numbers() {
+        let text = "// koi\n#pragma tililix\n#pragma tililix buffer A \\\n  size 8x8\r\n\
+                    vec4 bufferA(vec2 p) { return vec4(0.0); }\n\
+                    #pragma tililix buffer B /* two\nlines */\n\
+                    vec4 bufferB(vec2 p) { return vec4(0.0); }\n\
+                    vec4 front(vec2 p, vec4 c) { return c; }";
+        let user = "// koi\n\n\n\nvec4 bufferA(vec2 p) { return vec4(0.0); }\n\n\n\
+                    vec4 bufferB(vec2 p) { return vec4(0.0); }\n\
+                    vec4 front(vec2 p, vec4 c) { return c; }";
+        let marked = source(text);
+        for f in [
+            TililixFunction::BufferA,
+            TililixFunction::BufferB,
+            TililixFunction::Front,
+        ] {
+            let program = assemble_tililix(ShaderDialect::Glsl430Core, &marked, f);
+            assert!(program.ends_with(&format!("\n#line 1\n{user}")), "{f:?}");
+            assert_eq!(program.matches("#line").count(), 1);
+            assert!(!program.contains("#pragma"));
+        }
+    }
+
+    #[test]
+    fn tililix_assemble_normalize_wrappers_on_es_only() {
+        let marked = source(
+            "#pragma tililix\nvec2 normalize(vec2 v, float k) { return v * k; }\n\
+             vec4 front(vec2 p, vec4 c) { return c; }\n",
+        );
+        for (dialect, _) in heads() {
+            let program = assemble_tililix(dialect, &marked, TililixFunction::Front);
+            let es = matches!(
+                dialect,
+                ShaderDialect::Essl31 { .. } | ShaderDialect::Essl30
+            );
+            let define = program.find("#define normalize _tl_normalize\n");
+            assert_eq!(define.is_some(), es, "{dialect:?}");
+            if let Some(at) = define {
+                assert!(program.find(HELPERS).expect("helpers") < at);
+                assert!(at < program.find("void main()").expect("the wrapper"));
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn tililix_assemble_keeps_line_numbers(
+            lines in proptest::collection::vec(proptest::prop_oneof![
+                proptest::prelude::Just("#pragma tililix buffer A \\"),
+                proptest::prelude::Just("#pragma tililix buffer B size 8x8"),
+                proptest::prelude::Just("  size 4x4"),
+                proptest::prelude::Just("/* a"),
+                proptest::prelude::Just("b */"),
+                proptest::prelude::Just("// c"),
+                proptest::prelude::Just(""),
+                proptest::prelude::Just("float x;\\"),
+                proptest::prelude::Just("vec4 bufferA(vec2 p) { return vec4(0.0); }"),
+                proptest::prelude::Just("vec4 bufferB(vec2 p) { return vec4(0.0); }"),
+                proptest::prelude::Just("\r"),
+            ], 0..24)
+        ) {
+            let text = format!(
+                "#pragma tililix\n{}\nvec4 front(vec2 p, vec4 c) {{ return c; }}\n",
+                lines.join("\n")
+            );
+            if let Ok(marked) = validate(text.clone().into_bytes()) {
+                let program = assemble_tililix(ShaderDialect::Glsl430Core, &marked, TililixFunction::Front);
+                let user = program.split_once("\n#line 1\n").expect("the line directive").1;
+                proptest::prop_assert_eq!(user.matches('\n').count(), text.matches('\n').count());
+                for (index, (got, original)) in user.split('\n').zip(text.split('\n')).enumerate() {
+                    let number = index + 1;
+                    let blanked = marked
+                        .pragma_lines()
+                        .iter()
+                        .any(|&(first, last)| (first..=last).contains(&number));
+                    proptest::prop_assert_eq!(got, if blanked { "" } else { original });
+                }
+            }
+        }
+    }
 
     use crate::shader::inputs::{
         TILILIX_CLOCK_PERIOD_US, TILILIX_PANE_MEMBERS, TILILIX_SHADER_MEMBERS,
