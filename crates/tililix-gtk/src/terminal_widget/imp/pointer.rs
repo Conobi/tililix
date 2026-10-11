@@ -315,6 +315,13 @@ impl super::TerminalWidget {
             imp.sel.is_selecting.set(false);
             imp.stop_selection_scroll();
         });
+        // A cancelled sequence ends without `released`: the shader mouse must not stay held.
+        let weak_widget = widget.downgrade();
+        click_gesture.connect_cancel(move |_, _| {
+            if let Some(widget) = weak_widget.upgrade() {
+                widget.note_pointer_cancel();
+            }
+        });
         widget.add_controller(click_gesture);
 
         // --- Mouse motion (URL hover + selection drag) ---

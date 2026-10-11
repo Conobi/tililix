@@ -203,6 +203,20 @@ fn context_rgba(rgb: Option<(u8, u8, u8)>) -> [f32; 4] {
     })
 }
 
+/// The sRGB colour a context shows on a pane with `profile` (its scheme). Without a scheme a
+/// fixed colour is still its own; a harmonized one has no colour yet.
+pub(crate) fn context_rgb(
+    spec: &tililix_core::context::ContextColorSpec,
+    profile: Option<&tililix_core::context::SchemeColorProfile>,
+) -> Option<(u8, u8, u8)> {
+    use tililix_core::context::ContextColorSpec;
+    match (profile, spec) {
+        (Some(profile), _) => Some(profile.resolve_context_color(spec)),
+        (None, ContextColorSpec::Fixed(c)) => Some((c.r, c.g, c.b)),
+        (None, ContextColorSpec::Harmonized { .. }) => None,
+    }
+}
+
 /// The running Tililix application; `None` without one (unit tests).
 fn application() -> Option<crate::application::Application> {
     gio::Application::default()
@@ -239,10 +253,11 @@ impl TerminalWidget {
         }
     }
 
-    /// Wakes the pane for an event. For now: one animation step (`anim_seq` + 1) and one
-    /// draw, whatever the pane's animation setting.
+    /// Wakes the pane for an event. For now: when a shader runs in the pane, one animation
+    /// step (`anim_seq` + 1) and one paced draw, whatever the pane's animation setting;
+    /// nothing otherwise.
     pub(crate) fn wake_for_event(&self) {
-        self.advance_animation();
+        self.wake_shader_frame();
     }
 
     /// The GTK-known inputs of the frame being built at `now_us` (frame-clock µs). Consumes
@@ -327,14 +342,22 @@ impl TerminalWidget {
         }
     }
 
-    /// GDK `button` went up: the end of a press is part of its click (`Click` event, so a
-    /// still pane shows Shadertoy's released sign).
+    /// GDK `button` went up: the end of a counted press is part of its click (`Click` event,
+    /// so a still pane shows Shadertoy's released sign); any other release wakes nothing.
     pub(crate) fn note_pointer_release(&self, button: u32) {
-        if !COUNTED_BUTTONS.contains(&button) {
-            return;
+        let ended = self.shader_track().borrow_mut().mouse.release(button);
+        if ended {
+            self.note_shader_event(ShaderEvent::Click);
         }
-        self.shader_track().borrow_mut().mouse.release(button);
-        self.note_shader_event(ShaderEvent::Click);
+    }
+
+    /// The click gesture's sequence was cancelled (grab broken, popover): a held press ends
+    /// as a release would, so later motion is no drag.
+    pub(crate) fn note_pointer_cancel(&self) {
+        let ended = self.shader_track().borrow_mut().mouse.cancel();
+        if ended {
+            self.note_shader_event(ShaderEvent::Click);
+        }
     }
 
     /// The layout the tab measured for this pane; the tab sends the `Layout` event itself.
@@ -514,6 +537,31 @@ mod tests {
         assert_eq!(context_rgba(None), [0.0; 4]);
         assert_eq!(context_rgba(Some((255, 0, 51))), [1.0, 0.0, 0.2, 1.0]);
     }
+
+    #[test]
+    fn a_context_without_a_scheme_keeps_a_fixed_colour() {
+        use tililix_core::context::{ContextColorSpec, SchemeColorProfile};
+        let fixed = ContextColorSpec::Fixed(tililix_core::config::HexColor { r: 1, g: 2, b: 3 });
+        let harmonized = ContextColorSpec::Harmonized {
+            hue: 25.0,
+            chroma: 48.0,
+        };
+        assert_eq!(context_rgb(&fixed, None), Some((1, 2, 3)));
+        assert_eq!(
+            context_rgb(&harmonized, None),
+            None,
+            "no scheme to harmonize with"
+        );
+        let scheme = tililix_core::color_scheme::bundled_color_schemes()
+            .get("catppuccin-mocha")
+            .expect("a bundled scheme");
+        let profile = SchemeColorProfile::from_scheme(scheme);
+
+        assert_eq!(
+            context_rgb(&harmonized, Some(&profile)),
+            Some(profile.resolve_context_color(&harmonized))
+        );
+    }
 }
 
 #[cfg(test)]
@@ -614,8 +662,14 @@ mod display_tests {
         let geometry = pane.surface_geometry().expect("a surface");
         assert!(geometry.top_inset_px > 0, "{geometry:?}");
         let inset = f64::from(geometry.top_inset_px) / geometry.scale;
+        let wakes = pane.shader_wakes_for_test();
         pane.note_pointer_press(1, 50.0, inset / 2.0);
         pane.note_pointer_release(1);
+        assert_eq!(
+            pane.shader_wakes_for_test(),
+            wakes,
+            "neither press nor release woke"
+        );
         let missed = pane.pane_inputs(now()).mouse;
         assert_eq!(
             (missed.click, missed.buttons, missed.shadertoy),
@@ -962,5 +1016,114 @@ mod display_tests {
             true,
         );
         step(&|| drag_first_divider(&tab, 0.7), "layout", true, true);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_inputs_a_cancelled_press_holds_no_button"]
+    fn shader_inputs_a_cancelled_press_holds_no_button() {
+        let (_window, pane) = quiet_pane_in_window();
+        pump(100);
+        pane.note_pointer_press(1, 50.0, 50.0);
+        assert_eq!(
+            pane.pane_inputs(now()).mouse.buttons,
+            1,
+            "precondition: a counted press"
+        );
+        let wakes = pane.shader_wakes_for_test();
+        pane.note_pointer_cancel();
+        assert_eq!(
+            pane.shader_wakes_for_test(),
+            wakes + 1,
+            "the end of the press wakes"
+        );
+        pane.note_pointer_motion(80.0, 80.0);
+        assert_eq!(
+            pane.shader_wakes_for_test(),
+            wakes + 1,
+            "later motion is no drag"
+        );
+        let mouse = pane.pane_inputs(now()).mouse;
+        assert_eq!(mouse.buttons, 0);
+        assert!(mouse.shadertoy[2] < 0.0, "released: {mouse:?}");
+        pane.note_pointer_cancel();
+        assert_eq!(
+            pane.shader_wakes_for_test(),
+            wakes + 1,
+            "nothing held: no wake"
+        );
+    }
+
+    /// A pane without a running shader neither steps its animation nor asks for a draw.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_inputs_a_shaderless_pane_draws_nothing_for_events"]
+    fn shader_inputs_a_shaderless_pane_draws_nothing_for_events() {
+        let (_window, pane) = quiet_pane_in_window();
+        pump(100);
+        let seq = pane.anim_seq_for_test();
+        pane.note_shader_event(ShaderEvent::KeyPress);
+        pane.process_output(b"\x1b]2;vim\x07");
+        pump(50);
+        assert!(
+            pane.shader_wakes_for_test() >= 2,
+            "the events were recorded"
+        );
+        assert_eq!(pane.anim_seq_for_test(), seq, "no animation step");
+        assert_eq!(pane.shader_wake_draws_for_test(), 0, "no draw asked for");
+    }
+
+    /// A pane whose shader runs steps once per event and draws that step.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_inputs_a_shader_pane_steps_on_an_event"]
+    fn shader_inputs_a_shader_pane_steps_on_an_event() {
+        use tililix_core::{Config, Profile, ShaderAnimation, ShaderPath};
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let mut config = Config {
+            default_profile: "fx".into(),
+            ..Config::default()
+        };
+        config.profiles.insert(
+            "fx".into(),
+            Profile {
+                shell: "cat".into(),
+                custom_shaders: vec![ShaderPath {
+                    raw: crate::presenter::test_support::corpus_path("crt.glsl")
+                        .display()
+                        .to_string(),
+                    optional: false,
+                }],
+                custom_shader_animation: ShaderAnimation::Off,
+                ..Profile::default()
+            },
+        );
+        let app = crate::application::Application::default();
+        app.set_config_for_test(config.clone());
+        crate::shaders::registry().on_config_replaced(None, &config);
+        crate::cli_ops::open_window(&app, None);
+        pump(300);
+        let tid = app.workspace().borrow().windows()[0].tabs[0];
+        let tab = app.tab_widget(tid).expect("seed tab widget");
+        let pane = terminal(&tab, tab.focused_pane());
+        let drawn_seq = || {
+            pane.last_frame_params()
+                .and_then(|p| p.shader)
+                .map(|s| s.anim_seq)
+        };
+        let until = |done: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !done() && std::time::Instant::now() < deadline {
+                pump(10);
+            }
+            done()
+        };
+        assert!(until(&|| drawn_seq().is_some()), "the chain linked");
+        let seq = pane.anim_seq_for_test();
+        pane.note_shader_event(ShaderEvent::KeyPress);
+        assert_eq!(pane.anim_seq_for_test(), seq + 1);
+        assert_eq!(pane.shader_wake_draws_for_test(), 1);
+        assert!(
+            until(&|| drawn_seq() == Some(seq + 1)),
+            "the step was drawn"
+        );
     }
 }

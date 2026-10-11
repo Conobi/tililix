@@ -2539,12 +2539,14 @@ impl TabWidget {
                     .scheme_color_profile()
                     .map(|profile| profile.resolve_context_color(spec))
             });
-            let tab_context = tab_spec.as_ref().and_then(|spec| {
-                terminal
-                    .scheme_color_profile()
-                    .map(|profile| profile.resolve_context_color(spec))
-            });
-            terminal.set_shader_context(context, tab_context);
+            let scheme = terminal.scheme_color_profile();
+            let shader_rgb = |spec: &tililix_core::context::ContextColorSpec| {
+                crate::shader_inputs::context_rgb(spec, scheme.as_ref())
+            };
+            terminal.set_shader_context(
+                spec.as_ref().and_then(shader_rgb),
+                tab_spec.as_ref().and_then(shader_rgb),
+            );
             let tint = context
                 .filter(|_| *strength > 0.0)
                 .map(|rgb| (rgb, *strength));

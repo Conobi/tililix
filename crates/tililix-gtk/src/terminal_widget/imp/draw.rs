@@ -81,6 +81,9 @@ pub(in crate::terminal_widget) struct FrameState {
     /// Draws the wake callback asked for (tests).
     #[cfg(test)]
     pub(in crate::terminal_widget) wake_draws: Cell<u64>,
+    /// Draws shader wakes asked for (tests).
+    #[cfg(test)]
+    pub(in crate::terminal_widget) shader_wake_draws: Cell<u64>,
     /// Params of the first frame handed to the presenter (tests).
     #[cfg(test)]
     pub(in crate::terminal_widget) first_params: RefCell<Option<FrameParams>>,
@@ -470,6 +473,12 @@ impl super::TerminalWidget {
         let driver = crate::shaders::animation_driver(ready, self.visibility_sample(), mode);
         self.set_frame_tick(driver == AnimationDriver::FrameClock);
         self.set_slow_tick(driver == AnimationDriver::SlowTick);
+    }
+
+    /// The pane's shader chain is linked: its frames run through it.
+    fn shader_running(&self) -> bool {
+        let key = self.frame.shader.borrow().as_ref().map(|s| s.key.clone());
+        key.is_some_and(|key| crate::shaders::registry().ready_chain(&key).is_some())
     }
 
     /// Installs or removes the surface tick that steps the animation every frame.
@@ -905,6 +914,36 @@ impl crate::terminal_widget::TerminalWidget {
     /// while it is borrowed.
     pub(crate) fn shader_track(&self) -> &RefCell<crate::shader_inputs::PaneTrack> {
         &self.imp().frame.shader_inputs
+    }
+
+    /// One shader wake: when the pane's shader chain is linked, moves `anim_seq` and asks
+    /// for a draw through the pane's output pacing (an unfocused pane waits for its window's
+    /// slow tick). A pane without a running shader draws nothing and takes no lock.
+    pub(crate) fn wake_shader_frame(&self) {
+        let imp = self.imp();
+        if !imp.shader_running() {
+            return;
+        }
+        imp.frame
+            .anim_seq
+            .set(imp.frame.anim_seq.get().wrapping_add(1));
+        #[cfg(test)]
+        imp.frame
+            .shader_wake_draws
+            .set(imp.frame.shader_wake_draws.get() + 1);
+        imp.request_output_draw();
+    }
+
+    /// The animation step the next frame carries. Test-only.
+    #[cfg(test)]
+    pub(crate) fn anim_seq_for_test(&self) -> u64 {
+        self.imp().frame.anim_seq.get()
+    }
+
+    /// Draws shader wakes asked for so far. Test-only.
+    #[cfg(test)]
+    pub(crate) fn shader_wake_draws_for_test(&self) -> u64 {
+        self.imp().frame.shader_wake_draws.get()
     }
 
     /// The pane surface's last geometry; `None` before the surface exists.
