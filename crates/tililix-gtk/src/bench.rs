@@ -8,7 +8,8 @@
 //! whose draws took the terminal lock, and a `boosts` line once a parse-thread boost was
 //! answered. Each frame-clock paint phase on the main thread adds one buffered `paint` line
 //! ([`PaintSplit`]). Each `paint` line ends in the cumulative draw-lock figures, then the
-//! draw-lock hold time and grid upload bytes since start-up, so any window's figures are the
+//! draw-lock hold time and hold count since start-up, the longest hold since the previous
+//! `paint` line, and the grid upload bytes since start-up, so any window's figures are the
 //! difference of two lines.
 //! CLI clients never initialise the recorder, so a client run from a bench
 //! build writes nothing.
@@ -88,6 +89,10 @@ struct Recorder {
     boosts: [AtomicU64; 2],
     /// Time every draw held the terminal lock to copy its snapshot, ns, since start-up.
     draw_hold_ns: AtomicU64,
+    /// Draws that held the terminal lock, since start-up.
+    draw_holds: AtomicU64,
+    /// Longest single hold since the last `paint` line, ns; each `paint` line takes and resets it.
+    draw_hold_max_ns: AtomicU64,
     /// Cell-grid bytes uploaded by every rendered frame, since start-up.
     grid_bytes: AtomicU64,
 }
@@ -114,6 +119,8 @@ impl Recorder {
             pacer: Mutex::new(BTreeMap::new()),
             boosts: Default::default(),
             draw_hold_ns: AtomicU64::new(0),
+            draw_holds: AtomicU64::new(0),
+            draw_hold_max_ns: AtomicU64::new(0),
             grid_bytes: AtomicU64::new(0),
         })
     }
@@ -157,6 +164,8 @@ impl Recorder {
     fn record_draw_hold(&self, held: std::time::Duration) {
         let ns = u64::try_from(held.as_nanos()).unwrap_or(u64::MAX);
         self.draw_hold_ns.fetch_add(ns, Ordering::Relaxed);
+        self.draw_holds.fetch_add(1, Ordering::Relaxed);
+        self.draw_hold_max_ns.fetch_max(ns, Ordering::Relaxed);
     }
 
     /// Counts one answer to a parse-thread boost.
@@ -285,12 +294,16 @@ impl Recorder {
     }
 
     /// Appends one `paint` line, ending in the cumulative draw-lock figures, then the draw-lock
-    /// hold time and grid upload bytes since start-up; it reaches the file with the next flush,
-    /// or earlier when the buffer fills.
+    /// hold time and hold count since start-up, the longest hold since the previous `paint`
+    /// line, and the grid upload bytes since start-up; it reaches the file with the next flush,
+    /// or earlier when the buffer fills. Per-phase deltas give the kit each phase's holds, so
+    /// it can take a median that one preempted hold cannot move.
     fn write_paint(&self, t_us: i64, split: &PaintSplit) {
         let [waits, wait_ns, attempts, skips] = self.draw_lock_totals();
-        let (hold, grid) = (
+        let (hold, holds, longest, grid) = (
             self.draw_hold_ns.load(Ordering::Relaxed),
+            self.draw_holds.load(Ordering::Relaxed),
+            self.draw_hold_max_ns.swap(0, Ordering::Relaxed),
             self.grid_bytes.load(Ordering::Relaxed),
         );
         let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
@@ -300,7 +313,7 @@ impl Recorder {
             "paint t={t_us} wall={} cpu={} rq={} draw_wall={} draw_cpu={} draw_rq={} \
              ours_wall={} ours_cpu={} ours_rq={} calls={} renders={} draw_waits={waits} \
              draw_wait_ns={wait_ns} draw_attempts={attempts} draw_skips={skips} \
-             draw_hold_ns={hold} grid_bytes={grid}",
+             draw_hold_ns={hold} draw_holds={holds} draw_hold_max_ns={longest} grid_bytes={grid}",
             all.wall_ns / 1_000,
             all.cpu_ns / 1_000,
             all.rq_ns / 1_000,
@@ -1210,8 +1223,9 @@ mod tests {
         );
     }
 
-    /// Each paint line ends in the running totals of draw-lock hold time and grid upload
-    /// bytes, so the kit can subtract two reads around a flood.
+    /// Each paint line ends in the running totals of draw-lock hold time, holds and grid upload
+    /// bytes, plus the longest hold since the previous paint line, so the kit can subtract two
+    /// reads around a flood and see each paint phase's holds.
     #[test]
     fn paint_lines_end_in_the_lock_hold_and_grid_bytes_totals() {
         let path = temp_log("paint-hold");
@@ -1225,16 +1239,25 @@ mod tests {
         recorder.record_frame(1, Duration::from_micros(10), &grid);
         recorder.record_frame(1, Duration::from_micros(10), &grid);
         recorder.write_paint(5, &PaintSplit::default());
+        recorder.write_paint(6, &PaintSplit::default());
         recorder.flush();
         let text = std::fs::read_to_string(&path).expect("read the log");
         std::fs::remove_file(&path).expect("remove the log");
-        let paint = text
-            .lines()
-            .find(|l| l.starts_with("paint "))
-            .expect("a paint line");
+        let paints: Vec<&str> = text.lines().filter(|l| l.starts_with("paint ")).collect();
+        assert_eq!(paints.len(), 2, "{text}");
         assert!(
-            paint.ends_with(" draw_skips=0 draw_hold_ns=150500 grid_bytes=8192"),
-            "{paint}"
+            paints[0].ends_with(
+                " draw_skips=0 draw_hold_ns=150500 draw_holds=2 draw_hold_max_ns=120000 \
+                 grid_bytes=8192"
+            ),
+            "{}",
+            paints[0]
+        );
+        assert!(
+            paints[1]
+                .ends_with(" draw_hold_ns=150500 draw_holds=2 draw_hold_max_ns=0 grid_bytes=8192"),
+            "the longest hold restarts at each paint line: {}",
+            paints[1]
         );
     }
 
