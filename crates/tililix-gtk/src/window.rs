@@ -104,6 +104,8 @@ mod imp {
         pub(super) toasts: RefCell<Option<crate::toast::ToastLayer>>,
         /// Chain keys whose failure notice this window showed.
         pub(super) shader_notices: RefCell<std::collections::HashSet<tililix_core::ChainKey>>,
+        /// The pane that last held the keyboard focus in this window.
+        pub(super) shader_focus: RefCell<Option<glib::WeakRef<crate::terminal_widget::TerminalWidget>>>,
         /// The tab overview, kept to read and close it.
         pub(super) tab_overview: RefCell<Option<adw::TabOverview>>,
         /// The page a tab drag last detached from this view, with its
@@ -154,6 +156,7 @@ mod imp {
                 close_page_depth: Cell::new(0),
                 toasts: RefCell::new(None),
                 shader_notices: RefCell::default(),
+                shader_focus: RefCell::default(),
                 tab_overview: RefCell::new(None),
                 dragged_page: RefCell::new(None),
                 pacer: RefCell::new(tililix_term::pacing::WindowPacer::new()),
@@ -504,6 +507,8 @@ mod imp {
                     crate::desktop_notify::urgency::clear(w);
                 }
             });
+            // Pane focus moving inside the window wakes the two panes' shaders.
+            window.connect_focus_widget_notify(|w| w.on_pane_focus_moved());
             tab_overview.connect_open_notify(|_| crate::notifications::resync_default());
             tab_view.connect_selected_page_notify(|_| crate::notifications::resync_default());
 
@@ -2105,6 +2110,31 @@ impl Window {
         let key = pane.pane_key();
         self.imp().pacer.borrow_mut().forget(key);
         self.imp().paced_panes.borrow_mut().remove(&key);
+    }
+
+    /// The focus widget changed: when the keyboard focus moved from one pane to another (or
+    /// to or from a pane), both get a `Focus` event. Window activation never moves the focus
+    /// widget, so it wakes nothing here.
+    fn on_pane_focus_moved(&self) {
+        use crate::terminal_widget::TerminalWidget;
+        let next = gtk4::prelude::GtkWindowExt::focus(self).and_then(|widget| {
+            widget.clone().downcast::<TerminalWidget>().ok().or_else(|| {
+                widget
+                    .ancestor(TerminalWidget::static_type())
+                    .and_downcast::<TerminalWidget>()
+            })
+        });
+        let previous = self
+            .imp()
+            .shader_focus
+            .replace(next.as_ref().map(|pane| pane.downgrade()))
+            .and_then(|weak| weak.upgrade());
+        if previous == next {
+            return;
+        }
+        for pane in previous.iter().chain(next.iter()) {
+            pane.note_shader_event(crate::shader_inputs::ShaderEvent::Focus);
+        }
     }
 
     /// Input reached the focused `pane`: the next due slow tick waits for its

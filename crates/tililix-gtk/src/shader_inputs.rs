@@ -431,9 +431,8 @@ mod tests {
 #[cfg(test)]
 mod display_tests {
     use super::*;
-    use crate::tab::TabWidget;
-    use gtk4::prelude::*;
-    use tililix_core::{PaneId, SplitDirection, TabId};
+    use tililix_core::{PaneId
+, SplitDirection, TabId};
 
     fn pump(rounds: usize) {
         let ctx = glib::MainContext::default();
@@ -702,5 +701,61 @@ mod display_tests {
         assert_eq!((own.pane_context[3], own.tab_context), (1.0, [0.0; 4]));
         assert_ne!(own.pane_context, first.tab_context, "the pane's own colour");
         assert_eq!((kept.pane_context, kept.tab_context), (first.tab_context, [0.0; 4]));
+    }
+
+    /// Moves the tab's outermost divider to `fraction` of its span, as a drag does.
+    fn drag_first_divider(tab: &TabWidget, fraction: f64) {
+        let mut queue = vec![tab.clone().upcast::<gtk4::Widget>()];
+        while let Some(widget) = queue.pop() {
+            if let Ok(paned) = widget.clone().downcast::<gtk4::Paned>() {
+                let span = match paned.orientation() {
+                    gtk4::Orientation::Horizontal => paned.width(),
+                    _ => paned.height(),
+                };
+                paned.set_position((f64::from(span) * fraction) as i32);
+                return;
+            }
+            let mut child = widget.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                queue.push(c);
+            }
+        }
+        panic!("no divider");
+    }
+
+    /// Pane events wake the pane; tab name and layout every pane of the tab; a focus move
+    /// both panes it moved between.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_inputs_wake_scopes"]
+    fn shader_inputs_wake_scopes() {
+        let (app, tid, tab) = seeded_app();
+        tab.split_focused(SplitDirection::Horizontal, None);
+        pump(600);
+        let focused_id = tab.focused_pane();
+        let focused = terminal(&tab, focused_id);
+        let other_id = leaves(&app, tid).into_iter().find(|&p| p != focused_id).expect("two panes");
+        let other = terminal(&tab, other_id);
+        // Equal titles: moving the focus leaves the tab name as it is.
+        for pane in [&focused, &other] {
+            pane.process_output(b"\x1b]2;same\x07");
+        }
+        pump(50);
+        let wakes = || (focused.shader_wakes_for_test(), other.shader_wakes_for_test());
+        let step = |act: &dyn Fn(), what: &str, focused_wakes: bool, other_wakes: bool| {
+            let before = wakes();
+            act();
+            pump(100);
+            let after = wakes();
+            assert_eq!(after.0 > before.0, focused_wakes, "{what}: focused pane {before:?} → {after:?}");
+            assert_eq!(after.1 > before.1, other_wakes, "{what}: other pane {before:?} → {after:?}");
+        };
+        step(&|| other.process_output(b"\x1b]2;other\x07"), "title of the other pane", false, true);
+        step(&|| other.process_output(b"\x1b]7;file:///tmp\x07"), "directory of the other pane", false, true);
+        step(&|| other.note_shader_event(ShaderEvent::KeyPress), "key press", false, true);
+        step(&|| other.process_output(b"\x1b]2;same\x07"), "title back", false, true);
+        step(&|| tab.request_focus(other_id), "focus move", true, true);
+        step(&|| other.process_output(b"\x1b]2;renamed\x07"), "tab name", true, true);
+        step(&|| drag_first_divider(&tab, 0.7), "layout", true, true);
     }
 }
