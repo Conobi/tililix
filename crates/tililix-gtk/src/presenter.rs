@@ -577,8 +577,9 @@ impl<R: FrameRenderer> Presenter for InlinePresenter<R> {
                 self.shader_retries = 0;
                 self.releases.starved.store(false, Ordering::SeqCst);
                 self.present(frame, cpu);
-                if params.shader.is_some() {
-                    // The alert of a fatal context loss names custom shaders from now on.
+                if !steps.is_empty() {
+                    // A frame ran shader passes: the alert of a fatal context loss names
+                    // custom shaders from now on.
                     crate::gl_context::note_shaders_ran();
                 }
                 let (epoch, reset_pending) = {
