@@ -118,7 +118,26 @@ impl FramePalette {
     /// sits on the tinted default role, like a default-background cell.
     pub(super) fn cell(&self, cell: &Cell, pond: bool) -> CellColors {
         let fg = self.text_color(cell);
-        let bg = if pond && self.is_scheme_background(cell) {
+        let bg = self.background_role(cell, pond);
+        let alpha = if cell.attrs.dim { 0.5 } else { 1.0 };
+        let drawn_bg = bg.map(|c| self.with_effects(c, 1.0));
+        CellColors {
+            fg: self.with_effects(fg, alpha),
+            bg: drawn_bg,
+            plain_bg: bg.unwrap_or(self.default_bg),
+            under: drawn_bg.unwrap_or_else(|| straight(self.clear())),
+        }
+    }
+
+    /// `cell(cell, pond).plain_bg` without the text colour and effects work.
+    pub(super) fn plain_bg(&self, cell: &Cell, pond: bool) -> [u8; 3] {
+        self.background_role(cell, pond).unwrap_or(self.default_bg)
+    }
+
+    /// Background before effects; `None` lets the clear show through (a default background,
+    /// or with `pond` a scheme-coloured cell).
+    fn background_role(&self, cell: &Cell, pond: bool) -> Option<[u8; 3]> {
+        if pond && self.is_scheme_background(cell) {
             None
         } else if cell.flags.contains(CellFlags::BG_IS_DEFAULT_FG) {
             Some(self.default_fg)
@@ -127,14 +146,6 @@ impl FramePalette {
                 Color::Rgb(r, g, b) => Some([r, g, b]),
                 Color::Default => None,
             }
-        };
-        let alpha = if cell.attrs.dim { 0.5 } else { 1.0 };
-        let drawn_bg = bg.map(|c| self.with_effects(c, 1.0));
-        CellColors {
-            fg: self.with_effects(fg, alpha),
-            bg: drawn_bg,
-            plain_bg: bg.unwrap_or(self.default_bg),
-            under: drawn_bg.unwrap_or_else(|| straight(self.clear())),
         }
     }
 
@@ -522,6 +533,34 @@ pub(super) mod tests {
         assert!(pal.is_scheme_background(&c));
         assert_eq!(pal.cell(&c, true), pal.cell(&c, false));
         assert_eq!(pal.cell(&c, true).bg, None);
+    }
+
+    #[test]
+    fn plain_bg_matches_the_full_cell_colours() {
+        let mut pr = params();
+        pr.focused = false;
+        pr.unfocused = UnfocusedEffects {
+            transparency: 0.5,
+            desaturation: 1.0,
+        };
+        let cells = [
+            bg(Color::Default),
+            bg(Color::Rgb(0, 0, 0)),
+            bg(Color::Rgb(4, 5, 6)),
+            cell(
+                CellFlags::BG_IS_DEFAULT_FG,
+                Color::Rgb(5, 6, 7),
+                Color::Rgb(9, 9, 9),
+            ),
+        ];
+        for reverse in [false, true] {
+            let pal = FramePalette::new(&colors(None), reverse, &pr);
+            for c in &cells {
+                for pond in [false, true] {
+                    assert_eq!(pal.plain_bg(c, pond), pal.cell(c, pond).plain_bg);
+                }
+            }
+        }
     }
 
     #[test]

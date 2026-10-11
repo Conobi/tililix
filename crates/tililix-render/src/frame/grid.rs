@@ -79,7 +79,7 @@ fn pack_cell(cell: &Cell, view: &GridView, selected: bool, cursor: bool) -> [u32
     [
         code,
         word(palette.text_color(cell)) | style << 24,
-        word(palette.cell(cell, true).plain_bg) | flags << 24,
+        word(palette.plain_bg(cell, true)) | flags << 24,
         0,
     ]
 }
