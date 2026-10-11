@@ -7,7 +7,10 @@ use std::borrow::Cow;
 
 use sha2::{Digest, Sha256};
 
-use super::tililix::{BufferSpec, TililixFunction, TililixFunctions, TililixLayout};
+use super::tililix::{
+    BufferPrecision, BufferSize, BufferSpec, TililixFunction, TililixFunctions, TililixLayout,
+    MAX_BUFFER_SIDE,
+};
 
 /// Largest accepted shader file (Ghostty reads at most this much).
 pub const MAX_SOURCE_BYTES: usize = 4 * 1024 * 1024;
@@ -439,6 +442,8 @@ struct Checker<'a> {
     /// A code line (anything but a `#pragma tililix…` line) started before.
     code_seen: bool,
     marker: bool,
+    /// Each buffer pragma's spec and line, A to D.
+    buffers: [Option<(BufferSpec, usize)>; 4],
     pragma_lines: Vec<(usize, usize)>,
 }
 
@@ -487,11 +492,11 @@ impl<'a> Checker<'a> {
             return Ok(());
         }
         let mut directive = std::mem::take(&mut self.directive);
-        self.overflow = false;
+        let overflow = std::mem::take(&mut self.overflow);
         let result = match tililix_words(&directive) {
             Some(words) => {
                 self.pragma_lines.push((self.line_start, end));
-                self.pragma(self.line_start, words)
+                self.pragma(self.line_start, words, overflow)
             }
             None => {
                 self.code_seen = true;
@@ -503,16 +508,31 @@ impl<'a> Checker<'a> {
         result
     }
 
-    /// One `#pragma tililix…` line: the marker (once, before any code), else an unknown word.
-    fn pragma(&mut self, line: usize, words: &[Token<'a>]) -> Result<(), SourceError> {
-        match words.first() {
+    /// One `#pragma tililix…` line: the marker (once, before any code), else a buffer pragma
+    /// after it; an unknown word fails wherever it is.
+    fn pragma(
+        &mut self,
+        line: usize,
+        words: &[Token<'a>],
+        overflow: bool,
+    ) -> Result<(), SourceError> {
+        match words.split_first() {
             None if self.marker => Err(SourceError::DuplicateMarker { line }),
             None if self.code_seen => Err(SourceError::MarkerAfterCode { line }),
             None => {
                 self.marker = true;
                 Ok(())
             }
-            Some(word) => Err(unknown_pragma(line, word)),
+            Some((word, _)) if &*word.text != b"buffer" => Err(unknown_pragma(line, word)),
+            Some(_) if !self.marker => Err(SourceError::MarkerAfterCode { line }),
+            Some((_, rest)) => {
+                let (index, spec) = buffer_pragma(line, rest, overflow)?;
+                if self.buffers[index].is_some() {
+                    return Err(SourceError::BufferTwice { line });
+                }
+                self.buffers[index] = Some((spec, line));
+                Ok(())
+            }
         }
     }
 
@@ -533,17 +553,35 @@ impl<'a> Checker<'a> {
         })
     }
 
-    /// A marked file's layout: at least one function draws; a buffer function gets the
-    /// defaults.
+    /// A marked file's layout: every buffer pragma needs its function (the earliest such
+    /// pragma is reported), at least one function draws, a buffer function without a pragma
+    /// gets the defaults.
     fn layout(&self) -> Result<TililixLayout, SourceError> {
+        let missing = TililixFunction::BUFFERS
+            .into_iter()
+            .zip(self.buffers)
+            .zip(['A', 'B', 'C', 'D'])
+            .filter_map(|((function, pragma), name)| {
+                let (_, line) = pragma.filter(|_| !self.functions.has(function))?;
+                Some((line, name))
+            })
+            .min();
+        if let Some((line, name)) = missing {
+            return Err(SourceError::BufferWithoutFunction { line, name });
+        }
         if !TililixFunction::DRAWING
             .into_iter()
             .any(|f| self.functions.has(f))
         {
             return Err(SourceError::NoTililixFunction);
         }
-        let buffers =
-            TililixFunction::BUFFERS.map(|f| self.functions.has(f).then_some(BufferSpec::DEFAULT));
+        let buffers = std::array::from_fn(|i| match self.buffers[i] {
+            Some((spec, _)) => Some(spec),
+            None => self
+                .functions
+                .has(TililixFunction::BUFFERS[i])
+                .then_some(BufferSpec::DEFAULT),
+        });
         Ok(TililixLayout {
             functions: self.functions,
             buffers,
@@ -621,6 +659,76 @@ fn tililix_words<'t, 'a>(directive: &'t [Token<'a>]) -> Option<&'t [Token<'a>]> 
     }
 }
 
+/// `NAME option*` after `buffer`: the buffer index (A = 0) and its spec. Each option at most
+/// once; defaults `size pane`, `precision 16`.
+fn buffer_pragma(
+    line: usize,
+    words: &[Token<'_>],
+    overflow: bool,
+) -> Result<(usize, BufferSpec), SourceError> {
+    let bad = SourceError::BadBuffer { line };
+    let Some((name, mut options)) = words.split_first().filter(|_| !overflow) else {
+        return Err(bad);
+    };
+    let index = match &*name.text {
+        b"A" => 0,
+        b"B" => 1,
+        b"C" => 2,
+        b"D" => 3,
+        _ => return Err(bad),
+    };
+    let (mut size, mut precision) = (None, None);
+    while let [key, value, rest @ ..] = options {
+        match (&*key.text, &*value.text) {
+            (b"size", b"pane") if size.is_none() => size = Some(BufferSize::Pane),
+            (b"size", _) if size.is_none() => size = Some(fixed_size(line, value)?),
+            (b"precision", b"16") if precision.is_none() => precision = Some(BufferPrecision::Half),
+            (b"precision", b"32") if precision.is_none() => precision = Some(BufferPrecision::Full),
+            _ => return Err(bad),
+        }
+        options = rest;
+    }
+    if !options.is_empty() {
+        return Err(bad);
+    }
+    Ok((
+        index,
+        BufferSpec {
+            size: size.unwrap_or(BufferSize::Pane),
+            precision: precision.unwrap_or(BufferPrecision::Half),
+        },
+    ))
+}
+
+/// `WxH` as one number token, each side decimal without sign or leading zero; a side above
+/// `MAX_BUFFER_SIDE` is `BufferTooLarge`, anything else malformed `BadBuffer`.
+fn fixed_size(line: usize, value: &Token<'_>) -> Result<BufferSize, SourceError> {
+    let bad = || SourceError::BadBuffer { line };
+    let side = |digits: &[u8]| -> Result<u32, SourceError> {
+        if digits.first().is_none_or(|&d| d == b'0') || !digits.iter().all(u8::is_ascii_digit) {
+            return Err(bad());
+        }
+        digits
+            .iter()
+            .try_fold(0u32, |v, &d| {
+                v.checked_mul(10)?.checked_add(u32::from(d - b'0'))
+            })
+            .filter(|&v| v <= MAX_BUFFER_SIDE)
+            .ok_or(SourceError::BufferTooLarge { line })
+    };
+    if value.kind != Kind::Number {
+        return Err(bad());
+    }
+    let mut parts = value.text.splitn(2, |&b| b == b'x');
+    let (Some(width), Some(height)) = (parts.next(), parts.next()) else {
+        return Err(bad());
+    };
+    Ok(BufferSize::Fixed {
+        width: side(width)?,
+        height: side(height)?,
+    })
+}
+
 /// At most 64 bytes of `text`, lossy UTF-8, `…` when cut.
 fn cut(text: &[u8]) -> String {
     let shown = &text[..text.len().min(SHOWN_IDENT_BYTES)];
@@ -659,7 +767,9 @@ mod tests {
 
     use super::{validate, ShaderSource, SourceError, MAX_SOURCE_BYTES};
     use crate::clock::thread_cpu_time;
-    use crate::shader::tililix::{TililixFunction, TililixLayout};
+    use crate::shader::tililix::{
+        BufferPrecision, BufferSize, BufferSpec, TililixFunction, TililixLayout,
+    };
 
     fn check(text: &str) -> Result<ShaderSource, SourceError> {
         validate(text.as_bytes().to_vec())
@@ -782,6 +892,144 @@ mod tests {
         assert!(!uses(
             "TililixCell f() { return TililixCell(0u, vec3(0.0), vec3(0.0), 0u, 0u); }"
         ));
+    }
+
+    fn spec(size: BufferSize, precision: BufferPrecision) -> Option<BufferSpec> {
+        Some(BufferSpec { size, precision })
+    }
+
+    /// A marked file with `pragma` on line 2 and `bufferA()` defined.
+    fn with_pragma(pragma: &str) -> Result<ShaderSource, SourceError> {
+        check(&format!(
+            "#pragma tililix\n{pragma}\nvec4 bufferA(vec2 p) {{ return vec4(0.0); }}\n{DRAW}"
+        ))
+    }
+
+    #[test]
+    fn source_tililix_buffer_pragmas_follow_the_grammar() {
+        let text = format!(
+            "#pragma tililix\n\
+             #pragma tililix buffer A size 32x32 precision 32\n\
+             #pragma tililix buffer B precision 16 size pane\n\
+             #pragma tililix buffer D size 512x1\n\
+             vec4 bufferA(vec2 p) {{ return vec4(0.0); }}\n\
+             vec4 bufferB(vec2 p) {{ return vec4(0.0); }}\n\
+             vec4 bufferC(vec2 p) {{ return vec4(0.0); }}\n\
+             vec4 bufferD(vec2 p) {{ return vec4(0.0); }}\n{DRAW}"
+        );
+        assert_eq!(
+            layout(&text).buffers,
+            [
+                spec(
+                    BufferSize::Fixed {
+                        width: 32,
+                        height: 32
+                    },
+                    BufferPrecision::Full
+                ),
+                spec(BufferSize::Pane, BufferPrecision::Half),
+                spec(BufferSize::Pane, BufferPrecision::Half),
+                spec(
+                    BufferSize::Fixed {
+                        width: 512,
+                        height: 1
+                    },
+                    BufferPrecision::Half
+                ),
+            ]
+        );
+        assert_eq!(
+            layout(&format!("#pragma tililix\n{DRAW}")).buffers,
+            [None; 4]
+        );
+        assert!(with_pragma("#pragma tililix buffer A size 1x1").is_ok());
+        assert!(with_pragma("#pragma tililix buffer A \\\n size 8x8").is_ok());
+    }
+
+    #[test]
+    fn source_tililix_bad_buffer_pragmas() {
+        for pragma in [
+            "#pragma tililix buffer",
+            "#pragma tililix buffer E",
+            "#pragma tililix buffer a",
+            "#pragma tililix buffer A size",
+            "#pragma tililix buffer A size 0x8",
+            "#pragma tililix buffer A size 08x8",
+            "#pragma tililix buffer A size 8x",
+            "#pragma tililix buffer A size x8",
+            "#pragma tililix buffer A size 8X8",
+            "#pragma tililix buffer A size 8 x 8",
+            "#pragma tililix buffer A size -8x8",
+            "#pragma tililix buffer A size 8.5x8",
+            "#pragma tililix buffer A size 8x8x8",
+            "#pragma tililix buffer A size window",
+            "#pragma tililix buffer A precision 8",
+            "#pragma tililix buffer A precision half",
+            "#pragma tililix buffer A size pane size pane",
+            "#pragma tililix buffer A precision 16 precision 32",
+            "#pragma tililix buffer A pane",
+            "#pragma tililix buffer A B",
+            "#pragma tililix buffer A size 8x8 precision 32 size 8x8 precision 32 size 8x8",
+        ] {
+            assert_eq!(
+                with_pragma(pragma),
+                Err(SourceError::BadBuffer { line: 2 }),
+                "{pragma}"
+            );
+        }
+    }
+
+    #[test]
+    fn source_tililix_fixed_buffers_are_at_most_512() {
+        for pragma in [
+            "#pragma tililix buffer A size 513x1",
+            "#pragma tililix buffer A size 1x513",
+            "#pragma tililix buffer A size 1000x1000",
+            "#pragma tililix buffer A size 99999999999999x1",
+        ] {
+            assert_eq!(
+                with_pragma(pragma),
+                Err(SourceError::BufferTooLarge { line: 2 }),
+                "{pragma}"
+            );
+        }
+        assert!(with_pragma("#pragma tililix buffer A size 512x512").is_ok());
+    }
+
+    #[test]
+    fn source_tililix_buffer_declared_twice() {
+        assert_eq!(
+            with_pragma("#pragma tililix buffer A\n\n#pragma tililix buffer A size 8x8"),
+            Err(SourceError::BufferTwice { line: 4 })
+        );
+    }
+
+    #[test]
+    fn source_tililix_buffer_pragma_needs_its_function() {
+        let text = format!(
+            "#pragma tililix\n#pragma tililix buffer C\n#pragma tililix buffer B size 8x8\n{DRAW}"
+        );
+        assert_eq!(
+            check(&text),
+            Err(SourceError::BufferWithoutFunction { line: 2, name: 'C' })
+        );
+    }
+
+    #[test]
+    fn source_tililix_buffer_pragma_needs_the_marker_first() {
+        assert_eq!(
+            check(&format!(
+                "#pragma tililix buffer A\n#pragma tililix\n{DRAW}"
+            )),
+            Err(SourceError::MarkerAfterCode { line: 1 })
+        );
+        let at_end = format!(
+            "#pragma tililix\n{DRAW}vec4 bufferA(vec2 p) {{ return vec4(0.0); }}\n#pragma tililix buffer A"
+        );
+        assert_eq!(
+            check(&at_end).expect("valid").pragma_lines(),
+            [(1, 1), (4, 4)]
+        );
     }
 
     #[test]
