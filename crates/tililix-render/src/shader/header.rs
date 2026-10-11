@@ -8,15 +8,16 @@ pub const HEADER_READ_BYTES: usize = 8 * 1024;
 pub const MAX_DESCRIPTION_CHARS: usize = 120;
 
 /// The first non-empty line of the file's leading comment (a block of `//` lines, or one
-/// `/* */`), its markers trimmed, made safe to show (no control or format characters, invalid
-/// UTF-8 replaced) and cut to [`MAX_DESCRIPTION_CHARS`] with an ellipsis. `None` when the file
-/// does not start with a comment, or its first comment says nothing. Reads at most
-/// [`HEADER_READ_BYTES`] of `bytes`; never panics.
+/// `/* */`), which may sit before or right after a leading `#pragma tililix` line, its markers
+/// trimmed, made safe to show (no control or format characters, invalid UTF-8 replaced) and
+/// cut to [`MAX_DESCRIPTION_CHARS`] with an ellipsis. `None` when the file does not start with
+/// a comment, or its first comment says nothing. Reads at most [`HEADER_READ_BYTES`] of
+/// `bytes`; never panics.
 pub fn header_description(bytes: &[u8]) -> Option<String> {
     let head = &bytes[..bytes.len().min(HEADER_READ_BYTES)];
     let text = String::from_utf8_lossy(head);
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let rest = text.trim_start();
+    let rest = after_marker(text.trim_start());
     if rest.starts_with("//") {
         rest.lines()
             .map_while(|line| line.trim_start().strip_prefix("//"))
@@ -27,6 +28,20 @@ pub fn header_description(bytes: &[u8]) -> Option<String> {
             .find_map(|line| shown(line.trim().trim_start_matches('*')))
     } else {
         None
+    }
+}
+
+/// `text` without one leading `#pragma tililix` line and the blank lines after it.
+fn after_marker(text: &str) -> &str {
+    let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+    let marker = first
+        .trim()
+        .strip_prefix('#')
+        .is_some_and(|directive| directive.split_whitespace().eq(["pragma", "tililix"]));
+    if marker {
+        rest.trim_start()
+    } else {
+        text
     }
 }
 
@@ -57,6 +72,33 @@ mod tests {
     /// The description of `text`.
     fn describe(text: &str) -> Option<String> {
         header_description(text.as_bytes())
+    }
+
+    #[test]
+    fn header_description_after_the_marker() {
+        assert_eq!(
+            describe("#pragma tililix\n// Koi pond\nvec4 background() {}"),
+            Some("Koi pond".into())
+        );
+        assert_eq!(
+            describe("#pragma tililix\r\n\r\n\n/* Koi pond */\n"),
+            Some("Koi pond".into())
+        );
+        assert_eq!(
+            describe("  # pragma  tililix  \n// spaced\n"),
+            Some("spaced".into())
+        );
+        assert_eq!(
+            describe("// before\n#pragma tililix\n// after\n"),
+            Some("before".into())
+        );
+        assert_eq!(
+            describe("#pragma tililix\n#pragma tililix buffer A\n// late\n"),
+            None
+        );
+        assert_eq!(describe("#pragma tililix buffer A\n// late\n"), None);
+        assert_eq!(describe("#pragma tililixx\n// late\n"), None);
+        assert_eq!(describe("#pragma tililix"), None);
     }
 
     #[test]
