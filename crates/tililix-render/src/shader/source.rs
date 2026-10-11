@@ -1241,7 +1241,7 @@ mod tests {
 
     #[test]
     fn source_stays_linear_on_hostile_input() {
-        let patterns: [&[u8]; 9] = [
+        let patterns: [&[u8]; 12] = [
             b"vec2 normalize(",
             b"/*",
             b"\\\n",
@@ -1251,6 +1251,9 @@ mod tests {
             b"#\n",
             b"((((",
             b"_tl",
+            b"#pragma tililix buffer A ",
+            b"{",
+            b"vec4 bufferA(){}",
         ];
         for pattern in patterns {
             let bytes: Vec<u8> = pattern
@@ -1294,6 +1297,17 @@ mod tests {
             Just(b"\0".to_vec()),
             Just(vec![0xc3, 0xa9]),
             Just(vec![0xff]),
+            Just(b"#pragma tililix".to_vec()),
+            Just(b"buffer".to_vec()),
+            Just(b"A".to_vec()),
+            Just(b"size".to_vec()),
+            Just(b"32x32".to_vec()),
+            Just(b"precision".to_vec()),
+            Just(b"background".to_vec()),
+            Just(b"bufferA".to_vec()),
+            Just(b"mainImage".to_vec()),
+            Just(b"tililixCell".to_vec()),
+            Just(b"}".to_vec()),
             prop::collection::vec(any::<u8>(), 0..8),
         ];
         prop::collection::vec(piece, 0..64).prop_map(|pieces| pieces.concat())
@@ -1304,7 +1318,14 @@ mod tests {
 
         #[test]
         fn validate_never_panics(
-            bytes in prop_oneof![prop::collection::vec(any::<u8>(), 0..2048), glslish()]
+            bytes in prop_oneof![
+                prop::collection::vec(any::<u8>(), 0..2048),
+                glslish(),
+                glslish().prop_map(|body| {
+                    [&b"#pragma tililix\n"[..], &body, b"\nvec4 front(vec2 p, vec4 c) { return c; }\n"]
+                        .concat()
+                }),
+            ]
         ) {
             let physical = 1 + bytes.iter().filter(|&&b| b == b'\n').count();
             match validate(bytes.clone()) {
@@ -1312,6 +1333,20 @@ mod tests {
                     prop_assert_eq!(source.text().as_bytes(), &bytes[..]);
                     let digest: Vec<u8> = Sha256::digest(&bytes).to_vec();
                     prop_assert_eq!(source.sha256().to_vec(), digest);
+                    if let Some(layout) = source.tililix() {
+                        prop_assert!(TililixFunction::DRAWING.iter().any(|f| layout.functions.has(*f)));
+                        for (i, f) in TililixFunction::BUFFERS.into_iter().enumerate() {
+                            prop_assert_eq!(layout.buffers[i].is_some(), layout.functions.has(f));
+                        }
+                    } else {
+                        prop_assert!(source.pragma_lines().is_empty());
+                    }
+                    let mut last = 0;
+                    for &(first, end) in source.pragma_lines() {
+                        prop_assert!(last < first && first <= end && end <= physical,
+                            "{:?} of {}", source.pragma_lines(), physical);
+                        last = end;
+                    }
                 }
                 Err(error) => {
                     if let Some(line) = line_of(&error) {
