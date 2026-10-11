@@ -323,7 +323,7 @@ impl crate::terminal_widget::TerminalWidget {
             return;
         };
         tililix_term::parse::feed_locked(&mut term, data, local_hostname(), &mut scratch);
-        term.note_fed();
+        term.note_fed(data.len());
         drop(term);
         imp.write_replies(scratch.replies.iter());
         shared.merge_events(&mut scratch.events);

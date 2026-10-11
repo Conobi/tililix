@@ -46,6 +46,8 @@ pub struct TerminalShared {
     /// Feeds so far, bumped under the terminal lock, so a count read under
     /// the lock is exactly what that lock hold's snapshot contains.
     fed: AtomicU64,
+    /// Bytes fed so far, bumped with `fed` under the terminal lock.
+    bytes: AtomicU64,
 }
 
 impl TerminalShared {
@@ -57,6 +59,7 @@ impl TerminalShared {
             wake_pending: AtomicBool::new(false),
             events: Mutex::new(PendingEvents::default()),
             fed: AtomicU64::new(0),
+            bytes: AtomicU64::new(0),
         })
     }
 
@@ -131,6 +134,11 @@ impl TerminalShared {
     /// to learn which feeds that snapshot holds.
     pub fn fed_count(&self) -> u64 {
         self.fed.load(Ordering::Acquire)
+    }
+
+    /// Bytes fed so far, for the output rate; never decreases.
+    pub fn bytes_fed(&self) -> u64 {
+        self.bytes.load(Ordering::Acquire)
     }
 
     /// True when a feed landed after the snapshot that counted `painted`.
@@ -306,9 +314,10 @@ impl TerminalShared {
 }
 
 impl TermGuard<'_> {
-    /// Counts one feed; call after each `feed` under this same guard.
-    pub fn note_fed(&self) {
+    /// Counts one feed of `bytes` bytes; call after each `feed` under this same guard.
+    pub fn note_fed(&self, bytes: usize) {
         self.shared.fed.fetch_add(1, Ordering::AcqRel);
+        self.shared.bytes.fetch_add(bytes as u64, Ordering::AcqRel);
     }
 
     /// Feeding thread: unlocks with `unlock_fair` when `demand` is non-zero,
@@ -437,12 +446,22 @@ mod wake_tests {
     fn output_is_unpainted_until_a_snapshot_has_every_feed() {
         let s = shared();
         assert!(!s.has_unpainted_output(0), "nothing fed yet");
-        s.lock().expect("lock").note_fed();
+        s.lock().expect("lock").note_fed(1);
         assert!(s.has_unpainted_output(0));
         let painted = s.fed_count();
         assert!(!s.has_unpainted_output(painted));
-        s.lock().expect("lock").note_fed();
+        s.lock().expect("lock").note_fed(1);
         assert!(s.has_unpainted_output(painted), "a feed after the snapshot");
+    }
+
+    #[test]
+    fn bytes_fed_counts_every_fed_byte() {
+        let s = shared();
+        assert_eq!(s.bytes_fed(), 0);
+        s.lock().expect("lock").note_fed(5);
+        s.lock().expect("lock").note_fed(16 * 1024);
+        assert_eq!(s.bytes_fed(), 5 + 16 * 1024);
+        assert_eq!(s.fed_count(), 2, "feeds are still counted one by one");
     }
 
     #[test]

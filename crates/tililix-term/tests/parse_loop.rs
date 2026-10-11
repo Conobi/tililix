@@ -803,3 +803,14 @@ fn on_started_runs_after_the_nice_reset_with_the_thread_tid() {
     );
     drop(pane);
 }
+
+#[test]
+fn bytes_fed_matches_the_fed_slices() {
+    let payload = Payload::new("bytes-fed", &b"y\n".repeat(64 * 1024));
+    let tap = Arc::new(SliceTap::default());
+    let pane = Pane::start(60, &["cat", payload.path()], Some(tap.clone()));
+    pane.pump_to_exit();
+    let fed: usize = tap.lens.lock().expect("tap").iter().sum();
+    assert!(fed > 0);
+    assert_eq!(pane.shared.bytes_fed(), fed as u64);
+}
