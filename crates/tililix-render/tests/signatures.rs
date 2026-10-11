@@ -668,3 +668,135 @@ fn shader_library_is_not_send() {
     use tililix_render::shader::library::ShaderLibrary;
     let _ = <ShaderLibrary as AmbiguousIfSend<_>>::some_item;
 }
+
+#[test]
+fn tililix_shader_signatures() {
+    use tililix_render::shader::dialect::ShaderDialect;
+    use tililix_render::shader::inputs::{
+        self, Click, FrameFacts, MouseInputs, OutputRate, PaneInputs, PaneLayout, TextTrack,
+        TILILIX_CLOCK_PERIOD_US, TILILIX_PANE_MEMBERS, TILILIX_PANE_SIZE, TILILIX_SHADER_MEMBERS,
+        TILILIX_SHADER_SIZE, TIME_STEP_CAP_S,
+    };
+    use tililix_render::shader::source::{ShaderSource, SourceError};
+    use tililix_render::shader::tililix::{
+        self, BufferPrecision, BufferSize, BufferSpec, TililixFunction, TililixFunctions,
+        TililixLayout, MAX_BUFFER_SIDE, TILILIX_PANE_BINDING, TILILIX_SHADER_BINDING,
+    };
+
+    fn send_static<T: Send + 'static>() {}
+    send_static::<PaneInputs>();
+    send_static::<FrameFacts>();
+
+    let _: fn(&ShaderSource) -> Option<&TililixLayout> = ShaderSource::tililix;
+    let _: fn(ShaderDialect, &ShaderSource, TililixFunction) -> String = tililix::assemble_tililix;
+    let _: fn(TililixFunctions, TililixFunction) -> bool = TililixFunctions::has;
+    let _: Vec<TililixFunction> = TililixFunctions::default().iter().collect();
+    let _ = [
+        TililixFunction::BufferA,
+        TililixFunction::BufferB,
+        TililixFunction::BufferC,
+        TililixFunction::BufferD,
+        TililixFunction::MoveLetter,
+        TililixFunction::Warp,
+        TililixFunction::Background,
+        TililixFunction::Cursor,
+        TililixFunction::Front,
+    ];
+    let _ = TililixLayout {
+        functions: TililixFunctions::default(),
+        buffers: [
+            Some(BufferSpec {
+                size: BufferSize::Fixed {
+                    width: 1,
+                    height: 1,
+                },
+                precision: BufferPrecision::Full,
+            }),
+            Some(BufferSpec {
+                size: BufferSize::Pane,
+                precision: BufferPrecision::Half,
+            }),
+            None,
+            None,
+        ],
+        uses_grid: false,
+    };
+    let _: (u32, u32, u32) = (
+        MAX_BUFFER_SIDE,
+        TILILIX_PANE_BINDING,
+        TILILIX_SHADER_BINDING,
+    );
+    let _: (i64, f32, usize, usize) = (
+        TILILIX_CLOCK_PERIOD_US,
+        TIME_STEP_CAP_S,
+        TILILIX_PANE_SIZE,
+        TILILIX_SHADER_SIZE,
+    );
+    let _: [(&str, usize); 35] = TILILIX_PANE_MEMBERS;
+    let _: [(&str, usize); 2] = TILILIX_SHADER_MEMBERS;
+    let _: fn(i64) -> f32 = inputs::wrapped_seconds;
+    let _: fn(Option<i64>, i64) -> f32 = inputs::age_seconds;
+    let _: fn(&PaneInputs, &FrameFacts, i64) -> [u8; TILILIX_PANE_SIZE] = inputs::pane_block;
+    let _: fn(i64, [i32; 4], i64) -> [u8; TILILIX_SHADER_SIZE] = inputs::shader_block;
+    let _ = PaneInputs {
+        tab_origin_us: 0,
+        key_us: None,
+        output_us: None,
+        output_rate: OutputRate::Normal,
+        bell_us: None,
+        notification_us: None,
+        mouse: MouseInputs {
+            shadertoy: [0.0; 4],
+            buttons: 0,
+            click: Some(Click {
+                position: [0.0; 2],
+                at_us: 0,
+            }),
+        },
+        title: TextTrack {
+            hash: 0,
+            changed_us: None,
+        },
+        tab_name: TextTrack::default(),
+        directory: TextTrack::default(),
+        layout: PaneLayout {
+            rect: [0.0; 4],
+            tab_size_px: [0.0; 2],
+            edges: 0,
+            neighbours: 0,
+            pane_count: 1,
+            pane_index: 1,
+        },
+        window_maximized: false,
+        pane_context: [0.0; 4],
+        tab_context: [0.0; 4],
+        date: [0.0; 4],
+    };
+    let _ = FrameFacts {
+        grid_size: (0, 0),
+        cell_px: (0, 0),
+        size_changed_us: None,
+        cell_changed_us: None,
+        cursor_cell: None,
+        cursor_quad: [0.0; 4],
+        cursor_drawn: false,
+        scroll_offset: 0,
+        scrollback_rows: 0,
+        time_delta: 0.0,
+    };
+    let _ = [OutputRate::Quiet, OutputRate::Flooding];
+    let _ = [
+        SourceError::MarkerAfterCode { line: 1 },
+        SourceError::DuplicateMarker { line: 1 },
+        SourceError::UnknownPragma {
+            line: 1,
+            word: String::new(),
+        },
+        SourceError::BadBuffer { line: 1 },
+        SourceError::BufferTooLarge { line: 1 },
+        SourceError::BufferTwice { line: 1 },
+        SourceError::BufferWithoutFunction { line: 1, name: 'A' },
+        SourceError::MainImageInTililix { line: 1 },
+        SourceError::NoTililixFunction,
+    ];
+}
