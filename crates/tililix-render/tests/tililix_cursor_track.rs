@@ -267,3 +267,27 @@ fn tililix_cursor_track_a_pause_leaves_no_stale_moved_cursor() {
         );
     }
 }
+
+/// Every cell moves half a pixel up. Red = the cursor picture covers the row just under
+/// `iCurrentCursor`'s top edge, green = it leaves the row just above it empty.
+const HALF_UP: &str = r#"#pragma tililix
+vec2 moveLetter(ivec2 cell) { return vec2(0.0, 0.5); }
+vec4 front(vec2 fragCoord, vec4 picture) {
+    ivec2 top = ivec2(iCurrentCursor.xy) + ivec2(1, 0);
+    float inside = texelFetch(tililixCursor, top - ivec2(0, 1), 0).a;
+    float above = texelFetch(tililixCursor, top, 0).a;
+    return vec4(step(0.5, inside), 1.0 - step(0.5, above), 0.0, 1.0);
+}
+"#;
+
+#[test]
+fn tililix_cursor_track_rounds_a_half_pixel_like_the_glyphs() {
+    for api in apis_under_test() {
+        let frames = run(api, |_| HALF_UP.to_owned(), &[(0, &b"\x1b[2;3H"[..])]);
+        assert_eq!(
+            frames[0].0,
+            [255, 255, 0, 255],
+            "{api:?}: the moved cursor quad and the drawn cursor agree"
+        );
+    }
+}

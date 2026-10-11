@@ -22,7 +22,7 @@ void main() {
     if (u_moves == 1 && (a_flags & STATIC) == 0u) {
         ivec2 last = textureSize(u_shift, 0) - ivec2(1);
         vec2 s = texelFetch(u_shift, clamp(ivec2(a_cell), ivec2(0), last), 0).rg;
-        shift = floor(vec2(s.x, -s.y) + 0.5);
+        shift = floor(s + 0.5) * vec2(1.0, -1.0);   // rounded y up, as the cursor track
     }
     gl_Position = to_clip(u_grid_origin + vec2(a_pos) + shift + corner * size);
     v_tex = vec2(a_size_atlas.zw) + corner * size;
