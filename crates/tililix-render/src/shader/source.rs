@@ -15,9 +15,9 @@ use super::tililix::{
 /// Largest accepted shader file (Ghostty reads at most this much).
 pub const MAX_SOURCE_BYTES: usize = 4 * 1024 * 1024;
 
-/// Identifiers starting with this belong to the prefix's helpers. The check prevents
-/// accidental collisions only: it is not a security boundary, and a name built with `##`
-/// escapes it (the compile then fails and the log says why).
+/// Identifiers starting with this belong to the prefix's helpers. A Tililix file may not use
+/// `##`, so it cannot build such a name; a Ghostty file still can (its compile then fails and
+/// the log says why). The check prevents accidental collisions: it is not a security boundary.
 pub const RESERVED_PREFIX: &str = "_tl_";
 
 /// Most bytes of an offending identifier a `Reserved` error repeats.
@@ -145,11 +145,13 @@ pub fn validate(bytes: Vec<u8>) -> Result<ShaderSource, SourceError> {
     })
 }
 
-/// 1-based physical line of byte `offset`.
+/// 1-based physical line of byte `offset`: LF, CR LF and a lone CR each end a line.
 fn line_at(bytes: &[u8], offset: usize) -> usize {
-    1 + bytes[..offset.min(bytes.len())]
+    let head = &bytes[..offset.min(bytes.len())];
+    1 + head
         .iter()
-        .filter(|&&b| b == b'\n')
+        .enumerate()
+        .filter(|&(i, &b)| b == b'\n' || (b == b'\r' && bytes.get(i + 1) != Some(&b'\n')))
         .count()
 }
 
@@ -179,7 +181,7 @@ fn check(text: &[u8]) -> Result<Findings, SourceError> {
 /// Stands for one removed backslash-newline in spliced text (a real NUL is refused before).
 const JOIN: u8 = 0;
 
-/// Each backslash-newline (`\` LF or `\` CR LF) replaced by one `JOIN`, as the GLSL
+/// Each backslash-newline (`\` LF, `\` CR LF or `\` CR) replaced by one `JOIN`, as the GLSL
 /// preprocessor splices lines before anything else. Borrows when there is no backslash.
 fn splice(text: &[u8]) -> Cow<'_, [u8]> {
     if !text.contains(&b'\\') {
@@ -191,6 +193,7 @@ fn splice(text: &[u8]) -> Cow<'_, [u8]> {
         let skip = match (byte, text.get(at + 1), text.get(at + 2)) {
             (b'\\', Some(&b'\n'), _) => 2,
             (b'\\', Some(&b'\r'), Some(&b'\n')) => 3,
+            (b'\\', Some(&b'\r'), _) => 2,
             _ => 0,
         };
         if skip > 0 {
@@ -209,8 +212,6 @@ enum Kind {
     Ident,
     Number,
     Punct(u8),
-    /// One byte of a non-ASCII character.
-    Other,
 }
 
 /// One significant token: comments and whitespace skipped, joins removed from its text.
@@ -224,6 +225,8 @@ struct Token<'a> {
     starts_line: bool,
     /// When `starts_line`: physical line where the previous logical line ended.
     ended: usize,
+    /// Nothing (no space, comment or line end) separates it from the previous token.
+    glued: bool,
 }
 
 /// The tokens of spliced text, in order, in one pass.
@@ -234,6 +237,8 @@ struct Tokens<'a> {
     starts_line: bool,
     /// Physical line of the newline that ended the last logical line holding a token.
     ended_at: usize,
+    /// Where the last token ended.
+    last_end: usize,
 }
 
 impl<'a> Tokens<'a> {
@@ -244,7 +249,24 @@ impl<'a> Tokens<'a> {
             line: 1,
             starts_line: true,
             ended_at: 0,
+            last_end: 0,
         }
+    }
+
+    /// Whether `at` is a line end: LF, or a CR not followed by LF.
+    fn ends_line(&self, at: usize) -> bool {
+        match self.text.get(at) {
+            Some(b'\n') => true,
+            Some(b'\r') => self.text.get(at + 1) != Some(&b'\n'),
+            _ => false,
+        }
+    }
+
+    /// Whether only joins lie between the previous token and `start`; records `end`.
+    fn glue(&mut self, start: usize, end: usize) -> bool {
+        let glued = self.text[self.last_end..start].iter().all(|&b| b == JOIN);
+        self.last_end = end;
+        glued
     }
 
     /// Last physical line of the logical line the text ends in.
@@ -268,13 +290,14 @@ impl<'a> Tokens<'a> {
         self.line += self.text[from..to].iter().filter(|&&b| b == JOIN).count();
     }
 
-    /// From the first `/` of `//` up to (not through) the newline.
+    /// From the first `/` of `//` up to (not through) the line end.
     fn skip_line_comment(&mut self) {
         while let Some(&b) = self.text.get(self.at) {
-            match b {
-                b'\n' => return,
-                JOIN => self.line += 1,
-                _ => {}
+            if self.ends_line(self.at) {
+                return;
+            }
+            if b == JOIN {
+                self.line += 1;
             }
             self.at += 1;
         }
@@ -287,7 +310,8 @@ impl<'a> Tokens<'a> {
         let mut at = star + 1;
         while let Some(&b) = self.text.get(at) {
             match b {
-                b'\n' | JOIN => self.line += 1,
+                JOIN => self.line += 1,
+                _ if self.ends_line(at) => self.line += 1,
                 b'*' => {
                     if let Some((b'/', slash)) = self.peek_past_joins(at + 1) {
                         self.count_joins(at + 1, slash);
@@ -302,10 +326,15 @@ impl<'a> Tokens<'a> {
         self.at = at;
     }
 
-    /// An identifier (`[A-Za-z0-9_]`) or a number (also `.`) starting at `self.at`.
+    /// An identifier (`[A-Za-z0-9_]` and non-ASCII characters, so a word shows whole) or a
+    /// number (also `.`) starting at `self.at`.
     fn word(&mut self, kind: Kind) -> Token<'a> {
-        let continues =
-            |b: u8| b.is_ascii_alphanumeric() || b == b'_' || (kind == Kind::Number && b == b'.');
+        let continues = |b: u8| {
+            b.is_ascii_alphanumeric()
+                || b == b'_'
+                || b >= 0x80
+                || (kind == Kind::Number && b == b'.')
+        };
         let (start, line, starts_line) = (self.at, self.line, self.starts_line);
         let mut end = start + 1;
         let mut joined = false;
@@ -320,6 +349,7 @@ impl<'a> Tokens<'a> {
         }
         self.at = end;
         self.starts_line = false;
+        let glued = self.glue(start, end);
         let all: &'a [u8] = self.text;
         let raw = &all[start..end];
         let text = if joined {
@@ -333,18 +363,21 @@ impl<'a> Tokens<'a> {
             line,
             starts_line,
             ended: self.ended_at,
+            glued,
         }
     }
 
-    /// The one-byte token at `self.at` (punctuation, or one byte of a non-ASCII character).
+    /// The one-byte punctuation token at `self.at`.
     fn single(&mut self, kind: Kind) -> Token<'a> {
         let all: &'a [u8] = self.text;
+        let glued = self.glue(self.at, self.at + 1);
         let token = Token {
             kind,
             text: Cow::Borrowed(&all[self.at..self.at + 1]),
             line: self.line,
             starts_line: self.starts_line,
             ended: self.ended_at,
+            glued,
         };
         self.at += 1;
         self.starts_line = false;
@@ -363,7 +396,7 @@ impl<'a> Iterator for Tokens<'a> {
                     self.line += 1;
                     self.at += 1;
                 }
-                b'\n' => {
+                _ if self.ends_line(self.at) => {
                     if !self.starts_line {
                         self.ended_at = self.line;
                     }
@@ -377,12 +410,13 @@ impl<'a> Iterator for Tokens<'a> {
                     Some((b'*', star)) => self.skip_block_comment(star),
                     _ => return Some(self.single(Kind::Punct(b'/'))),
                 },
-                b'_' | b'a'..=b'z' | b'A'..=b'Z' => return Some(self.word(Kind::Ident)),
+                b'_' | b'a'..=b'z' | b'A'..=b'Z' | 0x80..=0xff => {
+                    return Some(self.word(Kind::Ident))
+                }
                 b'0'..=b'9' => return Some(self.word(Kind::Number)),
                 b'.' if self.text.get(self.at + 1).is_some_and(u8::is_ascii_digit) => {
                     return Some(self.word(Kind::Number))
                 }
-                0x80..=0xff => return Some(self.single(Kind::Other)),
                 other => return Some(self.single(Kind::Punct(other))),
             }
         }
@@ -442,6 +476,8 @@ struct Checker<'a> {
     /// A code line (anything but a `#pragma tililix…` line) started before.
     code_seen: bool,
     marker: bool,
+    /// Line of the previous token when it was a `#`.
+    after_hash: Option<usize>,
     /// Each buffer pragma's spec and line, A to D.
     buffers: [Option<(BufferSpec, usize)>; 4],
     pragma_lines: Vec<(usize, usize)>,
@@ -459,6 +495,18 @@ impl<'a> Checker<'a> {
         } else {
             self.hash_line.take()
         };
+        let hash = token.kind == Kind::Punct(b'#');
+        let pasted = self
+            .after_hash
+            .filter(|_| self.marker && hash && token.glued);
+        self.after_hash = hash.then_some(token.line);
+        if let Some(line) = pasted {
+            // `##` could build a name with the reserved prefix, so a Tililix file may not paste.
+            return Err(SourceError::Reserved {
+                line,
+                ident: "##".to_owned(),
+            });
+        }
         if token.kind == Kind::Ident {
             if let Some(line) = directive_line {
                 match &*token.text {
@@ -525,6 +573,7 @@ impl<'a> Checker<'a> {
             }
             Some((word, _)) if &*word.text != b"buffer" => Err(unknown_pragma(line, word)),
             Some(_) if !self.marker => Err(SourceError::MarkerAfterCode { line }),
+            Some(_) if self.braces > 0 => Err(SourceError::BadBuffer { line }),
             Some((_, rest)) => {
                 let (index, spec) = buffer_pragma(line, rest, overflow)?;
                 if self.buffers[index].is_some() {
@@ -729,22 +778,25 @@ fn fixed_size(line: usize, value: &Token<'_>) -> Result<BufferSize, SourceError>
     })
 }
 
-/// At most 64 bytes of `text`, lossy UTF-8, `…` when cut.
+/// At most 64 bytes of `text`, cut on a character boundary, `…` when cut; control and
+/// format characters dropped.
 fn cut(text: &[u8]) -> String {
-    let shown = &text[..text.len().min(SHOWN_IDENT_BYTES)];
-    let mut out = String::from_utf8_lossy(shown).into_owned();
-    if text.len() > SHOWN_IDENT_BYTES {
+    let mut end = text.len().min(SHOWN_IDENT_BYTES);
+    while end < text.len() && end > 0 && (0x80..0xc0).contains(&text[end]) {
+        end -= 1;
+    }
+    let mut out = crate::text::display_safe(&String::from_utf8_lossy(&text[..end]));
+    if end < text.len() {
         out.push('…');
     }
     out
 }
 
-/// The error for a `#pragma tililix` word this version does not know; control and format
-/// characters dropped.
+/// The error for a `#pragma tililix` word this version does not know.
 fn unknown_pragma(line: usize, word: &Token<'_>) -> SourceError {
     SourceError::UnknownPragma {
         line,
-        word: crate::text::display_safe(&cut(&word.text)),
+        word: cut(&word.text),
     }
 }
 
@@ -1033,6 +1085,75 @@ mod tests {
     }
 
     #[test]
+    fn source_tililix_refuses_token_pasting() {
+        let pasted = |line| reserved(line, "##");
+        assert_eq!(
+            marked("#pragma tililix\n#define J(a, b) a##b\nfloat J(_tl, _x);\n"),
+            pasted(2)
+        );
+        assert_eq!(
+            marked("#pragma tililix\n\n#define J(a, b) a #\\\n# b\n"),
+            pasted(3)
+        );
+        assert!(marked("#pragma tililix\n#define H(a) a # b\n").is_ok());
+        assert!(marked("#pragma tililix\n#define H(a) a #/**/# b\n").is_ok());
+        assert!(check("#define J(a, b) a##b\nfloat J(_tl, _x);\n").is_ok());
+    }
+
+    #[test]
+    fn source_a_lone_carriage_return_ends_a_line() {
+        assert_eq!(check("float a;\rfloat _tl_b;"), reserved(2, "_tl_b"));
+        assert_eq!(check("a;\r\nb;\rc;\n_tl_d;"), reserved(4, "_tl_d"));
+        assert_eq!(
+            validate(b"a;\rb;\r\xff;".to_vec()),
+            Err(SourceError::NotUtf8 { line: 3 })
+        );
+        assert_eq!(
+            check("float a;\r#version 330\r"),
+            Err(SourceError::VersionDirective { line: 2 })
+        );
+        assert_eq!(check("// c\rfloat _tl_e;"), reserved(2, "_tl_e"));
+        assert_eq!(check("/* a\rb */ float _tl_f;"), reserved(2, "_tl_f"));
+        assert_eq!(check("float a \\\r; float _tl_g;"), reserved(2, "_tl_g"));
+        assert_eq!(
+            marked("float a;\r#pragma tililix\r"),
+            Err(SourceError::MarkerAfterCode { line: 2 })
+        );
+        let lines = |text: &str| check(text).expect("valid").pragma_lines().to_vec();
+        assert_eq!(lines(&format!("// c\r#pragma tililix\r{DRAW}")), [(2, 2)]);
+        assert_eq!(lines(&format!("#pragma \\\rtililix\r{DRAW}")), [(1, 2)]);
+    }
+
+    #[test]
+    fn source_tililix_buffer_pragmas_stay_at_file_scope() {
+        assert_eq!(
+            check(&format!(
+                "#pragma tililix\nvec4 bufferA(vec2 p) {{\n#pragma tililix buffer A\n\
+                 return vec4(0.0); }}\n{DRAW}"
+            )),
+            Err(SourceError::BadBuffer { line: 3 })
+        );
+    }
+
+    #[test]
+    fn source_tililix_unknown_words_show_whole_characters() {
+        let unknown = |line, word: &str| {
+            Err(SourceError::UnknownPragma {
+                line,
+                word: word.to_owned(),
+            })
+        };
+        assert_eq!(marked("#pragma tililix été\n"), unknown(1, "été"));
+        assert_eq!(
+            marked("#pragma tililix\n#pragma tililix wörd A\n"),
+            unknown(2, "wörd")
+        );
+        let long = format!("#pragma tililix\n#pragma tililix a{}\n", "é".repeat(40));
+        assert_eq!(marked(&long), unknown(2, &format!("a{}…", "é".repeat(31))));
+        assert_eq!(check("float _tl_\u{202e}x;"), reserved(1, "_tl_x"));
+    }
+
+    #[test]
     fn source_tililix_marker_may_follow_comments_and_blank_lines() {
         for head in [
             "#pragma tililix\n",
@@ -1276,6 +1397,15 @@ mod tests {
         }
     }
 
+    /// Physical lines of `bytes`: LF, CR LF and a lone CR each end one.
+    fn physical_lines(bytes: &[u8]) -> usize {
+        1 + bytes
+            .iter()
+            .enumerate()
+            .filter(|&(i, &b)| b == b'\n' || (b == b'\r' && bytes.get(i + 1) != Some(&b'\n')))
+            .count()
+    }
+
     fn glslish() -> impl Strategy<Value = Vec<u8>> {
         let piece = prop_oneof![
             Just(b"/*".to_vec()),
@@ -1308,6 +1438,8 @@ mod tests {
             Just(b"mainImage".to_vec()),
             Just(b"tililixCell".to_vec()),
             Just(b"}".to_vec()),
+            Just(b"\r".to_vec()),
+            Just(b"##".to_vec()),
             prop::collection::vec(any::<u8>(), 0..8),
         ];
         prop::collection::vec(piece, 0..64).prop_map(|pieces| pieces.concat())
@@ -1327,7 +1459,7 @@ mod tests {
                 }),
             ]
         ) {
-            let physical = 1 + bytes.iter().filter(|&&b| b == b'\n').count();
+            let physical = physical_lines(&bytes);
             match validate(bytes.clone()) {
                 Ok(source) => {
                     prop_assert_eq!(source.text().as_bytes(), &bytes[..]);

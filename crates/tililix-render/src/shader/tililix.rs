@@ -215,7 +215,8 @@ const CONSTANTS: &str = "#define TILILIX_CLOCK_PERIOD 8192.0
 #define TILILIX_BUTTON_RIGHT 4
 ";
 
-/// Samplers of every Tililix program, units 0–4 by declaration order.
+/// Samplers of every Tililix program, units 0–4. GLSL 330 and ES 3.0 have no `binding =`, so
+/// the renderer sets each unit by name with `glUniform1i`.
 const SAMPLERS: &str = "uniform sampler2D tililixPicture;
 uniform sampler2D tililixText;
 uniform sampler2D tililixCursor;
@@ -316,22 +317,43 @@ fn wrapper(function: TililixFunction) -> String {
     }
 }
 
-/// `text` with each physical line inside `lines` (first, last; 1-based) emptied, newlines
-/// kept, so line numbers do not move.
+/// `text` with each physical line inside `lines` (first, last; 1-based) emptied down to a
+/// line end, so line numbers do not move. Lines end as validation counts them: LF, CR LF (kept
+/// as LF) or a lone CR.
 fn blank_lines(text: &str, lines: &[(usize, usize)]) -> String {
     let mut out = String::with_capacity(text.len());
-    for (index, line) in text.split_inclusive('\n').enumerate() {
-        let number = index + 1;
-        if lines
+    let blanked = |number: usize| {
+        lines
             .iter()
             .any(|&(first, last)| (first..=last).contains(&number))
-        {
-            if line.ends_with('\n') {
-                out.push('\n');
+    };
+    let (mut number, mut start) = (1, 0);
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        let end = match bytes[at] {
+            b'\n' => at + 1,
+            b'\r' if bytes.get(at + 1) == Some(&b'\n') => at + 2,
+            b'\r' => at + 1,
+            _ => {
+                at += 1;
+                continue;
             }
+        };
+        let kept = if !blanked(number) {
+            &text[start..end]
+        } else if bytes[at] == b'\r' && end == at + 1 {
+            "\r"
         } else {
-            out.push_str(line);
-        }
+            "\n"
+        };
+        out.push_str(kept);
+        number += 1;
+        start = end;
+        at = end;
+    }
+    if !blanked(number) {
+        out.push_str(&text[start..]);
     }
     out
 }
@@ -631,6 +653,20 @@ void main() {
             assert_eq!(program.matches("#line").count(), 1);
             assert!(!program.contains("#pragma"));
         }
+    }
+
+    #[test]
+    fn tililix_assemble_blanks_pragma_lines_ended_by_a_lone_carriage_return() {
+        let marked = source(
+            "// koi\r#pragma tililix\r#pragma tililix buffer A\r\
+             vec4 bufferA(vec2 p) { return vec4(0.0); }\r\
+             vec4 front(vec2 p, vec4 c) { return c; }\r",
+        );
+        let program = assemble_tililix(ShaderDialect::Glsl430Core, &marked, TililixFunction::Front);
+        assert!(program.ends_with(
+            "\n#line 1\n// koi\r\r\rvec4 bufferA(vec2 p) { return vec4(0.0); }\r\
+             vec4 front(vec2 p, vec4 c) { return c; }\r"
+        ));
     }
 
     #[test]
