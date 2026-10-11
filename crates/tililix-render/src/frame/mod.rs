@@ -721,6 +721,8 @@ impl Renderer {
                 gl, fonts, frame, &palette, metrics, &uniforms, &globals, stats,
             )?
         } else {
+            // A Ghostty-only stack moves no letters: the move targets go.
+            self.moves.hide(gl);
             let paint =
                 self.paint_pictures(gl, fonts, frame, &palette, metrics, false, None, stats)?;
             let drawn = self
@@ -1013,9 +1015,10 @@ impl FrameRenderer for Renderer {
         if params.size_px.0 == 0 || params.size_px.1 == 0 {
             return Err(RenderError::ZeroSize);
         }
-        // The unshaded path: a pane that left its stack frees its targets and slots, and the
-        // failure counts start over.
+        // The unshaded path: a pane that left its stack frees its targets, slots and move
+        // targets, and the failure counts start over.
         self.stack.leave(gl);
+        self.moves.hide(gl);
         let mut stats = FrameStats {
             frames_built: 1,
             ..FrameStats::default()

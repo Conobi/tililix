@@ -569,8 +569,9 @@ impl Moves {
             .map_or(0, |_| u64::from(VEC4) + TRACK_BYTES as u64)
     }
 
-    /// Hidden: frees every target, the track and its program; the next frame with letter
-    /// moves starts the track again from the real cursor.
+    /// Hidden, or a frame without a Tililix step: frees every target and the track; the next
+    /// frame with letter moves starts the track again from the real cursor, so nothing moved
+    /// before the pause reaches the uniform blocks.
     pub(crate) fn hide(&mut self, gl: &Gl) {
         let raw = gl.raw();
         if let Some(pair) = self.shift.take() {

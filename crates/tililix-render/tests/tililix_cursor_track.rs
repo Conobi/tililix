@@ -11,6 +11,7 @@ mod moves;
 
 use fixture::{px, refresh, Fixture};
 use moves::stack;
+use tililix_render::frame::FrameRenderer;
 use tililix_render::gl::GlApi;
 use tililix_render::testing::apis_under_test;
 use tililix_render::types::CursorStyle;
@@ -166,5 +167,103 @@ fn tililix_cursor_track_without_letter_moves_is_the_real_cursor() {
         for (i, (left, _)) in frames.into_iter().enumerate() {
             assert_eq!(left, [255, 255, 255, 255], "{api:?} frame {}", i + 1);
         }
+    }
+}
+
+/// A Ghostty pass copying its input.
+const GHOSTTY_COPY: &str = "void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    fragColor = texture(iChannel0, fragCoord / iResolution.xy);
+}
+";
+
+/// Letter moves and a warp: every move target is in use.
+const MOVES_AND_WARP: &str = "#pragma tililix
+vec2 moveLetter(ivec2 cell) { return vec2(1.0, 0.0); }
+vec2 warp(vec2 fragCoord) { return fragCoord; }
+";
+
+#[test]
+fn tililix_cursor_track_leaving_the_tililix_path_frees_the_move_targets() {
+    for api in apis_under_test() {
+        let mut fx = Fixture::new(api, "Fira Code", 12.0);
+        let mut term = fx.terminal(ROWS, COLS);
+        let mut snap = Snapshot::new();
+        refresh(&mut term, &mut snap, b"ab");
+        let moving = stack(&fx, &[MOVES_AND_WARP]);
+        let ghostty = stack(&fx, &[GHOSTTY_COPY]);
+        let mut p = fx.params(&snap);
+        fx.draw(&snap, &p);
+        let unshaded = fx.renderer.memory().textures;
+        p.shader = ghostty.at(1, 0);
+        fx.draw_shaded(&snap, &p, &ghostty.steps);
+        let ghostty_only = fx.renderer.memory().textures;
+        p.shader = moving.at(2, 0);
+        fx.draw_shaded(&snap, &p, &moving.steps);
+        assert!(
+            fx.renderer.memory().textures > ghostty_only,
+            "{api:?}: the moves frame holds its targets"
+        );
+        p.shader = ghostty.at(3, 0);
+        fx.draw_shaded(&snap, &p, &ghostty.steps);
+        assert_eq!(
+            fx.renderer.memory().textures,
+            ghostty_only,
+            "{api:?}: a Ghostty-only frame frees the move targets"
+        );
+        p.shader = moving.at(4, 0);
+        fx.draw_shaded(&snap, &p, &moving.steps);
+        p.shader = None;
+        fx.draw(&snap, &p);
+        assert_eq!(
+            fx.renderer.memory().textures,
+            unshaded,
+            "{api:?}: an unshaded frame frees the move targets"
+        );
+    }
+}
+
+/// Red = `iPreviousCursor` is `PREV`, green = the buffer saw `iCurrentCursor` = `BUF`, on
+/// the frame after an unshaded pause.
+const RESUME: &str = r#"#pragma tililix
+#pragma tililix buffer A size 1x1
+float near4(vec4 a, vec4 b) { return all(lessThan(abs(a - b), vec4(0.5))) ? 1.0 : 0.0; }
+vec2 moveLetter(ivec2 cell) {
+    return cell == ivec2(5, 0) ? vec2(8.0, 0.0) : vec2(0.0);
+}
+vec4 bufferA(vec2 fragCoord) {
+    return vec4(near4(iCurrentCursor, BUF), 0.0, 0.0, 1.0);
+}
+vec4 front(vec2 fragCoord, vec4 picture) {
+    return vec4(near4(iPreviousCursor, PREV), texelFetch(BufferA, ivec2(0), 0).r, 0.0, 1.0);
+}
+"#;
+
+#[test]
+fn tililix_cursor_track_a_pause_leaves_no_stale_moved_cursor() {
+    for api in apis_under_test() {
+        let mut fx = Fixture::new(api, "Fira Code", 12.0);
+        let mut term = fx.terminal(ROWS, COLS);
+        let mut snap = Snapshot::new();
+        let (r0, r1) = (real(&fx, 0, 5), real(&fx, 1, 2));
+        let text = RESUME.replace("PREV", &glsl(r0)).replace("BUF", &glsl(r1));
+        let moving = stack(&fx, &[text]);
+        refresh(&mut term, &mut snap, b"\x1b[1;6H");
+        let mut p = fx.params(&snap);
+        p.cursor_visible = true;
+        p.shader = moving.at(1, 0);
+        fx.draw_shaded(&snap, &p, &moving.steps);
+        p.shader = None;
+        fx.draw(&snap, &p);
+        refresh(&mut term, &mut snap, b"\x1b[2;3H");
+        let mut p = fx.params(&snap);
+        p.cursor_visible = true;
+        p.shader = moving.at(2, 1000);
+        let (_, img) = fx.draw_shaded(&snap, &p, &moving.steps);
+        assert_eq!(
+            px(&img, (2, 2)),
+            [255, 255, 0, 255],
+            "{api:?}: red = iPreviousCursor is the real previous cursor, green = buffers \
+             saw the real current one, not last moved values from before the pause"
+        );
     }
 }
