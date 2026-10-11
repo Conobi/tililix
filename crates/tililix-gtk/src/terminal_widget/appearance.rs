@@ -202,15 +202,18 @@ impl super::TerminalWidget {
         self.imp().snapshot().cursor().map(|cursor| cursor.shape)
     }
 
-    /// The pane draws with `profile` from now on (spawn, profile switch, hot reload): takes the
-    /// profile's current chain key, reusing a ready or failed chain, and its animation mode.
-    /// Does nothing when neither changed.
+    /// The pane runs `profile`'s shaders from now on (spawn, profile switch, hot reload): the
+    /// registry keeps every shader that is the same file with the same code. Does nothing when
+    /// neither the profile nor its animation mode changed.
     pub(crate) fn apply_shader_profile(&self, profile_name: &str, profile: &tililix_core::Profile) {
-        let key = crate::shaders::registry().key(profile_name);
-        self.imp().set_shader(key, profile.custom_shader_animation);
+        self.imp().set_shader(
+            Some(profile_name.to_owned()),
+            profile.custom_shader_animation,
+        );
     }
 
-    /// The pane's chain linked, failed or restarted: re-decides its animation and redraws.
+    /// The pane's stack or a shader of it changed (linked, failed, skipped, restarted):
+    /// re-decides its animation and redraws.
     pub(crate) fn on_shader_chain_changed(&self) {
         let imp = self.imp();
         imp.update_animation();

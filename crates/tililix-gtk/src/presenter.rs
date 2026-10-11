@@ -19,7 +19,6 @@ use tililix_render::font::registry::GridHandle;
 use tililix_render::frame::{FrameRenderer, Renderer, SHADER_FAILURE_LIMIT};
 use tililix_render::gl::targets::PresentTexture;
 use tililix_render::gl::{Gl, ResetStatus};
-use tililix_render::shader::library::ShaderId;
 use tililix_render::types::{
     CellMetrics, FeatureSetId, FeatureSetting, FenceHandle, FontSpec, FrameKey, FrameParams,
     FrameStats, GlError, PaneMemory, PresentMode, RenderError, RenderedFrame, StackStep, TargetId,
@@ -180,8 +179,8 @@ pub(crate) fn runtime_gtk() -> (u32, u32) {
 /// Failures are logged at most this often per pane.
 const FAILURE_LOG_INTERVAL: Duration = Duration::from_secs(1);
 
-/// Whether `err` is the renderer stopping a shader or the whole stack, which fails the keys
-/// drawing with it for their generation (not a lost context, a pool miss or another GL error).
+/// Whether `err` is the renderer stopping a shader or the whole stack, which skips them in the
+/// pane (not a lost context, a pool miss or another GL error).
 fn is_chain_failure(err: &RenderError) -> bool {
     matches!(
         err,
@@ -607,9 +606,19 @@ impl<R: FrameRenderer> Presenter for InlinePresenter<R> {
             }
             Err(err) => {
                 self.counters.failures += 1;
-                if let Some(shader) = params.shader.as_ref().filter(|_| is_chain_failure(&err)) {
-                    let chain: Vec<ShaderId> = shader.stack.iter().map(|e| e.shader).collect();
-                    crate::shaders::registry().chain_failed_in_frame(chain, err.to_string());
+                match &err {
+                    RenderError::Gl(GlError::ShaderFailed { slot, message }) => {
+                        crate::shaders::registry().slot_failed_in_frame(*slot, message.clone());
+                    }
+                    RenderError::Gl(GlError::StackFailed(message)) => {
+                        let slots = params
+                            .shader
+                            .as_ref()
+                            .map(|frame| frame.stack.iter().map(|entry| entry.slot).collect())
+                            .unwrap_or_default();
+                        crate::shaders::registry().stack_failed_in_frame(slots, message.clone());
+                    }
+                    _ => {}
                 }
                 let shaded = params.shader.is_some() && !steps.is_empty();
                 self.on_failure(&gl, &err);
@@ -1023,6 +1032,7 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tililix_render::shader::library::ShaderId;
 
     use super::test_support::*;
     use gdk4::prelude::*;

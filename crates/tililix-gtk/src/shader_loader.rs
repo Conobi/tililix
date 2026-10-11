@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 
-use tililix_core::ChainKey;
+use tililix_core::shader_loads::LoadTicket;
 use tililix_render::shader::source::{validate, ShaderSource, SourceError, MAX_SOURCE_BYTES};
 
 /// What `fstat` says an opened path is.
@@ -277,55 +277,55 @@ pub(crate) fn read_regular(
     Ok((canonical, bytes))
 }
 
-/// Loads `files` in order: a path listed twice is read once, a missing
-/// optional file is skipped, and the first other failure ends the list.
+/// Opens, checks, reads and validates the file at `path`; a missing `optional` file is
+/// skipped. Each file is read on its own: one failure never stops another.
+fn load_file(
+    ops: &dyn FileOps,
+    path: &Path,
+    optional: bool,
+    interner: &mut Interner,
+) -> FileOutcome {
+    match load_one(ops, path, interner) {
+        Ok((canonical, source)) => FileOutcome::Loaded {
+            path: canonical,
+            source,
+        },
+        Err(LoadError::NotFound) if optional => FileOutcome::SkippedOptional {
+            path: path.to_path_buf(),
+        },
+        Err(error) => FileOutcome::Failed {
+            path: path.to_path_buf(),
+            error,
+        },
+    }
+}
+
+/// [`load_file`] for each of `files`, in order.
+#[cfg(test)]
 fn load_files(
     ops: &dyn FileOps,
     files: &[(PathBuf, bool)],
     interner: &mut Interner,
 ) -> Vec<FileOutcome> {
-    let mut read: HashMap<&Path, Result<(PathBuf, Arc<ShaderSource>), LoadError>> = HashMap::new();
-    let mut outcomes = Vec::with_capacity(files.len());
-    for (path, optional) in files {
-        let result = read
-            .entry(path.as_path())
-            .or_insert_with(|| load_one(ops, path, interner))
-            .clone();
-        let outcome = match result {
-            Ok((canonical, source)) => FileOutcome::Loaded {
-                path: canonical,
-                source,
-            },
-            Err(LoadError::NotFound) if *optional => {
-                FileOutcome::SkippedOptional { path: path.clone() }
-            }
-            Err(error) => FileOutcome::Failed {
-                path: path.clone(),
-                error,
-            },
-        };
-        let failed = matches!(outcome, FileOutcome::Failed { .. });
-        outcomes.push(outcome);
-        if failed {
-            break;
-        }
-    }
-    outcomes
+    files
+        .iter()
+        .map(|(path, optional)| load_file(ops, path, *optional, interner))
+        .collect()
 }
 
 /// A request's answer, delivered on the loader's main context.
 #[derive(Debug, Clone)]
 pub(crate) enum LoadResult {
-    /// In request order; stops after the first failure (the chain fails anyway).
-    Done(Vec<FileOutcome>),
-    /// A newer generation of the same profile replaced this request: no notice, no state.
+    Done(FileOutcome),
+    /// The ticket was forgotten before its read ended: no notice, no state.
     Superseded,
-    /// The queue was full of current-generation requests ("loader busy").
+    /// The queue was full ("loader busy").
     Busy,
 }
 
-/// Requests the loader queues at most; a request carries paths, not contents.
-pub(crate) const LOADER_QUEUE: usize = 64;
+/// Reads the loader queues at most; a request carries a path, not contents. A profile lists
+/// at most 16 files, so this holds a reload of many profiles at once.
+pub(crate) const LOADER_QUEUE: usize = 256;
 
 /// A callback waiting for a request's answer.
 type Done = Box<dyn FnOnce(LoadResult)>;
@@ -338,103 +338,69 @@ thread_local! {
 /// Loader ids, so two loaders on one thread never share callbacks.
 static NEXT_LOADER: AtomicU64 = AtomicU64::new(1);
 
-/// One queued request.
+/// One queued read.
 struct Job {
     id: u64,
-    key: ChainKey,
-    files: Vec<(PathBuf, bool)>,
+    ticket: LoadTicket,
+    path: PathBuf,
+    optional: bool,
 }
 
 /// What both threads see, under one mutex.
 #[derive(Default)]
 struct Queue {
     jobs: VecDeque<Job>,
-    /// The request being read, and whether a newer generation made it moot.
-    in_flight: Option<(u64, ChainKey, bool)>,
-    /// The newest generation asked for per profile; older ones are answered `Superseded`.
-    latest: HashMap<String, u64>,
+    /// The read in progress, and whether its ticket was forgotten meanwhile.
+    in_flight: Option<(u64, LoadTicket, bool)>,
     stopped: bool,
 }
 
 /// What `request` does with a new request.
 #[derive(Debug, PartialEq, Eq)]
 enum Admit {
-    /// Same key queued or in flight: wait for that request.
+    /// The same ticket is queued or being read: wait for that read.
     Attach(u64),
     Queued,
-    /// Older than a generation already asked for.
-    Stale,
     Busy,
 }
 
 impl Queue {
-    /// Admits `key` as request `id`; the ids of requests it replaced go to `superseded`.
-    fn admit(
-        &mut self,
-        id: u64,
-        key: ChainKey,
-        files: Vec<(PathBuf, bool)>,
-        capacity: usize,
-        superseded: &mut Vec<u64>,
-    ) -> Admit {
+    /// Admits `job`, or attaches it to the read of the same ticket.
+    fn admit(&mut self, job: Job, capacity: usize) -> Admit {
         if self.stopped {
             return Admit::Busy;
         }
-        if let Some(job) = self.jobs.iter().find(|job| job.key == key) {
-            return Admit::Attach(job.id);
+        if let Some(queued) = self.jobs.iter().find(|queued| queued.ticket == job.ticket) {
+            return Admit::Attach(queued.id);
         }
-        if let Some((running, running_key, false)) = &self.in_flight {
-            if *running_key == key {
+        if let Some((running, ticket, false)) = &self.in_flight {
+            if *ticket == job.ticket {
                 return Admit::Attach(*running);
-            }
-        }
-        let latest = self
-            .latest
-            .entry(key.profile.clone())
-            .or_insert(key.generation);
-        if key.generation < *latest {
-            return Admit::Stale;
-        }
-        *latest = key.generation;
-        self.jobs.retain(|job| {
-            let older = job.key.profile == key.profile;
-            if older {
-                superseded.push(job.id);
-            }
-            !older
-        });
-        if let Some((running, running_key, moot)) = &mut self.in_flight {
-            if running_key.profile == key.profile && !*moot {
-                *moot = true;
-                superseded.push(*running);
             }
         }
         if self.jobs.len() >= capacity {
             return Admit::Busy;
         }
-        self.jobs.push_back(Job { id, key, files });
+        self.jobs.push_back(job);
         Admit::Queued
     }
-}
 
-impl Queue {
-    /// `profile` is gone: its queued and in-flight requests go to `superseded` and its newest
-    /// generation is forgotten, so the map holds only live profiles.
-    fn forget(&mut self, profile: &str, superseded: &mut Vec<u64>) {
+    /// `tickets` no longer matter: their queued reads go and a read in progress is discarded
+    /// when it ends; the request ids cancelled go to `superseded`.
+    fn forget(&mut self, tickets: &[LoadTicket], superseded: &mut Vec<u64>) {
         self.jobs.retain(|job| {
-            let gone = job.key.profile == profile;
+            let gone = tickets.contains(&job.ticket);
             if gone {
                 superseded.push(job.id);
             }
             !gone
         });
-        if let Some((running, running_key, moot)) = &mut self.in_flight {
-            if running_key.profile == profile && !*moot {
+        if let Some((running, ticket, moot)) = &mut self.in_flight {
+            if tickets.contains(ticket) && !*moot {
                 *moot = true;
                 superseded.push(*running);
             }
         }
-        self.latest.remove(profile);
     }
 }
 
@@ -451,8 +417,8 @@ impl Shared {
     }
 }
 
-/// One loader thread, a bounded queue of path lists, coalesced per `ChainKey`; results and
-/// callbacks on the main context. Never used inside a frame.
+/// One loader thread and a bounded queue of single-file reads, one per `LoadTicket` (repeats
+/// attach); results and callbacks on the main context. Never used inside a frame.
 pub(crate) struct ShaderLoader {
     id: u64,
     shared: Arc<Shared>,
@@ -496,33 +462,28 @@ impl ShaderLoader {
         }
     }
 
-    /// `files` = resolved paths with their optional flag. Same key queued or in flight →
-    /// `done` attached; a newer generation of the same profile supersedes the older request
-    /// (all its callbacks get `Superseded`); queue full → `done(Busy)`. `done` always runs
+    /// Reads `path` for `ticket` (`optional`: a missing file is skipped). The same ticket
+    /// queued or being read → `done` attached; queue full → `done(Busy)`. `done` always runs
     /// from a later main-context idle, never inside this call.
-    ///
-    /// `Superseded` covers only requests still queued or in flight. A read that finished just
-    /// before a newer generation arrived is already on its way and still answers `Done`, so
-    /// callers must drop results for keys they have evicted.
     pub(crate) fn request(
         &self,
-        key: ChainKey,
-        files: Vec<(PathBuf, bool)>,
+        ticket: LoadTicket,
+        path: PathBuf,
+        optional: bool,
         done: impl FnOnce(LoadResult) + 'static,
     ) {
         let id = self.last_request.get() + 1;
         self.last_request.set(id);
-        let mut superseded = Vec::new();
-        let admit = self
-            .shared
-            .lock()
-            .admit(id, key, files, self.capacity, &mut superseded);
-        for old in superseded {
-            post(&self.ctx, self.id, old, LoadResult::Superseded);
-        }
+        let job = Job {
+            id,
+            ticket,
+            path,
+            optional,
+        };
+        let admit = self.shared.lock().admit(job, self.capacity);
         let waits_on = match admit {
             Admit::Attach(on) => on,
-            Admit::Queued | Admit::Stale | Admit::Busy => id,
+            Admit::Queued | Admit::Busy => id,
         };
         WAITING.with(|waiting| {
             waiting
@@ -533,20 +494,17 @@ impl ShaderLoader {
         });
         match admit {
             Admit::Queued => self.shared.wake.notify_one(),
-            Admit::Stale => post(&self.ctx, self.id, id, LoadResult::Superseded),
             Admit::Busy => post(&self.ctx, self.id, id, LoadResult::Busy),
             Admit::Attach(_) => {}
         }
     }
-}
 
-impl ShaderLoader {
-    /// The profile was deleted: every request of it still queued or in flight is answered
-    /// `Superseded` (from a later idle) and never read further, and its newest generation is
-    /// forgotten. A read that finished just before is already on its way and answers `Done`.
-    pub(crate) fn forget_profile(&self, profile: &str) {
+    /// `tickets` were dropped: their queued or running reads answer `Superseded` (from a later
+    /// idle) and are never read further. A read that ended just before is already on its way
+    /// and answers `Done`, so callers ignore answers for tickets they dropped.
+    pub(crate) fn forget(&self, tickets: &[LoadTicket]) {
         let mut superseded = Vec::new();
-        self.shared.lock().forget(profile, &mut superseded);
+        self.shared.lock().forget(tickets, &mut superseded);
         for old in superseded {
             post(&self.ctx, self.id, old, LoadResult::Superseded);
         }
@@ -554,8 +512,8 @@ impl ShaderLoader {
 }
 
 impl Drop for ShaderLoader {
-    /// Stops the thread without joining it: it finishes the whole request in flight (every
-    /// file of it), discards the result and exits. Waiting callbacks are dropped uncalled.
+    /// Stops the thread without joining it: it finishes the read in flight, discards
+    /// the result and exits. Waiting callbacks are dropped uncalled.
     fn drop(&mut self) {
         {
             let mut queue = self.shared.lock();
@@ -592,7 +550,7 @@ fn run(shared: &Shared, ops: &dyn FileOps, ctx: &glib::MainContext, loader: u64)
                     return;
                 }
                 if let Some(job) = queue.jobs.pop_front() {
-                    queue.in_flight = Some((job.id, job.key.clone(), false));
+                    queue.in_flight = Some((job.id, job.ticket, false));
                     break job;
                 }
                 queue = shared
@@ -601,14 +559,14 @@ fn run(shared: &Shared, ops: &dyn FileOps, ctx: &glib::MainContext, loader: u64)
                     .unwrap_or_else(PoisonError::into_inner);
             }
         };
-        let outcomes = load_files(ops, &job.files, &mut interner);
+        let outcome = load_file(ops, &job.path, job.optional, &mut interner);
         let moot = {
             let mut queue = shared.lock();
             let moot = queue.in_flight.take().is_some_and(|(_, _, moot)| moot);
             moot || queue.stopped
         };
         if !moot {
-            post(ctx, loader, job.id, LoadResult::Done(outcomes));
+            post(ctx, loader, job.id, LoadResult::Done(outcome));
         }
     }
 }
@@ -987,10 +945,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A missing optional file is skipped; any other failure ends the
-    /// request there (the chain fails anyway).
+    /// A missing optional file is skipped, a missing required one fails, and neither stops
+    /// the files after it: each file is read on its own.
     #[test]
-    fn shader_loader_adversary_missing_files_and_the_chain_rule() {
+    fn shader_loader_adversary_each_file_is_read_on_its_own() {
         let dir = scratch("missing");
         let good = file(&dir, "good.glsl", SHADER);
         let other = file(&dir, "other.glsl", SHADER);
@@ -1012,14 +970,15 @@ mod tests {
                         path,
                         error: LoadError::NotFound,
                     },
+                    FileOutcome::Loaded { .. },
                 ] if *path == dir.join("deleted.glsl")
             ),
             "{outcomes:?}"
         );
         assert_eq!(
             ops.opened.load(Ordering::SeqCst),
-            3,
-            "nothing is opened after a failure"
+            4,
+            "a failure never stops the next file"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1076,33 +1035,30 @@ mod tests {
     }
 
     #[test]
-    fn shader_loader_adversary_the_same_file_is_read_once_and_shared() {
+    fn shader_loader_adversary_the_same_file_is_shared() {
         let dir = scratch("dedupe");
         let a = file(&dir, "a.glsl", SHADER);
         let link = dir.join("link.glsl");
         std::os::unix::fs::symlink(&a, &link).expect("link");
         let ops = RecordingOps::new(None);
         let mut interner = Interner::default();
-        let first = load_files(
+        let outcomes = load_files(
             &ops,
-            &[(a.clone(), false), (a.clone(), false)],
+            &[(a.clone(), false), (a, false), (link, false)],
             &mut interner,
         );
         assert_eq!(
             ops.reopened.load(Ordering::SeqCst),
-            1,
-            "read once per request"
+            3,
+            "each read reads the file"
         );
-        let second = load_files(&ops, &[(link, false)], &mut interner);
-        let sources: Vec<&Arc<ShaderSource>> = first
+        let sources: Vec<&Arc<ShaderSource>> = outcomes
             .iter()
-            .chain(&second)
             .map(|outcome| match outcome {
                 FileOutcome::Loaded { source, .. } => source,
                 other => panic!("{other:?}"),
             })
             .collect();
-        assert_eq!(sources.len(), 3);
         assert!(
             sources.windows(2).all(|w| Arc::ptr_eq(w[0], w[1])),
             "one shared copy for one canonical path and content"
@@ -1178,12 +1134,9 @@ mod tests {
             .collect()
     }
 
-    /// The key of `profile` at `generation`.
-    fn key(profile: &str, generation: u64) -> ChainKey {
-        ChainKey {
-            profile: profile.to_owned(),
-            generation,
-        }
+    /// Ticket `n`.
+    fn ticket(n: u64) -> LoadTicket {
+        LoadTicket(n)
     }
 
     /// The real syscalls behind a gate: every `open_path` waits until
@@ -1246,49 +1199,48 @@ mod tests {
         on_own_context(|ctx| {
             let loader = ShaderLoader::new();
             let answers: Answers = Rc::default();
+            loader.request(ticket(1), a.clone(), false, answer(&answers, "a"));
             loader.request(
-                key("work", 1),
-                vec![(a.clone(), false), (dir.join("absent.glsl"), true)],
-                answer(&answers, "work"),
+                ticket(2),
+                dir.join("absent.glsl"),
+                true,
+                answer(&answers, "absent"),
             );
-            pump_until(ctx, "the answer", || answers.borrow().len() == 1);
+            pump_until(ctx, "both answers", || answers.borrow().len() == 2);
+            let answers = answers.borrow();
             assert!(
-                matches!(
-                    &answers.borrow()[0].1,
-                    LoadResult::Done(outcomes) if matches!(
-                        &outcomes[..],
-                        [FileOutcome::Loaded { .. }, FileOutcome::SkippedOptional { .. }]
-                    )
-                ),
-                "{:?}",
-                answers.borrow()
+                answers.iter().any(|(tag, r)| *tag == "a"
+                    && matches!(r, LoadResult::Done(FileOutcome::Loaded { .. }))),
+                "{answers:?}"
+            );
+            assert!(
+                answers.iter().any(|(tag, r)| *tag == "absent"
+                    && matches!(r, LoadResult::Done(FileOutcome::SkippedOptional { .. }))),
+                "{answers:?}"
             );
         });
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Twenty panes of one profile spawned at once: one request, one read per file.
+    /// Twenty panes of one profile spawned at once: one read.
     #[test]
-    fn loader_coalesces_one_key() {
+    fn loader_coalesces_one_ticket() {
         let dir = scratch("coalesce");
-        let files = vec![
-            (file(&dir, "a.glsl", SHADER), false),
-            (file(&dir, "b.glsl", SHADER), false),
-        ];
+        let a = file(&dir, "a.glsl", SHADER);
         on_own_context(|ctx| {
             let ops = Arc::new(GatedOps::default());
             let loader = ShaderLoader::with_ops(ops.clone(), LOADER_QUEUE);
             let answers: Answers = Rc::default();
             for _ in 0..20 {
-                loader.request(key("work", 1), files.clone(), answer(&answers, "pane"));
+                loader.request(ticket(1), a.clone(), false, answer(&answers, "pane"));
             }
             ops.release();
             pump_until(ctx, "20 answers", || answers.borrow().len() == 20);
-            assert_eq!(ops.reads.load(Ordering::SeqCst), 2, "one read per file");
+            assert_eq!(ops.reads.load(Ordering::SeqCst), 1, "one read");
             assert!(answers
                 .borrow()
                 .iter()
-                .all(|(_, r)| matches!(r, LoadResult::Done(o) if o.len() == 2)));
+                .all(|(_, r)| matches!(r, LoadResult::Done(FileOutcome::Loaded { .. }))));
         });
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1296,14 +1248,14 @@ mod tests {
     #[test]
     fn loader_attaches_to_in_flight() {
         let dir = scratch("in-flight");
-        let one = vec![(file(&dir, "a.glsl", SHADER), false)];
+        let a = file(&dir, "a.glsl", SHADER);
         on_own_context(|ctx| {
             let ops = Arc::new(GatedOps::default());
             let loader = ShaderLoader::with_ops(ops.clone(), LOADER_QUEUE);
             let answers: Answers = Rc::default();
-            loader.request(key("work", 1), one.clone(), answer(&answers, "first"));
+            loader.request(ticket(1), a.clone(), false, answer(&answers, "first"));
             ops.wait_entered(1);
-            loader.request(key("work", 1), one.clone(), answer(&answers, "second"));
+            loader.request(ticket(1), a.clone(), false, answer(&answers, "second"));
             ops.release();
             pump_until(ctx, "both answers", || answers.borrow().len() == 2);
             assert_eq!(kinds(&answers), [("first", "done"), ("second", "done")]);
@@ -1316,21 +1268,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The profile's list is edited while its load still waits in the queue.
+    /// A file unticked while its read still waits in the queue.
     #[test]
-    fn loader_newer_generation_supersedes() {
-        let dir = scratch("supersede");
-        let one = vec![(file(&dir, "a.glsl", SHADER), false)];
+    fn loader_forgetting_a_ticket_cancels_its_read() {
+        let dir = scratch("forget");
+        let a = file(&dir, "a.glsl", SHADER);
         on_own_context(|ctx| {
             let ops = Arc::new(GatedOps::default());
             let loader = ShaderLoader::with_ops(ops.clone(), LOADER_QUEUE);
             let answers: Answers = Rc::default();
-            loader.request(key("blocker", 1), one.clone(), answer(&answers, "blocker"));
+            loader.request(ticket(1), a.clone(), false, answer(&answers, "blocker"));
             ops.wait_entered(1);
-            loader.request(key("work", 1), one.clone(), answer(&answers, "old"));
-            loader.request(key("work", 1), one.clone(), answer(&answers, "old"));
-            loader.request(key("work", 2), one.clone(), answer(&answers, "new"));
-            pump_until(ctx, "the old answers", || answers.borrow().len() == 2);
+            loader.request(ticket(2), a.clone(), false, answer(&answers, "old"));
+            loader.request(ticket(2), a.clone(), false, answer(&answers, "old"));
+            loader.request(ticket(3), a.clone(), false, answer(&answers, "kept"));
+            loader.forget(&[ticket(2)]);
+            pump_until(ctx, "the cancelled answers", || answers.borrow().len() == 2);
             assert_eq!(
                 kinds(&answers),
                 [("old", "superseded"), ("old", "superseded")],
@@ -1338,37 +1291,34 @@ mod tests {
             );
             ops.release();
             pump_until(ctx, "every answer", || answers.borrow().len() == 4);
-            assert_eq!(kinds(&answers)[2..], [("blocker", "done"), ("new", "done")]);
-            loader.request(key("work", 1), one.clone(), answer(&answers, "late"));
-            pump_until(ctx, "the late answer", || answers.borrow().len() == 5);
             assert_eq!(
-                kinds(&answers)[4],
-                ("late", "superseded"),
-                "an older generation"
+                kinds(&answers)[2..],
+                [("blocker", "done"), ("kept", "done")]
             );
             assert_eq!(
                 ops.reads.load(Ordering::SeqCst),
                 2,
-                "the old one was never read"
+                "the forgotten read never ran"
             );
         });
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn loader_supersedes_an_in_flight_request() {
-        let dir = scratch("supersede-in-flight");
-        let one = vec![(file(&dir, "a.glsl", SHADER), false)];
+    fn loader_forgetting_an_in_flight_read_discards_it() {
+        let dir = scratch("forget-in-flight");
+        let a = file(&dir, "a.glsl", SHADER);
         on_own_context(|ctx| {
             let ops = Arc::new(GatedOps::default());
             let loader = ShaderLoader::with_ops(ops.clone(), LOADER_QUEUE);
             let answers: Answers = Rc::default();
-            loader.request(key("work", 1), one.clone(), answer(&answers, "old"));
+            loader.request(ticket(1), a.clone(), false, answer(&answers, "old"));
             ops.wait_entered(1);
-            loader.request(key("work", 2), one.clone(), answer(&answers, "new"));
+            loader.forget(&[ticket(1)]);
             pump_until(ctx, "the old answer", || answers.borrow().len() == 1);
             assert_eq!(kinds(&answers), [("old", "superseded")]);
             ops.release();
+            loader.request(ticket(2), a.clone(), false, answer(&answers, "new"));
             pump_until(ctx, "the new answer", || answers.borrow().len() == 2);
             pump_for(ctx, 50);
             assert_eq!(
@@ -1381,70 +1331,24 @@ mod tests {
     }
 
     #[test]
-    fn loader_forgetting_a_profile_cancels_its_requests() {
-        let dir = scratch("forget");
-        let one = vec![(file(&dir, "a.glsl", SHADER), false)];
-        on_own_context(|ctx| {
-            let ops = Arc::new(GatedOps::default());
-            let loader = ShaderLoader::with_ops(ops.clone(), LOADER_QUEUE);
-            let answers: Answers = Rc::default();
-            loader.request(key("gone", 5), one.clone(), answer(&answers, "in flight"));
-            ops.wait_entered(1);
-            loader.request(key("gone", 6), one.clone(), answer(&answers, "queued"));
-            loader.request(key("kept", 1), one.clone(), answer(&answers, "kept"));
-            loader.forget_profile("gone");
-            pump_until(ctx, "the cancelled answers", || answers.borrow().len() == 2);
-            assert_eq!(
-                kinds(&answers),
-                [("in flight", "superseded"), ("queued", "superseded")],
-                "answered while the loader is still blocked"
-            );
-            ops.release();
-            pump_until(ctx, "the kept answer", || answers.borrow().len() == 3);
-            pump_for(ctx, 50);
-            assert_eq!(
-                kinds(&answers)[2..],
-                [("kept", "done")],
-                "the cancelled read never answers"
-            );
-            assert_eq!(
-                ops.reads.load(Ordering::SeqCst),
-                2,
-                "the queued one was never read"
-            );
-            loader.request(key("gone", 1), one.clone(), answer(&answers, "re-added"));
-            pump_until(ctx, "the re-added answer", || answers.borrow().len() == 4);
-            assert_eq!(
-                kinds(&answers)[3],
-                ("re-added", "done"),
-                "a profile of that name later is not compared to the deleted one's generations"
-            );
-        });
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn loader_full_queue_is_busy() {
         let dir = scratch("busy");
-        let one = vec![(file(&dir, "a.glsl", SHADER), false)];
+        let a = file(&dir, "a.glsl", SHADER);
         on_own_context(|ctx| {
             let ops = Arc::new(GatedOps::default());
             let loader = ShaderLoader::with_ops(ops.clone(), 2);
             let answers: Answers = Rc::default();
-            loader.request(key("blocker", 1), one.clone(), answer(&answers, "blocker"));
+            loader.request(ticket(1), a.clone(), false, answer(&answers, "blocker"));
             ops.wait_entered(1);
-            loader.request(key("x", 1), one.clone(), answer(&answers, "x"));
-            loader.request(key("y", 1), one.clone(), answer(&answers, "y"));
-            loader.request(key("z", 1), one.clone(), answer(&answers, "z"));
+            loader.request(ticket(2), a.clone(), false, answer(&answers, "x"));
+            loader.request(ticket(3), a.clone(), false, answer(&answers, "y"));
+            loader.request(ticket(4), a.clone(), false, answer(&answers, "z"));
             pump_until(ctx, "the busy answer", || answers.borrow().len() == 1);
             assert_eq!(kinds(&answers), [("z", "busy")]);
-            loader.request(key("x", 2), one.clone(), answer(&answers, "x2"));
-            pump_until(ctx, "the superseded answer", || answers.borrow().len() == 2);
-            assert_eq!(
-                kinds(&answers)[1],
-                ("x", "superseded"),
-                "a newer generation replaces its queued request instead of being refused"
-            );
+            loader.forget(&[ticket(2)]);
+            pump_until(ctx, "the cancelled answer", || answers.borrow().len() == 2);
+            assert_eq!(kinds(&answers)[1], ("x", "superseded"));
+            loader.request(ticket(5), a.clone(), false, answer(&answers, "x2"));
             ops.release();
             pump_until(ctx, "every answer", || answers.borrow().len() == 5);
             assert_eq!(
@@ -1458,12 +1362,12 @@ mod tests {
     #[test]
     fn loader_dropped_mid_read_answers_nothing() {
         let dir = scratch("dropped");
-        let one = vec![(file(&dir, "a.glsl", SHADER), false)];
+        let a = file(&dir, "a.glsl", SHADER);
         on_own_context(|ctx| {
             let ops = Arc::new(GatedOps::default());
             let loader = ShaderLoader::with_ops(ops.clone(), LOADER_QUEUE);
             let answers: Answers = Rc::default();
-            loader.request(key("work", 1), one.clone(), answer(&answers, "work"));
+            loader.request(ticket(1), a.clone(), false, answer(&answers, "work"));
             ops.wait_entered(1);
             drop(loader);
             ops.release();

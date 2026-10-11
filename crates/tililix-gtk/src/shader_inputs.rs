@@ -262,13 +262,6 @@ impl TerminalWidget {
 
     /// The GTK-known inputs of the frame being built at `now_us` (frame-clock µs). Consumes
     /// the mouse's "just clicked" sign: call it once per built frame.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "frames carry these inputs once panes run shader stacks"
-        )
-    )]
     pub(crate) fn pane_inputs(&self, now_us: i64) -> PaneInputs {
         let (tab_origin_us, tab_name) = self.tab_facts();
         let around = Around {

@@ -2326,6 +2326,42 @@ mod shader_tests {
         pump_until(Duration::from_secs(20), || shaded(term))
     }
 
+    /// `term`'s running stack, as the next frame draws it.
+    fn stack(term: &TerminalWidget) -> Vec<tililix_render::types::StackEntry> {
+        crate::shaders::registry().stack_for_frame(term)
+    }
+
+    /// Splits `tid`'s focused pane; returns (focused, new).
+    fn split(app: &Application, tid: TabId) -> (PaneId, PaneId) {
+        let first = focused(app, tid);
+        let summary = app
+            .workspace()
+            .borrow_mut()
+            .split_pane(tid, first, tililix_core::SplitDirection::Horizontal, None)
+            .expect("a split");
+        crate::reconcile::apply(app, &summary);
+        pump_for(Duration::from_millis(400));
+        let leaves = app
+            .workspace()
+            .borrow()
+            .tab(tid)
+            .expect("tab")
+            .layout
+            .leaves();
+        let second = *leaves.iter().find(|p| **p != first).expect("a second pane");
+        (first, second)
+    }
+
+    /// A fresh `XDG_CONFIG_HOME`, so config saves never touch the developer's file.
+    fn scratch_config_home(name: &str) -> std::path::PathBuf {
+        let home =
+            std::env::temp_dir().join(format!("tililix-shader-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("scratch config home");
+        std::env::set_var("XDG_CONFIG_HOME", &home);
+        home
+    }
+
     /// A quiet pane whose animation is off renders through its chain once, then nothing over
     /// 120 ticks of requested paints.
     #[test]
@@ -2350,7 +2386,7 @@ mod shader_tests {
     }
 
     /// Switching to a shader profile on the same scheme shades the pane; switching back frees
-    /// the chain; pane time keeps running across switches.
+    /// its slot; pane time keeps running across switches.
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_profile_switch"]
     fn shader_profile_switch() {
@@ -2370,23 +2406,21 @@ mod shader_tests {
             .and_then(|p| p.shader)
             .expect("a shader frame")
             .frame_time;
-        let key = crate::shaders::registry().key("fx").expect("a key");
-        assert!(crate::shaders::registry().chain_for_test(&key).is_some());
+        assert_eq!(stack(&term).len(), 1);
 
         tab.switch_pane_profile(id, "plain");
         assert!(pump_until(Duration::from_secs(5), || {
             term.imp().queue_draw_for_test();
             !shaded(&term)
         }));
-        assert_eq!(
-            crate::shaders::registry().chain_for_test(&key),
-            None,
-            "the last pane gone frees the chain"
+        assert!(
+            crate::shaders::registry().slots_for_test(&term).is_empty(),
+            "the plain list frees the slot"
         );
 
         pump_for(Duration::from_millis(300));
         tab.switch_pane_profile(id, "fx");
-        assert!(until_shaded(&term), "recompiled from the kept sources");
+        assert!(until_shaded(&term), "requested again from the kept read");
         let later = term
             .last_frame_params()
             .and_then(|p| p.shader)
@@ -2398,30 +2432,32 @@ mod shader_tests {
         );
     }
 
-    /// A chain held in `Compiling` leaves the pane drawing unshaded: every change renders at
+    /// A shader held in `Compiling` leaves the pane drawing unshaded: every change renders at
     /// once and no frame waits; releasing the hold shades it.
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_compile_never_blocks"]
     fn shader_compile_never_blocks() {
-        crate::shaders::registry().hold_new_chains_for_test(true);
+        let registry = crate::shaders::registry();
+        registry.hold_new_shaders_for_test(true);
         let (app, tid) = shader_app(shader_config("fx", &["crt.glsl"], ShaderAnimation::Off));
         let term = pane(&app, tid, focused(&app, tid));
         term.imp().force_toplevel_for_test(Some(false), Some(false));
-        let key = crate::shaders::registry().key("fx").expect("a key");
-        assert!(pump_until(Duration::from_secs(10), || {
-            crate::shaders::registry().chain_for_test(&key).is_some()
-        }));
-        let chain = crate::shaders::registry()
-            .chain_for_test(&key)
-            .expect("held");
+        let held = || -> Vec<tililix_render::shader::library::ShaderId> {
+            registry
+                .slots_for_test(&term)
+                .iter()
+                .filter_map(|(_, shader, _)| *shader)
+                .collect()
+        };
+        assert!(pump_until(Duration::from_secs(10), || !held().is_empty()));
         let app_gl = crate::gl_context::app_gl().expect("GL");
         assert!(app_gl.shaders().is_compiling(), "held in Compiling");
         {
             use crate::preferences::shaders::{FileStatus, ShaderStatusSource};
             assert_eq!(
-                crate::shaders::registry().files("fx"),
+                registry.files("fx"),
                 vec![FileStatus::Pending],
-                "a held, compiling chain reads as pending in the editor"
+                "a held, compiling shader reads as pending in the editor"
             );
         }
 
@@ -2442,18 +2478,18 @@ mod shader_tests {
         assert!(started.elapsed() < Duration::from_secs(10), "frames waited");
         assert_eq!(presenter_counters(&surface).shader_renders, 0);
 
-        chain
-            .iter()
-            .for_each(|shader| app_gl.shaders().hold_compiling(*shader, false));
-        crate::shaders::registry().hold_new_chains_for_test(false);
+        for shader in held() {
+            app_gl.shaders().hold_compiling(shader, false);
+        }
+        registry.hold_new_shaders_for_test(false);
         assert!(until_shaded(&term), "linked once released");
     }
 
-    /// A `Focused` pane switched to a plain profile and back gets a fresh chain: once it links,
+    /// A `Focused` pane switched to a plain profile and back gets a fresh slot: once its shader links,
     /// the pane animates and draws shaded on its own, without any output or forced draw.
     #[test]
-    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_relinked_chain_animates"]
-    fn shader_relinked_chain_animates() {
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_relinked_stack_animates"]
+    fn shader_relinked_stack_animates() {
         let (app, tid) = shader_app(shader_config(
             "fx",
             &["uniform_probe.glsl"],
@@ -2466,8 +2502,7 @@ mod shader_tests {
         term.imp().on_focus_change(true);
         assert!(until_shaded(&term), "the first chain linked");
         assert_eq!(term.imp().animation_state(), (true, false));
-        let key = crate::shaders::registry().key("fx").expect("a key");
-        let first = crate::shaders::registry().chain_for_test(&key);
+        let first = stack(&term)[0].slot;
 
         tab.switch_pane_profile(id, "plain");
         assert!(
@@ -2475,27 +2510,23 @@ mod shader_tests {
             "plain draws unshaded"
         );
         assert_eq!(term.imp().animation_state(), (false, false));
-        assert_eq!(crate::shaders::registry().chain_for_test(&key), None);
+        assert!(crate::shaders::registry().slots_for_test(&term).is_empty());
 
         tab.switch_pane_profile(id, "fx");
         assert!(
             pump_until(Duration::from_secs(20), || {
                 term.imp().animation_state() == (true, false) && shaded(&term)
             }),
-            "the relinked chain never restarted the pane: animation {:?}, shaded {}",
+            "the new stack never restarted the pane: animation {:?}, shaded {}",
             term.imp().animation_state(),
             shaded(&term)
         );
-        assert_ne!(
-            crate::shaders::registry().chain_for_test(&key),
-            first,
-            "a new chain"
-        );
+        assert_ne!(stack(&term)[0].slot, first, "a fresh slot");
         use crate::preferences::shaders::{FileStatus, ShaderStatusSource};
         assert_eq!(
             crate::shaders::registry().files("fx"),
             vec![FileStatus::Ready],
-            "the editor reads the relinked chain as ready"
+            "the editor reads the shader as ready"
         );
     }
 
@@ -2914,5 +2945,156 @@ mod shader_tests {
         assert!(failed("b"), "the other profile is not reloaded");
         assert!(!shaded(&b), "its pane stays unshaded");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Adding a shader keeps the slot (buffers, load time) and the loaded code of the one
+    /// already running; its file, edited on disk meanwhile, is not read again.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_list_edit_keeps_buffers"]
+    fn shader_list_edit_keeps_buffers() {
+        let home = scratch_config_home("list-edit");
+        let file = home.join("probe.glsl");
+        std::fs::copy(corpus_path("uniform_probe.glsl"), &file).expect("a copy");
+        let mut config = shader_config("fx", &[], ShaderAnimation::Off);
+        config.profiles.get_mut("fx").expect("fx").custom_shaders = vec![ShaderPath {
+            raw: file.display().to_string(),
+            optional: false,
+        }];
+        let (app, tid) = shader_app(config);
+        let term = pane(&app, tid, focused(&app, tid));
+        assert!(until_shaded(&term));
+        let before = stack(&term);
+        assert_eq!(before.len(), 1);
+        std::fs::write(
+            &file,
+            b"#version 330\nvoid mainImage(out vec4 c, in vec2 p) {}\n",
+        )
+        .expect("an edit that would fail to load");
+        let mut edited = app.config();
+        edited
+            .profiles
+            .get_mut("fx")
+            .expect("fx")
+            .custom_shaders
+            .push(ShaderPath {
+                raw: corpus_path("crt.glsl").display().to_string(),
+                optional: false,
+            });
+        app.apply_and_persist_config(edited);
+        assert!(
+            pump_until(Duration::from_secs(20), || stack(&term).len() == 2),
+            "{:?}",
+            stack(&term)
+        );
+        assert_eq!(stack(&term)[0], before[0], "the same slot and program");
+        use crate::preferences::shaders::{FileStatus, ShaderStatusSource};
+        assert_eq!(
+            crate::shaders::registry().files("fx"),
+            vec![FileStatus::Ready; 2],
+            "the edited file was not read again"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Switching between two profiles that list the same file keeps its slot both ways.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_profile_switch_keeps_a_shared_shader"]
+    fn shader_profile_switch_keeps_a_shared_shader() {
+        let mut config = shader_config("fx", &["uniform_probe.glsl"], ShaderAnimation::Off);
+        let mut both = config.profiles["fx"].clone();
+        both.custom_shaders.push(ShaderPath {
+            raw: corpus_path("crt.glsl").display().to_string(),
+            optional: false,
+        });
+        config.profiles.insert("fx2".into(), both);
+        let (app, tid) = shader_app(config);
+        let id = focused(&app, tid);
+        let term = pane(&app, tid, id);
+        let tab = app.tab_widget(tid).expect("tab widget");
+        assert!(until_shaded(&term));
+        let koi = stack(&term)[0];
+        tab.switch_pane_profile(id, "fx2");
+        assert!(pump_until(Duration::from_secs(20), || stack(&term).len() == 2));
+        assert_eq!(stack(&term)[0], koi, "the shared shader keeps its slot");
+        tab.switch_pane_profile(id, "fx");
+        assert!(pump_until(Duration::from_secs(20), || stack(&term).len() == 1));
+        assert_eq!(stack(&term)[0], koi, "and keeps it on the way back");
+    }
+
+    /// A shader the renderer stops in one pane keeps running in the other; one notice.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_runtime_failure_skips_one_pane"]
+    fn shader_runtime_failure_skips_one_pane() {
+        let (_app, window, a, b) = two_shader_panes(ShaderAnimation::Off);
+        let slot = stack(&a)[0].slot;
+        let registry = crate::shaders::registry();
+        registry.slot_failed_in_frame(slot, "GL error 0x0505".into());
+        assert!(
+            pump_until(Duration::from_secs(5), || stack(&a).is_empty()),
+            "skipped in its pane"
+        );
+        assert_eq!(stack(&b).len(), 1, "the other pane keeps it");
+        assert!(pump_until(Duration::from_secs(5), || notices(&window)
+            .len()
+            == 1));
+        let texts = notices(&window).remove(0);
+        assert!(
+            texts.iter().any(|t| t
+                == "uniform_probe.glsl: stopped in this pane after graphics errors (GL error 0x0505)"),
+            "{texts:?}"
+        );
+        registry.slot_failed_in_frame(slot, "GL error 0x0505".into());
+        pump_for(Duration::from_millis(300));
+        assert_eq!(notices(&window).len(), 1, "one notice");
+        a.imp().queue_draw_for_test();
+        assert!(pump_until(Duration::from_secs(5), || !shaded(&a)));
+        assert!(shaded(&b));
+    }
+
+    /// A shader that does not compile is skipped in every pane of the profile; the other
+    /// shader of the list keeps running; one notice per window.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_compile_failure_skips_the_profile"]
+    fn shader_compile_failure_skips_the_profile() {
+        let (app, tid) = shader_app(shader_config(
+            "bad",
+            &["uniform_probe.glsl", "error_at_line_12.glsl"],
+            ShaderAnimation::Off,
+        ));
+        let (first, second) = split(&app, tid);
+        let (a, b) = (pane(&app, tid, first), pane(&app, tid, second));
+        let window = a
+            .root()
+            .and_then(|root| root.dynamic_cast::<crate::window::Window>().ok())
+            .expect("a window");
+        assert!(
+            pump_until(Duration::from_secs(20), || {
+                stack(&a).len() == 1 && stack(&b).len() == 1 && notices(&window).len() == 1
+            }),
+            "stacks {:?} {:?}, notices {:?}",
+            stack(&a),
+            stack(&b),
+            notices(&window)
+        );
+        assert!(
+            until_shaded(&a) && until_shaded(&b),
+            "the other shader keeps running"
+        );
+        let texts = notices(&window).remove(0);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.starts_with("error_at_line_12.glsl:12:")),
+            "{texts:?}"
+        );
+        use crate::preferences::shaders::{FileStatus, ShaderStatusSource};
+        let files = crate::shaders::registry().files("bad");
+        assert_eq!(files[0], FileStatus::Ready);
+        assert!(
+            matches!(&files[1], FileStatus::Failed { first, .. } if first.starts_with("error_at_line_12.glsl:12:")),
+            "{files:?}"
+        );
+        pump_for(Duration::from_millis(500));
+        assert_eq!(notices(&window).len(), 1, "one notice per window");
     }
 }

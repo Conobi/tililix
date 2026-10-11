@@ -65,8 +65,7 @@ pub use keybinds::{
 pub use pane_numbers::PaneNumbers;
 pub use paned_model::{PaneNode, PanedModel, RemoveLeafError, Shape, TerminalLeaf, TopEdgePane};
 pub use profile::{
-    resolve_color_scheme, resolve_profile, ChainKey, FeatureTag, Profile, ShaderAnimation,
-    ShaderGenerations, ShaderPath,
+    resolve_color_scheme, resolve_profile, FeatureTag, Profile, ShaderAnimation, ShaderPath,
 };
 pub use shader_loads::{LoadTicket, ShaderLoads};
 pub use tab::{check_title, Tab, TabMetadata, TitleError, MAX_TITLE_CHARS};

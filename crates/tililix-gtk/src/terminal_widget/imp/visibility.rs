@@ -91,10 +91,9 @@ impl super::TerminalWidget {
         if self.is_visible() {
             self.queue_draw();
         }
-        // A window learns of a failed chain key when one of its panes first uses it.
-        let shader = self.frame.shader.borrow().clone();
-        if let Some(shader) = shader {
-            crate::shaders::registry().notify_window(&shader.key, &self.obj());
+        // A window learns of a pane's shader failures when the pane first shows in it.
+        if self.frame.shader.borrow().is_some() {
+            crate::shaders::registry().notify_pane_window(&self.obj());
         }
     }
 

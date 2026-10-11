@@ -102,8 +102,8 @@ mod imp {
         pub(super) close_page_depth: Cell<u32>,
         /// The notification toasts over the window's content.
         pub(super) toasts: RefCell<Option<crate::toast::ToastLayer>>,
-        /// Chain keys whose failure notice this window showed.
-        pub(super) shader_notices: RefCell<std::collections::HashSet<tililix_core::ChainKey>>,
+        /// Shader failure notices this window showed.
+        pub(super) shader_notices: RefCell<crate::shaders::NoticeBook>,
         /// The pane that last held the keyboard focus in this window.
         pub(super) shader_focus:
             RefCell<Option<glib::WeakRef<crate::terminal_widget::TerminalWidget>>>,
@@ -1802,14 +1802,21 @@ impl Window {
         layer.map(|layer| layer.show(content, position))
     }
 
-    /// Records that this window shows `key`'s failure notice; false when it already did.
-    pub(crate) fn note_shader_failure(&self, key: &tililix_core::ChainKey) -> bool {
-        self.imp().shader_notices.borrow_mut().insert(key.clone())
+    /// Records that this window shows the notice `key`; false when it already did.
+    pub(crate) fn note_shader_failure(&self, key: &crate::shaders::NoticeKey) -> bool {
+        self.imp().shader_notices.borrow_mut().note(key)
     }
 
-    /// `key` ended (its generation moved on or its profile went).
-    pub(crate) fn forget_shader_notice(&self, key: &tililix_core::ChainKey) {
-        self.imp().shader_notices.borrow_mut().remove(key);
+    /// Dropped reads, and the path errors of lists that changed, may notice again.
+    pub(crate) fn forget_shader_notices(
+        &self,
+        tickets: &[tililix_core::shader_loads::LoadTicket],
+        profiles: &[String],
+    ) {
+        self.imp()
+            .shader_notices
+            .borrow_mut()
+            .forget(tickets, profiles);
     }
 
     /// Whether the tab overview covers the tabs.

@@ -9,11 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tililix_core::bench::LockSite;
-use tililix_core::{ChainKey, PaneBackground, ShaderAnimation};
-use tililix_render::shader::inputs::PaneInputs;
-use tililix_render::types::{
-    FeatureSetId, FrameParams, ShaderFrame, SlotId, SrgbAlpha, StackEntry, UnfocusedEffects,
-};
+use tililix_core::{PaneBackground, ShaderAnimation};
+use tililix_render::types::{FeatureSetId, FrameParams, ShaderFrame, SrgbAlpha, UnfocusedEffects};
 use tililix_term::hold::{self, HoldDecision, HOLD_TIMEOUT};
 use tililix_term::pacing::Route;
 use tililix_term::shared::{DrawLockPolicy, LockMode, LockOutcome, TerminalShared, TryLock};
@@ -57,13 +54,10 @@ pub(in crate::terminal_widget) struct FrameState {
     pub(in crate::terminal_widget) grid: Cell<Option<GridSize>>,
     /// The fallback colour last handed to the surface.
     pub(in crate::terminal_widget) fallback: Cell<Option<SrgbAlpha>>,
-    /// The chain key and animation mode of the pane's profile; `None` without one.
+    /// The profile and animation mode of the pane's shaders; `None` without a profile.
     pub(in crate::terminal_widget) shader: RefCell<Option<PaneShader>>,
     /// Moves at every animation step, so an animating pane's frame key changes.
     pub(in crate::terminal_widget) anim_seq: Cell<u64>,
-    /// The pane's slots for its key's shaders, by list index: kept while the key and its
-    /// shader count stay, fresh otherwise (buffers and load times then start over).
-    pub(in crate::terminal_widget) slots: RefCell<Option<(ChainKey, Vec<SlotId>)>>,
     /// Frame-clock time (µs) of the pane's first drawn frame: the origin of its shader time,
     /// never reset by focus, hide, reload or profile switch.
     pub(in crate::terminal_widget) first_frame_us: Cell<Option<i64>>,
@@ -73,6 +67,8 @@ pub(in crate::terminal_widget) struct FrameState {
     pub(in crate::terminal_widget) anim_tick: RefCell<Option<gtk4::TickCallbackId>>,
     /// The window whose 30 Hz slow tick steps this unfocused `always` pane.
     pub(in crate::terminal_widget) paced_by: RefCell<Option<glib::WeakRef<crate::window::Window>>>,
+    /// The running burst's end timer: a wake event animates a still pane for `BURST`.
+    pub(in crate::terminal_widget) burst: RefCell<Option<glib::SourceId>>,
     /// Whether the next draw may give up on the terminal lock (one skip, then a blocking draw).
     pub(in crate::terminal_widget) lock_policy: Cell<DrawLockPolicy>,
     /// The kept snapshot can stand in for a skipped copy: false until the first copy, after
@@ -113,7 +109,8 @@ pub(in crate::terminal_widget) struct AppliedFont {
 /// What the pane's profile asks of the shader registry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::terminal_widget) struct PaneShader {
-    pub(in crate::terminal_widget) key: ChainKey,
+    /// The profile whose list the pane runs.
+    pub(in crate::terminal_widget) profile: String,
     pub(in crate::terminal_widget) animation: ShaderAnimation,
 }
 
@@ -439,52 +436,54 @@ impl super::TerminalWidget {
         }
     }
 
-    /// The pane now draws with `key` (`None`: no shader). Moves its registration when the key
-    /// changed (the registry compiles the new chain from an idle), then redraws.
+    /// The pane runs `profile`'s shaders (`None`: none). Moves its registration when the
+    /// profile changed (the registry reads the list and replaces the stack once it settled),
+    /// then redraws.
     pub(in crate::terminal_widget) fn set_shader(
         &self,
-        key: Option<ChainKey>,
+        profile: Option<String>,
         animation: ShaderAnimation,
     ) {
-        let next = key.map(|key| PaneShader { key, animation });
+        let next = profile.map(|profile| PaneShader { profile, animation });
         let previous = self.frame.shader.replace(next.clone());
         if previous == next {
             return;
         }
-        let previous_key = previous.map(|p| p.key);
-        let next_key = next.map(|p| p.key);
-        if previous_key != next_key {
+        let previous_profile = previous.map(|p| p.profile);
+        let next_profile = next.map(|p| p.profile);
+        if previous_profile != next_profile {
             let registry = crate::shaders::registry();
             let widget = self.obj();
-            if let Some(key) = &previous_key {
-                registry.detach(key, &widget);
-            }
-            if let Some(key) = &next_key {
-                registry.attach(key, &widget);
+            match &next_profile {
+                Some(profile) => registry.attach(profile, &widget),
+                None => registry.detach(&widget),
             }
         }
         self.update_animation();
         self.queue_draw();
     }
 
-    /// Starts or stops the pane's shader animation from its chain, its visibility sample and
-    /// its profile's mode: the surface's tick while focused, the window's slow tick while
-    /// unfocused with `always`, nothing otherwise (hidden, minimised, backdrop, off, unlinked).
+    /// Starts or stops the pane's shader animation from its running stack, its visibility
+    /// sample, its profile's mode and a running burst: the surface's tick while focused, the
+    /// window's slow tick while unfocused with `always` or bursting, nothing otherwise.
     pub(in crate::terminal_widget) fn update_animation(&self) {
-        let shader = self.frame.shader.borrow().clone();
-        let ready = shader
+        let running = crate::shaders::registry().pane_running(&self.obj());
+        let mode = self
+            .frame
+            .shader
+            .borrow()
             .as_ref()
-            .is_some_and(|s| crate::shaders::registry().ready_chain(&s.key).is_some());
-        let mode = shader.map_or(ShaderAnimation::Off, |s| s.animation);
-        let driver = crate::shaders::animation_driver(ready, self.visibility_sample(), mode);
+            .map_or(ShaderAnimation::Off, |s| s.animation);
+        let bursting = self.frame.burst.borrow().is_some();
+        let driver =
+            crate::shaders::animation_driver(running, self.visibility_sample(), mode, bursting);
         self.set_frame_tick(driver == AnimationDriver::FrameClock);
         self.set_slow_tick(driver == AnimationDriver::SlowTick);
     }
 
-    /// The pane's shader chain is linked: its frames run through it.
+    /// At least one shader of the pane's stack runs (linked, not skipped).
     fn shader_running(&self) -> bool {
-        let key = self.frame.shader.borrow().as_ref().map(|s| s.key.clone());
-        key.is_some_and(|key| crate::shaders::registry().ready_chain(&key).is_some())
+        crate::shaders::registry().pane_running(&self.obj())
     }
 
     /// Installs or removes the surface tick that steps the animation every frame.
@@ -534,9 +533,9 @@ impl super::TerminalWidget {
         *self.frame.paced_by.borrow_mut() = window.map(|w| w.downgrade());
     }
 
-    /// The shader half of this frame: `Some` only while every shader of the pane's chain is
-    /// linked. Pane time runs from the pane's first drawn frame on any path, on the frame
-    /// clock; the pane's inputs are the defaults until they are wired.
+    /// The shader half of this frame: `Some` only while a shader of the pane runs. Pane time
+    /// runs from the pane's first drawn frame on any path, on the frame clock; the inputs are
+    /// read at the same instant.
     fn shader_frame(&self, surface: &PaneSurface) -> Option<ShaderFrame> {
         let now = surface
             .frame_clock()
@@ -548,42 +547,30 @@ impl super::TerminalWidget {
                 now
             }
         };
-        let key = self.frame.shader.borrow().as_ref()?.key.clone();
-        let chain = crate::shaders::registry().ready_chain(&key)?;
-        let slots = self.shader_slots(&key, chain.len());
+        let widget = self.obj();
+        let stack = crate::shaders::registry().stack_for_frame(&widget);
+        if stack.is_empty() {
+            return None;
+        }
         Some(ShaderFrame {
-            stack: slots
-                .into_iter()
-                .zip(chain)
-                .map(|(slot, shader)| StackEntry { slot, shader })
-                .collect(),
+            stack,
             anim_seq: self.frame.anim_seq.get(),
             frame_time: Duration::from_micros(u64::try_from(now - origin).unwrap_or(0)),
             now_us: now,
-            inputs: PaneInputs::default(),
+            inputs: widget.pane_inputs(now),
         })
     }
 
-    /// The pane's slots for `key`'s `count` shaders (`FrameState::slots`).
-    fn shader_slots(&self, key: &ChainKey, count: usize) -> Vec<SlotId> {
-        let mut held = self.frame.slots.borrow_mut();
-        match held.as_ref() {
-            Some((kept, slots)) if kept == key && slots.len() == count => slots.clone(),
-            _ => {
-                let slots: Vec<SlotId> = (0..count).map(|_| crate::shaders::fresh_slot()).collect();
-                *held = Some((key.clone(), slots.clone()));
-                slots
-            }
-        }
-    }
-
-    /// Dispose: leaves the registry, so the last pane of a key frees its chain.
+    /// Dispose: stops the animation and the burst and leaves the registry, so the pane's
+    /// slots give up their programs.
     pub(super) fn forget_shader(&self) {
         self.set_frame_tick(false);
         self.set_slow_tick(false);
-        let shader = self.frame.shader.take();
-        if let Some(shader) = shader {
-            crate::shaders::registry().detach(&shader.key, &self.obj());
+        if let Some(id) = self.frame.burst.take() {
+            id.remove();
+        }
+        if self.frame.shader.take().is_some() {
+            crate::shaders::registry().detach(&self.obj());
         }
     }
 
