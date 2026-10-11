@@ -1,6 +1,8 @@
 //! Pure rules behind what a pane's shaders read: the text hash, the tab layout, the output
 //! rate and Shadertoy's mouse. No GTK and no clock: callers pass instants in µs.
 
+use std::collections::VecDeque;
+
 /// FNV-1a 32-bit over `bytes`, then MurmurHash3's `fmix32` so every bit avalanches: the same
 /// bytes give the same value on any machine and build, and GLSL can recompute it. Empty text
 /// is 0; any other text is never 0 (a 0 result becomes 1).
@@ -164,6 +166,65 @@ fn reading_order(panes: &[PaneBox]) -> Vec<u32> {
         index[i] = u32::try_from(rank + 1).unwrap_or(u32::MAX);
     }
     index
+}
+
+/// How busy a pane's program output is over the last second.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputRate {
+    /// No byte in the last second.
+    Quiet,
+    Normal,
+    /// At least `FLOOD_BYTES` in the last second.
+    Flooding,
+}
+
+/// The window `OutputMeter` looks back over, µs.
+const OUTPUT_WINDOW_US: i64 = 1_000_000;
+/// Bytes in one window that make output a flood.
+const FLOOD_BYTES: u64 = 1024 * 1024;
+
+/// Samples of a pane's running byte count, kept for one second.
+#[derive(Debug, Default)]
+pub struct OutputMeter {
+    /// `(instant µs, bytes fed so far)`, oldest first; only counts that moved.
+    samples: VecDeque<(i64, u64)>,
+    /// The count at the newest dropped sample (0 before any): the window's base.
+    before: u64,
+}
+
+impl OutputMeter {
+    /// Records `bytes_fed` (the terminal's running count) seen at `now_us`, at each output
+    /// wake; an unchanged count adds nothing. Drops samples a second old or more.
+    pub fn sample(&mut self, now_us: i64, bytes_fed: u64) {
+        let last = self.samples.back().map_or(self.before, |s| s.1);
+        if bytes_fed > last {
+            self.samples.push_back((now_us, bytes_fed));
+        }
+        while let Some(&(at, bytes)) = self.samples.front() {
+            if now_us - at < OUTPUT_WINDOW_US {
+                break;
+            }
+            self.before = bytes;
+            self.samples.pop_front();
+        }
+    }
+
+    /// The rate over the second before `now_us` (`now_us` ≥ the last sample's instant).
+    pub fn rate(&self, now_us: i64) -> OutputRate {
+        let latest = self.samples.back().map_or(self.before, |s| s.1);
+        let base = self
+            .samples
+            .iter()
+            .filter(|s| now_us - s.0 >= OUTPUT_WINDOW_US)
+            .map(|s| s.1)
+            .last()
+            .unwrap_or(self.before);
+        match latest.saturating_sub(base) {
+            0 => OutputRate::Quiet,
+            n if n >= FLOOD_BYTES => OutputRate::Flooding,
+            _ => OutputRate::Normal,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -339,5 +400,40 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn output_meter_starts_quiet() {
+        assert_eq!(OutputMeter::default().rate(0), OutputRate::Quiet);
+    }
+
+    #[test]
+    fn output_meter_counts_the_last_second() {
+        let mut meter = OutputMeter::default();
+        meter.sample(0, 100);
+        assert_eq!(meter.rate(500_000), OutputRate::Normal);
+        assert_eq!(meter.rate(999_999), OutputRate::Normal);
+        assert_eq!(meter.rate(1_000_000), OutputRate::Quiet, "a sample exactly 1 s old is out");
+    }
+
+    #[test]
+    fn output_meter_floods_at_one_mib() {
+        let mut meter = OutputMeter::default();
+        meter.sample(100, 512 * 1024);
+        meter.sample(200, 1024 * 1024);
+        assert_eq!(meter.rate(300), OutputRate::Flooding);
+        assert_eq!(meter.rate(1_000_150), OutputRate::Normal, "only the second half is recent");
+        assert_eq!(meter.rate(1_000_250), OutputRate::Quiet);
+    }
+
+    #[test]
+    fn output_meter_keeps_only_the_last_second() {
+        let mut meter = OutputMeter::default();
+        meter.sample(0, 10);
+        meter.sample(10, 10);
+        assert_eq!(meter.samples.len(), 1, "an unchanged count adds no sample");
+        meter.sample(2_000_000, 20);
+        assert_eq!(meter.samples.len(), 1);
+        assert_eq!(meter.rate(2_000_001), OutputRate::Normal, "10 bytes since the dropped sample");
     }
 }
