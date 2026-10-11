@@ -806,4 +806,5 @@ fn grid_signatures() {
     use tililix_render::types::FrameStats;
 
     let _: u64 = FrameStats::default().grid_upload_bytes;
+    let _: usize = tililix_render::frame::grid::GRID_TEXEL_BYTES;
 }

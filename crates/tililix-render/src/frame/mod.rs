@@ -6,6 +6,7 @@
 pub use crate::types::{FrameParams, FrameStats, RenderError, RenderedFrame};
 
 mod colors;
+pub mod grid;
 mod kitty;
 mod overlay;
 mod pool;

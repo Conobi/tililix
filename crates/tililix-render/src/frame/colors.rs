@@ -179,7 +179,7 @@ fn opaque([r, g, b]: [u8; 3]) -> [u8; 4] {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::types::{CursorStyle, FeatureSetId, FrameParams, SrgbAlpha, UnfocusedEffects};
     use tililix_vt::snapshot::Rgb;
@@ -201,7 +201,7 @@ mod tests {
         }
     }
 
-    pub(super) fn params() -> FrameParams {
+    pub(in crate::frame) fn params() -> FrameParams {
         FrameParams {
             size_px: (80, 40),
             scale: 1.0,
