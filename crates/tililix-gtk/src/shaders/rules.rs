@@ -2,13 +2,18 @@
 //! pane's list changes, when a pane animates, and which notices a window already showed. No
 //! GTK, no GL: the registry in the parent module makes the calls.
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use tililix_core::profile::SHADER_SUFFIX;
+use tililix_core::shader_loads::{ListEntry, LoadTicket};
 use tililix_render::shader::dialect::map_info_log;
-use tililix_render::shader::library::{FailureKind, ShaderFailure};
+use tililix_render::shader::library::{FailureKind, ShaderFailure, ShaderId};
+use tililix_render::shader::source::ShaderSource;
 use tililix_render::shader::stack;
 use tililix_render::text::display_safe;
+use tililix_render::types::SlotId;
 
 use crate::preferences::shaders::FileStatus;
 use crate::shader_loader::LoadError;
@@ -140,6 +145,140 @@ pub(crate) fn failed_status(failure: &Failure) -> FileStatus {
     }
 }
 
+/// A loaded shader: the canonical path the loader read back and the SHA-256 of the code read.
+/// Two reads are the same shader only when both match.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Identity {
+    pub(crate) path: PathBuf,
+    pub(crate) code: [u8; 32],
+}
+
+/// What one read gave.
+#[derive(Debug, Clone)]
+pub(crate) enum Read {
+    Reading,
+    Loaded {
+        identity: Identity,
+        source: Arc<ShaderSource>,
+    },
+    /// An optional file that does not exist.
+    Missing,
+    Failed(Failure),
+}
+
+/// One read: its profile, what its file is called in notices, and its result.
+#[derive(Debug, Clone)]
+pub(crate) struct TicketState {
+    pub(crate) profile: String,
+    pub(crate) label: String,
+    pub(crate) in_library: bool,
+    pub(crate) read: Read,
+}
+
+/// A loaded shader of a settled list.
+#[derive(Debug, Clone)]
+pub(crate) struct Wanted {
+    pub(crate) ticket: LoadTicket,
+    pub(crate) identity: Identity,
+    pub(crate) label: String,
+    pub(crate) source: Arc<ShaderSource>,
+}
+
+/// One shader of one pane's stack. `slot` names its renderer state (buffers, load time); its
+/// library reference `shader` is requested from an idle and given up when the slot goes.
+#[derive(Debug, Clone)]
+pub(crate) struct PaneSlot {
+    pub(crate) slot: SlotId,
+    pub(crate) ticket: LoadTicket,
+    pub(crate) identity: Identity,
+    pub(crate) label: String,
+    pub(crate) source: Arc<ShaderSource>,
+    pub(crate) shader: Option<ShaderId>,
+    /// The notice of the runtime failure that stopped it in this pane; `None` while it runs.
+    pub(crate) skipped: Option<String>,
+}
+
+/// The loaded shaders of `entries`, in list order, once every read is over; `None` while one
+/// is being read or the profile was never used. Missing optional files, failed reads and
+/// unresolvable entries are left out.
+pub(crate) fn settle_list(
+    entries: &[ListEntry],
+    tickets: &BTreeMap<LoadTicket, TicketState>,
+) -> Option<Vec<Wanted>> {
+    let mut wanted = Vec::new();
+    for entry in entries {
+        if entry.path.is_err() {
+            continue;
+        }
+        let ticket = entry.ticket?;
+        let state = tickets.get(&ticket)?;
+        match &state.read {
+            Read::Reading => return None,
+            Read::Loaded { identity, source } => wanted.push(Wanted {
+                ticket,
+                identity: identity.clone(),
+                label: state.label.clone(),
+                source: Arc::clone(source),
+            }),
+            Read::Missing | Read::Failed(_) => {}
+        }
+    }
+    Some(wanted)
+}
+
+/// The stack for a settled list: each shader takes the first unused old slot of the same
+/// identity (buffers, load time, program and skip kept), unless `fresh` (Reload), else a new
+/// slot from `new_slot`. Returns the stack and the old slots left over (to release).
+pub(crate) fn commit_stack(
+    old: Vec<PaneSlot>,
+    wanted: Vec<Wanted>,
+    fresh: bool,
+    mut new_slot: impl FnMut() -> SlotId,
+) -> (Vec<PaneSlot>, Vec<PaneSlot>) {
+    let mut left: Vec<Option<PaneSlot>> = old.into_iter().map(Some).collect();
+    let stack = wanted
+        .into_iter()
+        .map(|want| {
+            let kept = if fresh {
+                None
+            } else {
+                left.iter_mut()
+                    .find(|slot| slot.as_ref().is_some_and(|s| s.identity == want.identity))
+                    .and_then(Option::take)
+            };
+            match kept {
+                Some(slot) => PaneSlot {
+                    ticket: want.ticket,
+                    label: want.label,
+                    ..slot
+                },
+                None => PaneSlot {
+                    slot: new_slot(),
+                    ticket: want.ticket,
+                    identity: want.identity,
+                    label: want.label,
+                    source: want.source,
+                    shader: None,
+                    skipped: None,
+                },
+            }
+        })
+        .collect();
+    (stack, left.into_iter().flatten().collect())
+}
+
+/// A context recreation: every runtime skip ends and every program is requested again.
+/// Returns the library references to give up.
+pub(crate) fn reset_slots(slots: &mut [PaneSlot]) -> Vec<ShaderId> {
+    slots
+        .iter_mut()
+        .filter_map(|slot| {
+            slot.skipped = None;
+            slot.shader.take()
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,5 +405,198 @@ mod tests {
                 more: vec!["c.glsl:4: y".into()],
             }
         );
+    }
+
+    use tililix_core::profile::ShaderPathError;
+    use tililix_core::ShaderPath;
+
+    const KOI: &str = "void mainImage(out vec4 c, in vec2 p) { c = vec4(1.0); }\n";
+    const CRT: &str = "void mainImage(out vec4 c, in vec2 p) { c = vec4(0.5); }\n";
+
+    /// `text` validated.
+    fn source(text: &str) -> Arc<ShaderSource> {
+        Arc::new(
+            tililix_render::shader::source::validate(text.as_bytes().to_vec())
+                .expect("a valid shader"),
+        )
+    }
+
+    /// The shader `text` read at `path`.
+    fn identity(path: &str, text: &str) -> Identity {
+        Identity {
+            path: PathBuf::from(path),
+            code: source(text).sha256(),
+        }
+    }
+
+    /// A read that loaded `text` at `path`.
+    fn loaded(path: &str, text: &str) -> Read {
+        Read::Loaded {
+            identity: identity(path, text),
+            source: source(text),
+        }
+    }
+
+    /// A read of profile "p" in state `read`.
+    fn ticket_state(read: Read) -> TicketState {
+        TicketState {
+            profile: "p".into(),
+            label: "x.glsl".into(),
+            in_library: false,
+            read,
+        }
+    }
+
+    /// The list entry `raw`, resolved to itself, read under `ticket`.
+    fn listed(raw: &str, ticket: Option<u64>) -> ListEntry {
+        let entry = ShaderPath::parse(raw).expect("a valid entry");
+        ListEntry {
+            path: Ok(PathBuf::from(&entry.raw)),
+            entry,
+            ticket: ticket.map(LoadTicket),
+        }
+    }
+
+    /// The loaded shader `text` at `path`, read under `ticket`.
+    fn wanted(ticket: u64, path: &str, text: &str) -> Wanted {
+        Wanted {
+            ticket: LoadTicket(ticket),
+            identity: identity(path, text),
+            label: "x.glsl".into(),
+            source: source(text),
+        }
+    }
+
+    /// Slot `slot` running `text` read at `path`, without a program yet.
+    fn running(slot: u64, path: &str, text: &str) -> PaneSlot {
+        PaneSlot {
+            slot: SlotId(slot),
+            ticket: LoadTicket(0),
+            identity: identity(path, text),
+            label: "x.glsl".into(),
+            source: source(text),
+            shader: None,
+            skipped: None,
+        }
+    }
+
+    /// New slot ids from 101 on.
+    fn counter() -> impl FnMut() -> SlotId {
+        let mut next = 100;
+        move || {
+            next += 1;
+            SlotId(next)
+        }
+    }
+
+    /// The slot ids of `stack`.
+    fn ids(stack: &[PaneSlot]) -> Vec<u64> {
+        stack.iter().map(|slot| slot.slot.0).collect()
+    }
+
+    #[test]
+    fn a_new_list_waits_until_no_file_is_being_read() {
+        let entries = [listed("/a.glsl", Some(1)), listed("?/b.glsl", Some(2))];
+        let mut tickets = BTreeMap::from([
+            (LoadTicket(1), ticket_state(loaded("/a.glsl", KOI))),
+            (LoadTicket(2), ticket_state(Read::Reading)),
+        ]);
+        assert!(settle_list(&entries, &tickets).is_none(), "b is being read");
+        for over in [
+            Read::Missing,
+            Read::Failed(Failure::one("b.glsl: file not found".into())),
+        ] {
+            tickets.get_mut(&LoadTicket(2)).expect("b").read = over;
+            let settled = settle_list(&entries, &tickets).expect("settled");
+            assert_eq!(
+                settled.iter().map(|w| w.ticket).collect::<Vec<_>>(),
+                [LoadTicket(1)],
+                "a missing or failed file is left out"
+            );
+        }
+        assert!(
+            settle_list(&[listed("/a.glsl", None)], &tickets).is_none(),
+            "an unused profile's list never settles"
+        );
+        let unresolved = ListEntry {
+            path: Err(ShaderPathError::NoHome),
+            ..listed("/a.glsl", None)
+        };
+        assert_eq!(
+            settle_list(&[unresolved], &tickets).map(|w| w.len()),
+            Some(0),
+            "an unresolvable entry is left out"
+        );
+    }
+
+    #[test]
+    fn a_shader_keeps_its_slot_when_the_list_changes() {
+        let mut koi = running(1, "/koi.glsl", KOI);
+        koi.skipped = Some("koi.glsl: stopped".into());
+        let old = vec![koi, running(2, "/crt.glsl", CRT)];
+        let (stack, left) = commit_stack(
+            old,
+            vec![
+                wanted(7, "/crt.glsl", CRT),
+                wanted(8, "/koi.glsl", KOI),
+                wanted(9, "/glow.glsl", CRT),
+            ],
+            false,
+            counter(),
+        );
+        assert_eq!(ids(&stack), [2, 1, 101]);
+        assert_eq!(
+            stack[1].skipped.as_deref(),
+            Some("koi.glsl: stopped"),
+            "kept exactly as it was, skipped included"
+        );
+        assert_eq!(
+            stack.iter().map(|s| s.ticket.0).collect::<Vec<_>>(),
+            [7, 8, 9],
+            "each slot names the read of its new list"
+        );
+        assert!(left.is_empty());
+    }
+
+    #[test]
+    fn the_same_shader_is_the_same_file_with_the_same_code() {
+        for other in [
+            wanted(1, "/koi.glsl", CRT),
+            wanted(1, "/elsewhere/koi.glsl", KOI),
+        ] {
+            let (stack, left) =
+                commit_stack(vec![running(1, "/koi.glsl", KOI)], vec![other], false, counter());
+            assert_eq!(ids(&stack), [101]);
+            assert_eq!(ids(&left), [1]);
+        }
+    }
+
+    #[test]
+    fn a_reload_gives_every_shader_a_fresh_slot() {
+        let (stack, left) = commit_stack(
+            vec![running(1, "/koi.glsl", KOI)],
+            vec![wanted(2, "/koi.glsl", KOI)],
+            true,
+            counter(),
+        );
+        assert_eq!(ids(&stack), [101]);
+        assert_eq!(ids(&left), [1]);
+    }
+
+    #[test]
+    fn a_shader_listed_twice_runs_in_two_slots() {
+        let old = vec![running(1, "/koi.glsl", KOI), running(2, "/koi.glsl", KOI)];
+        let (stack, _) =
+            commit_stack(old, vec![wanted(5, "/koi.glsl", KOI); 3], false, counter());
+        assert_eq!(ids(&stack), [1, 2, 101]);
+    }
+
+    #[test]
+    fn a_context_recreation_ends_every_runtime_skip() {
+        let mut slots = vec![running(1, "/koi.glsl", KOI)];
+        slots[0].skipped = Some("koi.glsl: stopped".into());
+        assert!(reset_slots(&mut slots).is_empty(), "no program held here");
+        assert_eq!(slots[0].skipped, None);
+        assert_eq!(slots[0].shader, None);
     }
 }
