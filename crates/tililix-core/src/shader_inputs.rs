@@ -284,13 +284,25 @@ impl MouseTrack {
         self.buttons != 0
     }
 
-    /// GDK `button` went up; releasing a button never pressed here changes nothing.
-    pub fn release(&mut self, button: u32) {
+    /// GDK `button` went up. True when it ended a counted press; releasing a button never
+    /// pressed here (a press on the header strip, an uncounted button) changes nothing.
+    pub fn release(&mut self, button: u32) -> bool {
         let bit = button_bit(button);
+        let held = self.buttons & bit != 0;
         self.buttons &= !bit;
         if bit == 1 {
             self.left_held = false;
         }
+        held
+    }
+
+    /// The press sequence was cancelled (a grab broke, a popover took the pointer): every
+    /// held button counts as released, so later motion is no drag. True when one was held.
+    pub fn cancel(&mut self) -> bool {
+        let held = self.buttons != 0;
+        self.buttons = 0;
+        self.left_held = false;
+        held
     }
 
     /// Shadertoy `iMouse` for the frame being built (xy position, z press x positive while
@@ -653,5 +665,37 @@ mod tests {
             ([0.0; 4], 0, Some(([3.0, 4.0], 8))),
             "button 8 is not counted"
         );
+    }
+
+    #[test]
+    fn mouse_track_release_reports_a_counted_press() {
+        let mut mouse = MouseTrack::default();
+        assert!(!mouse.release(1), "nothing was pressed here");
+        mouse.press(1, [1.0, 2.0], 3);
+        mouse.press(3, [1.0, 2.0], 4);
+        assert!(!mouse.release(2), "middle was never pressed");
+        assert!(!mouse.release(8), "button 8 is never counted");
+        assert!(mouse.release(1));
+        assert!(!mouse.release(1), "already up");
+        assert!(mouse.release(3));
+    }
+
+    #[test]
+    fn mouse_track_cancel_ends_every_held_press() {
+        let mut mouse = MouseTrack::default();
+        assert!(!mouse.cancel(), "nothing held");
+        mouse.press(1, [10.0, 20.0], 5);
+        mouse.press(3, [10.0, 20.0], 6);
+        assert!(mouse.cancel());
+        assert!(
+            !mouse.motion([30.0, 40.0]),
+            "no drag after a cancelled press"
+        );
+        assert_eq!(
+            mouse.take_frame(),
+            ([10.0, 20.0, -10.0, 20.0], 0, Some(([10.0, 20.0], 6))),
+            "released sign, no button, the click kept"
+        );
+        assert!(!mouse.cancel());
     }
 }
