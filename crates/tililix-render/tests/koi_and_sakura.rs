@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use fixture::{refresh, Fixture};
 use golden_common::Image;
-use shaded::{changed_fraction, dialect_caps, load, settle_shader, worst_diff};
+use shaded::{changed_fraction, dialect_caps, inline, load, settle_shader, worst_diff};
 use tililix_render::gl::{GlApi, GlCaps};
 use tililix_render::shader::inputs::{PaneInputs, TextTrack};
 use tililix_render::shader::library::{FailureKind, ShaderId, ShaderLibrary, ShaderStatus};
@@ -137,9 +137,9 @@ fn inputs(n: i64, bell: Option<i64>) -> PaneInputs {
     }
 }
 
-/// Draws frames 0..=max(keep) of koi-and-sakura over `SCENE` at 60 Hz and returns the
-/// images of the frames in `keep`; `None` where the context has no float targets.
-fn run(api: GlApi, bell: Option<i64>, keep: &[i64]) -> Option<Vec<Image>> {
+/// Draws frames 0..=max(keep) of `koi` over `SCENE` at 60 Hz and returns the images of the
+/// frames in `keep`; `None` where the context has no float targets.
+fn run(api: GlApi, koi: &Arc<ShaderSource>, bell: Option<i64>, keep: &[i64]) -> Option<Vec<Image>> {
     let mut fx = Fixture::new(api, "Fira Code", 12.0);
     if !fx.gl().caps().float_targets {
         eprintln!("{api:?}: no float targets, koi-and-sakura cannot run here");
@@ -149,7 +149,7 @@ fn run(api: GlApi, bell: Option<i64>, keep: &[i64]) -> Option<Vec<Image>> {
     let mut snap = Snapshot::new();
     refresh(&mut term, &mut snap, SCENE);
     let caps = fx.gl().caps().clone();
-    let (lib, id, status) = compiled(fx.gl(), &caps, &load(&koi_path()));
+    let (lib, id, status) = compiled(fx.gl(), &caps, koi);
     assert_eq!(status, ShaderStatus::Ready, "{api:?}");
     let slot = SlotId(1);
     let steps = [StackStep {
@@ -179,7 +179,7 @@ fn run(api: GlApi, bell: Option<i64>, keep: &[i64]) -> Option<Vec<Image>> {
 #[test]
 fn koi_and_sakura_first_frame_matches_its_golden() {
     for api in apis_under_test() {
-        let Some(images) = run(api, None, &[0]) else {
+        let Some(images) = run(api, &load(&koi_path()), None, &[0]) else {
             continue;
         };
         let tag = match api {
@@ -195,22 +195,40 @@ fn koi_and_sakura_first_frame_matches_its_golden() {
     }
 }
 
+/// koi-and-sakura without its tab koi: only the pane koi, which buffer A swims, can answer
+/// a bell.
+fn pane_koi_only() -> Arc<ShaderSource> {
+    let text = std::fs::read_to_string(koi_path()).expect("the koi shader");
+    let tab_koi = "const int TAB_KOI = 3;";
+    assert!(text.contains(tab_koi), "the tab koi count moved");
+    inline(&text.replace(tab_koi, "const int TAB_KOI = 0;"))
+}
+
+/// A bell changes the pond within 0.5 s: with every koi, and with the pane koi alone (so the
+/// fish buffer A swims do scatter, not only the tab koi diving).
 #[test]
 fn a_bell_scatters_the_koi() {
-    for api in apis_under_test() {
-        let (Some(calm), Some(rung)) = (run(api, None, &[9, 40]), run(api, Some(10), &[9, 40]))
-        else {
-            continue;
-        };
-        assert_eq!(
-            worst_diff(&calm[0], &rung[0]),
-            0,
-            "{api:?}: same frames before the bell"
-        );
-        let moved = changed_fraction(&calm[1], &rung[1]);
-        assert!(
-            moved > 0.002,
-            "{api:?}: only {moved} of the pane changed 0.5 s after the bell"
-        );
+    for (what, koi) in [
+        ("every koi", load(&koi_path())),
+        ("pane koi only", pane_koi_only()),
+    ] {
+        for api in apis_under_test() {
+            let (Some(calm), Some(rung)) = (
+                run(api, &koi, None, &[9, 40]),
+                run(api, &koi, Some(10), &[9, 40]),
+            ) else {
+                continue;
+            };
+            assert_eq!(
+                worst_diff(&calm[0], &rung[0]),
+                0,
+                "{what}, {api:?}: same frames before the bell"
+            );
+            let moved = changed_fraction(&calm[1], &rung[1]);
+            assert!(
+                moved > 0.002,
+                "{what}, {api:?}: only {moved} of the pane changed 0.5 s after the bell"
+            );
+        }
     }
 }
