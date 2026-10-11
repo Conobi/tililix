@@ -3410,7 +3410,8 @@ impl TabWidget {
     /// Shows `status` on `pane`'s status widgets in `colors` (its scheme and
     /// attention colour): in its header when it has one, else in its corner
     /// indicator. A header that starts or stops showing attention or progress
-    /// is revealed, or handed back to focus.
+    /// is revealed, or handed back to focus. The shader icon shows while `pane` is the tab's
+    /// focused pane and runs a shader.
     pub(crate) fn render_pane_status(
         &self,
         pane: PaneId,
@@ -3423,7 +3424,11 @@ impl TabWidget {
         };
         let pane_count = self.imp().model.borrow().pane_count();
         let header = tililix_core::notify::header_exists(pane_count, self.maximized_pane(), pane);
-        if !widgets.render(status, header, colors) {
+        let shaders = self.focused_pane() == pane
+            && self
+                .terminal_for(pane)
+                .is_some_and(|terminal| crate::shaders::registry().pane_running(&terminal));
+        if !widgets.render(status, header, colors, shaders) {
             return;
         }
         if let Some(wrapper) = self.wrapper_for(pane) {

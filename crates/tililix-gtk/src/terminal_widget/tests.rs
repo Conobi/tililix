@@ -3135,4 +3135,47 @@ mod shader_tests {
             "a hidden pane gets no burst"
         );
     }
+
+    /// focus; a pane without shaders shows none.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_icon_follows_pane_focus"]
+    fn shader_icon_follows_pane_focus() {
+        let (app, tid) = shader_app(shader_config(
+            "fx",
+            &["uniform_probe.glsl"],
+            ShaderAnimation::Off,
+        ));
+        let (first, second) = split(&app, tid);
+        for id in [first, second] {
+            assert!(until_shaded(&pane(&app, tid, id)));
+        }
+        let tab = app.tab_widget(tid).expect("tab widget");
+        let icon = |id: PaneId| {
+            tab.pane_status_widgets(id)
+                .is_some_and(|widgets| widgets.shader_icon_shown())
+        };
+        let focus = |id: PaneId| {
+            let summary = app
+                .workspace()
+                .borrow_mut()
+                .focus_pane(tid, id)
+                .expect("focus");
+            crate::reconcile::apply(&app, &summary);
+        };
+        focus(first);
+        assert!(
+            pump_until(Duration::from_secs(5), || icon(first) && !icon(second)),
+            "the focused pane shows it"
+        );
+        focus(second);
+        assert!(
+            pump_until(Duration::from_secs(5), || icon(second) && !icon(first)),
+            "it follows the focus"
+        );
+        tab.switch_pane_profile(second, "plain");
+        assert!(
+            pump_until(Duration::from_secs(5), || !icon(second)),
+            "no shader, no icon"
+        );
+    }
 }

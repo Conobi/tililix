@@ -69,6 +69,8 @@ pub(in crate::terminal_widget) struct FrameState {
     pub(in crate::terminal_widget) paced_by: RefCell<Option<glib::WeakRef<crate::window::Window>>>,
     /// The running burst's end timer: a wake event animates a still pane for `BURST`.
     pub(in crate::terminal_widget) burst: RefCell<Option<glib::SourceId>>,
+    /// The shader icon was last asked for (a shader runs and the pane has the focus).
+    pub(in crate::terminal_widget) shader_icon: Cell<bool>,
     /// Whether the next draw may give up on the terminal lock (one skip, then a blocking draw).
     pub(in crate::terminal_widget) lock_policy: Cell<DrawLockPolicy>,
     /// The kept snapshot can stand in for a skipped copy: false until the first copy, after
@@ -479,6 +481,11 @@ impl super::TerminalWidget {
             crate::shaders::animation_driver(running, self.visibility_sample(), mode, bursting);
         self.set_frame_tick(driver == AnimationDriver::FrameClock);
         self.set_slow_tick(driver == AnimationDriver::SlowTick);
+        // The icon shows on the focused pane while a shader runs there; re-render on a change.
+        let icon = running && self.visibility_sample().has_focus;
+        if self.frame.shader_icon.replace(icon) != icon {
+            crate::notifications::resync_default();
+        }
     }
 
     /// Animates a still pane for `BURST` after a wake event: (re)starts the end timer, then

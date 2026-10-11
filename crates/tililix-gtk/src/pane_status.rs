@@ -35,6 +35,10 @@ const FADED_CLASS: &str = "faded";
 pub(crate) const FLASH_CLASS: &str = "tililix-bell-flash";
 /// How long the bell flash shows.
 const FLASH: Duration = Duration::from_millis(150);
+/// The shader icon's tooltip and accessible label.
+const ICON_TOOLTIP: &str = "Custom shaders are running in this pane";
+/// The icon a pane shows while custom shaders run in it.
+const SHADER_ICON: &str = "tililix-shader-symbolic";
 /// Tab-indicator pie edge, in logical pixels: the whole tab icon box.
 const PIE_SIZE: i32 = 16;
 /// Badge pie and icon edge, in logical pixels: the corner stays under one
@@ -102,6 +106,7 @@ struct StatusBadge {
     pie: gtk4::Image,
     text: gtk4::Label,
     attention: gtk4::Image,
+    shaders: gtk4::Image,
 }
 
 impl StatusBadge {
@@ -119,14 +124,21 @@ impl StatusBadge {
         crate::tab::apply_font_family(&text, font_family);
         let attention = gtk4::Image::new();
         attention.set_pixel_size(BADGE_ICON_SIZE);
+        let shaders = gtk4::Image::from_icon_name(SHADER_ICON);
+        shaders.set_pixel_size(BADGE_ICON_SIZE);
+        shaders.set_tooltip_text(Some(ICON_TOOLTIP));
+        shaders.update_property(&[gtk4::accessible::Property::Label(ICON_TOOLTIP)]);
+        shaders.set_visible(false);
         root.append(&pie);
         root.append(&text);
         root.append(&attention);
+        root.append(&shaders);
         Self {
             root,
             pie,
             text,
             attention,
+            shaders,
         }
     }
 
@@ -134,6 +146,7 @@ impl StatusBadge {
     fn show(&self, badge: &PaneBadge, colors: &crate::toast::ToastColors) {
         self.show_progress(badge.progress.as_ref(), colors);
         self.show_attention(badge.attention);
+        self.shaders.set_visible(badge.shaders);
         self.root.set_visible(!badge.is_empty());
     }
 
@@ -223,8 +236,9 @@ impl StatusBadge {
     }
 }
 
-/// A rendered status, whether the pane had a header, and its colours.
-type Shown = (PaneStatus, bool, crate::toast::ToastColors);
+/// A rendered status, whether the pane had a header, its colours, and whether the shader icon
+/// showed.
+type Shown = (PaneStatus, bool, crate::toast::ToastColors, bool);
 
 /// One pane's status widgets. Cheap to clone, so callers can clone it out
 /// of a registry before touching GTK.
@@ -338,19 +352,20 @@ impl PaneStatusWidgets {
         Self(inner)
     }
 
-    /// Shows `status`: in the header when `header_exists`, else in the
-    /// corner, on the pane's scheme and in its attention colour, both from
-    /// `colors`. Returns whether
-    /// [`Self::pins_header`] changed, so the tab can reveal or release the
-    /// header. Does nothing when this is already shown.
+    /// Shows `status` (and the shader icon when `shaders`: the pane is focused and runs a
+    /// shader): in the header when `header_exists`, else in the corner, on the pane's scheme
+    /// and in its attention colour, both from `colors`. Returns whether
+    /// [`Self::pins_header`] changed, so the tab can reveal or release the header. Does
+    /// nothing when this is already shown.
     pub(crate) fn render(
         &self,
         status: &PaneStatus,
         header_exists: bool,
         colors: crate::toast::ToastColors,
+        shaders: bool,
     ) -> bool {
         let was_pinned = self.pins_header();
-        let key = (*status, header_exists, colors);
+        let key = (*status, header_exists, colors, shaders);
         if self.0.shown.borrow().as_ref() == Some(&key) {
             return false;
         }
@@ -361,7 +376,7 @@ impl PaneStatusWidgets {
             corner_css(class, &colors),
             attention_css(class, colors.accent)
         ));
-        let badge = pane_badge(status, false);
+        let badge = pane_badge(status, shaders);
         let empty = PaneBadge::default();
         let (in_header, in_corner) = if header_exists {
             (&badge, &empty)
@@ -392,7 +407,7 @@ impl PaneStatusWidgets {
     pub(crate) fn pins_header(&self) -> bool {
         matches!(
             *self.0.shown.borrow(),
-            Some((status, true, _)) if status.highlight.is_some() || status.progress.is_some()
+            Some((status, true, _, _)) if status.highlight.is_some() || status.progress.is_some()
         )
     }
 
@@ -414,6 +429,14 @@ impl PaneStatusWidgets {
         *self.0.flash_timer.borrow_mut() = Some(id);
     }
 
+    /// The shader icon shows, in the header or in the corner.
+    #[cfg(test)]
+    pub(crate) fn shader_icon_shown(&self) -> bool {
+        [&self.0.header_badge, &self.0.corner]
+            .iter()
+            .any(|badge| badge.root.is_visible() && badge.shaders.is_visible())
+    }
+
     /// Attention shows: the header's tint and icon, or the corner's icon.
     #[cfg(test)]
     pub(crate) fn highlighted(&self) -> bool {
@@ -430,7 +453,7 @@ impl PaneStatusWidgets {
     /// The attention colour last rendered.
     #[cfg(test)]
     pub(crate) fn color(&self) -> Option<(u8, u8, u8)> {
-        self.0.shown.borrow().map(|(_, _, colors)| colors.accent)
+        self.0.shown.borrow().map(|(_, _, colors, _)| colors.accent)
     }
 
     #[cfg(test)]
