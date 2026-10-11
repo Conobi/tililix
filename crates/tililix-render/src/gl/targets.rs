@@ -3,6 +3,7 @@
 
 use std::marker::PhantomData;
 
+use crate::ffi::epoxy_gl::{RawGl, TexelFormat};
 use crate::types::{GlError, PresentMode, TargetId};
 
 use super::Gl;
@@ -53,6 +54,15 @@ impl SceneTarget {
         }
     }
 
+    /// `new` with linear filtering: the scene of a Ghostty-only stack (as the shaded path
+    /// always sampled it) and a Tililix stack's text and cursor pictures, which steps and
+    /// warps sample between texels.
+    pub fn linear(gl: &Gl, size_px: (u32, u32)) -> Result<Self, GlError> {
+        let scene = Self::new(gl, size_px)?;
+        gl.raw().texture_filter(scene.texture, glow::LINEAR);
+        Ok(scene)
+    }
+
     /// Device px.
     pub fn size_px(&self) -> (u32, u32) {
         self.size
@@ -78,6 +88,93 @@ impl SceneTarget {
     /// The FBO a painter draws into.
     pub(crate) fn framebuffer(&self) -> glow::NativeFramebuffer {
         self.framebuffer
+    }
+}
+
+/// One colour texture of a given format with its FBO, clamp-to-edge: the stack's pictures
+/// (`SRGB8_ALPHA8`), its opacity limit (`R8`) and shader buffers (`RGBA16F`/`RGBA32F`).
+/// Contents are undefined until drawn or cleared. No `Drop`: `delete` frees.
+pub(crate) struct ColorTarget {
+    texture: glow::NativeTexture,
+    framebuffer: glow::NativeFramebuffer,
+    size: (u32, u32),
+    texel_bytes: u64,
+}
+
+impl ColorTarget {
+    /// A premultiplied-linear picture of the cell area, sampled with linear filtering.
+    pub(crate) fn picture(gl: &Gl, size: (u32, u32)) -> Result<Self, GlError> {
+        Self::new(gl, "shader picture", size, TexelFormat::SRGB8_ALPHA8, glow::LINEAR)
+    }
+
+    /// The opacity limit of the cell area: one 8-bit channel.
+    pub(crate) fn limit(gl: &Gl, size: (u32, u32)) -> Result<Self, GlError> {
+        Self::new(gl, "opacity limit", size, TexelFormat::R8, glow::LINEAR)
+    }
+
+    /// A float target (`texel` is one of the float formats) read with `filter`.
+    pub(crate) fn float(
+        gl: &Gl,
+        size: (u32, u32),
+        texel: TexelFormat,
+        filter: u32,
+    ) -> Result<Self, GlError> {
+        Self::new(gl, "shader buffer", size, texel, filter)
+    }
+
+    /// Texture and FBO; nothing stays allocated on failure.
+    fn new(
+        gl: &Gl,
+        what: &str,
+        size: (u32, u32),
+        texel: TexelFormat,
+        filter: u32,
+    ) -> Result<Self, GlError> {
+        check_size(gl, what, size)?;
+        let raw = gl.raw();
+        let texture = raw.texture_new_typed(texel, size, filter, None)?;
+        match raw.framebuffer_for_many(&[texture]) {
+            Ok(framebuffer) => Ok(Self {
+                texture,
+                framebuffer,
+                size,
+                texel_bytes: texel.bytes as u64,
+            }),
+            Err(err) => {
+                raw.texture_delete(texture);
+                Err(err)
+            }
+        }
+    }
+
+    /// The texture steps sample.
+    pub(crate) fn texture(&self) -> glow::NativeTexture {
+        self.texture
+    }
+
+    /// The FBO draws into the texture through.
+    pub(crate) fn framebuffer(&self) -> glow::NativeFramebuffer {
+        self.framebuffer
+    }
+
+    /// GPU bytes of the texture.
+    pub(crate) fn bytes(&self) -> u64 {
+        u64::from(self.size.0) * u64::from(self.size.1) * self.texel_bytes
+    }
+
+    /// Clears the whole target to `rgba` (premultiplied linear for a picture, which desktop GL
+    /// encodes only while `FRAMEBUFFER_SRGB` is on; raw numbers otherwise). Leaves the default
+    /// framebuffer bound.
+    pub(crate) fn clear(&self, raw: &RawGl, rgba: [f32; 4]) {
+        raw.bind_framebuffer(Some(self.framebuffer));
+        raw.clear(rgba);
+        raw.bind_framebuffer(None);
+    }
+
+    /// Frees the texture and its FBO; the context must be current.
+    pub(crate) fn delete(self, raw: &RawGl) {
+        raw.framebuffer_delete(self.framebuffer);
+        raw.texture_delete(self.texture);
     }
 }
 
@@ -161,5 +258,55 @@ impl PresentTexture {
     /// The FBO the final pass (or a direct frame) writes.
     pub(crate) fn framebuffer(&self) -> glow::NativeFramebuffer {
         self.framebuffer
+    }
+}
+
+#[cfg(all(test, feature = "test-egl"))]
+mod gl_tests {
+    use super::{ColorTarget, SceneTarget};
+    use crate::ffi::epoxy_gl::TexelFormat;
+    use crate::testing::{apis_under_test, Driver, EglHarness};
+
+    #[test]
+    fn color_targets_of_every_stack_format_are_complete_and_clear_to_zero() {
+        for api in apis_under_test() {
+            let h = EglHarness::new(api, Driver::Software).expect("surfaceless EGL context");
+            let gl = h.gl();
+            let made = [
+                (ColorTarget::picture(gl, (3, 2)).expect("picture"), 4),
+                (ColorTarget::limit(gl, (3, 2)).expect("limit"), 1),
+                (
+                    ColorTarget::float(gl, (3, 2), TexelFormat::RGBA16F, glow::LINEAR)
+                        .expect("RGBA16F"),
+                    8,
+                ),
+                (
+                    ColorTarget::float(gl, (3, 2), TexelFormat::RGBA32F, glow::NEAREST)
+                        .expect("RGBA32F"),
+                    16,
+                ),
+            ];
+            for (target, texel) in &made {
+                assert_eq!(target.bytes(), 6 * texel, "{api:?}");
+            }
+            let float = &made[3].0;
+            float.clear(gl.raw(), [0.0; 4]);
+            gl.raw().bind_framebuffer(Some(float.framebuffer()));
+            let read = gl.raw().read_rgba_f32((3, 2)).expect("float read-back");
+            gl.raw().bind_framebuffer(None);
+            assert_eq!(read, vec![0.0; 24], "{api:?}");
+            made.into_iter().for_each(|(t, _)| t.delete(gl.raw()));
+            let scene = SceneTarget::linear(gl, (3, 2)).expect("a linear scene");
+            assert_eq!(scene.bytes(), 6 * 4, "{api:?}");
+            scene.delete(gl);
+            gl.check_error().expect("no GL error");
+        }
+    }
+
+    #[test]
+    fn a_target_larger_than_the_card_allows_is_refused() {
+        let h = EglHarness::new(apis_under_test()[0], Driver::Software).expect("EGL");
+        let max = h.gl().caps().max_texture_size;
+        assert!(ColorTarget::limit(h.gl(), (max + 1, 1)).is_err());
     }
 }

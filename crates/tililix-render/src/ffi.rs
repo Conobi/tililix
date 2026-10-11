@@ -464,6 +464,7 @@ pub(crate) mod epoxy_gl {
         "glBindFramebuffer",
         "glFramebufferTexture2D",
         "glCheckFramebufferStatus",
+        "glDrawBuffers",
         "glGenBuffers",
         "glDeleteBuffers",
         "glBindBuffer",
@@ -589,6 +590,39 @@ pub(crate) mod epoxy_gl {
         _not_send: PhantomData<*const ()>,
     }
 
+    /// A texture's storage: internal format, upload format and type, bytes per texel.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) struct TexelFormat {
+        pub(crate) internal: u32,
+        pub(crate) format: u32,
+        pub(crate) ty: u32,
+        pub(crate) bytes: usize,
+    }
+
+    impl TexelFormat {
+        /// Pictures: premultiplied linear stored as sRGB (encode on write, decode on sample).
+        pub(crate) const SRGB8_ALPHA8: Self =
+            Self::new(glow::SRGB8_ALPHA8, glow::RGBA, glow::UNSIGNED_BYTE, 4);
+        /// The opacity limit.
+        pub(crate) const R8: Self = Self::new(glow::R8, glow::RED, glow::UNSIGNED_BYTE, 1);
+        /// 16-bit buffers.
+        pub(crate) const RGBA16F: Self = Self::new(glow::RGBA16F, glow::RGBA, glow::HALF_FLOAT, 8);
+        /// 32-bit buffers.
+        pub(crate) const RGBA32F: Self = Self::new(glow::RGBA32F, glow::RGBA, glow::FLOAT, 16);
+        /// The cell grid and its blank stand-in.
+        pub(crate) const RGBA32UI: Self =
+            Self::new(glow::RGBA32UI, glow::RGBA_INTEGER, glow::UNSIGNED_INT, 16);
+
+        const fn new(internal: u32, format: u32, ty: u32, bytes: usize) -> Self {
+            Self {
+                internal,
+                format,
+                ty,
+                bytes,
+            }
+        }
+    }
+
     impl RawGl {
         /// Builds glow's table; call only after `check_symbols` passed and `version_string`
         /// returned a version the caller accepted.
@@ -697,10 +731,33 @@ pub(crate) mod epoxy_gl {
             filter: u32,
             pixels: Option<&[u8]>,
         ) -> Result<glow::NativeTexture, GlError> {
+            let bytes = bytes_per_pixel(format)?;
+            self.texture_new_typed(
+                TexelFormat {
+                    internal,
+                    format,
+                    ty: glow::UNSIGNED_BYTE,
+                    bytes,
+                },
+                size,
+                filter,
+                pixels,
+            )
+        }
+
+        /// Allocates a clamped 2D texture of `texel` with `filter` for minification and
+        /// magnification, filled from `pixels` (tight rows of `texel.bytes`-byte texels, first
+        /// row first) or left undefined when None. Integer formats need `NEAREST`.
+        pub(crate) fn texture_new_typed(
+            &self,
+            texel: TexelFormat,
+            size: (u32, u32),
+            filter: u32,
+            pixels: Option<&[u8]>,
+        ) -> Result<glow::NativeTexture, GlError> {
             let (width, height) = (gl_int(size.0)?, gl_int(size.1)?);
-            let bpp = bytes_per_pixel(format)?;
             if let Some(pixels) = pixels {
-                let needed = size.0 as usize * size.1 as usize * bpp;
+                let needed = size.0 as usize * size.1 as usize * texel.bytes;
                 if pixels.len() < needed {
                     return Err(GlError::Other(format!(
                         "{} bytes for a {}x{} texture, {needed} needed",
@@ -711,7 +768,7 @@ pub(crate) mod epoxy_gl {
                 }
             }
             // SAFETY: context current; `pixels`, when present, covers width × height texels of
-            // `format` (checked above) and unpacking is reset to tight rows before the upload.
+            // `texel` (checked above) and unpacking is reset to tight rows before the upload.
             unsafe {
                 let texture = self.ctx.create_texture().map_err(GlError::Other)?;
                 self.ctx.bind_texture(glow::TEXTURE_2D, Some(texture));
@@ -728,12 +785,12 @@ pub(crate) mod epoxy_gl {
                 self.ctx.tex_image_2d(
                     glow::TEXTURE_2D,
                     0,
-                    internal as i32,
+                    texel.internal as i32,
                     width,
                     height,
                     0,
-                    format,
-                    glow::UNSIGNED_BYTE,
+                    texel.format,
+                    texel.ty,
                     glow::PixelUnpackData::Slice(pixels),
                 );
                 self.ctx.bind_texture(glow::TEXTURE_2D, None);
@@ -1231,6 +1288,49 @@ pub(crate) mod epoxy_gl {
             }
         }
 
+        /// A framebuffer with `textures` as colour attachments 0.. in order (1 to 4) and its draw
+        /// buffers set to all of them; incomplete is `Framebuffer(status)`.
+        pub(crate) fn framebuffer_for_many(
+            &self,
+            textures: &[glow::NativeTexture],
+        ) -> Result<glow::NativeFramebuffer, GlError> {
+            if !(1..=4).contains(&textures.len()) {
+                return Err(GlError::Other(format!(
+                    "{} colour attachments, 1 to 4 allowed",
+                    textures.len()
+                )));
+            }
+            // SAFETY: context current; every texture is a live 2D texture of this context and
+            // at most 4 attachments are used (GL 3.3 / GLES 3.0 guarantee 4 draw buffers).
+            unsafe {
+                let framebuffer = self.ctx.create_framebuffer().map_err(GlError::Other)?;
+                self.ctx
+                    .bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+                let buffers: Vec<u32> = (0u32..)
+                    .zip(textures)
+                    .map(|(i, texture)| {
+                        let attachment = glow::COLOR_ATTACHMENT0 + i;
+                        self.ctx.framebuffer_texture_2d(
+                            glow::FRAMEBUFFER,
+                            attachment,
+                            glow::TEXTURE_2D,
+                            Some(*texture),
+                            0,
+                        );
+                        attachment
+                    })
+                    .collect();
+                self.ctx.draw_buffers(&buffers);
+                let status = self.ctx.check_framebuffer_status(glow::FRAMEBUFFER);
+                self.ctx.bind_framebuffer(glow::FRAMEBUFFER, None);
+                if status != glow::FRAMEBUFFER_COMPLETE {
+                    self.ctx.delete_framebuffer(framebuffer);
+                    return Err(GlError::Framebuffer(status));
+                }
+                Ok(framebuffer)
+            }
+        }
+
         /// Frees a framebuffer (its texture stays).
         pub(crate) fn framebuffer_delete(&self, framebuffer: glow::NativeFramebuffer) {
             // SAFETY: context current; deleting a stale name is a GL no-op.
@@ -1487,6 +1587,34 @@ pub(crate) mod epoxy_gl {
                 );
             }
             Ok(pixels)
+        }
+
+        /// Reads `size` RGBA float texels of the bound read framebuffer (a float target), rows in
+        /// memory order.
+        #[cfg(all(test, feature = "test-egl"))]
+        pub(crate) fn read_rgba_f32(&self, size: (u32, u32)) -> Result<Vec<f32>, GlError> {
+            let (width, height) = (gl_int(size.0)?, gl_int(size.1)?);
+            let mut bytes = vec![0u8; size.0 as usize * size.1 as usize * 16];
+            // SAFETY: context current; `bytes` holds exactly width × height RGBA FLOAT texels
+            // with pack alignment 1 and no pack row length or skips.
+            unsafe {
+                self.ctx.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
+                self.ctx.read_pixels(
+                    0,
+                    0,
+                    width,
+                    height,
+                    glow::RGBA,
+                    glow::FLOAT,
+                    glow::PixelPackData::Slice(Some(&mut bytes[..])),
+                );
+            }
+            Ok(bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|word| f32::from_ne_bytes(*word))
+                .collect())
         }
 
         /// Reads `size` texels of the bound read framebuffer's `RGBA32UI` colour buffer: 16
