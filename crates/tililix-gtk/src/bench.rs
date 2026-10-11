@@ -7,8 +7,9 @@
 //! then one `framestats` line per pane that drew a GL frame, one `drawlock` line per pane
 //! whose draws took the terminal lock, and a `boosts` line once a parse-thread boost was
 //! answered. Each frame-clock paint phase on the main thread adds one buffered `paint` line
-//! ([`PaintSplit`]). Each `paint` line ends in the cumulative draw-lock figures, so any
-//! window's figures are the difference of two lines.
+//! ([`PaintSplit`]). Each `paint` line ends in the cumulative draw-lock figures, then the
+//! draw-lock hold time and grid upload bytes since start-up, so any window's figures are the
+//! difference of two lines.
 //! CLI clients never initialise the recorder, so a client run from a bench
 //! build writes nothing.
 
@@ -85,6 +86,10 @@ struct Recorder {
     pacer: Mutex<BTreeMap<u32, [u64; 2]>>,
     /// Parse-thread boost answers: accepted, refused.
     boosts: [AtomicU64; 2],
+    /// Time every draw held the terminal lock to copy its snapshot, ns, since start-up.
+    draw_hold_ns: AtomicU64,
+    /// Cell-grid bytes uploaded by every rendered frame, since start-up.
+    grid_bytes: AtomicU64,
 }
 
 impl Recorder {
@@ -108,6 +113,8 @@ impl Recorder {
             pacing: Mutex::new(BTreeMap::new()),
             pacer: Mutex::new(BTreeMap::new()),
             boosts: Default::default(),
+            draw_hold_ns: AtomicU64::new(0),
+            grid_bytes: AtomicU64::new(0),
         })
     }
 
@@ -144,6 +151,12 @@ impl Recorder {
             .entry(pane)
             .or_default()
             .note(blocked, skipped);
+    }
+
+    /// Adds one draw's terminal-lock hold.
+    fn record_draw_hold(&self, held: std::time::Duration) {
+        let ns = u64::try_from(held.as_nanos()).unwrap_or(u64::MAX);
+        self.draw_hold_ns.fetch_add(ns, Ordering::Relaxed);
     }
 
     /// Counts one answer to a parse-thread boost.
@@ -188,6 +201,8 @@ impl Recorder {
             stats.shape_hits.into(),
             stats.shape_misses.into(),
         ];
+        self.grid_bytes
+            .fetch_add(stats.grid_upload_bytes, Ordering::Relaxed);
         let mut frames = self.frames.lock().unwrap_or_else(|e| e.into_inner());
         let sums = frames.entry(pane).or_insert([0; FRAME_KEYS.len()]);
         for (sum, n) in sums.iter_mut().zip(frame) {
@@ -269,17 +284,23 @@ impl Recorder {
         }
     }
 
-    /// Appends one `paint` line, ending in the cumulative draw-lock figures; it reaches the
-    /// file with the next flush, or earlier when the buffer fills.
+    /// Appends one `paint` line, ending in the cumulative draw-lock figures, then the draw-lock
+    /// hold time and grid upload bytes since start-up; it reaches the file with the next flush,
+    /// or earlier when the buffer fills.
     fn write_paint(&self, t_us: i64, split: &PaintSplit) {
         let [waits, wait_ns, attempts, skips] = self.draw_lock_totals();
+        let (hold, grid) = (
+            self.draw_hold_ns.load(Ordering::Relaxed),
+            self.grid_bytes.load(Ordering::Relaxed),
+        );
         let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
         let (all, draw, ours) = (split.phase, split.draw, split.ours);
         let result = writeln!(
             out,
             "paint t={t_us} wall={} cpu={} rq={} draw_wall={} draw_cpu={} draw_rq={} \
              ours_wall={} ours_cpu={} ours_rq={} calls={} renders={} draw_waits={waits} \
-             draw_wait_ns={wait_ns} draw_attempts={attempts} draw_skips={skips}",
+             draw_wait_ns={wait_ns} draw_attempts={attempts} draw_skips={skips} \
+             draw_hold_ns={hold} grid_bytes={grid}",
             all.wall_ns / 1_000,
             all.cpu_ns / 1_000,
             all.rq_ns / 1_000,
@@ -461,6 +482,14 @@ pub(crate) fn record_frame(
 pub(crate) fn record_draw_lock(pane: Option<u32>, blocked: bool, skipped: bool) {
     if let Some(recorder) = RECORDER.get() {
         recorder.record_draw_lock(pane.unwrap_or(0), blocked, skipped);
+    }
+}
+
+/// Adds the time one draw held the terminal lock to copy its snapshot; `paint` lines carry
+/// the running total. Nothing happens before `init`.
+pub(crate) fn record_draw_hold(held: std::time::Duration) {
+    if let Some(recorder) = RECORDER.get() {
+        recorder.record_draw_hold(held);
     }
 }
 
@@ -1176,9 +1205,43 @@ mod tests {
             .find(|l| l.starts_with("paint "))
             .expect("a paint line");
         assert!(
-            paint.ends_with(" draw_waits=1 draw_wait_ns=300000 draw_attempts=2 draw_skips=1"),
+            paint.contains(" draw_waits=1 draw_wait_ns=300000 draw_attempts=2 draw_skips=1 "),
             "{paint}"
         );
+    }
+
+    /// Each paint line ends in the running totals of draw-lock hold time and grid upload
+    /// bytes, so the kit can subtract two reads around a flood.
+    #[test]
+    fn paint_lines_end_in_the_lock_hold_and_grid_bytes_totals() {
+        let path = temp_log("paint-hold");
+        let recorder = Recorder::open(&path).expect("open the log");
+        recorder.record_draw_hold(Duration::from_micros(120));
+        recorder.record_draw_hold(Duration::from_nanos(30_500));
+        let grid = FrameStats {
+            grid_upload_bytes: 4_096,
+            ..FrameStats::default()
+        };
+        recorder.record_frame(1, Duration::from_micros(10), &grid);
+        recorder.record_frame(1, Duration::from_micros(10), &grid);
+        recorder.write_paint(5, &PaintSplit::default());
+        recorder.flush();
+        let text = std::fs::read_to_string(&path).expect("read the log");
+        std::fs::remove_file(&path).expect("remove the log");
+        let paint = text
+            .lines()
+            .find(|l| l.starts_with("paint "))
+            .expect("a paint line");
+        assert!(
+            paint.ends_with(" draw_skips=0 draw_hold_ns=150500 grid_bytes=8192"),
+            "{paint}"
+        );
+    }
+
+    #[test]
+    fn draw_holds_wait_for_init() {
+        record_draw_hold(Duration::from_micros(5));
+        assert!(RECORDER.get().is_none());
     }
 
     /// A long session saturates a sum instead of wrapping it.
