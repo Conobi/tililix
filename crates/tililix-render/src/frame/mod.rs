@@ -140,6 +140,8 @@ struct Scratch {
     bg: Vec<BgInstance>,
     glyphs: Vec<GlyphInstance>,
     dirty: Vec<bool>,
+    /// Per cell of the row being rebuilt: it drew ink of its own (`rows::anchor_clusters`).
+    inked: Vec<bool>,
     /// Shaping input of one row; empty between frames (its cells borrow the snapshot).
     cells_in: Vec<CellInput<'static>>,
 }
@@ -153,6 +155,7 @@ impl Scratch {
             + self.bg.capacity() * size_of::<BgInstance>()
             + self.glyphs.capacity() * size_of::<GlyphInstance>()
             + self.dirty.capacity()
+            + self.inked.capacity()
             + self.cells_in.capacity() * size_of::<CellInput<'static>>()) as u64
     }
 }
@@ -369,7 +372,8 @@ impl Renderer {
         idx(rebuilt)
     }
 
-    /// Rebuilds one row: background runs, then underline, glyphs and strikethrough quads.
+    /// Rebuilds one row: background runs, then underline, glyphs and strikethrough quads, each
+    /// anchored to its glyph cluster's first cell.
     fn build_row<'s>(
         &mut self,
         fonts: &mut FontSystem,
@@ -388,6 +392,7 @@ impl Renderer {
         rows::backgrounds(row, colors, &mut state.bg);
         if ctx.palette.redacted() {
             rows::redacted_blocks(row, cells, colors, &ctx.metrics, state);
+            rows::anchor_clusters(cells, &ctx.metrics, &mut self.scratch.inked, state);
             return;
         }
         let cursor_col = ctx.cursor.and_then(|(r, c)| (r == row).then_some(c));
@@ -419,6 +424,7 @@ impl Renderer {
             rows::Decoration::Strikethrough,
             state,
         );
+        rows::anchor_clusters(cells, &ctx.metrics, &mut self.scratch.inked, state);
     }
 
     /// Concatenates the rows' instances (selected glyphs get the selection blended into their
@@ -1583,5 +1589,12 @@ mod tests {
         let back: Vec<CellInput<'_>> = recycle(v);
         assert!(back.is_empty());
         assert!(back.capacity() >= 300, "capacity {}", back.capacity());
+    }
+
+    #[test]
+    fn scratch_counts_the_ink_marks() {
+        let mut s = Scratch::default();
+        s.inked.reserve_exact(64);
+        assert!(s.bytes() >= 64, "{}", s.bytes());
     }
 }
