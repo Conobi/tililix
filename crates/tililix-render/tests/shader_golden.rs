@@ -33,8 +33,9 @@ fn shader_golden_passthrough_matches_the_unshaded_frame() {
             p.background.alpha = 0.92;
             p.cursor_visible = true;
             let (_, plain) = fx.draw(&snap, &p);
-            p.shader = at(chain, 0, 0);
-            let (stats, shaded) = fx.draw_shaded(&snap, &p, lib.programs(chain).expect("ready"));
+            p.shader = at(&chain, 0, 0);
+            let (stats, shaded) =
+                fx.draw_shaded(&snap, &p, &shaded::steps(&lib, &chain).expect("ready"));
             assert_eq!(stats.shader_passes, 1, "{api:?} inset {inset}");
             let worst = worst_diff(&plain, &shaded);
             assert!(
@@ -54,8 +55,8 @@ fn shader_golden_halves_are_y_up_and_spare_the_header() {
         p.top_inset_px = 34;
         p.size_px.1 += 34;
         p.background.alpha = 0.92;
-        p.shader = at(chain, 0, 0);
-        let (_, img) = fx.draw_shaded(&snap, &p, lib.programs(chain).expect("ready"));
+        p.shader = at(&chain, 0, 0);
+        let (_, img) = fx.draw_shaded(&snap, &p, &shaded::steps(&lib, &chain).expect("ready"));
         let header = px(&img, (1, 1));
         let want = premul(BACKGROUND, 0.92);
         assert!(
@@ -82,8 +83,8 @@ fn shader_golden_crt() {
         let (lib, chain) = library_with(&fx, &[corpus("crt.glsl")]);
         let mut p = fx.params(&snap);
         let (_, plain) = fx.draw(&snap, &p);
-        p.shader = at(chain, 0, 1_500);
-        let (stats, img) = fx.draw_shaded(&snap, &p, lib.programs(chain).expect("ready"));
+        p.shader = at(&chain, 0, 1_500);
+        let (stats, img) = fx.draw_shaded(&snap, &p, &shaded::steps(&lib, &chain).expect("ready"));
         assert_eq!(stats.shader_passes, 1);
         assert!(
             changed_fraction(&plain, &img) > 0.10,
@@ -100,8 +101,8 @@ fn shader_golden_two_pass() {
         let (lib, chain) =
             library_with(&fx, &[corpus("two_pass_a.glsl"), corpus("two_pass_b.glsl")]);
         let mut p = fx.params(&snap);
-        p.shader = at(chain, 0, 1_500);
-        let (stats, img) = fx.draw_shaded(&snap, &p, lib.programs(chain).expect("ready"));
+        p.shader = at(&chain, 0, 1_500);
+        let (stats, img) = fx.draw_shaded(&snap, &p, &shaded::steps(&lib, &chain).expect("ready"));
         assert_eq!(stats.shader_passes, 2, "{api:?}");
         assert_shader_golden("two_pass", api, &img);
     }
@@ -113,17 +114,17 @@ fn shader_golden_cursor_warp() {
     let (mut fx, mut term, mut snap) = scene(api);
     refresh(&mut term, &mut snap, b"\x1b[1;1H");
     let (lib, chain) = library_with(&fx, &[corpus("cursor_warp.glsl")]);
-    let passes = lib.programs(chain).expect("ready");
+    let passes = &shaded::steps(&lib, &chain).expect("ready");
     let mut p = fx.params(&snap);
     p.cursor_visible = true;
     // Pane time drives iTime and iTimeCursorChange: the move is first drawn at 1.000 s, so
     // the last frame shows the warp 40 ms into its animation whatever the wall clock did.
-    p.shader = at(chain, 0, 960);
+    p.shader = at(&chain, 0, 960);
     fx.frame_shaded(&snap, &p, passes);
     refresh(&mut term, &mut snap, b"\x1b[3;15H");
-    p.shader = at(chain, 1, 1_000);
+    p.shader = at(&chain, 1, 1_000);
     fx.frame_shaded(&snap, &p, passes);
-    p.shader = at(chain, 2, 1_040);
+    p.shader = at(&chain, 2, 1_040);
     let (_, img) = fx.draw_shaded(&snap, &p, passes);
     let (_, plain) = fx.draw(
         &snap,
@@ -159,8 +160,8 @@ fn shader_golden_bloom_like() {
     let (mut fx, _term, snap) = scene(api);
     let (lib, chain) = library_with(&fx, &[corpus("c_style_init.glsl")]);
     let mut p = fx.params(&snap);
-    p.shader = at(chain, 0, 1_500);
-    let (stats, img) = fx.draw_shaded(&snap, &p, lib.programs(chain).expect("ready"));
+    p.shader = at(&chain, 0, 1_500);
+    let (stats, img) = fx.draw_shaded(&snap, &p, &shaded::steps(&lib, &chain).expect("ready"));
     assert_eq!(stats.shader_passes, 1);
     assert_shader_golden("bloom_like", api, &img);
 }
@@ -174,8 +175,8 @@ fn shader_golden_inset_opacity() {
         p.top_inset_px = 34;
         p.size_px.1 += 34;
         p.background.alpha = 0.92;
-        p.shader = at(chain, 0, 0);
-        let (_, img) = fx.draw_shaded(&snap, &p, lib.programs(chain).expect("ready"));
+        p.shader = at(&chain, 0, 0);
+        let (_, img) = fx.draw_shaded(&snap, &p, &shaded::steps(&lib, &chain).expect("ready"));
         let want = premul(BACKGROUND, 0.92);
         for xy in [(1, 1), (img.width - 2, 33)] {
             let got = px(&img, xy);
@@ -194,8 +195,8 @@ fn shader_golden_passes_run_in_order() {
         let (mut fx, _term, snap) = scene(api);
         let (lib, chain) = library_with(&fx, &[inline(HALVES), inline(SWAP_RB)]);
         let mut p = fx.params(&snap);
-        p.shader = at(chain, 0, 0);
-        let (_, img) = fx.draw_shaded(&snap, &p, lib.programs(chain).expect("ready"));
+        p.shader = at(&chain, 0, 0);
+        let (_, img) = fx.draw_shaded(&snap, &p, &shaded::steps(&lib, &chain).expect("ready"));
         assert_eq!(
             px(&img, (1, 1)),
             opaque([255, 0, 0]),
@@ -215,13 +216,13 @@ fn shader_golden_direct_matches_final_pass_after_decode() {
         for source in [inline(PASSTHROUGH), corpus("crt.glsl")] {
             let (mut fx, _term, snap) = rich_scene(api);
             let (lib, chain) = library_with(&fx, &[source]);
-            let passes = lib.programs(chain).expect("ready");
+            let passes = &shaded::steps(&lib, &chain).expect("ready");
             let mut p = fx.params(&snap);
             p.top_inset_px = 34;
             p.size_px.1 += 34;
             p.background.alpha = 0.92;
             p.cursor_visible = true;
-            p.shader = at(chain, 0, 1_500);
+            p.shader = at(&chain, 0, 1_500);
             let (_, encoded) = fx.draw_shaded(&snap, &p, passes);
             fx.renderer.set_present_mode(PresentMode::Direct);
             let (_, direct) = fx.draw_shaded(&snap, &p, passes);
@@ -264,12 +265,12 @@ fn shader_cursor_shape_change_in_place_fires_the_width_change_trigger() {
     let api = GlApi::Gl33Core;
     let (mut fx, mut term, mut snap) = scene(api);
     let (lib, chain) = library_with(&fx, &[inline(WIDTH_CHANGE_PROBE)]);
-    let passes = lib.programs(chain).expect("ready");
+    let passes = &shaded::steps(&lib, &chain).expect("ready");
     let corner = (0, 0);
     let fired = |fx: &mut fixture::Fixture, snap: &Snapshot, seq, ms| {
         let mut p = styled(fx.params(snap), snap);
         p.cursor_visible = true;
-        p.shader = at(chain, seq, ms);
+        p.shader = at(&chain, seq, ms);
         let (_, img) = fx.draw_shaded(snap, &p, passes);
         px(&img, corner) == [0, 255, 0, 255]
     };
@@ -296,11 +297,11 @@ fn shader_ripple_cursor_rings_on_a_block_to_bar_change() {
     let api = GlApi::Gl33Core;
     let (mut fx, mut term, mut snap) = scene(api);
     let (lib, chain) = library_with(&fx, &[corpus("ripple_cursor.glsl")]);
-    let passes = lib.programs(chain).expect("ready");
+    let passes = &shaded::steps(&lib, &chain).expect("ready");
     let draw = |fx: &mut fixture::Fixture, snap: &Snapshot, seq, ms| {
         let mut p = styled(fx.params(snap), snap);
         p.cursor_visible = true;
-        p.shader = at(chain, seq, ms);
+        p.shader = at(&chain, seq, ms);
         fx.draw_shaded(snap, &p, passes).1
     };
     refresh(&mut term, &mut snap, b"\x1b[2;5H\x1b[2 q");
@@ -321,11 +322,11 @@ fn shader_cursor_width_change_is_judged_frame_to_frame() {
     let api = GlApi::Gl33Core;
     let (mut fx, mut term, mut snap) = scene(api);
     let (lib, chain) = library_with(&fx, &[inline(WIDTH_CHANGE_PROBE)]);
-    let passes = lib.programs(chain).expect("ready");
+    let passes = &shaded::steps(&lib, &chain).expect("ready");
     let fired = |fx: &mut fixture::Fixture, snap: &Snapshot, seq, ms| {
         let mut p = styled(fx.params(snap), snap);
         p.cursor_visible = true;
-        p.shader = at(chain, seq, ms);
+        p.shader = at(&chain, seq, ms);
         let (_, img) = fx.draw_shaded(snap, &p, passes);
         px(&img, (0, 0)) == [0, 255, 0, 255]
     };

@@ -11,10 +11,11 @@ mod shaded;
 
 use std::path::PathBuf;
 
+use shaded::ChainStatus;
 use shaded::{at_version, corpus_path, ghostty_path, load, settle};
 use tililix_render::gl::{GlApi, GlCaps};
 use tililix_render::shader::dialect::{map_info_log, select_dialect, ShaderDialect};
-use tililix_render::shader::library::{ChainStatus, ShaderLibrary};
+use tililix_render::shader::library::ShaderLibrary;
 use tililix_render::shader::source::{validate, SourceError};
 use tililix_render::testing::{apis_under_test, Driver, EglHarness};
 
@@ -120,10 +121,12 @@ fn every_corpus_file_builds_or_fails_as_expected() {
             let mut lib = ShaderLibrary::new(&caps);
             let chains: Vec<_> = TABLE
                 .iter()
-                .map(|(name, origin, _)| lib.request_chain(h.gl(), &[load(&path(name, *origin))]))
+                .map(|(name, origin, _)| {
+                    shaded::request_chain(&mut lib, h.gl(), &[load(&path(name, *origin))])
+                })
                 .collect();
             for ((name, _, expect), chain) in TABLE.iter().zip(chains) {
-                let got = match settle(&mut lib, h.gl(), chain) {
+                let got = match settle(&mut lib, h.gl(), &chain) {
                     ChainStatus::Ready => Builds,
                     _ => Fails,
                 };
@@ -146,8 +149,8 @@ fn a_line_12_error_maps_to_line_12_under_every_dialect() {
         let h = EglHarness::new(api, Driver::Software).expect("surfaceless EGL context");
         for (column, caps) in columns(api, h.gl().caps()) {
             let mut lib = ShaderLibrary::new(&caps);
-            let chain = lib.request_chain(h.gl(), &[load(&corpus_path(name))]);
-            let ChainStatus::Failed { file, log } = settle(&mut lib, h.gl(), chain) else {
+            let chain = shaded::request_chain(&mut lib, h.gl(), &[load(&corpus_path(name))]);
+            let ChainStatus::Failed { file, log } = settle(&mut lib, h.gl(), &chain) else {
                 panic!("{name} must fail under {}", COLUMNS[column]);
             };
             assert_eq!(file, 0);

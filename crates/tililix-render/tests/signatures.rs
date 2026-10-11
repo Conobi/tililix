@@ -180,7 +180,7 @@ fn types_signatures() {
         shape_hits: 0,
         shape_misses: 0,
     };
-    let _: [GlError; 8] = [
+    let _: [GlError; 10] = [
         GlError::Load(String::new()),
         GlError::MissingSymbol(String::new()),
         GlError::Version {
@@ -191,6 +191,11 @@ fn types_signatures() {
         GlError::Code(0),
         GlError::ContextLost,
         GlError::Other(String::new()),
+        GlError::ShaderFailed {
+            slot: tililix_render::types::SlotId(0),
+            message: String::new(),
+        },
+        GlError::StackFailed(String::new()),
     ];
     let _: [FontError; 3] = [
         FontError::NoFont(String::new()),
@@ -616,29 +621,45 @@ fn shader_gl_signatures() {
     use tililix_render::frame::{FrameRenderer, Renderer};
     use tililix_render::gl::{Gl, GlCaps};
     use tililix_render::shader::dialect::ShaderExtensions;
-    use tililix_render::shader::library::{ChainId, ChainStatus, PassProgram, ShaderLibrary};
+    use tililix_render::shader::inputs::PaneInputs;
+    use tililix_render::shader::library::{
+        FailureKind, PassProgram, ShaderFailure, ShaderId, ShaderLibrary, ShaderStatus,
+        StackProgram, TililixProgram,
+    };
     use tililix_render::shader::source::ShaderSource;
-    use tililix_render::types::{FrameParams, FrameStats, RenderError, RenderedFrame, ShaderFrame};
+    use tililix_render::shader::tililix::TililixLayout;
+    use tililix_render::types::{
+        FrameParams, FrameStats, GlError, RenderError, RenderedFrame, ShaderFrame, SlotId,
+        StackEntry, StackStep,
+    };
     use tililix_vt::snapshot::Snapshot;
 
     let _: fn(&GlCaps) -> ShaderLibrary = ShaderLibrary::new;
-    let _: fn(&mut ShaderLibrary, &Gl, &[Arc<ShaderSource>]) -> ChainId =
-        ShaderLibrary::request_chain;
-    let _: fn(&mut ShaderLibrary, &Gl) -> Vec<(ChainId, ChainStatus)> = ShaderLibrary::poll;
-    let _: fn(&ShaderLibrary, ChainId) -> ChainStatus = ShaderLibrary::status;
-    let _: fn(&ShaderLibrary, ChainId) -> Option<&[PassProgram]> = ShaderLibrary::programs;
+    let _: fn(&mut ShaderLibrary, &Gl, &Arc<ShaderSource>) -> ShaderId = ShaderLibrary::request;
+    let _: fn(&mut ShaderLibrary, &Gl, ShaderId) = ShaderLibrary::release;
+    let _: fn(&mut ShaderLibrary, &Gl) -> Vec<(ShaderId, ShaderStatus)> = ShaderLibrary::poll;
+    let _: fn(&ShaderLibrary, ShaderId) -> ShaderStatus = ShaderLibrary::status;
+    let _: fn(&ShaderLibrary, ShaderId) -> Option<StackProgram> = ShaderLibrary::program;
     let _: fn(&ShaderLibrary) -> bool = ShaderLibrary::is_compiling;
-    let _: fn(&mut ShaderLibrary, &Gl, ChainId) = ShaderLibrary::release_chain;
     let _: fn(&mut ShaderLibrary) = ShaderLibrary::context_lost;
-    let _: fn(&mut ShaderLibrary, ChainId, bool) = ShaderLibrary::hold_compiling;
+    let _: fn(&mut ShaderLibrary, ShaderId, bool) = ShaderLibrary::hold_compiling;
+    let _: fn(&ShaderLibrary) -> usize = ShaderLibrary::live_programs;
+    let _: fn(&TililixProgram) -> &TililixLayout = TililixProgram::layout;
     let _ = [
-        ChainStatus::Compiling,
-        ChainStatus::Ready,
-        ChainStatus::Failed {
-            file: 0,
-            log: Vec::new(),
-        },
+        FailureKind::Compile,
+        FailureKind::NeedsFloatBuffers,
+        FailureKind::Composite,
     ];
+    let _ = [
+        ShaderStatus::Compiling,
+        ShaderStatus::Ready,
+        ShaderStatus::Failed(ShaderFailure {
+            kind: FailureKind::Compile,
+            log: Vec::new(),
+        }),
+    ];
+    let _ = |pass: PassProgram| StackProgram::Ghostty(pass);
+    let _ = |program: TililixProgram| StackProgram::Tililix(program);
     let _: fn(
         &mut Renderer,
         &Gl,
@@ -646,17 +667,32 @@ fn shader_gl_signatures() {
         &GridHandle,
         &Snapshot,
         &FrameParams,
-        &[PassProgram],
+        &[StackStep],
     ) -> Result<RenderedFrame, RenderError> = <Renderer as FrameRenderer>::render_shaded;
-    /// Pins every `ShaderFrame` field by name and type.
-    fn shader_frame(chain: ChainId) -> ShaderFrame {
-        ShaderFrame {
-            chain,
-            anim_seq: 0,
-            frame_time: Duration::ZERO,
-        }
+    /// Pins every `ShaderFrame`, `StackEntry` and `StackStep` field by name and type.
+    fn frame(shader: ShaderId, program: StackProgram) -> (ShaderFrame, StackStep) {
+        let slot = SlotId(0);
+        (
+            ShaderFrame {
+                stack: vec![StackEntry { slot, shader }],
+                anim_seq: 0,
+                frame_time: Duration::ZERO,
+                now_us: 0,
+                inputs: PaneInputs::default(),
+            },
+            StackStep { slot, program },
+        )
     }
-    let _ = shader_frame;
+    let _ = frame;
+    let _ = |slot: SlotId| {
+        [
+            GlError::ShaderFailed {
+                slot,
+                message: String::new(),
+            },
+            GlError::StackFailed(String::new()),
+        ]
+    };
     let _: u32 = FrameStats::default().shader_passes;
     let _ = ShaderExtensions {
         pack420: false,

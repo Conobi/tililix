@@ -8,9 +8,10 @@ mod golden_common;
 #[path = "gl_runner/shaded.rs"]
 mod shaded;
 
+use shaded::ChainStatus;
 use shaded::{at_version, inline, settle, PASSTHROUGH};
 use tililix_render::gl::{GlApi, GlCaps};
-use tililix_render::shader::library::{ChainStatus, ShaderLibrary};
+use tililix_render::shader::library::ShaderLibrary;
 use tililix_render::shader::uniforms::{ShaderUniforms, STD140_SIZE};
 use tililix_render::testing::{apis_under_test, Driver, EglHarness};
 
@@ -117,10 +118,10 @@ fn the_block_matches_the_table_and_the_cpu_packing_under_every_dialect() {
         let h = EglHarness::new(api, Driver::Software).expect("surfaceless EGL context");
         for caps in dialect_caps(api, h.gl().caps()) {
             let mut lib = ShaderLibrary::new(&caps);
-            let chain = lib.request_chain(h.gl(), &[inline(PASSTHROUGH)]);
-            assert_eq!(settle(&mut lib, h.gl(), chain), ChainStatus::Ready);
+            let chain = shaded::request_chain(&mut lib, h.gl(), &[inline(PASSTHROUGH)]);
+            assert_eq!(settle(&mut lib, h.gl(), &chain), ChainStatus::Ready);
             let (size, layout) = lib
-                .block_layout(h.gl(), chain, &names)
+                .block_layout(h.gl(), chain.shaders[0], "Globals", &names)
                 .expect("an active Globals block");
             assert_eq!(size as usize, STD140_SIZE, "{api:?} {:?}", caps.version);
             for ((name, offset, value, stride), got) in MEMBERS.iter().zip(&layout) {

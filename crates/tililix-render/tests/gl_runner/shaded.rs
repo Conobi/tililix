@@ -1,17 +1,20 @@
-//! Helpers of the shader tests: corpus paths, inline shaders, waiting for a chain, caps
-//! variants, the scenes, image comparisons and per-API goldens. Included next to `fixture`.
+//! Helpers of the shader tests: corpus paths, inline shaders, shader lists over the
+//! per-shader library (`Chain`), waiting for compiles, caps variants, the scenes, image
+//! comparisons and per-API goldens. Included next to `fixture`.
 
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tililix_render::gl::{Gl, GlApi, GlCaps};
 use tililix_render::shader::dialect::ShaderExtensions;
-use tililix_render::shader::library::{ChainId, ChainStatus, ShaderLibrary};
+use tililix_render::shader::inputs::PaneInputs;
+use tililix_render::shader::library::{ShaderId, ShaderLibrary, ShaderStatus};
 use tililix_render::shader::source::{validate, ShaderSource};
-use tililix_render::types::ShaderFrame;
+use tililix_render::types::{ShaderFrame, SlotId, StackEntry, StackStep};
 use tililix_vt::snapshot::Snapshot;
 use tililix_vt::Terminal;
 
@@ -110,24 +113,6 @@ pub fn inline(text: &str) -> Arc<ShaderSource> {
     Arc::new(validate(text.as_bytes().to_vec()).expect("valid inline shader"))
 }
 
-/// Polls until `chain` leaves `Compiling`; fails the test after 20 s (a hang, not a slow
-/// compile).
-pub fn settle(lib: &mut ShaderLibrary, gl: &Gl, chain: ChainId) -> ChainStatus {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        lib.poll(gl);
-        let status = lib.status(chain);
-        if status != ChainStatus::Compiling {
-            return status;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "chain still compiling after 20 s"
-        );
-        std::thread::sleep(Duration::from_millis(2));
-    }
-}
-
 /// `caps` with parallel compile off: `request_chain` compiles and links at once.
 pub fn without_parallel(caps: &GlCaps) -> GlCaps {
     GlCaps {
@@ -147,21 +132,143 @@ pub fn at_version(caps: &GlCaps, version: (u32, u32)) -> GlCaps {
     }
 }
 
+/// Shaders requested together, in order, each with its own pane slot: the unit the shader
+/// tests stack and render.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chain {
+    pub shaders: Vec<ShaderId>,
+    pub slots: Vec<SlotId>,
+}
+
+/// A `Chain`'s state as one: the first failing shader (its index, its log), else compiling
+/// until every shader is ready.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChainStatus {
+    Compiling,
+    Ready,
+    Failed { file: usize, log: Vec<String> },
+}
+
+/// A slot id no other call of this process returned.
+pub fn fresh_slot() -> SlotId {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    SlotId(NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+/// Requests every source (one reference each) with a fresh slot per entry.
+pub fn request_chain(lib: &mut ShaderLibrary, gl: &Gl, sources: &[Arc<ShaderSource>]) -> Chain {
+    Chain {
+        shaders: sources
+            .iter()
+            .map(|source| lib.request(gl, source))
+            .collect(),
+        slots: sources.iter().map(|_| fresh_slot()).collect(),
+    }
+}
+
+/// Drops the chain's references.
+pub fn release_chain(lib: &mut ShaderLibrary, gl: &Gl, chain: &Chain) {
+    for shader in &chain.shaders {
+        lib.release(gl, *shader);
+    }
+}
+
+/// `hold_compiling` on every shader of the chain.
+pub fn hold_chain(lib: &mut ShaderLibrary, chain: &Chain, hold: bool) {
+    for shader in &chain.shaders {
+        lib.hold_compiling(*shader, hold);
+    }
+}
+
+/// The chain's state as one (`ChainStatus`).
+pub fn chain_status(lib: &ShaderLibrary, chain: &Chain) -> ChainStatus {
+    let mut compiling = false;
+    for (file, shader) in chain.shaders.iter().enumerate() {
+        match lib.status(*shader) {
+            ShaderStatus::Failed(failure) => {
+                return ChainStatus::Failed {
+                    file,
+                    log: failure.log,
+                }
+            }
+            ShaderStatus::Compiling => compiling = true,
+            ShaderStatus::Ready => {}
+        }
+    }
+    if compiling {
+        ChainStatus::Compiling
+    } else {
+        ChainStatus::Ready
+    }
+}
+
+/// The steps a pane renders the chain with; None until every shader is ready.
+pub fn steps(lib: &ShaderLibrary, chain: &Chain) -> Option<Vec<StackStep>> {
+    chain
+        .slots
+        .iter()
+        .zip(&chain.shaders)
+        .map(|(slot, shader)| {
+            lib.program(*shader).map(|program| StackStep {
+                slot: *slot,
+                program,
+            })
+        })
+        .collect()
+}
+
+/// Polls until `shader` leaves `Compiling`; fails the test after 20 s (a hang, not a slow
+/// compile).
+pub fn settle_shader(lib: &mut ShaderLibrary, gl: &Gl, shader: ShaderId) -> ShaderStatus {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        lib.poll(gl);
+        let status = lib.status(shader);
+        if status != ShaderStatus::Compiling {
+            return status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "shader still compiling after 20 s"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Settles every shader of the chain, then its state as one.
+pub fn settle(lib: &mut ShaderLibrary, gl: &Gl, chain: &Chain) -> ChainStatus {
+    for shader in &chain.shaders {
+        settle_shader(lib, gl, *shader);
+    }
+    chain_status(lib, chain)
+}
+
 /// A library on `fx`'s context holding the ready chain of `sources`.
-pub fn library_with(fx: &Fixture, sources: &[Arc<ShaderSource>]) -> (ShaderLibrary, ChainId) {
+pub fn library_with(fx: &Fixture, sources: &[Arc<ShaderSource>]) -> (ShaderLibrary, Chain) {
     let mut lib = ShaderLibrary::new(fx.gl().caps());
-    let chain = lib.request_chain(fx.gl(), sources);
-    let status = settle(&mut lib, fx.gl(), chain);
+    let chain = request_chain(&mut lib, fx.gl(), sources);
+    let status = settle(&mut lib, fx.gl(), &chain);
     assert_eq!(status, ChainStatus::Ready, "{:?}", fx.api);
     (lib, chain)
 }
 
-/// The shader half of a frame: `chain` at animation step `seq`, pane time `ms` milliseconds.
-pub fn at(chain: ChainId, seq: u64, ms: u64) -> Option<ShaderFrame> {
+/// The shader half of a frame: `chain`'s entries at animation step `seq`, pane time and
+/// instant `ms` milliseconds, default inputs.
+pub fn at(chain: &Chain, seq: u64, ms: u64) -> Option<ShaderFrame> {
     Some(ShaderFrame {
-        chain,
+        stack: chain
+            .slots
+            .iter()
+            .zip(&chain.shaders)
+            .map(|(slot, shader)| StackEntry {
+                slot: *slot,
+                shader: *shader,
+            })
+            .collect(),
         anim_seq: seq,
         frame_time: Duration::from_millis(ms),
+        now_us: i64::try_from(ms).unwrap_or(i64::MAX).saturating_mul(1_000),
+        inputs: PaneInputs::default(),
     })
 }
 

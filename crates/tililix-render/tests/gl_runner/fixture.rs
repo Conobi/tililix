@@ -7,11 +7,10 @@ use tililix_render::font::registry::GridHandle;
 use tililix_render::font::system::FontSystem;
 use tililix_render::frame::{FrameRenderer, Renderer};
 use tililix_render::gl::{Gl, GlApi};
-use tililix_render::shader::library::PassProgram;
 use tililix_render::testing::{Driver, EglHarness};
 use tililix_render::types::{
     CellMetrics, CursorStyle, FeatureSetId, FontRenderOptions, FontSpec, FrameParams, FrameStats,
-    HintStyle, RenderError, RenderedFrame, SrgbAlpha, TargetId, UnfocusedEffects,
+    HintStyle, RenderError, RenderedFrame, SrgbAlpha, StackStep, TargetId, UnfocusedEffects,
 };
 use tililix_vt::snapshot::Snapshot;
 use tililix_vt::Terminal;
@@ -214,12 +213,12 @@ impl Fixture {
         )
     }
 
-    /// `render_shaded` through `passes`; the texture stays held until `reclaim`.
+    /// `render_shaded` through `steps`; the texture stays held until `reclaim`.
     pub fn try_render_shaded(
         &mut self,
         snap: &Snapshot,
         params: &FrameParams,
-        passes: &[PassProgram],
+        steps: &[StackStep],
     ) -> Result<RenderedFrame, RenderError> {
         self.renderer.render_shaded(
             self.harness.gl(),
@@ -227,7 +226,7 @@ impl Fixture {
             &self.grid,
             snap,
             params,
-            passes,
+            steps,
         )
     }
 
@@ -236,10 +235,10 @@ impl Fixture {
         &mut self,
         snap: &Snapshot,
         params: &FrameParams,
-        passes: &[PassProgram],
+        steps: &[StackStep],
     ) -> FrameStats {
         let frame = self
-            .try_render_shaded(snap, params, passes)
+            .try_render_shaded(snap, params, steps)
             .expect("shaded frame renders");
         let stats = frame.stats;
         self.reclaim(frame);
@@ -251,10 +250,10 @@ impl Fixture {
         &mut self,
         snap: &Snapshot,
         params: &FrameParams,
-        passes: &[PassProgram],
+        steps: &[StackStep],
     ) -> (FrameStats, Image) {
         let frame = self
-            .try_render_shaded(snap, params, passes)
+            .try_render_shaded(snap, params, steps)
             .expect("shaded frame renders");
         let img = self.read(&frame);
         let stats = frame.stats;
