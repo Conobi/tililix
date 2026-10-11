@@ -1139,6 +1139,14 @@ mod tests {
     fn shader_import_opens_the_examples_folder() {
         // Before GTK starts: GLib reads the data folders once.
         let data = std::env::temp_dir().join(format!("tililix-examples-{}", std::process::id()));
+        /// Removes the scratch data folder however the test ends.
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _scratch = Scratch(data.clone());
         let examples = data.join("tililix").join("shaders");
         std::fs::create_dir_all(&examples).expect("examples folder");
         std::env::set_var("XDG_DATA_HOME", &data);
@@ -1153,7 +1161,6 @@ mod tests {
             Some(examples)
         );
         assert!(import_dialog(None).initial_folder().is_none());
-        let _ = std::fs::remove_dir_all(&data);
     }
 
     #[test]
