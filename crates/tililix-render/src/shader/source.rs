@@ -1,10 +1,13 @@
 //! Untrusted shader text, checked before it reaches the GL compiler: size, encoding, the
-//! `#version`/`#extension` lines the prefix owns, and the identifier prefix of our helpers.
-//! Syntax, a missing `mainImage` or a redeclared uniform are left to the compiler's log.
+//! `#version`/`#extension` lines the prefix owns, the identifier prefix of our helpers, and for
+//! a file with the `#pragma tililix` marker its pragmas and functions. Syntax, a missing entry
+//! point or a redeclared uniform are left to the compiler's log.
 
 use std::borrow::Cow;
 
 use sha2::{Digest, Sha256};
+
+use super::tililix::{TililixFunctions, TililixLayout};
 
 /// Largest accepted shader file (Ghostty reads at most this much).
 pub const MAX_SOURCE_BYTES: usize = 4 * 1024 * 1024;
@@ -17,12 +20,15 @@ pub const RESERVED_PREFIX: &str = "_tl_";
 /// Most bytes of an offending identifier a `Reserved` error repeats.
 const SHOWN_IDENT_BYTES: usize = 64;
 
-/// Validated shader text and its SHA-256; only `validate` builds one. Shared as `Arc`.
+/// Validated shader text, its SHA-256 and what the checks found; only `validate` builds one.
+/// Shared as `Arc`.
 #[derive(PartialEq, Eq)]
 pub struct ShaderSource {
     text: String,
     sha256: [u8; 32],
     defines_normalize: bool,
+    tililix: Option<TililixLayout>,
+    pragma_lines: Vec<(usize, usize)>,
 }
 
 impl ShaderSource {
@@ -41,9 +47,21 @@ impl ShaderSource {
     pub fn defines_normalize(&self) -> bool {
         self.defines_normalize
     }
+
+    /// `Some` for a file with the marker: the layout `validate` found. `None` is a Ghostty
+    /// shader, whatever its functions are called.
+    pub fn tililix(&self) -> Option<&TililixLayout> {
+        self.tililix.as_ref()
+    }
+
+    /// Physical lines (first, last; 1-based) of each `#pragma tililix…` logical line, in file
+    /// order; empty for a Ghostty shader. Assembly blanks them.
+    pub(crate) fn pragma_lines(&self) -> &[(usize, usize)] {
+        &self.pragma_lines
+    }
 }
 
-/// Length, hash prefix and the `normalize` flag: the text itself may be 4 MiB.
+/// Length, hash prefix and what the checks found: the text itself may be 4 MiB.
 impl std::fmt::Debug for ShaderSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let s = &self.sha256;
@@ -54,6 +72,7 @@ impl std::fmt::Debug for ShaderSource {
                 &format_args!("{:02x}{:02x}{:02x}{:02x}…", s[0], s[1], s[2], s[3]),
             )
             .field("defines_normalize", &self.defines_normalize)
+            .field("tililix", &self.tililix)
             .finish()
     }
 }
@@ -75,11 +94,30 @@ pub enum SourceError {
     ExtensionDirective { line: usize },
     #[error("line {line}: `{ident}` uses the reserved prefix _tl_")]
     Reserved { line: usize, ident: String },
+    #[error("line {line}: #pragma tililix must come before the first line of code")]
+    MarkerAfterCode { line: usize },
+    #[error("line {line}: #pragma tililix appears twice")]
+    DuplicateMarker { line: usize },
+    #[error("line {line}: unknown #pragma tililix `{word}`")]
+    UnknownPragma { line: usize, word: String },
+    #[error("line {line}: expected #pragma tililix buffer A–D [size pane|WxH] [precision 16|32]")]
+    BadBuffer { line: usize },
+    #[error("line {line}: a fixed buffer is at most 512×512")]
+    BufferTooLarge { line: usize },
+    #[error("line {line}: this buffer is declared twice")]
+    BufferTwice { line: usize },
+    #[error("line {line}: buffer {name} is declared but buffer{name}() is not defined")]
+    BufferWithoutFunction { line: usize, name: char },
+    #[error("line {line}: a Tililix shader cannot define mainImage")]
+    MainImageInTililix { line: usize },
+    #[error("a Tililix shader needs background(), moveLetter(), warp(), cursor() or front()")]
+    NoTililixFunction,
 }
 
 /// Linear, never panics; `bytes` longer than `MAX_SOURCE_BYTES` → `TooLarge`. Checks run in
-/// this order: size, UTF-8, NUL, then one pass over the tokens (first offending token wins),
-/// then emptiness. A `Reserved` error repeats at most 64 bytes of the identifier.
+/// this order: size, UTF-8, NUL, then one pass over the tokens (the first offending token or
+/// `#pragma tililix` line wins), then emptiness, then a marked file's whole-file rules. A
+/// `Reserved` or `UnknownPragma` error repeats at most 64 bytes of the word.
 pub fn validate(bytes: Vec<u8>) -> Result<ShaderSource, SourceError> {
     if bytes.len() > MAX_SOURCE_BYTES {
         return Err(SourceError::TooLarge);
@@ -92,13 +130,15 @@ pub fn validate(bytes: Vec<u8>) -> Result<ShaderSource, SourceError> {
             line: line_at(text.as_bytes(), at),
         });
     }
-    let defines_normalize = check(text.as_bytes())?;
+    let found = check(text.as_bytes())?;
     let mut sha256 = [0u8; 32];
     sha256.copy_from_slice(&Sha256::digest(text.as_bytes()));
     Ok(ShaderSource {
         text,
         sha256,
-        defines_normalize,
+        defines_normalize: found.defines_normalize,
+        tililix: found.tililix,
+        pragma_lines: found.pragma_lines,
     })
 }
 
@@ -110,19 +150,27 @@ fn line_at(bytes: &[u8], offset: usize) -> usize {
         .count()
 }
 
-/// The directive, prefix and emptiness checks in one pass over the tokens; returns whether
-/// `normalize` is defined.
-fn check(text: &[u8]) -> Result<bool, SourceError> {
+/// What the pass over the tokens found in an accepted file.
+struct Findings {
+    defines_normalize: bool,
+    tililix: Option<TililixLayout>,
+    pragma_lines: Vec<(usize, usize)>,
+}
+
+/// Every token check in one pass, the line checks between logical lines, then the whole-file
+/// rules.
+fn check(text: &[u8]) -> Result<Findings, SourceError> {
     let spliced = splice(text);
+    let mut tokens = Tokens::new(&spliced);
     let mut checker = Checker::default();
-    for token in Tokens::new(&spliced) {
+    for token in tokens.by_ref() {
+        if token.starts_line {
+            checker.end_line(token.ended)?;
+        }
         checker.feed(token)?;
     }
-    if checker.any {
-        Ok(checker.defines_normalize)
-    } else {
-        Err(SourceError::Empty)
-    }
+    checker.end_line(tokens.line_end())?;
+    checker.finish()
 }
 
 /// Stands for one removed backslash-newline in spliced text (a real NUL is refused before).
@@ -171,6 +219,8 @@ struct Token<'a> {
     line: usize,
     /// First token of its logical line (only whitespace and comments before it).
     starts_line: bool,
+    /// When `starts_line`: physical line where the previous logical line ended.
+    ended: usize,
 }
 
 /// The tokens of spliced text, in order, in one pass.
@@ -179,6 +229,8 @@ struct Tokens<'a> {
     at: usize,
     line: usize,
     starts_line: bool,
+    /// Physical line of the newline that ended the last logical line holding a token.
+    ended_at: usize,
 }
 
 impl<'a> Tokens<'a> {
@@ -188,6 +240,16 @@ impl<'a> Tokens<'a> {
             at: 0,
             line: 1,
             starts_line: true,
+            ended_at: 0,
+        }
+    }
+
+    /// Last physical line of the logical line the text ends in.
+    fn line_end(&self) -> usize {
+        if self.starts_line {
+            self.ended_at
+        } else {
+            self.line
         }
     }
 
@@ -267,6 +329,7 @@ impl<'a> Tokens<'a> {
             text,
             line,
             starts_line,
+            ended: self.ended_at,
         }
     }
 
@@ -278,6 +341,7 @@ impl<'a> Tokens<'a> {
             text: Cow::Borrowed(&all[self.at..self.at + 1]),
             line: self.line,
             starts_line: self.starts_line,
+            ended: self.ended_at,
         };
         self.at += 1;
         self.starts_line = false;
@@ -297,6 +361,9 @@ impl<'a> Iterator for Tokens<'a> {
                     self.at += 1;
                 }
                 b'\n' => {
+                    if !self.starts_line {
+                        self.ended_at = self.line;
+                    }
                     self.line += 1;
                     self.starts_line = true;
                     self.at += 1;
@@ -335,7 +402,10 @@ enum Normalize {
 /// Identifiers that may precede `normalize(` in a statement (so it is a call).
 const NOT_TYPES: [&[u8]; 4] = [b"return", b"else", b"case", b"do"];
 
-/// The per-token checks of `validate`, fed in order.
+/// Most tokens of a directive kept for the `#pragma tililix` rules (a full buffer pragma has 9).
+const PRAGMA_TOKENS: usize = 12;
+
+/// The per-token checks of `validate`, fed in order, with `end_line` between logical lines.
 #[derive(Default)]
 struct Checker<'a> {
     any: bool,
@@ -346,6 +416,15 @@ struct Checker<'a> {
     prev: Option<Token<'a>>,
     normalize: Normalize,
     defines_normalize: bool,
+    /// The current directive's first `PRAGMA_TOKENS` tokens; `overflow` when it had more.
+    directive: Vec<Token<'a>>,
+    overflow: bool,
+    /// Physical line of the current logical line's first token.
+    line_start: usize,
+    /// A code line (anything but a `#pragma tililix…` line) started before.
+    code_seen: bool,
+    marker: bool,
+    pragma_lines: Vec<(usize, usize)>,
 }
 
 impl<'a> Checker<'a> {
@@ -354,6 +433,8 @@ impl<'a> Checker<'a> {
         let directive_line = if token.starts_line {
             self.in_directive = token.kind == Kind::Punct(b'#');
             self.hash_line = self.in_directive.then_some(token.line);
+            self.line_start = token.line;
+            self.code_seen |= !self.in_directive;
             None
         } else {
             self.hash_line.take()
@@ -373,8 +454,65 @@ impl<'a> Checker<'a> {
         if !self.in_directive {
             self.step_normalize(&token);
             self.prev = Some(token);
+        } else if self.directive.len() < PRAGMA_TOKENS {
+            self.directive.push(token);
+        } else {
+            self.overflow = true;
         }
         Ok(())
+    }
+
+    /// Closes the logical line that ended on physical line `end`: a `#pragma tililix…` line is
+    /// checked and its span kept for assembly; any other directive is code.
+    fn end_line(&mut self, end: usize) -> Result<(), SourceError> {
+        if !std::mem::take(&mut self.in_directive) {
+            return Ok(());
+        }
+        let mut directive = std::mem::take(&mut self.directive);
+        self.overflow = false;
+        let result = match tililix_words(&directive) {
+            Some(words) => {
+                self.pragma_lines.push((self.line_start, end));
+                self.pragma(self.line_start, words)
+            }
+            None => {
+                self.code_seen = true;
+                Ok(())
+            }
+        };
+        directive.clear();
+        self.directive = directive;
+        result
+    }
+
+    /// One `#pragma tililix…` line: the marker (once, before any code), else an unknown word.
+    fn pragma(&mut self, line: usize, words: &[Token<'a>]) -> Result<(), SourceError> {
+        match words.first() {
+            None if self.marker => Err(SourceError::DuplicateMarker { line }),
+            None if self.code_seen => Err(SourceError::MarkerAfterCode { line }),
+            None => {
+                self.marker = true;
+                Ok(())
+            }
+            Some(word) => Err(unknown_pragma(line, word)),
+        }
+    }
+
+    /// Whole-file results once every line ended.
+    fn finish(self) -> Result<Findings, SourceError> {
+        if !self.any {
+            return Err(SourceError::Empty);
+        }
+        let tililix = self.marker.then(|| TililixLayout {
+            functions: TililixFunctions::default(),
+            buffers: [None; 4],
+            uses_grid: false,
+        });
+        Ok(Findings {
+            defines_normalize: self.defines_normalize,
+            tililix,
+            pragma_lines: self.pragma_lines,
+        })
     }
 
     /// Advances the `normalize` definition matcher: type, name, balanced parameter list, `{`.
@@ -407,18 +545,44 @@ impl<'a> Checker<'a> {
     }
 }
 
+/// The words after `# pragma tililix` when `directive` is such a line.
+fn tililix_words<'t, 'a>(directive: &'t [Token<'a>]) -> Option<&'t [Token<'a>]> {
+    match directive {
+        [_, pragma, tililix, words @ ..]
+            if &*pragma.text == b"pragma" && &*tililix.text == b"tililix" =>
+        {
+            Some(words)
+        }
+        _ => None,
+    }
+}
+
+/// At most 64 bytes of `text`, lossy UTF-8, `…` when cut.
+fn cut(text: &[u8]) -> String {
+    let shown = &text[..text.len().min(SHOWN_IDENT_BYTES)];
+    let mut out = String::from_utf8_lossy(shown).into_owned();
+    if text.len() > SHOWN_IDENT_BYTES {
+        out.push('…');
+    }
+    out
+}
+
+/// The error for a `#pragma tililix` word this version does not know; control and format
+/// characters dropped.
+fn unknown_pragma(line: usize, word: &Token<'_>) -> SourceError {
+    SourceError::UnknownPragma {
+        line,
+        word: crate::text::display_safe(&cut(&word.text)),
+    }
+}
+
 /// The error for an identifier with the reserved prefix, cut to 64 bytes plus `…`. Every
 /// identifier outside comments counts, `#error`/`#pragma` text included: an accepted
 /// over-rejection, since the check guards against collisions only.
 fn reserved(token: &Token<'_>) -> SourceError {
-    let shown = &token.text[..token.text.len().min(SHOWN_IDENT_BYTES)];
-    let mut ident = String::from_utf8_lossy(shown).into_owned();
-    if token.text.len() > SHOWN_IDENT_BYTES {
-        ident.push('…');
-    }
     SourceError::Reserved {
         line: token.line,
-        ident,
+        ident: cut(&token.text),
     }
 }
 
@@ -449,12 +613,112 @@ mod tests {
             | SourceError::Nul { line }
             | SourceError::VersionDirective { line }
             | SourceError::ExtensionDirective { line }
-            | SourceError::Reserved { line, .. } => Some(*line),
-            SourceError::TooLarge | SourceError::Empty => None,
+            | SourceError::Reserved { line, .. }
+            | SourceError::MarkerAfterCode { line }
+            | SourceError::DuplicateMarker { line }
+            | SourceError::UnknownPragma { line, .. }
+            | SourceError::BadBuffer { line }
+            | SourceError::BufferTooLarge { line }
+            | SourceError::BufferTwice { line }
+            | SourceError::BufferWithoutFunction { line, .. }
+            | SourceError::MainImageInTililix { line } => Some(*line),
+            SourceError::TooLarge | SourceError::Empty | SourceError::NoTililixFunction => None,
         }
     }
 
     const BODY: &str = "void mainImage(out vec4 c, in vec2 p) { c = vec4(0.0); }\n";
+
+    /// A drawing function: completes a marked text.
+    const DRAW: &str = "vec4 background(vec2 p, vec4 c) { return c; }\n";
+
+    /// `head` then `DRAW`.
+    fn marked(head: &str) -> Result<ShaderSource, SourceError> {
+        check(&format!("{head}{DRAW}"))
+    }
+
+    #[test]
+    fn source_tililix_marker_may_follow_comments_and_blank_lines() {
+        for head in [
+            "#pragma tililix\n",
+            "// koi\n\n#pragma tililix\n",
+            "/* a\n block */\n  \t\n# pragma  tililix // trailing comment\n",
+            "#pragma \\\ntililix\n",
+        ] {
+            let source = marked(head).unwrap_or_else(|e| panic!("{head:?}: {e}"));
+            assert!(source.tililix().is_some(), "{head:?}");
+        }
+    }
+
+    #[test]
+    fn source_tililix_marker_after_code_fails() {
+        let after = |line| Err(SourceError::MarkerAfterCode { line });
+        assert_eq!(marked("float a;\n#pragma tililix\n"), after(2));
+        assert_eq!(marked("#define GAIN 2.0\n#pragma tililix\n"), after(2));
+        assert_eq!(marked("#pragma once\n\n#pragma tililix\n"), after(3));
+        assert_eq!(check(&format!("{DRAW}#pragma tililix\n")), after(2));
+    }
+
+    #[test]
+    fn source_tililix_second_marker_fails() {
+        let twice = |line| Err(SourceError::DuplicateMarker { line });
+        assert_eq!(marked("#pragma tililix\n\n#pragma tililix\n"), twice(3));
+        assert_eq!(
+            check(&format!("#pragma tililix\n{DRAW}#pragma tililix\n")),
+            twice(3)
+        );
+    }
+
+    #[test]
+    fn source_tililix_unknown_pragma_words_fail() {
+        let unknown = |line, word: &str| {
+            Err(SourceError::UnknownPragma {
+                line,
+                word: word.to_owned(),
+            })
+        };
+        assert_eq!(
+            marked("#pragma tililix\n#pragma tililix bufer A\n"),
+            unknown(2, "bufer")
+        );
+        assert_eq!(marked("#pragma tililix grid\n"), unknown(1, "grid"));
+        assert_eq!(
+            marked("#pragma tililix\n#pragma tililix 42\n"),
+            unknown(2, "42")
+        );
+        assert_eq!(
+            marked("#pragma tililix\n#pragma tililix \u{7}\n"),
+            unknown(2, "")
+        );
+        let long = format!("#pragma tililix\n#pragma tililix {}\n", "w".repeat(100));
+        assert_eq!(marked(&long), unknown(2, &format!("{}…", "w".repeat(64))));
+    }
+
+    #[test]
+    fn source_ghostty_files_have_no_layout() {
+        let ghostty = check(
+            "vec4 background(vec2 uv) { return texture(iChannel0, uv); }\n\
+             void mainImage(out vec4 c, in vec2 p) { c = background(p / iResolution.xy); }\n",
+        )
+        .expect("a Ghostty shader");
+        assert_eq!(ghostty.tililix(), None);
+        assert!(ghostty.pragma_lines().is_empty());
+        let other = check("#pragma tililixx\n#pragma optimize(off)\nfloat a;\n").expect("valid");
+        assert_eq!(other.tililix(), None);
+    }
+
+    #[test]
+    fn source_tililix_pragma_lines_span_whole_logical_lines() {
+        let lines = |text: &str| check(text).expect("valid").pragma_lines().to_vec();
+        assert_eq!(lines(&format!("// c\n#pragma tililix\n{DRAW}")), [(2, 2)]);
+        assert_eq!(
+            lines(&format!("#pragma \\\ntililix /* a\nb */\n\n{DRAW}")),
+            [(1, 3)]
+        );
+        assert_eq!(
+            lines(&format!("#pragma tililix // note\r\n{DRAW}")),
+            [(1, 1)]
+        );
+    }
 
     #[test]
     fn source_empty_and_comment_only_files_are_empty() {
