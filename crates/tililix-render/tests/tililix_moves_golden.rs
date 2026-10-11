@@ -242,3 +242,55 @@ fn tililix_moves_golden_warp_bends_the_text_layer() {
         assert_moves_golden("warp_slide", &img);
     }
 }
+
+#[test]
+fn tililix_moves_golden_cursor_on_an_empty_cell_follows() {
+    for api in apis_under_test() {
+        let mut sc = scene(api, (2, 10), b"ab");
+        let mut p = sc.params();
+        p.cursor_visible = true;
+        p.cursor_style = CursorStyle::Block;
+        let shader = letters(&sc.fx.metrics, &[((2, 0), (3, 0))]);
+        let (plain, img) = sc.draw(&[shader], &p);
+        let (cursor, base) = (sc.at(&p, &plain, 0, 2), sc.at(&p, &plain, 1, 0));
+        assert!(
+            !near(cursor, base, 8),
+            "{api:?}: the plain frame draws the cursor"
+        );
+        assert!(
+            near(sc.at(&p, &img, 0, 5), cursor, 2),
+            "{api:?}: cursor moved 3 cells"
+        );
+        assert!(
+            near(sc.at(&p, &img, 0, 2), base, 2),
+            "{api:?}: its cell is empty"
+        );
+        assert_moves_golden("cursor_empty_cell", &img);
+    }
+}
+
+#[test]
+fn tililix_moves_golden_cursor_on_a_wide_second_half_follows_its_first_half() {
+    for api in apis_under_test() {
+        let mut sc = scene(api, (2, 6), "😀\x1b[1;2H".as_bytes());
+        let mut p = sc.params();
+        p.cursor_visible = true;
+        p.cursor_style = CursorStyle::Block;
+        let shader = letters(&sc.fx.metrics, &[((0, 0), (0, 1))]);
+        let (plain, img) = sc.draw(&[shader], &p);
+        let (cursor, base) = (sc.at(&p, &plain, 0, 1), sc.at(&p, &plain, 1, 3));
+        assert!(
+            !near(cursor, base, 8),
+            "{api:?}: the plain frame draws the cursor"
+        );
+        assert!(
+            near(sc.at(&p, &img, 1, 1), cursor, 2),
+            "{api:?}: cursor moved with the emoji"
+        );
+        assert!(
+            near(sc.at(&p, &img, 0, 1), base, 2),
+            "{api:?}: nothing left in row 0"
+        );
+        assert_moves_golden("cursor_wide_second_half", &img);
+    }
+}
