@@ -51,9 +51,6 @@ struct Pair {
 impl Pair {
     /// Both textures, cleared to 0; nothing stays allocated on failure.
     fn new(gl: &Gl, spec: BufferSpec, size: (u32, u32)) -> Result<Self, BufferError> {
-        if refused(gl) {
-            return Err(BufferError::OutOfMemory);
-        }
         let (texel, filter) = match spec.precision {
             BufferPrecision::Half => (TexelFormat::RGBA16F, glow::LINEAR),
             BufferPrecision::Full if gl.caps().float32_linear => {
@@ -102,18 +99,6 @@ impl Pair {
         first.delete(raw);
         second.delete(raw);
     }
-}
-
-/// Whether the test seam refuses float allocations.
-#[cfg(feature = "test-egl")]
-fn refused(gl: &Gl) -> bool {
-    gl.float_textures_refused()
-}
-
-/// Whether the test seam refuses float allocations (never outside tests).
-#[cfg(not(feature = "test-egl"))]
-fn refused(_gl: &Gl) -> bool {
-    false
 }
 
 /// One slot's buffers, by name (index 0 = A).
@@ -377,6 +362,26 @@ mod gl_tests {
         assert!(matches!(made, Err(BufferError::TooLarge('B'))), "{made:?}");
         assert_eq!(buffers.textures(), 2, "buffer A was made before B failed");
         buffers.delete_all(gl.raw());
+    }
+
+    #[test]
+    fn an_allocation_out_of_memory_frees_the_texture_and_drains_the_queue() {
+        for api in apis_under_test() {
+            let h = EglHarness::new(api, Driver::Software).expect("surfaceless EGL context");
+            let gl = h.gl();
+            gl.refuse_float_textures(true);
+            // Also pending: what the driver queued besides the allocation's own error.
+            gl.raw().enable(0xFFFF);
+            let mut buffers = SlotBuffers::default();
+            let made = buffers.ensure(gl, &layout(TWO_BUFFERS), (40, 30), 4096);
+            gl.refuse_float_textures(false);
+            assert!(
+                matches!(made, Err(BufferError::OutOfMemory)),
+                "{api:?}: {made:?}"
+            );
+            assert_eq!(buffers.textures(), 0, "{api:?}");
+            gl.check_error().expect("the allocation drained the queue");
+        }
     }
 
     #[test]

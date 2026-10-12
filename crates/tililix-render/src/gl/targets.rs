@@ -91,6 +91,17 @@ impl SceneTarget {
     }
 }
 
+/// The first error the GL queue holds after an allocation, the queue drained; the test seam
+/// `Gl::refuse_float_textures` makes it `GL_OUT_OF_MEMORY`.
+fn allocation_error(gl: &Gl) -> Result<(), GlError> {
+    let pending = gl.check_error();
+    #[cfg(feature = "test-egl")]
+    if gl.float_textures_refused() {
+        return Err(GlError::Code(glow::OUT_OF_MEMORY));
+    }
+    pending
+}
+
 /// One colour texture of a given format with its FBO, clamp-to-edge: the stack's pictures
 /// (`SRGB8_ALPHA8`), its opacity limit (`R8`) and shader buffers (`RGBA16F`/`RGBA32F`).
 /// Contents are undefined until drawn or cleared. No `Drop`: `delete` frees.
@@ -118,14 +129,23 @@ impl ColorTarget {
         Self::new(gl, "opacity limit", size, TexelFormat::R8, glow::LINEAR)
     }
 
-    /// A float target (`texel` is one of the float formats) read with `filter`.
+    /// A float target (`texel` is one of the float formats) read with `filter`. The GL error
+    /// queue is read right after the texture allocation, before the FBO: a refused allocation
+    /// fails as `GL_OUT_OF_MEMORY` (not as an incomplete framebuffer) and leaves nothing pending.
     pub(crate) fn float(
         gl: &Gl,
         size: (u32, u32),
         texel: TexelFormat,
         filter: u32,
     ) -> Result<Self, GlError> {
-        Self::new(gl, "shader buffer", size, texel, filter)
+        check_size(gl, "shader buffer", size)?;
+        let raw = gl.raw();
+        let texture = raw.texture_new_typed(texel, size, filter, None)?;
+        if let Err(err) = allocation_error(gl) {
+            raw.texture_delete(texture);
+            return Err(err);
+        }
+        Self::attach(raw, texture, size, texel)
     }
 
     /// Texture and FBO; nothing stays allocated on failure.
@@ -139,6 +159,16 @@ impl ColorTarget {
         check_size(gl, what, size)?;
         let raw = gl.raw();
         let texture = raw.texture_new_typed(texel, size, filter, None)?;
+        Self::attach(raw, texture, size, texel)
+    }
+
+    /// `texture`'s FBO; the texture is deleted when the FBO cannot be made.
+    fn attach(
+        raw: &RawGl,
+        texture: glow::NativeTexture,
+        size: (u32, u32),
+        texel: TexelFormat,
+    ) -> Result<Self, GlError> {
         match raw.framebuffer_for_many(&[texture]) {
             Ok(framebuffer) => Ok(Self {
                 texture,
