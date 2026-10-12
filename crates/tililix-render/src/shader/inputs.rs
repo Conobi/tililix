@@ -8,12 +8,12 @@ pub const TILILIX_CLOCK_PERIOD_US: i64 = 8_192_000_000;
 pub const TIME_STEP_CAP_S: f32 = 0.1;
 
 /// Bytes of `TililixPane` under std140.
-pub const TILILIX_PANE_SIZE: usize = 208;
+pub const TILILIX_PANE_SIZE: usize = 224;
 /// Bytes allocated for `TililixShader` (GL may report 20, its last member's end).
 pub const TILILIX_SHADER_SIZE: usize = 32;
 
 /// `TililixPane`'s members and std140 offsets, in declaration order.
-pub const TILILIX_PANE_MEMBERS: [(&str, usize); 35] = [
+pub const TILILIX_PANE_MEMBERS: [(&str, usize); 36] = [
     ("tililixPaneRect", 0),
     ("tililixPaneContextColor", 16),
     ("tililixTabContextColor", 32),
@@ -49,6 +49,7 @@ pub const TILILIX_PANE_MEMBERS: [(&str, usize); 35] = [
     ("tililixPaneCount", 196),
     ("tililixPaneIndex", 200),
     ("tililixCursorDrawn", 204),
+    ("tililixCellArea", 208),
 ];
 
 /// `TililixShader`'s members and std140 offsets.
@@ -74,14 +75,14 @@ pub struct TextTrack {
     pub changed_us: Option<i64>,
 }
 
-/// A counted press: where (cell-area px, y up) and when.
+/// A counted press: where (pane px, y up from the pane's bottom-left) and when.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Click {
     pub position: [f32; 2],
     pub at_us: i64,
 }
 
-/// The pane's mouse: Shadertoy `iMouse` (cell-area px, y up, Shadertoy signs), buttons held
+/// The pane's mouse: Shadertoy `iMouse` (pane px, y up, Shadertoy signs), buttons held
 /// (1 left, 2 middle, 4 right) and the last counted click.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct MouseInputs {
@@ -90,9 +91,9 @@ pub struct MouseInputs {
     pub click: Option<Click>,
 }
 
-/// Where the pane sits in its tab: `rect` = cell area as fractions of the tab area (x, y, w,
-/// h; y up); `tab_size_px` device px; `edges`/`neighbours` bits 1 left, 2 right, 4 top,
-/// 8 bottom; `pane_index` 1-based.
+/// Where the pane sits in its tab: `rect` = the whole pane (header strip included) as
+/// fractions of the tab area (x, y, w, h; y up); `tab_size_px` device px;
+/// `edges`/`neighbours` bits 1 left, 2 right, 4 top, 8 bottom; `pane_index` 1-based.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PaneLayout {
     pub rect: [f32; 4],
@@ -149,7 +150,7 @@ pub struct FrameFacts {
     pub grid_size: (u32, u32),
     /// Cell width, height, device px.
     pub cell_px: (u32, u32),
-    /// Last change of the cell area's pixel size; `None` before any change.
+    /// Last change of the pane's pixel size; `None` before any change.
     pub size_changed_us: Option<i64>,
     /// Last change of the cell (font) size.
     pub cell_changed_us: Option<i64>,
@@ -159,6 +160,9 @@ pub struct FrameFacts {
     pub cursor_quad: [f32; 4],
     /// Tililix's cursor picture is non-empty this frame.
     pub cursor_drawn: bool,
+    /// The cell area inside the pane (x, y, w, h), device px, y up from the pane's
+    /// bottom-left: the pane minus its header strip, which is at the top.
+    pub cell_area: [f32; 4],
     /// Rows between the view's bottom and the live bottom.
     pub scroll_offset: u32,
     /// History rows (total − visible).
@@ -231,6 +235,7 @@ pub fn pane_block(inputs: &PaneInputs, facts: &FrameFacts, now_us: i64) -> [u8; 
         int(layout.pane_index),
         i32::from(facts.cursor_drawn),
     ]);
+    out.floats(&facts.cell_area);
     out.bytes
 }
 
@@ -253,7 +258,8 @@ fn int(value: u32) -> i32 {
 }
 
 /// Sequential std140 writer: both Tililix blocks are 4-byte members end to end in declaration
-/// order (no padding before the last member), so the order gives the offsets.
+/// order (every vector starts on its std140 alignment, no padding before the last member), so
+/// the order gives the offsets.
 struct Pack<const N: usize> {
     bytes: [u8; N],
     at: usize,
@@ -368,6 +374,7 @@ mod tests {
             cursor_cell: Some((5, 3)),
             cursor_quad: [45.0, 312.0, 9.0, 18.0],
             cursor_drawn: true,
+            cell_area: [0.0, 0.0, 720.0, 432.0],
             scroll_offset: 12,
             scrollback_rows: 1000,
             time_delta: 0.25,
@@ -394,6 +401,7 @@ mod tests {
         assert_eq!(is("tililixGridSize", 2), [80, 24]);
         assert_eq!(is("tililixCursorCell", 2), [5, 3]);
         assert_eq!(fs("tililixClickPosition", 2), [10.5, 20.5]);
+        assert_eq!(fs("tililixCellArea", 4), [0.0, 0.0, 720.0, 432.0]);
         let floats = [
             ("tililixTabTime", 1.5),
             ("tililixTimeDelta", 0.1),
@@ -431,7 +439,7 @@ mod tests {
         assert_eq!(u(&b, offset("tililixTabNameHash")), 7);
         assert_eq!(u(&b, offset("tililixDirectoryHash")), 0xF448_83B6);
         assert_eq!(
-            TILILIX_PANE_MEMBERS.last().map(|&(_, at)| at + 4),
+            TILILIX_PANE_MEMBERS.last().map(|&(_, at)| at + 16),
             Some(TILILIX_PANE_SIZE)
         );
     }
@@ -539,6 +547,7 @@ mod tests {
             words.push(iw(v.into()));
         }
         words.push(iw(facts.cursor_drawn.into()));
+        words.extend(facts.cell_area.map(fw));
         words
     }
 
@@ -603,6 +612,7 @@ mod tests {
             cursor_cell in prop::option::of((any::<u32>(), any::<u32>())),
             cursor_quad in floats4(),
             cursor_drawn in any::<bool>(),
+            cell_area in floats4(),
             scroll in prop::array::uniform2(any::<u32>()),
             time_delta in any::<f32>(),
         ) -> FrameFacts {
@@ -614,6 +624,7 @@ mod tests {
                 cursor_cell,
                 cursor_quad,
                 cursor_drawn,
+                cell_area,
                 scroll_offset: scroll[0],
                 scrollback_rows: scroll[1],
                 time_delta,

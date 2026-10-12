@@ -32,16 +32,9 @@ pub struct Rect {
     pub h: f64,
 }
 
-/// One pane measured in its tab's pane area: `whole` includes its header, `cells` is its
-/// cell area.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PaneBox {
-    pub whole: Rect,
-    pub cells: Rect,
-}
-
-/// A pane's place as shaders read it: `rect` = its cell area as fractions of the tab area
-/// (x, y, w, h; y up from the tab's bottom); edge bits 1 left, 2 right, 4 top, 8 bottom;
+/// A pane's place as shaders read it: `rect` = the whole pane, header strip included, as
+/// fractions of the tab area (x, y, w, h; y up from the tab's bottom), which is what shaders
+/// draw on; edge bits 1 left, 2 right, 4 top, 8 bottom;
 /// `pane_index` from 1 (0: hidden behind a maximised sibling).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LayoutSlot {
@@ -60,12 +53,11 @@ const EDGE_TOP: u32 = 4;
 const EDGE_BOTTOM: u32 = 8;
 const ALL_EDGES: u32 = EDGE_LEFT | EDGE_RIGHT | EDGE_TOP | EDGE_BOTTOM;
 
-/// Each pane's place in `tab`; `panes` in any order, the result in the same order. Edges and
-/// the index come from the whole box (header included), `rect` from the cell area; the index
-/// sorts by top edge (tops within 1 px are level), then left edge; `neighbours` are the
+/// Each pane's place in `tab`; `panes` (whole boxes, header included) in any order, the
+/// result in the same order. The index sorts by top edge (tops within 1 px are level), then left edge; `neighbours` are the
 /// sides not on a tab edge. `maximized` names the pane shown alone: it reads as the only one
 /// (count 1, index 1, every edge, no neighbour) and the hidden others get index 0.
-pub fn tab_layout(tab: Rect, panes: &[PaneBox], maximized: Option<usize>) -> Vec<LayoutSlot> {
+pub fn tab_layout(tab: Rect, panes: &[Rect], maximized: Option<usize>) -> Vec<LayoutSlot> {
     if let Some(shown) = maximized.filter(|&i| i < panes.len()) {
         return panes
             .iter()
@@ -73,7 +65,7 @@ pub fn tab_layout(tab: Rect, panes: &[PaneBox], maximized: Option<usize>) -> Vec
             .map(|(i, pane)| {
                 if i == shown {
                     LayoutSlot {
-                        rect: fractions(tab, pane.cells),
+                        rect: fractions(tab, *pane),
                         edges: ALL_EDGES,
                         neighbours: 0,
                         pane_count: 1,
@@ -96,9 +88,9 @@ pub fn tab_layout(tab: Rect, panes: &[PaneBox], maximized: Option<usize>) -> Vec
         .iter()
         .zip(reading_order(panes))
         .map(|(pane, pane_index)| {
-            let edges = edges_touched(tab, pane.whole);
+            let edges = edges_touched(tab, *pane);
             LayoutSlot {
-                rect: fractions(tab, pane.cells),
+                rect: fractions(tab, *pane),
                 edges,
                 neighbours: !edges & ALL_EDGES,
                 pane_count: count,
@@ -108,16 +100,16 @@ pub fn tab_layout(tab: Rect, panes: &[PaneBox], maximized: Option<usize>) -> Vec
         .collect()
 }
 
-/// `cells` as fractions of `tab`, y up from the tab's bottom; zeros for an empty tab.
-fn fractions(tab: Rect, cells: Rect) -> [f32; 4] {
+/// `pane` as fractions of `tab`, y up from the tab's bottom; zeros for an empty tab.
+fn fractions(tab: Rect, pane: Rect) -> [f32; 4] {
     if tab.w <= 0.0 || tab.h <= 0.0 {
         return [0.0; 4];
     }
     [
-        ((cells.x - tab.x) / tab.w) as f32,
-        ((tab.y + tab.h - (cells.y + cells.h)) / tab.h) as f32,
-        (cells.w / tab.w) as f32,
-        (cells.h / tab.h) as f32,
+        ((pane.x - tab.x) / tab.w) as f32,
+        ((tab.y + tab.h - (pane.y + pane.h)) / tab.h) as f32,
+        (pane.w / tab.w) as f32,
+        (pane.h / tab.h) as f32,
     ]
 }
 
@@ -142,14 +134,14 @@ fn edges_touched(tab: Rect, whole: Rect) -> u32 {
 
 /// 1-based reading order. Tops are grouped into rows first (a row holds every top within the
 /// tolerance of its first top), so the sort key is a total order and never panics.
-fn reading_order(panes: &[PaneBox]) -> Vec<u32> {
+fn reading_order(panes: &[Rect]) -> Vec<u32> {
     let mut by_top: Vec<usize> = (0..panes.len()).collect();
-    by_top.sort_by(|&a, &b| panes[a].whole.y.total_cmp(&panes[b].whole.y));
+    by_top.sort_by(|&a, &b| panes[a].y.total_cmp(&panes[b].y));
     let mut row = vec![0usize; panes.len()];
     let mut row_top: Option<f64> = None;
     let mut current = 0;
     for &i in &by_top {
-        let top = panes[i].whole.y;
+        let top = panes[i].y;
         match row_top {
             Some(first) if top - first <= EDGE_TOLERANCE => {}
             Some(_) => {
@@ -164,7 +156,7 @@ fn reading_order(panes: &[PaneBox]) -> Vec<u32> {
     order.sort_by(|&a, &b| {
         row[a]
             .cmp(&row[b])
-            .then(panes[a].whole.x.total_cmp(&panes[b].whole.x))
+            .then(panes[a].x.total_cmp(&panes[b].x))
             .then(a.cmp(&b))
     });
     let mut index = vec![0u32; panes.len()];
@@ -234,7 +226,7 @@ impl OutputMeter {
 }
 
 /// One pane's mouse as Shadertoy's `iMouse` sees it, plus held buttons and the last click.
-/// Positions are cell-area px, y up.
+/// Positions are pane px (header strip included), y up from the pane's bottom.
 #[derive(Debug, Default)]
 pub struct MouseTrack {
     position: [f32; 2],
@@ -275,7 +267,7 @@ impl MouseTrack {
         }
     }
 
-    /// The pointer is at `at` (may lie outside the cell area). True while a counted button
+    /// The pointer is at `at` (may lie outside the pane). True while a counted button
     /// is held: the motion is a drag. Shadertoy's position follows a held left button only.
     pub fn motion(&mut self, at: [f32; 2]) -> bool {
         if self.left_held {
@@ -373,18 +365,6 @@ mod tests {
         Rect { x, y, w, h }
     }
 
-    /// A pane whose header takes the top `header` px of `whole`.
-    fn pane(whole: Rect, header: f64) -> PaneBox {
-        PaneBox {
-            whole,
-            cells: Rect {
-                y: whole.y + header,
-                h: whole.h - header,
-                ..whole
-            },
-        }
-    }
-
     fn close(a: [f32; 4], b: [f32; 4]) -> bool {
         a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4)
     }
@@ -394,22 +374,18 @@ mod tests {
     #[test]
     fn tab_layout_spec_example() {
         let tab = rect(0.0, 0.0, 900.0, 600.0);
-        let left = pane(rect(0.0, 0.0, 450.0, 600.0), 30.0);
-        let top_right = pane(rect(454.0, 0.0, 446.0, 298.0), 30.0);
-        let bottom_right = pane(rect(454.0, 302.0, 446.0, 298.0), 30.0);
+        let left = rect(0.0, 0.0, 450.0, 600.0);
+        let top_right = rect(454.0, 0.0, 446.0, 298.0);
+        let bottom_right = rect(454.0, 302.0, 446.0, 298.0);
         let slots = tab_layout(tab, &[bottom_right, left, top_right], None);
         let index: Vec<u32> = slots.iter().map(|s| s.pane_index).collect();
         assert_eq!(index, [3, 1, 2]);
         assert!(slots.iter().all(|s| s.pane_count == 3));
-        assert!(
-            close(slots[1].rect, [0.0, 0.0, 0.5, 570.0 / 600.0]),
-            "{:?}",
-            slots[1]
-        );
+        assert!(close(slots[1].rect, [0.0, 0.0, 0.5, 1.0]), "{:?}", slots[1]);
         assert!(
             close(
                 slots[2].rect,
-                [454.0 / 900.0, 302.0 / 600.0, 446.0 / 900.0, 268.0 / 600.0]
+                [454.0 / 900.0, 302.0 / 600.0, 446.0 / 900.0, 298.0 / 600.0]
             ),
             "{:?}",
             slots[2]
@@ -420,10 +396,10 @@ mod tests {
     fn tab_layout_edges_and_neighbours() {
         let tab = rect(0.0, 0.0, 1000.0, 800.0);
         let panes = [
-            pane(rect(0.6, 0.0, 497.4, 398.0), 0.0),
-            pane(rect(502.0, 0.0, 498.0, 398.0), 0.0),
-            pane(rect(0.0, 402.0, 498.0, 398.0), 0.0),
-            pane(rect(502.0, 402.0, 498.0, 398.5), 0.0),
+            rect(0.6, 0.0, 497.4, 398.0),
+            rect(502.0, 0.0, 498.0, 398.0),
+            rect(0.0, 402.0, 498.0, 398.0),
+            rect(502.0, 402.0, 498.0, 398.5),
         ];
         let slots = tab_layout(tab, &panes, None);
         let got: Vec<(u32, u32, u32)> = slots
@@ -444,14 +420,10 @@ mod tests {
     #[test]
     fn tab_layout_maximized() {
         let tab = rect(0.0, 0.0, 800.0, 600.0);
-        let hidden = pane(rect(0.0, 0.0, 398.0, 600.0), 30.0);
-        let shown = pane(rect(0.0, 0.0, 800.0, 600.0), 30.0);
+        let hidden = rect(0.0, 0.0, 398.0, 600.0);
+        let shown = rect(0.0, 0.0, 800.0, 600.0);
         let slots = tab_layout(tab, &[hidden, shown], Some(1));
-        assert!(
-            close(slots[1].rect, [0.0, 0.0, 1.0, 0.95]),
-            "{:?}",
-            slots[1]
-        );
+        assert!(close(slots[1].rect, [0.0, 0.0, 1.0, 1.0]), "{:?}", slots[1]);
         assert_eq!(
             (
                 slots[1].edges,
@@ -479,16 +451,13 @@ mod tests {
         let tab = rect(0.0, 0.0, 900.0, 600.0);
         let columns = |left_split: f64, right_split: f64| {
             [
-                pane(rect(0.0, 0.0, 450.0, left_split), 0.0),
-                pane(rect(0.0, left_split + 4.0, 450.0, 596.0 - left_split), 0.0),
-                pane(rect(454.0, 0.0, 446.0, right_split), 0.0),
-                pane(
-                    rect(454.0, right_split + 4.0, 446.0, 596.0 - right_split),
-                    0.0,
-                ),
+                rect(0.0, 0.0, 450.0, left_split),
+                rect(0.0, left_split + 4.0, 450.0, 596.0 - left_split),
+                rect(454.0, 0.0, 446.0, right_split),
+                rect(454.0, right_split + 4.0, 446.0, 596.0 - right_split),
             ]
         };
-        let index = |panes: [PaneBox; 4]| -> Vec<u32> {
+        let index = |panes: [Rect; 4]| -> Vec<u32> {
             tab_layout(tab, &panes, None)
                 .iter()
                 .map(|s| s.pane_index)
@@ -545,7 +514,7 @@ mod tests {
             ops in proptest::collection::vec((0usize..8, any::<bool>(), 0.2f64..0.8), 0..7)
         ) {
             let tab = rect(0.0, 0.0, 1200.0, 800.0);
-            let panes: Vec<PaneBox> = partition(tab, &ops).into_iter().map(|b| pane(b, 20.0_f64.min(b.h / 2.0))).collect();
+            let panes: Vec<Rect> = partition(tab, &ops);
             let slots = tab_layout(tab, &panes, None);
             let mut index: Vec<u32> = slots.iter().map(|s| s.pane_index).collect();
             index.sort_unstable();
@@ -554,7 +523,7 @@ mod tests {
                 prop_assert_eq!(slot.pane_count, panes.len() as u32);
                 prop_assert_eq!(slot.neighbours, !slot.edges & 15);
                 prop_assert!(slot.rect.iter().all(|v| (-1e-4..=1.0 + 1e-4).contains(v)), "{:?}", slot);
-                if pane.whole.x == 0.0 && pane.whole.y == 0.0 {
+                if pane.x == 0.0 && pane.y == 0.0 {
                     prop_assert_eq!(slot.pane_index, 1);
                 }
             }

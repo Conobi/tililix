@@ -41,8 +41,8 @@ const TRACK_TEXEL_BYTES: u64 = 16;
 
 /// One frame's inputs of the move stage, built by the stack frame.
 pub(crate) struct MoveFrame<'a> {
-    /// The cell area, device px: the warp targets' size.
-    pub(crate) cell_area: (u32, u32),
+    /// The whole pane, device px: the warp targets' size.
+    pub(crate) pane_px: (u32, u32),
     /// Slots whose shader has `moveLetter`, list order.
     pub(crate) letters: &'a [SlotId],
     /// Slots whose shader has `warp`, list order.
@@ -241,7 +241,7 @@ impl Track {
 pub(crate) struct Moves {
     /// cols × rows RG32F shift sums; only with `moveLetter`.
     shift: Option<Pair<FloatTarget>>,
-    /// Warped picture pairs at the cell-area size; only with `warp`.
+    /// Warped picture pairs at the pane size; only with `warp`.
     warp: Option<Pair<WarpTarget>>,
     /// Only with `moveLetter`.
     track: Option<Track>,
@@ -320,7 +320,7 @@ impl Moves {
         let grid = grid_size(frame.snapshot);
         let (letters, warps) = (!frame.letters.is_empty(), !frame.warps.is_empty());
         drop_unless(&mut self.shift, raw, |p| letters && p.size == grid);
-        drop_unless(&mut self.warp, raw, |p| warps && p.size == frame.cell_area);
+        drop_unless(&mut self.warp, raw, |p| warps && p.size == frame.pane_px);
         if !letters {
             if let Some(track) = self.track.take() {
                 track.delete(raw);
@@ -336,9 +336,9 @@ impl Moves {
             allocated(stats, 1, TRACK_TEXEL_BYTES);
         }
         if warps && self.warp.is_none() {
-            let make = || WarpTarget::new(gl, frame.cell_area);
-            self.warp = Some(Pair::new(raw, frame.cell_area, make)?);
-            allocated(stats, 4, 4 * texels(frame.cell_area) * PICTURE_TEXEL_BYTES);
+            let make = || WarpTarget::new(gl, frame.pane_px);
+            self.warp = Some(Pair::new(raw, frame.pane_px, make)?);
+            allocated(stats, 4, 4 * texels(frame.pane_px) * PICTURE_TEXEL_BYTES);
         }
         Ok(())
     }
@@ -697,7 +697,7 @@ mod gl_tests {
         (globals, pane): (NativeBuffer, NativeBuffer),
     ) -> MoveFrame<'a> {
         MoveFrame {
-            cell_area: AREA,
+            pane_px: AREA,
             letters,
             warps,
             uniforms,

@@ -54,7 +54,7 @@ vec4 front(vec2 fragCoord, vec4 picture) {
 }
 "#;
 
-/// Ghostty's vector of a block cursor at (row, col): left, y up from the cell area's bottom,
+/// Ghostty's vector of a block cursor at (row, col): left, y up from the pane's bottom,
 /// width, height.
 fn real(fx: &Fixture, row: u32, col: u32) -> [f32; 4] {
     let m = fx.metrics;

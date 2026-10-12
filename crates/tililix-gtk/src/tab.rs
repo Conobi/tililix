@@ -3330,11 +3330,12 @@ impl TabWidget {
         self.imp().shader_layouts.borrow().len()
     }
 
-    /// Measures the shown panes in this tab's area (logical px) and hands each its layout; a
-    /// change is a `Layout` event for every pane. A maximised tab measures its one pane; a
+    /// Measures the shown panes in this tab's area (logical px), header strips included as
+    /// shaders draw on them, and hands each its layout; a change is a `Layout` event for every
+    /// pane. A maximised tab measures its one pane; a
     /// tab with no shown pane keeps the last layout.
     fn push_shader_layout(&self) {
-        use tililix_core::shader_inputs::{tab_layout, PaneBox, Rect};
+        use tililix_core::shader_inputs::{tab_layout, Rect};
         use tililix_render::shader::inputs::PaneLayout;
         let (width, height) = (f64::from(self.width()), f64::from(self.height()));
         if width <= 0.0 || height <= 0.0 {
@@ -3352,7 +3353,7 @@ impl TabWidget {
                 })
                 .collect()
         };
-        let mut panes: Vec<(PaneId, TerminalWidget, PaneBox)> = candidates
+        let mut panes: Vec<(PaneId, TerminalWidget, Rect)> = candidates
             .into_iter()
             .filter(|(id, wrapper, _)| wrapper.is_mapped() && maximized.is_none_or(|z| z == *id))
             .filter_map(|(id, wrapper, terminal)| {
@@ -3363,16 +3364,7 @@ impl TabWidget {
                     w: f64::from(bounds.width()),
                     h: f64::from(bounds.height()),
                 };
-                let inset = terminal
-                    .surface_geometry()
-                    .filter(|g| g.scale > 0.0)
-                    .map_or(0.0, |g| f64::from(g.top_inset_px) / g.scale);
-                let cells = Rect {
-                    y: whole.y + inset,
-                    h: (whole.h - inset).max(0.0),
-                    ..whole
-                };
-                Some((id, terminal, PaneBox { whole, cells }))
+                Some((id, terminal, whole))
             })
             .collect();
         if panes.is_empty() {
@@ -3384,7 +3376,7 @@ impl TabWidget {
             .and_then(|native| native.surface())
             .map_or_else(|| f64::from(self.scale_factor()), |surface| surface.scale());
         let tab_size_px = [(width * scale) as f32, (height * scale) as f32];
-        let boxes: Vec<PaneBox> = panes.iter().map(|(_, _, b)| *b).collect();
+        let boxes: Vec<Rect> = panes.iter().map(|(_, _, b)| *b).collect();
         let shown = maximized.and_then(|z| panes.iter().position(|(id, _, _)| *id == z));
         let slots = tab_layout(
             Rect {

@@ -286,7 +286,7 @@ pub struct Profile {
     pub ligatures: bool,
     /// Per-feature switches; empty = font defaults. Tags the font lacks are kept, not applied.
     pub font_features: BTreeMap<FeatureTag, bool>,
-    /// Ghostty custom shaders, applied in order to the cell area; empty = none.
+    /// Ghostty custom shaders, applied in order to the whole pane; empty = none.
     pub custom_shaders: Vec<ShaderPath>,
     /// When the custom shaders animate.
     pub custom_shader_animation: ShaderAnimation,

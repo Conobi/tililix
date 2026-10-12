@@ -593,7 +593,8 @@ fn shader_signatures() {
     fn _inputs(colors: &SnapshotColors) -> UniformInputs<'_> {
         UniformInputs {
             frame_time: Duration::ZERO,
-            cell_area_px: (0, 0),
+            pane_px: (0, 0),
+            top_inset_px: 0,
             cursor_drawn: Some(CursorQuad {
                 left: 0,
                 top: 0,
@@ -775,7 +776,7 @@ fn tililix_shader_signatures() {
         TILILIX_PANE_SIZE,
         TILILIX_SHADER_SIZE,
     );
-    let _: [(&str, usize); 35] = TILILIX_PANE_MEMBERS;
+    let _: [(&str, usize); 36] = TILILIX_PANE_MEMBERS;
     let _: [(&str, usize); 2] = TILILIX_SHADER_MEMBERS;
     let _: fn(i64) -> f32 = inputs::wrapped_seconds;
     let _: fn(Option<i64>, i64) -> f32 = inputs::age_seconds;
@@ -823,6 +824,7 @@ fn tililix_shader_signatures() {
         cursor_cell: None,
         cursor_quad: [0.0; 4],
         cursor_drawn: false,
+        cell_area: [0.0; 4],
         scroll_offset: 0,
         scrollback_rows: 0,
         time_delta: 0.0,

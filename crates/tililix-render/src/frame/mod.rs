@@ -80,7 +80,7 @@ pub trait FrameRenderer {
     /// The encoding of the next frames; free textures of the other format are not reused.
     fn set_present_mode(&mut self, mode: PresentMode);
     /// `render` through `stack` (programs linked on this context, list order) when
-    /// `params.shader` is Some: cell-area pictures, the steps, one composite. The default
+    /// `params.shader` is Some: pane-sized pictures, the steps, one composite. The default
     /// ignores the stack and renders unshaded.
     fn render_shaded(
         &mut self,
@@ -120,7 +120,7 @@ pub struct Renderer {
     cell_grid: grid::CellGrid,
     /// Some(keep) while hidden: released textures other than keep are deleted.
     hidden: Option<Option<TargetId>>,
-    /// The shader stack: cell-area pictures, uniform buffers, per-slot state, failure counts.
+    /// The shader stack: pane-sized pictures, uniform buffers, per-slot state, failure counts.
     stack: PaneStack,
     /// Letter moves and warps of stack frames (their targets and cursor track).
     moves: Moves,
@@ -698,10 +698,6 @@ impl Renderer {
             shader,
             steps,
         } = *frame;
-        let cell = (
-            params.size_px.0,
-            params.size_px.1.saturating_sub(params.top_inset_px),
-        );
         let tililix = steps
             .iter()
             .any(|step| matches!(step.program, StackProgram::Tililix(_)));
@@ -714,14 +710,16 @@ impl Renderer {
                 passes: steps.len(),
             }
         };
-        self.stack.ensure_targets(gl, cell, shape, stats)?;
+        // Every target covers the whole pane, header strip included.
+        self.stack
+            .ensure_targets(gl, params.size_px, shape, stats)?;
         if tililix {
             self.stack.prepare_slots(gl, steps, shader.now_us, stats)?;
         }
         fonts.begin_frame();
         let metrics = fonts.metrics(grid);
         let palette = FramePalette::new(snapshot.colors(), snapshot.modes().reverse_video, params);
-        let (uniforms, globals) = self.advance_uniforms(frame, &palette, &metrics, cell);
+        let (uniforms, globals) = self.advance_uniforms(frame, &palette, &metrics);
         let (mut paint, drawn) = if tililix {
             self.draw_tililix(
                 gl, fonts, frame, &palette, metrics, &uniforms, &globals, stats,
@@ -741,9 +739,7 @@ impl Renderer {
             .pool
             .texture(target)
             .ok_or_else(|| StackError::from(GlError::Other("frame targets missing".into())))?;
-        let base = premultiplied_linear(palette.clear());
-        paint.draw_calls += drawn.draw_calls
-            + stack::composite(gl, present, drawn.last, params.top_inset_px, base)?;
+        paint.draw_calls += drawn.draw_calls + stack::composite(gl, present, drawn.last)?;
         gl.check_error()?;
         let fence = gl.raw().fence()?;
         Ok((FenceHandle::from_raw(fence), paint))
@@ -773,10 +769,10 @@ impl Renderer {
             steps,
             ..
         } = *frame;
-        let cell = self.stack.size_px();
+        let pane_px = self.stack.size_px();
         let diagnose = self.stack.diagnose();
         let base = premultiplied_linear(palette.clear());
-        let facts = self.frame_facts(frame, uniforms, &metrics, cell);
+        let facts = self.frame_facts(frame, uniforms, &metrics, pane_px);
         let pane = pane_block(&shader.inputs, &facts, shader.now_us);
         let grid = self.sync_grid(gl, snapshot, palette, steps, stats)?;
         let inputs = TililixInputs {
@@ -790,7 +786,7 @@ impl Renderer {
         let letters = slots_with(steps, TililixFunction::MoveLetter);
         let warps = slots_with(steps, TililixFunction::Warp);
         let move_frame = MoveFrame {
-            cell_area: cell,
+            pane_px,
             letters: &letters,
             warps: &warps,
             uniforms,
@@ -859,14 +855,14 @@ impl Renderer {
     }
 
     /// What the renderer knows of this frame for `TililixPane`: grid and cell size, when the
-    /// cell area and the cell size last changed, the cursor's real cell and quad, scrolling,
-    /// and Ghostty's time step.
+    /// pane (`pane_px`) and the cell size last changed, the cursor's real cell and quad,
+    /// scrolling, Ghostty's time step, and the cell area below the header strip.
     fn frame_facts(
         &mut self,
         frame: &StackFrame<'_>,
         uniforms: &ShaderUniforms,
         metrics: &CellMetrics,
-        cell: (u32, u32),
+        pane_px: (u32, u32),
     ) -> FrameFacts {
         let StackFrame {
             snapshot,
@@ -880,7 +876,7 @@ impl Renderer {
         FrameFacts {
             grid_size: (idx(cols), idx(rows)),
             cell_px,
-            size_changed_us: self.stack.observe_area(cell, shader.now_us),
+            size_changed_us: self.stack.observe_area(pane_px, shader.now_us),
             cell_changed_us: self.stack.observe_cell(cell_px, shader.now_us),
             cursor_cell: snapshot
                 .cursor()
@@ -891,6 +887,7 @@ impl Renderer {
             scroll_offset,
             scrollback_rows,
             time_delta: uniforms.time_delta,
+            cell_area: cell_area(pane_px, params.top_inset_px),
         }
     }
 
@@ -936,7 +933,7 @@ impl Renderer {
         let ranges = self.prepare(gl, fonts, &inputs, palette, stats)?;
         let uniforms = FrameUniforms {
             viewport_px: self.stack.size_px(),
-            grid_origin_px: (0, 0),
+            grid_origin_px: grid_origin(params),
             cell_px: (metrics.width, metrics.height),
             grid: grid.id(),
         };
@@ -1009,7 +1006,7 @@ impl Renderer {
         let ranges = self.prepare(gl, fonts, &inputs, &palette, &mut stats)?;
         let uniforms = FrameUniforms {
             viewport_px: params.size_px,
-            grid_origin_px: (0, i32::try_from(params.top_inset_px).unwrap_or(i32::MAX)),
+            grid_origin_px: grid_origin(params),
             cell_px: (metrics.width, metrics.height),
             grid: grid.id(),
         };
@@ -1029,13 +1026,12 @@ impl Renderer {
     }
 
     /// Advances Ghostty's uniform history for this frame (mouse and date from the pane's
-    /// inputs); the uniforms and their std140 block.
+    /// inputs, resolution the whole pane); the uniforms and their std140 block.
     fn advance_uniforms(
         &mut self,
         frame: &StackFrame<'_>,
         palette: &FramePalette,
         metrics: &CellMetrics,
-        cell: (u32, u32),
     ) -> (ShaderUniforms, [u8; STD140_SIZE]) {
         let StackFrame {
             snapshot,
@@ -1047,7 +1043,8 @@ impl Renderer {
         let cursor = snapshot.cursor();
         let inputs = UniformInputs {
             frame_time: shader.frame_time,
-            cell_area_px: cell,
+            pane_px: params.size_px,
+            top_inset_px: params.top_inset_px,
             cursor_drawn: cursor_quad(snapshot, params, metrics),
             cursor_rgba: palette.cursor(),
             requested_shape: cursor.map_or(CursorShape::Block, |c| c.shape),
@@ -1265,6 +1262,18 @@ fn draw_range(painter: &mut Painter<'_>, buf: &InstanceBuffer<GlyphInstance>, ra
     if !range.is_empty() {
         painter.glyphs(buf, range.clone());
     }
+}
+
+/// Device px of cell (0, 0)'s top-left in the pane: below the header strip.
+fn grid_origin(params: &FrameParams) -> (i32, i32) {
+    (0, i32::try_from(params.top_inset_px).unwrap_or(i32::MAX))
+}
+
+/// `TililixPane.tililixCellArea`: the pane below its `top_inset_px` strip as (x, y, w, h),
+/// device px, y up from the pane's bottom-left (the strip is at the top, so y is 0).
+fn cell_area(pane_px: (u32, u32), top_inset_px: u32) -> [f32; 4] {
+    let height = pane_px.1.saturating_sub(top_inset_px);
+    [0.0, 0.0, pane_px.0 as f32, height as f32]
 }
 
 /// The cursor rectangle this frame draws, device px from the grid's top-left, y down; None

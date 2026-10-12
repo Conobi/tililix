@@ -59,17 +59,15 @@ fn shader_textures_stay_within_the_pool_scene_and_two_pass_targets() {
             p.shader = at(&chain, 0, 0);
             let (w, h) = p.size_px;
             let full = u64::from(w) * u64::from(h) * 4;
-            let cell = u64::from(w) * u64::from(h - 34) * 4;
             let held: Vec<_> = (0..3)
                 .map(|_| fx.try_render_shaded(&snap, &p, passes).expect("frame"))
                 .collect();
             let resident = held[2].stats.texture_bytes_resident;
             assert_eq!(
                 resident,
-                3 * full + (1 + pass_targets) * cell,
-                "{api:?} n={n}"
+                (3 + 1 + pass_targets) * full,
+                "{api:?} n={n}: pool, scene and pass targets all cover the whole pane"
             );
-            assert!(resident <= (3 + 1 + pass_targets) * full);
             held.into_iter().for_each(|f| fx.reclaim(f));
         }
     }
@@ -243,7 +241,7 @@ fn linear(img: &golden_common::Image, xy: (u32, u32)) -> [f64; 3] {
 }
 
 #[test]
-fn uniforms_carry_pane_time_the_cell_area_and_count_shader_frames_only() {
+fn uniforms_carry_pane_time_the_whole_pane_and_count_shader_frames_only() {
     for api in apis_under_test() {
         let (mut fx, _term, snap) = scene(api);
         let (lib, chain) = library_with(&fx, &[inline(FEED)]);
@@ -251,7 +249,7 @@ fn uniforms_carry_pane_time_the_cell_area_and_count_shader_frames_only() {
         let mut p = fx.params(&snap);
         p.top_inset_px = 34;
         p.size_px.1 += 34;
-        let cell_height = f64::from(p.size_px.1 - 34);
+        let pane_height = f64::from(p.size_px.1);
         p.shader = at(&chain, 0, 2_500);
         let (_, first) = fx.draw_shaded(&snap, &p, passes);
         let [frame_a, time, height] = linear(&first, (1, 40));
@@ -261,8 +259,8 @@ fn uniforms_carry_pane_time_the_cell_area_and_count_shader_frames_only() {
             time * 10.0
         );
         assert!(
-            (height * 1000.0 - cell_height).abs() < 1.5,
-            "{api:?}: iResolution.y {} for a {cell_height} px cell area",
+            (height * 1000.0 - pane_height).abs() < 1.5,
+            "{api:?}: iResolution.y {} for a {pane_height} px pane",
             height * 1000.0
         );
         let unshaded = FrameParams {

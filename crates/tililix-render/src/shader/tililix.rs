@@ -99,7 +99,8 @@ impl TililixFunctions {
 /// A buffer's texture size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BufferSize {
-    /// The cell area in device px; cleared when that pixel size changes.
+    /// The whole pane (header strip included) in device px; cleared when that pixel size
+    /// changes.
     Pane,
     /// Fixed texels, each side 1..=`MAX_BUFFER_SIDE`.
     Fixed { width: u32, height: u32 },
@@ -183,6 +184,7 @@ const TILILIX_BLOCKS: &str = "layout(std140) uniform TililixPane {
     int   tililixPaneCount;
     int   tililixPaneIndex;
     int   tililixCursorDrawn;
+    vec4  tililixCellArea;
 };
 layout(std140) uniform TililixShader {
     ivec4 tililixBufferFrame;
@@ -244,7 +246,8 @@ uniform sampler2D _tl_warp_cursor;
 const PASS_SIZE: &str = "uniform vec2 tililixPassSize;\n";
 
 /// The cell helpers. The grid texture holds row 0 (the top row) at texel y 0; fragment
-/// positions are y up from the cell area's bottom-left.
+/// positions are pane px, y up from the pane's bottom-left, and the grid's top-left corner is
+/// the top-left of `tililixCellArea` (below the header strip of a split tab).
 const HELPERS: &str =
     "struct TililixCell { uint codepoint; vec3 fg; vec3 bg; uint style; uint flags; };
 vec3 _tl_rgb(uint word) {
@@ -258,11 +261,13 @@ TililixCell tililixCell(ivec2 cell) {
     return TililixCell(texel.r, _tl_rgb(texel.g), _tl_rgb(texel.b), texel.g >> 24u, texel.b >> 24u);
 }
 ivec2 tililixCellAt(vec2 fragCoord) {
-    return ivec2(floor(vec2(fragCoord.x, iResolution.y - fragCoord.y) / tililixCellSize));
+    vec2 top = vec2(tililixCellArea.x, tililixCellArea.y + tililixCellArea.w);
+    return ivec2(floor(vec2(fragCoord.x - top.x, top.y - fragCoord.y) / tililixCellSize));
 }
 vec4 tililixCellRect(ivec2 cell) {
-    return vec4(float(cell.x) * tililixCellSize.x,
-                iResolution.y - float(cell.y + 1) * tililixCellSize.y, tililixCellSize);
+    vec2 top = vec2(tililixCellArea.x, tililixCellArea.y + tililixCellArea.w);
+    return vec4(top.x + float(cell.x) * tililixCellSize.x,
+                top.y - float(cell.y + 1) * tililixCellSize.y, tililixCellSize);
 }
 bool tililixCellIs(TililixCell c, uint flag) { return (c.flags & flag) != 0u; }
 bool tililixCellStyled(TililixCell c, uint style) { return (c.style & style) != 0u; }

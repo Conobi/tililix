@@ -26,7 +26,7 @@ pub const PASSTHROUGH: &str = "void mainImage(out vec4 fragColor, in vec2 fragCo
     fragColor = texture(iChannel0, fragCoord / iResolution.xy);
 }
 ";
-/// Opaque red below the cell area's middle, opaque blue above (y up).
+/// Opaque red below the pane's middle, opaque blue above (y up).
 pub const HALVES: &str = "void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     fragColor = fragCoord.y < iResolution.y * 0.5 ? vec4(1.0, 0.0, 0.0, 1.0) : vec4(0.0, 0.0, 1.0, 1.0);
 }

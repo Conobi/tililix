@@ -1,6 +1,7 @@
 //! Tililix layers on a real context: what `background()`, the text lay, the cursor lay and
 //! `front()` paint, the opacity limit, the pond through scheme-coloured cells, Kitty images
-//! under cell colours, and Ghostty passes among the front steps.
+//! under cell colours, Ghostty passes among the front steps, and a pane with a header strip:
+//! every step covers the whole pane while the cell helpers keep finding the characters.
 
 #[path = "gl_runner/fixture.rs"]
 mod fixture;
@@ -391,5 +392,131 @@ fn the_cell_grid_is_freed_once_no_step_reads_it() {
             unshaded,
             "{api:?}: an unshaded frame frees it"
         );
+    }
+}
+
+/// Per pixel: red = the low byte of the character `tililixCellAt` finds, green = its column,
+/// blue = its row when `tililixCellRect` of that cell holds the pixel (0 when it does not).
+const CELL_PROBE: &str = "#pragma tililix
+vec4 front(vec2 fragCoord, vec4 picture) {
+    ivec2 cell = tililixCellAt(fragCoord);
+    vec4 r = tililixCellRect(cell);
+    bool inside = all(greaterThanEqual(fragCoord, r.xy)) && all(lessThan(fragCoord, r.xy + r.zw));
+    TililixCell c = tililixCell(cell);
+    float row = inside ? 0.5 + float(cell.y & 3) / 8.0 : 0.0;
+    return vec4(float(c.codepoint & 255u) / 255.0, float(cell.x & 15) / 15.0, row, 1.0);
+}
+";
+
+/// The cell helpers map every pixel of the cell area to the same character with or without
+/// a header strip (34 px at scale 1, 43 and 51 px at 1.25 and 1.5), and the strip, which the
+/// shader covers too, holds no character.
+#[test]
+fn the_cell_helpers_find_the_same_characters_below_a_header_strip() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = scene(api);
+        let mut flat = fx.params(&snap);
+        let want = shaded_frame(&mut fx, &snap, &mut flat, &[CELL_PROBE]);
+        assert!(
+            px(&want, fx.center(&flat, 0, 0))[0] > 0,
+            "{api:?}: the first cell holds a character"
+        );
+        for inset in [34, 43, 51] {
+            let mut p = fx.params(&snap);
+            p.top_inset_px = inset;
+            p.size_px.1 += inset;
+            let img = shaded_frame(&mut fx, &snap, &mut p, &[CELL_PROBE]);
+            let below = (img.width * inset * 4) as usize;
+            assert_eq!(
+                &img.pixels[below..],
+                &want.pixels[..],
+                "{api:?}: {inset} px strip"
+            );
+            let strip = px(&img, (1, 1));
+            assert_eq!(strip[0], 0, "{api:?}: no character above the grid");
+            assert!(strip[2] > 0, "{api:?}: the strip is shaded: {strip:?}");
+        }
+    }
+}
+
+/// A Ghostty step after a Tililix one reads and writes the whole pane: its top half takes in
+/// the header strip.
+#[test]
+fn a_ghostty_step_in_a_tililix_stack_covers_the_whole_pane() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = scene(api);
+        let mut p = fx.params(&snap);
+        p.top_inset_px = 34;
+        p.size_px.1 += 34;
+        let (w, h) = p.size_px;
+        let img = shaded_frame(&mut fx, &snap, &mut p, &[RED_POND, CLEAR_TOP]);
+        for (xy, want, what) in [
+            (
+                (w - 2, 2),
+                [0, 0, 0, 0],
+                "the strip is in the cleared top half",
+            ),
+            (
+                (w - 2, h / 2 - 2),
+                [0, 0, 0, 0],
+                "just above the pane's middle",
+            ),
+            (
+                (w - 2, h / 2 + 2),
+                [255, 0, 0, 255],
+                "just below it: the pond",
+            ),
+        ] {
+            assert_eq!(px(&img, xy), want, "{api:?}: {what}");
+        }
+    }
+}
+
+/// The pond fills the strip of a see-through profile, which the opacity limit keeps as
+/// see-through as the cells without text.
+#[test]
+fn the_pond_and_the_opacity_limit_cover_the_header_strip() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = scene(api);
+        let mut p = fx.params(&snap);
+        p.top_inset_px = 34;
+        p.size_px.1 += 34;
+        p.background.alpha = 0.8;
+        let img = shaded_frame(&mut fx, &snap, &mut p, &[RED_POND]);
+        for xy in [(1, 1), (p.size_px.0 - 2, 33), fx.center(&p, 1, 15)] {
+            let got = px(&img, xy);
+            assert!(near(got, [204, 0, 0, 204], 1), "{api:?} at {xy:?}: {got:?}");
+        }
+    }
+}
+
+/// Pass size, `iResolution`, pane-sized buffers and `tililixCellArea` as a pane with a 34 px
+/// strip has them: white when all hold.
+fn pane_probe(w: u32, h: u32, cells_h: u32) -> String {
+    format!(
+        "#pragma tililix
+#pragma tililix buffer A precision 16
+vec4 bufferA(vec2 fragCoord) {{ return vec4(1.0); }}
+vec4 front(vec2 fragCoord, vec4 picture) {{
+    bool sized = textureSize(BufferA, 0) == ivec2({w}, {h});
+    bool drawn = tililixPassSize == vec2({w}.0, {h}.0) && iResolution.xy == tililixPassSize;
+    bool area = tililixCellArea == vec4(0.0, 0.0, {w}.0, {cells_h}.0);
+    return vec4(sized ? 1.0 : 0.0, drawn ? 1.0 : 0.0, area ? 1.0 : 0.0, 1.0);
+}}
+"
+    )
+}
+
+#[test]
+fn passes_and_pane_sized_buffers_cover_the_pane_and_the_cell_area_is_below_the_strip() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = scene(api);
+        let mut p = fx.params(&snap);
+        p.top_inset_px = 34;
+        p.size_px.1 += 34;
+        let (w, h) = p.size_px;
+        let probe = pane_probe(w, h, h - 34);
+        let img = shaded_frame(&mut fx, &snap, &mut p, &[&probe]);
+        assert_eq!(px(&img, (1, 1)), [255; 4], "{api:?}");
     }
 }

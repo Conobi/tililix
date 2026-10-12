@@ -1,7 +1,7 @@
 //! Shaded frames as images: a passthrough equals the unshaded frame (orientation, sRGB
 //! round trip, premultiplied alpha, header strip, Kitty images and selection all reach
-//! `iChannel0`), y-up passes, pass order, Direct ≡ FinalPass, and per-API goldens at a fixed
-//! pane time and cursor.
+//! `iChannel0`), y-up passes over the whole pane, pass order, Direct ≡ FinalPass, and
+//! per-API goldens at a fixed pane time and cursor.
 
 #[path = "gl_runner/fixture.rs"]
 mod fixture;
@@ -10,7 +10,7 @@ mod golden_common;
 #[path = "gl_runner/shaded.rs"]
 mod shaded;
 
-use fixture::{opaque, premul, px, refresh, BACKGROUND};
+use fixture::{opaque, px, refresh};
 use shaded::{
     as_gtk_sees_it, assert_shader_golden, at, changed_fraction, corpus, inline, library_with,
     rich_scene, scene, worst_diff, HALVES, PASSTHROUGH, SWAP_RB,
@@ -46,8 +46,10 @@ fn shader_golden_passthrough_matches_the_unshaded_frame() {
     }
 }
 
+/// `iResolution` and `fragCoord` cover the whole pane, header strip included: the halves
+/// split the pane, not the cell area below the strip.
 #[test]
-fn shader_golden_halves_are_y_up_and_spare_the_header() {
+fn shader_golden_halves_are_y_up_and_cover_the_header_strip() {
     for api in apis_under_test() {
         let (mut fx, _term, snap) = shaded::scene(api);
         let (lib, chain) = library_with(&fx, &[inline(HALVES)]);
@@ -57,22 +59,27 @@ fn shader_golden_halves_are_y_up_and_spare_the_header() {
         p.background.alpha = 0.92;
         p.shader = at(&chain, 0, 0);
         let (_, img) = fx.draw_shaded(&snap, &p, &shaded::steps(&lib, &chain).expect("ready"));
-        let header = px(&img, (1, 1));
-        let want = premul(BACKGROUND, 0.92);
-        assert!(
-            header.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 1),
-            "{api:?}: header {header:?}, want {want:?}"
-        );
-        assert_eq!(
-            px(&img, (1, 35)),
-            [0, 0, 255, 255],
-            "{api:?}: top of the cell area is blue"
-        );
-        assert_eq!(
-            px(&img, (1, img.height - 2)),
-            opaque([255, 0, 0]),
-            "{api:?}: bottom is red"
-        );
+        let middle = img.height / 2;
+        for (xy, want, what) in [
+            (
+                (1, 1),
+                [0, 0, 255, 255],
+                "the header strip is the top half: blue",
+            ),
+            (
+                (1, middle - 2),
+                [0, 0, 255, 255],
+                "just above the pane's middle",
+            ),
+            (
+                (1, middle + 2),
+                opaque([255, 0, 0]),
+                "just below the pane's middle",
+            ),
+            ((1, img.height - 2), opaque([255, 0, 0]), "bottom"),
+        ] {
+            assert_eq!(px(&img, xy), want, "{api:?}: {what}");
+        }
     }
 }
 
@@ -177,12 +184,11 @@ fn shader_golden_inset_opacity() {
         p.background.alpha = 0.92;
         p.shader = at(&chain, 0, 0);
         let (_, img) = fx.draw_shaded(&snap, &p, &shaded::steps(&lib, &chain).expect("ready"));
-        let want = premul(BACKGROUND, 0.92);
         for xy in [(1, 1), (img.width - 2, 33)] {
-            let got = px(&img, xy);
-            assert!(
-                got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 1),
-                "{api:?}: header at {xy:?} is {got:?}"
+            assert_eq!(
+                px(&img, xy),
+                [0, 0, 255, 255],
+                "{api:?}: the last pass covers the header strip at {xy:?}"
             );
         }
         assert_shader_golden("inset_opacity", api, &img);

@@ -1,5 +1,5 @@
 //! One pane's shader stack: the built-in programs, the frame plan, failure attribution, the
-//! cell-area pictures, per-slot state and the composite into the presentation texture. Owner
+//! pane-sized pictures, per-slot state and the composite into the presentation texture. Owner
 //! thread; the context is current for every call taking `&Gl`. No `Drop`: `delete` frees, a
 //! lost context forgets.
 
@@ -580,7 +580,7 @@ impl Slot {
     }
 }
 
-/// The cell-area targets one frame needs.
+/// The pane-sized targets one frame needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Shape {
     /// The scene and one pass target per pass, at most two.
@@ -600,9 +600,9 @@ pub(crate) struct Drawn {
     pub(crate) user_passes: u32,
 }
 
-/// One pane's stack state (module doc). Everything cell-area sized is freed on a size change.
+/// One pane's stack state (module doc). Everything pane-sized is freed on a size change.
 pub(crate) struct PaneStack {
-    /// Cell area of the targets, device px.
+    /// Size of the targets: the whole pane, header strip included, device px.
     size: (u32, u32),
     /// Ghostty-only stacks: the scene (base, every layer, the cursor). With a Tililix step: the
     /// text picture.
@@ -647,12 +647,12 @@ impl PaneStack {
         }
     }
 
-    /// The cell area of the targets, device px.
+    /// Size of the targets: the whole pane, device px.
     pub(crate) fn size_px(&self) -> (u32, u32) {
         self.size
     }
 
-    /// Makes the targets `shape` needs at `size` (the cell area) and frees the others;
+    /// Makes the targets `shape` needs at `size` (the whole pane) and frees the others;
     /// everything is remade on a size change.
     pub(crate) fn ensure_targets(
         &mut self,
@@ -844,7 +844,7 @@ impl PaneStack {
         conclude(&mut self.tally, error)
     }
 
-    /// Hidden: frees the cell-area targets, the uniform buffers and every slot's pane-sized
+    /// Hidden: frees the pane-sized targets, the uniform buffers and every slot's pane-sized
     /// buffers; fixed buffers, counters and load times stay.
     pub(crate) fn hide(&mut self, gl: &Gl) {
         self.free_targets(gl);
@@ -941,7 +941,7 @@ impl PaneStack {
         (globals + pane + blocks * TILILIX_SHADER_SIZE) as u64
     }
 
-    /// Each Tililix step's slot ready for this frame: its buffers made at the cell area (new,
+    /// Each Tililix step's slot ready for this frame: its buffers made at the pane size (new,
     /// resized, or remade after `hide`), its load origin set on its first frame and its
     /// `TililixShader` block written. Run before any draw of the frame, so a failure here is
     /// blamed on its slot: a buffer over the card's size stops the slot at once, running out
@@ -1008,7 +1008,7 @@ impl PaneStack {
         Ok(())
     }
 
-    /// When the cell area's pixel size last changed (None: never since the first frame).
+    /// When the pane's pixel size last changed (None: never since the first frame).
     pub(crate) fn observe_area(&mut self, size: (u32, u32), now_us: i64) -> Option<i64> {
         self.area.observe(size, now_us)
     }
@@ -1419,7 +1419,7 @@ impl PaneStack {
         Ok(layer)
     }
 
-    /// One Tililix layer draw: step `index`'s `function` into `out` (the cell area, blending
+    /// One Tililix layer draw: step `index`'s `function` into `out` (the whole pane, blending
     /// off), reading `bound` and the slot's newest buffers, its `TililixShader` at binding 3.
     #[allow(clippy::too_many_arguments)]
     fn layer(
@@ -1455,7 +1455,7 @@ impl PaneStack {
         check(gl, diagnose, step.slot)
     }
 
-    /// Frees every cell-area target and uniform buffer (not the slots).
+    /// Frees every pane-sized target and uniform buffer (not the slots).
     fn free_targets(&mut self, gl: &Gl) {
         let raw = gl.raw();
         for scene in [self.scene.take(), self.cursor.take()]
@@ -1485,7 +1485,7 @@ impl PaneStack {
     }
 }
 
-/// A cell-area scene target, linear filtering for the steps that sample it.
+/// A pane-sized scene target, linear filtering for the steps that sample it.
 fn new_scene(gl: &Gl, size: (u32, u32), stats: &mut FrameStats) -> Result<SceneTarget, GlError> {
     let scene = SceneTarget::linear(gl, size)?;
     count(stats, scene.bytes());
@@ -1542,8 +1542,6 @@ fn check(gl: &Gl, diagnose: bool, slot: SlotId) -> Result<(), StackError> {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CompositeProgram {
     id: glow::NativeProgram,
-    inset: Option<glow::NativeUniformLocation>,
-    background: Option<glow::NativeUniformLocation>,
     encode: Option<glow::NativeUniformLocation>,
 }
 
@@ -1562,8 +1560,6 @@ impl CompositeProgram {
         raw.use_program(None);
         Ok(Self {
             id,
-            inset: raw.uniform_location(id, "u_inset"),
-            background: raw.uniform_location(id, "u_background"),
             encode: raw.uniform_location(id, "u_encode"),
         })
     }
@@ -1578,15 +1574,13 @@ fn composite_sources(api: GlApi) -> (String, String) {
     )
 }
 
-/// Writes all of `out` in one draw: the header strip `[0, inset)` in `background`
-/// (premultiplied linear), below it `last` (the final pass output, y-up) flipped, encoded for
-/// `out`'s mode. Returns the draw calls issued.
+/// Writes all of `out` in one draw: `last` (the final pass output over the whole pane, header
+/// strip included, y-up, `out`'s size) flipped, encoded for `out`'s mode. Returns the draw
+/// calls issued.
 pub(crate) fn composite(
     gl: &Gl,
     out: &PresentTexture,
     last: glow::NativeTexture,
-    inset: u32,
-    background: [f32; 4],
 ) -> Result<u32, GlError> {
     #[cfg(feature = "test-egl")]
     if gl.take_composite_failure() {
@@ -1605,11 +1599,6 @@ pub(crate) fn composite(
     raw.no_attribs();
     raw.clear([0.0; 4]);
     raw.use_program(Some(program.id));
-    raw.uniform_i32(
-        program.inset.as_ref(),
-        i32::try_from(inset).unwrap_or(i32::MAX),
-    );
-    raw.uniform_vec4(program.background.as_ref(), background);
     raw.uniform_i32(program.encode.as_ref(), i32::from(!direct));
     raw.bind_texture_unit(0, last);
     raw.draw_fullscreen_triangle();
@@ -2069,7 +2058,7 @@ mod composite_tests {
             assert_eq!(vertex.matches("#version").count(), 1, "{api:?}");
             assert_eq!(fragment.matches("#version").count(), 1, "{api:?}");
             assert!(fragment.contains("vec3 unlinearize("), "{api:?}");
-            for name in ["u_pass", "u_inset", "u_background", "u_encode"] {
+            for name in ["u_pass", "u_encode"] {
                 assert!(fragment.contains(name), "{api:?}: {name}");
             }
         }

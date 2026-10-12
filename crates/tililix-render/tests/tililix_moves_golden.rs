@@ -1,7 +1,8 @@
 //! Letter moves and warps as images: a moved letter lands far away whole, ligatures and wide
 //! characters move as one piece with their decorations, cell backgrounds, selection and Kitty
-//! images stay, the pane edge clips, a warp bends the whole text layer and finds no ink
-//! outside the pane, and the cursor follows its cell.
+//! images stay, the pane edge clips (the header strip is inside the pane), a warp bends the
+//! whole text layer and finds no ink outside the pane, moves and warps land the same below a
+//! header strip, and the cursor follows its cell.
 
 #[path = "gl_runner/fixture.rs"]
 mod fixture;
@@ -182,17 +183,19 @@ fn tililix_moves_golden_clip_at_the_pane_edge() {
         p.top_inset_px = 34;
         p.size_px.1 += 34;
         let shader = letters(&sc.fx.metrics, &[((0, 0), (0, -2)), ((1, 0), (20, 0))]);
-        let (plain, img) = sc.draw(&[shader], &p);
+        let (_, img) = sc.draw(&[shader], &p);
         let header = (img.width * 34 * 4) as usize;
-        let worst = plain.pixels[..header]
-            .iter()
-            .zip(&img.pixels[..header])
-            .map(|(a, b)| a.abs_diff(*b))
-            .max()
-            .unwrap_or(0);
+        let lit = |pixels: &[u8]| {
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|c| luma(**c) > 120)
+                .count()
+        };
         assert!(
-            worst <= 1,
-            "{api:?}: a letter moved up reached the header ({worst})"
+            lit(&img.pixels[..header]) > 5,
+            "{api:?}: a letter moved up lands in the header strip, which shaders cover"
         );
         let lit = img.pixels[header..]
             .as_chunks::<4>()
@@ -202,6 +205,57 @@ fn tililix_moves_golden_clip_at_the_pane_edge() {
             .count();
         assert_eq!(lit, 0, "{api:?}: letters moved out of the pane are clipped");
         assert_moves_golden("clip_at_the_edge", &img);
+    }
+}
+
+/// A shader warping the text one row down (the ink of each pixel is one row higher, y up).
+fn warp_down(m: &tililix_render::types::CellMetrics) -> String {
+    format!(
+        "#pragma tililix\nvec2 warp(vec2 fragCoord) {{\n    return fragCoord + vec2(0.0, {:.1});\n}}\n",
+        m.height as f32
+    )
+}
+
+/// Letter moves and warps act on the text where it is drawn, below the header strip: at any
+/// strip height (34 px at scale 1, 43 and 51 px at 1.25 and 1.5), the cell area of the shaded
+/// frame equals the frame of a pane without a strip.
+#[test]
+fn moves_and_warps_land_the_same_below_a_header_strip() {
+    for api in apis_under_test() {
+        let mut sc = scene(api, (3, 6), b"AB\r\nCD");
+        let flat = sc.params();
+        for (what, shader) in [
+            ("letters", all_down(&sc.fx.metrics)),
+            ("warp", warp_down(&sc.fx.metrics)),
+        ] {
+            let (_, want) = sc.draw(std::slice::from_ref(&shader), &flat);
+            assert_eq!(
+                sc.ink(&flat, &want, 0, 0),
+                0,
+                "{api:?} {what}: A left row 0"
+            );
+            assert!(
+                sc.ink(&flat, &want, 1, 0) > 5,
+                "{api:?} {what}: A reached row 1"
+            );
+            for inset in [34, 43, 51] {
+                let mut p = flat.clone();
+                p.top_inset_px = inset;
+                p.size_px.1 += inset;
+                let (_, img) = sc.draw(std::slice::from_ref(&shader), &p);
+                let below = (img.width * inset * 4) as usize;
+                let worst = img.pixels[below..]
+                    .iter()
+                    .zip(&want.pixels)
+                    .map(|(a, b)| a.abs_diff(*b))
+                    .max()
+                    .unwrap_or(0);
+                assert!(
+                    worst <= 1,
+                    "{api:?} {what}, {inset} px strip: the cells differ by {worst}"
+                );
+            }
+        }
     }
 }
 

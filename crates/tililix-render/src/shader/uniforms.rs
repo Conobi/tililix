@@ -1,6 +1,6 @@
 //! Ghostty's custom-shader uniforms: the std140 `Globals` block and the per-pane history that
 //! fills it on each shader frame. Colours are raw sRGB / 255, as Ghostty passes them (not
-//! linearised); positions are device px, y up from the cell area's bottom-left.
+//! linearised); positions are device px, y up from the pane's bottom-left.
 
 use std::time::Duration;
 
@@ -176,8 +176,9 @@ pub struct CursorQuad {
     pub height: u32,
 }
 
-/// `[left, h − top, width, height]`: Ghostty's cursor vector, xy the quad's top-left corner
-/// with y up from the cell area's bottom.
+/// `[left, h − top, width, height]` with `h` the cell area's height: Ghostty's cursor vector,
+/// xy the quad's top-left corner with y up from the pane's bottom. The header strip is at the
+/// top, so the pane's bottom is the cell area's.
 pub fn cursor_uniform(quad: CursorQuad, cell_area_height: u32) -> [f32; 4] {
     [
         quad.left as f32,
@@ -193,8 +194,10 @@ pub struct UniformInputs<'a> {
     /// Pane time: frame-clock time of this frame minus that of the pane's first drawn frame on
     /// any path. Never reset.
     pub frame_time: Duration,
-    /// Cell-area size, device px (the pane minus its header strip).
-    pub cell_area_px: (u32, u32),
+    /// Pane size, device px, header strip included: `iResolution` and `iChannelResolution[0]`.
+    pub pane_px: (u32, u32),
+    /// Height of the header strip at the pane's top, device px.
+    pub top_inset_px: u32,
     /// None when no cursor quad is drawn this frame (hidden, blinked off).
     pub cursor_drawn: Option<CursorQuad>,
     /// The drawn cursor's colour, straight sRGB.
@@ -208,7 +211,7 @@ pub struct UniformInputs<'a> {
     pub focused: bool,
     pub colors: &'a SnapshotColors,
     pub selection: SrgbAlpha,
-    /// Shadertoy `iMouse` (cell-area px, y up, Shadertoy signs).
+    /// Shadertoy `iMouse` (pane px, y up, Shadertoy signs).
     pub mouse: [f32; 4],
     /// Shadertoy `iDate`: year, month 0–11, day 1–31, local seconds since midnight.
     pub date: [f32; 4],
@@ -252,10 +255,10 @@ impl UniformState {
         });
         self.last_time = Some(inputs.frame_time);
         self.frame = self.frame.wrapping_add(1);
-        let (width, height) = inputs.cell_area_px;
+        let (width, height) = inputs.pane_px;
         let resolution = [width as f32, height as f32, 1.0];
         if let Some(quad) = inputs.cursor_drawn {
-            let cursor = cursor_uniform(quad, height);
+            let cursor = cursor_uniform(quad, height.saturating_sub(inputs.top_inset_px));
             let colour = inputs.cursor_rgba.map(|c| f32::from(c) / 255.0);
             if cursor != self.cursor || colour != self.drawn_cursor_color {
                 self.previous_cursor = self.cursor;
@@ -555,7 +558,8 @@ mod tests {
     fn inputs(colors: &SnapshotColors, ms: u64) -> UniformInputs<'_> {
         UniformInputs {
             frame_time: Duration::from_millis(ms),
-            cell_area_px: (800, 366),
+            pane_px: (800, 400),
+            top_inset_px: 34,
             cursor_drawn: Some(CursorQuad {
                 left: 45,
                 top: 54,
@@ -611,13 +615,21 @@ mod tests {
     }
 
     #[test]
+    fn uniforms_cursor_is_y_up_from_the_pane_bottom_below_the_header_strip() {
+        let colors = colors();
+        let u = UniformState::new().advance(&inputs(&colors, 1_000));
+        // 54 px below the cell area's top, which is 34 px below the pane's top.
+        assert_eq!(u.current_cursor, [45.0, 400.0 - 34.0 - 54.0, 9.0, 18.0]);
+    }
+
+    #[test]
     fn uniforms_time_is_never_reset() {
         let colors = colors();
         let mut state = UniformState::new();
         state.advance(&inputs(&colors, 1_000));
         let unfocused = state.advance(&UniformInputs {
             focused: false,
-            cell_area_px: (400, 200),
+            pane_px: (400, 200),
             ..inputs(&colors, 2_000)
         });
         assert_eq!(unfocused.time, 2.0);
@@ -749,10 +761,11 @@ mod tests {
     fn uniforms_fixed_values_match_ghostty() {
         let colors = colors();
         let u = UniformState::new().advance(&inputs(&colors, 1_000));
-        assert_eq!(u.resolution, [800.0, 366.0, 1.0]);
+        // The whole pane, header strip included.
+        assert_eq!(u.resolution, [800.0, 400.0, 1.0]);
         assert_eq!(
             u.channel_resolution,
-            [[800.0, 366.0, 1.0], [0.0; 3], [0.0; 3], [0.0; 3]]
+            [[800.0, 400.0, 1.0], [0.0; 3], [0.0; 3], [0.0; 3]]
         );
         assert_eq!(u.frame_rate, 60.0);
         assert_eq!(

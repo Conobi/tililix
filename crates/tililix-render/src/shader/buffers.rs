@@ -108,15 +108,15 @@ pub(crate) struct SlotBuffers {
 }
 
 impl SlotBuffers {
-    /// Makes each buffer `layout` declares at its size for a cell area of `cell` px, cleared to
+    /// Makes each buffer `layout` declares at its size for a pane of `pane` px, cleared to
     /// 0 with its counter at 0: new ones, and those whose size or spec changed (a pane-sized
-    /// buffer after a cell-area pixel change). Buffers the layout lacks are freed. A buffer
+    /// buffer after a pane pixel change). Buffers the layout lacks are freed. A buffer
     /// wider or taller than `max_side` fails as `TooLarge` before it is made; earlier ones stay.
     pub(crate) fn ensure(
         &mut self,
         gl: &Gl,
         layout: &TililixLayout,
-        cell: (u32, u32),
+        pane: (u32, u32),
         max_side: u32,
     ) -> Result<Made, BufferError> {
         let raw = gl.raw();
@@ -129,7 +129,7 @@ impl SlotBuffers {
                 continue;
             };
             let size = match spec.size {
-                BufferSize::Pane => cell,
+                BufferSize::Pane => pane,
                 BufferSize::Fixed { width, height } => (width, height),
             };
             if pair
@@ -306,7 +306,7 @@ mod gl_tests {
     }
 
     #[test]
-    fn a_cell_area_change_remakes_only_the_pane_sized_buffer() {
+    fn a_pane_size_change_remakes_only_the_pane_sized_buffer() {
         let h = EglHarness::new(apis_under_test()[0], Driver::Software).expect("EGL");
         let gl = h.gl();
         let mut buffers = SlotBuffers::default();

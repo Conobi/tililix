@@ -173,18 +173,20 @@ fn local_date() -> [f32; 4] {
 /// GDK buttons whose presses shaders see: left, middle, right.
 const COUNTED_BUTTONS: std::ops::RangeInclusive<u32> = 1..=3;
 
-/// A logical surface point → cell-area px, y up from the cell area's bottom; `None` before
-/// the surface has a scale.
-fn cell_area_point(geometry: SurfaceGeometry, x: f64, y: f64) -> Option<[f32; 2]> {
+/// A logical surface point → pane px, y up from the pane's bottom, as shaders draw (header
+/// strip included); `None` before the surface has a scale.
+fn pane_point(geometry: SurfaceGeometry, x: f64, y: f64) -> Option<[f32; 2]> {
     if geometry.scale <= 0.0 {
         return None;
     }
-    let height = f64::from(geometry.size_px.1.saturating_sub(geometry.top_inset_px));
-    let down = y * geometry.scale - f64::from(geometry.top_inset_px);
-    Some([(x * geometry.scale) as f32, (height - down) as f32])
+    let height = f64::from(geometry.size_px.1);
+    Some([
+        (x * geometry.scale) as f32,
+        (height - y * geometry.scale) as f32,
+    ])
 }
 
-/// Whether `at` (cell-area px, y up) lies on the cell area: never the header strip.
+/// Whether `at` (pane px, y up) lies on the cell area: never the header strip at the top.
 fn in_cell_area(geometry: SurfaceGeometry, at: [f32; 2]) -> bool {
     let width = geometry.size_px.0 as f32;
     let height = geometry.size_px.1.saturating_sub(geometry.top_inset_px) as f32;
@@ -308,8 +310,7 @@ impl TerminalWidget {
         let Some(geometry) = self.surface_geometry() else {
             return;
         };
-        let Some(at) = cell_area_point(geometry, x, y).filter(|&at| in_cell_area(geometry, at))
-        else {
+        let Some(at) = pane_point(geometry, x, y).filter(|&at| in_cell_area(geometry, at)) else {
             return;
         };
         self.shader_track()
@@ -324,7 +325,7 @@ impl TerminalWidget {
     pub(crate) fn note_pointer_motion(&self, x: f64, y: f64) {
         let Some(at) = self
             .surface_geometry()
-            .and_then(|geometry| cell_area_point(geometry, x, y))
+            .and_then(|geometry| pane_point(geometry, x, y))
         else {
             return;
         };
@@ -504,23 +505,24 @@ mod tests {
     }
 
     #[test]
-    fn a_surface_point_maps_to_the_cell_area_y_up() {
+    fn a_surface_point_maps_to_the_whole_pane_y_up() {
         let geometry = SurfaceGeometry {
             size_px: (200, 100),
             scale: 2.0,
             top_inset_px: 20,
         };
-        let at = cell_area_point(geometry, 10.0, 20.0).expect("a scale");
+        let at = pane_point(geometry, 10.0, 20.0).expect("a scale");
         assert_eq!(at, [20.0, 60.0]);
         assert!(in_cell_area(geometry, at));
-        let strip = cell_area_point(geometry, 10.0, 5.0).expect("a scale");
+        let strip = pane_point(geometry, 10.0, 5.0).expect("a scale");
+        assert_eq!(strip, [20.0, 90.0], "y up from the pane's bottom");
         assert!(
             !in_cell_area(geometry, strip),
             "the header strip is not the cell area"
         );
         assert!(!in_cell_area(geometry, [250.0, 10.0]), "right of the cells");
         assert_eq!(
-            cell_area_point(
+            pane_point(
                 SurfaceGeometry {
                     scale: 0.0,
                     ..geometry
@@ -904,9 +906,12 @@ mod display_tests {
         );
         assert!(
             left.rect[1].abs() < 0.01,
-            "cell areas reach the tab's bottom: {left:?}"
+            "panes reach the tab's bottom: {left:?}"
         );
-        assert!(left.rect[3] < 1.0, "the header is not cell area: {left:?}");
+        assert!(
+            left.rect[3] > 0.99,
+            "the whole pane, header strip included, spans the tab's height: {left:?}"
+        );
         assert!(left.tab_size_px[0] > 0.0 && left.tab_size_px == right.tab_size_px);
         tab.toggle_maximize(panes[0]);
         pump(600);

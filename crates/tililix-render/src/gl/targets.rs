@@ -138,7 +138,7 @@ pub(crate) struct ColorTarget {
 }
 
 impl ColorTarget {
-    /// A premultiplied-linear picture of the cell area, sampled with linear filtering.
+    /// A premultiplied-linear picture of the pane, sampled with linear filtering.
     pub(crate) fn picture(gl: &Gl, size: (u32, u32)) -> Result<Self, GlError> {
         Self::new(
             gl,
@@ -149,7 +149,7 @@ impl ColorTarget {
         )
     }
 
-    /// The opacity limit of the cell area: one 8-bit channel.
+    /// The opacity limit of the pane: one 8-bit channel.
     pub(crate) fn limit(gl: &Gl, size: (u32, u32)) -> Result<Self, GlError> {
         Self::new(gl, "opacity limit", size, TexelFormat::R8, glow::LINEAR)
     }
