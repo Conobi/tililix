@@ -370,7 +370,7 @@ mod gl_tests {
             let h = EglHarness::new(api, Driver::Software).expect("surfaceless EGL context");
             let gl = h.gl();
             gl.refuse_float_textures(true);
-            // Also pending: what the driver queued besides the allocation's own error.
+            // Pending before the allocation: an unrelated error must not mask running out.
             gl.raw().enable(0xFFFF);
             let mut buffers = SlotBuffers::default();
             let made = buffers.ensure(gl, &layout(TWO_BUFFERS), (40, 30), 4096);

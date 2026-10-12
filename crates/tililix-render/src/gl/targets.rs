@@ -91,15 +91,40 @@ impl SceneTarget {
     }
 }
 
-/// The first error the GL queue holds after an allocation, the queue drained; the test seam
-/// `Gl::refuse_float_textures` makes it `GL_OUT_OF_MEMORY`.
+/// Most error flags read from one queue; GL keeps one per error kind.
+const MAX_QUEUED_ERRORS: usize = 16;
+
+/// The errors the GL queue holds after an allocation, the queue drained; the test seam
+/// `Gl::refuse_float_textures` queues `GL_OUT_OF_MEMORY` after whatever was pending.
 fn allocation_error(gl: &Gl) -> Result<(), GlError> {
-    let pending = gl.check_error();
+    let raw = gl.raw();
+    #[allow(unused_mut)]
+    let mut codes: Vec<u32> = std::iter::from_fn(|| Some(raw.error()))
+        .take(MAX_QUEUED_ERRORS)
+        .take_while(|&code| code != glow::NO_ERROR)
+        .collect();
     #[cfg(feature = "test-egl")]
     if gl.float_textures_refused() {
-        return Err(GlError::Code(glow::OUT_OF_MEMORY));
+        codes.push(glow::OUT_OF_MEMORY);
     }
-    pending
+    allocation_verdict(&codes)
+}
+
+/// What the drained `codes` say of an allocation: a lost context or running out of memory
+/// wherever it sits in the queue (an earlier unrelated error must not mask it), else the
+/// first error.
+fn allocation_verdict(codes: &[u32]) -> Result<(), GlError> {
+    for wanted in [glow::CONTEXT_LOST, glow::OUT_OF_MEMORY] {
+        if codes.contains(&wanted) {
+            return Err(match wanted {
+                glow::CONTEXT_LOST => GlError::ContextLost,
+                code => GlError::Code(code),
+            });
+        }
+    }
+    codes
+        .first()
+        .map_or(Ok(()), |&code| Err(GlError::Code(code)))
 }
 
 /// One colour texture of a given format with its FBO, clamp-to-edge: the stack's pictures
