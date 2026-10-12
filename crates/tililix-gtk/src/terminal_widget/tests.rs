@@ -3352,4 +3352,40 @@ mod shader_tests {
         assert_eq!(stack(&term), before, "the same slot and program");
         let _ = std::fs::remove_dir_all(&home);
     }
+
+    /// Reload Shaders, then a switch away and back before the reads are over: the pane still
+    /// takes the reload (fresh slots, its skipped shader runs again).
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_reload_survives_a_switch_and_back"]
+    fn shader_reload_survives_a_switch_and_back() {
+        use crate::preferences::shaders::ShaderStatusSource;
+        let mut config = shader_config("fx", &["uniform_probe.glsl"], ShaderAnimation::Off);
+        let mut other = config.profiles["fx"].clone();
+        other.custom_shaders = vec![ShaderPath {
+            raw: corpus_path("crt.glsl").display().to_string(),
+            optional: false,
+        }];
+        config.profiles.insert("fx2".into(), other);
+        let (app, tid) = shader_app(config);
+        let id = focused(&app, tid);
+        let term = pane(&app, tid, id);
+        assert!(until_shaded(&term));
+        let slot = stack(&term)[0].slot;
+        let registry = crate::shaders::registry();
+        registry.slot_failed_in_frame(slot, "GL error 0x0505".into());
+        assert!(
+            pump_until(Duration::from_secs(5), || stack(&term).is_empty()),
+            "skipped in its pane"
+        );
+        let tab = app.tab_widget(tid).expect("tab widget");
+        registry.reload("fx");
+        tab.switch_pane_profile(id, "fx2");
+        tab.switch_pane_profile(id, "fx");
+        assert!(
+            pump_until(Duration::from_secs(20), || stack(&term).len() == 1),
+            "the reload gave a fresh slot: {:?}",
+            registry.slots_for_test(&term)
+        );
+        assert_ne!(stack(&term)[0].slot, slot, "a fresh slot");
+    }
 }
