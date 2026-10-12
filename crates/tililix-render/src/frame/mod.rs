@@ -890,7 +890,8 @@ impl Renderer {
     /// cursor, on transparent; scheme-coloured cells leave the pond clear) and the cursor
     /// picture (the cursor alone, on transparent). Glyphs move by `shift` (None: in place).
     /// Reused while the frame key without the shader half and the stack's kind are unchanged
-    /// and no step has `moveLetter` or `warp`; repainted every frame otherwise.
+    /// and no step has `moveLetter` or `warp`; repainted every frame otherwise. Pictures painted
+    /// with a shift are never reused.
     #[allow(clippy::too_many_arguments)]
     fn paint_pictures(
         &mut self,
@@ -954,8 +955,14 @@ impl Renderer {
             }
             paint.draw_calls += painter.end_offscreen()?.draw_calls;
         }
-        // Rasterising may have reset the atlas: key the pictures with the epoch drawn at.
-        self.stack.set_pictures_key(key(fonts), tililix);
+        if shift.is_none() {
+            // Rasterising may have reset the atlas: key the pictures with the epoch drawn at.
+            self.stack.set_pictures_key(key(fonts), tililix);
+        } else {
+            // Shifted letters are this frame's alone: the key does not say so, and a frame
+            // whose stack lost its last `moveLetter` must repaint them in place.
+            self.stack.forget_pictures();
+        }
         Ok(paint)
     }
 

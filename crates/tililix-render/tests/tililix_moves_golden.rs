@@ -381,3 +381,33 @@ fn tililix_moves_a_warp_bends_moved_letters_and_the_cursor() {
         assert_eq!(sc.ink(&p, &img, 0, 0), 0, "{api:?}: a left its cell");
     }
 }
+
+/// A Tililix shader that leaves every layer as drawn.
+const STILL: &str =
+    "#pragma tililix\nvec4 front(vec2 fragCoord, vec4 picture) {\n    return picture;\n}\n";
+
+#[test]
+fn tililix_moves_letters_return_once_the_last_mover_leaves_the_stack() {
+    for api in apis_under_test() {
+        let mut sc = scene(api, (4, 10), b"Ab");
+        let p = sc.params();
+        let mover = letters(&sc.fx.metrics, &[((0, 0), (7, 3))]);
+        let both = stack(&sc.fx, &[mover, STILL.to_owned()]);
+        let mut shaded = p.clone();
+        shaded.shader = both.at(1, 0);
+        let (_, moved) = sc.fx.draw_shaded(&sc.snap, &shaded, &both.steps);
+        assert_eq!(sc.ink(&p, &moved, 0, 0), 0, "{api:?}: A left its cell");
+        let mut still = p.clone();
+        still.shader = both.at(2, 16).map(|mut frame| {
+            frame.stack.remove(0);
+            frame
+        });
+        let (_, img) = sc.fx.draw_shaded(&sc.snap, &still, &both.steps[1..]);
+        assert!(sc.ink(&p, &img, 0, 0) > 5, "{api:?}: A is back in place");
+        assert_eq!(
+            sc.ink(&p, &img, 3, 7),
+            0,
+            "{api:?}: nothing left where A had landed"
+        );
+    }
+}

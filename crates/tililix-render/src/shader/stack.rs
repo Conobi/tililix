@@ -736,6 +736,11 @@ impl PaneStack {
         self.pictures_key = Some((key, tililix));
     }
 
+    /// The pictures hold nothing a later frame may reuse.
+    pub(crate) fn forget_pictures(&mut self) {
+        self.pictures_key = None;
+    }
+
     /// The next frame checks GL errors after every step (a recent frame failed).
     pub(crate) fn diagnose(&self) -> bool {
         self.tally.diagnose()
