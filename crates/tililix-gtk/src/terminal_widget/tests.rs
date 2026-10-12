@@ -961,6 +961,37 @@ mod visibility_tests {
         assert_eq!(term.margin_top(), 0, "the surface covers the header strip");
     }
 
+    /// Ctrl+click reads the screen at the press, not the URL cached at the last
+    /// pointer motion: text concealed since the hover opens nothing.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh url_ctrl_click_reads_the_screen"]
+    fn url_ctrl_click_reads_the_screen_at_the_press() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        term.process_output(b"see https://example.com now");
+        pump(300);
+        let g = term.imp().hit_geometry().expect("a font and a size");
+        let (cw, ch) = (f64::from(g.cell_px.0), f64::from(g.cell_px.1));
+        let (x, y) = (
+            6.5 * cw / g.scale,
+            (f64::from(g.top_inset_px) + 0.5 * ch) / g.scale,
+        );
+        term.imp().update_hovered_url(x, y);
+        assert_eq!(
+            term.imp().url_at_press(x, y).as_deref(),
+            Some("https://example.com"),
+            "hovered and visible"
+        );
+        // Concealed in place; the pointer does not move.
+        term.process_output(b"\r\x1b[8msee https://example.com now\x1b[28m");
+        pump(300);
+        assert_eq!(
+            term.imp().url_at_press(x, y),
+            None,
+            "nothing visible to open"
+        );
+    }
+
     /// Below the inset, rows start at the grid origin; the header strip itself
     /// maps to no cell.
     #[test]

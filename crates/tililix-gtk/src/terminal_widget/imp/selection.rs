@@ -535,20 +535,17 @@ impl super::TerminalWidget {
 /// cumulative byte offsets for URL column mapping.
 ///
 /// Returns `(text, byte_offsets)` where `byte_offsets[col]` is the
-/// byte offset in `text` where column `col` starts. A concealed cell reads
-/// as a space: text drawn hidden never becomes part of a hovered or opened
-/// URL (copying a selection still gives the real characters).
+/// byte offset in `text` where column `col` starts. A concealed or empty cell
+/// reads as a space (`push_url_cell`): text drawn hidden never becomes part of
+/// a hovered or opened URL (copying a selection still gives the real
+/// characters).
 fn extract_row_text_with_offsets(screen: &Screen, row: usize) -> (String, Vec<usize>) {
     let cells = screen.row(row);
     let mut text = String::with_capacity(cells.len());
     let mut offsets = Vec::with_capacity(cells.len() + 1);
     for cell in cells {
         offsets.push(text.len());
-        if cell.attrs.invisible {
-            text.push(' ');
-        } else {
-            cell.write_grapheme(&mut text);
-        }
+        push_url_cell(cell, &mut text);
     }
     offsets.push(text.len());
     let trimmed_len = text.trim_end().len();
@@ -560,7 +557,7 @@ impl super::TerminalWidget {
     /// Updates the hovered URL and the pointer shape for a pointer at logical
     /// `(x, y)` on the surface, reading the drawn snapshot (its mouse-tracking
     /// mode included). Queues a draw only when a URL was or is hovered.
-    pub(super) fn update_hovered_url(&self, x: f64, y: f64) {
+    pub(in crate::terminal_widget) fn update_hovered_url(&self, x: f64, y: f64) {
         let Some(geometry) = self.hit_geometry() else {
             return;
         };
@@ -594,6 +591,32 @@ impl super::TerminalWidget {
                 surface.queue_draw();
             }
         }
+    }
+}
+
+impl super::TerminalWidget {
+    /// The URL a Ctrl+click at logical `(x, y)` opens, any scheme: read again from the drawn
+    /// frame at the press, never taken from the hover, which text concealed or rewritten
+    /// since the last pointer motion leaves stale. The hover follows the new reading.
+    pub(in crate::terminal_widget) fn url_at_press(&self, x: f64, y: f64) -> Option<String> {
+        self.update_hovered_url(x, y);
+        self.sel
+            .hovered_url
+            .borrow()
+            .as_ref()
+            .map(|h| h.url.clone())
+    }
+}
+
+/// Appends `cell` as URL detection reads it: a concealed or empty cell reads as a space, so
+/// it ends a URL; a wide character's second half adds nothing.
+fn push_url_cell(cell: &tililix_vt::Cell, text: &mut String) {
+    let before = text.len();
+    if !cell.attrs.invisible {
+        cell.write_grapheme(text);
+    }
+    if text.len() == before && !cell.flags.contains(tililix_vt::CellFlags::WIDE_CHAR_SPACER) {
+        text.push(' ');
     }
 }
 
@@ -702,6 +725,34 @@ mod tests {
             selection_text(&snap, (0, 0), (0, 59)),
             "see https://example.evil/x now",
             "copying keeps the real characters"
+        );
+    }
+
+    #[test]
+    fn never_written_cells_break_a_url() {
+        let mut term = Terminal::new(2, 40, 0).expect("terminal");
+        term.feed(b"https://exa\x1b[3Cmple.evil/x");
+        let snap = term.snapshot();
+        let url = url_at(&snap, 0, 2).expect("the part before the gap");
+        assert_eq!(url.url, "https://exa", "the gap ends the URL");
+        assert_eq!((url.start_col, url.end_col), (0, 11));
+    }
+
+    #[test]
+    fn an_empty_cell_breaks_a_url_and_a_wide_spacer_does_not() {
+        use tililix_vt::{Cell, CellFlags};
+        let blank = |flags| Cell {
+            c: '\0',
+            flags,
+            ..Cell::default()
+        };
+        let mut text = String::from("https://exa");
+        push_url_cell(&blank(CellFlags::empty()), &mut text);
+        assert_eq!(text, "https://exa ", "an empty cell ends the URL");
+        push_url_cell(&blank(CellFlags::WIDE_CHAR_SPACER), &mut text);
+        assert_eq!(
+            text, "https://exa ",
+            "a wide character's second half adds nothing"
         );
     }
 

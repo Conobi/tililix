@@ -263,9 +263,7 @@ impl super::TerminalWidget {
 
             // Ctrl+Click opens URL — don't start selection.
             if n_press == 1 && modifier.contains(gdk4::ModifierType::CONTROL_MASK) {
-                let hovered = imp.sel.hovered_url.borrow();
-                if let Some(hovered) = hovered.as_ref() {
-                    let url = &hovered.url;
+                if let Some(url) = imp.url_at_press(x, y) {
                     let scheme_ok = SAFE_SCHEMES
                         .iter()
                         .any(|s| url.to_lowercase().starts_with(s));
