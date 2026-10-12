@@ -245,6 +245,17 @@ impl ShaderRegistry {
     /// panes take the new list once its reads are over.
     pub(crate) fn on_config_replaced(&self, old: Option<&Config>, new: &Config) {
         let mut change = self.loads.borrow_mut().apply(old, new, &resolve_entry);
+        {
+            // A profile gone from under a pane that asked for it is no request to run nothing:
+            // the pane keeps its stack, its new list still pending, until it moves to its
+            // fallback.
+            let loads = self.loads.borrow();
+            for state in self.panes.borrow_mut().iter_mut() {
+                if state.requested && !loads.knows(&state.profile) {
+                    state.requested = false;
+                }
+            }
+        }
         for profile in change.lists_changed.clone() {
             if self.has_panes(&profile) {
                 let used = self

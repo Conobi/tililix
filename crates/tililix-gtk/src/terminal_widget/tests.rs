@@ -3318,4 +3318,38 @@ mod shader_tests {
         assert_eq!(unshaded(), plain_before, "no unshaded frame");
         let _ = std::fs::remove_dir_all(&home);
     }
+
+    /// A profile deleted while a pane switches to it, before its files are read: the pane
+    /// keeps its running stack until it moves to its fallback, which keeps the same shader.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_deleted_profile_during_a_switch"]
+    fn shader_deleted_profile_during_a_switch_keeps_the_stack() {
+        let home = scratch_config_home("deleted-switch");
+        let mut config = shader_config("fx", &["uniform_probe.glsl"], ShaderAnimation::Off);
+        let mut other = config.profiles["fx"].clone();
+        other.custom_shaders = vec![ShaderPath {
+            raw: corpus_path("crt.glsl").display().to_string(),
+            optional: false,
+        }];
+        config.profiles.insert("fx2".into(), other);
+        let (app, tid) = shader_app(config);
+        let id = focused(&app, tid);
+        let term = pane(&app, tid, id);
+        assert!(until_shaded(&term));
+        let before = stack(&term);
+        app.tab_widget(tid)
+            .expect("tab widget")
+            .switch_pane_profile(id, "fx2");
+        // At once: fx2's file is still being read.
+        let mut deleted = app.config();
+        deleted.profiles.remove("fx2");
+        app.apply_and_persist_config(deleted);
+        assert_eq!(stack(&term), before, "no empty stack in between");
+        for _ in 0..10 {
+            term.imp().queue_draw_for_test();
+            pump_for(Duration::from_millis(50));
+        }
+        assert_eq!(stack(&term), before, "the same slot and program");
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }
