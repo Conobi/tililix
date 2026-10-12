@@ -345,7 +345,8 @@ impl Moves {
 
     /// After the buffers: the shift sums cleared to 0, then one pass per `moveLetter` step in
     /// list order, each adding its result to the previous sum. Returns the sums for the glyph
-    /// stage (None without letter moves) and the passes drawn.
+    /// stage (None without letter moves) and the passes drawn. In a diagnostic frame, an error
+    /// pending before a pass is blamed on no slot, one found after it on its slot.
     pub(crate) fn shift(
         &mut self,
         gl: &Gl,
@@ -365,6 +366,10 @@ impl Moves {
         let mut read = 0;
         let mut failed = None;
         for &slot in frame.letters {
+            if let Err(err) = drain_before_pass(gl, frame) {
+                failed = Some(err);
+                break;
+            }
             let write = 1 - read;
             raw.bind_framebuffer(Some(shift.targets[write].framebuffer));
             if let Err(err) = bind(slot, TililixFunction::MoveLetter, shift.size) {
@@ -392,7 +397,8 @@ impl Moves {
 
     /// After the pictures: one pass per `warp` step in list order, each reading the previous
     /// (text, cursor) pictures where its `warp` says and writing both. Returns the pictures
-    /// every later step reads (`pictures` itself without warps) and the passes drawn.
+    /// every later step reads (`pictures` itself without warps) and the passes drawn. Errors
+    /// are attributed as in `shift`.
     pub(crate) fn warp(
         &mut self,
         gl: &Gl,
@@ -415,6 +421,10 @@ impl Moves {
         let mut input = pictures;
         let mut failed = None;
         for (i, &slot) in frame.warps.iter().enumerate() {
+            if let Err(err) = drain_before_pass(gl, frame) {
+                failed = Some(err);
+                break;
+            }
             let out = &warp.targets[i % 2];
             raw.bind_framebuffer(Some(out.framebuffer));
             if let Err(err) = bind(slot, TililixFunction::Warp, warp.size) {
@@ -540,6 +550,16 @@ impl Moves {
         self.shift_out = None;
         self.tracking = false;
     }
+}
+
+/// In a diagnostic frame, right before a user pass: an error still pending comes from built-in
+/// work since the last check (pictures, Kitty images, the grid upload, targets), so it is
+/// returned unattributed rather than blamed on the pass about to run.
+fn drain_before_pass(gl: &Gl, frame: &MoveFrame<'_>) -> Result<(), StepError> {
+    if !frame.diagnose {
+        return Ok(());
+    }
+    gl.check_error().map_err(StepError::pane)
 }
 
 /// Frees `slot`'s pair unless `keep` accepts it.
@@ -824,6 +844,45 @@ mod gl_tests {
                 .begin(gl, &none, &mut FrameStats::default())
                 .expect("begin");
             assert_eq!(moves.finish(gl, &none).expect("finish"), 0, "{api:?}");
+        }
+    }
+
+    #[test]
+    fn an_error_pending_before_a_move_pass_is_blamed_on_no_slot() {
+        for api in apis_under_test() {
+            let h = EglHarness::new(api, Driver::Software).expect("surfaceless EGL context");
+            let (gl, raw) = (h.gl(), h.gl().raw());
+            let (snap, u, ubo) = (view(4, 10), ShaderUniforms::default(), blocks(raw));
+            let program = constant(&h);
+            let mut bind = |_: SlotId, _: TililixFunction, _: (u32, u32)| -> Result<(), GlError> {
+                raw.use_program(Some(program));
+                Ok(())
+            };
+            let picture = || {
+                raw.texture_new_typed(TexelFormat::SRGB8_ALPHA8, AREA, glow::LINEAR, None)
+                    .expect("picture")
+            };
+            let pictures = (picture(), picture());
+            let slots = [SlotId(1)];
+            let f = frame(&snap, &u, &slots, &slots, ubo);
+            let mut moves = Moves::default();
+            moves
+                .begin(gl, &f, &mut FrameStats::default())
+                .expect("begin");
+            // Left by earlier built-in work (pictures, images, the grid upload).
+            raw.enable(0xFFFF);
+            let shift = moves.shift(gl, &f, &mut bind).map(|_| ());
+            assert!(
+                matches!(shift, Err(StepError { slot: None, .. })),
+                "{api:?}: shift {shift:?}"
+            );
+            raw.enable(0xFFFF);
+            let warp = moves.warp(gl, &f, &mut bind, pictures).map(|_| ());
+            assert!(
+                matches!(warp, Err(StepError { slot: None, .. })),
+                "{api:?}: warp {warp:?}"
+            );
+            gl.check_error().expect("the pending errors were drained");
         }
     }
 
