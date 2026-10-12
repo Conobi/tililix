@@ -535,14 +535,20 @@ impl super::TerminalWidget {
 /// cumulative byte offsets for URL column mapping.
 ///
 /// Returns `(text, byte_offsets)` where `byte_offsets[col]` is the
-/// byte offset in `text` where column `col` starts.
+/// byte offset in `text` where column `col` starts. A concealed cell reads
+/// as a space: text drawn hidden never becomes part of a hovered or opened
+/// URL (copying a selection still gives the real characters).
 fn extract_row_text_with_offsets(screen: &Screen, row: usize) -> (String, Vec<usize>) {
     let cells = screen.row(row);
     let mut text = String::with_capacity(cells.len());
     let mut offsets = Vec::with_capacity(cells.len() + 1);
     for cell in cells {
         offsets.push(text.len());
-        cell.write_grapheme(&mut text);
+        if cell.attrs.invisible {
+            text.push(' ');
+        } else {
+            cell.write_grapheme(&mut text);
+        }
     }
     offsets.push(text.len());
     let trimmed_len = text.trim_end().len();
@@ -681,6 +687,32 @@ mod tests {
         assert_eq!(url.url, "https://example.com");
         assert!(url_at(&snap, 0, 1).is_none());
         assert!(url_at(&snap, 5, 6).is_none(), "row outside the grid");
+    }
+
+    #[test]
+    fn a_concealed_suffix_is_cut_from_the_url() {
+        let mut term = Terminal::new(2, 60, 0).expect("terminal");
+        term.feed(b"see https://exa\x1b[8mmple.evil/x\x1b[28m now");
+        let snap = term.snapshot();
+        let url = url_at(&snap, 0, 6).expect("the visible part is a URL");
+        assert_eq!(url.url, "https://exa", "nothing hidden reaches the URL");
+        assert_eq!((url.start_col, url.end_col), (4, 15));
+        assert!(url_at(&snap, 0, 18).is_none(), "no URL under hidden text");
+        assert_eq!(
+            selection_text(&snap, (0, 0), (0, 59)),
+            "see https://example.evil/x now",
+            "copying keeps the real characters"
+        );
+    }
+
+    #[test]
+    fn a_fully_concealed_url_is_no_url() {
+        let mut term = Terminal::new(2, 40, 0).expect("terminal");
+        term.feed(b"\x1b[8mhttps://example.com\x1b[28m");
+        let snap = term.snapshot();
+        for col in 0..19 {
+            assert!(url_at(&snap, 0, col).is_none(), "col {col}");
+        }
     }
 
     #[test]
