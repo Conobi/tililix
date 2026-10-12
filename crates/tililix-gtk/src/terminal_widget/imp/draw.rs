@@ -489,7 +489,11 @@ impl super::TerminalWidget {
             .ancestor(crate::tab::TabWidget::static_type())
             .and_downcast::<crate::tab::TabWidget>()
             .is_some_and(|tab| tab.terminal_for(tab.focused_pane()).as_ref() == Some(&*widget));
-        let icon = (running && tab_focused, self.visibility_sample().has_focus);
+        // Focus only matters while a shader runs: an unshaded pane never resyncs the badges.
+        let icon = (
+            running && tab_focused,
+            running && self.visibility_sample().has_focus,
+        );
         if self.frame.shader_icon.replace(icon) != icon {
             crate::notifications::resync_default();
         }

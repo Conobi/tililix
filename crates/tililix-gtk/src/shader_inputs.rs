@@ -608,6 +608,57 @@ mod display_tests {
         (app, tid, tab)
     }
 
+    /// `seeded_app` whose panes run a shader (crt, animation off): layouts are only measured
+    /// in a tab where a shader runs. Waits until the first pane's shader runs.
+    fn shaded_seeded_app() -> (crate::application::Application, TabId, TabWidget) {
+        use tililix_core::{Config, Profile, ShaderAnimation, ShaderPath};
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let mut config = Config {
+            default_profile: "fx".into(),
+            ..Config::default()
+        };
+        config.profiles.insert(
+            "fx".into(),
+            Profile {
+                shell: "cat".into(),
+                custom_shaders: vec![ShaderPath {
+                    raw: crate::presenter::test_support::corpus_path("crt.glsl")
+                        .display()
+                        .to_string(),
+                    optional: false,
+                }],
+                custom_shader_animation: ShaderAnimation::Off,
+                ..Profile::default()
+            },
+        );
+        let app = crate::application::Application::default();
+        app.set_config_for_test(config.clone());
+        crate::shaders::registry().on_config_replaced(None, &config);
+        crate::cli_ops::open_window(&app, None);
+        pump(300);
+        let tid = app.workspace().borrow().windows()[0].tabs[0];
+        let tab = app.tab_widget(tid).expect("seed tab widget");
+        until_running(&app, tid, &tab);
+        (app, tid, tab)
+    }
+
+    /// Pumps until every pane of `tab` runs its shader (20 s cap).
+    fn until_running(app: &crate::application::Application, tid: TabId, tab: &TabWidget) {
+        let registry = crate::shaders::registry();
+        let running = || {
+            leaves(app, tid)
+                .into_iter()
+                .all(|pane| registry.pane_running(&terminal(tab, pane)))
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !running() && std::time::Instant::now() < deadline {
+            pump(10);
+        }
+        assert!(running(), "the shaders run");
+        pump(200);
+    }
+
     fn leaves(app: &crate::application::Application, tid: TabId) -> Vec<PaneId> {
         app.workspace()
             .borrow()
@@ -836,9 +887,10 @@ mod display_tests {
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_inputs_layout_numbers_the_panes"]
     fn shader_inputs_layout_numbers_the_panes() {
-        let (app, tid, tab) = seeded_app();
+        let (app, tid, tab) = shaded_seeded_app();
         tab.split_focused(SplitDirection::Horizontal, None);
         pump(600);
+        until_running(&app, tid, &tab);
         let panes = leaves(&app, tid);
         let at = now();
         let [left, right] = [panes[0], panes[1]].map(|p| terminal(&tab, p).pane_inputs(at).layout);
@@ -947,9 +999,10 @@ mod display_tests {
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_inputs_wake_scopes"]
     fn shader_inputs_wake_scopes() {
-        let (app, tid, tab) = seeded_app();
+        let (app, tid, tab) = shaded_seeded_app();
         tab.split_focused(SplitDirection::Horizontal, None);
         pump(600);
+        until_running(&app, tid, &tab);
         let focused_id = tab.focused_pane();
         let focused = terminal(&tab, focused_id);
         let other_id = leaves(&app, tid)
@@ -1117,10 +1170,12 @@ mod display_tests {
             done()
         };
         assert!(until(&|| drawn_seq().is_some()), "the chain linked");
-        let seq = pane.anim_seq_for_test();
+        // The shader's start measured the layout, a change that woke the pane once.
+        pump(200);
+        let (seq, draws) = (pane.anim_seq_for_test(), pane.shader_wake_draws_for_test());
         pane.note_shader_event(ShaderEvent::KeyPress);
         assert_eq!(pane.anim_seq_for_test(), seq + 1);
-        assert_eq!(pane.shader_wake_draws_for_test(), 1);
+        assert_eq!(pane.shader_wake_draws_for_test(), draws + 1);
         assert!(
             until(&|| drawn_seq() == Some(seq + 1)),
             "the step was drawn"

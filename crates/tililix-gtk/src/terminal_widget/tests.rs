@@ -3417,4 +3417,48 @@ mod shader_tests {
             "the tab's colour"
         );
     }
+
+    /// Panes without a running shader neither measure the tab layout nor track the shader
+    /// icon's focus; a shader starting measures it.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_unshaded_tab_skips_shader_work"]
+    fn shader_unshaded_tab_skips_shader_work() {
+        let mut config = shader_config("fx", &["uniform_probe.glsl"], ShaderAnimation::Off);
+        config.default_profile = "plain".into();
+        let (app, tid) = shader_app(config);
+        let (first, second) = split(&app, tid);
+        let tab = app.tab_widget(tid).expect("tab widget");
+        let focus = |id: PaneId| {
+            let summary = app
+                .workspace()
+                .borrow_mut()
+                .focus_pane(tid, id)
+                .expect("focus");
+            crate::reconcile::apply(&app, &summary);
+            pump_for(Duration::from_millis(200));
+        };
+        // The split focused the new pane.
+        for id in [first, second] {
+            focus(id);
+            for pane_id in [first, second] {
+                assert_eq!(
+                    pane(&app, tid, pane_id).imp().frame.shader_icon.get(),
+                    (false, false),
+                    "no shader: the icon state ignores focus"
+                );
+            }
+        }
+        tab.queue_shader_layout();
+        assert!(
+            !tab.shader_layout_queued_for_test(),
+            "no shader runs: no layout measure"
+        );
+        tab.switch_pane_profile(first, "fx");
+        assert!(until_shaded(&pane(&app, tid, first)));
+        assert!(
+            pump_until(Duration::from_secs(5), || tab.shader_layouts_for_test()
+                == 2),
+            "a running shader measures the layout"
+        );
+    }
 }

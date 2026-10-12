@@ -3286,9 +3286,17 @@ impl TabWidget {
     }
 
     /// Queues one layout measure two frames from now: the next frame lays out the panes, the
-    /// one after reads them. An unmapped tab measures once it maps.
+    /// one after reads them. An unmapped tab measures once it maps. Nothing while no pane of
+    /// the tab runs a shader: a pane whose shader starts queues one then.
     pub(crate) fn queue_shader_layout(&self) {
-        if self.imp().shader_layout_queued.replace(true) {
+        let registry = crate::shaders::registry();
+        let running = self
+            .imp()
+            .terminals
+            .borrow()
+            .values()
+            .any(|terminal| registry.pane_running(terminal));
+        if !running || self.imp().shader_layout_queued.replace(true) {
             return;
         }
         let ticks = Cell::new(0u8);
@@ -3301,6 +3309,25 @@ impl TabWidget {
             tab.push_shader_layout();
             glib::ControlFlow::Break
         });
+    }
+
+    /// A shader started in this tab: measures the layout now, so its first frame reads it,
+    /// and once more after the next layout pass.
+    pub(crate) fn refresh_shader_layout(&self) {
+        self.push_shader_layout();
+        self.queue_shader_layout();
+    }
+
+    /// A layout measure is queued. Test-only.
+    #[cfg(test)]
+    pub(crate) fn shader_layout_queued_for_test(&self) -> bool {
+        self.imp().shader_layout_queued.get()
+    }
+
+    /// Panes the last layout measure covered. Test-only.
+    #[cfg(test)]
+    pub(crate) fn shader_layouts_for_test(&self) -> usize {
+        self.imp().shader_layouts.borrow().len()
     }
 
     /// Measures the shown panes in this tab's area (logical px) and hands each its layout; a

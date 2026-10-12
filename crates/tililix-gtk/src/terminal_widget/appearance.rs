@@ -213,11 +213,21 @@ impl super::TerminalWidget {
     }
 
     /// The pane's stack or a shader of it changed (linked, failed, skipped, restarted):
-    /// re-decides its animation and redraws.
+    /// re-decides its animation and redraws; a running shader has its tab measure the layout.
     pub(crate) fn on_shader_chain_changed(&self) {
         let imp = self.imp();
         imp.update_animation();
         imp.queue_draw();
+        // Layout measures skip tabs without a running shader: one that starts needs one.
+        if crate::shaders::registry().pane_running(self) {
+            use gtk4::prelude::*;
+            if let Some(tab) = self
+                .ancestor(crate::tab::TabWidget::static_type())
+                .and_downcast::<crate::tab::TabWidget>()
+            {
+                tab.refresh_shader_layout();
+            }
+        }
     }
 
     /// Feeds the profile's cursor style (`\x1b[N q`) when it differs from the one last

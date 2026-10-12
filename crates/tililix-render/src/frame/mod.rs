@@ -373,7 +373,8 @@ impl Renderer {
     }
 
     /// Rebuilds one row: background runs, then underline, glyphs and strikethrough quads, each
-    /// anchored to its glyph cluster's first cell.
+    /// anchored to its glyph cluster's first cell under a Tililix stack (only letter moves read
+    /// the anchors; unshaded rows skip the work).
     fn build_row<'s>(
         &mut self,
         fonts: &mut FontSystem,
@@ -392,7 +393,9 @@ impl Renderer {
         rows::backgrounds(row, colors, &mut state.bg);
         if ctx.palette.redacted() {
             rows::redacted_blocks(row, cells, colors, &ctx.metrics, state);
-            rows::anchor_clusters(cells, &ctx.metrics, &mut self.scratch.inked, state);
+            if ctx.pond {
+                rows::anchor_clusters(cells, &ctx.metrics, &mut self.scratch.inked, state);
+            }
             return;
         }
         let cursor_col = ctx.cursor.and_then(|(r, c)| (r == row).then_some(c));
@@ -424,7 +427,10 @@ impl Renderer {
             rows::Decoration::Strikethrough,
             state,
         );
-        rows::anchor_clusters(cells, &ctx.metrics, &mut self.scratch.inked, state);
+        // Anchors only matter to letter moves, which need a Tililix stack (pond on).
+        if ctx.pond {
+            rows::anchor_clusters(cells, &ctx.metrics, &mut self.scratch.inked, state);
+        }
     }
 
     /// Concatenates the rows' instances (selected glyphs get the selection blended into their
