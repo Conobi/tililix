@@ -174,7 +174,8 @@ impl SlotBuffers {
     }
 
     /// Binds the texture buffer `index`'s next picture is drawn into (the older one) with the
-    /// viewport at its size; its size, None for a buffer the file lacks. `swap` after the draw.
+    /// viewport at its size; its size, None for a buffer the file lacks. `drew` after a draw
+    /// that succeeded; after a failed one, the buffer keeps last frame's picture and count.
     pub(crate) fn begin_draw(&self, raw: &RawGl, index: usize) -> Option<(u32, u32)> {
         let pair = self.pairs.get(index)?.as_ref()?;
         let target = pair.targets.get(pair.newest ^ 1)?;
@@ -183,16 +184,11 @@ impl SlotBuffers {
         Some(pair.size)
     }
 
-    /// The picture just drawn for buffer `index` becomes its newest.
-    pub(crate) fn swap(&mut self, index: usize) {
+    /// The picture just drawn for buffer `index` becomes its newest, and its counter takes
+    /// one more frame: contents and counter move together.
+    pub(crate) fn drew(&mut self, index: usize) {
         if let Some(pair) = self.pairs.get_mut(index).and_then(Option::as_mut) {
             pair.newest ^= 1;
-        }
-    }
-
-    /// One more frame rendered by every buffer.
-    pub(crate) fn count_frame(&mut self) {
-        for pair in self.pairs.iter_mut().flatten() {
             pair.frames = pair.frames.saturating_add(1);
         }
     }
@@ -284,7 +280,7 @@ mod gl_tests {
     }
 
     #[test]
-    fn a_draw_goes_to_the_older_texture_and_swap_makes_it_the_newest() {
+    fn a_draw_goes_to_the_older_texture_and_drew_makes_it_the_newest() {
         for api in apis_under_test() {
             let h = EglHarness::new(api, Driver::Software).expect("surfaceless EGL context");
             let gl = h.gl();
@@ -297,8 +293,9 @@ mod gl_tests {
             gl.raw().clear([0.25, 0.5, 0.75, 1.0]);
             gl.raw().bind_framebuffer(None);
             assert_eq!(buffers.newest()[0], before, "{api:?}: not yet swapped");
-            buffers.swap(0);
+            buffers.drew(0);
             assert_ne!(buffers.newest()[0], before, "{api:?}");
+            assert_eq!(buffers.frames(), [1, 0, 0, 0], "{api:?}: only A counted");
             assert_eq!(
                 read_newest(gl, &buffers, 0),
                 [0.25, 0.5, 0.75, 1.0].repeat(4)
@@ -316,8 +313,10 @@ mod gl_tests {
         buffers
             .ensure(gl, &layout(TWO_BUFFERS), (40, 30), 4096)
             .expect("made");
-        buffers.count_frame();
-        buffers.count_frame();
+        for _ in 0..2 {
+            buffers.drew(0);
+            buffers.drew(1);
+        }
         assert_eq!(buffers.frames(), [2, 2, 0, 0]);
         let made = buffers
             .ensure(gl, &layout(TWO_BUFFERS), (41, 30), 4096)
@@ -345,7 +344,8 @@ mod gl_tests {
         buffers
             .ensure(gl, &layout(TWO_BUFFERS), (40, 30), 4096)
             .expect("made");
-        buffers.count_frame();
+        buffers.drew(0);
+        buffers.drew(1);
         buffers.free_pane_sized(gl.raw());
         assert_eq!((buffers.textures(), buffers.bytes()), (2, 2 * 2 * 2 * 16));
         assert_eq!(buffers.frames(), [1, 0, 0, 0]);

@@ -1107,9 +1107,10 @@ impl PaneStack {
 
     /// The buffer draws of every Tililix step, in list order and A to D within a step: into
     /// the buffer's older texture, reading the grid and the slot's newest buffers (this
-    /// frame's for earlier buffers, last frame's for itself and later ones), then swapped;
-    /// afterwards every slot counts one more frame. With `diagnose`, a GL error right after a
-    /// draw is blamed on its slot. Pre: `upload_tililix` ran this frame.
+    /// frame's for earlier buffers, last frame's for itself and later ones), then swapped and
+    /// counted, each buffer on its own. With `diagnose`, a GL error right after a draw is
+    /// blamed on its slot, and that buffer keeps last frame's picture and count. Pre:
+    /// `upload_tililix` ran this frame.
     pub(crate) fn run_buffers(
         &mut self,
         gl: &Gl,
@@ -1139,21 +1140,13 @@ impl PaneStack {
             user_passes: 0,
         };
         let mut result = Ok(());
-        let mut failed_at = None;
         for &(index, function) in &plan.buffers {
             if let Err(error) = self.buffer_draw(gl, steps, index, function, &bound, diagnose) {
                 result = Err(error);
-                failed_at = Some(index);
                 break;
             }
             drawn.draw_calls += 1;
             drawn.user_passes += 1;
-        }
-        // Buffers draw step by step: the steps before a failing one drew all of theirs.
-        for step in steps.iter().take(failed_at.unwrap_or(steps.len())) {
-            if let Some(slot) = self.slots.get_mut(&step.slot) {
-                slot.buffers.count_frame();
-            }
         }
         unbind_frame_state(gl);
         result.map(|()| drawn)
@@ -1190,8 +1183,9 @@ impl PaneStack {
             size,
         );
         raw.draw_fullscreen_triangle();
-        slot.buffers.swap(buffer);
-        check(gl, diagnose, step.slot)
+        check(gl, diagnose, step.slot)?;
+        slot.buffers.drew(buffer);
+        Ok(())
     }
 
     /// The layer phases of a stack holding a Tililix step, reading the (text, cursor)
@@ -1656,6 +1650,86 @@ mod gl_tests {
                 check(h.gl(), true, SlotId(1)).is_ok(),
                 "{api:?}: the step starts clean"
             );
+        }
+    }
+
+    #[test]
+    fn a_failing_buffer_leaves_the_counters_in_step_with_the_contents() {
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        use super::{PaneStack, Shape, StackError, TililixInputs};
+        use crate::shader::inputs::TILILIX_PANE_SIZE;
+        use crate::shader::library::{ShaderLibrary, ShaderStatus, StackProgram};
+        use crate::shader::source::validate;
+        use crate::shader::tililix::TililixFunction;
+        use crate::shader::uniforms::STD140_SIZE;
+        use crate::types::{FrameStats, SlotId, StackStep};
+
+        const TWO: &str = "#pragma tililix
+#pragma tililix buffer A size 1x1 precision 32
+#pragma tililix buffer B size 1x1 precision 32
+vec4 bufferA(vec2 p) { return vec4(1.0); }
+vec4 bufferB(vec2 p) { return vec4(2.0); }
+vec4 background(vec2 p, vec4 c) { return c; }
+";
+        for api in apis_under_test() {
+            let h = EglHarness::new(api, Driver::Software).expect("surfaceless EGL context");
+            let gl = h.gl();
+            let mut lib = ShaderLibrary::new(gl.caps());
+            let source = Arc::new(validate(TWO.as_bytes().to_vec()).expect("valid"));
+            let id = lib.request(gl, &source);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while lib.status(id) == ShaderStatus::Compiling {
+                assert!(Instant::now() < deadline, "{api:?}: still compiling");
+                lib.poll(gl);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let program = lib.program(id).expect("ready");
+            let StackProgram::Tililix(tililix) = program else {
+                panic!("a Tililix program");
+            };
+            let slot = SlotId(1);
+            let steps = [StackStep { slot, program }];
+            let mut stack = PaneStack::new();
+            let mut stats = FrameStats::default();
+            stack
+                .ensure_targets(gl, (8, 8), Shape::Tililix { cursor_steps: 0 }, &mut stats)
+                .expect("targets");
+            stack
+                .prepare_slots(gl, &steps, 0, &mut stats)
+                .expect("slots");
+            let (globals, pane) = ([0u8; STD140_SIZE], [0u8; TILILIX_PANE_SIZE]);
+            let input = TililixInputs {
+                globals: &globals,
+                pane: &pane,
+                base: [0.0; 4],
+                opacity: 1.0,
+                grid: None,
+            };
+            stack.upload_tililix(gl, &input).expect("uniforms");
+            let newest = |stack: &PaneStack| stack.slots[&slot].buffers.newest();
+            let before = newest(&stack);
+            // Buffer B's program is gone: its draw fails after A drew.
+            let b = tililix.pass(TililixFunction::BufferB).expect("bufferB");
+            gl.raw().program_delete(b.program());
+            let drawn = stack.run_buffers(gl, &steps, &input, true);
+            assert!(
+                matches!(drawn, Err(StackError::Step { slot: s, .. }) if s == slot),
+                "{api:?}: {drawn:?}"
+            );
+            let after = newest(&stack);
+            assert_eq!(
+                stack.slots[&slot].buffers.frames()[..2],
+                [1, 0],
+                "{api:?}: A drew one frame, B none"
+            );
+            assert_ne!(
+                after[0], before[0],
+                "{api:?}: A's new picture is its newest"
+            );
+            assert_eq!(after[1], before[1], "{api:?}: B keeps last frame's picture");
+            stack.leave(gl);
         }
     }
 
