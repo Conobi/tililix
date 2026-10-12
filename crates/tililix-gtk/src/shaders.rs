@@ -76,7 +76,8 @@ struct PaneState {
     /// fallback keeps every shader that is the same and no frame runs unshaded in between.
     requested: bool,
     /// The profile whose Reload Shaders this pane's stack has not taken yet: a switch away
-    /// and back before the reads are over still commits it fresh.
+    /// and back before the reads are over still commits it fresh, even when the profile in
+    /// between committed.
     owed_reload: Option<String>,
 }
 
@@ -445,13 +446,17 @@ impl ShaderRegistry {
                 } else {
                     continue;
                 };
-                let fresh = fresh || state.owed_reload.as_deref() == Some(state.profile.as_str());
+                let owed = state.owed_reload.as_deref() == Some(state.profile.as_str());
+                let fresh = fresh || owed;
                 let old = std::mem::take(&mut state.stack);
                 let (stack, left) = commit_stack(old, wanted, fresh, || self.new_slot());
                 state.stack = stack;
                 state.pending = None;
                 state.requested = false;
-                state.owed_reload = None;
+                if owed {
+                    // Taken; a commit of another profile leaves it owed.
+                    state.owed_reload = None;
+                }
                 released.extend(left.into_iter().filter_map(|slot| slot.shader));
                 committed.extend(state.pane.upgrade());
             }

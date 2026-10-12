@@ -3420,6 +3420,48 @@ mod shader_tests {
         assert_ne!(stack(&term)[0].slot, slot, "a fresh slot");
     }
 
+    /// Reload Shaders on P, then a switch to Q (whose files another pane already read, so it
+    /// commits at once) and back to P before P's reads are over: P still owes its reload, so
+    /// the shared shader skipped in the pane runs again on fresh slots.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_reload_survives_a_committed_detour"]
+    fn shader_reload_survives_a_committed_detour() {
+        use crate::preferences::shaders::ShaderStatusSource;
+        let mut config = shader_config("fx", &["uniform_probe.glsl"], ShaderAnimation::Off);
+        let shared = config.profiles["fx"].clone();
+        config.profiles.insert("fx2".into(), shared);
+        let (app, tid) = shader_app(config);
+        let (first, second) = split(&app, tid);
+        let tab = app.tab_widget(tid).expect("tab widget");
+        tab.switch_pane_profile(second, "fx2");
+        let (a, b) = (pane(&app, tid, first), pane(&app, tid, second));
+        assert!(until_shaded(&a) && until_shaded(&b), "both panes run");
+        let slot = stack(&a)[0].slot;
+        let registry = crate::shaders::registry();
+        registry.slot_failed_in_frame(slot, "GL error 0x0505".into());
+        assert!(
+            pump_until(Duration::from_secs(5), || stack(&a).is_empty()),
+            "skipped in its pane"
+        );
+        registry.reload("fx");
+        tab.switch_pane_profile(first, "fx2");
+        assert!(
+            registry
+                .slots_for_test(&a)
+                .iter()
+                .all(|(s, _, skipped)| *s == slot && *skipped),
+            "fx2 committed at once and kept the skipped shader: {:?}",
+            registry.slots_for_test(&a)
+        );
+        tab.switch_pane_profile(first, "fx");
+        assert!(
+            pump_until(Duration::from_secs(20), || stack(&a).len() == 1),
+            "the owed reload gave a fresh slot: {:?}",
+            registry.slots_for_test(&a)
+        );
+        assert_ne!(stack(&a)[0].slot, slot, "a fresh slot");
+    }
+
     /// A change of context colour wakes one shader frame; the same colours again wake nothing.
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_context_change_wakes_a_frame"]
