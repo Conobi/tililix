@@ -47,6 +47,10 @@ const float FLOAT_SECONDS = 4.0;
 const float SINK_SECONDS = 5.0;
 const float SCATTER_SECONDS = 2.5;
 
+// How much of the pond shows through the scheme's background, 0 to 1. Kept low: a strong
+// pond takes the contrast the text needs.
+const float POND_STRENGTH = 0.2;
+
 // ---- Time, randomness, colour ----
 
 // The phase (radians) of a motion repeating about `perSecond` times a second on the tab
@@ -113,7 +117,7 @@ vec2 tabSize() {
     return tililixTabSize.x > 0.0 ? tililixTabSize : iResolution.xy;
 }
 
-// The bottom-left corner of this pane's cell area, in px from the tab's bottom-left.
+// The bottom-left corner of this pane, in px from the tab's bottom-left.
 vec2 paneOrigin() {
     return tililixPaneRect.xy * tabSize();
 }
@@ -136,7 +140,7 @@ vec3 waterFor(uint directoryHash) {
 // ---- Koi ----
 
 struct Koi {
-    vec2 position;  // px, y up, in this pane's cell area (may lie outside it)
+    vec2 position;  // px, y up, in this pane (may lie outside it)
     float heading;  // radians, 0 = swimming right
     float seed;     // in [0, 1): varies the pattern and the swimming
     float depth;    // 0 at the surface, 1 on the pond floor
@@ -152,7 +156,7 @@ vec2 tabKoiPath(int j, float ahead) {
     return (0.5 + 0.46 * loop) * tabSize();
 }
 
-// Tab koi `j` in this pane's cell area: position, heading toward where its path goes next,
+// Tab koi `j` in this pane: position, heading toward where its path goes next,
 // seed. Buffer A works this out once per frame; every pixel then reads it.
 vec4 placeTabKoi(int j) {
     vec2 here = tabKoiPath(j, 0.0) - paneOrigin();
@@ -439,6 +443,8 @@ float caustics(vec2 tabPixel) {
     return pow(clamp(1.0 - 4.0 * abs(a - b), 0.0, 1.0), 6.0);
 }
 
+// The pond covers the whole pane, the header strip of a split tab included, so it runs on
+// from one pane into the next; only POND_STRENGTH of it shows over the scheme's background.
 vec4 background(vec2 fragCoord, vec4 picture) {
     // `picture` is the scheme's background, premultiplied: work on its colour, keep its alpha.
     float alpha = picture.a;
@@ -466,7 +472,7 @@ vec4 background(vec2 fragCoord, vec4 picture) {
         vec4 fish = drawKoi(k, fragCoord);
         water = mix(water, mix(fish.rgb, water, 0.6 * k.depth), fish.a);
     }
-    return vec4(water * alpha, alpha);
+    return vec4(mix(base, water, POND_STRENGTH) * alpha, alpha);
 }
 
 vec4 cursor(vec2 fragCoord, vec4 picture) {

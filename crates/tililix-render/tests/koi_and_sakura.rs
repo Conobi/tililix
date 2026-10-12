@@ -1,6 +1,6 @@
 //! The koi-and-sakura example shader: it builds under every dialect with every Tililix
 //! function and its small 32-bit buffer, its first frame at fixed inputs matches a golden,
-//! and a bell scatters the koi. The flood fixtures differ only in the grid read; the
+//! the pond fills a header strip and stays faint, and a bell scatters the koi. The flood fixtures differ only in the grid read; the
 //! hang-check fixture builds and is never drawn.
 
 #[path = "gl_runner/fixture.rs"]
@@ -23,7 +23,7 @@ use tililix_render::shader::library::{FailureKind, ShaderId, ShaderLibrary, Shad
 use tililix_render::shader::source::ShaderSource;
 use tililix_render::shader::tililix::{BufferPrecision, BufferSize, BufferSpec, TililixFunction};
 use tililix_render::testing::{apis_under_test, Driver, EglHarness};
-use tililix_render::types::{ShaderFrame, SlotId, StackEntry, StackStep};
+use tililix_render::types::{FrameParams, ShaderFrame, SlotId, StackEntry, StackStep};
 use tililix_vt::snapshot::Snapshot;
 
 /// `text_hash("/home/user")`: the pond's tint is fixed.
@@ -140,6 +140,17 @@ fn inputs(n: i64, bell: Option<i64>) -> PaneInputs {
 /// Draws frames 0..=max(keep) of `koi` over `SCENE` at 60 Hz and returns the images of the
 /// frames in `keep`; `None` where the context has no float targets.
 fn run(api: GlApi, koi: &Arc<ShaderSource>, bell: Option<i64>, keep: &[i64]) -> Option<Vec<Image>> {
+    run_in(api, koi, bell, keep, 0).map(|(images, _)| images)
+}
+
+/// `run` in a pane with an `inset` px header strip; also the unshaded frame.
+fn run_in(
+    api: GlApi,
+    koi: &Arc<ShaderSource>,
+    bell: Option<i64>,
+    keep: &[i64],
+    inset: u32,
+) -> Option<(Vec<Image>, Image)> {
     let mut fx = Fixture::new(api, "Fira Code", 12.0);
     if !fx.gl().caps().float_targets {
         eprintln!("{api:?}: no float targets, koi-and-sakura cannot run here");
@@ -158,6 +169,8 @@ fn run(api: GlApi, koi: &Arc<ShaderSource>, bell: Option<i64>, keep: &[i64]) -> 
     }];
     let mut p = fx.params(&snap);
     p.cursor_visible = true;
+    p.top_inset_px = inset;
+    p.size_px.1 += inset;
     let last = *keep.iter().max().expect("a frame to keep");
     let mut images = Vec::new();
     for n in 0..=last {
@@ -173,7 +186,42 @@ fn run(api: GlApi, koi: &Arc<ShaderSource>, bell: Option<i64>, keep: &[i64]) -> 
             images.push(img);
         }
     }
-    Some(images)
+    let (_, plain) = fx.draw(&snap, &FrameParams { shader: None, ..p });
+    Some((images, plain))
+}
+
+/// The pond covers a split pane's header strip like the rest of the pane (no flat band), and
+/// stays faint there: its water a few levels off the scheme's background, so text over it
+/// keeps its contrast.
+#[test]
+fn the_pond_fills_the_header_strip_and_stays_faint() {
+    for api in apis_under_test() {
+        let Some((images, plain)) = run_in(api, &load(&koi_path()), None, &[0], 34) else {
+            continue;
+        };
+        let strip = (plain.width * 34 * 4) as usize;
+        let pixels = |img: &Image| img.pixels[..strip].as_chunks::<4>().0.to_vec();
+        let (pond, flat) = (pixels(&images[0]), pixels(&plain));
+        let off: Vec<u32> = pond
+            .iter()
+            .zip(&flat)
+            .map(|(a, b)| (0..3).map(|c| u32::from(a[c].abs_diff(b[c]))).sum())
+            .collect();
+        let shaded = off.iter().filter(|&&d| d > 0).count() as f64 / off.len() as f64;
+        assert!(
+            shaded > 0.9,
+            "{api:?}: only {shaded} of the strip shows the pond"
+        );
+        // The median pixel is open water: koi and petals cover little of the strip.
+        let mut sorted = off.clone();
+        sorted.sort_unstable();
+        let median = f64::from(sorted[sorted.len() / 2]) / 3.0;
+        eprintln!("{api:?}: the water is {median:.1} levels off the background");
+        assert!(
+            (1.0..=12.0).contains(&median),
+            "{api:?}: the water is {median:.1} levels off the background"
+        );
+    }
 }
 
 #[test]
