@@ -3388,4 +3388,33 @@ mod shader_tests {
         );
         assert_ne!(stack(&term)[0].slot, slot, "a fresh slot");
     }
+
+    /// A change of context colour wakes one shader frame; the same colours again wake nothing.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_context_change_wakes_a_frame"]
+    fn shader_context_change_wakes_a_frame() {
+        let (app, tid) = shader_app(shader_config(
+            "fx",
+            &["uniform_probe.glsl"],
+            ShaderAnimation::Off,
+        ));
+        let term = pane(&app, tid, focused(&app, tid));
+        assert!(until_shaded(&term));
+        pump_for(Duration::from_millis(200));
+        let before = term.shader_wake_draws_for_test();
+        term.set_shader_context(Some((200, 30, 40)), None);
+        assert_eq!(term.shader_wake_draws_for_test(), before + 1, "one frame");
+        term.set_shader_context(Some((200, 30, 40)), None);
+        assert_eq!(
+            term.shader_wake_draws_for_test(),
+            before + 1,
+            "the same colours wake nothing"
+        );
+        term.set_shader_context(Some((200, 30, 40)), Some((1, 2, 3)));
+        assert_eq!(
+            term.shader_wake_draws_for_test(),
+            before + 2,
+            "the tab's colour"
+        );
+    }
 }

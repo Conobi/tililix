@@ -369,11 +369,19 @@ impl TerminalWidget {
 
     /// The colour the pane shows (its own context, else its tab's) and its tab's own, each
     /// harmonized for this pane's scheme; `None`: no context. Pushed by the tab with the
-    /// pane background, which queues the draw.
+    /// pane background. A change wakes one shader frame (no burst): a still shaded pane would
+    /// otherwise keep its old frame when the background itself did not change.
     pub(crate) fn set_shader_context(&self, pane: Option<(u8, u8, u8)>, tab: Option<(u8, u8, u8)>) {
-        let mut track = self.shader_track().borrow_mut();
-        track.pane_context = context_rgba(pane);
-        track.tab_context = context_rgba(tab);
+        let colours = (context_rgba(pane), context_rgba(tab));
+        let changed = {
+            let mut track = self.shader_track().borrow_mut();
+            let changed = (track.pane_context, track.tab_context) != colours;
+            (track.pane_context, track.tab_context) = colours;
+            changed
+        };
+        if changed {
+            self.wake_shader_frame();
+        }
     }
 
     /// Wakes asked for by shader events so far. Test-only.
