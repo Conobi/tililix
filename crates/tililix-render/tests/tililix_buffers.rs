@@ -296,3 +296,34 @@ fn a_slot_leaving_the_stack_frees_its_buffers() {
         );
     }
 }
+
+/// A koi-style state buffer: 32 × 32, 32-bit, counting frames in every texel.
+const KOI_STATE: &str = "#pragma tililix
+#pragma tililix buffer A size 32x32 precision 32
+vec4 bufferA(vec2 fragCoord) {
+    return texelFetch(BufferA, ivec2(fragCoord), 0) + vec4(1.0);
+}
+vec4 background(vec2 fragCoord, vec4 picture) {
+    return vec4(texelFetch(BufferA, ivec2(31, 31), 0).r / 255.0, 0.0, 0.0, 1.0);
+}
+";
+
+#[test]
+fn a_frame_with_no_cell_area_keeps_small_buffers() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = scene(api);
+        let (lib, chain) = library_with(&fx, &[inline(KOI_STATE)]);
+        let mut p = fx.params(&snap);
+        frames(&mut fx, &snap, &mut p, &lib, &chain, 0, 2);
+        let mut collapsed = p.clone();
+        collapsed.top_inset_px = collapsed.size_px.1;
+        collapsed.shader = at(&chain, 2, 32);
+        fx.draw_shaded(&snap, &collapsed, &steps(&lib, &chain).expect("ready"));
+        let img = frames(&mut fx, &snap, &mut p, &lib, &chain, 10, 1);
+        assert_eq!(
+            count(&fx, &p, &img, 0),
+            3,
+            "{api:?}: the koi state survived the collapsed frame"
+        );
+    }
+}

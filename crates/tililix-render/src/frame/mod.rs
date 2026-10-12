@@ -966,6 +966,59 @@ impl Renderer {
         Ok(paint)
     }
 
+    /// The unshaded frame, leaving the stack state as it is (`render` frees it first).
+    fn render_plain(
+        &mut self,
+        gl: &Gl,
+        fonts: &mut FontSystem,
+        grid: &GridHandle,
+        snapshot: &Snapshot,
+        params: &FrameParams,
+    ) -> Result<RenderedFrame, RenderError> {
+        if params.size_px.0 == 0 || params.size_px.1 == 0 {
+            return Err(RenderError::ZeroSize);
+        }
+        let mut stats = FrameStats {
+            frames_built: 1,
+            ..FrameStats::default()
+        };
+        self.size_px = Some(params.size_px);
+        let target = self
+            .pool
+            .acquire(gl, params.size_px, self.mode, &mut stats)?;
+        self.ensure_scene(gl, params.size_px, &mut stats)?;
+
+        fonts.begin_frame();
+        let metrics = fonts.metrics(grid);
+        let palette = FramePalette::new(snapshot.colors(), snapshot.modes().reverse_video, params);
+        let inputs = Inputs {
+            grid,
+            snapshot,
+            params,
+            pond: false,
+        };
+        let ranges = self.prepare(gl, fonts, &inputs, &palette, &mut stats)?;
+        let uniforms = FrameUniforms {
+            viewport_px: params.size_px,
+            grid_origin_px: (0, i32::try_from(params.top_inset_px).unwrap_or(i32::MAX)),
+            cell_px: (metrics.width, metrics.height),
+            grid: grid.id(),
+        };
+        let (fence, paint) =
+            self.paint(gl, &uniforms, palette.clear(), &ranges, target, snapshot)?;
+        self.pool.hold(target);
+        // Drawn: the pane is visible again. A frame that failed above leaves it hidden.
+        self.hidden = None;
+        self.close_stats(fonts, &mut stats, paint);
+        Ok(RenderedFrame {
+            texture: target,
+            size_px: params.size_px,
+            fence,
+            stats,
+            mode: self.mode,
+        })
+    }
+
     /// Advances Ghostty's uniform history for this frame (mouse and date from the pane's
     /// inputs); the uniforms and their std140 block.
     fn advance_uniforms(
@@ -1026,45 +1079,7 @@ impl FrameRenderer for Renderer {
         // targets, and the failure counts start over.
         self.stack.leave(gl);
         self.moves.hide(gl);
-        let mut stats = FrameStats {
-            frames_built: 1,
-            ..FrameStats::default()
-        };
-        self.size_px = Some(params.size_px);
-        let target = self
-            .pool
-            .acquire(gl, params.size_px, self.mode, &mut stats)?;
-        self.ensure_scene(gl, params.size_px, &mut stats)?;
-
-        fonts.begin_frame();
-        let metrics = fonts.metrics(grid);
-        let palette = FramePalette::new(snapshot.colors(), snapshot.modes().reverse_video, params);
-        let inputs = Inputs {
-            grid,
-            snapshot,
-            params,
-            pond: false,
-        };
-        let ranges = self.prepare(gl, fonts, &inputs, &palette, &mut stats)?;
-        let uniforms = FrameUniforms {
-            viewport_px: params.size_px,
-            grid_origin_px: (0, i32::try_from(params.top_inset_px).unwrap_or(i32::MAX)),
-            cell_px: (metrics.width, metrics.height),
-            grid: grid.id(),
-        };
-        let (fence, paint) =
-            self.paint(gl, &uniforms, palette.clear(), &ranges, target, snapshot)?;
-        self.pool.hold(target);
-        // Drawn: the pane is visible again. A frame that failed above leaves it hidden.
-        self.hidden = None;
-        self.close_stats(fonts, &mut stats, paint);
-        Ok(RenderedFrame {
-            texture: target,
-            size_px: params.size_px,
-            fence,
-            stats,
-            mode: self.mode,
-        })
+        self.render_plain(gl, fonts, grid, snapshot, params)
     }
 
     fn reclaim(&mut self, gl: &Gl, target: TargetId, fence: FenceHandle) {
@@ -1126,11 +1141,12 @@ impl FrameRenderer for Renderer {
         self.mode = mode;
     }
 
-    /// Unshaded when `params.shader` is None, `stack` is empty, the cell area has no height, or
-    /// the context cannot build the composite program or (with a Tililix step) the stack
-    /// programs: those failures are cached, never retried in a frame. Failing frames are
-    /// counted per slot when a step is to blame, else for the whole stack; at
-    /// `SHADER_FAILURE_LIMIT` they return `GlError::ShaderFailed` or `GlError::StackFailed`.
+    /// Unshaded when `params.shader` is None, `stack` is empty, or the context cannot build the
+    /// composite program or (with a Tililix step) the stack programs: those failures are
+    /// cached, never retried in a frame. A cell area with no height draws unshaded too, but
+    /// keeps the stack's slots as a hidden pane does.
+    /// Failing frames are counted per slot when a step is to blame, else for the whole stack;
+    /// at `SHADER_FAILURE_LIMIT` they return `GlError::ShaderFailed` or `GlError::StackFailed`.
     /// A lost context never counts; a success, another stack or an unshaded frame starts the
     /// counts over.
     fn render_shaded(
@@ -1142,11 +1158,17 @@ impl FrameRenderer for Renderer {
         params: &FrameParams,
         stack: &[StackStep],
     ) -> Result<RenderedFrame, RenderError> {
-        let cell_height = params.size_px.1.saturating_sub(params.top_inset_px);
         let shader = match params.shader.as_ref() {
-            Some(shader) if !stack.is_empty() && cell_height > 0 && params.size_px.0 > 0 => shader,
+            Some(shader) if !stack.is_empty() && params.size_px.0 > 0 => shader,
             _ => return self.render(gl, fonts, grid, snapshot, params),
         };
+        if params.size_px.1 <= params.top_inset_px {
+            // No cell area to shade: the header alone, drawn unshaded, while the stack keeps
+            // its slots (small buffers, counters, load times) for the next frame with one.
+            self.stack.hide(gl);
+            self.moves.hide(gl);
+            return self.render_plain(gl, fonts, grid, snapshot, params);
+        }
         let tililix = stack
             .iter()
             .any(|step| matches!(step.program, StackProgram::Tililix(_)));
