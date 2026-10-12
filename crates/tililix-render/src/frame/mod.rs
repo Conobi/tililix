@@ -829,7 +829,8 @@ impl Renderer {
     }
 
     /// Uploads the cell grid's changed rows when a step of `steps` reads it (its layout says
-    /// `uses_grid`); the grid's texture then, None otherwise (the stack binds a blank one).
+    /// `uses_grid`); the grid's texture then. None otherwise, the grid freed (the stack binds a
+    /// blank one).
     fn sync_grid(
         &mut self,
         gl: &Gl,
@@ -842,6 +843,8 @@ impl Renderer {
             matches!(&step.program, StackProgram::Tililix(program) if program.layout().uses_grid)
         });
         if !wanted {
+            // Kept only while read: a stack that stops reading it frees it at once.
+            std::mem::take(&mut self.cell_grid).delete(gl);
             return Ok(None);
         }
         let view = GridView::new(palette);
@@ -1075,10 +1078,11 @@ impl FrameRenderer for Renderer {
         if params.size_px.0 == 0 || params.size_px.1 == 0 {
             return Err(RenderError::ZeroSize);
         }
-        // The unshaded path: a pane that left its stack frees its targets, slots and move
-        // targets, and the failure counts start over.
+        // The unshaded path: a pane that left its stack frees its targets, slots, move targets
+        // and cell grid, and the failure counts start over.
         self.stack.leave(gl);
         self.moves.hide(gl);
+        std::mem::take(&mut self.cell_grid).delete(gl);
         self.render_plain(gl, fonts, grid, snapshot, params)
     }
 

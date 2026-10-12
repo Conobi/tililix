@@ -13,6 +13,7 @@ use fixture::{near, px, refresh, Fixture, BACKGROUND, KITTY_LAYERS};
 use shaded::{
     assert_tililix_golden, at, inline, library_with, scene, steps, BLUE_POND, PASSTHROUGH,
 };
+use tililix_render::frame::FrameRenderer;
 use tililix_render::testing::apis_under_test;
 use tililix_vt::snapshot::Snapshot;
 
@@ -347,5 +348,48 @@ fn the_grid_and_the_frame_facts_reach_a_shader_that_reads_the_grid() {
         let (none, _) =
             fx.draw_shaded(&snap, &pond, &steps(&pond_lib, &pond_chain).expect("ready"));
         assert_eq!(none.grid_upload_bytes, 0, "{api:?}: no step reads the grid");
+    }
+}
+
+#[test]
+fn the_cell_grid_is_freed_once_no_step_reads_it() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = scene(api);
+        let p0 = fx.params(&snap);
+        let (lib, chain) = library_with(&fx, &[inline(FACTS_PROBE)]);
+        let (pond_lib, pond_chain) = library_with(&fx, &[inline(BLUE_POND)]);
+        let (grid, pond) = (
+            steps(&lib, &chain).expect("ready"),
+            steps(&pond_lib, &pond_chain).expect("ready"),
+        );
+        let (mut reading, mut blind) = (p0.clone(), p0.clone());
+        reading.shader = at(&chain, 0, 0);
+        blind.shader = at(&pond_chain, 0, 0);
+        fx.frame_shaded(&snap, &blind, &pond);
+        let without = fx.renderer.memory();
+        fx.frame_shaded(&snap, &reading, &grid);
+        let with = fx.renderer.memory();
+        assert_eq!(
+            (with.textures, with.texture_bytes),
+            (without.textures + 1, without.texture_bytes + 20 * 3 * 16),
+            "{api:?}: the grid's texture"
+        );
+        fx.frame_shaded(&snap, &blind, &pond);
+        assert_eq!(
+            fx.renderer.memory(),
+            without,
+            "{api:?}: freed when no step reads it"
+        );
+        fx.frame_shaded(&snap, &reading, &grid);
+        fx.frame(&snap, &p0);
+        let unshaded = fx.renderer.memory().textures;
+        fx.frame_shaded(&snap, &reading, &grid);
+        fx.hide(None);
+        fx.frame(&snap, &p0);
+        assert_eq!(
+            fx.renderer.memory().textures,
+            unshaded,
+            "{api:?}: an unshaded frame frees it"
+        );
     }
 }
