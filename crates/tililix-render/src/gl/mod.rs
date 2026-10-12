@@ -417,6 +417,15 @@ impl Gl {
         *self.composite.borrow_mut() = CompositeSlot::Unbuilt;
     }
 
+    /// Test seam: forgets the stack programs (their GL objects stay alive with the context)
+    /// and makes the next build fail.
+    #[cfg(feature = "test-egl")]
+    #[doc(hidden)]
+    pub fn break_stack_programs(&self) {
+        *self.stack.borrow_mut() =
+            StackSlot::Failed("stack programs, refused by a test".to_owned());
+    }
+
     /// Test seam: composite builds started on this context.
     #[cfg(feature = "test-egl")]
     #[doc(hidden)]

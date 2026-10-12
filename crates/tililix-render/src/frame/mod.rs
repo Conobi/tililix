@@ -1141,10 +1141,10 @@ impl FrameRenderer for Renderer {
         self.mode = mode;
     }
 
-    /// Unshaded when `params.shader` is None, `stack` is empty, or the context cannot build the
-    /// composite program or (with a Tililix step) the stack programs: those failures are
-    /// cached, never retried in a frame. A cell area with no height draws unshaded too, but
-    /// keeps the stack's slots as a hidden pane does.
+    /// Unshaded when `params.shader` is None, `stack` is empty or the context cannot build the
+    /// composite program (a cached failure, never retried in a frame). A cell area with no
+    /// height draws unshaded too, but keeps the stack's slots as a hidden pane does. With a
+    /// Tililix step and stack programs that failed to build, `GlError::StackFailed` at once.
     /// Failing frames are counted per slot when a step is to blame, else for the whole stack;
     /// at `SHADER_FAILURE_LIMIT` they return `GlError::ShaderFailed` or `GlError::StackFailed`.
     /// A lost context never counts; a success, another stack or an unshaded frame starts the
@@ -1172,7 +1172,14 @@ impl FrameRenderer for Renderer {
         let tililix = stack
             .iter()
             .any(|step| matches!(step.program, StackProgram::Tililix(_)));
-        if gl.composite_program().is_err() || (tililix && gl.stack_programs().is_err()) {
+        if tililix {
+            if let Err(err) = gl.stack_programs() {
+                // No Tililix step can ever run on this context: stop the stack, once, rather
+                // than draw unshaded under a running-shader icon every frame.
+                return Err(RenderError::Gl(GlError::StackFailed(err.to_string())));
+            }
+        }
+        if gl.composite_program().is_err() {
             return self.render(gl, fonts, grid, snapshot, params);
         }
         let frame = StackFrame {

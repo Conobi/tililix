@@ -172,3 +172,20 @@ fn an_allocation_failure_stops_its_shader_on_the_third_frame() {
         );
     }
 }
+
+#[test]
+fn stack_programs_that_fail_to_build_stop_the_stack_at_once() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = scene(api);
+        let (lib, chain) = library_with(&fx, &[inline(BLUE_POND)]);
+        let stack = steps(&lib, &chain).expect("ready");
+        let mut p = fx.params(&snap);
+        p.shader = at(&chain, 0, 0);
+        fx.gl().break_stack_programs();
+        let err = failure(&mut fx, &snap, &p, &stack);
+        assert!(
+            matches!(&err, RenderError::Gl(GlError::StackFailed(m)) if m.contains("stack programs")),
+            "{api:?}: {err}"
+        );
+    }
+}
