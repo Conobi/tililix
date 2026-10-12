@@ -348,8 +348,8 @@ pub(crate) fn app_gl() -> Option<Rc<AppGl>> {
     APP_GL.with(|slot| slot.borrow().clone())
 }
 
-/// A frame rendered through a custom shader (the presenter, at every shaded frame): from now
-/// on the fatal-loss alert names custom shaders.
+/// A frame is about to render through a custom shader (the presenter, before every shaded
+/// frame, whatever its outcome): from now on the fatal-loss alert names custom shaders.
 pub(crate) fn note_shaders_ran() {
     SHADERS_RAN.with(|ran| ran.set(true));
 }

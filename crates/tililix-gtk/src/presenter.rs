@@ -558,6 +558,11 @@ impl<R: FrameRenderer> Presenter for InlinePresenter<R> {
                     .collect()
             })
             .unwrap_or_default();
+        if !steps.is_empty() {
+            // Before the frame: a shader that never returns may lose the context on its very
+            // first frame, and the alert of a fatal loss must name custom shaders then too.
+            crate::gl_context::note_shaders_ran();
+        }
         let start = thread_cpu_time();
         let result = self.renderer.render_shaded(
             &gl,
@@ -577,11 +582,6 @@ impl<R: FrameRenderer> Presenter for InlinePresenter<R> {
                 self.shader_retries = 0;
                 self.releases.starved.store(false, Ordering::SeqCst);
                 self.present(frame, cpu);
-                if !steps.is_empty() {
-                    // A frame ran shader passes: the alert of a fatal context loss names
-                    // custom shaders from now on.
-                    crate::gl_context::note_shaders_ran();
-                }
                 let (epoch, reset_pending) = {
                     let fonts = self.app.fonts();
                     (fonts.epoch(&grid), fonts.reset_pending(&grid))
@@ -1581,6 +1581,41 @@ mod tests {
         app.make_current();
         app.shaders().release(&app.gl(), shader);
     }
+    /// A shaded frame whose very first attempt loses the context (an endless-loop shader the
+    /// driver reset) still marks shaders as having run, so a fatal loss names them.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh presenter_shaded_loss"]
+    fn presenter_shaded_loss_on_the_first_frame_names_shaders() {
+        crate::test_display::init_test_display();
+        let app = app_gl();
+        app.make_current();
+        let shader = app
+            .shaders()
+            .request(&app.gl(), &corpus_source("uniform_probe.glsl"));
+        assert!(pump_until(Duration::from_secs(10), || {
+            app.make_current();
+            let gl = app.gl();
+            let mut library = app.shaders();
+            library.poll(&gl);
+            library.program(shader).is_some()
+        }));
+        let size = (64, 32);
+        let (mut presenter, font) = clear_presenter(size, 1.0);
+        assert!(!crate::gl_context::shaders_ran(), "nothing ran yet");
+        let mut p = params(size, 1.0, 0, RED, font);
+        p.shader = Some(stack_frame(shader, 0, 0));
+        presenter.renderer_mut().fail_next = Some(RenderError::Gl(GlError::ContextLost));
+        presenter.frame(&snapshot_of(b"loop"), &p);
+        assert_eq!(presenter.counters().renders, 0, "the frame failed");
+        assert!(
+            crate::gl_context::shaders_ran(),
+            "the alert of a fatal loss names custom shaders"
+        );
+        drop(presenter);
+        app.make_current();
+        app.shaders().release(&app.gl(), shader);
+    }
+
     /// A shaded frame that fails short of failing its chain asks for one more frame (a still
     /// pane would otherwise keep its old frame); the retries stop at the chain's failure limit.
     #[test]
