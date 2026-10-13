@@ -256,9 +256,10 @@ pub(crate) fn to_gtk_accelerator(combo: &KeyCombo) -> String {
         Key::Char('\0') => return String::new(),
         Key::Char(' ') => result.push_str("space"),
         Key::Char('+') => result.push_str("plus"),
-        // Keysym names: GTK reads a bare `=` or `-` as no key at all.
+        // Keysym names: GTK reads a bare `=`, `-` or `.` as no key at all.
         Key::Char('=') => result.push_str("equal"),
         Key::Char('-') => result.push_str("minus"),
+        Key::Char('.') => result.push_str("period"),
         Key::Char(c) => result.push(c),
         Key::Named(named) => result.push_str(named_key_to_gtk(named)),
     }
@@ -485,7 +486,12 @@ mod tests {
 
     #[test]
     fn accelerator_punctuation_uses_keysym_names() {
-        for (c, accel) in [('=', "<Ctrl>equal"), ('-', "<Ctrl>minus"), ('0', "<Ctrl>0")] {
+        for (c, accel) in [
+            ('=', "<Ctrl>equal"),
+            ('-', "<Ctrl>minus"),
+            ('.', "<Ctrl>period"),
+            ('0', "<Ctrl>0"),
+        ] {
             let combo = KeyCombo {
                 key: Key::Char(c),
                 mods: KeyModifiers::CTRL,

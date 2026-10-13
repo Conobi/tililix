@@ -284,6 +284,7 @@ impl KeyCombo {
             "plus" => Some(Key::Char('+')),
             "minus" => Some(Key::Char('-')),
             "equal" => Some(Key::Char('=')),
+            "period" => Some(Key::Char('.')),
             "f1" => Some(Key::Named(NamedKey::F1)),
             "f2" => Some(Key::Named(NamedKey::F2)),
             "f3" => Some(Key::Named(NamedKey::F3)),
@@ -471,6 +472,16 @@ impl KeybindTable {
                 consumed,
             );
         }
+        // GTK's emoji-chooser key in text widgets. Ctrl+semicolon is left to
+        // the terminal so that fewer Kitty-protocol keys are taken.
+        table.bind(
+            KeyCombo {
+                key: Key::Char('.'),
+                mods: KeyModifiers::CTRL,
+            },
+            "terminal.insert-emoji",
+            consumed,
+        );
         // -- Pane (split / focus / resize) and tab maximize -------------------
         table.bind(
             KeyCombo {
@@ -741,7 +752,7 @@ pub fn canonical_mode(action: &str) -> ConsumptionMode {
 /// Grouping category for a keybind action in a shortcuts window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionSection {
-    /// Per-pane terminal actions (copy, paste, close, font zoom).
+    /// Per-pane terminal actions (copy, paste, close, font zoom, emoji).
     Terminal,
     /// Pane layout actions (split, focus, resize).
     Pane,
@@ -812,6 +823,7 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
         ("terminal.zoom-in", "Zoom In", 3),
         ("terminal.zoom-out", "Zoom Out", 4),
         ("terminal.zoom-normal", "Reset Zoom", 5),
+        ("terminal.insert-emoji", "Insert Emoji", 6),
     ] {
         m.insert(
             action,
@@ -1079,13 +1091,13 @@ mod tests {
     #[test]
     fn defaults_contains_expected_count() {
         let table = KeybindTable::defaults();
-        // 3 terminal + 4 zoom + 3 split + 1 maximize + 4 focus + 4 resize
-        // + 3 win-mgmt + 6 tab-nav + 9 alt-digit = 37
+        // 3 terminal + 4 zoom + 1 emoji + 3 split + 1 maximize + 4 focus
+        // + 4 resize + 3 win-mgmt + 6 tab-nav + 9 alt-digit = 38
         // (Ctrl+Tab & Ctrl+PageDown both map to win.next-tab but are
         // separate combos, so duplicates only push the count up.)
         assert!(
-            table.bindings.len() >= 37,
-            "expected at least 37 default bindings, got {}",
+            table.bindings.len() >= 38,
+            "expected at least 38 default bindings, got {}",
             table.bindings.len()
         );
     }
@@ -1328,9 +1340,11 @@ mod tests {
     }
 
     #[test]
-    fn zoom_shortcuts_are_bound_by_default() {
+    fn zoom_and_emoji_shortcuts_are_bound_by_default() {
         let table = KeybindTable::defaults();
         for (combo, action) in [
+            ("ctrl+period", "terminal.insert-emoji"),
+            ("ctrl+.", "terminal.insert-emoji"),
             ("ctrl+plus", "terminal.zoom-in"),
             ("ctrl+equal", "terminal.zoom-in"),
             ("ctrl+=", "terminal.zoom-in"),
