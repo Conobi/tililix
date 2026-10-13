@@ -17,6 +17,8 @@ thiserror = { workspace = true }
 bitflags = { workspace = true }
 hct-cam16 = { workspace = true }
 unicode-segmentation = { workspace = true }
+# The terminal's width table (same requirement as tililix-vt), for IME preedit cells.
+unicode-width = "0.2"
 log = { workspace = true }
 env_filter = { workspace = true }
 jiff = { workspace = true }

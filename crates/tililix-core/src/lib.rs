@@ -38,6 +38,7 @@ pub mod osc7;
 pub mod pane_indicators;
 pub mod pane_numbers;
 pub mod paned_model;
+pub mod preedit;
 pub mod profile;
 pub mod shader_chain;
 pub mod shader_inputs;
