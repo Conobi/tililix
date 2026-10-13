@@ -577,26 +577,24 @@ fn build_dialog_css(css_class: &str, scheme: &tililix_core::ColorScheme) -> Stri
 /// scheme ([`WindowChrome::accent`]).
 ///
 /// libadwaita's three accent variables go on the window, and every theme rule
-/// that reads them follows: suggested buttons, switches, checks, focus rings,
-/// sliders, links, the tab bar's marks, `.accent` text. Two direct rules
-/// remain:
-/// - the window's own rules give header bar and popover buttons a plain
-///   `color`, which beats the theme's suggested-action text, so that text is
-///   pointed back at the variable;
+/// that reads them follows: switches, checks, focus rings, sliders, links,
+/// the tab bar's marks, `.accent` text. Direct rules cover the rest:
+/// - suggested-action buttons get the fill and its text colour outright: a
+///   theme or the user's `gtk.css` may pin `@accent_bg_color` to a literal
+///   and style these buttons from it, which no variable reaches. Our
+///   provider's priority beats theirs whatever the selector or state;
 /// - the overview's attention dot wears the fill, like the Apply button,
 ///   where libadwaita would use the standalone colour.
 ///
-/// `None` (the System setting) writes no colour, so libadwaita's accent shows;
-/// only the suggested-action text rule is kept.
+/// `None` (the System setting) writes no colour, so the theme's accent shows;
+/// only the suggested-action text is pointed back at the variable, since the
+/// window's own rules give header bar and popover buttons a plain `color`.
 fn build_accent_css(css_class: &str, accent: Option<&tililix_core::accent::Accent>) -> String {
     let c = css_class;
-    let suggested_text = format!(
-        ".{c} button.suggested-action, .{c} dialog headerbar button.suggested-action {{ \
-             color: var(--accent-fg-color); \
-         }}"
-    );
+    let suggested =
+        format!(".{c} button.suggested-action, .{c} dialog headerbar button.suggested-action");
     let Some(accent) = accent else {
-        return suggested_text;
+        return format!("{suggested} {{ color: var(--accent-fg-color); }}");
     };
     let fill = crate::scoped_css::rgb(accent.fill);
     let on_fill = accent.on_fill.css();
@@ -607,7 +605,7 @@ fn build_accent_css(css_class: &str, accent: Option<&tililix_core::accent::Accen
              --accent-fg-color: {on_fill}; \
              --accent-color: {standalone}; \
          }} \
-         {suggested_text} \
+         {suggested} {{ background-color: {fill}; color: {on_fill}; }} \
          .{c} tabthumbnail .needs-attention > widget {{ \
              background: {fill}; \
              box-shadow: 0 1px 2px color-mix(in srgb, {fill} 40%, transparent); \
@@ -2250,11 +2248,11 @@ mod tests {
         );
     }
 
-    /// The overview's attention dot wears the fill, like the Apply button,
-    /// and suggested buttons get their text colour back from libadwaita's
-    /// variable, which the window's own button colour rules would hide.
+    /// The overview's attention dot and suggested buttons wear the fill
+    /// directly, so a theme that pins `@accent_bg_color` cannot repaint them;
+    /// the buttons' text is the colour chosen for that fill.
     #[test]
-    fn the_overview_dot_and_suggested_text_follow_the_accent() {
+    fn the_overview_dot_and_suggested_buttons_wear_the_accent() {
         use tililix_core::notify::AccentColor;
         let dark = scheme("#101010", "#eeeeee");
         let accent = AccentColor::Red.scheme_accent(&dark).expect("not System");
@@ -2274,14 +2272,19 @@ mod tests {
             let body =
                 rule_body(&css, selector).unwrap_or_else(|| panic!("no rule for {selector}"));
             assert!(
-                body.contains("color: var(--accent-fg-color);"),
+                body.contains(&format!("background-color: {fill};")),
+                "{selector}: {body}"
+            );
+            assert!(
+                body.contains(&format!(" color: {};", accent.on_fill.css())),
                 "{selector}: {body}"
             );
         }
     }
 
-    /// Under System the window writes no accent colour at all; the
-    /// suggested buttons' text still points at libadwaita's variable.
+    /// Under System the window writes no accent colour at all, no fill
+    /// either; the suggested buttons' text still points at libadwaita's
+    /// variable.
     #[test]
     fn the_system_accent_is_left_to_libadwaita() {
         use tililix_core::notify::AccentColor;
