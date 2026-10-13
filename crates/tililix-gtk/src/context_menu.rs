@@ -243,7 +243,8 @@ fn draw_swatch(
 /// the action lookup finds nothing and the item silently does nothing — while
 /// still rendering sensitive and focusable. Deferring the unparent to an idle
 /// lets the click finish against an intact hierarchy first.
-fn attach_transient(popover: &gtk4::PopoverMenu, parent: &impl IsA<gtk4::Widget>) {
+pub(crate) fn attach_transient(popover: &impl IsA<gtk4::Popover>, parent: &impl IsA<gtk4::Widget>) {
+    let popover = popover.upcast_ref::<gtk4::Popover>();
     popover.set_parent(parent);
     popover.connect_closed(|popover| {
         let popover = popover.clone();

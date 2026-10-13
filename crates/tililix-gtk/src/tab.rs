@@ -442,6 +442,33 @@ mod imp {
                 terminal_group.add_action(&action);
             }
 
+            // Opened from an idle, after any focus grab already queued (a
+            // popover closing queues one back to the terminal), so that grab
+            // cannot take the focus from the chooser's search entry. `busy`
+            // spans the queued idle and the open chooser: a second press in
+            // that window would stack a second chooser.
+            let action_insert_emoji = gio::SimpleAction::new("insert-emoji", None);
+            let w = widget.downgrade();
+            let busy = std::rc::Rc::new(Cell::new(false));
+            action_insert_emoji.connect_activate(move |_, _| {
+                if busy.replace(true) {
+                    return;
+                }
+                let (w, busy) = (w.clone(), busy.clone());
+                glib::idle_add_local_once(move || {
+                    let chooser = w
+                        .upgrade()
+                        .and_then(|s| s.show_emoji_chooser(s.focused_pane()));
+                    match chooser {
+                        Some(chooser) => {
+                            chooser.connect_closed(move |_| busy.set(false));
+                        }
+                        None => busy.set(false),
+                    }
+                });
+            });
+            terminal_group.add_action(&action_insert_emoji);
+
             let action_switch_profile =
                 gio::SimpleAction::new("switch-profile", Some(&String::static_variant_type()));
             let w = widget.downgrade();
@@ -2909,6 +2936,38 @@ impl TabWidget {
         )));
         self.refocus_terminal_on_close(&popover);
         popover.popup();
+    }
+
+    /// Opens an emoji chooser pointing at `pane_id`'s cursor cell; a picked
+    /// emoji is sent to that pane as typed text.
+    ///
+    /// Parented to the pane's wrapper, not the terminal: events in a popover
+    /// bubble through its parent, and the terminal's key controller would
+    /// send the chooser's unhandled keys to the shell. The terminal fills the
+    /// wrapper, so its logical coordinates are the wrapper's. With no cursor
+    /// rect yet the chooser points at the whole pane. `None` when the pane
+    /// is gone.
+    pub(crate) fn show_emoji_chooser(
+        &self,
+        pane_id: tililix_core::PaneId,
+    ) -> Option<gtk4::EmojiChooser> {
+        let (Some(wrapper), Some(terminal)) =
+            (self.wrapper_for(pane_id), self.terminal_for(pane_id))
+        else {
+            return None;
+        };
+        let chooser = gtk4::EmojiChooser::new();
+        crate::context_menu::attach_transient(&chooser, &wrapper);
+        chooser.set_pointing_to(terminal.imp().cursor_rect_logical().as_ref());
+        let weak = terminal.downgrade();
+        chooser.connect_emoji_picked(move |_, emoji| {
+            if let Some(terminal) = weak.upgrade() {
+                terminal.imp().commit_text(emoji);
+            }
+        });
+        self.refocus_terminal_on_close(&chooser);
+        chooser.popup();
+        Some(chooser)
     }
 
     /// Shows the pane-header right-click popover for the given pane.
