@@ -12,7 +12,9 @@ use fixture::{
 };
 use golden_common::Image;
 use tililix_render::testing::apis_under_test;
-use tililix_render::types::{CursorStyle, FrameParams, SrgbAlpha, UnfocusedEffects};
+use tililix_render::types::{
+    CursorStyle, FrameParams, PreeditOverlay, PreeditOverlayCell, SrgbAlpha, UnfocusedEffects,
+};
 use tililix_vt::snapshot::Snapshot;
 
 /// Large enough to show ligature shapes, small enough for tiny PNGs.
@@ -687,4 +689,61 @@ fn concealed_text() {
             );
         },
     );
+}
+
+/// An IME composition replaces the cursor: its glyphs are drawn underlined from the cursor
+/// cell and the block cursor is not. Same snapshot as a frame that drew the cursor: the
+/// params alone move the frame. Probe-only, no golden.
+#[test]
+fn a_preedit_draws_underlined_glyphs_and_hides_the_cursor() {
+    for api in apis_under_test() {
+        let mut fx = Fixture::new(api, "Fira Code", POINTS);
+        let mut term = fx.terminal(1, 8);
+        let mut snap = Snapshot::new();
+        refresh(&mut term, &mut snap, b"\x1b[1;3H");
+        let mut p = fx.params(&snap);
+        p.cursor_visible = true;
+        let (_, before) = fx.draw(&snap, &p);
+        assert!(
+            near(px(&before, fx.corner(&p, 0, 2)), opaque(FOREGROUND), 2),
+            "{api:?}: block cursor before the preedit"
+        );
+        p.preedit = Some(PreeditOverlay {
+            row: 0,
+            cells: vec![
+                PreeditOverlayCell {
+                    col: 2,
+                    width: 1,
+                    text: "a".to_owned(),
+                    active: false,
+                },
+                PreeditOverlayCell {
+                    col: 3,
+                    width: 1,
+                    text: "b".to_owned(),
+                    active: false,
+                },
+            ],
+            caret_col: None,
+        });
+        let (_, img) = fx.draw(&snap, &p);
+        let m = fx.metrics;
+        let underline = |col: u32| {
+            (col * m.width..(col + 1) * m.width)
+                .filter(|&x| luma(px(&img, (x, m.underline_position))) > 120)
+                .count()
+        };
+        assert!(
+            underline(2) >= (m.width / 2) as usize && underline(3) >= (m.width / 2) as usize,
+            "{api:?}: underline under the preedit"
+        );
+        assert!(
+            fx.in_cell(&p, &img, 0, 2, |c| luma(c) > 120) > underline(2),
+            "{api:?}: 'a' inked above its underline"
+        );
+        assert!(
+            near(px(&img, fx.corner(&p, 0, 2)), opaque(BACKGROUND), 2),
+            "{api:?}: no block cursor under the preedit"
+        );
+    }
 }

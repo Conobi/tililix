@@ -11,6 +11,7 @@ mod kitty;
 mod moves;
 mod overlay;
 mod pool;
+mod preedit;
 mod rows;
 
 use std::marker::PhantomData;
@@ -108,6 +109,9 @@ pub struct Renderer {
     rows: Vec<RowState>,
     /// Viewport cell of the cursor at the last frame, whatever its visibility.
     cursor_at: Option<(usize, usize)>,
+    /// Glyph-buffer range of the preedit overlay in the last upload; a stack frame draws it
+    /// over its output, also when it reuses its pictures.
+    preedit: Range<u32>,
     /// Device size of the last frame.
     size_px: Option<(u32, u32)>,
     /// Snapshot generation the row state reflects; None forces a full rebuild.
@@ -139,6 +143,8 @@ struct Scratch {
     shaped: Vec<ShapedGlyph>,
     bg: Vec<BgInstance>,
     glyphs: Vec<GlyphInstance>,
+    /// The preedit overlay's quads, built before the atlas sync (`build_preedit`).
+    preedit: Vec<GlyphInstance>,
     dirty: Vec<bool>,
     /// Per cell of the row being rebuilt: the x extent of its own ink (`rows::anchor_clusters`).
     inked: Vec<Option<(i64, i64)>>,
@@ -154,6 +160,7 @@ impl Scratch {
             + self.shaped.capacity() * size_of::<ShapedGlyph>()
             + self.bg.capacity() * size_of::<BgInstance>()
             + self.glyphs.capacity() * size_of::<GlyphInstance>()
+            + self.preedit.capacity() * size_of::<GlyphInstance>()
             + self.dirty.capacity()
             + self.inked.capacity() * size_of::<Option<(i64, i64)>>()
             + self.cells_in.capacity() * size_of::<CellInput<'static>>()) as u64
@@ -165,6 +172,7 @@ struct Ranges {
     text: Range<u32>,
     selection: Range<u32>,
     url: Range<u32>,
+    preedit: Range<u32>,
     cursor: Range<u32>,
 }
 
@@ -229,6 +237,7 @@ impl Renderer {
             glyph_buf: None,
             rows: Vec::new(),
             cursor_at: None,
+            preedit: 0..0,
             size_px: None,
             seen: None,
             inputs: None,
@@ -251,6 +260,7 @@ impl Renderer {
         self.inputs = None;
         self.seen = None;
         self.cursor_at = None;
+        self.preedit = 0..0;
     }
 
     /// (Re)creates the scene target at `size_px` for a final-pass frame; a direct frame frees it.
@@ -433,10 +443,42 @@ impl Renderer {
         }
     }
 
+    /// Rebuilds the preedit overlay's quads into `scratch.preedit`; empty without a preedit.
+    fn build_preedit(
+        &mut self,
+        fonts: &mut FontSystem,
+        inputs: &Inputs<'_>,
+        metrics: &CellMetrics,
+        palette: &FramePalette,
+    ) {
+        let Inputs {
+            grid,
+            snapshot,
+            params,
+            ..
+        } = *inputs;
+        let out = &mut self.scratch.preedit;
+        out.clear();
+        if let Some(overlay) = params.preedit.as_ref() {
+            preedit::build(
+                fonts,
+                grid,
+                params.feature_set,
+                overlay,
+                (snapshot.rows(), snapshot.cols()),
+                metrics,
+                params.scale,
+                preedit::PreeditColors::new(palette, params.selection_color),
+                out,
+            );
+        }
+    }
+
     /// Concatenates the rows' instances (selected glyphs get the selection blended into their
-    /// `bg`), then appends selection, URL underline and cursor quads (block cursor: then its
-    /// cell's glyphs in the cell's background, over the cursor colour); glyph-buffer ranges in
-    /// draw order.
+    /// `bg`), then appends selection, URL underline, the preedit overlay, and the cursor
+    /// quads (block cursor: then its cell's glyphs in the cell's background, over the cursor
+    /// colour); no cursor quad while the preedit overlay drew anything. Glyph-buffer ranges
+    /// in draw order.
     fn assemble(
         &mut self,
         snap: &Snapshot,
@@ -448,7 +490,12 @@ impl Renderer {
         let (rows, cols) = (snap.rows(), snap.cols());
         let selected = snap.visible_selection();
         let selection_color = colors::straight(params.selection_color);
-        let Scratch { bg, glyphs, .. } = &mut self.scratch;
+        let Scratch {
+            bg,
+            glyphs,
+            preedit: preedit_quads,
+            ..
+        } = &mut self.scratch;
         bg.clear();
         glyphs.clear();
         for (row, state) in self.rows.iter().enumerate() {
@@ -488,7 +535,12 @@ impl Renderer {
             );
         }
         let url = selection.end..idx(glyphs.len());
-        if let (true, Some((row, col))) = (params.cursor_visible, self.cursor_at) {
+        glyphs.extend_from_slice(preedit_quads);
+        let preedit = url.end..idx(glyphs.len());
+        // A preedit that drew stands in for the cursor; one that drew nothing (row past the
+        // grid, every cell clipped) leaves it. `cursor_quad` still reports the cursor.
+        let cursor_drawn = params.cursor_visible && preedit.is_empty();
+        if let (true, Some((row, col))) = (cursor_drawn, self.cursor_at) {
             let cell = snap.screen().cell(row, col);
             let span = rows::span(cell);
             let lead = rows::lead_col(snap.screen().row(row), col);
@@ -508,19 +560,20 @@ impl Renderer {
                 }
             }
         }
-        let cursor = url.end..idx(glyphs.len());
+        let cursor = preedit.end..idx(glyphs.len());
         Ranges {
             text,
             selection,
             url,
+            preedit,
             cursor,
         }
     }
 
     /// Kitty below-bg, backgrounds, Kitty below-text, glyphs, Kitty above-text, selection,
-    /// URL, cursor: everything after the clear. Backgrounds go before every glyph so ligature
-    /// ink may spill into neighbour cells. Images are cropped to the grid so none paints over
-    /// the inset strip or the slivers.
+    /// URL, preedit, cursor: everything after the clear. Backgrounds go before every glyph so
+    /// ligature ink may spill into neighbour cells. Images are cropped to the grid so none
+    /// paints over the inset strip or the slivers.
     fn paint_layers(
         &self,
         painter: &mut Painter<'_>,
@@ -530,6 +583,7 @@ impl Renderer {
     ) {
         self.paint_text(painter, ranges, snapshot, cell_px);
         if let Some(glyphs) = self.glyph_buf.as_ref() {
+            draw_range(painter, glyphs, &ranges.preedit);
             draw_range(painter, glyphs, &ranges.cursor);
         }
     }
@@ -594,8 +648,9 @@ impl Renderer {
         painter.finish(present).map_err(RenderError::from)
     }
 
-    /// Rows, atlas sync, overlays, instance uploads and Kitty textures: everything a scene
-    /// draw reads.
+    /// Rows, the preedit overlay, atlas sync, overlays, instance uploads and Kitty textures:
+    /// everything a scene draw reads. The overlay is built before the sync (its glyphs may be
+    /// new) and again when the rows' rasterising reset the atlas under it.
     fn prepare(
         &mut self,
         gl: &Gl,
@@ -612,12 +667,18 @@ impl Renderer {
         } = *inputs;
         let metrics = fonts.metrics(grid);
         stats.rows_in_frame = idx(snapshot.rows());
+        let epoch = fonts.epoch(grid);
+        self.build_preedit(fonts, inputs, &metrics, palette);
         stats.rows_rebuilt = self.update_rows(fonts, inputs, metrics, palette);
+        if fonts.epoch(grid) != epoch {
+            self.build_preedit(fonts, inputs, &metrics, palette);
+        }
         for format in [AtlasFormat::R8, AtlasFormat::Rgba8] {
             stats.upload_atlas_bytes += gl.sync_atlas(grid.id(), &fonts.atlas(grid, format))?;
             fonts.mark_synced(grid, format);
         }
         let ranges = self.assemble(snapshot, params, &metrics, palette, pond);
+        self.preedit = ranges.preedit.clone();
         stats.upload_instance_bytes += upload(gl, &mut self.bg_buf, &self.scratch.bg)?;
         stats.upload_instance_bytes += upload(gl, &mut self.glyph_buf, &self.scratch.glyphs)?;
         self.images.sync(gl, snapshot.kitty(), stats)?;
