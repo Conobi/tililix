@@ -90,8 +90,9 @@ impl super::TerminalWidget {
         self.queue_draw();
     }
 
-    /// Attaches the focus controller, which starts the blink on focus-in and
-    /// stops it on focus-out.
+    /// Attaches the focus controller: focus-in starts the blink and tells the
+    /// input method; focus-out stops both. GTK also sends it enter/leave when
+    /// the window turns active/inactive.
     pub(super) fn install_focus_controller(&self) {
         let widget = self.obj();
         // --- Focus tracking ---
@@ -101,7 +102,9 @@ impl super::TerminalWidget {
             let Some(widget) = weak_widget.upgrade() else {
                 return;
             };
-            widget.imp().on_focus_change(true);
+            let imp = widget.imp();
+            imp.ime_focus_in();
+            imp.on_focus_change(true);
         });
         let weak_widget = widget.downgrade();
         focus_controller.connect_leave(move |_ctrl| {
@@ -115,6 +118,7 @@ impl super::TerminalWidget {
             if matches!(action, tililix_core::RepeatAction::CancelTimer) {
                 imp.cancel_repeat_timer();
             }
+            imp.ime_focus_out();
             imp.on_focus_change(false);
         });
         widget.add_controller(focus_controller);

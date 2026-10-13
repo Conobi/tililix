@@ -210,6 +210,32 @@ impl super::TerminalWidget {
         (!consumed).then_some(commit)
     }
 
+    /// The pane is realized: the IM can place its windows relative to it.
+    pub(super) fn ime_attach(&self) {
+        self.ime.context.set_client_widget(Some(&*self.obj()));
+    }
+
+    /// The pane is unrealized: the IM forgets it until the next realize.
+    pub(super) fn ime_detach(&self) {
+        self.ime.context.set_client_widget(None::<&gtk4::Widget>);
+    }
+
+    /// Focus entered the pane, or its window became active again (GTK sends
+    /// the focus controller an enter for both).
+    pub(super) fn ime_focus_in(&self) {
+        self.ime.context.focus_in();
+    }
+
+    /// Focus left the pane, or its window turned inactive: the IM hears it
+    /// and any composition ends. `reset` too, because the simple context has
+    /// no focus-out of its own and would carry a dead key into the next focus.
+    pub(super) fn ime_focus_out(&self) {
+        self.ime.context.focus_out();
+        self.ime.context.reset();
+        self.ime.composing.set(false);
+        self.clear_preedit();
+    }
+
     /// A shortcut ran: a composition in progress is abandoned, as in Ghostty.
     /// Outside one, IM state (such as quote pairing) is kept.
     pub(super) fn reset_im_after_shortcut(&self) {

@@ -344,6 +344,16 @@ impl WidgetImpl for TerminalWidget {
         };
         (min, nat, -1, -1)
     }
+
+    fn realize(&self) {
+        self.parent_realize();
+        self.ime_attach();
+    }
+
+    fn unrealize(&self) {
+        self.ime_detach();
+        self.parent_unrealize();
+    }
 }
 
 impl TerminalWidget {
