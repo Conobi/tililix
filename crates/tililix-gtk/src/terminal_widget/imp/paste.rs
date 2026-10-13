@@ -47,7 +47,7 @@ impl super::TerminalWidget {
                 return;
             }
 
-            if tililix_vt::paste::is_privileged_paste(&text) {
+            if tililix_core::paste_risk::is_privileged_paste(&text) {
                 let dismissed = widget
                     .ancestor(crate::tab::TabWidget::static_type())
                     .and_downcast_ref::<crate::tab::TabWidget>()
