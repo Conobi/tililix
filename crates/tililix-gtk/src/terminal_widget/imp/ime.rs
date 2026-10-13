@@ -157,13 +157,6 @@ impl super::TerminalWidget {
     }
 
     /// The preedit to draw over the cursor; `None` when the IM shows nothing.
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "read by display tests until the renderer draws it"
-        )
-    )]
     pub(crate) fn preedit(&self) -> Option<PreeditInput> {
         self.ime.preedit.borrow().clone()
     }

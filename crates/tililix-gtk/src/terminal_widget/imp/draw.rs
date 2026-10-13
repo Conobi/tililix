@@ -9,8 +9,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tililix_core::bench::LockSite;
+use tililix_core::preedit::{PreeditInput, PreeditStyle};
 use tililix_core::{PaneBackground, ShaderAnimation};
-use tililix_render::types::{FeatureSetId, FrameParams, ShaderFrame, SrgbAlpha, UnfocusedEffects};
+use tililix_render::types::{
+    FeatureSetId, FrameParams, PreeditOverlay, PreeditOverlayCell, ShaderFrame, SrgbAlpha,
+    UnfocusedEffects,
+};
 use tililix_term::hold::{self, HoldDecision, HOLD_TIMEOUT};
 use tililix_term::pacing::Route;
 use tililix_term::shared::{DrawLockPolicy, LockMode, LockOutcome, TerminalShared, TryLock};
@@ -138,6 +142,8 @@ pub(in crate::terminal_widget) struct FrameInputs {
     pub(in crate::terminal_widget) opacity: f64,
     /// Set by the frame after the snapshot is read; `None` draws the plain path.
     pub(in crate::terminal_widget) shader: Option<ShaderFrame>,
+    /// The input method's composition; laid out at the cursor by `frame_params`.
+    pub(in crate::terminal_widget) preedit: Option<PreeditInput>,
 }
 
 /// The frame's params. The default background is always filled: the pushed
@@ -191,9 +197,44 @@ pub(in crate::terminal_widget) fn frame_params(
         },
         ligatures: inputs.ligatures,
         feature_set: inputs.feature_set,
-        preedit: None,
+        preedit: inputs
+            .preedit
+            .as_ref()
+            .and_then(|input| preedit_overlay(input, snap)),
         shader: inputs.shader.clone(),
     }
+}
+
+/// The composition laid out at the cursor cell by core's rules (one row, shifted left at
+/// the right edge, scrolled to keep the caret), as the renderer's overlay. Drawn whatever
+/// the cursor's DECTCEM visibility, and re-laid out every frame, so it follows the cursor
+/// across screen switches, resizes and font zoom. None while the cursor is outside the
+/// viewport or nothing of the text is visible.
+fn preedit_overlay(input: &PreeditInput, snap: &Snapshot) -> Option<PreeditOverlay> {
+    let cursor = snap
+        .cursor()
+        .filter(|c| c.row < snap.rows() && c.col < snap.cols())?;
+    let row = u16::try_from(cursor.row).ok()?;
+    let col = u16::try_from(cursor.col).ok()?;
+    let cols = u16::try_from(snap.cols()).unwrap_or(u16::MAX);
+    let layout = tililix_core::preedit::layout(input, col, cols);
+    if layout.cells.is_empty() {
+        return None;
+    }
+    Some(PreeditOverlay {
+        row,
+        cells: layout
+            .cells
+            .into_iter()
+            .map(|cell| PreeditOverlayCell {
+                col: cell.col,
+                width: cell.width,
+                text: cell.text,
+                active: cell.style == PreeditStyle::Active,
+            })
+            .collect(),
+        caret_col: layout.caret_col,
+    })
 }
 
 /// The renderer's cursor style for a DECSCUSR shape.
@@ -421,6 +462,7 @@ impl super::TerminalWidget {
                 global_background_opacity()
             },
             shader: None,
+            preedit: self.preedit(),
         })
     }
 
@@ -1169,6 +1211,7 @@ mod frame_params_tests {
             background: None,
             opacity: 0.92,
             shader: None,
+            preedit: None,
         }
     }
 
