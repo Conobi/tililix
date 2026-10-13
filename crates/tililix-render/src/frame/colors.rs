@@ -232,6 +232,7 @@ pub(super) mod tests {
             },
             ligatures: true,
             feature_set: FeatureSetId::DEFAULT,
+            preedit: None,
             shader: None,
         }
     }

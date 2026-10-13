@@ -54,6 +54,7 @@ fn frames(c: &mut Criterion) {
         },
         ligatures: true,
         feature_set,
+        preedit: None,
         shader: None,
     };
     let mut renderer = Renderer::new();

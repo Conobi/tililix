@@ -364,6 +364,29 @@ pub struct StackStep {
     pub program: StackProgram,
 }
 
+/// One grapheme cluster of an IME composition, placed by the caller.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PreeditOverlayCell {
+    pub col: u16,
+    /// 1 or 2 columns.
+    pub width: u8,
+    pub text: String,
+    /// The clause being converted: drawn in the selection colours, not underlined.
+    pub active: bool,
+}
+
+/// An IME composition drawn on viewport row `row` as UI: over the text, the selection and
+/// the URL underline, in place of the cursor, and over any shader's output.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PreeditOverlay {
+    pub row: u16,
+    /// Left to right; cells reaching past the grid are not drawn.
+    pub cells: Vec<PreeditOverlayCell>,
+    /// Left edge of the caret bar, `0..=cols` (`cols`: flush with the row's right edge);
+    /// None draws no caret.
+    pub caret_col: Option<u16>,
+}
+
 /// Widget-owned half of a frame; the snapshot is the other half. Plain data, Send + 'static.
 /// DECSCNM, the viewport top and the selection are NOT params: they come from the snapshot.
 #[derive(Debug, Clone, PartialEq)]
@@ -387,6 +410,9 @@ pub struct FrameParams {
     pub ligatures: bool,
     /// Interned by `FontSystem::intern_features` with this `ligatures` value.
     pub feature_set: FeatureSetId,
+    /// The IME composition at the cursor. While Some, the cursor is not drawn, but the
+    /// shader cursor uniforms and `cursor_drawn` still report it.
+    pub preedit: Option<PreeditOverlay>,
     /// Some only while the pane's chain is ready; None renders unshaded.
     pub shader: Option<ShaderFrame>,
 }
@@ -421,6 +447,7 @@ impl FrameParams {
             background,
             ligatures,
             feature_set,
+            preedit,
             shader: _,
         } = self;
         let mut h = std::hash::DefaultHasher::new();
@@ -437,6 +464,7 @@ impl FrameParams {
         hash_colour(background, &mut h);
         ligatures.hash(&mut h);
         feature_set.hash(&mut h);
+        preedit.hash(&mut h);
         shader.map(|s| (&s.stack, s.anim_seq)).hash(&mut h);
         h.finish()
     }
@@ -740,6 +768,7 @@ const _: () = {
     send_static::<SlotId>();
     send_static::<StackEntry>();
     send_static::<StackStep>();
+    send_static::<PreeditOverlay>();
     send_static::<FrameParams>();
     send_static::<FrameKey>();
     send_static::<TargetId>();
@@ -780,6 +809,7 @@ mod tests {
             background: colour,
             ligatures: true,
             feature_set: FeatureSetId::DEFAULT,
+            preedit: None,
             shader,
         }
     }

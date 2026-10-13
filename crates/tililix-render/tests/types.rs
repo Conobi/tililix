@@ -189,6 +189,7 @@ mod frame_types {
             },
             ligatures: true,
             feature_set: FeatureSetId::DEFAULT,
+            preedit: None,
             shader: None,
         }
     }

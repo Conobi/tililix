@@ -127,6 +127,7 @@ impl Fixture {
             },
             ligatures: true,
             feature_set: self.feature_set,
+            preedit: None,
             shader: None,
         }
     }
