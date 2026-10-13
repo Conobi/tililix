@@ -8,6 +8,43 @@ use std::ops::Range;
 use glib::translate::IntoGlib;
 use tililix_core::preedit::{PreeditFlags, PreeditInput};
 
+/// Whether the IM was composing when the key event being filtered began.
+/// IBus commits before `preedit-end` and the simple context after, so the
+/// live `composing` flag alone cannot tell a confirming key from typing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum InKey {
+    Composing,
+    NotComposing,
+}
+
+/// Step 4 of the key flow: the IM handled the key and owns it, so nothing is
+/// looked up, encoded or repeated. A handled key still goes on when the IM
+/// committed text for it outside any composition (plain typing through the
+/// simple context): that text travels with the key.
+pub(super) fn im_consumed(
+    handled: bool,
+    composing: bool,
+    in_key: InKey,
+    commit_empty: bool,
+) -> bool {
+    handled && (composing || in_key == InKey::Composing || commit_empty)
+}
+
+/// Whether a `commit` joins the key being filtered rather than being sent
+/// on its own.
+pub(super) fn commit_joins_key(in_key: Option<InKey>) -> bool {
+    in_key == Some(InKey::NotComposing)
+}
+
+/// Whether a key's bytes are its own and may be repeated by the fallback
+/// timer: no commit, or a commit that is just the key's character.
+pub(super) fn key_owns_text(commit: &str, keyval: gdk4::Key) -> bool {
+    commit.is_empty()
+        || keyval
+            .to_unicode()
+            .is_some_and(|ch| commit.chars().eq([ch]))
+}
+
 /// The IM's preedit as the core model's input: Pango byte ranges become char
 /// ranges (an open end is clamped to the text). Only the attributes the
 /// model knows are kept: background, foreground, a bold-or-heavier weight as
@@ -205,5 +242,41 @@ mod tests {
         let attrs = pango::AttrList::new();
         assert_eq!(preedit_input("ab", &attrs, 9).caret, Some(2));
         assert_eq!(preedit_input("ab", &attrs, -1).caret, None);
+    }
+
+    #[test]
+    fn an_unhandled_key_is_never_consumed() {
+        for in_key in [InKey::Composing, InKey::NotComposing] {
+            assert!(!im_consumed(false, true, in_key, true));
+        }
+    }
+
+    /// Mid-composition, a key that ends a composition (IBus commits before
+    /// `preedit-end`, Enter confirming a conversion), and a handled key with
+    /// no text (IBus's emoji hotkey) are all the IM's.
+    #[test]
+    fn a_handled_key_is_consumed_unless_it_carries_plain_typing() {
+        assert!(im_consumed(true, true, InKey::NotComposing, false));
+        assert!(im_consumed(true, false, InKey::Composing, false));
+        assert!(im_consumed(true, false, InKey::NotComposing, true));
+        // The simple context committing "a" for the A key: the key goes on.
+        assert!(!im_consumed(true, false, InKey::NotComposing, false));
+    }
+
+    #[test]
+    fn only_a_commit_inside_a_plain_key_joins_it() {
+        assert!(commit_joins_key(Some(InKey::NotComposing)));
+        assert!(!commit_joins_key(Some(InKey::Composing)));
+        assert!(!commit_joins_key(None));
+    }
+
+    /// The fallback repeat repeats the key's own character, never a commit.
+    #[test]
+    fn only_the_key_s_own_text_repeats() {
+        assert!(key_owns_text("", gdk4::Key::Return));
+        assert!(key_owns_text("a", gdk4::Key::a));
+        assert!(key_owns_text("A", gdk4::Key::A));
+        assert!(!key_owns_text("é", gdk4::Key::e));
+        assert!(!key_owns_text("ab", gdk4::Key::a));
     }
 }
