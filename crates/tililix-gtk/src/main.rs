@@ -6,6 +6,8 @@
 //! file and print, and bare `tililix` forwards to a running instance or
 //! becomes one.
 
+#![deny(unsafe_code)]
+
 mod accent;
 mod application;
 #[cfg(feature = "bench")]
@@ -21,6 +23,7 @@ mod desktop_notify;
 mod desktop_sink;
 mod dnd;
 mod event_sound;
+#[allow(unsafe_code)]
 mod ffi;
 mod gl_context;
 pub mod input;

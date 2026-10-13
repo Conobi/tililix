@@ -2,11 +2,13 @@
 //!
 //! Provides [`Terminal`], [`Screen`], [`Cell`], and input encoding types that
 //! wrap the libghostty-vt C API behind a safe Rust interface. All unsafe FFI
-//! is isolated in the private `ffi` module.
+//! is isolated in the `ffi` module; the compiler enforces it (`unsafe_code`
+//! is denied everywhere else).
 //!
 //! # Architecture
 //!
-//! - `ffi` (private) -- Raw `extern "C"` declarations. All `unsafe` lives here.
+//! - [`ffi`] -- Raw `extern "C"` declarations and their safe wrappers. All
+//!   `unsafe` lives here; only its constants and types are public.
 //! - [`terminal`] -- Safe terminal lifecycle: create, feed, resize, query.
 //! - [`snapshot`] -- The owned frame the renderer draws, refreshed in two phases.
 //! - [`cell`] -- Cell content and style attributes.
@@ -23,6 +25,9 @@
 //! assert_eq!(snap.screen().cell(0, 0).c, 'H');
 //! ```
 
+#![deny(unsafe_code)]
+
+#[allow(unsafe_code)]
 pub mod ffi;
 
 pub mod callbacks;

@@ -4,6 +4,8 @@
 //! config parsing, profile management, color schemes, the PanedModel binary
 //! tree, action constants, and common type definitions. No GTK dependency.
 
+#![forbid(unsafe_code)]
+
 /// Expands to the application id literal, `bi.cono.tililix.Tililix`.
 ///
 /// A macro rather than only a `const` so that other names can be built from it

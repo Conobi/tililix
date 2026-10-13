@@ -34,7 +34,14 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! Every `unsafe` block (fork/exec, ioctl, the raw syscalls) lives in the
+//! private `ffi` module, each behind a safe function; the crate root denies
+//! `unsafe_code` everywhere else.
 
+#![deny(unsafe_code)]
+
+#[allow(unsafe_code)]
 mod ffi;
 mod launch;
 mod spawn;

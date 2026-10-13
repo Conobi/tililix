@@ -1,6 +1,7 @@
-//! libcanberra, opened at run time with `libloading`. All `unsafe` added to
-//! tililix-gtk since the event-sound player lives here, each call wrapped in
-//! a safe function.
+//! libcanberra, opened at run time with `libloading`. Every `unsafe` of
+//! tililix-gtk lives here, each call wrapped in a safe function; the crate
+//! root denies `unsafe_code` everywhere else. libghostty-vt is reached only
+//! through tililix-vt's safe API.
 //!
 //! libcanberra is optional: a missing library or symbol is an `Err`, never a
 //! crash. Its API is thread-safe, but a [`Context`] is `!Send`, so it stays
