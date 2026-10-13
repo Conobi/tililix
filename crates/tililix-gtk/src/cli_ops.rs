@@ -21,8 +21,8 @@ use crate::application::Application;
 /// A validated request for one new pane: everything checked, nothing created yet.
 #[derive(Debug, Clone)]
 pub(crate) struct NewPane {
-    /// Always explicit, so a later change of the default profile does not follow the pane.
-    pub(crate) profile: String,
+    /// `None` follows the default profile, even after it changes.
+    pub(crate) profile: Option<String>,
     /// Custom tab title, checked against the tab title rules.
     pub(crate) title: Option<String>,
     pub(crate) launch: Launch,
@@ -39,7 +39,7 @@ pub(crate) fn prepare(
 }
 
 /// Validates `opts`. Without `--profile` the pane takes `inherited` (the
-/// target pane's profile), else the default profile.
+/// target pane's override), else none: it follows the default profile.
 ///
 /// # Errors
 ///
@@ -54,8 +54,8 @@ pub(crate) fn prepare_with(
         Some(name) if !profile_names(config).contains(name) => {
             return Err(CliError::NoSuchProfile(name.clone()))
         }
-        Some(name) => name.clone(),
-        None => inherited.unwrap_or_else(|| config.default_profile.clone()),
+        Some(name) => Some(name.clone()),
+        None => inherited,
     };
     let title = opts
         .title
@@ -63,7 +63,7 @@ pub(crate) fn prepare_with(
         .map(checked_title)
         .transpose()?
         .flatten();
-    let launch = crate::pane_launch::for_request(config, &profile, opts, caller_cwd)?;
+    let launch = crate::pane_launch::for_request(config, profile.as_deref(), opts, caller_cwd)?;
     Ok(NewPane {
         profile,
         title,
@@ -119,7 +119,7 @@ pub(crate) fn dress_new_pane(
         let ws = app.workspace();
         let mut ws = ws.borrow_mut();
         // `NoOp` (already that profile) needs no re-render, so it is dropped.
-        parts.extend(ws.set_pane_profile(tid, pane, Some(request.profile)).ok());
+        parts.extend(ws.set_pane_profile(tid, pane, request.profile).ok());
         if let Some(title) = request.title {
             parts.extend(ws.set_custom_title(tid, Some(title)).ok());
         }
@@ -318,7 +318,7 @@ pub(crate) fn split(
         .split_pane_at(
             at.pane,
             direction,
-            Some(&request.profile),
+            request.profile.as_deref(),
             None,
             Some(request.launch),
         )
@@ -557,7 +557,7 @@ mod tests {
     }
 
     #[test]
-    fn without_profile_the_inherited_one_wins_over_the_default() {
+    fn without_profile_the_pane_inherits_or_follows_the_default() {
         let got = prepare_with(
             &Config::default(),
             &SpawnOpts::default(),
@@ -565,7 +565,7 @@ mod tests {
             Some("Ops".into()),
         )
         .expect("valid");
-        assert_eq!(got.profile, "Ops");
+        assert_eq!(got.profile.as_deref(), Some("Ops"));
         let got = prepare_with(
             &Config::default(),
             &SpawnOpts::default(),
@@ -573,7 +573,7 @@ mod tests {
             None,
         )
         .expect("valid");
-        assert_eq!(got.profile, "default");
+        assert_eq!(got.profile, None);
     }
 
     #[test]

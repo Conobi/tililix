@@ -60,12 +60,11 @@ pub(crate) fn for_profile(profile: &Profile, inherited: Option<&Path>) -> Launch
 /// `BadCwd`, `CommandNotFound`, `InvalidArgs` (argv limits).
 pub(crate) fn for_request(
     config: &Config,
-    profile: &str,
+    profile: Option<&str>,
     opts: &SpawnOpts,
     caller_cwd: Option<&Path>,
 ) -> Result<Launch, CliError> {
-    let (p, _) =
-        tililix_core::resolve_profile(Some(profile), &config.default_profile, &config.profiles);
+    let (p, _) = tililix_core::resolve_profile(profile, &config.default_profile, &config.profiles);
     let cwd = opts
         .cwd
         .clone()
@@ -156,7 +155,7 @@ mod tests {
     fn cli_cwd_beats_the_callers_directory() {
         let launch = for_request(
             &Config::default(),
-            "default",
+            Some("default"),
             &request(None, Some("/tmp")),
             Some(Path::new("/")),
         )
@@ -164,7 +163,7 @@ mod tests {
         assert_eq!(launch.cwd(), Path::new("/tmp"));
         let launch = for_request(
             &Config::default(),
-            "default",
+            Some("default"),
             &request(None, None),
             Some(Path::new("/")),
         )
@@ -176,21 +175,21 @@ mod tests {
     fn cli_requests_fail_instead_of_falling_back() {
         let relative = for_request(
             &Config::default(),
-            "default",
+            Some("default"),
             &request(None, Some("tmp")),
             None,
         );
         assert!(matches!(relative, Err(CliError::BadCwd(_))));
         let missing = for_request(
             &Config::default(),
-            "default",
+            Some("default"),
             &request(None, Some("/nonexistent/x")),
             None,
         );
         assert!(matches!(missing, Err(CliError::BadCwd(_))));
         let unknown = for_request(
             &Config::default(),
-            "default",
+            Some("default"),
             &request(Some(&["tililix-no-such"]), Some("/")),
             None,
         );

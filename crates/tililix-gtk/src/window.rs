@@ -1070,7 +1070,8 @@ impl Window {
         self.imp().window_id.set(Some(id));
     }
 
-    /// Creates a tab with `profile_name`, then — when `context` is `Some`
+    /// Creates a tab with `profile_name` (`None` follows the default
+    /// profile, even after it changes), then — when `context` is `Some`
     /// — tags the **tab** with `set_tab_context`. Both summaries are
     /// merged and applied once.
     ///
@@ -1094,15 +1095,11 @@ impl Window {
         };
         let index = self.imp().tab_view.n_pages() as usize;
         let dir = self.focused_dir();
-        // Always resolve an explicit profile so the pane doesn't follow
-        // default-profile changes retroactively.
-        let effective_profile = profile_name
-            .map(String::from)
-            .or_else(|| Some(app.config().default_profile.clone()));
         let parts = {
             let ws = app.workspace();
             let mut ws = ws.borrow_mut();
-            let Ok(created) = ws.new_tab_in_window(wid, index, effective_profile) else {
+            let Ok(created) = ws.new_tab_in_window(wid, index, profile_name.map(String::from))
+            else {
                 log::warn!("create_tab_with: unknown window {wid:?}");
                 return;
             };

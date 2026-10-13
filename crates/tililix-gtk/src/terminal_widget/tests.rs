@@ -464,11 +464,10 @@ mod visibility_tests {
         let argv = ["sh", "-c", "stty -echo; exec cat"].map(std::ffi::OsString::from);
         let launch =
             tililix_pty::Launch::command(&argv, std::path::Path::new("/")).expect("sh is on PATH");
-        let profile = app.config().default_profile.clone();
         crate::cli_ops::open_window(
             &app,
             Some(crate::cli_ops::NewPane {
-                profile,
+                profile: None,
                 title: None,
                 launch,
             }),
@@ -1916,11 +1915,10 @@ mod pacer_tests {
         crate::test_display::init_test_display();
         libadwaita::init().expect("adw init");
         let app = Application::default();
-        let profile = app.config().default_profile.clone();
         let first = crate::cli_ops::open_window(
             &app,
             Some(crate::cli_ops::NewPane {
-                profile,
+                profile: None,
                 title: None,
                 launch: neutral_launch(),
             }),

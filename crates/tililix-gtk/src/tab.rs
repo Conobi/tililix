@@ -994,9 +994,9 @@ impl TabWidget {
     /// Splits `pane` through the model, applies the result, and returns the
     /// new pane.
     ///
-    /// Profile: `profile_name`, else the split pane's, else the default; it is
-    /// always stored explicitly so a later default change does not follow the
-    /// pane. `context` tags the new pane; `launch` (a validated CLI request) is
+    /// Profile: `profile_name`, else the split pane's override; with neither
+    /// the new pane stores none, so it follows the default profile when that
+    /// changes. `context` tags the new pane; `launch` (a validated CLI request) is
     /// what it runs instead of its profile's shell, which otherwise starts in
     /// `pane`'s current directory.
     ///
@@ -1027,8 +1027,7 @@ impl TabWidget {
         };
         let effective_profile = profile_name
             .map(String::from)
-            .or_else(|| self.pane_profile(pane))
-            .or_else(|| Some(app.config().default_profile.clone()));
+            .or_else(|| self.pane_profile(pane));
         let dir = self.terminal_for(pane).and_then(|t| t.current_dir());
         let (parts, new_pane) = {
             let ws = app.workspace();
