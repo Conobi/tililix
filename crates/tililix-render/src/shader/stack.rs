@@ -652,6 +652,11 @@ impl PaneStack {
         self.size
     }
 
+    /// The picture whose texture is `texture` (a `Drawn::last`); None for any other texture.
+    pub(crate) fn picture_target(&self, texture: glow::NativeTexture) -> Option<&ColorTarget> {
+        self.pictures.iter().find(|p| p.texture() == texture)
+    }
+
     /// Makes the targets `shape` needs at `size` (the whole pane) and frees the others;
     /// everything is remade on a size change.
     pub(crate) fn ensure_targets(

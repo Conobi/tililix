@@ -734,7 +734,8 @@ impl Renderer {
         })
     }
 
-    /// Pictures, uniforms, the stack's steps and the composite into `target`. While a recent
+    /// Pictures, uniforms, the stack's steps, the preedit overlay over their output and the
+    /// composite into `target`. While a recent
     /// failure is being diagnosed, GL errors left by earlier work are drained first, so none is
     /// blamed on this frame's steps. A
     /// Ghostty-only stack paints its scene and runs its passes as the unshaded path's
@@ -796,6 +797,7 @@ impl Renderer {
             (paint, drawn)
         };
         stats.shader_passes = drawn.user_passes;
+        paint.draw_calls += self.paint_preedit_over(gl, frame, &metrics, drawn.last)?;
         let present = self
             .pool
             .texture(target)
@@ -953,9 +955,9 @@ impl Renderer {
     }
 
     /// Paints the pictures a stack frame starts from: Ghostty-only, the scene (base clear,
-    /// every layer, the cursor); with a Tililix step, the text picture (every layer but the
-    /// cursor, on transparent; scheme-coloured cells leave the pond clear) and the cursor
-    /// picture (the cursor alone, on transparent). Glyphs move by `shift` (None: in place).
+    /// every layer but the preedit, the cursor); with a Tililix step, the text picture (every
+    /// layer but the preedit and the cursor, on transparent; scheme-coloured cells leave the
+    /// pond clear) and the cursor picture (the cursor alone, on transparent). Glyphs move by `shift` (None: in place).
     /// Reused while the frame key without the shader half and the stack's kind are unchanged
     /// and no step has `moveLetter` or `warp`; repainted every frame otherwise. Pictures painted
     /// with a shift are never reused.
@@ -1010,7 +1012,11 @@ impl Renderer {
         if tililix {
             self.paint_text(&mut painter, &ranges, snapshot, uniforms.cell_px);
         } else {
-            self.paint_layers(&mut painter, &ranges, snapshot, uniforms.cell_px);
+            // The preedit is UI: `paint_preedit_over` draws it over the passes' output.
+            self.paint_text(&mut painter, &ranges, snapshot, uniforms.cell_px);
+            if let Some(glyphs) = self.glyph_buf.as_ref() {
+                draw_range(&mut painter, glyphs, &ranges.cursor);
+            }
         }
         let mut paint = painter.end_offscreen()?;
         if tililix {
@@ -1031,6 +1037,35 @@ impl Renderer {
             self.stack.forget_pictures();
         }
         Ok(paint)
+    }
+
+    /// Draws the preedit overlay of the last prepared frame over `last`, the stack's final
+    /// picture, so no pass, letter move or cursor effect touches it; the draw calls (none
+    /// without a preedit). Reused pictures share the frame key, hence the overlay, of the
+    /// frame that prepared it.
+    fn paint_preedit_over(
+        &self,
+        gl: &Gl,
+        frame: &StackFrame<'_>,
+        metrics: &CellMetrics,
+        last: glow::NativeTexture,
+    ) -> Result<u32, GlError> {
+        let Some(glyphs) = self.glyph_buf.as_ref().filter(|_| !self.preedit.is_empty()) else {
+            return Ok(0);
+        };
+        let picture = self
+            .stack
+            .picture_target(last)
+            .ok_or_else(|| GlError::Other("stack picture missing".into()))?;
+        let uniforms = FrameUniforms {
+            viewport_px: self.stack.size_px(),
+            grid_origin_px: grid_origin(frame.params),
+            cell_px: (metrics.width, metrics.height),
+            grid: frame.grid.id(),
+        };
+        let mut painter = Painter::resume(gl, picture, &uniforms)?;
+        draw_range(&mut painter, glyphs, &self.preedit);
+        Ok(painter.end_offscreen()?.draw_calls)
     }
 
     /// The unshaded frame, leaving the stack state as it is (`render` frees it first).

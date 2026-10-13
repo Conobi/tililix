@@ -9,7 +9,7 @@ use crate::types::{FenceHandle, GlError, GridId, PresentMode, SrgbAlpha, TargetI
 use super::buffers::InstanceBuffer;
 use super::instances::{BgInstance, GlyphInstance, ImageInstance};
 use super::program::Program;
-use super::targets::{PresentTexture, SceneTarget};
+use super::targets::{ColorTarget, PresentTexture, SceneTarget};
 use super::textures::ImageTexture;
 use super::{Gl, GlApi};
 
@@ -36,7 +36,8 @@ pub struct PaintStats {
 /// Where a painter draws.
 #[derive(Clone, Copy)]
 enum Destination {
-    /// The scene target, which `finish` samples into the presentation texture.
+    /// A scene target or stack picture (y-up); `finish` samples a scene target into the
+    /// presentation texture.
     Scene(glow::NativeTexture),
     /// A `PresentMode::Direct` presentation texture; `finish` only fences it.
     Direct(TargetId),
@@ -68,7 +69,7 @@ impl<'g> Painter<'g> {
             scene.size_px(),
             Destination::Scene(scene.texture()),
             uniforms,
-            clear,
+            Some(clear),
         )
     }
 
@@ -91,18 +92,37 @@ impl<'g> Painter<'g> {
             out.size_px(),
             Destination::Direct(out.id()),
             uniforms,
-            clear,
+            Some(clear),
         )
     }
 
-    /// Binds `framebuffer` (sRGB writes on) and clears it; refuses a viewport of another size.
+    /// Binds a stack picture's FBO without clearing it: draws land over what it holds, as in
+    /// a scene target (y-up, sRGB writes, premultiplied blending). The picture is
+    /// `uniforms.viewport_px` in size. End with `end_offscreen`.
+    pub(crate) fn resume(
+        gl: &'g Gl,
+        picture: &ColorTarget,
+        uniforms: &FrameUniforms,
+    ) -> Result<Self, GlError> {
+        Self::open(
+            gl,
+            picture.framebuffer(),
+            uniforms.viewport_px,
+            Destination::Scene(picture.texture()),
+            uniforms,
+            None,
+        )
+    }
+
+    /// Binds `framebuffer` (sRGB writes on) and clears it to `clear` when Some; refuses a
+    /// viewport of another size.
     fn open(
         gl: &'g Gl,
         framebuffer: glow::NativeFramebuffer,
         size: (u32, u32),
         destination: Destination,
         uniforms: &FrameUniforms,
-        clear: SrgbAlpha,
+        clear: Option<SrgbAlpha>,
     ) -> Result<Self, GlError> {
         if uniforms.viewport_px != size {
             return Err(GlError::Other(format!(
@@ -111,7 +131,6 @@ impl<'g> Painter<'g> {
             )));
         }
         let raw = gl.raw();
-        let background = premultiplied_linear(clear);
         let gpu_time_ns = gl.timer_begin();
         raw.bind_framebuffer(Some(framebuffer));
         raw.viewport(size);
@@ -119,7 +138,9 @@ impl<'g> Painter<'g> {
             raw.enable(glow::FRAMEBUFFER_SRGB);
         }
         raw.blend_premultiplied();
-        raw.clear(background);
+        if let Some(clear) = clear {
+            raw.clear(premultiplied_linear(clear));
+        }
         raw.bind_vertex_array(Some(gl.vao()));
         Ok(Painter {
             gl,
