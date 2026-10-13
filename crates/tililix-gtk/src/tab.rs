@@ -1681,7 +1681,9 @@ impl TabWidget {
         overlay.add_overlay(&border_da);
 
         // -- Attention and progress, above the context rule --
-        let status = crate::pane_status::PaneStatusWidgets::new(&overlay, &header_box, font_family);
+        // The zoom reset item only shows once a pane's font can be zoomed.
+        let status =
+            crate::pane_status::PaneStatusWidgets::new(&overlay, &header_box, font_family, || {});
         // A replaced entry is dropped outside the borrow: dropping stops its
         // timers.
         let replaced = imp.pane_status.borrow_mut().insert(pane_id, status);
@@ -3427,7 +3429,7 @@ impl TabWidget {
 
     /// Shows `status` on `pane`'s status widgets in `colors` (its scheme and
     /// attention colour): in its header when it has one, else in its corner
-    /// indicator. A header that starts or stops showing attention or progress
+    /// group. A header that starts or stops showing attention or progress
     /// is revealed, or handed back to focus. The shader icon shows while `pane` is the tab's
     /// focused pane and runs a shader.
     pub(crate) fn render_pane_status(
@@ -3446,7 +3448,8 @@ impl TabWidget {
             && self
                 .terminal_for(pane)
                 .is_some_and(|terminal| crate::shaders::registry().pane_running(&terminal));
-        if !widgets.render(status, header, colors, shaders) {
+        let zoom = tililix_core::FontZoom::DEFAULT;
+        if !widgets.render(status, header, colors, shaders, zoom) {
             return;
         }
         if let Some(wrapper) = self.wrapper_for(pane) {

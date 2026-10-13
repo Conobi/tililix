@@ -1592,6 +1592,7 @@ mod tests {
             w.corner_attention_icon().as_deref(),
             Some("tililix-bell-symbolic")
         );
+        assert!(w.corner_tinted(), "every corner pill wears the tint");
         assert!(
             !w.corner_can_target(),
             "clicks and selections go to the terminal"
