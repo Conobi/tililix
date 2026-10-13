@@ -380,7 +380,8 @@ impl GhosttyInput {
         if composing {
             return None;
         }
-        text.filter(|t| !t.is_empty()).map(|t| t.as_bytes().to_vec())
+        text.filter(|t| !t.is_empty())
+            .map(|t| t.as_bytes().to_vec())
     }
 
     // -----------------------------------------------------------------------
@@ -981,8 +982,14 @@ mod tests {
     fn a_letter_encodes_through_a_borrowed_terminal() {
         let terminal = terminal();
         let mut input = GhosttyInput::new();
-        let bytes =
-            input.encode_key_press(gdk::Key::a, 38, gdk::ModifierType::empty(), "", false, &terminal);
+        let bytes = input.encode_key_press(
+            gdk::Key::a,
+            38,
+            gdk::ModifierType::empty(),
+            "",
+            false,
+            &terminal,
+        );
         assert_eq!(bytes.as_deref(), Some(&b"a"[..]));
     }
 
@@ -992,8 +999,14 @@ mod tests {
         let mut terminal = terminal();
         terminal.feed(b"\x1b[?1h");
         let mut input = GhosttyInput::new();
-        let bytes =
-            input.encode_key_press(gdk::Key::Up, 111, gdk::ModifierType::empty(), "", false, &terminal);
+        let bytes = input.encode_key_press(
+            gdk::Key::Up,
+            111,
+            gdk::ModifierType::empty(),
+            "",
+            false,
+            &terminal,
+        );
         assert_eq!(bytes.as_deref(), Some(&b"\x1bOA"[..]));
     }
 

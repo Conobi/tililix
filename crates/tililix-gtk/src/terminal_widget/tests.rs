@@ -3731,3 +3731,155 @@ mod shader_tests {
         );
     }
 }
+
+/// Input-method tests: real X keys (XTEST) on the wrapper's Xvfb, with GTK's
+/// own simple context (`GTK_IM_MODULE=simple`, set in each test's process
+/// before GTK starts), never the developer's IBus or Fcitx. GtkIMContextSimple
+/// passes no key through mid-sequence (Ctrl/Alt presses and modifier keys are
+/// swallowed), so the shortcut-reset case is covered by the focus-loss test.
+mod ime_tests {
+    use super::visibility_tests::{focused_pane, pump, seeded_app, terminal};
+    use super::*;
+    use crate::test_display::{map_spare_keysym, point_at, xdotool};
+    use glib::subclass::prelude::ObjectSubclassIsExt;
+    use gtk4::prelude::*;
+    use std::sync::mpsc::Receiver;
+
+    /// The focused pane of a fresh window, with the simple IM, the pointer
+    /// over it (so it gets the keys) and its PTY writes captured.
+    fn simple_im_pane() -> (
+        crate::application::Application,
+        TerminalWidget,
+        Receiver<Vec<u8>>,
+    ) {
+        std::env::set_var("GTK_IM_MODULE", "simple");
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        term.grab_focus();
+        pump(100);
+        assert!(term.has_focus(), "precondition: the pane has the keys");
+        let writes = term.capture_pty_writes();
+        point_at(&term);
+        pump(100);
+        (app, term, writes)
+    }
+
+    /// Everything written so far.
+    fn drain(writes: &Receiver<Vec<u8>>) -> Vec<u8> {
+        let mut out = Vec::new();
+        while let Ok(bytes) = writes.try_recv() {
+            out.extend(bytes);
+        }
+        out
+    }
+
+    /// What is written within 2 s, stopping once `expected.len()` bytes came.
+    fn written(writes: &Receiver<Vec<u8>>, expected: &[u8]) -> Vec<u8> {
+        let mut sent = Vec::new();
+        pump_until(Duration::from_secs(2), || {
+            sent.extend(drain(writes));
+            sent.len() >= expected.len()
+        });
+        sent
+    }
+
+    /// Pumps until the pane shows a preedit (`shown`) or none; false on timeout.
+    fn wait_for_preedit(term: &TerminalWidget, shown: bool) -> bool {
+        pump_until(Duration::from_secs(2), || {
+            term.imp().preedit().is_some() == shown
+        })
+    }
+
+    /// Plain typing still reaches the program; Ctrl+Shift+U `e9` shows an
+    /// underlined preedit, sends nothing, and Space commits `é`.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh ime_tests"]
+    fn ime_hex_entry_commits_the_codepoint() {
+        let (_app, term, writes) = simple_im_pane();
+        xdotool(&["key", "a"]);
+        assert_eq!(written(&writes, b"a"), b"a", "plain typing");
+
+        xdotool(&["key", "ctrl+shift+u", "e", "9"]);
+        assert!(
+            pump_until(Duration::from_secs(2), || term
+                .imp()
+                .preedit()
+                .is_some_and(|p| p.text == "ue9")),
+            "preedit: {:?}",
+            term.imp().preedit().map(|p| p.text)
+        );
+        let preedit = term.imp().preedit().expect("the hex entry shows a preedit");
+        assert!(
+            preedit
+                .attrs
+                .iter()
+                .any(|(range, flags)| *range == (0..3) && flags.underline_single),
+            "the simple context underlines the whole preedit"
+        );
+        pump_for(Duration::from_millis(100));
+        assert!(drain(&writes).is_empty(), "nothing is sent while composing");
+
+        xdotool(&["key", "space"]);
+        assert_eq!(written(&writes, "é".as_bytes()), "é".as_bytes());
+        assert!(
+            wait_for_preedit(&term, false),
+            "the commit ends the preedit"
+        );
+    }
+
+    /// A dead key shows a preedit and sends nothing; the next key commits
+    /// the composed character.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh ime_tests"]
+    fn ime_dead_key_commits_with_the_next_key() {
+        let (_app, term, writes) = simple_im_pane();
+        map_spare_keysym("dead_acute");
+        pump(100);
+        xdotool(&["key", "dead_acute"]);
+        assert!(
+            wait_for_preedit(&term, true),
+            "the dead key shows a preedit"
+        );
+        assert!(!term.imp().preedit().expect("a preedit").text.is_empty());
+        pump_for(Duration::from_millis(100));
+        assert!(drain(&writes).is_empty(), "nothing is sent while composing");
+
+        xdotool(&["key", "e"]);
+        assert_eq!(written(&writes, "é".as_bytes()), "é".as_bytes());
+        assert!(
+            wait_for_preedit(&term, false),
+            "the commit ends the preedit"
+        );
+    }
+
+    /// Focus loss clears the preedit and ends the composition: after
+    /// refocusing, `e` is just `e`.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh ime_tests"]
+    fn ime_focus_loss_clears_the_preedit() {
+        let (_app, term, writes) = simple_im_pane();
+        map_spare_keysym("dead_acute");
+        pump(100);
+        xdotool(&["key", "dead_acute"]);
+        assert!(
+            wait_for_preedit(&term, true),
+            "the dead key shows a preedit"
+        );
+
+        let root = term.root().expect("a root");
+        RootExt::set_focus(&root, None::<&gtk4::Widget>);
+        assert!(
+            wait_for_preedit(&term, false),
+            "focus loss cleared the preedit"
+        );
+
+        term.grab_focus();
+        pump(100);
+        xdotool(&["key", "e"]);
+        assert_eq!(
+            written(&writes, b"e"),
+            b"e",
+            "the dead key outlived the focus"
+        );
+    }
+}

@@ -44,8 +44,8 @@ fn is_session_display(display: &str) -> bool {
 /// Returns the reason a display test must refuse to run, or `None` to proceed.
 ///
 /// Pure so its truth table can be unit-tested without a display server:
-/// [`init_test_display`] is the only caller and simply panics with whatever
-/// this returns.
+/// [`refuse_unvouched_display`] is the only caller and simply panics with
+/// whatever this returns.
 ///
 /// * `opt_in` — value of [`OPT_IN_VAR`], `None` (or empty) when unset.
 /// * `display` — value of `DISPLAY`, `None` (or empty) when unset.
@@ -113,12 +113,19 @@ pub(crate) fn init_test_display() {
 /// When [`test_display_refusal_reason`] rejects the environment, or when GTK
 /// fails to initialise on the display the wrapper provided.
 pub(crate) fn init_test_display_without_gl() {
+    refuse_unvouched_display();
+    gtk4::init().expect("GTK failed to initialise on the wrapper's private display");
+}
+
+/// Panics with [`test_display_refusal_reason`]'s message unless a wrapper
+/// vouched for `DISPLAY`. Anything that touches the X server (GTK, xdotool,
+/// xmodmap) calls it first.
+fn refuse_unvouched_display() {
     let opt_in = std::env::var(OPT_IN_VAR).ok();
     let display = std::env::var("DISPLAY").ok();
     if let Some(reason) = test_display_refusal_reason(opt_in.as_deref(), display.as_deref()) {
         panic!("{reason}");
     }
-    gtk4::init().expect("GTK failed to initialise on the wrapper's private display");
 }
 
 /// `fonts.conf` of the bundled test fonts (Fira Code, Fira Mono, Cascadia
@@ -136,6 +143,71 @@ pub(crate) fn init_test_display_with_test_fonts() {
     assert!(conf.is_file(), "missing {}", conf.display());
     std::env::set_var("FONTCONFIG_FILE", &conf);
     init_test_display();
+}
+
+/// Sends real X input to the test display through XTEST. GTK4 drops
+/// `XSendEvent` events, so xdotool's `--window` is never used.
+#[cfg(test)]
+pub(crate) fn xdotool(args: &[&str]) {
+    refuse_unvouched_display();
+    let status = std::process::Command::new("xdotool")
+        .args(args)
+        .status()
+        .expect("xdotool runs");
+    assert!(status.success(), "xdotool {args:?} failed");
+}
+
+/// Moves the pointer over `widget`'s centre. Xvfb runs no window manager:
+/// the keyboard follows the pointer (PointerRoot) and toplevels sit at the
+/// root origin.
+#[cfg(test)]
+pub(crate) fn point_at(widget: &impl gtk4::prelude::IsA<gtk4::Widget>) {
+    use gtk4::prelude::*;
+    let native = widget.native().expect("a native");
+    let centre =
+        gtk4::graphene::Point::new(widget.width() as f32 / 2.0, widget.height() as f32 / 2.0);
+    let in_native = widget
+        .compute_point(&native, &centre)
+        .expect("the widget is inside its window");
+    let (dx, dy) = native.surface_transform();
+    let x = (f64::from(in_native.x()) + dx).round() as i32;
+    let y = (f64::from(in_native.y()) + dy).round() as i32;
+    xdotool(&["mousemove", &x.to_string(), &y.to_string()]);
+}
+
+/// Binds `keysym` to a keycode that has none, unless a keycode already types
+/// it, so xdotool sends it through XTEST without remapping a keycode around
+/// the press (GTK would read that scratch mapping too late).
+///
+/// Call it once GTK is connected, then pump: Xvfb resets, keymap included,
+/// whenever its last client disconnects, so a binding made before GTK
+/// connects is gone by the time it does. GTK picks the change up from XKB's
+/// notify. The binding lasts until the test's process exits.
+#[cfg(test)]
+pub(crate) fn map_spare_keysym(keysym: &str) {
+    refuse_unvouched_display();
+    let out = std::process::Command::new("xmodmap")
+        .arg("-pke")
+        .output()
+        .expect("xmodmap runs");
+    let table = String::from_utf8_lossy(&out.stdout);
+    if table.split_whitespace().any(|word| word == keysym) {
+        return;
+    }
+    let spare = table
+        .lines()
+        .rev()
+        .find_map(|line| {
+            let (code, syms) = line.split_once('=')?;
+            let code = code.trim().strip_prefix("keycode")?.trim();
+            syms.trim().is_empty().then(|| code.to_owned())
+        })
+        .expect("a keycode without keysyms");
+    let status = std::process::Command::new("xmodmap")
+        .args(["-e", &format!("keycode {spare} = {keysym}")])
+        .status()
+        .expect("xmodmap runs");
+    assert!(status.success(), "xmodmap could not bind {keysym}");
 }
 
 #[cfg(test)]

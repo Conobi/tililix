@@ -157,6 +157,13 @@ impl super::TerminalWidget {
     }
 
     /// The preedit to draw over the cursor; `None` when the IM shows nothing.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "read by display tests until the renderer draws it"
+        )
+    )]
     pub(crate) fn preedit(&self) -> Option<PreeditInput> {
         self.ime.preedit.borrow().clone()
     }
@@ -380,7 +387,10 @@ mod tests {
     #[test]
     fn the_simple_context_preedit_is_one_underlined_run() {
         let attrs = list(vec![
-            at(pango::AttrInt::new_underline(pango::Underline::Single), 0..3),
+            at(
+                pango::AttrInt::new_underline(pango::Underline::Single),
+                0..3,
+            ),
             at(pango::AttrInt::new_fallback(true), 0..3),
         ]);
         let input = preedit_input("ue9", &attrs, 3);
@@ -396,7 +406,10 @@ mod tests {
         // 日本語: three chars of three bytes each.
         let attrs = list(vec![
             at(pango::AttrColor::new_background(0, 0, 0), 3..9),
-            at(pango::AttrColor::new_foreground(0xffff, 0xffff, 0xffff), 3..9),
+            at(
+                pango::AttrColor::new_foreground(0xffff, 0xffff, 0xffff),
+                3..9,
+            ),
             at(
                 pango::AttrInt::new_underline(pango::Underline::Single),
                 0..u32::MAX,
