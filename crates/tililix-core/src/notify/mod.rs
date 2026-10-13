@@ -13,7 +13,6 @@
 
 use crate::PaneId;
 
-mod badge;
 mod event_sound;
 mod policy;
 mod rate;
@@ -31,7 +30,7 @@ pub use sound_choice::{
 };
 pub use sound_format::{classify, sniff, Sniffed, SoundFormat, SNIFF_BYTES};
 
-pub use badge::{header_exists, pane_badge, PaneBadge, ProgressBadge, ProgressGlyph};
+pub use crate::pane_indicators::{header_exists, ProgressBadge, ProgressGlyph};
 pub use event_sound::{
     cache_control, context_props, file_event_id, play_props, CacheControl, EventSound, FileStamp,
     PlayKind, PlaySource, XDG_THEME_NAME,

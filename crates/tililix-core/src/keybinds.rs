@@ -282,6 +282,8 @@ impl KeyCombo {
             "right" => Some(Key::Named(NamedKey::Right)),
             "space" => Some(Key::Char(' ')),
             "plus" => Some(Key::Char('+')),
+            "minus" => Some(Key::Char('-')),
+            "equal" => Some(Key::Char('=')),
             "f1" => Some(Key::Named(NamedKey::F1)),
             "f2" => Some(Key::Named(NamedKey::F2)),
             "f3" => Some(Key::Named(NamedKey::F3)),
@@ -452,6 +454,23 @@ impl KeybindTable {
             "terminal.close",
             consumed,
         );
+        // Font zoom (Tilix action names). Ctrl+equal is the unshifted key of
+        // Ctrl+plus on US-like layouts.
+        for (ch, action) in [
+            ('+', "terminal.zoom-in"),
+            ('=', "terminal.zoom-in"),
+            ('-', "terminal.zoom-out"),
+            ('0', "terminal.zoom-normal"),
+        ] {
+            table.bind(
+                KeyCombo {
+                    key: Key::Char(ch),
+                    mods: KeyModifiers::CTRL,
+                },
+                action,
+                consumed,
+            );
+        }
         // -- Pane (split / focus / resize) and tab maximize -------------------
         table.bind(
             KeyCombo {
@@ -722,7 +741,7 @@ pub fn canonical_mode(action: &str) -> ConsumptionMode {
 /// Grouping category for a keybind action in a shortcuts window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionSection {
-    /// Per-pane terminal actions (copy, paste, close).
+    /// Per-pane terminal actions (copy, paste, close, font zoom).
     Terminal,
     /// Pane layout actions (split, focus, resize).
     Pane,
@@ -789,6 +808,20 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
             display_order: 2,
         },
     );
+    for (action, label, display_order) in [
+        ("terminal.zoom-in", "Zoom In", 3),
+        ("terminal.zoom-out", "Zoom Out", 4),
+        ("terminal.zoom-normal", "Reset Zoom", 5),
+    ] {
+        m.insert(
+            action,
+            ActionMeta {
+                label,
+                section: t,
+                display_order,
+            },
+        );
+    }
 
     // Pane — splits
     m.insert(
@@ -1046,13 +1079,13 @@ mod tests {
     #[test]
     fn defaults_contains_expected_count() {
         let table = KeybindTable::defaults();
-        // 3 terminal + 3 split + 1 maximize + 4 focus + 4 resize
-        // + 3 win-mgmt + 6 tab-nav + 9 alt-digit = 33
+        // 3 terminal + 4 zoom + 3 split + 1 maximize + 4 focus + 4 resize
+        // + 3 win-mgmt + 6 tab-nav + 9 alt-digit = 37
         // (Ctrl+Tab & Ctrl+PageDown both map to win.next-tab but are
         // separate combos, so duplicates only push the count up.)
         assert!(
-            table.bindings.len() >= 33,
-            "expected at least 33 default bindings, got {}",
+            table.bindings.len() >= 37,
+            "expected at least 37 default bindings, got {}",
             table.bindings.len()
         );
     }
@@ -1292,6 +1325,26 @@ mod tests {
         table.rebuild_with_overrides(&new_overrides);
         let bound = table.lookup(&combo).expect("new override should be bound");
         assert_eq!(bound.action, "another.action");
+    }
+
+    #[test]
+    fn zoom_shortcuts_are_bound_by_default() {
+        let table = KeybindTable::defaults();
+        for (combo, action) in [
+            ("ctrl+plus", "terminal.zoom-in"),
+            ("ctrl+equal", "terminal.zoom-in"),
+            ("ctrl+=", "terminal.zoom-in"),
+            ("ctrl+minus", "terminal.zoom-out"),
+            ("ctrl+-", "terminal.zoom-out"),
+            ("ctrl+0", "terminal.zoom-normal"),
+        ] {
+            let parsed = KeyCombo::from_config_str(combo).expect(combo);
+            let bound = table.lookup(&parsed).expect(combo);
+            assert_eq!(bound.action, action, "{combo}");
+            assert_eq!(bound.mode, ConsumptionMode::Consumed, "{combo}");
+        }
+        let shifted = KeyCombo::from_config_str("ctrl+shift+plus").expect("parses");
+        assert!(table.lookup(&shifted).is_none(), "no shifted duplicate");
     }
 
     #[test]

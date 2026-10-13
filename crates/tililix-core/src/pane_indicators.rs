@@ -1,10 +1,10 @@
-//! What a pane's status badge shows, and where: at the end of its header
-//! when it has one, else in its corner indicator.
+//! What a pane shows about itself (progress, attention, shaders, font zoom),
+//! and where: at the end of its header when it has one, else in its corner.
 
-use super::{AttentionKind, PaneStatus, ProgressState};
-use crate::PaneId;
+use crate::notify::{AttentionKind, PaneStatus, ProgressState};
+use crate::{FontZoom, PaneId};
 
-/// The progress glyph of a badge.
+/// The glyph of a progress indicator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgressGlyph {
     /// A pie filled to this percentage.
@@ -15,7 +15,7 @@ pub enum ProgressGlyph {
     Paused,
 }
 
-/// A badge's progress part.
+/// A progress indicator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgressBadge {
     pub glyph: ProgressGlyph,
@@ -23,25 +23,29 @@ pub struct ProgressBadge {
     pub text: Option<String>,
 }
 
-/// Everything one pane's badge shows.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct PaneBadge {
-    pub progress: Option<ProgressBadge>,
-    pub attention: Option<AttentionKind>,
-    /// Custom shaders run in the pane; set for the pane focused in its window only.
-    pub shaders: bool,
+/// One item a pane shows at the end of its header, or in its corner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaneIndicator {
+    Progress(ProgressBadge),
+    Attention(AttentionKind),
+    /// Custom shaders run in the pane.
+    Shaders,
+    /// The pane's font is zoomed; clicking the item resets it.
+    ZoomReset(FontZoom),
 }
 
-impl PaneBadge {
-    /// Nothing to show: the badge hides.
-    pub fn is_empty(&self) -> bool {
-        self.progress.is_none() && self.attention.is_none() && !self.shaders
-    }
-}
-
-/// Maps `status` to its badge. `shaders_running`: the pane has the focus in its window and at
-/// least one custom shader runs there.
-pub fn pane_badge(status: &PaneStatus, shaders_running: bool) -> PaneBadge {
+/// What `status` and the pane's state show, in display order: progress,
+/// attention, shaders, then the zoom reset (the one interactive item, next
+/// to the window buttons). Empty when there is nothing to show.
+///
+/// `shaders_running`: the pane has the focus in its window and at least one
+/// custom shader runs there. The zoom reset shows only while `zoom` is not
+/// the default.
+pub fn pane_indicators(
+    status: &PaneStatus,
+    shaders_running: bool,
+    zoom: FontZoom,
+) -> Vec<PaneIndicator> {
     let pct = |p: u8| format!("{}%", p.min(100));
     let progress = status.progress.and_then(|state| {
         let (glyph, text) = match state {
@@ -51,13 +55,14 @@ pub fn pane_badge(status: &PaneStatus, shaders_running: bool) -> PaneBadge {
             ProgressState::Error(_) => (ProgressGlyph::Failed, Some("Failed".to_owned())),
             ProgressState::Paused(p) => (ProgressGlyph::Paused, p.map(pct)),
         };
-        Some(ProgressBadge { glyph, text })
+        Some(PaneIndicator::Progress(ProgressBadge { glyph, text }))
     });
-    PaneBadge {
-        progress,
-        attention: status.highlight,
-        shaders: shaders_running,
-    }
+    progress
+        .into_iter()
+        .chain(status.highlight.map(PaneIndicator::Attention))
+        .chain(shaders_running.then_some(PaneIndicator::Shaders))
+        .chain((!zoom.is_default()).then_some(PaneIndicator::ZoomReset(zoom)))
+        .collect()
 }
 
 /// A header exists when the tab has more than one pane and none is
@@ -82,8 +87,18 @@ mod tests {
         }
     }
 
+    /// The progress item of `status`, if any.
+    fn progress_of(status: &PaneStatus) -> Option<ProgressBadge> {
+        pane_indicators(status, false, FontZoom::DEFAULT)
+            .into_iter()
+            .find_map(|item| match item {
+                PaneIndicator::Progress(badge) => Some(badge),
+                _ => None,
+            })
+    }
+
     #[test]
-    fn each_progress_state_has_its_badge() {
+    fn each_progress_state_has_its_indicator() {
         let pct = |p: &str| Some(p.to_owned());
         let cases = [
             (ProgressState::Set(40), ProgressGlyph::Pie(40), pct("40%")),
@@ -113,30 +128,61 @@ mod tests {
         ];
         for (state, glyph, text) in cases {
             assert_eq!(
-                pane_badge(&status(Some(state)), false).progress,
+                progress_of(&status(Some(state))),
                 Some(ProgressBadge { glyph, text }),
                 "{state:?}"
             );
         }
-        assert_eq!(
-            pane_badge(&status(Some(ProgressState::Remove)), false),
-            PaneBadge::default()
-        );
+        assert!(pane_indicators(
+            &status(Some(ProgressState::Remove)),
+            false,
+            FontZoom::DEFAULT
+        )
+        .is_empty());
     }
 
     #[test]
-    fn attention_and_progress_show_together() {
-        let badge = pane_badge(
+    fn every_indicator_shows_together_in_display_order() {
+        let zoom = FontZoom::DEFAULT.zoom_in();
+        let items = pane_indicators(
             &PaneStatus {
                 highlight: Some(AttentionKind::Bell),
                 progress: Some(ProgressState::Set(5)),
             },
-            false,
+            true,
+            zoom,
         );
-        assert_eq!(badge.attention, Some(AttentionKind::Bell));
-        assert!(badge.progress.is_some());
-        assert!(!badge.is_empty());
-        assert!(pane_badge(&PaneStatus::default(), false).is_empty());
+        assert_eq!(
+            items,
+            [
+                PaneIndicator::Progress(ProgressBadge {
+                    glyph: ProgressGlyph::Pie(5),
+                    text: Some("5%".to_owned()),
+                }),
+                PaneIndicator::Attention(AttentionKind::Bell),
+                PaneIndicator::Shaders,
+                PaneIndicator::ZoomReset(zoom),
+            ]
+        );
+        assert!(pane_indicators(&PaneStatus::default(), false, FontZoom::DEFAULT).is_empty());
+    }
+
+    #[test]
+    fn shaders_or_a_zoom_alone_show_an_indicator() {
+        let idle = PaneStatus::default();
+        assert_eq!(
+            pane_indicators(&idle, true, FontZoom::DEFAULT),
+            [PaneIndicator::Shaders]
+        );
+        let small = FontZoom::DEFAULT.zoom_out();
+        assert_eq!(
+            pane_indicators(&idle, false, small),
+            [PaneIndicator::ZoomReset(small)]
+        );
+        assert!(
+            pane_indicators(&idle, false, small.reset()).is_empty(),
+            "no reset item at 100%"
+        );
     }
 
     #[test]
@@ -153,13 +199,5 @@ mod tests {
             !header_exists(2, Some(a), b),
             "a pane hidden behind it has none"
         );
-    }
-
-    #[test]
-    fn the_shader_mark_alone_keeps_the_badge_shown() {
-        let badge = pane_badge(&PaneStatus::default(), true);
-        assert!(badge.shaders);
-        assert!(!badge.is_empty());
-        assert!(!pane_badge(&PaneStatus::default(), false).shaders);
     }
 }

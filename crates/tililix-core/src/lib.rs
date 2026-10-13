@@ -28,18 +28,21 @@ pub mod color;
 pub mod color_scheme;
 pub mod config;
 pub mod context;
+pub mod font_zoom;
 pub mod ids;
 pub mod key_repeat;
 pub mod keybinds;
 pub mod logfmt;
 pub mod notify;
 pub mod osc7;
+pub mod pane_indicators;
 pub mod pane_numbers;
 pub mod paned_model;
 pub mod profile;
 pub mod shader_chain;
 pub mod shader_inputs;
 pub mod shader_loads;
+pub mod size_hint;
 pub mod spawn_dir;
 pub mod tab;
 pub mod types;
@@ -56,11 +59,15 @@ pub use context::{
     pane_background, ContextColorSpec, ContextSeed, ContextTag, PaneBackground, ResolvedContext,
     SchemeColorProfile, TabContextView, CONTEXT_SEEDS,
 };
+pub use font_zoom::FontZoom;
 pub use ids::{IdSource, TabId, WindowId};
 pub use key_repeat::{KeyRepeatState, RepeatAction};
 pub use keybinds::{
     action_registry, canonical_mode, ActionMeta, ActionSection, BoundAction, ConsumptionMode, Key,
     KeyCombo, KeyModifiers, KeybindTable, NamedKey,
+};
+pub use pane_indicators::{
+    header_exists, pane_indicators, PaneIndicator, ProgressBadge, ProgressGlyph,
 };
 pub use pane_numbers::PaneNumbers;
 pub use paned_model::{PaneNode, PanedModel, RemoveLeafError, Shape, TerminalLeaf, TopEdgePane};
@@ -68,6 +75,7 @@ pub use profile::{
     resolve_color_scheme, resolve_profile, FeatureTag, Profile, ShaderAnimation, ShaderPath,
 };
 pub use shader_loads::{LoadTicket, ShaderLoads};
+pub use size_hint::{size_hint_text, SizeHintTracker};
 pub use tab::{check_title, Tab, TabMetadata, TitleError, MAX_TITLE_CHARS};
 pub use types::{
     hit_test_panes, Direction, DragQuadrant, HeaderMode, PaneDropOutcome, PaneId, PaneRect,

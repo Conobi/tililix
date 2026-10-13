@@ -147,6 +147,10 @@ pub struct AppearanceConfig {
     pub unfocused_text_transparency: f64,
     /// Desaturation strength for unfocused panes in `[0.0, 1.0]` (0.0 = full color).
     pub unfocused_text_desaturation: f64,
+    /// Briefly show a pane's columns and rows (and zoom) when they change.
+    pub size_hint: bool,
+    /// Briefly show "Copied" in the pane a copy came from.
+    pub copy_toast: bool,
 }
 
 impl Default for AppearanceConfig {
@@ -157,6 +161,8 @@ impl Default for AppearanceConfig {
             background_opacity: 0.92,
             unfocused_text_transparency: 0.2,
             unfocused_text_desaturation: 0.1,
+            size_hint: true,
+            copy_toast: true,
         }
     }
 }
@@ -908,11 +914,20 @@ impl Config {
                 })
                 .unwrap_or(appearance_defaults.unfocused_text_desaturation);
 
+            let size_hint = appearance_section
+                .and_then(|at| extract_bool(at, "appearance", "size_hint", &mut warnings))
+                .unwrap_or(appearance_defaults.size_hint);
+            let copy_toast = appearance_section
+                .and_then(|at| extract_bool(at, "appearance", "copy_toast", &mut warnings))
+                .unwrap_or(appearance_defaults.copy_toast);
+
             AppearanceConfig {
                 context_border,
                 background_opacity: bg_opacity,
                 unfocused_text_transparency,
                 unfocused_text_desaturation,
+                size_hint,
+                copy_toast,
             }
         };
 
@@ -2103,12 +2118,17 @@ impl Config {
         if let Some(table) = table.as_table_like_mut() {
             table.remove("context_tint");
         }
-        put(
-            table,
-            "context_border",
-            appearance.context_border.into(),
-            appearance.context_border == defaults.context_border,
-        );
+        for (key, value, default) in [
+            (
+                "context_border",
+                appearance.context_border,
+                defaults.context_border,
+            ),
+            ("size_hint", appearance.size_hint, defaults.size_hint),
+            ("copy_toast", appearance.copy_toast, defaults.copy_toast),
+        ] {
+            put(table, key, value.into(), value == default);
+        }
         for (key, value, default) in [
             (
                 "background_opacity",
@@ -3968,6 +3988,20 @@ unfocused_text_desaturation = -0.3
     }
 
     #[test]
+    fn pane_feedback_switches_default_on_and_parse_independently() {
+        let (cfg, warnings) = Config::from_toml("");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(cfg.appearance.size_hint && cfg.appearance.copy_toast);
+        let (cfg, warnings) = Config::from_toml("[appearance]\nsize_hint = false\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!cfg.appearance.size_hint);
+        assert!(cfg.appearance.copy_toast);
+        let (cfg, warnings) = Config::from_toml("[appearance]\ncopy_toast = \"no\"\n");
+        assert!(cfg.appearance.copy_toast, "a bad value keeps the default");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+    }
+
+    #[test]
     fn appearance_round_trips_through_its_writer() {
         let existing = "# mine\n[appearance]\ncontext_border = true\nbackground_opacity = 0.5\n\n\
                         [future]\nkey = 1\n\n[profiles.dev]\ncolor_scheme = \"nord\"\n";
@@ -3976,6 +4010,8 @@ unfocused_text_desaturation = -0.3
             background_opacity: 0.73,
             unfocused_text_transparency: 0.35,
             unfocused_text_desaturation: 1.0,
+            size_hint: false,
+            copy_toast: false,
         };
         let text = Config::write_appearance_to_toml(existing, &edited).unwrap();
         let (parsed, _) = Config::from_toml(&text);
@@ -4077,6 +4113,8 @@ unfocused_text_desaturation = -0.3
             background_opacity: 0.73,
             unfocused_text_transparency: 0.35,
             unfocused_text_desaturation: 1.0,
+            size_hint: false,
+            copy_toast: false,
         };
         cfg
     }

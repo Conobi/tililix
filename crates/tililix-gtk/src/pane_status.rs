@@ -17,9 +17,9 @@ use std::time::Duration;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use tililix_core::notify::{
-    pane_badge, AttentionKind, PaneBadge, PaneStatus, ProgressBadge, ProgressGlyph, ProgressState,
-    TabStatus,
+    AttentionKind, PaneStatus, ProgressBadge, ProgressGlyph, ProgressState, TabStatus,
 };
+use tililix_core::{pane_indicators, FontZoom, PaneIndicator};
 
 /// Header (or corner indicator) class of a pane that wants attention.
 const HEADER_ATTENTION_CLASS: &str = "attention";
@@ -142,12 +142,23 @@ impl StatusBadge {
         }
     }
 
-    /// The pie is drawn in `colors.accent`, outlined in `colors.foreground`.
-    fn show(&self, badge: &PaneBadge, colors: &crate::toast::ToastColors) {
-        self.show_progress(badge.progress.as_ref(), colors);
-        self.show_attention(badge.attention);
-        self.shaders.set_visible(badge.shaders);
-        self.root.set_visible(!badge.is_empty());
+    /// Shows `items`, hiding when there are none. The pie is drawn in
+    /// `colors.accent`, outlined in `colors.foreground`. A zoom reset item is
+    /// not shown yet.
+    fn show(&self, items: &[PaneIndicator], colors: &crate::toast::ToastColors) {
+        let progress = items.iter().find_map(|item| match item {
+            PaneIndicator::Progress(badge) => Some(badge),
+            _ => None,
+        });
+        let attention = items.iter().find_map(|item| match item {
+            PaneIndicator::Attention(kind) => Some(*kind),
+            _ => None,
+        });
+        self.show_progress(progress, colors);
+        self.show_attention(attention);
+        self.shaders
+            .set_visible(items.contains(&PaneIndicator::Shaders));
+        self.root.set_visible(!items.is_empty());
     }
 
     fn show_progress(&self, progress: Option<&ProgressBadge>, colors: &crate::toast::ToastColors) {
@@ -376,12 +387,11 @@ impl PaneStatusWidgets {
             corner_css(class, &colors),
             attention_css(class, colors.accent)
         ));
-        let badge = pane_badge(status, shaders);
-        let empty = PaneBadge::default();
-        let (in_header, in_corner) = if header_exists {
-            (&badge, &empty)
+        let items = pane_indicators(status, shaders, FontZoom::DEFAULT);
+        let (in_header, in_corner): (&[_], &[_]) = if header_exists {
+            (&items, &[])
         } else {
-            (&empty, &badge)
+            (&[], &items)
         };
         self.0.header_badge.show(in_header, &colors);
         self.0.corner.show(in_corner, &colors);
