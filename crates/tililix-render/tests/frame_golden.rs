@@ -605,7 +605,7 @@ fn kitty_images_cropped_to_the_grid() {
         let mut fx = Fixture::new(api, "Fira Code", POINTS);
         // The scrolled image's top row needs history to live in.
         let mut term = fx.scrollback_terminal(3, 6, 10);
-        tililix_vt::enable_kitty_graphics(&term, 1 << 20).expect("kitty graphics");
+        tililix_vt::enable_kitty_graphics(&mut term, 1 << 20).expect("kitty graphics");
         let mut snap = Snapshot::new();
         refresh(&mut term, &mut snap, &bytes);
         let mut p = fx.params(&snap);

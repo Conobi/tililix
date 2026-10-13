@@ -1651,7 +1651,7 @@ mod tests {
 
     fn kitty_terminal() -> (Terminal, RenderHandle, Snapshot) {
         let mut term = Terminal::new(24, 80, 100).expect("terminal");
-        enable_kitty_graphics(&term, 1 << 20).expect("kitty graphics");
+        enable_kitty_graphics(&mut term, 1 << 20).expect("kitty graphics");
         term.set_cell_size(10, 20);
         let render = term.render_handle();
         (term, render, Snapshot::new())
@@ -1760,7 +1760,7 @@ mod tests {
     #[test]
     fn a_huge_row_count_scrolls_no_more_than_the_tallest_image() {
         let mut term = Terminal::new(24, 80, 10_000).expect("terminal");
-        enable_kitty_graphics(&term, 1 << 20).expect("kitty graphics");
+        enable_kitty_graphics(&mut term, 1 << 20).expect("kitty graphics");
         term.set_cell_size(10, 20);
         let start = std::time::Instant::now();
         term.feed(b"\x1b_Ga=T,f=32,s=1,v=1,c=1,r=4294967295,i=9,q=2;/wAA/w==\x1b\\");

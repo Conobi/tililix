@@ -272,7 +272,7 @@ impl ObjectImpl for TerminalWidget {
             .expect("libghostty-vt terminal creation should succeed");
 
         // Enable Kitty graphics: 64 MiB storage, all transmission mediums.
-        if let Err(e) = enable_kitty_graphics(&terminal, 64 * 1024 * 1024) {
+        if let Err(e) = enable_kitty_graphics(&mut terminal, 64 * 1024 * 1024) {
             log::warn!("Kitty graphics left disabled: {e}");
         }
 

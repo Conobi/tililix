@@ -100,8 +100,8 @@ impl Fixture {
 
     /// `terminal` with Kitty graphics enabled (1 MiB storage).
     pub fn kitty_terminal(&self, rows: usize, cols: usize) -> Terminal {
-        let term = self.terminal(rows, cols);
-        tililix_vt::enable_kitty_graphics(&term, 1 << 20).expect("kitty graphics");
+        let mut term = self.terminal(rows, cols);
+        tililix_vt::enable_kitty_graphics(&mut term, 1 << 20).expect("kitty graphics");
         term
     }
 

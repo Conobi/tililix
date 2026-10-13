@@ -89,7 +89,7 @@ fn kitty_graphics_transmit_and_query_placements() {
 
     // 2. Create a terminal with Kitty graphics enabled.
     let mut terminal = Terminal::new(24, 80, 10_000).expect("terminal creation");
-    enable_kitty_graphics(&terminal, 64 * 1024 * 1024).expect("kitty graphics enabled");
+    enable_kitty_graphics(&mut terminal, 64 * 1024 * 1024).expect("kitty graphics enabled");
 
     // Resize with pixel dimensions so placement geometry works.
     terminal.set_cell_size(8, 16);
@@ -182,7 +182,7 @@ fn png_2x1(case: &PngCase) -> Vec<u8> {
 fn decode_through_kitty(png: &[u8]) -> Option<Vec<u8>> {
     install_decoder_once();
     let mut terminal = Terminal::new(24, 80, 1_000).expect("terminal creation");
-    enable_kitty_graphics(&terminal, 64 * 1024 * 1024).expect("kitty graphics enabled");
+    enable_kitty_graphics(&mut terminal, 64 * 1024 * 1024).expect("kitty graphics enabled");
     terminal.set_cell_size(8, 16);
     terminal.feed(&kitty_transmit_display_png(png));
     let gfx = KittyGraphics::from_terminal(&terminal)?;

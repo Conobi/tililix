@@ -325,7 +325,9 @@ fn rgb_to_rgba(rgb: &[u8]) -> Vec<u8> {
 ///
 /// Must be called once before any terminal with Kitty graphics is created.
 /// The callback uses the provided allocator to allocate the output pixel buffer.
-pub fn register_png_decoder(decode_fn: ffi::GhosttySysDecodePngFn) {
+/// Crate-private: libghostty-vt trusts whatever the decoder writes, so only
+/// this crate's own decoder may be installed.
+pub(crate) fn register_png_decoder(decode_fn: ffi::GhosttySysDecodePngFn) {
     ffi::sys_set_decode_png(decode_fn);
 }
 
@@ -428,7 +430,13 @@ pub fn install_png_decoder() {
 /// Enable Kitty graphics on a terminal: set a storage limit and allow the
 /// file, shared-memory and temporary-file mediums, the latter restricted
 /// to the process temp directory (`$TMPDIR`, else `/tmp`) like Ghostty.
-pub fn enable_kitty_graphics(terminal: &Terminal, storage_limit_bytes: u64) -> Result<(), VtError> {
+///
+/// Takes `&mut`: a lower storage limit evicts images, which must not happen
+/// while a [`KittyGraphics`] borrow hands out their pixels.
+pub fn enable_kitty_graphics(
+    terminal: &mut Terminal,
+    storage_limit_bytes: u64,
+) -> Result<(), VtError> {
     use std::os::unix::ffi::OsStrExt;
     let temp_dir = std::env::temp_dir();
     ffi::terminal_enable_kitty_graphics(

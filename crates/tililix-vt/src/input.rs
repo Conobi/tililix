@@ -93,7 +93,8 @@ pub enum Key {
     ArrowLeft,
     /// Arrow right.
     ArrowRight,
-    /// Raw FFI key code for keys not in this enum.
+    /// Raw `GHOSTTY_KEY_*` code for keys not in this enum; a code outside
+    /// the C enum is sent as `GHOSTTY_KEY_UNIDENTIFIED`.
     Raw(i32),
 }
 
@@ -291,7 +292,8 @@ pub enum MouseButton {
     Right,
     /// Middle mouse button.
     Middle,
-    /// Raw `GHOSTTY_MOUSE_BUTTON_*` code for buttons not in this enum.
+    /// Raw `GHOSTTY_MOUSE_BUTTON_*` code for buttons not in this enum; a code
+    /// outside the C enum is sent as `GHOSTTY_MOUSE_BUTTON_UNKNOWN`.
     Raw(i32),
 }
 

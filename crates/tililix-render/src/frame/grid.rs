@@ -503,7 +503,7 @@ mod tests {
     #[test]
     fn grid_pack_kitty_above_keeps_the_character() {
         let mut term = terminal(1, 4);
-        tililix_vt::enable_kitty_graphics(&term, 1 << 20).expect("kitty graphics");
+        tililix_vt::enable_kitty_graphics(&mut term, 1 << 20).expect("kitty graphics");
         let mut snap = Snapshot::new();
         refresh(
             &mut term,

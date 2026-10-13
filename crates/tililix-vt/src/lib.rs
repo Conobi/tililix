@@ -47,8 +47,8 @@ pub use input::{
     MouseEncoder,
 };
 pub use kitty_graphics::{
-    enable_kitty_graphics, install_png_decoder, register_png_decoder, ImageData, KittyGraphics,
-    PlacementIterator, PlacementLayer, PlacementRenderInfo,
+    enable_kitty_graphics, install_png_decoder, ImageData, KittyGraphics, PlacementIterator,
+    PlacementLayer, PlacementRenderInfo,
 };
 pub use screen::Screen;
 pub use terminal::{ProgressState, Terminal, TerminalEvent};
@@ -726,7 +726,7 @@ mod tests {
     #[test]
     fn kitty_placement_sized_in_cells_has_pixel_size_without_resize() {
         let mut term = Terminal::new(24, 80, 1_000).expect("terminal creation should succeed");
-        enable_kitty_graphics(&term, 1024 * 1024).expect("kitty graphics enabled");
+        enable_kitty_graphics(&mut term, 1024 * 1024).expect("kitty graphics enabled");
         term.set_cell_size(10, 20);
         // 1x1 RGBA pixel, placed over 4 columns x 2 rows, quiet mode.
         term.feed(b"\x1b_Ga=T,f=32,s=1,v=1,c=4,r=2,i=7,q=2;AAAA/w==\x1b\\");

@@ -749,6 +749,9 @@ pub const GHOSTTY_KEY_FN_LOCK: i32 = 147;
 pub const GHOSTTY_KEY_PRINT_SCREEN: i32 = 148;
 pub const GHOSTTY_KEY_SCROLL_LOCK: i32 = 149;
 pub const GHOSTTY_KEY_PAUSE: i32 = 150;
+/// The last `GhosttyKey` value (`GHOSTTY_KEY_PASTE`); keys are contiguous from
+/// `GHOSTTY_KEY_UNIDENTIFIED` (0) to here.
+pub const GHOSTTY_KEY_LAST: i32 = 175;
 
 // ---------------------------------------------------------------------------
 // Kitty graphics types
@@ -2757,15 +2760,27 @@ pub(crate) fn key_encoder_encode(
     (rc, written)
 }
 
-/// Sets a live `event`'s action (`GHOSTTY_KEY_ACTION_*`).
+/// Sets a live `event`'s action (`GHOSTTY_KEY_ACTION_*`); any other value
+/// leaves the action unchanged.
 pub(crate) fn key_event_set_action(event: GhosttyKeyEvent, action: i32) {
-    // SAFETY: `event` is live (caller contract).
+    if !(GHOSTTY_KEY_ACTION_RELEASE..=GHOSTTY_KEY_ACTION_REPEAT).contains(&action) {
+        return;
+    }
+    // SAFETY: `event` is live (caller contract); `action` is a valid
+    // `GhosttyKeyAction` (an out-of-range enum is UB in the release build).
     unsafe { ghostty_key_event_set_action(event, action) }
 }
 
-/// Sets a live `event`'s key (`GHOSTTY_KEY_*`).
+/// Sets a live `event`'s key (`GHOSTTY_KEY_*`); a value outside the enum
+/// becomes `GHOSTTY_KEY_UNIDENTIFIED`.
 pub(crate) fn key_event_set_key(event: GhosttyKeyEvent, key: i32) {
-    // SAFETY: `event` is live (caller contract).
+    let key = if (GHOSTTY_KEY_UNIDENTIFIED..=GHOSTTY_KEY_LAST).contains(&key) {
+        key
+    } else {
+        GHOSTTY_KEY_UNIDENTIFIED
+    };
+    // SAFETY: `event` is live (caller contract); `key` is a valid
+    // `GhosttyKey` (an out-of-range enum is UB in the release build).
     unsafe { ghostty_key_event_set_key(event, key) }
 }
 
@@ -2871,15 +2886,29 @@ pub(crate) fn mouse_event_free(event: GhosttyMouseEvent) {
     unsafe { ghostty_mouse_event_free(event) }
 }
 
-/// Sets a live `event`'s action (`GHOSTTY_MOUSE_ACTION_*`).
+/// Sets a live `event`'s action (`GHOSTTY_MOUSE_ACTION_*`); any other value
+/// leaves the action unchanged.
 pub(crate) fn mouse_event_set_action(event: GhosttyMouseEvent, action: i32) {
-    // SAFETY: `event` is live (caller contract).
+    if !(GHOSTTY_MOUSE_ACTION_PRESS..=GHOSTTY_MOUSE_ACTION_MOTION).contains(&action) {
+        return;
+    }
+    // SAFETY: `event` is live (caller contract); `action` is a valid
+    // `GhosttyMouseAction` (an out-of-range enum is UB in the release build).
     unsafe { ghostty_mouse_event_set_action(event, action) }
 }
 
-/// Sets a live `event`'s button (`GHOSTTY_MOUSE_BUTTON_*`); `None` clears it.
+/// Sets a live `event`'s button (`GHOSTTY_MOUSE_BUTTON_*`); `None` clears it,
+/// and a value outside the enum becomes `GHOSTTY_MOUSE_BUTTON_UNKNOWN`.
 pub(crate) fn mouse_event_set_button(event: GhosttyMouseEvent, button: Option<i32>) {
-    // SAFETY: `event` is live (caller contract).
+    let button = button.map(|b| {
+        if (GHOSTTY_MOUSE_BUTTON_UNKNOWN..=GHOSTTY_MOUSE_BUTTON_ELEVEN).contains(&b) {
+            b
+        } else {
+            GHOSTTY_MOUSE_BUTTON_UNKNOWN
+        }
+    });
+    // SAFETY: `event` is live (caller contract); `button` is a valid
+    // `GhosttyMouseButton` (an out-of-range enum is UB in the release build).
     unsafe {
         match button {
             Some(button) => ghostty_mouse_event_set_button(event, button),

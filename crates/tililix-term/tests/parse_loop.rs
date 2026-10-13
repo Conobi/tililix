@@ -580,8 +580,8 @@ fn kitty_png_sequence(png: &[u8]) -> Vec<u8> {
 fn a_kitty_png_decodes_on_the_parse_thread_stack() {
     static DECODER: std::sync::Once = std::sync::Once::new();
     DECODER.call_once(tililix_vt::install_png_decoder);
-    let term = Terminal::new(24, 80, 1_000).expect("terminal");
-    tililix_vt::enable_kitty_graphics(&term, 64 << 20).expect("kitty graphics");
+    let mut term = Terminal::new(24, 80, 1_000).expect("terminal");
+    tililix_vt::enable_kitty_graphics(&mut term, 64 << 20).expect("kitty graphics");
     let payload = Payload::new("kitty", &kitty_png_sequence(&pattern_png(512)));
     let pane = Pane::start_with(50, term, &["cat", payload.path()], None, None);
     pane.pump_to_exit();
