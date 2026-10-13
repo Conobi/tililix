@@ -33,10 +33,10 @@ mod imp {
         pub(super) maximize_buttons: RefCell<HashMap<PaneId, gtk4::Button>>,
         /// Registry mapping each pane ID to its header title label.
         pub(super) header_labels: RefCell<HashMap<PaneId, gtk4::Label>>,
-        /// Registry mapping each pane ID to its context badge DrawingArea.
-        pub(super) badges: RefCell<HashMap<PaneId, gtk4::DrawingArea>>,
-        /// Registry mapping each pane ID to its context border DrawingArea.
-        pub(super) borders: RefCell<HashMap<PaneId, gtk4::DrawingArea>>,
+        /// Registry mapping each pane ID to its context badge.
+        pub(super) badges: RefCell<HashMap<PaneId, super::ContextSwatch>>,
+        /// Registry mapping each pane ID to its context border.
+        pub(super) borders: RefCell<HashMap<PaneId, super::ContextSwatch>>,
         /// Signal handler IDs for each pane's terminal signals.
         /// Stored so they can be disconnected during cross-tab transfer.
         pub(super) signal_ids: RefCell<HashMap<PaneId, Vec<glib::SignalHandlerId>>>,
@@ -548,6 +548,14 @@ use glib::Object;
 use gtk4::prelude::*;
 
 use tililix_core::{Direction, DragQuadrant, PaneId, PaneNode, PanedModel, SplitDirection};
+
+/// A pane's context badge or rule: the area and the colour its draw
+/// function paints, which [`TabWidget`] sets before queueing a redraw.
+#[derive(Clone)]
+pub(crate) struct ContextSwatch {
+    area: gtk4::DrawingArea,
+    color: Rc<Cell<(u8, u8, u8)>>,
+}
 /// Custom MIME type for pane DnD payloads.
 ///
 /// Prevents the terminal from auto-accepting the drop as text input,
@@ -1631,8 +1639,6 @@ impl TabWidget {
             let _ = cr.fill();
         });
 
-        unsafe { badge.set_data("badge-color", badge_color) };
-
         let header_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         header_box.append(&badge);
         header_box.append(&header_label);
@@ -1744,7 +1750,6 @@ impl TabWidget {
             let _ = cr.fill();
         });
 
-        unsafe { border_da.set_data("border-color", border_color) };
         overlay.add_overlay(&border_da);
 
         // -- Attention and progress, above the context rule --
@@ -2165,8 +2170,20 @@ impl TabWidget {
         imp.header_labels
             .borrow_mut()
             .insert(pane_id, header_label.clone());
-        imp.badges.borrow_mut().insert(pane_id, badge.clone());
-        imp.borders.borrow_mut().insert(pane_id, border_da);
+        imp.badges.borrow_mut().insert(
+            pane_id,
+            ContextSwatch {
+                area: badge.clone(),
+                color: badge_color,
+            },
+        );
+        imp.borders.borrow_mut().insert(
+            pane_id,
+            ContextSwatch {
+                area: border_da,
+                color: border_color,
+            },
+        );
         imp.maximize_buttons
             .borrow_mut()
             .insert(pane_id, maximize_btn.clone());
@@ -2714,33 +2731,21 @@ impl TabWidget {
         if let Some(badge) = badge {
             match rgb {
                 Some(rgb) => {
-                    unsafe {
-                        if let Some(cell) =
-                            badge.data::<std::rc::Rc<std::cell::Cell<(u8, u8, u8)>>>("badge-color")
-                        {
-                            cell.as_ref().set(rgb);
-                        }
-                    }
-                    badge.set_visible(true);
-                    badge.queue_draw();
+                    badge.color.set(rgb);
+                    badge.area.set_visible(true);
+                    badge.area.queue_draw();
                 }
-                None => badge.set_visible(false),
+                None => badge.area.set_visible(false),
             }
         }
         if let Some(border) = border {
             match rgb {
                 Some(rgb) => {
-                    unsafe {
-                        if let Some(cell) = border
-                            .data::<std::rc::Rc<std::cell::Cell<(u8, u8, u8)>>>("border-color")
-                        {
-                            cell.as_ref().set(rgb);
-                        }
-                    }
-                    border.set_visible(show_border);
-                    border.queue_draw();
+                    border.color.set(rgb);
+                    border.area.set_visible(show_border);
+                    border.area.queue_draw();
                 }
-                None => border.set_visible(false),
+                None => border.area.set_visible(false),
             }
         }
         self.sync_top_inset(pane_id);
@@ -2760,7 +2765,7 @@ impl TabWidget {
             .borders
             .borrow()
             .get(&pane_id)
-            .is_some_and(|rule| rule.is_visible());
+            .is_some_and(|rule| rule.area.is_visible());
         let terminal = imp.terminals.borrow().get(&pane_id).cloned();
         if let Some(terminal) = terminal {
             terminal.set_top_inset(top_inset(multi_pane, rule_visible));
@@ -5954,7 +5959,7 @@ mod tests {
             .borders
             .borrow()
             .get(&pane)
-            .is_some_and(|rule| rule.is_visible())
+            .is_some_and(|rule| rule.area.is_visible())
     }
 
     /// A one-pane tab's colour is its tab's, so it is drawn under the window
@@ -6349,7 +6354,7 @@ mod tests {
             .borders
             .borrow()
             .get(&only)
-            .cloned()
+            .map(|rule| rule.area.clone())
             .expect("the pane's rule");
         assert!(rule.is_visible(), "precondition: the rule shows");
         let wrapper = tab.wrapper_for(only).expect("the pane's wrapper");

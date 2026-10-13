@@ -128,10 +128,30 @@ pub(crate) fn connect_scroll_signal(tab_bar: &adw::TabBar, on_scroll: impl Fn() 
     tab_bar.add_controller(controller);
 }
 
-/// Marker recording that a tab widget already has its `notify::page` hook
-/// and click gestures connected, so repeated bar-wide passes don't
-/// stack duplicate handlers.
-const COLOR_HOOK_KEY: &str = "tililix-color-hook";
+thread_local! {
+    /// Tab widgets that already have their `notify::page` hook and click
+    /// gestures connected, so repeated bar-wide passes don't stack duplicate
+    /// handlers. Weak, so a finalized tab drops out instead of being kept
+    /// alive, and a new widget at a reused address is not mistaken for it.
+    static HOOKED_TABS: std::cell::RefCell<Vec<glib::WeakRef<gtk4::Widget>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Records `tab_widget` as hooked; `false` if it already was. Forgets
+/// finalized widgets on the way.
+fn mark_hooked(tab_widget: &gtk4::Widget) -> bool {
+    HOOKED_TABS.with_borrow_mut(|hooked| {
+        hooked.retain(|weak| weak.upgrade().is_some());
+        if hooked
+            .iter()
+            .any(|weak| weak.upgrade().as_ref() == Some(tab_widget))
+        {
+            return false;
+        }
+        hooked.push(tab_widget.downgrade());
+        true
+    })
+}
 
 /// The page an `AdwTab` shows right now; `None` while it is recycled.
 fn page_of(adw_tab: &gtk4::Widget) -> Option<adw::TabPage> {
@@ -230,17 +250,7 @@ pub(crate) fn apply_tab_colors(tab_bar: &adw::TabBar) {
     for tab_widget in find_adw_tabs(tab_bar.upcast_ref()) {
         apply_color(&tab_widget);
 
-        // SAFETY: the key is private to this module and always paired with
-        // the `()` type, so the read below can never mistype the value.
-        let first_seen = unsafe {
-            if tab_widget.data::<()>(COLOR_HOOK_KEY).is_none() {
-                tab_widget.set_data(COLOR_HOOK_KEY, ());
-                true
-            } else {
-                false
-            }
-        };
-        if first_seen {
+        if mark_hooked(&tab_widget) {
             tab_widget.connect_notify_local(Some("page"), |w, _| apply_color(w));
             // Right-click on a tab → tab-scope context popover;
             // double-click → rename popover.
