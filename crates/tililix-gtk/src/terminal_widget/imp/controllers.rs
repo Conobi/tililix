@@ -64,9 +64,11 @@ pub(in crate::terminal_widget) fn grid_for(
 }
 
 impl super::TerminalWidget {
-    /// Attaches the keyboard controller, the pointer and focus controllers
-    /// and the scrollbar adjustment, in that order.
+    /// Connects the input method, then attaches the keyboard controller, the
+    /// pointer and focus controllers and the scrollbar adjustment, in that
+    /// order.
     pub(super) fn setup_event_controllers(&self) {
+        self.install_im_context();
         self.install_key_controller();
         self.install_pointer_controllers();
         self.install_focus_controller();

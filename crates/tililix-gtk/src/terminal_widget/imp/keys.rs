@@ -81,15 +81,7 @@ impl super::TerminalWidget {
 
             // Do NOT snap the viewport yet — the keybind resolver must run
             // first so actions like copy read the correct scrollback content.
-            // Keep cursor visible during typing without restarting the GLib
-            // timer source on every keypress. The blink mode is the drawn
-            // frame's, so no terminal access is needed here.
-            if imp.snapshot().cursor().is_some_and(|c| c.blinking) {
-                imp.focus.cursor_blink_visible.set(true);
-                imp.focus
-                    .last_keypress_time
-                    .set(Some(std::time::Instant::now()));
-            }
+            imp.keep_cursor_visible_while_typing();
 
             // Keybind resolver runs BEFORE snapping to bottom and
             // BEFORE clearing the selection, so that performable

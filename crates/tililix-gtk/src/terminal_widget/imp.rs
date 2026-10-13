@@ -76,6 +76,8 @@ pub struct TerminalWidget {
     pub(super) focus: FocusState,
     /// Whether the pane can be seen.
     pub(super) vis: VisibilityState,
+    /// The input method, its preedit and the text it commits.
+    pub(super) ime: ime::ImState,
     /// Input encoder for translating GDK key/mouse events to VT sequences.
     input: RefCell<Option<GhosttyInput>>,
     /// Set by a primary press that only moved the focus here, so its
@@ -154,6 +156,7 @@ impl Default for TerminalWidget {
             sel: SelectionState::default(),
             focus: FocusState::default(),
             vis: VisibilityState::default(),
+            ime: ime::ImState::default(),
             input: RefCell::new(None),
             suppress_primary_release: Cell::new(false),
             swallowed_presses: Cell::new(0),

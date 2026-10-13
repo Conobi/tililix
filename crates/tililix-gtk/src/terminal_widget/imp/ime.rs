@@ -3,9 +3,11 @@
 //! (`keys.rs`). Text committed inside a key event travels with that key, so
 //! the Kitty keyboard protocol still sees the key.
 
-use std::ops::Range;
+use std::cell::{Cell, RefCell};
 
+use glib::subclass::prelude::*;
 use glib::translate::IntoGlib;
+use gtk4::prelude::*;
 use tililix_core::preedit::{PreeditFlags, PreeditInput};
 
 /// Whether the IM was composing when the key event being filtered began.
@@ -43,6 +45,180 @@ pub(super) fn key_owns_text(commit: &str, keyval: gdk4::Key) -> bool {
         || keyval
             .to_unicode()
             .is_some_and(|ch| commit.chars().eq([ch]))
+}
+
+/// The pane's input method and what it has shown and committed so far.
+pub(in crate::terminal_widget) struct ImState {
+    /// Follows `GTK_IM_MODULE` / the desktop's IM. Purpose Terminal, no
+    /// hints, no surrounding text.
+    context: gtk4::IMMulticontext,
+    /// From `preedit-start`/`-changed` until `preedit-end`, an outside
+    /// commit, a reset or a focus loss.
+    pub(super) composing: Cell<bool>,
+    /// Set only while `filter_keypress` runs.
+    in_key: Cell<Option<InKey>>,
+    /// Text committed inside the current key event, sent with that key.
+    commit: RefCell<String>,
+    /// What the pane shows over the cursor; `None` when the IM shows nothing.
+    preedit: RefCell<Option<PreeditInput>>,
+    /// The cursor cell's last `(x, y, width, height)` in widget logical px,
+    /// kept while the cursor is outside the viewport.
+    last_cursor_rect: Cell<Option<(i32, i32, i32, i32)>>,
+}
+
+impl Default for ImState {
+    fn default() -> Self {
+        let context = gtk4::IMMulticontext::new();
+        context.set_input_purpose(gtk4::InputPurpose::Terminal);
+        Self {
+            context,
+            composing: Cell::new(false),
+            in_key: Cell::new(None),
+            commit: RefCell::default(),
+            preedit: RefCell::new(None),
+            last_cursor_rect: Cell::new(None),
+        }
+    }
+}
+
+impl super::TerminalWidget {
+    /// Connects the IM's signals; called once, from `setup_event_controllers`.
+    pub(super) fn install_im_context(&self) {
+        let ctx = &self.ime.context;
+        let weak = self.obj().downgrade();
+        ctx.connect_preedit_start(move |_| {
+            if let Some(widget) = weak.upgrade() {
+                widget.imp().on_preedit_start();
+            }
+        });
+        let weak = self.obj().downgrade();
+        ctx.connect_preedit_changed(move |ctx| {
+            if let Some(widget) = weak.upgrade() {
+                widget.imp().on_preedit_changed(ctx);
+            }
+        });
+        let weak = self.obj().downgrade();
+        ctx.connect_preedit_end(move |_| {
+            if let Some(widget) = weak.upgrade() {
+                widget.imp().on_preedit_end();
+            }
+        });
+        let weak = self.obj().downgrade();
+        ctx.connect_commit(move |_, text| {
+            if let Some(widget) = weak.upgrade() {
+                widget.imp().on_commit(text);
+            }
+        });
+    }
+
+    /// A composition starts: the key's commit buffer is void, the fallback
+    /// repeat stops, and the view snaps to the bottom like typing does.
+    fn on_preedit_start(&self) {
+        self.ime.composing.set(true);
+        self.ime.commit.borrow_mut().clear();
+        self.cancel_repeat_timer();
+        self.on_typing();
+    }
+
+    /// Any preedit change means composing, even right after a commit
+    /// (fcitx5-hangul commits a syllable, then starts the next one).
+    fn on_preedit_changed(&self, ctx: &gtk4::IMMulticontext) {
+        self.ime.composing.set(true);
+        let (text, attrs, cursor) = ctx.preedit_string();
+        let input = (!text.is_empty()).then(|| preedit_input(&text, &attrs, cursor));
+        *self.ime.preedit.borrow_mut() = input;
+        self.queue_draw();
+    }
+
+    /// The composition is over, committed or abandoned.
+    fn on_preedit_end(&self) {
+        self.ime.composing.set(false);
+        self.clear_preedit();
+    }
+
+    /// Text committed inside a plain key joins that key; any other commit
+    /// (a conversion confirmed, an on-screen keyboard) ends the composition
+    /// and is sent as typed text.
+    fn on_commit(&self, text: &str) {
+        if commit_joins_key(self.ime.in_key.get()) {
+            self.ime.commit.borrow_mut().push_str(text);
+            return;
+        }
+        self.ime.composing.set(false);
+        self.clear_preedit();
+        self.commit_text(text);
+    }
+
+    /// Drops the shown preedit; asks for a frame when there was one.
+    fn clear_preedit(&self) {
+        if self.ime.preedit.borrow_mut().take().is_some() {
+            self.queue_draw();
+        }
+    }
+
+    /// The preedit to draw over the cursor; `None` when the IM shows nothing.
+    pub(crate) fn preedit(&self) -> Option<PreeditInput> {
+        self.ime.preedit.borrow().clone()
+    }
+
+    /// Sends `text` as typed input: snap to the bottom, clear the selection,
+    /// keep the cursor lit, write to the PTY. Not bracketed, no paste dialog.
+    pub(crate) fn commit_text(&self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.on_typing();
+        self.keep_cursor_visible_while_typing();
+        self.send_pty_bytes(text.as_bytes().to_vec());
+    }
+
+    /// The cursor cell in widget logical px. While the cursor is outside the
+    /// viewport, the last known rect; `None` before the first one.
+    pub(crate) fn cursor_rect_logical(&self) -> Option<gtk4::gdk::Rectangle> {
+        let cursor = self.snapshot().cursor();
+        if let Some((cursor, geometry)) = cursor.zip(self.hit_geometry()) {
+            let rect = geometry.cell_rect_logical(cursor.row, cursor.col);
+            self.ime.last_cursor_rect.set(Some(rect));
+        }
+        self.ime
+            .last_cursor_rect
+            .get()
+            .map(|(x, y, w, h)| gtk4::gdk::Rectangle::new(x, y, w, h))
+    }
+
+    /// Steps 1–4 and 8 of the key flow. Returns the text the IM committed for
+    /// this key (empty when none), or `None` when the IM owns the key. The
+    /// commit buffer is empty again on return. Without an event (none
+    /// observed), the key bypasses the IM.
+    pub(super) fn filter_key_through_im(&self, event: Option<&gdk4::Event>) -> Option<String> {
+        let Some(event) = event else {
+            return Some(String::new());
+        };
+        if let Some(rect) = self.cursor_rect_logical() {
+            self.ime.context.set_cursor_location(&rect);
+        }
+        let in_key = if self.ime.composing.get() {
+            InKey::Composing
+        } else {
+            InKey::NotComposing
+        };
+        self.ime.in_key.set(Some(in_key));
+        let handled = self.ime.context.filter_keypress(event);
+        self.ime.in_key.set(None);
+        let commit = self.ime.commit.take();
+        let consumed = im_consumed(handled, self.ime.composing.get(), in_key, commit.is_empty());
+        (!consumed).then_some(commit)
+    }
+
+    /// A shortcut ran: a composition in progress is abandoned, as in Ghostty.
+    /// Outside one, IM state (such as quote pairing) is kept.
+    pub(super) fn reset_im_after_shortcut(&self) {
+        if self.ime.composing.get() {
+            self.ime.context.reset();
+            self.ime.composing.set(false);
+            self.clear_preedit();
+        }
+    }
 }
 
 /// The IM's preedit as the core model's input: Pango byte ranges become char
@@ -130,6 +306,7 @@ fn preedit_flags(attr: &pango::Attribute) -> Option<PreeditFlags> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ops::Range;
 
     /// `attr` over the byte range `bytes`.
     fn at(attr: impl Into<pango::Attribute>, bytes: Range<u32>) -> pango::Attribute {

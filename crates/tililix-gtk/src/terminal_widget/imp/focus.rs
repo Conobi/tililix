@@ -28,6 +28,18 @@ impl Default for FocusState {
 }
 
 impl super::TerminalWidget {
+    /// Holds the cursor in its visible phase while the user types, without
+    /// restarting the blink timer. The blink mode is the drawn frame's, so
+    /// no terminal access is needed.
+    pub(super) fn keep_cursor_visible_while_typing(&self) {
+        if self.snapshot().cursor().is_some_and(|c| c.blinking) {
+            self.focus.cursor_blink_visible.set(true);
+            self.focus
+                .last_keypress_time
+                .set(Some(std::time::Instant::now()));
+        }
+    }
+
     /// Starts or restarts the 750 ms blink timer when the pane blinks
     /// (focused, active window, visible); stops it otherwise. The timer
     /// skips its toggles while the user is typing (`last_keypress_time`).
