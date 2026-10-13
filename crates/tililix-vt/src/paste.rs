@@ -1,11 +1,10 @@
 //! Safe wrappers over libghostty-vt's paste sanitization API.
 
 use crate::ffi;
-use std::os::raw::c_char;
 
 /// Check if paste data is safe (no newlines, no embedded end marker).
 pub fn is_safe(text: &str) -> bool {
-    unsafe { ffi::ghostty_paste_is_safe(text.as_ptr() as *const c_char, text.len()) }
+    ffi::paste_is_safe(text.as_bytes())
 }
 
 /// Check if paste data contains the bracketed paste end marker (`ESC[201~`).
@@ -27,20 +26,9 @@ pub fn encode(text: &str, bracketed: bool) -> Vec<u8> {
     }
 
     let mut data: Vec<u8> = text.as_bytes().to_vec();
-    let data_len = data.len();
 
     // First pass: query required output size.
-    let mut required: usize = 0;
-    let result = unsafe {
-        ffi::ghostty_paste_encode(
-            data.as_mut_ptr() as *mut c_char,
-            data_len,
-            bracketed,
-            std::ptr::null_mut(),
-            0,
-            &mut required,
-        )
-    };
+    let (result, required) = ffi::paste_encode(&mut data, bracketed, &mut []);
 
     if result == ffi::GHOSTTY_SUCCESS {
         // Data fit in zero bytes — shouldn't happen with non-empty input,
@@ -52,18 +40,7 @@ pub fn encode(text: &str, bracketed: bool) -> Vec<u8> {
     // Re-copy data (first pass mutated it) and encode into sized buffer.
     let mut data: Vec<u8> = text.as_bytes().to_vec();
     let mut buf: Vec<u8> = vec![0u8; required];
-    let mut written: usize = 0;
-
-    let result = unsafe {
-        ffi::ghostty_paste_encode(
-            data.as_mut_ptr() as *mut c_char,
-            data_len,
-            bracketed,
-            buf.as_mut_ptr() as *mut c_char,
-            buf.len(),
-            &mut written,
-        )
-    };
+    let (result, written) = ffi::paste_encode(&mut data, bracketed, &mut buf);
 
     if result == ffi::GHOSTTY_SUCCESS {
         buf.truncate(written);

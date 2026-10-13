@@ -9,10 +9,11 @@
 //! - Numpad disambiguation
 
 use std::collections::HashSet;
-use std::os::raw::c_void;
 
 use gtk4::gdk;
-use tililix_vt::ffi;
+use tililix_vt::{
+    ffi, Key, KeyAction, KeyEncoder, KeyEvent, MouseAction, MouseButton, MouseEncoder,
+};
 
 /// Result of encoding a scroll wheel event.
 pub enum ScrollAction {
@@ -22,20 +23,17 @@ pub enum ScrollAction {
     ScrollViewport(isize),
 }
 
-/// Wraps the ghostty key encoder, key event, mouse encoder, and mouse event
-/// handles, providing a safe interface for encoding GDK key and mouse events
-/// into PTY bytes.
+/// Wraps the ghostty key encoder, key event and mouse encoder, encoding GDK
+/// key and mouse events into PTY bytes.
 pub struct GhosttyInput {
-    key_encoder: ffi::GhosttyKeyEncoder,
-    key_event: tililix_vt::KeyEvent,
-    mouse_encoder: ffi::GhosttyMouseEncoder,
-    mouse_event: ffi::GhosttyMouseEvent,
+    key_encoder: KeyEncoder,
+    key_event: KeyEvent,
+    /// Owns the mouse event too; its fields persist between calls (a motion
+    /// reports the button the last press set).
+    mouse_encoder: MouseEncoder,
     /// Track currently-pressed hardware keycodes to detect repeats.
     pressed_keys: HashSet<u32>,
 }
-
-// Safety: The FFI handles are exclusively owned and not shared.
-unsafe impl Send for GhosttyInput {}
 
 impl Default for GhosttyInput {
     fn default() -> Self {
@@ -46,37 +44,10 @@ impl Default for GhosttyInput {
 impl GhosttyInput {
     /// Create a new GhosttyInput with all encoder/event handles allocated.
     pub fn new() -> Self {
-        let mut key_encoder: ffi::GhosttyKeyEncoder = std::ptr::null_mut();
-        let rc = unsafe { ffi::ghostty_key_encoder_new(std::ptr::null(), &mut key_encoder) };
-        assert_eq!(
-            rc,
-            ffi::GHOSTTY_SUCCESS,
-            "ghostty_key_encoder_new failed: {rc}"
-        );
-
-        let key_event = tililix_vt::KeyEvent::new().expect("ghostty_key_event_new failed");
-
-        let mut mouse_encoder: ffi::GhosttyMouseEncoder = std::ptr::null_mut();
-        let rc = unsafe { ffi::ghostty_mouse_encoder_new(std::ptr::null(), &mut mouse_encoder) };
-        assert_eq!(
-            rc,
-            ffi::GHOSTTY_SUCCESS,
-            "ghostty_mouse_encoder_new failed: {rc}"
-        );
-
-        let mut mouse_event: ffi::GhosttyMouseEvent = std::ptr::null_mut();
-        let rc = unsafe { ffi::ghostty_mouse_event_new(std::ptr::null(), &mut mouse_event) };
-        assert_eq!(
-            rc,
-            ffi::GHOSTTY_SUCCESS,
-            "ghostty_mouse_event_new failed: {rc}"
-        );
-
         Self {
-            key_encoder,
-            key_event,
-            mouse_encoder,
-            mouse_event,
+            key_encoder: KeyEncoder::new().expect("ghostty key encoder"),
+            key_event: KeyEvent::new().expect("ghostty key event"),
+            mouse_encoder: MouseEncoder::new().expect("ghostty mouse encoder"),
             pressed_keys: HashSet::new(),
         }
     }
@@ -105,9 +76,9 @@ impl GhosttyInput {
         }
 
         let action = if is_repeat {
-            ffi::GHOSTTY_KEY_ACTION_REPEAT
+            KeyAction::Repeat
         } else {
-            ffi::GHOSTTY_KEY_ACTION_PRESS
+            KeyAction::Press
         };
 
         let text = if commit.is_empty() {
@@ -146,7 +117,7 @@ impl GhosttyInput {
             keycode,
             state,
             terminal,
-            ffi::GHOSTTY_KEY_ACTION_RELEASE,
+            KeyAction::Release,
             None,
             composing,
         )
@@ -180,36 +151,19 @@ impl GhosttyInput {
                 ffi::GHOSTTY_MOUSE_BUTTON_FIVE
             };
 
-            unsafe {
-                ffi::ghostty_mouse_event_set_mods(self.mouse_event, mods);
-                ffi::ghostty_mouse_event_set_position(
-                    self.mouse_event,
-                    ffi::GhosttyMousePosition {
-                        x: position.0 as f32,
-                        y: position.1 as f32,
-                    },
-                );
-                ffi::ghostty_mouse_event_set_button(self.mouse_event, scroll_btn);
-            }
+            let mouse = &mut self.mouse_encoder;
+            mouse.set_mods(mods);
+            mouse.set_position(position.0 as f32, position.1 as f32);
+            mouse.set_button(Some(MouseButton::Raw(scroll_btn)));
 
             let mut result = Vec::new();
 
-            unsafe {
-                ffi::ghostty_mouse_event_set_action(
-                    self.mouse_event,
-                    ffi::GHOSTTY_MOUSE_ACTION_PRESS,
-                );
-            }
+            self.mouse_encoder.set_action(MouseAction::Press);
             if let Some(bytes) = self.mouse_encode() {
                 result.extend_from_slice(&bytes);
             }
 
-            unsafe {
-                ffi::ghostty_mouse_event_set_action(
-                    self.mouse_event,
-                    ffi::GHOSTTY_MOUSE_ACTION_RELEASE,
-                );
-            }
+            self.mouse_encoder.set_action(MouseAction::Release);
             if let Some(bytes) = self.mouse_encode() {
                 result.extend_from_slice(&bytes);
             }
@@ -237,7 +191,7 @@ impl GhosttyInput {
     pub fn encode_mouse_button(
         &mut self,
         gdk_button: u32,
-        action: i32,
+        action: MouseAction,
         position: (f64, f64),
         modifier: gdk::ModifierType,
         terminal: &tililix_vt::Terminal,
@@ -249,18 +203,11 @@ impl GhosttyInput {
         let button = gdk_button_to_ghostty(gdk_button);
         let mods = gdk_mods_to_ghostty(modifier, 0);
 
-        unsafe {
-            ffi::ghostty_mouse_event_set_button(self.mouse_event, button);
-            ffi::ghostty_mouse_event_set_action(self.mouse_event, action);
-            ffi::ghostty_mouse_event_set_mods(self.mouse_event, mods);
-            ffi::ghostty_mouse_event_set_position(
-                self.mouse_event,
-                ffi::GhosttyMousePosition {
-                    x: position.0 as f32,
-                    y: position.1 as f32,
-                },
-            );
-        }
+        let mouse = &mut self.mouse_encoder;
+        mouse.set_button(Some(MouseButton::Raw(button)));
+        mouse.set_action(action);
+        mouse.set_mods(mods);
+        mouse.set_position(position.0 as f32, position.1 as f32);
 
         self.mouse_encode()
     }
@@ -284,17 +231,10 @@ impl GhosttyInput {
 
         let mods = gdk_mods_to_ghostty(modifier, 0);
 
-        unsafe {
-            ffi::ghostty_mouse_event_set_action(self.mouse_event, ffi::GHOSTTY_MOUSE_ACTION_MOTION);
-            ffi::ghostty_mouse_event_set_mods(self.mouse_event, mods);
-            ffi::ghostty_mouse_event_set_position(
-                self.mouse_event,
-                ffi::GhosttyMousePosition {
-                    x: position.0 as f32,
-                    y: position.1 as f32,
-                },
-            );
-        }
+        let mouse = &mut self.mouse_encoder;
+        mouse.set_action(MouseAction::Motion);
+        mouse.set_mods(mods);
+        mouse.set_position(position.0 as f32, position.1 as f32);
 
         self.mouse_encode()
     }
@@ -311,36 +251,28 @@ impl GhosttyInput {
         keycode: u32,
         state: gdk::ModifierType,
         terminal: &tililix_vt::Terminal,
-        action: i32,
+        action: KeyAction,
         text: Option<&str>,
         composing: bool,
     ) -> Option<Vec<u8>> {
         // 1. Sync encoder from terminal state.
-        unsafe {
-            ffi::ghostty_key_encoder_setopt_from_terminal(self.key_encoder, terminal.raw_handle());
-        }
+        self.key_encoder.sync_from_terminal(terminal);
 
         // 2. Map GDK keyval to GHOSTTY_KEY, then refine with hardware keycode.
         let mut gkey = gdk_keyval_to_ghostty(keyval);
         gkey = refine_key_with_keycode(gkey, keycode);
 
         // 3. Set key and action.
-        unsafe {
-            ffi::ghostty_key_event_set_key(self.key_event.as_raw(), gkey);
-            ffi::ghostty_key_event_set_action(self.key_event.as_raw(), action);
-        }
+        self.key_event.set_key(Key::Raw(gkey));
+        self.key_event.set_action(action);
 
         // 4. Build modifier bitmask.
         let mods = gdk_mods_to_ghostty(state, keycode);
-        unsafe {
-            ffi::ghostty_key_event_set_mods(self.key_event.as_raw(), mods);
-        }
+        self.key_event.set_mods(mods);
 
         // 5. Unshifted codepoint for the Kitty protocol.
         let ucp = unshifted_codepoint(keyval);
-        unsafe {
-            ffi::ghostty_key_event_set_unshifted_codepoint(self.key_event.as_raw(), ucp);
-        }
+        self.key_event.set_unshifted_codepoint(ucp);
 
         // 6. Consumed modifiers.
         let consumed = if ucp != 0 && (mods & ffi::GHOSTTY_MODS_SHIFT) != 0 {
@@ -348,9 +280,7 @@ impl GhosttyInput {
         } else {
             0
         };
-        unsafe {
-            ffi::ghostty_key_event_set_consumed_mods(self.key_event.as_raw(), consumed);
-        }
+        self.key_event.set_consumed_mods(consumed);
 
         // 7. Composition state from the input method.
         self.key_event.set_composing(composing);
@@ -360,18 +290,7 @@ impl GhosttyInput {
 
         // 9. Encode via the ghostty encoder.
         let mut buf = [0u8; 128];
-        let mut written: usize = 0;
-        let rc = unsafe {
-            ffi::ghostty_key_encoder_encode(
-                self.key_encoder,
-                self.key_event.as_raw(),
-                buf.as_mut_ptr(),
-                buf.len(),
-                &mut written,
-            )
-        };
-
-        if rc == ffi::GHOSTTY_SUCCESS && written > 0 {
+        if let Ok(written @ 1..) = self.key_encoder.encode_into(&self.key_event, &mut buf) {
             return Some(buf[..written].to_vec());
         }
 
@@ -390,65 +309,22 @@ impl GhosttyInput {
 
     /// Sync mouse encoder options from the terminal and current dimensions.
     fn sync_mouse_encoder(
-        &self,
+        &mut self,
         terminal: &tililix_vt::Terminal,
         screen_size: (u32, u32),
         cell_size: (u32, u32),
     ) {
-        unsafe {
-            ffi::ghostty_mouse_encoder_setopt_from_terminal(
-                self.mouse_encoder,
-                terminal.raw_handle(),
-            );
-        }
-
-        let enc_size = ffi::GhosttyMouseEncoderSize {
-            size: std::mem::size_of::<ffi::GhosttyMouseEncoderSize>(),
-            screen_width: screen_size.0,
-            screen_height: screen_size.1,
-            cell_width: cell_size.0,
-            cell_height: cell_size.1,
-            padding_top: 0,
-            padding_bottom: 0,
-            padding_right: 0,
-            padding_left: 0,
-        };
-        unsafe {
-            ffi::ghostty_mouse_encoder_setopt(
-                self.mouse_encoder,
-                ffi::GHOSTTY_MOUSE_ENCODER_OPT_SIZE,
-                &enc_size as *const ffi::GhosttyMouseEncoderSize as *const c_void,
-            );
-        }
+        self.mouse_encoder.sync_from_terminal(terminal);
+        self.mouse_encoder
+            .set_size(screen_size.0, screen_size.1, cell_size.0, cell_size.1);
     }
 
     /// Encode the current mouse event via the ghostty mouse encoder.
-    fn mouse_encode(&self) -> Option<Vec<u8>> {
+    fn mouse_encode(&mut self) -> Option<Vec<u8>> {
         let mut buf = [0u8; 128];
-        let mut written: usize = 0;
-        let rc = unsafe {
-            ffi::ghostty_mouse_encoder_encode(
-                self.mouse_encoder,
-                self.mouse_event,
-                buf.as_mut_ptr(),
-                buf.len(),
-                &mut written,
-            )
-        };
-        if rc == ffi::GHOSTTY_SUCCESS && written > 0 {
-            Some(buf[..written].to_vec())
-        } else {
-            None
-        }
-    }
-}
-
-impl Drop for GhosttyInput {
-    fn drop(&mut self) {
-        unsafe {
-            ffi::ghostty_mouse_event_free(self.mouse_event);
-            ffi::ghostty_mouse_encoder_free(self.mouse_encoder);
-            ffi::ghostty_key_encoder_free(self.key_encoder);
+        match self.mouse_encoder.encode_into(&mut buf) {
+            Ok(written @ 1..) => Some(buf[..written].to_vec()),
+            _ => None,
         }
     }
 }
@@ -962,18 +838,6 @@ fn gdk_button_to_ghostty(button: u32) -> i32 {
 mod tests {
     use super::*;
 
-    /// Collects every `.rs` file under `dir`.
-    fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-        for entry in std::fs::read_dir(dir).expect("read the source dir") {
-            let path = entry.expect("dir entry").path();
-            if path.is_dir() {
-                rust_files(&path, out);
-            } else if path.extension().is_some_and(|e| e == "rs") {
-                out.push(path);
-            }
-        }
-    }
-
     fn terminal() -> tililix_vt::Terminal {
         tililix_vt::Terminal::new(24, 80, 0).expect("terminal")
     }
@@ -1017,7 +881,7 @@ mod tests {
         let mut input = GhosttyInput::new();
         let bytes = input.encode_mouse_button(
             1,
-            ffi::GHOSTTY_MOUSE_ACTION_PRESS,
+            MouseAction::Press,
             (12.0, 20.0),
             gdk::ModifierType::empty(),
             &terminal,
@@ -1027,29 +891,6 @@ mod tests {
         assert!(
             bytes.as_deref().is_some_and(|b| b.starts_with(b"\x1b[<0;")),
             "{bytes:?}"
-        );
-    }
-
-    /// Every raw-handle use stays in this file. Each encoder receives a
-    /// `&Terminal`, which GTK code only has inside a terminal lock, so no
-    /// raw handle can be used after the lock is released.
-    #[test]
-    fn no_raw_handle_escapes_the_encoders() {
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        rust_files(&src, &mut files);
-        let offenders: Vec<_> = files
-            .iter()
-            .filter(|p| !p.ends_with("input.rs"))
-            .filter(|p| {
-                std::fs::read_to_string(p)
-                    .expect("read a source file")
-                    .contains("raw_handle()")
-            })
-            .collect();
-        assert!(
-            offenders.is_empty(),
-            "raw_handle() outside input.rs: {offenders:?}"
         );
     }
 

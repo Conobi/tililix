@@ -1,13 +1,18 @@
 //! Raw FFI bindings for libghostty-vt.
 //!
 //! Hand-written `extern "C"` declarations for the subset of the libghostty-vt
-//! C API that tililix-vt needs. All handles are represented as opaque
-//! pointers and must only be used through the safe wrappers in other modules.
+//! C API that tililix-vt needs, and the safe functions that wrap each call.
+//! All handles are represented as opaque pointers and must only be used
+//! through the safe types in other modules.
 //!
 //! # Safety
 //!
 //! This module is the **only** place where `unsafe` code is allowed in the
-//! crate. Every other module must use safe wrappers around these declarations.
+//! crate: the crate root denies `unsafe_code` and only this module is exempt.
+//! The `extern` functions and the wrappers taking raw handles are
+//! crate-private; a wrapper's "caller contract" (a live handle) is upheld by
+//! the type that owns the handle. Other crates see only the constants and
+//! types.
 
 #![allow(non_camel_case_types, dead_code)]
 
@@ -1112,20 +1117,20 @@ extern "C" {
     /// `cols` and `rows` must be non-zero; scrollback is set afterwards
     /// with `GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_{BYTES,LINES}` (default
     /// 10 000 bytes, no line limit).
-    pub fn ghostty_terminal_new(
+    pub(crate) fn ghostty_terminal_new(
         allocator: *const c_void,
         terminal: *mut GhosttyTerminal,
         cols: u16,
         rows: u16,
     ) -> GhosttyResult;
 
-    pub fn ghostty_terminal_free(terminal: GhosttyTerminal);
+    pub(crate) fn ghostty_terminal_free(terminal: GhosttyTerminal);
 
-    pub fn ghostty_terminal_reset(terminal: GhosttyTerminal);
+    pub(crate) fn ghostty_terminal_reset(terminal: GhosttyTerminal);
 
-    pub fn ghostty_terminal_vt_write(terminal: GhosttyTerminal, data: *const u8, len: usize);
+    pub(crate) fn ghostty_terminal_vt_write(terminal: GhosttyTerminal, data: *const u8, len: usize);
 
-    pub fn ghostty_terminal_resize(
+    pub(crate) fn ghostty_terminal_resize(
         terminal: GhosttyTerminal,
         cols: u16,
         rows: u16,
@@ -1133,41 +1138,41 @@ extern "C" {
         cell_height_px: u32,
     ) -> GhosttyResult;
 
-    pub fn ghostty_terminal_get(
+    pub(crate) fn ghostty_terminal_get(
         terminal: GhosttyTerminal,
         data: i32,
         out: *mut c_void,
     ) -> GhosttyResult;
 
-    pub fn ghostty_terminal_set(
+    pub(crate) fn ghostty_terminal_set(
         terminal: GhosttyTerminal,
         option: i32,
         value: *const c_void,
     ) -> GhosttyResult;
 
-    pub fn ghostty_terminal_grid_ref(
+    pub(crate) fn ghostty_terminal_grid_ref(
         terminal: GhosttyTerminal,
         point: GhosttyPoint,
         out_ref: *mut GhosttyGridRef,
     ) -> GhosttyResult;
 
-    pub fn ghostty_terminal_scroll_viewport(
+    pub(crate) fn ghostty_terminal_scroll_viewport(
         terminal: GhosttyTerminal,
         behavior: GhosttyTerminalScrollViewport,
     );
 
     // Grid reference
-    pub fn ghostty_grid_ref_cell(
+    pub(crate) fn ghostty_grid_ref_cell(
         grid_ref: *const GhosttyGridRef,
         out_cell: *mut GhosttyCell,
     ) -> GhosttyResult;
 
-    pub fn ghostty_grid_ref_style(
+    pub(crate) fn ghostty_grid_ref_style(
         grid_ref: *const GhosttyGridRef,
         out_style: *mut GhosttyStyle,
     ) -> GhosttyResult;
 
-    pub fn ghostty_grid_ref_graphemes(
+    pub(crate) fn ghostty_grid_ref_graphemes(
         grid_ref: *const GhosttyGridRef,
         buf: *mut u32,
         buf_len: usize,
@@ -1175,87 +1180,90 @@ extern "C" {
     ) -> GhosttyResult;
 
     // Cell/row data
-    pub fn ghostty_cell_get(cell: GhosttyCell, data: i32, out: *mut c_void) -> GhosttyResult;
+    pub(crate) fn ghostty_cell_get(cell: GhosttyCell, data: i32, out: *mut c_void)
+        -> GhosttyResult;
 
-    pub fn ghostty_row_get(row: GhosttyRow, data: i32, out: *mut c_void) -> GhosttyResult;
+    pub(crate) fn ghostty_row_get(row: GhosttyRow, data: i32, out: *mut c_void) -> GhosttyResult;
 
     // Render state
-    pub fn ghostty_render_state_new(
+    pub(crate) fn ghostty_render_state_new(
         allocator: *const c_void,
         state: *mut GhosttyRenderState,
     ) -> GhosttyResult;
 
-    pub fn ghostty_render_state_free(state: GhosttyRenderState);
+    pub(crate) fn ghostty_render_state_free(state: GhosttyRenderState);
 
-    pub fn ghostty_render_state_update(
+    pub(crate) fn ghostty_render_state_update(
         state: GhosttyRenderState,
         terminal: GhosttyTerminal,
     ) -> GhosttyResult;
 
-    pub fn ghostty_render_state_get(
+    pub(crate) fn ghostty_render_state_get(
         state: GhosttyRenderState,
         data: i32,
         out: *mut c_void,
     ) -> GhosttyResult;
 
-    pub fn ghostty_render_state_set(
+    pub(crate) fn ghostty_render_state_set(
         state: GhosttyRenderState,
         option: i32,
         value: *const c_void,
     ) -> GhosttyResult;
 
     // Row iterator
-    pub fn ghostty_render_state_row_iterator_new(
+    pub(crate) fn ghostty_render_state_row_iterator_new(
         allocator: *const c_void,
         out_iterator: *mut GhosttyRenderStateRowIterator,
     ) -> GhosttyResult;
 
-    pub fn ghostty_render_state_row_iterator_free(iterator: GhosttyRenderStateRowIterator);
+    pub(crate) fn ghostty_render_state_row_iterator_free(iterator: GhosttyRenderStateRowIterator);
 
-    pub fn ghostty_render_state_row_iterator_next(iterator: GhosttyRenderStateRowIterator) -> bool;
+    pub(crate) fn ghostty_render_state_row_iterator_next(
+        iterator: GhosttyRenderStateRowIterator,
+    ) -> bool;
 
-    pub fn ghostty_render_state_row_get(
+    pub(crate) fn ghostty_render_state_row_get(
         iterator: GhosttyRenderStateRowIterator,
         data: i32,
         out: *mut c_void,
     ) -> GhosttyResult;
 
-    pub fn ghostty_render_state_row_set(
+    pub(crate) fn ghostty_render_state_row_set(
         iterator: GhosttyRenderStateRowIterator,
         option: i32,
         value: *const c_void,
     ) -> GhosttyResult;
 
     // Row cells
-    pub fn ghostty_render_state_row_cells_new(
+    pub(crate) fn ghostty_render_state_row_cells_new(
         allocator: *const c_void,
         out_cells: *mut GhosttyRenderStateRowCells,
     ) -> GhosttyResult;
 
-    pub fn ghostty_render_state_row_cells_next(cells: GhosttyRenderStateRowCells) -> bool;
+    pub(crate) fn ghostty_render_state_row_cells_next(cells: GhosttyRenderStateRowCells) -> bool;
 
-    pub fn ghostty_render_state_row_cells_get(
+    pub(crate) fn ghostty_render_state_row_cells_get(
         cells: GhosttyRenderStateRowCells,
         data: i32,
         out: *mut c_void,
     ) -> GhosttyResult;
 
-    pub fn ghostty_render_state_row_cells_free(cells: GhosttyRenderStateRowCells);
+    pub(crate) fn ghostty_render_state_row_cells_free(cells: GhosttyRenderStateRowCells);
 
     // Key encoder
-    pub fn ghostty_key_encoder_new(
+    pub(crate) fn ghostty_key_encoder_new(
         allocator: *const c_void,
         encoder: *mut GhosttyKeyEncoder,
     ) -> GhosttyResult;
 
-    pub fn ghostty_key_encoder_free(encoder: GhosttyKeyEncoder);
+    pub(crate) fn ghostty_key_encoder_free(encoder: GhosttyKeyEncoder);
 
-    pub fn ghostty_key_encoder_setopt_from_terminal(
+    pub(crate) fn ghostty_key_encoder_setopt_from_terminal(
         encoder: GhosttyKeyEncoder,
         terminal: GhosttyTerminal,
     );
 
-    pub fn ghostty_key_encoder_encode(
+    pub(crate) fn ghostty_key_encoder_encode(
         encoder: GhosttyKeyEncoder,
         event: GhosttyKeyEvent,
         out_buf: *mut u8,
@@ -1264,47 +1272,50 @@ extern "C" {
     ) -> GhosttyResult;
 
     // Key event
-    pub fn ghostty_key_event_new(
+    pub(crate) fn ghostty_key_event_new(
         allocator: *const c_void,
         event: *mut GhosttyKeyEvent,
     ) -> GhosttyResult;
 
-    pub fn ghostty_key_event_free(event: GhosttyKeyEvent);
+    pub(crate) fn ghostty_key_event_free(event: GhosttyKeyEvent);
 
-    pub fn ghostty_key_event_set_action(event: GhosttyKeyEvent, action: i32);
+    pub(crate) fn ghostty_key_event_set_action(event: GhosttyKeyEvent, action: i32);
 
-    pub fn ghostty_key_event_set_key(event: GhosttyKeyEvent, key: i32);
+    pub(crate) fn ghostty_key_event_set_key(event: GhosttyKeyEvent, key: i32);
 
-    pub fn ghostty_key_event_set_mods(event: GhosttyKeyEvent, mods: GhosttyMods);
+    pub(crate) fn ghostty_key_event_set_mods(event: GhosttyKeyEvent, mods: GhosttyMods);
 
-    pub fn ghostty_key_event_set_utf8(event: GhosttyKeyEvent, utf8: *const u8, len: usize);
+    pub(crate) fn ghostty_key_event_set_utf8(event: GhosttyKeyEvent, utf8: *const u8, len: usize);
 
-    pub fn ghostty_key_event_set_unshifted_codepoint(event: GhosttyKeyEvent, codepoint: u32);
+    pub(crate) fn ghostty_key_event_set_unshifted_codepoint(event: GhosttyKeyEvent, codepoint: u32);
 
-    pub fn ghostty_key_event_set_consumed_mods(event: GhosttyKeyEvent, consumed_mods: GhosttyMods);
+    pub(crate) fn ghostty_key_event_set_consumed_mods(
+        event: GhosttyKeyEvent,
+        consumed_mods: GhosttyMods,
+    );
 
-    pub fn ghostty_key_event_set_composing(event: GhosttyKeyEvent, composing: bool);
+    pub(crate) fn ghostty_key_event_set_composing(event: GhosttyKeyEvent, composing: bool);
 
     // Mouse encoder
-    pub fn ghostty_mouse_encoder_new(
+    pub(crate) fn ghostty_mouse_encoder_new(
         allocator: *const c_void,
         encoder: *mut GhosttyMouseEncoder,
     ) -> GhosttyResult;
 
-    pub fn ghostty_mouse_encoder_free(encoder: GhosttyMouseEncoder);
+    pub(crate) fn ghostty_mouse_encoder_free(encoder: GhosttyMouseEncoder);
 
-    pub fn ghostty_mouse_encoder_setopt(
+    pub(crate) fn ghostty_mouse_encoder_setopt(
         encoder: GhosttyMouseEncoder,
         option: i32,
         value: *const c_void,
     );
 
-    pub fn ghostty_mouse_encoder_setopt_from_terminal(
+    pub(crate) fn ghostty_mouse_encoder_setopt_from_terminal(
         encoder: GhosttyMouseEncoder,
         terminal: GhosttyTerminal,
     );
 
-    pub fn ghostty_mouse_encoder_encode(
+    pub(crate) fn ghostty_mouse_encoder_encode(
         encoder: GhosttyMouseEncoder,
         event: GhosttyMouseEvent,
         out_buf: *mut u8,
@@ -1312,31 +1323,31 @@ extern "C" {
         out_len: *mut usize,
     ) -> GhosttyResult;
 
-    pub fn ghostty_mouse_encoder_reset(encoder: GhosttyMouseEncoder);
+    pub(crate) fn ghostty_mouse_encoder_reset(encoder: GhosttyMouseEncoder);
 
     // Mouse event
-    pub fn ghostty_mouse_event_new(
+    pub(crate) fn ghostty_mouse_event_new(
         allocator: *const c_void,
         event: *mut GhosttyMouseEvent,
     ) -> GhosttyResult;
 
-    pub fn ghostty_mouse_event_free(event: GhosttyMouseEvent);
+    pub(crate) fn ghostty_mouse_event_free(event: GhosttyMouseEvent);
 
-    pub fn ghostty_mouse_event_set_action(event: GhosttyMouseEvent, action: i32);
+    pub(crate) fn ghostty_mouse_event_set_action(event: GhosttyMouseEvent, action: i32);
 
-    pub fn ghostty_mouse_event_set_button(event: GhosttyMouseEvent, button: i32);
+    pub(crate) fn ghostty_mouse_event_set_button(event: GhosttyMouseEvent, button: i32);
 
-    pub fn ghostty_mouse_event_clear_button(event: GhosttyMouseEvent);
+    pub(crate) fn ghostty_mouse_event_clear_button(event: GhosttyMouseEvent);
 
-    pub fn ghostty_mouse_event_set_mods(event: GhosttyMouseEvent, mods: GhosttyMods);
+    pub(crate) fn ghostty_mouse_event_set_mods(event: GhosttyMouseEvent, mods: GhosttyMods);
 
-    pub fn ghostty_mouse_event_set_position(
+    pub(crate) fn ghostty_mouse_event_set_position(
         event: GhosttyMouseEvent,
         position: GhosttyMousePosition,
     );
 
     // Focus encoding
-    pub fn ghostty_focus_encode(
+    pub(crate) fn ghostty_focus_encode(
         event: i32,
         buf: *mut u8,
         buf_len: usize,
@@ -1344,58 +1355,58 @@ extern "C" {
     ) -> GhosttyResult;
 
     // System-level configuration
-    pub fn ghostty_sys_set(option: i32, value: *const c_void) -> GhosttyResult;
+    pub(crate) fn ghostty_sys_set(option: i32, value: *const c_void) -> GhosttyResult;
 
     // Allocator helpers
-    pub fn ghostty_alloc(allocator: *const GhosttyAllocator, len: usize) -> *mut u8;
-    pub fn ghostty_free(allocator: *const GhosttyAllocator, ptr: *mut u8, len: usize);
+    pub(crate) fn ghostty_alloc(allocator: *const GhosttyAllocator, len: usize) -> *mut u8;
+    pub(crate) fn ghostty_free(allocator: *const GhosttyAllocator, ptr: *mut u8, len: usize);
 
     // Kitty graphics placement iterator
-    pub fn ghostty_kitty_graphics_placement_iterator_new(
+    pub(crate) fn ghostty_kitty_graphics_placement_iterator_new(
         allocator: *const c_void,
         out_iterator: *mut GhosttyKittyGraphicsPlacementIterator,
     ) -> GhosttyResult;
 
-    pub fn ghostty_kitty_graphics_placement_iterator_free(
+    pub(crate) fn ghostty_kitty_graphics_placement_iterator_free(
         iterator: GhosttyKittyGraphicsPlacementIterator,
     );
 
-    pub fn ghostty_kitty_graphics_placement_iterator_set(
+    pub(crate) fn ghostty_kitty_graphics_placement_iterator_set(
         iterator: GhosttyKittyGraphicsPlacementIterator,
         option: i32,
         value: *const c_void,
     ) -> GhosttyResult;
 
-    pub fn ghostty_kitty_graphics_placement_next(
+    pub(crate) fn ghostty_kitty_graphics_placement_next(
         iterator: GhosttyKittyGraphicsPlacementIterator,
     ) -> bool;
 
-    pub fn ghostty_kitty_graphics_placement_get(
+    pub(crate) fn ghostty_kitty_graphics_placement_get(
         iterator: GhosttyKittyGraphicsPlacementIterator,
         data: i32,
         out: *mut c_void,
     ) -> GhosttyResult;
 
     // Kitty graphics storage
-    pub fn ghostty_kitty_graphics_get(
+    pub(crate) fn ghostty_kitty_graphics_get(
         graphics: GhosttyKittyGraphics,
         data: i32,
         out: *mut c_void,
     ) -> GhosttyResult;
 
-    pub fn ghostty_kitty_graphics_image(
+    pub(crate) fn ghostty_kitty_graphics_image(
         graphics: GhosttyKittyGraphics,
         image_id: u32,
     ) -> GhosttyKittyGraphicsImage;
 
-    pub fn ghostty_kitty_graphics_image_get(
+    pub(crate) fn ghostty_kitty_graphics_image_get(
         image: GhosttyKittyGraphicsImage,
         data: i32,
         out: *mut c_void,
     ) -> GhosttyResult;
 
     // Kitty graphics placement rendering helpers
-    pub fn ghostty_kitty_graphics_placement_viewport_pos(
+    pub(crate) fn ghostty_kitty_graphics_placement_viewport_pos(
         iterator: GhosttyKittyGraphicsPlacementIterator,
         image: GhosttyKittyGraphicsImage,
         terminal: GhosttyTerminal,
@@ -1403,7 +1414,7 @@ extern "C" {
         out_row: *mut i32,
     ) -> GhosttyResult;
 
-    pub fn ghostty_kitty_graphics_placement_grid_size(
+    pub(crate) fn ghostty_kitty_graphics_placement_grid_size(
         iterator: GhosttyKittyGraphicsPlacementIterator,
         image: GhosttyKittyGraphicsImage,
         terminal: GhosttyTerminal,
@@ -1411,7 +1422,7 @@ extern "C" {
         out_rows: *mut u32,
     ) -> GhosttyResult;
 
-    pub fn ghostty_kitty_graphics_placement_source_rect(
+    pub(crate) fn ghostty_kitty_graphics_placement_source_rect(
         iterator: GhosttyKittyGraphicsPlacementIterator,
         image: GhosttyKittyGraphicsImage,
         out_x: *mut u32,
@@ -1420,7 +1431,7 @@ extern "C" {
         out_height: *mut u32,
     ) -> GhosttyResult;
 
-    pub fn ghostty_kitty_graphics_placement_render_info(
+    pub(crate) fn ghostty_kitty_graphics_placement_render_info(
         iterator: GhosttyKittyGraphicsPlacementIterator,
         image: GhosttyKittyGraphicsImage,
         terminal: GhosttyTerminal,
@@ -1428,9 +1439,9 @@ extern "C" {
     ) -> GhosttyResult;
 
     // Paste utilities
-    pub fn ghostty_paste_is_safe(data: *const c_char, len: usize) -> bool;
+    pub(crate) fn ghostty_paste_is_safe(data: *const c_char, len: usize) -> bool;
 
-    pub fn ghostty_paste_encode(
+    pub(crate) fn ghostty_paste_encode(
         data: *mut c_char,
         data_len: usize,
         bracketed: bool,
@@ -1950,7 +1961,7 @@ pub(crate) fn register_callbacks(terminal: GhosttyTerminal, state: &CallbackUser
 /// The title stored in `terminal`, copied out; empty when unset.
 ///
 /// `terminal` must be live.
-fn terminal_title(terminal: GhosttyTerminal) -> Vec<u8> {
+pub(crate) fn terminal_title(terminal: GhosttyTerminal) -> Vec<u8> {
     let mut gs = GhosttyString {
         ptr: std::ptr::null(),
         len: 0,
@@ -2151,14 +2162,14 @@ pub const GHOSTTY_RENDER_STATE_DIRTY_FULL: i32 = 2;
 
 extern "C" {
     /// Phase 1 of a two-phase update; needs exclusive access to `terminal`.
-    pub fn ghostty_render_state_begin_update(
+    pub(crate) fn ghostty_render_state_begin_update(
         state: GhosttyRenderState,
         terminal: GhosttyTerminal,
     ) -> GhosttyResult;
     /// Phase 2; touches only render-state memory. A no-op without a begin.
-    pub fn ghostty_render_state_end_update(state: GhosttyRenderState) -> GhosttyResult;
+    pub(crate) fn ghostty_render_state_end_update(state: GhosttyRenderState) -> GhosttyResult;
     /// Clears the global and every per-row dirty flag.
-    pub fn ghostty_render_state_clean(state: GhosttyRenderState) -> GhosttyResult;
+    pub(crate) fn ghostty_render_state_clean(state: GhosttyRenderState) -> GhosttyResult;
 }
 
 /// A render state with its row iterator and row-cells handle, created and
@@ -2598,6 +2609,537 @@ pub(crate) fn terminal_set_mode(terminal: GhosttyTerminal, mode: GhosttyMode, va
     };
     rc == GHOSTTY_SUCCESS
 }
+
+// == terminal ==
+
+/// Frees `terminal`, which must be live and is never used again.
+pub(crate) fn terminal_free(terminal: GhosttyTerminal) {
+    // SAFETY: `terminal` came from `ghostty_terminal_new` and is dropped by
+    // its only owner (caller contract).
+    unsafe { ghostty_terminal_free(terminal) }
+}
+
+/// Full reset (RIS) of a live `terminal`.
+pub(crate) fn terminal_reset(terminal: GhosttyTerminal) {
+    // SAFETY: `terminal` is live (caller contract).
+    unsafe { ghostty_terminal_reset(terminal) }
+}
+
+/// Feeds `bytes` to a live `terminal`'s parser.
+pub(crate) fn terminal_vt_write(terminal: GhosttyTerminal, bytes: &[u8]) {
+    // SAFETY: `terminal` is live (caller contract); `bytes` is readable for
+    // its length during the call.
+    unsafe { ghostty_terminal_vt_write(terminal, bytes.as_ptr(), bytes.len()) }
+}
+
+/// Resizes a live `terminal` to `cols x rows` cells of the given pixel size.
+/// The result code is ignored: a refused size keeps the old grid.
+pub(crate) fn terminal_resize(
+    terminal: GhosttyTerminal,
+    cols: u16,
+    rows: u16,
+    cell_width_px: u32,
+    cell_height_px: u32,
+) {
+    // SAFETY: `terminal` is live (caller contract); the call takes no pointers.
+    unsafe {
+        ghostty_terminal_resize(terminal, cols, rows, cell_width_px, cell_height_px);
+    }
+}
+
+/// Reads one plain value of type `T` for `data`; `T::default()` when the
+/// library refuses.
+///
+/// `T` must be exactly the type `data` writes; the public callers below
+/// each name a matching pair.
+fn terminal_get_value<T: Copy + Default>(terminal: GhosttyTerminal, data: i32) -> T {
+    let mut value = T::default();
+    // SAFETY: `terminal` is live (caller contract); `value` is a valid out
+    // pointer of the type `data` writes (contract of this private helper).
+    unsafe {
+        ghostty_terminal_get(terminal, data, &mut value as *mut T as *mut c_void);
+    }
+    value
+}
+
+/// A live `terminal`'s size in pixels, `(width, height)`; 0 when unknown.
+pub(crate) fn terminal_pixel_size(terminal: GhosttyTerminal) -> (u32, u32) {
+    (
+        terminal_get_value::<u32>(terminal, GHOSTTY_TERMINAL_DATA_WIDTH_PX),
+        terminal_get_value::<u32>(terminal, GHOSTTY_TERMINAL_DATA_HEIGHT_PX),
+    )
+}
+
+/// Rows of scrollback a live `terminal` stores.
+pub(crate) fn terminal_scrollback_rows(terminal: GhosttyTerminal) -> usize {
+    terminal_get_value::<usize>(terminal, GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS)
+}
+
+/// Whether any mouse tracking mode is on in a live `terminal`.
+pub(crate) fn terminal_mouse_tracking(terminal: GhosttyTerminal) -> bool {
+    terminal_get_value::<bool>(terminal, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING)
+}
+
+/// A live `terminal`'s scrollbar `(total, offset, len)`; zeros when the
+/// library refuses.
+pub(crate) fn terminal_scrollbar(terminal: GhosttyTerminal) -> (u64, u64, u64) {
+    let mut sb = GhosttyTerminalScrollbar {
+        total: 0,
+        offset: 0,
+        len: 0,
+    };
+    // SAFETY: `terminal` is live (caller contract); DATA_SCROLLBAR writes one
+    // `GhosttyTerminalScrollbar`.
+    unsafe {
+        ghostty_terminal_get(
+            terminal,
+            GHOSTTY_TERMINAL_DATA_SCROLLBAR,
+            &mut sb as *mut GhosttyTerminalScrollbar as *mut c_void,
+        );
+    }
+    (sb.total, sb.offset, sb.len)
+}
+
+/// Scrolls a live `terminal`'s viewport.
+pub(crate) fn terminal_scroll_viewport(
+    terminal: GhosttyTerminal,
+    behavior: GhosttyTerminalScrollViewport,
+) {
+    // SAFETY: `terminal` is live (caller contract); `behavior` is passed by value.
+    unsafe { ghostty_terminal_scroll_viewport(terminal, behavior) }
+}
+
+// == key encoding ==
+
+/// A new key encoder from the default allocator; free it with [`key_encoder_free`].
+pub(crate) fn key_encoder_new() -> Result<GhosttyKeyEncoder, GhosttyResult> {
+    let mut encoder: GhosttyKeyEncoder = std::ptr::null_mut();
+    // SAFETY: a null allocator selects the default one; `encoder` is a valid
+    // out pointer, written on success.
+    let rc = unsafe { ghostty_key_encoder_new(std::ptr::null(), &mut encoder) };
+    if rc == GHOSTTY_SUCCESS {
+        Ok(encoder)
+    } else {
+        Err(rc)
+    }
+}
+
+/// Frees `encoder`, which must be live and is never used again.
+pub(crate) fn key_encoder_free(encoder: GhosttyKeyEncoder) {
+    // SAFETY: `encoder` is live and dropped by its only owner (caller contract).
+    unsafe { ghostty_key_encoder_free(encoder) }
+}
+
+/// Copies a live `terminal`'s keyboard modes into a live `encoder`.
+pub(crate) fn key_encoder_setopt_from_terminal(
+    encoder: GhosttyKeyEncoder,
+    terminal: GhosttyTerminal,
+) {
+    // SAFETY: both handles are live (caller contract); the terminal is only read.
+    unsafe { ghostty_key_encoder_setopt_from_terminal(encoder, terminal) }
+}
+
+/// Encodes `event` into `buf`; returns the result code and the length
+/// written (the length needed on `GHOSTTY_OUT_OF_SPACE`). Both handles must
+/// be live, and any text set on `event` still alive.
+pub(crate) fn key_encoder_encode(
+    encoder: GhosttyKeyEncoder,
+    event: GhosttyKeyEvent,
+    buf: &mut [u8],
+) -> (GhosttyResult, usize) {
+    let mut written: usize = 0;
+    // SAFETY: the handles are live and the event's text outlives the call
+    // (caller contract); `buf` is writable for its length, `written` is a
+    // valid out pointer.
+    let rc = unsafe {
+        ghostty_key_encoder_encode(encoder, event, buf.as_mut_ptr(), buf.len(), &mut written)
+    };
+    (rc, written)
+}
+
+/// Sets a live `event`'s action (`GHOSTTY_KEY_ACTION_*`).
+pub(crate) fn key_event_set_action(event: GhosttyKeyEvent, action: i32) {
+    // SAFETY: `event` is live (caller contract).
+    unsafe { ghostty_key_event_set_action(event, action) }
+}
+
+/// Sets a live `event`'s key (`GHOSTTY_KEY_*`).
+pub(crate) fn key_event_set_key(event: GhosttyKeyEvent, key: i32) {
+    // SAFETY: `event` is live (caller contract).
+    unsafe { ghostty_key_event_set_key(event, key) }
+}
+
+/// Sets a live `event`'s modifiers (`GHOSTTY_MODS_*` bits).
+pub(crate) fn key_event_set_mods(event: GhosttyKeyEvent, mods: GhosttyMods) {
+    // SAFETY: `event` is live (caller contract).
+    unsafe { ghostty_key_event_set_mods(event, mods) }
+}
+
+/// Sets a live `event`'s unshifted codepoint (0 for none).
+pub(crate) fn key_event_set_unshifted_codepoint(event: GhosttyKeyEvent, codepoint: u32) {
+    // SAFETY: `event` is live (caller contract).
+    unsafe { ghostty_key_event_set_unshifted_codepoint(event, codepoint) }
+}
+
+/// Sets the modifiers a live `event`'s text already accounts for.
+pub(crate) fn key_event_set_consumed_mods(event: GhosttyKeyEvent, mods: GhosttyMods) {
+    // SAFETY: `event` is live (caller contract).
+    unsafe { ghostty_key_event_set_consumed_mods(event, mods) }
+}
+
+// == mouse and focus encoding ==
+
+/// A new mouse encoder from the default allocator; free it with [`mouse_encoder_free`].
+pub(crate) fn mouse_encoder_new() -> Result<GhosttyMouseEncoder, GhosttyResult> {
+    let mut encoder: GhosttyMouseEncoder = std::ptr::null_mut();
+    // SAFETY: a null allocator selects the default one; `encoder` is a valid
+    // out pointer, written on success.
+    let rc = unsafe { ghostty_mouse_encoder_new(std::ptr::null(), &mut encoder) };
+    if rc == GHOSTTY_SUCCESS {
+        Ok(encoder)
+    } else {
+        Err(rc)
+    }
+}
+
+/// Frees `encoder`, which must be live and is never used again.
+pub(crate) fn mouse_encoder_free(encoder: GhosttyMouseEncoder) {
+    // SAFETY: `encoder` is live and dropped by its only owner (caller contract).
+    unsafe { ghostty_mouse_encoder_free(encoder) }
+}
+
+/// Copies a live `terminal`'s mouse modes into a live `encoder`.
+pub(crate) fn mouse_encoder_setopt_from_terminal(
+    encoder: GhosttyMouseEncoder,
+    terminal: GhosttyTerminal,
+) {
+    // SAFETY: both handles are live (caller contract); the terminal is only read.
+    unsafe { ghostty_mouse_encoder_setopt_from_terminal(encoder, terminal) }
+}
+
+/// Sets a live `encoder`'s screen and cell geometry.
+pub(crate) fn mouse_encoder_set_size(encoder: GhosttyMouseEncoder, size: &GhosttyMouseEncoderSize) {
+    // SAFETY: `encoder` is live (caller contract); OPT_SIZE reads one sized
+    // `GhosttyMouseEncoderSize`, borrowed for the call.
+    unsafe {
+        ghostty_mouse_encoder_setopt(
+            encoder,
+            GHOSTTY_MOUSE_ENCODER_OPT_SIZE,
+            size as *const GhosttyMouseEncoderSize as *const c_void,
+        );
+    }
+}
+
+/// Encodes `event` into `buf`; returns the result code and the length
+/// written. Both handles must be live.
+pub(crate) fn mouse_encoder_encode(
+    encoder: GhosttyMouseEncoder,
+    event: GhosttyMouseEvent,
+    buf: &mut [u8],
+) -> (GhosttyResult, usize) {
+    let mut written: usize = 0;
+    // SAFETY: the handles are live (caller contract); `buf` is writable for
+    // its length, `written` is a valid out pointer.
+    let rc = unsafe {
+        ghostty_mouse_encoder_encode(encoder, event, buf.as_mut_ptr(), buf.len(), &mut written)
+    };
+    (rc, written)
+}
+
+/// Clears a live `encoder`'s motion deduplication state.
+pub(crate) fn mouse_encoder_reset(encoder: GhosttyMouseEncoder) {
+    // SAFETY: `encoder` is live (caller contract).
+    unsafe { ghostty_mouse_encoder_reset(encoder) }
+}
+
+/// A new mouse event from the default allocator; free it with [`mouse_event_free`].
+pub(crate) fn mouse_event_new() -> Result<GhosttyMouseEvent, GhosttyResult> {
+    let mut event: GhosttyMouseEvent = std::ptr::null_mut();
+    // SAFETY: a null allocator selects the default one; `event` is a valid
+    // out pointer, written on success.
+    let rc = unsafe { ghostty_mouse_event_new(std::ptr::null(), &mut event) };
+    if rc == GHOSTTY_SUCCESS {
+        Ok(event)
+    } else {
+        Err(rc)
+    }
+}
+
+/// Frees `event`, which must be live and is never used again.
+pub(crate) fn mouse_event_free(event: GhosttyMouseEvent) {
+    // SAFETY: `event` is live and dropped by its only owner (caller contract).
+    unsafe { ghostty_mouse_event_free(event) }
+}
+
+/// Sets a live `event`'s action (`GHOSTTY_MOUSE_ACTION_*`).
+pub(crate) fn mouse_event_set_action(event: GhosttyMouseEvent, action: i32) {
+    // SAFETY: `event` is live (caller contract).
+    unsafe { ghostty_mouse_event_set_action(event, action) }
+}
+
+/// Sets a live `event`'s button (`GHOSTTY_MOUSE_BUTTON_*`); `None` clears it.
+pub(crate) fn mouse_event_set_button(event: GhosttyMouseEvent, button: Option<i32>) {
+    // SAFETY: `event` is live (caller contract).
+    unsafe {
+        match button {
+            Some(button) => ghostty_mouse_event_set_button(event, button),
+            None => ghostty_mouse_event_clear_button(event),
+        }
+    }
+}
+
+/// Sets a live `event`'s modifiers (`GHOSTTY_MODS_*` bits).
+pub(crate) fn mouse_event_set_mods(event: GhosttyMouseEvent, mods: GhosttyMods) {
+    // SAFETY: `event` is live (caller contract).
+    unsafe { ghostty_mouse_event_set_mods(event, mods) }
+}
+
+/// Sets a live `event`'s position, in surface pixels.
+pub(crate) fn mouse_event_set_position(event: GhosttyMouseEvent, x: f32, y: f32) {
+    // SAFETY: `event` is live (caller contract); the position is passed by value.
+    unsafe { ghostty_mouse_event_set_position(event, GhosttyMousePosition { x, y }) }
+}
+
+/// Encodes focus `event` (`GHOSTTY_FOCUS_*`) into `buf`; returns the result
+/// code and the length written.
+pub(crate) fn focus_encode(event: i32, buf: &mut [u8]) -> (GhosttyResult, usize) {
+    let mut written: usize = 0;
+    // SAFETY: `buf` is writable for its length; `written` is a valid out pointer.
+    let rc = unsafe { ghostty_focus_encode(event, buf.as_mut_ptr(), buf.len(), &mut written) };
+    (rc, written)
+}
+
+// == paste ==
+
+/// libghostty-vt's verdict on `data`: no newline, no bracketed-paste end marker.
+pub(crate) fn paste_is_safe(data: &[u8]) -> bool {
+    // SAFETY: `data` is readable for its length during the call.
+    unsafe { ghostty_paste_is_safe(data.as_ptr() as *const c_char, data.len()) }
+}
+
+/// Sanitises `data` in place and encodes it into `out`; returns the result
+/// code and the length written (the length needed on `GHOSTTY_OUT_OF_SPACE`).
+/// An empty `out` is passed as NULL, the library's size query.
+pub(crate) fn paste_encode(
+    data: &mut [u8],
+    bracketed: bool,
+    out: &mut [u8],
+) -> (GhosttyResult, usize) {
+    let out_ptr = if out.is_empty() {
+        std::ptr::null_mut()
+    } else {
+        out.as_mut_ptr() as *mut c_char
+    };
+    let mut written: usize = 0;
+    // SAFETY: `data` is writable for its length, `out_ptr` is NULL with
+    // length 0 or writable for `out.len()` bytes, `written` is a valid out
+    // pointer; nothing is kept past the call.
+    let rc = unsafe {
+        ghostty_paste_encode(
+            data.as_mut_ptr() as *mut c_char,
+            data.len(),
+            bracketed,
+            out_ptr,
+            out.len(),
+            &mut written,
+        )
+    };
+    (rc, written)
+}
+
+// == kitty graphics ==
+
+/// A new placement iterator from the default allocator; free it with
+/// [`kitty_placement_iterator_free`].
+pub(crate) fn kitty_placement_iterator_new(
+) -> Result<GhosttyKittyGraphicsPlacementIterator, GhosttyResult> {
+    let mut iterator: GhosttyKittyGraphicsPlacementIterator = std::ptr::null_mut();
+    // SAFETY: a null allocator selects the default one; `iterator` is a
+    // valid out pointer, written on success.
+    let rc =
+        unsafe { ghostty_kitty_graphics_placement_iterator_new(std::ptr::null(), &mut iterator) };
+    if rc == GHOSTTY_SUCCESS {
+        Ok(iterator)
+    } else {
+        Err(rc)
+    }
+}
+
+/// Frees `iterator`, which must be live and is never used again.
+pub(crate) fn kitty_placement_iterator_free(iterator: GhosttyKittyGraphicsPlacementIterator) {
+    // SAFETY: `iterator` is live and dropped by its only owner (caller contract).
+    unsafe { ghostty_kitty_graphics_placement_iterator_free(iterator) }
+}
+
+/// Restricts a live `iterator` to `layer` (`GHOSTTY_KITTY_PLACEMENT_LAYER_*`).
+pub(crate) fn kitty_placement_iterator_set_layer(
+    iterator: GhosttyKittyGraphicsPlacementIterator,
+    layer: i32,
+) {
+    // SAFETY: `iterator` is live (caller contract); OPTION_LAYER reads one
+    // int32_t, borrowed for the call.
+    unsafe {
+        ghostty_kitty_graphics_placement_iterator_set(
+            iterator,
+            GHOSTTY_KITTY_GRAPHICS_PLACEMENT_ITERATOR_OPTION_LAYER,
+            &layer as *const i32 as *const c_void,
+        );
+    }
+}
+
+/// Fills a live `iterator` with the placements of `graphics`; false on error.
+///
+/// `graphics` must be borrowed from a terminal not mutated since.
+pub(crate) fn kitty_graphics_fill_iterator(
+    graphics: GhosttyKittyGraphics,
+    iterator: GhosttyKittyGraphicsPlacementIterator,
+) -> bool {
+    let mut iterator = iterator;
+    // SAFETY: both handles are live (caller contract); DATA_PLACEMENT_ITERATOR
+    // reads the iterator handle through the pointer and fills that iterator.
+    let rc = unsafe {
+        ghostty_kitty_graphics_get(
+            graphics,
+            GHOSTTY_KITTY_GRAPHICS_DATA_PLACEMENT_ITERATOR,
+            &mut iterator as *mut GhosttyKittyGraphicsPlacementIterator as *mut c_void,
+        )
+    };
+    rc == GHOSTTY_SUCCESS
+}
+
+/// Advances a filled `iterator`; false once it is past the last placement.
+pub(crate) fn kitty_placement_next(iterator: GhosttyKittyGraphicsPlacementIterator) -> bool {
+    // SAFETY: `iterator` is live and filled from storage not mutated since
+    // (caller contract).
+    unsafe { ghostty_kitty_graphics_placement_next(iterator) }
+}
+
+/// One `uint32_t` field of the placement `iterator` is on; 0 on error.
+///
+/// `data` must be a `GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_*` of that type
+/// (image id, x or y offset).
+pub(crate) fn kitty_placement_u32(
+    iterator: GhosttyKittyGraphicsPlacementIterator,
+    data: i32,
+) -> u32 {
+    let mut value: u32 = 0;
+    // SAFETY: `iterator` is live and on a placement, and `data` writes one
+    // uint32_t (caller contract).
+    unsafe {
+        ghostty_kitty_graphics_placement_get(iterator, data, &mut value as *mut u32 as *mut c_void);
+    }
+    value
+}
+
+/// The image `image_id` in `graphics`, or `None` when it is not stored.
+///
+/// `graphics` must be borrowed from a terminal not mutated since.
+pub(crate) fn kitty_graphics_image(
+    graphics: GhosttyKittyGraphics,
+    image_id: u32,
+) -> Option<GhosttyKittyGraphicsImage> {
+    // SAFETY: `graphics` is live (caller contract); the call returns null
+    // for an unknown id.
+    let image = unsafe { ghostty_kitty_graphics_image(graphics, image_id) };
+    (!image.is_null()).then_some(image)
+}
+
+/// An image's size, pixel format and pixels, as libghostty-vt stores them.
+pub(crate) struct KittyImageRaw<'t> {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    /// `GHOSTTY_KITTY_IMAGE_FORMAT_*`.
+    pub(crate) format: i32,
+    /// Empty when the library reports no data.
+    pub(crate) data: &'t [u8],
+}
+
+/// Reads `image`'s size, format and pixels; fields the library refuses stay
+/// 0 (format: RGBA), and missing data is empty.
+///
+/// `image` must come from the Kitty storage of `_terminal`: the shared
+/// borrow keeps the terminal, and so the pixels, unmutated for `'t`.
+pub(crate) fn kitty_image_raw<'t>(
+    image: GhosttyKittyGraphicsImage,
+    _terminal: &'t crate::Terminal,
+) -> KittyImageRaw<'t> {
+    let mut width: u32 = 0;
+    let mut height: u32 = 0;
+    let mut format: i32 = GHOSTTY_KITTY_IMAGE_FORMAT_RGBA;
+    let mut data_ptr: *const u8 = std::ptr::null();
+    let mut data_len: usize = 0;
+    // SAFETY: `image` is live (caller contract); each field writes the type
+    // of the local it is given.
+    unsafe {
+        ghostty_kitty_graphics_image_get(
+            image,
+            GHOSTTY_KITTY_IMAGE_DATA_WIDTH,
+            &mut width as *mut u32 as *mut c_void,
+        );
+        ghostty_kitty_graphics_image_get(
+            image,
+            GHOSTTY_KITTY_IMAGE_DATA_HEIGHT,
+            &mut height as *mut u32 as *mut c_void,
+        );
+        ghostty_kitty_graphics_image_get(
+            image,
+            GHOSTTY_KITTY_IMAGE_DATA_FORMAT,
+            &mut format as *mut i32 as *mut c_void,
+        );
+        ghostty_kitty_graphics_image_get(
+            image,
+            GHOSTTY_KITTY_IMAGE_DATA_DATA_PTR,
+            &mut data_ptr as *mut *const u8 as *mut c_void,
+        );
+        ghostty_kitty_graphics_image_get(
+            image,
+            GHOSTTY_KITTY_IMAGE_DATA_DATA_LEN,
+            &mut data_len as *mut usize as *mut c_void,
+        );
+    }
+    KittyImageRaw {
+        width,
+        height,
+        format,
+        // SAFETY: the library reports `data_len` readable bytes at
+        // `data_ptr`, owned by the storage the `'t` borrow keeps unmutated.
+        data: unsafe { raw_slice(data_ptr, data_len) },
+    }
+}
+
+/// Installs `decode` as libghostty-vt's process-global PNG decoder.
+pub(crate) fn sys_set_decode_png(decode: GhosttySysDecodePngFn) {
+    // SAFETY: `decode` is a `'static` fn with the C signature
+    // OPT_DECODE_PNG expects.
+    unsafe {
+        ghostty_sys_set(GHOSTTY_SYS_OPT_DECODE_PNG, decode as *const c_void);
+    }
+}
+
+/// The PNG decoder libghostty-vt calls from the feed path; decodes with
+/// [`crate::kitty_graphics::decode_png_into`].
+pub(crate) unsafe extern "C" fn decode_png_trampoline(
+    _userdata: *mut c_void,
+    allocator: *const GhosttyAllocator,
+    data: *const u8,
+    data_len: usize,
+    out: *mut GhosttySysImage,
+) -> bool {
+    if data.is_null() || data_len == 0 || out.is_null() {
+        return false;
+    }
+    // SAFETY: the library passes `data_len` readable bytes at `data` and a
+    // writable `out`, both valid for the call.
+    let (png_bytes, out) = unsafe { (raw_slice(data, data_len), &mut *out) };
+    crate::kitty_graphics::decode_png_into(allocator, png_bytes, out)
+}
+
+// == thread safety ==
+
+// SAFETY: a `Terminal` exclusively owns its libghostty handles and callback
+// userdata, so moving it to another thread moves all access with it. It
+// stays `!Sync`: libghostty-vt calls on one handle must not overlap.
+unsafe impl Send for crate::Terminal {}
 
 #[cfg(test)]
 mod tests {

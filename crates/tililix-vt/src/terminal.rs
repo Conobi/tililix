@@ -4,8 +4,7 @@
 //! interface for feeding input data, querying terminal state, and reading the
 //! screen buffer.
 
-use std::cell::{Cell, UnsafeCell};
-use std::os::raw::c_void;
+use std::cell::Cell;
 
 use crate::callbacks::CallbackState;
 use crate::ffi;
@@ -59,6 +58,7 @@ pub enum ProgressState {
 ///
 /// Backed by libghostty-vt via FFI. Create with [`Terminal::new()`], feed bytes
 /// with [`Terminal::feed()`], and read it through a [`Snapshot`](crate::snapshot::Snapshot).
+/// `Send` (implemented in `ffi`) but not `Sync`.
 ///
 /// # Example
 ///
@@ -81,8 +81,6 @@ pub struct Terminal {
     pub(crate) overrides_epoch: u64,
     /// Reused by every snapshot's Kitty copy; created on first use.
     pub(crate) kitty_iter: Option<PlacementIterator>,
-    /// Backing store of the `&str` that `title()` returns.
-    title_buf: UnsafeCell<String>,
     /// Userdata of `handle`. Fields drop after `Drop::drop` runs, so this is
     /// freed only once the handle that points at it is gone.
     pub(crate) callback_state: ffi::CallbackUserdata,
@@ -108,10 +106,6 @@ pub struct Terminal {
     /// used: OSC 7 and OSC 9;9 overwrite it with raw, unvalidated URLs.
     pwd: Option<std::path::PathBuf>,
 }
-
-// Safety: Terminal is not Sync (UnsafeCell prevents that), but it is safe
-// to send between threads because the FFI handles are exclusively owned.
-unsafe impl Send for Terminal {}
 
 impl Terminal {
     /// Create a new terminal with the given dimensions and scrollback limit.
@@ -147,7 +141,6 @@ impl Terminal {
             force_full: false,
             overrides_epoch: 0,
             kitty_iter: None,
-            title_buf: UnsafeCell::new(String::new()),
             callback_state,
             rows,
             cols,
@@ -171,15 +164,13 @@ impl Terminal {
     /// placements) from these values. With an unchanged grid this does not
     /// reflow, but it re-sends an in-band size report when mode 2048 is on.
     fn ghostty_resize(&self, cols: u16, rows: u16) {
-        unsafe {
-            ffi::ghostty_terminal_resize(
-                self.handle,
-                cols,
-                rows,
-                self.callback_state.cell_width.get(),
-                self.callback_state.cell_height.get(),
-            );
-        }
+        ffi::terminal_resize(
+            self.handle,
+            cols,
+            rows,
+            self.callback_state.cell_width.get(),
+            self.callback_state.cell_height.get(),
+        );
     }
 
     /// Feeds PTY bytes to the parser; changed rows are found through libghostty's dirty tracking at the next snapshot.
@@ -187,9 +178,7 @@ impl Terminal {
         if bytes.is_empty() {
             return;
         }
-        unsafe {
-            ffi::ghostty_terminal_vt_write(self.handle, bytes.as_ptr(), bytes.len());
-        }
+        ffi::terminal_vt_write(self.handle, bytes);
     }
 
     /// Resize the terminal to new dimensions.
@@ -250,27 +239,9 @@ impl Terminal {
         }
     }
 
-    /// Get the terminal title (set via OSC 0/2).
-    pub fn title(&self) -> &str {
-        let title_buf = unsafe { &mut *self.title_buf.get() };
-        let mut gs = ffi::GhosttyString {
-            ptr: std::ptr::null(),
-            len: 0,
-        };
-        let rc = unsafe {
-            ffi::ghostty_terminal_get(
-                self.handle,
-                ffi::GHOSTTY_TERMINAL_DATA_TITLE,
-                &mut gs as *mut ffi::GhosttyString as *mut c_void,
-            )
-        };
-        if rc == ffi::GHOSTTY_SUCCESS && !gs.ptr.is_null() && gs.len > 0 {
-            let bytes = unsafe { std::slice::from_raw_parts(gs.ptr, gs.len) };
-            *title_buf = String::from_utf8_lossy(bytes).into_owned();
-        } else {
-            title_buf.clear();
-        }
-        title_buf
+    /// The terminal title (set via OSC 0/2), copied out; empty when unset.
+    pub fn title(&self) -> String {
+        String::from_utf8_lossy(&ffi::terminal_title(self.handle)).into_owned()
     }
 
     /// The working directory last stored with [`Terminal::set_pwd`], if any.
@@ -291,14 +262,12 @@ impl Terminal {
 
     /// Perform a full terminal reset (RIS).
     pub fn reset(&mut self) {
-        unsafe {
-            ffi::ghostty_terminal_reset(self.handle);
-        }
+        ffi::terminal_reset(self.handle);
         self.force_full = true;
     }
 
-    /// Get the raw terminal handle for use with other FFI calls.
-    pub fn raw_handle(&self) -> ffi::GhosttyTerminal {
+    /// The raw handle, for this crate's `ffi` wrappers only.
+    pub(crate) fn raw_handle(&self) -> ffi::GhosttyTerminal {
         self.handle
     }
 
@@ -329,21 +298,7 @@ impl Terminal {
 
     /// Terminal size in pixels `(width, height)` as libghostty sees it.
     pub fn pixel_size(&self) -> (u32, u32) {
-        let mut width: u32 = 0;
-        let mut height: u32 = 0;
-        unsafe {
-            ffi::ghostty_terminal_get(
-                self.handle,
-                ffi::GHOSTTY_TERMINAL_DATA_WIDTH_PX,
-                &mut width as *mut u32 as *mut c_void,
-            );
-            ffi::ghostty_terminal_get(
-                self.handle,
-                ffi::GHOSTTY_TERMINAL_DATA_HEIGHT_PX,
-                &mut height as *mut u32 as *mut c_void,
-            );
-        }
-        (width, height)
+        ffi::terminal_pixel_size(self.handle)
     }
 
     /// Set a palette color override by index (0-255).
@@ -388,9 +343,7 @@ impl Terminal {
             tag: ffi::GHOSTTY_SCROLL_VIEWPORT_DELTA,
             value: ffi::GhosttyTerminalScrollViewportValue { delta },
         };
-        unsafe {
-            ffi::ghostty_terminal_scroll_viewport(self.handle, sv);
-        }
+        ffi::terminal_scroll_viewport(self.handle, sv);
         self.force_full = true;
     }
 
@@ -400,23 +353,13 @@ impl Terminal {
             tag: ffi::GHOSTTY_SCROLL_VIEWPORT_BOTTOM,
             value: ffi::GhosttyTerminalScrollViewportValue { _padding: [0; 2] },
         };
-        unsafe {
-            ffi::ghostty_terminal_scroll_viewport(self.handle, sv);
-        }
+        ffi::terminal_scroll_viewport(self.handle, sv);
         self.force_full = true;
     }
 
     /// Returns the number of scrollback rows currently stored.
     pub fn scrollback_rows(&self) -> usize {
-        let mut rows: usize = 0;
-        unsafe {
-            ffi::ghostty_terminal_get(
-                self.handle,
-                ffi::GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS,
-                &mut rows as *mut usize as *mut c_void,
-            );
-        }
-        rows
+        ffi::terminal_scrollback_rows(self.handle)
     }
 
     /// Check if focus reporting mode (DECSET 1004) is active.
@@ -431,40 +374,18 @@ impl Terminal {
 
     /// Check if any mouse tracking mode is active.
     pub fn is_mouse_tracking(&self) -> bool {
-        let mut tracking: bool = false;
-        unsafe {
-            ffi::ghostty_terminal_get(
-                self.handle,
-                ffi::GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING,
-                &mut tracking as *mut bool as *mut c_void,
-            );
-        }
-        tracking
+        ffi::terminal_mouse_tracking(self.handle)
     }
 
     /// Query the scrollbar state: (total, offset, visible_len).
     pub fn scrollbar_state(&self) -> (u64, u64, u64) {
-        let mut sb = ffi::GhosttyTerminalScrollbar {
-            total: 0,
-            offset: 0,
-            len: 0,
-        };
-        unsafe {
-            ffi::ghostty_terminal_get(
-                self.handle,
-                ffi::GHOSTTY_TERMINAL_DATA_SCROLLBAR,
-                &mut sb as *mut ffi::GhosttyTerminalScrollbar as *mut c_void,
-            );
-        }
-        (sb.total, sb.offset, sb.len)
+        ffi::terminal_scrollbar(self.handle)
     }
 }
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        unsafe {
-            ffi::ghostty_terminal_free(self.handle);
-        }
+        ffi::terminal_free(self.handle);
     }
 }
 

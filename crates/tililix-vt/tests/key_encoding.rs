@@ -8,90 +8,64 @@
 //! at the encoding boundary before they manifest as "keys don't work" in
 //! the running terminal.
 
-use tililix_vt::ffi;
+#![deny(unsafe_code)]
+
+use std::cell::RefCell;
+
+use tililix_vt::{ffi, Key, KeyAction, KeyEncoder, KeyEvent, Terminal};
 
 /// Encode a single key press through the full ghostty pipeline and return the bytes.
 fn encode_key(
-    encoder: ffi::GhosttyKeyEncoder,
-    event: ffi::GhosttyKeyEvent,
-    terminal: ffi::GhosttyTerminal,
+    encoder: &mut KeyEncoder,
+    event: &mut KeyEvent,
+    terminal: &Terminal,
     key: i32,
     mods: ffi::GhosttyMods,
     text: Option<&str>,
 ) -> Vec<u8> {
-    unsafe {
-        ffi::ghostty_key_encoder_setopt_from_terminal(encoder, terminal);
-        ffi::ghostty_key_event_set_key(event, key);
-        ffi::ghostty_key_event_set_action(event, ffi::GHOSTTY_KEY_ACTION_PRESS);
-        ffi::ghostty_key_event_set_mods(event, mods);
-        ffi::ghostty_key_event_set_composing(event, false);
-        ffi::ghostty_key_event_set_consumed_mods(event, 0);
+    encoder.sync_from_terminal(terminal);
+    event.set_key(Key::Raw(key));
+    event.set_action(KeyAction::Press);
+    event.set_mods(mods);
+    event.set_composing(false);
+    event.set_consumed_mods(0);
 
-        if let Some(t) = text {
-            ffi::ghostty_key_event_set_utf8(event, t.as_ptr(), t.len());
-            if let Some(ch) = t.chars().next() {
-                ffi::ghostty_key_event_set_unshifted_codepoint(event, ch as u32);
-            }
-        } else {
-            ffi::ghostty_key_event_set_utf8(event, std::ptr::null(), 0);
-            ffi::ghostty_key_event_set_unshifted_codepoint(event, 0);
+    if let Some(t) = text {
+        event.set_utf8(t);
+        if let Some(ch) = t.chars().next() {
+            event.set_unshifted_codepoint(ch as u32);
         }
+    } else {
+        event.set_utf8("");
+        event.set_unshifted_codepoint(0);
     }
 
     let mut buf = [0u8; 128];
-    let mut written: usize = 0;
-    let rc = unsafe {
-        ffi::ghostty_key_encoder_encode(encoder, event, buf.as_mut_ptr(), buf.len(), &mut written)
-    };
-
-    if rc == ffi::GHOSTTY_SUCCESS && written > 0 {
-        buf[..written].to_vec()
-    } else if let Some(t) = text {
-        t.as_bytes().to_vec()
-    } else {
-        vec![]
+    match encoder.encode_into(event, &mut buf) {
+        Ok(written) if written > 0 => buf[..written].to_vec(),
+        _ => text.map(|t| t.as_bytes().to_vec()).unwrap_or_default(),
     }
 }
 
 struct TestHarness {
-    terminal: ffi::GhosttyTerminal,
-    encoder: ffi::GhosttyKeyEncoder,
-    event: ffi::GhosttyKeyEvent,
+    terminal: Terminal,
+    encoder: RefCell<(KeyEncoder, KeyEvent)>,
 }
 
 impl TestHarness {
     fn new() -> Self {
-        let mut terminal: ffi::GhosttyTerminal = std::ptr::null_mut();
-        let rc = unsafe { ffi::ghostty_terminal_new(std::ptr::null(), &mut terminal, 80, 24) };
-        assert_eq!(rc, ffi::GHOSTTY_SUCCESS);
-
-        let mut encoder: ffi::GhosttyKeyEncoder = std::ptr::null_mut();
-        let rc = unsafe { ffi::ghostty_key_encoder_new(std::ptr::null(), &mut encoder) };
-        assert_eq!(rc, ffi::GHOSTTY_SUCCESS);
-
-        let mut event: ffi::GhosttyKeyEvent = std::ptr::null_mut();
-        let rc = unsafe { ffi::ghostty_key_event_new(std::ptr::null(), &mut event) };
-        assert_eq!(rc, ffi::GHOSTTY_SUCCESS);
-
         Self {
-            terminal,
-            encoder,
-            event,
+            terminal: Terminal::new(24, 80, 10_000).expect("terminal creation"),
+            encoder: RefCell::new((
+                KeyEncoder::new().expect("key encoder"),
+                KeyEvent::new().expect("key event"),
+            )),
         }
     }
 
     fn encode(&self, key: i32, mods: ffi::GhosttyMods, text: Option<&str>) -> Vec<u8> {
-        encode_key(self.encoder, self.event, self.terminal, key, mods, text)
-    }
-}
-
-impl Drop for TestHarness {
-    fn drop(&mut self) {
-        unsafe {
-            ffi::ghostty_key_event_free(self.event);
-            ffi::ghostty_key_encoder_free(self.encoder);
-            ffi::ghostty_terminal_free(self.terminal);
-        }
+        let (encoder, event) = &mut *self.encoder.borrow_mut();
+        encode_key(encoder, event, &self.terminal, key, mods, text)
     }
 }
 

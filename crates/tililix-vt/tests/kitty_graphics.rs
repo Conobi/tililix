@@ -3,6 +3,8 @@
 //! Verifies the full pipeline: PNG decode callback registration → image
 //! transmission via APC sequence → placement query via the C API.
 
+#![deny(unsafe_code)]
+
 use tililix_vt::{
     enable_kitty_graphics, install_png_decoder, KittyGraphics, PlacementIterator, PlacementLayer,
     Terminal,
@@ -91,9 +93,7 @@ fn kitty_graphics_transmit_and_query_placements() {
 
     // Resize with pixel dimensions so placement geometry works.
     terminal.set_cell_size(8, 16);
-    unsafe {
-        tililix_vt::ffi::ghostty_terminal_resize(terminal.raw_handle(), 80, 24, 8, 16);
-    }
+    terminal.resize(24, 80).expect("resize");
 
     // 3. Feed a Kitty graphics transmit+display command.
     let png = tiny_red_png();

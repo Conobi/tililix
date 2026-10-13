@@ -40,7 +40,7 @@ impl super::TerminalWidget {
     pub(in crate::terminal_widget) fn forward_mouse_button(
         &self,
         gdk_button: u32,
-        action: i32,
+        action: tililix_vt::MouseAction,
         x: f64,
         y: f64,
         modifier: gdk4::ModifierType,
@@ -54,15 +54,13 @@ impl super::TerminalWidget {
                 let geometry = geometry?;
                 let bit = 1u32.checked_shl(gdk_button).unwrap_or(0);
                 let swallowed = self.swallowed_presses.get();
-                if action == tililix_vt::ffi::GHOSTTY_MOUSE_ACTION_PRESS {
+                if action == tililix_vt::MouseAction::Press {
                     if geometry.cell_at(x, y).is_none() {
                         self.swallowed_presses.set(swallowed | bit);
                         return Some(None);
                     }
                     self.swallowed_presses.set(swallowed & !bit);
-                } else if action == tililix_vt::ffi::GHOSTTY_MOUSE_ACTION_RELEASE
-                    && swallowed & bit != 0
-                {
+                } else if action == tililix_vt::MouseAction::Release && swallowed & bit != 0 {
                     self.swallowed_presses.set(swallowed & !bit);
                     return Some(None);
                 }
@@ -236,13 +234,8 @@ impl super::TerminalWidget {
                 }
             }
 
-            if imp.forward_mouse_button(
-                gdk_button,
-                tililix_vt::ffi::GHOSTTY_MOUSE_ACTION_PRESS,
-                x,
-                y,
-                modifier,
-            ) {
+            if imp.forward_mouse_button(gdk_button, tililix_vt::MouseAction::Press, x, y, modifier)
+            {
                 return;
             }
 
@@ -301,13 +294,7 @@ impl super::TerminalWidget {
                 return;
             }
 
-            imp.forward_mouse_button(
-                gdk_button,
-                tililix_vt::ffi::GHOSTTY_MOUSE_ACTION_RELEASE,
-                x,
-                y,
-                modifier,
-            );
+            imp.forward_mouse_button(gdk_button, tililix_vt::MouseAction::Release, x, y, modifier);
 
             // Stop selection tracking and auto-scroll. Release never clears selection.
             imp.sel.is_selecting.set(false);

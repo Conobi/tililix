@@ -7,83 +7,45 @@
 //! These tests catch end-to-end encoding errors — wrong key codes, missing
 //! text, broken modifier handling — by testing against an actual shell.
 
-use std::os::unix::io::{FromRawFd, OwnedFd};
+#![deny(unsafe_code)]
+
+use std::io::{Read, Write};
 use std::time::Duration;
-use tililix_vt::ffi;
+use tililix_vt::{ffi, Key, KeyAction, KeyEncoder, KeyEvent, Terminal};
 
 struct PtyPair {
-    master: OwnedFd,
-    _child_pid: libc::pid_t,
+    /// Non-blocking master of `_process`'s PTY.
+    master: std::fs::File,
+    /// Hangs up and reaps the shell on drop.
+    _process: tililix_pty::PtyProcess,
 }
 
 impl PtyPair {
     fn spawn() -> Self {
-        let mut master_fd: libc::c_int = 0;
-        let ws = libc::winsize {
-            ws_row: 24,
-            ws_col: 80,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        };
-        let pid = unsafe {
-            libc::forkpty(
-                &mut master_fd,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &ws,
-            )
-        };
-        assert!(pid >= 0, "forkpty failed");
-
-        if pid == 0 {
-            // Child: exec /bin/sh
-            let prog = std::ffi::CString::new("/bin/sh").expect("CString");
-            let arg0 = std::ffi::CString::new("sh").expect("CString");
-            let norc = std::ffi::CString::new("--norc").expect("CString");
-            unsafe {
-                libc::execl(
-                    prog.as_ptr(),
-                    arg0.as_ptr(),
-                    norc.as_ptr(),
-                    std::ptr::null::<libc::c_char>(),
-                );
-                libc::_exit(1);
-            }
-        }
-
-        let master = unsafe { OwnedFd::from_raw_fd(master_fd) };
-
-        // Set non-blocking for reads
-        unsafe {
-            let flags = libc::fcntl(master_fd, libc::F_GETFL);
-            libc::fcntl(master_fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
-        }
-
+        let argv = ["/bin/sh".into(), "--norc".into()];
+        let cwd = std::env::current_dir().expect("a working directory");
+        let launch = tililix_pty::Launch::command(&argv, &cwd).expect("/bin/sh exists");
+        let env: Vec<_> = std::env::vars_os().collect();
+        let process = tililix_pty::spawn_pty(&launch, &env, 80, 24, 0, 0).expect("spawn /bin/sh");
+        let master = std::fs::File::from(process.master().try_clone().expect("dup the master"));
         PtyPair {
             master,
-            _child_pid: pid,
+            _process: process,
         }
     }
 
     fn write_bytes(&self, data: &[u8]) {
-        use std::os::unix::io::AsRawFd;
-        let fd = self.master.as_raw_fd();
-        unsafe {
-            libc::write(fd, data.as_ptr() as *const libc::c_void, data.len());
-        }
+        let _ = (&self.master).write_all(data);
     }
 
     fn read_until_contains(&self, needle: &str, timeout: Duration) -> Result<String, String> {
-        use std::os::unix::io::AsRawFd;
-        let fd = self.master.as_raw_fd();
         let start = std::time::Instant::now();
         let mut accumulated = Vec::new();
         let mut buf = [0u8; 4096];
 
         while start.elapsed() < timeout {
-            let n = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
-            if n > 0 {
-                accumulated.extend_from_slice(&buf[..n as usize]);
+            if let Ok(n @ 1..) = (&self.master).read(&mut buf) {
+                accumulated.extend_from_slice(&buf[..n]);
                 let text = String::from_utf8_lossy(&accumulated);
                 if text.contains(needle) {
                     return Ok(text.into_owned());
@@ -99,84 +61,53 @@ impl PtyPair {
     }
 
     fn drain(&self) {
-        use std::os::unix::io::AsRawFd;
-        let fd = self.master.as_raw_fd();
         let mut buf = [0u8; 4096];
         let start = std::time::Instant::now();
         while start.elapsed() < Duration::from_millis(500) {
-            let n = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
-            if n <= 0 {
+            if !matches!((&self.master).read(&mut buf), Ok(1..)) {
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
     }
 }
 
-fn create_encoder() -> (
-    ffi::GhosttyKeyEncoder,
-    ffi::GhosttyKeyEvent,
-    ffi::GhosttyTerminal,
-) {
-    let mut terminal: ffi::GhosttyTerminal = std::ptr::null_mut();
-    let rc = unsafe { ffi::ghostty_terminal_new(std::ptr::null(), &mut terminal, 80, 24) };
-    assert_eq!(rc, ffi::GHOSTTY_SUCCESS);
-
-    let mut encoder: ffi::GhosttyKeyEncoder = std::ptr::null_mut();
-    let rc = unsafe { ffi::ghostty_key_encoder_new(std::ptr::null(), &mut encoder) };
-    assert_eq!(rc, ffi::GHOSTTY_SUCCESS);
-
-    let mut event: ffi::GhosttyKeyEvent = std::ptr::null_mut();
-    let rc = unsafe { ffi::ghostty_key_event_new(std::ptr::null(), &mut event) };
-    assert_eq!(rc, ffi::GHOSTTY_SUCCESS);
-
-    (encoder, event, terminal)
-}
-
 fn encode_and_get_bytes(
-    encoder: ffi::GhosttyKeyEncoder,
-    event: ffi::GhosttyKeyEvent,
-    terminal: ffi::GhosttyTerminal,
+    encoder: &mut KeyEncoder,
+    event: &mut KeyEvent,
+    terminal: &Terminal,
     key: i32,
     text: Option<&str>,
 ) -> Vec<u8> {
-    unsafe {
-        ffi::ghostty_key_encoder_setopt_from_terminal(encoder, terminal);
-        ffi::ghostty_key_event_set_key(event, key);
-        ffi::ghostty_key_event_set_action(event, ffi::GHOSTTY_KEY_ACTION_PRESS);
-        ffi::ghostty_key_event_set_mods(event, 0);
-        ffi::ghostty_key_event_set_composing(event, false);
-        ffi::ghostty_key_event_set_consumed_mods(event, 0);
+    encoder.sync_from_terminal(terminal);
+    event.set_key(Key::Raw(key));
+    event.set_action(KeyAction::Press);
+    event.set_mods(0);
+    event.set_composing(false);
+    event.set_consumed_mods(0);
 
-        if let Some(t) = text {
-            ffi::ghostty_key_event_set_utf8(event, t.as_ptr(), t.len());
-            if let Some(ch) = t.chars().next() {
-                ffi::ghostty_key_event_set_unshifted_codepoint(event, ch as u32);
-            }
-        } else {
-            ffi::ghostty_key_event_set_utf8(event, std::ptr::null(), 0);
-            ffi::ghostty_key_event_set_unshifted_codepoint(event, 0);
+    if let Some(t) = text {
+        event.set_utf8(t);
+        if let Some(ch) = t.chars().next() {
+            event.set_unshifted_codepoint(ch as u32);
         }
+    } else {
+        event.set_utf8("");
+        event.set_unshifted_codepoint(0);
     }
 
     let mut buf = [0u8; 128];
-    let mut written: usize = 0;
-    let rc = unsafe {
-        ffi::ghostty_key_encoder_encode(encoder, event, buf.as_mut_ptr(), buf.len(), &mut written)
-    };
-
-    if rc == ffi::GHOSTTY_SUCCESS && written > 0 {
-        buf[..written].to_vec()
-    } else if let Some(t) = text {
-        t.as_bytes().to_vec()
-    } else {
-        vec![]
+    match encoder.encode_into(event, &mut buf) {
+        Ok(written) if written > 0 => buf[..written].to_vec(),
+        _ => text.map(|t| t.as_bytes().to_vec()).unwrap_or_default(),
     }
 }
 
 #[test]
 fn enter_executes_command_in_shell() {
     let pty = PtyPair::spawn();
-    let (enc, ev, term) = create_encoder();
+    let term = Terminal::new(24, 80, 10_000).expect("terminal creation");
+    let mut enc = KeyEncoder::new().expect("key encoder");
+    let mut ev = KeyEvent::new().expect("key event");
 
     pty.drain();
 
@@ -184,12 +115,12 @@ fn enter_executes_command_in_shell() {
     for ch in "echo ROUNDTRIP_OK".chars() {
         let key = ffi::GHOSTTY_KEY_UNIDENTIFIED;
         let text = ch.to_string();
-        let bytes = encode_and_get_bytes(enc, ev, term, key, Some(&text));
+        let bytes = encode_and_get_bytes(&mut enc, &mut ev, &term, key, Some(&text));
         pty.write_bytes(&bytes);
     }
 
     // Press Enter
-    let enter_bytes = encode_and_get_bytes(enc, ev, term, ffi::GHOSTTY_KEY_ENTER, None);
+    let enter_bytes = encode_and_get_bytes(&mut enc, &mut ev, &term, ffi::GHOSTTY_KEY_ENTER, None);
     assert_eq!(enter_bytes, vec![0x0D], "Enter should encode to CR");
     pty.write_bytes(&enter_bytes);
 
@@ -199,13 +130,6 @@ fn enter_executes_command_in_shell() {
         "Enter should execute the command: {}",
         result.unwrap_err()
     );
-
-    // Clean up
-    unsafe {
-        ffi::ghostty_key_event_free(ev);
-        ffi::ghostty_key_encoder_free(enc);
-        ffi::ghostty_terminal_free(term);
-    }
 }
 
 #[test]

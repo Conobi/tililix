@@ -4,8 +4,6 @@
 //! converting high-level key/mouse events into byte sequences suitable for
 //! writing to the terminal's PTY.
 
-use std::os::raw::c_void;
-
 use crate::ffi;
 use crate::terminal::Terminal;
 use crate::VtError;
@@ -138,19 +136,15 @@ pub struct KeyEncoder {
 impl KeyEncoder {
     /// Create a new key encoder.
     pub fn new() -> Result<Self, VtError> {
-        let mut encoder: ffi::GhosttyKeyEncoder = std::ptr::null_mut();
-        let rc = unsafe { ffi::ghostty_key_encoder_new(std::ptr::null(), &mut encoder) };
-        if rc != ffi::GHOSTTY_SUCCESS {
-            return Err(VtError::InitFailed("ghostty_key_encoder_new", rc));
-        }
-
-        let mut event: ffi::GhosttyKeyEvent = std::ptr::null_mut();
-        let rc = unsafe { ffi::ghostty_key_event_new(std::ptr::null(), &mut event) };
-        if rc != ffi::GHOSTTY_SUCCESS {
-            unsafe { ffi::ghostty_key_encoder_free(encoder) };
-            return Err(VtError::InitFailed("ghostty_key_event_new", rc));
-        }
-
+        let encoder = ffi::key_encoder_new()
+            .map_err(|rc| VtError::InitFailed("ghostty_key_encoder_new", rc))?;
+        let event = match ffi::key_event_new() {
+            Ok(event) => event,
+            Err(rc) => {
+                ffi::key_encoder_free(encoder);
+                return Err(VtError::InitFailed("ghostty_key_event_new", rc));
+            }
+        };
         Ok(KeyEncoder { encoder, event })
     }
 
@@ -158,9 +152,7 @@ impl KeyEncoder {
     ///
     /// Reads cursor key application mode, Kitty flags, etc. from the terminal.
     pub fn sync_from_terminal(&mut self, terminal: &Terminal) {
-        unsafe {
-            ffi::ghostty_key_encoder_setopt_from_terminal(self.encoder, terminal.raw_handle());
-        }
+        ffi::key_encoder_setopt_from_terminal(self.encoder, terminal.raw_handle());
     }
 
     /// Encode a key event into a byte sequence.
@@ -175,41 +167,21 @@ impl KeyEncoder {
         modifiers: Modifiers,
         text: Option<&str>,
     ) -> Result<Vec<u8>, VtError> {
-        unsafe {
-            ffi::ghostty_key_event_set_action(self.event, action.to_ffi());
-            ffi::ghostty_key_event_set_key(self.event, key.to_ffi());
-            ffi::ghostty_key_event_set_mods(self.event, modifiers.to_ffi());
-        }
-
+        ffi::key_event_set_action(self.event, action.to_ffi());
+        ffi::key_event_set_key(self.event, key.to_ffi());
+        ffi::key_event_set_mods(self.event, modifiers.to_ffi());
         ffi::key_event_set_text(self.event, text);
 
         let mut buf = [0u8; 128];
-        let mut written: usize = 0;
-        let rc = unsafe {
-            ffi::ghostty_key_encoder_encode(
-                self.encoder,
-                self.event,
-                buf.as_mut_ptr(),
-                buf.len(),
-                &mut written,
-            )
-        };
+        let (rc, written) = ffi::key_encoder_encode(self.encoder, self.event, &mut buf);
 
         if rc == ffi::GHOSTTY_SUCCESS {
             Ok(buf[..written].to_vec())
         } else if rc == ffi::GHOSTTY_OUT_OF_SPACE {
             // Retry with a larger buffer.
             let mut large_buf = vec![0u8; written];
-            let mut final_len: usize = 0;
-            let rc2 = unsafe {
-                ffi::ghostty_key_encoder_encode(
-                    self.encoder,
-                    self.event,
-                    large_buf.as_mut_ptr(),
-                    large_buf.len(),
-                    &mut final_len,
-                )
-            };
+            let (rc2, final_len) =
+                ffi::key_encoder_encode(self.encoder, self.event, &mut large_buf);
             if rc2 == ffi::GHOSTTY_SUCCESS {
                 large_buf.truncate(final_len);
                 Ok(large_buf)
@@ -220,21 +192,29 @@ impl KeyEncoder {
             Err(VtError::EncodeFailed("key_encoder_encode", rc))
         }
     }
-}
 
-impl Drop for KeyEncoder {
-    fn drop(&mut self) {
-        unsafe {
-            ffi::ghostty_key_event_free(self.event);
-            ffi::ghostty_key_encoder_free(self.encoder);
+    /// Encodes `event`, set up by its caller, into `buf` (this encoder's
+    /// own event is not used); returns the length written.
+    pub fn encode_into(&mut self, event: &KeyEvent, buf: &mut [u8]) -> Result<usize, VtError> {
+        match ffi::key_encoder_encode(self.encoder, event.raw, buf) {
+            (ffi::GHOSTTY_SUCCESS, written) => Ok(written),
+            (rc, _) => Err(VtError::EncodeFailed("key_encoder_encode", rc)),
         }
     }
 }
 
-/// A key event for an encoder that sets the event's other fields itself
-/// (tililix-gtk's). It owns the event and a copy of the text: libghostty keeps
-/// the text pointer without copying, so the copy lives until the next
-/// [`KeyEvent::set_utf8`].
+impl Drop for KeyEncoder {
+    fn drop(&mut self) {
+        ffi::key_event_free(self.event);
+        ffi::key_encoder_free(self.encoder);
+    }
+}
+
+/// A key event its owner sets field by field (tililix-gtk's), encoded with
+/// [`KeyEncoder::encode_into`]. It owns the event and a copy of the text:
+/// libghostty keeps the text pointer without copying, so the copy lives
+/// until the next [`KeyEvent::set_utf8`]. Every field keeps its value
+/// until set again.
 pub struct KeyEvent {
     raw: ffi::GhosttyKeyEvent,
     text: String,
@@ -251,6 +231,32 @@ impl KeyEvent {
         })
     }
 
+    /// Sets the key; `Key::Raw` takes any `GHOSTTY_KEY_*` code.
+    pub fn set_key(&mut self, key: Key) {
+        ffi::key_event_set_key(self.raw, key.to_ffi());
+    }
+
+    /// Sets the action.
+    pub fn set_action(&mut self, action: KeyAction) {
+        ffi::key_event_set_action(self.raw, action.to_ffi());
+    }
+
+    /// Sets the modifiers, as `GHOSTTY_MODS_*` bits (side and lock bits included).
+    pub fn set_mods(&mut self, mods: ffi::GhosttyMods) {
+        ffi::key_event_set_mods(self.raw, mods);
+    }
+
+    /// Sets the modifiers the event's text already accounts for (`GHOSTTY_MODS_*`).
+    pub fn set_consumed_mods(&mut self, mods: ffi::GhosttyMods) {
+        ffi::key_event_set_consumed_mods(self.raw, mods);
+    }
+
+    /// Sets the codepoint the key produces without modifiers, for the Kitty
+    /// protocol; 0 for none.
+    pub fn set_unshifted_codepoint(&mut self, codepoint: u32) {
+        ffi::key_event_set_unshifted_codepoint(self.raw, codepoint);
+    }
+
     /// Marks the event as typed during an input-method composition: the
     /// encoder then encodes only modifier keys.
     pub fn set_composing(&mut self, composing: bool) {
@@ -263,12 +269,6 @@ impl KeyEvent {
         self.text.clear();
         self.text.push_str(text);
         ffi::key_event_set_utf8(self.raw, &self.text);
-    }
-
-    /// The handle for the other setters and the encode call; live as long
-    /// as `self`.
-    pub fn as_raw(&self) -> ffi::GhosttyKeyEvent {
-        self.raw
     }
 }
 
@@ -291,6 +291,8 @@ pub enum MouseButton {
     Right,
     /// Middle mouse button.
     Middle,
+    /// Raw `GHOSTTY_MOUSE_BUTTON_*` code for buttons not in this enum.
+    Raw(i32),
 }
 
 impl MouseButton {
@@ -300,6 +302,7 @@ impl MouseButton {
             MouseButton::Left => ffi::GHOSTTY_MOUSE_BUTTON_LEFT,
             MouseButton::Right => ffi::GHOSTTY_MOUSE_BUTTON_RIGHT,
             MouseButton::Middle => ffi::GHOSTTY_MOUSE_BUTTON_MIDDLE,
+            MouseButton::Raw(code) => code,
         }
     }
 }
@@ -338,27 +341,21 @@ pub struct MouseEncoder {
 impl MouseEncoder {
     /// Create a new mouse encoder.
     pub fn new() -> Result<Self, VtError> {
-        let mut encoder: ffi::GhosttyMouseEncoder = std::ptr::null_mut();
-        let rc = unsafe { ffi::ghostty_mouse_encoder_new(std::ptr::null(), &mut encoder) };
-        if rc != ffi::GHOSTTY_SUCCESS {
-            return Err(VtError::InitFailed("ghostty_mouse_encoder_new", rc));
-        }
-
-        let mut event: ffi::GhosttyMouseEvent = std::ptr::null_mut();
-        let rc = unsafe { ffi::ghostty_mouse_event_new(std::ptr::null(), &mut event) };
-        if rc != ffi::GHOSTTY_SUCCESS {
-            unsafe { ffi::ghostty_mouse_encoder_free(encoder) };
-            return Err(VtError::InitFailed("ghostty_mouse_event_new", rc));
-        }
-
+        let encoder = ffi::mouse_encoder_new()
+            .map_err(|rc| VtError::InitFailed("ghostty_mouse_encoder_new", rc))?;
+        let event = match ffi::mouse_event_new() {
+            Ok(event) => event,
+            Err(rc) => {
+                ffi::mouse_encoder_free(encoder);
+                return Err(VtError::InitFailed("ghostty_mouse_event_new", rc));
+            }
+        };
         Ok(MouseEncoder { encoder, event })
     }
 
     /// Sync encoder options from a terminal's current mode state.
     pub fn sync_from_terminal(&mut self, terminal: &Terminal) {
-        unsafe {
-            ffi::ghostty_mouse_encoder_setopt_from_terminal(self.encoder, terminal.raw_handle());
-        }
+        ffi::mouse_encoder_setopt_from_terminal(self.encoder, terminal.raw_handle());
     }
 
     /// Set the size context for coordinate encoding.
@@ -374,13 +371,7 @@ impl MouseEncoder {
         size.screen_height = screen_height;
         size.cell_width = cell_width;
         size.cell_height = cell_height;
-        unsafe {
-            ffi::ghostty_mouse_encoder_setopt(
-                self.encoder,
-                ffi::GHOSTTY_MOUSE_ENCODER_OPT_SIZE,
-                &size as *const ffi::GhosttyMouseEncoderSize as *const c_void,
-            );
-        }
+        ffi::mouse_encoder_set_size(self.encoder, &size);
     }
 
     /// Encode a mouse event into a byte sequence.
@@ -394,52 +385,55 @@ impl MouseEncoder {
         y_px: f32,
         modifiers: Modifiers,
     ) -> Result<Vec<u8>, VtError> {
-        unsafe {
-            ffi::ghostty_mouse_event_set_action(self.event, action.to_ffi());
-            match button {
-                Some(btn) => ffi::ghostty_mouse_event_set_button(self.event, btn.to_ffi()),
-                None => ffi::ghostty_mouse_event_clear_button(self.event),
-            }
-            ffi::ghostty_mouse_event_set_mods(self.event, modifiers.to_ffi());
-            ffi::ghostty_mouse_event_set_position(
-                self.event,
-                ffi::GhosttyMousePosition { x: x_px, y: y_px },
-            );
-        }
+        self.set_action(action);
+        self.set_button(button);
+        self.set_mods(modifiers.to_ffi());
+        self.set_position(x_px, y_px);
 
         let mut buf = [0u8; 128];
-        let mut written: usize = 0;
-        let rc = unsafe {
-            ffi::ghostty_mouse_encoder_encode(
-                self.encoder,
-                self.event,
-                buf.as_mut_ptr(),
-                buf.len(),
-                &mut written,
-            )
-        };
+        let written = self.encode_into(&mut buf)?;
+        Ok(buf[..written].to_vec())
+    }
 
-        if rc == ffi::GHOSTTY_SUCCESS {
-            Ok(buf[..written].to_vec())
-        } else {
-            Err(VtError::EncodeFailed("mouse_encoder_encode", rc))
+    /// Sets the event's action; the event's other fields keep their values.
+    pub fn set_action(&mut self, action: MouseAction) {
+        ffi::mouse_event_set_action(self.event, action.to_ffi());
+    }
+
+    /// Sets the event's button, or clears it (`None`).
+    pub fn set_button(&mut self, button: Option<MouseButton>) {
+        ffi::mouse_event_set_button(self.event, button.map(MouseButton::to_ffi));
+    }
+
+    /// Sets the event's modifiers, as `GHOSTTY_MODS_*` bits.
+    pub fn set_mods(&mut self, mods: ffi::GhosttyMods) {
+        ffi::mouse_event_set_mods(self.event, mods);
+    }
+
+    /// Sets the event's position, in surface pixels.
+    pub fn set_position(&mut self, x_px: f32, y_px: f32) {
+        ffi::mouse_event_set_position(self.event, x_px, y_px);
+    }
+
+    /// Encodes the event as its setters left it into `buf`; returns the
+    /// length written.
+    pub fn encode_into(&mut self, buf: &mut [u8]) -> Result<usize, VtError> {
+        match ffi::mouse_encoder_encode(self.encoder, self.event, buf) {
+            (ffi::GHOSTTY_SUCCESS, written) => Ok(written),
+            (rc, _) => Err(VtError::EncodeFailed("mouse_encoder_encode", rc)),
         }
     }
 
     /// Reset the encoder's internal state (clears motion deduplication).
     pub fn reset(&mut self) {
-        unsafe {
-            ffi::ghostty_mouse_encoder_reset(self.encoder);
-        }
+        ffi::mouse_encoder_reset(self.encoder);
     }
 }
 
 impl Drop for MouseEncoder {
     fn drop(&mut self) {
-        unsafe {
-            ffi::ghostty_mouse_event_free(self.event);
-            ffi::ghostty_mouse_encoder_free(self.encoder);
-        }
+        ffi::mouse_event_free(self.event);
+        ffi::mouse_encoder_free(self.encoder);
     }
 }
 
@@ -458,8 +452,7 @@ pub fn encode_focus(gained: bool) -> Result<Vec<u8>, VtError> {
     };
 
     let mut buf = [0u8; 8];
-    let mut written: usize = 0;
-    let rc = unsafe { ffi::ghostty_focus_encode(event, buf.as_mut_ptr(), buf.len(), &mut written) };
+    let (rc, written) = ffi::focus_encode(event, &mut buf);
 
     if rc == ffi::GHOSTTY_SUCCESS {
         Ok(buf[..written].to_vec())

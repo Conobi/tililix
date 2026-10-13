@@ -5,7 +5,6 @@
 //! storage rather than a custom parser/decoder.
 
 use std::borrow::Cow;
-use std::os::raw::c_void;
 use std::sync::Arc;
 
 use crate::ffi;
@@ -130,31 +129,17 @@ pub struct PlacementIterator {
 impl PlacementIterator {
     /// Create a new placement iterator.
     pub fn new() -> Result<Self, VtError> {
-        let mut handle: ffi::GhosttyKittyGraphicsPlacementIterator = std::ptr::null_mut();
-        let rc = unsafe {
-            ffi::ghostty_kitty_graphics_placement_iterator_new(std::ptr::null(), &mut handle)
-        };
-        if rc != ffi::GHOSTTY_SUCCESS {
-            return Err(VtError::InitFailed(
-                "ghostty_kitty_graphics_placement_iterator_new",
-                rc,
-            ));
-        }
+        let handle = ffi::kitty_placement_iterator_new().map_err(|rc| {
+            VtError::InitFailed("ghostty_kitty_graphics_placement_iterator_new", rc)
+        })?;
         Ok(Self { handle })
-    }
-
-    /// Get the raw handle for use in FFI calls.
-    pub fn raw_handle(&self) -> ffi::GhosttyKittyGraphicsPlacementIterator {
-        self.handle
     }
 }
 
 impl Drop for PlacementIterator {
     fn drop(&mut self) {
         if !self.handle.is_null() {
-            unsafe {
-                ffi::ghostty_kitty_graphics_placement_iterator_free(self.handle);
-            }
+            ffi::kitty_placement_iterator_free(self.handle);
         }
     }
 }
@@ -187,44 +172,21 @@ impl<'t> KittyGraphics<'t> {
         layer: PlacementLayer,
         mut callback: impl FnMut(Visited<'_>),
     ) {
-        let layer_val = layer.to_ffi();
-
-        unsafe {
-            ffi::ghostty_kitty_graphics_placement_iterator_set(
-                iterator.handle,
-                ffi::GHOSTTY_KITTY_GRAPHICS_PLACEMENT_ITERATOR_OPTION_LAYER,
-                &layer_val as *const i32 as *const c_void,
-            );
-        }
+        ffi::kitty_placement_iterator_set_layer(iterator.handle, layer.to_ffi());
 
         // Populate the iterator from storage.
-        let mut iter_handle = iterator.handle;
-        let rc = unsafe {
-            ffi::ghostty_kitty_graphics_get(
-                self.handle,
-                ffi::GHOSTTY_KITTY_GRAPHICS_DATA_PLACEMENT_ITERATOR,
-                &mut iter_handle as *mut ffi::GhosttyKittyGraphicsPlacementIterator as *mut c_void,
-            )
-        };
-        if rc != ffi::GHOSTTY_SUCCESS {
+        if !ffi::kitty_graphics_fill_iterator(self.handle, iterator.handle) {
             return;
         }
 
-        while unsafe { ffi::ghostty_kitty_graphics_placement_next(iterator.handle) } {
-            // Get image ID for this placement.
-            let mut image_id: u32 = 0;
-            unsafe {
-                ffi::ghostty_kitty_graphics_placement_get(
-                    iterator.handle,
-                    ffi::GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_IMAGE_ID,
-                    &mut image_id as *mut u32 as *mut c_void,
-                );
-            }
-
-            let image = unsafe { ffi::ghostty_kitty_graphics_image(self.handle, image_id) };
-            if image.is_null() {
+        while ffi::kitty_placement_next(iterator.handle) {
+            let image_id = ffi::kitty_placement_u32(
+                iterator.handle,
+                ffi::GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_IMAGE_ID,
+            );
+            let Some(image) = ffi::kitty_graphics_image(self.handle, image_id) else {
                 continue;
-            }
+            };
 
             let Some(info) = ffi::kitty_placement_render_info(
                 iterator.handle,
@@ -238,73 +200,31 @@ impl<'t> KittyGraphics<'t> {
             }
 
             // Get sub-cell offsets.
-            let mut x_offset: u32 = 0;
-            let mut y_offset: u32 = 0;
-            unsafe {
-                ffi::ghostty_kitty_graphics_placement_get(
-                    iterator.handle,
-                    ffi::GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_X_OFFSET,
-                    &mut x_offset as *mut u32 as *mut c_void,
-                );
-                ffi::ghostty_kitty_graphics_placement_get(
-                    iterator.handle,
-                    ffi::GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_Y_OFFSET,
-                    &mut y_offset as *mut u32 as *mut c_void,
-                );
-            }
+            let x_offset = ffi::kitty_placement_u32(
+                iterator.handle,
+                ffi::GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_X_OFFSET,
+            );
+            let y_offset = ffi::kitty_placement_u32(
+                iterator.handle,
+                ffi::GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_Y_OFFSET,
+            );
 
             // Get image dimensions and pixel data.
-            let mut img_w: u32 = 0;
-            let mut img_h: u32 = 0;
-            let mut fmt: i32 = ffi::GHOSTTY_KITTY_IMAGE_FORMAT_RGBA;
-            let mut data_ptr: *const u8 = std::ptr::null();
-            let mut data_len: usize = 0;
-
-            unsafe {
-                ffi::ghostty_kitty_graphics_image_get(
-                    image,
-                    ffi::GHOSTTY_KITTY_IMAGE_DATA_WIDTH,
-                    &mut img_w as *mut u32 as *mut c_void,
-                );
-                ffi::ghostty_kitty_graphics_image_get(
-                    image,
-                    ffi::GHOSTTY_KITTY_IMAGE_DATA_HEIGHT,
-                    &mut img_h as *mut u32 as *mut c_void,
-                );
-                ffi::ghostty_kitty_graphics_image_get(
-                    image,
-                    ffi::GHOSTTY_KITTY_IMAGE_DATA_FORMAT,
-                    &mut fmt as *mut i32 as *mut c_void,
-                );
-                ffi::ghostty_kitty_graphics_image_get(
-                    image,
-                    ffi::GHOSTTY_KITTY_IMAGE_DATA_DATA_PTR,
-                    &mut data_ptr as *mut *const u8 as *mut c_void,
-                );
-                ffi::ghostty_kitty_graphics_image_get(
-                    image,
-                    ffi::GHOSTTY_KITTY_IMAGE_DATA_DATA_LEN,
-                    &mut data_len as *mut usize as *mut c_void,
-                );
-            }
-
-            if img_w == 0 || img_h == 0 || data_ptr.is_null() {
+            let raw = ffi::kitty_image_raw(image, self.terminal);
+            let (img_w, img_h) = (raw.width, raw.height);
+            if img_w == 0 || img_h == 0 || raw.data.is_empty() {
                 continue;
             }
 
-            let (rgb, bytes_per_pixel) = match fmt {
+            let (rgb, bytes_per_pixel) = match raw.format {
                 ffi::GHOSTTY_KITTY_IMAGE_FORMAT_RGBA => (false, 4),
                 ffi::GHOSTTY_KITTY_IMAGE_FORMAT_RGB => (true, 3),
                 _ => continue,
             };
             let expected_len = (img_w as usize) * (img_h as usize) * bytes_per_pixel;
-            if data_len < expected_len {
+            let Some(data) = raw.data.get(..expected_len) else {
                 continue;
-            }
-            // SAFETY: `data_ptr` is non-null and the library reported at
-            // least `expected_len` bytes; the slice lives only for this
-            // iteration, during which the terminal is not mutated.
-            let data = unsafe { std::slice::from_raw_parts(data_ptr, expected_len) };
+            };
             callback(Visited {
                 info: PlacementRenderInfo {
                     image_id,
@@ -405,14 +325,8 @@ fn rgb_to_rgba(rgb: &[u8]) -> Vec<u8> {
 ///
 /// Must be called once before any terminal with Kitty graphics is created.
 /// The callback uses the provided allocator to allocate the output pixel buffer.
-///
-/// # Safety
-///
-/// The callback function pointer must remain valid for the process lifetime.
 pub fn register_png_decoder(decode_fn: ffi::GhosttySysDecodePngFn) {
-    unsafe {
-        ffi::ghostty_sys_set(ffi::GHOSTTY_SYS_OPT_DECODE_PNG, decode_fn as *const c_void);
-    }
+    ffi::sys_set_decode_png(decode_fn);
 }
 
 /// Largest image side, in pixels, that libghostty-vt accepts.
@@ -436,7 +350,7 @@ const MAX_DECODED_BYTES: usize = 400 * 1024 * 1024;
 /// freed. Headers beyond libghostty-vt's image limits are refused before
 /// anything is allocated. The buffer is zero-filled first, so a frame
 /// shorter than `width * height * 4` leaves transparent black padding.
-fn decode_png_into(
+pub(crate) fn decode_png_into(
     allocator: *const ffi::GhosttyAllocator,
     png_bytes: &[u8],
     out: &mut ffi::GhosttySysImage,
@@ -503,32 +417,12 @@ fn decode_png_into(
     true
 }
 
-/// PNG decoder callback for libghostty-vt.
-///
-/// # Safety
-///
-/// Called by libghostty-vt from the terminal's feed path. All pointer
-/// arguments are guaranteed valid by the caller.
-unsafe extern "C" fn decode_png_callback(
-    _userdata: *mut c_void,
-    allocator: *const ffi::GhosttyAllocator,
-    data: *const u8,
-    data_len: usize,
-    out: *mut ffi::GhosttySysImage,
-) -> bool {
-    if data.is_null() || data_len == 0 || out.is_null() {
-        return false;
-    }
-    let png_bytes = unsafe { std::slice::from_raw_parts(data, data_len) };
-    decode_png_into(allocator, png_bytes, unsafe { &mut *out })
-}
-
 /// Install the built-in PNG decoder with libghostty-vt.
 ///
 /// Must be called once before creating any terminal with Kitty graphics.
 /// This is process-global — call it at application startup.
 pub fn install_png_decoder() {
-    register_png_decoder(decode_png_callback);
+    register_png_decoder(ffi::decode_png_trampoline);
 }
 
 /// Enable Kitty graphics on a terminal: set a storage limit and allow the
@@ -564,7 +458,7 @@ mod tests {
     }
 
     /// Decodes with the default allocator. A successful result's buffer
-    /// (at most 40 KB here) is leaked rather than freed through `unsafe`.
+    /// (at most 40 KB here) is leaked rather than freed.
     fn decodes(png_bytes: &[u8]) -> bool {
         let mut out = ffi::GhosttySysImage {
             width: 0,

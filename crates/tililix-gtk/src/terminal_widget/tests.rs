@@ -1203,7 +1203,7 @@ mod visibility_tests {
         term.pty_writer().set_observer(Some(recorder.clone()));
         let written = || recorder.0.lock().expect("recorder").len();
         let none = gdk4::ModifierType::empty();
-        let press = tililix_vt::ffi::GHOSTTY_MOUSE_ACTION_PRESS;
+        let press = tililix_vt::MouseAction::Press;
 
         assert!(
             term.imp()
@@ -1211,7 +1211,7 @@ mod visibility_tests {
             "a tracked press is consumed"
         );
         term.imp().on_wheel(1.0, (2.0, top - 1.0), none);
-        let release = tililix_vt::ffi::GHOSTTY_MOUSE_ACTION_RELEASE;
+        let release = tililix_vt::MouseAction::Release;
         assert!(
             term.imp()
                 .forward_mouse_button(1, release, 2.0, top + 1.0, none),
