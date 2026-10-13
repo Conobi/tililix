@@ -43,6 +43,11 @@ impl super::TerminalWidget {
         let widget = self.obj();
         widget.connect_map(|w| {
             w.imp().vis.mapped.set(true);
+            // Mapping allocates the pane a few times: no size hint for those.
+            w.imp()
+                .size_hint
+                .borrow_mut()
+                .on_mapped(std::time::Instant::now());
             w.imp().refresh_visibility();
         });
         widget.connect_unmap(|w| {

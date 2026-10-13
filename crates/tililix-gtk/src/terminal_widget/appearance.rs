@@ -101,18 +101,26 @@ impl super::TerminalWidget {
 
     /// Re-applies the font at `zoom`, so cell metrics, the terminal and the
     /// PTY follow; a zoom the presenter refuses is dropped and the pane keeps
-    /// its previous one. The pane's indicators are re-rendered (zoom reset item).
+    /// its previous one. The size hint shows the zoom once, with the new grid
+    /// or, when the grid did not change, the current one. The pane's
+    /// indicators are re-rendered (zoom reset item).
     fn set_zoom(&self, zoom: tililix_core::FontZoom) {
         let imp = self.imp();
         let previous = imp.font_zoom.replace(zoom);
         if previous == zoom {
             return;
         }
-        if !imp.apply_font() {
+        // A grid change during the re-apply shows the hint and clears this.
+        imp.zoom_hint_pending.set(true);
+        let applied = imp.apply_font();
+        let grid_unchanged = imp.zoom_hint_pending.replace(false);
+        if !applied {
             imp.font_zoom.set(previous);
             return;
         }
-        // The size hint will note the zoom here.
+        if let (true, Some(grid)) = (grid_unchanged, imp.frame.grid.get()) {
+            imp.note_zoom(grid.cols, grid.rows, std::time::Instant::now());
+        }
         crate::notifications::resync_default();
     }
 

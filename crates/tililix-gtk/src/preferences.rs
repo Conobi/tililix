@@ -1629,9 +1629,57 @@ fn build_general_page(
 
     context_group.add(&border_row);
     page.add(&context_group);
+    page.add(&build_pane_feedback_group(app, draft));
     page.add(&build_global_notifications_group(app, draft));
 
     page
+}
+
+/// The "Pane Feedback" group: switches for the size hint and the copy pill.
+fn build_pane_feedback_group(
+    app: &crate::application::Application,
+    draft: &Rc<DraftState>,
+) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        .title("Pane Feedback")
+        .build();
+    let appearance = draft.config.borrow().appearance.clone();
+    /// Picks one switch out of the appearance config.
+    type Field = fn(&mut tililix_core::AppearanceConfig) -> &mut bool;
+    let rows: [(&str, &str, bool, Field); 2] = [
+        (
+            "Show Size While Resizing",
+            "Columns and rows briefly appear in the middle of a pane when its size or zoom changes.",
+            appearance.size_hint,
+            |a| &mut a.size_hint,
+        ),
+        (
+            "Confirm Copies",
+            "A brief \u{201c}Copied to clipboard\u{201d} toast names the pane that copied.",
+            appearance.copy_toast,
+            |a| &mut a.copy_toast,
+        ),
+    ];
+    for (title, subtitle, active, field) in rows {
+        let row = adw::SwitchRow::builder()
+            .title(title)
+            .subtitle(subtitle)
+            .active(active)
+            .build();
+        let app_weak = app.downgrade();
+        let draft_sync = Rc::clone(draft);
+        row.connect_active_notify(move |row| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            let mut config = app.config();
+            *field(&mut config.appearance) = row.is_active();
+            app.apply_and_persist_config(config);
+            *field(&mut draft_sync.config.borrow_mut().appearance) = row.is_active();
+        });
+        group.add(&row);
+    }
+    group
 }
 
 #[cfg(test)]
@@ -2220,13 +2268,21 @@ mod tests {
         let draft = DraftState::new(app.config());
         let page = build_general_page(&app, &draft);
         row_titled::<adw::SwitchRow>(&page, "Inner Border").set_active(false);
-        assert!(!app.config().appearance.context_border, "applied at once");
+        row_titled::<adw::SwitchRow>(&page, "Show Size While Resizing").set_active(false);
+        row_titled::<adw::SwitchRow>(&page, "Confirm Copies").set_active(false);
+        let applied = app.config().appearance;
+        assert!(!applied.context_border, "applied at once");
+        assert!(!applied.size_hint && !applied.copy_toast, "applied at once");
 
         // The write is debounced by 500 ms.
         pump(800);
         let saved = std::fs::read_to_string(&config_file).expect("config written");
         let (parsed, _) = tililix_core::Config::from_toml(&saved);
         assert!(!parsed.appearance.context_border, "saved: {saved}");
+        assert!(
+            !parsed.appearance.size_hint && !parsed.appearance.copy_toast,
+            "saved: {saved}"
+        );
         assert!(
             saved.contains("# my notes") && saved.contains("[future]"),
             "{saved}"

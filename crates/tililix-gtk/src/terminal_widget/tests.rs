@@ -1680,6 +1680,147 @@ mod zoom_tests {
             "the split pane keeps its zoom"
         );
     }
+
+    /// The size hint skips a pane's first size, then shows the grid after a
+    /// resize and the zoom with it after a zoom, unless switched off; a copy
+    /// shows a "Copied to clipboard" toast with no origin line, and a second
+    /// copy replaces it with a fresh one, leaving the pane's pending
+    /// notification toast up. Neither the hint nor any
+    /// passive corner item takes the pointer, yet a pick on the zoom reset
+    /// reaches it. Pill and toast are checked as soon as they show, never
+    /// against their timeout.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh size_hint_and_copy_toast"]
+    fn size_hint_and_copy_toast() {
+        use crate::presenter::test_support::pump_until;
+        let (app, _wid, tid) = seeded_app();
+        let pane = focused_pane(&app, tid);
+        let term = terminal(&app, tid, pane);
+        let status = app
+            .tab_widget(tid)
+            .and_then(|tab| tab.pane_status_widgets(pane))
+            .expect("status widgets");
+        let hint_for = |zoom: Option<tililix_core::FontZoom>| {
+            let grid = term.imp().frame.grid.get().expect("a sized grid");
+            tililix_core::size_hint_text(grid.cols, grid.rows, zoom)
+        };
+        let hint_shows = |zoom| {
+            pump_until(Duration::from_secs(5), || {
+                status.size_hint_shown() == Some(hint_for(zoom))
+            })
+        };
+        assert_eq!(status.size_hint_shown(), None, "the first size showed");
+        // Past the settling after the pane was mapped.
+        pump(400);
+
+        term.set_size_request(term.width() + 160, term.height() + 80);
+        assert!(hint_shows(None), "resize: {:?}", status.size_hint_shown());
+
+        term.zoom_in();
+        let zoom = term.font_zoom();
+        assert_eq!(zoom.percent(), 110);
+        assert!(
+            hint_shows(Some(zoom)),
+            "zoom: {:?}",
+            status.size_hint_shown()
+        );
+        assert!(
+            status
+                .size_hint_shown()
+                .is_some_and(|text| text.starts_with("110% · ")),
+            "{:?}",
+            status.size_hint_shown()
+        );
+
+        assert!(!status.size_hint_can_target(), "the hint takes the pointer");
+        assert!(
+            !status.corner_can_target(),
+            "a passive item takes the pointer"
+        );
+        let (button, _) = status.corner_zoom_reset().expect("the reset item");
+        let wrapper = button
+            .ancestor(gtk4::Overlay::static_type())
+            .expect("the pane wrapper");
+        let bounds = button.compute_bounds(&wrapper).expect("reset bounds");
+        let centre = bounds.center();
+        let picked = wrapper
+            .pick(
+                f64::from(centre.x()),
+                f64::from(centre.y()),
+                gtk4::PickFlags::DEFAULT,
+            )
+            .expect("something at the reset item");
+        assert!(
+            picked == *button.upcast_ref::<gtk4::Widget>() || picked.is_ancestor(&button),
+            "picked {picked:?}, not the reset item"
+        );
+
+        let mut config = app.config();
+        config.appearance.size_hint = false;
+        app.set_config_for_test(config);
+        assert!(
+            pump_until(Duration::from_secs(5), || status
+                .size_hint_shown()
+                .is_none()),
+            "the hint never went"
+        );
+        let before = term.imp().frame.grid.get();
+        term.zoom_out();
+        pump(200);
+        assert_ne!(
+            term.imp().frame.grid.get(),
+            before,
+            "the zoom kept the grid"
+        );
+        assert_eq!(status.size_hint_shown(), None, "shown while switched off");
+
+        let window = term
+            .root()
+            .and_then(|root| root.dynamic_cast::<crate::window::Window>().ok())
+            .expect("the pane's window");
+        let (layer, _) = window.toast_layer_and_overview();
+        let titled = |title: &str| -> Vec<crate::toast::ToastWidget> {
+            layer
+                .live()
+                .into_iter()
+                .filter(|t| t.texts().iter().any(|text| text == title))
+                .collect()
+        };
+        let copy_toasts = || titled(crate::notifications::COPY_TOAST_TITLE);
+        // With in-window toasts preferred and another window active, the
+        // pane's notification toasts in its own window.
+        let mut config = app.config();
+        config.notifications.routing = tililix_core::notify::Routing::PreferInWindow;
+        app.set_config_for_test(config);
+        crate::notifications::force_only_active(tililix_core::WindowId(uuid::Uuid::new_v4()));
+        crate::notifications::on_desktop_notification(&app, pane, "build", "done");
+        pump(50);
+        let pending = titled("build").pop().expect("the notification toast");
+        let copy = || {
+            term.imp().set_selection((0, 0), (0, 4));
+            term.activate_action("terminal.copy", None)
+                .expect("the copy action");
+        };
+        term.process_output(b"hello");
+        assert!(
+            pump_until(Duration::from_secs(5), || {
+                copy();
+                !copy_toasts().is_empty()
+            }),
+            "no copy confirmed"
+        );
+        let first = copy_toasts().pop().expect("the copy toast");
+        let texts = first.texts();
+        assert_eq!(texts.len(), 1, "the title alone: {texts:?}");
+        assert!(first.origin_label().is_none(), "no origin line");
+        copy();
+        pump(50);
+        let shown = copy_toasts();
+        assert_eq!(shown.len(), 1, "two copies, one toast");
+        assert!(!shown[0].is(&first) && !first.is_live(), "popped again");
+        assert!(pending.is_live(), "a copy keeps the pane's notification");
+        crate::notifications::force_window_active(None);
+    }
 }
 
 /// The bounded draw lock in a real window.

@@ -1,13 +1,19 @@
-//! In-window notification toasts.
+//! In-window toasts.
 //!
 //! Each window owns a [`ToastLayer`]: one stack per [`ToastPosition`], laid
 //! over the window's whole content, the tab overview included. A toast wears
 //! the colour scheme of the tab its window shows, tinted the way the
 //! selected tab is, and shows plain text only: a small origin line, the
-//! title and the body's first line. It activates `app.focus-pane` when clicked, and leaves on
-//! its own after [`TOAST_LIFETIME`] unless the pointer rests on it. Which
-//! toasts exist (one per pane across the application) is decided in
-//! `crate::notifications`; this module only shows and removes them.
+//! title and the body's first line. It activates `app.focus-pane` when
+//! clicked, and leaves on its own after [`TOAST_LIFETIME`] unless the pointer
+//! rests on it. Which notification toasts exist (one per pane across the
+//! application) is decided in `crate::notifications`; this module only shows
+//! and removes them.
+//!
+//! A confirmation toast ([`ToastLayer::show_confirmation`], such as the copy
+//! confirmation) looks and behaves like any other but lives
+//! [`CONFIRMATION_LIFETIME`] and stays outside [`MAX_TOASTS`]: it never
+//! pushes out a notification toast, and none pushes it out.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -19,8 +25,11 @@ use tililix_core::notify::{Column, ToastPosition};
 
 /// How long a toast stays while the pointer is not on it.
 pub(crate) const TOAST_LIFETIME: Duration = Duration::from_secs(5);
-/// Toasts one window shows at once, every position together. A newer one
-/// pushes out the oldest.
+/// How long a confirmation toast stays while the pointer is not on it: a
+/// passing acknowledgement, not something to read twice.
+pub(crate) const CONFIRMATION_LIFETIME: Duration = Duration::from_secs(2);
+/// Toasts one window shows at once, every position together, confirmation
+/// toasts aside. A newer one pushes out the oldest.
 pub(crate) const MAX_TOASTS: usize = 3;
 /// Space between a stack and the window edges, below the header bar at the top.
 const EDGE_GAP: i32 = 12;
@@ -147,8 +156,8 @@ pub(crate) struct ToastContent<'a> {
     pub title: &'a str,
     /// Only its first line is shown.
     pub body: &'a str,
-    /// The `app.focus-pane` parameter; `None` makes the toast inert, for a
-    /// message no pane sent.
+    /// The `app.focus-pane` parameter; with `None` a click dismisses the
+    /// toast instead, for a message with no pane to go to.
     pub target: Option<&'a str>,
 }
 
@@ -199,6 +208,34 @@ fn plain_label(text: &str, class: &str) -> gtk4::Label {
     label
 }
 
+/// Shifts a one-line toast's text so that the band from cap height to
+/// baseline, not the line box, sits in the middle of the toast. Fonts with a
+/// deep descent (Suisse Intl: 4.6 px under a 10.6 px cap at 11 pt) otherwise
+/// leave visibly more room under the letters than above them.
+///
+/// The text box is centred, so a margin of twice the shift moves it by the
+/// shift.
+fn centre_cap_height(label: &gtk4::Label) {
+    let Some(text) = label.parent() else {
+        return;
+    };
+    let layout = label.layout();
+    let probe = gtk4::pango::Layout::new(&label.pango_context());
+    probe.set_text("H");
+    let (cap, _) = probe.extents();
+    let scale = f64::from(gtk4::pango::SCALE);
+    let cap_height = f64::from(probe.baseline() - cap.y()) / scale;
+    let cap_middle = f64::from(layout.baseline()) / scale - cap_height / 2.0;
+    // GTK sizes the label to the line's whole-pixel extents and draws the
+    // layout at its top.
+    let (_, line) = layout.pixel_extents();
+    let line_middle = f64::from(line.y()) + f64::from(line.height()) / 2.0;
+    let shift = (line_middle - cap_middle).round() as i32;
+    let margin = 2 * shift;
+    text.set_margin_top(margin.max(0));
+    text.set_margin_bottom((-margin).max(0));
+}
+
 /// What a screen reader says for `content`: the lines shown, in order.
 fn spoken_text(content: &ToastContent<'_>) -> String {
     let first_body_line = content.body.lines().next().unwrap_or_default();
@@ -226,6 +263,8 @@ pub(crate) struct ToastWidget(Rc<ToastInner>);
 struct ToastInner {
     revealer: gtk4::Revealer,
     live: Cell<bool>,
+    /// Counts toward [`MAX_TOASTS`]: false for a confirmation toast.
+    capped: bool,
     /// Lifetime left when the countdown last stopped.
     remaining: Cell<Duration>,
     /// When the running countdown started.
@@ -250,9 +289,16 @@ impl ToastWidget {
     ///
     /// The main button covers everything but the close button, so a click
     /// anywhere else on the toast activates `app.focus-pane` when the toast
-    /// has a target.
-    fn new(content: &ToastContent<'_>, transition: gtk4::RevealerTransitionType) -> Self {
+    /// has a target, and dismisses it when it has none.
+    fn new(
+        content: &ToastContent<'_>,
+        transition: gtk4::RevealerTransitionType,
+        lifetime: Duration,
+        capped: bool,
+    ) -> Self {
         let text = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+        // A single line is shorter than the close button: centre it.
+        text.set_valign(gtk4::Align::Center);
         if !content.origin.is_empty() {
             let origin = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
             if content.dot.is_some() {
@@ -270,6 +316,12 @@ impl ToastWidget {
         for (line, class) in [(content.title, "heading"), (first_body_line, "body")] {
             if !line.is_empty() {
                 text.append(&plain_label(line, class));
+            }
+        }
+        if text.first_child() == text.last_child() {
+            if let Some(label) = text.first_child().and_downcast::<gtk4::Label>() {
+                // Measured once the label wears its CSS font.
+                label.connect_map(centre_cap_height);
             }
         }
 
@@ -315,7 +367,8 @@ impl ToastWidget {
         let toast = Self(Rc::new(ToastInner {
             revealer,
             live: Cell::new(true),
-            remaining: Cell::new(lifetime()),
+            capped,
+            remaining: Cell::new(lifetime),
             started: Cell::new(Instant::now()),
             timer: RefCell::new(None),
             spoken,
@@ -343,6 +396,14 @@ impl ToastWidget {
                 Self(inner).dismiss();
             }
         });
+        if content.target.is_none() {
+            let weak = Rc::downgrade(&toast.0);
+            main.connect_clicked(move |_| {
+                if let Some(inner) = weak.upgrade() {
+                    Self(inner).dismiss();
+                }
+            });
+        }
         let motion = gtk4::EventControllerMotion::new();
         let (enter, leave) = (Rc::downgrade(&toast.0), Rc::downgrade(&toast.0));
         motion.connect_enter(move |_, _, _| {
@@ -597,18 +658,50 @@ impl ToastLayer {
     }
 
     /// Shows a toast at `position`, newest nearest the edge. The oldest
-    /// toasts in this window go first, so at most [`MAX_TOASTS`] stay up.
+    /// capped toasts in this window go first, so at most [`MAX_TOASTS`] of
+    /// them stay up.
     pub(crate) fn show(&self, content: &ToastContent<'_>, position: ToastPosition) -> ToastWidget {
         let evicted: Vec<ToastWidget> = {
             let toasts = self.0.toasts.borrow();
-            let live: Vec<&ToastWidget> = toasts.iter().filter(|t| t.is_live()).collect();
+            let live: Vec<&ToastWidget> = toasts
+                .iter()
+                .filter(|t| t.is_live() && t.0.capped)
+                .collect();
             let excess = (live.len() + 1).saturating_sub(MAX_TOASTS);
             live[..excess].iter().map(|t| (*t).clone()).collect()
         };
         for old in &evicted {
             old.dismiss();
         }
-        let toast = ToastWidget::new(content, transition(position, animations_enabled()));
+        self.add(content, position, lifetime(), true)
+    }
+
+    /// Shows a confirmation toast at `position` for [`CONFIRMATION_LIFETIME`],
+    /// outside [`MAX_TOASTS`]: it pushes nothing out and nothing pushes it
+    /// out. Callers keep their own count of these (the copy toast is one per
+    /// application), so a window shows at most one beyond the cap.
+    pub(crate) fn show_confirmation(
+        &self,
+        content: &ToastContent<'_>,
+        position: ToastPosition,
+    ) -> ToastWidget {
+        self.add(content, position, CONFIRMATION_LIFETIME, false)
+    }
+
+    /// Builds the toast, puts it in its stack and reveals it.
+    fn add(
+        &self,
+        content: &ToastContent<'_>,
+        position: ToastPosition,
+        lifetime: Duration,
+        capped: bool,
+    ) -> ToastWidget {
+        let toast = ToastWidget::new(
+            content,
+            transition(position, animations_enabled()),
+            lifetime,
+            capped,
+        );
         let weak = Rc::downgrade(&self.0);
         *toast.0.on_removed.borrow_mut() = Some(Box::new(move |gone: &ToastWidget| {
             if let Some(inner) = weak.upgrade() {

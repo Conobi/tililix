@@ -149,7 +149,7 @@ pub struct AppearanceConfig {
     pub unfocused_text_desaturation: f64,
     /// Briefly show a pane's columns and rows (and zoom) when they change.
     pub size_hint: bool,
-    /// Briefly show "Copied" in the pane a copy came from.
+    /// Briefly show a "Copied to clipboard" toast in the window a copy came from.
     pub copy_toast: bool,
 }
 

@@ -1799,6 +1799,17 @@ impl Window {
         layer.map(|layer| layer.show(content, position))
     }
 
+    /// Shows a confirmation toast over this window's content (see
+    /// [`crate::toast::ToastLayer::show_confirmation`]).
+    pub(crate) fn show_confirmation_toast(
+        &self,
+        content: &crate::toast::ToastContent<'_>,
+        position: tililix_core::notify::ToastPosition,
+    ) -> Option<crate::toast::ToastWidget> {
+        let layer = self.imp().toasts.borrow().clone();
+        layer.map(|layer| layer.show_confirmation(content, position))
+    }
+
     /// Records that this window shows the notice `key`; false when it already did.
     pub(crate) fn note_shader_failure(&self, key: &crate::shaders::NoticeKey) -> bool {
         self.imp().shader_notices.borrow_mut().note(key)

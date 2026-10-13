@@ -557,6 +557,23 @@ pub(crate) fn apply_font_family(label: &gtk4::Label, font_family: &str) {
     label.set_attributes(Some(&attrs));
 }
 
+/// The status widgets of `pane` in the tab `weak`, if the tab lives and the
+/// appearance switch `enabled` reads is on. Read at show time, so a switch
+/// flipped in Preferences takes effect on the next resize.
+fn feedback_pill(
+    weak: &glib::WeakRef<TabWidget>,
+    pane: PaneId,
+    enabled: impl Fn(&tililix_core::AppearanceConfig) -> bool,
+) -> Option<crate::pane_status::PaneStatusWidgets> {
+    let app = gio::Application::default()?
+        .downcast::<crate::application::Application>()
+        .ok()?;
+    if !enabled(&app.config().appearance) {
+        return None;
+    }
+    weak.upgrade()?.pane_status_widgets(pane)
+}
+
 /// Renders a badge circle as a `GIcon` texture.
 ///
 /// A single color draws a solid 12 px filled circle. Multiple colors draw
@@ -1740,6 +1757,27 @@ impl TabWidget {
         // Store title-changed handler ID alongside shell-exited and focus-sync IDs.
         if let Some(ids) = imp.signal_ids.borrow_mut().get_mut(&pane_id) {
             ids.push(title_id);
+        }
+
+        // -- Size hint pill and copy toast, each behind its appearance switch --
+        let weak_tab = self.downgrade();
+        let hint_id = terminal.connect_local("size-hint", false, move |values| {
+            let text = values[1].get::<String>().unwrap_or_default();
+            if let Some(status) = feedback_pill(&weak_tab, pane_id, |a| a.size_hint) {
+                status.show_size_hint(&text);
+            }
+            None
+        });
+        let copied_id = terminal.connect_local("copied", false, move |_| {
+            let app = gio::Application::default()
+                .and_then(|app| app.downcast::<crate::application::Application>().ok());
+            if let Some(app) = app {
+                crate::notifications::confirm_copy(&app, pane_id);
+            }
+            None
+        });
+        if let Some(ids) = imp.signal_ids.borrow_mut().get_mut(&pane_id) {
+            ids.extend([hint_id, copied_id]);
         }
 
         // -- Connect context-menu-requested signal (right-click on terminal area) --
@@ -3611,8 +3649,7 @@ impl TabWidget {
         *self.imp().notify_indicator.borrow_mut() = Some((page.downgrade(), indicator));
     }
 
-    /// `pane`'s status widgets, for display tests.
-    #[cfg(test)]
+    /// `pane`'s status widgets (indicators and pills), if it has some.
     pub(crate) fn pane_status_widgets(
         &self,
         pane: PaneId,
@@ -6203,9 +6240,10 @@ mod tests {
 
     /// The overlays that report a pane's status: each must draw above the
     /// context rule.
-    const STATUS_OVERLAY_CLASSES: [&str; 2] = [
+    const STATUS_OVERLAY_CLASSES: [&str; 3] = [
         crate::pane_status::CORNER_CLASS,
         crate::pane_status::FLASH_CLASS,
+        crate::pane_status::SIZE_HINT_CLASS,
     ];
 
     /// `overlay`'s children in stacking order: the main child, then the

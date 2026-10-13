@@ -1,4 +1,4 @@
-//! Per-pane indicators, transient pills and bell flash, and the tab-page
+//! Per-pane indicators, size-hint pill and bell flash, and the tab-page
 //! indicator.
 //!
 //! A pane shows its indicators (progress, attention, shaders, zoom reset;
@@ -10,8 +10,10 @@
 //! tint, in the pane's attention colour (its context colour, else the accent
 //! derived from its scheme; see [`tililix_core::notify::attention_rgb`]). A
 //! header showing attention or progress is pinned: the tab keeps it revealed
-//! in an unfocused pane. The bell flash is a short translucent overlay. The
-//! overlays are added after the context rule, so they draw above it.
+//! in an unfocused pane. The bell flash is a short translucent overlay; the
+//! size hint is a centred transient pill in the same floating look, never
+//! tinted. The overlays are added
+//! after the context rule, so they draw above it.
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -30,7 +32,7 @@ const HEADER_ATTENTION_CLASS: &str = "attention";
 pub(crate) const CORNER_CLASS: &str = "tililix-corner-indicator";
 /// Each item of the corner group, so the attention tint reaches it.
 const CORNER_ITEM_CLASS: &str = "tililix-corner-item";
-/// The bordered floating look: corner pills and transient pills.
+/// The bordered floating look: corner pills and the size hint.
 const FLOATING_CLASS: &str = "tililix-floating";
 /// Every indicator row, in a header or in a corner.
 const BADGE_CLASS: &str = "tililix-status-badge";
@@ -45,6 +47,10 @@ const FADED_CLASS: &str = "faded";
 pub(crate) const FLASH_CLASS: &str = "tililix-bell-flash";
 /// How long the bell flash shows.
 const FLASH: Duration = Duration::from_millis(150);
+/// The size hint's pill.
+pub(crate) const SIZE_HINT_CLASS: &str = "tililix-size-hint";
+/// How long the size hint shows before fading.
+const SIZE_HINT: Duration = Duration::from_millis(750);
 /// How long a transient pill takes to fade out; matches the
 /// `.tililix-floating` opacity transition.
 const PILL_FADE: Duration = Duration::from_millis(150);
@@ -493,7 +499,6 @@ impl IndicatorRow {
 
 /// A short-lived floating pill holding one line of text. Never takes a
 /// click or a selection; the caller positions and overlays [`Self::root`].
-#[allow(dead_code, reason = "the size hint and copy pill are not shown yet")]
 pub(crate) struct TransientPill {
     root: gtk4::Box,
     label: gtk4::Label,
@@ -501,7 +506,6 @@ pub(crate) struct TransientPill {
     timer: Rc<RefCell<Option<glib::SourceId>>>,
 }
 
-#[allow(dead_code, reason = "the size hint and copy pill are not shown yet")]
 impl TransientPill {
     /// Hidden until shown. It wears the floating look in the pane's
     /// colours (`class`); its text is in `font_family`, class `numeric`.
@@ -603,6 +607,7 @@ struct Inner {
     flash: gtk4::Box,
     /// Shared with the flash timeout, which clears it when it fires.
     flash_timer: Rc<RefCell<Option<glib::SourceId>>>,
+    size_hint: TransientPill,
     shown: RefCell<Option<Shown>>,
     /// The pane's own class on the header and floating pills, carrying its
     /// colours.
@@ -645,10 +650,11 @@ impl Drop for Inner {
 
 impl PaneStatusWidgets {
     /// Builds the widgets and attaches them: the header row just before the
-    /// header's buttons (its last child), and the corner group and the flash
-    /// as overlays on `wrapper`. Call it after the context rule is overlaid,
-    /// so these draw above it. Text is set in `font_family`, the pane's
-    /// terminal font. Clicking the zoom reset calls `on_zoom_reset`.
+    /// header's buttons (its last child), and the corner group, the flash and
+    /// the size hint as overlays on `wrapper`. Call it after the
+    /// context rule is overlaid, so these draw above it. Text is set in
+    /// `font_family`, the pane's terminal font. Clicking the zoom reset
+    /// calls `on_zoom_reset`.
     pub(crate) fn new(
         wrapper: &gtk4::Overlay,
         header: &gtk4::Box,
@@ -675,6 +681,13 @@ impl PaneStatusWidgets {
         flash.set_visible(false);
         wrapper.add_overlay(&flash);
 
+        let size_hint = TransientPill::new(font_family, class);
+        let hint = size_hint.root();
+        hint.add_css_class(SIZE_HINT_CLASS);
+        hint.set_halign(gtk4::Align::Center);
+        hint.set_valign(gtk4::Align::Center);
+        wrapper.add_overlay(hint);
+
         header.add_css_class(class);
         let inner = Rc::new(Inner {
             header: header.clone(),
@@ -682,6 +695,7 @@ impl PaneStatusWidgets {
             corner,
             flash,
             flash_timer: Rc::new(RefCell::new(None)),
+            size_hint,
             shown: RefCell::new(None),
             style,
         });
@@ -786,10 +800,31 @@ impl PaneStatusWidgets {
         *self.0.flash_timer.borrow_mut() = Some(id);
     }
 
-    /// Sets the indicator texts in `font_family`, after a profile change.
+    /// Shows the size hint `text` (see [`tililix_core::size_hint_text`]),
+    /// restarting it if already shown.
+    pub(crate) fn show_size_hint(&self, text: &str) {
+        self.0.size_hint.show(text, SIZE_HINT);
+    }
+
+    /// Sets the indicator and pill texts in `font_family`, after a profile
+    /// change.
     pub(crate) fn set_font_family(&self, font_family: &str) {
         self.0.header_row.set_font_family(font_family);
         self.0.corner.set_font_family(font_family);
+        self.0.size_hint.set_font_family(font_family);
+    }
+
+    /// The size hint's text, while it shows.
+    #[cfg(test)]
+    pub(crate) fn size_hint_shown(&self) -> Option<String> {
+        self.0.size_hint.text_shown()
+    }
+
+    /// The size hint can be picked, taking clicks and selections from the
+    /// terminal.
+    #[cfg(test)]
+    pub(crate) fn size_hint_can_target(&self) -> bool {
+        self.0.size_hint.root().can_target()
     }
 
     /// The shader icon shows in the corner (a pane without a header).

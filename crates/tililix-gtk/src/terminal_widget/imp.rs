@@ -101,6 +101,11 @@ pub struct TerminalWidget {
     pub(super) font_request: RefCell<super::appearance::FontRequest>,
     /// This pane's zoom over the profile's size; every pane starts at 100%.
     pub(super) font_zoom: Cell<tililix_core::FontZoom>,
+    /// Which grid changes and zooms show the size hint.
+    pub(super) size_hint: RefCell<tililix_core::SizeHintTracker>,
+    /// Set by `set_zoom` while it re-applies the font: a grid change then
+    /// shows the zoom with the size, and clears it.
+    pub(super) zoom_hint_pending: Cell<bool>,
     /// The profile cursor style last fed as DECSCUSR (at construction or by
     /// `apply_cursor_config`); a program's own DECSCUSR is not tracked.
     pub(super) applied_cursor_style: Cell<Option<CursorStyle>>,
@@ -158,6 +163,8 @@ impl Default for TerminalWidget {
             repeat_source: RefCell::new(None),
             font_request: RefCell::new(super::appearance::FontRequest::default()),
             font_zoom: Cell::new(tililix_core::FontZoom::DEFAULT),
+            size_hint: RefCell::new(tililix_core::SizeHintTracker::default()),
+            zoom_hint_pending: Cell::new(false),
             applied_cursor_style: Cell::new(None),
             wanted_font: RefCell::new(None),
             config_unfocused_text_transparency: Cell::new(0.2),
@@ -208,6 +215,13 @@ impl ObjectImpl for TerminalWidget {
                 Signal::builder("progress")
                     .param_types([u8::static_type(), i32::static_type()])
                     .build(),
+                // The text of the size hint to show: the grid changed or the
+                // pane zoomed (see `SizeHintTracker`).
+                Signal::builder("size-hint")
+                    .param_types([String::static_type()])
+                    .build(),
+                // A user copy put text on the clipboard.
+                Signal::builder("copied").build(),
             ]
         })
     }

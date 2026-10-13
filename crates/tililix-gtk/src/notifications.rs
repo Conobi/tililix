@@ -4,7 +4,9 @@
 //! visibility from the live widgets, applies the in-app surfaces (pane
 //! highlight, tab attention, toasts, beep or flash) and hands desktop
 //! notifications to the installed [`DesktopSink`]. Toasts are
-//! [`crate::toast`] widgets; this module decides which exist. Only the
+//! [`crate::toast`] widgets; this module decides which exist. Every
+//! notification toast is built by [`show_pane_toast`]; the copy confirmation
+//! ([`confirm_copy`]) is a bare, click-to-dismiss toast. Only the
 //! `app.focus-pane` handler calls `present()`, and it runs on a user's click.
 
 use std::cell::{Cell, RefCell};
@@ -26,6 +28,9 @@ use crate::terminal_widget::TerminalWidget;
 /// Encodes "no value" in the `progress` signal.
 const NO_VALUE: i32 = -1;
 
+/// The title of the toast confirming a copy.
+pub(crate) const COPY_TOAST_TITLE: &str = "Copied to clipboard";
+
 /// The attention state the application owns: the core notifier, plus what
 /// the view keeps for it.
 pub(crate) struct Runtime {
@@ -37,6 +42,10 @@ pub(crate) struct Runtime {
     /// toast for the pane dismisses the older wherever it is shown: one live
     /// toast per pane, app-wide.
     toasts: RefCell<HashMap<PaneId, crate::toast::ToastWidget>>,
+    /// The live copy confirmation and the pane that copied: one app-wide,
+    /// apart from `toasts`, so a copy and a notification never dismiss
+    /// each other.
+    copy_toast: RefCell<Option<(PaneId, crate::toast::ToastWidget)>>,
     /// The timeout armed for the notifier's next deadline.
     timer: RefCell<Option<glib::SourceId>>,
     /// Whether a [`resync`] is already queued on idle.
@@ -51,6 +60,7 @@ impl Default for Runtime {
             notifier: RefCell::new(Notifier::new()),
             nonce: uuid::Uuid::new_v4().simple().to_string(),
             toasts: RefCell::new(HashMap::new()),
+            copy_toast: RefCell::new(None),
             timer: RefCell::new(None),
             resync_queued: Cell::new(false),
             sink: RefCell::new(Rc::new(NullDesktopSink)),
@@ -207,15 +217,17 @@ pub(crate) fn resync(app: &Application) {
     crate::accent::refresh_selections(app);
 }
 
-/// Repaints every live toast in the scheme of the tab its window shows now,
-/// so a tab switch (or a profile change) under a toast recolours it.
+/// Repaints every live pane toast, the copy toast included, in the scheme
+/// of the tab its window shows now, so a tab switch (or a profile change)
+/// under a toast recolours it.
 fn recolor_toasts(app: &Application) {
-    let toasts: Vec<_> = app
-        .attention()
+    let runtime = app.attention();
+    let toasts: Vec<_> = runtime
         .toasts
         .borrow()
         .iter()
         .map(|(pane, toast)| (*pane, toast.clone()))
+        .chain(runtime.copy_toast.borrow().clone())
         .collect();
     for (pane, toast) in toasts {
         if let Some(window) = toast.host_window() {
@@ -316,7 +328,8 @@ pub(crate) fn window_for_target(app: &Application, target: &str) -> Option<crate
 /// Clean shutdown: withdraws every desktop notification and dismisses toasts.
 pub(crate) fn shutdown(app: &Application) {
     app.attention().sink().withdraw_all();
-    let toasts: Vec<_> = app.attention().toasts.borrow_mut().drain().collect();
+    let mut toasts: Vec<_> = app.attention().toasts.borrow_mut().drain().collect();
+    toasts.extend(app.attention().copy_toast.take());
     for (_, toast) in toasts {
         toast.dismiss();
     }
@@ -427,17 +440,7 @@ fn show_toast(app: &Application, toast: &notify::Toast) {
     } else {
         &toast.label
     };
-    let target = app.attention().focus_target(toast.pane);
-    let (colors, dot) = toast_look(app, &window, toast.pane);
-    let content = crate::toast::ToastContent {
-        origin: label,
-        dot,
-        colors,
-        title: &toast.title,
-        body: &toast.body,
-        target: Some(&target),
-    };
-    let shown = window.show_toast(&content, app.notifications_global().toast_position);
+    let shown = show_pane_toast(app, &window, toast.pane, (label, &toast.title, &toast.body));
     if shown.is_some() {
         if let Some(sound) = toast.sound.as_ref().and_then(EventSound::from_choice) {
             crate::event_sound::play(PlayKind::Notification, sound);
@@ -462,6 +465,76 @@ fn show_toast(app: &Application, toast: &notify::Toast) {
             .borrow_mut()
             .insert(toast.pane, shown);
     }
+}
+
+/// Shows a notification toast from `pane` in `window`'s capped stack: the
+/// `(origin, title, body)` lines with the pane's context dot, the colours of
+/// [`toast_look`], a click focusing the pane, at the user's toast position.
+/// The caller owns which toasts exist.
+fn show_pane_toast(
+    app: &Application,
+    window: &crate::window::Window,
+    pane: PaneId,
+    (origin, title, body): (&str, &str, &str),
+) -> Option<crate::toast::ToastWidget> {
+    let target = app.attention().focus_target(pane);
+    let (colors, dot) = toast_look(app, window, pane);
+    let content = crate::toast::ToastContent {
+        origin,
+        dot,
+        colors,
+        title,
+        body,
+        target: Some(&target),
+    };
+    window.show_toast(&content, app.notifications_global().toast_position)
+}
+
+/// Confirms a copy from `pane` with a toast in its window when the "Confirm
+/// Copies" switch is on (read at copy time). The pane is the focused one, so
+/// the toast has no origin line, and a click dismisses it. Only a toast: it
+/// bypasses the notifier, so no routing, rate limit, dedupe, sound, desktop
+/// notification or attention. One copy toast app-wide, apart from the pane's
+/// notification toast: a new copy slides the previous one out and a fresh
+/// one in, so every copy shows.
+pub(crate) fn confirm_copy(app: &Application, pane: PaneId) {
+    if !app.config().appearance.copy_toast {
+        return;
+    }
+    let Some(window) = window_of_pane(app, pane) else {
+        return;
+    };
+    let previous = app.attention().copy_toast.take();
+    if let Some((_, toast)) = previous {
+        toast.dismiss();
+    }
+    let content = crate::toast::ToastContent {
+        origin: "",
+        dot: None,
+        colors: toast_look(app, &window, pane).0,
+        title: COPY_TOAST_TITLE,
+        body: "",
+        target: None,
+    };
+    let Some(shown) =
+        window.show_confirmation_toast(&content, app.notifications_global().toast_position)
+    else {
+        return;
+    };
+    let weak = app.downgrade();
+    shown.connect_finished(move |gone| {
+        let Some(app) = weak.upgrade() else {
+            return;
+        };
+        // A dismissal from code already holding the slot left it there.
+        let Ok(mut slot) = app.attention().copy_toast.try_borrow_mut() else {
+            return;
+        };
+        if slot.as_ref().is_some_and(|(_, t)| t.is(gone)) {
+            *slot = None;
+        }
+    });
+    *app.attention().copy_toast.borrow_mut() = Some((pane, shown));
 }
 
 /// How a toast for `pane` shown in `window` looks: the colours of

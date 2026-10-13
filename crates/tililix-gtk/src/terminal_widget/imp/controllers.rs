@@ -1,8 +1,10 @@
 //! Wires every event controller and the surface's geometry hook: the font and
 //! the grid follow the surface's size, scale and top inset.
 
+use glib::subclass::prelude::*;
 use gtk4::prelude::*;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use tililix_render::types::{CellMetrics, FeatureSetId, FontRenderOptions, FontSpec};
 
@@ -230,8 +232,41 @@ impl super::TerminalWidget {
             log::warn!("PTY resize failed: {e}");
         }
         self.frame.grid.set(Some(grid));
+        self.note_grid(grid.cols, grid.rows);
         self.sync_adjustment_from_terminal();
         self.queue_draw();
+    }
+
+    /// The grid just became `cols` × `rows`: shows the size hint when the
+    /// tracker allows it, with the zoom while `set_zoom` re-applies the font.
+    fn note_grid(&self, cols: usize, rows: usize) {
+        let now = Instant::now();
+        let changed = self.size_hint.borrow_mut().on_grid(cols, rows, now);
+        if self.zoom_hint_pending.replace(false) {
+            self.note_zoom(cols, rows, now);
+        } else if changed.is_some() {
+            self.emit_size_hint(tililix_core::size_hint_text(cols, rows, None));
+        }
+    }
+
+    /// The pane zoomed and its grid is `cols` × `rows`: shows the zoom with
+    /// the size, unless the pane is settling after being mapped.
+    pub(in crate::terminal_widget) fn note_zoom(&self, cols: usize, rows: usize, now: Instant) {
+        if self.size_hint.borrow().on_zoom(now) {
+            let zoom = Some(self.font_zoom.get());
+            self.emit_size_hint(tililix_core::size_hint_text(cols, rows, zoom));
+        }
+    }
+
+    /// Emits `size-hint` from an idle: grids change during size allocation,
+    /// where the tab must not show an overlay.
+    fn emit_size_hint(&self, text: String) {
+        let weak = self.obj().downgrade();
+        glib::idle_add_local_once(move || {
+            if let Some(widget) = weak.upgrade() {
+                widget.emit_by_name::<()>("size-hint", &[&text]);
+            }
+        });
     }
 }
 
