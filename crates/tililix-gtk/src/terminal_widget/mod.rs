@@ -161,6 +161,19 @@ impl TerminalWidget {
                 self.imp().paste_from_clipboard(self);
                 true
             }
+            // This pane, not the tab's focused one the group action targets.
+            "terminal.zoom-in" => {
+                self.zoom_in();
+                true
+            }
+            "terminal.zoom-out" => {
+                self.zoom_out();
+                true
+            }
+            "terminal.zoom-normal" => {
+                self.zoom_reset();
+                true
+            }
             _ => self.activate_action(action, None).is_ok(),
         }
     }

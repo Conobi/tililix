@@ -5,7 +5,9 @@ use tililix_core::bench::LockSite;
 use tililix_render::types::{FeatureSetting, FontRenderOptions, FontSpec, SrgbAlpha};
 
 /// A pane's font as its profile asks for it; becomes a `FontSpec` at the
-/// surface's current scale.
+/// surface's current scale and the pane's zoom. The zoom stays out of the
+/// request, so profile comparisons ignore it and a profile edit re-applies
+/// with the pane's zoom on top.
 #[derive(Debug, Clone, PartialEq)]
 pub(in crate::terminal_widget) struct FontRequest {
     pub(in crate::terminal_widget) family: String,
@@ -33,15 +35,18 @@ impl FontRequest {
         }
     }
 
-    /// The spec at `scale`; a `dpi` ≤ 0 (context resolution unset) reads as 96.
+    /// The spec at `scale` with the points multiplied by `zoom` (a
+    /// [`tililix_core::FontZoom::factor`]); a `dpi` ≤ 0 (context resolution
+    /// unset) reads as 96.
     pub(in crate::terminal_widget) fn spec(
         &self,
         dpi: f64,
         scale: f64,
+        zoom: f64,
         options: FontRenderOptions,
     ) -> FontSpec {
         let dpi = if dpi > 0.0 { dpi } else { 96.0 };
-        FontSpec::new(&self.family, self.points, dpi, scale, options)
+        FontSpec::new(&self.family, self.points * zoom, dpi, scale, options)
     }
 }
 
@@ -74,6 +79,43 @@ impl super::TerminalWidget {
         imp.apply_font_request(request);
     }
 
+    /// This pane's zoom over its profile's font size.
+    pub(crate) fn font_zoom(&self) -> tililix_core::FontZoom {
+        self.imp().font_zoom.get()
+    }
+
+    /// One step bigger, up to [`tililix_core::FontZoom::MAX`].
+    pub(crate) fn zoom_in(&self) {
+        self.set_zoom(self.font_zoom().zoom_in());
+    }
+
+    /// One step smaller, down to [`tililix_core::FontZoom::MIN`].
+    pub(crate) fn zoom_out(&self) {
+        self.set_zoom(self.font_zoom().zoom_out());
+    }
+
+    /// Back to the profile's size.
+    pub(crate) fn zoom_reset(&self) {
+        self.set_zoom(self.font_zoom().reset());
+    }
+
+    /// Re-applies the font at `zoom`, so cell metrics, the terminal and the
+    /// PTY follow; a zoom the presenter refuses is dropped and the pane keeps
+    /// its previous one. The pane's indicators are re-rendered (zoom reset item).
+    fn set_zoom(&self, zoom: tililix_core::FontZoom) {
+        let imp = self.imp();
+        let previous = imp.font_zoom.replace(zoom);
+        if previous == zoom {
+            return;
+        }
+        if !imp.apply_font() {
+            imp.font_zoom.set(previous);
+            return;
+        }
+        // The size hint will note the zoom here.
+        crate::notifications::resync_default();
+    }
+
     /// Re-applies the pane's font after a font configuration change: the profile's request
     /// first, even one refused before, then the last accepted one. The applied font is
     /// forgotten first (its grid is gone), so when both are refused the pane falls back to the
@@ -104,6 +146,7 @@ impl super::TerminalWidget {
         let spec = imp.font_request.borrow().spec(
             pangocairo::functions::context_get_resolution(&ctx),
             scale,
+            imp.font_zoom.get().factor(),
             FontRenderOptions::from_context(&ctx),
         );
         let app = crate::gl_context::app_gl()?;
@@ -339,7 +382,7 @@ mod font_request_tests {
             features: Vec::new(),
             ligatures: true,
         };
-        let spec = request.spec(-1.0, 1.5, FontRenderOptions::default());
+        let spec = request.spec(-1.0, 1.5, 1.0, FontRenderOptions::default());
         assert_eq!(
             spec,
             FontSpec::new("Fira Code", 12.0, 96.0, 1.5, FontRenderOptions::default())
@@ -348,5 +391,22 @@ mod font_request_tests {
             (spec.size_px - 24.0).abs() < 1e-9,
             "12 pt at 96 dpi × 1.5 = 24 px"
         );
+    }
+
+    #[test]
+    fn the_zoom_multiplies_the_points_but_not_the_request() {
+        let request = FontRequest {
+            family: "Fira Code".into(),
+            points: 10.0,
+            features: Vec::new(),
+            ligatures: true,
+        };
+        let zoom = tililix_core::FontZoom::from_percent(130);
+        let spec = request.spec(96.0, 1.0, zoom.factor(), FontRenderOptions::default());
+        assert_eq!(
+            spec,
+            FontSpec::new("Fira Code", 13.0, 96.0, 1.0, FontRenderOptions::default())
+        );
+        assert_eq!(request.points, 10.0, "the profile's size is kept");
     }
 }

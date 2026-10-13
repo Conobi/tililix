@@ -1625,6 +1625,63 @@ fn a_font_refused_at_a_new_scale_still_resizes_the_grid() {
     window.close();
 }
 
+/// Per-pane font zoom in a real window.
+mod zoom_tests {
+    use super::visibility_tests::{focused_pane, pump, seeded_app, split, terminal};
+    use super::*;
+    use gtk4::prelude::*;
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh zoom_resizes_the_grid_and_the_reset_item_restores_it"]
+    fn zoom_resizes_the_grid_and_the_reset_item_restores_it() {
+        let (app, _wid, tid) = seeded_app();
+        let pane = focused_pane(&app, tid);
+        let term = terminal(&app, tid, pane);
+        let status = app
+            .tab_widget(tid)
+            .and_then(|tab| tab.pane_status_widgets(pane))
+            .expect("status widgets");
+        let grid = || term.imp().frame.grid.get().expect("a sized grid");
+        let before = grid();
+        let height = term.cell_height().expect("an applied font");
+        assert!(status.corner_zoom_reset().is_none(), "shown at 100%");
+
+        // The tab's action zooms its focused pane.
+        term.activate_action("terminal.zoom-in", None)
+            .expect("the zoom-in action");
+        pump(200);
+        assert_eq!(term.font_zoom().percent(), 110);
+        let zoomed = grid();
+        assert!(
+            term.cell_height().expect("an applied font") > height,
+            "the cell did not grow"
+        );
+        assert!(zoomed.cols < before.cols, "{zoomed:?} vs {before:?}");
+        let (button, text) = status.corner_zoom_reset().expect("the reset item");
+        assert_eq!(text, "110%");
+
+        button.emit_clicked();
+        pump(200);
+        assert_eq!(term.font_zoom(), tililix_core::FontZoom::DEFAULT);
+        assert_eq!(grid(), before);
+        assert_eq!(term.cell_height(), Some(height));
+        assert!(status.corner_zoom_reset().is_none(), "shown at 100%");
+
+        term.zoom_in();
+        let new_pane = split(&app, tid, pane);
+        assert_eq!(
+            terminal(&app, tid, new_pane).font_zoom(),
+            tililix_core::FontZoom::DEFAULT,
+            "a new split starts at 100%"
+        );
+        assert_eq!(
+            term.font_zoom().percent(),
+            110,
+            "the split pane keeps its zoom"
+        );
+    }
+}
+
 /// The bounded draw lock in a real window.
 mod draw_lock_tests {
     use super::visibility_tests::{focused_pane, pump, seeded_app, shows, split, terminal};

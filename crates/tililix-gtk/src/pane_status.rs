@@ -852,6 +852,17 @@ impl PaneStatusWidgets {
         }
     }
 
+    /// The corner's zoom reset button and its text, while it shows.
+    #[cfg(test)]
+    pub(crate) fn corner_zoom_reset(&self) -> Option<(gtk4::Button, String)> {
+        match self.0.corner.shown(Kind::ZoomReset)? {
+            IndicatorItem::ZoomReset { button, label } => {
+                Some((button.clone(), label.text().to_string()))
+            }
+            _ => None,
+        }
+    }
+
     /// Some passive corner item can be picked, taking clicks and
     /// selections from the terminal.
     #[cfg(test)]

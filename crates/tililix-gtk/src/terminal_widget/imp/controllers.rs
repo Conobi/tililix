@@ -91,9 +91,10 @@ impl super::TerminalWidget {
     /// set, then resizes the grid and redraws. A refused font keeps the
     /// previous one (or, for a pane that has none yet, falls back to
     /// [`FALLBACK_FAMILY`]) and is logged; the grid still follows the surface.
-    pub(in crate::terminal_widget) fn apply_font(&self) {
+    /// Returns whether the presenter accepted it.
+    pub(in crate::terminal_widget) fn apply_font(&self) -> bool {
         let request = self.font_request.borrow().clone();
-        self.apply_font_request(request);
+        self.apply_font_request(request)
     }
 
     /// [`Self::apply_font`] with `request`, which becomes the pane's request
@@ -116,6 +117,7 @@ impl super::TerminalWidget {
         let spec = request.spec(
             pangocairo::functions::context_get_resolution(&ctx),
             scale,
+            self.font_zoom.get().factor(),
             FontRenderOptions::from_context(&ctx),
         );
         let set = |spec: &FontSpec| {

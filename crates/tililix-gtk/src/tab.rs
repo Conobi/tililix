@@ -424,6 +424,24 @@ mod imp {
             });
             terminal_group.add_action(&action_close);
 
+            // Zoom acts on the focused pane; a key press zooms the pane that
+            // received it through `TerminalWidget::try_perform_action`.
+            let zooms = [
+                ("zoom-in", TerminalWidget::zoom_in as fn(&TerminalWidget)),
+                ("zoom-out", TerminalWidget::zoom_out),
+                ("zoom-normal", TerminalWidget::zoom_reset),
+            ];
+            for (name, zoom) in zooms {
+                let action = gio::SimpleAction::new(name, None);
+                let w = widget.downgrade();
+                action.connect_activate(move |_, _| {
+                    if let Some(tw) = w.upgrade().and_then(|s| s.terminal_for(s.focused_pane())) {
+                        zoom(&tw);
+                    }
+                });
+                terminal_group.add_action(&action);
+            }
+
             let action_switch_profile =
                 gio::SimpleAction::new("switch-profile", Some(&String::static_variant_type()));
             let w = widget.downgrade();
@@ -1681,9 +1699,17 @@ impl TabWidget {
         overlay.add_overlay(&border_da);
 
         // -- Attention and progress, above the context rule --
-        // The zoom reset item only shows once a pane's font can be zoomed.
-        let status =
-            crate::pane_status::PaneStatusWidgets::new(&overlay, &header_box, font_family, || {});
+        let terminal_weak = terminal.downgrade();
+        let status = crate::pane_status::PaneStatusWidgets::new(
+            &overlay,
+            &header_box,
+            font_family,
+            move || {
+                if let Some(terminal) = terminal_weak.upgrade() {
+                    terminal.zoom_reset();
+                }
+            },
+        );
         // A replaced entry is dropped outside the borrow: dropping stops its
         // timers.
         let replaced = imp.pane_status.borrow_mut().insert(pane_id, status);
@@ -3448,7 +3474,11 @@ impl TabWidget {
             && self
                 .terminal_for(pane)
                 .is_some_and(|terminal| crate::shaders::registry().pane_running(&terminal));
-        let zoom = tililix_core::FontZoom::DEFAULT;
+        let zoom = self
+            .terminal_for(pane)
+            .map_or(tililix_core::FontZoom::DEFAULT, |terminal| {
+                terminal.font_zoom()
+            });
         if !widgets.render(status, header, colors, shaders, zoom) {
             return;
         }

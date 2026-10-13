@@ -99,6 +99,8 @@ pub struct TerminalWidget {
     repeat_source: RefCell<Option<glib::SourceId>>,
     /// The font the pane's profile asks for; applied at the surface's scale.
     pub(super) font_request: RefCell<super::appearance::FontRequest>,
+    /// This pane's zoom over the profile's size; every pane starts at 100%.
+    pub(super) font_zoom: Cell<tililix_core::FontZoom>,
     /// The profile cursor style last fed as DECSCUSR (at construction or by
     /// `apply_cursor_config`); a program's own DECSCUSR is not tracked.
     pub(super) applied_cursor_style: Cell<Option<CursorStyle>>,
@@ -155,6 +157,7 @@ impl Default for TerminalWidget {
             key_repeat: RefCell::new(tililix_core::KeyRepeatState::new()),
             repeat_source: RefCell::new(None),
             font_request: RefCell::new(super::appearance::FontRequest::default()),
+            font_zoom: Cell::new(tililix_core::FontZoom::DEFAULT),
             applied_cursor_style: Cell::new(None),
             wanted_font: RefCell::new(None),
             config_unfocused_text_transparency: Cell::new(0.2),
