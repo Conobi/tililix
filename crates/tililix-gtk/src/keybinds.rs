@@ -43,6 +43,66 @@ pub(crate) fn key_combo_from_gdk(keyval: GdkKey, state: ModifierType) -> KeyComb
     KeyCombo { key, mods }
 }
 
+/// Looks a key press up layout-aware, so a shortcut naming a character
+/// fires from whichever key types it in the active layout.
+///
+/// `exact` (the combo as produced) always wins, so no binding changes meaning.
+/// When it is unbound and names a character:
+/// - Shift held: only that character without Shift is tried (Shift picked the
+///   character, so Ctrl+Shift+`=` typing `+` fires `ctrl+plus`, AZERTY
+///   Ctrl+Shift+`à` typing `0` fires `ctrl+0`). Another level is never tried,
+///   so US Ctrl+Shift+`-` (`_`, Emacs undo) never becomes `ctrl+minus`. A
+///   cased letter keeps its Shift: there Shift is a modifier, not a level.
+/// - Shift not held: the first bound of `others`, the characters the same
+///   physical key types at its other levels in the event's layout (AZERTY
+///   Ctrl+`à` fires `ctrl+0`, Alt+`&` fires `alt+1`).
+///
+/// `others` is only read in the second case. `None` leaves the key to the
+/// terminal unchanged.
+pub(crate) fn lookup_layout_aware<T>(
+    exact: KeyCombo,
+    others: impl FnOnce() -> Vec<Key>,
+    lookup: impl Fn(&KeyCombo) -> Option<T>,
+) -> Option<T> {
+    if let Some(found) = lookup(&exact) {
+        return Some(found);
+    }
+    // Named keys mean the same thing in every layout.
+    let Key::Char(ch) = exact.key else {
+        return None;
+    };
+    if exact.mods.contains(KeyModifiers::SHIFT) {
+        let cased = ch.to_lowercase().ne(ch.to_uppercase());
+        if cased || ch == '\0' {
+            return None;
+        }
+        let mods = [KeyModifiers::CTRL, KeyModifiers::ALT, KeyModifiers::SUPER]
+            .into_iter()
+            .filter(|m| exact.mods.contains(*m))
+            .fold(KeyModifiers::NONE, |all, m| all | m);
+        return lookup(&KeyCombo { mods, ..exact });
+    }
+    others()
+        .into_iter()
+        .filter(|key| *key != Key::Char('\0') && *key != exact.key)
+        .find_map(|key| lookup(&KeyCombo { key, ..exact }))
+}
+
+/// The keys `keycode` types in `layout` (the event's group), in level order;
+/// empty when the display has no keymap entry for it.
+pub(crate) fn layout_keys(display: &gdk4::Display, keycode: u32, layout: u32) -> Vec<Key> {
+    use gdk4::prelude::DisplayExtManual;
+    let Some(mut entries) = display.map_keycode(keycode) else {
+        return Vec::new();
+    };
+    entries.retain(|(entry, _)| u32::try_from(entry.group()).is_ok_and(|g| g == layout));
+    entries.sort_by_key(|(entry, _)| entry.level());
+    entries
+        .into_iter()
+        .map(|(_, keyval)| gdk_keyval_to_key(keyval))
+        .collect()
+}
+
 /// Map GDK modifier state to [`KeyModifiers`], ignoring NumLock and CapsLock.
 fn gdk_mods_to_key_modifiers(state: ModifierType) -> KeyModifiers {
     let mut mods = KeyModifiers::NONE;
@@ -248,6 +308,135 @@ fn named_key_to_gtk(key: NamedKey) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ch(c: char, mods: KeyModifiers) -> KeyCombo {
+        KeyCombo {
+            key: Key::Char(c),
+            mods,
+        }
+    }
+
+    /// The action `exact` resolves to in the default table, the key typing
+    /// `others` at its other levels.
+    fn resolve(exact: KeyCombo, others: &[char]) -> Option<String> {
+        let table = KeybindTable::defaults();
+        let others = others.iter().map(|c| Key::Char(*c)).collect();
+        lookup_layout_aware(
+            exact,
+            || others,
+            |combo| table.lookup(combo).map(|bound| bound.action.clone()),
+        )
+    }
+
+    #[test]
+    fn azerty_s_a_grave_zero_key_resets_the_zoom() {
+        // Level 0 `à`, level 1 `0`, AltGr `@`.
+        assert_eq!(
+            resolve(ch('à', KeyModifiers::CTRL), &['à', '0', '@']).as_deref(),
+            Some("terminal.zoom-normal")
+        );
+        // Shifted, the key types `0` itself.
+        assert_eq!(
+            resolve(
+                ch('0', KeyModifiers::CTRL | KeyModifiers::SHIFT),
+                &['à', '0', '@']
+            )
+            .as_deref(),
+            Some("terminal.zoom-normal")
+        );
+        // The `&`/`1` key: Alt+1 switches to the first tab.
+        let alt_one = KeybindTable::defaults()
+            .lookup(&ch('1', KeyModifiers::ALT))
+            .map(|bound| bound.action.clone());
+        assert!(alt_one.is_some());
+        assert_eq!(resolve(ch('&', KeyModifiers::ALT), &['&', '1']), alt_one);
+    }
+
+    #[test]
+    fn a_shifted_plus_zooms_in_as_ctrl_plus() {
+        // US `=`/`+` key with Shift: `plus` plus Shift, bound only as ctrl+plus / ctrl+equal.
+        assert_eq!(
+            resolve(
+                ch('+', KeyModifiers::CTRL | KeyModifiers::SHIFT),
+                &['=', '+']
+            )
+            .as_deref(),
+            Some("terminal.zoom-in")
+        );
+    }
+
+    #[test]
+    fn shift_never_reaches_another_level_s_binding() {
+        // US Ctrl+Shift+`-` types `_` (readline/Emacs undo), not a zoom out.
+        assert_eq!(
+            resolve(
+                ch('_', KeyModifiers::CTRL | KeyModifiers::SHIFT),
+                &['-', '_']
+            ),
+            None
+        );
+        // US Alt+Shift+1 types `!`, which stays with the shell.
+        assert_eq!(
+            resolve(
+                ch('!', KeyModifiers::ALT | KeyModifiers::SHIFT),
+                &['1', '!']
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_shifted_letter_keeps_its_shift() {
+        let mut table = KeybindTable::defaults();
+        table.bind(
+            ch('a', KeyModifiers::CTRL),
+            "terminal.copy",
+            tililix_core::ConsumptionMode::Consumed,
+        );
+        let found = lookup_layout_aware(
+            ch('a', KeyModifiers::CTRL | KeyModifiers::SHIFT),
+            Vec::new,
+            |combo| table.lookup(combo).map(|bound| bound.action.clone()),
+        );
+        assert_eq!(found, None);
+    }
+
+    #[test]
+    fn an_exact_match_wins_over_the_key_s_other_levels() {
+        let called = std::cell::Cell::new(false);
+        let table = KeybindTable::defaults();
+        let found = lookup_layout_aware(
+            ch('=', KeyModifiers::CTRL),
+            || {
+                called.set(true);
+                vec![Key::Char('0')]
+            },
+            |combo| table.lookup(combo).map(|bound| bound.action.clone()),
+        );
+        assert_eq!(found.as_deref(), Some("terminal.zoom-in"));
+        assert!(!called.get(), "the keymap was read for a bound combo");
+    }
+
+    #[test]
+    fn a_key_with_no_bound_level_stays_with_the_terminal() {
+        assert_eq!(resolve(ch('é', KeyModifiers::CTRL), &['é', '2', '~']), None);
+        assert_eq!(resolve(ch('x', KeyModifiers::CTRL), &[]), None);
+    }
+
+    #[test]
+    fn named_keys_never_fall_back_to_other_levels() {
+        let table = KeybindTable::defaults();
+        let exact = KeyCombo {
+            key: Key::Named(NamedKey::F12),
+            mods: KeyModifiers::CTRL,
+        };
+        let found = lookup_layout_aware(
+            exact,
+            || vec![Key::Char('0')],
+            |combo| table.lookup(combo).map(|bound| bound.action.clone()),
+        );
+        assert_eq!(found, None);
+    }
 
     #[test]
     fn accelerator_ctrl_shift_c() {

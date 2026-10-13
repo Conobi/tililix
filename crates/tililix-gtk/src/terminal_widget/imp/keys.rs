@@ -54,7 +54,7 @@ impl super::TerminalWidget {
         // --- Keyboard input ---
         let key_controller = gtk4::EventControllerKey::new();
         let weak_widget = widget.downgrade();
-        key_controller.connect_key_pressed(move |_ctrl, keyval, keycode, state| {
+        key_controller.connect_key_pressed(move |ctrl, keyval, keycode, state| {
             let Some(widget) = weak_widget.upgrade() else {
                 return glib::Propagation::Proceed;
             };
@@ -101,7 +101,16 @@ impl super::TerminalWidget {
             // — the Mutex is non-reentrant and would deadlock on the same thread.
             {
                 let guard = crate::keybinds::keybinds();
-                if let Some(bound) = guard.lookup(&combo) {
+                let layout_keys = || {
+                    let layout = ctrl
+                        .current_event()
+                        .and_then(|event| event.downcast::<gdk4::KeyEvent>().ok())
+                        .map_or(0, |event| event.layout());
+                    crate::keybinds::layout_keys(&widget.display(), keycode, layout)
+                };
+                let bound =
+                    crate::keybinds::lookup_layout_aware(combo, layout_keys, |c| guard.lookup(c));
+                if let Some(bound) = bound {
                     match bound.mode {
                         tililix_core::ConsumptionMode::Consumed => {
                             let _ = widget.try_perform_action(&bound.action);
