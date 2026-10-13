@@ -4,6 +4,7 @@
 mod controllers;
 mod draw;
 mod focus;
+mod ime;
 mod keys;
 mod paste;
 mod pointer;
