@@ -1,4 +1,4 @@
-//! The crate's raw fork/exec — the only place new `unsafe` lives.
+//! The crate's raw fork/exec and syscalls — the only place `unsafe` lives.
 
 use std::ffi::CStr;
 use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
@@ -105,6 +105,48 @@ fn child_fail(message: &[u8], code: libc::c_int) -> ! {
     unsafe {
         libc::write(libc::STDERR_FILENO, message.as_ptr().cast(), message.len());
         libc::_exit(code)
+    }
+}
+
+// == child process ==
+
+/// Sets the window size of the terminal behind `fd` (`TIOCSWINSZ`).
+pub(crate) fn set_window_size(
+    fd: std::os::unix::io::BorrowedFd<'_>,
+    size: &libc::winsize,
+) -> std::io::Result<()> {
+    // SAFETY: TIOCSWINSZ reads one `winsize`, valid for the call; `fd` is open for the borrow.
+    let rc = unsafe { libc::ioctl(fd.as_raw_fd(), libc::TIOCSWINSZ, size) };
+    if rc == -1 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// `waitpid(pid, flags)`: the pid it returned (0 for `WNOHANG` and a running
+/// child) and the raw wait status.
+pub(crate) fn waitpid(
+    pid: libc::pid_t,
+    flags: libc::c_int,
+) -> std::io::Result<(libc::pid_t, libc::c_int)> {
+    let mut status: libc::c_int = 0;
+    // SAFETY: `status` is a valid, writable out pointer for the call.
+    let rc = unsafe { libc::waitpid(pid, &mut status, flags) };
+    if rc == -1 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok((rc, status))
+    }
+}
+
+/// Sends `signal` to `pid` (0 only probes that it exists).
+pub(crate) fn kill(pid: libc::pid_t, signal: libc::c_int) -> std::io::Result<()> {
+    // SAFETY: kill takes no pointers.
+    if unsafe { libc::kill(pid, signal) } == -1 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
     }
 }
 

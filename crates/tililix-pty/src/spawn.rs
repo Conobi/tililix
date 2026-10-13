@@ -7,7 +7,7 @@
 
 use std::ffi::{CString, OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::io::{AsFd, AsRawFd, OwnedFd, RawFd};
+use std::os::unix::io::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::Arc;
 
 use crate::{Launch, PtyError};
@@ -53,7 +53,7 @@ impl PtyProcess {
         x_pixels: u16,
         y_pixels: u16,
     ) -> Result<(), PtyError> {
-        set_window_size(self.master_fd.as_raw_fd(), cols, rows, x_pixels, y_pixels)
+        set_window_size(self.master_fd.as_fd(), cols, rows, x_pixels, y_pixels)
     }
 
     /// The directory of the job running in the foreground on this PTY,
@@ -78,13 +78,9 @@ impl PtyProcess {
     ///
     /// Returns [`PtyError::WaitPid`] if `waitpid` fails.
     pub fn wait(&self) -> Result<i32, PtyError> {
-        let mut status: libc::c_int = 0;
-        // SAFETY: We pass a valid pid and a valid pointer to status.
-        let result = unsafe { libc::waitpid(self.child_pid, &mut status, 0) };
-        if result == -1 {
-            return Err(PtyError::WaitPid(std::io::Error::last_os_error()));
-        }
-        Ok(status)
+        crate::ffi::waitpid(self.child_pid, 0)
+            .map(|(_, status)| status)
+            .map_err(PtyError::WaitPid)
     }
 
     /// Sends a signal to the child process.
@@ -93,12 +89,7 @@ impl PtyProcess {
     ///
     /// Returns [`PtyError::Ioctl`] if the `kill` syscall fails.
     pub fn kill(&self, signal: libc::c_int) -> Result<(), PtyError> {
-        // SAFETY: We pass a valid pid and signal number.
-        let ret = unsafe { libc::kill(self.child_pid, signal) };
-        if ret == -1 {
-            return Err(PtyError::Ioctl(std::io::Error::last_os_error()));
-        }
-        Ok(())
+        crate::ffi::kill(self.child_pid, signal).map_err(PtyError::Ioctl)
     }
 
     /// Polls `waitpid(WNOHANG)` up to `attempts` times, ~2 ms apart, reporting
@@ -110,19 +101,13 @@ impl PtyProcess {
     /// poll; `EINTR` (a signal such as `SIGCHLD` from this very child landing
     /// mid-call) and `0` (still running) wait and retry.
     fn reap_within(&self, attempts: u32) -> bool {
-        let mut status: libc::c_int = 0;
         for _ in 0..attempts {
-            // SAFETY: `child_pid` is the pid forked in `ffi::fork_pty_execve`; `status`
-            // is a valid, initialized out-pointer.
-            let pid = unsafe { libc::waitpid(self.child_pid, &mut status, libc::WNOHANG) };
-            if pid > 0 {
-                return true;
+            match crate::ffi::waitpid(self.child_pid, libc::WNOHANG) {
+                Ok((pid, _)) if pid > 0 => return true,
+                Err(e) if e.raw_os_error() == Some(libc::ECHILD) => return true,
+                _ => {}
             }
-            if pid < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD) {
-                return true;
-            }
-            // SAFETY: a fixed, small sleep is always sound.
-            unsafe { libc::usleep(2_000) };
+            std::thread::sleep(std::time::Duration::from_micros(2_000));
         }
         false
     }
@@ -146,15 +131,15 @@ impl Drop for PtyProcess {
     /// this method; the fd closes once every [`PtyProcess::master`] clone has
     /// dropped too.
     fn drop(&mut self) {
-        // SAFETY: `child_pid` is the pid forked in `ffi::fork_pty_execve`; it names a
-        // child we have not yet reaped, so both signals target a valid pid.
-        unsafe { libc::kill(self.child_pid, libc::SIGHUP) };
+        // `child_pid` is the pid forked in `ffi::fork_pty_execve`, a child not yet
+        // reaped, so both signals target it and no reused pid.
+        let _ = crate::ffi::kill(self.child_pid, libc::SIGHUP);
         if self.reap_within(50) {
             return;
         }
-        // SAFETY: as above. SIGKILL cannot be caught, so the child is doomed;
-        // the second poll collects it once the kernel delivers the signal.
-        unsafe { libc::kill(self.child_pid, libc::SIGKILL) };
+        // SIGKILL cannot be caught, so the child is doomed; the second poll
+        // collects it once the kernel delivers the signal.
+        let _ = crate::ffi::kill(self.child_pid, libc::SIGKILL);
         self.reap_within(50);
     }
 }
@@ -169,7 +154,7 @@ impl Drop for PtyProcess {
 ///
 /// Returns [`PtyError::Ioctl`] if the `TIOCSWINSZ` ioctl fails.
 fn set_window_size(
-    fd: RawFd,
+    fd: BorrowedFd<'_>,
     cols: u16,
     rows: u16,
     x_pixels: u16,
@@ -181,12 +166,7 @@ fn set_window_size(
         ws_xpixel: x_pixels,
         ws_ypixel: y_pixels,
     };
-    // SAFETY: We pass a valid fd and a properly initialized winsize struct.
-    let ret = unsafe { libc::ioctl(fd, libc::TIOCSWINSZ, &ws) };
-    if ret == -1 {
-        return Err(PtyError::Ioctl(std::io::Error::last_os_error()));
-    }
-    Ok(())
+    crate::ffi::set_window_size(fd, &ws).map_err(PtyError::Ioctl)
 }
 
 /// Encodes `s` for a C API, refusing interior NUL bytes; `what` names it in the error.
@@ -252,6 +232,7 @@ pub(crate) fn spawn(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::io::AsRawFd;
 
     /// Spawns `argv` in `/` with this process's environment on an 80x24 PTY.
     fn spawn_argv(argv: &[&str]) -> PtyProcess {
@@ -273,7 +254,7 @@ mod tests {
     /// `kill(pid, 0)` performs no signal delivery — it only probes existence.
     /// `ESRCH` means the pid is gone: exited *and* reaped.
     fn pid_exists(pid: libc::pid_t) -> bool {
-        unsafe { libc::kill(pid, 0) == 0 }
+        crate::ffi::kill(pid, 0).is_ok()
     }
 
     /// `cwd` follows a `cd` made after spawn (the child starts in `/`).
