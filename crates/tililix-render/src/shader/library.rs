@@ -19,7 +19,8 @@ use crate::shader::dialect::{assemble_fragment, pass_vertex, select_dialect, Sha
 use crate::shader::inputs::{TILILIX_PANE_SIZE, TILILIX_SHADER_SIZE};
 use crate::shader::source::ShaderSource;
 use crate::shader::tililix::{
-    assemble_tililix, TililixFunction, TililixLayout, TILILIX_PANE_BINDING, TILILIX_SHADER_BINDING,
+    assemble_tililix, ImageFormat, ShaderImage, TililixFunction, TililixLayout, MAX_IMAGES,
+    TILILIX_PANE_BINDING, TILILIX_SHADER_BINDING,
 };
 use crate::shader::uniforms::STD140_SIZE;
 use crate::types::GlError;
@@ -47,6 +48,8 @@ pub(crate) const TILILIX_SAMPLERS: [(&str, u32); 13] = [
     ("_tl_warp_text", 11),
     ("_tl_warp_cursor", 12),
 ];
+/// Texture units of a Tililix shader's embedded images, in declaration order.
+pub(crate) const IMAGE_UNITS: [u32; MAX_IMAGES] = [13, 14];
 /// The log line of a shader refused for want of float render targets.
 const NEEDS_FLOAT_TARGETS: &str = "needs float render targets, which this context does not offer";
 /// Longest driver log kept per failure, in bytes.
@@ -119,6 +122,8 @@ pub struct TililixProgram {
     layout: TililixLayout,
     /// Indexed by `TililixFunction as usize`.
     passes: [Option<PassProgram>; 9],
+    /// The library entry's image textures, for `IMAGE_UNITS`; None past the file's images.
+    images: [Option<glow::NativeTexture>; MAX_IMAGES],
 }
 
 impl TililixProgram {
@@ -130,6 +135,11 @@ impl TililixProgram {
     /// The program running `function`; None when the file does not define it.
     pub(crate) fn pass(&self, function: TililixFunction) -> Option<PassProgram> {
         self.passes.get(function as usize).copied().flatten()
+    }
+
+    /// The textures every pass binds at `IMAGE_UNITS`.
+    pub(crate) fn images(&self) -> [Option<glow::NativeTexture>; MAX_IMAGES] {
+        self.images
     }
 }
 
@@ -224,6 +234,8 @@ struct Entry {
     programs: Vec<(Option<TililixFunction>, ProgramState)>,
     /// Failed before any compile.
     refused: Option<ShaderFailure>,
+    /// One texture per `source.images()`, uploaded with the programs; empty while lost.
+    images: Vec<glow::NativeTexture>,
     /// The status `poll` last reported.
     reported: ShaderStatus,
 }
@@ -394,6 +406,7 @@ impl ShaderLibrary {
                 held: false,
                 programs: Vec::new(),
                 refused: None,
+                images: Vec::new(),
                 reported: ShaderStatus::Compiling,
             },
         );
@@ -403,7 +416,8 @@ impl ShaderLibrary {
         id
     }
 
-    /// Drops one reference; the last one deletes the shader's programs and forgets its id.
+    /// Drops one reference; the last one deletes the shader's programs and images and forgets
+    /// its id.
     pub fn release(&mut self, gl: &Gl, shader: ShaderId) {
         let Some(entry) = self.entries.get_mut(&shader.0) else {
             return;
@@ -422,6 +436,9 @@ impl ShaderLibrary {
             for (_, state) in entry.programs {
                 self.delete_state(gl.raw(), state);
             }
+            for texture in entry.images {
+                gl.raw().texture_delete(texture);
+            }
         }
     }
 
@@ -437,6 +454,7 @@ impl ShaderLibrary {
         let raw = gl.raw();
         let parallel = self.parallel;
         for entry in self.entries.values_mut() {
+            let images = entry.source.images();
             for (_, state) in &mut entry.programs {
                 let ProgramState::Pending {
                     vs,
@@ -453,7 +471,7 @@ impl ShaderLibrary {
                 {
                     continue;
                 }
-                *state = settle(raw, vs, fs, program, tililix);
+                *state = settle(raw, vs, fs, program, tililix.then_some(images));
                 if let ProgramState::Linked(pass) = state {
                     self.to_warm.push(*pass);
                 }
@@ -523,9 +541,14 @@ impl ShaderLibrary {
                         *slot = Some(pass);
                     }
                 }
+                let mut images = [None; MAX_IMAGES];
+                for (slot, texture) in images.iter_mut().zip(&entry.images) {
+                    *slot = Some(*texture);
+                }
                 Some(StackProgram::Tililix(TililixProgram {
                     layout: *layout,
                     passes,
+                    images,
                 }))
             }
         }
@@ -551,6 +574,7 @@ impl ShaderLibrary {
     pub fn context_lost(&mut self) {
         for entry in self.entries.values_mut() {
             entry.programs.clear();
+            entry.images.clear();
         }
         self.composite_error = None;
         self.stack_error = None;
@@ -582,6 +606,12 @@ impl ShaderLibrary {
             .count()
     }
 
+    /// Test seam: image textures held across every shader.
+    #[doc(hidden)]
+    pub fn live_images(&self) -> usize {
+        self.entries.values().map(|entry| entry.images.len()).sum()
+    }
+
     /// Test seam: GL's view of uniform block `block` in `shader`'s first program (a Tililix
     /// shader's first function in `TililixFunction` order): its data size and, per name,
     /// (offset, array stride); None while the shader is not ready or the block is inactive.
@@ -604,26 +634,43 @@ impl ShaderLibrary {
     }
 
     /// (Re)starts every program of entry `id`: old GL objects are deleted (unless the context
-    /// is lost), the layout is checked against the context's float support, and one program
-    /// per function (or the single Ghostty pass) starts compiling.
+    /// is lost), the layout is checked against the context's float support, the images are
+    /// uploaded, and one program per function (or the single Ghostty pass) starts compiling.
+    /// A failed upload fails the shader as `Compile`, so a new request tries again.
     fn start_entry(&mut self, gl: &Gl, id: u32) {
         let Some(entry) = self.entries.get_mut(&id) else {
             return;
         };
         let old = std::mem::take(&mut entry.programs);
+        let old_images = std::mem::take(&mut entry.images);
         let source = Arc::clone(&entry.source);
         if !self.lost {
             for (_, state) in old {
                 self.delete_state(gl.raw(), state);
             }
+            for texture in old_images {
+                gl.raw().texture_delete(texture);
+            }
         }
         let layout = source.tililix().copied();
-        let refused = layout
+        let mut refused = layout
             .filter(|layout| needs_float(layout) && !self.float_targets)
             .map(|_| ShaderFailure {
                 kind: FailureKind::NeedsFloatBuffers,
                 log: vec![NEEDS_FLOAT_TARGETS.to_owned()],
             });
+        let mut images = Vec::new();
+        if refused.is_none() && !self.lost {
+            match upload_images(gl.raw(), source.images()) {
+                Ok(uploaded) => images = uploaded,
+                Err(log) => {
+                    refused = Some(ShaderFailure {
+                        kind: FailureKind::Compile,
+                        log: vec![log],
+                    })
+                }
+            }
+        }
         let functions: Vec<Option<TililixFunction>> = match layout {
             None => vec![None],
             Some(layout) => layout.functions.iter().map(Some).collect(),
@@ -639,6 +686,7 @@ impl ShaderLibrary {
         if let Some(entry) = self.entries.get_mut(&id) {
             entry.programs = programs;
             entry.refused = refused;
+            entry.images = images;
         }
     }
 
@@ -669,7 +717,9 @@ impl ShaderLibrary {
                 program,
                 tililix,
             },
-            Ok((vs, fs, program)) => settle(raw, vs, fs, program, tililix),
+            Ok((vs, fs, program)) => {
+                settle(raw, vs, fs, program, tililix.then_some(source.images()))
+            }
             Err(err) => ProgramState::Failed(cap_log(&err.to_string())),
         };
         if let ProgramState::Linked(pass) = &state {
@@ -770,7 +820,11 @@ impl ShaderLibrary {
         {
             raw.bind_uniform_buffer(binding, Some(ubo));
         }
-        for (_, unit) in TILILIX_SAMPLERS {
+        for unit in TILILIX_SAMPLERS
+            .map(|(_, unit)| unit)
+            .into_iter()
+            .chain(IMAGE_UNITS)
+        {
             raw.bind_texture_unit(unit, warmup.input);
         }
         raw.bind_texture_unit(4, warmup.grid);
@@ -794,6 +848,26 @@ impl ShaderLibrary {
             log::debug!("shader warm-up: {err}");
         }
     }
+}
+
+/// One tiling texture per image, in order; on a failure, deletes the ones made and returns
+/// the line to log.
+fn upload_images(raw: &RawGl, images: &[ShaderImage]) -> Result<Vec<glow::NativeTexture>, String> {
+    let mut made = Vec::with_capacity(images.len());
+    for image in images {
+        let texel = match image.format() {
+            ImageFormat::R8 => TexelFormat::R8,
+            ImageFormat::Rgba8 => TexelFormat::SRGB8_ALPHA8,
+        };
+        match raw.texture_new_tiling(texel, image.size(), image.texels()) {
+            Ok(texture) => made.push(texture),
+            Err(err) => {
+                made.into_iter().for_each(|t| raw.texture_delete(t));
+                return Err(format!("image {}: {err}", image.name()));
+            }
+        }
+    }
+    Ok(made)
 }
 
 /// Issues one program's compiles and link; no status is read.
@@ -822,14 +896,15 @@ fn start_program(
 
 /// Reads a finished compile and link (may wait without parallel compile), frees the shaders,
 /// and binds a linked program's blocks and samplers: `Globals` and `iChannel0` for Ghostty;
-/// `Globals`, `TililixPane`, `TililixShader` and every Tililix sampler for `tililix`. A failure
-/// keeps the fragment log (the user's code), else the vertex or link log.
+/// `Globals`, `TililixPane`, `TililixShader`, every Tililix sampler and the file's image
+/// samplers (`IMAGE_UNITS`) when `tililix` holds the file's images. A failure keeps the
+/// fragment log (the user's code), else the vertex or link log.
 fn settle(
     raw: &RawGl,
     vs: glow::NativeShader,
     fs: glow::NativeShader,
     program: glow::NativeProgram,
-    tililix: bool,
+    tililix: Option<&[ShaderImage]>,
 ) -> ProgramState {
     let failure = (!raw.program_linked(program)).then(|| {
         if !raw.shader_compiled(fs) {
@@ -850,10 +925,11 @@ fn settle(
     }
     raw.uniform_block_bind(program, "Globals", GLOBALS_BINDING);
     raw.use_program(Some(program));
-    let pass_size = if tililix {
+    let pass_size = if let Some(images) = tililix {
         raw.uniform_block_bind(program, "TililixPane", TILILIX_PANE_BINDING);
         raw.uniform_block_bind(program, "TililixShader", TILILIX_SHADER_BINDING);
-        for (name, unit) in TILILIX_SAMPLERS {
+        let names = images.iter().map(ShaderImage::name).zip(IMAGE_UNITS);
+        for (name, unit) in TILILIX_SAMPLERS.into_iter().chain(names) {
             raw.uniform_i32(raw.uniform_location(program, name).as_ref(), unit as i32);
         }
         raw.uniform_location(program, "tililixPassSize")

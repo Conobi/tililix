@@ -651,6 +651,7 @@ fn shader_gl_signatures() {
     let _: fn(&mut ShaderLibrary) = ShaderLibrary::context_lost;
     let _: fn(&mut ShaderLibrary, ShaderId, bool) = ShaderLibrary::hold_compiling;
     let _: fn(&ShaderLibrary) -> usize = ShaderLibrary::live_programs;
+    let _: fn(&ShaderLibrary) -> usize = ShaderLibrary::live_images;
     let _: fn(&TililixProgram) -> &TililixLayout = TililixProgram::layout;
     let _ = [
         FailureKind::Compile,
@@ -725,8 +726,9 @@ fn tililix_shader_signatures() {
     };
     use tililix_render::shader::source::{ShaderSource, SourceError};
     use tililix_render::shader::tililix::{
-        self, BufferPrecision, BufferSize, BufferSpec, TililixFunction, TililixFunctions,
-        TililixLayout, MAX_BUFFER_SIDE, TILILIX_PANE_BINDING, TILILIX_SHADER_BINDING,
+        self, BufferPrecision, BufferSize, BufferSpec, ImageFormat, ShaderImage, TililixFunction,
+        TililixFunctions, TililixLayout, MAX_BUFFER_SIDE, MAX_IMAGES, MAX_IMAGE_SIDE,
+        TILILIX_PANE_BINDING, TILILIX_SHADER_BINDING,
     };
 
     fn send_static<T: Send + 'static>() {}
@@ -734,6 +736,13 @@ fn tililix_shader_signatures() {
     send_static::<FrameFacts>();
 
     let _: fn(&ShaderSource) -> Option<&TililixLayout> = ShaderSource::tililix;
+    let _: fn(&ShaderSource) -> &[ShaderImage] = ShaderSource::images;
+    let _: fn(&ShaderImage) -> &str = ShaderImage::name;
+    let _: fn(&ShaderImage) -> (u32, u32) = ShaderImage::size;
+    let _: fn(&ShaderImage) -> ImageFormat = ShaderImage::format;
+    let _: fn(&ShaderImage) -> &[u8] = ShaderImage::texels;
+    let _: fn(ImageFormat) -> usize = ImageFormat::bytes_per_texel;
+    let _: (u32, usize) = (MAX_IMAGE_SIDE, MAX_IMAGES);
     let _: fn(ShaderDialect, &ShaderSource, TililixFunction) -> String = tililix::assemble_tililix;
     let _: fn(TililixFunctions, TililixFunction) -> bool = TililixFunctions::has;
     let _: Vec<TililixFunction> = TililixFunctions::default().iter().collect();

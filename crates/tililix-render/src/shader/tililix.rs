@@ -139,8 +139,108 @@ pub struct TililixLayout {
     pub uses_grid: bool,
 }
 
+/// Texel format of an embedded image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ImageFormat {
+    /// One byte per texel, sampled as `.r` in 0..1 (`.g`, `.b` 0, `.a` 1), as stored: no
+    /// colour-space conversion (a height, a mask, a grey level the shader maps itself).
+    R8,
+    /// R, G, B, A bytes per texel. Colour is sRGB-encoded, as in an image file, and samples
+    /// as linear light (stored as `SRGB8_ALPHA8`, so filtering and mipmaps average in linear
+    /// space), the space Tililix functions return colours in and `picture` arrives in. Alpha
+    /// samples as stored, straight (not premultiplied). A `format indexed` image (palette
+    /// and packed indices in the pragma) arrives expanded to this, opaque.
+    Rgba8,
+}
+
+impl ImageFormat {
+    /// The pragma word naming each format, exact case.
+    pub(crate) fn from_name(name: &[u8]) -> Option<Self> {
+        match name {
+            b"r8" => Some(Self::R8),
+            b"rgba8" => Some(Self::Rgba8),
+            _ => None,
+        }
+    }
+
+    /// Bytes per texel in the pragma data.
+    pub fn bytes_per_texel(self) -> usize {
+        match self {
+            Self::R8 => 1,
+            Self::Rgba8 => 4,
+        }
+    }
+}
+
+/// One `#pragma tililix image`, decoded: the renderer declares `uniform sampler2D <name>;` in
+/// every pass of the shader and uploads `texels` once per library entry, wrapping (`REPEAT`)
+/// on both axes, trilinear with mipmaps. Row 0 of the data (the image's top row, as image
+/// tools write it) is the first row uploaded, so it sits at texture coordinate v = 0: since
+/// `fragCoord.y` grows upwards, `texture(name, fragCoord / size)` shows the image upside down
+/// and `vec2(u, 1.0 - v)` shows it upright. Invariant: `texels` holds exactly
+/// width × height × `format.bytes_per_texel()` bytes, row 0 first.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ShaderImage {
+    name: String,
+    size: (u32, u32),
+    format: ImageFormat,
+    texels: Vec<u8>,
+}
+
+impl ShaderImage {
+    /// Pre: `texels` has the length the invariant asks for (`validate` checks it).
+    pub(crate) fn new(
+        name: String,
+        size: (u32, u32),
+        format: ImageFormat,
+        texels: Vec<u8>,
+    ) -> Self {
+        Self {
+            name,
+            size,
+            format,
+            texels,
+        }
+    }
+
+    /// The sampler's GLSL name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// (width, height) in texels, each 1..=`MAX_IMAGE_SIDE`.
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    pub fn format(&self) -> ImageFormat {
+        self.format
+    }
+
+    /// Tight rows, row 0 (the image's top) first.
+    pub fn texels(&self) -> &[u8] {
+        &self.texels
+    }
+}
+
+/// Name, size and format: the texels may be 256 KiB.
+impl std::fmt::Debug for ShaderImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShaderImage")
+            .field("name", &self.name)
+            .field("size", &self.size)
+            .field("format", &self.format)
+            .finish()
+    }
+}
+
 /// Largest side of a fixed-size buffer, texels.
 pub const MAX_BUFFER_SIDE: u32 = 512;
+/// Largest side of an embedded image, texels.
+pub const MAX_IMAGE_SIDE: u32 = 512;
+/// Most images one shader embeds: they take texture units 13 and 14 (GL 3.3 and ES 3.0
+/// guarantee 16).
+pub const MAX_IMAGES: usize = 2;
 /// `glUniformBlockBinding` index of `TililixPane` (Ghostty's `Globals` is 1).
 pub const TILILIX_PANE_BINDING: u32 = 2;
 /// `glUniformBlockBinding` index of `TililixShader`.
@@ -329,15 +429,20 @@ fn wrapper(function: TililixFunction) -> String {
     }
 }
 
-/// `text` with each physical line inside `lines` (first, last; 1-based) emptied down to a
-/// line end, so line numbers do not move. Lines end as validation counts them: LF, CR LF (kept
-/// as LF) or a lone CR.
+/// `text` with each physical line inside `lines` (first, last; 1-based, sorted, disjoint, as
+/// `pragma_lines` keeps them) emptied down to a line end, so line numbers do not move. Lines
+/// end as validation counts them: LF, CR LF (kept as LF) or a lone CR. Linear: a file of
+/// image data may hold a hundred thousand pragma lines.
 fn blank_lines(text: &str, lines: &[(usize, usize)]) -> String {
     let mut out = String::with_capacity(text.len());
-    let blanked = |number: usize| {
+    let mut next = 0;
+    let mut blanked = |number: usize| {
+        while lines.get(next).is_some_and(|&(_, last)| last < number) {
+            next += 1;
+        }
         lines
-            .iter()
-            .any(|&(first, last)| (first..=last).contains(&number))
+            .get(next)
+            .is_some_and(|&(first, last)| (first..=last).contains(&number))
     };
     let (mut number, mut start) = (1, 0);
     let bytes = text.as_bytes();
@@ -370,10 +475,25 @@ fn blank_lines(text: &str, lines: &[(usize, usize)]) -> String {
     out
 }
 
+/// The Tililix prelude pieces that declare names, for the image-name tests.
+#[cfg(test)]
+pub(crate) fn prelude_for_tests() -> String {
+    [
+        TILILIX_BLOCKS,
+        TEXTURE2D,
+        CONSTANTS,
+        SAMPLERS,
+        &BUFFER_SAMPLERS.concat(),
+        PASS_SIZE,
+        HELPERS,
+    ]
+    .concat()
+}
+
 /// One function's fragment program text: the dialect head, Ghostty's `Globals`, both Tililix
-/// blocks, the prelude, the samplers of the file's buffers, the ES `normalize` wrappers when
-/// needed, the wrapper `main()`, `#line 1`, then the user text with every `#pragma tililix…`
-/// line emptied. Pre: `source.tililix()` has `function` (else the program fails to link).
+/// blocks, the prelude, the samplers of the file's buffers and images, the ES `normalize`
+/// wrappers when needed, the wrapper `main()`, `#line 1`, then the user text with every
+/// `#pragma tililix…` line emptied. Pre: `source.tililix()` has `function` (else the program fails to link).
 pub fn assemble_tililix(
     dialect: ShaderDialect,
     source: &ShaderSource,
@@ -396,6 +516,9 @@ pub fn assemble_tililix(
         if spec.is_some() {
             text.push_str(sampler);
         }
+    }
+    for image in source.images() {
+        text.push_str(&format!("uniform sampler2D {};\n", image.name()));
     }
     for piece in [
         PRIVATE_SAMPLERS,
@@ -538,7 +661,7 @@ void main() {
     #[test]
     fn tililix_fixtures_validate_as_their_expect_line() {
         let fixtures = fixtures();
-        assert_eq!(fixtures.len(), 25);
+        assert_eq!(fixtures.len(), 29);
         for (name, text, expect) in &fixtures {
             let got = validate(text.as_bytes().to_vec());
             match expect.as_str() {
@@ -679,6 +802,32 @@ void main() {
             "\n#line 1\n// koi\r\r\rvec4 bufferA(vec2 p) { return vec4(0.0); }\r\
              vec4 front(vec2 p, vec4 c) { return c; }\r"
         ));
+    }
+
+    #[test]
+    fn tililix_assemble_declares_every_image_in_every_function() {
+        let text = "#pragma tililix\n\
+                    #pragma tililix image rocks size 1x1 format r8\n\
+                    #pragma tililix image rocks data 00\n\
+                    #pragma tililix buffer A size 2x2\n\
+                    #pragma tililix image moss size 1x2 format r8\n\
+                    #pragma tililix image moss data 01ff\n\
+                    vec4 bufferA(vec2 p) { return texture(rocks, p); }\n\
+                    vec2 warp(vec2 p) { return p + texture(moss, p).r; }\n\
+                    vec4 front(vec2 p, vec4 c) { return c; }\n";
+        let user = "\n\n\n\n\n\nvec4 bufferA(vec2 p) { return texture(rocks, p); }\n\
+                    vec2 warp(vec2 p) { return p + texture(moss, p).r; }\n\
+                    vec4 front(vec2 p, vec4 c) { return c; }\n";
+        let marked = source(text);
+        for f in marked.tililix().expect("marked").functions.iter() {
+            let program = assemble_tililix(ShaderDialect::Essl30, &marked, f);
+            let samplers = format!(
+                "uniform sampler2D BufferA;\nuniform sampler2D rocks;\n\
+                 uniform sampler2D moss;\n{PRIVATE_SAMPLERS}"
+            );
+            assert!(program.contains(&samplers), "{f:?}");
+            assert!(program.ends_with(&format!("\n#line 1\n{user}")), "{f:?}");
+        }
     }
 
     #[test]

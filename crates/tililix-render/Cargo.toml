@@ -105,6 +105,9 @@ required-features = ["test-egl"]
 [[test]]
 name = "fractal_worlds"
 required-features = ["test-egl"]
+[[test]]
+name = "tililix_images"
+required-features = ["test-egl"]
 
 [[bench]]
 name = "frame"

@@ -13,9 +13,9 @@ use crate::gl::targets::{ColorTarget, PresentTexture, SceneTarget};
 use crate::gl::{shader_prefix, Gl, GlApi};
 use crate::shader::buffers::{BufferError, SlotBuffers};
 use crate::shader::inputs::{shader_block, TILILIX_PANE_SIZE, TILILIX_SHADER_SIZE};
-use crate::shader::library::{PassProgram, StackProgram, GLOBALS_BINDING};
+use crate::shader::library::{PassProgram, StackProgram, GLOBALS_BINDING, IMAGE_UNITS};
 use crate::shader::tililix::{
-    TililixFunction, TililixFunctions, TILILIX_PANE_BINDING, TILILIX_SHADER_BINDING,
+    TililixFunction, TililixFunctions, MAX_IMAGES, TILILIX_PANE_BINDING, TILILIX_SHADER_BINDING,
 };
 use crate::shader::uniforms::STD140_SIZE;
 use crate::types::{FrameKey, FrameStats, GlError, PresentMode, RenderError, SlotId, StackStep};
@@ -506,11 +506,14 @@ fn bind_sources(
 }
 
 /// Readies one Tililix draw of `function`: `pass` in use, the slot's `TililixShader` `block`
-/// at binding 3, units 0–12 per `sources(function)`, `tililixPassSize` = `size`. Leaves the
-/// FBO, viewport and the blocks at 1–2 as they are.
+/// at binding 3, units 0–12 per `sources(function)`, the shader's `images` at `IMAGE_UNITS`
+/// (blank past its images), `tililixPassSize` = `size`. Leaves the FBO, viewport and the
+/// blocks at 1–2 as they are.
+#[allow(clippy::too_many_arguments)]
 fn bind_draw(
     raw: &RawGl,
     pass: PassProgram,
+    images: [Option<glow::NativeTexture>; MAX_IMAGES],
     block: Option<glow::NativeBuffer>,
     function: TililixFunction,
     bound: &Bound,
@@ -520,6 +523,9 @@ fn bind_draw(
     raw.use_program(Some(pass.program()));
     raw.bind_uniform_buffer(TILILIX_SHADER_BINDING, block);
     bind_sources(raw, function, bound, buffers);
+    for (unit, image) in IMAGE_UNITS.into_iter().zip(images) {
+        raw.bind_texture_unit(unit, image.unwrap_or(bound.blank));
+    }
     raw.uniform_vec2(pass.pass_size().as_ref(), [size.0 as f32, size.1 as f32]);
 }
 
@@ -1101,6 +1107,7 @@ impl PaneStack {
         bind_draw(
             raw,
             pass,
+            program.images(),
             state.block,
             function,
             &bound,
@@ -1181,6 +1188,7 @@ impl PaneStack {
         bind_draw(
             raw,
             pass,
+            program.images(),
             slot.block,
             function,
             bound,
@@ -1450,6 +1458,7 @@ impl PaneStack {
         bind_draw(
             raw,
             pass,
+            program.images(),
             slot.block,
             function,
             &bound,

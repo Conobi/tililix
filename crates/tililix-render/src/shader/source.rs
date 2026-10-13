@@ -8,8 +8,8 @@ use std::borrow::Cow;
 use sha2::{Digest, Sha256};
 
 use super::tililix::{
-    BufferPrecision, BufferSize, BufferSpec, TililixFunction, TililixFunctions, TililixLayout,
-    MAX_BUFFER_SIDE,
+    BufferPrecision, BufferSize, BufferSpec, ImageFormat, ShaderImage, TililixFunction,
+    TililixFunctions, TililixLayout, MAX_BUFFER_SIDE, MAX_IMAGES, MAX_IMAGE_SIDE,
 };
 
 /// Largest accepted shader file (Ghostty reads at most this much).
@@ -32,6 +32,7 @@ pub struct ShaderSource {
     defines_normalize: bool,
     tililix: Option<TililixLayout>,
     pragma_lines: Vec<(usize, usize)>,
+    images: Vec<ShaderImage>,
 }
 
 impl ShaderSource {
@@ -62,6 +63,12 @@ impl ShaderSource {
     pub(crate) fn pragma_lines(&self) -> &[(usize, usize)] {
         &self.pragma_lines
     }
+
+    /// The `#pragma tililix image`s of a marked file, in declaration order (texture units 13
+    /// and 14); empty for a Ghostty shader.
+    pub fn images(&self) -> &[ShaderImage] {
+        &self.images
+    }
 }
 
 /// Length, hash prefix and what the checks found: the text itself may be 4 MiB.
@@ -76,6 +83,7 @@ impl std::fmt::Debug for ShaderSource {
             )
             .field("defines_normalize", &self.defines_normalize)
             .field("tililix", &self.tililix)
+            .field("images", &self.images)
             .finish()
     }
 }
@@ -115,6 +123,42 @@ pub enum SourceError {
     MainImageInTililix { line: usize },
     #[error("a Tililix shader needs background(), moveLetter(), warp(), cursor() or front()")]
     NoTililixFunction,
+    #[error(
+        "line {line}: expected #pragma tililix image NAME size WxH format r8|rgba8|indexed, or image NAME palette|data …"
+    )]
+    BadImage { line: usize },
+    #[error("line {line}: `{name}` cannot name an image (a GLSL or Tililix name)")]
+    ImageName { line: usize, name: String },
+    #[error("line {line}: an image is at most 512×512")]
+    ImageTooLarge { line: usize },
+    #[error("line {line}: this image is declared twice")]
+    ImageTwice { line: usize },
+    #[error("line {line}: a shader holds at most 2 images")]
+    TooManyImages { line: usize },
+    #[error("line {line}: image data or palette before the image's size line")]
+    ImageUndeclared { line: usize },
+    #[error(
+        "line {line}: image data is one run of hex digits, an even count per line, or of base64 (A–Z a–z 0–9 + -) for an indexed image"
+    )]
+    BadImageData { line: usize },
+    #[error(
+        "line {line}: a palette is RRGGBB hex colours, one space apart, on an indexed image before its data"
+    )]
+    BadImagePalette { line: usize },
+    #[error("line {line}: a palette holds 2 to 256 colours, not {colours}")]
+    ImagePaletteLength { line: usize, colours: usize },
+    #[error("line {line}: palette index {index} is past the palette's {colours} colours")]
+    ImageIndex {
+        line: usize,
+        index: usize,
+        colours: usize,
+    },
+    #[error("line {line}: the image data holds {got} bytes, its size needs {expected}")]
+    ImageDataLength {
+        line: usize,
+        got: usize,
+        expected: usize,
+    },
 }
 
 /// Linear, never panics; `bytes` longer than `MAX_SOURCE_BYTES` → `TooLarge`. Checks run in
@@ -142,6 +186,7 @@ pub fn validate(bytes: Vec<u8>) -> Result<ShaderSource, SourceError> {
         defines_normalize: found.defines_normalize,
         tililix: found.tililix,
         pragma_lines: found.pragma_lines,
+        images: found.images,
     })
 }
 
@@ -160,6 +205,7 @@ struct Findings {
     defines_normalize: bool,
     tililix: Option<TililixLayout>,
     pragma_lines: Vec<(usize, usize)>,
+    images: Vec<ShaderImage>,
 }
 
 /// Every token check in one pass, the line checks between logical lines, then the whole-file
@@ -471,6 +517,9 @@ struct Checker<'a> {
     /// The current directive's first `PRAGMA_TOKENS` tokens; `overflow` when it had more.
     directive: Vec<Token<'a>>,
     overflow: bool,
+    /// The text after `#pragma tililix image NAME data|palette`, any length: each token's
+    /// text, a space before each one not glued to the token before it.
+    payload: Vec<u8>,
     /// Physical line of the current logical line's first token.
     line_start: usize,
     /// A code line (anything but a `#pragma tililix…` line) started before.
@@ -481,6 +530,224 @@ struct Checker<'a> {
     /// Each buffer pragma's spec and line, A to D.
     buffers: [Option<(BufferSpec, usize)>; 4],
     pragma_lines: Vec<(usize, usize)>,
+    /// Each image pragma's declaration and the data so far, in declaration order.
+    images: Vec<PendingImage>,
+}
+
+/// An image whose data lines are still being read.
+struct PendingImage {
+    name: String,
+    /// Line of its size pragma.
+    line: usize,
+    size: (u32, u32),
+    /// The uploaded format: `Rgba8` for an indexed image.
+    format: ImageFormat,
+    texels: Vec<u8>,
+    /// Texel bytes the size and format ask for.
+    expected: usize,
+    /// `Some` for `format indexed`: its data is base64 palette indices, not hex texels.
+    indexed: Option<Indexed>,
+}
+
+/// What an image's `format` word declares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Encoding {
+    /// Texels of this format, as hex.
+    Hex(ImageFormat),
+    /// A palette, then its indices packed MSB-first, as base64; expanded to sRGB `Rgba8`.
+    Indexed,
+}
+
+/// The decoding state of an indexed image: its palette grows until the first data line
+/// freezes it, then each base64 character feeds 6 bits and every full index becomes a texel.
+#[derive(Default)]
+struct Indexed {
+    colours: Vec<[u8; 3]>,
+    /// Bits per index, ceil(log2(colours)); 0 until the first data line.
+    bits: u32,
+    /// Bytes of packed indices the size asks for; set with `bits`.
+    bytes: usize,
+    /// Base64 characters read.
+    chars: usize,
+    /// The low `pending` bits of `acc` are read and not yet used.
+    acc: u32,
+    pending: u32,
+}
+
+impl Indexed {
+    /// Fixes the palette (2..=256 colours) and with it the index width, the first time.
+    fn freeze(&mut self, line: usize, texels: usize) -> Result<(), SourceError> {
+        let colours = self.colours.len();
+        if self.bits == 0 {
+            if !(2..=256).contains(&colours) {
+                return Err(SourceError::ImagePaletteLength { line, colours });
+            }
+            self.bits = usize::BITS - (colours - 1).leading_zeros();
+            self.bytes = (texels * self.bits as usize).div_ceil(8);
+        }
+        Ok(())
+    }
+
+    /// Decodes the base64 `text` of one data line into opaque RGBA `out` texels, up to
+    /// `expected` bytes; bits past the last index are padding.
+    fn data(
+        &mut self,
+        line: usize,
+        text: &[u8],
+        expected: usize,
+        out: &mut Vec<u8>,
+    ) -> Result<(), SourceError> {
+        if !text.iter().all(|&c| sextet(c).is_some()) {
+            return Err(SourceError::BadImageData { line });
+        }
+        self.freeze(line, expected / 4)?;
+        let chars = self.chars + text.len();
+        if chars > base64_len(self.bytes) {
+            return Err(SourceError::ImageDataLength {
+                line,
+                got: (chars * 6).div_ceil(8),
+                expected: self.bytes,
+            });
+        }
+        self.chars = chars;
+        for value in text.iter().filter_map(|&c| sextet(c)) {
+            // At most 7 bits wait before these 6 arrive: 14 bits hold them.
+            self.acc = (self.acc << 6 | value) & 0x3fff;
+            self.pending += 6;
+            while self.pending >= self.bits && out.len() < expected {
+                self.pending -= self.bits;
+                let index = (self.acc >> self.pending) as usize & ((1 << self.bits) - 1);
+                let [r, g, b] = *self.colours.get(index).ok_or(SourceError::ImageIndex {
+                    line,
+                    index,
+                    colours: self.colours.len(),
+                })?;
+                out.extend([r, g, b, 0xff]);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Unpadded base64 characters holding `bytes` bytes.
+fn base64_len(bytes: usize) -> usize {
+    (bytes * 4).div_ceil(3)
+}
+
+/// The 6-bit value of a base64 character, alphabet `A–Z a–z 0–9 + -`: standard base64 with
+/// `-` for `/`, so no `//` or `/*` (a comment to the tokenizer) can appear in the data.
+fn sextet(c: u8) -> Option<u32> {
+    let value = match c {
+        b'A'..=b'Z' => c - b'A',
+        b'a'..=b'z' => c - b'a' + 26,
+        b'0'..=b'9' => c - b'0' + 52,
+        b'+' => 62,
+        b'-' => 63,
+        _ => return None,
+    };
+    Some(u32::from(value))
+}
+
+impl PendingImage {
+    fn new(name: String, line: usize, size: (u32, u32), encoding: Encoding) -> Self {
+        let (format, indexed) = match encoding {
+            Encoding::Hex(format) => (format, None),
+            Encoding::Indexed => (ImageFormat::Rgba8, Some(Indexed::default())),
+        };
+        let expected = size.0 as usize * size.1 as usize * format.bytes_per_texel();
+        Self {
+            name,
+            line,
+            size,
+            format,
+            texels: Vec::with_capacity(expected),
+            expected,
+            indexed,
+        }
+    }
+
+    /// Appends the colours of a `palette` line; `payload` as `Checker::payload` holds it.
+    fn palette(&mut self, line: usize, payload: &[u8]) -> Result<(), SourceError> {
+        let bad = SourceError::BadImagePalette { line };
+        let Some(indexed) = self.indexed.as_mut().filter(|indexed| indexed.bits == 0) else {
+            return Err(bad);
+        };
+        let words = payload.strip_prefix(b" ").ok_or(bad.clone())?;
+        let mut colours = Vec::new();
+        for word in words.split(|&b| b == b' ') {
+            let [r1, r2, g1, g2, b1, b2] = word else {
+                return Err(bad);
+            };
+            if !word.iter().all(u8::is_ascii_hexdigit) {
+                return Err(bad);
+            }
+            let byte = |high: &u8, low: &u8| nibble(*high) << 4 | nibble(*low);
+            colours.push([byte(r1, r2), byte(g1, g2), byte(b1, b2)]);
+        }
+        let total = indexed.colours.len() + colours.len();
+        if total > 256 {
+            return Err(SourceError::ImagePaletteLength {
+                line,
+                colours: total,
+            });
+        }
+        indexed.colours.extend(colours);
+        Ok(())
+    }
+
+    /// Appends the texels of a `data` line, never past the image's size.
+    fn data(&mut self, line: usize, payload: &[u8]) -> Result<(), SourceError> {
+        let bad = SourceError::BadImageData { line };
+        let text = payload.strip_prefix(b" ").ok_or(bad.clone())?;
+        if let Some(indexed) = &mut self.indexed {
+            return indexed.data(line, text, self.expected, &mut self.texels);
+        }
+        if text.len() % 2 != 0 || !text.iter().all(u8::is_ascii_hexdigit) {
+            return Err(bad);
+        }
+        let got = self.texels.len() + text.len() / 2;
+        if got > self.expected {
+            return Err(SourceError::ImageDataLength {
+                line,
+                got,
+                expected: self.expected,
+            });
+        }
+        self.texels.extend(
+            text.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&[high, low]| nibble(high) << 4 | nibble(low)),
+        );
+        Ok(())
+    }
+
+    /// The decoded image, once every line was read and its data is complete.
+    fn finish(mut self) -> Result<ShaderImage, SourceError> {
+        let line = self.line;
+        if let Some(indexed) = &mut self.indexed {
+            indexed.freeze(line, self.expected / 4)?;
+            if indexed.chars != base64_len(indexed.bytes) {
+                return Err(SourceError::ImageDataLength {
+                    line,
+                    got: indexed.chars * 6 / 8,
+                    expected: indexed.bytes,
+                });
+            }
+        } else if self.texels.len() != self.expected {
+            return Err(SourceError::ImageDataLength {
+                line,
+                got: self.texels.len(),
+                expected: self.expected,
+            });
+        }
+        Ok(ShaderImage::new(
+            self.name,
+            self.size,
+            self.format,
+            self.texels,
+        ))
+    }
 }
 
 impl<'a> Checker<'a> {
@@ -525,6 +792,11 @@ impl<'a> Checker<'a> {
         if !self.in_directive {
             self.step_definition(&token)?;
             self.prev = Some(token);
+        } else if is_payload_head(&self.directive) {
+            if !token.glued {
+                self.payload.push(b' ');
+            }
+            self.payload.extend_from_slice(&token.text);
         } else if self.directive.len() < PRAGMA_TOKENS {
             self.directive.push(token);
         } else {
@@ -540,11 +812,12 @@ impl<'a> Checker<'a> {
             return Ok(());
         }
         let mut directive = std::mem::take(&mut self.directive);
+        let mut payload = std::mem::take(&mut self.payload);
         let overflow = std::mem::take(&mut self.overflow);
         let result = match tililix_words(&directive) {
             Some(words) => {
                 self.pragma_lines.push((self.line_start, end));
-                self.pragma(self.line_start, words, overflow)
+                self.pragma(self.line_start, words, overflow, &payload)
             }
             None => {
                 self.code_seen = true;
@@ -553,28 +826,37 @@ impl<'a> Checker<'a> {
         };
         directive.clear();
         self.directive = directive;
+        payload.clear();
+        self.payload = payload;
         result
     }
 
-    /// One `#pragma tililix…` line: the marker (once, before any code), else a buffer pragma
-    /// after it; an unknown word fails wherever it is.
+    /// One `#pragma tililix…` line: the marker (once, before any code), else a buffer or
+    /// image pragma at file scope after it; an unknown word fails wherever it is.
     fn pragma(
         &mut self,
         line: usize,
         words: &[Token<'a>],
         overflow: bool,
+        payload: &[u8],
     ) -> Result<(), SourceError> {
-        match words.split_first() {
-            None if self.marker => Err(SourceError::DuplicateMarker { line }),
-            None if self.code_seen => Err(SourceError::MarkerAfterCode { line }),
-            None => {
+        let Some((word, rest)) = words.split_first() else {
+            return if self.marker {
+                Err(SourceError::DuplicateMarker { line })
+            } else if self.code_seen {
+                Err(SourceError::MarkerAfterCode { line })
+            } else {
                 self.marker = true;
                 Ok(())
-            }
-            Some((word, _)) if &*word.text != b"buffer" => Err(unknown_pragma(line, word)),
-            Some(_) if !self.marker => Err(SourceError::MarkerAfterCode { line }),
-            Some(_) if self.braces > 0 => Err(SourceError::BadBuffer { line }),
-            Some((_, rest)) => {
+            };
+        };
+        let known = matches!(&*word.text, b"buffer" | b"image");
+        if known && !self.marker {
+            return Err(SourceError::MarkerAfterCode { line });
+        }
+        match &*word.text {
+            b"buffer" if self.braces > 0 => Err(SourceError::BadBuffer { line }),
+            b"buffer" => {
                 let (index, spec) = buffer_pragma(line, rest, overflow)?;
                 if self.buffers[index].is_some() {
                     return Err(SourceError::BufferTwice { line });
@@ -582,7 +864,64 @@ impl<'a> Checker<'a> {
                 self.buffers[index] = Some((spec, line));
                 Ok(())
             }
+            b"image" if self.braces > 0 => Err(SourceError::BadImage { line }),
+            b"image" => self.image(line, rest, overflow, payload),
+            _ => Err(unknown_pragma(line, word)),
         }
+    }
+
+    /// `NAME size WxH format F` (options in either order, each once) declares an image;
+    /// `NAME palette …` and `NAME data …` append to a declared one.
+    fn image(
+        &mut self,
+        line: usize,
+        words: &[Token<'a>],
+        overflow: bool,
+        payload: &[u8],
+    ) -> Result<(), SourceError> {
+        let bad = SourceError::BadImage { line };
+        let [name, key, options @ ..] = words else {
+            return Err(bad);
+        };
+        if name.kind != Kind::Ident {
+            return Err(bad);
+        }
+        if matches!(&*key.text, b"data" | b"palette") {
+            let image = self
+                .images
+                .iter_mut()
+                .find(|image| image.name.as_bytes() == &*name.text)
+                .ok_or(SourceError::ImageUndeclared { line })?;
+            return if &*key.text == b"data" {
+                image.data(line, payload)
+            } else {
+                image.palette(line, payload)
+            };
+        }
+        let (size, encoding) = image_options(line, key, options, overflow)?;
+        if refused_image_name(&name.text) {
+            return Err(SourceError::ImageName {
+                line,
+                name: cut(&name.text),
+            });
+        }
+        if self
+            .images
+            .iter()
+            .any(|image| image.name.as_bytes() == &*name.text)
+        {
+            return Err(SourceError::ImageTwice { line });
+        }
+        if self.images.len() >= MAX_IMAGES {
+            return Err(SourceError::TooManyImages { line });
+        }
+        self.images.push(PendingImage::new(
+            String::from_utf8_lossy(&name.text).into_owned(),
+            line,
+            size,
+            encoding,
+        ));
+        Ok(())
     }
 
     /// Whole-file results once every line ended.
@@ -595,10 +934,16 @@ impl<'a> Checker<'a> {
         } else {
             None
         };
+        let images = self
+            .images
+            .into_iter()
+            .map(PendingImage::finish)
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(Findings {
             defines_normalize: self.defines_normalize,
             tililix,
             pragma_lines: self.pragma_lines,
+            images,
         })
     }
 
@@ -696,6 +1041,17 @@ impl<'a> Checker<'a> {
     }
 }
 
+/// Whether `directive` is `#pragma tililix image NAME data|palette`, so the rest of its line
+/// is a payload of any length.
+fn is_payload_head(directive: &[Token<'_>]) -> bool {
+    directive.len() == 6
+        && matches!(
+            tililix_words(directive),
+            Some([image, _, key]) if &*image.text == b"image"
+                && matches!(&*key.text, b"data" | b"palette")
+        )
+}
+
 /// The words after `# pragma tililix` when `directive` is such a line.
 fn tililix_words<'t, 'a>(directive: &'t [Token<'a>]) -> Option<&'t [Token<'a>]> {
     match directive {
@@ -730,7 +1086,13 @@ fn buffer_pragma(
     while let [key, value, rest @ ..] = options {
         match (&*key.text, &*value.text) {
             (b"size", b"pane") if size.is_none() => size = Some(BufferSize::Pane),
-            (b"size", _) if size.is_none() => size = Some(fixed_size(line, value)?),
+            (b"size", _) if size.is_none() => {
+                let (width, height) = fixed_size(value, MAX_BUFFER_SIDE).map_err(|e| match e {
+                    SizeError::Malformed => bad.clone(),
+                    SizeError::TooLarge => SourceError::BufferTooLarge { line },
+                })?;
+                size = Some(BufferSize::Fixed { width, height });
+            }
             (b"precision", b"16") if precision.is_none() => precision = Some(BufferPrecision::Half),
             (b"precision", b"32") if precision.is_none() => precision = Some(BufferPrecision::Full),
             _ => return Err(bad),
@@ -749,33 +1111,146 @@ fn buffer_pragma(
     ))
 }
 
-/// `WxH` as one number token, each side decimal without sign or leading zero; a side above
-/// `MAX_BUFFER_SIDE` is `BufferTooLarge`, anything else malformed `BadBuffer`.
-fn fixed_size(line: usize, value: &Token<'_>) -> Result<BufferSize, SourceError> {
-    let bad = || SourceError::BadBuffer { line };
-    let side = |digits: &[u8]| -> Result<u32, SourceError> {
+/// Why a `WxH` size word was refused.
+enum SizeError {
+    Malformed,
+    TooLarge,
+}
+
+/// `WxH` as one number token, each side decimal without sign or leading zero and at most
+/// `max`.
+fn fixed_size(value: &Token<'_>, max: u32) -> Result<(u32, u32), SizeError> {
+    let side = |digits: &[u8]| -> Result<u32, SizeError> {
         if digits.first().is_none_or(|&d| d == b'0') || !digits.iter().all(u8::is_ascii_digit) {
-            return Err(bad());
+            return Err(SizeError::Malformed);
         }
         digits
             .iter()
             .try_fold(0u32, |v, &d| {
                 v.checked_mul(10)?.checked_add(u32::from(d - b'0'))
             })
-            .filter(|&v| v <= MAX_BUFFER_SIDE)
-            .ok_or(SourceError::BufferTooLarge { line })
+            .filter(|&v| v <= max)
+            .ok_or(SizeError::TooLarge)
     };
     if value.kind != Kind::Number {
-        return Err(bad());
+        return Err(SizeError::Malformed);
     }
     let mut parts = value.text.splitn(2, |&b| b == b'x');
     let (Some(width), Some(height)) = (parts.next(), parts.next()) else {
-        return Err(bad());
+        return Err(SizeError::Malformed);
     };
-    Ok(BufferSize::Fixed {
-        width: side(width)?,
-        height: side(height)?,
-    })
+    Ok((side(width)?, side(height)?))
+}
+
+/// The `size` and `format` options of an image declaration, `key` first; both required,
+/// each once.
+fn image_options(
+    line: usize,
+    key: &Token<'_>,
+    rest: &[Token<'_>],
+    overflow: bool,
+) -> Result<((u32, u32), Encoding), SourceError> {
+    let bad = SourceError::BadImage { line };
+    if overflow {
+        return Err(bad);
+    }
+    let (mut size, mut format) = (None, None);
+    let mut options = std::iter::once(key).chain(rest);
+    while let Some(key) = options.next() {
+        let value = options.next().ok_or_else(|| bad.clone())?;
+        match &*key.text {
+            b"size" if size.is_none() => {
+                size = Some(fixed_size(value, MAX_IMAGE_SIDE).map_err(|e| match e {
+                    SizeError::Malformed => bad.clone(),
+                    SizeError::TooLarge => SourceError::ImageTooLarge { line },
+                })?);
+            }
+            b"format" if format.is_none() => {
+                format = Some(match &*value.text {
+                    b"indexed" => Encoding::Indexed,
+                    name => Encoding::Hex(ImageFormat::from_name(name).ok_or_else(|| bad.clone())?),
+                });
+            }
+            _ => return Err(bad),
+        }
+    }
+    size.zip(format).ok_or(bad)
+}
+
+/// A hex digit's value; pre: `digit.is_ascii_hexdigit()`.
+fn nibble(digit: u8) -> u8 {
+    match digit {
+        b'0'..=b'9' => digit - b'0',
+        b'a'..=b'f' => digit - b'a' + 10,
+        _ => digit.wrapping_sub(b'A').wrapping_add(10),
+    }
+}
+
+/// Words an image may not take: GLSL keywords and reserved words, built-in functions, and the
+/// names Ghostty's and Tililix's preludes declare. `refused_image_name` adds the prefixes.
+#[rustfmt::skip]
+const NOT_IMAGE_NAMES: &[&str] = &[
+    // Keywords and reserved words (GLSL 3.30 and ES 3.00).
+    "attribute", "const", "uniform", "varying", "layout", "centroid", "flat", "smooth",
+    "noperspective", "patch", "sample", "break", "continue", "do", "for", "while", "switch",
+    "case", "default", "if", "else", "subroutine", "in", "out", "inout", "float", "double",
+    "int", "void", "bool", "true", "false", "invariant", "precise", "discard", "return", "mat2",
+    "mat3", "mat4", "mat2x2", "mat2x3", "mat2x4", "mat3x2", "mat3x3", "mat3x4", "mat4x2",
+    "mat4x3", "mat4x4", "vec2", "vec3", "vec4", "ivec2", "ivec3", "ivec4", "bvec2", "bvec3",
+    "bvec4", "uint", "uvec2", "uvec3", "uvec4", "dvec2", "dvec3", "dvec4", "lowp", "mediump",
+    "highp", "precision", "sampler1D", "sampler2D", "sampler3D", "samplerCube",
+    "sampler1DShadow", "sampler2DShadow", "samplerCubeShadow", "sampler1DArray",
+    "sampler2DArray", "sampler1DArrayShadow", "sampler2DArrayShadow", "isampler1D",
+    "isampler2D", "isampler3D", "isamplerCube", "isampler1DArray", "isampler2DArray",
+    "usampler1D", "usampler2D", "usampler3D", "usamplerCube", "usampler1DArray",
+    "usampler2DArray", "sampler2DRect", "sampler2DRectShadow", "isampler2DRect",
+    "usampler2DRect", "samplerBuffer", "isamplerBuffer", "usamplerBuffer", "sampler2DMS",
+    "isampler2DMS", "usampler2DMS", "sampler2DMSArray", "isampler2DMSArray",
+    "usampler2DMSArray", "struct", "common", "partition", "active", "asm", "class", "union",
+    "enum", "typedef", "template", "this", "packed", "resource", "goto", "inline", "noinline",
+    "volatile", "public", "static", "extern", "external", "interface", "long", "short", "half",
+    "fixed", "unsigned", "superp", "input", "output", "hvec2", "hvec3", "hvec4", "fvec2",
+    "fvec3", "fvec4", "sampler3DRect", "filter", "sizeof", "cast", "namespace", "using",
+    "defined",
+    // Built-in functions.
+    "radians", "degrees", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh",
+    "asinh", "acosh", "atanh", "pow", "exp", "log", "exp2", "log2", "sqrt", "inversesqrt",
+    "abs", "sign", "floor", "trunc", "round", "roundEven", "ceil", "fract", "mod", "modf", "min",
+    "max", "clamp", "mix", "step", "smoothstep", "isnan", "isinf", "floatBitsToInt",
+    "floatBitsToUint", "intBitsToFloat", "uintBitsToFloat", "fma", "packSnorm2x16",
+    "unpackSnorm2x16", "packUnorm2x16", "unpackUnorm2x16", "packHalf2x16", "unpackHalf2x16",
+    "length", "distance", "dot", "cross", "normalize", "faceforward", "reflect", "refract",
+    "matrixCompMult", "outerProduct", "transpose", "determinant", "inverse", "lessThan",
+    "lessThanEqual", "greaterThan", "greaterThanEqual", "equal", "notEqual", "any", "all",
+    "not", "textureSize", "texture", "textureProj", "textureLod", "textureOffset",
+    "texelFetch", "texelFetchOffset", "textureProjOffset", "textureLodOffset",
+    "textureProjLod", "textureProjLodOffset", "textureGrad", "textureGradOffset",
+    "textureProjGrad", "textureProjGradOffset", "dFdx", "dFdy", "fwidth", "texture2D",
+    // Names the preludes and wrappers declare.
+    "main", "mainImage", "Globals", "iResolution", "iTime", "iTimeDelta", "iFrameRate",
+    "iFrame", "iChannelTime", "iChannelResolution", "iMouse", "iDate", "iSampleRate",
+    "iCurrentCursor", "iPreviousCursor", "iCurrentCursorColor", "iPreviousCursorColor",
+    "iCurrentCursorStyle", "iPreviousCursorStyle", "iCursorVisible", "iTimeCursorChange",
+    "iTimeFocus", "iFocus", "iPalette", "iBackgroundColor", "iForegroundColor", "iCursorColor",
+    "iCursorText", "iSelectionForegroundColor", "iSelectionBackgroundColor", "iChannel0",
+    "iChannel1", "iChannel2", "iChannel3", "BufferA", "BufferB", "BufferC", "BufferD",
+];
+
+/// A name an image may not take: not a plain ASCII identifier, a GLSL or prelude word, a
+/// Tililix function, or a reserved spelling (`gl_…`, `…__…`, `tililix…` in any case,
+/// `CURSORSTYLE_…`). `_tl_…` fails earlier, as any identifier does.
+fn refused_image_name(name: &[u8]) -> bool {
+    let plain = name
+        .first()
+        .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+        && name.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_');
+    !plain
+        || name.starts_with(b"gl_")
+        || name.windows(2).any(|pair| pair == b"__")
+        || name.len() >= 7 && name[..7].eq_ignore_ascii_case(b"tililix")
+        || name.starts_with(b"CURSORSTYLE_")
+        || TililixFunction::from_name(name).is_some()
+        || NOT_IMAGE_NAMES.iter().any(|word| word.as_bytes() == name)
 }
 
 /// At most 64 bytes of `text`, cut on a character boundary, `…` when cut; control and
@@ -820,7 +1295,7 @@ mod tests {
     use super::{validate, ShaderSource, SourceError, MAX_SOURCE_BYTES};
     use crate::clock::thread_cpu_time;
     use crate::shader::tililix::{
-        BufferPrecision, BufferSize, BufferSpec, TililixFunction, TililixLayout,
+        BufferPrecision, BufferSize, BufferSpec, ImageFormat, TililixFunction, TililixLayout,
     };
 
     fn check(text: &str) -> Result<ShaderSource, SourceError> {
@@ -848,7 +1323,18 @@ mod tests {
             | SourceError::BufferTooLarge { line }
             | SourceError::BufferTwice { line }
             | SourceError::BufferWithoutFunction { line, .. }
-            | SourceError::MainImageInTililix { line } => Some(*line),
+            | SourceError::MainImageInTililix { line }
+            | SourceError::BadImage { line }
+            | SourceError::ImageName { line, .. }
+            | SourceError::ImageTooLarge { line }
+            | SourceError::ImageTwice { line }
+            | SourceError::TooManyImages { line }
+            | SourceError::ImageUndeclared { line }
+            | SourceError::BadImageData { line }
+            | SourceError::BadImagePalette { line }
+            | SourceError::ImagePaletteLength { line, .. }
+            | SourceError::ImageIndex { line, .. }
+            | SourceError::ImageDataLength { line, .. } => Some(*line),
             SourceError::TooLarge | SourceError::Empty | SourceError::NoTililixFunction => None,
         }
     }
@@ -1397,6 +1883,683 @@ mod tests {
         }
     }
 
+    /// A marked file: `pragmas` from line 2, then `DRAW`.
+    fn with_images(pragmas: &str) -> Result<ShaderSource, SourceError> {
+        check(&format!("#pragma tililix\n{pragmas}\n{DRAW}"))
+    }
+
+    /// The pragma block of a `width`×`height` r8 image named `name`, `per_line` bytes per data
+    /// line, every byte `byte`.
+    fn image_block(name: &str, size: (u32, u32), per_line: usize, byte: u8) -> String {
+        format_block(name, size, ("r8", 1), per_line, byte)
+    }
+
+    /// `image_block` in `format` (its pragma word, bytes per texel).
+    fn format_block(
+        name: &str,
+        (width, height): (u32, u32),
+        (format, bytes): (&str, usize),
+        per_line: usize,
+        byte: u8,
+    ) -> String {
+        let total = width as usize * height as usize * bytes;
+        let mut text =
+            format!("#pragma tililix image {name} size {width}x{height} format {format}\n");
+        let hex = format!("{byte:02x}");
+        let mut left = total;
+        while left > 0 {
+            let n = left.min(per_line);
+            text.push_str(&format!(
+                "#pragma tililix image {name} data {}\n",
+                hex.repeat(n)
+            ));
+            left -= n;
+        }
+        text
+    }
+
+    #[test]
+    fn source_tililix_images_decode_in_file_order() {
+        let source = with_images(
+            "#pragma tililix image rocks size 3x2 format r8\n\
+             #pragma tililix image rocks data 00ff\n\
+             #pragma tililix image rocks data 7F80 // second row starts here\n\
+             #pragma tililix image rocks data 0102\n\
+             #pragma tililix image pebbles format r8 size 1x1\n\
+             #pragma tililix image pebbles data 2\\\na",
+        )
+        .expect("valid");
+        let images = source.images();
+        assert_eq!(images.len(), 2);
+        assert_eq!(
+            (images[0].name(), images[0].size(), images[0].format()),
+            ("rocks", (3, 2), ImageFormat::R8)
+        );
+        assert_eq!(images[0].texels(), [0x00, 0xff, 0x7f, 0x80, 0x01, 0x02]);
+        assert_eq!((images[1].name(), images[1].size()), ("pebbles", (1, 1)));
+        assert_eq!(images[1].texels(), [0x2a]);
+        assert_eq!(
+            source.pragma_lines(),
+            [(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6), (7, 8)]
+        );
+        assert!(check(BODY).expect("a Ghostty shader").images().is_empty());
+    }
+
+    #[test]
+    fn source_tililix_image_data_must_match_the_size_exactly() {
+        let length = |line, got, expected| {
+            Err(SourceError::ImageDataLength {
+                line,
+                got,
+                expected,
+            })
+        };
+        let size = "#pragma tililix image rocks size 2x2 format r8\n";
+        assert!(with_images(&format!("{size}#pragma tililix image rocks data 00112233")).is_ok());
+        assert_eq!(with_images(size), length(2, 0, 4));
+        assert_eq!(
+            with_images(&format!("{size}#pragma tililix image rocks data 0011")),
+            length(2, 2, 4)
+        );
+        assert_eq!(
+            with_images(&format!(
+                "{size}#pragma tililix image rocks data 0011223344"
+            )),
+            length(3, 5, 4)
+        );
+        assert_eq!(
+            with_images(&format!(
+                "{size}#pragma tililix image rocks data 001122\n\
+                 #pragma tililix image rocks data 3344"
+            )),
+            length(4, 5, 4)
+        );
+    }
+
+    #[test]
+    fn source_tililix_image_data_needs_its_size_line_first() {
+        let undeclared = |line| Err(SourceError::ImageUndeclared { line });
+        assert_eq!(
+            with_images("#pragma tililix image rocks data 00"),
+            undeclared(2)
+        );
+        assert_eq!(
+            with_images(
+                "#pragma tililix image rocks data 00\n\
+                 #pragma tililix image rocks size 1x1 format r8"
+            ),
+            undeclared(2)
+        );
+        assert_eq!(
+            with_images(
+                "#pragma tililix image rocks size 1x1 format r8\n\
+                 #pragma tililix image pebbles data 00"
+            ),
+            undeclared(3)
+        );
+    }
+
+    #[test]
+    fn source_tililix_image_declared_twice() {
+        assert_eq!(
+            with_images(
+                "#pragma tililix image rocks size 1x1 format r8\n\
+                 #pragma tililix image rocks data 00\n\
+                 #pragma tililix image rocks size 1x1 format r8"
+            ),
+            Err(SourceError::ImageTwice { line: 4 })
+        );
+    }
+
+    #[test]
+    fn source_tililix_bad_image_data() {
+        let size = "#pragma tililix image rocks size 4x1 format r8\n";
+        for data in [
+            "data",
+            "data 0",
+            "data 012",
+            "data 0g",
+            "data zz",
+            "data 00.1",
+            "data 00 11",
+            "data 00-11",
+            "data été",
+            "data 0x00",
+        ] {
+            assert_eq!(
+                with_images(&format!("{size}#pragma tililix image rocks {data}")),
+                Err(SourceError::BadImageData { line: 3 }),
+                "{data}"
+            );
+        }
+    }
+
+    #[test]
+    fn source_tililix_bad_image_pragmas() {
+        for pragma in [
+            "#pragma tililix image",
+            "#pragma tililix image rocks",
+            "#pragma tililix image rocks size",
+            "#pragma tililix image rocks size 2x2",
+            "#pragma tililix image rocks format r8",
+            "#pragma tililix image rocks size 0x2 format r8",
+            "#pragma tililix image rocks size 02x2 format r8",
+            "#pragma tililix image rocks size 2X2 format r8",
+            "#pragma tililix image rocks size pane format r8",
+            "#pragma tililix image rocks size 2x2 format rgb8",
+            "#pragma tililix image rocks size 2x2 format RGBA8",
+            "#pragma tililix image rocks size 2x2 format R8",
+            "#pragma tililix image rocks size 2x2 format r8 format r8",
+            "#pragma tililix image rocks size 2x2 size 2x2 format r8",
+            "#pragma tililix image rocks size 2x2 format r8 extra",
+            "#pragma tililix image rocks colour r8 size 2x2",
+            "#pragma tililix image 9lives size 2x2 format r8",
+            "#pragma tililix image rocks pebbles size 2x2 format r8",
+            "#pragma tililix image rocks size 2x2 format r8 a b c d e f",
+        ] {
+            assert_eq!(
+                with_images(pragma),
+                Err(SourceError::BadImage { line: 2 }),
+                "{pragma}"
+            );
+        }
+        assert_eq!(
+            check(
+                "#pragma tililix\nvec4 background(vec2 p, vec4 c) {\n\
+                 #pragma tililix image rocks size 1x1 format r8\nreturn c; }\n"
+            ),
+            Err(SourceError::BadImage { line: 3 })
+        );
+    }
+
+    #[test]
+    fn source_tililix_images_are_at_most_512_a_side() {
+        for size in ["513x1", "1x513", "99999999999x1"] {
+            assert_eq!(
+                with_images(&format!(
+                    "#pragma tililix image rocks size {size} format r8"
+                )),
+                Err(SourceError::ImageTooLarge { line: 2 }),
+                "{size}"
+            );
+        }
+        assert!(with_images(&image_block("rocks", (512, 1), 128, 0)).is_ok());
+        assert!(with_images(&image_block("rocks", (1, 512), 128, 0)).is_ok());
+    }
+
+    #[test]
+    fn source_tililix_holds_at_most_two_images() {
+        let two = format!(
+            "{}{}",
+            image_block("a", (1, 1), 1, 0),
+            image_block("b", (1, 1), 1, 0)
+        );
+        assert_eq!(with_images(&two).expect("valid").images().len(), 2);
+        assert_eq!(
+            with_images(&format!("{two}#pragma tililix image c size 1x1 format r8")),
+            Err(SourceError::TooManyImages { line: 6 })
+        );
+    }
+
+    #[test]
+    fn source_tililix_image_names_avoid_glsl_and_tililix_words() {
+        let refused =
+            |name: &str| with_images(&format!("#pragma tililix image {name} size 1x1 format r8"));
+        for name in [
+            "tililixRocks",
+            "TililixCell",
+            "TILILIX_EDGE_TOP",
+            "gl_FragCoord",
+            "gl_rocks",
+            "a__b",
+            "floor",
+            "texture",
+            "texture2D",
+            "texelFetch",
+            "float",
+            "uniform",
+            "sampler2D",
+            "main",
+            "mainImage",
+            "BufferA",
+            "background",
+            "bufferB",
+            "iChannel0",
+            "CURSORSTYLE_BAR",
+            "été",
+        ] {
+            assert_eq!(
+                refused(name),
+                Err(SourceError::ImageName {
+                    line: 2,
+                    name: name.to_owned()
+                }),
+                "{name}"
+            );
+        }
+        assert_eq!(refused("_tl_rocks"), reserved(2, "_tl_rocks"));
+        for name in ["rocks", "Rocks2", "_pebbles", "noise_a"] {
+            let block = image_block(name, (1, 1), 1, 7);
+            assert!(with_images(&block).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
+    fn source_image_names_cover_every_prelude_declaration() {
+        let prelude = [
+            crate::shader::dialect::GLOBALS,
+            crate::shader::dialect::CURSOR_STYLES,
+            &crate::shader::tililix::prelude_for_tests(),
+        ]
+        .concat();
+        let declared = prelude.lines().filter_map(|line| {
+            let words: Vec<&str> = line
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .filter(|w| !w.is_empty())
+                .collect();
+            if line.starts_with("layout") {
+                return None;
+            }
+            match words.as_slice() {
+                ["define", name, ..] => Some(*name),
+                ["uniform", _, name, ..] if !line.contains('{') => Some(*name),
+                [_, name, ..] if line.contains('(') && !line.starts_with(' ') => Some(*name),
+                _ => None,
+            }
+        });
+        for name in declared.filter(|n| !n.starts_with("_tl_")) {
+            assert!(
+                matches!(
+                    with_images(&format!("#pragma tililix image {name} size 1x1 format r8")),
+                    Err(SourceError::ImageName { .. })
+                ),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn source_tililix_images_need_the_marker_first() {
+        let image = "#pragma tililix image rocks size 1x1 format r8\n\
+                     #pragma tililix image rocks data 00\n";
+        assert_eq!(
+            check(&format!("{image}#pragma tililix\n{DRAW}")),
+            Err(SourceError::MarkerAfterCode { line: 1 })
+        );
+        assert_eq!(
+            check(&format!("{image}{BODY}")),
+            Err(SourceError::MarkerAfterCode { line: 1 })
+        );
+    }
+
+    #[test]
+    fn source_a_512_square_image_fits_the_size_limit() {
+        let text = format!(
+            "#pragma tililix\n{}{DRAW}",
+            image_block("rocks", (512, 512), 128, 0xa5)
+        );
+        assert!(text.len() < MAX_SOURCE_BYTES, "{} bytes", text.len());
+        let source = check(&text).expect("valid");
+        assert_eq!(source.images()[0].texels().len(), 512 * 512);
+        assert!(source.images()[0].texels().iter().all(|&b| b == 0xa5));
+    }
+
+    #[test]
+    fn source_tililix_rgba8_images_hold_four_bytes_a_texel() {
+        let source = with_images(
+            "#pragma tililix image moss size 2x1 format rgba8\n\
+             #pragma tililix image moss data 0080ffff\n\
+             #pragma tililix image moss data BC402080",
+        )
+        .expect("valid");
+        let moss = &source.images()[0];
+        assert_eq!((moss.size(), moss.format()), ((2, 1), ImageFormat::Rgba8));
+        assert_eq!(
+            moss.texels(),
+            [0x00, 0x80, 0xff, 0xff, 0xbc, 0x40, 0x20, 0x80]
+        );
+        let size = "#pragma tililix image moss size 2x1 format rgba8\n";
+        assert_eq!(
+            with_images(&format!("{size}#pragma tililix image moss data 0080ffff")),
+            Err(SourceError::ImageDataLength {
+                line: 2,
+                got: 4,
+                expected: 8
+            })
+        );
+        assert_eq!(
+            with_images(&format!(
+                "{size}#pragma tililix image moss data 0080ffffbc40208000"
+            )),
+            Err(SourceError::ImageDataLength {
+                line: 3,
+                got: 9,
+                expected: 8
+            })
+        );
+        assert_eq!(
+            with_images("#pragma tililix image moss size 513x1 format rgba8"),
+            Err(SourceError::ImageTooLarge { line: 2 })
+        );
+    }
+
+    #[test]
+    fn source_a_512_square_rgba8_image_fits_and_validates_quickly() {
+        let text = format!(
+            "#pragma tililix\n{}{DRAW}",
+            format_block("rocks", (512, 512), ("rgba8", 4), 128, 0x5a)
+        );
+        assert!(text.len() < MAX_SOURCE_BYTES, "{} bytes", text.len());
+        let start = thread_cpu_time();
+        let source = check(&text).expect("valid");
+        let program = crate::shader::tililix::assemble_tililix(
+            crate::shader::dialect::ShaderDialect::Essl30,
+            &source,
+            TililixFunction::Background,
+        );
+        let spent = thread_cpu_time().saturating_sub(start);
+        assert!(spent < Duration::from_secs(5), "{spent:?}");
+        assert!(!program.contains("#pragma"));
+        assert_eq!(source.images()[0].texels().len(), 512 * 512 * 4);
+    }
+
+    #[test]
+    fn source_one_byte_image_lines_stay_linear() {
+        let text = format!(
+            "#pragma tililix\n{}{DRAW}",
+            image_block("rocks", (256, 256), 1, 3)
+        );
+        let start = thread_cpu_time();
+        let source = check(&text).expect("valid");
+        let program = crate::shader::tililix::assemble_tililix(
+            crate::shader::dialect::ShaderDialect::Essl30,
+            &source,
+            TililixFunction::Background,
+        );
+        let spent = thread_cpu_time().saturating_sub(start);
+        assert!(spent < Duration::from_secs(5), "{spent:?}");
+        assert!(!program.contains("#pragma"));
+    }
+
+    /// `indices` packed MSB-first, `bits` each, the last byte zero-padded.
+    fn pack(indices: &[u8], bits: u32) -> Vec<u8> {
+        let mut out = vec![0u8; (indices.len() * bits as usize).div_ceil(8)];
+        for (i, &index) in indices.iter().enumerate() {
+            for bit in 0..bits as usize {
+                if index >> (bits as usize - 1 - bit) & 1 == 1 {
+                    let at = i * bits as usize + bit;
+                    out[at / 8] |= 0x80 >> (at % 8);
+                }
+            }
+        }
+        out
+    }
+
+    /// `bytes` in base64 with `-` for `/`, unpadded.
+    fn base64(bytes: &[u8]) -> String {
+        const ALPHABET: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let word = chunk
+                .iter()
+                .enumerate()
+                .fold(0u32, |w, (i, &b)| w | u32::from(b) << (16 - 8 * i));
+            for i in 0..=chunk.len() {
+                out.push(char::from(ALPHABET[(word >> (18 - 6 * i) & 63) as usize]));
+            }
+        }
+        out
+    }
+
+    /// Bits an index takes with `colours` palette entries.
+    fn index_bits(colours: usize) -> u32 {
+        usize::BITS - (colours - 1).leading_zeros()
+    }
+
+    /// The pragma block of an indexed image: its palette, 8 colours a line, then its packed
+    /// `indices` as data lines of `per_line` characters.
+    fn indexed_block(
+        name: &str,
+        (width, height): (u32, u32),
+        palette: &[[u8; 3]],
+        indices: &[u8],
+        per_line: usize,
+    ) -> String {
+        let mut text =
+            format!("#pragma tililix image {name} size {width}x{height} format indexed\n");
+        for colours in palette.chunks(8) {
+            let hex: Vec<String> = colours
+                .iter()
+                .map(|[r, g, b]| format!("{r:02x}{g:02x}{b:02x}"))
+                .collect();
+            text.push_str(&format!(
+                "#pragma tililix image {name} palette {}\n",
+                hex.join(" ")
+            ));
+        }
+        let data = base64(&pack(indices, index_bits(palette.len())));
+        for chunk in data.as_bytes().chunks(per_line) {
+            text.push_str(&format!(
+                "#pragma tililix image {name} data {}\n",
+                std::str::from_utf8(chunk).expect("ASCII")
+            ));
+        }
+        text
+    }
+
+    /// The RGBA texels `indices` expand to: each palette entry, opaque.
+    fn expanded(palette: &[[u8; 3]], indices: &[u8]) -> Vec<u8> {
+        indices
+            .iter()
+            .flat_map(|&i| {
+                let [r, g, b] = palette[usize::from(i)];
+                [r, g, b, 0xff]
+            })
+            .collect()
+    }
+
+    /// `colours` distinct palette entries.
+    fn palette_of(colours: usize) -> Vec<[u8; 3]> {
+        (0..colours)
+            .map(|i| [i as u8, (i * 37) as u8, 255 - i as u8])
+            .collect()
+    }
+
+    #[test]
+    fn source_tililix_indexed_images_expand_to_opaque_srgb_texels() {
+        let source = with_images(
+            "#pragma tililix image moss size 2x2 format indexed\n\
+             #pragma tililix image moss palette 0080ff BC4020\n\
+             #pragma tililix image moss palette 000000 ffffff 102030\n\
+             #pragma tililix image moss data i\n\
+             #pragma tililix image moss data IA // indices 4 2 1 0, then padding",
+        )
+        .expect("valid");
+        let moss = &source.images()[0];
+        assert_eq!((moss.size(), moss.format()), ((2, 2), ImageFormat::Rgba8));
+        assert_eq!(
+            moss.texels(),
+            [
+                0x10, 0x20, 0x30, 0xff, 0x00, 0x00, 0x00, 0xff, 0xbc, 0x40, 0x20, 0xff, 0x00, 0x80,
+                0xff, 0xff
+            ]
+        );
+    }
+
+    #[test]
+    fn source_tililix_indexed_images_unpack_every_index_width() {
+        for colours in [2, 3, 5, 16, 32, 255, 256] {
+            let palette = palette_of(colours);
+            let indices: Vec<u8> = (0..15).map(|i| (i * 7 % colours) as u8).collect();
+            let block = indexed_block("rocks", (5, 3), &palette, &indices, 5);
+            let source = with_images(&block).expect("valid");
+            assert_eq!(
+                source.images()[0].texels(),
+                expanded(&palette, &indices),
+                "{colours} colours"
+            );
+        }
+    }
+
+    #[test]
+    fn source_tililix_indexed_data_must_match_the_size_exactly() {
+        let head = "#pragma tililix image rocks size 4x4 format indexed\n\
+                    #pragma tililix image rocks palette 000000 111111 222222 333333 444444\n";
+        let length = |line, got, expected| {
+            Err(SourceError::ImageDataLength {
+                line,
+                got,
+                expected,
+            })
+        };
+        // 16 indices × 3 bits: 6 bytes, 8 characters.
+        assert!(with_images(&format!("{head}#pragma tililix image rocks data AAAAAAAA")).is_ok());
+        assert_eq!(
+            with_images(&format!("{head}#pragma tililix image rocks data AAAAAAA")),
+            length(2, 5, 6)
+        );
+        assert_eq!(
+            with_images(&format!(
+                "{head}#pragma tililix image rocks data AAAA\n\
+                 #pragma tililix image rocks data AAAAA"
+            )),
+            length(5, 7, 6)
+        );
+        assert_eq!(with_images(head), length(2, 0, 6));
+    }
+
+    #[test]
+    fn source_tililix_indexed_indices_stay_inside_the_palette() {
+        let head = "#pragma tililix image rocks size 4x4 format indexed\n\
+                    #pragma tililix image rocks palette 000000 111111 222222 333333 444444\n";
+        // The eighth index is 7 (the last 3 bits of `H`), past the five colours.
+        assert_eq!(
+            with_images(&format!(
+                "{head}#pragma tililix image rocks data AAA\n\
+                 #pragma tililix image rocks data H-AAA"
+            )),
+            Err(SourceError::ImageIndex {
+                line: 5,
+                index: 7,
+                colours: 5
+            })
+        );
+        assert_eq!(
+            with_images(&format!("{head}#pragma tililix image rocks data AAAAAAAF")),
+            Err(SourceError::ImageIndex {
+                line: 4,
+                index: 5,
+                colours: 5
+            })
+        );
+    }
+
+    #[test]
+    fn source_tililix_palettes_hold_2_to_256_colours() {
+        let colours = |line, colours| Err(SourceError::ImagePaletteLength { line, colours });
+        let size = "#pragma tililix image rocks size 1x1 format indexed\n";
+        assert_eq!(
+            with_images(&format!(
+                "{size}#pragma tililix image rocks palette 000000\n\
+                 #pragma tililix image rocks data AA"
+            )),
+            colours(4, 1)
+        );
+        assert_eq!(
+            with_images(&format!("{size}#pragma tililix image rocks data AA")),
+            colours(3, 0)
+        );
+        assert_eq!(with_images(size), colours(2, 0));
+        let block = indexed_block("rocks", (1, 1), &palette_of(256), &[255], 4);
+        assert!(with_images(&block).is_ok());
+        assert_eq!(
+            with_images(&block.replace(
+                " data ",
+                " palette 000000\n#pragma tililix image rocks data "
+            )),
+            colours(35, 257)
+        );
+    }
+
+    #[test]
+    fn source_tililix_bad_palettes() {
+        let size = "#pragma tililix image rocks size 1x1 format indexed\n";
+        for palette in [
+            "palette",
+            "palette 00000",
+            "palette 0000000",
+            "palette 00000g",
+            "palette 000000,ffffff",
+            "palette 000000-ffffff",
+            "palette 0x0000",
+            "palette 00.000",
+            "palette ééé",
+        ] {
+            assert_eq!(
+                with_images(&format!("{size}#pragma tililix image rocks {palette}")),
+                Err(SourceError::BadImagePalette { line: 3 }),
+                "{palette}"
+            );
+        }
+        assert_eq!(
+            with_images(
+                "#pragma tililix image rocks size 1x1 format r8\n\
+                 #pragma tililix image rocks palette 000000 ffffff"
+            ),
+            Err(SourceError::BadImagePalette { line: 3 })
+        );
+        assert_eq!(
+            with_images(&format!(
+                "{size}#pragma tililix image rocks palette 000000 ffffff\n\
+                 #pragma tililix image rocks data AA\n\
+                 #pragma tililix image rocks palette 000000"
+            )),
+            Err(SourceError::BadImagePalette { line: 5 })
+        );
+        assert_eq!(
+            with_images("#pragma tililix image rocks palette 000000 ffffff"),
+            Err(SourceError::ImageUndeclared { line: 2 })
+        );
+    }
+
+    #[test]
+    fn source_tililix_bad_indexed_data() {
+        let head = "#pragma tililix image rocks size 4x4 format indexed\n\
+                    #pragma tililix image rocks palette 000000 111111 222222 333333 444444\n";
+        for data in [
+            "data",
+            "data AAAA/AAA",
+            "data AAAA_AAA",
+            "data AAAAAA==",
+            "data AAAA.AAA",
+            "data AAAA AAAA",
+            "data AAAA*AAA",
+            "data AAAAéA",
+        ] {
+            assert_eq!(
+                with_images(&format!("{head}#pragma tililix image rocks {data}")),
+                Err(SourceError::BadImageData { line: 4 }),
+                "{data}"
+            );
+        }
+    }
+
+    #[test]
+    fn source_a_192_square_indexed_image_validates_quickly() {
+        let palette = palette_of(32);
+        let indices: Vec<u8> = (0..192 * 192).map(|i| (i * 13 % 32) as u8).collect();
+        let text = format!(
+            "#pragma tililix\n{}{DRAW}",
+            indexed_block("rocks", (192, 192), &palette, &indices, 128)
+        );
+        let start = thread_cpu_time();
+        let source = check(&text).expect("valid");
+        let spent = thread_cpu_time().saturating_sub(start);
+        assert!(spent < Duration::from_secs(5), "{spent:?}");
+        assert_eq!(source.images()[0].texels(), expanded(&palette, &indices));
+    }
+
     /// Physical lines of `bytes`: LF, CR LF and a lone CR each end one.
     fn physical_lines(bytes: &[u8]) -> usize {
         1 + bytes
@@ -1440,6 +2603,17 @@ mod tests {
             Just(b"}".to_vec()),
             Just(b"\r".to_vec()),
             Just(b"##".to_vec()),
+            Just(b"image".to_vec()),
+            Just(b"rocks".to_vec()),
+            Just(b"data".to_vec()),
+            Just(b"00ff".to_vec()),
+            Just(b"2x2".to_vec()),
+            Just(b"format".to_vec()),
+            Just(b"r8".to_vec()),
+            Just(b"indexed".to_vec()),
+            Just(b"palette".to_vec()),
+            Just(b"00ff00".to_vec()),
+            Just(b"+-".to_vec()),
             prop::collection::vec(any::<u8>(), 0..8),
         ];
         prop::collection::vec(piece, 0..64).prop_map(|pieces| pieces.concat())
@@ -1486,6 +2660,50 @@ mod tests {
                     }
                 }
             }
+        }
+
+        #[test]
+        fn validate_images_round_trip(
+            (width, height, texels) in (1u32..6, 1u32..6).prop_flat_map(|(w, h)| {
+                (Just(w), Just(h), prop::collection::vec(any::<u8>(), (w * h) as usize))
+            }),
+            per_line in 1usize..8,
+            upper in any::<bool>(),
+        ) {
+            let mut text = format!(
+                "#pragma tililix\n#pragma tililix image rocks size {width}x{height} format r8\n"
+            );
+            for chunk in texels.chunks(per_line) {
+                let hex: String = chunk
+                    .iter()
+                    .map(|b| if upper { format!("{b:02X}") } else { format!("{b:02x}") })
+                    .collect();
+                text.push_str(&format!("#pragma tililix image rocks data {hex}\n"));
+            }
+            text.push_str(DRAW);
+            let source = validate(text.into_bytes()).expect("valid");
+            prop_assert_eq!(source.images()[0].texels(), &texels[..]);
+        }
+
+        #[test]
+        fn validate_indexed_images_round_trip(
+            (colours, width, height, indices) in (2usize..=256, 1u32..8, 1u32..8)
+                .prop_flat_map(|(c, w, h)| {
+                    (
+                        Just(c),
+                        Just(w),
+                        Just(h),
+                        prop::collection::vec(0..c, (w * h) as usize)
+                            .prop_map(|v| v.into_iter().map(|i| i as u8).collect::<Vec<u8>>()),
+                    )
+                }),
+            per_line in 1usize..12,
+        ) {
+            let palette = palette_of(colours);
+            let block = indexed_block("rocks", (width, height), &palette, &indices, per_line);
+            let source = validate(format!("#pragma tililix\n{block}{DRAW}").into_bytes())
+                .expect("valid");
+            prop_assert_eq!(source.images()[0].texels(), &expanded(&palette, &indices)[..]);
         }
 
         #[test]

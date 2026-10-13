@@ -602,10 +602,11 @@ pub(crate) mod epoxy_gl {
     }
 
     impl TexelFormat {
-        /// Pictures: premultiplied linear stored as sRGB (encode on write, decode on sample).
+        /// Pictures (premultiplied linear) and rgba8 shader images: stored as sRGB, encoded on
+        /// write, decoded on sample.
         pub(crate) const SRGB8_ALPHA8: Self =
             Self::new(glow::SRGB8_ALPHA8, glow::RGBA, glow::UNSIGNED_BYTE, 4);
-        /// The opacity limit.
+        /// The opacity limit and r8 shader images.
         pub(crate) const R8: Self = Self::new(glow::R8, glow::RED, glow::UNSIGNED_BYTE, 1);
         /// 16-bit buffers.
         pub(crate) const RGBA16F: Self = Self::new(glow::RGBA16F, glow::RGBA, glow::HALF_FLOAT, 8);
@@ -797,6 +798,59 @@ pub(crate) mod epoxy_gl {
                     texel.ty,
                     glow::PixelUnpackData::Slice(pixels),
                 );
+                self.ctx.bind_texture(glow::TEXTURE_2D, None);
+                Ok(texture)
+            }
+        }
+
+        /// A shader image: `REPEAT` on both axes, `LINEAR_MIPMAP_LINEAR` / `LINEAR` with its
+        /// mipmaps generated, filled from `pixels` (exactly width × height texels of `texel`,
+        /// tight rows, first row at t = 0). Uploaded with alignment 1, so odd-width one-byte
+        /// rows need no padding.
+        pub(crate) fn texture_new_tiling(
+            &self,
+            texel: TexelFormat,
+            size: (u32, u32),
+            pixels: &[u8],
+        ) -> Result<glow::NativeTexture, GlError> {
+            let (width, height) = (gl_int(size.0)?, gl_int(size.1)?);
+            let needed = size.0 as usize * size.1 as usize * texel.bytes;
+            if pixels.len() != needed {
+                return Err(GlError::Other(format!(
+                    "{} bytes for a {}x{} image, {needed} needed",
+                    pixels.len(),
+                    size.0,
+                    size.1
+                )));
+            }
+            // SAFETY: context current; `pixels` holds exactly width × height texels of `texel`
+            // (checked above) and unpacking is reset to tight rows, alignment 1, before the
+            // upload.
+            unsafe {
+                let texture = self.ctx.create_texture().map_err(GlError::Other)?;
+                self.ctx.bind_texture(glow::TEXTURE_2D, Some(texture));
+                for (parameter, value) in [
+                    (glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR),
+                    (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
+                    (glow::TEXTURE_WRAP_S, glow::REPEAT),
+                    (glow::TEXTURE_WRAP_T, glow::REPEAT),
+                ] {
+                    self.ctx
+                        .tex_parameter_i32(glow::TEXTURE_2D, parameter, value as i32);
+                }
+                self.unpack_rows(0, 0, 0);
+                self.ctx.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    texel.internal as i32,
+                    width,
+                    height,
+                    0,
+                    texel.format,
+                    texel.ty,
+                    glow::PixelUnpackData::Slice(Some(pixels)),
+                );
+                self.ctx.generate_mipmap(glow::TEXTURE_2D);
                 self.ctx.bind_texture(glow::TEXTURE_2D, None);
                 Ok(texture)
             }
