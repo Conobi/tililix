@@ -38,7 +38,8 @@ pub mod terminal;
 
 pub use cell::{Cell, CellAttributes, CellFlags, Color};
 pub use input::{
-    encode_focus, Key, KeyAction, KeyEncoder, Modifiers, MouseAction, MouseButton, MouseEncoder,
+    encode_focus, Key, KeyAction, KeyEncoder, KeyEvent, Modifiers, MouseAction, MouseButton,
+    MouseEncoder,
 };
 pub use kitty_graphics::{
     enable_kitty_graphics, install_png_decoder, register_png_decoder, ImageData, KittyGraphics,

@@ -231,6 +231,53 @@ impl Drop for KeyEncoder {
     }
 }
 
+/// A key event for an encoder that sets the event's other fields itself
+/// (tililix-gtk's). It owns the event and a copy of the text: libghostty keeps
+/// the text pointer without copying, so the copy lives until the next
+/// [`KeyEvent::set_utf8`].
+pub struct KeyEvent {
+    raw: ffi::GhosttyKeyEvent,
+    text: String,
+}
+
+impl KeyEvent {
+    /// Allocates the event.
+    pub fn new() -> Result<Self, VtError> {
+        let raw =
+            ffi::key_event_new().map_err(|rc| VtError::InitFailed("ghostty_key_event_new", rc))?;
+        Ok(Self {
+            raw,
+            text: String::new(),
+        })
+    }
+
+    /// Marks the event as typed during an input-method composition: the
+    /// encoder then encodes only modifier keys.
+    pub fn set_composing(&mut self, composing: bool) {
+        ffi::key_event_set_composing(self.raw, composing);
+    }
+
+    /// Sets the event's text (`""` clears it); the unshifted codepoint is
+    /// left alone.
+    pub fn set_utf8(&mut self, text: &str) {
+        self.text.clear();
+        self.text.push_str(text);
+        ffi::key_event_set_utf8(self.raw, &self.text);
+    }
+
+    /// The handle for the other setters and the encode call; live as long
+    /// as `self`.
+    pub fn as_raw(&self) -> ffi::GhosttyKeyEvent {
+        self.raw
+    }
+}
+
+impl Drop for KeyEvent {
+    fn drop(&mut self) {
+        ffi::key_event_free(self.raw);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Mouse input
 // ---------------------------------------------------------------------------

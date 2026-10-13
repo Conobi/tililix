@@ -27,7 +27,7 @@ pub enum ScrollAction {
 /// into PTY bytes.
 pub struct GhosttyInput {
     key_encoder: ffi::GhosttyKeyEncoder,
-    key_event: ffi::GhosttyKeyEvent,
+    key_event: tililix_vt::KeyEvent,
     mouse_encoder: ffi::GhosttyMouseEncoder,
     mouse_event: ffi::GhosttyMouseEvent,
     /// Track currently-pressed hardware keycodes to detect repeats.
@@ -54,13 +54,7 @@ impl GhosttyInput {
             "ghostty_key_encoder_new failed: {rc}"
         );
 
-        let mut key_event: ffi::GhosttyKeyEvent = std::ptr::null_mut();
-        let rc = unsafe { ffi::ghostty_key_event_new(std::ptr::null(), &mut key_event) };
-        assert_eq!(
-            rc,
-            ffi::GHOSTTY_SUCCESS,
-            "ghostty_key_event_new failed: {rc}"
-        );
+        let key_event = tililix_vt::KeyEvent::new().expect("ghostty_key_event_new failed");
 
         let mut mouse_encoder: ffi::GhosttyMouseEncoder = std::ptr::null_mut();
         let rc = unsafe { ffi::ghostty_mouse_encoder_new(std::ptr::null(), &mut mouse_encoder) };
@@ -291,7 +285,7 @@ impl GhosttyInput {
     // -----------------------------------------------------------------------
 
     fn encode_key_inner(
-        &self,
+        &mut self,
         keyval: gdk::Key,
         keycode: u32,
         state: gdk::ModifierType,
@@ -310,20 +304,20 @@ impl GhosttyInput {
 
         // 3. Set key and action.
         unsafe {
-            ffi::ghostty_key_event_set_key(self.key_event, gkey);
-            ffi::ghostty_key_event_set_action(self.key_event, action);
+            ffi::ghostty_key_event_set_key(self.key_event.as_raw(), gkey);
+            ffi::ghostty_key_event_set_action(self.key_event.as_raw(), action);
         }
 
         // 4. Build modifier bitmask.
         let mods = gdk_mods_to_ghostty(state, keycode);
         unsafe {
-            ffi::ghostty_key_event_set_mods(self.key_event, mods);
+            ffi::ghostty_key_event_set_mods(self.key_event.as_raw(), mods);
         }
 
         // 5. Unshifted codepoint for the Kitty protocol.
         let ucp = unshifted_codepoint(keyval);
         unsafe {
-            ffi::ghostty_key_event_set_unshifted_codepoint(self.key_event, ucp);
+            ffi::ghostty_key_event_set_unshifted_codepoint(self.key_event.as_raw(), ucp);
         }
 
         // 6. Consumed modifiers.
@@ -333,47 +327,20 @@ impl GhosttyInput {
             0
         };
         unsafe {
-            ffi::ghostty_key_event_set_consumed_mods(self.key_event, consumed);
+            ffi::ghostty_key_event_set_consumed_mods(self.key_event.as_raw(), consumed);
         }
 
         // 7. Not composing (IME integration deferred).
-        unsafe {
-            ffi::ghostty_key_event_set_composing(self.key_event, false);
-        }
+        self.key_event.set_composing(false);
 
-        // 8. Attach UTF-8 text (only for press/repeat, not release).
-        let text_bytes: Vec<u8>;
-        if is_press_or_repeat {
-            if let Some(ch) = keyval.to_unicode() {
-                if !ch.is_control() || ch == ' ' {
-                    let mut buf = [0u8; 4];
-                    let s = ch.encode_utf8(&mut buf);
-                    text_bytes = s.as_bytes().to_vec();
-                    unsafe {
-                        ffi::ghostty_key_event_set_utf8(
-                            self.key_event,
-                            text_bytes.as_ptr(),
-                            text_bytes.len(),
-                        );
-                    }
-                } else {
-                    unsafe {
-                        ffi::ghostty_key_event_set_utf8(self.key_event, std::ptr::null(), 0);
-                    }
-                    text_bytes = Vec::new();
-                }
-            } else {
-                unsafe {
-                    ffi::ghostty_key_event_set_utf8(self.key_event, std::ptr::null(), 0);
-                }
-                text_bytes = Vec::new();
-            }
+        // 8. UTF-8 text (only for press/repeat, not release); the event keeps
+        //    its own copy until the next call.
+        let text = if is_press_or_repeat {
+            keyval_text(keyval)
         } else {
-            unsafe {
-                ffi::ghostty_key_event_set_utf8(self.key_event, std::ptr::null(), 0);
-            }
-            text_bytes = Vec::new();
-        }
+            None
+        };
+        self.key_event.set_utf8(text.as_deref().unwrap_or(""));
 
         // 9. Encode via the ghostty encoder.
         let mut buf = [0u8; 128];
@@ -381,7 +348,7 @@ impl GhosttyInput {
         let rc = unsafe {
             ffi::ghostty_key_encoder_encode(
                 self.key_encoder,
-                self.key_event,
+                self.key_event.as_raw(),
                 buf.as_mut_ptr(),
                 buf.len(),
                 &mut written,
@@ -393,11 +360,7 @@ impl GhosttyInput {
         }
 
         // 10. Fallback: if encoder produced nothing and we have text, send raw text.
-        if is_press_or_repeat && !text_bytes.is_empty() {
-            return Some(text_bytes);
-        }
-
-        None
+        text.map(String::into_bytes)
     }
 
     // -----------------------------------------------------------------------
@@ -464,7 +427,6 @@ impl Drop for GhosttyInput {
         unsafe {
             ffi::ghostty_mouse_event_free(self.mouse_event);
             ffi::ghostty_mouse_encoder_free(self.mouse_encoder);
-            ffi::ghostty_key_event_free(self.key_event);
             ffi::ghostty_key_encoder_free(self.key_encoder);
         }
     }
@@ -880,6 +842,15 @@ fn gdk_mods_to_ghostty(state: gdk::ModifierType, keycode: u32) -> ffi::GhosttyMo
 // ---------------------------------------------------------------------------
 // Unshifted codepoint (for Kitty protocol)
 // ---------------------------------------------------------------------------
+
+/// The text a key types by itself: its character, unless it is a control
+/// character (the encoder owns those).
+fn keyval_text(keyval: gdk::Key) -> Option<String> {
+    keyval
+        .to_unicode()
+        .filter(|ch| !ch.is_control())
+        .map(String::from)
+}
 
 /// Return the unshifted codepoint for a key (the character with no modifiers
 /// on a US layout).

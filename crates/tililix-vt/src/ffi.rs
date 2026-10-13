@@ -1752,6 +1752,48 @@ pub(crate) fn key_event_set_text(event: GhosttyKeyEvent, text: Option<&str>) {
     }
 }
 
+/// A new key event from the default allocator; free it with [`key_event_free`].
+pub(crate) fn key_event_new() -> Result<GhosttyKeyEvent, GhosttyResult> {
+    let mut event: GhosttyKeyEvent = std::ptr::null_mut();
+    // SAFETY: a null allocator selects the default one; `event` is written
+    // on success only.
+    let rc = unsafe { ghostty_key_event_new(std::ptr::null(), &mut event) };
+    if rc == GHOSTTY_SUCCESS {
+        Ok(event)
+    } else {
+        Err(rc)
+    }
+}
+
+/// Frees `event`, which must be live and is never used again.
+pub(crate) fn key_event_free(event: GhosttyKeyEvent) {
+    // SAFETY: `event` is live and dropped by its only owner (caller contract).
+    unsafe { ghostty_key_event_free(event) }
+}
+
+/// Marks `event` as typed during an input-method composition; the encoder
+/// then encodes only modifier keys. `event` must be live.
+pub(crate) fn key_event_set_composing(event: GhosttyKeyEvent, composing: bool) {
+    // SAFETY: `event` is live (caller contract).
+    unsafe { ghostty_key_event_set_composing(event, composing) }
+}
+
+/// Sets `event`'s UTF-8 text without touching its unshifted codepoint; `""`
+/// clears it.
+///
+/// `event` must be live. The library keeps the pointer without copying, so
+/// `text` must stay unchanged until the next encode of `event`.
+pub(crate) fn key_event_set_utf8(event: GhosttyKeyEvent, text: &str) {
+    let ptr = if text.is_empty() {
+        std::ptr::null()
+    } else {
+        text.as_ptr()
+    };
+    // SAFETY: `event` is live; `ptr` is null with length 0, or points at
+    // `text.len()` bytes that outlive the encode (caller contract).
+    unsafe { ghostty_key_event_set_utf8(event, ptr, text.len()) }
+}
+
 /// A zero-filled buffer from libghostty-vt's allocator, freed on drop
 /// unless handed to the library with [`GhosttyBuffer::into_raw`].
 ///
