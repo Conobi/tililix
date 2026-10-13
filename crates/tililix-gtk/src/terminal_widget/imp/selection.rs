@@ -220,6 +220,23 @@ impl HitGeometry {
         f64::from(self.cell_px.1) / self.scale
     }
 
+    /// Viewport cell `(row, col)` as `(x, y, width, height)` in logical
+    /// surface px (widget px), rounded outward so the cell is fully inside.
+    pub(in crate::terminal_widget) fn cell_rect_logical(
+        &self,
+        row: usize,
+        col: usize,
+    ) -> (i32, i32, i32, i32) {
+        let (cw, ch) = (f64::from(self.cell_px.0), f64::from(self.cell_px.1));
+        let inset = f64::from(self.top_inset_px);
+        let logical = |device: f64| device / self.scale;
+        let x = logical(col as f64 * cw).floor();
+        let y = logical(inset + row as f64 * ch).floor();
+        let right = logical((col + 1) as f64 * cw).ceil();
+        let bottom = logical(inset + (row + 1) as f64 * ch).ceil();
+        (x as i32, y as i32, (right - x) as i32, (bottom - y) as i32)
+    }
+
     /// Device px below the inset strip: the screen the mouse encoder reports against.
     pub(in crate::terminal_widget) fn grid_area_px(&self) -> (u32, u32) {
         (
@@ -639,6 +656,26 @@ mod tests {
     use super::*;
     use tililix_vt::snapshot::Snapshot;
     use tililix_vt::Terminal;
+
+    /// The cursor cell's rect for the input method: the inset counts, and a
+    /// fractional scale rounds outward so the whole cell is covered.
+    #[test]
+    fn a_cell_rect_rounds_outward_in_logical_px() {
+        let hidpi = HitGeometry {
+            scale: 2.0,
+            top_inset_px: 40,
+            size_px: (800, 600),
+            cell_px: (16, 32),
+        };
+        assert_eq!(hidpi.cell_rect_logical(1, 3), (24, 36, 8, 16));
+        let fractional = HitGeometry {
+            scale: 1.25,
+            top_inset_px: 0,
+            size_px: (800, 600),
+            cell_px: (9, 19),
+        };
+        assert_eq!(fractional.cell_rect_logical(0, 1), (7, 0, 8, 16));
+    }
 
     /// 3 rows over 5 numbered lines, scrolled up one row: rows l1, l2, l3.
     fn scrolled() -> Snapshot {
