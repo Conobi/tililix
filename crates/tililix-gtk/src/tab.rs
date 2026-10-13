@@ -74,9 +74,13 @@ mod imp {
         /// The `terminal.*` action group, re-inserted on popovers anchored
         /// outside this widget (title, tab).
         pub(super) terminal_actions: RefCell<Option<gio::SimpleActionGroup>>,
-        /// Suppresses the privileged-paste warning for this tab after
-        /// the user has confirmed once.
+        /// Suppresses the privileged-paste warning for this tab once the
+        /// user ticked "Don't ask again in this tab" on it.
         pub(crate) sudo_paste_dismissed: Cell<bool>,
+        /// Suppresses the downloaded-script paste warning for this tab once
+        /// the user ticked "Don't ask again in this tab" on it; a privileged
+        /// download also needs `sudo_paste_dismissed`.
+        pub(crate) remote_script_paste_dismissed: Cell<bool>,
         /// Each pane's attention and progress widgets.
         pub(super) pane_status: RefCell<HashMap<PaneId, crate::pane_status::PaneStatusWidgets>>,
         /// The page and the attention/progress indicator last written to it.
@@ -127,6 +131,7 @@ mod imp {
                 tab_actions: RefCell::new(None),
                 terminal_actions: RefCell::new(None),
                 sudo_paste_dismissed: Cell::new(false),
+                remote_script_paste_dismissed: Cell::new(false),
                 pane_status: RefCell::new(HashMap::new()),
                 notify_indicator: RefCell::new(None),
                 attention_style: crate::scoped_css::ScopedStyle::new("tililix-tab-attention"),
