@@ -83,9 +83,11 @@ impl GhosttyInput {
 
     /// Encode a key-pressed event into PTY bytes.
     ///
-    /// `keyval` is the GDK key symbol, `keycode` is the hardware keycode,
-    /// `state` is the modifier mask. Returns `Some(bytes)` to write to the PTY,
-    /// or `None` if the key should not produce output (e.g. modifier-only press).
+    /// `commit` is the text the input method committed for this key; empty
+    /// means the keyval's own character. `composing` says a composition is in
+    /// progress: only modifier keys are then encoded, and no text is sent.
+    /// Text the encoder cannot fit in its buffer (a long commit) is sent
+    /// as is. `None` when the key produces nothing.
     ///
     /// Reads `terminal`'s modes during the call, so call it inside `with_terminal`.
     pub fn encode_key_press(
@@ -93,6 +95,8 @@ impl GhosttyInput {
         keyval: gdk::Key,
         keycode: u32,
         state: gdk::ModifierType,
+        commit: &str,
+        composing: bool,
         terminal: &tililix_vt::Terminal,
     ) -> Option<Vec<u8>> {
         let is_repeat = self.pressed_keys.contains(&keycode);
@@ -106,7 +110,20 @@ impl GhosttyInput {
             ffi::GHOSTTY_KEY_ACTION_PRESS
         };
 
-        self.encode_key_inner(keyval, keycode, state, terminal, action, true)
+        let text = if commit.is_empty() {
+            keyval_text(keyval)
+        } else {
+            Some(commit.to_owned())
+        };
+        self.encode_key_inner(
+            keyval,
+            keycode,
+            state,
+            terminal,
+            action,
+            text.as_deref(),
+            composing,
+        )
     }
 
     /// Encode a key-released event into PTY bytes.
@@ -120,6 +137,7 @@ impl GhosttyInput {
         keyval: gdk::Key,
         keycode: u32,
         state: gdk::ModifierType,
+        composing: bool,
         terminal: &tililix_vt::Terminal,
     ) -> Option<Vec<u8>> {
         self.pressed_keys.remove(&keycode);
@@ -129,7 +147,8 @@ impl GhosttyInput {
             state,
             terminal,
             ffi::GHOSTTY_KEY_ACTION_RELEASE,
-            false,
+            None,
+            composing,
         )
     }
 
@@ -284,6 +303,8 @@ impl GhosttyInput {
     // Private helpers (keyboard)
     // -----------------------------------------------------------------------
 
+    /// Encodes one key event; `text` is `None` for releases.
+    #[allow(clippy::too_many_arguments)]
     fn encode_key_inner(
         &mut self,
         keyval: gdk::Key,
@@ -291,7 +312,8 @@ impl GhosttyInput {
         state: gdk::ModifierType,
         terminal: &tililix_vt::Terminal,
         action: i32,
-        is_press_or_repeat: bool,
+        text: Option<&str>,
+        composing: bool,
     ) -> Option<Vec<u8>> {
         // 1. Sync encoder from terminal state.
         unsafe {
@@ -330,17 +352,11 @@ impl GhosttyInput {
             ffi::ghostty_key_event_set_consumed_mods(self.key_event.as_raw(), consumed);
         }
 
-        // 7. Not composing (IME integration deferred).
-        self.key_event.set_composing(false);
+        // 7. Composition state from the input method.
+        self.key_event.set_composing(composing);
 
-        // 8. UTF-8 text (only for press/repeat, not release); the event keeps
-        //    its own copy until the next call.
-        let text = if is_press_or_repeat {
-            keyval_text(keyval)
-        } else {
-            None
-        };
-        self.key_event.set_utf8(text.as_deref().unwrap_or(""));
+        // 8. The key's text (press/repeat only); the event keeps its own copy.
+        self.key_event.set_utf8(text.unwrap_or(""));
 
         // 9. Encode via the ghostty encoder.
         let mut buf = [0u8; 128];
@@ -359,8 +375,12 @@ impl GhosttyInput {
             return Some(buf[..written].to_vec());
         }
 
-        // 10. Fallback: if encoder produced nothing and we have text, send raw text.
-        text.map(String::into_bytes)
+        // 10. Nothing encoded, or text too long for the buffer (a long
+        //     input-method commit): the text itself, never while composing.
+        if composing {
+            return None;
+        }
+        text.filter(|t| !t.is_empty()).map(|t| t.as_bytes().to_vec())
     }
 
     // -----------------------------------------------------------------------
@@ -961,7 +981,8 @@ mod tests {
     fn a_letter_encodes_through_a_borrowed_terminal() {
         let terminal = terminal();
         let mut input = GhosttyInput::new();
-        let bytes = input.encode_key_press(gdk::Key::a, 38, gdk::ModifierType::empty(), &terminal);
+        let bytes =
+            input.encode_key_press(gdk::Key::a, 38, gdk::ModifierType::empty(), "", false, &terminal);
         assert_eq!(bytes.as_deref(), Some(&b"a"[..]));
     }
 
@@ -972,7 +993,7 @@ mod tests {
         terminal.feed(b"\x1b[?1h");
         let mut input = GhosttyInput::new();
         let bytes =
-            input.encode_key_press(gdk::Key::Up, 111, gdk::ModifierType::empty(), &terminal);
+            input.encode_key_press(gdk::Key::Up, 111, gdk::ModifierType::empty(), "", false, &terminal);
         assert_eq!(bytes.as_deref(), Some(&b"\x1bOA"[..]));
     }
 
@@ -1017,5 +1038,57 @@ mod tests {
             offenders.is_empty(),
             "raw_handle() outside input.rs: {offenders:?}"
         );
+    }
+
+    /// The text the input method committed for a key is the key's text,
+    /// not the keyval's character.
+    #[test]
+    fn an_im_commit_replaces_the_keyval_text() {
+        let terminal = terminal();
+        let mut input = GhosttyInput::new();
+        let bytes = input.encode_key_press(
+            gdk::Key::e,
+            26,
+            gdk::ModifierType::empty(),
+            "é",
+            false,
+            &terminal,
+        );
+        assert_eq!(bytes.as_deref(), Some("é".as_bytes()));
+    }
+
+    /// While the input method composes, a key sends nothing: no sequence and
+    /// no raw-text fallback.
+    #[test]
+    fn a_key_typed_while_composing_sends_nothing() {
+        let terminal = terminal();
+        let mut input = GhosttyInput::new();
+        let bytes = input.encode_key_press(
+            gdk::Key::a,
+            38,
+            gdk::ModifierType::empty(),
+            "",
+            true,
+            &terminal,
+        );
+        assert_eq!(bytes, None);
+    }
+
+    /// A commit longer than the encoder's 128-byte buffer arrives whole, as
+    /// plain text.
+    #[test]
+    fn a_commit_longer_than_the_buffer_is_sent_as_text() {
+        let terminal = terminal();
+        let mut input = GhosttyInput::new();
+        let commit = "語".repeat(100);
+        let bytes = input.encode_key_press(
+            gdk::Key::a,
+            38,
+            gdk::ModifierType::empty(),
+            &commit,
+            false,
+            &terminal,
+        );
+        assert_eq!(bytes.as_deref(), Some(commit.as_bytes()));
     }
 }

@@ -137,7 +137,7 @@ impl super::TerminalWidget {
             let encoded = imp.with_terminal(LockSite::Key, |t| {
                 let mut input_ref = imp.input.borrow_mut();
                 let input = input_ref.as_mut()?;
-                Some(input.encode_key_press(keyval, keycode, state, t))
+                Some(input.encode_key_press(keyval, keycode, state, "", false, t))
             });
             let Some(bytes) = encoded.flatten() else {
                 return glib::Propagation::Proceed;
@@ -190,7 +190,7 @@ impl super::TerminalWidget {
                 .with_terminal(LockSite::Key, |t| {
                     let mut input_ref = imp.input.borrow_mut();
                     let input = input_ref.as_mut()?;
-                    input.encode_key_release(keyval, keycode, state, t)
+                    input.encode_key_release(keyval, keycode, state, false, t)
                 })
                 .flatten();
 
