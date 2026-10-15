@@ -85,6 +85,9 @@ mod imp {
         /// while writes are set to Ask, this tab's panes write without
         /// asking. Not saved; a pane moved here follows this tab's flag.
         pub(crate) clipboard_write_allowed: Cell<bool>,
+        /// The same for clipboard reads: while reads are set to Ask, this
+        /// tab's panes share the clipboard without asking. Not saved.
+        pub(crate) clipboard_read_allowed: Cell<bool>,
         /// Each pane's attention and progress widgets.
         pub(super) pane_status: RefCell<HashMap<PaneId, crate::pane_status::PaneStatusWidgets>>,
         /// The page and the attention/progress indicator last written to it.
@@ -137,6 +140,7 @@ mod imp {
                 sudo_paste_dismissed: Cell::new(false),
                 remote_script_paste_dismissed: Cell::new(false),
                 clipboard_write_allowed: Cell::new(false),
+                clipboard_read_allowed: Cell::new(false),
                 pane_status: RefCell::new(HashMap::new()),
                 notify_indicator: RefCell::new(None),
                 attention_style: crate::scoped_css::ScopedStyle::new("tililix-tab-attention"),

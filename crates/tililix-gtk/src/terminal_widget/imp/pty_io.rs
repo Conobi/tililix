@@ -297,7 +297,7 @@ impl super::TerminalWidget {
                     obj.emit_by_name::<()>("bell", &[]);
                 }
                 AppliedEvent::ClipboardWrite(write) => self.apply_clipboard_write(write),
-                AppliedEvent::ClipboardRead(read) => self.answer_clipboard_read(&read, ""),
+                AppliedEvent::ClipboardRead(read) => self.apply_clipboard_read(read),
                 AppliedEvent::Exited => {
                     log::info!("shell exited, emitting shell-exited signal");
                     obj.emit_by_name::<()>("shell-exited", &[]);

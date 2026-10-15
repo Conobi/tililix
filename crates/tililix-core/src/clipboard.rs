@@ -128,6 +128,49 @@ pub fn preview(text: &str) -> Preview {
     }
 }
 
+/// How long a permission dialog's Allow stays disabled after a preview is
+/// shown, so a program cannot swap the text just before the user's click.
+pub const ALLOW_DELAY_MS: u64 = 1000;
+
+/// Whether a dialog's Allow may act: each preview shown gets a new sequence
+/// number and disarms Allow; only that preview's own delay arms it again,
+/// so a stale delay can never enable a newer preview early.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct AllowGate {
+    shown: u64,
+    armed: Option<u64>,
+}
+
+impl AllowGate {
+    /// A new preview is on screen: Allow is disarmed. Returns its sequence
+    /// number, for the delay that arms it.
+    pub fn show_new(&mut self) -> u64 {
+        self.shown = self.shown.wrapping_add(1);
+        self.armed = None;
+        self.shown
+    }
+
+    /// Arms Allow for preview `seq`; false (and nothing changes) when a
+    /// newer preview replaced it.
+    pub fn arm(&mut self, seq: u64) -> bool {
+        if seq != self.shown {
+            return false;
+        }
+        self.armed = Some(seq);
+        true
+    }
+
+    /// The sequence number of the preview on screen.
+    pub fn shown(&self) -> u64 {
+        self.shown
+    }
+
+    /// Allow may act on the preview on screen.
+    pub fn allows(&self) -> bool {
+        self.armed == Some(self.shown)
+    }
+}
+
 /// Whether a read may share `text`: not empty and at most [`READ_MAX_BYTES`].
 pub fn shareable(text: &str) -> bool {
     !text.is_empty() && text.len() <= READ_MAX_BYTES
@@ -278,6 +321,22 @@ mod tests {
         let shown = preview(&lines);
         assert_eq!(shown.text.lines().count(), PREVIEW_MAX_LINES);
         assert_eq!(shown.hidden_chars, lines.len() - shown.text.len());
+    }
+
+    #[test]
+    fn a_new_preview_disarms_allow_until_its_own_delay_ends() {
+        let mut gate = AllowGate::default();
+        let first = gate.show_new();
+        assert_eq!(gate.shown(), first);
+        assert!(!gate.allows(), "a dialog opens disarmed");
+        assert!(gate.arm(first));
+        assert!(gate.allows());
+        let second = gate.show_new();
+        assert!(!gate.allows(), "a replaced preview disarms Allow");
+        assert!(!gate.arm(first), "the first preview's delay is stale");
+        assert!(!gate.allows(), "a stale delay does not arm the new preview");
+        assert!(gate.arm(second));
+        assert!(gate.allows());
     }
 
     #[test]
