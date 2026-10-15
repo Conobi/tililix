@@ -589,9 +589,8 @@ impl super::TerminalWidget {
     /// Copies the text the drawn frame shows under the selection (the
     /// snapshot, not the live terminal), clamped to its viewport. The
     /// selection is kept, as in Ghostty's default (`selection-clear-on-copy = false`).
-    /// A non-empty copy emits `copied`, which shows the copy toast: it is
-    /// for user copies only, so a future OSC 52 or copy-on-select write must
-    /// not go through here.
+    /// A non-empty copy emits `copied`, which shows the copy toast; programs'
+    /// clipboard writes emit it from their own path.
     pub(crate) fn copy_selection_to_clipboard(
         &self,
         widget: &crate::terminal_widget::TerminalWidget,

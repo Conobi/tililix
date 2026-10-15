@@ -233,7 +233,8 @@ impl ObjectImpl for TerminalWidget {
                 Signal::builder("size-hint")
                     .param_types([String::static_type()])
                     .build(),
-                // A user copy put text on the clipboard.
+                // Text was put on the clipboard: a user copy, or a program's
+                // write the clipboard settings let through.
                 Signal::builder("copied").build(),
                 // The OSC 8 target under the pointer changed; empty when
                 // none is hovered.
@@ -331,6 +332,8 @@ impl ObjectImpl for TerminalWidget {
     }
 
     fn dispose(&self) {
+        // A closing pane's dialogs go with it, before anything they could act on.
+        self.close_clipboard_dialogs();
         // Stop blink and fallback key repeat timers.
         self.stop_cursor_blink();
         self.cancel_repeat_timer();

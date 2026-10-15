@@ -296,7 +296,7 @@ impl super::TerminalWidget {
                     obj.note_shader_event(ShaderEvent::Bell);
                     obj.emit_by_name::<()>("bell", &[]);
                 }
-                AppliedEvent::ClipboardWrite(_) => log::debug!("dropped a clipboard write"),
+                AppliedEvent::ClipboardWrite(write) => self.apply_clipboard_write(write),
                 AppliedEvent::ClipboardRead(read) => self.answer_clipboard_read(&read, ""),
                 AppliedEvent::Exited => {
                     log::info!("shell exited, emitting shell-exited signal");

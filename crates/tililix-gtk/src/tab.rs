@@ -81,6 +81,10 @@ mod imp {
         /// the user ticked "Don't ask again in this tab" on it; a privileged
         /// download also needs `sudo_paste_dismissed`.
         pub(crate) remote_script_paste_dismissed: Cell<bool>,
+        /// Set by "Don't ask again in this tab" on a clipboard write dialog:
+        /// while writes are set to Ask, this tab's panes write without
+        /// asking. Not saved; a pane moved here follows this tab's flag.
+        pub(crate) clipboard_write_allowed: Cell<bool>,
         /// Each pane's attention and progress widgets.
         pub(super) pane_status: RefCell<HashMap<PaneId, crate::pane_status::PaneStatusWidgets>>,
         /// The page and the attention/progress indicator last written to it.
@@ -132,6 +136,7 @@ mod imp {
                 terminal_actions: RefCell::new(None),
                 sudo_paste_dismissed: Cell::new(false),
                 remote_script_paste_dismissed: Cell::new(false),
+                clipboard_write_allowed: Cell::new(false),
                 pane_status: RefCell::new(HashMap::new()),
                 notify_indicator: RefCell::new(None),
                 attention_style: crate::scoped_css::ScopedStyle::new("tililix-tab-attention"),
@@ -4271,8 +4276,9 @@ impl TabWidget {
     /// rather than returned — its last reference falls here. Only ever called on
     /// a `PaneId` proven absent from `workspace.pane_ids()` (a genuine close).
     pub(crate) fn drop_pane(&self, pane_id: PaneId) {
-        if self.lift_terminal(pane_id).is_none() {
-            log::warn!("drop_pane: pane {pane_id} not registered in this tab");
+        match self.lift_terminal(pane_id) {
+            Some(terminal) => terminal.close_clipboard_dialogs(),
+            None => log::warn!("drop_pane: pane {pane_id} not registered in this tab"),
         }
         // The lifted terminal falls out of scope here, reaping the shell.
     }
@@ -4480,6 +4486,12 @@ impl TabWidget {
         let old_title_signal = imp.focused_title_signal.borrow_mut().take();
         if let Some((old_obj, old_id)) = old_title_signal {
             old_obj.disconnect(old_id);
+        }
+
+        // Closed panes' clipboard dialogs go with them (borrow ended first).
+        let closing: Vec<TerminalWidget> = imp.terminals.borrow().values().cloned().collect();
+        for terminal in &closing {
+            terminal.close_clipboard_dialogs();
         }
 
         while let Some(child) = self.first_child() {
