@@ -88,6 +88,51 @@ pub fn decide(policy: ClipboardPolicy, in_use: bool, tab_allowed: bool) -> Clipb
     }
 }
 
+/// Lines a preview shows at most.
+pub const PREVIEW_MAX_LINES: usize = 20;
+/// Characters (Unicode scalar values) a preview shows at most.
+pub const PREVIEW_MAX_CHARS: usize = 2000;
+/// Bytes of text a read may share; a larger clipboard is answered empty,
+/// without a dialog.
+pub const READ_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+/// What a permission dialog shows of untrusted clipboard text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Preview {
+    /// The start of the text, escaped for display (LF kept).
+    pub text: String,
+    /// Characters of the original left out, for the "+N more" line.
+    pub hidden_chars: usize,
+}
+
+/// The first [`PREVIEW_MAX_LINES`] lines or [`PREVIEW_MAX_CHARS`]
+/// characters of `text`, whichever ends first, counted on the original so
+/// no escape is ever cut, then escaped with
+/// [`crate::text::escape_for_display`] in [`crate::text::EscapeMode::Preview`].
+pub fn preview(text: &str) -> Preview {
+    let mut lines = 1;
+    let mut cut = text.len();
+    for (taken, (at, ch)) in text.char_indices().enumerate() {
+        if taken == PREVIEW_MAX_CHARS || (ch == '\n' && lines == PREVIEW_MAX_LINES) {
+            cut = at;
+            break;
+        }
+        if ch == '\n' {
+            lines += 1;
+        }
+    }
+    let (kept, rest) = text.split_at(cut);
+    Preview {
+        text: crate::text::escape_for_display(kept, crate::text::EscapeMode::Preview),
+        hidden_chars: rest.chars().count(),
+    }
+}
+
+/// Whether a read may share `text`: not empty and at most [`READ_MAX_BYTES`].
+pub fn shareable(text: &str) -> bool {
+    !text.is_empty() && text.len() <= READ_MAX_BYTES
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,5 +197,94 @@ mod tests {
         for wrong in ["Allow", " ask", "yes", ""] {
             assert_eq!(ClipboardPolicy::from_config_str(wrong), None, "{wrong:?}");
         }
+    }
+
+    use crate::text::{escape_for_display, EscapeMode};
+
+    #[test]
+    fn short_text_is_shown_whole() {
+        assert_eq!(
+            preview("hello\nworld"),
+            Preview {
+                text: "hello\nworld".into(),
+                hidden_chars: 0
+            }
+        );
+    }
+
+    #[test]
+    fn a_preview_stops_after_twenty_lines() {
+        let text: String = (0..25).map(|i| format!("l{i}\n")).collect();
+        let shown = preview(&text);
+        let want: Vec<String> = (0..20).map(|i| format!("l{i}")).collect();
+        assert_eq!(shown.text, want.join("\n"));
+        assert_eq!(
+            shown.hidden_chars,
+            text.len() - shown.text.len(),
+            "the 20th LF and what follows"
+        );
+        let exactly = want.join("\n");
+        assert_eq!(preview(&exactly).hidden_chars, 0);
+        assert_eq!(preview(&format!("{exactly}\n")).hidden_chars, 1);
+    }
+
+    #[test]
+    fn a_preview_stops_after_2000_characters_not_bytes() {
+        let shown = preview(&"é".repeat(2500));
+        assert_eq!(shown.text, "é".repeat(PREVIEW_MAX_CHARS));
+        assert_eq!(shown.hidden_chars, 500);
+        assert_eq!(preview(&"x".repeat(PREVIEW_MAX_CHARS)).hidden_chars, 0);
+    }
+
+    /// The cut is made on the original, then the kept part is escaped: an
+    /// escape is never cut, and a hostile character at the edge is either
+    /// shown escaped or counted as hidden.
+    #[test]
+    fn the_kept_part_is_escaped_after_the_cut() {
+        let escapes = "\x1b".repeat(3000);
+        let shown = preview(&escapes);
+        assert_eq!(
+            shown.text,
+            escape_for_display(&"\x1b".repeat(PREVIEW_MAX_CHARS), EscapeMode::Preview)
+        );
+        assert_eq!(shown.hidden_chars, 1000);
+
+        let edge = format!("{}\u{202e}y", "x".repeat(PREVIEW_MAX_CHARS - 1));
+        let shown = preview(&edge);
+        assert_eq!(
+            shown.text,
+            escape_for_display(&edge[..edge.len() - 1], EscapeMode::Preview)
+        );
+        assert_eq!(shown.hidden_chars, 1);
+
+        let past = format!("{}\u{202e}y", "x".repeat(PREVIEW_MAX_CHARS));
+        let shown = preview(&past);
+        assert_eq!(shown.text, "x".repeat(PREVIEW_MAX_CHARS));
+        assert_eq!(shown.hidden_chars, 2);
+    }
+
+    /// Adversary: an 8 MiB clipboard of escape bytes or of short lines
+    /// still gives a bounded preview and an exact "+N more".
+    #[test]
+    fn a_huge_hostile_text_gives_a_bounded_preview() {
+        let escapes = "\x1b".repeat(READ_MAX_BYTES);
+        let shown = preview(&escapes);
+        assert_eq!(
+            shown.text,
+            escape_for_display(&"\x1b".repeat(PREVIEW_MAX_CHARS), EscapeMode::Preview)
+        );
+        assert_eq!(shown.hidden_chars, READ_MAX_BYTES - PREVIEW_MAX_CHARS);
+        let lines = "a\n".repeat(READ_MAX_BYTES / 2);
+        let shown = preview(&lines);
+        assert_eq!(shown.text.lines().count(), PREVIEW_MAX_LINES);
+        assert_eq!(shown.hidden_chars, lines.len() - shown.text.len());
+    }
+
+    #[test]
+    fn a_read_shares_only_non_empty_text_up_to_8_mib() {
+        assert!(!shareable(""));
+        assert!(shareable("a"));
+        assert!(shareable(&"x".repeat(READ_MAX_BYTES)));
+        assert!(!shareable(&"x".repeat(READ_MAX_BYTES + 1)));
     }
 }
