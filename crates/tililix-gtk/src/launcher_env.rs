@@ -4,6 +4,8 @@
 use std::ffi::{OsStr, OsString};
 use std::sync::{Once, OnceLock};
 
+use gtk4::prelude::*;
+
 use tililix_core::child_env::{with_prefer_gl, Restore, GDK_DEBUG_VAR};
 
 /// `GDK_DEBUG` as this process inherited it, byte-exact; `None` when it was unset.
@@ -84,6 +86,68 @@ pub(crate) fn spawn_reaped(cmd: &mut std::process::Command) -> std::io::Result<u
     Ok(pid)
 }
 
+/// A launch context on `display` whose children get the user's own
+/// `GDK_DEBUG`, as [`child_restores`] says. Main thread.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn launch_context(display: &gdk4::Display) -> gdk4::AppLaunchContext {
+    let context = display.app_launch_context();
+    restore_on_context(&context, &child_restores());
+    context
+}
+
+/// Each restore as a launch-context environment change: set to the original,
+/// or removed.
+fn restore_on_context(context: &impl IsA<gio::AppLaunchContext>, restores: &[Restore<'_>]) {
+    for restore in restores {
+        match restore.original {
+            Some(value) => context.setenv(restore.key, value),
+            None => context.unsetenv(restore.key),
+        }
+    }
+}
+
+/// Opens `uri` with GIO's default handler for it (for a `file://` URI, the
+/// application registered for the file's type), through [`launch_context`].
+/// Asynchronous, so a stalled mount cannot freeze the main thread; a failure
+/// is logged. Main thread.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn open_with_default_handler(uri: &str, display: &gdk4::Display) {
+    use tililix_core::text::{escape_for_display, EscapeMode};
+    let shown = escape_for_display(uri, EscapeMode::Inline);
+    gio::AppInfo::launch_default_for_uri_async(
+        uri,
+        Some(&launch_context(display)),
+        None::<&gio::Cancellable>,
+        move |result| {
+            if let Err(e) = result {
+                log::warn!("failed to open {shown}: {e}");
+            }
+        },
+    );
+}
+
+/// The application the desktop registered for a URI scheme; it starts only
+/// through [`launch_context`], like every other child.
+pub(crate) struct SchemeHandler(gio::AppInfo);
+
+impl SchemeHandler {
+    /// Starts the handler on `uri`. Main thread.
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) fn launch(&self, uri: &str, display: &gdk4::Display) -> Result<(), glib::Error> {
+        self.0.launch_uris(&[uri], Some(&launch_context(display)))
+    }
+
+    /// The handler registered for `scheme` (lowercase, no colon), if any.
+    pub(crate) fn for_scheme(scheme: &str) -> Option<Self> {
+        gio::AppInfo::default_for_uri_scheme(scheme).map(Self)
+    }
+
+    /// What the desktop calls the handler.
+    pub(crate) fn name(&self) -> String {
+        self.0.display_name().to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,6 +191,42 @@ mod tests {
         );
     }
 
+    /// A launch context's environment gets each restore: the original set
+    /// back byte-exact, or the variable removed.
+    #[test]
+    fn restore_on_context_sets_or_removes_each_variable() {
+        let context = gio::AppLaunchContext::new();
+        context.setenv(GDK_DEBUG_VAR, "gl-prefer");
+        context.setenv("TILILIX_TEST_ABSENT", "x");
+        let original = OsStr::from_bytes(b"gl-debug\xff");
+        restore_on_context(
+            &context,
+            &[
+                Restore {
+                    key: GDK_DEBUG_VAR,
+                    original: Some(original),
+                },
+                Restore {
+                    key: "TILILIX_TEST_ABSENT",
+                    original: None,
+                },
+            ],
+        );
+        let env = context.environment();
+        let mut want = OsString::from("GDK_DEBUG=");
+        want.push(original);
+        let debug: Vec<&OsString> = env
+            .iter()
+            .filter(|e| e.as_bytes().starts_with(b"GDK_DEBUG="))
+            .collect();
+        assert_eq!(debug, [&want]);
+        assert!(
+            !env.iter()
+                .any(|e| e.as_bytes().starts_with(b"TILILIX_TEST_ABSENT=")),
+            "{env:?}"
+        );
+    }
+
     /// Text that starts (or builds) a child process in this crate's code.
     const LAUNCH_NEEDLES: &[&str] = &[
         "Command::new",
@@ -138,6 +238,9 @@ mod tests {
         "Subprocess",
         "AppInfo",
         "AppLaunchContext",
+        "AppInfoExt",
+        "launch_uris",
+        "launch_default_for_uri",
         "UriLauncher",
         "FileLauncher",
         "show_uri",
@@ -159,6 +262,8 @@ mod tests {
         NotAProcess(&'static str),
         /// A helper here that takes a `Command` its caller built: the caller is the reviewed site.
         CallerBuilt,
+        /// It names or looks up a GIO type and starts nothing.
+        NoLaunch,
     }
 
     /// A reviewed launch site: its file under `src/` and a fragment of the hit's line.
@@ -198,6 +303,36 @@ mod tests {
             file: "launcher_env.rs",
             line: "(cmd: &mut std::process::Command",
             proof: Proof::CallerBuilt,
+        },
+        Reviewed {
+            file: "launcher_env.rs",
+            line: "-> gdk4::AppLaunchContext",
+            proof: Proof::Near("child_restores()"),
+        },
+        Reviewed {
+            file: "launcher_env.rs",
+            line: "fn restore_on_context(",
+            proof: Proof::CallerBuilt,
+        },
+        Reviewed {
+            file: "launcher_env.rs",
+            line: "AppInfo::launch_default_for_uri_async(",
+            proof: Proof::Near("Some(&launch_context(display))"),
+        },
+        Reviewed {
+            file: "launcher_env.rs",
+            line: ".launch_uris(&[uri],",
+            proof: Proof::Near("Some(&launch_context(display))"),
+        },
+        Reviewed {
+            file: "launcher_env.rs",
+            line: "struct SchemeHandler(gio::AppInfo)",
+            proof: Proof::NoLaunch,
+        },
+        Reviewed {
+            file: "launcher_env.rs",
+            line: "AppInfo::default_for_uri_scheme(",
+            proof: Proof::NoLaunch,
         },
     ];
 
@@ -308,7 +443,7 @@ mod tests {
                 .iter()
                 .any(|(_, l)| l.contains(text)),
             Proof::NotAProcess(import) => lines.iter().any(|(_, l)| l.contains(import)),
-            Proof::CallerBuilt => true,
+            Proof::CallerBuilt | Proof::NoLaunch => true,
         }
     }
 
@@ -393,6 +528,9 @@ mod tests {
             "libc::system(command.as_ptr());",
             "let stream = libc::popen(command, mode);",
             "use nix::unistd::{execv, fork};",
+            "gio::AppInfo::launch_default_for_uri_async(uri, None::<&gio::AppLaunchContext>, None::<&gio::Cancellable>, |_| {});",
+            "app.launch_uris(&[uri], ctx.as_ref());",
+            "use gio::prelude::AppInfoExt;",
         ] {
             assert!(is_launch(line), "{line}");
         }
