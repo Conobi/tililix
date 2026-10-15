@@ -26,6 +26,7 @@ pub mod accent;
 pub mod bench;
 pub mod child_env;
 pub mod cli;
+pub mod clipboard;
 pub mod color;
 pub mod color_scheme;
 pub mod config;
