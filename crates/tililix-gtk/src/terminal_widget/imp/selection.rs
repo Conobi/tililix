@@ -309,10 +309,12 @@ impl HitGeometry {
     }
 
     /// The point the mouse encoder reports: device px from the grid origin, a
-    /// point in the inset strip or left of the grid clamped onto its edge.
+    /// point in the inset strip clamped onto the grid's top edge. A point
+    /// outside the pane (a drag past its edge) stays outside, so the encoder
+    /// reports it only while a button is held, as Ghostty does.
     pub(in crate::terminal_widget) fn encoder_point(&self, x: f64, y: f64) -> (f64, f64) {
         let (gx, gy) = self.grid_px(x, y);
-        (gx.max(0.0), gy.max(0.0))
+        (gx, if y < 0.0 { gy } else { gy.max(0.0) })
     }
 }
 
@@ -928,13 +930,14 @@ mod hit_geometry_tests {
     }
 
     #[test]
-    fn the_mouse_encoder_gets_device_px_from_the_grid_origin_clamped_at_zero() {
+    fn the_mouse_encoder_gets_device_px_from_the_grid_origin() {
         let g = geometry(2.0, 68);
         assert_eq!(g.encoder_point(10.0, 40.0), (20.0, 12.0));
+        assert_eq!(g.encoder_point(5.0, 10.0), (10.0, 0.0), "inset strip");
         assert_eq!(
-            g.encoder_point(-1.0, 10.0),
-            (0.0, 0.0),
-            "inset strip and left edge"
+            g.encoder_point(-1.0, -1.0),
+            (-2.0, -70.0),
+            "outside the pane"
         );
     }
 }

@@ -232,7 +232,8 @@ impl GhosttyInput {
     /// Encode a mouse motion event, carrying the lowest button still held.
     ///
     /// Returns `None` if the encoder produces no output: no motion tracking,
-    /// or button-event tracking (1002) with no button held.
+    /// button-event tracking (1002) with no button held, or a position off
+    /// the screen with no button held (held, it reports on the nearest cell).
     ///
     /// Reads `terminal`'s modes during the call, so call it inside `with_terminal`.
     #[allow(clippy::too_many_arguments)]
@@ -339,8 +340,11 @@ impl GhosttyInput {
             .set_size(screen_size.0, screen_size.1, cell_size.0, cell_size.1);
     }
 
-    /// Encode the current mouse event via the ghostty mouse encoder.
+    /// Encode the current mouse event via the ghostty mouse encoder, which
+    /// reports motion outside the screen only while a button is held.
     fn mouse_encode(&mut self) -> Option<Vec<u8>> {
+        self.mouse_encoder
+            .set_any_button_pressed(self.held_buttons != 0);
         let mut buf = [0u8; 128];
         match self.mouse_encoder.encode_into(&mut buf) {
             Ok(written @ 1..) => Some(buf[..written].to_vec()),
@@ -940,6 +944,33 @@ mod tests {
             Some(&b"\x1b[<32;11;2M"[..]),
             "a drag"
         );
+    }
+
+    /// Under `less --mouse`'s modes a drag past the pane's bottom-right edge
+    /// still reports, on the last cell; with no button held, motion there
+    /// reports nothing.
+    #[test]
+    fn a_drag_past_the_pane_edge_reports_only_while_a_button_is_held() {
+        let mut terminal = terminal();
+        terminal.feed(b"\x1b[?1000h\x1b[?1002h\x1b[?1006h");
+        let mut input = GhosttyInput::new();
+        let none = gdk::ModifierType::empty();
+        let (screen, cell) = ((640, 384), (8, 16));
+        let button = |input: &mut GhosttyInput, action| {
+            input.encode_mouse_button(1, action, (12.0, 20.0), none, &terminal, screen, cell)
+        };
+        let past_the_edge = |input: &mut GhosttyInput| {
+            input.encode_mouse_motion((700.0, 400.0), none, &terminal, screen, cell)
+        };
+        assert_eq!(past_the_edge(&mut input), None, "no button held");
+        button(&mut input, MouseAction::Press);
+        assert_eq!(
+            past_the_edge(&mut input).as_deref(),
+            Some(&b"\x1b[<32;80;24M"[..]),
+            "a drag out of the pane"
+        );
+        button(&mut input, MouseAction::Release);
+        assert_eq!(past_the_edge(&mut input), None, "after the release");
     }
 
     /// The text the input method committed for a key is the key's text,

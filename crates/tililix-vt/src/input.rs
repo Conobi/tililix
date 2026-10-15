@@ -376,6 +376,14 @@ impl MouseEncoder {
         ffi::mouse_encoder_set_size(self.encoder, &size);
     }
 
+    /// Sets whether any mouse button is held. Under motion tracking (1002,
+    /// 1003) a motion outside the screen is reported only while one is, so
+    /// a drag can leave the pane; it stays set until changed, across
+    /// [`Self::sync_from_terminal`].
+    pub fn set_any_button_pressed(&mut self, pressed: bool) {
+        ffi::mouse_encoder_set_any_button_pressed(self.encoder, pressed);
+    }
+
     /// Encode a mouse event into a byte sequence.
     ///
     /// Returns the encoded bytes, or an empty vec if no output is generated.

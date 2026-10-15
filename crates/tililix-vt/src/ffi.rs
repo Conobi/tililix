@@ -3145,6 +3145,20 @@ pub(crate) fn mouse_encoder_set_size(encoder: GhosttyMouseEncoder, size: &Ghostt
     }
 }
 
+/// Tells a live `encoder` whether a mouse button is held, which lets it
+/// report motion outside the screen.
+pub(crate) fn mouse_encoder_set_any_button_pressed(encoder: GhosttyMouseEncoder, pressed: bool) {
+    // SAFETY: `encoder` is live (caller contract); OPT_ANY_BUTTON_PRESSED reads
+    // one C `bool` (ABI-identical to Rust's), borrowed for the call.
+    unsafe {
+        ghostty_mouse_encoder_setopt(
+            encoder,
+            GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED,
+            &pressed as *const bool as *const c_void,
+        );
+    }
+}
+
 /// Encodes `event` into `buf`; returns the result code and the length
 /// written. Both handles must be live.
 pub(crate) fn mouse_encoder_encode(
