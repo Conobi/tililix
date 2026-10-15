@@ -184,10 +184,26 @@ impl super::TerminalWidget {
     /// (mouse reports). Debug builds also append the bytes to
     /// `TILILIX_PTY_LOG`.
     pub(super) fn send_pty_bytes(&self, bytes: Vec<u8>) {
+        self.send_input(&bytes, true);
+    }
+
+    /// As [`Self::send_pty_bytes`], but never in `TILILIX_PTY_LOG`: for the
+    /// clipboard contents a program asked for.
+    pub(super) fn send_unlogged_pty_bytes(&self, bytes: &[u8]) {
+        self.send_input(bytes, false);
+    }
+
+    /// The body of both senders; `logged` picks the writer entry point.
+    fn send_input(&self, bytes: &[u8], logged: bool) {
         let Some(writer) = self.io.writer.borrow().clone() else {
             return;
         };
-        if let Err(e) = writer.write_input(&bytes) {
+        let written = if logged {
+            writer.write_input(bytes)
+        } else {
+            writer.write_unlogged_input(bytes)
+        };
+        if let Err(e) = written {
             self.note_write_error(&e);
         }
         if self.is_focused_pane() {
@@ -280,9 +296,8 @@ impl super::TerminalWidget {
                     obj.note_shader_event(ShaderEvent::Bell);
                     obj.emit_by_name::<()>("bell", &[]);
                 }
-                // tililix-vt denies clipboard access by default and this pane
-                // does not lift it, so neither event arrives.
-                AppliedEvent::ClipboardWrite(_) | AppliedEvent::ClipboardRead(_) => {}
+                AppliedEvent::ClipboardWrite(_) => log::debug!("dropped a clipboard write"),
+                AppliedEvent::ClipboardRead(read) => self.answer_clipboard_read(&read, ""),
                 AppliedEvent::Exited => {
                     log::info!("shell exited, emitting shell-exited signal");
                     obj.emit_by_name::<()>("shell-exited", &[]);

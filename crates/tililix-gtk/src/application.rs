@@ -1129,6 +1129,11 @@ impl Application {
         self.imp().config.borrow().notifications
     }
 
+    /// The `[clipboard]` settings, read when a program's request is applied.
+    pub(crate) fn clipboard_config(&self) -> tililix_core::clipboard::ClipboardConfig {
+        self.imp().config.borrow().clipboard
+    }
+
     /// Releases the numbers of panes the model no longer holds.
     pub(crate) fn release_pane_numbers(&self) {
         let live = self.workspace().borrow().pane_ids();
@@ -1331,13 +1336,13 @@ impl Application {
     }
 
     /// Reads the existing config file (an empty document if it is missing),
-    /// edits the profiles and the global notifications and appearance keys in
-    /// place, keeping everything else, then marks the resulting content on the
-    /// config watcher — via `mark_self_write()` — *before* writing, so the
-    /// file-system event this write triggers is recognized as our own and
-    /// doesn't cause a reload. A file that cannot be read or edited is left
-    /// untouched rather than overwritten, and the write itself is atomic:
-    /// see [`crate::config_save::write_atomically`].
+    /// edits the profiles and the global notifications, appearance and
+    /// clipboard keys in place, keeping everything else, then marks the
+    /// resulting content on the config watcher — via `mark_self_write()` —
+    /// *before* writing, so the file-system event this write triggers is
+    /// recognized as our own and doesn't cause a reload. A file that cannot be
+    /// read or edited is left untouched rather than overwritten, and the write
+    /// itself is atomic: see [`crate::config_save::write_atomically`].
     fn write_config(&self) -> Result<(), crate::config_save::SaveFailure> {
         use crate::config_save::SaveFailure;
         let path = crate::config_watcher::config_path();
@@ -1358,6 +1363,7 @@ impl Application {
             tililix_core::Config::write_notifications_to_toml(&text, &config.notifications)
         })
         .and_then(|text| tililix_core::Config::write_appearance_to_toml(&text, &config.appearance))
+        .and_then(|text| tililix_core::Config::write_clipboard_to_toml(&text, &config.clipboard))
         .map_err(SaveFailure::Edit)?;
 
         if let Some(watcher) = self.imp().config_watcher.borrow().as_ref() {
@@ -1485,6 +1491,14 @@ impl Application {
         if changes.contains(tililix_core::ConfigChange::NOTIFICATIONS_GLOBAL) {
             crate::notifications::resync_soon(self);
             self.refresh_all_window_chrome();
+        }
+
+        // Deny lives in each pane's terminal (it acts on the parse thread);
+        // Allow and Ask are read when a request is applied.
+        if changes.contains(tililix_core::ConfigChange::CLIPBOARD) {
+            for tab in &self.tab_widgets_snapshot() {
+                tab.apply_clipboard_to_terminals(&config.clipboard);
+            }
         }
 
         // The appearance keys are the context indicators — the frame and the

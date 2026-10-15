@@ -1,6 +1,7 @@
 //! GObject state of the terminal widget. Each child module owns one concern
 //! and keeps its state in a struct of its own, grouped here as one field.
 
+mod clipboard;
 mod controllers;
 mod draw;
 mod focus;
@@ -83,6 +84,8 @@ pub struct TerminalWidget {
     pub(super) vis: VisibilityState,
     /// The input method, its preedit and the text it commits.
     pub(super) ime: ime::ImState,
+    /// Programs' clipboard requests: the terminal's switches and the dialogs.
+    pub(super) clip: clipboard::ClipboardState,
     /// Input encoder for translating GDK key/mouse events to VT sequences.
     input: RefCell<Option<GhosttyInput>>,
     /// Set by a primary press that only moved the focus here, so its
@@ -162,6 +165,7 @@ impl Default for TerminalWidget {
             focus: FocusState::default(),
             vis: VisibilityState::default(),
             ime: ime::ImState::default(),
+            clip: clipboard::ClipboardState::default(),
             input: RefCell::new(None),
             suppress_primary_release: Cell::new(false),
             swallowed_presses: Cell::new(0),
@@ -280,6 +284,7 @@ impl ObjectImpl for TerminalWidget {
         // --- Create the VT terminal ---
         let mut terminal = Terminal::new(INITIAL_ROWS, INITIAL_COLS, scrollback)
             .expect("libghostty-vt terminal creation should succeed");
+        self.attach_clipboard(terminal.clipboard_shared());
 
         // Enable Kitty graphics: 64 MiB storage, all transmission mediums.
         if let Err(e) = enable_kitty_graphics(&mut terminal, 64 * 1024 * 1024) {

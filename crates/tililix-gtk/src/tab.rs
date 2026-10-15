@@ -2555,6 +2555,18 @@ impl TabWidget {
         }
     }
 
+    /// Applies the `[clipboard]` settings to every pane of this tab.
+    pub(crate) fn apply_clipboard_to_terminals(
+        &self,
+        config: &tililix_core::clipboard::ClipboardConfig,
+    ) {
+        let terminals: Vec<TerminalWidget> =
+            self.imp().terminals.borrow().values().cloned().collect();
+        for terminal in &terminals {
+            terminal.apply_clipboard_config(config);
+        }
+    }
+
     /// Updates every context visual of this tab in one pass over
     /// `Tab::context_view()` (the `recontext` rule): per pane, badge +
     /// border are visible only for a `Pane(_)`-scoped context (harmonized

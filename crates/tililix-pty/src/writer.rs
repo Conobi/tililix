@@ -169,7 +169,18 @@ impl PtyWriter {
     /// [`PtyError::Write`] when the program is gone (`EIO`, `EPIPE`).
     pub fn write_input(&self, bytes: &[u8]) -> Result<Enqueued, PtyError> {
         debug_assert!(!crate::lock_flag::inside_terminal_lock(), "{LOCK_HELD}");
-        self.enqueue(EntryKind::Input, bytes)
+        self.enqueue(EntryKind::Input, bytes, true)
+    }
+
+    /// Input that the debug `TILILIX_PTY_LOG` must not keep: the clipboard
+    /// contents a program was given. Otherwise as [`Self::write_input`].
+    ///
+    /// # Errors
+    ///
+    /// [`PtyError::Write`] when the program is gone (`EIO`, `EPIPE`).
+    pub fn write_unlogged_input(&self, bytes: &[u8]) -> Result<Enqueued, PtyError> {
+        debug_assert!(!crate::lock_flag::inside_terminal_lock(), "{LOCK_HELD}");
+        self.enqueue(EntryKind::Input, bytes, false)
     }
 
     /// Terminal replies: dropped whole when queued reply bytes + len > REPLY_QUEUE_CAP.
@@ -179,7 +190,7 @@ impl PtyWriter {
     /// [`PtyError::Write`] when the program is gone (`EIO`, `EPIPE`).
     pub fn write_reply(&self, bytes: &[u8]) -> Result<Enqueued, PtyError> {
         debug_assert!(!crate::lock_flag::inside_terminal_lock(), "{LOCK_HELD}");
-        self.enqueue(EntryKind::Reply, bytes)
+        self.enqueue(EntryKind::Reply, bytes, false)
     }
 
     /// Writes from the queue head until EAGAIN or empty; called on writability.
@@ -256,7 +267,8 @@ impl PtyWriter {
     /// what the kernel refuses is queued, which signals the drainer. A reply
     /// that would push queued reply bytes past [`REPLY_QUEUE_CAP`] is refused
     /// before any byte is written; entries already queued are never dropped.
-    fn enqueue(&self, kind: EntryKind, bytes: &[u8]) -> Result<Enqueued, PtyError> {
+    /// `logged` input is also appended to the debug PTY log.
+    fn enqueue(&self, kind: EntryKind, bytes: &[u8], logged: bool) -> Result<Enqueued, PtyError> {
         let mut state = self.lock();
         if kind == EntryKind::Reply
             && state.stats.queued_reply_bytes.saturating_add(bytes.len()) > REPLY_QUEUE_CAP
@@ -264,7 +276,7 @@ impl PtyWriter {
             state.record_drop(Instant::now());
             return Ok(Enqueued::Dropped);
         }
-        if kind == EntryKind::Input {
+        if kind == EntryKind::Input && logged {
             pty_log::record_input(bytes);
         }
         #[cfg(any(test, feature = "test-tap"))]

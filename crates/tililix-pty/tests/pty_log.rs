@@ -1,6 +1,7 @@
-//! `TILILIX_PTY_LOG` (debug builds): typed input is appended at enqueue,
-//! replies are not. The writes run in a child copy of this test binary,
-//! because the writer reads the variable once per process.
+//! `TILILIX_PTY_LOG` (debug builds): typed input is appended at enqueue;
+//! replies and unlogged input (a program's clipboard read answer) are not.
+//! The writes run in a child copy of this test binary, because the writer
+//! reads the variable once per process.
 #![cfg(debug_assertions)]
 
 use std::os::unix::fs::PermissionsExt;
@@ -24,6 +25,9 @@ fn write_one_input_and_one_reply() {
     let writer = PtyWriter::new(Arc::new(OwnedFd::from(writer)), Arc::new(NoSignal));
     writer.write_input(b"typed").expect("input");
     writer.write_reply(b"\x1b[?62c").expect("reply");
+    writer
+        .write_unlogged_input(b"\x1b]52;c;c2VjcmV0\x07")
+        .expect("unlogged input");
 }
 
 #[test]
