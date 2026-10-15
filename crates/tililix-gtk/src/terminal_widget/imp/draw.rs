@@ -449,7 +449,7 @@ impl super::TerminalWidget {
                 .hovered_url
                 .borrow()
                 .as_ref()
-                .map(|h| vec![(h.row, h.start_col, h.end_col)])
+                .map(|h| h.spans.clone())
                 .unwrap_or_default(),
             unfocused: (
                 self.config_unfocused_text_transparency.get(),

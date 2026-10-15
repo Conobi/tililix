@@ -1,11 +1,12 @@
 //! Mouse selection (char, word, line; drag auto-scroll), copy to the
-//! clipboard, and the URL under the pointer.
+//! clipboard, and the hovered link with the regex URLs of a row (the OSC 8
+//! lookup and the hover flow are in `links`).
 
 use glib::subclass::prelude::*;
 use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
 use tililix_core::bench::LockSite;
-use tililix_vt::snapshot::Snapshot;
+use tililix_vt::snapshot::{Snapshot, Viewport};
 use tililix_vt::Screen;
 
 use crate::url_detector;
@@ -130,8 +131,8 @@ fn selection_text(snap: &Snapshot, a: GridPos, b: GridPos) -> String {
     result
 }
 
-/// The URL covering viewport cell `(row, col)` of `snap`, if any.
-fn url_at(snap: &Snapshot, row: usize, col: usize) -> Option<HoveredUrl> {
+/// The regex URL covering viewport cell `(row, col)` of `snap`, if any.
+pub(super) fn url_at(snap: &Snapshot, row: usize, col: usize) -> Option<HoveredUrl> {
     if row >= snap.rows() {
         return None;
     }
@@ -139,11 +140,13 @@ fn url_at(snap: &Snapshot, row: usize, col: usize) -> Option<HoveredUrl> {
     url_detector::detect_urls(&text).into_iter().find_map(|m| {
         let start_col = byte_offset_to_col(&offsets, m.start);
         let end_col = byte_offset_to_col(&offsets, m.end);
-        (col >= start_col && col < end_col).then_some(HoveredUrl {
-            row,
-            start_col,
-            end_col,
+        (col >= start_col && col < end_col).then(|| HoveredUrl {
+            spans: vec![(row, start_col, end_col)],
             url: m.url,
+            source: LinkSource::Regex,
+            lines: (row, row),
+            generation: snap.generation(),
+            viewport: snap.viewport(),
         })
     })
 }
@@ -156,17 +159,50 @@ fn is_blank_at(snap: &Snapshot, abs_row: usize, col: usize) -> bool {
         .is_none_or(|cell| cell.c == '\0' || cell.c == ' ')
 }
 
-/// State for a URL currently under the mouse cursor.
-#[derive(Debug, Clone)]
+/// Where a hovered link comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::terminal_widget) enum LinkSource {
+    /// An OSC 8 hyperlink: its target is not its text, so the pill shows it.
+    Osc8,
+    /// A URL found in the row's text: its text is its target.
+    Regex,
+}
+
+/// The link under the mouse pointer, and the frame it was read from.
+#[derive(Debug, Clone, PartialEq)]
 pub(in crate::terminal_widget) struct HoveredUrl {
-    /// Row in the visible grid.
-    pub(in crate::terminal_widget) row: usize,
-    /// First column of the URL (inclusive).
-    pub(in crate::terminal_widget) start_col: usize,
-    /// Last column of the URL (exclusive).
-    pub(in crate::terminal_widget) end_col: usize,
-    /// The URL string.
+    /// `(viewport row, first col, end col exclusive)`, top to bottom, never
+    /// empty; one row for a regex URL.
+    pub(in crate::terminal_widget) spans: Vec<(usize, usize, usize)>,
+    /// The OSC 8 URI or the matched text; untrusted.
     pub(in crate::terminal_widget) url: String,
+    pub(in crate::terminal_widget) source: LinkSource,
+    /// First and last viewport rows the lookup read: an OSC 8 link's
+    /// soft-wrapped line, a regex URL's row.
+    pub(in crate::terminal_widget) lines: (usize, usize),
+    /// `Snapshot::generation` of the drawn frame the lookup read.
+    pub(in crate::terminal_widget) generation: u64,
+    pub(in crate::terminal_widget) viewport: Viewport,
+}
+
+impl HoveredUrl {
+    /// Whether viewport cell `(row, col)` is part of the link.
+    pub(in crate::terminal_widget) fn contains(&self, row: usize, col: usize) -> bool {
+        self.spans
+            .iter()
+            .any(|&(r, start, end)| r == row && (start..end).contains(&col))
+    }
+
+    /// Whether the link still describes `snap`: the frame it was read from,
+    /// or the same viewport with none of its rows rewritten since.
+    pub(in crate::terminal_widget) fn is_fresh(&self, snap: &Snapshot) -> bool {
+        let (first, last) = self.lines;
+        self.generation == snap.generation()
+            || (self.viewport == snap.viewport()
+                && !snap
+                    .rows_changed_since(self.generation)
+                    .any(|row| (first..=last).contains(&row)))
+    }
 }
 
 /// Where the grid sits in the pane surface. Pointer coordinates arrive in
@@ -556,10 +592,11 @@ impl super::TerminalWidget {
 /// cumulative byte offsets for URL column mapping.
 ///
 /// Returns `(text, byte_offsets)` where `byte_offsets[col]` is the
-/// byte offset in `text` where column `col` starts. A concealed or empty cell
-/// reads as a space (`push_url_cell`): text drawn hidden never becomes part of
-/// a hovered or opened URL (copying a selection still gives the real
-/// characters).
+/// byte offset in `text` where column `col` starts. A concealed, linked
+/// (OSC 8) or empty cell reads as a space (`push_url_cell`): text drawn hidden
+/// never becomes part of a hovered or opened URL, and a URL running into an
+/// OSC 8 link ends where the link starts (copying a selection still gives the
+/// real characters).
 fn extract_row_text_with_offsets(screen: &Screen, row: usize) -> (String, Vec<usize>) {
     let cells = screen.row(row);
     let mut text = String::with_capacity(cells.len());
@@ -629,11 +666,12 @@ impl super::TerminalWidget {
     }
 }
 
-/// Appends `cell` as URL detection reads it: a concealed or empty cell reads as a space, so
-/// it ends a URL; a wide character's second half adds nothing.
+/// Appends `cell` as URL detection reads it: a concealed, OSC 8 linked or
+/// empty cell reads as a space, so it ends a URL; a wide character's second
+/// half adds nothing.
 fn push_url_cell(cell: &tililix_vt::Cell, text: &mut String) {
     let before = text.len();
-    if !cell.attrs.invisible {
+    if !cell.attrs.invisible && !cell.flags.contains(tililix_vt::CellFlags::HYPERLINK) {
         cell.write_grapheme(text);
     }
     if text.len() == before && !cell.flags.contains(tililix_vt::CellFlags::WIDE_CHAR_SPACER) {
@@ -747,7 +785,7 @@ mod tests {
         term.feed(b"see https://example.com now");
         let snap = term.snapshot();
         let url = url_at(&snap, 0, 6).expect("URL under col 6");
-        assert_eq!((url.row, url.start_col, url.end_col), (0, 4, 23));
+        assert_eq!(url.spans, [(0, 4, 23)]);
         assert_eq!(url.url, "https://example.com");
         assert!(url_at(&snap, 0, 1).is_none());
         assert!(url_at(&snap, 5, 6).is_none(), "row outside the grid");
@@ -760,7 +798,7 @@ mod tests {
         let snap = term.snapshot();
         let url = url_at(&snap, 0, 6).expect("the visible part is a URL");
         assert_eq!(url.url, "https://exa", "nothing hidden reaches the URL");
-        assert_eq!((url.start_col, url.end_col), (4, 15));
+        assert_eq!(url.spans, [(0, 4, 15)]);
         assert!(url_at(&snap, 0, 18).is_none(), "no URL under hidden text");
         assert_eq!(
             selection_text(&snap, (0, 0), (0, 59)),
@@ -776,7 +814,7 @@ mod tests {
         let snap = term.snapshot();
         let url = url_at(&snap, 0, 2).expect("the part before the gap");
         assert_eq!(url.url, "https://exa", "the gap ends the URL");
-        assert_eq!((url.start_col, url.end_col), (0, 11));
+        assert_eq!(url.spans, [(0, 0, 11)]);
     }
 
     #[test]
@@ -810,6 +848,46 @@ mod tests {
     #[test]
     fn selection_text_of_an_empty_snapshot_is_empty() {
         assert_eq!(selection_text(&Snapshot::new(), (0, 0), (3, 3)), "");
+    }
+
+    /// A URL running into an OSC 8 link is cut where the link starts; the
+    /// link's own cells are never regex text.
+    #[test]
+    fn a_url_running_into_an_osc8_link_is_cut_at_the_link() {
+        let mut term = Terminal::new(2, 60, 0).expect("terminal");
+        term.feed(b"https://good.example/\x1b]8;;https://evil.example/\x1b\\../evil\x1b]8;;\x1b\\");
+        let snap = term.snapshot();
+        let url = url_at(&snap, 0, 3).expect("the plain part is a URL");
+        assert_eq!(url.url, "https://good.example/");
+        assert_eq!(url.spans, [(0, 0, 21)]);
+        assert_eq!((url.source, url.lines), (LinkSource::Regex, (0, 0)));
+        assert!(url_at(&snap, 0, 23).is_none(), "the link's cells");
+    }
+
+    /// One refresh into `snap`, through the render state, as the widget does.
+    fn refresh(term: &mut Terminal, snap: &mut Snapshot) {
+        let render = term.render_handle();
+        let mut guard = render.lock();
+        term.begin_snapshot(&mut guard, snap);
+        guard.finish_snapshot(snap);
+    }
+
+    /// A hover stays fresh across frames that leave its rows alone, and goes
+    /// stale when one of them changes.
+    #[test]
+    fn a_hover_stays_fresh_until_its_rows_change() {
+        let mut term = Terminal::new(4, 40, 0).expect("terminal");
+        let mut snap = Snapshot::new();
+        term.feed(b"see https://example.com now\x1b[4;1H");
+        refresh(&mut term, &mut snap);
+        let url = url_at(&snap, 0, 6).expect("a URL");
+        assert!(url.is_fresh(&snap), "the frame it was read from");
+        term.feed(b"other");
+        refresh(&mut term, &mut snap);
+        assert!(url.is_fresh(&snap), "only another row changed");
+        term.feed(b"\x1b[1;1Hx");
+        refresh(&mut term, &mut snap);
+        assert!(!url.is_fresh(&snap), "its row changed");
     }
 }
 
