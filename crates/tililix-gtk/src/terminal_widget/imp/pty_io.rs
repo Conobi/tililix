@@ -280,6 +280,9 @@ impl super::TerminalWidget {
                     obj.note_shader_event(ShaderEvent::Bell);
                     obj.emit_by_name::<()>("bell", &[]);
                 }
+                // tililix-vt denies clipboard access by default and this pane
+                // does not lift it, so neither event arrives.
+                AppliedEvent::ClipboardWrite(_) | AppliedEvent::ClipboardRead(_) => {}
                 AppliedEvent::Exited => {
                     log::info!("shell exited, emitting shell-exited signal");
                     obj.emit_by_name::<()>("shell-exited", &[]);

@@ -3,6 +3,7 @@
 
 use std::collections::VecDeque;
 
+use tililix_vt::clipboard::{ClipboardRead, ClipboardTarget, ClipboardWrite};
 use tililix_vt::{ProgressState, TerminalEvent};
 
 use crate::shared::EventStats;
@@ -45,11 +46,15 @@ pub struct Notification {
 
 /// Bounded per-pane merge of everything the parse thread saw since the last wake.
 ///
-/// Latest title and progress, a bell count, the newest notifications, a pwd flag
-/// and the exit marker. Strings are capped on entry, so its size stays near
+/// Latest title and progress, a bell count, the newest notifications, a pwd
+/// flag, the latest clipboard write per target, the clipboard reads and the
+/// exit marker. Strings are capped on entry, so its size stays near
 /// `TITLE_CAP + MAX_NOTIFICATIONS * (NOTIFICATION_TITLE_CAP + NOTIFICATION_BODY_CAP)`
-/// whatever the program prints. Lives behind `TerminalShared`'s events mutex,
-/// never locked with the terminal lock held.
+/// plus two clipboard writes of at most `tililix_vt::clipboard::WRITE_MAX_BYTES`
+/// each (OSC 52 text stays under 6 MiB, libghostty's sequence limit), whatever
+/// the program prints. Reads are small and at most
+/// `tililix_vt::clipboard::MAX_PENDING_READS`. Lives behind `TerminalShared`'s
+/// events mutex, never locked with the terminal lock held.
 #[derive(Debug, Default)]
 pub struct PendingEvents {
     title: Option<String>,
@@ -59,6 +64,12 @@ pub struct PendingEvents {
     notifications: VecDeque<Notification>,
     /// Notifications dropped since the last take, for its log line.
     dropped: u64,
+    /// The latest write to the clipboard; a clear counts as a write.
+    clipboard_write: Option<ClipboardWrite>,
+    /// The latest write to the primary selection.
+    primary_write: Option<ClipboardWrite>,
+    /// Read requests, oldest first; each one waits for its answer.
+    clipboard_reads: Vec<ClipboardRead>,
     exited: bool,
     stats: EventStats,
 }
@@ -87,6 +98,11 @@ impl PendingEvents {
                 self.notifications.push_back(Notification { title, body });
             }
             TerminalEvent::Progress(progress) => self.progress = Some(progress),
+            TerminalEvent::ClipboardWrite(write) => match write.target {
+                ClipboardTarget::Clipboard => self.clipboard_write = Some(write),
+                ClipboardTarget::Primary => self.primary_write = Some(write),
+            },
+            TerminalEvent::ClipboardRead(read) => self.clipboard_reads.push(read),
         }
         self.stats.high_water_bytes = self.stats.high_water_bytes.max(self.approx_bytes());
     }
@@ -114,13 +130,20 @@ impl PendingEvents {
             progress: self.progress.take(),
             notifications: self.notifications.drain(..).collect(),
             bell: self.bells > 0,
+            clipboard_writes: self
+                .clipboard_write
+                .take()
+                .into_iter()
+                .chain(self.primary_write.take())
+                .collect(),
+            clipboard_reads: std::mem::take(&mut self.clipboard_reads),
             exited: std::mem::take(&mut self.exited),
         };
         self.bells = 0;
         batch
     }
 
-    /// Heap held (string and queue capacities) plus the struct itself.
+    /// Heap held (string, queue and clipboard capacities) plus the struct itself.
     pub fn approx_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + self.title.as_ref().map_or(0, String::capacity)
@@ -130,6 +153,13 @@ impl PendingEvents {
                 .iter()
                 .map(|n| n.title.capacity() + n.body.capacity())
                 .sum::<usize>()
+            + [&self.clipboard_write, &self.primary_write]
+                .into_iter()
+                .flatten()
+                .filter_map(|w| w.text.as_ref())
+                .map(String::capacity)
+                .sum::<usize>()
+            + self.clipboard_reads.capacity() * std::mem::size_of::<ClipboardRead>()
     }
 
     /// Lifetime counters, read under the same mutex as the merge.
@@ -147,6 +177,10 @@ pub struct EventBatch {
     pub notifications: Vec<Notification>,
     /// At most one bell per wake.
     pub bell: bool,
+    /// At most one per target, the clipboard's first.
+    pub clipboard_writes: Vec<ClipboardWrite>,
+    /// In the order the program sent them.
+    pub clipboard_reads: Vec<ClipboardRead>,
     pub exited: bool,
 }
 
@@ -158,6 +192,8 @@ pub enum AppliedEvent {
     Progress(ProgressState),
     Notification(Notification),
     Bell,
+    ClipboardWrite(ClipboardWrite),
+    ClipboardRead(ClipboardRead),
     Exited,
 }
 
@@ -166,7 +202,8 @@ impl EventBatch {
         *self == Self::default()
     }
 
-    /// Fixed order: pwd, title, progress, notifications, bell, then exited last.
+    /// Fixed order: pwd, title, progress, notifications, bell, clipboard
+    /// writes, clipboard reads, then exited last.
     ///
     /// Interleaving across kinds within one wake is not preserved; `Exited`
     /// always comes after this wake's other events.
@@ -182,6 +219,16 @@ impl EventBatch {
                     .map(AppliedEvent::Notification),
             )
             .chain(self.bell.then_some(AppliedEvent::Bell))
+            .chain(
+                self.clipboard_writes
+                    .into_iter()
+                    .map(AppliedEvent::ClipboardWrite),
+            )
+            .chain(
+                self.clipboard_reads
+                    .into_iter()
+                    .map(AppliedEvent::ClipboardRead),
+            )
             .chain(self.exited.then_some(AppliedEvent::Exited))
     }
 }
@@ -354,5 +401,121 @@ mod tests {
         assert_eq!(p.approx_bytes(), std::mem::size_of::<PendingEvents>());
         assert!(p.take().bell);
         assert_eq!(p.stats().bells_coalesced, 999_999);
+    }
+
+    use tililix_vt::clipboard::{
+        ClipboardLocation, ClipboardRead, ClipboardTarget, ClipboardWrite, OscTerminator,
+    };
+
+    fn write(target: ClipboardTarget, text: Option<&str>) -> TerminalEvent {
+        TerminalEvent::ClipboardWrite(ClipboardWrite {
+            target,
+            text: text.map(str::to_owned),
+        })
+    }
+
+    fn read_of(location: ClipboardLocation) -> ClipboardRead {
+        ClipboardRead {
+            location,
+            terminator: OscTerminator::Bel,
+        }
+    }
+
+    #[test]
+    fn the_latest_clipboard_write_per_target_is_kept() {
+        let mut p = PendingEvents::default();
+        p.merge(write(ClipboardTarget::Clipboard, Some("one")));
+        p.merge(write(ClipboardTarget::Primary, Some("sel")));
+        p.merge(write(ClipboardTarget::Clipboard, Some("two")));
+        p.merge(write(ClipboardTarget::Primary, Some("prim")));
+        assert_eq!(
+            p.take().clipboard_writes,
+            [
+                ClipboardWrite {
+                    target: ClipboardTarget::Clipboard,
+                    text: Some("two".into())
+                },
+                ClipboardWrite {
+                    target: ClipboardTarget::Primary,
+                    text: Some("prim".into())
+                },
+            ]
+        );
+        assert!(p.take().clipboard_writes.is_empty(), "a take empties them");
+    }
+
+    #[test]
+    fn a_clear_counts_as_a_write() {
+        let mut p = PendingEvents::default();
+        p.merge(write(ClipboardTarget::Clipboard, Some("secret")));
+        p.merge(write(ClipboardTarget::Clipboard, None));
+        assert_eq!(
+            p.take().clipboard_writes,
+            [ClipboardWrite {
+                target: ClipboardTarget::Clipboard,
+                text: None
+            }]
+        );
+    }
+
+    #[test]
+    fn clipboard_reads_keep_their_order() {
+        let mut p = PendingEvents::default();
+        for location in [
+            ClipboardLocation::Primary,
+            ClipboardLocation::Standard,
+            ClipboardLocation::Selection,
+        ] {
+            p.merge(TerminalEvent::ClipboardRead(read_of(location)));
+        }
+        assert_eq!(
+            p.take().clipboard_reads,
+            [
+                read_of(ClipboardLocation::Primary),
+                read_of(ClipboardLocation::Standard),
+                read_of(ClipboardLocation::Selection),
+            ]
+        );
+    }
+
+    #[test]
+    fn clipboard_events_apply_after_the_bell_writes_first_and_before_exited() {
+        let mut p = PendingEvents::default();
+        p.mark_exited();
+        p.merge(TerminalEvent::ClipboardRead(read_of(
+            ClipboardLocation::Standard,
+        )));
+        p.merge(write(ClipboardTarget::Clipboard, Some("w")));
+        p.merge(TerminalEvent::Bell);
+        let order: Vec<AppliedEvent> = p.take().into_ordered().collect();
+        assert_eq!(
+            order,
+            [
+                AppliedEvent::Bell,
+                AppliedEvent::ClipboardWrite(ClipboardWrite {
+                    target: ClipboardTarget::Clipboard,
+                    text: Some("w".into())
+                }),
+                AppliedEvent::ClipboardRead(read_of(ClipboardLocation::Standard)),
+                AppliedEvent::Exited,
+            ]
+        );
+    }
+
+    #[test]
+    fn clipboard_writes_count_toward_the_size() {
+        let mut p = PendingEvents::default();
+        let empty = p.approx_bytes();
+        p.merge(write(
+            ClipboardTarget::Clipboard,
+            Some(&"x".repeat(1 << 20)),
+        ));
+        p.merge(write(ClipboardTarget::Primary, Some(&"y".repeat(1 << 20))));
+        assert!(
+            p.approx_bytes() >= empty + (2 << 20),
+            "{}",
+            p.approx_bytes()
+        );
+        assert!(p.stats().high_water_bytes >= 2 << 20, "{:?}", p.stats());
     }
 }

@@ -42,6 +42,12 @@ pub enum TerminalEvent {
     DesktopNotification { title: String, body: String },
     /// A program reported progress (OSC 9;4).
     Progress(ProgressState),
+    /// A program set or cleared a clipboard (OSC 52, OSC 1337 Copy or OSC
+    /// 5522). Untrusted text; libghostty was already told SUCCESS.
+    ClipboardWrite(crate::clipboard::ClipboardWrite),
+    /// A program waits for a clipboard's contents (OSC 52 `?`); answer it
+    /// with [`crate::clipboard::ClipboardRead::answer`].
+    ClipboardRead(crate::clipboard::ClipboardRead),
 }
 
 /// Progress reported through OSC 9;4; percentages are within 0..=100 and
