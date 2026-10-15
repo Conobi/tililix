@@ -172,7 +172,8 @@ impl super::TerminalWidget {
 
     /// A pointer motion to logical `(x, y)`, as the motion controller reports
     /// it. The hovered link follows the pointer whether or not the program
-    /// tracks the mouse (a Ctrl+click opens only the hovered link); then the
+    /// tracks the mouse (a Ctrl+click opens only the hovered link), its pill
+    /// showing at once while Ctrl is held; then the
     /// motion is reported to a tracking program, or extends a selection drag,
     /// auto-scrolling above or below the grid (the inset strip counts as
     /// above).
@@ -184,7 +185,12 @@ impl super::TerminalWidget {
     ) {
         self.last_mouse_pos.set((x, y));
         self.obj().note_pointer_motion(x, y);
+        let ctrl = modifier.contains(gdk4::ModifierType::CONTROL_MASK);
+        let was_ctrl = self.sel.hover_ctrl.replace(ctrl);
         self.update_hovered_url(x, y);
+        if ctrl && !was_ctrl {
+            self.on_ctrl_press();
+        }
         if self.forward_mouse_motion(x, y, modifier) || !self.sel.is_selecting.get() {
             return;
         }

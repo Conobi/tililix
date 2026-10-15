@@ -84,6 +84,9 @@ impl super::TerminalWidget {
             widget.note_shader_event(crate::shader_inputs::ShaderEvent::KeyPress);
 
             let is_modifier = is_modifier_key(keyval);
+            if matches!(keyval, gdk4::Key::Control_L | gdk4::Key::Control_R) {
+                imp.on_ctrl_press();
+            }
 
             // Do NOT snap the viewport yet — the keybind resolver must run
             // first so actions like copy read the correct scrollback content.

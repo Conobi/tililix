@@ -14,7 +14,7 @@ use url::Url;
 
 /// How the link pill shows a target.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DisplayParts<'a> {
+pub struct DisplayParts {
     /// `scheme://host[:port]` from the parse: the host in ASCII (punycode
     /// for domains), the port only when not the scheme's default, never the
     /// userinfo. `None` when the target does not parse or names no host
@@ -22,12 +22,13 @@ pub struct DisplayParts<'a> {
     pub origin: Option<String>,
     /// The parse found a user name or password before the host.
     pub has_userinfo: bool,
-    /// The raw target, minus the origin when the target starts with exactly
-    /// that text and has no userinfo. Raw: escape it before showing it.
-    pub rest: &'a str,
+    /// What follows the origin in the parse's serialization (the address
+    /// that opens), or that whole serialization when there is no origin;
+    /// the raw target when it does not parse. Escape it before showing it.
+    pub rest: String,
 }
 
-impl DisplayParts<'_> {
+impl DisplayParts {
     /// The origin as the pill labels it: `…@` before the host when there is
     /// userinfo, so the label always ends with the host (and port).
     pub fn origin_label(&self) -> Option<String> {
@@ -43,28 +44,29 @@ impl DisplayParts<'_> {
 /// `target` split for display. The origin comes from the WHATWG parse, not
 /// from the raw text, so slashes, backslashes, tabs, encoded dots, long
 /// userinfo or a non-default spelling of the port cannot make the pill show
-/// another host than the one a browser opens.
-pub fn display_parts(target: &str) -> DisplayParts<'_> {
-    let unsplit = DisplayParts {
-        origin: None,
-        has_userinfo: false,
-        rest: target,
-    };
+/// another host than the one a browser opens. The rest is the parse's too,
+/// so the pill shows what opens, not how the program spelled it.
+pub fn display_parts(target: &str) -> DisplayParts {
     let Some(url) = parse(target) else {
-        return unsplit;
+        return DisplayParts {
+            origin: None,
+            has_userinfo: false,
+            rest: target.to_owned(),
+        };
     };
     let Some(host) = url.host_str().filter(|h| !h.is_empty()) else {
-        return unsplit;
+        return DisplayParts {
+            origin: None,
+            has_userinfo: false,
+            rest: url.as_str().to_owned(),
+        };
     };
     let origin = match url.port() {
         Some(port) => format!("{}://{host}:{port}", url.scheme()),
         None => format!("{}://{host}", url.scheme()),
     };
     let has_userinfo = !url.username().is_empty() || url.password().is_some();
-    let rest = match target.strip_prefix(origin.as_str()) {
-        Some(rest) if !has_userinfo => rest,
-        _ => target,
-    };
+    let rest = url[url::Position::AfterPort..].to_owned();
     DisplayParts {
         origin: Some(origin),
         has_userinfo,
@@ -268,9 +270,10 @@ mod tests {
     use std::os::unix::ffi::OsStringExt;
     use std::path::PathBuf;
 
-    fn parts(target: &str) -> (Option<String>, bool, &str) {
+    fn parts(target: &str) -> (Option<String>, bool, &'static str) {
         let p = display_parts(target);
-        (p.origin_label(), p.has_userinfo, p.rest)
+        // Leaked: tests compare against literals.
+        (p.origin_label(), p.has_userinfo, p.rest.leak())
     }
 
     #[test]
@@ -281,7 +284,7 @@ mod tests {
         );
         assert_eq!(
             parts("https://a.example"),
-            (Some("https://a.example".into()), false, "")
+            (Some("https://a.example".into()), false, "/")
         );
         assert_eq!(
             parts("http://[::1]:8080/x"),
@@ -289,7 +292,7 @@ mod tests {
         );
         assert_eq!(
             parts("https://a.example:443/x"),
-            (Some("https://a.example".into()), false, ":443/x"),
+            (Some("https://a.example".into()), false, "/x"),
             "a default port is not part of the origin"
         );
         assert_eq!(
@@ -320,33 +323,20 @@ mod tests {
         }
     }
 
-    /// The origin's host is the parse's, in ASCII; a target written
-    /// differently keeps its raw text whole in `rest`.
+    /// The origin's host is the parse's, in ASCII, and so is the rest.
     #[test]
     fn the_origin_is_the_parsed_host() {
         assert_eq!(
             parts("HTTPS://A.Example/x"),
-            (
-                Some("https://a.example".into()),
-                false,
-                "HTTPS://A.Example/x"
-            )
+            (Some("https://a.example".into()), false, "/x")
         );
         assert_eq!(
             parts("https://例え.jp/x"),
-            (
-                Some("https://xn--r8jz45g.jp".into()),
-                false,
-                "https://例え.jp/x"
-            )
+            (Some("https://xn--r8jz45g.jp".into()), false, "/x")
         );
         assert_eq!(
             parts("https://ex%41mple.com/%2e%2e"),
-            (
-                Some("https://example.com".into()),
-                false,
-                "https://ex%41mple.com/%2e%2e"
-            )
+            (Some("https://example.com".into()), false, "/")
         );
     }
 
@@ -416,7 +406,7 @@ mod tests {
 
     /// Adversary: no spelling of a target makes the pill show another host
     /// than the one a browser opens; userinfo is never shown but marked, and
-    /// the raw target stays whole beside the origin (or continues it).
+    /// the rest is the serialization after the host.
     #[test]
     fn spoofed_targets_show_the_host_a_browser_opens() {
         for (target, host, userinfo) in spoofs() {
@@ -434,10 +424,10 @@ mod tests {
             );
             assert_eq!(p.has_userinfo, userinfo, "{target:?}");
             assert_eq!(label.contains("…@"), userinfo, "{target:?}: {label}");
-            let origin = p.origin.as_deref().unwrap_or_default();
+            let opened = parse(&target).expect("parses");
             assert!(
-                p.rest == target || format!("{origin}{}", p.rest) == target,
-                "the raw target stays whole: {target:?}"
+                opened.as_str().ends_with(&p.rest) && !p.rest.contains(host),
+                "the rest is what follows the host that opens: {target:?}"
             );
         }
     }

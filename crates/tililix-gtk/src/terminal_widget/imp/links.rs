@@ -395,7 +395,8 @@ impl super::TerminalWidget {
     }
 
     /// Stores `found` as the hovered link, redraws when its underline moved,
-    /// and emits `hovered-link` when the OSC 8 target the pill shows changed.
+    /// and emits `hovered-link` when the OSC 8 target the pill shows changed
+    /// or moved.
     fn set_hovered_url(&self, found: Option<HoveredUrl>) {
         let pill = |h: Option<&HoveredUrl>| {
             h.filter(|h| h.source == LinkSource::Osc8)
@@ -413,9 +414,45 @@ impl super::TerminalWidget {
                 surface.queue_draw();
             }
         }
-        if before != after {
-            self.obj()
-                .emit_by_name::<()>("hovered-link", &[&after.unwrap_or_default()]);
+        if before != after || (moved && after.is_some()) {
+            self.emit_hovered_link(self.sel.hover_ctrl.get());
+        }
+    }
+
+    /// Emits `hovered-link` for the hovered OSC 8 link (an empty target when
+    /// there is none): the pointer's x and the top and bottom edges of the
+    /// link's rows in widget px, and whether its pill shows `now`.
+    fn emit_hovered_link(&self, now: bool) {
+        let (target, top, bottom) = {
+            let hovered = self.sel.hovered_url.borrow();
+            let link = hovered.as_ref().filter(|h| h.source == LinkSource::Osc8);
+            let edges = link.zip(self.hit_geometry()).map(|(h, g)| {
+                let first = h.spans.first().map_or(0, |s| s.0);
+                let last = h.spans.last().map_or(first, |s| s.0);
+                let (_, top, _, _) = g.cell_rect_logical(first, 0);
+                let (_, y, _, height) = g.cell_rect_logical(last, 0);
+                (f64::from(top), f64::from(y + height))
+            });
+            let (top, bottom) = edges.unwrap_or_default();
+            (link.map(|h| h.url.clone()).unwrap_or_default(), top, bottom)
+        };
+        let x = self.last_mouse_pos.get().0;
+        self.obj()
+            .emit_by_name::<()>("hovered-link", &[&target, &x, &top, &bottom, &now]);
+    }
+
+    /// Ctrl went down (a key press, or a motion now carrying it): the pill of
+    /// a hovered OSC 8 link shows at once, since a Ctrl+click opens it.
+    pub(in crate::terminal_widget) fn on_ctrl_press(&self) {
+        self.sel.hover_ctrl.set(true);
+        let osc8 = self
+            .sel
+            .hovered_url
+            .borrow()
+            .as_ref()
+            .is_some_and(|h| h.source == LinkSource::Osc8);
+        if osc8 {
+            self.emit_hovered_link(true);
         }
     }
 

@@ -236,10 +236,19 @@ impl ObjectImpl for TerminalWidget {
                 // Text was put on the clipboard: a user copy, or a program's
                 // write the clipboard settings let through.
                 Signal::builder("copied").build(),
-                // The OSC 8 target under the pointer changed; empty when
-                // none is hovered.
+                // The OSC 8 link under the pointer changed or moved: its
+                // target (empty when none is hovered), the pointer's x and
+                // the top and bottom edges of its rows in widget px, and
+                // whether its pill shows now (Ctrl is held) or after the
+                // hover delay.
                 Signal::builder("hovered-link")
-                    .param_types([String::static_type()])
+                    .param_types([
+                        String::static_type(),
+                        f64::static_type(),
+                        f64::static_type(),
+                        f64::static_type(),
+                        bool::static_type(),
+                    ])
                     .build(),
             ]
         })

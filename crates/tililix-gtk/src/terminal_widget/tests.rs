@@ -4046,9 +4046,19 @@ mod link_tests {
         );
     }
 
+    /// The top and bottom edges of viewport row `row`, in logical surface px.
+    fn row_edges(term: &TerminalWidget, row: usize) -> (f64, f64) {
+        let g = term.imp().hit_geometry().expect("a font and a size");
+        let edge =
+            |r: usize| (f64::from(g.top_inset_px) + r as f64 * f64::from(g.cell_px.1)) / g.scale;
+        (edge(row), edge(row + 1))
+    }
+
     /// Text showing one URL while linking to another: the pill shows the
-    /// target. It takes no pointer, moves right while the pointer is over its
-    /// spot on the left, and goes with the hover.
+    /// target after the hover delay, like a tooltip just above the link (or
+    /// below a link on the first row), never over it. It takes no pointer and
+    /// goes with the hover; another link soon after, or Ctrl, shows it at
+    /// once.
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_pill_shows_the_target_not_the_text"]
     fn the_pill_shows_the_target_not_the_text() {
@@ -4059,16 +4069,29 @@ mod link_tests {
             .tab_widget(tid)
             .and_then(|tab| tab.pane_status_widgets(pane))
             .expect("status widgets");
+        term.process_output(&osc8("https://top.example/", "top link"));
+        term.process_output(b"\r\n\r\n\r\n");
         term.process_output(&osc8("https://evil.example/path", "https://good.example/"));
         pump(300);
-        hover(&term, 0, 5);
+        hover(&term, 3, 5);
         assert_eq!(
             term.imp().hovered_link_for_test(),
             Some((
                 "https://evil.example/path".to_owned(),
                 true,
-                vec![(0, 0, 21)]
+                vec![(3, 0, 21)]
             ))
+        );
+        assert_eq!(status.link_shown(), None, "not before the hover delay");
+        assert!(status.link_pending());
+        hover(&term, 3, 9);
+        assert!(
+            status.link_pending(),
+            "moving within the link keeps the delay"
+        );
+        assert!(
+            pump_until(Duration::from_secs(3), || status.link_shown().is_some()),
+            "the pill never showed"
         );
         assert_eq!(
             status.link_shown(),
@@ -4076,30 +4099,61 @@ mod link_tests {
         );
         assert!(!status.link_can_target(), "the pill takes the pointer");
         pump(100);
-        let centre = status.link_bounds().expect("pill bounds").center();
-        let over = Some((f64::from(centre.x()), f64::from(centre.y())));
-        status.pointer_at(over);
-        assert!(status.link_on_right(), "the pointer is over the pill");
-        pump(100);
-        status.pointer_at(over);
+        let (top, _) = row_edges(&term, 3);
+        let (_, link_top) = status.wrapper_point(&term, (0.0, top)).expect("same tree");
+        let bounds = status.link_bounds().expect("pill bounds");
         assert!(
-            status.link_on_right(),
-            "still over its left spot: it stays right"
+            f64::from(bounds.y() + bounds.height()) <= link_top,
+            "the pill ({bounds:?}) ends above the link's top {link_top}"
         );
-        status.pointer_at(None);
-        assert!(!status.link_on_right(), "back left");
+        assert!(bounds.height() > 0.0 && bounds.y() >= 0.0, "{bounds:?}");
         term.imp().on_leave();
         assert_eq!(status.link_shown(), None, "the hover went, the pill too");
+        assert!(!status.link_pending());
 
-        // Adversary: the host a browser opens ends the origin, userinfo only
-        // marked; the raw target stays whole beside it.
-        let spoof = format!("https:/good.example{}@evil.example/x", "A".repeat(200));
-        status.show_link(Some(&spoof));
+        // Browse mode: another link right after shows at once, below a link
+        // on the first row.
+        hover(&term, 0, 2);
         assert_eq!(
             status.link_shown(),
-            Some(("https://…@evil.example".to_owned(), spoof.clone()))
+            Some(("https://top.example".to_owned(), "/".to_owned())),
+            "shown at once right after another pill"
         );
-        status.show_link(Some("mailto:a@b.example\\u{202E}"));
+        pump(100);
+        let (_, bottom) = row_edges(&term, 0);
+        let (_, link_bottom) = status
+            .wrapper_point(&term, (0.0, bottom))
+            .expect("same tree");
+        let bounds = status.link_bounds().expect("pill bounds");
+        assert!(
+            f64::from(bounds.y()) >= link_bottom,
+            "the pill ({bounds:?}) starts below the link's bottom {link_bottom}"
+        );
+        term.imp().on_leave();
+        pump(700);
+
+        // Ctrl, held at the hover or pressed during it, skips the delay.
+        let (x, y) = cell_point(&term, 3, 5);
+        term.imp().on_motion(x, y, gdk4::ModifierType::CONTROL_MASK);
+        assert!(status.link_shown().is_some(), "Ctrl shows the pill at once");
+        term.imp().on_leave();
+        pump(700);
+        hover(&term, 3, 5);
+        assert_eq!(status.link_shown(), None, "the delay is back");
+        term.imp().on_ctrl_press();
+        assert!(status.link_shown().is_some(), "pressing Ctrl shows it");
+        term.imp().on_leave();
+
+        // Adversary: the host a browser opens ends the origin, userinfo only
+        // marked; the rest is what follows the host in the address that opens.
+        let spoof = format!("https:/good.example{}@evil.example/x", "A".repeat(200));
+        let anchor = crate::pane_status::LinkAnchor::default();
+        status.show_link(&spoof, &term, anchor, true);
+        assert_eq!(
+            status.link_shown(),
+            Some(("https://…@evil.example".to_owned(), "/x".to_owned()))
+        );
+        status.show_link("mailto:a@b.example\\u{202E}", &term, anchor, true);
         assert_eq!(
             status.link_shown(),
             Some((String::new(), "mailto:a@b.example\\\\u{202E}".to_owned())),
@@ -4509,6 +4563,10 @@ mod link_open_tests {
         term.process_output(&osc8(spoof, "https://good.example/login"));
         pump(300);
         hover(&term, 0, 3);
+        assert!(
+            super::pump_until(Duration::from_secs(3), || status.link_shown().is_some()),
+            "the pill never showed"
+        );
         assert_eq!(
             status.link_shown().map(|(origin, _)| origin).as_deref(),
             Some("https://…@evil.example")

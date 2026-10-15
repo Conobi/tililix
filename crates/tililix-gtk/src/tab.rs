@@ -1843,8 +1843,18 @@ impl TabWidget {
         let weak_tab = self.downgrade();
         let link_id = terminal.connect_local("hovered-link", false, move |values| {
             let target = values[1].get::<String>().unwrap_or_default();
+            let number = |i: usize| values[i].get::<f64>().unwrap_or_default();
+            let anchor = crate::pane_status::LinkAnchor {
+                x: number(2),
+                top: number(3),
+                bottom: number(4),
+            };
+            let now = values[5].get::<bool>().unwrap_or_default();
             if let Some(status) = feedback_pill(&weak_tab, pane_id, |a| a.link_target) {
-                status.show_link(Some(target.as_str()).filter(|t| !t.is_empty()));
+                match values[0].get::<crate::terminal_widget::TerminalWidget>() {
+                    Ok(from) if !target.is_empty() => status.show_link(&target, &from, anchor, now),
+                    _ => status.hide_link(),
+                }
             }
             None
         });
@@ -2562,7 +2572,7 @@ impl TabWidget {
         }
         if !config.link_target {
             for status in self.imp().pane_status.borrow().values() {
-                status.show_link(None);
+                status.hide_link();
             }
         }
     }

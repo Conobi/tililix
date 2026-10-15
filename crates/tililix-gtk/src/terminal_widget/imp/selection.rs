@@ -40,6 +40,9 @@ pub(in crate::terminal_widget) struct SelectionState {
     pub(in crate::terminal_widget) hover_pending: Cell<bool>,
     /// An idle retry of a pending lookup is queued.
     pub(in crate::terminal_widget) hover_retry_queued: Cell<bool>,
+    /// Ctrl was held at the last pointer motion: a newly hovered link's pill
+    /// shows without its delay.
+    pub(in crate::terminal_widget) hover_ctrl: Cell<bool>,
     /// The pointer shape last set on the surface (it starts as `text`).
     pub(in crate::terminal_widget) cursor_name: Cell<&'static str>,
     /// The link under the last right-click that showed the context menu, when
@@ -63,6 +66,7 @@ impl Default for SelectionState {
             last_probe: Cell::new(None),
             hover_pending: Cell::new(false),
             hover_retry_queued: Cell::new(false),
+            hover_ctrl: Cell::new(false),
             cursor_name: Cell::new("text"),
             context_link: RefCell::new(None),
         }

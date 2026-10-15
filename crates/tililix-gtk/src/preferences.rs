@@ -1712,7 +1712,7 @@ fn build_pane_feedback_group(
         ),
         (
             "Show Link Targets",
-            "Hovering a link shows where it leads in a corner of the pane.",
+            "Hovering a link shows where it leads.",
             appearance.link_target,
             |a| &mut a.link_target,
         ),

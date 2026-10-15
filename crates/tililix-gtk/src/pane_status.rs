@@ -17,7 +17,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -56,11 +56,15 @@ const SIZE_HINT: Duration = Duration::from_millis(750);
 const PILL_FADE: Duration = Duration::from_millis(150);
 /// The OSC 8 target pill.
 pub(crate) const LINK_PILL_CLASS: &str = "tililix-link-pill";
-/// Space between the link pill and the pane's bottom edge and left side.
+/// Least space between the link pill and the pane's left side.
 const LINK_PILL_MARGIN: i32 = 4;
-/// Space between the link pill's origin and a rest that repeats the whole
-/// target.
-const LINK_PILL_GAP: i32 = 8;
+/// Space between the link pill and the link it describes.
+const LINK_PILL_OFFSET: i32 = 2;
+/// How long a link is hovered before its pill shows: GTK's tooltip delay.
+const LINK_PILL_DELAY: Duration = Duration::from_millis(500);
+/// How long after the pill hides another link's pill shows at once, as
+/// GTK's tooltip browse mode does.
+const LINK_PILL_BROWSE: Duration = Duration::from_millis(500);
 /// The shader icon's tooltip and accessible label.
 const ICON_TOOLTIP: &str = "Custom shaders are running in this pane";
 /// The zoom reset button's tooltip.
@@ -590,12 +594,21 @@ impl Drop for TransientPill {
     }
 }
 
-/// The OSC 8 target under the pointer, in the pane's bottom-left corner, or
-/// its bottom-right while the pointer is over the spot it takes on the left.
-/// The origin (see [`tililix_core::link::display_parts`]) and the rest are
-/// two labels: the origin is never ellipsized (a host too long for the pane
-/// wraps), so its host always shows; only the rest is middle-ellipsized.
-/// Never takes a click or a selection.
+/// Where a hovered link sits, in logical px of the widget it was read from:
+/// the pointer's x and the top and bottom edges of the link's rows.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct LinkAnchor {
+    pub(crate) x: f64,
+    pub(crate) top: f64,
+    pub(crate) bottom: f64,
+}
+
+/// The OSC 8 target under the pointer, shown like a tooltip next to the link
+/// (see [`Self::place`]). The origin (see
+/// [`tililix_core::link::display_parts`]) and the rest are two labels: the
+/// origin is never ellipsized (a host too long for the pane wraps), so its
+/// host always shows; only the rest is middle-ellipsized. Never takes a click
+/// or a selection.
 struct LinkPill {
     root: gtk4::Box,
     origin: gtk4::Label,
@@ -613,10 +626,7 @@ impl LinkPill {
         root.set_can_target(false);
         root.set_visible(false);
         root.set_halign(gtk4::Align::Start);
-        root.set_valign(gtk4::Align::End);
-        root.set_margin_start(LINK_PILL_MARGIN);
-        root.set_margin_end(SCROLLBAR_CLEARANCE);
-        root.set_margin_bottom(LINK_PILL_MARGIN);
+        root.set_valign(gtk4::Align::Start);
         let label = || {
             let label = gtk4::Label::new(None);
             label.set_xalign(0.0);
@@ -632,14 +642,10 @@ impl LinkPill {
         Self { root, origin, rest }
     }
 
-    /// Shows `target`, escaped, origin first (when it has a host), or hides
-    /// the pill for `None`.
-    fn show(&self, target: Option<&str>) {
+    /// Shows `target`, escaped, origin first (when it has a host), next to
+    /// `anchor` (wrapper coordinates).
+    fn show(&self, target: &str, anchor: LinkAnchor) {
         use tililix_core::text::{escape_for_display, EscapeMode};
-        let Some(target) = target else {
-            self.root.set_visible(false);
-            return;
-        };
         let parts = tililix_core::link::display_parts(target);
         let origin = parts.origin_label();
         self.origin.set_visible(origin.is_some());
@@ -647,39 +653,56 @@ impl LinkPill {
             origin.as_deref().unwrap_or_default(),
             EscapeMode::Inline,
         ));
-        // A rest that repeats the whole target stands apart from the origin.
-        let whole = origin.is_some() && parts.rest.len() == target.len();
         self.rest
-            .set_margin_start(if whole { LINK_PILL_GAP } else { 0 });
-        self.rest
-            .set_text(&escape_for_display(parts.rest, EscapeMode::Inline));
+            .set_text(&escape_for_display(&parts.rest, EscapeMode::Inline));
         self.rest.set_visible(!parts.rest.is_empty());
+        // Visible first: a hidden widget measures as empty.
         self.root.set_visible(true);
+        self.place(anchor);
     }
 
-    /// Bottom-right while `pointer` (wrapper coordinates) is over the spot the
-    /// pill takes at the bottom-left, else bottom-left. The spot is measured
-    /// (natural width clamped to the wrapper, margins included), not read from
-    /// the current allocation, and the left spot decides, so the pill does not
-    /// flip back under a still pointer.
-    fn place(&self, pointer: Option<(f64, f64)>) {
-        let over_left = pointer.is_some_and(|(x, y)| {
-            self.root.is_visible()
-                && self.root.parent().is_some_and(|wrapper| {
-                    let (_, natural, _, _) = self.root.measure(gtk4::Orientation::Horizontal, -1);
-                    let width = natural.min(wrapper.width());
-                    let (_, height, _, _) = self.root.measure(gtk4::Orientation::Vertical, width);
-                    let bottom = f64::from(wrapper.height());
-                    (0.0..f64::from(width)).contains(&x)
-                        && (bottom - f64::from(height)..bottom).contains(&y)
-                })
-        });
-        self.root.set_halign(if over_left {
-            gtk4::Align::End
-        } else {
-            gtk4::Align::Start
-        });
+    fn hide(&self) {
+        self.root.set_visible(false);
     }
+
+    /// Just above the link's top edge, or just below its bottom edge when
+    /// there is no room above, so it never covers the link; starting at the
+    /// pointer's x, kept inside the wrapper. Its width is its natural width,
+    /// at most the wrapper's minus the margins. Placed by margins on a
+    /// start-aligned overlay child, measured for the text just set.
+    fn place(&self, anchor: LinkAnchor) {
+        let Some(wrapper) = self.root.parent() else {
+            return;
+        };
+        // `measure` counts the margins, which hold the previous placement.
+        self.root.set_margin_start(0);
+        self.root.set_margin_end(0);
+        self.root.set_margin_top(0);
+        let (_, natural, _, _) = self.root.measure(gtk4::Orientation::Horizontal, -1);
+        let room = wrapper.width() - LINK_PILL_MARGIN - SCROLLBAR_CLEARANCE;
+        let width = natural.min(room).max(0);
+        let (_, height, _, _) = self.root.measure(gtk4::Orientation::Vertical, width);
+        let right = (wrapper.width() - SCROLLBAR_CLEARANCE - width).max(LINK_PILL_MARGIN);
+        let left = (anchor.x.round() as i32).clamp(LINK_PILL_MARGIN, right);
+        let above = anchor.top.floor() as i32 - LINK_PILL_OFFSET - height;
+        let top = if above >= 0 {
+            above
+        } else {
+            anchor.bottom.ceil() as i32 + LINK_PILL_OFFSET
+        };
+        self.root.set_margin_start(left);
+        self.root
+            .set_margin_end((wrapper.width() - left - width).max(0));
+        self.root.set_margin_top(top.max(0));
+    }
+}
+
+/// A link waiting for [`LINK_PILL_DELAY`] before its pill shows.
+struct PendingLink {
+    target: String,
+    /// Wrapper coordinates.
+    anchor: LinkAnchor,
+    timer: glib::SourceId,
 }
 
 /// What a pane's status widgets last rendered.
@@ -708,8 +731,10 @@ struct Inner {
     flash_timer: Rc<RefCell<Option<glib::SourceId>>>,
     size_hint: TransientPill,
     link: LinkPill,
-    /// The last pointer position the wrapper saw (wrapper coordinates).
-    pointer: Cell<Option<(f64, f64)>>,
+    /// The hovered link whose pill waits for its delay.
+    pending_link: RefCell<Option<PendingLink>>,
+    /// Until when a newly hovered link shows its pill at once.
+    browse_until: Cell<Option<Instant>>,
     shown: RefCell<Option<Shown>>,
     /// The pane's own class on the header and floating pills, carrying its
     /// colours.
@@ -717,13 +742,11 @@ struct Inner {
 }
 
 impl Inner {
-    /// Fades the passive corner item under `pointer` (wrapper coordinates) and
-    /// moves the link pill out of its way. Those widgets take no events
-    /// (`can-target` is off), so the wrapper reports the pointer. The zoom
-    /// reset never fades: it is there to be clicked.
+    /// Fades the passive corner item under `pointer` (wrapper coordinates).
+    /// Those items take no events (`can-target` is off), so the wrapper
+    /// reports the pointer. The zoom reset never fades: it is there to be
+    /// clicked.
     fn track_pointer(&self, pointer: Option<(f64, f64)>) {
-        self.pointer.set(pointer);
-        self.link.place(pointer);
         let wrapper = self.corner.container.parent();
         for item in self.corner.items.iter().filter(|item| !item.interactive()) {
             let root = item.root();
@@ -743,11 +766,14 @@ impl Inner {
 }
 
 impl Drop for Inner {
-    /// Stops the flash timeout. It holds only a weak reference, but it
-    /// would fire into a dead widget.
+    /// Stops the flash and link timeouts. They hold only weak references,
+    /// but they would fire into dead widgets.
     fn drop(&mut self) {
         if let Some(id) = self.flash_timer.take() {
             id.remove();
+        }
+        if let Some(pending) = self.pending_link.take() {
+            pending.timer.remove();
         }
     }
 }
@@ -804,7 +830,8 @@ impl PaneStatusWidgets {
             flash_timer: Rc::new(RefCell::new(None)),
             size_hint,
             link,
-            pointer: Cell::new(None),
+            pending_link: RefCell::new(None),
+            browse_until: Cell::new(None),
             shown: RefCell::new(None),
             style,
         });
@@ -915,11 +942,74 @@ impl PaneStatusWidgets {
         self.0.size_hint.show(text, SIZE_HINT);
     }
 
-    /// Shows the OSC 8 target under the pointer (`None` hides it), placed for
-    /// the last pointer position the pane saw.
-    pub(crate) fn show_link(&self, target: Option<&str>) {
-        self.0.link.show(target);
-        self.0.link.place(self.0.pointer.get());
+    /// Shows the pill for the OSC 8 `target` under the pointer, next to
+    /// `anchor` (in `from`'s coordinates), after [`LINK_PILL_DELAY`] of
+    /// hovering it. It shows at once when `now` (Ctrl is held: the pill is
+    /// what a Ctrl+click opens), while the pill already shows (another link
+    /// replaces it), or within [`LINK_PILL_BROWSE`] of it hiding. The same
+    /// target again keeps its running delay.
+    pub(crate) fn show_link(
+        &self,
+        target: &str,
+        from: &impl IsA<gtk4::Widget>,
+        anchor: LinkAnchor,
+        now: bool,
+    ) {
+        let inner = &self.0;
+        let anchor = inner
+            .link
+            .root
+            .parent()
+            .map_or(anchor, |wrapper| to_wrapper(from, &wrapper, anchor));
+        let browsing = inner
+            .browse_until
+            .get()
+            .is_some_and(|until| Instant::now() < until);
+        if now || browsing || inner.link.root.is_visible() {
+            if let Some(pending) = inner.pending_link.take() {
+                pending.timer.remove();
+            }
+            inner.link.show(target, anchor);
+            return;
+        }
+        if let Some(pending) = inner.pending_link.borrow_mut().as_mut() {
+            if pending.target == target {
+                pending.anchor = anchor;
+                return;
+            }
+        }
+        if let Some(pending) = inner.pending_link.take() {
+            pending.timer.remove();
+        }
+        let weak = Rc::downgrade(inner);
+        let timer = glib::timeout_add_local_once(LINK_PILL_DELAY, move || {
+            if let Some(inner) = weak.upgrade() {
+                // Fired: taken so nobody removes a finished source.
+                if let Some(pending) = inner.pending_link.take() {
+                    inner.link.show(&pending.target, pending.anchor);
+                }
+            }
+        });
+        *inner.pending_link.borrow_mut() = Some(PendingLink {
+            target: target.to_owned(),
+            anchor,
+            timer,
+        });
+    }
+
+    /// Hides the link pill at once and drops a pending one: no link is
+    /// hovered any more.
+    pub(crate) fn hide_link(&self) {
+        let inner = &self.0;
+        if let Some(pending) = inner.pending_link.take() {
+            pending.timer.remove();
+        }
+        if inner.link.root.is_visible() {
+            inner
+                .browse_until
+                .set(Some(Instant::now() + LINK_PILL_BROWSE));
+            inner.link.hide();
+        }
     }
 
     /// Sets the indicator and pill texts in `font_family`, after a profile
@@ -1100,10 +1190,10 @@ impl PaneStatusWidgets {
         self.0.link.root.can_target()
     }
 
-    /// The link pill sits at the bottom-right.
+    /// A link's pill waits for its delay.
     #[cfg(test)]
-    pub(crate) fn link_on_right(&self) -> bool {
-        self.0.link.root.halign() == gtk4::Align::End
+    pub(crate) fn link_pending(&self) -> bool {
+        self.0.pending_link.borrow().is_some()
     }
 
     /// The link pill's bounds in the pane wrapper's coordinates.
@@ -1113,10 +1203,48 @@ impl PaneStatusWidgets {
         root.compute_bounds(&root.parent()?)
     }
 
+    /// `point` in `from`'s coordinates, in the pane wrapper's.
+    #[cfg(test)]
+    pub(crate) fn wrapper_point(
+        &self,
+        from: &impl IsA<gtk4::Widget>,
+        point: (f64, f64),
+    ) -> Option<(f64, f64)> {
+        let wrapper = self.0.link.root.parent()?;
+        let p = from.compute_point(
+            &wrapper,
+            &gtk4::graphene::Point::new(point.0 as f32, point.1 as f32),
+        )?;
+        Some((f64::from(p.x()), f64::from(p.y())))
+    }
+
     /// Whether the bell flash is showing.
     #[cfg(test)]
     pub(crate) fn flash_shown(&self) -> bool {
         self.0.flash.is_visible()
+    }
+}
+
+/// `anchor` in `from`'s coordinates, in `wrapper`'s; as it is when the two
+/// share no common ancestor.
+fn to_wrapper(
+    from: &impl IsA<gtk4::Widget>,
+    wrapper: &gtk4::Widget,
+    anchor: LinkAnchor,
+) -> LinkAnchor {
+    let point = |y: f64| {
+        from.compute_point(
+            wrapper,
+            &gtk4::graphene::Point::new(anchor.x as f32, y as f32),
+        )
+    };
+    match (point(anchor.top), point(anchor.bottom)) {
+        (Some(top), Some(bottom)) => LinkAnchor {
+            x: f64::from(top.x()),
+            top: f64::from(top.y()),
+            bottom: f64::from(bottom.y()),
+        },
+        _ => anchor,
     }
 }
 
