@@ -1184,6 +1184,13 @@ extern "C" {
         out_len: *mut usize,
     ) -> GhosttyResult;
 
+    pub(crate) fn ghostty_grid_ref_hyperlink_uri(
+        grid_ref: *const GhosttyGridRef,
+        buf: *mut u8,
+        buf_len: usize,
+        out_len: *mut usize,
+    ) -> GhosttyResult;
+
     // Cell/row data
     pub(crate) fn ghostty_cell_get(cell: GhosttyCell, data: i32, out: *mut c_void)
         -> GhosttyResult;
@@ -2729,6 +2736,47 @@ pub(crate) fn terminal_scroll_viewport(
 ) {
     // SAFETY: `terminal` is live (caller contract); `behavior` is passed by value.
     unsafe { ghostty_terminal_scroll_viewport(terminal, behavior) }
+}
+
+/// Writes the OSC 8 URI of viewport cell `(x, y)` of a live `terminal` into
+/// `buf` (cleared first, its allocation reused) and returns true; false for no
+/// link, a point off the viewport, an error, or a URI over `max` bytes. The
+/// grid ref is resolved and read in this one call, so it never outlives a
+/// terminal change.
+pub(crate) fn terminal_cell_hyperlink(
+    terminal: GhosttyTerminal,
+    x: u16,
+    y: u32,
+    buf: &mut Vec<u8>,
+    max: usize,
+) -> bool {
+    debug_assert!(max <= crate::terminal::MAX_HYPERLINK_URI_BYTES);
+    buf.clear();
+    let point = GhosttyPoint {
+        tag: GHOSTTY_POINT_TAG_VIEWPORT,
+        value: GhosttyPointValue {
+            coordinate: GhosttyPointCoordinate { x, y },
+        },
+    };
+    let mut grid_ref = GhosttyGridRef::init_sized();
+    // SAFETY: `terminal` is live (caller contract); `grid_ref` is a sized
+    // struct the library writes on success only.
+    if unsafe { ghostty_terminal_grid_ref(terminal, point, &mut grid_ref) } != GHOSTTY_SUCCESS {
+        return false;
+    }
+    buf.reserve(max);
+    let mut len = 0usize;
+    // SAFETY: `grid_ref` was resolved just above and `terminal` has not changed
+    // since; `buf` has at least `max` bytes of spare capacity and the library
+    // writes at most `buf_len = max` bytes.
+    let rc = unsafe { ghostty_grid_ref_hyperlink_uri(&grid_ref, buf.as_mut_ptr(), max, &mut len) };
+    if rc != GHOSTTY_SUCCESS || len == 0 || len > max {
+        return false;
+    }
+    // SAFETY: on success the library initialised the first `len` bytes, and
+    // `len <= max <= capacity`.
+    unsafe { buf.set_len(len) };
+    true
 }
 
 // == key encoding ==

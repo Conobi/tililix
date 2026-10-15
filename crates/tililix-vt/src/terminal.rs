@@ -17,6 +17,12 @@ const DEFAULT_CELL_WIDTH: u32 = 8;
 /// Default cell height in pixels (used for size report callbacks).
 const DEFAULT_CELL_HEIGHT: u32 = 16;
 
+/// Longest OSC 8 URI [`Terminal::hyperlink_at`] returns, in bytes; a longer
+/// one reads as no link. libghostty stores at most 2046 bytes of URI (its OSC
+/// buffer is 2048 bytes, `8;` and a NUL included), so the cap is a defence,
+/// not a limit users meet.
+pub const MAX_HYPERLINK_URI_BYTES: usize = 2048;
+
 /// Events emitted by the terminal during VT parsing.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TerminalEvent {
@@ -381,6 +387,33 @@ impl Terminal {
     pub fn scrollbar_state(&self) -> (u64, u64, u64) {
         ffi::terminal_scrollbar(self.handle)
     }
+
+    /// Writes the OSC 8 URI of viewport cell `(row, col)` of the live screen
+    /// into `buf` (cleared first, its allocation reused) and returns true;
+    /// false, with `buf` empty, for a cell with no link, a cell off the
+    /// viewport, a URI over [`MAX_HYPERLINK_URI_BYTES`] or one that is not
+    /// UTF-8. The URI is untrusted program output. Each call resolves the cell
+    /// anew: fast for viewport points, but not meant for every cell of every
+    /// frame.
+    pub fn hyperlink_at(&self, row: usize, col: usize, buf: &mut Vec<u8>) -> bool {
+        // libghostty bounds-checks only the column of a viewport point: scrolled
+        // back, a row past the viewport resolves to a real row below it.
+        if row >= self.rows || col >= self.cols {
+            buf.clear();
+            return false;
+        }
+        let found = match (u16::try_from(col), u32::try_from(row)) {
+            (Ok(x), Ok(y)) => {
+                ffi::terminal_cell_hyperlink(self.handle, x, y, buf, MAX_HYPERLINK_URI_BYTES)
+                    && std::str::from_utf8(buf).is_ok()
+            }
+            _ => false,
+        };
+        if !found {
+            buf.clear();
+        }
+        found
+    }
 }
 
 impl Drop for Terminal {
@@ -432,5 +465,127 @@ fn scrollback_limits(lines: usize, cols: usize) -> (Option<usize>, Option<usize>
             None,
             Some(lines.saturating_add(scrollback_page_margin(cols))),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::osc8;
+
+    /// The URI at viewport `(row, col)`, through a fresh buffer.
+    fn uri_at(t: &Terminal, row: usize, col: usize) -> Option<String> {
+        let mut buf = Vec::new();
+        t.hyperlink_at(row, col, &mut buf)
+            .then(|| String::from_utf8(buf).expect("hyperlink_at returns UTF-8"))
+    }
+
+    /// Every linked cell gives the URI; the cell beside the link gives none
+    /// and leaves the buffer empty.
+    #[test]
+    fn hyperlink_at_reads_the_uri_of_one_cell() {
+        let mut t = Terminal::new(4, 20, 0).expect("terminal");
+        t.feed(&osc8("https://a.example/x?y=1", "link"));
+        assert_eq!(uri_at(&t, 0, 0).as_deref(), Some("https://a.example/x?y=1"));
+        assert_eq!(uri_at(&t, 0, 3).as_deref(), Some("https://a.example/x?y=1"));
+        let mut buf = b"stale".to_vec();
+        assert!(!t.hyperlink_at(0, 4, &mut buf), "beside the link");
+        assert!(buf.is_empty(), "a miss leaves the buffer empty");
+    }
+
+    #[test]
+    fn adjacent_links_keep_their_own_uris() {
+        let mut t = Terminal::new(4, 20, 0).expect("terminal");
+        let mut bytes = osc8("https://a.example/", "aa");
+        bytes.extend(osc8("https://b.example/", "bb"));
+        t.feed(&bytes);
+        assert_eq!(uri_at(&t, 0, 1).as_deref(), Some("https://a.example/"));
+        assert_eq!(uri_at(&t, 0, 2).as_deref(), Some("https://b.example/"));
+    }
+
+    /// Rows are viewport rows: scrolled back, row 0 is the line in history.
+    #[test]
+    fn hyperlink_at_reads_the_scrolled_viewport() {
+        let mut t = Terminal::new(3, 20, 100).expect("terminal");
+        let mut bytes = osc8("https://old.example/", "old");
+        for i in 0..5 {
+            bytes.extend(format!("\r\nline {i}").bytes());
+        }
+        t.feed(&bytes);
+        assert_eq!(uri_at(&t, 0, 0), None, "scrolled out of the viewport");
+        t.scroll_viewport_delta(-3);
+        assert_eq!(uri_at(&t, 0, 0).as_deref(), Some("https://old.example/"));
+        assert_eq!(uri_at(&t, 1, 0), None, "the next line has no link");
+    }
+
+    /// A long URI comes back whole: the buffer grows before the read.
+    #[test]
+    fn a_long_uri_is_returned_whole() {
+        let uri = format!("https://a.example/{}", "x".repeat(1900));
+        let mut t = Terminal::new(4, 20, 0).expect("terminal");
+        t.feed(&osc8(&uri, "x"));
+        assert_eq!(uri_at(&t, 0, 0).as_deref(), Some(uri.as_str()));
+    }
+
+    /// Adversary: a URI that is not UTF-8 is stored by libghostty but is no
+    /// link; cells off the grid and coordinates past `u16`/`u32` are none
+    /// either. Every miss leaves the buffer empty.
+    #[test]
+    fn off_grid_cells_and_non_utf8_uris_are_no_link() {
+        let mut t = Terminal::new(4, 20, 0).expect("terminal");
+        t.feed(b"\x1b]8;;https://a.example/\xff\xfe\x1b\\bad\x1b]8;;\x1b\\");
+        let mut buf = Vec::new();
+        assert!(
+            ffi::terminal_cell_hyperlink(t.raw_handle(), 0, 0, &mut buf, MAX_HYPERLINK_URI_BYTES),
+            "precondition: libghostty stored the link"
+        );
+        assert_eq!(buf, b"https://a.example/\xff\xfe");
+        for (row, col) in [(0, 0), (4, 0), (0, 20), (usize::MAX, 0), (0, usize::MAX)] {
+            assert!(!t.hyperlink_at(row, col, &mut buf), "({row}, {col})");
+            assert!(buf.is_empty(), "({row}, {col})");
+        }
+    }
+
+    /// Adversary: scrolled back, a row past the viewport is no link even
+    /// though libghostty would resolve it to a real row below the viewport.
+    #[test]
+    fn rows_past_a_scrolled_viewport_are_no_link() {
+        let mut t = Terminal::new(3, 20, 100).expect("terminal");
+        let mut bytes = Vec::new();
+        for i in 0..5 {
+            bytes.extend(format!("line {i}\r\n").bytes());
+        }
+        bytes.extend(osc8("https://below.example/", "below"));
+        t.feed(&bytes);
+        t.scroll_viewport_delta(-1);
+        let mut buf = Vec::new();
+        assert!(!t.hyperlink_at(3, 0, &mut buf), "row 3 of a 3-row viewport");
+        assert!(buf.is_empty());
+    }
+
+    /// The byte cap is inclusive: a URI of exactly `max` bytes is read, one
+    /// byte over is no link (libghostty cannot store one over 2048 bytes, so
+    /// the cap is checked through the ffi function with a small `max`).
+    #[test]
+    fn the_uri_cap_is_inclusive() {
+        let mut t = Terminal::new(4, 20, 0).expect("terminal");
+        t.feed(&osc8("https://a.example/0123456789", "x"));
+        let mut buf = Vec::new();
+        assert!(ffi::terminal_cell_hyperlink(
+            t.raw_handle(),
+            0,
+            0,
+            &mut buf,
+            28
+        ));
+        assert_eq!(buf, b"https://a.example/0123456789");
+        assert!(!ffi::terminal_cell_hyperlink(
+            t.raw_handle(),
+            0,
+            0,
+            &mut buf,
+            27
+        ));
+        assert!(buf.is_empty());
     }
 }
