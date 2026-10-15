@@ -977,7 +977,7 @@ mod visibility_tests {
         );
         term.imp().update_hovered_url(x, y);
         assert_eq!(
-            term.imp().url_at_press(x, y).as_deref(),
+            term.imp().link_at_press(x, y).map(|l| l.url).as_deref(),
             Some("https://example.com"),
             "hovered and visible"
         );
@@ -985,7 +985,7 @@ mod visibility_tests {
         term.process_output(b"\r\x1b[8msee https://example.com now\x1b[28m");
         pump(300);
         assert_eq!(
-            term.imp().url_at_press(x, y),
+            term.imp().link_at_press(x, y).map(|l| l.url),
             None,
             "nothing visible to open"
         );
@@ -4111,8 +4111,33 @@ mod link_tests {
 /// Opening links, in a real window. Launches and dialogs are recorded by
 /// `link_open`, never started.
 mod link_open_tests {
-    use super::visibility_tests::{focused_pane, seeded_app, terminal};
+    use super::link_tests::{cell_point, osc8};
+    use super::visibility_tests::{focused_pane, pump, seeded_app, split, terminal};
+    use super::*;
     use crate::link_open::{take_launched, Launched};
+    use gtk4::prelude::*;
+
+    const CTRL: gdk4::ModifierType = gdk4::ModifierType::CONTROL_MASK;
+    const NONE: gdk4::ModifierType = gdk4::ModifierType::empty();
+
+    /// Press and release of `button` at viewport cell `(row, col)`.
+    fn click(
+        term: &TerminalWidget,
+        button: u32,
+        row: usize,
+        col: usize,
+        modifier: gdk4::ModifierType,
+    ) {
+        let (x, y) = cell_point(term, row, col);
+        term.imp().on_press(button, 1, x, y, modifier);
+        term.imp().on_release(button, x, y, modifier);
+    }
+
+    /// Hovers viewport cell `(row, col)` through the motion handler.
+    fn hover(term: &TerminalWidget, row: usize, col: usize) {
+        let (x, y) = cell_point(term, row, col);
+        term.imp().hover_for_test(x, y);
+    }
 
     /// Links Tililix does not open by itself only show a dialog, with what
     /// Open would launch; a malformed file link shows nothing. Open is
@@ -4173,6 +4198,154 @@ mod link_open_tests {
                 .as_deref(),
             Some("https://…@evil.example"),
             "the pill names the host that opens"
+        );
+    }
+
+    /// Under mouse tracking, a Ctrl+click on a link opens it and reports
+    /// neither its press nor its release, and a Ctrl+click on an unfocused
+    /// pane focuses it on the way. A Ctrl+right-click on the link shows the
+    /// menu and is not reported either; a plain right-click still is, and so
+    /// are Ctrl+clicks off any link.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh ctrl_click_on_a_link_is_not_reported"]
+    fn ctrl_click_on_a_link_is_not_reported() {
+        let (app, _wid, tid) = seeded_app();
+        let first = focused_pane(&app, tid);
+        split(&app, tid, first);
+        let term = terminal(&app, tid, first);
+        pump(200);
+        assert!(!term.is_focus(), "precondition: the split took the focus");
+        term.process_output(b"\x1b[?1000h");
+        term.process_output(&osc8("https://example.com/", "link"));
+        pump(300);
+        let recorder = Arc::new(ThreadRecorder(Mutex::new(Vec::new())));
+        term.pty_writer().set_observer(Some(recorder.clone()));
+        let written = || recorder.0.lock().expect("recorder").len();
+        take_launched();
+        hover(&term, 0, 1);
+        click(&term, gdk4::BUTTON_PRIMARY, 0, 1, CTRL);
+        assert_eq!(
+            take_launched(),
+            [Launched::XdgOpen("https://example.com/".into())]
+        );
+        assert_eq!(
+            written(),
+            0,
+            "neither the press nor the release reached the program"
+        );
+        assert!(term.is_focus(), "the Ctrl+click focused its pane");
+
+        // Before any menu opens: a popover would take the focus.
+        assert!(
+            term.has_focus(),
+            "precondition: a focused pane reports a primary click"
+        );
+        click(&term, gdk4::BUTTON_PRIMARY, 0, 10, CTRL);
+        assert_eq!(
+            written(),
+            2,
+            "a Ctrl+click off any link is reported, press and release"
+        );
+        click(&term, gdk4::BUTTON_SECONDARY, 0, 10, CTRL);
+        assert_eq!(written(), 4, "so is a Ctrl+right-click off any link");
+
+        hover(&term, 0, 1);
+        click(&term, gdk4::BUTTON_SECONDARY, 0, 1, CTRL);
+        assert_eq!(written(), 4, "a Ctrl+right-click on a link is not reported");
+        assert!(term.has_context_link(), "the menu gets the link items");
+        let (x, y) = cell_point(&term, 0, 1);
+        term.imp().on_press(gdk4::BUTTON_SECONDARY, 1, x, y, NONE);
+        assert_eq!(written(), 5, "a plain right-click is reported");
+        term.imp().on_release(gdk4::BUTTON_SECONDARY, x, y, NONE);
+        assert_eq!(written(), 6, "and so is its release");
+        assert!(take_launched().is_empty());
+    }
+
+    /// A target swapped between the hover and the press opens nothing: the
+    /// press only refreshes the hover (and the pill); the next Ctrl+click
+    /// opens the new target. A target swapped before a right-click gives the
+    /// menu no link items.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_target_swapped_before_the_press_does_not_open"]
+    fn a_target_swapped_before_the_press_does_not_open() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        term.process_output(&osc8("https://shown.example/", "link"));
+        pump(300);
+        hover(&term, 0, 1);
+        // Rewritten in place, before any frame could refresh the hover.
+        term.process_output(b"\r");
+        term.process_output(&osc8("https://swapped.example/", "link"));
+        take_launched();
+        click(&term, gdk4::BUTTON_PRIMARY, 0, 1, CTRL);
+        assert!(take_launched().is_empty(), "the pill showed another target");
+        assert_eq!(
+            term.imp().hovered_link_for_test().map(|h| h.0).as_deref(),
+            Some("https://swapped.example/"),
+            "the hover shows the new target"
+        );
+        click(&term, gdk4::BUTTON_PRIMARY, 0, 1, CTRL);
+        assert_eq!(
+            take_launched(),
+            [Launched::XdgOpen("https://swapped.example/".into())]
+        );
+
+        term.process_output(b"\r");
+        term.process_output(&osc8("https://third.example/", "link"));
+        click(&term, gdk4::BUTTON_SECONDARY, 0, 1, NONE);
+        assert!(!term.has_context_link(), "the menu offers no unseen target");
+    }
+
+    /// A link to a `.desktop` file goes to GIO's default handler for it, never
+    /// to xdg-open, which can run `.desktop` files and scripts. With no hover
+    /// before it, a Ctrl+click opens nothing and only hovers.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_desktop_file_link_goes_to_the_default_handler"]
+    fn a_desktop_file_link_goes_to_the_default_handler() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        term.process_output(&osc8("file:///tmp/x.desktop", "launcher"));
+        pump(300);
+        take_launched();
+        click(&term, gdk4::BUTTON_PRIMARY, 0, 2, CTRL);
+        assert!(
+            take_launched().is_empty(),
+            "nothing was hovered before the press"
+        );
+        click(&term, gdk4::BUTTON_PRIMARY, 0, 2, CTRL);
+        assert_eq!(
+            take_launched(),
+            [Launched::DefaultHandler("file:///tmp/x.desktop".into())]
+        );
+    }
+
+    /// Adversary: a Ctrl+clicked spoof opens the parsed URL, whose host is the
+    /// one the pill shows.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_ctrl_clicked_spoof_opens_the_host_the_pill_shows"]
+    fn a_ctrl_clicked_spoof_opens_the_host_the_pill_shows() {
+        let (app, _wid, tid) = seeded_app();
+        let pane = focused_pane(&app, tid);
+        let term = terminal(&app, tid, pane);
+        let status = app
+            .tab_widget(tid)
+            .and_then(|tab| tab.pane_status_widgets(pane))
+            .expect("status widgets");
+        let spoof = "https:/good.example@evil.example/login";
+        term.process_output(&osc8(spoof, "https://good.example/login"));
+        pump(300);
+        hover(&term, 0, 3);
+        assert_eq!(
+            status.link_shown().map(|(origin, _)| origin).as_deref(),
+            Some("https://…@evil.example")
+        );
+        take_launched();
+        click(&term, gdk4::BUTTON_PRIMARY, 0, 3, CTRL);
+        assert_eq!(
+            take_launched(),
+            [Launched::XdgOpen(
+                "https://good.example@evil.example/login".into()
+            )]
         );
     }
 }

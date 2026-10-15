@@ -4,6 +4,7 @@
 
 use glib::subclass::prelude::*;
 use gtk4::prelude::*;
+use std::borrow::Cow;
 use std::time::Duration;
 use tililix_core::bench::LockSite;
 use tililix_term::shared::{LockMode, TryLock};
@@ -194,6 +195,26 @@ pub(in crate::terminal_widget) fn osc8_link_at(
     })
 }
 
+/// A link a press acts on, looked up again at the press.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::terminal_widget) struct PressedLink {
+    /// The OSC 8 URI or the matched text; untrusted.
+    pub(in crate::terminal_widget) url: String,
+    pub(in crate::terminal_widget) source: LinkSource,
+    /// The hover showed this same target before the press (the pill's): only
+    /// then does a Ctrl+click open it or the menu offer it.
+    pub(in crate::terminal_widget) hovered: bool,
+}
+
+/// The target opening `link` classifies: an OSC 8 URI as it is, a regex URL
+/// with `https://` before a bare `www.`.
+fn link_target(link: &PressedLink) -> Cow<'_, str> {
+    match link.source {
+        LinkSource::Osc8 => Cow::Borrowed(link.url.as_str()),
+        LinkSource::Regex => tililix_core::link::regex_target(&link.url),
+    }
+}
+
 /// How long a hover waits for the terminal lock; on a timeout the previous
 /// hover stays.
 const HOVER_LOCK_BUDGET: Duration = Duration::from_millis(1);
@@ -238,20 +259,33 @@ impl super::TerminalWidget {
         });
     }
 
-    /// The link a Ctrl+click at logical `(x, y)` opens: looked up again at the
-    /// press under a blocking lock, never taken from the hover, which text
-    /// rewritten or concealed since the last motion leaves stale. `None` too
-    /// when the live viewport is not the drawn one. The hover follows the new
-    /// reading.
-    pub(in crate::terminal_widget) fn url_at_press(&self, x: f64, y: f64) -> Option<String> {
-        if !self.refresh_hover(x, y, LockMode::Block) {
-            return None;
-        }
-        self.sel
+    /// The link a press at logical `(x, y)` acts on, looked up again under a
+    /// blocking lock (the hover may be stale: text rewritten or concealed
+    /// since the last motion); `None` also when the live viewport is not the
+    /// drawn one. The hover, and with it the pill, follows the new reading;
+    /// `hovered` says whether it shows the same target as before.
+    pub(in crate::terminal_widget) fn link_at_press(&self, x: f64, y: f64) -> Option<PressedLink> {
+        let shown = self
+            .sel
             .hovered_url
             .borrow()
             .as_ref()
-            .map(|h| h.url.clone())
+            .map(|h| h.url.clone());
+        if !self.refresh_hover(x, y, LockMode::Block) {
+            return None;
+        }
+        let now = self.sel.hovered_url.borrow();
+        let now = now.as_ref()?;
+        Some(PressedLink {
+            hovered: shown.as_deref() == Some(now.url.as_str()),
+            url: now.url.clone(),
+            source: now.source,
+        })
+    }
+
+    /// Opens `link` as its scheme says (see `crate::link_open::open`).
+    pub(in crate::terminal_widget) fn open_link(&self, link: &PressedLink) {
+        crate::link_open::open(&*self.obj(), &link_target(link));
     }
 
     /// Forgets the hovered link and any pending lookup: the pointer left the
@@ -422,6 +456,14 @@ impl super::TerminalWidget {
             .borrow()
             .as_ref()
             .map(|h| (h.url.clone(), h.source == LinkSource::Osc8, h.spans.clone()))
+    }
+}
+
+impl crate::terminal_widget::TerminalWidget {
+    /// Whether the last menu shown by a right-click was over the hovered
+    /// link: it then offers "Open Link" and "Copy Link Address".
+    pub(crate) fn has_context_link(&self) -> bool {
+        self.imp().sel.context_link.borrow().is_some()
     }
 }
 

@@ -42,6 +42,10 @@ pub(in crate::terminal_widget) struct SelectionState {
     pub(in crate::terminal_widget) hover_retry_queued: Cell<bool>,
     /// The pointer shape last set on the surface (it starts as `text`).
     pub(in crate::terminal_widget) cursor_name: Cell<&'static str>,
+    /// The link under the last right-click that showed the context menu, when
+    /// the hover had shown that same target; a right-click reported to a
+    /// program tracking the mouse leaves it.
+    pub(in crate::terminal_widget) context_link: RefCell<Option<super::links::PressedLink>>,
 }
 
 impl Default for SelectionState {
@@ -60,6 +64,7 @@ impl Default for SelectionState {
             hover_pending: Cell::new(false),
             hover_retry_queued: Cell::new(false),
             cursor_name: Cell::new("text"),
+            context_link: RefCell::new(None),
         }
     }
 }

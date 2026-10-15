@@ -1,5 +1,6 @@
 //! Mouse wheel, buttons and motion: reports to programs that track the
-//! mouse, otherwise viewport scrolling, selection and URL opening.
+//! mouse, otherwise viewport scrolling, selection, link opening and the
+//! context menu.
 
 use glib::subclass::prelude::*;
 use gtk4::prelude::*;
@@ -9,12 +10,6 @@ use crate::shader_inputs::ShaderEvent;
 
 /// Number of lines to scroll per mouse wheel tick.
 const SCROLL_LINES: f64 = 3.0;
-
-/// URL schemes that are safe to open via `xdg-open`.
-///
-/// Only web URLs are allowed — `file://` is excluded because `xdg-open`
-/// can execute `.desktop` files and scripts, and `ftp://` is deprecated.
-const SAFE_SCHEMES: &[&str] = &["http://", "https://"];
 
 /// What a wheel event did, decided under the terminal lock.
 enum ScrollOutcome {
@@ -232,6 +227,131 @@ impl super::TerminalWidget {
         self.clear_hovered_url();
     }
 
+    /// A button press at logical `(x, y)`, GTK's click count `n_press`, as the
+    /// click gesture reports it.
+    ///
+    /// Every Ctrl+primary press and every secondary press first look the link
+    /// under the pointer up again (blocking lock). A Ctrl+press over a link is
+    /// never reported to a program tracking the mouse, nor is its release; an
+    /// unfocused pane is focused on the way, a primary single click opens the
+    /// link when it is the one the hover showed (otherwise only the hover
+    /// refreshes) and a secondary one shows the context menu. Otherwise a
+    /// click on an unfocused pane focuses it first, as Ghostty does, and that
+    /// primary click goes no further; then a tracking program gets the press,
+    /// or a right-click shows the menu, or a primary press selects.
+    pub(in crate::terminal_widget) fn on_press(
+        &self,
+        gdk_button: u32,
+        n_press: i32,
+        x: f64,
+        y: f64,
+        modifier: gdk4::ModifierType,
+    ) {
+        let widget = self.obj();
+        widget.note_pointer_press(gdk_button, x, y);
+        let primary = gdk_button == gdk4::BUTTON_PRIMARY;
+        let secondary = gdk_button == gdk4::BUTTON_SECONDARY;
+        let ctrl = modifier.contains(gdk4::ModifierType::CONTROL_MASK);
+        let link = if secondary || (primary && ctrl) {
+            self.link_at_press(x, y)
+        } else {
+            None
+        };
+        // A Ctrl+press on a link is Tililix's: never reported.
+        let kept = ctrl && link.is_some();
+
+        // Every press decides the swallow afresh: a cancelled sequence (grab
+        // broken) ends without `released`, and its stale flag must not eat
+        // the release of the next, legitimate click.
+        let focusing_primary = primary && !kept && !widget.has_focus();
+        self.suppress_primary_release
+            .set(focusing_primary || (primary && kept));
+        if !widget.has_focus() {
+            widget.grab_focus();
+            if focusing_primary {
+                return;
+            }
+        }
+
+        // The menu offers only the target the hover showed.
+        let seen = link.filter(|l| l.hovered);
+        if kept {
+            if primary {
+                if let (1, Some(link)) = (n_press, seen.as_ref()) {
+                    self.open_link(link);
+                }
+            } else {
+                self.swallow_release(gdk_button);
+                self.show_context_menu(seen, x, y);
+            }
+            return;
+        }
+
+        if self.forward_mouse_button(gdk_button, tililix_vt::MouseAction::Press, x, y, modifier) {
+            return;
+        }
+
+        // Right-click when the program is NOT tracking the mouse: the tab
+        // shows the context menu.
+        if secondary {
+            self.show_context_menu(seen, x, y);
+            return;
+        }
+
+        if !primary {
+            return;
+        }
+
+        let Some(pos) = self.pixel_to_grid(x, y) else {
+            return;
+        };
+
+        // A Ctrl+click off any link selects nothing.
+        if n_press == 1 && ctrl {
+            return;
+        }
+
+        let shift = modifier.contains(gdk4::ModifierType::SHIFT_MASK);
+        self.begin_selection(pos, n_press, shift);
+    }
+
+    /// A button release, as the click gesture reports it: swallowed after a
+    /// primary press that only focused the pane or was kept on a link, else
+    /// reported to a program tracking the mouse (unless its press was
+    /// swallowed). It ends a selection drag and its auto-scroll; it never
+    /// clears the selection.
+    pub(in crate::terminal_widget) fn on_release(
+        &self,
+        gdk_button: u32,
+        x: f64,
+        y: f64,
+        modifier: gdk4::ModifierType,
+    ) {
+        self.obj().note_pointer_release(gdk_button);
+        if gdk_button == gdk4::BUTTON_PRIMARY && self.suppress_primary_release.replace(false) {
+            return;
+        }
+        self.forward_mouse_button(gdk_button, tililix_vt::MouseAction::Release, x, y, modifier);
+        self.sel.is_selecting.set(false);
+        self.stop_selection_scroll();
+    }
+
+    /// Swallows `gdk_button`'s next release under mouse tracking, so the
+    /// program never sees half of a click Tililix kept.
+    fn swallow_release(&self, gdk_button: u32) {
+        let bit = 1u32.checked_shl(gdk_button).unwrap_or(0);
+        self.swallowed_presses
+            .set(self.swallowed_presses.get() | bit);
+    }
+
+    /// Remembers `link` for the menu's link items and asks the tab for the
+    /// context menu at logical `(x, y)`.
+    fn show_context_menu(&self, link: Option<super::links::PressedLink>, x: f64, y: f64) {
+        *self.sel.context_link.borrow_mut() = link;
+        self.obj()
+            .emit_by_name::<()>("context-menu-requested", &[&x, &y]);
+    }
+
     /// Attaches the wheel, click and motion controllers.
     pub(super) fn install_pointer_controllers(&self) {
         let widget = self.obj();
@@ -257,8 +377,7 @@ impl super::TerminalWidget {
         });
         widget.add_controller(scroll_controller);
 
-        // --- Mouse click (double/triple-click selection, Ctrl+Click URL open,
-        //     right-click context menu) ---
+        // --- Mouse click (selection, Ctrl+click link opening, context menu) ---
         let click_gesture = gtk4::GestureClick::new();
         click_gesture.set_button(0);
         let weak_widget = widget.downgrade();
@@ -266,71 +385,13 @@ impl super::TerminalWidget {
             let Some(widget) = weak_widget.upgrade() else {
                 return;
             };
-            let imp = widget.imp();
-
             let modifier = gesture
                 .current_event()
                 .map(|ev| ev.modifier_state())
                 .unwrap_or(gdk4::ModifierType::empty());
-            let gdk_button = gesture.current_button();
-            widget.note_pointer_press(gdk_button, x, y);
-
-            // A click on an unfocused pane focuses it first, as Ghostty
-            // does: a program tracking the mouse would otherwise consume
-            // it. The focusing primary click goes no further — no report,
-            // no selection — while other buttons focus and still act.
-            // Every press decides the swallow afresh: a cancelled sequence
-            // (grab broken) ends without `released`, and its stale flag
-            // must not eat the release of the next, legitimate click.
-            let focusing_primary = !widget.has_focus() && gdk_button == gdk4::BUTTON_PRIMARY;
-            imp.suppress_primary_release.set(focusing_primary);
-            if !widget.has_focus() {
-                widget.grab_focus();
-                if focusing_primary {
-                    return;
-                }
-            }
-
-            if imp.forward_mouse_button(gdk_button, tililix_vt::MouseAction::Press, x, y, modifier)
-            {
-                return;
-            }
-
-            // Right-click when the program is NOT tracking the mouse:
-            // emit a signal so the tab can show the context popover.
-            if gdk_button == gdk4::BUTTON_SECONDARY {
-                widget.emit_by_name::<()>("context-menu-requested", &[&x, &y]);
-                return;
-            }
-
-            if gdk_button != gdk4::BUTTON_PRIMARY {
-                return;
-            }
-
-            let Some(pos) = imp.pixel_to_grid(x, y) else {
-                return;
-            };
-
-            // Ctrl+Click opens URL — don't start selection.
-            if n_press == 1 && modifier.contains(gdk4::ModifierType::CONTROL_MASK) {
-                if let Some(url) = imp.url_at_press(x, y) {
-                    let scheme_ok = SAFE_SCHEMES
-                        .iter()
-                        .any(|s| url.to_lowercase().starts_with(s));
-                    if scheme_ok {
-                        log::info!("opening URL: {url}");
-                        if let Err(e) = crate::launcher_env::xdg_open(url.as_ref()) {
-                            log::warn!("failed to open URL with xdg-open: {e}");
-                        }
-                    } else {
-                        log::warn!("refusing to open URL with disallowed scheme: {url}");
-                    }
-                }
-                return;
-            }
-
-            let shift = modifier.contains(gdk4::ModifierType::SHIFT_MASK);
-            imp.begin_selection(pos, n_press, shift);
+            widget
+                .imp()
+                .on_press(gesture.current_button(), n_press, x, y, modifier);
         });
 
         // --- Mouse button release (forwarded when mouse tracking is active) ---
@@ -339,23 +400,13 @@ impl super::TerminalWidget {
             let Some(widget) = weak_widget.upgrade() else {
                 return;
             };
-            let imp = widget.imp();
             let modifier = gesture
                 .current_event()
                 .map(|ev| ev.modifier_state())
                 .unwrap_or(gdk4::ModifierType::empty());
-            let gdk_button = gesture.current_button();
-            widget.note_pointer_release(gdk_button);
-
-            if gdk_button == gdk4::BUTTON_PRIMARY && imp.suppress_primary_release.replace(false) {
-                return;
-            }
-
-            imp.forward_mouse_button(gdk_button, tililix_vt::MouseAction::Release, x, y, modifier);
-
-            // Stop selection tracking and auto-scroll. Release never clears selection.
-            imp.sel.is_selecting.set(false);
-            imp.stop_selection_scroll();
+            widget
+                .imp()
+                .on_release(gesture.current_button(), x, y, modifier);
         });
         // A cancelled sequence ends without `released`: the shader mouse must not stay held.
         let weak_widget = widget.downgrade();
