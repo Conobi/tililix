@@ -86,6 +86,8 @@ pub(crate) struct CallbackState {
     pub(crate) render: crate::snapshot::RenderHandle,
     /// Shared with the main thread through `Terminal::hold_state`.
     pub(crate) hold: std::sync::Arc<crate::hold::HoldState>,
+    /// Shared with the main thread through `Terminal::clipboard_shared`.
+    pub(crate) clipboard: std::sync::Arc<crate::clipboard::ClipboardShared>,
 }
 
 impl CallbackState {

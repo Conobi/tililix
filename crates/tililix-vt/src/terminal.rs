@@ -135,6 +135,7 @@ impl Terminal {
             cell_height: Cell::new(DEFAULT_CELL_HEIGHT),
             render: render.clone(),
             hold: std::sync::Arc::default(),
+            clipboard: std::sync::Arc::default(),
         });
         let refused = ffi::register_callbacks(handle, &callback_state);
         if !refused.is_empty() {

@@ -32,6 +32,7 @@ pub mod ffi;
 
 pub mod callbacks;
 pub mod cell;
+pub mod clipboard;
 pub mod hold;
 pub mod input;
 pub mod kitty_graphics;
