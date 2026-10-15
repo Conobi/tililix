@@ -251,6 +251,15 @@ impl TerminalWidget {
         self.imp().cell_metrics().map(|m| (m.width, m.height))
     }
 
+    /// Feeds `bytes` as program output, then copies the snapshot the way a draw does.
+    /// Test-only.
+    #[cfg(test)]
+    pub(crate) fn feed_and_refresh_for_test(&self, bytes: &[u8]) {
+        let imp = self.imp();
+        imp.with_terminal(tililix_core::bench::LockSite::Other, |t| t.feed(bytes));
+        imp.refresh_snapshot_blocking();
+    }
+
     /// Params of the last frame handed to the presenter. Test-only.
     #[cfg(test)]
     pub(crate) fn last_frame_params(&self) -> Option<tililix_render::types::FrameParams> {

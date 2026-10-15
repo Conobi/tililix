@@ -20,7 +20,7 @@ use crate::golden_common::{self, Image};
 
 /// Scheme background pushed as the pane background unless a test tints it.
 pub const BACKGROUND: [u8; 3] = [0x1e, 0x1e, 0x2e];
-/// Scheme foreground, set as the terminal's default-fg override.
+/// Scheme foreground, set as the terminal's default fg.
 pub const FOREGROUND: [u8; 3] = [0xcd, 0xd6, 0xf4];
 /// Selection colour of every fixture frame.
 pub const SELECTION: SrgbAlpha = SrgbAlpha {
@@ -94,7 +94,7 @@ impl Fixture {
         let mut term = Terminal::new(rows, cols, scrollback).expect("terminal");
         term.set_cell_size(self.metrics.width, self.metrics.height);
         let t = |c: [u8; 3]| (c[0], c[1], c[2]);
-        term.set_default_color_overrides(Some(t(FOREGROUND)), Some(t(BACKGROUND)));
+        term.set_default_colors(t(FOREGROUND), t(BACKGROUND), None, &[]);
         term
     }
 

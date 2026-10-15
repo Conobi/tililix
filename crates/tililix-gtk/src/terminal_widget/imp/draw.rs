@@ -742,7 +742,12 @@ impl super::TerminalWidget {
                 .borrow()
                 .zip(*self.sel.selection_end.borrow()),
         );
+        let background =
+            matches!(refresh, Refresh::Copied(_) | Refresh::Held).then(|| snap.colors().background);
         drop(snap);
+        if let Some(background) = background {
+            self.note_terminal_background(background);
+        }
         self.record_lock_use(Some(mode), refresh, site);
         let since = hold.as_ref().and_then(|h| h.held_since());
         if refresh == Refresh::Skipped {
@@ -752,6 +757,34 @@ impl super::TerminalWidget {
             self.track_hold_deadline(refresh == Refresh::Held, since);
         }
         refresh
+    }
+
+    /// A copied snapshot's default background (a program's OSC 11, its reset, a scheme change)
+    /// that differs from the last one read has the tab re-push the pane background and the
+    /// header gradient, from an idle: this runs inside a draw, where the tab may be borrowed.
+    fn note_terminal_background(&self, rgb: tililix_vt::snapshot::Rgb) {
+        let rgb = tililix_core::HexColor {
+            r: rgb.r,
+            g: rgb.g,
+            b: rgb.b,
+        };
+        if self.base_colors.borrow().is_none()
+            || self.terminal_background.replace(Some(rgb)) == Some(rgb)
+        {
+            return;
+        }
+        let weak = self.obj().downgrade();
+        glib::idle_add_local_once(move || {
+            let Some(tab) = weak.upgrade().and_then(|widget| {
+                widget
+                    .ancestor(crate::tab::TabWidget::static_type())
+                    .and_downcast::<crate::tab::TabWidget>()
+            }) else {
+                return;
+            };
+            tab.repaint_pane_tints();
+            tab.refresh_window_chrome();
+        });
     }
 
     /// Phase 2 of a snapshot copy, under the terminal lock the caller holds: ends a hold past

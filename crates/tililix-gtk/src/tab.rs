@@ -5553,6 +5553,40 @@ mod tests {
         assert_pushed(&app, tid, &tab, "after the profile switch");
     }
 
+    /// A program's OSC 11 becomes the base the tint is mixed over, and OSC 111
+    /// brings the scheme's back, in the background pushed to the pane.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh background_program_colour"]
+    fn background_program_colour() {
+        let (app, tid, tab) = seeded_app();
+        let pane = tab.focused_pane();
+        let summary = app
+            .workspace()
+            .borrow_mut()
+            .set_pane_context(tid, pane, Some(context_tag(25.0)))
+            .expect("a pane colour");
+        crate::reconcile::apply(&app, &summary);
+        pump(50);
+        let terminal = tab.terminal_for(pane).expect("the pane's terminal");
+        let scheme = terminal.base_background().expect("the pane has a scheme");
+        let program = tililix_core::HexColor {
+            r: 0x30,
+            g: 0x10,
+            b: 0x10,
+        };
+        assert_ne!(scheme, program, "precondition");
+
+        terminal.feed_and_refresh_for_test(b"\x1b]11;rgb:30/10/10\x1b\\");
+        pump(50);
+        assert_eq!(terminal.base_background(), Some(program));
+        assert_pushed(&app, tid, &tab, "after OSC 11");
+
+        terminal.feed_and_refresh_for_test(b"\x1b]111\x1b\\");
+        pump(50);
+        assert_eq!(terminal.base_background(), Some(scheme));
+        assert_pushed(&app, tid, &tab, "after OSC 111");
+    }
+
     /// A split and a close relayout the tab; both push every pane left in it.
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh background_relayout"]

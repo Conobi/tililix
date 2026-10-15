@@ -369,9 +369,11 @@ mod tests {
 
     fn terminal(rows: usize, cols: usize) -> Terminal {
         let mut term = Terminal::new(rows, cols, 0).expect("terminal");
-        term.set_default_color_overrides(
-            Some((FG[0], FG[1], FG[2])),
-            Some((SCHEME[0], SCHEME[1], SCHEME[2])),
+        term.set_default_colors(
+            (FG[0], FG[1], FG[2]),
+            (SCHEME[0], SCHEME[1], SCHEME[2]),
+            None,
+            &[],
         );
         term
     }

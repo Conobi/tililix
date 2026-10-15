@@ -66,6 +66,16 @@ pub enum ProgressState {
     Paused(Option<u8>),
 }
 
+/// libghostty's effective colours (program-set ones win over the defaults);
+/// see [`Terminal::reported_colors`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportedColors {
+    pub foreground: Option<(u8, u8, u8)>,
+    pub background: Option<(u8, u8, u8)>,
+    pub cursor: Option<(u8, u8, u8)>,
+    pub palette: Option<Box<[(u8, u8, u8); 256]>>,
+}
+
 /// A virtual terminal that processes VT escape sequences and maintains screen state.
 ///
 /// Backed by libghostty-vt via FFI. Create with [`Terminal::new()`], feed bytes
@@ -89,8 +99,6 @@ pub struct Terminal {
     /// A Rust-side change libghostty's dirty tracking does not see (resize,
     /// reset, viewport scroll); the next snapshot copies every row.
     pub(crate) force_full: bool,
-    /// Bumped by every override change; the render side copies them when it differs.
-    pub(crate) overrides_epoch: u64,
     /// Reused by every snapshot's Kitty copy; created on first use.
     pub(crate) kitty_iter: Option<PlacementIterator>,
     /// Userdata of `handle`. Fields drop after `Drop::drop` runs, so this is
@@ -98,19 +106,6 @@ pub struct Terminal {
     pub(crate) callback_state: ffi::CallbackUserdata,
     rows: usize,
     cols: usize,
-    /// Rust-side palette color overrides for all 256 indices.
-    ///
-    /// When set, these take precedence over the base palette from the C API
-    /// when a snapshot resolves cell colours. Indices 0-15 are
-    /// the base16 ANSI colors; 16-231 are the 6x6x6 color cube; 232-255 are
-    /// the grayscale ramp. All 256 can be overridden by generated palettes.
-    pub(crate) palette_overrides: Box<[Option<(u8, u8, u8)>; 256]>,
-    /// Rust-side default foreground override, used when a cell has no explicit fg.
-    pub(crate) fg_override: Option<(u8, u8, u8)>,
-    /// Rust-side default background override, used when a cell has no explicit bg.
-    pub(crate) bg_override: Option<(u8, u8, u8)>,
-    /// Rust-side default cursor colour override; wins over the engine's cursor colour.
-    pub(crate) cursor_override: Option<(u8, u8, u8)>,
     /// Configured scrollback floor in lines; the libghostty-vt limit derived
     /// from it depends on the width, so `resize` reapplies it.
     scrollback_lines: usize,
@@ -156,15 +151,10 @@ impl Terminal {
             handle,
             render,
             force_full: false,
-            overrides_epoch: 0,
             kitty_iter: None,
             callback_state,
             rows,
             cols,
-            palette_overrides: Box::new([None; 256]),
-            fg_override: None,
-            bg_override: None,
-            cursor_override: None,
             scrollback_lines: max_scrollback,
             pwd: None,
         };
@@ -319,40 +309,59 @@ impl Terminal {
         ffi::terminal_pixel_size(self.handle)
     }
 
-    /// Set a palette color override by index (0-255).
-    ///
-    /// Overrides take precedence over the VT engine's palette. Pass `None` to
-    /// revert to the engine's default for that index. The next snapshot
-    /// re-resolves every cell.
-    pub fn set_palette_override(&mut self, index: u8, color: Option<(u8, u8, u8)>) {
-        if (index as usize) < self.palette_overrides.len() {
-            self.palette_overrides[index as usize] = color;
-            self.overrides_epoch = self.overrides_epoch.wrapping_add(1);
+    /// Sets libghostty's default colours: what cells draw with and OSC
+    /// 10/11/12 and OSC 4 queries report until a program sets its own, and
+    /// what OSC 110/111/112/104 restore. `palette` replaces the leading
+    /// entries of the stock xterm palette (at most 256); `cursor: None` leaves
+    /// the cursor in the text colour. Colours a program set stay in force, as
+    /// in Ghostty. The next snapshot re-resolves every cell.
+    pub fn set_default_colors(
+        &mut self,
+        fg: (u8, u8, u8),
+        bg: (u8, u8, u8),
+        cursor: Option<(u8, u8, u8)>,
+        palette: &[(u8, u8, u8)],
+    ) {
+        let rgb = |(r, g, b): (u8, u8, u8)| ffi::GhosttyColorRgb { r, g, b };
+        let handle = self.handle;
+        let mut ok = [
+            (ffi::GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, Some(fg)),
+            (ffi::GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, Some(bg)),
+            (ffi::GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, cursor),
+        ]
+        .into_iter()
+        .all(|(option, c)| ffi::terminal_set_default_color(handle, option, c.map(rgb)));
+        // Start from the stock palette so a shorter `palette` than last time
+        // does not keep stale entries past its end.
+        ok &= ffi::terminal_set_default_palette(handle, None);
+        match ffi::terminal_palette(handle, ffi::GHOSTTY_TERMINAL_DATA_COLOR_PALETTE_DEFAULT) {
+            Some(mut full) => {
+                for (slot, &c) in full.iter_mut().zip(palette) {
+                    *slot = rgb(c);
+                }
+                ok &= ffi::terminal_set_default_palette(handle, Some(&full));
+            }
+            None => ok = false,
+        }
+        if !ok {
+            log::warn!(
+                "libghostty-vt refused a default colour; colour queries may report stale ones"
+            );
         }
     }
 
-    /// Sets the default foreground and background color overrides.
-    ///
-    /// When set, these override the C API's render state defaults for cells
-    /// that use the default fg/bg (no explicit color). The next snapshot
-    /// re-resolves every cell.
-    pub fn set_default_color_overrides(
-        &mut self,
-        fg: Option<(u8, u8, u8)>,
-        bg: Option<(u8, u8, u8)>,
-    ) {
-        self.fg_override = fg;
-        self.bg_override = bg;
-        self.overrides_epoch = self.overrides_epoch.wrapping_add(1);
-    }
-
-    /// Sets the default cursor colour override, with the same precedence as
-    /// [`Self::set_default_color_overrides`]: it replaces the engine's cursor
-    /// colour in the snapshot. `None` reverts to the engine's. The next
-    /// snapshot re-resolves every cell.
-    pub fn set_default_cursor_color_override(&mut self, cursor: Option<(u8, u8, u8)>) {
-        self.cursor_override = cursor;
-        self.overrides_epoch = self.overrides_epoch.wrapping_add(1);
+    /// The colours a query would report now: `(foreground, background,
+    /// cursor, palette)`, program-set ones included; `None` when unset.
+    pub fn reported_colors(&self) -> ReportedColors {
+        let get = |data| ffi::terminal_color(self.handle, data).map(|c| (c.r, c.g, c.b));
+        let palette = ffi::terminal_palette(self.handle, ffi::GHOSTTY_TERMINAL_DATA_COLOR_PALETTE)
+            .map(|p| Box::new(p.map(|c| (c.r, c.g, c.b))));
+        ReportedColors {
+            foreground: get(ffi::GHOSTTY_TERMINAL_DATA_COLOR_FOREGROUND),
+            background: get(ffi::GHOSTTY_TERMINAL_DATA_COLOR_BACKGROUND),
+            cursor: get(ffi::GHOSTTY_TERMINAL_DATA_COLOR_CURSOR),
+            palette,
+        }
     }
 
     /// Scroll the viewport by a delta (negative = up/into history, positive = down).
@@ -484,6 +493,115 @@ fn scrollback_limits(lines: usize, cols: usize) -> (Option<usize>, Option<usize>
 mod tests {
     use super::*;
     use crate::osc8;
+
+    /// Replies to `bytes`, each whole.
+    fn replies_to(t: &mut Terminal, bytes: &[u8]) -> Vec<Vec<u8>> {
+        let mut out = crate::callbacks::Replies::default();
+        t.feed(bytes);
+        t.drain_write_pty_into(&mut out);
+        out.iter().map(<[u8]>::to_vec).collect()
+    }
+
+    /// A terminal with fg `#c0c5ce`, bg `#2b303b`, cursor `#ff8800` and
+    /// palette entry 1 `#bf616a`.
+    fn coloured() -> Terminal {
+        let mut t = Terminal::new(4, 20, 0).expect("terminal");
+        let mut ansi = [(0, 0, 0); 16];
+        ansi[1] = (0xbf, 0x61, 0x6a);
+        t.set_default_colors(
+            (0xc0, 0xc5, 0xce),
+            (0x2b, 0x30, 0x3b),
+            Some((0xff, 0x88, 0x00)),
+            &ansi,
+        );
+        t
+    }
+
+    /// Without colours libghostty has nothing to report and stays silent.
+    #[test]
+    fn colour_queries_go_unanswered_before_colours_are_set() {
+        let mut t = Terminal::new(4, 20, 0).expect("terminal");
+        assert!(replies_to(&mut t, b"\x1b]11;?\x1b\\\x1b]10;?\x07").is_empty());
+    }
+
+    /// Each query is answered in `rgb:rrrr/gggg/bbbb`, ended like the query.
+    #[test]
+    fn colour_queries_report_the_default_colours_with_the_query_terminator() {
+        let mut t = coloured();
+        assert_eq!(
+            replies_to(&mut t, b"\x1b]11;?\x1b\\"),
+            [b"\x1b]11;rgb:2b2b/3030/3b3b\x1b\\".to_vec()]
+        );
+        assert_eq!(
+            replies_to(&mut t, b"\x1b]10;?\x07"),
+            [b"\x1b]10;rgb:c0c0/c5c5/cece\x07".to_vec()]
+        );
+        assert_eq!(
+            replies_to(&mut t, b"\x1b]12;?\x07"),
+            [b"\x1b]12;rgb:ffff/8888/0000\x07".to_vec()]
+        );
+        assert_eq!(
+            replies_to(&mut t, b"\x1b]4;1;?\x07"),
+            [b"\x1b]4;1;rgb:bfbf/6161/6a6a\x07".to_vec()]
+        );
+    }
+
+    /// Entries past the given palette keep the stock xterm colours.
+    #[test]
+    fn palette_entries_past_the_scheme_keep_the_xterm_colours() {
+        let mut t = coloured();
+        assert_eq!(
+            replies_to(&mut t, b"\x1b]4;16;?\x07\x1b]4;231;?\x07"),
+            [
+                b"\x1b]4;16;rgb:0000/0000/0000\x07".to_vec(),
+                b"\x1b]4;231;rgb:ffff/ffff/ffff\x07".to_vec()
+            ]
+        );
+    }
+
+    /// A program's OSC 11 wins until OSC 111 restores the default, and it
+    /// survives a scheme change, as in Ghostty.
+    #[test]
+    fn a_program_set_colour_is_reported_until_reset() {
+        let mut t = coloured();
+        t.feed(b"\x1b]11;#010203\x07\x1b]4;1;#040506\x07");
+        assert_eq!(t.reported_colors().background, Some((1, 2, 3)));
+        t.set_default_colors((9, 9, 9), (8, 8, 8), Some((7, 7, 7)), &[(6, 6, 6); 16]);
+        assert_eq!(
+            replies_to(&mut t, b"\x1b]11;?\x07\x1b]4;1;?\x07"),
+            [
+                b"\x1b]11;rgb:0101/0202/0303\x07".to_vec(),
+                b"\x1b]4;1;rgb:0404/0505/0606\x07".to_vec()
+            ]
+        );
+        assert_eq!(
+            ffi::terminal_color(
+                t.raw_handle(),
+                ffi::GHOSTTY_TERMINAL_DATA_COLOR_BACKGROUND_DEFAULT
+            ),
+            Some(ffi::GhosttyColorRgb { r: 8, g: 8, b: 8 })
+        );
+        t.feed(b"\x1b]111\x07\x1b]104\x07");
+        let colors = t.reported_colors();
+        assert_eq!(colors.background, Some((8, 8, 8)));
+        assert_eq!(colors.palette.expect("palette")[1], (6, 6, 6));
+        assert_eq!(
+            ffi::terminal_color(
+                t.raw_handle(),
+                ffi::GHOSTTY_TERMINAL_DATA_COLOR_FOREGROUND_DEFAULT
+            ),
+            Some(ffi::GhosttyColorRgb { r: 9, g: 9, b: 9 })
+        );
+    }
+
+    /// Adversary: a palette longer than 256 entries is cut, not overrun.
+    #[test]
+    fn an_oversized_palette_is_cut_at_256() {
+        let mut t = Terminal::new(4, 20, 0).expect("terminal");
+        t.set_default_colors((0, 0, 0), (0, 0, 0), None, &[(5, 5, 5); 300]);
+        let palette = t.reported_colors().palette.expect("palette");
+        assert!(palette.iter().all(|&c| c == (5, 5, 5)));
+    }
 
     /// The URI at viewport `(row, col)`, through a fresh buffer.
     fn uri_at(t: &Terminal, row: usize, col: usize) -> Option<String> {

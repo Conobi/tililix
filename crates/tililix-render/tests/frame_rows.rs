@@ -196,7 +196,7 @@ fn frame_wide_inputs_rebuild_every_row() {
         check(&mut fx, &snap, &p, "surface size");
         refresh(&mut term, &mut snap, b"\x1b[?5h");
         check(&mut fx, &snap, &p, "DECSCNM");
-        term.set_default_color_overrides(Some((255, 0, 0)), Some((0, 0, 0)));
+        term.set_default_colors((255, 0, 0), (0, 0, 0), None, &[]);
         refresh(&mut term, &mut snap, b"");
         check(&mut fx, &snap, &p, "default colours");
     }

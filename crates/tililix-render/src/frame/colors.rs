@@ -38,8 +38,8 @@ pub(super) struct FramePalette {
 
 impl FramePalette {
     /// Default fg from the snapshot, default bg from `params.background` (tinted, always
-    /// filled), swapped whenever DECSCNM is on: the app always sets default-colour overrides,
-    /// so the snapshot's colours never reflect reverse screen. Effects only when unfocused.
+    /// filled), swapped whenever DECSCNM is on: the snapshot's colours never reflect reverse
+    /// screen. Effects only when unfocused.
     pub(super) fn new(colors: &SnapshotColors, reverse_video: bool, params: &FrameParams) -> Self {
         let (fg, bg) = (rgb(colors.foreground), params.background.rgb);
         let (default_fg, default_bg) = if reverse_video { (bg, fg) } else { (fg, bg) };
@@ -447,27 +447,34 @@ pub(super) mod tests {
         );
     }
 
-    /// With default-colour overrides set (as the app always does) the snapshot's defaults
-    /// never reflect DECSCNM, so the frame's swap gives the default fg as the clear and the
-    /// tinted background as text; an inverted cell under DECSCNM looks like a plain one.
+    /// The snapshot's defaults never reflect DECSCNM, so the frame's swap gives the default
+    /// fg as the clear and the tinted background as text; an inverted cell under DECSCNM
+    /// looks like a plain one. A program's OSC 10 foreground is swapped the same single time.
     #[test]
     fn reverse_video_from_a_terminal_is_swapped_once() {
-        let mut term = tililix_vt::Terminal::new(2, 4, 0).expect("terminal");
-        term.set_default_color_overrides(Some((200, 201, 202)), Some((10, 10, 10)));
-        term.feed(b"\x1b[?5hA\x1b[7mB");
-        let snap = term.snapshot();
-        assert!(snap.modes().reverse_video);
-        let p = FramePalette::new(snap.colors(), true, &params());
-        assert_eq!(p.clear().rgb, [200, 201, 202]);
-        assert_eq!(
-            p.cell(snap.screen().cell(0, 0), false).fg,
-            [30, 31, 46, 255]
-        );
-        let inverted = p.cell(snap.screen().cell(0, 1), false);
-        assert_eq!(
-            (inverted.fg, inverted.bg),
-            ([200, 201, 202, 255], Some([30, 31, 46, 255]))
-        );
+        for (program, fg) in [
+            (&b""[..], [200, 201, 202]),
+            (&b"\x1b]10;rgb:01/02/03\x07"[..], [1, 2, 3]),
+        ] {
+            let mut term = tililix_vt::Terminal::new(2, 4, 0).expect("terminal");
+            term.set_default_colors((200, 201, 202), (10, 10, 10), None, &[]);
+            term.feed(program);
+            term.feed(b"\x1b[?5hA\x1b[7mB");
+            let snap = term.snapshot();
+            assert!(snap.modes().reverse_video);
+            let p = FramePalette::new(snap.colors(), true, &params());
+            assert_eq!(p.clear().rgb, fg);
+            assert_eq!(
+                p.cell(snap.screen().cell(0, 0), false).fg,
+                [30, 31, 46, 255]
+            );
+            let [r, g, b] = fg;
+            let inverted = p.cell(snap.screen().cell(0, 1), false);
+            assert_eq!(
+                (inverted.fg, inverted.bg),
+                ([r, g, b, 255], Some([30, 31, 46, 255]))
+            );
+        }
     }
 
     fn bg(color: Color) -> Cell {

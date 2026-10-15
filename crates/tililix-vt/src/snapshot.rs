@@ -94,8 +94,10 @@ fn cursor_snapshot(raw: ffi::RenderCursor) -> Option<CursorSnapshot> {
     })
 }
 
-/// Default colours and the effective 256-colour palette, Rust-side
-/// overrides applied; `cursor` is set only when a program chose one (OSC 12).
+/// libghostty's effective colours: the defaults the embedder set, or what a
+/// program set over them (OSC 10/11/12, OSC 4). `foreground` and `background`
+/// are never swapped for DECSCNM (see [`SnapshotModes::reverse_video`]);
+/// `cursor` is `None` when neither the embedder nor a program chose one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SnapshotColors {
     pub foreground: Rgb,
@@ -385,37 +387,23 @@ impl Clone for Snapshot {
     }
 }
 
-/// Rust-side colour overrides, mirrored from the terminal at begin time
-/// because the copy runs without it.
-#[derive(Clone)]
-pub(crate) struct ColorOverrides {
-    pub(crate) palette: Box<[Option<(u8, u8, u8)>; 256]>,
-    pub(crate) fg: Option<(u8, u8, u8)>,
-    pub(crate) bg: Option<(u8, u8, u8)>,
-    pub(crate) cursor: Option<(u8, u8, u8)>,
-}
-
-impl Default for ColorOverrides {
-    fn default() -> Self {
-        Self {
-            palette: Box::new([None; 256]),
-            fg: None,
-            bg: None,
-            cursor: None,
-        }
-    }
+/// The terminal's effective default fg and bg, read at begin time because the
+/// copy runs without the terminal. The render state's own pair is swapped
+/// under DECSCNM; this one never is. `None` when unset.
+#[derive(Clone, Copy, Default)]
+struct DefaultColors {
+    fg: Option<ffi::GhosttyColorRgb>,
+    bg: Option<ffi::GhosttyColorRgb>,
 }
 
 /// The render state behind the render mutex, with scratch buffers every copy reuses.
 struct RenderInner {
     handles: ffi::RenderStateHandles,
-    overrides: ColorOverrides,
+    defaults: DefaultColors,
     codepoints: Vec<u32>,
     grapheme: Vec<char>,
     /// Consumer id of the snapshot the dirty flags were last cleaned for; 0 = none.
     last_consumer: u64,
-    /// `Terminal::overrides_epoch` that `overrides` mirrors.
-    overrides_epoch: u64,
 }
 
 /// Shared by every [`RenderHandle`] clone; the render state is freed when
@@ -439,11 +427,10 @@ impl RenderHandle {
         Ok(Self(Arc::new(RenderShared {
             inner: Mutex::new(RenderInner {
                 handles,
-                overrides: ColorOverrides::default(),
+                defaults: DefaultColors::default(),
                 codepoints: Vec::with_capacity(16),
                 grapheme: Vec::with_capacity(16),
                 last_consumer: 0,
-                overrides_epoch: 0,
             }),
         })))
     }
@@ -469,9 +456,9 @@ impl Terminal {
     }
 
     /// Phase 2: needs &mut Terminal and the render guard. begin_update +
-    /// viewport + Kitty placements/new pixels; mirrors Rust-side colour
-    /// overrides into the render side when they changed. `Held` while a
-    /// render hold is active: nothing is read from the terminal.
+    /// viewport + Kitty placements/new pixels + the unswapped default fg/bg
+    /// (two FFI reads). `Held` while a render hold is active: nothing is read
+    /// from the terminal.
     pub fn begin_snapshot(
         &mut self,
         render: &mut RenderGuard<'_>,
@@ -488,15 +475,11 @@ impl Terminal {
         if std::mem::take(&mut self.force_full) {
             snap.needs_full_copy = true;
         }
-        if render.sync_overrides(
-            &self.palette_overrides,
-            self.fg_override,
-            self.bg_override,
-            self.cursor_override,
-            self.overrides_epoch,
-        ) {
-            snap.needs_full_copy = true;
-        }
+        let color = |data| ffi::terminal_color(self.raw_handle(), data);
+        render.0.defaults = DefaultColors {
+            fg: color(ffi::GHOSTTY_TERMINAL_DATA_COLOR_FOREGROUND),
+            bg: color(ffi::GHOSTTY_TERMINAL_DATA_COLOR_BACKGROUND),
+        };
         render.begin_update(self.raw_handle());
         let (total, offset, len) = self.scrollbar_state();
         snap.note_viewport(Viewport { total, offset, len });
@@ -577,51 +560,39 @@ impl RenderGuard<'_> {
             log::debug!("ghostty_render_state_begin_update failed with code {rc}");
         }
     }
-
-    /// Copies the terminal's overrides when `epoch` moved; true when they did,
-    /// so the caller forces a full copy.
-    pub(crate) fn sync_overrides(
-        &mut self,
-        palette: &[Option<(u8, u8, u8)>; 256],
-        fg: Option<(u8, u8, u8)>,
-        bg: Option<(u8, u8, u8)>,
-        cursor: Option<(u8, u8, u8)>,
-        epoch: u64,
-    ) -> bool {
-        let inner = &mut *self.0;
-        if inner.overrides_epoch == epoch {
-            return false;
-        }
-        *inner.overrides.palette = *palette;
-        inner.overrides.fg = fg;
-        inner.overrides.bg = bg;
-        inner.overrides.cursor = cursor;
-        inner.overrides_epoch = epoch;
-        true
-    }
 }
 
 impl RenderInner {
     /// Copies the captured frame into `snap`; false when the colours could not be read.
+    ///
+    /// Cells are resolved with the unswapped default fg/bg read at begin time.
+    /// A default fg/bg or palette that moved since `snap`'s last copy forces a
+    /// full one: libghostty flags palette changes but not OSC 10/11.
     fn copy_into(&mut self, snap: &mut Snapshot) -> bool {
         let Some(mut colors) = self.handles.colors() else {
             return false;
         };
-        if let Some((r, g, b)) = self.overrides.fg {
-            colors.foreground = ffi::GhosttyColorRgb { r, g, b };
+        if let Some(fg) = self.defaults.fg {
+            colors.foreground = fg;
         }
-        if let Some((r, g, b)) = self.overrides.bg {
-            colors.background = ffi::GhosttyColorRgb { r, g, b };
+        if let Some(bg) = self.defaults.bg {
+            colors.background = bg;
         }
-        if let Some((r, g, b)) = self.overrides.cursor {
-            colors.cursor = ffi::GhosttyColorRgb { r, g, b };
-            colors.cursor_has_value = true;
-        }
+        let new_colors = SnapshotColors {
+            foreground: colors.foreground.into(),
+            background: colors.background.into(),
+            cursor: colors.cursor_has_value.then(|| colors.cursor.into()),
+            palette: colors.palette.map(Rgb::from),
+        };
+        let recoloured = new_colors.foreground != snap.colors.foreground
+            || new_colors.background != snap.colors.background
+            || new_colors.palette != snap.colors.palette;
         let foreign = self.last_consumer != snap.consumer;
         self.last_consumer = snap.consumer;
         let (rows, cols) = self.handles.size();
         let dirty = self.handles.dirty();
         let full = foreign
+            || recoloured
             || snap.needs_full_copy
             || dirty == ffi::GHOSTTY_RENDER_STATE_DIRTY_FULL
             || (rows, cols) != (snap.screen.rows(), snap.screen.cols());
@@ -642,15 +613,6 @@ impl RenderInner {
             0
         };
         snap.needs_full_copy = false;
-        let new_colors = SnapshotColors {
-            foreground: colors.foreground.into(),
-            background: colors.background.into(),
-            cursor: colors.cursor_has_value.then(|| colors.cursor.into()),
-            palette: std::array::from_fn(|i| match self.overrides.palette[i] {
-                Some((r, g, b)) => Rgb { r, g, b },
-                None => colors.palette[i].into(),
-            }),
-        };
         let cursor = cursor_snapshot(self.handles.cursor());
         let changed = snap.begin_changed
             || snap.screen.generation() != before
@@ -708,13 +670,8 @@ impl RenderInner {
         if self.handles.load_cells() {
             while col < cols && self.handles.next_cell() {
                 let raw = self.handles.cell(&mut self.codepoints);
-                let (c, flags, attrs, extra) = resolve_cell(
-                    &raw,
-                    &self.codepoints,
-                    colors,
-                    &self.overrides,
-                    &mut self.grapheme,
-                );
+                let (c, flags, attrs, extra) =
+                    resolve_cell(&raw, &self.codepoints, colors, &mut self.grapheme);
                 screen.update_cell(row, col, c, flags, attrs, extra);
                 col += 1;
             }
@@ -751,8 +708,8 @@ fn blank_row(screen: &mut Screen, row: usize, cols: usize) {
 /// A cell in Tililix's resolved form: `(char, flags, attributes, grapheme overflow)`.
 type ResolvedCell = (char, CellFlags, CellAttributes, Option<Arc<Vec<char>>>);
 
-/// Resolves one render-state cell: palette indices become RGB (Rust
-/// overrides first), bold makes ANSI 0–7 bright, inverse is applied by
+/// Resolves one render-state cell: palette indices become RGB through the
+/// effective palette, bold makes ANSI 0–7 bright, inverse is applied by
 /// swapping, and a cell with no background keeps `Color::Default` so the
 /// pane's own background shows. The `*_IS_DEFAULT_*` flags record which final
 /// colours are the terminal defaults, so a renderer can substitute its own.
@@ -760,12 +717,11 @@ fn resolve_cell(
     raw: &ffi::RawCell,
     codepoints: &[u32],
     colors: &ffi::GhosttyRenderStateColors,
-    overrides: &ColorOverrides,
     grapheme: &mut Vec<char>,
 ) -> ResolvedCell {
     let style = &raw.style;
     let resolve = |color: ffi::GhosttyStyleColor, default: ffi::GhosttyColorRgb| {
-        resolve_style_color(color, default, &colors.palette, &overrides.palette)
+        resolve_style_color(color, default, &colors.palette)
     };
     let mut flags = match raw.wide {
         ffi::GHOSTTY_CELL_WIDE_WIDE => CellFlags::WIDE_CHAR,
@@ -879,23 +835,18 @@ fn rgb(c: ffi::GhosttyColorRgb) -> Color {
     Color::Rgb(c.r, c.g, c.b)
 }
 
-/// RGB for a style colour: direct RGB as is; a palette index through the
-/// Rust override first, then the engine palette; anything else (none, an
-/// unknown tag) as `default`.
+/// RGB for a style colour: direct RGB as is; a palette index through
+/// `palette`; anything else (none, an unknown tag) as `default`.
 fn resolve_style_color(
     color: ffi::GhosttyStyleColor,
     default: ffi::GhosttyColorRgb,
     palette: &[ffi::GhosttyColorRgb; 256],
-    overrides: &[Option<(u8, u8, u8)>; 256],
 ) -> ffi::GhosttyColorRgb {
     if let Some(direct) = color.rgb() {
         return direct;
     }
     match color.palette_index() {
-        Some(index) => match overrides[usize::from(index)] {
-            Some((r, g, b)) => ffi::GhosttyColorRgb { r, g, b },
-            None => palette[usize::from(index)],
-        },
+        Some(index) => palette[usize::from(index)],
         None => default,
     }
 }
@@ -1120,36 +1071,11 @@ mod tests {
             value: ffi::GhosttyStyleColorValue { _padding: u64::MAX },
         };
         assert_eq!(
-            resolve_style_color(unknown, default_rgb, &palette, &[None; 256]),
+            resolve_style_color(unknown, default_rgb, &palette),
             default_rgb
         );
     }
 
-    #[test]
-    fn palette_override_wins_over_the_engine_palette() {
-        let palette = [ffi::GhosttyColorRgb { r: 9, g: 9, b: 9 }; 256];
-        let mut overrides = [None; 256];
-        overrides[1] = Some((1, 2, 3));
-        let none = ffi::GhosttyColorRgb::default();
-        assert_eq!(
-            resolve_style_color(
-                ffi::GhosttyStyleColor::from_palette(1),
-                none,
-                &palette,
-                &overrides
-            ),
-            ffi::GhosttyColorRgb { r: 1, g: 2, b: 3 }
-        );
-        assert_eq!(
-            resolve_style_color(
-                ffi::GhosttyStyleColor::from_palette(2),
-                none,
-                &palette,
-                &overrides
-            ),
-            palette[2]
-        );
-    }
     #[test]
     fn cursor_follows_output() {
         let cursor = snap_of(b"Hello").cursor().expect("cursor in the viewport");
@@ -1275,25 +1201,31 @@ mod tests {
         let clone = snap.clone();
         assert_ne!(clone.consumer, snap.consumer);
     }
-    /// An override set after cells were copied re-resolves them on the next refresh.
+    /// The scheme defaults, as the app gives them: fg 10,20,30, bg 40,50,60,
+    /// cursor 70,80,90, palette 1 = 1,2,3.
+    fn scheme(term: &mut Terminal) {
+        let mut ansi = [(0, 0, 0); 16];
+        ansi[1] = (1, 2, 3);
+        term.set_default_colors((10, 20, 30), (40, 50, 60), Some((70, 80, 90)), &ansi);
+    }
+
+    /// A new scheme re-resolves cells already copied on the next refresh.
     #[test]
-    fn palette_override_re_resolves_existing_cells() {
+    fn a_scheme_change_re_resolves_existing_cells() {
         let (mut term, render, mut snap) = live(24, 80);
         term.feed(b"\x1b[31mR");
         refresh(&mut term, &render, &mut snap);
-        term.set_palette_override(1, Some((1, 2, 3)));
+        scheme(&mut term);
         refresh(&mut term, &render, &mut snap);
         assert_eq!(snap.screen().cell(0, 0).attrs.fg, Color::Rgb(1, 2, 3));
         assert_eq!(snap.rows_copied, 24);
-        term.set_palette_override(1, None);
-        refresh(&mut term, &render, &mut snap);
-        assert_ne!(snap.screen().cell(0, 0).attrs.fg, Color::Rgb(1, 2, 3));
     }
 
     #[test]
-    fn default_colour_overrides_reach_the_snapshot() {
+    fn the_scheme_defaults_reach_the_snapshot() {
         let mut term = Terminal::new(4, 10, 0).expect("terminal");
-        term.set_default_color_overrides(Some((10, 20, 30)), Some((40, 50, 60)));
+        assert_eq!(term.snapshot().colors().cursor, None, "nothing set yet");
+        scheme(&mut term);
         let colors = *term.snapshot().colors();
         assert_eq!(
             colors.foreground,
@@ -1311,23 +1243,128 @@ mod tests {
                 b: 60
             }
         );
-    }
-
-    #[test]
-    fn a_default_cursor_colour_override_reaches_the_snapshot() {
-        let mut term = Terminal::new(4, 10, 0).expect("terminal");
-        assert_eq!(term.snapshot().colors().cursor, None, "nothing set yet");
-        term.set_default_cursor_color_override(Some((70, 80, 90)));
         assert_eq!(
-            term.snapshot().colors().cursor,
+            colors.cursor,
             Some(Rgb {
                 r: 70,
                 g: 80,
                 b: 90
             })
         );
-        term.set_default_cursor_color_override(None);
-        assert_eq!(term.snapshot().colors().cursor, None, "cleared again");
+        assert_eq!(colors.palette[1], Rgb { r: 1, g: 2, b: 3 });
+    }
+
+    /// OSC 11 replaces the default background of cells already on screen;
+    /// OSC 111 brings the scheme's back.
+    #[test]
+    fn a_program_background_is_drawn_until_reset() {
+        let (mut term, render, mut snap) = live(4, 10);
+        scheme(&mut term);
+        term.feed(b"A\x1b[7mB");
+        refresh(&mut term, &render, &mut snap);
+        term.feed(b"\x1b]11;rgb:10/20/30\x1b\\");
+        refresh(&mut term, &render, &mut snap);
+        assert_eq!(
+            snap.colors().background,
+            Rgb {
+                r: 0x10,
+                g: 0x20,
+                b: 0x30
+            }
+        );
+        assert_eq!(
+            snap.rows_copied, 4,
+            "the colour change re-resolves every row"
+        );
+        assert_eq!(
+            snap.screen().cell(0, 1).attrs.fg,
+            Color::Rgb(0x10, 0x20, 0x30),
+            "an inverse cell's text is the new background"
+        );
+        term.feed(b"\x1b]111\x1b\\");
+        refresh(&mut term, &render, &mut snap);
+        assert_eq!(
+            snap.colors().background,
+            Rgb {
+                r: 40,
+                g: 50,
+                b: 60
+            }
+        );
+        assert_eq!(snap.screen().cell(0, 1).attrs.fg, Color::Rgb(40, 50, 60));
+    }
+
+    /// OSC 4 recolours cells using that entry, OSC 104 restores the scheme's;
+    /// OSC 10 and OSC 12 reach the snapshot and OSC 110/112 undo them.
+    #[test]
+    fn program_palette_foreground_and_cursor_are_drawn_until_reset() {
+        let (mut term, render, mut snap) = live(4, 10);
+        scheme(&mut term);
+        term.feed(b"\x1b[31mR\x1b[0m");
+        refresh(&mut term, &render, &mut snap);
+        term.feed(b"\x1b]4;1;rgb:ff/80/00\x07\x1b]10;rgb:01/01/01\x07\x1b]12;rgb:02/02/02\x07");
+        refresh(&mut term, &render, &mut snap);
+        assert_eq!(
+            snap.screen().cell(0, 0).attrs.fg,
+            Color::Rgb(0xff, 0x80, 0x00)
+        );
+        assert_eq!(
+            snap.colors().palette[1],
+            Rgb {
+                r: 0xff,
+                g: 0x80,
+                b: 0
+            }
+        );
+        assert_eq!(snap.colors().foreground, Rgb { r: 1, g: 1, b: 1 });
+        assert_eq!(snap.colors().cursor, Some(Rgb { r: 2, g: 2, b: 2 }));
+        term.feed(b"\x1b]104\x07\x1b]110\x07\x1b]112\x07");
+        refresh(&mut term, &render, &mut snap);
+        assert_eq!(snap.screen().cell(0, 0).attrs.fg, Color::Rgb(1, 2, 3));
+        assert_eq!(
+            snap.colors().foreground,
+            Rgb {
+                r: 10,
+                g: 20,
+                b: 30
+            }
+        );
+        assert_eq!(
+            snap.colors().cursor,
+            Some(Rgb {
+                r: 70,
+                g: 80,
+                b: 90
+            })
+        );
+    }
+
+    /// A scheme change keeps what a program set, as in Ghostty.
+    #[test]
+    fn a_scheme_change_keeps_program_colours() {
+        let mut term = Terminal::new(4, 10, 0).expect("terminal");
+        scheme(&mut term);
+        term.feed(b"\x1b]11;rgb:10/20/30\x07\x1b]4;1;rgb:ff/80/00\x07");
+        term.set_default_colors((9, 9, 9), (8, 8, 8), None, &[(6, 6, 6); 16]);
+        let colors = *term.snapshot().colors();
+        assert_eq!(
+            colors.background,
+            Rgb {
+                r: 0x10,
+                g: 0x20,
+                b: 0x30
+            }
+        );
+        assert_eq!(colors.foreground, Rgb { r: 9, g: 9, b: 9 });
+        assert_eq!(
+            colors.palette[1],
+            Rgb {
+                r: 0xff,
+                g: 0x80,
+                b: 0
+            }
+        );
+        assert_eq!(colors.palette[2], Rgb { r: 6, g: 6, b: 6 });
     }
 
     /// Resolves one cell against fixed engine defaults (fg 1,2,3; bg 4,5,6) after `edit`
@@ -1347,13 +1384,7 @@ mod tests {
         let mut colors = ffi::GhosttyRenderStateColors::init_sized();
         colors.foreground = ffi::GhosttyColorRgb { r: 1, g: 2, b: 3 };
         colors.background = ffi::GhosttyColorRgb { r: 4, g: 5, b: 6 };
-        let (_, flags, attrs, _) = resolve_cell(
-            &raw,
-            codepoints,
-            &colors,
-            &ColorOverrides::default(),
-            &mut Vec::new(),
-        );
+        let (_, flags, attrs, _) = resolve_cell(&raw, codepoints, &colors, &mut Vec::new());
         (flags, attrs)
     }
 
@@ -1466,72 +1497,29 @@ mod tests {
         assert_eq!(flags(2), [false, true, true]);
     }
 
-    /// The app always sets the Rust default-colour overrides, and they replace the
-    /// engine's colours after its DECSCNM swap: the snapshot never shows the swap, so
-    /// the renderer swaps by itself when `reverse_video` is set.
+    /// libghostty's render state swaps fg/bg under DECSCNM; the snapshot
+    /// undoes that, scheme and program colours alike, so the renderer swaps
+    /// once by itself when `reverse_video` is set.
     #[test]
-    fn decscnm_leaves_overridden_default_colours_unswapped() {
-        let mut term = Terminal::new(4, 10, 0).expect("terminal");
-        term.set_default_color_overrides(Some((10, 20, 30)), Some((40, 50, 60)));
-        term.feed(b"\x1b[?5hA");
-        let snap = term.snapshot();
-        assert!(snap.modes().reverse_video);
-        assert_eq!(
-            snap.colors().foreground,
-            Rgb {
-                r: 10,
-                g: 20,
-                b: 30
-            }
-        );
-        assert_eq!(
-            snap.colors().background,
-            Rgb {
-                r: 40,
-                g: 50,
-                b: 60
-            }
-        );
-        let cell = snap.screen().cell(0, 0);
-        assert_eq!(cell.attrs.fg, Color::Rgb(10, 20, 30));
-        assert_eq!(default_flags(cell.flags), [true, false, false]);
-    }
-
-    /// Without Rust overrides and with both engine colours set (OSC 10/11), libghostty
-    /// swaps them itself under DECSCNM.
-    #[test]
-    fn decscnm_swaps_engine_default_colours_set_by_osc() {
-        let osc = b"\x1b]10;rgb:11/22/33\x07\x1b]11;rgb:44/55/66\x07";
-        let plain = snap_of(&[&osc[..], &b"A"[..]].concat());
-        assert_eq!(
-            plain.colors().foreground,
-            Rgb {
-                r: 0x11,
-                g: 0x22,
-                b: 0x33
-            }
-        );
-        let reversed = snap_of(&[&osc[..], &b"\x1b[?5hA"[..]].concat());
-        assert_eq!(
-            reversed.colors().foreground,
-            Rgb {
-                r: 0x44,
-                g: 0x55,
-                b: 0x66
-            }
-        );
-        assert_eq!(
-            reversed.colors().background,
-            Rgb {
-                r: 0x11,
-                g: 0x22,
-                b: 0x33
-            }
-        );
-        assert_eq!(
-            reversed.screen().cell(0, 0).attrs.fg,
-            Color::Rgb(0x44, 0x55, 0x66)
-        );
+    fn decscnm_leaves_the_default_colours_unswapped() {
+        for program in [
+            &b""[..],
+            &b"\x1b]10;rgb:11/22/33\x07\x1b]11;rgb:44/55/66\x07"[..],
+        ] {
+            let mut term = Terminal::new(4, 10, 0).expect("terminal");
+            scheme(&mut term);
+            term.feed(program);
+            let plain = *term.snapshot().colors();
+            term.feed(b"\x1b[?5hA");
+            let snap = term.snapshot();
+            assert!(snap.modes().reverse_video);
+            assert_eq!(snap.colors().foreground, plain.foreground);
+            assert_eq!(snap.colors().background, plain.background);
+            let fg = plain.foreground;
+            let cell = snap.screen().cell(0, 0);
+            assert_eq!(cell.attrs.fg, Color::Rgb(fg.r, fg.g, fg.b));
+            assert_eq!(default_flags(cell.flags), [true, false, false]);
+        }
     }
     mod incremental {
         use super::*;
@@ -1544,7 +1532,8 @@ mod tests {
             Scroll(i8),
             Bottom,
             Resize(u8, u8),
-            Palette(u8, Option<(u8, u8, u8)>),
+            /// An OSC colour set or reset (palette 0-15, fg, bg).
+            Colour(Vec<u8>),
         }
 
         fn op() -> impl Strategy<Value = Op> {
@@ -1570,8 +1559,16 @@ mod tests {
                 1 => (-5i8..5).prop_map(Op::Scroll),
                 1 => Just(Op::Bottom),
                 1 => (2u8..8, 2u8..12).prop_map(|(r, c)| Op::Resize(r, c)),
-                1 => (0u8..16, proptest::option::of(any::<(u8, u8, u8)>()))
-                    .prop_map(|(i, c)| Op::Palette(i, c)),
+                1 => prop_oneof![
+                    (0u8..16, any::<(u8, u8, u8)>()).prop_map(|(i, (r, g, b))| {
+                        format!("\x1b]4;{i};rgb:{r:02x}/{g:02x}/{b:02x}\x07")
+                    }),
+                    (10u8..12, any::<(u8, u8, u8)>()).prop_map(|(n, (r, g, b))| {
+                        format!("\x1b]{n};rgb:{r:02x}/{g:02x}/{b:02x}\x07")
+                    }),
+                    Just("\x1b]104\x07\x1b]110\x07\x1b]111\x07".to_owned()),
+                ]
+                .prop_map(|osc| Op::Colour(osc.into_bytes())),
             ]
         }
 
@@ -1583,7 +1580,7 @@ mod tests {
                 Op::Resize(rows, cols) => term
                     .resize(usize::from(*rows), usize::from(*cols))
                     .expect("valid size"),
-                Op::Palette(index, color) => term.set_palette_override(*index, *color),
+                Op::Colour(osc) => term.feed(osc),
             }
         }
 
@@ -1889,19 +1886,6 @@ mod tests {
         assert!(
             clone.rows_changed_since(seen).eq(0..30),
             "clone's first refresh"
-        );
-    }
-
-    #[test]
-    fn snapshot_palette_includes_overrides() {
-        let mut term = Terminal::new(4, 10, 0).expect("terminal");
-        term.set_palette_override(1, Some((1, 2, 3)));
-        let colors = *term.snapshot().colors();
-        assert_eq!(colors.palette[1], Rgb { r: 1, g: 2, b: 3 });
-        assert_ne!(
-            colors.palette[2],
-            Rgb { r: 0, g: 0, b: 0 },
-            "engine palette copied"
         );
     }
 

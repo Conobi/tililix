@@ -232,6 +232,18 @@ pub const GHOSTTY_TERMINAL_DATA_HEIGHT_PX: i32 = 17;
 pub const GHOSTTY_TERMINAL_DATA_SCROLLBACK_MAX_BYTES: i32 = 34;
 pub const GHOSTTY_TERMINAL_DATA_SCROLLBACK_MAX_LINES: i32 = 35;
 pub const GHOSTTY_TERMINAL_DATA_MODE: i32 = 37;
+/// Effective colours: an OSC override, else the default (`GhosttyColorRgb`).
+pub const GHOSTTY_TERMINAL_DATA_COLOR_FOREGROUND: i32 = 18;
+pub const GHOSTTY_TERMINAL_DATA_COLOR_BACKGROUND: i32 = 19;
+pub const GHOSTTY_TERMINAL_DATA_COLOR_CURSOR: i32 = 20;
+/// Current palette, OSC 4 overrides included (`GhosttyColorRgb[256]`).
+pub const GHOSTTY_TERMINAL_DATA_COLOR_PALETTE: i32 = 21;
+/// Defaults only, ignoring OSC overrides.
+#[cfg(test)]
+pub const GHOSTTY_TERMINAL_DATA_COLOR_FOREGROUND_DEFAULT: i32 = 22;
+#[cfg(test)]
+pub const GHOSTTY_TERMINAL_DATA_COLOR_BACKGROUND_DEFAULT: i32 = 23;
+pub const GHOSTTY_TERMINAL_DATA_COLOR_PALETTE_DEFAULT: i32 = 25;
 
 // Terminal option types for ghostty_terminal_set().
 pub const GHOSTTY_TERMINAL_OPT_USERDATA: i32 = 0;
@@ -242,6 +254,12 @@ pub const GHOSTTY_TERMINAL_OPT_TITLE_CHANGED: i32 = 5;
 pub const GHOSTTY_TERMINAL_OPT_SIZE: i32 = 6;
 pub const GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES: i32 = 8;
 pub const GHOSTTY_TERMINAL_OPT_PWD: i32 = 10;
+/// Default dynamic colours (`GhosttyColorRgb*`, NULL clears).
+pub const GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND: i32 = 11;
+pub const GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND: i32 = 12;
+pub const GHOSTTY_TERMINAL_OPT_COLOR_CURSOR: i32 = 13;
+/// Default palette (`GhosttyColorRgb[256]*`, NULL restores the stock one).
+pub const GHOSTTY_TERMINAL_OPT_COLOR_PALETTE: i32 = 14;
 pub const GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES: i32 = 27;
 pub const GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES: i32 = 28;
 pub const GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION: i32 = 29;
@@ -1701,6 +1719,66 @@ pub(crate) fn terminal_set_clipboard_write_max_bytes(
         )
     };
     rc == GHOSTTY_SUCCESS
+}
+
+/// Sets one default dynamic colour (`option` is `OPT_COLOR_FOREGROUND`,
+/// `_BACKGROUND` or `_CURSOR`); `None` clears it. False when libghostty
+/// refuses. `terminal` must be live.
+pub(crate) fn terminal_set_default_color(
+    terminal: GhosttyTerminal,
+    option: i32,
+    color: Option<GhosttyColorRgb>,
+) -> bool {
+    let ptr = color.as_ref().map_or(std::ptr::null(), |c| {
+        c as *const GhosttyColorRgb as *const c_void
+    });
+    // SAFETY: `terminal` is live (caller contract); the colour options read
+    // one `GhosttyColorRgb` through `ptr` during the call, or take NULL as unset.
+    let rc = unsafe { ghostty_terminal_set(terminal, option, ptr) };
+    rc == GHOSTTY_SUCCESS
+}
+
+/// Sets the default 256-colour palette; `None` restores libghostty's stock
+/// xterm palette. Program-set (OSC 4) entries stay set. False when libghostty
+/// refuses. `terminal` must be live.
+pub(crate) fn terminal_set_default_palette(
+    terminal: GhosttyTerminal,
+    palette: Option<&[GhosttyColorRgb; 256]>,
+) -> bool {
+    let ptr = palette.map_or(std::ptr::null(), |p| p.as_ptr() as *const c_void);
+    // SAFETY: `terminal` is live (caller contract); OPT_COLOR_PALETTE reads
+    // exactly 256 `GhosttyColorRgb` through `ptr` during the call, or takes
+    // NULL as the stock palette.
+    let rc = unsafe { ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, ptr) };
+    rc == GHOSTTY_SUCCESS
+}
+
+/// A colour of a live `terminal` (`data` is one of the `DATA_COLOR_*`
+/// foreground/background/cursor kinds); `None` when unset.
+pub(crate) fn terminal_color(terminal: GhosttyTerminal, data: i32) -> Option<GhosttyColorRgb> {
+    let mut color = GhosttyColorRgb::default();
+    // SAFETY: `terminal` is live (caller contract); the single-colour
+    // `DATA_COLOR_*` kinds write one `GhosttyColorRgb`.
+    let rc = unsafe {
+        ghostty_terminal_get(
+            terminal,
+            data,
+            &mut color as *mut GhosttyColorRgb as *mut c_void,
+        )
+    };
+    (rc == GHOSTTY_SUCCESS).then_some(color)
+}
+
+/// A palette of a live `terminal` (`DATA_COLOR_PALETTE` or `_PALETTE_DEFAULT`).
+pub(crate) fn terminal_palette(
+    terminal: GhosttyTerminal,
+    data: i32,
+) -> Option<[GhosttyColorRgb; 256]> {
+    let mut palette = [GhosttyColorRgb::default(); 256];
+    // SAFETY: `terminal` is live (caller contract); the palette kinds write
+    // 256 `GhosttyColorRgb` into the array.
+    let rc = unsafe { ghostty_terminal_get(terminal, data, palette.as_mut_ptr() as *mut c_void) };
+    (rc == GHOSTTY_SUCCESS).then_some(palette)
 }
 
 /// The OSC 5522 write cap in force on a live `terminal`.

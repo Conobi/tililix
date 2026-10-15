@@ -163,8 +163,8 @@ impl super::TerminalWidget {
         fonts.family(&grid)
     }
 
-    /// Sets the VT engine's colour overrides from `colors`; the renderer reads
-    /// the default fg, cursor and palette back from the snapshot.
+    /// Makes `colors` the VT engine's defaults; the renderer reads the
+    /// effective ones (a program's, where it set some) back from the snapshot.
     pub(crate) fn apply_color_config(&self, colors: &tililix_core::ColorConfig) {
         // Kept so a context tint can be derived from the untinted background
         // without the caller having to re-resolve this pane's profile.
@@ -172,13 +172,12 @@ impl super::TerminalWidget {
         self.write_colors(colors);
     }
 
-    /// The background this pane's scheme asks for, before any context tint.
+    /// The background the pane's tint is mixed over: its scheme's, or the one
+    /// a program set (OSC 11) until it resets it. `None` before a scheme.
     pub(crate) fn base_background(&self) -> Option<tililix_core::HexColor> {
-        self.imp()
-            .base_colors
-            .borrow()
-            .as_ref()
-            .map(|c| c.background)
+        let imp = self.imp();
+        let scheme = imp.base_colors.borrow().as_ref().map(|c| c.background)?;
+        Some(imp.terminal_background.get().unwrap_or(scheme))
     }
 
     /// Stores the pane's default background and, when it changed, makes it
@@ -211,37 +210,19 @@ impl super::TerminalWidget {
         self.imp().pane_background.get()
     }
 
-    /// Pushes the default fg/bg/cursor overrides and the 16 ANSI palette
-    /// entries to the VT engine, then redraws.
+    /// Pushes `colors` to the VT engine (see [`write_terminal_colors`]), then redraws.
+    /// The background is read back at once, so the tab's next push mixes the
+    /// new scheme's (or a program's that survives it), not the last frame's.
     fn write_colors(&self, colors: &tililix_core::ColorConfig) {
         let imp = self.imp();
-        imp.with_terminal(LockSite::Other, |t| {
-            t.set_default_color_overrides(
-                Some((
-                    colors.foreground.r,
-                    colors.foreground.g,
-                    colors.foreground.b,
-                )),
-                Some((
-                    colors.background.r,
-                    colors.background.g,
-                    colors.background.b,
-                )),
-            );
-            t.set_default_cursor_color_override(Some((
-                colors.cursor.r,
-                colors.cursor.g,
-                colors.cursor.b,
-            )));
-            // Only override the 16 ANSI palette colors (0-15) from the scheme.
-            // Indices 16-255 stay as the standard xterm 256-color cube and
-            // grayscale ramp — matching VTE-based terminals (Tilix, GNOME
-            // Terminal) and preserving compatibility with programs that choose
-            // specific 256-color indices (powerlevel10k, vim themes, etc.).
-            for (i, hex) in colors.palette.iter().enumerate() {
-                t.set_palette_override(i as u8, Some((hex.r, hex.g, hex.b)));
-            }
+        let background = imp.with_terminal(LockSite::Other, |t| {
+            write_terminal_colors(t, colors);
+            t.reported_colors().background
         });
+        if let Some(Some((r, g, b))) = background {
+            imp.terminal_background
+                .set(Some(tililix_core::HexColor { r, g, b }));
+        }
         *imp.scheme_color_profile.borrow_mut() =
             Some(tililix_core::context::SchemeColorProfile::from_color_config(colors));
         self.force_repaint();
@@ -337,6 +318,55 @@ impl super::TerminalWidget {
     /// Returns the cached SchemeColorProfile for context color harmonization.
     pub(crate) fn scheme_color_profile(&self) -> Option<tililix_core::context::SchemeColorProfile> {
         self.imp().scheme_color_profile.borrow().clone()
+    }
+}
+
+/// Makes the scheme's colours libghostty's defaults: what cells draw with and
+/// OSC 10/11/12/4 queries report until a program sets its own. Only the 16
+/// ANSI entries come from the scheme; 16-255 stay the xterm cube and grey
+/// ramp, as in VTE terminals (Tilix, GNOME Terminal), for programs that pick
+/// fixed 256-colour indices. The scheme's own background is reported, not the
+/// context-tinted one the pane paints.
+fn write_terminal_colors(t: &mut tililix_vt::Terminal, colors: &tililix_core::ColorConfig) {
+    let rgb = |c: tililix_core::HexColor| (c.r, c.g, c.b);
+    let (fg, bg, cursor) = (
+        rgb(colors.foreground),
+        rgb(colors.background),
+        rgb(colors.cursor),
+    );
+    t.set_default_colors(fg, bg, Some(cursor), &colors.palette.map(rgb));
+}
+
+#[cfg(test)]
+mod scheme_color_tests {
+    use super::*;
+    use tililix_core::HexColor;
+
+    /// A pane's terminal reports its scheme's colours to colour queries.
+    #[test]
+    fn the_terminal_reports_the_scheme_colours() {
+        let hex = |r, g, b| HexColor { r, g, b };
+        let mut palette = [hex(0, 0, 0); 16];
+        palette[1] = hex(0xbf, 0x61, 0x6a);
+        let colors = tililix_core::ColorConfig {
+            foreground: hex(0xc0, 0xc5, 0xce),
+            background: hex(0x2b, 0x30, 0x3b),
+            cursor: hex(0xff, 0x88, 0x00),
+            palette,
+        };
+        let mut t = tililix_vt::Terminal::new(4, 20, 0).expect("terminal");
+        write_terminal_colors(&mut t, &colors);
+        let reported = t.reported_colors();
+        assert_eq!(reported.foreground, Some((0xc0, 0xc5, 0xce)));
+        assert_eq!(reported.background, Some((0x2b, 0x30, 0x3b)));
+        assert_eq!(reported.cursor, Some((0xff, 0x88, 0x00)));
+        let palette = reported.palette.expect("palette");
+        assert_eq!(palette[1], (0xbf, 0x61, 0x6a));
+        assert_eq!(
+            palette[231],
+            (0xff, 0xff, 0xff),
+            "xterm cube past the scheme"
+        );
     }
 }
 

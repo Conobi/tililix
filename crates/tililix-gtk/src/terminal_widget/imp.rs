@@ -141,6 +141,9 @@ pub struct TerminalWidget {
     /// Kept so the tint can be recomputed, or removed, without the caller
     /// having to re-resolve the profile.
     pub(super) base_colors: RefCell<Option<tililix_core::ColorConfig>>,
+    /// The terminal's default background as last read: the scheme's, or the
+    /// one a program set (OSC 11). The pane background is mixed from it.
+    pub(super) terminal_background: Cell<Option<tililix_core::HexColor>>,
     /// The pane's default background as its tab last pushed it (scheme
     /// background, context tint, global opacity); `None` until the first push.
     pub(super) pane_background: Cell<Option<tililix_core::PaneBackground>>,
@@ -188,6 +191,7 @@ impl Default for TerminalWidget {
             scrollbar_widget: RefCell::new(None),
             scheme_color_profile: RefCell::new(None),
             base_colors: RefCell::new(None),
+            terminal_background: Cell::new(None),
             pane_background: Cell::new(None),
             pane_number: Cell::new(None),
             pane_key: super::PaneKey::mint(),
