@@ -65,6 +65,9 @@ impl CellFlags {
     pub const FG_IS_DEFAULT_BG: Self = Self(1 << 4);
     /// Final `attrs.bg` is the default foreground (inverse of a cell with no SGR fg).
     pub const BG_IS_DEFAULT_FG: Self = Self(1 << 5);
+    /// The cell carries an OSC 8 link; its URI is read from the live
+    /// terminal with `Terminal::hyperlink_at`, never copied here.
+    pub const HYPERLINK: Self = Self(1 << 6);
 
     /// Empty flags (no bits set).
     pub const fn empty() -> Self {

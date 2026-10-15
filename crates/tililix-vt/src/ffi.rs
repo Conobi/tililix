@@ -261,6 +261,8 @@ pub const GHOSTTY_CELL_DATA_CODEPOINT: i32 = 1;
 pub const GHOSTTY_CELL_DATA_CONTENT_TAG: i32 = 2;
 pub const GHOSTTY_CELL_DATA_WIDE: i32 = 3;
 pub const GHOSTTY_CELL_DATA_HAS_TEXT: i32 = 4;
+/// `ghostty_cell_get` key for "the cell has an OSC 8 link" (`bool`).
+pub const GHOSTTY_CELL_DATA_HAS_HYPERLINK: i32 = 7;
 
 // Cell content tags.
 pub const GHOSTTY_CELL_CONTENT_CODEPOINT: i32 = 0;
@@ -2306,6 +2308,8 @@ pub(crate) struct RawCell {
     pub(crate) len: usize,
     /// `GHOSTTY_CELL_WIDE_*`; narrow when the library gives no raw cell.
     pub(crate) wide: i32,
+    /// The cell carries an OSC 8 link; false when the library gives no raw cell.
+    pub(crate) hyperlink: bool,
     pub(crate) style: GhosttyStyle,
 }
 
@@ -2474,6 +2478,7 @@ impl RenderStateHandles {
             )
         } == GHOSTTY_SUCCESS;
         let mut wide = GHOSTTY_CELL_WIDE_NARROW;
+        let mut hyperlink = false;
         if raw_ok && raw != 0 {
             let mut value: i32 = GHOSTTY_CELL_WIDE_NARROW;
             // SAFETY: `raw` was just read from the library; DATA_WIDE writes one int.
@@ -2486,6 +2491,19 @@ impl RenderStateHandles {
             } == GHOSTTY_SUCCESS
             {
                 wide = value;
+            }
+            let mut linked = false;
+            // SAFETY: `raw` was just read from the library; DATA_HAS_HYPERLINK
+            // writes one bool.
+            if unsafe {
+                ghostty_cell_get(
+                    raw,
+                    GHOSTTY_CELL_DATA_HAS_HYPERLINK,
+                    &mut linked as *mut bool as *mut c_void,
+                )
+            } == GHOSTTY_SUCCESS
+            {
+                hyperlink = linked;
             }
         }
         let mut style = GhosttyStyle::init_sized();
@@ -2500,6 +2518,7 @@ impl RenderStateHandles {
         RawCell {
             len: len as usize,
             wide,
+            hyperlink,
             style,
         }
     }

@@ -69,6 +69,12 @@ pub enum VtError {
     InvalidSize { rows: usize, cols: usize },
 }
 
+/// `text` printed as an OSC 8 link to `uri` (ST-terminated), for tests.
+#[cfg(test)]
+pub(crate) fn osc8(uri: &str, text: &str) -> Vec<u8> {
+    format!("\x1b]8;;{uri}\x1b\\{text}\x1b]8;;\x1b\\").into_bytes()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

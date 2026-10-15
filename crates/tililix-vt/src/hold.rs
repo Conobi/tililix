@@ -285,6 +285,34 @@ mod tests {
         assert_eq!(rows(&snap)[0], "finished");
     }
 
+    /// A held frame keeps the link bits it was captured with: a link printed
+    /// during the hold appears, and the old one goes, only once it ends.
+    #[test]
+    fn a_held_frame_keeps_its_link_bits() {
+        use crate::cell::CellFlags;
+        let linked = |snap: &Snapshot, col| {
+            snap.screen()
+                .cell(0, col)
+                .flags
+                .contains(CellFlags::HYPERLINK)
+        };
+        let mut t = term();
+        let mut snap = Snapshot::new();
+        t.feed(&crate::osc8("https://a.example/", "link"));
+        refresh(&mut t, &mut snap);
+        t.feed(b"\x1b[?2026h\r\x1b[2Kplain ");
+        t.feed(&crate::osc8("https://b.example/", "new"));
+        assert_eq!(refresh(&mut t, &mut snap), BeginOutcome::Held);
+        assert!(linked(&snap, 0), "the held frame's link");
+        assert!(!linked(&snap, 6), "nothing printed during the hold");
+        t.end_render_hold();
+        refresh(&mut t, &mut snap);
+        assert!(
+            !linked(&snap, 0) && linked(&snap, 6),
+            "the live frame after the hold"
+        );
+    }
+
     /// Lock order terminal → render: the hold-begin capture runs with the
     /// terminal held and must wait while another thread owns the render
     /// state (the main thread's phase 4), then proceed.

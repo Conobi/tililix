@@ -774,6 +774,9 @@ fn resolve_cell(
         }
         _ => CellFlags::empty(),
     };
+    if raw.hyperlink {
+        flags = flags | CellFlags::HYPERLINK;
+    }
 
     if codepoints.is_empty() {
         if style.inverse && !style.fg_color.is_set() {
@@ -1066,6 +1069,47 @@ mod tests {
         assert!(!snap.screen().is_row_wrapped(2));
     }
 
+    /// The bit marks exactly the linked cells.
+    #[test]
+    fn a_printed_link_flags_its_cells_only() {
+        let mut bytes = b"ab".to_vec();
+        bytes.extend(crate::osc8("https://a.example/", "link"));
+        bytes.extend_from_slice(b"cd");
+        let snap = snap_of(&bytes);
+        let linked: Vec<bool> = (0..8)
+            .map(|c| {
+                snap.screen()
+                    .cell(0, c)
+                    .flags
+                    .contains(CellFlags::HYPERLINK)
+            })
+            .collect();
+        assert_eq!(linked, [false, false, true, true, true, true, false, false]);
+    }
+
+    /// Incremental and full copies both carry the bit; a rewritten row loses it.
+    #[test]
+    fn the_link_bit_follows_the_rows_it_is_copied_with() {
+        let (mut term, render, mut snap) = live(4, 20);
+        let linked = |snap: &Snapshot, col| {
+            snap.screen()
+                .cell(0, col)
+                .flags
+                .contains(CellFlags::HYPERLINK)
+        };
+        term.feed(&crate::osc8("https://a.example/", "link"));
+        refresh(&mut term, &render, &mut snap);
+        assert!((1..4).contains(&snap.rows_copied), "an incremental copy");
+        assert!(linked(&snap, 0), "incremental");
+        term.scroll_viewport_bottom();
+        refresh(&mut term, &render, &mut snap);
+        assert_eq!(snap.rows_copied, 4, "a full copy");
+        assert!(linked(&snap, 3), "full");
+        term.feed(b"\rplai");
+        refresh(&mut term, &render, &mut snap);
+        assert!(!linked(&snap, 0) && !linked(&snap, 3), "overwritten");
+    }
+
     /// A tag from a newer libghostty-vt reads as "no colour".
     #[test]
     fn unknown_style_colour_tag_reads_as_default() {
@@ -1297,6 +1341,7 @@ mod tests {
         let raw = ffi::RawCell {
             len: codepoints.len(),
             wide: ffi::GHOSTTY_CELL_WIDE_NARROW,
+            hyperlink: false,
             style,
         };
         let mut colors = ffi::GhosttyRenderStateColors::init_sized();
