@@ -6,6 +6,7 @@ mod draw;
 mod focus;
 mod ime;
 mod keys;
+mod links;
 mod paste;
 mod pointer;
 mod pty_io;
