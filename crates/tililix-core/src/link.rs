@@ -84,8 +84,8 @@ pub enum LinkAction {
     /// `xdg-open` could misread: the parse's serialization, handed to
     /// `xdg-open`, never the raw text.
     XdgOpen(String),
-    /// A file on this machine: GIO's default handler for it, never `xdg-open`
-    /// (which can run `.desktop` files and scripts).
+    /// A file on this machine: never `xdg-open` (which can run `.desktop`
+    /// files and scripts); the user is asked, then GIO's default handler.
     LocalFile(PathBuf),
     /// A `file:` link naming another machine: shown, never opened.
     ForeignFile { host: String },
@@ -141,6 +141,18 @@ pub fn normalized(target: &str) -> Cow<'_, str> {
         Some(url) => Cow::Owned(url.into()),
         None => Cow::Borrowed(target),
     }
+}
+
+/// What a log line may say about `target`: its scheme (lowercase, at most
+/// 32 characters), or `unknown`. Targets can carry tokens and credentials
+/// (query, userinfo, mail body, file path), so logs never hold more.
+pub fn scheme_for_log(target: &str) -> String {
+    let scheme = match parse(target) {
+        Some(url) => url.scheme().to_owned(),
+        None => split_scheme(target)
+            .map_or_else(|| "unknown".to_owned(), |(s, _)| s.to_ascii_lowercase()),
+    };
+    scheme.chars().take(32).collect()
 }
 
 /// What a regex URL opens: `https://` added before a bare `www.` (any case).
@@ -669,6 +681,23 @@ mod tests {
             classify(&regex_target("WWW.A.example/x"), HOST),
             xdg("https://www.a.example/x")
         );
+    }
+
+    /// Adversary: a log line names the scheme and nothing a target can carry.
+    #[test]
+    fn a_log_names_only_the_scheme() {
+        for (target, scheme) in [
+            ("https://user:secret@a.example/?token=secret", "https"),
+            ("MAILTO:a@b?body=secret", "mailto"),
+            ("file:///srv/secret.txt", "file"),
+            ("https://", "https"),
+            ("secret token", "unknown"),
+            ("vscode://secret", "vscode"),
+        ] {
+            assert_eq!(scheme_for_log(target), scheme, "{target:?}");
+        }
+        let long = format!("{}:x", "a".repeat(100));
+        assert_eq!(scheme_for_log(&long).len(), 32);
     }
 
     #[test]

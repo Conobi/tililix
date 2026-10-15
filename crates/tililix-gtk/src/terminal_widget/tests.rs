@@ -4296,27 +4296,201 @@ mod link_open_tests {
         assert!(!term.has_context_link(), "the menu offers no unseen target");
     }
 
-    /// A link to a `.desktop` file goes to GIO's default handler for it, never
-    /// to xdg-open, which can run `.desktop` files and scripts. With no hover
-    /// before it, a Ctrl+click opens nothing and only hovers.
+    /// A fresh folder of local files for one test: a `.desktop` launcher, an
+    /// executable script, a text file and a folder.
+    fn local_files(test: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("tililix-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("folder")).expect("test folder");
+        for (name, mode) in [
+            ("x.desktop", 0o644),
+            ("run.sh", 0o755),
+            ("notes.txt", 0o644),
+        ] {
+            let path = dir.join(name);
+            std::fs::write(&path, "#!/bin/sh\necho hi\n").expect("test file");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))
+                .expect("test mode");
+        }
+        dir
+    }
+
+    /// `path` as a `file://` URI.
+    fn file_uri(path: &std::path::Path) -> String {
+        glib::filename_to_uri(path, None)
+            .expect("a file URI")
+            .to_string()
+    }
+
+    /// Whether the desktop has an application for `path`'s content type (as
+    /// read, else guessed from the name): the file dialog's Open is enabled.
+    fn has_app(path: &std::path::Path) -> bool {
+        let content_type = gio::File::for_path(path)
+            .query_info(
+                "standard::content-type",
+                gio::FileQueryInfoFlags::NONE,
+                gio::Cancellable::NONE,
+            )
+            .ok()
+            .and_then(|info| info.content_type())
+            .unwrap_or_else(|| gio::content_type_guess(Some(path), &[]).0);
+        gio::AppInfo::default_for_type(&content_type, false).is_some()
+    }
+
+    /// Opens `target`, expects one dialog, and when its Open is enabled
+    /// answers it: what launches is `launched(shown)`, computed from what the
+    /// dialog showed. Returns what it showed.
+    fn shown_is_launched(
+        term: &TerminalWidget,
+        target: &str,
+        launched: impl Fn(&str) -> String,
+    ) -> String {
+        take_launched();
+        crate::link_open::open(term, target);
+        pump(200);
+        let launched_now = take_launched();
+        let [Launched::Dialog {
+            target: shown,
+            open_enabled,
+        }] = launched_now.as_slice()
+        else {
+            panic!("{target:?}: one dialog");
+        };
+        let shown = shown.clone();
+        if *open_enabled {
+            crate::link_open::open_last_dialog();
+            assert_eq!(
+                take_launched(),
+                [Launched::Handler(launched(&shown))],
+                "{target:?}"
+            );
+        }
+        shown
+    }
+
+    /// A link to a `.desktop` file never reaches a launcher by itself: it
+    /// asks first, naming the file. With no hover before it, a Ctrl+click
+    /// opens nothing and only hovers.
     #[test]
-    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_desktop_file_link_goes_to_the_default_handler"]
-    fn a_desktop_file_link_goes_to_the_default_handler() {
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_desktop_file_link_asks_first"]
+    fn a_desktop_file_link_asks_first() {
         let (app, _wid, tid) = seeded_app();
         let term = terminal(&app, tid, focused_pane(&app, tid));
-        term.process_output(&osc8("file:///tmp/x.desktop", "launcher"));
+        let dir = local_files("desktop");
+        let desktop = dir.join("x.desktop");
+        term.process_output(&osc8(&file_uri(&desktop), "launcher"));
         pump(300);
         take_launched();
         click(&term, gdk4::BUTTON_PRIMARY, 0, 2, CTRL);
+        pump(200);
         assert!(
             take_launched().is_empty(),
             "nothing was hovered before the press"
         );
         click(&term, gdk4::BUTTON_PRIMARY, 0, 2, CTRL);
+        pump(200);
         assert_eq!(
             take_launched(),
-            [Launched::DefaultHandler("file:///tmp/x.desktop".into())]
+            [Launched::Dialog {
+                target: desktop.to_string_lossy().into_owned(),
+                open_enabled: has_app(&desktop),
+            }]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every local file link asks, whatever the file is (a script, a text
+    /// file, a folder, or nothing yet), naming the decoded path; Open is
+    /// enabled when an application is set up for it.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh every_local_file_link_asks_first"]
+    fn every_local_file_link_asks_first() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        let dir = local_files("local");
+        take_launched();
+        for name in ["run.sh", "notes.txt", "folder", "missing", "a b"] {
+            let path = dir.join(name);
+            crate::link_open::open(&term, &file_uri(&path));
+            pump(200);
+            assert_eq!(
+                take_launched(),
+                [Launched::Dialog {
+                    target: path.to_string_lossy().into_owned(),
+                    open_enabled: has_app(&path),
+                }],
+                "{name}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Adversary: every dialog's Open launches exactly what it showed: a file
+    /// path decoded from `%2F`, `%25` and `..` launches the URI of that
+    /// decoded path; a web link with a backslash and a mail link that attaches
+    /// a file launch their parsed form, which the dialog showed; Copy Link
+    /// Address copies that same value.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_dialog_launches_what_it_shows"]
+    fn a_dialog_launches_what_it_shows() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        let dir = local_files("shown");
+        let base = file_uri(&dir);
+        let file_launch = |shown: &str| file_uri(std::path::Path::new(shown));
+        let encoded = format!("{base}/a%2Fb%25c.txt");
+        let shown = shown_is_launched(&term, &encoded, file_launch);
+        assert_eq!(shown, dir.join("a/b%c.txt").to_string_lossy());
+        assert_eq!(
+            crate::link_open::address(&encoded),
+            file_uri(&dir.join("a/b%c.txt")),
+            "Copy Link Address copies what Open launches"
+        );
+        let dotted = format!("{base}/sub/../notes.txt?x#y");
+        let shown = shown_is_launched(&term, &dotted, file_launch);
+        assert_eq!(shown, dir.join("notes.txt").to_string_lossy());
+
+        let same = |shown: &str| shown.to_owned();
+        let backslash = "http://a.example\\@evil.example/";
+        let shown = shown_is_launched(&term, backslash, same);
+        assert_eq!(shown, "http://a.example/@evil.example/");
+        assert_eq!(crate::link_open::address(backslash), shown);
+        let attach = "mailto:a@b?%61ttach=/etc/passwd";
+        let shown = shown_is_launched(&term, attach, same);
+        assert_eq!(shown, attach);
+        assert_eq!(crate::link_open::address(attach), shown);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Adversary: a `file://` URL found in the text (no OSC 8) goes through
+    /// the same rules: it asks, never launches.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_regex_file_url_to_a_script_asks_first"]
+    fn a_regex_file_url_to_a_script_asks_first() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        let dir = local_files("regex");
+        let script = dir.join("run.sh");
+        term.process_output(format!("{} ", file_uri(&script)).as_bytes());
+        pump(300);
+        hover(&term, 0, 3);
+        assert_eq!(
+            term.imp().hovered_link_for_test().map(|h| (h.0, h.1)),
+            Some((file_uri(&script), false)),
+            "a regex URL"
+        );
+        take_launched();
+        click(&term, gdk4::BUTTON_PRIMARY, 0, 3, CTRL);
+        pump(200);
+        assert_eq!(
+            take_launched(),
+            [Launched::Dialog {
+                target: script.to_string_lossy().into_owned(),
+                open_enabled: has_app(&script),
+            }]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Adversary: a Ctrl+clicked spoof opens the parsed URL, whose host is the

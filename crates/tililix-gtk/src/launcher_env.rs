@@ -106,28 +106,18 @@ fn restore_on_context(context: &impl IsA<gio::AppLaunchContext>, restores: &[Res
     }
 }
 
-/// Opens `uri` with GIO's default handler for it (for a `file://` URI, the
-/// application registered for the file's type), through [`launch_context`].
-/// Asynchronous, so a stalled mount cannot freeze the main thread; a failure
-/// is logged. Main thread.
+/// What a log may say about a GIO error: its I/O kind, never its message,
+/// which can name the URI or path.
 #[cfg_attr(test, allow(dead_code))]
-pub(crate) fn open_with_default_handler(uri: &str, display: &gdk4::Display) {
-    use tililix_core::text::{escape_for_display, EscapeMode};
-    let shown = escape_for_display(uri, EscapeMode::Inline);
-    gio::AppInfo::launch_default_for_uri_async(
-        uri,
-        Some(&launch_context(display)),
-        None::<&gio::Cancellable>,
-        move |result| {
-            if let Err(e) = result {
-                log::warn!("failed to open {shown}: {e}");
-            }
-        },
-    );
+pub(crate) fn error_kind(error: &glib::Error) -> String {
+    error
+        .kind::<gio::IOErrorEnum>()
+        .map_or_else(|| "error".to_owned(), |kind| format!("{kind:?}"))
 }
 
 /// The application the desktop registered for a URI scheme; it starts only
 /// through [`launch_context`], like every other child.
+#[derive(Clone)]
 pub(crate) struct SchemeHandler(gio::AppInfo);
 
 impl SchemeHandler {
@@ -140,6 +130,12 @@ impl SchemeHandler {
     /// The handler registered for `scheme` (lowercase, no colon), if any.
     pub(crate) fn for_scheme(scheme: &str) -> Option<Self> {
         gio::AppInfo::default_for_uri_scheme(scheme).map(Self)
+    }
+
+    /// The default application for files of `content_type`, if any: what
+    /// GIO's default handler would start for such a file.
+    pub(crate) fn for_content_type(content_type: &str) -> Option<Self> {
+        gio::AppInfo::default_for_type(content_type, false).map(Self)
     }
 
     /// What the desktop calls the handler.
@@ -316,11 +312,6 @@ mod tests {
         },
         Reviewed {
             file: "launcher_env.rs",
-            line: "AppInfo::launch_default_for_uri_async(",
-            proof: Proof::Near("Some(&launch_context(display))"),
-        },
-        Reviewed {
-            file: "launcher_env.rs",
             line: ".launch_uris(&[uri],",
             proof: Proof::Near("Some(&launch_context(display))"),
         },
@@ -332,6 +323,11 @@ mod tests {
         Reviewed {
             file: "launcher_env.rs",
             line: "AppInfo::default_for_uri_scheme(",
+            proof: Proof::NoLaunch,
+        },
+        Reviewed {
+            file: "launcher_env.rs",
+            line: "AppInfo::default_for_type(",
             proof: Proof::NoLaunch,
         },
     ];
