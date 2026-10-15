@@ -175,6 +175,63 @@ impl super::TerminalWidget {
         glib::Propagation::Stop
     }
 
+    /// A pointer motion to logical `(x, y)`, as the motion controller reports
+    /// it. The hovered link follows the pointer whether or not the program
+    /// tracks the mouse (a Ctrl+click opens only the hovered link); then the
+    /// motion is reported to a tracking program, or extends a selection drag,
+    /// auto-scrolling above or below the grid (the inset strip counts as
+    /// above).
+    pub(in crate::terminal_widget) fn on_motion(
+        &self,
+        x: f64,
+        y: f64,
+        modifier: gdk4::ModifierType,
+    ) {
+        self.last_mouse_pos.set((x, y));
+        self.obj().note_pointer_motion(x, y);
+        self.update_hovered_url(x, y);
+        if self.forward_mouse_motion(x, y, modifier) || !self.sel.is_selecting.get() {
+            return;
+        }
+        let Some(geometry) = self.hit_geometry() else {
+            return;
+        };
+        let (top, bottom) = geometry.grid_span_logical();
+        let cell_height = geometry.cell_height_logical();
+        let direction = if y < top {
+            Some((-1, top - y))
+        } else if y > bottom {
+            Some((1, y - bottom))
+        } else {
+            None
+        };
+        match direction {
+            Some((direction, past)) => {
+                let distance = (past / cell_height).max(1.0) as usize;
+                self.start_selection_scroll(direction, distance);
+                // Also extend the selection to the edge at once.
+                let granularity = self.sel.selection_granularity.get();
+                let vp = self.viewport_offset();
+                let (rows, cols) = self
+                    .with_terminal(LockSite::Selection, |t| (t.rows(), t.cols()))
+                    .unwrap_or((0, 0));
+                self.extend_selection_to_edge(direction, granularity, vp, rows, cols);
+                self.queue_draw();
+            }
+            None => {
+                self.stop_selection_scroll();
+                if let Some((row, col)) = self.pixel_to_grid(x, y) {
+                    self.extend_selection_to(row, col);
+                }
+            }
+        }
+    }
+
+    /// The pointer left the pane: no link is hovered any more.
+    pub(in crate::terminal_widget) fn on_leave(&self) {
+        self.clear_hovered_url();
+    }
+
     /// Attaches the wheel, click and motion controllers.
     pub(super) fn install_pointer_controllers(&self) {
         let widget = self.obj();
@@ -309,63 +366,24 @@ impl super::TerminalWidget {
         });
         widget.add_controller(click_gesture);
 
-        // --- Mouse motion (URL hover + selection drag) ---
+        // --- Mouse motion (link hover + selection drag) ---
         let motion_controller = gtk4::EventControllerMotion::new();
         let weak_widget = widget.downgrade();
         motion_controller.connect_motion(move |ctrl, x, y| {
             let Some(widget) = weak_widget.upgrade() else {
                 return;
             };
-            let imp = widget.imp();
-            imp.last_mouse_pos.set((x, y));
-            widget.note_pointer_motion(x, y);
-
-            // Forward motion to PTY when mouse tracking is active.
             let modifier = ctrl
                 .current_event()
                 .map(|ev| ev.modifier_state())
                 .unwrap_or(gdk4::ModifierType::empty());
-            if imp.forward_mouse_motion(x, y, modifier) {
-                return;
+            widget.imp().on_motion(x, y, modifier);
+        });
+        let weak_widget = widget.downgrade();
+        motion_controller.connect_leave(move |_| {
+            if let Some(widget) = weak_widget.upgrade() {
+                widget.imp().on_leave();
             }
-
-            // Extend selection while the primary button is held; above or
-            // below the grid (the inset strip counts as above) it auto-scrolls.
-            if imp.sel.is_selecting.get() {
-                if let Some(geometry) = imp.hit_geometry() {
-                    let (top, bottom) = geometry.grid_span_logical();
-                    let cell_height = geometry.cell_height_logical();
-                    if y < top {
-                        let distance = ((top - y) / cell_height).max(1.0) as usize;
-                        imp.start_selection_scroll(-1, distance);
-                        // Also extend selection to the edge immediately.
-                        let granularity = imp.sel.selection_granularity.get();
-                        let vp = imp.viewport_offset();
-                        let (rows, cols) = imp
-                            .with_terminal(LockSite::Selection, |t| (t.rows(), t.cols()))
-                            .unwrap_or((0, 0));
-                        imp.extend_selection_to_edge(-1, granularity, vp, rows, cols);
-                        imp.queue_draw();
-                    } else if y > bottom {
-                        let distance = ((y - bottom) / cell_height).max(1.0) as usize;
-                        imp.start_selection_scroll(1, distance);
-                        let granularity = imp.sel.selection_granularity.get();
-                        let vp = imp.viewport_offset();
-                        let (rows, cols) = imp
-                            .with_terminal(LockSite::Selection, |t| (t.rows(), t.cols()))
-                            .unwrap_or((0, 0));
-                        imp.extend_selection_to_edge(1, granularity, vp, rows, cols);
-                        imp.queue_draw();
-                    } else {
-                        imp.stop_selection_scroll();
-                        if let Some((row, col)) = imp.pixel_to_grid(x, y) {
-                            imp.extend_selection_to(row, col);
-                        }
-                    }
-                }
-            }
-
-            imp.update_hovered_url(x, y);
         });
         widget.add_controller(motion_controller);
     }

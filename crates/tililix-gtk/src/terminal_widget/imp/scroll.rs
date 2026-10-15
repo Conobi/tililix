@@ -28,10 +28,11 @@ impl super::TerminalWidget {
         }
     }
 
-    /// After a draw copied the terminal, syncs the scrollbar and pointer
-    /// shape from that snapshot in an idle, once per pending request: changing
-    /// widgets from inside the draw would resize the scrollbar mid-paint, and
-    /// reading the snapshot needs no terminal lock.
+    /// After a draw copied the terminal, syncs the scrollbar, the pointer
+    /// shape and a stale hover from that snapshot in an idle, once per pending
+    /// request: changing widgets from inside the draw would resize the
+    /// scrollbar mid-paint. Only a stale hover's lookup takes the terminal
+    /// lock, with the hover's short try-lock.
     pub(in crate::terminal_widget) fn queue_sync_from_snapshot(&self) {
         if self.frame.chrome_sync_queued.replace(true) {
             return;
@@ -47,21 +48,30 @@ impl super::TerminalWidget {
         });
     }
 
-    /// Syncs the scroll adjustment and the pointer shape from the snapshot.
+    /// Syncs the scroll adjustment and the pointer shape from the snapshot. A
+    /// hovered link no longer fresh for this frame, or a lookup that could not
+    /// complete, is looked up again for the still pointer, so the underline
+    /// and the pill never show a stale target.
     fn sync_from_snapshot(&self) {
-        let (viewport, tracking) = {
+        let (viewport, tracking, stale) = {
             let snap = self.frame.snapshot.borrow();
-            (snap.viewport(), snap.modes().mouse_tracking)
+            let stale = self.sel.hover_pending.get()
+                || self
+                    .sel
+                    .hovered_url
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|h| !h.is_fresh(&snap));
+            (snap.viewport(), snap.modes().mouse_tracking, stale)
         };
         if !self.is_user_dragging.get() {
             self.apply_scrollbar(viewport.total, viewport.offset, viewport.len);
         }
-        if let Some(surface) = self.surface.borrow().as_ref() {
-            if tracking {
-                surface.set_cursor_from_name(Some("default"));
-            } else if self.sel.hovered_url.borrow().is_none() {
-                surface.set_cursor_from_name(Some("text"));
-            }
+        if stale {
+            let (x, y) = self.last_mouse_pos.get();
+            self.update_hovered_url(x, y);
+        } else {
+            self.update_pointer_shape(tracking);
         }
     }
 

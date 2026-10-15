@@ -2,12 +2,22 @@
 //! terminal and followed across soft wraps, or else a URL found in the drawn
 //! row's text; the pointer shape and the pane's link pill follow it.
 
+use glib::subclass::prelude::*;
+use gtk4::prelude::*;
+use std::time::Duration;
+use tililix_core::bench::LockSite;
+use tililix_term::shared::{LockMode, TryLock};
 use tililix_vt::snapshot::Snapshot;
 use tililix_vt::{Cell, CellFlags, Screen, Terminal};
+
+use super::selection::{url_at, HoveredUrl, LinkSource};
 
 /// Cells one OSC 8 lookup visits at most, the pointer's included: the span
 /// found by then is the link. Bounds the main thread's time under the lock.
 pub(in crate::terminal_widget) const WALK_CAP: usize = 4096;
+
+/// `(viewport row, first col, end col exclusive)` of a link on one row.
+pub(in crate::terminal_widget) type RowSpan = (usize, usize, usize);
 
 /// The URIs a lookup compares, kept between lookups so a walk allocates
 /// nothing per cell.
@@ -33,7 +43,7 @@ pub(in crate::terminal_widget) enum Probe {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::terminal_widget) struct Osc8Link {
     /// `(viewport row, first col, end col exclusive)`, top to bottom.
-    pub(in crate::terminal_widget) spans: Vec<(usize, usize, usize)>,
+    pub(in crate::terminal_widget) spans: Vec<RowSpan>,
     /// Untrusted.
     pub(in crate::terminal_widget) url: String,
     /// First and last viewport rows of the soft-wrapped line walked.
@@ -91,7 +101,7 @@ pub(in crate::terminal_widget) fn row_spans(
     cols: usize,
     start: usize,
     end: usize,
-) -> Vec<(usize, usize, usize)> {
+) -> Vec<RowSpan> {
     (start / cols..=end / cols)
         .map(|r| {
             let from = if r == start / cols { start % cols } else { 0 };
@@ -106,15 +116,20 @@ pub(in crate::terminal_widget) fn row_spans(
 }
 
 /// The column of the cell that owns viewport cell `(row, col)`: a wide
-/// character's second half belongs to its first. The only place that
-/// adjusts a pointer column.
+/// character's second half belongs to its first. The placeholder at the end
+/// of a row whose wide character wrapped (a spacer after no wide character)
+/// is its own cell. The only place that adjusts a pointer column.
 pub(in crate::terminal_widget) fn lead_col(screen: &Screen, row: usize, col: usize) -> usize {
-    if col > 0
+    let tail = col > 0
         && screen
             .cell(row, col)
             .flags
             .contains(CellFlags::WIDE_CHAR_SPACER)
-    {
+        && screen
+            .cell(row, col - 1)
+            .flags
+            .contains(CellFlags::WIDE_CHAR);
+    if tail {
         col - 1
     } else {
         col
@@ -177,6 +192,237 @@ pub(in crate::terminal_widget) fn osc8_link_at(
         url: String::from_utf8(target.clone()).ok()?,
         lines: (first, last),
     })
+}
+
+/// How long a hover waits for the terminal lock; on a timeout the previous
+/// hover stays.
+const HOVER_LOCK_BUDGET: Duration = Duration::from_millis(1);
+
+/// What a lookup did.
+enum Lookup {
+    /// It completed: the link found, if any.
+    Found(Option<HoveredUrl>),
+    /// The lock was not had within the budget.
+    TimedOut,
+    /// The live viewport is not the one the frame shows.
+    Stale,
+}
+
+/// What the lock closure read.
+enum Read {
+    Link(Option<Osc8Link>),
+    Stale,
+}
+
+impl super::TerminalWidget {
+    /// Updates the hovered link and the pointer shape for a pointer at logical
+    /// `(x, y)` on the surface, with a short try-lock. A lookup that could not
+    /// complete keeps the previous hover and is retried once from an idle,
+    /// for a pointer that may not move again.
+    pub(in crate::terminal_widget) fn update_hovered_url(&self, x: f64, y: f64) {
+        if self.refresh_hover(x, y, LockMode::Try(HOVER_LOCK_BUDGET))
+            || self.sel.hover_retry_queued.replace(true)
+        {
+            return;
+        }
+        let weak = self.obj().downgrade();
+        glib::idle_add_local_once(move || {
+            if let Some(widget) = weak.upgrade() {
+                let imp = widget.imp();
+                if imp.sel.hover_pending.get() {
+                    let (x, y) = imp.last_mouse_pos.get();
+                    imp.refresh_hover(x, y, LockMode::Try(HOVER_LOCK_BUDGET));
+                }
+                imp.sel.hover_retry_queued.set(false);
+            }
+        });
+    }
+
+    /// The link a Ctrl+click at logical `(x, y)` opens: looked up again at the
+    /// press under a blocking lock, never taken from the hover, which text
+    /// rewritten or concealed since the last motion leaves stale. `None` too
+    /// when the live viewport is not the drawn one. The hover follows the new
+    /// reading.
+    pub(in crate::terminal_widget) fn url_at_press(&self, x: f64, y: f64) -> Option<String> {
+        if !self.refresh_hover(x, y, LockMode::Block) {
+            return None;
+        }
+        self.sel
+            .hovered_url
+            .borrow()
+            .as_ref()
+            .map(|h| h.url.clone())
+    }
+
+    /// Forgets the hovered link and any pending lookup: the pointer left the
+    /// pane.
+    pub(in crate::terminal_widget) fn clear_hovered_url(&self) {
+        self.sel.last_probe.set(None);
+        self.sel.hover_pending.set(false);
+        self.set_hovered_url(None);
+    }
+
+    /// Looks the link at `(x, y)` up, taking the lock as `mode` says, then sets
+    /// the pointer shape. A `Try` lookup is skipped over the cell of the last
+    /// completed lookup of the same frame, and inside a fresh hovered link;
+    /// `Block` always looks up. False when the lookup timed out or was stale
+    /// (the previous hover stays and `hover_pending` is set).
+    fn refresh_hover(&self, x: f64, y: f64, mode: LockMode) -> bool {
+        let Some(geometry) = self.hit_geometry() else {
+            return true;
+        };
+        let cell = geometry.cell_at(x, y);
+        let (generation, tracking, skip) = {
+            let snap = self.snapshot();
+            let generation = snap.generation();
+            let skip = mode != LockMode::Block
+                && cell.is_some_and(|(row, col)| {
+                    self.sel.last_probe.get() == Some((row, col, generation))
+                        || self
+                            .sel
+                            .hovered_url
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|h| h.contains(row, col) && h.is_fresh(&snap))
+                });
+            (generation, snap.modes().mouse_tracking, skip)
+        };
+        let mut completed = true;
+        if !skip {
+            let lookup = match cell {
+                Some((row, col)) => self.link_at(row, col, mode),
+                None => Lookup::Found(None),
+            };
+            match lookup {
+                Lookup::Found(found) => {
+                    self.sel
+                        .last_probe
+                        .set(cell.map(|(row, col)| (row, col, generation)));
+                    self.sel.hover_pending.set(false);
+                    self.set_hovered_url(found);
+                }
+                Lookup::TimedOut | Lookup::Stale => {
+                    self.sel.hover_pending.set(true);
+                    completed = false;
+                }
+            }
+        }
+        self.update_pointer_shape(tracking);
+        completed
+    }
+
+    /// The link at viewport `(row, col)` of the drawn frame: the OSC 8 link
+    /// when the drawn cell has one and the live terminal (same viewport)
+    /// agrees, else a regex URL of the row. A refused lock reads as no OSC 8
+    /// link.
+    fn link_at(&self, row: usize, col: usize, mode: LockMode) -> Lookup {
+        let snap = self.snapshot();
+        if row >= snap.rows() || col >= snap.cols() {
+            return Lookup::Found(None);
+        }
+        let col = lead_col(snap.screen(), row, col);
+        if snap
+            .screen()
+            .cell(row, col)
+            .flags
+            .contains(CellFlags::HYPERLINK)
+        {
+            let viewport = snap.viewport();
+            let mut bufs = self.sel.link_bufs.borrow_mut();
+            let read = |t: &mut Terminal| {
+                if t.scrollbar_state() != (viewport.total, viewport.offset, viewport.len) {
+                    return Read::Stale;
+                }
+                Read::Link(osc8_link_at(&snap, t, row, col, &mut bufs))
+            };
+            let attempt = match mode {
+                LockMode::Try(budget) => self.try_with_terminal_for(LockSite::Hover, budget, read),
+                LockMode::Block => self
+                    .with_terminal(LockSite::Hover, read)
+                    .map_or(TryLock::Refused, TryLock::Done),
+            };
+            match attempt {
+                TryLock::Done(Read::Link(Some(link))) => {
+                    return Lookup::Found(Some(HoveredUrl {
+                        spans: link.spans,
+                        url: link.url,
+                        source: LinkSource::Osc8,
+                        lines: link.lines,
+                        generation: snap.generation(),
+                        viewport,
+                    }));
+                }
+                TryLock::Done(Read::Stale) => return Lookup::Stale,
+                TryLock::TimedOut => return Lookup::TimedOut,
+                TryLock::Done(Read::Link(None)) | TryLock::Refused => {}
+            }
+        }
+        Lookup::Found(url_at(&snap, row, col))
+    }
+
+    /// Stores `found` as the hovered link, redraws when its underline moved,
+    /// and emits `hovered-link` when the OSC 8 target the pill shows changed.
+    fn set_hovered_url(&self, found: Option<HoveredUrl>) {
+        let pill = |h: Option<&HoveredUrl>| {
+            h.filter(|h| h.source == LinkSource::Osc8)
+                .map(|h| h.url.clone())
+        };
+        let (moved, before, after) = {
+            let mut current = self.sel.hovered_url.borrow_mut();
+            let moved = current.as_ref().map(|h| &h.spans) != found.as_ref().map(|h| &h.spans);
+            let before = pill(current.as_ref());
+            *current = found;
+            (moved, before, pill(current.as_ref()))
+        };
+        if moved {
+            if let Some(surface) = self.surface.borrow().as_ref() {
+                surface.queue_draw();
+            }
+        }
+        if before != after {
+            self.obj()
+                .emit_by_name::<()>("hovered-link", &[&after.unwrap_or_default()]);
+        }
+    }
+
+    /// `pointer` over a link, else `default` while the program tracks the
+    /// mouse, else `text`; set only when it changes. The cursor goes on the
+    /// surface: GTK4 shows the deepest widget's cursor, so one set on the
+    /// parent would be shadowed.
+    pub(in crate::terminal_widget) fn update_pointer_shape(&self, tracking: bool) {
+        let name = if self.sel.hovered_url.borrow().is_some() {
+            "pointer"
+        } else if tracking {
+            "default"
+        } else {
+            "text"
+        };
+        if self.sel.cursor_name.replace(name) == name {
+            return;
+        }
+        if let Some(surface) = self.surface.borrow().as_ref() {
+            surface.set_cursor_from_name(Some(name));
+        }
+    }
+
+    /// A pointer motion to logical `(x, y)` through the motion handler, with
+    /// no modifier.
+    #[cfg(test)]
+    pub(in crate::terminal_widget) fn hover_for_test(&self, x: f64, y: f64) {
+        self.on_motion(x, y, gdk4::ModifierType::empty());
+    }
+
+    /// The hovered link as `(target, from OSC 8, row spans)`.
+    #[cfg(test)]
+    pub(in crate::terminal_widget) fn hovered_link_for_test(
+        &self,
+    ) -> Option<(String, bool, Vec<RowSpan>)> {
+        self.sel
+            .hovered_url
+            .borrow()
+            .as_ref()
+            .map(|h| (h.url.clone(), h.source == LinkSource::Osc8, h.spans.clone()))
+    }
 }
 
 #[cfg(test)]
@@ -258,7 +504,7 @@ mod tests {
         t: &Terminal,
         row: usize,
         col: usize,
-    ) -> Option<(Vec<(usize, usize, usize)>, String)> {
+    ) -> Option<(Vec<RowSpan>, String)> {
         osc8_link_at(snap, t, row, col, &mut LinkBuffers::default()).map(|l| (l.spans, l.url))
     }
 
@@ -307,6 +553,30 @@ mod tests {
         assert_eq!(link(&snap, &t, 0, 2), want);
         assert_eq!(lead_col(snap.screen(), 0, 1), 0);
         assert_eq!(lead_col(snap.screen(), 0, 2), 2);
+    }
+
+    /// Adversary: the placeholder a wrapped wide character leaves at the end
+    /// of a row is not the second half of the cell before it, so it never
+    /// shows that cell's link.
+    #[test]
+    fn a_wrap_placeholder_is_not_a_wide_second_half() {
+        let mut bytes = osc8("https://a.example/", "abcd");
+        bytes.extend(osc8("https://b.example/", "中"));
+        let (t, snap) = frame(3, 5, &bytes);
+        assert!(snap
+            .screen()
+            .cell(0, 4)
+            .flags
+            .contains(CellFlags::WIDE_CHAR_SPACER));
+        assert_eq!(lead_col(snap.screen(), 0, 4), 4);
+        assert_ne!(
+            link(&snap, &t, 0, 4).map(|l| l.1).as_deref(),
+            Some("https://a.example/")
+        );
+        assert_eq!(
+            link(&snap, &t, 0, 3).map(|l| l.1).as_deref(),
+            Some("https://a.example/")
+        );
     }
 
     /// The drawn frame may differ from the live screen: during a hold, or once

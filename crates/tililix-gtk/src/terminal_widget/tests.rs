@@ -3883,3 +3883,166 @@ mod ime_tests {
         );
     }
 }
+
+/// OSC 8 and regex links under the pointer, in a real window.
+mod link_tests {
+    use super::visibility_tests::{focused_pane, pump, seeded_app, terminal};
+    use super::*;
+
+    /// `text` printed as an OSC 8 link to `uri`.
+    pub(super) fn osc8(uri: &str, text: &str) -> Vec<u8> {
+        format!("\x1b]8;;{uri}\x1b\\{text}\x1b]8;;\x1b\\").into_bytes()
+    }
+
+    /// The logical surface point at the centre of viewport cell `(row, col)`.
+    pub(super) fn cell_point(term: &TerminalWidget, row: usize, col: usize) -> (f64, f64) {
+        let g = term.imp().hit_geometry().expect("a font and a size");
+        let (cw, ch) = (f64::from(g.cell_px.0), f64::from(g.cell_px.1));
+        (
+            (col as f64 + 0.5) * cw / g.scale,
+            (f64::from(g.top_inset_px) + (row as f64 + 0.5) * ch) / g.scale,
+        )
+    }
+
+    /// Hovers viewport cell `(row, col)` through the motion handler.
+    fn hover(term: &TerminalWidget, row: usize, col: usize) {
+        let (x, y) = cell_point(term, row, col);
+        term.imp().hover_for_test(x, y);
+    }
+
+    /// A link printed wider than the grid is one hovered link from either row,
+    /// underlined on both, with the `pointer` shape; the hover still follows
+    /// the pointer while the program tracks the mouse.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_wrapped_osc8_link_is_one_hovered_link"]
+    fn a_wrapped_osc8_link_is_one_hovered_link() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        let cols = term.imp().snapshot().cols();
+        term.process_output(&osc8("https://wrap.example/", &"w".repeat(cols + 10)));
+        pump(300);
+        let want = Some((
+            "https://wrap.example/".to_owned(),
+            true,
+            vec![(0, 0, cols), (1, 0, 10)],
+        ));
+        hover(&term, 1, 3);
+        assert_eq!(
+            term.imp().hovered_link_for_test(),
+            want,
+            "from the second row"
+        );
+        hover(&term, 0, cols - 1);
+        assert_eq!(
+            term.imp().hovered_link_for_test(),
+            want,
+            "from the first row"
+        );
+        assert!(
+            pump_until(Duration::from_secs(5), || term
+                .last_frame_params()
+                .is_some_and(|p| p.hovered_url == [(0, 0, cols), (1, 0, 10)])),
+            "both rows underlined"
+        );
+        let surface = term.imp().surface.borrow().clone().expect("pane surface");
+        assert_eq!(
+            surface.cursor().and_then(|c| c.name()).as_deref(),
+            Some("pointer")
+        );
+        term.process_output(b"\x1b[?1000h");
+        pump(100);
+        term.imp().on_leave();
+        assert_eq!(term.imp().hovered_link_for_test(), None, "the pointer left");
+        hover(&term, 1, 3);
+        assert_eq!(
+            term.imp().hovered_link_for_test(),
+            want,
+            "under mouse tracking"
+        );
+    }
+
+    /// A link rewritten under a still pointer: the next frame looks it up again.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_link_replaced_under_a_still_pointer"]
+    fn a_link_replaced_under_a_still_pointer_updates_the_hover() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        term.process_output(&osc8("https://first.example/", "link text"));
+        pump(300);
+        hover(&term, 0, 2);
+        let target = || term.imp().hovered_link_for_test().map(|h| h.0);
+        assert_eq!(target().as_deref(), Some("https://first.example/"));
+        term.process_output(b"\r");
+        term.process_output(&osc8("https://second.example/", "link text"));
+        assert!(
+            pump_until(Duration::from_secs(5), || target().as_deref()
+                == Some("https://second.example/")),
+            "the hover kept {:?}",
+            target()
+        );
+    }
+
+    /// Adversary: a link filling the screen is cut at the walk cap, around the
+    /// pointer.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_screen_wide_link_stops_at_the_walk_cap"]
+    fn a_screen_wide_link_stops_at_the_walk_cap() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        let cap = crate::terminal_widget::imp::WALK_CAP;
+        let grid = |term: &TerminalWidget| {
+            let snap = term.imp().snapshot();
+            (snap.rows(), snap.cols())
+        };
+        // Smaller cells until the screen holds well over the cap.
+        for _ in 0..4 {
+            let (rows, cols) = grid(&term);
+            if rows * cols > 2 * cap {
+                break;
+            }
+            term.zoom_out();
+            pump(200);
+        }
+        let (rows, cols) = grid(&term);
+        assert!(
+            rows * cols > cap,
+            "precondition: {rows}x{cols} holds more than {cap} cells"
+        );
+        term.process_output(&osc8("https://wide.example/", &"x".repeat(rows * cols)));
+        pump(300);
+        hover(&term, rows / 2, cols / 2);
+        let (url, from_osc8, spans) = term.imp().hovered_link_for_test().expect("a link");
+        assert_eq!((url.as_str(), from_osc8), ("https://wide.example/", true));
+        let covered: usize = spans.iter().map(|&(_, start, end)| end - start).sum();
+        assert_eq!(covered, cap, "the walk stopped at the cap");
+        assert!(
+            spans
+                .iter()
+                .any(|&(r, start, end)| r == rows / 2 && (start..end).contains(&(cols / 2))),
+            "around the pointer: {spans:?}"
+        );
+    }
+
+    /// A regex URL partly overlapping an OSC 8 link is cut where the link
+    /// starts; the link itself is the OSC 8 link.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_regex_url_running_into_an_osc8_link_is_cut"]
+    fn a_regex_url_running_into_an_osc8_link_is_cut() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        let mut bytes = b"https://good.example/".to_vec();
+        bytes.extend(osc8("https://evil.example/", "../evil"));
+        term.process_output(&bytes);
+        pump(300);
+        hover(&term, 0, 3);
+        assert_eq!(
+            term.imp().hovered_link_for_test(),
+            Some(("https://good.example/".to_owned(), false, vec![(0, 0, 21)]))
+        );
+        hover(&term, 0, 23);
+        assert_eq!(
+            term.imp().hovered_link_for_test(),
+            Some(("https://evil.example/".to_owned(), true, vec![(0, 21, 28)]))
+        );
+    }
+}

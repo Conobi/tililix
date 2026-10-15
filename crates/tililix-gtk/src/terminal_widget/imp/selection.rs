@@ -28,8 +28,20 @@ pub(in crate::terminal_widget) struct SelectionState {
     pub(in crate::terminal_widget) selection_scroll_source: RefCell<Option<glib::SourceId>>,
     /// Cached (direction, distance_rows); the timer restarts only on a change.
     pub(in crate::terminal_widget) selection_scroll_state: Cell<(isize, usize)>,
-    /// URL currently under the mouse cursor, if any.
+    /// Link under the mouse pointer, if any.
     pub(in crate::terminal_widget) hovered_url: RefCell<Option<HoveredUrl>>,
+    /// URI buffers the OSC 8 lookups reuse.
+    pub(in crate::terminal_widget) link_bufs: RefCell<super::links::LinkBuffers>,
+    /// `(viewport row, col, generation)` of the last lookup that completed: a
+    /// motion over the same cell of the same frame looks nothing up.
+    pub(in crate::terminal_widget) last_probe: Cell<Option<(usize, usize, u64)>>,
+    /// The last lookup timed out or read a viewport the frame does not show:
+    /// the next copied frame runs it again.
+    pub(in crate::terminal_widget) hover_pending: Cell<bool>,
+    /// An idle retry of a pending lookup is queued.
+    pub(in crate::terminal_widget) hover_retry_queued: Cell<bool>,
+    /// The pointer shape last set on the surface (it starts as `text`).
+    pub(in crate::terminal_widget) cursor_name: Cell<&'static str>,
 }
 
 impl Default for SelectionState {
@@ -43,6 +55,11 @@ impl Default for SelectionState {
             selection_scroll_source: RefCell::new(None),
             selection_scroll_state: Cell::new((0, 0)),
             hovered_url: RefCell::new(None),
+            link_bufs: RefCell::default(),
+            last_probe: Cell::new(None),
+            hover_pending: Cell::new(false),
+            hover_retry_queued: Cell::new(false),
+            cursor_name: Cell::new("text"),
         }
     }
 }
@@ -194,14 +211,15 @@ impl HoveredUrl {
     }
 
     /// Whether the link still describes `snap`: the frame it was read from,
-    /// or the same viewport with none of its rows rewritten since.
+    /// or the same viewport with none of its rows rewritten since, nor the
+    /// row above them (wrapping it would extend the line upward).
     pub(in crate::terminal_widget) fn is_fresh(&self, snap: &Snapshot) -> bool {
         let (first, last) = self.lines;
         self.generation == snap.generation()
             || (self.viewport == snap.viewport()
                 && !snap
                     .rows_changed_since(self.generation)
-                    .any(|row| (first..=last).contains(&row)))
+                    .any(|row| (first.saturating_sub(1)..=last).contains(&row)))
     }
 }
 
@@ -611,61 +629,6 @@ fn extract_row_text_with_offsets(screen: &Screen, row: usize) -> (String, Vec<us
     (text, offsets)
 }
 
-impl super::TerminalWidget {
-    /// Updates the hovered URL and the pointer shape for a pointer at logical
-    /// `(x, y)` on the surface, reading the drawn snapshot (its mouse-tracking
-    /// mode included). Queues a draw only when a URL was or is hovered.
-    pub(in crate::terminal_widget) fn update_hovered_url(&self, x: f64, y: f64) {
-        let Some(geometry) = self.hit_geometry() else {
-            return;
-        };
-        let cell = geometry.cell_at(x, y);
-        let (found, tracking) = {
-            let snap = self.snapshot();
-            (
-                cell.and_then(|(row, col)| url_at(&snap, row, col)),
-                snap.modes().mouse_tracking,
-            )
-        };
-        let hovered = found.is_some();
-        let changed = {
-            let mut current = self.sel.hovered_url.borrow_mut();
-            let changed = current.is_some() || hovered;
-            *current = found;
-            changed
-        };
-        // The cursor goes on the surface: GTK4 shows the deepest widget's
-        // cursor, so one set on the parent would be shadowed.
-        if let Some(surface) = self.surface.borrow().as_ref() {
-            let name = if hovered {
-                "pointer"
-            } else if tracking {
-                "default"
-            } else {
-                "text"
-            };
-            surface.set_cursor_from_name(Some(name));
-            if changed {
-                surface.queue_draw();
-            }
-        }
-    }
-}
-
-impl super::TerminalWidget {
-    /// The URL a Ctrl+click at logical `(x, y)` opens, any scheme: read again from the drawn
-    /// frame at the press, never taken from the hover, which text concealed or rewritten
-    /// since the last pointer motion leaves stale. The hover follows the new reading.
-    pub(in crate::terminal_widget) fn url_at_press(&self, x: f64, y: f64) -> Option<String> {
-        self.update_hovered_url(x, y);
-        self.sel
-            .hovered_url
-            .borrow()
-            .as_ref()
-            .map(|h| h.url.clone())
-    }
-}
-
 /// Appends `cell` as URL detection reads it: a concealed, OSC 8 linked or
 /// empty cell reads as a space, so it ends a URL; a wide character's second
 /// half adds nothing.
@@ -888,6 +851,23 @@ mod tests {
         term.feed(b"\x1b[1;1Hx");
         refresh(&mut term, &mut snap);
         assert!(!url.is_fresh(&snap), "its row changed");
+    }
+
+    /// A row above the link that changes may now wrap into it: the hover is
+    /// stale. The row below its line is not part of it.
+    #[test]
+    fn a_hover_goes_stale_when_the_row_above_changes() {
+        let mut term = Terminal::new(4, 40, 0).expect("terminal");
+        let mut snap = Snapshot::new();
+        term.feed(b"\r\nsee https://example.com now\x1b[4;1H");
+        refresh(&mut term, &mut snap);
+        let url = url_at(&snap, 1, 6).expect("a URL");
+        term.feed(b"\x1b[3;1Hbelow");
+        refresh(&mut term, &mut snap);
+        assert!(url.is_fresh(&snap), "the row below");
+        term.feed(b"\x1b[1;1Habove");
+        refresh(&mut term, &mut snap);
+        assert!(!url.is_fresh(&snap), "the row above changed");
     }
 }
 

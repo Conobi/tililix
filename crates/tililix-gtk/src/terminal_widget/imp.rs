@@ -14,6 +14,9 @@ mod scroll;
 mod selection;
 mod visibility;
 
+#[cfg(test)]
+pub(super) use links::WALK_CAP;
+
 use draw::FrameState;
 use focus::FocusState;
 use pty_io::PaneIo;
@@ -33,9 +36,10 @@ use gtk4::subclass::prelude::*;
 use tililix_vt::{enable_kitty_graphics, install_png_decoder, Terminal};
 
 use crate::input::GhosttyInput;
+use std::time::Duration;
 use tililix_core::bench::LockSite;
 use tililix_core::CursorStyle;
-use tililix_term::shared::TerminalShared;
+use tililix_term::shared::{TerminalShared, TryLock};
 
 thread_local! {
     /// What the next terminal's child runs and the pane number exported to
@@ -227,6 +231,11 @@ impl ObjectImpl for TerminalWidget {
                     .build(),
                 // A user copy put text on the clipboard.
                 Signal::builder("copied").build(),
+                // The OSC 8 target under the pointer changed; empty when
+                // none is hovered.
+                Signal::builder("hovered-link")
+                    .param_types([String::static_type()])
+                    .build(),
             ]
         })
     }
@@ -374,5 +383,19 @@ impl TerminalWidget {
     ) -> Option<T> {
         let shared = self.shared.borrow().clone()?;
         shared.with_terminal(site, f)
+    }
+
+    /// [`Self::with_terminal`] that gives up after `budget` (`TimedOut`);
+    /// `Refused` once the terminal is gone or when nested. Same rules for `f`.
+    pub(super) fn try_with_terminal_for<T>(
+        &self,
+        site: LockSite,
+        budget: Duration,
+        f: impl FnOnce(&mut Terminal) -> T,
+    ) -> TryLock<T> {
+        let Some(shared) = self.shared.borrow().clone() else {
+            return TryLock::Refused;
+        };
+        shared.try_with_terminal_for(site, budget, f)
     }
 }
