@@ -74,7 +74,7 @@ struct Recorder {
     out: Mutex<BufWriter<File>>,
     failed: AtomicBool,
     /// Main-thread terminal-lock waits, indexed like `LockSite::ALL`.
-    lock_waits: Mutex<[bench::LockWaitHistogram; 4]>,
+    lock_waits: Mutex<[bench::LockWaitHistogram; bench::LockSite::ALL.len()]>,
     /// Per-pane frame sums, written at the final flush only.
     frames: Mutex<BTreeMap<u32, FrameTotals>>,
     /// Per-pane draw-lock attempts, written at the final flush only.
@@ -1070,7 +1070,7 @@ mod tests {
             .lines()
             .filter(|l| l.starts_with("lockhist "))
             .collect();
-        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert_eq!(lines.len(), LockSite::ALL.len(), "{lines:?}");
         assert_eq!(
             lines[1],
             "lockhist site=draw max=300 buckets=0,0,0,1,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0 count=2 sum_ns=305000"

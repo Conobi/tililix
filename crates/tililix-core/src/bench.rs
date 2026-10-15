@@ -211,12 +211,20 @@ pub enum LockSite {
     Key,
     Draw,
     Selection,
+    /// Looking up the OSC 8 link under the pointer.
+    Hover,
     Other,
 }
 
 impl LockSite {
     /// Every site, in log order.
-    pub const ALL: [LockSite; 4] = [Self::Key, Self::Draw, Self::Selection, Self::Other];
+    pub const ALL: [LockSite; 5] = [
+        Self::Key,
+        Self::Draw,
+        Self::Selection,
+        Self::Hover,
+        Self::Other,
+    ];
 
     /// The site's name in `lockhist` lines.
     pub fn name(self) -> &'static str {
@@ -224,6 +232,7 @@ impl LockSite {
             Self::Key => "key",
             Self::Draw => "draw",
             Self::Selection => "selection",
+            Self::Hover => "hover",
             Self::Other => "other",
         }
     }
@@ -507,7 +516,7 @@ mod tests {
     #[test]
     fn every_site_has_a_log_name() {
         let names: Vec<&str> = LockSite::ALL.iter().map(|s| s.name()).collect();
-        assert_eq!(names, ["key", "draw", "selection", "other"]);
+        assert_eq!(names, ["key", "draw", "selection", "hover", "other"]);
     }
 
     #[test]
