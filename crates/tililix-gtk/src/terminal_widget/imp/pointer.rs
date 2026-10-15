@@ -44,6 +44,11 @@ impl super::TerminalWidget {
         let forwarded = self
             .with_terminal(LockSite::Key, |t| {
                 if !t.is_mouse_tracking() {
+                    if action == tililix_vt::MouseAction::Release {
+                        if let Some(input) = self.input.borrow_mut().as_mut() {
+                            input.forget_button(gdk_button);
+                        }
+                    }
                     return None;
                 }
                 let geometry = geometry?;

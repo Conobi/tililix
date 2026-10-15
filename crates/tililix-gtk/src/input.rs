@@ -28,11 +28,14 @@ pub enum ScrollAction {
 pub struct GhosttyInput {
     key_encoder: KeyEncoder,
     key_event: KeyEvent,
-    /// Owns the mouse event too; its fields persist between calls (a motion
-    /// reports the button the last press set).
+    /// Owns the mouse event too; its fields persist between calls, so every
+    /// encode sets the button explicitly.
     mouse_encoder: MouseEncoder,
     /// Track currently-pressed hardware keycodes to detect repeats.
     pressed_keys: HashSet<u32>,
+    /// GDK buttons whose press was reported and release not yet, one bit per
+    /// button number. Motion reports the lowest one; the wheel never counts.
+    held_buttons: u32,
 }
 
 impl Default for GhosttyInput {
@@ -49,6 +52,7 @@ impl GhosttyInput {
             key_event: KeyEvent::new().expect("ghostty key event"),
             mouse_encoder: MouseEncoder::new().expect("ghostty mouse encoder"),
             pressed_keys: HashSet::new(),
+            held_buttons: 0,
         }
     }
 
@@ -180,7 +184,8 @@ impl GhosttyInput {
         }
     }
 
-    /// Encode a mouse button press or release.
+    /// Encode a mouse button press or release, which also marks the button
+    /// held or released for later motion reports.
     ///
     /// Maps a GDK button number (1=left, 2=middle, 3=right) to the ghostty
     /// button constant, encodes the event, and returns the bytes to write
@@ -200,6 +205,12 @@ impl GhosttyInput {
     ) -> Option<Vec<u8>> {
         self.sync_mouse_encoder(terminal, screen_size, cell_size);
 
+        let bit = 1u32.checked_shl(gdk_button).unwrap_or(0);
+        match action {
+            MouseAction::Press => self.held_buttons |= bit,
+            MouseAction::Release => self.held_buttons &= !bit,
+            MouseAction::Motion => {}
+        }
         let button = gdk_button_to_ghostty(gdk_button);
         let mods = gdk_mods_to_ghostty(modifier, 0);
 
@@ -212,10 +223,16 @@ impl GhosttyInput {
         self.mouse_encode()
     }
 
-    /// Encode a mouse motion event (pointer moved while a button may be held).
+    /// Marks `gdk_button` released without reporting it, for a release the
+    /// program no longer tracks; a later motion must not report it held.
+    pub fn forget_button(&mut self, gdk_button: u32) {
+        self.held_buttons &= !1u32.checked_shl(gdk_button).unwrap_or(0);
+    }
+
+    /// Encode a mouse motion event, carrying the lowest button still held.
     ///
-    /// Returns `None` if the encoder produces no output (e.g. motion tracking
-    /// is not enabled by the application).
+    /// Returns `None` if the encoder produces no output: no motion tracking,
+    /// or button-event tracking (1002) with no button held.
     ///
     /// Reads `terminal`'s modes during the call, so call it inside `with_terminal`.
     #[allow(clippy::too_many_arguments)]
@@ -230,8 +247,11 @@ impl GhosttyInput {
         self.sync_mouse_encoder(terminal, screen_size, cell_size);
 
         let mods = gdk_mods_to_ghostty(modifier, 0);
+        let held = (self.held_buttons != 0)
+            .then(|| MouseButton::Raw(gdk_button_to_ghostty(self.held_buttons.trailing_zeros())));
 
         let mouse = &mut self.mouse_encoder;
+        mouse.set_button(held);
         mouse.set_action(MouseAction::Motion);
         mouse.set_mods(mods);
         mouse.set_position(position.0 as f32, position.1 as f32);
@@ -891,6 +911,34 @@ mod tests {
         assert!(
             bytes.as_deref().is_some_and(|b| b.starts_with(b"\x1b[<0;")),
             "{bytes:?}"
+        );
+    }
+
+    /// Under `less --mouse`'s modes (1000, 1002, 1006) motion reports only a
+    /// button still held: not one already released, and never the wheel.
+    #[test]
+    fn button_event_tracking_reports_motion_only_while_a_button_is_held() {
+        let mut terminal = terminal();
+        terminal.feed(b"\x1b[?1000h\x1b[?1002h\x1b[?1006h");
+        let mut input = GhosttyInput::new();
+        let none = gdk::ModifierType::empty();
+        let (screen, cell) = ((640, 384), (8, 16));
+        let button = |input: &mut GhosttyInput, action| {
+            input.encode_mouse_button(1, action, (12.0, 20.0), none, &terminal, screen, cell)
+        };
+        button(&mut input, MouseAction::Press);
+        button(&mut input, MouseAction::Release);
+        let motion = |input: &mut GhosttyInput, x| {
+            input.encode_mouse_motion((x, 20.0), none, &terminal, screen, cell)
+        };
+        assert_eq!(motion(&mut input, 40.0), None, "after a click");
+        input.encode_scroll(-1.0, (12.0, 20.0), none, &terminal, true, screen, cell);
+        assert_eq!(motion(&mut input, 60.0), None, "after a wheel step");
+        button(&mut input, MouseAction::Press);
+        assert_eq!(
+            motion(&mut input, 80.0).as_deref(),
+            Some(&b"\x1b[<32;11;2M"[..]),
+            "a drag"
         );
     }
 
