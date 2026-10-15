@@ -4,7 +4,7 @@
 
 use std::cell::Cell;
 
-use crate::clipboard::{ClipboardLocation, WriteResult};
+use crate::clipboard::{ClipboardLocation, ClipboardRead, WriteResult};
 use crate::ffi;
 use crate::terminal::{ProgressState, Terminal, TerminalEvent};
 
@@ -89,6 +89,9 @@ pub(crate) struct CallbackState {
     pub(crate) hold: std::sync::Arc<crate::hold::HoldState>,
     /// Shared with the main thread through `Terminal::clipboard_shared`.
     pub(crate) clipboard: std::sync::Arc<crate::clipboard::ClipboardShared>,
+    /// Set by the read callback: the next write is checked for libghostty's
+    /// empty answer to that read. Cleared by that write and after every feed.
+    pub(crate) expect_empty_read: Cell<Option<ClipboardLocation>>,
 }
 
 impl CallbackState {
@@ -98,8 +101,21 @@ impl CallbackState {
         self.events.set(events);
     }
 
-    /// Queues a reply the terminal wants written back to the PTY, as one entry.
+    /// Queues a reply the terminal wants written back to the PTY, as one
+    /// entry, except libghostty's empty answer to the read just noted (same
+    /// letter): that one becomes a [`TerminalEvent::ClipboardRead`],
+    /// answered later.
     pub(crate) fn on_write_pty(&self, data: &[u8]) {
+        if let Some(location) = self.expect_empty_read.take() {
+            if let Some(terminator) = crate::clipboard::empty_read_answer(data, location) {
+                self.clipboard.note_read_queued();
+                self.push_event(TerminalEvent::ClipboardRead(ClipboardRead {
+                    location,
+                    terminator,
+                }));
+                return;
+            }
+        }
         let mut buf = self.write_pty_buf.take();
         buf.push(data);
         self.write_pty_buf.set(buf);
@@ -175,6 +191,22 @@ impl CallbackState {
             }
             None => WriteResult::InvalidData,
         }
+    }
+
+    /// Notes a read so its empty answer is dropped, unless reads are denied
+    /// or `MAX_PENDING_READS` are pending: libghostty's empty answer then
+    /// goes out in order. Always replaces an earlier note, so a stale one
+    /// can never take this read's answer.
+    pub(crate) fn on_clipboard_read(&self, location: ClipboardLocation) {
+        let refused = self.clipboard.reads_denied()
+            || self.clipboard.pending_reads() >= crate::clipboard::MAX_PENDING_READS;
+        self.expect_empty_read.set((!refused).then_some(location));
+    }
+
+    /// End of a `vt_write`: libghostty writes a read's empty answer inside
+    /// the same call, so a flag still set here would swallow a later reply.
+    pub(crate) fn end_feed(&self) {
+        self.expect_empty_read.set(None);
     }
 }
 
@@ -332,5 +364,59 @@ mod drain_tests {
         );
         term.drain_events_into(&mut out);
         assert_eq!(out.len(), 2, "nothing new, nothing added");
+    }
+
+    /// An empty answer that never comes (libghostty failed to write it)
+    /// leaves no flag behind: a later denied read's own empty answer goes
+    /// out instead of being taken for the first read's.
+    #[test]
+    fn a_read_without_its_empty_answer_leaves_no_flag() {
+        let mut term = terminal();
+        let clipboard = term.clipboard_shared();
+        clipboard.set_reads_denied(false);
+        term.callback_state
+            .on_clipboard_read(crate::clipboard::ClipboardLocation::Standard);
+        term.feed(b"x");
+        assert_eq!(term.callback_state.expect_empty_read.get(), None);
+        clipboard.set_reads_denied(true);
+        let mut out = Replies::default();
+        term.feed(b"\x1b]52;c;?\x07");
+        term.drain_write_pty_into(&mut out);
+        assert_eq!(out.iter().collect::<Vec<_>>(), [&b"\x1b]52;c;\x07"[..]]);
+        let mut events = Vec::new();
+        term.drain_events_into(&mut events);
+        assert!(events.is_empty(), "{events:?}");
+    }
+
+    /// The empty answer is dropped only for the location the read named:
+    /// a flag for `s` lets a `c` answer through.
+    #[test]
+    fn an_empty_answer_for_another_location_passes_through() {
+        let mut term = terminal();
+        term.clipboard_shared().set_reads_denied(false);
+        term.callback_state
+            .on_clipboard_read(crate::clipboard::ClipboardLocation::Selection);
+        term.callback_state.on_write_pty(b"\x1b]52;c;\x07");
+        let mut out = Replies::default();
+        term.drain_write_pty_into(&mut out);
+        assert_eq!(out.len(), 1, "{out:?}");
+        let mut events = Vec::new();
+        term.drain_events_into(&mut events);
+        assert!(events.is_empty(), "{events:?}");
+    }
+
+    /// Another write right after a read (OSC 5522's EPERM, say) passes
+    /// through and clears the flag.
+    #[test]
+    fn a_write_that_is_not_the_empty_answer_passes_through() {
+        let term = terminal();
+        term.clipboard_shared().set_reads_denied(false);
+        let state = &term.callback_state;
+        state.on_clipboard_read(crate::clipboard::ClipboardLocation::Primary);
+        state.on_write_pty(b"\x1b[?62;22c");
+        assert_eq!(state.expect_empty_read.get(), None);
+        state.on_write_pty(b"\x1b]52;p;\x07");
+        let replies = state.write_pty_buf.take();
+        assert_eq!(replies.len(), 2, "nothing was dropped: {replies:?}");
     }
 }

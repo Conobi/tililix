@@ -252,6 +252,9 @@ pub const GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE: i32 = 26;
 pub const GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE_MAX_BYTES: i32 = 39;
 /// Reads the OSC 5522 write cap (`size_t`).
 pub const GHOSTTY_TERMINAL_DATA_CLIPBOARD_WRITE_MAX_BYTES: i32 = 40;
+/// Clipboard read callback (`GhosttyTerminalClipboardReadFn`); installing it
+/// also makes DECRQM `?5522` report the mode.
+pub const GHOSTTY_TERMINAL_OPT_CLIPBOARD_READ: i32 = 38;
 
 // `GhosttyClipboardLocation`.
 pub const GHOSTTY_CLIPBOARD_LOCATION_STANDARD: i32 = 0;
@@ -1185,6 +1188,34 @@ pub type GhosttyTerminalClipboardWriteFn = unsafe extern "C" fn(
     write: *const GhosttyClipboardWrite,
 );
 
+/// A clipboard read request (sized struct), borrowed for the callback only.
+/// It carries no terminator and no protocol (OSC 52 or OSC 5522).
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GhosttyClipboardRead {
+    pub size: usize,
+    /// A `GHOSTTY_CLIPBOARD_LOCATION_*` value.
+    pub location: i32,
+    pub mimes: *const GhosttyString,
+    pub mimes_len: usize,
+    pub list: bool,
+    pub name: GhosttyString,
+    pub granted: bool,
+    pub can_remember: bool,
+    /// libghostty's reply state; never touched.
+    pub ctx: *const c_void,
+    /// Never called: reads are answered later, as input (see
+    /// `crate::clipboard`).
+    pub reply: *const c_void,
+}
+
+/// Clipboard read callback (`GHOSTTY_TERMINAL_OPT_CLIPBOARD_READ`).
+pub type GhosttyTerminalClipboardReadFn = unsafe extern "C" fn(
+    terminal: GhosttyTerminal,
+    userdata: *mut c_void,
+    read: *const GhosttyClipboardRead,
+);
+
 // ---------------------------------------------------------------------------
 // Extern declarations
 // ---------------------------------------------------------------------------
@@ -2021,6 +2052,7 @@ pub(crate) fn register_callbacks(terminal: GhosttyTerminal, state: &CallbackUser
     let pwd_changed: GhosttyTerminalPwdChangedFn = pwd_changed_trampoline;
     let render_hold: GhosttyTerminalRenderHoldFn = render_hold_trampoline;
     let clipboard_write: GhosttyTerminalClipboardWriteFn = clipboard_write_trampoline;
+    let clipboard_read: GhosttyTerminalClipboardReadFn = clipboard_read_trampoline;
     let options = [
         (
             GHOSTTY_TERMINAL_OPT_USERDATA,
@@ -2057,6 +2089,10 @@ pub(crate) fn register_callbacks(terminal: GhosttyTerminal, state: &CallbackUser
         (
             GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE,
             clipboard_write as *const c_void,
+        ),
+        (
+            GHOSTTY_TERMINAL_OPT_CLIPBOARD_READ,
+            clipboard_read as *const c_void,
         ),
     ];
     options
@@ -2334,6 +2370,32 @@ unsafe extern "C" fn clipboard_write_trampoline(
         // with the request it came with; `reply` outlives the call.
         unsafe { reply_fn(write, &reply) };
     }
+}
+
+/// Notes a read without answering it: libghostty then writes its empty
+/// OSC 52 answer (dropped by `CallbackState::on_write_pty`) or OSC 5522's
+/// EPERM (passed through). A struct smaller than ours is ignored, which
+/// leaves the program libghostty's empty answer.
+unsafe extern "C" fn clipboard_read_trampoline(
+    _terminal: GhosttyTerminal,
+    userdata: *mut c_void,
+    read: *const GhosttyClipboardRead,
+) {
+    // SAFETY: userdata per `callback_state`.
+    let Some(state) = (unsafe { callback_state(userdata) }) else {
+        return;
+    };
+    if read.is_null() {
+        return;
+    }
+    // SAFETY: as in `desktop_notification_trampoline`.
+    let size = unsafe { (*read).size };
+    if size < std::mem::size_of::<GhosttyClipboardRead>() {
+        return;
+    }
+    // SAFETY: the struct is at least as large as ours and valid for this call.
+    let location = unsafe { (*read).location };
+    state.on_clipboard_read(crate::clipboard::ClipboardLocation::from_ghostty(location));
 }
 
 // == render two-phase ==

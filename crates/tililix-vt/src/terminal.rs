@@ -142,6 +142,7 @@ impl Terminal {
             render: render.clone(),
             hold: std::sync::Arc::default(),
             clipboard: std::sync::Arc::default(),
+            expect_empty_read: Cell::new(None),
         });
         let refused = ffi::register_callbacks(handle, &callback_state);
         if !refused.is_empty() {
@@ -195,6 +196,7 @@ impl Terminal {
             return;
         }
         ffi::terminal_vt_write(self.handle, bytes);
+        self.callback_state.end_feed();
     }
 
     /// Resize the terminal to new dimensions.

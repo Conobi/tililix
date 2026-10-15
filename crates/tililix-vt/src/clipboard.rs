@@ -202,6 +202,11 @@ impl ClipboardShared {
             .pending_reads
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
     }
+
+    /// A read was queued as an event; [`Self::read_answered`] lowers it again.
+    pub(crate) fn note_read_queued(&self) {
+        self.pending_reads.fetch_add(1, Ordering::AcqRel);
+    }
 }
 
 impl crate::Terminal {
@@ -230,6 +235,21 @@ pub(crate) fn write_from_entries(
         target,
         text: Some(text),
     })
+}
+
+/// The terminator of libghostty's empty answer to the read of `location`
+/// (`ESC ] 52 ; <its letter> ;` then `BEL` or `ESC \`, nothing else), or
+/// `None` for any other bytes.
+pub(crate) fn empty_read_answer(
+    bytes: &[u8],
+    location: ClipboardLocation,
+) -> Option<OscTerminator> {
+    let rest = bytes.strip_prefix(b"\x1b]52;")?;
+    match rest.strip_prefix(&[location.letter(), b';'])? {
+        b"\x07" => Some(OscTerminator::Bel),
+        b"\x1b\\" => Some(OscTerminator::St),
+        _ => None,
+    }
 }
 
 /// Appends `data` as padded standard base64 (RFC 4648, section 4).
@@ -406,5 +426,39 @@ mod tests {
             crate::ffi::terminal_clipboard_write_max_bytes(term.raw_handle()),
             WRITE_MAX_BYTES
         );
+    }
+
+    #[test]
+    fn only_libghosttys_exact_empty_answer_for_the_noted_location_matches() {
+        use ClipboardLocation::{Primary, Selection, Standard};
+        let bel = Some(OscTerminator::Bel);
+        assert_eq!(empty_read_answer(b"\x1b]52;c;\x07", Standard), bel);
+        assert_eq!(
+            empty_read_answer(b"\x1b]52;s;\x1b\\", Selection),
+            Some(OscTerminator::St)
+        );
+        assert_eq!(empty_read_answer(b"\x1b]52;p;\x07", Primary), bel);
+        assert_eq!(
+            empty_read_answer(b"\x1b]52;c;\x07", Selection),
+            None,
+            "another letter"
+        );
+        assert_eq!(
+            empty_read_answer(b"\x1b]52;p;\x07", Standard),
+            None,
+            "another letter"
+        );
+        for other in [
+            &b"\x1b]52;c;aGk=\x07"[..],
+            b"\x1b]52;0;\x07",
+            b"\x1b]52;c;",
+            b"\x1b]52;c;\x07\x07",
+            b"\x1b]52;c\x07",
+            b"\x1b]5522;type=read:status=EPERM\x1b\\",
+            b"\x1b[?62;22c",
+            b"",
+        ] {
+            assert_eq!(empty_read_answer(other, Standard), None, "{other:?}");
+        }
     }
 }
