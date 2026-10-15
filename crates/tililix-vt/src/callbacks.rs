@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 
+use crate::clipboard::{ClipboardLocation, WriteResult};
 use crate::ffi;
 use crate::terminal::{ProgressState, Terminal, TerminalEvent};
 
@@ -154,6 +155,25 @@ impl CallbackState {
     pub(crate) fn on_progress_report(&self, state: i32, progress: i8) {
         if let Some(progress) = progress_state(state, progress) {
             self.push_event(TerminalEvent::Progress(progress));
+        }
+    }
+
+    /// Answers a write: DENIED while writes are denied, INVALID_DATA when the
+    /// entries carry no UTF-8 text, else SUCCESS with the event queued.
+    pub(crate) fn on_clipboard_write(
+        &self,
+        location: ClipboardLocation,
+        entries: &[(&[u8], &[u8])],
+    ) -> WriteResult {
+        if self.clipboard.writes_denied() {
+            return WriteResult::Denied;
+        }
+        match crate::clipboard::write_from_entries(location, entries) {
+            Some(write) => {
+                self.push_event(TerminalEvent::ClipboardWrite(write));
+                WriteResult::Success
+            }
+            None => WriteResult::InvalidData,
         }
     }
 }

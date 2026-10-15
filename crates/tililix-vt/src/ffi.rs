@@ -246,6 +246,22 @@ pub const GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES: i32 = 27;
 pub const GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES: i32 = 28;
 pub const GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION: i32 = 29;
 pub const GHOSTTY_TERMINAL_OPT_PROGRESS_REPORT: i32 = 30;
+/// Clipboard write callback (`GhosttyTerminalClipboardWriteFn`).
+pub const GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE: i32 = 26;
+/// OSC 5522 write cap in decoded bytes (`size_t*`; NULL restores 64 MiB).
+pub const GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE_MAX_BYTES: i32 = 39;
+/// Reads the OSC 5522 write cap (`size_t`).
+pub const GHOSTTY_TERMINAL_DATA_CLIPBOARD_WRITE_MAX_BYTES: i32 = 40;
+
+// `GhosttyClipboardLocation`.
+pub const GHOSTTY_CLIPBOARD_LOCATION_STANDARD: i32 = 0;
+pub const GHOSTTY_CLIPBOARD_LOCATION_SELECTION: i32 = 1;
+pub const GHOSTTY_CLIPBOARD_LOCATION_PRIMARY: i32 = 2;
+
+// `GhosttyClipboardWriteResult` (OSC 5522: DONE, EPERM, EINVAL).
+pub const GHOSTTY_CLIPBOARD_WRITE_RESULT_SUCCESS: i32 = 0;
+pub const GHOSTTY_CLIPBOARD_WRITE_RESULT_DENIED: i32 = 1;
+pub const GHOSTTY_CLIPBOARD_WRITE_RESULT_INVALID_DATA: i32 = 4;
 
 // Cell/row types.
 /// Opaque cell value (packed u64).
@@ -487,6 +503,8 @@ pub const GHOSTTY_DA_CONFORMANCE_VT220: u16 = 62;
 pub const GHOSTTY_DA_FEATURE_COLUMNS_132: u16 = 1;
 pub const GHOSTTY_DA_FEATURE_SELECTIVE_ERASE: u16 = 6;
 pub const GHOSTTY_DA_FEATURE_ANSI_COLOR: u16 = 22;
+/// DA1 feature: clipboard access through OSC 52.
+pub const GHOSTTY_DA_FEATURE_CLIPBOARD: u16 = 52;
 
 // DA2 device types.
 pub const GHOSTTY_DA_DEVICE_TYPE_VT220: u16 = 1;
@@ -1113,6 +1131,60 @@ pub const GHOSTTY_TERMINAL_OPT_PWD_CHANGED: i32 = 25;
 pub type GhosttyTerminalPwdChangedFn =
     unsafe extern "C" fn(terminal: GhosttyTerminal, userdata: *mut c_void);
 
+/// One MIME representation of a clipboard write; both strings are borrowed
+/// for the callback only. Frozen layout.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GhosttyClipboardContent {
+    pub mime: GhosttyString,
+    pub data: GhosttyString,
+}
+
+/// The answer to a clipboard write (sized struct).
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GhosttyClipboardWriteReply {
+    pub size: usize,
+    /// A `GHOSTTY_CLIPBOARD_WRITE_RESULT_*` value.
+    pub result: i32,
+    /// OSC 5522 session grants; Tililix never asks for one.
+    pub remember: bool,
+}
+
+/// Answers a write; libghostty's, valid only during the write callback.
+pub type GhosttyClipboardWriteReplyFn = unsafe extern "C" fn(
+    write: *const GhosttyClipboardWrite,
+    reply: *const GhosttyClipboardWriteReply,
+);
+
+/// A clipboard write request (sized struct), borrowed for the callback
+/// only. `contents_len == 0` asks for a clear.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GhosttyClipboardWrite {
+    pub size: usize,
+    /// A `GHOSTTY_CLIPBOARD_LOCATION_*` value.
+    pub location: i32,
+    pub contents: *const GhosttyClipboardContent,
+    pub contents_len: usize,
+    /// OSC 5522 program name; ignored.
+    pub name: GhosttyString,
+    /// OSC 5522 session grant; ignored.
+    pub granted: bool,
+    /// OSC 5522 password present; ignored.
+    pub can_remember: bool,
+    /// libghostty's reply state; never touched.
+    pub ctx: *const c_void,
+    pub reply: Option<GhosttyClipboardWriteReplyFn>,
+}
+
+/// Clipboard write callback (`GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE`).
+pub type GhosttyTerminalClipboardWriteFn = unsafe extern "C" fn(
+    terminal: GhosttyTerminal,
+    userdata: *mut c_void,
+    write: *const GhosttyClipboardWrite,
+);
+
 // ---------------------------------------------------------------------------
 // Extern declarations
 // ---------------------------------------------------------------------------
@@ -1582,6 +1654,30 @@ pub(crate) fn terminal_set_scrollback_limits(
     Ok(())
 }
 
+/// Caps OSC 5522 write transactions at `bytes` decoded bytes; false when
+/// libghostty refuses. `terminal` must be live.
+pub(crate) fn terminal_set_clipboard_write_max_bytes(
+    terminal: GhosttyTerminal,
+    bytes: usize,
+) -> bool {
+    // SAFETY: `terminal` is live (caller contract); the option reads one
+    // `size_t` through the pointer during the call.
+    let rc = unsafe {
+        ghostty_terminal_set(
+            terminal,
+            GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE_MAX_BYTES,
+            &bytes as *const usize as *const c_void,
+        )
+    };
+    rc == GHOSTTY_SUCCESS
+}
+
+/// The OSC 5522 write cap in force on a live `terminal`.
+#[cfg(test)]
+pub(crate) fn terminal_clipboard_write_max_bytes(terminal: GhosttyTerminal) -> usize {
+    terminal_get_value(terminal, GHOSTTY_TERMINAL_DATA_CLIPBOARD_WRITE_MAX_BYTES)
+}
+
 /// Creates a terminal with the given scrollback limits (see
 /// [`terminal_set_scrollback_limits`]); the caller owns the handle and frees
 /// it with `ghostty_terminal_free` (see `Drop for crate::Terminal`).
@@ -1924,6 +2020,7 @@ pub(crate) fn register_callbacks(terminal: GhosttyTerminal, state: &CallbackUser
     let progress: GhosttyTerminalProgressReportFn = progress_report_trampoline;
     let pwd_changed: GhosttyTerminalPwdChangedFn = pwd_changed_trampoline;
     let render_hold: GhosttyTerminalRenderHoldFn = render_hold_trampoline;
+    let clipboard_write: GhosttyTerminalClipboardWriteFn = clipboard_write_trampoline;
     let options = [
         (
             GHOSTTY_TERMINAL_OPT_USERDATA,
@@ -1956,6 +2053,10 @@ pub(crate) fn register_callbacks(terminal: GhosttyTerminal, state: &CallbackUser
         (
             GHOSTTY_TERMINAL_OPT_RENDER_HOLD,
             render_hold as *const c_void,
+        ),
+        (
+            GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE,
+            clipboard_write as *const c_void,
         ),
     ];
     options
@@ -1996,8 +2097,10 @@ pub(crate) fn terminal_title(terminal: GhosttyTerminal) -> Vec<u8> {
 
 // The trampolines below run synchronously inside a libghostty-vt call made
 // by the `crate::Terminal` that owns `userdata`. They and the handlers they
-// call do not panic (no indexing, no unwrap, `Cell` not `RefCell`;
-// allocation failure aborts), so nothing unwinds into C.
+// call do not panic: no unwrap, `Cell` not `RefCell`, and no indexing apart
+// from constant in-bounds indices (DA1's `features[0..=3]` of 64). The
+// clipboard ones allocate (the entry list, the copied text), and allocation
+// failure aborts. So nothing unwinds into C.
 
 /// The [`CallbackState`] behind `userdata`, or `None` for null.
 ///
@@ -2052,15 +2155,18 @@ unsafe extern "C" fn size_trampoline(
 }
 
 /// Answers DA1/DA2/DA3 as a VT220 with 132 columns, selective erase and
-/// ANSI colour.
+/// ANSI colour, plus clipboard support (feature 52) while writes are allowed.
 unsafe extern "C" fn device_attributes_trampoline(
     _terminal: GhosttyTerminal,
-    _userdata: *mut c_void,
+    userdata: *mut c_void,
     out_attrs: *mut GhosttyDeviceAttributes,
 ) -> bool {
     if out_attrs.is_null() {
         return false;
     }
+    // SAFETY: userdata per `callback_state`.
+    let clipboard =
+        unsafe { callback_state(userdata) }.is_some_and(|state| !state.clipboard.writes_denied());
     // SAFETY: non-null `out_attrs` is writable for this call.
     let attrs = unsafe { &mut *out_attrs };
     attrs.primary.conformance_level = GHOSTTY_DA_CONFORMANCE_VT220;
@@ -2068,6 +2174,10 @@ unsafe extern "C" fn device_attributes_trampoline(
     attrs.primary.features[1] = GHOSTTY_DA_FEATURE_SELECTIVE_ERASE;
     attrs.primary.features[2] = GHOSTTY_DA_FEATURE_ANSI_COLOR;
     attrs.primary.num_features = 3;
+    if clipboard {
+        attrs.primary.features[3] = GHOSTTY_DA_FEATURE_CLIPBOARD;
+        attrs.primary.num_features = 4;
+    }
     attrs.secondary.device_type = GHOSTTY_DA_DEVICE_TYPE_VT220;
     attrs.secondary.firmware_version = 1;
     attrs.secondary.rom_cartridge = 0;
@@ -2162,6 +2272,67 @@ unsafe extern "C" fn pwd_changed_trampoline(terminal: GhosttyTerminal, userdata:
     // SAFETY: userdata per `callback_state`.
     if let Some(state) = unsafe { callback_state(userdata) } {
         state.on_pwd_reported(terminal_pwd(terminal));
+    }
+}
+
+/// Answers a clipboard write (OSC 52, OSC 1337 Copy, OSC 5522) and queues
+/// its event. A struct smaller than ours is left unanswered, which
+/// libghostty takes as a denial.
+unsafe extern "C" fn clipboard_write_trampoline(
+    _terminal: GhosttyTerminal,
+    userdata: *mut c_void,
+    write: *const GhosttyClipboardWrite,
+) {
+    // SAFETY: userdata per `callback_state`.
+    let Some(state) = (unsafe { callback_state(userdata) }) else {
+        return;
+    };
+    if write.is_null() {
+        return;
+    }
+    // SAFETY: as in `desktop_notification_trampoline`.
+    let size = unsafe { (*write).size };
+    if size < std::mem::size_of::<GhosttyClipboardWrite>() {
+        return;
+    }
+    // SAFETY: the struct is at least as large as ours and valid for this call.
+    let request = unsafe { &*write };
+    let contents: &[GhosttyClipboardContent] =
+        if request.contents.is_null() || request.contents_len == 0 {
+            &[]
+        } else {
+            // SAFETY: a non-null `contents` holds `contents_len` entries for
+            // this call.
+            unsafe { std::slice::from_raw_parts(request.contents, request.contents_len) }
+        };
+    let entries: Vec<(&[u8], &[u8])> = contents
+        .iter()
+        .map(|content| {
+            // SAFETY: both strings are borrowed for this call; the handler
+            // copies the text before it returns.
+            unsafe {
+                (
+                    raw_slice(content.mime.ptr, content.mime.len),
+                    raw_slice(content.data.ptr, content.data.len),
+                )
+            }
+        })
+        .collect();
+    let location = crate::clipboard::ClipboardLocation::from_ghostty(request.location);
+    let result = match state.on_clipboard_write(location, &entries) {
+        crate::clipboard::WriteResult::Success => GHOSTTY_CLIPBOARD_WRITE_RESULT_SUCCESS,
+        crate::clipboard::WriteResult::Denied => GHOSTTY_CLIPBOARD_WRITE_RESULT_DENIED,
+        crate::clipboard::WriteResult::InvalidData => GHOSTTY_CLIPBOARD_WRITE_RESULT_INVALID_DATA,
+    };
+    let reply = GhosttyClipboardWriteReply {
+        size: std::mem::size_of::<GhosttyClipboardWriteReply>(),
+        result,
+        remember: false,
+    };
+    if let Some(reply_fn) = request.reply {
+        // SAFETY: libghostty's reply function, called during the callback
+        // with the request it came with; `reply` outlives the call.
+        unsafe { reply_fn(write, &reply) };
     }
 }
 

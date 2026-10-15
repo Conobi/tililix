@@ -11,6 +11,8 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use crate::ffi;
+
 /// Reads queued and not yet answered, per terminal. A read past it is left
 /// to libghostty's empty answer, in order with the other replies.
 pub const MAX_PENDING_READS: usize = 8;
@@ -24,6 +26,25 @@ pub const WRITE_MAX_BYTES: usize = 8 * 1024 * 1024;
 const BASE64_ALPHABET: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
+/// MIME names libghostty treats as text (`isTextMime` in
+/// `src/terminal/clipboard.zig`), compared exactly.
+const TEXT_MIMES: [&[u8]; 5] = [
+    b"text/plain",
+    b"text/plain;charset=utf-8",
+    b"UTF8_STRING",
+    b"TEXT",
+    b"STRING",
+];
+
+/// The trampoline maps it to `GHOSTTY_CLIPBOARD_WRITE_RESULT_*`, which OSC
+/// 5522 reports as DONE, EPERM or EINVAL (OSC 52 and 1337 discard it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WriteResult {
+    Success,
+    Denied,
+    InvalidData,
+}
+
 /// The clipboard a request names. Reads keep it whole because their answer
 /// echoes its letter; writes only need its [`ClipboardTarget`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +55,16 @@ pub enum ClipboardLocation {
 }
 
 impl ClipboardLocation {
+    /// libghostty's `GhosttyClipboardLocation`. Unknown values read as the
+    /// clipboard, as libghostty does for other OSC 52 kinds.
+    pub(crate) fn from_ghostty(raw: i32) -> Self {
+        match raw {
+            ffi::GHOSTTY_CLIPBOARD_LOCATION_SELECTION => Self::Selection,
+            ffi::GHOSTTY_CLIPBOARD_LOCATION_PRIMARY => Self::Primary,
+            _ => Self::Standard,
+        }
+    }
+
     /// The OSC 52 letter: `c`, `s` or `p`.
     pub fn letter(self) -> u8 {
         match self {
@@ -181,6 +212,26 @@ impl crate::Terminal {
     }
 }
 
+/// The write a callback's `(mime, data)` entries make: zero entries clear;
+/// otherwise the first entry with a text MIME name, whose data must be
+/// UTF-8. `None` (INVALID_DATA) when there is no such entry or its data is
+/// not UTF-8.
+pub(crate) fn write_from_entries(
+    location: ClipboardLocation,
+    entries: &[(&[u8], &[u8])],
+) -> Option<ClipboardWrite> {
+    let target = location.target();
+    if entries.is_empty() {
+        return Some(ClipboardWrite { target, text: None });
+    }
+    let (_, data) = entries.iter().find(|(mime, _)| TEXT_MIMES.contains(mime))?;
+    let text = std::str::from_utf8(data).ok()?.to_owned();
+    Some(ClipboardWrite {
+        target,
+        text: Some(text),
+    })
+}
+
 /// Appends `data` as padded standard base64 (RFC 4648, section 4).
 fn push_base64(data: &[u8], out: &mut Vec<u8>) {
     out.reserve(data.len().div_ceil(3) * 4);
@@ -277,5 +328,83 @@ mod tests {
         shared.set_reads_denied(false);
         assert!(Arc::ptr_eq(&shared, &term.clipboard_shared()));
         assert!(!term.clipboard_shared().reads_denied());
+    }
+
+    #[test]
+    fn unknown_locations_read_as_the_clipboard() {
+        assert_eq!(
+            ClipboardLocation::from_ghostty(0),
+            ClipboardLocation::Standard
+        );
+        assert_eq!(
+            ClipboardLocation::from_ghostty(1),
+            ClipboardLocation::Selection
+        );
+        assert_eq!(
+            ClipboardLocation::from_ghostty(2),
+            ClipboardLocation::Primary
+        );
+        assert_eq!(
+            ClipboardLocation::from_ghostty(7),
+            ClipboardLocation::Standard
+        );
+    }
+
+    #[test]
+    fn a_write_takes_the_first_text_entry() {
+        let entries: [(&[u8], &[u8]); 3] = [
+            (b"text/html", b"<b>x</b>"),
+            (b"UTF8_STRING", b"first"),
+            (b"text/plain", b"second"),
+        ];
+        assert_eq!(
+            write_from_entries(ClipboardLocation::Selection, &entries),
+            Some(ClipboardWrite {
+                target: ClipboardTarget::Primary,
+                text: Some("first".into())
+            })
+        );
+        assert_eq!(
+            write_from_entries(ClipboardLocation::Standard, &[]),
+            Some(ClipboardWrite {
+                target: ClipboardTarget::Clipboard,
+                text: None
+            }),
+            "zero entries clear"
+        );
+        assert_eq!(
+            write_from_entries(ClipboardLocation::Standard, &[(b"text/plain", b"")]),
+            Some(ClipboardWrite {
+                target: ClipboardTarget::Clipboard,
+                text: Some(String::new())
+            }),
+            "an empty text entry is text, not a clear"
+        );
+    }
+
+    #[test]
+    fn a_write_without_utf8_text_is_invalid_data() {
+        assert_eq!(
+            write_from_entries(ClipboardLocation::Standard, &[(b"image/png", b"\x89PNG")]),
+            None
+        );
+        assert_eq!(
+            write_from_entries(ClipboardLocation::Standard, &[(b"text/plain", b"\xff\xfe")]),
+            None
+        );
+        assert_eq!(
+            write_from_entries(ClipboardLocation::Standard, &[(b"Text/Plain", b"x")]),
+            None,
+            "MIME names match exactly, as in libghostty"
+        );
+    }
+
+    #[test]
+    fn osc5522_writes_are_capped_at_8_mib() {
+        let term = crate::Terminal::new(24, 80, 0).expect("terminal creation");
+        assert_eq!(
+            crate::ffi::terminal_clipboard_write_max_bytes(term.raw_handle()),
+            WRITE_MAX_BYTES
+        );
     }
 }

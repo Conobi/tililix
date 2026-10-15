@@ -147,6 +147,9 @@ impl Terminal {
         if !refused.is_empty() {
             log::warn!("libghostty-vt refused the callback options {refused:?}");
         }
+        if !ffi::terminal_set_clipboard_write_max_bytes(handle, crate::clipboard::WRITE_MAX_BYTES) {
+            log::warn!("libghostty-vt refused the OSC 5522 write limit; it stays at 64 MiB");
+        }
 
         let terminal = Terminal {
             handle,
