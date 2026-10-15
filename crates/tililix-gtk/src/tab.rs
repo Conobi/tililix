@@ -1796,7 +1796,7 @@ impl TabWidget {
             ids.push(title_id);
         }
 
-        // -- Size hint pill and copy toast, each behind its appearance switch --
+        // -- Size hint pill and copy toast (each behind its appearance switch), link pill --
         let weak_tab = self.downgrade();
         let hint_id = terminal.connect_local("size-hint", false, move |values| {
             let text = values[1].get::<String>().unwrap_or_default();
@@ -1813,8 +1813,19 @@ impl TabWidget {
             }
             None
         });
+        let weak_tab = self.downgrade();
+        let link_id = terminal.connect_local("hovered-link", false, move |values| {
+            let target = values[1].get::<String>().unwrap_or_default();
+            let status = weak_tab
+                .upgrade()
+                .and_then(|tab| tab.pane_status_widgets(pane_id));
+            if let Some(status) = status {
+                status.show_link(Some(target.as_str()).filter(|t| !t.is_empty()));
+            }
+            None
+        });
         if let Some(ids) = imp.signal_ids.borrow_mut().get_mut(&pane_id) {
-            ids.extend([hint_id, copied_id]);
+            ids.extend([hint_id, copied_id, link_id]);
         }
 
         // -- Connect context-menu-requested signal (right-click on terminal area) --

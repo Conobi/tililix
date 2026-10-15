@@ -17,6 +17,8 @@ thiserror = { workspace = true }
 bitflags = { workspace = true }
 hct-cam16 = { workspace = true }
 unicode-segmentation = { workspace = true }
+# WHATWG URL parsing, as browsers do: one parse for the link pill and for opening.
+url = "2.5.8"
 # The terminal's width table (same requirement as tililix-vt), for IME preedit cells.
 unicode-width = "0.2"
 log = { workspace = true }

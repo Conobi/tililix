@@ -4045,4 +4045,65 @@ mod link_tests {
             Some(("https://evil.example/".to_owned(), true, vec![(0, 21, 28)]))
         );
     }
+
+    /// Text showing one URL while linking to another: the pill shows the
+    /// target. It takes no pointer, moves right while the pointer is over its
+    /// spot on the left, and goes with the hover.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_pill_shows_the_target_not_the_text"]
+    fn the_pill_shows_the_target_not_the_text() {
+        let (app, _wid, tid) = seeded_app();
+        let pane = focused_pane(&app, tid);
+        let term = terminal(&app, tid, pane);
+        let status = app
+            .tab_widget(tid)
+            .and_then(|tab| tab.pane_status_widgets(pane))
+            .expect("status widgets");
+        term.process_output(&osc8("https://evil.example/path", "https://good.example/"));
+        pump(300);
+        hover(&term, 0, 5);
+        assert_eq!(
+            term.imp().hovered_link_for_test(),
+            Some((
+                "https://evil.example/path".to_owned(),
+                true,
+                vec![(0, 0, 21)]
+            ))
+        );
+        assert_eq!(
+            status.link_shown(),
+            Some(("https://evil.example".to_owned(), "/path".to_owned()))
+        );
+        assert!(!status.link_can_target(), "the pill takes the pointer");
+        pump(100);
+        let centre = status.link_bounds().expect("pill bounds").center();
+        let over = Some((f64::from(centre.x()), f64::from(centre.y())));
+        status.pointer_at(over);
+        assert!(status.link_on_right(), "the pointer is over the pill");
+        pump(100);
+        status.pointer_at(over);
+        assert!(
+            status.link_on_right(),
+            "still over its left spot: it stays right"
+        );
+        status.pointer_at(None);
+        assert!(!status.link_on_right(), "back left");
+        term.imp().on_leave();
+        assert_eq!(status.link_shown(), None, "the hover went, the pill too");
+
+        // Adversary: the host a browser opens ends the origin, userinfo only
+        // marked; the raw target stays whole beside it.
+        let spoof = format!("https:/good.example{}@evil.example/x", "A".repeat(200));
+        status.show_link(Some(&spoof));
+        assert_eq!(
+            status.link_shown(),
+            Some(("https://…@evil.example".to_owned(), spoof.clone()))
+        );
+        status.show_link(Some("mailto:a@b.example\\u{202E}"));
+        assert_eq!(
+            status.link_shown(),
+            Some((String::new(), "mailto:a@b.example\\\\u{202E}".to_owned())),
+            "no host: the whole target, escapes doubled"
+        );
+    }
 }

@@ -15,7 +15,7 @@
 //! tinted. The overlays are added
 //! after the context rule, so they draw above it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
@@ -54,6 +54,13 @@ const SIZE_HINT: Duration = Duration::from_millis(750);
 /// How long a transient pill takes to fade out; matches the
 /// `.tililix-floating` opacity transition.
 const PILL_FADE: Duration = Duration::from_millis(150);
+/// The OSC 8 target pill.
+pub(crate) const LINK_PILL_CLASS: &str = "tililix-link-pill";
+/// Space between the link pill and the pane's bottom edge and left side.
+const LINK_PILL_MARGIN: i32 = 4;
+/// Space between the link pill's origin and a rest that repeats the whole
+/// target.
+const LINK_PILL_GAP: i32 = 8;
 /// The shader icon's tooltip and accessible label.
 const ICON_TOOLTIP: &str = "Custom shaders are running in this pane";
 /// The zoom reset button's tooltip.
@@ -583,6 +590,98 @@ impl Drop for TransientPill {
     }
 }
 
+/// The OSC 8 target under the pointer, in the pane's bottom-left corner, or
+/// its bottom-right while the pointer is over the spot it takes on the left.
+/// The origin (see [`tililix_core::link::display_parts`]) and the rest are
+/// two labels: the origin is never ellipsized (a host too long for the pane
+/// wraps), so its host always shows; only the rest is middle-ellipsized.
+/// Never takes a click or a selection.
+struct LinkPill {
+    root: gtk4::Box,
+    origin: gtk4::Label,
+    rest: gtk4::Label,
+}
+
+impl LinkPill {
+    /// Hidden until shown. It wears the floating look in the pane's colours
+    /// (`class`); its text is in `font_family`.
+    fn new(font_family: &str, class: &str) -> Self {
+        let root = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        for c in [FLOATING_CLASS, LINK_PILL_CLASS, class] {
+            root.add_css_class(c);
+        }
+        root.set_can_target(false);
+        root.set_visible(false);
+        root.set_halign(gtk4::Align::Start);
+        root.set_valign(gtk4::Align::End);
+        root.set_margin_start(LINK_PILL_MARGIN);
+        root.set_margin_end(SCROLLBAR_CLEARANCE);
+        root.set_margin_bottom(LINK_PILL_MARGIN);
+        let label = || {
+            let label = gtk4::Label::new(None);
+            label.set_xalign(0.0);
+            crate::tab::apply_font_family(&label, font_family);
+            root.append(&label);
+            label
+        };
+        let (origin, rest) = (label(), label());
+        origin.set_wrap(true);
+        origin.set_wrap_mode(gtk4::pango::WrapMode::Char);
+        rest.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
+        rest.set_single_line_mode(true);
+        Self { root, origin, rest }
+    }
+
+    /// Shows `target`, escaped, origin first (when it has a host), or hides
+    /// the pill for `None`.
+    fn show(&self, target: Option<&str>) {
+        use tililix_core::text::{escape_for_display, EscapeMode};
+        let Some(target) = target else {
+            self.root.set_visible(false);
+            return;
+        };
+        let parts = tililix_core::link::display_parts(target);
+        let origin = parts.origin_label();
+        self.origin.set_visible(origin.is_some());
+        self.origin.set_text(&escape_for_display(
+            origin.as_deref().unwrap_or_default(),
+            EscapeMode::Inline,
+        ));
+        // A rest that repeats the whole target stands apart from the origin.
+        let whole = origin.is_some() && parts.rest.len() == target.len();
+        self.rest
+            .set_margin_start(if whole { LINK_PILL_GAP } else { 0 });
+        self.rest
+            .set_text(&escape_for_display(parts.rest, EscapeMode::Inline));
+        self.rest.set_visible(!parts.rest.is_empty());
+        self.root.set_visible(true);
+    }
+
+    /// Bottom-right while `pointer` (wrapper coordinates) is over the spot the
+    /// pill takes at the bottom-left, else bottom-left. The spot is measured
+    /// (natural width clamped to the wrapper, margins included), not read from
+    /// the current allocation, and the left spot decides, so the pill does not
+    /// flip back under a still pointer.
+    fn place(&self, pointer: Option<(f64, f64)>) {
+        let over_left = pointer.is_some_and(|(x, y)| {
+            self.root.is_visible()
+                && self.root.parent().is_some_and(|wrapper| {
+                    let (_, natural, _, _) = self.root.measure(gtk4::Orientation::Horizontal, -1);
+                    let width = natural.min(wrapper.width());
+                    let (_, height, _, _) = self.root.measure(gtk4::Orientation::Vertical, width);
+                    let bottom = f64::from(wrapper.height());
+                    (0.0..f64::from(width)).contains(&x)
+                        && (bottom - f64::from(height)..bottom).contains(&y)
+                })
+        });
+        self.root.set_halign(if over_left {
+            gtk4::Align::End
+        } else {
+            gtk4::Align::Start
+        });
+    }
+}
+
 /// What a pane's status widgets last rendered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Shown {
@@ -608,6 +707,9 @@ struct Inner {
     /// Shared with the flash timeout, which clears it when it fires.
     flash_timer: Rc<RefCell<Option<glib::SourceId>>>,
     size_hint: TransientPill,
+    link: LinkPill,
+    /// The last pointer position the wrapper saw (wrapper coordinates).
+    pointer: Cell<Option<(f64, f64)>>,
     shown: RefCell<Option<Shown>>,
     /// The pane's own class on the header and floating pills, carrying its
     /// colours.
@@ -615,11 +717,13 @@ struct Inner {
 }
 
 impl Inner {
-    /// Fades the passive corner item under `pointer` (wrapper coordinates).
-    /// Those items take no events (`can-target` is off), so the wrapper
-    /// reports the pointer. The zoom reset never fades: it is there to be
-    /// clicked.
+    /// Fades the passive corner item under `pointer` (wrapper coordinates) and
+    /// moves the link pill out of its way. Those widgets take no events
+    /// (`can-target` is off), so the wrapper reports the pointer. The zoom
+    /// reset never fades: it is there to be clicked.
     fn track_pointer(&self, pointer: Option<(f64, f64)>) {
+        self.pointer.set(pointer);
+        self.link.place(pointer);
         let wrapper = self.corner.container.parent();
         for item in self.corner.items.iter().filter(|item| !item.interactive()) {
             let root = item.root();
@@ -650,8 +754,8 @@ impl Drop for Inner {
 
 impl PaneStatusWidgets {
     /// Builds the widgets and attaches them: the header row just before the
-    /// header's buttons (its last child), and the corner group, the flash and
-    /// the size hint as overlays on `wrapper`. Call it after the
+    /// header's buttons (its last child), and the corner group, the flash, the
+    /// size hint and the link pill as overlays on `wrapper`. Call it after the
     /// context rule is overlaid, so these draw above it. Text is set in
     /// `font_family`, the pane's terminal font. Clicking the zoom reset
     /// calls `on_zoom_reset`.
@@ -688,6 +792,9 @@ impl PaneStatusWidgets {
         hint.set_valign(gtk4::Align::Center);
         wrapper.add_overlay(hint);
 
+        let link = LinkPill::new(font_family, class);
+        wrapper.add_overlay(&link.root);
+
         header.add_css_class(class);
         let inner = Rc::new(Inner {
             header: header.clone(),
@@ -696,6 +803,8 @@ impl PaneStatusWidgets {
             flash,
             flash_timer: Rc::new(RefCell::new(None)),
             size_hint,
+            link,
+            pointer: Cell::new(None),
             shown: RefCell::new(None),
             style,
         });
@@ -806,12 +915,21 @@ impl PaneStatusWidgets {
         self.0.size_hint.show(text, SIZE_HINT);
     }
 
+    /// Shows the OSC 8 target under the pointer (`None` hides it), placed for
+    /// the last pointer position the pane saw.
+    pub(crate) fn show_link(&self, target: Option<&str>) {
+        self.0.link.show(target);
+        self.0.link.place(self.0.pointer.get());
+    }
+
     /// Sets the indicator and pill texts in `font_family`, after a profile
     /// change.
     pub(crate) fn set_font_family(&self, font_family: &str) {
         self.0.header_row.set_font_family(font_family);
         self.0.corner.set_font_family(font_family);
         self.0.size_hint.set_font_family(font_family);
+        crate::tab::apply_font_family(&self.0.link.origin, font_family);
+        crate::tab::apply_font_family(&self.0.link.rest, font_family);
     }
 
     /// The size hint's text, while it shows.
@@ -964,6 +1082,35 @@ impl PaneStatusWidgets {
             .items
             .iter()
             .any(|item| item.root().has_css_class(FADED_CLASS))
+    }
+
+    /// The link pill's `(origin, rest)` texts, while it shows.
+    #[cfg(test)]
+    pub(crate) fn link_shown(&self) -> Option<(String, String)> {
+        let link = &self.0.link;
+        link.root
+            .is_visible()
+            .then(|| (link.origin.text().to_string(), link.rest.text().to_string()))
+    }
+
+    /// The link pill can be picked, taking clicks and selections from the
+    /// terminal.
+    #[cfg(test)]
+    pub(crate) fn link_can_target(&self) -> bool {
+        self.0.link.root.can_target()
+    }
+
+    /// The link pill sits at the bottom-right.
+    #[cfg(test)]
+    pub(crate) fn link_on_right(&self) -> bool {
+        self.0.link.root.halign() == gtk4::Align::End
+    }
+
+    /// The link pill's bounds in the pane wrapper's coordinates.
+    #[cfg(test)]
+    pub(crate) fn link_bounds(&self) -> Option<gtk4::graphene::Rect> {
+        let root = &self.0.link.root;
+        root.compute_bounds(&root.parent()?)
     }
 
     /// Whether the bell flash is showing.

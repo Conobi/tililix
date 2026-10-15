@@ -34,6 +34,7 @@ pub mod font_zoom;
 pub mod ids;
 pub mod key_repeat;
 pub mod keybinds;
+pub mod link;
 pub mod logfmt;
 pub mod notify;
 pub mod osc7;
