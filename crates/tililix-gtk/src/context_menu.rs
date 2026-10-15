@@ -257,7 +257,8 @@ pub(crate) fn attach_transient(popover: &impl IsA<gtk4::Popover>, parent: &impl 
 }
 
 /// Builds a terminal-area right-click popover menu: dot menu header +
-/// native menu items (Copy, Paste, Split, Profile submenu, Close).
+/// native menu items (Open Link and Copy Link Address when `link`, Copy,
+/// Paste, Split, Profile submenu, Close).
 ///
 /// Uses `PopoverMenu` with a `gio::Menu` model so menu items render with
 /// native GTK styling (left-aligned labels, hover highlighting, shortcuts).
@@ -269,6 +270,7 @@ pub fn build_terminal_popover(
     profile: &SchemeColorProfile,
     active: ActiveSpec,
     profile_names: &[String],
+    link: bool,
     on_change: impl Fn(Option<ContextColorSpec>) + Clone + 'static,
 ) -> gtk4::PopoverMenu {
     let menu = gio::Menu::new();
@@ -276,6 +278,13 @@ pub fn build_terminal_popover(
     let custom_item = gio::MenuItem::new(None, None);
     custom_item.set_attribute_value("custom", Some(&"dot-menu".to_variant()));
     menu.append_item(&custom_item);
+
+    if link {
+        let links = gio::Menu::new();
+        links.append(Some("Open Link"), Some("terminal.open-link"));
+        links.append(Some("Copy Link Address"), Some("terminal.copy-link"));
+        menu.append_section(None, &links);
+    }
 
     let clipboard = gio::Menu::new();
     clipboard.append(Some("Copy"), Some("terminal.copy"));
@@ -436,6 +445,8 @@ mod tests {
         add(&terminal_group, "terminal", "copy");
         add(&terminal_group, "terminal", "paste");
         add(&terminal_group, "terminal", "close");
+        add(&terminal_group, "terminal", "open-link");
+        add(&terminal_group, "terminal", "copy-link");
 
         let profile = gio::SimpleAction::new_stateful(
             "profile",
@@ -502,8 +513,14 @@ mod tests {
 
         let names = vec!["Dark".to_string(), "Light".to_string()];
         for label in ["Copy", "Paste", "Split Right", "Split Down", "Close Pane"] {
-            let popover =
-                build_terminal_popover(&anchor, &test_profile(), no_active(), &names, |_| {});
+            let popover = build_terminal_popover(
+                &anchor,
+                &test_profile(),
+                no_active(),
+                &names,
+                false,
+                |_| {},
+            );
             window.present();
             popover.popup();
             settle();
@@ -537,7 +554,8 @@ mod tests {
         window.set_child(Some(&anchor));
 
         let names = vec!["Dark".to_string(), "Light".to_string()];
-        let popover = build_terminal_popover(&anchor, &test_profile(), no_active(), &names, |_| {});
+        let popover =
+            build_terminal_popover(&anchor, &test_profile(), no_active(), &names, false, |_| {});
         window.present();
         popover.popup();
         settle();
@@ -595,7 +613,8 @@ mod tests {
         let (anchor, _log) = parent_with_actions();
         window.set_child(Some(&anchor));
 
-        let popover = build_terminal_popover(&anchor, &test_profile(), no_active(), &[], |_| {});
+        let popover =
+            build_terminal_popover(&anchor, &test_profile(), no_active(), &[], false, |_| {});
         window.present();
         popover.popup();
         settle();
@@ -621,10 +640,14 @@ mod tests {
 
         let picked = Rc::new(RefCell::new(None));
         let sink = picked.clone();
-        let popover =
-            build_terminal_popover(&anchor, &test_profile(), no_active(), &[], move |spec| {
-                *sink.borrow_mut() = Some(spec)
-            });
+        let popover = build_terminal_popover(
+            &anchor,
+            &test_profile(),
+            no_active(),
+            &[],
+            false,
+            move |spec| *sink.borrow_mut() = Some(spec),
+        );
         window.present();
         popover.popup();
         settle();
@@ -695,5 +718,39 @@ mod tests {
 
         assert_eq!(*current.borrow(), None, "re-clicking it clears it");
         assert!(!swatch.is_visible(), "no custom colour, no swatch");
+    }
+
+    /// Over a link the menu adds "Open Link" and "Copy Link Address", which
+    /// reach their actions; elsewhere they are absent.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh link_items_reach_their_actions"]
+    fn link_items_reach_their_actions() {
+        crate::test_display::init_test_display();
+        let window = gtk4::Window::new();
+        let (anchor, log) = parent_with_actions();
+        window.set_child(Some(&anchor));
+        for label in ["Open Link", "Copy Link Address"] {
+            let popover =
+                build_terminal_popover(&anchor, &test_profile(), no_active(), &[], true, |_| {});
+            window.present();
+            popover.popup();
+            settle();
+            click_item(&popover, label);
+            settle();
+        }
+        assert_eq!(
+            log.borrow()
+                .iter()
+                .map(|(n, _)| n.as_str())
+                .collect::<Vec<_>>(),
+            ["terminal.open-link", "terminal.copy-link"]
+        );
+        let plain =
+            build_terminal_popover(&anchor, &test_profile(), no_active(), &[], false, |_| {});
+        plain.popup();
+        settle();
+        let mut hits = Vec::new();
+        model_buttons(plain.upcast_ref::<gtk4::Widget>(), "Open Link", &mut hits);
+        assert!(hits.is_empty(), "no link, no link items");
     }
 }

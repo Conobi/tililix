@@ -465,6 +465,29 @@ impl crate::terminal_widget::TerminalWidget {
     pub(crate) fn has_context_link(&self) -> bool {
         self.imp().sel.context_link.borrow().is_some()
     }
+
+    /// "Open Link": opens the link of the last menu, by the same rules as a
+    /// Ctrl+click.
+    pub(crate) fn open_context_link(&self) {
+        let link = self.imp().sel.context_link.borrow().clone();
+        if let Some(link) = link {
+            self.imp().open_link(&link);
+        }
+    }
+
+    /// "Copy Link Address": puts exactly what Open would launch (see
+    /// `crate::link_open::address`) on the clipboard and emits
+    /// `copied`, so the copy toast follows "Confirm Copies" like any user
+    /// copy.
+    pub(crate) fn copy_context_link(&self) {
+        let link = self.imp().sel.context_link.borrow().clone();
+        if let Some(link) = link {
+            let target = link_target(&link);
+            self.clipboard()
+                .set_text(&crate::link_open::address(&target));
+            self.emit_by_name::<()>("copied", &[]);
+        }
+    }
 }
 
 #[cfg(test)]

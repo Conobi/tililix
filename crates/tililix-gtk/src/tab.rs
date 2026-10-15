@@ -420,6 +420,24 @@ mod imp {
             });
             terminal_group.add_action(&action_paste);
 
+            // The link the context menu was opened over, on that menu's pane:
+            // a right-click focuses its pane first.
+            type Act = fn(&TerminalWidget);
+            let link_actions: [(&str, Act); 2] = [
+                ("open-link", TerminalWidget::open_context_link),
+                ("copy-link", TerminalWidget::copy_context_link),
+            ];
+            for (name, act) in link_actions {
+                let action = gio::SimpleAction::new(name, None);
+                let w = widget.downgrade();
+                action.connect_activate(move |_, _| {
+                    if let Some(tw) = w.upgrade().and_then(|s| s.terminal_for(s.focused_pane())) {
+                        act(&tw);
+                    }
+                });
+                terminal_group.add_action(&action);
+            }
+
             let action_close = gio::SimpleAction::new("close", None);
             let w = widget.downgrade();
             action_close.connect_activate(move |_, _| {
@@ -2940,11 +2958,15 @@ impl TabWidget {
         };
         let profile_names = sorted_profile_names();
 
+        let link = self
+            .terminal_for(pane_id)
+            .is_some_and(|terminal| terminal.has_context_link());
         let popover = crate::context_menu::build_terminal_popover(
             &wrapper,
             &profile,
             active_spec,
             &profile_names,
+            link,
             on_change,
         );
         self.attach_action_groups(&popover);

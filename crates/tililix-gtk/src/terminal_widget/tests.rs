@@ -4522,4 +4522,39 @@ mod link_open_tests {
             )]
         );
     }
+
+    /// The link items act on the right-clicked link: on a bare `www.` URL,
+    /// Copy Link Address copies the parsed `https://` target and emits
+    /// `copied` (the copy toast), and Open Link opens that same target.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh link_items_act_on_the_right_clicked_link"]
+    fn link_items_act_on_the_right_clicked_link() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        term.process_output(b"see www.A.example now");
+        pump(300);
+        hover(&term, 0, 6);
+        click(&term, gdk4::BUTTON_SECONDARY, 0, 6, NONE);
+        assert!(term.has_context_link(), "the menu gets the link items");
+        let copied = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = copied.clone();
+        term.connect_local("copied", false, move |_| {
+            seen.set(true);
+            None
+        });
+        term.copy_context_link();
+        assert!(copied.get(), "`copied` emitted");
+        let text = term
+            .clipboard()
+            .content()
+            .and_then(|c| c.value(String::static_type()).ok())
+            .and_then(|v| v.get::<String>().ok());
+        assert_eq!(text.as_deref(), Some("https://www.a.example/"));
+        take_launched();
+        term.open_context_link();
+        assert_eq!(
+            take_launched(),
+            [Launched::XdgOpen("https://www.a.example/".into())]
+        );
+    }
 }
