@@ -144,7 +144,7 @@ fn types_signatures() {
         cursor_visible: true,
         cursor_style: CursorStyle::Block,
         selection_color: colour,
-        hovered_url: None,
+        hovered_url: Vec::new(),
         unfocused: UnfocusedEffects {
             transparency: 0.0,
             desaturation: 0.0,

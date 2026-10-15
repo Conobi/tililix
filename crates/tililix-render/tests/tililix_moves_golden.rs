@@ -122,7 +122,7 @@ fn tililix_moves_golden_decorations_follow() {
     for api in apis_under_test() {
         let mut sc = scene(api, (4, 12), b"\x1b[4mAB\x1b[0m\r\nhttp://a.b");
         let mut p = sc.params();
-        p.hovered_url = Some((1, 0, 10));
+        p.hovered_url = vec![(1, 0, 10)];
         let shader = all_down(&sc.fx.metrics);
         let (_, img) = sc.draw(&[shader], &p);
         let m = sc.fx.metrics;

@@ -402,8 +402,9 @@ pub struct FrameParams {
     /// Hollow when unfocused (the widget decides).
     pub cursor_style: CursorStyle,
     pub selection_color: SrgbAlpha,
-    /// (viewport row, first col, end col exclusive).
-    pub hovered_url: Option<(usize, usize, usize)>,
+    /// The hovered link's underline: one `(viewport row, first col, end col exclusive)` per
+    /// row it covers (a soft-wrapped OSC 8 link spans several); empty when none is hovered.
+    pub hovered_url: Vec<(usize, usize, usize)>,
     pub unfocused: UnfocusedEffects,
     /// Used for every default-background pixel; always filled.
     pub background: SrgbAlpha,
@@ -804,7 +805,7 @@ mod tests {
             cursor_visible: true,
             cursor_style: CursorStyle::Block,
             selection_color: colour,
-            hovered_url: None,
+            hovered_url: Vec::new(),
             unfocused: UnfocusedEffects::default(),
             background: colour,
             ligatures: true,

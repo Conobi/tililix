@@ -181,7 +181,7 @@ mod frame_types {
                 rgb: [53, 132, 228],
                 alpha: 0.5,
             },
-            hovered_url: None,
+            hovered_url: Vec::new(),
             unfocused: UnfocusedEffects::default(),
             background: SrgbAlpha {
                 rgb: [30, 30, 46],
@@ -311,7 +311,7 @@ mod frame_types {
                 ..base.clone()
             },
             FrameParams {
-                hovered_url: Some((0, 1, 5)),
+                hovered_url: vec![(0, 1, 5)],
                 ..base.clone()
             },
             FrameParams {

@@ -224,7 +224,7 @@ pub(super) mod tests {
                 rgb: [0, 0, 255],
                 alpha: 0.3,
             },
-            hovered_url: None,
+            hovered_url: Vec::new(),
             unfocused: UnfocusedEffects::default(),
             background: SrgbAlpha {
                 rgb: TINT,

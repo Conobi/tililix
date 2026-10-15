@@ -961,7 +961,7 @@ pub(crate) mod test_support {
                 rgb: [53, 132, 228],
                 alpha: 0.4,
             },
-            hovered_url: None,
+            hovered_url: Vec::new(),
             unfocused: UnfocusedEffects::default(),
             background,
             ligatures: true,

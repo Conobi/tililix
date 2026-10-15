@@ -98,7 +98,7 @@ fn draw_calls_stay_within_budget_at_any_grid_size() {
             snap.set_selection(Some(((0, 0), (0, 3))));
             let mut p = fx.params(&snap);
             p.cursor_visible = true;
-            p.hovered_url = Some((0, 8, 18));
+            p.hovered_url = vec![(0, 8, 18)];
             assert_eq!(fx.frame(&snap, &p).draw_calls, 6, "{api:?} {rows}x{cols}");
             p.cursor_visible = false;
             assert_eq!(

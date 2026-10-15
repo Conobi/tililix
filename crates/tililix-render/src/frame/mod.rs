@@ -519,13 +519,13 @@ impl Renderer {
             overlay::selection(span, rows, cols, metrics, selection_color, glyphs);
         }
         let selection = text.end..idx(glyphs.len());
-        if let Some(url) = params.hovered_url {
+        for &span in &params.hovered_url {
             let anchors = self
                 .rows
-                .get(url.0)
+                .get(span.0)
                 .map_or(&[][..], |s| s.anchors.as_slice());
             overlay::url_underline(
-                url,
+                span,
                 rows,
                 cols,
                 metrics,

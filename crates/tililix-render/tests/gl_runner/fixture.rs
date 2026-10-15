@@ -119,7 +119,7 @@ impl Fixture {
             cursor_visible: false,
             cursor_style: CursorStyle::Block,
             selection_color: SELECTION,
-            hovered_url: None,
+            hovered_url: Vec::new(),
             unfocused: UnfocusedEffects::default(),
             background: SrgbAlpha {
                 rgb: BACKGROUND,

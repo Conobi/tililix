@@ -133,7 +133,7 @@ pub(in crate::terminal_widget) struct FrameInputs {
     pub(in crate::terminal_widget) blink_on: bool,
     /// RGBA in `0..=1`, as `set_selection_color` stores it.
     pub(in crate::terminal_widget) selection: (f64, f64, f64, f64),
-    pub(in crate::terminal_widget) hovered_url: Option<(usize, usize, usize)>,
+    pub(in crate::terminal_widget) hovered_url: Vec<(usize, usize, usize)>,
     /// Unfocused (transparency, desaturation) from the appearance config.
     pub(in crate::terminal_widget) unfocused: (f64, f64),
     /// The pushed pane background; `None` before the first push.
@@ -186,7 +186,7 @@ pub(in crate::terminal_widget) fn frame_params(
             CursorStyle::Hollow
         },
         selection_color: srgb_alpha(inputs.selection),
-        hovered_url: inputs.hovered_url,
+        hovered_url: inputs.hovered_url.clone(),
         unfocused: UnfocusedEffects {
             transparency: transparency as f32,
             desaturation: desaturation as f32,
@@ -449,7 +449,8 @@ impl super::TerminalWidget {
                 .hovered_url
                 .borrow()
                 .as_ref()
-                .map(|h| (h.row, h.start_col, h.end_col)),
+                .map(|h| vec![(h.row, h.start_col, h.end_col)])
+                .unwrap_or_default(),
             unfocused: (
                 self.config_unfocused_text_transparency.get(),
                 self.config_unfocused_text_desaturation.get(),
@@ -1206,7 +1207,7 @@ mod frame_params_tests {
             focused: true,
             blink_on: true,
             selection: (0.4, 0.6, 1.0, 0.3),
-            hovered_url: Some((1, 2, 5)),
+            hovered_url: vec![(1, 2, 5)],
             unfocused: (0.2, 0.1),
             background: None,
             opacity: 0.92,
@@ -1221,7 +1222,7 @@ mod frame_params_tests {
         assert_eq!((p.size_px, p.scale, p.top_inset_px), ((800, 600), 1.25, 43));
         assert_eq!(p.feature_set, FeatureSetId(7));
         assert!(p.ligatures);
-        assert_eq!(p.hovered_url, Some((1, 2, 5)));
+        assert_eq!(p.hovered_url, [(1, 2, 5)]);
         assert_eq!(
             p.selection_color,
             SrgbAlpha {

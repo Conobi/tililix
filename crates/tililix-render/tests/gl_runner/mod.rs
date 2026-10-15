@@ -95,7 +95,7 @@ impl GlRunner {
                 rgb: [0x66, 0x99, 0xff],
                 alpha: 0.3,
             },
-            hovered_url: None,
+            hovered_url: Vec::new(),
             unfocused: UnfocusedEffects::default(),
             background: SrgbAlpha {
                 rgb: [0x1e, 0x1e, 0x2e],

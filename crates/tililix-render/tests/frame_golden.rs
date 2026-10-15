@@ -101,7 +101,7 @@ fn decorations_and_url() {
     };
     run(
         scene,
-        |_, p| p.hovered_url = Some((0, 10, 20)),
+        |_, p| p.hovered_url = vec![(0, 10, 20)],
         |fx, _, img| {
             let m = fx.metrics;
             let lit = |x0: u32| {
@@ -745,5 +745,39 @@ fn a_preedit_draws_underlined_glyphs_and_hides_the_cursor() {
             near(px(&img, fx.corner(&p, 0, 2)), opaque(BACKGROUND), 2),
             "{api:?}: no block cursor under the preedit"
         );
+    }
+}
+
+/// A soft-wrapped link is underlined on every row it covers, and only under
+/// its own cells.
+#[test]
+fn a_two_row_link_is_underlined_on_both_rows() {
+    for api in apis_under_test() {
+        let mut fx = Fixture::new(api, "Fira Code", POINTS);
+        let mut term = fx.terminal(2, 8);
+        let mut snap = Snapshot::new();
+        refresh(&mut term, &mut snap, b"abcdefghij");
+        let mut params = fx.params(&snap);
+        params.hovered_url = vec![(0, 5, 8), (1, 0, 2)];
+        let (_, img) = fx.draw(&snap, &params);
+        let m = fx.metrics;
+        let lit = |row: u32, col: u32| {
+            let y = row * m.height + m.underline_position;
+            (col * m.width..(col + 1) * m.width)
+                .filter(|&x| luma(px(&img, (x, y))) > 120)
+                .count() as u32
+        };
+        for (row, col) in [(0, 5), (0, 7), (1, 0), (1, 1)] {
+            assert!(
+                lit(row, col) >= m.width / 2,
+                "{api:?}: no underline under ({row}, {col})"
+            );
+        }
+        for (row, col) in [(0, 4), (1, 2)] {
+            assert!(
+                lit(row, col) < m.width / 2,
+                "{api:?}: underline under ({row}, {col})"
+            );
+        }
     }
 }
