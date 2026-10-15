@@ -151,6 +151,8 @@ pub struct AppearanceConfig {
     pub size_hint: bool,
     /// Briefly show a "Copied to clipboard" toast in the window a copy came from.
     pub copy_toast: bool,
+    /// Show the target of the OSC 8 link under the pointer in a corner pill.
+    pub link_target: bool,
 }
 
 impl Default for AppearanceConfig {
@@ -163,6 +165,7 @@ impl Default for AppearanceConfig {
             unfocused_text_desaturation: 0.1,
             size_hint: true,
             copy_toast: true,
+            link_target: true,
         }
     }
 }
@@ -955,6 +958,9 @@ impl Config {
             let copy_toast = appearance_section
                 .and_then(|at| extract_bool(at, "appearance", "copy_toast", &mut warnings))
                 .unwrap_or(appearance_defaults.copy_toast);
+            let link_target = appearance_section
+                .and_then(|at| extract_bool(at, "appearance", "link_target", &mut warnings))
+                .unwrap_or(appearance_defaults.link_target);
 
             AppearanceConfig {
                 context_border,
@@ -963,6 +969,7 @@ impl Config {
                 unfocused_text_desaturation,
                 size_hint,
                 copy_toast,
+                link_target,
             }
         };
 
@@ -2170,6 +2177,7 @@ impl Config {
             ),
             ("size_hint", appearance.size_hint, defaults.size_hint),
             ("copy_toast", appearance.copy_toast, defaults.copy_toast),
+            ("link_target", appearance.link_target, defaults.link_target),
         ] {
             put(table, key, value.into(), value == default);
         }
@@ -4063,10 +4071,15 @@ unfocused_text_desaturation = -0.3
         let (cfg, warnings) = Config::from_toml("");
         assert!(warnings.is_empty(), "{warnings:?}");
         assert!(cfg.appearance.size_hint && cfg.appearance.copy_toast);
+        assert!(cfg.appearance.link_target);
         let (cfg, warnings) = Config::from_toml("[appearance]\nsize_hint = false\n");
         assert!(warnings.is_empty(), "{warnings:?}");
         assert!(!cfg.appearance.size_hint);
-        assert!(cfg.appearance.copy_toast);
+        assert!(cfg.appearance.copy_toast && cfg.appearance.link_target);
+        let (cfg, warnings) = Config::from_toml("[appearance]\nlink_target = false\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!cfg.appearance.link_target);
+        assert!(cfg.appearance.size_hint && cfg.appearance.copy_toast);
         let (cfg, warnings) = Config::from_toml("[appearance]\ncopy_toast = \"no\"\n");
         assert!(cfg.appearance.copy_toast, "a bad value keeps the default");
         assert_eq!(warnings.len(), 1, "{warnings:?}");
@@ -4083,6 +4096,7 @@ unfocused_text_desaturation = -0.3
             unfocused_text_desaturation: 1.0,
             size_hint: false,
             copy_toast: false,
+            link_target: false,
         };
         let text = Config::write_appearance_to_toml(existing, &edited).unwrap();
         let (parsed, _) = Config::from_toml(&text);
@@ -4257,6 +4271,7 @@ unfocused_text_desaturation = -0.3
             unfocused_text_desaturation: 1.0,
             size_hint: false,
             copy_toast: false,
+            link_target: false,
         };
         cfg.clipboard = crate::clipboard::ClipboardConfig {
             write: crate::clipboard::ClipboardPolicy::Ask,

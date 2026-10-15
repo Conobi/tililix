@@ -626,7 +626,7 @@ pub(crate) fn apply_font_family(label: &gtk4::Label, font_family: &str) {
 
 /// The status widgets of `pane` in the tab `weak`, if the tab lives and the
 /// appearance switch `enabled` reads is on. Read at show time, so a switch
-/// flipped in Preferences takes effect on the next resize.
+/// flipped in Preferences takes effect on the next resize or hover.
 fn feedback_pill(
     weak: &glib::WeakRef<TabWidget>,
     pane: PaneId,
@@ -1823,7 +1823,7 @@ impl TabWidget {
             ids.push(title_id);
         }
 
-        // -- Size hint pill and copy toast (each behind its appearance switch), link pill --
+        // -- Size hint pill, copy toast and link pill, each behind its appearance switch --
         let weak_tab = self.downgrade();
         let hint_id = terminal.connect_local("size-hint", false, move |values| {
             let text = values[1].get::<String>().unwrap_or_default();
@@ -1843,10 +1843,7 @@ impl TabWidget {
         let weak_tab = self.downgrade();
         let link_id = terminal.connect_local("hovered-link", false, move |values| {
             let target = values[1].get::<String>().unwrap_or_default();
-            let status = weak_tab
-                .upgrade()
-                .and_then(|tab| tab.pane_status_widgets(pane_id));
-            if let Some(status) = status {
+            if let Some(status) = feedback_pill(&weak_tab, pane_id, |a| a.link_target) {
                 status.show_link(Some(target.as_str()).filter(|t| !t.is_empty()));
             }
             None
@@ -2553,7 +2550,8 @@ impl TabWidget {
         Some(profile.resolve_context_color(&spec))
     }
 
-    /// Pushes appearance config to all terminal widgets in this tab.
+    /// Pushes appearance config to all terminal widgets in this tab, and
+    /// hides any shown link pill once its switch is off.
     pub(crate) fn apply_appearance_to_terminals(&self, config: &tililix_core::AppearanceConfig) {
         let terminals = self.imp().terminals.borrow();
         for terminal in terminals.values() {
@@ -2561,6 +2559,11 @@ impl TabWidget {
                 config.unfocused_text_transparency,
                 config.unfocused_text_desaturation,
             );
+        }
+        if !config.link_target {
+            for status in self.imp().pane_status.borrow().values() {
+                status.show_link(None);
+            }
         }
     }
 

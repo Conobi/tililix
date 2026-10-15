@@ -1697,7 +1697,7 @@ fn build_pane_feedback_group(
     let appearance = draft.config.borrow().appearance.clone();
     /// Picks one switch out of the appearance config.
     type Field = fn(&mut tililix_core::AppearanceConfig) -> &mut bool;
-    let rows: [(&str, &str, bool, Field); 2] = [
+    let rows: [(&str, &str, bool, Field); 3] = [
         (
             "Show Size While Resizing",
             "Columns and rows briefly appear in the middle of a pane when its size or zoom changes.",
@@ -1709,6 +1709,12 @@ fn build_pane_feedback_group(
             "A brief \u{201c}Copied to clipboard\u{201d} toast names the pane that copied.",
             appearance.copy_toast,
             |a| &mut a.copy_toast,
+        ),
+        (
+            "Show Link Targets",
+            "Hovering a link shows where it leads in a corner of the pane.",
+            appearance.link_target,
+            |a| &mut a.link_target,
         ),
     ];
     for (title, subtitle, active, field) in rows {
