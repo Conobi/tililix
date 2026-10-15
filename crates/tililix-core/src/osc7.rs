@@ -105,7 +105,7 @@ fn decode(url: &[u8]) -> Option<Decoded<'_>> {
 }
 
 /// Whether an OSC 7 host names this machine.
-fn is_local(host: &[u8], local_hostname: &str) -> bool {
+pub(crate) fn is_local(host: &[u8], local_hostname: &str) -> bool {
     host.is_empty()
         || host.eq_ignore_ascii_case(b"localhost")
         || (!local_hostname.is_empty() && host.eq_ignore_ascii_case(local_hostname.as_bytes()))
@@ -117,7 +117,7 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 /// Decodes `%XX` escapes; `None` on a truncated or non-hex escape.
-fn percent_decode(s: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn percent_decode(s: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len());
     let mut i = 0;
     while i < s.len() {
