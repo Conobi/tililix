@@ -183,14 +183,10 @@ fn ask(
     on_open: Option<OnOpen>,
 ) {
     let (heading, body) = dialog_text(why, app);
-    let dialog = libadwaita::AlertDialog::new(Some(heading), Some(&body));
-    let label = gtk4::Label::new(Some(&shown(target)));
-    label.set_wrap(true);
-    label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
-    label.set_xalign(0.0);
-    label.set_selectable(true);
-    label.add_css_class("monospace");
-    dialog.set_extra_child(Some(&label));
+    let dialog = libadwaita::AlertDialog::new(Some(heading), None);
+    dialog.set_prefer_wide_layout(true);
+    let preview = crate::dialog_preview::preview_box(&shown(target), Some(&body));
+    dialog.set_extra_child(Some(&preview.root));
     dialog.add_response("cancel", "Cancel");
     dialog.add_response("open", "Open");
     dialog.set_default_response(Some("cancel"));

@@ -21,6 +21,7 @@ mod config_watcher;
 mod context_menu;
 mod desktop_notify;
 mod desktop_sink;
+mod dialog_preview;
 mod dnd;
 mod event_sound;
 #[allow(unsafe_code)]

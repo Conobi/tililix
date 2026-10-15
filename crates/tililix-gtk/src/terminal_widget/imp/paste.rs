@@ -80,29 +80,13 @@ impl super::TerminalWidget {
     ) {
         use libadwaita::prelude::{AdwDialogExt, AlertDialogExt};
 
-        let dialog = libadwaita::AlertDialog::new(
-            Some("Confirm Paste"),
+        let dialog = libadwaita::AlertDialog::new(Some("Confirm Paste"), None);
+        dialog.set_prefer_wide_layout(true);
+        let preview = crate::dialog_preview::preview_box(
+            &text,
             Some("This content may be unsafe to paste. Review it before proceeding."),
         );
-
-        let preview_label = gtk4::Label::new(Some(&text));
-        preview_label.set_wrap(true);
-        preview_label.set_xalign(0.0);
-        preview_label.set_selectable(true);
-        preview_label.add_css_class("monospace");
-        preview_label.add_css_class("dim-label");
-
-        let scrolled = gtk4::ScrolledWindow::new();
-        scrolled.set_child(Some(&preview_label));
-        scrolled.set_max_content_height(200);
-        scrolled.set_propagate_natural_height(true);
-        scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
-
-        let frame = gtk4::Frame::new(None);
-        frame.set_child(Some(&scrolled));
-        frame.set_margin_start(12);
-        frame.set_margin_end(12);
-        dialog.set_extra_child(Some(&frame));
+        dialog.set_extra_child(Some(&preview.root));
 
         dialog.add_response("cancel", "Cancel");
         dialog.add_response("paste", "Paste");
@@ -137,48 +121,12 @@ impl super::TerminalWidget {
     ) {
         use libadwaita::prelude::{AdwDialogExt, AlertDialogExt};
 
-        // The body goes in the extra child, under the command: AlertDialog
-        // always puts its own body above the extra child.
         let dialog = libadwaita::AlertDialog::new(Some(warning.heading()), None);
         dialog.set_prefer_wide_layout(true);
-
-        let preview_label = gtk4::Label::new(Some(&text));
-        preview_label.set_wrap(true);
-        preview_label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
-        preview_label.set_xalign(0.0);
-        preview_label.set_margin_top(6);
-        preview_label.set_margin_bottom(6);
-        preview_label.set_margin_start(8);
-        preview_label.set_margin_end(8);
-        preview_label.set_selectable(true);
-        preview_label.add_css_class("monospace");
-        preview_label.add_css_class("dim-label");
-
-        let scrolled = gtk4::ScrolledWindow::new();
-        scrolled.set_child(Some(&preview_label));
-        scrolled.set_max_content_height(200);
-        scrolled.set_propagate_natural_height(true);
-        scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
-
-        let frame = gtk4::Frame::new(None);
-        frame.set_child(Some(&scrolled));
-
-        let body = gtk4::Label::new(Some(warning.body()));
-        body.set_wrap(true);
-        body.set_xalign(0.0);
-
+        let preview = crate::dialog_preview::preview_box(&text, Some(warning.body()));
         let dont_ask = gtk4::CheckButton::with_label("Don't ask again in this tab");
-
-        let extra = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-        extra.set_margin_start(12);
-        extra.set_margin_end(12);
-        // AlertDialog sizes itself to its buttons; a minimum width on the
-        // content is the only way to widen it.
-        extra.set_width_request(460);
-        extra.append(&frame);
-        extra.append(&body);
-        extra.append(&dont_ask);
-        dialog.set_extra_child(Some(&extra));
+        preview.root.append(&dont_ask);
+        dialog.set_extra_child(Some(&preview.root));
 
         dialog.add_response("cancel", "Don't Paste");
         dialog.add_response("paste", "Paste Anyway");

@@ -37,32 +37,23 @@ struct ReadDialog {
     read: ClipboardRead,
 }
 
-/// A dialog's preview: the escaped text and the "+N more characters" line.
+/// A dialog's preview (see `crate::dialog_preview`): the escaped text, then
+/// the "+N more characters" line.
 struct PreviewWidgets {
+    root: gtk4::Box,
     text: gtk4::Label,
     more: gtk4::Label,
 }
 
 impl PreviewWidgets {
-    /// The text label is selectable for copying by hand but never
-    /// focusable: focus landing in it would select the text, which sets the
-    /// primary selection to untrusted content.
     fn new() -> Self {
-        let text = gtk4::Label::new(None);
-        text.set_wrap(true);
-        text.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
-        text.set_xalign(0.0);
-        text.set_margin_top(6);
-        text.set_margin_bottom(6);
-        text.set_margin_start(8);
-        text.set_margin_end(8);
-        text.set_selectable(true);
-        text.set_focusable(false);
-        text.add_css_class("monospace");
+        let crate::dialog_preview::PreviewBox { root, text } =
+            crate::dialog_preview::preview_box("", None);
         let more = gtk4::Label::new(None);
         more.set_xalign(0.0);
         more.add_css_class("dim-label");
-        Self { text, more }
+        root.append(&more);
+        Self { root, text, more }
     }
 
     /// Shows `text` cut and escaped (`tililix_core::clipboard::preview`);
@@ -91,25 +82,8 @@ fn permission_dialog(
 ) -> libadwaita::AlertDialog {
     let dialog = libadwaita::AlertDialog::new(Some(heading), None);
     dialog.set_prefer_wide_layout(true);
-
-    let scrolled = gtk4::ScrolledWindow::new();
-    scrolled.set_child(Some(&preview.text));
-    scrolled.set_max_content_height(200);
-    scrolled.set_propagate_natural_height(true);
-    scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
-    let frame = gtk4::Frame::new(None);
-    frame.set_child(Some(&scrolled));
-
-    let extra = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-    extra.set_margin_start(12);
-    extra.set_margin_end(12);
-    // AlertDialog sizes itself to its buttons; a minimum width on the
-    // content is the only way to widen it.
-    extra.set_width_request(460);
-    extra.append(&frame);
-    extra.append(&preview.more);
-    extra.append(dont_ask);
-    dialog.set_extra_child(Some(&extra));
+    preview.root.append(dont_ask);
+    dialog.set_extra_child(Some(&preview.root));
 
     dialog.add_response(DENY, "Deny");
     dialog.add_response(ALLOW, "Allow");
