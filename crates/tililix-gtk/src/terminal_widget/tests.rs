@@ -4107,3 +4107,72 @@ mod link_tests {
         );
     }
 }
+
+/// Opening links, in a real window. Launches and dialogs are recorded by
+/// `link_open`, never started.
+mod link_open_tests {
+    use super::visibility_tests::{focused_pane, seeded_app, terminal};
+    use crate::link_open::{take_launched, Launched};
+
+    /// Links Tililix does not open by itself only show a dialog, with what
+    /// Open would launch; a malformed file link shows nothing. Open is
+    /// disabled for a file on another host, a scheme nothing handles and a
+    /// target that does not parse. A spoofed web link opens its parsed form,
+    /// whose host is the one the pill shows.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh other_links_only_show_a_dialog"]
+    fn other_links_only_show_a_dialog() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        take_launched();
+        for target in ["vscode://x", "javascript:alert(1)", "mailto:a@b?attach=/x"] {
+            crate::link_open::open(&term, target);
+            let launched = take_launched();
+            assert!(
+                matches!(launched.as_slice(), [Launched::Dialog { target: t, .. }] if t == target),
+                "{target}: {launched:?}"
+            );
+        }
+        for (target, shown) in [
+            ("file://server/x", "file://server/x"),
+            ("x-tililix-unregistered:x", "x-tililix-unregistered:x"),
+            ("not a link", "not a link"),
+            ("https://", "https://"),
+        ] {
+            crate::link_open::open(&term, target);
+            assert_eq!(
+                take_launched(),
+                [Launched::Dialog {
+                    target: shown.to_owned(),
+                    open_enabled: false
+                }],
+                "{target}"
+            );
+        }
+        crate::link_open::open(&term, " https://a.example/\tx");
+        assert!(
+            matches!(
+                take_launched().as_slice(),
+                [Launched::Dialog { target, .. }] if target == "https://a.example/x"
+            ),
+            "a rewritten web link asks, showing what would open"
+        );
+        crate::link_open::open(&term, "file:x");
+        assert!(
+            take_launched().is_empty(),
+            "a malformed file link shows nothing"
+        );
+
+        let spoof = format!("https:/good.example{}@evil.example/x", "A".repeat(200));
+        crate::link_open::open(&term, &spoof);
+        let opened = format!("https://good.example{}@evil.example/x", "A".repeat(200));
+        assert_eq!(take_launched(), [Launched::XdgOpen(opened)]);
+        assert_eq!(
+            tililix_core::link::display_parts(&spoof)
+                .origin_label()
+                .as_deref(),
+            Some("https://…@evil.example"),
+            "the pill names the host that opens"
+        );
+    }
+}

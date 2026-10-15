@@ -29,6 +29,7 @@ mod gl_context;
 pub mod input;
 mod keybinds;
 mod launcher_env;
+mod link_open;
 mod logging;
 mod notifications;
 mod pane_launch;
