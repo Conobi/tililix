@@ -49,6 +49,7 @@ pub mod shader_loads;
 pub mod size_hint;
 pub mod spawn_dir;
 pub mod tab;
+pub mod text;
 pub mod types;
 pub mod ui_text;
 pub mod window;
