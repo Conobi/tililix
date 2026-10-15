@@ -174,6 +174,8 @@ pub struct Config {
     pub appearance: AppearanceConfig,
     /// `[notifications]`: toast placement and routing, shared by every profile.
     pub notifications: crate::notify::GlobalNotificationSettings,
+    /// `[clipboard]`: what programs may do with the clipboard, for every profile.
+    pub clipboard: crate::clipboard::ClipboardConfig,
     /// Keybinding overrides (combo string → action name).
     pub keybindings: HashMap<String, String>,
     /// Default profile name for new terminals.
@@ -194,6 +196,7 @@ impl Default for Config {
         Self {
             appearance: AppearanceConfig::default(),
             notifications: Default::default(),
+            clipboard: Default::default(),
             keybindings: HashMap::new(),
             default_profile: "default".to_string(),
             profile_order: Vec::new(),
@@ -686,6 +689,38 @@ fn extract_notification_choice<T>(
     parsed
 }
 
+/// Parses the `[clipboard]` table. A bad value warns and keeps that key's
+/// default; unknown keys are ignored.
+fn parse_clipboard(
+    table: &toml::Table,
+    warnings: &mut Vec<ConfigWarning>,
+) -> crate::clipboard::ClipboardConfig {
+    use crate::clipboard::{ClipboardConfig, ClipboardPolicy};
+    let defaults = ClipboardConfig::default();
+    let mut policy = |key: &str, default: ClipboardPolicy| {
+        let Some(raw) = extract_string(table, "clipboard", key, warnings) else {
+            return default;
+        };
+        ClipboardPolicy::from_config_str(&raw).unwrap_or_else(|| {
+            warnings.push(ConfigWarning::InvalidValue {
+                section: "clipboard".to_string(),
+                key: key.to_string(),
+                message: format!(
+                    "unknown value \"{raw}\", expected one of {}",
+                    ClipboardPolicy::ALL
+                        .map(ClipboardPolicy::as_config_str)
+                        .join(", ")
+                ),
+            });
+            default
+        })
+    };
+    ClipboardConfig {
+        write: policy("write", defaults.write),
+        read: policy("read", defaults.read),
+    }
+}
+
 /// Parses a `[profiles.<name>.notifications.bell]` table, key by key.
 fn parse_bell(
     table: &toml::Table,
@@ -933,6 +968,9 @@ impl Config {
 
         let notifications = get_section(&table, "notifications", &mut warnings)
             .map(|t| parse_global_notifications(t, &mut warnings))
+            .unwrap_or_default();
+        let clipboard = get_section(&table, "clipboard", &mut warnings)
+            .map(|t| parse_clipboard(t, &mut warnings))
             .unwrap_or_default();
 
         // -------------------------------------------------------------------
@@ -1303,6 +1341,7 @@ impl Config {
             Config {
                 appearance,
                 notifications,
+                clipboard,
                 keybindings,
                 default_profile,
                 profile_order,
@@ -1381,6 +1420,8 @@ bitflags::bitflags! {
         const NOTIFICATIONS = 0b0010_0000_0000;
         /// The global `[notifications]` table changed (toast position, routing).
         const NOTIFICATIONS_GLOBAL = 0b0100_0000_0000;
+        /// The `[clipboard]` table changed (write and read settings).
+        const CLIPBOARD = 0b1000_0000_0000;
     }
 }
 
@@ -1411,6 +1452,9 @@ impl Config {
         }
         if self.notifications != other.notifications {
             changes |= ConfigChange::NOTIFICATIONS_GLOBAL;
+        }
+        if self.clipboard != other.clipboard {
+            changes |= ConfigChange::CLIPBOARD;
         }
         changes
     }
@@ -2150,6 +2194,33 @@ impl Config {
         }
         let mut orphans = Vec::new();
         drop_if_empty(doc.as_item_mut(), "appearance", &mut orphans);
+        rehome_comments(&mut doc, orphans);
+        Ok(doc.to_string())
+    }
+
+    /// Edits the `clipboard` table of `existing_toml` in place: keys equal
+    /// to their default are dropped, the table too once empty.
+    pub fn write_clipboard_to_toml(
+        existing_toml: &str,
+        clipboard: &crate::clipboard::ClipboardConfig,
+    ) -> Result<String, ConfigWriteError> {
+        let defaults = crate::clipboard::ClipboardConfig::default();
+        let mut doc = parse_for_edit(existing_toml)?;
+        let table = child_table(doc.as_item_mut(), "clipboard", "clipboard")?;
+        put(
+            table,
+            "write",
+            clipboard.write.as_config_str().into(),
+            clipboard.write == defaults.write,
+        );
+        put(
+            table,
+            "read",
+            clipboard.read.as_config_str().into(),
+            clipboard.read == defaults.read,
+        );
+        let mut orphans = Vec::new();
+        drop_if_empty(doc.as_item_mut(), "clipboard", &mut orphans);
         rehome_comments(&mut doc, orphans);
         Ok(doc.to_string())
     }
@@ -4040,6 +4111,76 @@ unfocused_text_desaturation = -0.3
     }
 
     #[test]
+    fn clipboard_policies_parse_with_defaults_and_warnings() {
+        use crate::clipboard::{ClipboardConfig, ClipboardPolicy};
+        let (cfg, warnings) = Config::from_toml("");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(cfg.clipboard, ClipboardConfig::default());
+        let (cfg, warnings) =
+            Config::from_toml("[clipboard]\nwrite = \"deny\"\nread = \"allow\"\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            cfg.clipboard,
+            ClipboardConfig {
+                write: ClipboardPolicy::Deny,
+                read: ClipboardPolicy::Allow
+            }
+        );
+        let (cfg, warnings) = Config::from_toml("[clipboard]\nwrite = \"never\"\nread = 3\n");
+        assert_eq!(
+            cfg.clipboard,
+            ClipboardConfig::default(),
+            "bad values keep the defaults"
+        );
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(
+            warnings.iter().all(|w| matches!(
+                w,
+                ConfigWarning::InvalidValue { section, .. } if section == "clipboard"
+            )),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn the_clipboard_table_round_trips_through_its_writer() {
+        use crate::clipboard::{ClipboardConfig, ClipboardPolicy};
+        let existing = "# mine\n[clipboard]\nread = \"ask\" # keep me\n\n[future]\nkey = 1\n";
+        let edited = ClipboardConfig {
+            write: ClipboardPolicy::Deny,
+            read: ClipboardPolicy::Allow,
+        };
+        let text = Config::write_clipboard_to_toml(existing, &edited).unwrap();
+        assert_eq!(Config::from_toml(&text).0.clipboard, edited, "{text}");
+        assert!(
+            text.contains("# mine") && text.contains("[future]"),
+            "{text}"
+        );
+        assert_eq!(text.matches("[clipboard]").count(), 1, "{text}");
+        assert_eq!(
+            Config::write_clipboard_to_toml(&text, &edited).unwrap(),
+            text,
+            "idempotent"
+        );
+        let text = Config::write_clipboard_to_toml("", &ClipboardConfig::default()).unwrap();
+        assert!(
+            !text.contains("[clipboard]"),
+            "defaults write no table: {text}"
+        );
+    }
+
+    #[test]
+    fn a_clipboard_edit_sets_only_its_flag() {
+        let a = Config::default();
+        let mut b = a.clone();
+        b.clipboard.read = crate::clipboard::ClipboardPolicy::Deny;
+        assert_eq!(a.diff(&b), ConfigChange::CLIPBOARD);
+        let mut c = a.clone();
+        c.clipboard.write = crate::clipboard::ClipboardPolicy::Ask;
+        assert_eq!(a.diff(&c), ConfigChange::CLIPBOARD);
+    }
+
+    #[test]
     fn a_save_moves_the_legacy_appearance_tint_into_every_profile() {
         // The app saves profiles, notifications and appearance in one pass;
         // the appearance writer drops the legacy key only because the
@@ -4067,7 +4208,7 @@ unfocused_text_desaturation = -0.3
     // In-place editing of a hand-written config.toml
     // -----------------------------------------------------------------------
 
-    /// Runs the three writers in the order the app saves with.
+    /// Runs the four writers in the order the app saves with.
     fn save_all(existing: &str, cfg: &Config) -> Result<String, ConfigWriteError> {
         let text = Config::write_profiles_to_toml(
             existing,
@@ -4076,7 +4217,8 @@ unfocused_text_desaturation = -0.3
             &cfg.profiles,
         )?;
         let text = Config::write_notifications_to_toml(&text, &cfg.notifications)?;
-        Config::write_appearance_to_toml(&text, &cfg.appearance)
+        let text = Config::write_appearance_to_toml(&text, &cfg.appearance)?;
+        Config::write_clipboard_to_toml(&text, &cfg.clipboard)
     }
 
     /// A config whose every owned section differs from the defaults.
@@ -4116,6 +4258,10 @@ unfocused_text_desaturation = -0.3
             size_hint: false,
             copy_toast: false,
         };
+        cfg.clipboard = crate::clipboard::ClipboardConfig {
+            write: crate::clipboard::ClipboardPolicy::Ask,
+            read: crate::clipboard::ClipboardPolicy::Deny,
+        };
         cfg
     }
 
@@ -4128,6 +4274,7 @@ unfocused_text_desaturation = -0.3
         assert_eq!(parsed.profiles, cfg.profiles, "{text}");
         assert_eq!(parsed.notifications, cfg.notifications, "{text}");
         assert_eq!(parsed.appearance, cfg.appearance, "{text}");
+        assert_eq!(parsed.clipboard, cfg.clipboard, "{text}");
     }
 
     #[test]
@@ -4140,7 +4287,13 @@ unfocused_text_desaturation = -0.3
             let fresh = Config::from_toml("").0;
             let defaults = save_all(&once, &fresh).unwrap();
             assert_saved(&defaults, &fresh);
-            for gone in ["[appearance]", "[notifications]", "dev", "ops box"] {
+            for gone in [
+                "[appearance]",
+                "[notifications]",
+                "[clipboard]",
+                "dev",
+                "ops box",
+            ] {
                 assert!(!defaults.contains(gone), "{gone}: {defaults}");
             }
         }
@@ -4301,13 +4454,19 @@ context_border = false
             );
             assert!(Config::write_notifications_to_toml(broken, &cfg.notifications).is_err());
             assert!(Config::write_appearance_to_toml(broken, &cfg.appearance).is_err());
+            assert!(Config::write_clipboard_to_toml(broken, &cfg.clipboard).is_err());
         }
     }
 
     #[test]
     fn an_owned_key_holding_a_non_table_is_refused() {
         let cfg = edited_config();
-        for existing in ["appearance = 3\n", "notifications = 3\n", "profiles = 3\n"] {
+        for existing in [
+            "appearance = 3\n",
+            "notifications = 3\n",
+            "clipboard = 3\n",
+            "profiles = 3\n",
+        ] {
             assert!(save_all(existing, &cfg).is_err(), "{existing}");
         }
     }
