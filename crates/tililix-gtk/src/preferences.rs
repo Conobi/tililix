@@ -1466,6 +1466,56 @@ fn build_global_notifications_group(
     group
 }
 
+/// Labels of [`tililix_core::clipboard::ClipboardPolicy::ALL`], in its order.
+const CLIPBOARD_POLICY_LABELS: [&str; 3] = ["Allow", "Ask", "Deny"];
+
+/// The General page's "Clipboard" group: what programs may do with the
+/// clipboard (OSC 52). Like the rest of the page, it applies and saves at
+/// once, and keeps the draft in step.
+fn build_clipboard_group(
+    app: &crate::application::Application,
+    draft: &Rc<DraftState>,
+) -> adw::PreferencesGroup {
+    use tililix_core::clipboard::{ClipboardConfig, ClipboardPolicy};
+    let current = draft.config.borrow().clipboard;
+    let group = adw::PreferencesGroup::builder()
+        .title("Clipboard")
+        .description("Requests from programs, such as copying from Neovim over SSH. Only the pane in use can make them.")
+        .build();
+    /// Picks one direction out of the clipboard config.
+    type Field = fn(&mut ClipboardConfig) -> &mut ClipboardPolicy;
+    let rows: [(&str, ClipboardPolicy, Field); 2] = [
+        ("Programs can write to the clipboard", current.write, |c| {
+            &mut c.write
+        }),
+        ("Programs can read the clipboard", current.read, |c| {
+            &mut c.read
+        }),
+    ];
+    for (title, policy, field) in rows {
+        let row = adw::ComboRow::builder()
+            .title(title)
+            .model(&gtk4::StringList::new(&CLIPBOARD_POLICY_LABELS))
+            .selected(combo_index(&ClipboardPolicy::ALL, &policy))
+            .build();
+        let (app, draft) = (app.downgrade(), Rc::clone(draft));
+        row.connect_selected_notify(move |row| {
+            let (Some(app), Some(&policy)) = (
+                app.upgrade(),
+                ClipboardPolicy::ALL.get(row.selected() as usize),
+            ) else {
+                return;
+            };
+            let mut config = app.config();
+            *field(&mut config.clipboard) = policy;
+            app.apply_and_persist_config(config);
+            *field(&mut draft.config.borrow_mut().clipboard) = policy;
+        });
+        group.add(&row);
+    }
+    group
+}
+
 /// Builds the General page with window-level settings.
 ///
 /// General settings are instant-apply. The draft is kept in sync so that a
@@ -1631,6 +1681,7 @@ fn build_general_page(
     page.add(&context_group);
     page.add(&build_pane_feedback_group(app, draft));
     page.add(&build_global_notifications_group(app, draft));
+    page.add(&build_clipboard_group(app, draft));
 
     page
 }
