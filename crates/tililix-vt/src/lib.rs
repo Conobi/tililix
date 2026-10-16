@@ -351,6 +351,38 @@ mod tests {
         assert!(!lost.is_empty(), "focus lost should produce bytes");
     }
 
+    /// A focus change reaches the program once, and only while DECSET 1004 is on.
+    #[test]
+    fn focus_changes_are_reported_once_while_mode_1004_is_set() {
+        let mut term = Terminal::new(24, 80, 100).expect("terminal");
+        assert_eq!(term.set_focused(true), None, "mode 1004 is off");
+        term.feed(b"\x1b[?1004h");
+        assert_eq!(term.set_focused(true), None, "focus did not change");
+        assert_eq!(term.set_focused(false).as_deref(), Some(&b"\x1b[O"[..]));
+        assert_eq!(term.set_focused(false), None, "focus did not change");
+        assert_eq!(term.set_focused(true).as_deref(), Some(&b"\x1b[I"[..]));
+        term.feed(b"\x1b[?1004l");
+        assert_eq!(term.set_focused(false), None, "mode 1004 is off again");
+    }
+
+    /// Enabling DECSET 1004 answers with the current focus, as Ghostty does.
+    #[test]
+    fn enabling_mode_1004_reports_the_current_focus() {
+        let mut term = Terminal::new(24, 80, 100).expect("terminal");
+        let mut replies = callbacks::Replies::default();
+        let mut replies_after = |term: &mut Terminal, bytes: &[u8]| {
+            term.feed(bytes);
+            term.drain_write_pty_into(&mut replies);
+            replies.iter().map(<[u8]>::to_vec).collect::<Vec<_>>()
+        };
+        term.set_focused(true);
+        assert_eq!(replies_after(&mut term, b"\x1b[?1004h"), [b"\x1b[I"]);
+        assert!(replies_after(&mut term, b"text").is_empty(), "already on");
+        assert!(replies_after(&mut term, b"\x1b[?1004l").is_empty());
+        term.set_focused(false);
+        assert_eq!(replies_after(&mut term, b"\x1b[?1004h"), [b"\x1b[O"]);
+    }
+
     /// Verify content remains visible after a resize that changes both rows
     /// and columns. Regression test for a libghostty-vt cursor-preservation
     /// underflow that created thousands of blank rows when the pre-resize

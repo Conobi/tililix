@@ -112,6 +112,9 @@ pub struct Terminal {
     /// Working directory set by the embedder. libghostty-vt's own pwd is not
     /// used: OSC 7 and OSC 9;9 overwrite it with raw, unvalidated URLs.
     pwd: Option<std::path::PathBuf>,
+    /// Whether the embedder's pane has the keyboard, as last told through
+    /// [`Terminal::set_focused`]; what a DECSET 1004 report says.
+    focused: bool,
 }
 
 impl Terminal {
@@ -157,6 +160,7 @@ impl Terminal {
             cols,
             scrollback_lines: max_scrollback,
             pwd: None,
+            focused: false,
         };
         // libghostty starts with a 0x0 px terminal; Kitty image placements
         // sized in rows/cols would then be 0 px. Sync the default cell size
@@ -185,8 +189,28 @@ impl Terminal {
         if bytes.is_empty() {
             return;
         }
+        let was_reporting = self.is_focus_reporting();
         ffi::terminal_vt_write(self.handle, bytes);
+        // Ghostty answers DECSET 1004 with the current focus; libghostty-vt
+        // leaves that to the embedder. Only an off→on edge per feed is seen.
+        if !was_reporting && self.is_focus_reporting() {
+            if let Some(report) = focus_report(self.focused) {
+                let mut buf = self.callback_state.write_pty_buf.take();
+                buf.push(&report);
+                self.callback_state.write_pty_buf.set(buf);
+            }
+        }
         self.callback_state.end_feed();
+    }
+
+    /// Records whether the pane has the keyboard (focus inside the active
+    /// window) and returns the `CSI I` / `CSI O` report to write to the PTY:
+    /// `Some` only when the focus changed and DECSET 1004 is on.
+    pub fn set_focused(&mut self, focused: bool) -> Option<Vec<u8>> {
+        if std::mem::replace(&mut self.focused, focused) == focused || !self.is_focus_reporting() {
+            return None;
+        }
+        focus_report(focused)
     }
 
     /// Resize the terminal to new dimensions.
@@ -487,6 +511,13 @@ fn scrollback_limits(lines: usize, cols: usize) -> (Option<usize>, Option<usize>
             Some(lines.saturating_add(scrollback_page_margin(cols))),
         )
     }
+}
+
+/// The focus report bytes; `None` (logged) if libghostty refuses to encode it.
+fn focus_report(focused: bool) -> Option<Vec<u8>> {
+    crate::input::encode_focus(focused)
+        .map_err(|e| log::warn!("focus report not sent: {e}"))
+        .ok()
 }
 
 #[cfg(test)]

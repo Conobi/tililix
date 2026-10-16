@@ -316,6 +316,9 @@ impl ObjectImpl for TerminalWidget {
         // --- Create the input encoder ---
         let input = GhosttyInput::new();
 
+        // Focus edges before this point found no terminal to tell.
+        terminal.set_focused(self.is_focused_pane());
+
         // The terminal is shared first: the PTY side's parse thread holds it.
         *self.shared.borrow_mut() = Some(TerminalShared::new(terminal));
         self.start_pty_io();

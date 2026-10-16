@@ -214,6 +214,27 @@ impl super::TerminalWidget {
         self.request_output_draw();
     }
 
+    /// Tells the terminal whether the pane has the keyboard and, when the
+    /// program enabled focus reporting (DECSET 1004) and the focus changed,
+    /// writes `CSI I` / `CSI O`. Not input: no echo wait, no draw.
+    pub(super) fn report_focus(&self, focused: bool) {
+        let Some(shared) = self.shared.borrow().clone() else {
+            return;
+        };
+        let Some(report) = shared
+            .with_terminal(LockSite::Other, |t| t.set_focused(focused))
+            .flatten()
+        else {
+            return;
+        };
+        let Some(writer) = self.io.writer.borrow().clone() else {
+            return;
+        };
+        if let Err(e) = writer.write_input(&report) {
+            self.note_write_error(&e);
+        }
+    }
+
     /// Input reached the focused pane: remembers the feed count at its first
     /// unanswered input and opens its window's echo wait.
     fn note_input(&self) {
