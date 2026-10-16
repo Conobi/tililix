@@ -1,5 +1,6 @@
-//! Pure rules behind what a pane's shaders read: the text hash, the tab layout, the output
-//! rate and Shadertoy's mouse. No GTK and no clock: callers pass instants in µs.
+//! Pure rules behind what a pane's shaders read: the text hash, the directory route, the tab
+//! layout, the output rate and Shadertoy's mouse. No GTK and no clock: callers pass instants
+//! in µs.
 
 use std::collections::VecDeque;
 
@@ -21,6 +22,64 @@ pub fn text_hash(bytes: &[u8]) -> u32 {
     h = h.wrapping_mul(0xC2B2_AE35);
     h ^= h >> 16;
     h.max(1)
+}
+
+/// Which tree a directory route starts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum World {
+    Root,
+    Home,
+}
+
+/// Names hashed one by one in a [`Route`]; deeper components fold into its `tail`.
+pub const ROUTE_NAMES: usize = 8;
+
+/// A directory as a walk down from its world's root: `depth` components below it, the
+/// `text_hash` of the first [`ROUTE_NAMES`] (0 past `depth`), and `tail`, the `text_hash` of
+/// the rest joined by `/` (0 when there is none).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Route {
+    pub world: World,
+    pub depth: u32,
+    pub names: [u32; ROUTE_NAMES],
+    pub tail: u32,
+}
+
+/// The route to the absolute `path` (OSC 7 bytes, any encoding). It is in the `home` world
+/// when its components start with all of `home`'s, so `/home/al` never matches
+/// `/home/alice2`; empty components and `.` are dropped from both first. `..` is kept as a
+/// literal name: OSC 7 paths are canonical in practice, and resolving it would need the
+/// filesystem. A `home` that is relative, `/` or empty gives no home world.
+pub fn directory_route(path: &[u8], home: Option<&[u8]>) -> Route {
+    let below_root = components(path);
+    let home = home
+        .filter(|home| home.first() == Some(&b'/'))
+        .map(components)
+        .filter(|home| !home.is_empty());
+    let (world, below) = match home {
+        Some(home) if below_root.starts_with(&home) => (World::Home, &below_root[home.len()..]),
+        _ => (World::Root, &below_root[..]),
+    };
+    let mut names = [0; ROUTE_NAMES];
+    for (slot, name) in names.iter_mut().zip(below) {
+        *slot = text_hash(name);
+    }
+    let tail = below
+        .get(ROUTE_NAMES..)
+        .map_or(0, |rest| text_hash(&rest.join(&b'/')));
+    Route {
+        world,
+        depth: u32::try_from(below.len()).unwrap_or(u32::MAX),
+        names,
+        tail,
+    }
+}
+
+/// `path`'s components without empty ones and `.`.
+fn components(path: &[u8]) -> Vec<&[u8]> {
+    path.split(|&b| b == b'/')
+        .filter(|name| !name.is_empty() && *name != b".")
+        .collect()
 }
 
 /// A rectangle in logical px, y down (GTK's coordinates).
@@ -358,6 +417,191 @@ mod tests {
         #[test]
         fn text_hash_is_zero_only_for_empty_text(bytes in proptest::collection::vec(any::<u8>(), 1..64)) {
             prop_assert_ne!(text_hash(&bytes), 0);
+        }
+    }
+
+    const HOME: Option<&[u8]> = Some(b"/srv/ann");
+
+    /// Name slots holding the hashes of `expected`, zeros after.
+    fn names(expected: &[&str]) -> [u32; ROUTE_NAMES] {
+        let mut names = [0; ROUTE_NAMES];
+        for (slot, name) in names.iter_mut().zip(expected) {
+            *slot = text_hash(name.as_bytes());
+        }
+        names
+    }
+
+    fn route(world: World, below: &[&str], tail: u32) -> Route {
+        Route {
+            world,
+            depth: below.len() as u32,
+            names: names(below),
+            tail,
+        }
+    }
+
+    #[test]
+    fn directory_route_root_is_depth_zero() {
+        assert_eq!(directory_route(b"/", HOME), route(World::Root, &[], 0));
+        assert_eq!(directory_route(b"//", HOME), route(World::Root, &[], 0));
+    }
+
+    #[test]
+    fn directory_route_home_itself_is_home_at_depth_zero() {
+        for path in [
+            &b"/srv/ann"[..],
+            b"/srv/ann/",
+            b"//srv//ann//",
+            b"/srv/./ann",
+        ] {
+            assert_eq!(
+                directory_route(path, HOME),
+                route(World::Home, &[], 0),
+                "{:?}",
+                String::from_utf8_lossy(path)
+            );
+        }
+        for home in [&b"/srv/ann/"[..], b"//srv//ann", b"/srv/ann/."] {
+            assert_eq!(
+                directory_route(b"/srv/ann/src", Some(home)),
+                route(World::Home, &["src"], 0),
+                "HOME {:?}",
+                String::from_utf8_lossy(home)
+            );
+        }
+    }
+
+    #[test]
+    fn directory_route_home_ends_on_a_component_boundary() {
+        assert_eq!(
+            directory_route(b"/srv/anna", HOME),
+            route(World::Root, &["srv", "anna"], 0)
+        );
+        assert_eq!(
+            directory_route(b"/srv/ann2/x", HOME),
+            route(World::Root, &["srv", "ann2", "x"], 0)
+        );
+        assert_eq!(
+            directory_route(b"/srv", HOME),
+            route(World::Root, &["srv"], 0),
+            "a parent of HOME is not in it"
+        );
+        assert_eq!(
+            directory_route(b"/srv/ann/src/tililix", HOME),
+            route(World::Home, &["src", "tililix"], 0)
+        );
+    }
+
+    #[test]
+    fn directory_route_drops_empty_and_dot_but_keeps_dot_dot() {
+        assert_eq!(
+            directory_route(b"/usr//./lib/", HOME),
+            route(World::Root, &["usr", "lib"], 0)
+        );
+        assert_eq!(
+            directory_route(b"/srv/ann/..", HOME),
+            route(World::Home, &[".."], 0),
+            "`..` is a literal name"
+        );
+        assert_eq!(
+            directory_route(b"/.../..", HOME),
+            route(World::Root, &["...", ".."], 0)
+        );
+    }
+
+    #[test]
+    fn directory_route_without_a_usable_home_is_always_root() {
+        let path: &[u8] = b"/srv/ann/src";
+        let root = route(World::Root, &["srv", "ann", "src"], 0);
+        let homes: [&[u8]; 5] = [b"", b"/", b"///", b"/.", b"srv/ann"];
+        assert_eq!(directory_route(path, None), root, "HOME unset");
+        for home in homes {
+            assert_eq!(directory_route(path, Some(home)), root, "HOME {home:?}");
+        }
+    }
+
+    #[test]
+    fn directory_route_names_are_bytes() {
+        let path: &[u8] = b"/srv/ann/caf\xe9/\xff\xfe";
+        let route = directory_route(path, HOME);
+        assert_eq!((route.world, route.depth), (World::Home, 2));
+        assert_eq!(route.names[0], text_hash(b"caf\xe9"));
+        assert_eq!(route.names[1], text_hash(b"\xff\xfe"));
+        assert_eq!(
+            directory_route(path, Some(b"/srv/ann/caf\xe9")).depth,
+            1,
+            "a non-UTF-8 HOME matches by bytes"
+        );
+    }
+
+    #[test]
+    fn directory_route_folds_the_ninth_component_on_into_the_tail() {
+        let eight = ["a", "b", "c", "d", "e", "f", "g", "h"];
+        assert_eq!(
+            directory_route(b"/a/b/c/d/e/f/g/h", HOME),
+            route(World::Root, &eight, 0),
+            "exactly eight: no tail"
+        );
+        let nine = directory_route(b"/a/b/c/d/e/f/g/h/i", HOME);
+        assert_eq!((nine.depth, nine.names), (9, names(&eight)));
+        assert_eq!(nine.tail, text_hash(b"i"));
+        let deep = directory_route(b"/srv/ann/a/b/c/d/e/f/g/h/i//j/./k/", HOME);
+        assert_eq!((deep.world, deep.depth), (World::Home, 11));
+        assert_eq!(deep.tail, text_hash(b"i/j/k"));
+    }
+
+    #[test]
+    fn directory_route_tail_tells_deep_suffixes_apart() {
+        let tail = |suffix: &str| {
+            directory_route(format!("/a/b/c/d/e/f/g/h/{suffix}").as_bytes(), None).tail
+        };
+        let tails = ["i", "j", "i/j", "j/i", "ij", "i/j/k", "..", "i/.."].map(tail);
+        for (k, a) in tails.iter().enumerate() {
+            assert_ne!(*a, 0);
+            for b in &tails[k + 1..] {
+                assert_ne!(a, b, "{tails:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn directory_route_depth_counts_far_past_the_names() {
+        let path = "/d".repeat(2000);
+        let route = directory_route(path.as_bytes(), HOME);
+        assert_eq!((route.world, route.depth), (World::Root, 2000));
+        assert_eq!(route.tail, text_hash(vec!["d"; 1992].join("/").as_bytes()));
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        /// Any path under HOME, however it is slashed, is Home at its depth below HOME, with
+        /// names and tail matching the same path read from the root.
+        #[test]
+        fn directory_route_home_is_the_root_route_minus_home(
+            below in proptest::collection::vec(
+                proptest::collection::vec(any::<u8>().prop_filter("no slash", |b| *b != b'/'), 1..6),
+                0..12,
+            ),
+            slashes in 1usize..3,
+        ) {
+            let sep = vec![b'/'; slashes];
+            let mut path = b"/srv/ann".to_vec();
+            for name in &below {
+                path.extend_from_slice(&sep);
+                path.extend_from_slice(name);
+            }
+            let home = directory_route(&path, HOME);
+            let root = directory_route(&path, None);
+            let kept: Vec<&Vec<u8>> = below.iter().filter(|n| n.as_slice() != b".").collect();
+            prop_assert_eq!(home.world, World::Home);
+            prop_assert_eq!(home.depth as usize, kept.len());
+            prop_assert_eq!(root.depth, home.depth + 2);
+            prop_assert_eq!(&home.names[..ROUTE_NAMES - 2], &root.names[2..]);
+            prop_assert_eq!(home.tail == 0, kept.len() <= ROUTE_NAMES);
+            for (slot, name) in home.names.iter().zip(&kept) {
+                prop_assert_eq!(*slot, text_hash(name));
+            }
         }
     }
 
