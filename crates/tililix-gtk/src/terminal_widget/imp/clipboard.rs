@@ -303,7 +303,7 @@ impl ClipboardState {
 }
 
 /// The app's `[clipboard]` settings; the defaults outside an application.
-fn current_config() -> ClipboardConfig {
+pub(super) fn current_config() -> ClipboardConfig {
     gio::Application::default()
         .and_then(|app| app.downcast::<crate::application::Application>().ok())
         .map(|app| app.clipboard_config())

@@ -96,6 +96,7 @@ impl super::TerminalWidget {
             std::env::vars_os(),
             pane_number,
             &crate::launcher_env::child_restores(),
+            !super::clipboard::current_config().writes_denied(),
         );
         let pty_process = tililix_pty::spawn_pty(
             &launch,

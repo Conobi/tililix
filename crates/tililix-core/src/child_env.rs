@@ -53,6 +53,19 @@ const FOREIGN_VARS: &[&str] = &[
 /// Namespaces owned by one other terminal; every variable under them is dropped.
 const FOREIGN_PREFIXES: &[&str] = &["ALACRITTY_", "GHOSTTY_"];
 
+/// What Tililix supports, in iTerm2's "Terminal Feature Reporting" encoding
+/// (`TERM_FEATURES`): `T3` 24-bit colour in both SGR forms, `Cw` OSC 52 writes,
+/// `Lr` DECSLRM, `M` mouse reporting (1000/1002/1003/1006), `Sc3` DECSCUSR 1–6
+/// (mode 0 resets to libghostty's block, not the profile's cursor), `U` basic
+/// Unicode, `Ts2` title setting (no title stack), `B` bracketed paste, `F`
+/// focus reporting, `Gs` strikethrough, `Sy` synchronized output, `H` OSC 8,
+/// `No` OSC 9 notifications, `P` OSC 9;4 progress (cargo's progress bar keys
+/// on it). Left out: overline, sixel and the OSC 1337 file protocol are not
+/// implemented; ambiguous-wide cells are narrow.
+const TERM_FEATURES: &str = "T3CwLrMSc3UTs2BFGsSyHNoP";
+/// [`TERM_FEATURES`] without `Cw`, for `[clipboard] write = deny`.
+const TERM_FEATURES_NO_CLIPBOARD: &str = "T3LrMSc3UTs2BFGsSyHNoP";
+
 /// Names the pane a `tililix` verb runs in; the default `--pane` target.
 pub const PANE_VAR: &str = "TILILIX_PANE";
 
@@ -99,21 +112,30 @@ pub struct Restore<'a> {
 /// variables and any inherited `TILILIX_PANE`, then each `restore` applied
 /// (it overrides `inherited`, never our own variables), plus
 /// `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=tililix`,
-/// `TERM_PROGRAM_VERSION` and, when `pane` is `Some`, `TILILIX_PANE`. Our
-/// values always replace inherited ones.
+/// `TERM_PROGRAM_VERSION`, `TERM_FEATURES` and, when `pane` is `Some`,
+/// `TILILIX_PANE`. Our values always replace inherited ones.
 ///
 /// `TERM` is `xterm-256color` because Tililix ships no terminfo entry and
 /// libghostty-vt speaks xterm; a missing entry would break ncurses.
+/// `TERM_FEATURES` advertises OSC 52 writes only when `clipboard_write`
+/// (the `[clipboard] write` policy at spawn; the child keeps that answer).
 pub fn child_env(
     inherited: impl IntoIterator<Item = (OsString, OsString)>,
     pane: Option<u32>,
     restore: &[Restore<'_>],
+    clipboard_write: bool,
 ) -> Vec<(OsString, OsString)> {
+    let features = if clipboard_write {
+        TERM_FEATURES
+    } else {
+        TERM_FEATURES_NO_CLIPBOARD
+    };
     let ours = [
         ("TERM", "xterm-256color"),
         ("COLORTERM", "truecolor"),
         ("TERM_PROGRAM", "tililix"),
         ("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION")),
+        ("TERM_FEATURES", features),
     ];
     let restore: Vec<&Restore<'_>> = restore
         .iter()
@@ -161,7 +183,7 @@ mod tests {
     }
 
     fn env_of(list: &[(&str, &str)], pane: Option<u32>) -> HashMap<String, String> {
-        child_env(pairs(list), pane, &[])
+        child_env(pairs(list), pane, &[], true)
             .into_iter()
             .map(|(k, v)| {
                 (
@@ -185,7 +207,7 @@ mod tests {
     #[test]
     fn overwrites_inherited_term_and_never_inherits_a_pane() {
         let inherited = [("TERM", "xterm-kitty"), ("TILILIX_PANE", "3")];
-        let raw = child_env(pairs(&inherited), None, &[]);
+        let raw = child_env(pairs(&inherited), None, &[], true);
         assert_eq!(
             raw.iter().filter(|(k, _)| k == "TERM").count(),
             1,
@@ -205,7 +227,13 @@ mod tests {
         inherited.push(("ALACRITTY_SOCKET", "x"));
         inherited.push(("GHOSTTY_RESOURCES_DIR", "x"));
         let env = env_of(&inherited, None);
-        let ours = ["TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION"];
+        let ours = [
+            "TERM",
+            "COLORTERM",
+            "TERM_PROGRAM",
+            "TERM_PROGRAM_VERSION",
+            "TERM_FEATURES",
+        ];
         let leaked: Vec<&String> = env.keys().filter(|k| !ours.contains(&k.as_str())).collect();
         assert!(leaked.is_empty(), "leaked: {leaked:?}");
     }
@@ -244,6 +272,48 @@ mod tests {
         for (key, _) in &inherited[2..] {
             assert!(!env.contains_key(*key), "{key} leaked");
         }
+    }
+
+    /// `TERM_FEATURES` as the child sees it, split into codes (an uppercase
+    /// letter, then lowercase letters and digits).
+    fn feature_codes(clipboard_write: bool) -> Vec<String> {
+        let inherited = [("TERM_FEATURES", "T3LrMSc7UB")];
+        let raw = child_env(pairs(&inherited), None, &[], clipboard_write);
+        let values = values_of(&raw, "TERM_FEATURES");
+        assert_eq!(values.len(), 1, "the inherited value is replaced, not kept");
+        let mut codes: Vec<String> = Vec::new();
+        for ch in String::from_utf8(values[0].clone()).expect("ASCII").chars() {
+            assert!(ch.is_ascii_alphanumeric(), "{ch:?} would end the list");
+            match codes.last_mut() {
+                Some(code) if !ch.is_ascii_uppercase() => code.push(ch),
+                _ => codes.push(ch.to_string()),
+            }
+        }
+        codes
+    }
+
+    #[test]
+    fn term_features_advertise_progress_and_focus_reporting() {
+        for clipboard_write in [true, false] {
+            let codes = feature_codes(clipboard_write);
+            for code in ["P", "F", "T3", "M"] {
+                assert!(codes.iter().any(|c| c == code), "{code} in {codes:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn term_features_advertise_clipboard_writes_only_when_allowed() {
+        let allowed = feature_codes(true);
+        let denied = feature_codes(false);
+        assert!(allowed.iter().any(|c| c == "Cw"), "{allowed:?}");
+        assert!(!denied.iter().any(|c| c == "Cw"), "{denied:?}");
+        let without_cw: Vec<&String> = allowed.iter().filter(|c| *c != "Cw").collect();
+        assert_eq!(
+            without_cw,
+            denied.iter().collect::<Vec<_>>(),
+            "only Cw differs"
+        );
     }
 
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -345,7 +415,7 @@ mod tests {
             key: GDK_DEBUG_VAR,
             original: Some(original),
         }];
-        let env = child_env(inherited, None, &restore);
+        let env = child_env(inherited, None, &restore, true);
         assert_eq!(values_of(&env, "GDK_DEBUG"), vec![b"gl-debug\xff".to_vec()]);
         assert_eq!(values_of(&env, "PATH"), vec![b"/usr/bin".to_vec()]);
     }
@@ -357,7 +427,7 @@ mod tests {
             key: GDK_DEBUG_VAR,
             original: None,
         }];
-        let env = child_env(inherited, Some(4), &restore);
+        let env = child_env(inherited, Some(4), &restore, true);
         assert!(values_of(&env, "GDK_DEBUG").is_empty(), "{env:?}");
         assert_eq!(values_of(&env, "TILILIX_PANE"), vec![b"4".to_vec()]);
     }
@@ -374,7 +444,7 @@ mod tests {
                 original: Some(OsStr::new("9")),
             },
         ];
-        let env = child_env(pairs(&[("TERM", "xterm-kitty")]), Some(7), &restore);
+        let env = child_env(pairs(&[("TERM", "xterm-kitty")]), Some(7), &restore, true);
         assert_eq!(values_of(&env, "TERM"), vec![b"xterm-256color".to_vec()]);
         assert_eq!(values_of(&env, "TILILIX_PANE"), vec![b"7".to_vec()]);
     }
