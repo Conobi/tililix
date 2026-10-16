@@ -102,6 +102,15 @@ impl DraftState {
         self.apply_buttons.borrow_mut().push(btn.clone());
     }
 
+    /// Drops every unapplied edit: the draft becomes the live config again.
+    fn discard(&self, app: &crate::application::Application) {
+        *self.config.borrow_mut() = app.config();
+        self.renames.borrow_mut().clear();
+        self.dirty.set(false);
+        self.refused.set(false);
+        self.refresh_apply_buttons();
+    }
+
     /// Replays workspace renames, commits the draft, resets dirty state.
     ///
     /// Disabling a focused Apply button leaves its window with no focus at
@@ -255,9 +264,74 @@ fn show_preferences_from_draft(
 
     toast_overlay.set_child(Some(&nav));
     dialog.set_child(Some(&toast_overlay));
+    guard_unapplied_changes(&dialog, &app, draft);
 
     dialog.present(Some(window));
     dialog
+}
+
+/// Makes closing `dialog` with unapplied edits ask first, through
+/// [`ask_about_unapplied`]. Code that reopens the dialog on the same draft
+/// uses `force_close`, which skips the question.
+fn guard_unapplied_changes(
+    dialog: &adw::Dialog,
+    app: &crate::application::Application,
+    draft: &Rc<DraftState>,
+) {
+    dialog.set_can_close(false);
+    let app = app.clone();
+    let draft = Rc::clone(draft);
+    dialog.connect_close_attempt(move |dialog| {
+        let dialog_weak = dialog.downgrade();
+        ask_about_unapplied(dialog.upcast_ref(), &app, &draft, move |_| {
+            if let Some(dialog) = dialog_weak.upgrade() {
+                dialog.force_close();
+            }
+        });
+    });
+}
+
+/// Runs `leave` at once without unapplied edits; otherwise asks first:
+/// Cancel stays, Discard reverts the draft to the live config then leaves,
+/// Apply commits then leaves (off while a field shows a refused value).
+/// `leave` gets whether the draft was discarded.
+fn ask_about_unapplied(
+    parent: &gtk4::Widget,
+    app: &crate::application::Application,
+    draft: &Rc<DraftState>,
+    leave: impl Fn(bool) + 'static,
+) {
+    if !draft.dirty.get() {
+        leave(false);
+        return;
+    }
+    let alert = adw::AlertDialog::new(
+        Some("Apply Changes?"),
+        Some("Your changes are not applied yet. Discarded changes are lost."),
+    );
+    alert.add_response("cancel", "Cancel");
+    alert.add_response("discard", "Discard");
+    alert.add_response("apply", "Apply");
+    alert.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+    alert.set_response_appearance("apply", adw::ResponseAppearance::Suggested);
+    let can_apply = draft.can_apply();
+    alert.set_response_enabled("apply", can_apply);
+    alert.set_default_response(Some(if can_apply { "apply" } else { "cancel" }));
+    alert.set_close_response("cancel");
+    let app = app.clone();
+    let draft = Rc::clone(draft);
+    alert.connect_response(None, move |_, response| match response {
+        "apply" => {
+            draft.commit(&app);
+            leave(false);
+        }
+        "discard" => {
+            draft.discard(&app);
+            leave(true);
+        }
+        _ => {}
+    });
+    alert.present(Some(parent));
 }
 
 /// A banner under a page's header bar that shows while saving the config
@@ -374,7 +448,7 @@ fn confirm_profile_deletion(
             .root()
             .and_then(|root| root.upcast::<gtk4::Widget>().downcast().ok())
             .or_else(|| app.active_window().and_downcast());
-        dlg.close();
+        dlg.force_close();
         if let Some(window) = window {
             show_preferences_from_draft(&window, &draft, None);
         }
@@ -602,7 +676,7 @@ fn build_profiles_page(
         }
         draft_add.mark_dirty();
         if let Some(dlg) = dialog_weak.upgrade() {
-            dlg.close();
+            dlg.force_close();
         }
         if let Some(win) = app.active_window() {
             if let Some(win) = win.downcast_ref::<crate::window::Window>() {
@@ -1025,7 +1099,7 @@ fn build_profile_editor(
             }
             draft_clone.mark_dirty();
             if let Some(dlg) = dialog_weak.upgrade() {
-                dlg.close();
+                dlg.force_close();
             }
             if let Some(win) = app_clone.active_window() {
                 if let Some(win) = win.downcast_ref::<crate::window::Window>() {
@@ -1067,6 +1141,52 @@ fn build_profile_editor(
     let header = adw::HeaderBar::new();
     header.set_show_end_title_buttons(false);
 
+    // Back asks about unapplied edits first, so the page can't pop on its
+    // own (back button, Escape, swipe): ours replaces the header's.
+    let back = gtk4::Button::from_icon_name("go-previous-symbolic");
+    back.set_tooltip_text(Some("Back"));
+    header.pack_start(&back);
+    let go_back: Rc<dyn Fn()> = {
+        let app = app.clone();
+        let draft = Rc::clone(draft);
+        let nav = nav.downgrade();
+        let dialog = dialog.downgrade();
+        Rc::new(move || {
+            let Some(nav) = nav.upgrade() else {
+                return;
+            };
+            let nav_leave = nav.downgrade();
+            let dialog = dialog.clone();
+            let app_leave = app.clone();
+            let draft_leave = Rc::clone(&draft);
+            ask_about_unapplied(nav.upcast_ref(), &app, &draft, move |discarded| {
+                if !discarded {
+                    if let Some(nav) = nav_leave.upgrade() {
+                        nav.pop();
+                    }
+                    return;
+                }
+                // The profile list may show profiles the discard removed or
+                // renamed: rebuild the dialog on the reverted draft.
+                let Some(dlg) = dialog.upgrade() else {
+                    return;
+                };
+                let window = dlg
+                    .root()
+                    .and_then(|root| root.upcast::<gtk4::Widget>().downcast().ok())
+                    .or_else(|| app_leave.active_window().and_downcast());
+                dlg.force_close();
+                if let Some(window) = window {
+                    show_preferences_from_draft(&window, &draft_leave, None);
+                }
+            });
+        })
+    };
+    {
+        let go_back = Rc::clone(&go_back);
+        back.connect_clicked(move |_| go_back());
+    }
+
     // Apply button on the subpage header.
     let subpage_apply = gtk4::Button::with_label("Apply");
     subpage_apply.add_css_class("suggested-action");
@@ -1105,13 +1225,22 @@ fn build_profile_editor(
             glib::Propagation::Stop
         })),
     );
+    let escape = gtk4::Shortcut::new(
+        gtk4::ShortcutTrigger::parse_string("Escape"),
+        Some(gtk4::CallbackAction::new(move |_, _| {
+            go_back();
+            glib::Propagation::Stop
+        })),
+    );
     let sc = gtk4::ShortcutController::new();
     sc.set_scope(gtk4::ShortcutScope::Local);
     sc.add_shortcut(ctrl_s);
     sc.add_shortcut(enter);
+    sc.add_shortcut(escape);
     toolbar.add_controller(sc);
 
     let page = adw::NavigationPage::new(&toolbar, profile_name);
+    page.set_can_pop(false);
     // A refusal holds Apply off only while its field is on screen; the
     // editor is rebuilt from the draft, with its accepted name, next time.
     {
@@ -2149,6 +2278,102 @@ mod tests {
         assert!(apply.is_sensitive(), "a valid name brings Apply back");
 
         dialog.force_close();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Leaving the profile editor with unapplied edits asks first; Cancel
+    /// stays in the editor, Discard reverts the draft and goes back to the
+    /// list. Leaving with no edits just goes back.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh leaving_the_editor_with_unapplied_changes_asks"]
+    fn leaving_the_editor_with_unapplied_changes_asks() {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let home = std::env::temp_dir().join(format!("tililix-prefs-back-{}", std::process::id()));
+        std::fs::create_dir_all(&home).expect("scratch config home");
+        std::env::set_var("XDG_CONFIG_HOME", &home);
+        assert!(crate::config_watcher::config_path().starts_with(&home));
+
+        let app = crate::application::Application::default();
+        let _ = app.seed_workspace();
+        app.set_config_for_test(three_profiles());
+        let window = crate::window::Window::new_empty(&app);
+        window.present();
+        fn find<T: IsA<gtk4::Widget>>(widget: &gtk4::Widget, ok: &dyn Fn(&T) -> bool) -> Option<T> {
+            if let Some(w) = widget.downcast_ref::<T>().filter(|w| ok(w)) {
+                return Some(w.clone());
+            }
+            let mut child = widget.first_child();
+            while let Some(current) = child {
+                if let Some(w) = find(&current, ok) {
+                    return Some(w);
+                }
+                child = current.next_sibling();
+            }
+            None
+        }
+        let alert = || find::<adw::AlertDialog>(window.upcast_ref(), &|_| true);
+        let back = |page: &adw::NavigationPage| {
+            find::<gtk4::Button>(page.upcast_ref(), &|b| {
+                b.tooltip_text().as_deref() == Some("Back")
+            })
+            .expect("the editor's back button")
+        };
+        let open = || {
+            let draft = DraftState::new(app.config());
+            let dialog = show_preferences_from_draft(&window, &draft, Some("work"));
+            pump(300);
+            let nav = find_nav(dialog.upcast_ref()).expect("the navigation view");
+            let page = nav.visible_page().expect("the editor page");
+            (draft, dialog, nav, page)
+        };
+
+        let (_, dialog, nav, page) = open();
+        back(&page).emit_clicked();
+        pump(300);
+        assert!(alert().is_none(), "nothing to apply, nothing asked");
+        assert_ne!(nav.visible_page().as_ref(), Some(&page), "back on the list");
+        dialog.force_close();
+        pump(300);
+
+        let (draft, dialog, nav, page) = open();
+        row_titled::<adw::EntryRow>(&page, "Name").set_text("night");
+        pump(200);
+        back(&page).emit_clicked();
+        pump(300);
+        let question = alert().expect("the question");
+        assert!(question.is_response_enabled("apply"));
+        // Escape or the close button answer with the close response, Cancel.
+        question.close();
+        pump(300);
+        assert_eq!(nav.visible_page().as_ref(), Some(&page), "Cancel stays");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while alert().is_some() {
+            assert!(std::time::Instant::now() < deadline, "the alert goes away");
+            pump(50);
+        }
+
+        row_titled::<adw::EntryRow>(&page, "Name").set_text("home");
+        pump(200);
+        back(&page).emit_clicked();
+        pump(300);
+        let question = alert().expect("the question again");
+        assert!(
+            !question.is_response_enabled("apply"),
+            "no Apply while the name is refused"
+        );
+        // A button click: the response, then the alert closes.
+        question.emit_by_name::<()>("response", &[&"discard"]);
+        question.force_close();
+        pump(300);
+        assert!(dialog.parent().is_none(), "replaced by a fresh list");
+        assert!(!draft.dirty.get(), "the draft is reverted");
+        assert!(draft.config.borrow().profiles.contains_key("work"));
+        assert!(!draft.config.borrow().profiles.contains_key("night"));
+        assert!(
+            !app.config().profiles.contains_key("night"),
+            "Discard applies nothing"
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 
