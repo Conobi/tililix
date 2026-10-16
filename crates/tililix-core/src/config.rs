@@ -1515,6 +1515,21 @@ fn validate_color(
 // TOML serialization
 // ---------------------------------------------------------------------------
 
+/// Why a profile rename was refused. The messages are user-facing: the
+/// preferences dialog shows them above the name field as they are.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RenameProfileError {
+    /// The name is empty (the dialog trims it first, so also blank).
+    #[error("A profile needs a name.")]
+    Empty,
+    /// Another profile already uses the requested name.
+    #[error("Another profile is already called “{0}”.")]
+    Taken(String),
+    /// The profile being renamed does not exist (any more).
+    #[error("There is no profile called “{0}”.")]
+    NotFound(String),
+}
+
 /// Why a config writer refused to edit `config.toml`. The caller must then
 /// leave the file as it is: any text it wrote could lose what the user had.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -2316,22 +2331,26 @@ impl Config {
         Ok(())
     }
 
-    /// Rename a profile. Updates the profiles map, default_profile if it was
-    /// the default, and the profile_order entry.
-    pub fn rename_profile_config(&mut self, old: &str, new: &str) -> Result<(), String> {
+    /// Rename a profile, carrying the default and the display order along.
+    /// Renaming a profile to its own name succeeds and changes nothing.
+    pub fn rename_profile_config(
+        &mut self,
+        old: &str,
+        new: &str,
+    ) -> Result<(), RenameProfileError> {
         if new.is_empty() {
-            return Err("new profile name must not be empty".to_string());
+            return Err(RenameProfileError::Empty);
         }
         if old == new {
             return Ok(());
         }
         if self.profiles.contains_key(new) {
-            return Err(format!("profile \"{new}\" already exists"));
+            return Err(RenameProfileError::Taken(new.to_string()));
         }
         let profile = self
             .profiles
             .remove(old)
-            .ok_or_else(|| format!("profile \"{old}\" not found"))?;
+            .ok_or_else(|| RenameProfileError::NotFound(old.to_string()))?;
         self.profiles.insert(new.to_string(), profile);
         if self.default_profile == old {
             self.default_profile = new.to_string();
@@ -3286,7 +3305,10 @@ bright_white = "#eff1f5"
             .unwrap();
         cfg.add_profile("b".to_string(), crate::profile::Profile::default())
             .unwrap();
-        assert!(cfg.rename_profile_config("a", "b").is_err());
+        assert_eq!(
+            cfg.rename_profile_config("a", "b"),
+            Err(RenameProfileError::Taken("b".to_string()))
+        );
     }
 
     #[test]

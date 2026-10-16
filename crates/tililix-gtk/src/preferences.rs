@@ -38,6 +38,9 @@ use font_features::{FeatureLister, ShownFeatures};
 struct DraftState {
     config: RefCell<tililix_core::Config>,
     dirty: Cell<bool>,
+    /// A field shows a refused value: Apply is off, since the draft still
+    /// holds the last accepted one (e.g. "Wor" while "Work" is taken).
+    refused: Cell<bool>,
     renames: RefCell<Vec<(String, String)>>,
     apply_buttons: RefCell<Vec<gtk4::Button>>,
     /// The sound theme's listing, shared by every sound row of this dialog.
@@ -49,6 +52,7 @@ impl DraftState {
         Rc::new(Self {
             config: RefCell::new(config),
             dirty: Cell::new(false),
+            refused: Cell::new(false),
             renames: RefCell::new(Vec::new()),
             apply_buttons: RefCell::new(Vec::new()),
             themes: std::cell::OnceCell::new(),
@@ -65,8 +69,24 @@ impl DraftState {
 
     fn mark_dirty(&self) {
         self.dirty.set(true);
+        self.refresh_apply_buttons();
+    }
+
+    /// Marks whether a field shows a refused value, which holds Apply off.
+    fn set_refused(&self, refused: bool) {
+        self.refused.set(refused);
+        self.refresh_apply_buttons();
+    }
+
+    /// Whether Apply would commit: edits pending and none refused.
+    fn can_apply(&self) -> bool {
+        self.dirty.get() && !self.refused.get()
+    }
+
+    fn refresh_apply_buttons(&self) {
+        let on = self.can_apply();
         for btn in self.apply_buttons() {
-            btn.set_sensitive(true);
+            btn.set_sensitive(on);
         }
     }
 
@@ -78,7 +98,7 @@ impl DraftState {
     }
 
     fn register_apply_button(&self, btn: &gtk4::Button) {
-        btn.set_sensitive(self.dirty.get());
+        btn.set_sensitive(self.can_apply());
         self.apply_buttons.borrow_mut().push(btn.clone());
     }
 
@@ -90,6 +110,10 @@ impl DraftState {
     /// focus is therefore handed to the first focusable widget of the page
     /// the button sits on.
     fn commit(&self, app: &crate::application::Application) {
+        // Ctrl+S emits `clicked` even on an insensitive button.
+        if self.refused.get() {
+            return;
+        }
         let config = self.config.borrow().clone();
         for (old, new) in self.renames.borrow().iter() {
             let _ = app.workspace().borrow_mut().rename_profile(old, new);
@@ -592,6 +616,67 @@ fn build_profiles_page(
     page
 }
 
+/// The General group: the Name row renames the profile in the draft as the
+/// text changes. A refused name turns the row red and shows the model's
+/// reason as the group description until the text is valid again; the
+/// profile keeps its last accepted name meanwhile. Also returns the Name row,
+/// so the editor can bind Return to Apply on it.
+fn build_general_group(
+    profile_name: &str,
+    current_name: &Rc<RefCell<String>>,
+    draft: &Rc<DraftState>,
+    nav: &adw::NavigationView,
+) -> (adw::PreferencesGroup, adw::EntryRow) {
+    let general_group = adw::PreferencesGroup::builder().title("General").build();
+
+    let name_row = adw::EntryRow::builder().title("Name").build();
+    name_row.set_text(profile_name);
+
+    {
+        let current_name = Rc::clone(current_name);
+        let draft_name = Rc::clone(draft);
+        let nav_weak = nav.downgrade();
+        let original_name = profile_name.to_string();
+        let group_weak = general_group.downgrade();
+        name_row.connect_changed(move |row| {
+            let new_name = row.text().trim().to_string();
+            let old_name = current_name.borrow().clone();
+            let renamed = draft_name
+                .config
+                .borrow_mut()
+                .rename_profile_config(&old_name, &new_name);
+            let reason = renamed.as_ref().err().map(ToString::to_string);
+            if let Some(group) = group_weak.upgrade() {
+                group.set_description(reason.as_deref());
+            }
+            if reason.is_some() {
+                row.add_css_class("error");
+            } else {
+                row.remove_css_class("error");
+            }
+            draft_name.set_refused(reason.is_some());
+            if renamed.is_err() || new_name == old_name {
+                return;
+            }
+            // Collapse renames: only track original→current.
+            let mut renames = draft_name.renames.borrow_mut();
+            renames.retain(|(old, _)| *old != original_name);
+            renames.push((original_name.clone(), new_name.clone()));
+            drop(renames);
+            *current_name.borrow_mut() = new_name.clone();
+            draft_name.mark_dirty();
+            if let Some(nav) = nav_weak.upgrade() {
+                if let Some(page) = nav.visible_page() {
+                    page.set_title(&new_name);
+                }
+            }
+        });
+    }
+
+    general_group.add(&name_row);
+    (general_group, name_row)
+}
+
 /// Builds a profile editor subpage with grouped settings and deferred-apply.
 fn build_profile_editor(
     profile_name: &str,
@@ -612,49 +697,9 @@ fn build_profile_editor(
 
     let prefs_page = adw::PreferencesPage::new();
 
-    // ── General group ────────────────────────────────────────────────
-    let general_group = adw::PreferencesGroup::builder().title("General").build();
-
-    let name_row = adw::EntryRow::builder().title("Name").build();
-    name_row.set_text(profile_name);
-
-    {
-        let current_name = Rc::clone(&current_name);
-        let draft_name = Rc::clone(draft);
-        let nav_weak = nav.downgrade();
-        let original_name = profile_name.to_string();
-        name_row.connect_changed(move |row| {
-            let new_name = row.text().trim().to_string();
-            let old_name = current_name.borrow().clone();
-            if new_name.is_empty() || new_name == old_name {
-                return;
-            }
-            {
-                let mut cfg = draft_name.config.borrow_mut();
-                if cfg.rename_profile_config(&old_name, &new_name).is_err() {
-                    return;
-                }
-            }
-            // Collapse renames: only track original→current.
-            let mut renames = draft_name.renames.borrow_mut();
-            renames.retain(|(old, _)| *old != original_name);
-            renames.push((original_name.clone(), new_name.clone()));
-            drop(renames);
-            *current_name.borrow_mut() = new_name.clone();
-            draft_name.mark_dirty();
-            if let Some(nav) = nav_weak.upgrade() {
-                if let Some(page) = nav.visible_page() {
-                    page.set_title(&new_name);
-                }
-            }
-        });
-    }
-
-    general_group.add(&name_row);
-
     // Fix #8: removed the Default Profile switch — the star button in the
     // list page handles this now.
-
+    let (general_group, name_row) = build_general_group(profile_name, &current_name, draft, nav);
     prefs_page.add(&general_group);
 
     let list_features: FeatureLister = Rc::new(|widget: &gtk4::Widget, family: &str| {
@@ -1066,7 +1111,23 @@ fn build_profile_editor(
     sc.add_shortcut(enter);
     toolbar.add_controller(sc);
 
-    adw::NavigationPage::new(&toolbar, profile_name)
+    let page = adw::NavigationPage::new(&toolbar, profile_name);
+    // A refusal holds Apply off only while its field is on screen; the
+    // editor is rebuilt from the draft, with its accepted name, next time.
+    {
+        let draft = Rc::clone(draft);
+        page.connect_hidden(move |_| draft.set_refused(false));
+    }
+    {
+        let draft = Rc::clone(draft);
+        let name_row = name_row.downgrade();
+        page.connect_shown(move |_| {
+            if let Some(row) = name_row.upgrade() {
+                draft.set_refused(row.has_css_class("error"));
+            }
+        });
+    }
+    page
 }
 
 /// Edits the profile named in `current_name` in the draft and enables Apply.
@@ -1984,6 +2045,133 @@ mod tests {
             Default::default(),
             "other profiles are untouched"
         );
+    }
+
+    /// The reason is checked where the user reads it: in the open dialog,
+    /// visible, mapped, given room and painted, not just set as a property.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_refused_profile_name_says_why"]
+    fn a_refused_profile_name_says_why() {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let home = std::env::temp_dir().join(format!("tililix-prefs-name-{}", std::process::id()));
+        std::fs::create_dir_all(&home).expect("scratch config home");
+        std::env::set_var("XDG_CONFIG_HOME", &home);
+        assert!(crate::config_watcher::config_path().starts_with(&home));
+
+        let app = crate::application::Application::default();
+        let _ = app.seed_workspace();
+        app.set_config_for_test(three_profiles());
+        let window = crate::window::Window::new_empty(&app);
+        window.present();
+        let draft = DraftState::new(app.config());
+        let dialog = show_preferences_from_draft(&window, &draft, Some("work"));
+        pump(300);
+        let nav = find_nav(dialog.upcast_ref()).expect("the navigation view");
+        let page = nav.visible_page().expect("the editor page");
+        let row = row_titled::<adw::EntryRow>(&page, "Name");
+        let mut group = row.parent();
+        while let Some(w) = group.clone().filter(|w| !w.is::<adw::PreferencesGroup>()) {
+            group = w.parent();
+        }
+        let group: adw::PreferencesGroup = group.and_then(|g| g.downcast().ok()).expect("group");
+        // The label on screen whose text is `text`, if one is drawn.
+        let drawn = |text: &str| -> bool {
+            let mut stack = vec![group.clone().upcast::<gtk4::Widget>()];
+            while let Some(w) = stack.pop() {
+                if let Some(label) = w.downcast_ref::<gtk4::Label>() {
+                    if label.label() == text {
+                        return label.is_mapped()
+                            && label.width() > 0
+                            && label.height() > 0
+                            && painted(label.upcast_ref());
+                    }
+                }
+                let mut c = w.first_child();
+                while let Some(ch) = c {
+                    c = ch.next_sibling();
+                    stack.push(ch);
+                }
+            }
+            false
+        };
+
+        let taken = "Another profile is already called “home”.";
+        row.set_text("home");
+        pump(200);
+        assert!(row.has_css_class("error"));
+        assert!(drawn(taken), "the reason is drawn above the row");
+        row.set_text("  ");
+        pump(200);
+        assert!(drawn("A profile needs a name."));
+        assert!(!drawn(taken), "only the current reason shows");
+        assert!(draft.config.borrow().profiles.contains_key("work"));
+        assert!(!draft.dirty.get(), "a refused name renames nothing");
+
+        row.set_text("night");
+        pump(200);
+        assert!(!row.has_css_class("error"), "a valid name clears the error");
+        assert!(!drawn("A profile needs a name."));
+        assert!(draft.config.borrow().profiles.contains_key("night"));
+        assert!(draft.dirty.get());
+
+        // The draft still holds "night" while the field shows a taken name:
+        // Apply must not commit what the user no longer sees.
+        let apply = {
+            let mut stack = vec![page.clone().upcast::<gtk4::Widget>()];
+            let mut found = None;
+            while let Some(w) = stack.pop() {
+                if let Some(b) = w.downcast_ref::<gtk4::Button>() {
+                    if b.label().as_deref() == Some("Apply") {
+                        found = Some(b.clone());
+                        break;
+                    }
+                }
+                let mut c = w.first_child();
+                while let Some(ch) = c {
+                    c = ch.next_sibling();
+                    stack.push(ch);
+                }
+            }
+            found.expect("the editor's Apply button")
+        };
+        assert!(apply.is_sensitive(), "a valid rename can be applied");
+        row.set_text("home");
+        pump(200);
+        assert!(!apply.is_sensitive(), "no Apply while the name is refused");
+        apply.emit_clicked();
+        assert!(
+            !app.config().profiles.contains_key("night"),
+            "a forced click (Ctrl+S) commits nothing"
+        );
+        row.set_text("night");
+        pump(200);
+        assert!(apply.is_sensitive(), "a valid name brings Apply back");
+
+        dialog.force_close();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Whether rendering `widget` alone puts more than a handful of distinct
+    /// pixels down, i.e. it draws something rather than nothing.
+    fn painted(widget: &gtk4::Widget) -> bool {
+        let paintable = gtk4::WidgetPaintable::new(Some(widget));
+        let snapshot = gtk4::Snapshot::new();
+        let (w, h) = (widget.width(), widget.height());
+        gtk4::prelude::PaintableExt::snapshot(&paintable, &snapshot, w.into(), h.into());
+        let (Some(node), Some(renderer)) = (
+            snapshot.to_node(),
+            widget.native().and_then(|n| n.renderer()),
+        ) else {
+            return false;
+        };
+        let texture = renderer.render_texture(&node, None);
+        let stride = texture.width() as usize * 4;
+        let mut pixels = vec![0u8; stride * texture.height() as usize];
+        texture.download(&mut pixels, stride);
+        let distinct: std::collections::BTreeSet<&[u8; 4]> =
+            pixels.as_chunks::<4>().0.iter().collect();
+        distinct.len() > 8
     }
 
     #[test]
