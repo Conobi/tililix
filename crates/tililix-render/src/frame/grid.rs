@@ -3,7 +3,7 @@
 //! row as rows change. Owner thread; every method taking a `&Gl` needs that context current.
 
 use tililix_vt::snapshot::{SelectionSpan, Snapshot};
-use tililix_vt::{Cell, CellFlags};
+use tililix_vt::{Cell, CellFlags, Underline};
 
 use super::colors::FramePalette;
 use super::overlay::selected_cols;
@@ -61,7 +61,10 @@ fn pack_cell(cell: &Cell, view: &GridView, selected: bool, cursor: bool) -> [u32
     let style = bit(a.bold, STYLE_BOLD)
         | bit(a.italic, STYLE_ITALIC)
         | bit(a.dim, STYLE_FAINT)
-        | bit(a.underline && !a.invisible, STYLE_UNDERLINE)
+        | bit(
+            a.underline != Underline::None && !a.invisible,
+            STYLE_UNDERLINE,
+        )
         | bit(a.strikethrough && !a.invisible, STYLE_STRIKETHROUGH);
     let flags = bit(selected, FLAG_SELECTED)
         | bit(cursor, FLAG_CURSOR)
@@ -455,6 +458,19 @@ mod tests {
         let all = STYLE_BOLD | STYLE_ITALIC | STYLE_FAINT | STYLE_UNDERLINE | STYLE_STRIKETHROUGH;
         assert_eq!(all, 1 | 2 | 4 | 8 | 16);
         assert_eq!((t[0][1] >> 24, t[1][1] >> 24), (all, 0));
+    }
+
+    /// Shaders see one underline bit whatever the style.
+    #[test]
+    fn grid_pack_every_underline_style_sets_the_underline_bit() {
+        let t = row0(
+            &mut terminal(1, 6),
+            b"\x1b[4:1mA\x1b[4:2mB\x1b[4:3mC\x1b[4:4mD\x1b[4:5mE\x1b[24mF",
+            &params(),
+        );
+        let bits: Vec<u32> = t.iter().map(|c| c[1] >> 24).collect();
+        let u = STYLE_UNDERLINE;
+        assert_eq!(bits, vec![u, u, u, u, u, 0]);
     }
 
     #[test]

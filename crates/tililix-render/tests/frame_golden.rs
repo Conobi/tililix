@@ -122,6 +122,43 @@ fn decorations_and_url() {
     );
 }
 
+/// Each SGR 4 style over a four-cell run (two letters with descenders, two blanks), then a
+/// curly underline in an SGR 58 colour; a second row shows what reaches below the cell.
+#[test]
+fn underline_styles() {
+    let scene = Scene {
+        name: "underline_styles",
+        family: "Fira Code",
+        rows: 2,
+        cols: 29,
+        bytes: b"\x1b[4:1mgy  \x1b[0m \x1b[4:2mgy  \x1b[0m \x1b[4:3mgy  \x1b[0m \
+                 \x1b[4:4mgy  \x1b[0m \x1b[4:5mgy  \x1b[0m \x1b[4:3;58:2::230:60:60mgy  \x1b[0m",
+        kitty: false,
+    };
+    run(scene, no_tweak, |fx, p, img| {
+        let m = fx.metrics;
+        let lit = |x: u32, y: u32| luma(px(img, (x, y))) > 120;
+        // Double: one line a thickness above and one below the single underline's band.
+        let (t, x) = (m.underline_thickness, 7 * m.width + m.width / 2);
+        let y = m.underline_position.min(m.height + m.height / 4 - 2 * t);
+        assert!(
+            lit(x, y - t) && lit(x, y + t) && !lit(x, y),
+            "double: two lines around an empty band"
+        );
+        // Dotted: dots and gaps along the dot centres.
+        let row = m.underline_position + t / 2;
+        let dots: Vec<bool> = (17 * m.width..18 * m.width).map(|x| lit(x, row)).collect();
+        assert!(
+            dots.contains(&true) && dots.contains(&false),
+            "dotted: dots with gaps {dots:?}"
+        );
+        assert!(
+            fx.in_cell(p, img, 0, 27, |c| c[0] > 150 && c[1] < 120) > 0,
+            "coloured curly underline in its SGR 58 red"
+        );
+    });
+}
+
 #[test]
 fn cursor_block_inside_arrow() {
     let scene = Scene {

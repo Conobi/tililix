@@ -42,7 +42,7 @@ pub mod screen;
 pub mod snapshot;
 pub mod terminal;
 
-pub use cell::{Cell, CellAttributes, CellFlags, Color};
+pub use cell::{Cell, CellAttributes, CellFlags, Color, Underline};
 pub use input::{
     encode_focus, Key, KeyAction, KeyEncoder, KeyEvent, Modifiers, MouseAction, MouseButton,
     MouseEncoder,

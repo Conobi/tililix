@@ -3,13 +3,14 @@
 
 use std::mem::size_of;
 
-use tililix_vt::{Cell, CellFlags};
+use tililix_vt::{Cell, CellFlags, Underline};
 
 use super::colors::CellColors;
 use crate::font::raster::PAD;
 use crate::font::shape::{CellInput, CellKind, ShapedGlyph};
+use crate::font::sprite::underline_glyph;
 use crate::gl::instances::{glyph_flags, BgInstance, GlyphInstance};
-use crate::types::{AtlasFormat, CellMetrics, FontStyle, GlyphEntry, GlyphKey};
+use crate::types::{AtlasFormat, CellMetrics, FontId, FontStyle, GlyphEntry, GlyphFlags, GlyphKey};
 
 /// `glyph_cells` entry of a decoration quad (not redrawn by the block cursor).
 pub(super) const DECORATION: u16 = u16::MAX;
@@ -280,7 +281,8 @@ pub(super) fn place_glyphs(
     }
 }
 
-/// A per-cell line drawn from the cell metrics in the cell's fg.
+/// A per-cell solid line drawn from the cell metrics: a single underline in the cell's
+/// underline colour, a strikethrough in its fg.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Decoration {
     Underline,
@@ -297,7 +299,8 @@ pub(super) fn span(cell: &Cell) -> u32 {
 }
 
 /// Appends one quad per decorated cell (blank cells included, spacers and concealed cells
-/// skipped). Never breaks a shaping run: decorations are separate quads.
+/// skipped); `Underline` covers single underlines only (see `patterned_underlines`). Never
+/// breaks a shaping run: decorations are separate quads.
 pub(super) fn decorations(
     row: usize,
     cells: &[Cell],
@@ -312,16 +315,64 @@ pub(super) fn decorations(
     };
     let y = cell_y(row, m).saturating_add(i32::try_from(position).unwrap_or(i32::MAX));
     for (col, (cell, c)) in cells.iter().zip(colors).enumerate() {
-        let on = match which {
-            Decoration::Underline => cell.attrs.underline,
-            Decoration::Strikethrough => cell.attrs.strikethrough,
+        let (on, color) = match which {
+            Decoration::Underline => (cell.attrs.underline == Underline::Single, c.underline),
+            Decoration::Strikethrough => (cell.attrs.strikethrough, c.fg),
         };
         if on && !cell.attrs.invisible && !cell.flags.contains(CellFlags::WIDE_CHAR_SPACER) {
             let width = span(cell).saturating_mul(m.width);
             out.push(
-                anchored(solid(cell_x(col, m), y, width, thickness, c.fg), col, row),
+                anchored(solid(cell_x(col, m), y, width, thickness, color), col, row),
                 DECORATION,
             );
+        }
+    }
+}
+
+/// Appends the double, curly, dotted and dashed underlines: one cell-wide sprite quad per
+/// column a cell covers (the pattern repeats per column, so runs and wide cells join), in
+/// the cell's underline colour, skipping the cells `decorations` skips.
+pub(super) fn patterned_underlines(
+    row: usize,
+    cells: &[Cell],
+    colors: &[CellColors],
+    m: &CellMetrics,
+    lookup: &mut dyn FnMut(GlyphKey) -> Option<GlyphEntry>,
+    out: &mut RowState,
+) {
+    let baseline = cell_y(row, m).saturating_add(i32::try_from(m.baseline).unwrap_or(i32::MAX));
+    for (col, (cell, c)) in cells.iter().zip(colors).enumerate() {
+        if cell.attrs.invisible || cell.flags.contains(CellFlags::WIDE_CHAR_SPACER) {
+            continue;
+        }
+        let Some(glyph) = underline_glyph(cell.attrs.underline) else {
+            continue;
+        };
+        let key = GlyphKey {
+            font: FontId::SPRITE,
+            glyph,
+            flags: GlyphFlags::empty(),
+        };
+        let Some(e) = lookup(key).filter(|e| e.rect.w > 0 && e.rect.h > 0) else {
+            continue;
+        };
+        let y = baseline.saturating_add(i32::from(e.top));
+        for part in col..col + span(cell) as usize {
+            let x = cell_x(part, m).saturating_add(i32::from(e.left));
+            let quad = GlyphInstance {
+                x: sat_i16(x),
+                y: sat_i16(y),
+                w: e.rect.w,
+                h: e.rect.h,
+                atlas_x: e.rect.x,
+                atlas_y: e.rect.y,
+                color: c.underline,
+                bg: c.under,
+                flags: 0,
+                _pad: [0; 3],
+                cell: [0; 2],
+            };
+            out.push(anchored(quad, part, row), DECORATION);
         }
     }
 }
@@ -381,6 +432,7 @@ pub(super) mod tests {
     pub(in crate::frame) fn cc(fg: [u8; 4], bg: Option<[u8; 4]>) -> CellColors {
         CellColors {
             fg,
+            underline: fg,
             bg,
             plain_bg: [0, 0, 0],
             under: bg.unwrap_or([9, 9, 9, 255]),
@@ -620,14 +672,14 @@ pub(super) mod tests {
     #[test]
     fn decorations_use_the_metrics_and_span_wide_cells() {
         let mut a = vt_cell('a', CellFlags::empty());
-        a.attrs.underline = true;
+        a.attrs.underline = Underline::Single;
         let mut wide = vt_cell('漢', CellFlags::WIDE_CHAR);
-        wide.attrs.underline = true;
+        wide.attrs.underline = Underline::Single;
         wide.attrs.strikethrough = true;
         let mut spacer = vt_cell('\0', CellFlags::WIDE_CHAR_SPACER);
-        spacer.attrs.underline = true;
+        spacer.attrs.underline = Underline::Single;
         let mut blank = vt_cell(' ', CellFlags::empty());
-        blank.attrs.underline = true;
+        blank.attrs.underline = Underline::Single;
         let cells = [a, wide, spacer, blank];
         let colors = [cc(R, None), cc(W, None), cc(W, None), cc(W, None)];
         let mut s = RowState::default();
@@ -644,6 +696,81 @@ pub(super) mod tests {
         s.clear();
         decorations(1, &cells, &colors, &M, Decoration::Strikethrough, &mut s);
         assert_eq!(s.glyphs, vec![anchored(solid(10, 30, 20, 2, W), 1, 1)]);
+    }
+
+    #[test]
+    fn a_coloured_single_underline_takes_the_underline_colour() {
+        let mut a = vt_cell('a', CellFlags::empty());
+        a.attrs.underline = Underline::Single;
+        a.attrs.strikethrough = true;
+        let colors = [CellColors {
+            underline: B,
+            ..cc(R, None)
+        }];
+        let mut s = RowState::default();
+        decorations(0, &[a.clone()], &colors, &M, Decoration::Underline, &mut s);
+        decorations(0, &[a], &colors, &M, Decoration::Strikethrough, &mut s);
+        assert_eq!(
+            s.glyphs.iter().map(|g| g.color).collect::<Vec<_>>(),
+            vec![B, R],
+            "underline in its colour, strikethrough in the fg"
+        );
+    }
+
+    /// Patterned underlines are sprite quads, one per covered column, in the underline colour;
+    /// single and absent underlines are not looked up.
+    #[test]
+    fn patterned_underlines_tile_one_sprite_per_column() {
+        let mut dotted = vt_cell('a', CellFlags::empty());
+        dotted.attrs.underline = Underline::Dotted;
+        let mut wide = vt_cell('漢', CellFlags::WIDE_CHAR);
+        wide.attrs.underline = Underline::Curly;
+        let mut spacer = vt_cell('\0', CellFlags::WIDE_CHAR_SPACER);
+        spacer.attrs.underline = Underline::Curly;
+        let mut single = vt_cell('b', CellFlags::empty());
+        single.attrs.underline = Underline::Single;
+        let cells = [
+            dotted,
+            wide,
+            spacer,
+            single,
+            vt_cell('c', CellFlags::empty()),
+        ];
+        let under = |fg| CellColors {
+            underline: B,
+            ..cc(fg, None)
+        };
+        let colors = [under(W), under(R), under(R), under(W), under(W)];
+        let mut keys = Vec::new();
+        let mut lookup = |k: GlyphKey| {
+            keys.push(k);
+            Some(GlyphEntry {
+                left: 0,
+                top: -16,
+                ..entry(AtlasFormat::R8)
+            })
+        };
+        let mut s = RowState::default();
+        patterned_underlines(1, &cells, &colors, &M, &mut lookup, &mut s);
+        let expected = |glyph| GlyphKey {
+            font: FontId::SPRITE,
+            glyph: underline_glyph(glyph).expect("patterned"),
+            flags: GlyphFlags::empty(),
+        };
+        assert_eq!(
+            keys,
+            vec![expected(Underline::Dotted), expected(Underline::Curly)]
+        );
+        let placed: Vec<_> = s
+            .glyphs
+            .iter()
+            .map(|g| (g.x, g.y, g.color, g.cell))
+            .collect();
+        assert_eq!(
+            placed,
+            vec![(0, 20, B, [0, 1]), (10, 20, B, [1, 1]), (20, 20, B, [2, 1])]
+        );
+        assert_eq!(s.glyph_cells, vec![DECORATION; 3]);
     }
 
     #[test]
@@ -684,10 +811,14 @@ pub(super) mod tests {
     fn concealed_cells_get_no_decoration_and_no_redaction_block() {
         let mut hidden = vt_cell('a', CellFlags::empty());
         hidden.attrs.invisible = true;
-        hidden.attrs.underline = true;
+        hidden.attrs.underline = Underline::Single;
         hidden.attrs.strikethrough = true;
-        let (cells, colors) = ([hidden], [cc(W, Some(R))]);
+        let mut curly = hidden.clone();
+        curly.attrs.underline = Underline::Curly;
+        let (cells, colors) = ([hidden, curly], [cc(W, Some(R)), cc(W, Some(R))]);
         let mut s = RowState::default();
+        let mut lookup = |_| Some(entry(AtlasFormat::R8));
+        patterned_underlines(0, &cells, &colors, &M, &mut lookup, &mut s);
         decorations(0, &cells, &colors, &M, Decoration::Underline, &mut s);
         decorations(0, &cells, &colors, &M, Decoration::Strikethrough, &mut s);
         redacted_blocks(0, &cells, &colors, &M, &mut s);

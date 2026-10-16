@@ -12,6 +12,8 @@ use crate::types::{FrameParams, SrgbAlpha, UnfocusedEffects};
 pub(super) struct CellColors {
     /// Text and decoration colour after inverse, DECSCNM, dim and effects; a change breaks runs.
     pub fg: [u8; 4],
+    /// Underline colour: the SGR 58 colour with dim and effects (never inverted), else `fg`.
+    pub underline: [u8; 4],
     /// Background instance colour; `None` lets the clear show through.
     pub bg: Option<[u8; 4]>,
     /// Opaque colour under the cell before effects: the block cursor redraws its glyph in it.
@@ -121,8 +123,14 @@ impl FramePalette {
         let bg = self.background_role(cell, pond);
         let alpha = if cell.attrs.dim { 0.5 } else { 1.0 };
         let drawn_bg = bg.map(|c| self.with_effects(c, 1.0));
+        let fg = self.with_effects(fg, alpha);
+        let underline = match cell.attrs.underline_color {
+            Color::Rgb(r, g, b) => self.with_effects([r, g, b], alpha),
+            Color::Default => fg,
+        };
         CellColors {
-            fg: self.with_effects(fg, alpha),
+            fg,
+            underline,
             bg: drawn_bg,
             plain_bg: bg.unwrap_or(self.default_bg),
             under: drawn_bg.unwrap_or_else(|| straight(self.clear())),
@@ -324,6 +332,7 @@ pub(super) mod tests {
             c,
             CellColors {
                 fg: [200, 201, 202, 255],
+                underline: [200, 201, 202, 255],
                 bg: None,
                 plain_bg: TINT,
                 under: [30, 31, 46, 235]
@@ -346,6 +355,7 @@ pub(super) mod tests {
             c,
             CellColors {
                 fg: [10, 20, 30, 255],
+                underline: [10, 20, 30, 255],
                 bg: Some([40, 50, 60, 255]),
                 plain_bg: [40, 50, 60],
                 under: [40, 50, 60, 255]

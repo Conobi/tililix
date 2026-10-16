@@ -123,6 +123,14 @@ pub const GHOSTTY_STYLE_COLOR_PALETTE: GhosttyStyleColorTag = 1;
 /// Direct RGB color.
 pub const GHOSTTY_STYLE_COLOR_RGB: GhosttyStyleColorTag = 2;
 
+/// `GhosttySgrUnderline` values (`sgr.h`), carried in `GhosttyStyle::underline`.
+pub const GHOSTTY_SGR_UNDERLINE_NONE: i32 = 0;
+pub const GHOSTTY_SGR_UNDERLINE_SINGLE: i32 = 1;
+pub const GHOSTTY_SGR_UNDERLINE_DOUBLE: i32 = 2;
+pub const GHOSTTY_SGR_UNDERLINE_CURLY: i32 = 3;
+pub const GHOSTTY_SGR_UNDERLINE_DOTTED: i32 = 4;
+pub const GHOSTTY_SGR_UNDERLINE_DASHED: i32 = 5;
+
 /// Style color value union.
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -185,7 +193,7 @@ pub struct GhosttyStyle {
     pub strikethrough: bool,
     /// Overline flag.
     pub overline: bool,
-    /// Underline style (0 = none, nonzero = underline).
+    /// Underline style, one of `GHOSTTY_SGR_UNDERLINE_*`.
     pub underline: i32,
 }
 

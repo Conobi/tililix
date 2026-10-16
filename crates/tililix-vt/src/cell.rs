@@ -22,6 +22,19 @@ pub enum Color {
     Rgb(u8, u8, u8),
 }
 
+/// Underline style (SGR 4, 4:0–4:5, 21, 24). One byte, so `Cell` stays within 32 bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum Underline {
+    #[default]
+    None,
+    Single,
+    Double,
+    Curly,
+    Dotted,
+    Dashed,
+}
+
 /// Visual attributes for a terminal cell.
 ///
 /// Tracks foreground/background colors and text decoration flags.
@@ -36,8 +49,10 @@ pub struct CellAttributes {
     pub bold: bool,
     /// Italic text.
     pub italic: bool,
-    /// Underlined text.
-    pub underline: bool,
+    pub underline: Underline,
+    /// SGR 58 underline colour, palette indices already resolved; `Default` (SGR 59 or
+    /// never set) means the underline takes the text colour. Never swapped by inverse.
+    pub underline_color: Color,
     /// Strikethrough text.
     pub strikethrough: bool,
     /// Inverse/reverse video (already resolved via color swap).

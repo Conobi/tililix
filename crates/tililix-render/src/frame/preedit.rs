@@ -96,6 +96,7 @@ pub(super) fn build(
     };
     let plain = CellColors {
         fg: colors.fg,
+        underline: colors.fg,
         bg: None,
         plain_bg: rgb(colors.plain_bg),
         under: colors.plain_bg,

@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use unicode_width::UnicodeWidthChar;
 
-use crate::cell::{CellAttributes, CellFlags, Color};
+use crate::cell::{CellAttributes, CellFlags, Color, Underline};
 use crate::ffi;
 use crate::kitty_graphics::{
     KittyGraphics, PlacementIterator, PlacementLayer, PlacementRenderInfo,
@@ -803,7 +803,12 @@ fn resolve_cell(
         bg: if has_bg { rgb(bg) } else { Color::Default },
         bold: style.bold,
         italic: style.italic,
-        underline: style.underline != 0,
+        underline: underline_style(style.underline),
+        underline_color: if style.underline_color.is_set() {
+            rgb(resolve(style.underline_color, colors.foreground))
+        } else {
+            Color::Default
+        },
         strikethrough: style.strikethrough,
         inverse: false,
         dim: style.faint,
@@ -828,6 +833,18 @@ fn default_colour_flags(style: &ffi::GhosttyStyle) -> CellFlags {
         flags = flags | CellFlags::FG_IS_DEFAULT_FG;
     }
     flags
+}
+
+/// libghostty's underline style; an unknown non-zero value draws as a single line.
+fn underline_style(raw: i32) -> Underline {
+    match raw {
+        ffi::GHOSTTY_SGR_UNDERLINE_NONE => Underline::None,
+        ffi::GHOSTTY_SGR_UNDERLINE_DOUBLE => Underline::Double,
+        ffi::GHOSTTY_SGR_UNDERLINE_CURLY => Underline::Curly,
+        ffi::GHOSTTY_SGR_UNDERLINE_DOTTED => Underline::Dotted,
+        ffi::GHOSTTY_SGR_UNDERLINE_DASHED => Underline::Dashed,
+        _ => Underline::Single,
+    }
 }
 
 /// A resolved colour as an explicit (non-default) cell colour.
@@ -1292,6 +1309,51 @@ mod tests {
             }
         );
         assert_eq!(snap.screen().cell(0, 1).attrs.fg, Color::Rgb(40, 50, 60));
+    }
+
+    /// Every SGR underline form lands in the snapshot: `4` and `4:1` single, `4:2`–`4:5`,
+    /// `21` double, `4:0` and `24` clear.
+    #[test]
+    fn underline_styles_reach_the_snapshot() {
+        let (mut term, render, mut snap) = live(2, 20);
+        term.feed(b"a\x1b[4mb\x1b[4:1mc\x1b[4:2md\x1b[4:3me\x1b[4:4mf\x1b[4:5mg");
+        term.feed(b"\x1b[24mh\x1b[21mi\x1b[4:0mj\x1b[4:3m\x1b[24mk");
+        refresh(&mut term, &render, &mut snap);
+        let styles: Vec<Underline> = (0..11)
+            .map(|col| snap.screen().cell(0, col).attrs.underline)
+            .collect();
+        use Underline::*;
+        assert_eq!(
+            styles,
+            [None, Single, Single, Double, Curly, Dotted, Dashed, None, Double, None, None]
+        );
+    }
+
+    /// SGR 58 sets the underline colour (RGB as is, a palette index through the effective
+    /// palette, OSC 4 included), SGR 59 and SGR 0 clear it; inverse leaves it alone.
+    #[test]
+    fn underline_colour_is_resolved_and_cleared() {
+        let (mut term, render, mut snap) = live(2, 20);
+        scheme(&mut term);
+        term.feed(b"\x1b[4;58:2::9:8:7ma\x1b[58:5:1mb\x1b[59mc\x1b[58:2::1:1:1;7md\x1b[0;4me");
+        refresh(&mut term, &render, &mut snap);
+        let colour = |snap: &Snapshot, col| snap.screen().cell(0, col).attrs.underline_color;
+        assert_eq!(colour(&snap, 0), Color::Rgb(9, 8, 7));
+        assert_eq!(
+            colour(&snap, 1),
+            Color::Rgb(1, 2, 3),
+            "palette 1 of the scheme"
+        );
+        assert_eq!(colour(&snap, 2), Color::Default);
+        assert_eq!(colour(&snap, 3), Color::Rgb(1, 1, 1), "inverse keeps it");
+        assert_eq!(colour(&snap, 4), Color::Default);
+        term.feed(b"\x1b]4;1;rgb:ff/80/00\x07");
+        refresh(&mut term, &render, &mut snap);
+        assert_eq!(
+            colour(&snap, 1),
+            Color::Rgb(0xff, 0x80, 0x00),
+            "OSC 4 entry"
+        );
     }
 
     /// OSC 4 recolours cells using that entry, OSC 104 restores the scheme's;

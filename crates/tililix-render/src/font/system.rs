@@ -239,8 +239,7 @@ impl FontSystem {
             return None;
         }
         let bitmap = if key.font == FontId::SPRITE {
-            char::from_u32(key.glyph)
-                .and_then(|c| sprite::rasterize_sprite(c, &entry.metrics, span))
+            sprite::rasterize_glyph(key.glyph, &entry.metrics, span)
         } else {
             let font = self.fonts.font(key.font)?;
             // The packer adds a 1 px gutter, so a bitmap must stay one below the atlas cap.

@@ -93,6 +93,19 @@ impl Canvas {
         self.ctx.stroke()
     }
 
+    /// Fills the path `build` makes (non-zero winding) at full coverage over what is there;
+    /// antialiased.
+    pub(super) fn fill_path(
+        &self,
+        build: impl FnOnce(&cairo::Context),
+    ) -> Result<(), cairo::Error> {
+        self.ctx.set_operator(cairo::Operator::Over);
+        self.ctx.set_source_rgba(0.0, 0.0, 0.0, 1.0);
+        self.ctx.new_path();
+        build(&self.ctx);
+        self.ctx.fill()
+    }
+
     /// Fills the closed polygon through `points` (device px) at full coverage over what is
     /// there; antialiased.
     pub(super) fn fill_polygon(&self, points: &[(f64, f64)]) -> Result<(), cairo::Error> {

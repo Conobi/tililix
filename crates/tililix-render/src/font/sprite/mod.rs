@@ -1,14 +1,48 @@
-//! Procedural sprites (box drawing, block elements, braille, powerline) rasterised into the
-//! R8 atlas at the current cell size instead of coming from a font.
+//! Procedural sprites (box drawing, block elements, braille, powerline, patterned
+//! underlines) rasterised into the R8 atlas at the current cell size instead of coming from
+//! a font.
 
 mod block;
 mod box_drawing;
 mod braille;
 mod canvas;
 mod powerline;
+mod underline;
 
 use crate::types::{CellMetrics, GlyphBitmap};
 use canvas::Canvas;
+use tililix_vt::Underline;
+
+/// Sprite glyph id of the first underline pattern: past Unicode, so never a character.
+const UNDERLINE_BASE: u32 = 0x11_0000;
+
+/// Glyph id under `FontId::SPRITE` of a one-cell `style` underline. None for `None` and
+/// `Single`: a single underline is a solid quad, not a sprite.
+pub fn underline_glyph(style: Underline) -> Option<u32> {
+    match style {
+        Underline::None | Underline::Single => None,
+        _ => Some(UNDERLINE_BASE + style as u32),
+    }
+}
+
+/// Bitmap of sprite glyph `glyph`: a character `is_sprite` accepts (`span` cells) or an
+/// `underline_glyph` id (always one cell). None as for `rasterize_sprite`.
+pub fn rasterize_glyph(glyph: u32, metrics: &CellMetrics, span: u8) -> Option<GlyphBitmap> {
+    match glyph.checked_sub(UNDERLINE_BASE) {
+        Some(offset) => {
+            let style = [
+                Underline::Double,
+                Underline::Curly,
+                Underline::Dotted,
+                Underline::Dashed,
+            ]
+            .into_iter()
+            .find(|&s| s as u32 == offset)?;
+            underline::rasterize(style, metrics)
+        }
+        None => char::from_u32(glyph).and_then(|c| rasterize_sprite(c, metrics, span)),
+    }
+}
 
 /// Largest sprite side in device px: the R8 atlas cap, so no atlas could hold a larger one.
 const MAX_SIDE: u32 = 4096;

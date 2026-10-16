@@ -421,6 +421,14 @@ impl Renderer {
             rows::Decoration::Underline,
             state,
         );
+        rows::patterned_underlines(
+            row,
+            cells,
+            colors,
+            &ctx.metrics,
+            &mut |key| fonts.glyph(ctx.grid, key),
+            state,
+        );
         rows::place_glyphs(
             row,
             shaped,
