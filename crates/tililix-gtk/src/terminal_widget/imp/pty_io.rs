@@ -299,7 +299,7 @@ impl super::TerminalWidget {
         obj.note_output(shared.bytes_fed());
         for event in batch.into_ordered() {
             match event {
-                // pwd and its hash are stored on the parse thread; shaders read the hash.
+                // pwd and the shaders' copy of its path are stored on the parse thread.
                 AppliedEvent::PwdChanged => obj.note_shader_event(ShaderEvent::Directory),
                 AppliedEvent::Title(title) => {
                     *self.current_title.borrow_mut() = title.clone();
@@ -414,14 +414,14 @@ impl crate::terminal_widget::TerminalWidget {
         reported.or_else(|| self.child_dir())
     }
 
-    /// Hash of the last directory the shell reported, as the parse thread computed it; 0
-    /// when none or once the terminal is gone.
-    pub(crate) fn directory_hash(&self) -> u32 {
+    /// The last directory the shell reported (any host), as the parse thread stored it;
+    /// empty when none or once the terminal is gone.
+    pub(crate) fn directory_path(&self) -> Vec<u8> {
         self.imp()
             .shared
             .borrow()
             .as_ref()
-            .map_or(0, |shared| shared.directory_hash())
+            .map_or_else(Vec::new, |shared| shared.directory_path())
     }
 
     /// The `/proc` directory of the job in the foreground on this pane's PTY.

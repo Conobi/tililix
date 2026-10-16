@@ -8,12 +8,12 @@ pub const TILILIX_CLOCK_PERIOD_US: i64 = 8_192_000_000;
 pub const TIME_STEP_CAP_S: f32 = 0.1;
 
 /// Bytes of `TililixPane` under std140.
-pub const TILILIX_PANE_SIZE: usize = 224;
+pub const TILILIX_PANE_SIZE: usize = 272;
 /// Bytes allocated for `TililixShader` (GL may report 20, its last member's end).
 pub const TILILIX_SHADER_SIZE: usize = 32;
 
 /// `TililixPane`'s members and std140 offsets, in declaration order.
-pub const TILILIX_PANE_MEMBERS: [(&str, usize); 36] = [
+pub const TILILIX_PANE_MEMBERS: [(&str, usize); 40] = [
     ("tililixPaneRect", 0),
     ("tililixPaneContextColor", 16),
     ("tililixTabContextColor", 32),
@@ -50,6 +50,10 @@ pub const TILILIX_PANE_MEMBERS: [(&str, usize); 36] = [
     ("tililixPaneIndex", 200),
     ("tililixCursorDrawn", 204),
     ("tililixCellArea", 208),
+    ("tililixDirectoryWorld", 224),
+    ("tililixDirectoryDepth", 228),
+    ("tililixDirectoryTail", 232),
+    ("tililixDirectoryNames", 240),
 ];
 
 /// `TililixShader`'s members and std140 offsets.
@@ -73,6 +77,30 @@ pub enum OutputRate {
 pub struct TextTrack {
     pub hash: u32,
     pub changed_us: Option<i64>,
+}
+
+/// The tree a directory route starts from (`tililixDirectoryWorld`, `TILILIX_WORLD_*`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DirectoryWorld {
+    /// No directory reported.
+    #[default]
+    Unknown = 0,
+    Root = 1,
+    Home = 2,
+}
+
+/// Names a route hashes one by one (`tililixDirectoryNames`, two `uvec4`s).
+pub const DIRECTORY_NAMES: usize = 8;
+
+/// The working directory as a walk down from its world's root: `depth` components below it,
+/// the text hashes of the first `DIRECTORY_NAMES` (0 past `depth`) and `tail`, the hash of the
+/// rest joined by `/` (0: none). The default is the unknown directory, all zeros.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DirectoryRoute {
+    pub world: DirectoryWorld,
+    pub depth: u32,
+    pub names: [u32; DIRECTORY_NAMES],
+    pub tail: u32,
 }
 
 /// A counted press: where (pane px, y up from the pane's bottom-left) and when.
@@ -134,6 +162,8 @@ pub struct PaneInputs {
     pub title: TextTrack,
     pub tab_name: TextTrack,
     pub directory: TextTrack,
+    /// `directory`'s route; the pane moves both in one step, so they never differ by a frame.
+    pub directory_route: DirectoryRoute,
     pub layout: PaneLayout,
     pub window_maximized: bool,
     /// Resolved context colours, raw sRGB / 255; alpha 0 = no context.
@@ -236,6 +266,13 @@ pub fn pane_block(inputs: &PaneInputs, facts: &FrameFacts, now_us: i64) -> [u8; 
         i32::from(facts.cursor_drawn),
     ]);
     out.floats(&facts.cell_area);
+    let route = &inputs.directory_route;
+    out.ints(&[route.world as i32, int(route.depth)])
+        .uint(route.tail)
+        .align(16);
+    for name in route.names {
+        out.uint(name);
+    }
     out.bytes
 }
 
@@ -257,9 +294,8 @@ fn int(value: u32) -> i32 {
     i32::try_from(value).unwrap_or(i32::MAX)
 }
 
-/// Sequential std140 writer: both Tililix blocks are 4-byte members end to end in declaration
-/// order (every vector starts on its std140 alignment, no padding before the last member), so
-/// the order gives the offsets.
+/// Sequential std140 writer: both Tililix blocks are 4-byte words in declaration order, so the
+/// order gives the offsets; `align` skips the one gap std140 leaves (before the `uvec4` array).
 struct Pack<const N: usize> {
     bytes: [u8; N],
     at: usize,
@@ -295,6 +331,12 @@ impl<const N: usize> Pack<N> {
 
     fn uint(&mut self, value: u32) -> &mut Self {
         self.word(value.to_ne_bytes())
+    }
+
+    /// Moves to the next multiple of `to` bytes; the skipped bytes stay 0.
+    fn align(&mut self, to: usize) -> &mut Self {
+        self.at = self.at.next_multiple_of(to);
+        self
     }
 }
 
@@ -352,6 +394,12 @@ mod tests {
             directory: TextTrack {
                 hash: 0xF448_83B6,
                 changed_us: Some(now + 1_000),
+            },
+            directory_route: DirectoryRoute {
+                world: DirectoryWorld::Home,
+                depth: 11,
+                names: [1, 2, 3, 4, 5, 6, 7, 8],
+                tail: 0xABCD,
             },
             layout: PaneLayout {
                 rect: [0.5, 0.0, 0.5, 0.75],
@@ -438,9 +486,22 @@ mod tests {
         assert_eq!(u(&b, offset("tililixTitleHash")), 0xD503_D7BF);
         assert_eq!(u(&b, offset("tililixTabNameHash")), 7);
         assert_eq!(u(&b, offset("tililixDirectoryHash")), 0xF448_83B6);
+        assert_eq!(i(&b, offset("tililixDirectoryWorld")), 2);
+        assert_eq!(i(&b, offset("tililixDirectoryDepth")), 11);
+        assert_eq!(u(&b, offset("tililixDirectoryTail")), 0xABCD);
         assert_eq!(
-            TILILIX_PANE_MEMBERS.last().map(|&(_, at)| at + 16),
-            Some(TILILIX_PANE_SIZE)
+            &b[236..240],
+            &[0; 4],
+            "std140 padding before the uvec4 array"
+        );
+        let names: Vec<u32> = (0..8)
+            .map(|k| u(&b, offset("tililixDirectoryNames") + 4 * k))
+            .collect();
+        assert_eq!(names, [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(
+            TILILIX_PANE_MEMBERS.last(),
+            Some(&("tililixDirectoryNames", TILILIX_PANE_SIZE - 2 * 16)),
+            "the block ends with uvec4[2]"
         );
     }
 
@@ -466,6 +527,12 @@ mod tests {
         ];
         assert_eq!(ints.map(|name| i(&b, offset(name))), [15, 1, 1, 1]);
         assert_eq!(f(&b, offset("tililixTabTime")), 1.0);
+        assert!(
+            b[offset("tililixDirectoryWorld")..]
+                .iter()
+                .all(|&byte| byte == 0),
+            "an unknown directory: world, depth, tail and names 0"
+        );
     }
 
     #[test]
@@ -548,6 +615,14 @@ mod tests {
         }
         words.push(iw(facts.cursor_drawn.into()));
         words.extend(facts.cell_area.map(fw));
+        let route = &inputs.directory_route;
+        words.extend([
+            (route.world as i32).to_ne_bytes(),
+            iw(route.depth.into()),
+            route.tail.to_ne_bytes(),
+            [0; 4],
+        ]);
+        words.extend(route.names.map(u32::to_ne_bytes));
         words
     }
 
@@ -557,6 +632,22 @@ mod tests {
 
     fn floats4() -> impl Strategy<Value = [f32; 4]> {
         prop::array::uniform4(any::<f32>())
+    }
+
+    prop_compose! {
+        fn directory_route()(
+            world in 0..3usize,
+            depth in any::<u32>(),
+            names in prop::array::uniform8(any::<u32>()),
+            tail in any::<u32>(),
+        ) -> DirectoryRoute {
+            DirectoryRoute {
+                world: [DirectoryWorld::Unknown, DirectoryWorld::Root, DirectoryWorld::Home][world],
+                depth,
+                names,
+                tail,
+            }
+        }
     }
 
     prop_compose! {
@@ -572,6 +663,7 @@ mod tests {
             tab_size in prop::array::uniform2(any::<f32>()),
             counts in prop::array::uniform4(any::<u32>()),
             maximized in any::<bool>(),
+            route in directory_route(),
         ) -> PaneInputs {
             let track = |hash, changed_us| TextTrack { hash, changed_us };
             PaneInputs {
@@ -589,6 +681,7 @@ mod tests {
                 title: track(hashes[0], instants[4]),
                 tab_name: track(hashes[1], instants[5]),
                 directory: track(hashes[2], instants[0]),
+                directory_route: route,
                 layout: PaneLayout {
                     rect: colours[0],
                     tab_size_px: tab_size,

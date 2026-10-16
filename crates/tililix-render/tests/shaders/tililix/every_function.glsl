@@ -19,6 +19,8 @@ float probe() {
         + float(tililixTitleHash & 255u) + tililixTitleAge
         + float(tililixTabNameHash & 255u) + tililixTabNameAge
         + float(tililixDirectoryHash & 255u) + tililixDirectoryAge
+        + float(tililixDirectoryWorld + tililixDirectoryDepth) + float(tililixDirectoryTail & 255u)
+        + float((tililixDirectoryNames[0].x ^ tililixDirectoryNames[1].w) & 255u)
         + float(tililixEdges + tililixNeighbours + tililixPaneCount + tililixPaneIndex)
         + float(tililixCursorDrawn)
         + float(tililixBufferFrame.x + tililixBufferFrame.y + tililixBufferFrame.z + tililixBufferFrame.w)

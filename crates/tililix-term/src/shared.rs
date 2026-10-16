@@ -48,9 +48,10 @@ pub struct TerminalShared {
     fed: AtomicU64,
     /// Bytes fed so far, bumped with `fed` under the terminal lock.
     bytes: AtomicU64,
-    /// `text_hash` of the last directory the shell reported (0: none or cleared), written by
-    /// `merge_events` before the report's event is merged.
-    directory: AtomicU32,
+    /// The last directory the shell reported, host dropped (empty: none or cleared), written
+    /// by `merge_events` before the report's event is merged. Kept whole, not hashed, so the
+    /// UI derives the hash and the route from one read. Never held with another lock.
+    directory: Mutex<Vec<u8>>,
 }
 
 impl TerminalShared {
@@ -63,7 +64,7 @@ impl TerminalShared {
             events: Mutex::new(PendingEvents::default()),
             fed: AtomicU64::new(0),
             bytes: AtomicU64::new(0),
-            directory: AtomicU32::new(0),
+            directory: Mutex::new(Vec::new()),
         })
     }
 
@@ -145,11 +146,11 @@ impl TerminalShared {
         self.bytes.load(Ordering::Acquire)
     }
 
-    /// `text_hash` of the last directory the shell reported (OSC 7 / OSC 9;9, any host), 0
+    /// The last directory the shell reported (OSC 7 / OSC 9;9, decoded, any host), empty
     /// before any or after an empty report. The wake that applies `PwdChanged` reads the new
     /// value.
-    pub fn directory_hash(&self) -> u32 {
-        self.directory.load(Ordering::Acquire)
+    pub fn directory_path(&self) -> Vec<u8> {
+        self.directory.lock().clone()
     }
 
     /// True when a feed landed after the snapshot that counted `painted`.
@@ -167,7 +168,7 @@ impl TerminalShared {
     }
 
     /// Parse thread: merges events (never with the terminal lock held). A `PwdReported`
-    /// first moves the directory hash, then sets the flag.
+    /// first moves the directory path, then sets the flag.
     ///
     /// Leaves `events` empty with its capacity, ready for the next slice.
     pub fn merge_events(&self, events: &mut Vec<TerminalEvent>) {
@@ -189,16 +190,13 @@ impl TerminalShared {
         }
     }
 
-    /// Folds one directory report into the hash: a path (host dropped) → its hash, an empty
-    /// report → 0, anything else leaves it.
+    /// Folds one directory report into the path: a path replaces it (host dropped), an empty
+    /// report clears it, anything else leaves it.
     fn note_directory(&self, raw: &[u8]) {
         use tililix_core::osc7::{hashed_path, HashedPath};
         match hashed_path(raw) {
-            HashedPath::Path(path) => self.directory.store(
-                tililix_core::shader_inputs::text_hash(&path),
-                Ordering::Release,
-            ),
-            HashedPath::Clear => self.directory.store(0, Ordering::Release),
+            HashedPath::Path(path) => *self.directory.lock() = path,
+            HashedPath::Clear => self.directory.lock().clear(),
             HashedPath::Ignore => {}
         }
     }
@@ -495,33 +493,31 @@ mod wake_tests {
     }
 
     #[test]
-    fn directory_hash_follows_reports_from_any_host() {
+    fn directory_path_follows_reports_from_any_host() {
         let s = shared();
-        assert_eq!(s.directory_hash(), 0);
+        assert_eq!(s.directory_path(), b"");
         s.merge_events(&mut vec![TerminalEvent::PwdReported(
-            b"file://elsewhere/home/user".to_vec(),
+            b"file://elsewhere/srv/caf%C3%A9".to_vec(),
         )]);
-        assert_eq!(s.directory_hash(), 0xF448_83B6);
-        // Split so the literal does not read as a machine's home path.
-        let nested = concat!("kitty-shell-cwd://h/home/user", "/src");
+        assert_eq!(s.directory_path(), "/srv/café".as_bytes());
         s.merge_events(&mut vec![TerminalEvent::PwdReported(
-            nested.as_bytes().to_vec(),
+            b"kitty-shell-cwd://h/srv/%41".to_vec(),
         )]);
-        assert_eq!(s.directory_hash(), 0x8204_9EB8);
+        assert_eq!(s.directory_path(), b"/srv/%41", "kitty paths are raw");
     }
 
     #[test]
-    fn directory_hash_ignores_a_malformed_report_and_clears_on_an_empty_one() {
+    fn directory_path_ignores_a_malformed_report_and_clears_on_an_empty_one() {
         let s = shared();
         s.merge_events(&mut vec![TerminalEvent::PwdReported(
-            b"file:///home/user".to_vec(),
+            b"file:///srv/x".to_vec(),
         )]);
         s.merge_events(&mut vec![TerminalEvent::PwdReported(
-            b"http://h/x".to_vec(),
+            b"http://h/y".to_vec(),
         )]);
-        assert_eq!(s.directory_hash(), 0xF448_83B6);
+        assert_eq!(s.directory_path(), b"/srv/x");
         s.merge_events(&mut vec![TerminalEvent::PwdReported(Vec::new())]);
-        assert_eq!(s.directory_hash(), 0);
+        assert_eq!(s.directory_path(), b"");
     }
 
     #[test]

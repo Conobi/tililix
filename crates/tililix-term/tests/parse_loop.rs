@@ -815,10 +815,10 @@ fn bytes_fed_matches_the_fed_slices() {
     assert_eq!(pane.shared.bytes_fed(), fed as u64);
 }
 
-/// A report from another host still names a directory for shaders; the hash is ready by the
+/// A report from another host still names a directory for shaders; the path is ready by the
 /// time the wake applies `PwdChanged`.
 #[test]
-fn directory_hash_follows_a_remote_osc_7_report() {
+fn directory_path_follows_a_remote_osc_7_report() {
     let pane = Pane::start(
         61,
         &[
@@ -830,5 +830,5 @@ fn directory_hash_follows_a_remote_osc_7_report() {
     );
     let seen = pane.pump_until(|event| *event == AppliedEvent::PwdChanged);
     assert!(seen.contains(&AppliedEvent::PwdChanged), "{seen:?}");
-    assert_eq!(pane.shared.directory_hash(), 0xF448_83B6);
+    assert_eq!(pane.shared.directory_path(), b"/home/user");
 }

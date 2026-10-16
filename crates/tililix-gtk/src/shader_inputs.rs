@@ -2,12 +2,18 @@
 //! Shadertoy's mouse, the output rate, the layout and context colours its tab pushes, the
 //! date and whether its window is maximised. Each pane keeps a [`PaneTrack`];
 //! `TerminalWidget::pane_inputs` turns it into one frame's `PaneInputs`. Titles, tab names
-//! and directories reach shaders only as hashes.
+//! and directories reach shaders only as hashes (a directory also as its route of hashed
+//! names).
+
+use std::sync::OnceLock;
 
 use gtk4::prelude::*;
-use tililix_core::shader_inputs::{text_hash, MouseTrack, OutputMeter, OutputRate as MeterRate};
+use tililix_core::shader_inputs::{
+    directory_route, text_hash, MouseTrack, OutputMeter, OutputRate as MeterRate, World,
+};
 use tililix_render::shader::inputs::{
-    Click, MouseInputs, OutputRate, PaneInputs, PaneLayout, TextTrack,
+    Click, DirectoryRoute, DirectoryWorld, MouseInputs, OutputRate, PaneInputs, PaneLayout,
+    TextTrack,
 };
 
 use crate::pane_surface::SurfaceGeometry;
@@ -40,6 +46,14 @@ struct Around {
     date: [f32; 4],
 }
 
+/// The directory's hash track and its route: one value, so a frame never pairs the route of
+/// one directory with the hash or age of another.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct DirectoryTrack {
+    text: TextTrack,
+    route: DirectoryRoute,
+}
+
 /// One pane's record of its shader inputs, on the main thread; instants are µs of
 /// `glib::monotonic_time`.
 #[derive(Debug, Default)]
@@ -53,7 +67,7 @@ pub(crate) struct PaneTrack {
     meter: OutputMeter,
     mouse: MouseTrack,
     title: TextTrack,
-    directory: TextTrack,
+    directory: DirectoryTrack,
     layout: PaneLayout,
     pane_context: [f32; 4],
     tab_context: [f32; 4],
@@ -74,20 +88,32 @@ impl PaneTrack {
         }
     }
 
-    /// Moves the title or directory track to `hash` at `now_us`; `false` when the hash did
-    /// not change (nothing recorded, no wake). Other events always count as a change.
-    fn set_text(&mut self, event: ShaderEvent, hash: u32, now_us: i64) -> bool {
-        let track = match event {
-            ShaderEvent::Title => &mut self.title,
-            ShaderEvent::Directory => &mut self.directory,
-            _ => return true,
-        };
-        if track.hash == hash {
+    /// Moves the title track to `hash` at `now_us`; `false` when the hash did not change
+    /// (nothing recorded, no wake).
+    fn set_title(&mut self, hash: u32, now_us: i64) -> bool {
+        if self.title.hash == hash {
             return false;
         }
-        *track = TextTrack {
+        self.title = TextTrack {
             hash,
             changed_us: Some(now_us),
+        };
+        true
+    }
+
+    /// Moves the directory to `path` (empty: unknown) at `now_us`, hash, age and route at
+    /// once, the route read against `home`; `false` when the hash did not change.
+    fn set_directory(&mut self, path: &[u8], home: Option<&[u8]>, now_us: i64) -> bool {
+        let hash = text_hash(path);
+        if self.directory.text.hash == hash {
+            return false;
+        }
+        self.directory = DirectoryTrack {
+            text: TextTrack {
+                hash,
+                changed_us: Some(now_us),
+            },
+            route: route_of(path, home),
         };
         true
     }
@@ -120,7 +146,8 @@ impl PaneTrack {
             },
             title: self.title,
             tab_name: around.tab_name,
-            directory: self.directory,
+            directory: self.directory.text,
+            directory_route: self.directory.route,
             layout: self.layout,
             window_maximized: around.window_maximized,
             pane_context: self.pane_context,
@@ -137,6 +164,32 @@ fn render_rate(rate: MeterRate) -> OutputRate {
         MeterRate::Normal => OutputRate::Normal,
         MeterRate::Flooding => OutputRate::Flooding,
     }
+}
+
+/// `path`'s route as shaders read it; an empty path is the unknown directory.
+fn route_of(path: &[u8], home: Option<&[u8]>) -> DirectoryRoute {
+    if path.is_empty() {
+        return DirectoryRoute::default();
+    }
+    let route = directory_route(path, home);
+    DirectoryRoute {
+        world: match route.world {
+            World::Root => DirectoryWorld::Root,
+            World::Home => DirectoryWorld::Home,
+        },
+        depth: route.depth,
+        names: route.names,
+        tail: route.tail,
+    }
+}
+
+/// This user's home directory (`$HOME`, else the password database), read once. Reports
+/// from another machine are matched against it too, so they land in the root world.
+fn local_home() -> Option<&'static [u8]> {
+    use std::os::unix::ffi::OsStringExt;
+    static HOME: OnceLock<Vec<u8>> = OnceLock::new();
+    let home = HOME.get_or_init(|| glib::home_dir().into_os_string().into_vec());
+    Some(home.as_slice()).filter(|home| !home.is_empty())
 }
 
 /// Shadertoy's `iDate`: year, month 0–11, day 1–31, seconds since local midnight.
@@ -230,19 +283,17 @@ impl TerminalWidget {
     /// pane. A title or directory event whose hash did not change records and wakes nothing.
     pub(crate) fn note_shader_event(&self, event: ShaderEvent) {
         let now_us = glib::monotonic_time();
-        let hash = match event {
-            ShaderEvent::Title => Some(text_hash(self.current_title().as_bytes())),
-            ShaderEvent::Directory => Some(self.directory_hash()),
-            _ => None,
-        };
+        let title = (event == ShaderEvent::Title).then(|| self.current_title());
+        let directory = (event == ShaderEvent::Directory).then(|| self.directory_path());
         let wake = {
             let mut track = self.shader_track().borrow_mut();
-            let wake = match hash {
-                Some(hash) => track.set_text(event, hash, now_us),
-                None => {
-                    track.record(event, now_us);
-                    true
-                }
+            let wake = if let Some(title) = title {
+                track.set_title(text_hash(title.as_bytes()), now_us)
+            } else if let Some(path) = directory {
+                track.set_directory(&path, local_home(), now_us)
+            } else {
+                track.record(event, now_us);
+                true
             };
             #[cfg(test)]
             if wake {
@@ -434,13 +485,14 @@ mod tests {
     #[test]
     fn a_text_moves_only_when_its_hash_changes() {
         let mut track = PaneTrack::default();
+        assert!(!track.set_title(0, 5), "no title is the starting state");
+        assert!(track.set_title(0xD503_D7BF, 10));
+        assert!(!track.set_title(0xD503_D7BF, 20));
         assert!(
-            !track.set_text(ShaderEvent::Title, 0, 5),
-            "no title is the starting state"
+            !track.set_directory(b"", None, 25),
+            "no directory is the starting state"
         );
-        assert!(track.set_text(ShaderEvent::Title, 0xD503_D7BF, 10));
-        assert!(!track.set_text(ShaderEvent::Title, 0xD503_D7BF, 20));
-        assert!(track.set_text(ShaderEvent::Directory, 0xF448_83B6, 30));
+        assert!(track.set_directory(b"/home/user", None, 30));
         let frame = track.frame(40, Around::default());
         assert_eq!(
             frame.title,
@@ -455,6 +507,62 @@ mod tests {
                 hash: 0xF448_83B6,
                 changed_us: Some(30)
             }
+        );
+    }
+
+    /// Hash, age and route of a directory reach the same frame, and an unchanged directory
+    /// moves none of them.
+    #[test]
+    fn a_directory_moves_its_hash_age_and_route_together() {
+        let home: Option<&[u8]> = Some(b"/srv/ann");
+        let mut track = PaneTrack::default();
+        let unknown = track.frame(0, Around::default());
+        assert_eq!(
+            (unknown.directory, unknown.directory_route),
+            (TextTrack::default(), DirectoryRoute::default())
+        );
+        assert!(track.set_directory(b"/srv/ann/src/x", home, 10));
+        let frame = track.frame(15, Around::default());
+        assert_eq!(
+            frame.directory,
+            TextTrack {
+                hash: text_hash(b"/srv/ann/src/x"),
+                changed_us: Some(10)
+            }
+        );
+        let route = frame.directory_route;
+        assert_eq!(
+            (route.world, route.depth, route.tail),
+            (DirectoryWorld::Home, 2, 0)
+        );
+        assert_eq!(route.names[..3], [text_hash(b"src"), text_hash(b"x"), 0]);
+        assert!(!track.set_directory(b"/srv/ann/src/x", home, 20));
+        let same = track.frame(25, Around::default());
+        assert_eq!(
+            (same.directory, same.directory_route),
+            (frame.directory, frame.directory_route)
+        );
+        assert!(track.set_directory(b"/srv/anna", home, 30));
+        let frame = track.frame(35, Around::default());
+        assert_eq!(frame.directory.changed_us, Some(30));
+        assert_eq!(
+            (frame.directory_route.world, frame.directory_route.depth),
+            (DirectoryWorld::Root, 2)
+        );
+        assert!(
+            track.set_directory(b"", home, 40),
+            "an empty report clears it"
+        );
+        let frame = track.frame(45, Around::default());
+        assert_eq!(
+            (frame.directory, frame.directory_route),
+            (
+                TextTrack {
+                    hash: 0,
+                    changed_us: Some(40)
+                },
+                DirectoryRoute::default()
+            )
         );
     }
 
@@ -688,6 +796,11 @@ mod display_tests {
         assert!(inputs.title.changed_us.is_some_and(|at| at >= before));
         assert_eq!(inputs.directory.hash, 0xF448_83B6);
         assert!(inputs.directory.changed_us.is_some_and(|at| at >= before));
+        assert_ne!(
+            inputs.directory_route.world,
+            DirectoryWorld::Unknown,
+            "the route moves with the hash"
+        );
         assert!(inputs.bell_us.is_some_and(|at| at >= before));
         assert!(inputs.notification_us.is_some_and(|at| at >= before));
         assert!(inputs.output_us.is_some_and(|at| at >= before));

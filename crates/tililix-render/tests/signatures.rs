@@ -718,9 +718,10 @@ fn shader_library_is_not_send() {
 fn tililix_shader_signatures() {
     use tililix_render::shader::dialect::ShaderDialect;
     use tililix_render::shader::inputs::{
-        self, Click, FrameFacts, MouseInputs, OutputRate, PaneInputs, PaneLayout, TextTrack,
-        TILILIX_CLOCK_PERIOD_US, TILILIX_PANE_MEMBERS, TILILIX_PANE_SIZE, TILILIX_SHADER_MEMBERS,
-        TILILIX_SHADER_SIZE, TIME_STEP_CAP_S,
+        self, Click, DirectoryRoute, DirectoryWorld, FrameFacts, MouseInputs, OutputRate,
+        PaneInputs, PaneLayout, TextTrack, DIRECTORY_NAMES, TILILIX_CLOCK_PERIOD_US,
+        TILILIX_PANE_MEMBERS, TILILIX_PANE_SIZE, TILILIX_SHADER_MEMBERS, TILILIX_SHADER_SIZE,
+        TIME_STEP_CAP_S,
     };
     use tililix_render::shader::source::{ShaderSource, SourceError};
     use tililix_render::shader::tililix::{
@@ -777,8 +778,14 @@ fn tililix_shader_signatures() {
         TILILIX_PANE_SIZE,
         TILILIX_SHADER_SIZE,
     );
-    let _: [(&str, usize); 36] = TILILIX_PANE_MEMBERS;
+    let _: [(&str, usize); 40] = TILILIX_PANE_MEMBERS;
     let _: [(&str, usize); 2] = TILILIX_SHADER_MEMBERS;
+    let _: [DirectoryWorld; 3] = [
+        DirectoryWorld::Unknown,
+        DirectoryWorld::Root,
+        DirectoryWorld::Home,
+    ];
+    let _: [u32; DIRECTORY_NAMES] = DirectoryRoute::default().names;
     let _: fn(i64) -> f32 = inputs::wrapped_seconds;
     let _: fn(Option<i64>, i64) -> f32 = inputs::age_seconds;
     let _: fn(&PaneInputs, &FrameFacts, i64) -> [u8; TILILIX_PANE_SIZE] = inputs::pane_block;
@@ -804,6 +811,12 @@ fn tililix_shader_signatures() {
         },
         tab_name: TextTrack::default(),
         directory: TextTrack::default(),
+        directory_route: DirectoryRoute {
+            world: DirectoryWorld::Home,
+            depth: 0,
+            names: [0; DIRECTORY_NAMES],
+            tail: 0,
+        },
         layout: PaneLayout {
             rect: [0.0; 4],
             tab_size_px: [0.0; 2],

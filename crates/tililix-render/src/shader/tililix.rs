@@ -185,6 +185,10 @@ const TILILIX_BLOCKS: &str = "layout(std140) uniform TililixPane {
     int   tililixPaneIndex;
     int   tililixCursorDrawn;
     vec4  tililixCellArea;
+    int   tililixDirectoryWorld;
+    int   tililixDirectoryDepth;
+    uint  tililixDirectoryTail;
+    uvec4 tililixDirectoryNames[2];
 };
 layout(std140) uniform TililixShader {
     ivec4 tililixBufferFrame;
@@ -193,7 +197,7 @@ layout(std140) uniform TililixShader {
 ";
 
 /// The prelude's constants: clock period, grid style and flag bits, edges, output rates,
-/// mouse buttons.
+/// mouse buttons, directory worlds.
 const CONSTANTS: &str = "#define TILILIX_CLOCK_PERIOD 8192.0
 #define TILILIX_STYLE_BOLD 1u
 #define TILILIX_STYLE_ITALIC 2u
@@ -215,6 +219,9 @@ const CONSTANTS: &str = "#define TILILIX_CLOCK_PERIOD 8192.0
 #define TILILIX_BUTTON_LEFT 1
 #define TILILIX_BUTTON_MIDDLE 2
 #define TILILIX_BUTTON_RIGHT 4
+#define TILILIX_WORLD_UNKNOWN 0
+#define TILILIX_WORLD_ROOT 1
+#define TILILIX_WORLD_HOME 2
 ";
 
 /// Samplers of every Tililix program, units 0–4. GLSL 330 and ES 3.0 have no `binding =`, so
@@ -738,7 +745,8 @@ void main() {
         TILILIX_CLOCK_PERIOD_US, TILILIX_PANE_MEMBERS, TILILIX_SHADER_MEMBERS,
     };
 
-    /// (name, std140 offset) of each member of `block` in the prelude, from its GLSL types.
+    /// (name, std140 offset) of each member of `block` in the prelude, from its GLSL types; an
+    /// array is named without its subscript.
     fn std140_members(block: &str) -> Vec<(String, usize)> {
         let start = TILILIX_BLOCKS
             .find(&format!("uniform {block} {{"))
@@ -751,14 +759,27 @@ void main() {
             .map(|line| {
                 let mut parts = line.split_whitespace();
                 let (ty, name) = (parts.next().expect("a type"), parts.next().expect("a name"));
-                let size = match ty {
-                    "vec4" | "ivec4" => 16,
+                let name = name.trim_end_matches(';');
+                let (name, count) = match name.split_once('[') {
+                    Some((name, count)) => {
+                        let count: usize = count.trim_end_matches(']').parse().expect("a count");
+                        (name, Some(count))
+                    }
+                    None => (name, None),
+                };
+                let size: usize = match ty {
+                    "vec4" | "ivec4" | "uvec4" => 16,
                     "vec2" | "ivec2" => 8,
                     "float" | "int" | "uint" => 4,
                     other => panic!("unexpected type {other}"),
                 };
-                offset = offset.next_multiple_of(size);
-                let member = (name.trim_end_matches(';').to_owned(), offset);
+                // std140: an array's elements are vec4-aligned with a vec4 stride.
+                let (align, size) = match count {
+                    Some(count) => (16, size.next_multiple_of(16) * count),
+                    None => (size, size),
+                };
+                offset = offset.next_multiple_of(align);
+                let member = (name.to_owned(), offset);
                 offset += size;
                 member
             })
