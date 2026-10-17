@@ -127,6 +127,7 @@ fn build_chrome_css() -> String {
          }} \
          window.{win} tabbar tabbox > separator {{ opacity: 0; }} \
          window.{win} tabbar tab image {{ -gtk-icon-size: 12px; }} \
+         window.{win} tabbar tab .tab-indicator image {{ -gtk-icon-size: 16px; }} \
          window.{win} tabbar tab {{ \
              background-color: color-mix(in srgb, currentColor 4%, transparent); \
          }} \
