@@ -2191,6 +2191,24 @@ mod tests {
             .expect("app icon should be bundled where the icon theme looks for it");
     }
 
+    /// GTK 4.22 fills every path of a symbolic icon with the foreground, so
+    /// a stroke-only path (as Tabler ships them) draws as a solid blob: the
+    /// strokes must be converted to filled outlines first.
+    #[test]
+    fn symbolic_icons_are_filled_outlines() {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/scalable/actions");
+        for entry in std::fs::read_dir(&dir).expect("the action icons") {
+            let path = entry.expect("an icon").path();
+            let svg = std::fs::read_to_string(&path).expect("readable icon");
+            assert!(
+                !svg.contains("stroke") && !svg.contains("fill=\"none\""),
+                "{} draws strokes, which GTK fills solid",
+                path.display()
+            );
+        }
+    }
+
     #[test]
     fn data_files_are_named_after_the_app_id() {
         use tililix_core::APP_ID;
