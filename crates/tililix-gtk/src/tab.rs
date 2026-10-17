@@ -624,6 +624,19 @@ pub(crate) fn apply_font_family(label: &gtk4::Label, font_family: &str) {
     label.set_attributes(Some(&attrs));
 }
 
+/// Whether the pointer is over `widget`, as its motion controllers (the
+/// header hover among them) last saw it.
+fn pointer_over(widget: &gtk4::Overlay) -> bool {
+    widget
+        .observe_controllers()
+        .iter::<glib::Object>()
+        .flatten()
+        .any(|c| {
+            c.downcast_ref::<gtk4::EventControllerMotion>()
+                .is_some_and(|m| m.contains_pointer())
+        })
+}
+
 /// The status widgets of `pane` in the tab `weak`, if the tab lives and the
 /// appearance switch `enabled` reads is on. Read at show time, so a switch
 /// flipped in Preferences takes effect on the next resize or hover.
@@ -3684,9 +3697,12 @@ impl TabWidget {
     /// Whether `pane`'s header is revealed, for display tests.
     #[cfg(test)]
     pub(crate) fn header_revealed(&self, pane: PaneId) -> bool {
-        let Some(wrapper) = self.wrapper_for(pane) else {
-            return false;
-        };
+        self.wrapper_for(pane)
+            .is_some_and(|wrapper| Self::header_revealed_in(&wrapper))
+    }
+
+    /// Whether the header revealer inside a pane wrapper reveals its header.
+    fn header_revealed_in(wrapper: &gtk4::Overlay) -> bool {
         let mut child = wrapper.first_child();
         while let Some(c) = child {
             if let Some(revealer) = c.downcast_ref::<gtk4::Revealer>() {
@@ -3697,12 +3713,54 @@ impl TabWidget {
         false
     }
 
-    /// Flashes `pane` for the visual bell.
+    /// Flashes the headers above `pane` for the visual bell, as GNOME
+    /// Terminal does, while this tab is the one its window shows; the
+    /// terminal itself never flashes. A pane with a header (split off, or
+    /// maximized) flashes its header strip and the window bar above its
+    /// column. A hidden header is revealed for the flash and hidden again
+    /// after, unless focus, a pin or the pointer now keeps it up. A lone pane
+    /// flashes the whole window bar; a pane hidden behind a maximized one
+    /// does not flash.
     pub(crate) fn flash_pane(&self, pane: PaneId) {
-        let widgets = self.imp().pane_status.borrow().get(&pane).cloned();
-        if let Some(widgets) = widgets {
-            widgets.flash();
+        let Some(window) = self.root().and_then(|root| {
+            root.upcast::<gtk4::Widget>()
+                .downcast::<crate::window::Window>()
+                .ok()
+        }) else {
+            return;
+        };
+        if window.selected_tab().as_ref() != Some(self) {
+            return;
         }
+        let Some(wrapper) = self.wrapper_for(pane).filter(|w| w.is_mapped()) else {
+            return;
+        };
+        let widgets = self.imp().pane_status.borrow().get(&pane).cloned();
+        let Some(widgets) = widgets else {
+            return;
+        };
+        let pane_count = self.imp().model.borrow().pane_count();
+        if !tililix_core::notify::header_exists(pane_count, self.maximized_pane(), pane) {
+            window.flash_bar(None);
+            return;
+        }
+        let was_revealed = Self::header_revealed_in(&wrapper);
+        Self::set_revealer_state(&wrapper, true);
+        let tab = self.downgrade();
+        let weak_wrapper = wrapper.downgrade();
+        widgets.flash_header(Box::new(move || {
+            if was_revealed {
+                return;
+            }
+            let (Some(tab), Some(wrapper)) = (tab.upgrade(), weak_wrapper.upgrade()) else {
+                return;
+            };
+            if tab.header_should_show(pane) || pointer_over(&wrapper) {
+                return;
+            }
+            Self::set_revealer_state(&wrapper, false);
+        }));
+        window.flash_bar(Some(wrapper.upcast_ref()));
     }
 
     /// Writes `status` to this tab's page in `color`, unless the same page
@@ -6324,6 +6382,110 @@ mod tests {
         assert!(
             tab.header_revealed(first),
             "the focused pane's header hid when the pointer left"
+        );
+    }
+
+    /// A bell in an unfocused pane of a split reveals and flashes its header
+    /// strip, never the terminal under it, and flashes the window bar above
+    /// that pane's column only. A second bell restarts the flash; once it
+    /// ends, the header is hidden again.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_bell_in_a_split_flashes_its_header_and_the_bar_above_it"]
+    fn a_bell_in_a_split_flashes_its_header_and_the_bar_above_it() {
+        let (_app, _tid, tab) = seeded_app();
+        tab.split_focused(SplitDirection::Horizontal, None);
+        pump(400);
+        // Keep the pointer off both panes, so no hover holds a header up.
+        crate::test_display::xdotool(&["mousemove", "1279", "799"]);
+        pump(50);
+        let focused = tab.focused_pane();
+        let ringing = tab
+            .imp()
+            .model
+            .borrow()
+            .leaves()
+            .into_iter()
+            .find(|&p| p != focused)
+            .expect("the unfocused pane");
+        assert!(
+            !tab.header_revealed(ringing),
+            "precondition: the unfocused header is hidden"
+        );
+        let wrapper = tab.wrapper_for(ringing).expect("its wrapper");
+        let widgets = tab.pane_status_widgets(ringing).expect("its status");
+        let window = tab
+            .root()
+            .and_then(|r| {
+                r.upcast::<gtk4::Widget>()
+                    .downcast::<crate::window::Window>()
+                    .ok()
+            })
+            .expect("the window");
+        let bar_flash = window.bar_flash_widget();
+
+        tab.flash_pane(ringing);
+        pump(30);
+        assert!(tab.header_revealed(ringing), "the bell reveals the header");
+        let flash = widgets.flash_widget();
+        assert!(flash.is_visible(), "the header strip flashes");
+        let strip = flash.compute_bounds(&wrapper).expect("strip bounds");
+        let header_height = {
+            let mut child = wrapper.first_child();
+            let mut height = None;
+            while let Some(c) = child {
+                if let Some(revealer) = c.downcast_ref::<gtk4::Revealer>() {
+                    height = revealer.child().map(|h| h.height());
+                }
+                child = c.next_sibling();
+            }
+            height.expect("the header")
+        };
+        assert!(header_height > 0, "the header is laid out");
+        assert_eq!(strip.y(), 0.0, "the strip is at the top");
+        assert!(
+            (strip.height() - header_height as f32).abs() <= 1.0,
+            "the strip is the header's height ({} vs {header_height}), not the terminal's",
+            strip.height()
+        );
+        assert!(
+            (strip.width() - wrapper.width() as f32).abs() <= 1.0,
+            "the strip spans the pane"
+        );
+
+        assert!(bar_flash.is_visible(), "the window bar flashes");
+        let bar = bar_flash.parent().expect("the bar");
+        let over = bar_flash.compute_bounds(&bar).expect("bar flash bounds");
+        let column = wrapper.compute_bounds(&bar).expect("column bounds");
+        assert!(
+            (over.x() - column.x()).abs() <= 1.0 && (over.width() - column.width()).abs() <= 1.0,
+            "the bar flash ({}+{}) spans the pane's column ({}+{})",
+            over.x(),
+            over.width(),
+            column.x(),
+            column.width()
+        );
+        assert!(
+            over.width() < bar.width() as f32 - 10.0,
+            "only that column flashes"
+        );
+
+        // A second bell before the first flash ends restarts it.
+        pump(100);
+        tab.flash_pane(ringing);
+        pump(100);
+        assert!(flash.is_visible(), "the second bell restarted the flash");
+        assert!(bar_flash.is_visible(), "and the bar's");
+
+        pump(300);
+        assert!(!flash.is_visible(), "the header flash ends");
+        assert!(!bar_flash.is_visible(), "the bar flash ends");
+        assert!(
+            !tab.header_revealed(ringing),
+            "the header that was hidden is hidden again"
+        );
+        assert!(
+            tab.header_revealed(focused),
+            "the focused pane's header stays up"
         );
     }
 

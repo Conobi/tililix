@@ -1477,9 +1477,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_bell_with_flash_flashes_the_pane_briefly"]
-    fn a_bell_with_flash_flashes_the_pane_briefly() {
-        let (app, _wid, tid) = seeded_app();
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_bell_with_flash_flashes_the_lone_panes_window_bar"]
+    fn a_bell_with_flash_flashes_the_lone_panes_window_bar() {
+        let (app, wid, tid) = seeded_app();
         let mut config = app.config();
         config.profiles.insert(
             config.default_profile.clone(),
@@ -1497,13 +1497,22 @@ mod tests {
         app.set_config_for_test(config);
         let pane = app.tab_widget(tid).expect("tab").focused_pane();
 
+        let flash = app
+            .window_widget(wid)
+            .expect("the window")
+            .bar_flash_widget();
         on_bell(&app, pane);
-        assert!(widgets(&app, tid, pane).flash_shown());
-        pump(300);
+        pump(30);
+        assert!(flash.is_visible(), "the window bar flashes");
+        let bar = flash.parent().expect("the bar under the flash");
+        assert!(bar.width() > 0, "the bar is laid out");
+        assert_eq!(flash.width(), bar.width(), "across the whole bar");
         assert!(
             !widgets(&app, tid, pane).flash_shown(),
-            "the flash ends on its own"
+            "a lone pane has no header to flash, and the terminal never flashes"
         );
+        pump(300);
+        assert!(!flash.is_visible(), "the flash ends on its own");
         assert_eq!(
             app.attention()
                 .notifier

@@ -10,7 +10,8 @@
 //! tint, in the pane's attention colour (its context colour, else the accent
 //! derived from its scheme; see [`tililix_core::notify::attention_rgb`]). A
 //! header showing attention or progress is pinned: the tab keeps it revealed
-//! in an unfocused pane. The bell flash is a short translucent overlay; the
+//! in an unfocused pane. The bell flash is a short translucent overlay over
+//! the pane's header strip ([`BellFlash`], also used over the window bar); the
 //! size hint is a centred transient pill in the same floating look, never
 //! tinted. The overlays are added
 //! after the context rule, so they draw above it.
@@ -45,6 +46,10 @@ const PULSING_CLASS: &str = "pulsing";
 const FADED_CLASS: &str = "faded";
 /// The bell flash overlay.
 pub(crate) const FLASH_CLASS: &str = "tililix-bell-flash";
+/// A bell flash over a dark surface: it brightens in white.
+const FLASH_ON_DARK_CLASS: &str = "on-dark";
+/// A bell flash over a light surface: it darkens in black.
+const FLASH_ON_LIGHT_CLASS: &str = "on-light";
 /// How long the bell flash shows.
 const FLASH: Duration = Duration::from_millis(150);
 /// The size hint's pill.
@@ -105,6 +110,8 @@ button.tililix-floating:hover {
 }
 .pane-header button.tililix-zoom-reset { padding: 2px 6px; }
 .tililix-bell-flash { background-color: alpha(currentColor, 0.15); }
+.tililix-bell-flash.on-dark { color: white; }
+.tililix-bell-flash.on-light { color: black; }
 ";
 
 /// The attention tint of the header and corner pills carrying `class`, in
@@ -705,6 +712,97 @@ struct PendingLink {
     timer: glib::SourceId,
 }
 
+/// What a [`BellFlash`] runs when it ends.
+type FlashEnd = Box<dyn FnOnce()>;
+
+/// A translucent box shown for [`FLASH`] per bell, over whatever it is
+/// overlaid on; it takes no pointer events. A bell while it shows restarts the
+/// timer, so a burst of bells is one flash that ends [`FLASH`] after the last.
+/// Dropping it stops the timer.
+pub(crate) struct BellFlash {
+    widget: gtk4::Box,
+    /// Shared with the timeout, which clears it when it fires.
+    timer: Rc<RefCell<Option<glib::SourceId>>>,
+    /// What runs when the flash ends.
+    on_end: Rc<RefCell<Option<FlashEnd>>>,
+}
+
+impl BellFlash {
+    /// A hidden flash filling its overlay; the caller places it.
+    pub(crate) fn new() -> Self {
+        let widget = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        widget.add_css_class(FLASH_CLASS);
+        widget.set_halign(gtk4::Align::Fill);
+        widget.set_valign(gtk4::Align::Fill);
+        widget.set_can_target(false);
+        widget.set_visible(false);
+        Self {
+            widget,
+            timer: Rc::new(RefCell::new(None)),
+            on_end: Rc::new(RefCell::new(None)),
+        }
+    }
+
+    pub(crate) fn widget(&self) -> &gtk4::Box {
+        &self.widget
+    }
+
+    /// Draws the flash in white over a `dark` surface, else in black, instead
+    /// of the inherited foreground.
+    pub(crate) fn set_on_dark(&self, dark: bool) {
+        set_class(&self.widget, FLASH_ON_DARK_CLASS, dark);
+        set_class(&self.widget, FLASH_ON_LIGHT_CLASS, !dark);
+    }
+
+    /// Shows the flash for [`FLASH`]. `on_end` runs once, when it ends; a
+    /// bell while it shows keeps the earlier bell's `on_end` (it saw the state
+    /// to restore before this flash changed it) and drops its own.
+    pub(crate) fn show(&self, on_end: Option<FlashEnd>) {
+        if let Some(id) = self.timer.take() {
+            id.remove();
+        }
+        {
+            let mut pending = self.on_end.borrow_mut();
+            if pending.is_none() {
+                *pending = on_end;
+            }
+        }
+        self.widget.set_visible(true);
+        let weak = self.widget.downgrade();
+        let slot = Rc::clone(&self.timer);
+        let ending = Rc::clone(&self.on_end);
+        let id = glib::timeout_add_local_once(FLASH, move || {
+            // Fired: forget the id so nobody removes a finished source.
+            slot.take();
+            if let Some(widget) = weak.upgrade() {
+                widget.set_visible(false);
+            }
+            // Taken before the call, which may re-enter and flash again.
+            let on_end = ending.take();
+            if let Some(on_end) = on_end {
+                on_end();
+            }
+        });
+        *self.timer.borrow_mut() = Some(id);
+    }
+
+    /// Whether the flash is showing.
+    #[cfg(test)]
+    pub(crate) fn shown(&self) -> bool {
+        self.widget.is_visible()
+    }
+}
+
+impl Drop for BellFlash {
+    /// Stops the timeout, which would otherwise run `on_end` for a dead pane
+    /// or window.
+    fn drop(&mut self) {
+        if let Some(id) = self.timer.take() {
+            id.remove();
+        }
+    }
+}
+
 /// What a pane's status widgets last rendered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Shown {
@@ -726,9 +824,8 @@ struct Inner {
     header: gtk4::Box,
     header_row: IndicatorRow,
     corner: IndicatorRow,
-    flash: gtk4::Box,
-    /// Shared with the flash timeout, which clears it when it fires.
-    flash_timer: Rc<RefCell<Option<glib::SourceId>>>,
+    /// Over the header strip, in the pane's foreground.
+    flash: BellFlash,
     size_hint: TransientPill,
     link: LinkPill,
     /// The hovered link whose pill waits for its delay.
@@ -766,12 +863,9 @@ impl Inner {
 }
 
 impl Drop for Inner {
-    /// Stops the flash and link timeouts. They hold only weak references,
-    /// but they would fire into dead widgets.
+    /// Stops the link timeout. It holds only weak references, but it would
+    /// fire into dead widgets.
     fn drop(&mut self) {
-        if let Some(id) = self.flash_timer.take() {
-            id.remove();
-        }
         if let Some(pending) = self.pending_link.take() {
             pending.timer.remove();
         }
@@ -803,13 +897,9 @@ impl PaneStatusWidgets {
         let corner = IndicatorRow::new(Placement::Corner, font_family, class, &on_reset);
         wrapper.add_overlay(&corner.container);
 
-        let flash = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-        flash.add_css_class(FLASH_CLASS);
-        flash.set_halign(gtk4::Align::Fill);
-        flash.set_valign(gtk4::Align::Fill);
-        flash.set_can_target(false);
-        flash.set_visible(false);
-        wrapper.add_overlay(&flash);
+        let flash = BellFlash::new();
+        flash.widget().set_valign(gtk4::Align::Start);
+        wrapper.add_overlay(flash.widget());
 
         let size_hint = TransientPill::new(font_family, class);
         let hint = size_hint.root();
@@ -827,7 +917,6 @@ impl PaneStatusWidgets {
             header_row,
             corner,
             flash,
-            flash_timer: Rc::new(RefCell::new(None)),
             size_hint,
             link,
             pending_link: RefCell::new(None),
@@ -918,22 +1007,13 @@ impl PaneStatusWidgets {
         )
     }
 
-    /// Shows the bell flash for [`FLASH`], restarting it if already shown.
-    pub(crate) fn flash(&self) {
-        if let Some(id) = self.0.flash_timer.take() {
-            id.remove();
-        }
-        self.0.flash.set_visible(true);
-        let weak = self.0.flash.downgrade();
-        let slot = Rc::clone(&self.0.flash_timer);
-        let id = glib::timeout_add_local_once(FLASH, move || {
-            // Fired: forget the id so nobody removes a finished source.
-            slot.take();
-            if let Some(flash) = weak.upgrade() {
-                flash.set_visible(false);
-            }
-        });
-        *self.0.flash_timer.borrow_mut() = Some(id);
+    /// Flashes the header strip: the header's height across the top of the
+    /// pane, whether or not the header is revealed yet, so the caller reveals
+    /// it. See [`BellFlash::show`] for repeats and `on_end`.
+    pub(crate) fn flash_header(&self, on_end: Box<dyn FnOnce()>) {
+        let (_, height, _, _) = self.0.header.measure(gtk4::Orientation::Vertical, -1);
+        self.0.flash.widget().set_height_request(height);
+        self.0.flash.show(Some(on_end));
     }
 
     /// Shows the size hint `text` (see [`tililix_core::size_hint_text`]),
@@ -1218,10 +1298,16 @@ impl PaneStatusWidgets {
         Some((f64::from(p.x()), f64::from(p.y())))
     }
 
-    /// Whether the bell flash is showing.
+    /// Whether the header strip's bell flash is showing.
     #[cfg(test)]
     pub(crate) fn flash_shown(&self) -> bool {
-        self.0.flash.is_visible()
+        self.0.flash.shown()
+    }
+
+    /// The header strip's bell flash box, for display tests.
+    #[cfg(test)]
+    pub(crate) fn flash_widget(&self) -> gtk4::Box {
+        self.0.flash.widget().clone()
     }
 }
 

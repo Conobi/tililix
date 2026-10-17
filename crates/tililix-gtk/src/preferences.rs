@@ -1413,8 +1413,8 @@ fn build_bell_group(
     group.add(sound.row());
 
     let flash_row = adw::SwitchRow::builder()
-        .title("Flash Pane")
-        .subtitle("Flash the pane briefly when it rings.")
+        .title("Flash Header")
+        .subtitle("Briefly flash the headers above the pane when it rings.")
         .active(bell.flash)
         .build();
     {
@@ -2159,7 +2159,7 @@ mod tests {
             "kept while another entry was selected"
         );
         select_label(&sound, "Desktop Bell");
-        row_titled::<adw::SwitchRow>(&group, "Flash Pane").set_active(true);
+        row_titled::<adw::SwitchRow>(&group, "Flash Header").set_active(true);
         row_titled::<adw::SwitchRow>(&group, "Show Indicator").set_active(false);
         assert_eq!(
             stored(),
