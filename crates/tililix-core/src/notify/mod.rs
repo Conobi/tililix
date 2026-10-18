@@ -58,7 +58,8 @@ pub use tililix_vt::ProgressState;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BellSettings {
     pub sound: SoundChoice,
-    /// A brief flash of the pane (~150 ms).
+    /// A ripple of the pane's colour over its header (the window bar for a
+    /// lone pane), with a bell icon among its indicators.
     pub flash: bool,
     /// The header tint and icon (or the corner indicator), the tab icon and
     /// needs-attention. Off, a bell marks nothing.
@@ -66,11 +67,11 @@ pub struct BellSettings {
 }
 
 impl Default for BellSettings {
-    /// The desktop bell, no flash, indicator on.
+    /// The desktop bell, flash and indicator on.
     fn default() -> Self {
         Self {
             sound: SoundUse::Bell.default_choice(),
-            flash: false,
+            flash: true,
             indicator: true,
         }
     }
@@ -246,7 +247,7 @@ mod tests {
             d.bell,
             BellSettings {
                 sound: SoundChoice::DesktopBell,
-                flash: false,
+                flash: true,
                 indicator: true
             }
         );

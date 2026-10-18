@@ -1414,7 +1414,7 @@ fn build_bell_group(
 
     let flash_row = adw::SwitchRow::builder()
         .title("Flash Header")
-        .subtitle("Briefly flash the headers above the pane when it rings.")
+        .subtitle("Briefly flash the pane’s header when it rings.")
         .active(bell.flash)
         .build();
     {

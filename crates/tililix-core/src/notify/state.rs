@@ -949,7 +949,7 @@ mod tests {
                 window: win(1),
                 pane: pane(1),
                 sound: Some(SoundChoice::DesktopBell),
-                flash: false,
+                flash: true,
             })]
         );
         assert!(!rang(&n.on_bell(pane(2), &w1, t0 + ms(100))), "same window");

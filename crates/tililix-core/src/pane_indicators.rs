@@ -1,4 +1,5 @@
-//! What a pane shows about itself (progress, attention, shaders, font zoom),
+//! What a pane shows about itself (progress, attention, a bell just rung,
+//! shaders, font zoom),
 //! and where: at the end of its header when it has one, else in its corner.
 
 use crate::notify::{AttentionKind, PaneStatus, ProgressState};
@@ -28,6 +29,8 @@ pub struct ProgressBadge {
 pub enum PaneIndicator {
     Progress(ProgressBadge),
     Attention(AttentionKind),
+    /// The pane's visual bell just rang: a bell shown briefly.
+    Rang,
     /// Custom shaders run in the pane.
     Shaders,
     /// The pane's font is zoomed; clicking the item resets it.
@@ -35,15 +38,18 @@ pub enum PaneIndicator {
 }
 
 /// What `status` and the pane's state show, in display order: progress,
-/// attention, shaders, then the zoom reset (the one interactive item, next
-/// to the window buttons). Empty when there is nothing to show.
+/// attention, the bell just rung, shaders, then the zoom reset (the one
+/// interactive item, next to the window buttons). Empty when there is
+/// nothing to show.
 ///
 /// `shaders_running`: the pane has the focus in its window and at least one
-/// custom shader runs there. The zoom reset shows only while `zoom` is not
-/// the default.
+/// custom shader runs there. `rang`: its visual bell is flashing; no second
+/// bell shows next to an unread bell's. The zoom reset shows only while
+/// `zoom` is not the default.
 pub fn pane_indicators(
     status: &PaneStatus,
     shaders_running: bool,
+    rang: bool,
     zoom: FontZoom,
 ) -> Vec<PaneIndicator> {
     let pct = |p: u8| format!("{}%", p.min(100));
@@ -60,6 +66,9 @@ pub fn pane_indicators(
     progress
         .into_iter()
         .chain(status.highlight.map(PaneIndicator::Attention))
+        .chain(
+            (rang && status.highlight != Some(AttentionKind::Bell)).then_some(PaneIndicator::Rang),
+        )
         .chain(shaders_running.then_some(PaneIndicator::Shaders))
         .chain((!zoom.is_default()).then_some(PaneIndicator::ZoomReset(zoom)))
         .collect()
@@ -89,7 +98,7 @@ mod tests {
 
     /// The progress item of `status`, if any.
     fn progress_of(status: &PaneStatus) -> Option<ProgressBadge> {
-        pane_indicators(status, false, FontZoom::DEFAULT)
+        pane_indicators(status, false, false, FontZoom::DEFAULT)
             .into_iter()
             .find_map(|item| match item {
                 PaneIndicator::Progress(badge) => Some(badge),
@@ -136,6 +145,7 @@ mod tests {
         assert!(pane_indicators(
             &status(Some(ProgressState::Remove)),
             false,
+            false,
             FontZoom::DEFAULT
         )
         .is_empty());
@@ -146,9 +156,10 @@ mod tests {
         let zoom = FontZoom::DEFAULT.zoom_in();
         let items = pane_indicators(
             &PaneStatus {
-                highlight: Some(AttentionKind::Bell),
+                highlight: Some(AttentionKind::Notification),
                 progress: Some(ProgressState::Set(5)),
             },
+            true,
             true,
             zoom,
         );
@@ -159,28 +170,48 @@ mod tests {
                     glyph: ProgressGlyph::Pie(5),
                     text: Some("5%".to_owned()),
                 }),
-                PaneIndicator::Attention(AttentionKind::Bell),
+                PaneIndicator::Attention(AttentionKind::Notification),
+                PaneIndicator::Rang,
                 PaneIndicator::Shaders,
                 PaneIndicator::ZoomReset(zoom),
             ]
         );
-        assert!(pane_indicators(&PaneStatus::default(), false, FontZoom::DEFAULT).is_empty());
+        assert!(
+            pane_indicators(&PaneStatus::default(), false, false, FontZoom::DEFAULT).is_empty()
+        );
+    }
+
+    #[test]
+    fn a_ring_shows_a_bell_unless_an_unread_bell_already_does() {
+        let idle = PaneStatus::default();
+        assert_eq!(
+            pane_indicators(&idle, false, true, FontZoom::DEFAULT),
+            [PaneIndicator::Rang]
+        );
+        let unread = PaneStatus {
+            highlight: Some(AttentionKind::Bell),
+            ..PaneStatus::default()
+        };
+        assert_eq!(
+            pane_indicators(&unread, false, true, FontZoom::DEFAULT),
+            [PaneIndicator::Attention(AttentionKind::Bell)]
+        );
     }
 
     #[test]
     fn shaders_or_a_zoom_alone_show_an_indicator() {
         let idle = PaneStatus::default();
         assert_eq!(
-            pane_indicators(&idle, true, FontZoom::DEFAULT),
+            pane_indicators(&idle, true, false, FontZoom::DEFAULT),
             [PaneIndicator::Shaders]
         );
         let small = FontZoom::DEFAULT.zoom_out();
         assert_eq!(
-            pane_indicators(&idle, false, small),
+            pane_indicators(&idle, false, false, small),
             [PaneIndicator::ZoomReset(small)]
         );
         assert!(
-            pane_indicators(&idle, false, small.reset()).is_empty(),
+            pane_indicators(&idle, false, false, small.reset()).is_empty(),
             "no reset item at 100%"
         );
     }

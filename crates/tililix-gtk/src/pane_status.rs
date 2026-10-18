@@ -1,7 +1,8 @@
 //! Per-pane indicators, size-hint pill and bell flash, and the tab-page
 //! indicator.
 //!
-//! A pane shows its indicators (progress, attention, shaders, zoom reset;
+//! A pane shows its indicators (progress, attention, a bell just rung,
+//! shaders, zoom reset;
 //! see [`tililix_core::pane_indicators`]) where the user can see them: at
 //! the end of its header when it has one
 //! ([`tililix_core::notify::header_exists`]), else in a corner group at the
@@ -10,11 +11,11 @@
 //! tint, in the pane's attention colour (its context colour, else the accent
 //! derived from its scheme; see [`tililix_core::notify::attention_rgb`]). A
 //! header showing attention or progress is pinned: the tab keeps it revealed
-//! in an unfocused pane. The bell flash is a short translucent overlay over
-//! the pane's header strip ([`BellFlash`], also used over the window bar); the
-//! size hint is a centred transient pill in the same floating look, never
-//! tinted. The overlays are added
-//! after the context rule, so they draw above it.
+//! in an unfocused pane. The bell flash is a tint of the attention colour
+//! rippling out under the header's contents ([`BellFlash`], also used under
+//! the window bar of a lone pane); the size hint is a centred transient pill
+//! in the same floating look, never tinted. The overlays are added after the
+//! context rule, so they draw above it.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -44,14 +45,32 @@ const PULSING_CLASS: &str = "pulsing";
 /// A floating pill while the pointer is over it, or a transient pill on
 /// its way out.
 const FADED_CLASS: &str = "faded";
-/// The bell flash overlay.
+/// The bell flash's own widget, under the header or bar it flashes.
 pub(crate) const FLASH_CLASS: &str = "tililix-bell-flash";
-/// A bell flash over a dark surface: it brightens in white.
-const FLASH_ON_DARK_CLASS: &str = "on-dark";
-/// A bell flash over a light surface: it darkens in black.
-const FLASH_ON_LIGHT_CLASS: &str = "on-light";
-/// How long the bell flash shows.
+/// How long a bell flash takes to spread over its strip.
+const FLASH_SPREAD: Duration = Duration::from_millis(250);
+/// How long a bell flash holds once spread.
 const FLASH: Duration = Duration::from_millis(150);
+/// How long a bell flash takes to fade back out.
+const FLASH_OUT: Duration = Duration::from_millis(300);
+/// The bell flash's opacity: a tint of the attention colour, like the
+/// attention tint, so the text over it keeps its colour.
+const FLASH_TINT: f64 = 0.25;
+/// How long the bell indicator outlasts a bell's flash.
+const BELL_LINGER: Duration = Duration::from_millis(300);
+/// How long the bell indicator shows after the last bell before it fades:
+/// a little longer than the flash, so it is still there as the tint goes.
+const BELL_SHOWN: Duration = FLASH_SPREAD
+    .saturating_add(FLASH)
+    .saturating_add(FLASH_OUT)
+    .saturating_add(BELL_LINGER);
+/// The bell indicator, which fades out on its own in [`PILL_FADE`] (its
+/// stylesheet transition).
+const BELL_ITEM_CLASS: &str = "tililix-rang";
+/// The bell indicator on its way out.
+const LEAVING_CLASS: &str = "leaving";
+/// The bell indicator's tooltip and accessible label.
+const BELL_TOOLTIP: &str = "Bell";
 /// The size hint's pill.
 pub(crate) const SIZE_HINT_CLASS: &str = "tililix-size-hint";
 /// How long the size hint shows before fading.
@@ -109,9 +128,8 @@ button.tililix-floating:hover {
   background-image: linear-gradient(alpha(currentColor, 0.1), alpha(currentColor, 0.1));
 }
 .pane-header button.tililix-zoom-reset { padding: 2px 6px; }
-.tililix-bell-flash { background-color: alpha(currentColor, 0.15); }
-.tililix-bell-flash.on-dark { color: white; }
-.tililix-bell-flash.on-light { color: black; }
+.tililix-rang { transition: opacity 150ms ease-out; }
+.tililix-rang.leaving { opacity: 0; }
 ";
 
 /// The attention tint of the header and corner pills carrying `class`, in
@@ -214,14 +232,16 @@ impl PassThroughBox {
 enum Kind {
     Progress,
     Attention,
+    Rang,
     Shaders,
     ZoomReset,
 }
 
 /// Every kind, in [`pane_indicators`]' display order.
-const KINDS: [Kind; 4] = [
+const KINDS: [Kind; 5] = [
     Kind::Progress,
     Kind::Attention,
+    Kind::Rang,
     Kind::Shaders,
     Kind::ZoomReset,
 ];
@@ -231,6 +251,7 @@ impl Kind {
         match indicator {
             PaneIndicator::Progress(_) => Self::Progress,
             PaneIndicator::Attention(_) => Self::Attention,
+            PaneIndicator::Rang => Self::Rang,
             PaneIndicator::Shaders => Self::Shaders,
             PaneIndicator::ZoomReset(_) => Self::ZoomReset,
         }
@@ -245,6 +266,7 @@ enum IndicatorItem {
         text: gtk4::Label,
     },
     Attention(gtk4::Image),
+    Rang(gtk4::Image),
     Shaders(gtk4::Image),
     ZoomReset {
         button: gtk4::Button,
@@ -277,6 +299,14 @@ impl IndicatorItem {
                 Self::Progress { root, pie, text }
             }
             Kind::Attention => Self::Attention(icon()),
+            Kind::Rang => {
+                let bell = icon();
+                bell.set_icon_name(Some("tililix-bell-symbolic"));
+                bell.set_tooltip_text(Some(BELL_TOOLTIP));
+                bell.update_property(&[gtk4::accessible::Property::Label(BELL_TOOLTIP)]);
+                bell.add_css_class(BELL_ITEM_CLASS);
+                Self::Rang(bell)
+            }
             Kind::Shaders => {
                 let shaders = icon();
                 shaders.set_icon_name(Some(SHADER_ICON));
@@ -307,7 +337,7 @@ impl IndicatorItem {
     fn root(&self) -> &gtk4::Widget {
         match self {
             Self::Progress { root, .. } => root.upcast_ref(),
-            Self::Attention(image) | Self::Shaders(image) => image.upcast_ref(),
+            Self::Attention(image) | Self::Rang(image) | Self::Shaders(image) => image.upcast_ref(),
             Self::ZoomReset { button, .. } => button.upcast_ref(),
         }
     }
@@ -316,6 +346,7 @@ impl IndicatorItem {
         match self {
             Self::Progress { .. } => Kind::Progress,
             Self::Attention(_) => Kind::Attention,
+            Self::Rang(_) => Kind::Rang,
             Self::Shaders(_) => Kind::Shaders,
             Self::ZoomReset { .. } => Kind::ZoomReset,
         }
@@ -344,7 +375,7 @@ impl IndicatorItem {
                 image.set_tooltip_text(Some(label));
                 image.update_property(&[gtk4::accessible::Property::Label(label)]);
             }
-            (Self::Shaders(_), PaneIndicator::Shaders) => {}
+            (Self::Rang(_), PaneIndicator::Rang) | (Self::Shaders(_), PaneIndicator::Shaders) => {}
             (Self::ZoomReset { button, label }, PaneIndicator::ZoomReset(zoom)) => {
                 let text = zoom.label();
                 label.set_text(&text);
@@ -361,7 +392,7 @@ impl IndicatorItem {
         match self {
             Self::Progress { text, .. } => Some(text),
             Self::ZoomReset { label, .. } => Some(label),
-            Self::Attention(_) | Self::Shaders(_) => None,
+            Self::Attention(_) | Self::Rang(_) | Self::Shaders(_) => None,
         }
     }
 }
@@ -412,7 +443,7 @@ fn show_progress(
 
 /// Where an [`IndicatorRow`] sits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Placement {
+pub(crate) enum Placement {
     /// Inline at the end of the pane header, before its buttons.
     Header,
     /// The top-right corner of a pane without a header: one floating pill
@@ -478,6 +509,11 @@ impl IndicatorRow {
         self.container.set_visible(!indicators.is_empty());
     }
 
+    /// The item of `kind`.
+    fn item(&self, kind: Kind) -> Option<&IndicatorItem> {
+        self.items.iter().find(|item| item.kind() == kind)
+    }
+
     /// Sets the item texts in `font_family`, keeping the UI font size.
     fn set_font_family(&self, font_family: &str) {
         for label in self.items.iter().filter_map(IndicatorItem::label) {
@@ -488,9 +524,7 @@ impl IndicatorRow {
     /// The item of `kind`, while the row and the item show.
     #[cfg(test)]
     fn shown(&self, kind: Kind) -> Option<&IndicatorItem> {
-        self.items
-            .iter()
-            .find(|item| item.kind() == kind)
+        self.item(kind)
             .filter(|item| self.container.is_visible() && item.root().is_visible())
     }
 
@@ -712,52 +746,161 @@ struct PendingLink {
     timer: glib::SourceId,
 }
 
+/// Monotonic microseconds, as `glib::monotonic_time` and the frame clock
+/// count them.
+type Micros = i64;
+
+/// Microseconds in `d`.
+fn micros(d: Duration) -> Micros {
+    Micros::try_from(d.as_micros()).unwrap_or(Micros::MAX)
+}
+
+/// The timeline of one bell flash, apart from any widget: a circle spreads
+/// over [`FLASH_SPREAD`], holds [`FLASH`], then fades over [`FLASH_OUT`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Ripple {
+    /// When the circle started spreading.
+    start: Micros,
+    /// When the fade-out starts.
+    release: Micros,
+}
+
+impl Ripple {
+    /// A ripple rung at `now`.
+    fn new(now: Micros) -> Self {
+        Self {
+            start: now,
+            release: now + micros(FLASH_SPREAD + FLASH),
+        }
+    }
+
+    /// Another bell at `now`: the hold restarts once the spread is done,
+    /// which keeps going; a bell during the fade-out brings the tint back
+    /// at full strength, already spread.
+    fn ring(&mut self, now: Micros) {
+        self.release = (self.start + micros(FLASH_SPREAD)).max(now) + micros(FLASH);
+    }
+
+    /// When the fade-out ends.
+    fn end(&self) -> Micros {
+        self.release + micros(FLASH_OUT)
+    }
+
+    /// How far the circle has spread (0 at the bell, 1 once it covers the
+    /// strip, eased out) and the tint's opacity (1, then eased in to 0 over
+    /// the fade-out) at `now`. Without `animate` the tint shows whole and
+    /// unfaded until the end.
+    fn frame(&self, now: Micros, animate: bool) -> Option<(f64, f64)> {
+        if now >= self.end() {
+            return None;
+        }
+        if !animate {
+            return Some((1.0, 1.0));
+        }
+        let part = |from: Micros, length: Duration| {
+            ((now - from) as f64 / micros(length) as f64).clamp(0.0, 1.0)
+        };
+        let spread = 1.0 - (1.0 - part(self.start, FLASH_SPREAD)).powi(3);
+        let opacity = 1.0 - part(self.release, FLASH_OUT).powi(2);
+        Some((spread, opacity))
+    }
+}
+
+/// The ripple's radius in a `width` × `height` strip at `spread`: from a
+/// quarter of the strip's height (a small dot at its centre) out to the
+/// corners.
+fn ripple_radius(spread: f64, width: f64, height: f64) -> f64 {
+    let small = width.min(height) / 4.0;
+    let full = (width / 2.0).hypot(height / 2.0);
+    small + (full - small) * spread
+}
+
 /// What a [`BellFlash`] runs when it ends.
 type FlashEnd = Box<dyn FnOnce()>;
 
-/// A translucent box shown for [`FLASH`] per bell, over whatever it is
-/// overlaid on; it takes no pointer events. A bell while it shows restarts the
-/// timer, so a burst of bells is one flash that ends [`FLASH`] after the last.
-/// Dropping it stops the timer.
+/// What the flash draws, shared with its draw function.
+#[derive(Default)]
+struct FlashState {
+    accent: (u8, u8, u8),
+    /// The running flash.
+    ripple: Option<Ripple>,
+    /// `gtk-enable-animations` when the last bell rang.
+    animate: bool,
+}
+
+/// The visual bell's flash: the ringing pane's attention colour as a
+/// [`FLASH_TINT`] tint that ripples out from the centre of its strip (see
+/// [`Ripple`]). It is a widget of its own, placed under the header or bar
+/// it flashes, so their text and buttons draw on top; it takes no pointer
+/// events. A glib timeout ends it, so a flash that is never drawn (its
+/// window hidden) still ends and runs `on_end`; a tick callback redraws it
+/// while it runs. Dropping it stops both.
 pub(crate) struct BellFlash {
-    widget: gtk4::Box,
-    /// Shared with the timeout, which clears it when it fires.
+    widget: gtk4::DrawingArea,
+    state: Rc<RefCell<FlashState>>,
+    /// The end's timeout, shared with it; it clears it when it fires.
     timer: Rc<RefCell<Option<glib::SourceId>>>,
-    /// What runs when the flash ends.
+    /// Shared with the end, which removes it.
+    tick: Rc<RefCell<Option<gtk4::TickCallbackId>>>,
     on_end: Rc<RefCell<Option<FlashEnd>>>,
 }
 
 impl BellFlash {
-    /// A hidden flash filling its overlay; the caller places it.
+    /// An idle flash filling its overlay; the caller places it.
     pub(crate) fn new() -> Self {
-        let widget = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        let widget = gtk4::DrawingArea::new();
         widget.add_css_class(FLASH_CLASS);
         widget.set_halign(gtk4::Align::Fill);
         widget.set_valign(gtk4::Align::Fill);
         widget.set_can_target(false);
-        widget.set_visible(false);
+        let state = Rc::new(RefCell::new(FlashState::default()));
+        let drawn = Rc::clone(&state);
+        widget.set_draw_func(move |area, cr, width, height| {
+            let state = drawn.borrow();
+            let Some(ripple) = state.ripple else {
+                return;
+            };
+            let now = area
+                .frame_clock()
+                .map_or_else(glib::monotonic_time, |clock| clock.frame_time());
+            let Some((spread, opacity)) = ripple.frame(now, state.animate) else {
+                return;
+            };
+            let (w, h) = (f64::from(width), f64::from(height));
+            let (r, g, b) = state.accent;
+            cr.set_source_rgba(
+                f64::from(r) / 255.0,
+                f64::from(g) / 255.0,
+                f64::from(b) / 255.0,
+                FLASH_TINT * opacity,
+            );
+            cr.arc(
+                w / 2.0,
+                h / 2.0,
+                ripple_radius(spread, w, h),
+                0.0,
+                std::f64::consts::TAU,
+            );
+            let _ = cr.fill();
+        });
         Self {
             widget,
+            state,
             timer: Rc::new(RefCell::new(None)),
+            tick: Rc::new(RefCell::new(None)),
             on_end: Rc::new(RefCell::new(None)),
         }
     }
 
-    pub(crate) fn widget(&self) -> &gtk4::Box {
+    pub(crate) fn widget(&self) -> &gtk4::DrawingArea {
         &self.widget
     }
 
-    /// Draws the flash in white over a `dark` surface, else in black, instead
-    /// of the inherited foreground.
-    pub(crate) fn set_on_dark(&self, dark: bool) {
-        set_class(&self.widget, FLASH_ON_DARK_CLASS, dark);
-        set_class(&self.widget, FLASH_ON_LIGHT_CLASS, !dark);
-    }
-
-    /// Shows the flash for [`FLASH`]. `on_end` runs once, when it ends; a
-    /// bell while it shows keeps the earlier bell's `on_end` (it saw the state
-    /// to restore before this flash changed it) and drops its own.
-    pub(crate) fn show(&self, on_end: Option<FlashEnd>) {
+    /// Flashes in `accent`. `on_end` runs once, when the fade-out has
+    /// finished; a bell during a flash keeps the earlier bell's `on_end` (it
+    /// saw the state to restore before this flash changed it) and drops its
+    /// own. See [`Ripple::ring`] for a burst.
+    pub(crate) fn show(&self, accent: (u8, u8, u8), on_end: Option<FlashEnd>) {
         if let Some(id) = self.timer.take() {
             id.remove();
         }
@@ -767,15 +910,45 @@ impl BellFlash {
                 *pending = on_end;
             }
         }
-        self.widget.set_visible(true);
+        let now = glib::monotonic_time();
+        let end = {
+            let mut state = self.state.borrow_mut();
+            state.accent = accent;
+            state.animate = self.widget.settings().is_gtk_enable_animations();
+            let ripple = match state.ripple {
+                Some(mut ripple) => {
+                    ripple.ring(now);
+                    ripple
+                }
+                None => Ripple::new(now),
+            };
+            state.ripple = Some(ripple);
+            ripple.end()
+        };
+        if self.tick.borrow().is_none() {
+            let id = self.widget.add_tick_callback(|widget, _| {
+                widget.queue_draw();
+                glib::ControlFlow::Continue
+            });
+            *self.tick.borrow_mut() = Some(id);
+        }
+        self.widget.queue_draw();
+
         let weak = self.widget.downgrade();
         let slot = Rc::clone(&self.timer);
+        let state = Rc::clone(&self.state);
+        let tick = Rc::clone(&self.tick);
         let ending = Rc::clone(&self.on_end);
-        let id = glib::timeout_add_local_once(FLASH, move || {
+        let left = u64::try_from(end - now).unwrap_or(0);
+        let id = glib::timeout_add_local_once(Duration::from_micros(left), move || {
             // Fired: forget the id so nobody removes a finished source.
             slot.take();
+            state.borrow_mut().ripple = None;
+            if let Some(id) = tick.take() {
+                id.remove();
+            }
             if let Some(widget) = weak.upgrade() {
-                widget.set_visible(false);
+                widget.queue_draw();
             }
             // Taken before the call, which may re-enter and flash again.
             let on_end = ending.take();
@@ -786,18 +959,36 @@ impl BellFlash {
         *self.timer.borrow_mut() = Some(id);
     }
 
-    /// Whether the flash is showing.
+    /// The running flash's spread (0 to 1) and tint colour, alpha included,
+    /// now; `None` once it has faded out.
     #[cfg(test)]
-    pub(crate) fn shown(&self) -> bool {
-        self.widget.is_visible()
+    pub(crate) fn tint_now(&self) -> Option<(f64, (u8, u8, u8), f64)> {
+        let state = self.state.borrow();
+        let (spread, opacity) = state.ripple?.frame(glib::monotonic_time(), state.animate)?;
+        Some((spread, state.accent, FLASH_TINT * opacity))
+    }
+
+    /// Whether the flash is under way, its fade-out included.
+    #[cfg(test)]
+    pub(crate) fn running(&self) -> bool {
+        self.timer.borrow().is_some()
+    }
+
+    /// Whether the flash redraws on every frame.
+    #[cfg(test)]
+    pub(crate) fn ticking(&self) -> bool {
+        self.tick.borrow().is_some()
     }
 }
 
 impl Drop for BellFlash {
     /// Stops the timeout, which would otherwise run `on_end` for a dead pane
-    /// or window.
+    /// or window, and the tick callback.
     fn drop(&mut self) {
         if let Some(id) = self.timer.take() {
+            id.remove();
+        }
+        if let Some(id) = self.tick.take() {
             id.remove();
         }
     }
@@ -812,6 +1003,8 @@ struct Shown {
     colors: crate::toast::ToastColors,
     /// The shader icon showed.
     shaders: bool,
+    /// The bell indicator showed.
+    rang: bool,
     zoom: FontZoom,
 }
 
@@ -824,7 +1017,7 @@ struct Inner {
     header: gtk4::Box,
     header_row: IndicatorRow,
     corner: IndicatorRow,
-    /// Over the header strip, in the pane's foreground.
+    /// Under the header, across its strip.
     flash: BellFlash,
     size_hint: TransientPill,
     link: LinkPill,
@@ -833,12 +1026,27 @@ struct Inner {
     /// Until when a newly hovered link shows its pill at once.
     browse_until: Cell<Option<Instant>>,
     shown: RefCell<Option<Shown>>,
+    /// The bell indicator is up, from a bell until it has faded.
+    rang: Cell<bool>,
+    /// The bell indicator's next phase.
+    bell_timer: RefCell<Option<glib::SourceId>>,
+    /// What runs once the bell indicator has gone.
+    bell_end: RefCell<Option<FlashEnd>>,
     /// The pane's own class on the header and floating pills, carrying its
     /// colours.
     style: crate::scoped_css::ScopedStyle,
 }
 
 impl Inner {
+    /// Starts or stops the bell indicator's fade-out, wherever it shows.
+    fn set_bell_leaving(&self, leaving: bool) {
+        for row in [&self.header_row, &self.corner] {
+            if let Some(item) = row.item(Kind::Rang) {
+                set_class(item.root(), LEAVING_CLASS, leaving);
+            }
+        }
+    }
+
     /// Fades the passive corner item under `pointer` (wrapper coordinates).
     /// Those items take no events (`can-target` is off), so the wrapper
     /// reports the pointer. The zoom reset never fades: it is there to be
@@ -863,19 +1071,24 @@ impl Inner {
 }
 
 impl Drop for Inner {
-    /// Stops the link timeout. It holds only weak references, but it would
-    /// fire into dead widgets.
+    /// Stops the link and bell timeouts. They hold only weak references,
+    /// but they would fire into dead widgets.
     fn drop(&mut self) {
         if let Some(pending) = self.pending_link.take() {
             pending.timer.remove();
+        }
+        if let Some(id) = self.bell_timer.take() {
+            id.remove();
         }
     }
 }
 
 impl PaneStatusWidgets {
     /// Builds the widgets and attaches them: the header row just before the
-    /// header's buttons (its last child), and the corner group, the flash, the
-    /// size hint and the link pill as overlays on `wrapper`. Call it after the
+    /// header's buttons (its last child), and the corner group, the size hint
+    /// and the link pill as overlays on `wrapper`, and the bell flash as an
+    /// overlay just under the header's revealer (the header's parent), so the
+    /// header draws over it. Call it after the
     /// context rule is overlaid, so these draw above it. Text is set in
     /// `font_family`, the pane's terminal font. Clicking the zoom reset
     /// calls `on_zoom_reset`.
@@ -899,7 +1112,9 @@ impl PaneStatusWidgets {
 
         let flash = BellFlash::new();
         flash.widget().set_valign(gtk4::Align::Start);
-        wrapper.add_overlay(flash.widget());
+        flash
+            .widget()
+            .insert_before(wrapper, header.parent().as_ref());
 
         let size_hint = TransientPill::new(font_family, class);
         let hint = size_hint.root();
@@ -922,6 +1137,9 @@ impl PaneStatusWidgets {
             pending_link: RefCell::new(None),
             browse_until: Cell::new(None),
             shown: RefCell::new(None),
+            rang: Cell::new(false),
+            bell_timer: RefCell::new(None),
+            bell_end: RefCell::new(None),
             style,
         });
         let motion = gtk4::EventControllerMotion::new();
@@ -961,6 +1179,7 @@ impl PaneStatusWidgets {
             header: header_exists,
             colors,
             shaders,
+            rang: self.0.rang.get(),
             zoom,
         };
         if *self.0.shown.borrow() == Some(key) {
@@ -973,7 +1192,7 @@ impl PaneStatusWidgets {
             floating_css(class, &colors),
             attention_css(class, colors.accent)
         ));
-        let items = pane_indicators(status, shaders, zoom);
+        let items = pane_indicators(status, shaders, key.rang, zoom);
         let (in_header, in_corner): (&[_], &[_]) = if header_exists {
             (&items, &[])
         } else {
@@ -1007,13 +1226,87 @@ impl PaneStatusWidgets {
         )
     }
 
-    /// Flashes the header strip: the header's height across the top of the
-    /// pane, whether or not the header is revealed yet, so the caller reveals
-    /// it. See [`BellFlash::show`] for repeats and `on_end`.
+    /// Flashes the header strip in the attention colour, under the header's
+    /// title and indicators (the header's height across the top of the pane,
+    /// whether or not it is revealed yet, so the caller reveals it), and
+    /// shows the bell in the header. `on_end` runs once the bell has gone;
+    /// see [`Self::show_bell`].
     pub(crate) fn flash_header(&self, on_end: Box<dyn FnOnce()>) {
         let (_, height, _, _) = self.0.header.measure(gtk4::Orientation::Vertical, -1);
         self.0.flash.widget().set_height_request(height);
-        self.0.flash.show(Some(on_end));
+        self.0.flash.show(self.attention_color(), None);
+        self.show_bell(Some(on_end));
+    }
+
+    /// Shows the bell among the pane's indicators, where its shader icon
+    /// would show (the header, else its own corner pill), for
+    /// [`BELL_SHOWN`] and then a [`PILL_FADE`] fade-out; nothing is added
+    /// next to an unread bell. A bell while it shows restarts its time.
+    /// `on_end` runs once, when it has gone; a later bell keeps the earlier
+    /// bell's `on_end` and drops its own, as [`BellFlash::show`] does.
+    pub(crate) fn show_bell(&self, on_end: Option<FlashEnd>) {
+        let inner = &self.0;
+        if let Some(id) = inner.bell_timer.take() {
+            id.remove();
+        }
+        {
+            let mut pending = inner.bell_end.borrow_mut();
+            if pending.is_none() {
+                *pending = on_end;
+            }
+        }
+        inner.set_bell_leaving(false);
+        inner.rang.set(true);
+        self.rerender();
+        let weak = Rc::downgrade(inner);
+        let id = glib::timeout_add_local_once(BELL_SHOWN, move || {
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            // Fired: forget the id so nobody removes a finished source.
+            inner.bell_timer.take();
+            inner.set_bell_leaving(true);
+            let weak = Rc::downgrade(&inner);
+            let id = glib::timeout_add_local_once(PILL_FADE, move || {
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                inner.bell_timer.take();
+                inner.rang.set(false);
+                let widgets = PaneStatusWidgets(inner);
+                widgets.rerender();
+                widgets.0.set_bell_leaving(false);
+                // Taken before the call, which may re-enter and ring again.
+                let on_end = widgets.0.bell_end.take();
+                if let Some(on_end) = on_end {
+                    on_end();
+                }
+            });
+            *inner.bell_timer.borrow_mut() = Some(id);
+        });
+        *inner.bell_timer.borrow_mut() = Some(id);
+    }
+
+    /// Renders again what was last rendered, for a change only this type
+    /// tracks (the bell indicator). Pinning does not depend on it.
+    fn rerender(&self) {
+        let last = *self.0.shown.borrow();
+        if let Some(last) = last {
+            self.render(
+                &last.status,
+                last.header,
+                last.colors,
+                last.shaders,
+                last.zoom,
+            );
+        }
+    }
+
+    /// The attention colour last rendered, else libadwaita's blue before the
+    /// first render.
+    pub(crate) fn attention_color(&self) -> (u8, u8, u8) {
+        self.color()
+            .unwrap_or(tililix_core::accent::FALLBACK_ACCENT)
     }
 
     /// Shows the size hint `text` (see [`tililix_core::size_hint_text`]),
@@ -1115,6 +1408,39 @@ impl PaneStatusWidgets {
         self.0.size_hint.root().can_target()
     }
 
+    /// Where the bell indicator shows, header first, while it has not
+    /// started fading.
+    #[cfg(test)]
+    pub(crate) fn bell_shown(&self) -> Option<Placement> {
+        let up = |row: &IndicatorRow| {
+            row.shown(Kind::Rang)
+                .is_some_and(|item| !item.root().has_css_class(LEAVING_CLASS))
+        };
+        if up(&self.0.header_row) {
+            Some(Placement::Header)
+        } else if up(&self.0.corner) {
+            Some(Placement::Corner)
+        } else {
+            None
+        }
+    }
+
+    /// Whether the bell indicator is up, its fade-out included.
+    #[cfg(test)]
+    pub(crate) fn bell_running(&self) -> bool {
+        self.0.rang.get()
+    }
+
+    /// The bell indicator's tooltip, for display tests.
+    #[cfg(test)]
+    pub(crate) fn bell_tooltip(&self) -> Option<String> {
+        self.0
+            .header_row
+            .item(Kind::Rang)
+            .and_then(|item| item.root().tooltip_text())
+            .map(|t| t.to_string())
+    }
+
     /// The shader icon shows in the corner (a pane without a header).
     #[cfg(test)]
     pub(crate) fn shader_icon_in_corner(&self) -> bool {
@@ -1140,7 +1466,6 @@ impl PaneStatusWidgets {
     }
 
     /// The attention colour last rendered.
-    #[cfg(test)]
     pub(crate) fn color(&self) -> Option<(u8, u8, u8)> {
         self.0.shown.borrow().map(|shown| shown.colors.accent)
     }
@@ -1298,16 +1623,16 @@ impl PaneStatusWidgets {
         Some((f64::from(p.x()), f64::from(p.y())))
     }
 
-    /// Whether the header strip's bell flash is showing.
+    /// Whether the header's bell flash is under way, its fade-out included.
     #[cfg(test)]
     pub(crate) fn flash_shown(&self) -> bool {
-        self.0.flash.shown()
+        self.0.flash.running()
     }
 
-    /// The header strip's bell flash box, for display tests.
+    /// The header's bell flash, for display tests.
     #[cfg(test)]
-    pub(crate) fn flash_widget(&self) -> gtk4::Box {
-        self.0.flash.widget().clone()
+    pub(crate) fn header_flash(&self) -> &BellFlash {
+        &self.0.flash
     }
 }
 
@@ -1666,6 +1991,61 @@ mod tests {
             tab_attention_css("tililix-t-3", (1, 2, 3)),
             "tab.tililix-t-3 > indicator { background: rgb(1,2,3); } "
         );
+    }
+
+    /// Milliseconds as [`Micros`].
+    fn ms(n: i64) -> Micros {
+        n * 1000
+    }
+
+    #[test]
+    fn a_ripple_spreads_eased_out_then_holds_then_fades() {
+        let ripple = Ripple::new(0);
+        let (spread, opacity) = ripple.frame(0, true).expect("running");
+        assert_eq!((spread, opacity), (0.0, 1.0), "a dot at full strength");
+        let (half, _) = ripple.frame(ms(125), true).expect("running");
+        assert!(half > 0.5 && half < 1.0, "eased out: {half}");
+        assert_eq!(ripple.frame(ms(250), true), Some((1.0, 1.0)), "spread");
+        assert_eq!(ripple.frame(ms(399), true), Some((1.0, 1.0)), "held");
+        let (_, fading) = ripple.frame(ms(550), true).expect("fading");
+        assert!(fading > 0.5 && fading < 1.0, "eased in: {fading}");
+        assert_eq!(ripple.end(), ms(700));
+        assert_eq!(ripple.frame(ms(700), true), None, "faded out");
+    }
+
+    #[test]
+    fn without_animations_the_tint_shows_whole_until_the_end() {
+        let ripple = Ripple::new(0);
+        assert_eq!(ripple.frame(0, false), Some((1.0, 1.0)));
+        assert_eq!(ripple.frame(ms(600), false), Some((1.0, 1.0)));
+        assert_eq!(ripple.frame(ms(700), false), None);
+    }
+
+    #[test]
+    fn a_burst_extends_the_hold_without_restarting_the_spread() {
+        let mut ripple = Ripple::new(0);
+        ripple.ring(ms(100));
+        assert_eq!(ripple.release, ms(400), "the spread finishes first");
+        let (spread, _) = ripple.frame(ms(100), true).expect("running");
+        assert!(spread > 0.5, "still spreading from the first bell");
+        ripple.ring(ms(300));
+        assert_eq!(ripple.release, ms(450));
+        // A bell while fading brings the tint back, already spread.
+        ripple.ring(ms(500));
+        assert_eq!(ripple.frame(ms(500), true), Some((1.0, 1.0)));
+        assert_eq!(ripple.end(), ms(950));
+    }
+
+    #[test]
+    fn the_bell_outlasts_the_flash_by_a_little() {
+        assert_eq!(BELL_SHOWN, Duration::from_millis(1000));
+        assert!(micros(BELL_SHOWN) > Ripple::new(0).end());
+    }
+
+    #[test]
+    fn the_ripple_grows_from_a_dot_to_the_corners() {
+        assert_eq!(ripple_radius(0.0, 400.0, 40.0), 10.0);
+        assert!((ripple_radius(1.0, 400.0, 40.0) - 200.0_f64.hypot(20.0)).abs() < 1e-9);
     }
 
     #[test]

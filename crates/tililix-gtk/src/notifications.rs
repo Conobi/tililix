@@ -1497,22 +1497,57 @@ mod tests {
         app.set_config_for_test(config);
         let pane = app.tab_widget(tid).expect("tab").focused_pane();
 
-        let flash = app
-            .window_widget(wid)
-            .expect("the window")
-            .bar_flash_widget();
+        let window = app.window_widget(wid).expect("the window");
+        let flash = window.bar_flash();
+        let accent = widgets(&app, tid, pane).attention_color();
+        // Pumps until `ms` after `since`, however slow each round is.
+        let pump_until = |since: std::time::Instant, ms: u64| {
+            let ctx = glib::MainContext::default();
+            while since.elapsed() < std::time::Duration::from_millis(ms) {
+                ctx.iteration(false);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        let rang = std::time::Instant::now();
         on_bell(&app, pane);
-        pump(30);
-        assert!(flash.is_visible(), "the window bar flashes");
-        let bar = flash.parent().expect("the bar under the flash");
+        pump_until(rang, 30);
+        let (spread, color, alpha) = flash.tint_now().expect("the window bar flashes");
+        assert!(spread < 1.0, "it starts as a circle that spreads: {spread}");
+        assert_eq!(color, accent, "in the pane's attention colour");
+        assert!((alpha - 0.25).abs() < 1e-9, "as a tint: {alpha}");
+        let bar = flash.widget().parent().expect("the bar overlay");
         assert!(bar.width() > 0, "the bar is laid out");
-        assert_eq!(flash.width(), bar.width(), "across the whole bar");
+        assert_eq!(flash.widget().width(), bar.width(), "across the whole bar");
+        assert_eq!(flash.widget().height(), bar.height(), "and its height");
+        assert!(
+            flash
+                .widget()
+                .next_sibling()
+                .is_some_and(|contents| contents.has_css_class("toolbar")),
+            "under the bar's contents"
+        );
         assert!(
             !widgets(&app, tid, pane).flash_shown(),
             "a lone pane has no header to flash, and the terminal never flashes"
         );
-        pump(300);
-        assert!(!flash.is_visible(), "the flash ends on its own");
+        let status = widgets(&app, tid, pane);
+        assert_eq!(
+            status.bell_shown(),
+            Some(crate::pane_status::Placement::Corner),
+            "a bell shows in the corner, as its own pill"
+        );
+        pump_until(rang, 750);
+        assert!(!flash.running(), "the flash ends on its own");
+        assert!(flash.tint_now().is_none(), "after its fade-out");
+        assert!(!flash.ticking(), "and stops redrawing");
+        assert_eq!(
+            status.bell_shown(),
+            Some(crate::pane_status::Placement::Corner),
+            "the bell outlasts the flash"
+        );
+        pump_until(rang, 1400);
+        assert!(!status.bell_running(), "the bell is gone");
+        assert_eq!(status.bell_shown(), None);
         assert_eq!(
             app.attention()
                 .notifier

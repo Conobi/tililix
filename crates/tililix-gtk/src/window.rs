@@ -100,7 +100,7 @@ mod imp {
         /// the handler id out of its cell (with the signal blocked), a
         /// re-entrant call must neither take the empty cell nor block again.
         pub(super) close_page_depth: Cell<u32>,
-        /// The visual bell's flash over the window bar.
+        /// The visual bell's flash under the window bar's contents.
         pub(super) bar_flash: crate::pane_status::BellFlash,
         /// The notification toasts over the window's content.
         pub(super) toasts: RefCell<Option<crate::toast::ToastLayer>>,
@@ -451,11 +451,14 @@ mod imp {
             end_box.append(&window_controls);
             bar.append(&end_box);
 
-            // The bell flash draws over the bar, inside the handle so the
-            // `.top-bar > windowhandle` rules still match.
+            // The bell flash draws under the bar's contents, inside the
+            // handle so the `.top-bar > windowhandle` rules still match. Both
+            // are overlays, so the flash can come first; the bar alone sizes
+            // the overlay.
             let bar_overlay = gtk4::Overlay::new();
-            bar_overlay.set_child(Some(&bar));
             bar_overlay.add_overlay(self.bar_flash.widget());
+            bar_overlay.add_overlay(&bar);
+            bar_overlay.set_measure_overlay(&bar, true);
 
             // Wrap in WindowHandle for window dragging.
             let handle = gtk4::WindowHandle::new();
@@ -1788,54 +1791,17 @@ impl Window {
         }
     }
 
-    /// Flashes the window bar for the visual bell: above `column` (a widget
-    /// of the content, its horizontal span projected onto the bar), or across
-    /// the whole bar for `None`. The flash brightens or darkens by the
-    /// gradient under the middle of that span, so in a gradient bar only that
-    /// pane's slice of colour changes.
-    pub(crate) fn flash_bar(&self, column: Option<&gtk4::Widget>) {
-        let imp = self.imp();
-        let flash = imp.bar_flash.widget();
-        let Some(bar) = flash.parent() else {
-            return;
-        };
-        let width = f64::from(bar.width());
-        let span = column
-            .and_then(|column| column.compute_bounds(&bar))
-            .map(|b| {
-                let start = f64::from(b.x()).clamp(0.0, width);
-                let end = f64::from(b.x() + b.width()).clamp(start, width);
-                (start, end)
-            });
-        let (start, end) = match span {
-            Some((start, end)) => {
-                flash.set_halign(gtk4::Align::Start);
-                flash.set_margin_start(start.round() as i32);
-                flash.set_width_request((end - start).round() as i32);
-                (start, end)
-            }
-            None => {
-                flash.set_halign(gtk4::Align::Fill);
-                flash.set_margin_start(0);
-                flash.set_width_request(-1);
-                (0.0, width)
-            }
-        };
-        let middle = if width > 0.0 {
-            (start + end) / 2.0 / width * 100.0
-        } else {
-            50.0
-        };
-        let (r, g, b) = crate::application::sample_stops(&imp.gradient_stops.borrow(), middle);
-        imp.bar_flash
-            .set_on_dark(tililix_core::color::is_dark_background(r, g, b));
-        imp.bar_flash.show(None);
+    /// Flashes the whole window bar in `accent` for the visual bell, under
+    /// the bar's title, tabs and buttons: the bell of a lone pane, which has
+    /// no header of its own.
+    pub(crate) fn flash_bar(&self, accent: (u8, u8, u8)) {
+        self.imp().bar_flash.show(accent, None);
     }
 
-    /// The window bar's bell flash box, for display tests.
+    /// The window bar's bell flash, for display tests.
     #[cfg(test)]
-    pub(crate) fn bar_flash_widget(&self) -> gtk4::Box {
-        self.imp().bar_flash.widget().clone()
+    pub(crate) fn bar_flash(&self) -> &crate::pane_status::BellFlash {
+        &self.imp().bar_flash
     }
 
     /// Returns the tab shown by the selected page, if any.

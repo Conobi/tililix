@@ -3725,7 +3725,7 @@ unfocused_text_desaturation = -0.3
             notifications: NotificationSettings {
                 bell: BellSettings {
                     sound: SoundChoice::None,
-                    flash: true,
+                    flash: false,
                     indicator: false,
                 },
                 progress: false,
@@ -3760,7 +3760,7 @@ unfocused_text_desaturation = -0.3
             "[profiles.\"Quiet One\".notifications.bell]",
             "[profiles.\"bell only\".notifications.bell]",
             "sound = \"none\"",
-            "flash = true",
+            "flash = false",
             "indicator = false",
             "sound = \"theme:bell\"",
             "in_window_sound = false",
@@ -4268,7 +4268,7 @@ unfocused_text_desaturation = -0.3
             notifications: NotificationSettings {
                 bell: BellSettings {
                     sound: SoundChoice::None,
-                    flash: true,
+                    flash: false,
                     indicator: false,
                 },
                 progress: false,

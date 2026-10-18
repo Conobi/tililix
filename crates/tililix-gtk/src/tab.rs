@@ -3715,12 +3715,14 @@ impl TabWidget {
 
     /// Flashes the headers above `pane` for the visual bell, as GNOME
     /// Terminal does, while this tab is the one its window shows; the
-    /// terminal itself never flashes. A pane with a header (split off, or
-    /// maximized) flashes its header strip and the window bar above its
-    /// column. A hidden header is revealed for the flash and hidden again
-    /// after, unless focus, a pin or the pointer now keeps it up. A lone pane
-    /// flashes the whole window bar; a pane hidden behind a maximized one
-    /// does not flash.
+    /// terminal itself never flashes. The flash is a ripple of the pane's
+    /// attention colour, with a bell shown briefly among the pane's
+    /// indicators. A pane with a header (split off, or maximized) flashes
+    /// only its header, the bell in it; a hidden header is revealed for the
+    /// flash and hidden again once the bell has gone, unless focus, a pin or
+    /// the pointer now keeps it up. A lone pane flashes the window bar, the
+    /// bell in its corner; a pane hidden behind a maximized one does not
+    /// flash.
     pub(crate) fn flash_pane(&self, pane: PaneId) {
         let Some(window) = self.root().and_then(|root| {
             root.upcast::<gtk4::Widget>()
@@ -3740,8 +3742,10 @@ impl TabWidget {
             return;
         };
         let pane_count = self.imp().model.borrow().pane_count();
+        let accent = widgets.attention_color();
         if !tililix_core::notify::header_exists(pane_count, self.maximized_pane(), pane) {
-            window.flash_bar(None);
+            window.flash_bar(accent);
+            widgets.show_bell(None);
             return;
         }
         let was_revealed = Self::header_revealed_in(&wrapper);
@@ -3760,7 +3764,6 @@ impl TabWidget {
             }
             Self::set_revealer_state(&wrapper, false);
         }));
-        window.flash_bar(Some(wrapper.upcast_ref()));
     }
 
     /// Writes `status` to this tab's page in `color`, unless the same page
@@ -6385,13 +6388,15 @@ mod tests {
         );
     }
 
-    /// A bell in an unfocused pane of a split reveals and flashes its header
-    /// strip, never the terminal under it, and flashes the window bar above
-    /// that pane's column only. A second bell restarts the flash; once it
-    /// ends, the header is hidden again.
+    /// A bell in an unfocused pane of a split reveals its header and ripples
+    /// a tint of the pane's attention colour across the header strip, under
+    /// the header, never over the terminal below it, and shows a bell in the
+    /// header; the window bar does not flash. A second bell extends the
+    /// hold; the bell outlasts the ripple, and once it has gone, the header
+    /// is hidden again.
     #[test]
-    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_bell_in_a_split_flashes_its_header_and_the_bar_above_it"]
-    fn a_bell_in_a_split_flashes_its_header_and_the_bar_above_it() {
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_bell_in_a_split_flashes_only_its_header"]
+    fn a_bell_in_a_split_flashes_only_its_header() {
         let (_app, _tid, tab) = seeded_app();
         tab.split_focused(SplitDirection::Horizontal, None);
         pump(400);
@@ -6413,6 +6418,7 @@ mod tests {
         );
         let wrapper = tab.wrapper_for(ringing).expect("its wrapper");
         let widgets = tab.pane_status_widgets(ringing).expect("its status");
+        let accent = widgets.attention_color();
         let window = tab
             .root()
             .and_then(|r| {
@@ -6421,64 +6427,103 @@ mod tests {
                     .ok()
             })
             .expect("the window");
-        let bar_flash = window.bar_flash_widget();
-
-        tab.flash_pane(ringing);
-        pump(30);
-        assert!(tab.header_revealed(ringing), "the bell reveals the header");
-        let flash = widgets.flash_widget();
-        assert!(flash.is_visible(), "the header strip flashes");
-        let strip = flash.compute_bounds(&wrapper).expect("strip bounds");
-        let header_height = {
-            let mut child = wrapper.first_child();
-            let mut height = None;
-            while let Some(c) = child {
-                if let Some(revealer) = c.downcast_ref::<gtk4::Revealer>() {
-                    height = revealer.child().map(|h| h.height());
-                }
-                child = c.next_sibling();
+        let bar_flash = window.bar_flash();
+        let flash = widgets.header_flash();
+        let revealer = overlay_children(&wrapper)
+            .into_iter()
+            .find(|c| c.is::<gtk4::Revealer>())
+            .expect("the header's revealer");
+        let header = revealer
+            .downcast_ref::<gtk4::Revealer>()
+            .and_then(gtk4::Revealer::child)
+            .expect("the header");
+        // Pumps until `ms` after `since`, however slow each round is.
+        let pump_to = |since: std::time::Instant, ms: u64| {
+            let ctx = glib::MainContext::default();
+            while since.elapsed() < std::time::Duration::from_millis(ms) {
+                ctx.iteration(false);
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
-            height.expect("the header")
         };
-        assert!(header_height > 0, "the header is laid out");
+
+        let first = std::time::Instant::now();
+        tab.flash_pane(ringing);
+        pump_to(first, 30);
+        assert!(tab.header_revealed(ringing), "the bell reveals the header");
+        let (spread, color, alpha) = flash.tint_now().expect("the header flashes");
+        assert!(spread < 1.0, "it starts as a circle that spreads: {spread}");
+        assert_eq!(color, accent, "in the pane's attention colour");
+        assert!((alpha - 0.25).abs() < 1e-9, "as a tint: {alpha}");
+        assert!(flash.ticking(), "redrawn every frame while it runs");
+        assert!(
+            flash.widget().next_sibling().as_ref() == Some(&revealer),
+            "drawn just under the header, so its title and buttons stay on top"
+        );
+        let strip = flash
+            .widget()
+            .compute_bounds(&wrapper)
+            .expect("strip bounds");
+        assert!(header.height() > 0, "the header is laid out");
         assert_eq!(strip.y(), 0.0, "the strip is at the top");
         assert!(
-            (strip.height() - header_height as f32).abs() <= 1.0,
-            "the strip is the header's height ({} vs {header_height}), not the terminal's",
-            strip.height()
+            (strip.height() - header.height() as f32).abs() <= 1.0,
+            "the strip is the header's height ({} vs {}), not the terminal's",
+            strip.height(),
+            header.height()
         );
         assert!(
             (strip.width() - wrapper.width() as f32).abs() <= 1.0,
             "the strip spans the pane"
         );
-
-        assert!(bar_flash.is_visible(), "the window bar flashes");
-        let bar = bar_flash.parent().expect("the bar");
-        let over = bar_flash.compute_bounds(&bar).expect("bar flash bounds");
-        let column = wrapper.compute_bounds(&bar).expect("column bounds");
-        assert!(
-            (over.x() - column.x()).abs() <= 1.0 && (over.width() - column.width()).abs() <= 1.0,
-            "the bar flash ({}+{}) spans the pane's column ({}+{})",
-            over.x(),
-            over.width(),
-            column.x(),
-            column.width()
+        assert!(!bar_flash.running(), "the window bar does not flash");
+        assert_eq!(
+            widgets.bell_shown(),
+            Some(crate::pane_status::Placement::Header),
+            "a bell shows in the header"
         );
-        assert!(
-            over.width() < bar.width() as f32 - 10.0,
-            "only that column flashes"
-        );
+        assert_eq!(widgets.bell_tooltip().as_deref(), Some("Bell"));
 
-        // A second bell before the first flash ends restarts it.
-        pump(100);
+        // A second bell during the hold extends it.
+        pump_to(first, 300);
+        let second = std::time::Instant::now();
+        let (spread, _, _) = flash.tint_now().expect("still flashing");
+        assert_eq!(spread, 1.0, "spread over the whole strip");
         tab.flash_pane(ringing);
-        pump(100);
-        assert!(flash.is_visible(), "the second bell restarted the flash");
-        assert!(bar_flash.is_visible(), "and the bar's");
+        pump_to(first, 450);
+        assert!(
+            second.elapsed() < std::time::Duration::from_millis(150),
+            "precondition: still inside the second bell's hold"
+        );
+        let (_, _, alpha) = flash.tint_now().expect("the hold was extended");
+        assert!((alpha - 0.25).abs() < 1e-9, "at full tint: {alpha}");
+        assert!(!bar_flash.running(), "and the bar still does not flash");
 
-        pump(300);
-        assert!(!flash.is_visible(), "the header flash ends");
-        assert!(!bar_flash.is_visible(), "the bar flash ends");
+        // Past the hold, the flash fades out before it ends.
+        pump_to(second, 300);
+        let (_, _, alpha) = flash.tint_now().expect("fading");
+        assert!(alpha < 0.25, "the tint fades out: {alpha}");
+        assert!(
+            tab.header_revealed(ringing),
+            "the header stays up until it has faded"
+        );
+        pump_to(second, 750);
+        assert!(!flash.running(), "the header flash ends");
+        assert!(flash.tint_now().is_none(), "nothing is drawn");
+        assert!(!flash.ticking(), "and nothing redraws");
+        assert_eq!(
+            widgets.bell_shown(),
+            Some(crate::pane_status::Placement::Header),
+            "the bell outlasts the ripple"
+        );
+        assert!(
+            tab.header_revealed(ringing),
+            "the header stays up while the bell shows"
+        );
+        pump_to(second, 1050);
+        assert_eq!(widgets.bell_shown(), None, "the bell fades out");
+        assert!(tab.header_revealed(ringing), "the header waits for it");
+        pump_to(second, 1400);
+        assert!(!widgets.bell_running(), "the bell is gone");
         assert!(
             !tab.header_revealed(ringing),
             "the header that was hidden is hidden again"
@@ -6579,9 +6624,8 @@ mod tests {
 
     /// The overlays that report a pane's status: each must draw above the
     /// context rule.
-    const STATUS_OVERLAY_CLASSES: [&str; 3] = [
+    const STATUS_OVERLAY_CLASSES: [&str; 2] = [
         crate::pane_status::CORNER_CLASS,
-        crate::pane_status::FLASH_CLASS,
         crate::pane_status::SIZE_HINT_CLASS,
     ];
 
