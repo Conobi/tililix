@@ -102,6 +102,9 @@ required-features = ["test-egl"]
 [[test]]
 name = "koi_and_sakura"
 required-features = ["test-egl"]
+[[test]]
+name = "fractal_worlds"
+required-features = ["test-egl"]
 
 [[bench]]
 name = "frame"
