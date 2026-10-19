@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-19 20:55+0200\n"
+"POT-Creation-Date: 2026-10-19 20:59+0200\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -515,6 +515,11 @@ msgstr ""
 msgid "Settings couldn't be saved: {reason}"
 msgstr ""
 
+#. Translators: [notification] Desktop notification › Default action. Brings the pane that notified to the front. Max 20 chars.
+#: crates/tililix-gtk/src/desktop_notify/fdo.rs:398
+msgid "Show"
+msgstr ""
+
 #. Translators: [error] Preferences › Sound row. After “<file path>: ”. The chosen path does not start at the root folder.
 #: crates/tililix-gtk/src/event_sound/file.rs:47
 msgid "The path isn't absolute"
@@ -746,6 +751,11 @@ msgstr ""
 #: crates/tililix-gtk/src/link_open.rs:317
 #, rust-format
 msgid "{app} will open this “{scheme}:” link."
+msgstr ""
+
+#. Translators: [toast] Copy notification › Title. Shown after a pane copies text; keep the same words as the “Confirm Copies” setting's description. Max 40 chars.
+#: crates/tililix-gtk/src/notifications.rs:34
+msgid "Copied to clipboard"
 msgstr ""
 
 #. Translators: [window-title] Preferences window. Title of the settings window. Max 30 chars.
@@ -1919,6 +1929,11 @@ msgid ""
 "This command downloads code from the internet and runs it right away with "
 "administrative access, without giving you a chance to read it first. Only "
 "paste it if you absolutely trust the source."
+msgstr ""
+
+#. Translators: [tooltip] Notification toast › Close button. Also the accessible name. Max 20 chars.
+#: crates/tililix-gtk/src/toast.rs:345
+msgid "Dismiss"
 msgstr ""
 
 #. Translators: [a11y-name] Header bar › New tab button. Screen-reader name

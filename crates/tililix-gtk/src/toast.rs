@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use gtk4::prelude::*;
 use libadwaita as adw;
 use tililix_core::notify::{Column, ToastPosition};
+use tililix_i18n::gettext;
 
 /// How long a toast stays while the pointer is not on it.
 pub(crate) const TOAST_LIFETIME: Duration = Duration::from_secs(5);
@@ -106,6 +107,7 @@ impl ToastColors {
     pub(crate) fn shade(&self, pct: u8) -> String {
         let shade = if self.dark { "white" } else { "black" };
         format!(
+            // i18n-ignore: CSS
             "color-mix(in srgb, {}, {shade} {pct}%)",
             crate::scoped_css::rgb(self.background)
         )
@@ -339,8 +341,10 @@ impl ToastWidget {
         let close = gtk4::Button::from_icon_name("window-close-symbolic");
         close.set_valign(gtk4::Align::Center);
         close.set_focus_on_click(false);
-        close.set_tooltip_text(Some("Dismiss"));
-        close.update_property(&[gtk4::accessible::Property::Label("Dismiss")]);
+        // Translators: [tooltip] Notification toast › Close button. Also the accessible name. Max 20 chars.
+        let dismiss = gettext("Dismiss");
+        close.set_tooltip_text(Some(&dismiss));
+        close.update_property(&[gtk4::accessible::Property::Label(&dismiss)]);
         close.add_css_class("flat");
         close.add_css_class("circular");
 
@@ -726,11 +730,10 @@ impl ToastLayer {
         }
         let stack = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .halign(match position.column() {
-                Column::Left => gtk4::Align::Start,
-                Column::Center => gtk4::Align::Center,
-                Column::Right => gtk4::Align::End,
-            })
+            .halign(physical_halign(
+                position.column(),
+                gtk4::Widget::default_direction(),
+            ))
             .valign(if position.at_top() {
                 gtk4::Align::Start
             } else {
@@ -788,9 +791,51 @@ impl ToastLayer {
     }
 }
 
+/// The stack's horizontal alignment for `column`, a screen side: GTK mirrors
+/// Start/End in right-to-left layouts, so Left/Right swap there to stay put.
+pub(crate) fn physical_halign(column: Column, direction: gtk4::TextDirection) -> gtk4::Align {
+    let rtl = direction == gtk4::TextDirection::Rtl;
+    match column {
+        Column::Center => gtk4::Align::Center,
+        Column::Left if rtl => gtk4::Align::End,
+        Column::Left => gtk4::Align::Start,
+        Column::Right if rtl => gtk4::Align::Start,
+        Column::Right => gtk4::Align::End,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toast_columns_are_screen_sides_in_both_directions() {
+        use gtk4::{Align, TextDirection};
+        assert_eq!(
+            physical_halign(Column::Left, TextDirection::Ltr),
+            Align::Start
+        );
+        assert_eq!(
+            physical_halign(Column::Right, TextDirection::Ltr),
+            Align::End
+        );
+        assert_eq!(
+            physical_halign(Column::Left, TextDirection::Rtl),
+            Align::End
+        );
+        assert_eq!(
+            physical_halign(Column::Right, TextDirection::Rtl),
+            Align::Start
+        );
+        assert_eq!(
+            physical_halign(Column::Center, TextDirection::Rtl),
+            Align::Center
+        );
+        assert_eq!(
+            physical_halign(Column::Left, TextDirection::None),
+            Align::Start
+        );
+    }
 
     #[test]
     fn toasts_slide_from_their_edge_unless_animations_are_off() {

@@ -20,6 +20,7 @@ use tililix_core::notify::{
     SoundChoice, ToastHost, Visibility, VisibilityInputs,
 };
 use tililix_core::{PaneId, WindowId};
+use tililix_i18n::{gettext, gettext_noop};
 
 use crate::application::Application;
 use crate::desktop_sink::{DesktopSink, NullDesktopSink};
@@ -28,8 +29,9 @@ use crate::terminal_widget::TerminalWidget;
 /// Encodes "no value" in the `progress` signal.
 const NO_VALUE: i32 = -1;
 
-/// The title of the toast confirming a copy.
-pub(crate) const COPY_TOAST_TITLE: &str = "Copied to clipboard";
+/// The title of the toast confirming a copy (a msgid: translate at use).
+// Translators: [toast] Copy notification › Title. Shown after a pane copies text; keep the same words as the “Confirm Copies” setting's description. Max 40 chars.
+pub(crate) const COPY_TOAST_TITLE: &str = gettext_noop("Copied to clipboard");
 
 /// The title of the toast refusing a split that would leave a terminal
 /// under [`tililix_core::MIN_SPLIT_CELLS`].
@@ -509,12 +511,12 @@ pub(crate) fn refuse_split(app: &Application, pane: PaneId) {
     confirm(app, pane, NO_ROOM_TOAST_TITLE);
 }
 
-/// Shows `title` in a confirmation toast in `pane`'s window, without an
-/// origin line; a click dismisses it. Only a toast: it bypasses the
-/// notifier, so no routing, rate limit, dedupe, sound, desktop notification
-/// or attention. One confirmation app-wide, apart from the pane's
-/// notification toast: a new one slides the previous one out and a fresh
-/// one in, so every copy (or refused split) shows.
+/// Shows `title` (a msgid, translated here) in a confirmation toast in
+/// `pane`'s window, without an origin line; a click dismisses it. Only a
+/// toast: it bypasses the notifier, so no routing, rate limit, dedupe, sound,
+/// desktop notification or attention. One confirmation app-wide, apart from
+/// the pane's notification toast: a new one slides the previous one out and
+/// a fresh one in, so every copy (or refused split) shows.
 fn confirm(app: &Application, pane: PaneId, title: &str) {
     let Some(window) = window_of_pane(app, pane) else {
         return;
@@ -523,11 +525,12 @@ fn confirm(app: &Application, pane: PaneId, title: &str) {
     if let Some((_, toast)) = previous {
         toast.dismiss();
     }
+    let title = gettext(title);
     let content = crate::toast::ToastContent {
         origin: "",
         dot: None,
         colors: toast_look(app, &window, pane).0,
-        title,
+        title: &title,
         body: "",
         target: None,
     };

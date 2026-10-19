@@ -22,6 +22,7 @@ use std::rc::Rc;
 use glib::prelude::*;
 use tililix_core::notify::{DesktopNotification, SoundHint};
 use tililix_core::PaneId;
+use tililix_i18n::gettext;
 
 /// The well-known name of the notification server.
 pub(crate) const BUS_NAME: &str = "org.freedesktop.Notifications";
@@ -384,7 +385,12 @@ pub(crate) fn notify_params(
         tililix_core::APP_ID.to_variant(),
         notification.summary.to_variant(),
         body.to_variant(),
-        vec!["default", "Show"].to_variant(),
+        vec![
+            "default".to_owned(),
+            // Translators: [notification] Desktop notification › Default action. Brings the pane that notified to the front. Max 20 chars.
+            gettext("Show"),
+        ]
+        .to_variant(),
         hints(app_id, sound),
         (-1i32).to_variant(),
     ])
