@@ -1,0 +1,151 @@
+"""Validation of model output before anything reaches a po file (pure).
+
+Rejected entries are retried with the reasons fed back; warnings are only
+reported. Everything here works on the request dict that was sent, so the
+checks see exactly what the model saw.
+"""
+
+from collections import Counter
+from dataclasses import dataclass, field
+
+from .markup import markup_tags
+from .placeholders import names_of, scan, strip_placeholders
+from .schema import RESPONSE
+from .textrules import (
+    control_problems, grapheme_len, has_word, markup_hints, mnemonic_count, remove_words,
+    script_share, unsafe_tokens,
+)
+
+
+@dataclass(frozen=True)
+class Policy:
+    """Per-language validation settings (from `languages.toml` and the po header)."""
+
+    code: str
+    nplurals: int
+    do_not_translate: tuple[str, ...] = ()
+    glossary: tuple[tuple[str, str], ...] = ()
+    strict_glossary: bool = False
+    max_length_ratio: float = 2.0
+
+
+@dataclass
+class Outcome:
+    """What one response did for each requested key."""
+
+    accepted: dict[str, list[str]] = field(default_factory=dict)
+    rejected: dict[str, list[str]] = field(default_factory=dict)
+    missing: list[str] = field(default_factory=list)
+    ignored: list[str] = field(default_factory=list)
+    warnings: dict[str, list[str]] = field(default_factory=dict)
+    batch_error: str | None = None
+
+
+def entry_flags(entry: dict) -> set[str]:
+    """Union of the flags of every note on a request entry."""
+    return {flag for note in entry["notes"] for flag in note["flags"]}
+
+
+def check_forms(entry: dict, forms: list[str], policy: Policy) -> tuple[list[str], list[str]]:
+    """(errors, warnings) for one entry's proposed msgstr forms."""
+    msgid, plural = entry["msgid"], entry["msgid_plural"]
+    expected = 1 if plural is None else policy.nplurals
+    if len(forms) != expected:
+        return [f"expected {expected} form(s), got {len(forms)}"], []
+    flags = entry_flags(entry)
+    allowed = names_of(msgid, plural)
+    sources = msgid + ("\n" + plural if plural else "")
+    limits = [n["max_chars"] for n in entry["notes"] if n["max_chars"] is not None]
+    slots = entry["plural_slots"] or []
+    errors: list[str] = []
+    warnings: list[str] = []
+    for index, form in enumerate(forms):
+        source = msgid if index == 0 or plural is None else plural
+        err = errors.append
+        if not form.strip():
+            err(f"form {index}: empty")
+            continue
+        found = scan(form)
+        if found.stray:
+            err(f"form {index}: lone brace, positional or format-spec placeholder {list(found.stray)}")
+        names = set(found.names)
+        if unknown := names - allowed:
+            err(f"form {index}: placeholders not in the source: {sorted(unknown)}")
+        if plural is None:
+            if missing := allowed - names:
+                err(f"form {index}: missing placeholders {sorted(missing)}")
+        else:
+            if missing := (allowed - {"n"}) - names:
+                err(f"form {index}: missing placeholders {sorted(missing)}")
+            samples = slots[index]["sample_n"] if index < len(slots) else []
+            if "n" in allowed and "n" not in names and len(samples) > 1:
+                err(f"form {index}: missing {{n}} (slot covers n = {samples})")
+        if "mnemonic" in flags:
+            if mnemonic_count(form) != 1:
+                err(f"form {index}: needs exactly one '_' mnemonic")
+        elif form.count("_") > max(msgid.count("_"), (plural or "").count("_")):
+            err(f"form {index}: adds '_' (GTK would make it a mnemonic)")
+        if "markup" in flags:
+            tags = markup_tags(form)
+            if tags is None:
+                err(f"form {index}: markup is not well-formed")
+            elif tags != markup_tags(source):
+                err(f"form {index}: markup tags or attributes differ from the source")
+        elif extra := markup_hints(form) - markup_hints(sources):
+            err(f"form {index}: adds markup {sorted(extra)}")
+        if extra := unsafe_tokens(form) - unsafe_tokens(sources):
+            err(f"form {index}: adds {', '.join(sorted(extra))}")
+        prose = remove_words(strip_placeholders(form), policy.do_not_translate)
+        share = script_share(policy.code, prose)
+        if share is not None and share < 0.5:
+            err(f"form {index}: mostly not in the {policy.code} script (wrong language?)")
+        errors.extend(f"form {index}: {p}" for p in control_problems(form, source))
+        if limits and grapheme_len(form) > min(limits):
+            err(f"form {index}: {grapheme_len(form)} chars, note allows {min(limits)}")
+        if len(form) > max(len(source) * 10, len(source) + 200):
+            err(f"form {index}: far longer than the source")
+        if "semicolon-list" in flags and (not form.endswith(";") or any(
+            not item.strip() for item in form[:-1].split(";")
+        )):
+            err(f"form {index}: must be ';'-separated items ending with ';'")
+        for word in policy.do_not_translate:
+            if has_word(sources, word) and not has_word(form, word):
+                err(f"form {index}: must keep {word!r} untranslated")
+        for term, target in policy.glossary:
+            if target and has_word(source, term) and not has_word(form, target):
+                message = f"form {index}: glossary: {term!r} should be {target!r}"
+                (errors if policy.strict_glossary else warnings).append(message)
+        if len(form) > policy.max_length_ratio * max(1, len(source)):
+            warnings.append(f"form {index}: {len(form)}/{len(source)} chars over ratio {policy.max_length_ratio}")
+        if "…" in source and "…" not in form:
+            warnings.append(f"form {index}: ellipsis '…' dropped")
+        if form == source:
+            warnings.append(f"form {index}: identical to the source")
+    return errors, warnings
+
+
+def validate_response(request: dict, response, policy: Policy) -> Outcome:
+    """Sort every requested key into accepted, rejected or missing."""
+    outcome = Outcome()
+    if errors := RESPONSE.errors(response):
+        outcome.batch_error = "response does not match the schema: " + "; ".join(errors[:5])
+        return outcome
+    if response["language"] != request["language"]["code"]:
+        outcome.batch_error = f"response language {response['language']!r} != {request['language']['code']!r}"
+        return outcome
+    wanted = {entry["key"]: entry for entry in request["entries"]}
+    counts = Counter(t["key"] for t in response["translations"])
+    outcome.ignored = sorted(k for k, c in counts.items() if k not in wanted or c > 1)
+    forms_by_key = {t["key"]: t["msgstr"] for t in response["translations"] if counts[t["key"]] == 1}
+    for key, entry in wanted.items():
+        if key not in forms_by_key:
+            outcome.missing.append(key)
+            continue
+        errors, warnings = check_forms(entry, forms_by_key[key], policy)
+        if warnings:
+            outcome.warnings[key] = warnings
+        if errors:
+            outcome.rejected[key] = errors
+        else:
+            outcome.accepted[key] = forms_by_key[key]
+    return outcome
