@@ -1663,8 +1663,11 @@ fn build_bell_group(
     group.add(&flash_row);
 
     let indicator_row = adw::SwitchRow::builder()
-        .title("Show Indicator")
-        .subtitle("Tint the pane header and mark its tab.")
+        // Translators: [row-title] Preferences › Profile › Bell. A switch that marks a pane that rang the bell. Max 30 chars.
+        .title(gettext("Show Indicator"))
+        // Translators: [row-subtitle] Preferences › Profile › Show Indicator. Explains what the mark looks like.
+        .subtitle(gettext("Tint the pane header and mark its tab."))
+        .use_markup(false)
         .active(bell.indicator)
         .build();
     {
@@ -1690,13 +1693,17 @@ fn build_notifications_group(
 
     let settings = &profile.notifications;
     let group = adw::PreferencesGroup::builder()
-        .title("Notifications")
+        // Translators: [group-title] Preferences › Profile › Notifications group and General › Notifications group. Notifications that programs send. Max 40 chars.
+        .title(glib::markup_escape_text(&gettext("Notifications")).as_str())
         .build();
 
     let edit = notification_editor(current_name, draft);
     let desktop_row = adw::SwitchRow::builder()
-        .title("Program Notifications")
-        .subtitle("Notifications sent by programs (OSC 9/777)")
+        // Translators: [row-title] Preferences › Profile › Notifications. A switch for notifications that programs send. Max 30 chars.
+        .title(gettext("Program Notifications"))
+        // Translators: [row-subtitle] Preferences › Profile › Program Notifications. Keep “OSC 9/777” as written: escape sequence names.
+        .subtitle(gettext("Notifications sent by programs (OSC 9/777)"))
+        .use_markup(false)
         .active(settings.desktop)
         .build();
     {
@@ -1709,8 +1716,11 @@ fn build_notifications_group(
     group.add(&desktop_row);
 
     let progress_row = adw::SwitchRow::builder()
-        .title("Progress")
-        .subtitle("Show progress that programs report (OSC 9;4).")
+        // Translators: [row-title] Preferences › Profile › Notifications. A switch for progress that programs report. Max 30 chars.
+        .title(gettext("Progress"))
+        // Translators: [row-subtitle] Preferences › Profile › Progress. Keep “OSC 9;4” as written: an escape sequence name.
+        .subtitle(gettext("Show progress that programs report (OSC 9;4)."))
+        .use_markup(false)
         .active(settings.progress)
         .build();
     {
@@ -1724,7 +1734,8 @@ fn build_notifications_group(
     let sound = {
         let edit = Rc::clone(&edit);
         crate::sound_picker::SoundPicker::new(
-            "Notification Sound",
+            // Translators: [row-title] Preferences › Profile › Notifications. The sound a notification plays. Max 30 chars.
+            &gettext("Notification Sound"),
             SoundUse::Notification,
             &settings.sound,
             &draft.themes(),
@@ -1732,8 +1743,13 @@ fn build_notifications_group(
         )
     };
     let in_window_sound_row = adw::SwitchRow::builder()
-        .title("Play Sound for In-Window Notifications")
-        .subtitle("Notifications shown inside Tililix play the notification sound too")
+        // Translators: [row-title] Preferences › Profile › Notifications. A switch: notifications shown inside the window play the sound too. Max 50 chars.
+        .title(gettext("Play Sound for In-Window Notifications"))
+        .subtitle(gettext(
+            // Translators: [row-subtitle] Preferences › Profile › Play Sound for In-Window Notifications. Explains the switch.
+            "Notifications shown inside Tililix play the notification sound too",
+        ))
+        .use_markup(false)
         .active(settings.in_window_sound)
         .build();
     {
@@ -1750,45 +1766,110 @@ fn build_notifications_group(
     group
 }
 
-/// Labels of the "Notification Position" combo, in `ToastPosition::ALL` order.
-const TOAST_POSITION_LABELS: [&str; 6] = [
-    "Top Left",
-    "Top Center",
-    "Top Right",
-    "Bottom Left",
-    "Bottom Center",
-    "Bottom Right",
-];
-/// Labels of the "Notification Destination" combo, in `Routing::ALL` order.
-const ROUTING_LABELS: [&str; 3] = ["Automatic", "Tililix First", "Desktop Only"];
-/// The "Notification Destination" subtitle for each option, in `Routing::ALL`
-/// order. The row shows the selected one's.
-const ROUTING_SUBTITLES: [&str; 3] = [
-    "In Tililix for hidden tabs, on the desktop when Tililix isn't the active window",
-    "In whichever Tililix window is active; on the desktop only when none is",
-    "On the desktop whenever a notification service runs; in Tililix otherwise",
-];
-/// Labels of the "Accent Colour" combo, in `AccentColor::ALL` order.
-const ACCENT_LABELS: [&str; 14] = [
-    "Theme (auto)",
-    "Red",
-    "Green",
-    "Yellow",
-    "Blue",
-    "Magenta",
-    "Cyan",
-    "Bright Red",
-    "Bright Green",
-    "Bright Yellow",
-    "Bright Blue",
-    "Bright Magenta",
-    "Bright Cyan",
-    "System",
-];
+/// The "Notification Position" combo's label for `position`: screen sides, also in RTL.
+fn toast_position_label(position: tililix_core::notify::ToastPosition) -> String {
+    use tililix_core::notify::ToastPosition;
+    match position {
+        // Translators: [option, physical] Preferences › General › Notification Position. The window's top-left corner, also in right-to-left languages. Max 30 chars.
+        ToastPosition::TopLeft => gettext("Top Left"),
+        // Translators: [option] Preferences › General › Notification Position. Centred along the window's top edge. Max 30 chars.
+        ToastPosition::TopCenter => gettext("Top Center"),
+        // Translators: [option, physical] Preferences › General › Notification Position. The window's top-right corner, also in right-to-left languages. Max 30 chars.
+        ToastPosition::TopRight => gettext("Top Right"),
+        // Translators: [option, physical] Preferences › General › Notification Position. The window's bottom-left corner, also in right-to-left languages. Max 30 chars.
+        ToastPosition::BottomLeft => gettext("Bottom Left"),
+        // Translators: [option] Preferences › General › Notification Position. Centred along the window's bottom edge. Max 30 chars.
+        ToastPosition::BottomCenter => gettext("Bottom Center"),
+        // Translators: [option, physical] Preferences › General › Notification Position. The window's bottom-right corner, also in right-to-left languages. Max 30 chars.
+        ToastPosition::BottomRight => gettext("Bottom Right"),
+    }
+}
 
-/// The label Preferences' Accent Colour combo gives `accent`.
-pub(crate) fn accent_label(accent: tililix_core::notify::AccentColor) -> &'static str {
-    ACCENT_LABELS[combo_index(&tililix_core::notify::AccentColor::ALL, &accent) as usize]
+/// The "Notification Destination" combo's label for `routing`.
+fn routing_label(routing: tililix_core::notify::Routing) -> String {
+    use tililix_core::notify::Routing;
+    match routing {
+        // Translators: [option] Preferences › General › Notification Destination. Tililix decides per notification. Max 30 chars.
+        Routing::Automatic => gettext("Automatic"),
+        // Translators: [option] Preferences › General › Notification Destination. Prefer showing notifications inside Tililix. Max 30 chars.
+        Routing::PreferInWindow => gettext("Tililix First"),
+        // Translators: [option] Preferences › General › Notification Destination. Only desktop notifications. Max 30 chars.
+        Routing::SystemOnly => gettext("Desktop Only"),
+    }
+}
+
+/// The "Notification Destination" subtitle explaining `routing`; the row shows the
+/// selected option's.
+fn routing_subtitle(routing: tililix_core::notify::Routing) -> String {
+    use tililix_core::notify::Routing;
+    match routing {
+        Routing::Automatic => gettext(
+            // Translators: [row-subtitle] Preferences › General › Notification Destination. Explains “Automatic”.
+            "In Tililix for hidden tabs, on the desktop when Tililix isn't the active window",
+        ),
+        Routing::PreferInWindow => gettext(
+            // Translators: [row-subtitle] Preferences › General › Notification Destination. Explains “Tililix First”.
+            "In whichever Tililix window is active; on the desktop only when none is",
+        ),
+        Routing::SystemOnly => gettext(
+            // Translators: [row-subtitle] Preferences › General › Notification Destination. Explains “Desktop Only”.
+            "On the desktop whenever a notification service runs; in Tililix otherwise",
+        ),
+    }
+}
+
+/// The name of `accent` on its Accent Colour chip (tooltip and accessible label).
+pub(crate) fn accent_label(accent: tililix_core::notify::AccentColor) -> String {
+    use tililix_core::notify::AccentColor;
+    match accent {
+        // Translators: [option] Preferences › General › Accent Colour. Follow the colour scheme's accent. Max 30 chars.
+        AccentColor::Auto => pgettext("accent-colour", "Theme (auto)"),
+        // Translators: [option] Preferences › General › Accent Colour. The colour scheme's red. Max 30 chars.
+        AccentColor::Red => pgettext("accent-colour", "Red"),
+        // Translators: [option] Preferences › General › Accent Colour. The colour scheme's green. Max 30 chars.
+        AccentColor::Green => pgettext("accent-colour", "Green"),
+        // Translators: [option] Preferences › General › Accent Colour. The colour scheme's yellow. Max 30 chars.
+        AccentColor::Yellow => pgettext("accent-colour", "Yellow"),
+        // Translators: [option] Preferences › General › Accent Colour. The colour scheme's blue. Max 30 chars.
+        AccentColor::Blue => pgettext("accent-colour", "Blue"),
+        // Translators: [option] Preferences › General › Accent Colour. The colour scheme's magenta. Max 30 chars.
+        AccentColor::Magenta => pgettext("accent-colour", "Magenta"),
+        // Translators: [option] Preferences › General › Accent Colour. The colour scheme's cyan. Max 30 chars.
+        AccentColor::Cyan => pgettext("accent-colour", "Cyan"),
+        // Translators: [option] Preferences › General › Accent Colour. The colour scheme's bright red. Max 30 chars.
+        AccentColor::BrightRed => pgettext("accent-colour", "Bright Red"),
+        // Translators: [option] Preferences › General › Accent Colour. The colour scheme's bright green. Max 30 chars.
+        AccentColor::BrightGreen => pgettext("accent-colour", "Bright Green"),
+        // Translators: [option] Preferences › General › Accent Colour. The colour scheme's bright yellow. Max 30 chars.
+        AccentColor::BrightYellow => pgettext("accent-colour", "Bright Yellow"),
+        // Translators: [option] Preferences › General › Accent Colour. The colour scheme's bright blue. Max 30 chars.
+        AccentColor::BrightBlue => pgettext("accent-colour", "Bright Blue"),
+        // Translators: [option] Preferences › General › Accent Colour. The colour scheme's bright magenta. Max 30 chars.
+        AccentColor::BrightMagenta => pgettext("accent-colour", "Bright Magenta"),
+        // Translators: [option] Preferences › General › Accent Colour. The colour scheme's bright cyan. Max 30 chars.
+        AccentColor::BrightCyan => pgettext("accent-colour", "Bright Cyan"),
+        // Translators: [option] Preferences › General › Accent Colour. The desktop's accent colour. Max 30 chars.
+        AccentColor::System => pgettext("accent-colour", "System"),
+    }
+}
+
+/// The clipboard policy combos' label for `policy`.
+fn clipboard_policy_label(policy: tililix_core::clipboard::ClipboardPolicy) -> String {
+    use tililix_core::clipboard::ClipboardPolicy;
+    match policy {
+        // Translators: [option] Preferences › General › Clipboard. Programs may do it without asking. Max 20 chars.
+        ClipboardPolicy::Allow => gettext("Allow"),
+        // Translators: [option] Preferences › General › Clipboard. A dialog asks each time. Max 20 chars.
+        ClipboardPolicy::Ask => gettext("Ask"),
+        // Translators: [option] Preferences › General › Clipboard. Always refused. Max 20 chars.
+        ClipboardPolicy::Deny => gettext("Deny"),
+    }
+}
+
+/// A combo model holding `labels` in order.
+fn string_list(labels: impl IntoIterator<Item = String>) -> gtk4::StringList {
+    let labels: Vec<String> = labels.into_iter().collect();
+    gtk4::StringList::new(&labels.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
 /// Where `value` sits in `all`, as a combo index (0 when absent).
@@ -1819,21 +1900,35 @@ fn build_global_notifications_group(
     use tililix_core::notify::{GlobalNotificationSettings, Routing, ToastPosition};
     let current = draft.config.borrow().notifications;
     let group = adw::PreferencesGroup::builder()
-        .title("Notifications")
-        .description("Program notifications from every profile.")
+        // Translators: [group-title] Preferences › Profile › Notifications group and General › Notifications group. Notifications that programs send. Max 40 chars.
+        .title(glib::markup_escape_text(&gettext("Notifications")).as_str())
+        .description(
+            // Translators: [group-description] Preferences › General › Notifications. These settings apply to every profile. Max 80 chars.
+            glib::markup_escape_text(&gettext("Program notifications from every profile."))
+                .as_str(),
+        )
         .build();
 
     let position_row = adw::ComboRow::builder()
-        .title("Notification Position")
-        .subtitle("Where notifications appear inside a Tililix window")
-        .model(&gtk4::StringList::new(&TOAST_POSITION_LABELS))
+        // Translators: [row-title] Preferences › General › Notifications. Picks where in-window notifications show. Max 30 chars.
+        .title(gettext("Notification Position"))
+        .subtitle(gettext(
+            // Translators: [row-subtitle] Preferences › General › Notification Position. Explains the row.
+            "Where notifications appear inside a Tililix window",
+        ))
+        .use_markup(false)
+        .model(&string_list(
+            ToastPosition::ALL.into_iter().map(toast_position_label),
+        ))
         .selected(combo_index(&ToastPosition::ALL, &current.toast_position))
         .build();
     let routing_index = combo_index(&Routing::ALL, &current.routing);
     let routing_row = adw::ComboRow::builder()
-        .title("Notification Destination")
-        .subtitle(ROUTING_SUBTITLES[routing_index as usize])
-        .model(&gtk4::StringList::new(&ROUTING_LABELS))
+        // Translators: [row-title] Preferences › General › Notifications. Picks whether notifications show in Tililix or on the desktop. Max 30 chars.
+        .title(gettext("Notification Destination"))
+        .subtitle(routing_subtitle(Routing::ALL[routing_index as usize]))
+        .use_markup(false)
+        .model(&string_list(Routing::ALL.into_iter().map(routing_label)))
         .selected(routing_index)
         .build();
     let accent = {
@@ -1878,7 +1973,7 @@ fn build_global_notifications_group(
             let (Some(app), Some(&routing)) = (app.upgrade(), Routing::ALL.get(index)) else {
                 return;
             };
-            row.set_subtitle(ROUTING_SUBTITLES[index]);
+            row.set_subtitle(&routing_subtitle(routing));
             let settings = GlobalNotificationSettings {
                 routing,
                 ..app.notifications_global()
@@ -1966,6 +2061,8 @@ impl AccentChips {
         on_change: impl Fn(tililix_core::notify::AccentColor) + 'static,
     ) -> Self {
         use tililix_core::notify::AccentColor;
+        // Translators: [row-title] Preferences › General › Notifications, and first-run setup. Picks the colour of marks and highlights. Max 30 chars.
+        let title = gettext("Accent Colour");
         let column = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(4)
@@ -1976,13 +2073,14 @@ impl AccentChips {
             .build();
         column.append(
             &gtk4::Label::builder()
-                .label("Accent Colour")
+                .label(title.as_str())
                 .use_markup(false)
                 .xalign(0.0)
                 .build(),
         );
         let subtitle = gtk4::Label::builder()
-            .label("Marks, progress, selection and buttons.")
+            // Translators: [row-subtitle] Preferences › General › Accent Colour, and first-run setup. What the accent colour paints: notification marks, progress, selected text and buttons. Max 60 chars.
+            .label(gettext("Marks, progress, selection and buttons."))
             .use_markup(false)
             .wrap(true)
             .xalign(0.0)
@@ -2022,12 +2120,13 @@ impl AccentChips {
                 cr.arc(w / 2.0, h / 2.0, w.min(h) / 2.0, 0.0, std::f64::consts::TAU);
                 let _ = cr.fill();
             });
+            let name = accent_label(accent);
             let chip = gtk4::ToggleButton::builder()
-                .tooltip_text(accent_label(accent))
+                .tooltip_text(name.as_str())
                 .active(accent == current)
                 .build();
             // A colour chip shows only a dot: without a label it has no name to read out.
-            chip.update_property(&[gtk4::accessible::Property::Label(accent_label(accent))]);
+            chip.update_property(&[gtk4::accessible::Property::Label(&name)]);
             chip.add_css_class(ACCENT_CHIP_CLASS);
             chip.add_css_class(if named { "pill" } else { "circular" });
             if named {
@@ -2071,7 +2170,8 @@ impl AccentChips {
         }
         column.append(&line);
         let row = adw::PreferencesRow::builder()
-            .title("Accent Colour")
+            .title(title.as_str())
+            .use_markup(false)
             .activatable(false)
             .child(&column)
             .build();
@@ -2110,8 +2210,11 @@ fn accent_rgb(
 /// scrolling page never changes it. The caller connects the slider, returned too.
 pub(crate) fn background_opacity_row(opacity: f64) -> (adw::ActionRow, gtk4::Scale) {
     let row = adw::ActionRow::builder()
-        .title("Background Opacity")
-        .subtitle("How transparent the window is.")
+        // Translators: [row-title] Preferences › General › Window, and first-run setup. A slider for the window background's opacity. Max 30 chars.
+        .title(gettext("Background Opacity"))
+        // Translators: [row-subtitle] Preferences › General › Background Opacity, and first-run setup. Explains the slider.
+        .subtitle(gettext("How transparent the window is."))
+        .use_markup(false)
         .build();
     let scale = gtk4::Scale::builder()
         .orientation(gtk4::Orientation::Horizontal)
@@ -2134,14 +2237,14 @@ pub(crate) fn background_opacity_row(opacity: f64) -> (adw::ActionRow, gtk4::Sca
 /// The bell's Flash Header switch, shared by Preferences and the first-run setup.
 pub(crate) fn bell_flash_row(active: bool) -> adw::SwitchRow {
     adw::SwitchRow::builder()
-        .title("Flash Header")
-        .subtitle("Briefly flash the pane’s header when it rings.")
+        // Translators: [row-title] Preferences › Profile › Bell, and first-run setup. A switch that flashes the pane's header on a bell. Max 30 chars.
+        .title(gettext("Flash Header"))
+        // Translators: [row-subtitle] Preferences › Profile › Flash Header, and first-run setup. "It" is the pane; keep the typographic apostrophe of your language.
+        .subtitle(gettext("Briefly flash the pane’s header when it rings."))
+        .use_markup(false)
         .active(active)
         .build()
 }
-
-/// Labels of [`tililix_core::clipboard::ClipboardPolicy::ALL`], in its order.
-const CLIPBOARD_POLICY_LABELS: [&str; 3] = ["Allow", "Ask", "Deny"];
 
 /// The General page's "Clipboard" group: what programs may do with the
 /// clipboard (OSC 52). Like the rest of the page, it applies and saves at
@@ -2153,23 +2256,34 @@ fn build_clipboard_group(
     use tililix_core::clipboard::{ClipboardConfig, ClipboardPolicy};
     let current = draft.config.borrow().clipboard;
     let group = adw::PreferencesGroup::builder()
-        .title("Clipboard")
-        .description("Requests from programs, such as copying from Neovim over SSH. Only the pane in use can make them.")
+        // Translators: [group-title] Preferences › General › Clipboard group. What programs may do with the clipboard. Max 40 chars.
+        .title(glib::markup_escape_text(&gettext("Clipboard")).as_str())
+        // Translators: [group-description] Preferences › General › Clipboard. Keep “Neovim” and “SSH” as written: product and protocol names.
+        .description(glib::markup_escape_text(&gettext("Requests from programs, such as copying from Neovim over SSH. Only the pane in use can make them.")).as_str())
         .build();
     /// Picks one direction out of the clipboard config.
     type Field = fn(&mut ClipboardConfig) -> &mut ClipboardPolicy;
-    let rows: [(&str, ClipboardPolicy, Field); 2] = [
-        ("Programs can write to the clipboard", current.write, |c| {
-            &mut c.write
-        }),
-        ("Programs can read the clipboard", current.read, |c| {
-            &mut c.read
-        }),
+    let rows: [(String, ClipboardPolicy, Field); 2] = [
+        (
+            // Translators: [row-title] Preferences › General › Clipboard. Whether programs (e.g. over SSH) may set the clipboard.
+            gettext("Programs can write to the clipboard"),
+            current.write,
+            |c| &mut c.write,
+        ),
+        (
+            // Translators: [row-title] Preferences › General › Clipboard. Whether programs may read the clipboard.
+            gettext("Programs can read the clipboard"),
+            current.read,
+            |c| &mut c.read,
+        ),
     ];
     for (title, policy, field) in rows {
         let row = adw::ComboRow::builder()
-            .title(title)
-            .model(&gtk4::StringList::new(&CLIPBOARD_POLICY_LABELS))
+            .title(title.as_str())
+            .use_markup(false)
+            .model(&string_list(
+                ClipboardPolicy::ALL.into_iter().map(clipboard_policy_label),
+            ))
             .selected(combo_index(&ClipboardPolicy::ALL, &policy))
             .build();
         let (app, draft) = (app.downgrade(), Rc::clone(draft));
@@ -2201,12 +2315,16 @@ fn build_general_page(
     let config = draft.config.borrow().clone();
 
     let page = adw::PreferencesPage::builder()
-        .title("General")
+        // Translators: [label] Preferences › Page switcher. The page with settings shared by every profile. Max 20 chars.
+        .title(pgettext("preferences-page", "General"))
         .icon_name("preferences-system-symbolic")
         .build();
 
     // --- Window group ---
-    let window_group = adw::PreferencesGroup::builder().title("Window").build();
+    let window_group = adw::PreferencesGroup::builder()
+        // Translators: [group-title] Preferences › General › Window group. Settings of the whole window. Max 40 chars.
+        .title(glib::markup_escape_text(&gettext("Window")).as_str())
+        .build();
 
     let (opacity_row, scale) = background_opacity_row(config.appearance.background_opacity);
 
@@ -2255,13 +2373,23 @@ fn build_general_page(
 
     // --- Unfocused Panes group ---
     let unfocused_group = adw::PreferencesGroup::builder()
-        .title("Unfocused Panes")
-        .description("How inactive panes appear when another pane is focused.")
+        // Translators: [group-title] Preferences › General › Unfocused Panes group. Panes without the keyboard focus. Max 40 chars.
+        .title(glib::markup_escape_text(&gettext("Unfocused Panes")).as_str())
+        .description(
+            glib::markup_escape_text(&gettext(
+                // Translators: [group-description] Preferences › General › Unfocused Panes. Explains the group. Max 80 chars.
+                "How inactive panes appear when another pane is focused.",
+            ))
+            .as_str(),
+        )
         .build();
 
     let text_transparency_row = adw::ActionRow::builder()
-        .title("Text Transparency")
-        .subtitle("How transparent text is in unfocused panes.")
+        // Translators: [row-title] Preferences › General › Unfocused Panes. A slider that fades the text of unfocused panes. Max 30 chars.
+        .title(gettext("Text Transparency"))
+        // Translators: [row-subtitle] Preferences › General › Text Transparency. Explains the slider.
+        .subtitle(gettext("How transparent text is in unfocused panes."))
+        .use_markup(false)
         .build();
 
     let opacity_scale = gtk4::Scale::builder()
@@ -2297,8 +2425,11 @@ fn build_general_page(
     unfocused_group.add(&text_transparency_row);
 
     let desat_row = adw::ActionRow::builder()
-        .title("Text Desaturation")
-        .subtitle("How much color to remove from unfocused panes.")
+        // Translators: [row-title] Preferences › General › Unfocused Panes. A slider that greys out unfocused panes. Max 30 chars.
+        .title(gettext("Text Desaturation"))
+        // Translators: [row-subtitle] Preferences › General › Text Desaturation. Explains the slider.
+        .subtitle(gettext("How much color to remove from unfocused panes."))
+        .use_markup(false)
         .build();
 
     let desat_scale = gtk4::Scale::builder()
@@ -2336,14 +2467,19 @@ fn build_general_page(
 
     // --- Context Indicators group ---
     let context_group = adw::PreferencesGroup::builder()
-        .title("Context Indicators")
-        .description("Visual cues for tab identity.")
+        // Translators: [group-title] Preferences › General › Context Indicators group. Marks showing which tab colour a pane has. Max 40 chars.
+        .title(glib::markup_escape_text(&gettext("Context Indicators")).as_str())
+        // Translators: [group-description] Preferences › General › Context Indicators. Explains the group. Max 80 chars.
+        .description(glib::markup_escape_text(&gettext("Visual cues for tab identity.")).as_str())
         .build();
 
     // Fix #7: add subtitle.
     let border_row = adw::SwitchRow::builder()
-        .title("Inner Border")
-        .subtitle("Colored line around panes with a tab color.")
+        // Translators: [row-title] Preferences › General › Context Indicators. A switch for a coloured border inside panes. Max 30 chars.
+        .title(gettext("Inner Border"))
+        // Translators: [row-subtitle] Preferences › General › Inner Border. Explains the switch.
+        .subtitle(gettext("Colored line around panes with a tab color."))
+        .use_markup(false)
         .active(config.appearance.context_border)
         .build();
 
@@ -2657,35 +2793,43 @@ fn build_pane_feedback_group(
     draft: &Rc<DraftState>,
 ) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
-        .title("Pane Feedback")
+        // Translators: [group-title] Preferences › General › Pane Feedback group. Brief hints a pane shows. Max 40 chars.
+        .title(glib::markup_escape_text(&gettext("Pane Feedback")).as_str())
         .build();
     let appearance = draft.config.borrow().appearance.clone();
     /// Picks one switch out of the appearance config.
     type Field = fn(&mut tililix_core::AppearanceConfig) -> &mut bool;
-    let rows: [(&str, &str, bool, Field); 3] = [
+    let rows: [(String, String, bool, Field); 3] = [
         (
-            "Show Size While Resizing",
-            "Columns and rows briefly appear in the middle of a pane when its size or zoom changes.",
+            // Translators: [row-title] Preferences › General › Pane Feedback. A switch for the size hint shown while resizing. Max 30 chars.
+            gettext("Show Size While Resizing"),
+            // Translators: [row-subtitle] Preferences › General › Show Size While Resizing. Explains the switch.
+            gettext("Columns and rows briefly appear in the middle of a pane when its size or zoom changes."),
             appearance.size_hint,
             |a| &mut a.size_hint,
         ),
         (
-            "Confirm Copies",
-            "A brief \u{201c}Copied to clipboard\u{201d} toast names the pane that copied.",
+            // Translators: [row-title] Preferences › General › Pane Feedback. A switch for the notification shown after a copy. Max 30 chars.
+            gettext("Confirm Copies"),
+            // Translators: [row-subtitle] Preferences › General › Confirm Copies. Keep the same words as the “Copied to clipboard” notification, in your language's quotes.
+            gettext("A brief \u{201c}Copied to clipboard\u{201d} toast names the pane that copied."),
             appearance.copy_toast,
             |a| &mut a.copy_toast,
         ),
         (
-            "Show Link Targets",
-            "Hovering a link shows where it leads.",
+            // Translators: [row-title] Preferences › General › Pane Feedback. A switch for showing a hovered link's address. Max 30 chars.
+            gettext("Show Link Targets"),
+            // Translators: [row-subtitle] Preferences › General › Show Link Targets. Explains the switch.
+            gettext("Hovering a link shows where it leads."),
             appearance.link_target,
             |a| &mut a.link_target,
         ),
     ];
     for (title, subtitle, active, field) in rows {
         let row = adw::SwitchRow::builder()
-            .title(title)
-            .subtitle(subtitle)
+            .title(title.as_str())
+            .subtitle(subtitle.as_str())
+            .use_markup(false)
             .active(active)
             .build();
         let app_weak = app.downgrade();
@@ -3716,10 +3860,36 @@ mod tests {
     #[test]
     fn accent_labels_follow_the_setting_order() {
         use tililix_core::notify::AccentColor;
-        assert_eq!(ACCENT_LABELS.len(), AccentColor::ALL.len());
-        assert_eq!(ACCENT_LABELS[0], "Theme (auto)");
-        assert_eq!(ACCENT_LABELS[2], "Green");
-        assert_eq!(ACCENT_LABELS[13], "System");
+        assert_eq!(accent_label(AccentColor::ALL[0]), "Theme (auto)");
+        assert_eq!(accent_label(AccentColor::ALL[2]), "Green");
+        assert_eq!(accent_label(AccentColor::ALL[13]), "System");
+    }
+
+    #[test]
+    fn combo_labels_follow_the_enum_order() {
+        use tililix_core::clipboard::ClipboardPolicy;
+        use tililix_core::notify::{Routing, ToastPosition};
+        let positions: Vec<String> = ToastPosition::ALL
+            .into_iter()
+            .map(toast_position_label)
+            .collect();
+        assert_eq!(
+            positions,
+            [
+                "Top Left",
+                "Top Center",
+                "Top Right",
+                "Bottom Left",
+                "Bottom Center",
+                "Bottom Right"
+            ]
+        );
+        let policies: Vec<String> = ClipboardPolicy::ALL
+            .into_iter()
+            .map(clipboard_policy_label)
+            .collect();
+        assert_eq!(policies, ["Allow", "Ask", "Deny"]);
+        assert_eq!(routing_label(Routing::ALL[1]), "Tililix First");
     }
 
     #[test]
@@ -3768,7 +3938,10 @@ mod tests {
             "the defaults: top right, automatic, theme"
         );
         assert!(position.subtitle().is_some_and(|s| !s.is_empty()));
-        assert_eq!(routing.subtitle().as_deref(), Some(ROUTING_SUBTITLES[0]));
+        assert_eq!(
+            routing.subtitle().as_deref(),
+            Some(routing_subtitle(Routing::ALL[0]).as_str())
+        );
 
         position.set_selected(4);
         routing.set_selected(1);
@@ -3788,7 +3961,10 @@ mod tests {
             want,
             "the draft follows"
         );
-        assert_eq!(routing.subtitle().as_deref(), Some(ROUTING_SUBTITLES[1]));
+        assert_eq!(
+            routing.subtitle().as_deref(),
+            Some(routing_subtitle(Routing::ALL[1]).as_str())
+        );
 
         // The write is debounced by 500 ms.
         pump(800);

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-19 20:37+0200\n"
+"POT-Creation-Date: 2026-10-19 20:39+0200\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -493,6 +493,7 @@ msgstr ""
 
 #. Translators: [label] Preferences › Page switcher. The page with settings shared by every profile. Max 20 chars.
 #: crates/tililix-gtk/src/preferences.rs:211
+#: crates/tililix-gtk/src/preferences.rs:1963
 msgctxt "preferences-page"
 msgid "General"
 msgstr ""
@@ -729,6 +730,385 @@ msgstr ""
 #. Translators: [row-title] Preferences › Profile › Bell. The sound the bell plays. Max 30 chars.
 #: crates/tililix-gtk/src/preferences.rs:1534
 msgid "Sound"
+msgstr ""
+
+#. Translators: [row-title] Preferences › Profile › Bell. A switch that flashes the pane's header on a bell. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1545
+msgid "Flash Header"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › Profile › Flash Header. "It" is the pane; keep the typographic apostrophe of your language.
+#: crates/tililix-gtk/src/preferences.rs:1547
+msgid "Briefly flash the pane’s header when it rings."
+msgstr ""
+
+#. Translators: [row-title] Preferences › Profile › Bell. A switch that marks a pane that rang the bell. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1562
+msgid "Show Indicator"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › Profile › Show Indicator. Explains what the mark looks like.
+#: crates/tililix-gtk/src/preferences.rs:1564
+msgid "Tint the pane header and mark its tab."
+msgstr ""
+
+#. Translators: [group-title] Preferences › Profile › Notifications group and General › Notifications group. Notifications that programs send. Max 40 chars.
+#: crates/tililix-gtk/src/preferences.rs:1592
+#: crates/tililix-gtk/src/preferences.rs:1799
+msgid "Notifications"
+msgstr ""
+
+#. Translators: [row-title] Preferences › Profile › Notifications. A switch for notifications that programs send. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1598
+msgid "Program Notifications"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › Profile › Program Notifications. Keep “OSC 9/777” as written: escape sequence names.
+#: crates/tililix-gtk/src/preferences.rs:1600
+msgid "Notifications sent by programs (OSC 9/777)"
+msgstr ""
+
+#. Translators: [row-title] Preferences › Profile › Notifications. A switch for progress that programs report. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1615
+msgid "Progress"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › Profile › Progress. Keep “OSC 9;4” as written: an escape sequence name.
+#: crates/tililix-gtk/src/preferences.rs:1617
+msgid "Show progress that programs report (OSC 9;4)."
+msgstr ""
+
+#. Translators: [row-title] Preferences › Profile › Notifications. The sound a notification plays. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1633
+msgid "Notification Sound"
+msgstr ""
+
+#. Translators: [row-title] Preferences › Profile › Notifications. A switch: notifications shown inside the window play the sound too. Max 50 chars.
+#: crates/tililix-gtk/src/preferences.rs:1642
+msgid "Play Sound for In-Window Notifications"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › Profile › Play Sound for In-Window Notifications. Explains the switch.
+#: crates/tililix-gtk/src/preferences.rs:1645
+msgid "Notifications shown inside Tililix play the notification sound too"
+msgstr ""
+
+#. Translators: [option, physical] Preferences › General › Notification Position. The window's top-left corner, also in right-to-left languages. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1669
+msgid "Top Left"
+msgstr ""
+
+#. Translators: [option] Preferences › General › Notification Position. Centred along the window's top edge. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1671
+msgid "Top Center"
+msgstr ""
+
+#. Translators: [option, physical] Preferences › General › Notification Position. The window's top-right corner, also in right-to-left languages. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1673
+msgid "Top Right"
+msgstr ""
+
+#. Translators: [option, physical] Preferences › General › Notification Position. The window's bottom-left corner, also in right-to-left languages. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1675
+msgid "Bottom Left"
+msgstr ""
+
+#. Translators: [option] Preferences › General › Notification Position. Centred along the window's bottom edge. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1677
+msgid "Bottom Center"
+msgstr ""
+
+#. Translators: [option, physical] Preferences › General › Notification Position. The window's bottom-right corner, also in right-to-left languages. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1679
+msgid "Bottom Right"
+msgstr ""
+
+#. Translators: [option] Preferences › General › Notification Destination. Tililix decides per notification. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1688
+msgid "Automatic"
+msgstr ""
+
+#. Translators: [option] Preferences › General › Notification Destination. Prefer showing notifications inside Tililix. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1690
+msgid "Tililix First"
+msgstr ""
+
+#. Translators: [option] Preferences › General › Notification Destination. Only desktop notifications. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1692
+msgid "Desktop Only"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › General › Notification Destination. Explains “Automatic”.
+#: crates/tililix-gtk/src/preferences.rs:1703
+msgid ""
+"In Tililix for hidden tabs, on the desktop when Tililix isn't the active "
+"window"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › General › Notification Destination. Explains “Tililix First”.
+#: crates/tililix-gtk/src/preferences.rs:1707
+msgid "In whichever Tililix window is active; on the desktop only when none is"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › General › Notification Destination. Explains “Desktop Only”.
+#: crates/tililix-gtk/src/preferences.rs:1711
+msgid ""
+"On the desktop whenever a notification service runs; in Tililix otherwise"
+msgstr ""
+
+#. Translators: [option] Preferences › General › Accent Colour. Follow the colour scheme's accent. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1721
+msgctxt "accent-colour"
+msgid "Theme (auto)"
+msgstr ""
+
+#. Translators: [option] Preferences › General › Accent Colour. The colour scheme's red. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1723
+msgctxt "accent-colour"
+msgid "Red"
+msgstr ""
+
+#. Translators: [option] Preferences › General › Accent Colour. The colour scheme's green. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1725
+msgctxt "accent-colour"
+msgid "Green"
+msgstr ""
+
+#. Translators: [option] Preferences › General › Accent Colour. The colour scheme's yellow. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1727
+msgctxt "accent-colour"
+msgid "Yellow"
+msgstr ""
+
+#. Translators: [option] Preferences › General › Accent Colour. The colour scheme's blue. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1729
+msgctxt "accent-colour"
+msgid "Blue"
+msgstr ""
+
+#. Translators: [option] Preferences › General › Accent Colour. The colour scheme's magenta. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1731
+msgctxt "accent-colour"
+msgid "Magenta"
+msgstr ""
+
+#. Translators: [option] Preferences › General › Accent Colour. The colour scheme's cyan. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1733
+msgctxt "accent-colour"
+msgid "Cyan"
+msgstr ""
+
+#. Translators: [option] Preferences › General › Accent Colour. The colour scheme's bright red. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1735
+msgctxt "accent-colour"
+msgid "Bright Red"
+msgstr ""
+
+#. Translators: [option] Preferences › General › Accent Colour. The colour scheme's bright green. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1737
+msgctxt "accent-colour"
+msgid "Bright Green"
+msgstr ""
+
+#. Translators: [option] Preferences › General › Accent Colour. The colour scheme's bright yellow. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1739
+msgctxt "accent-colour"
+msgid "Bright Yellow"
+msgstr ""
+
+#. Translators: [option] Preferences › General › Accent Colour. The colour scheme's bright blue. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1741
+msgctxt "accent-colour"
+msgid "Bright Blue"
+msgstr ""
+
+#. Translators: [option] Preferences › General › Accent Colour. The colour scheme's bright magenta. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1743
+msgctxt "accent-colour"
+msgid "Bright Magenta"
+msgstr ""
+
+#. Translators: [option] Preferences › General › Accent Colour. The colour scheme's bright cyan. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1745
+msgctxt "accent-colour"
+msgid "Bright Cyan"
+msgstr ""
+
+#. Translators: [option] Preferences › General › Accent Colour. The desktop's accent colour. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1747
+msgctxt "accent-colour"
+msgid "System"
+msgstr ""
+
+#. Translators: [option] Preferences › General › Clipboard. Programs may do it without asking. Max 20 chars.
+#: crates/tililix-gtk/src/preferences.rs:1756
+msgid "Allow"
+msgstr ""
+
+#. Translators: [option] Preferences › General › Clipboard. A dialog asks each time. Max 20 chars.
+#: crates/tililix-gtk/src/preferences.rs:1758
+msgid "Ask"
+msgstr ""
+
+#. Translators: [option] Preferences › General › Clipboard. Always refused. Max 20 chars.
+#: crates/tililix-gtk/src/preferences.rs:1760
+msgid "Deny"
+msgstr ""
+
+#. Translators: [group-description] Preferences › General › Notifications. These settings apply to every profile. Max 80 chars.
+#: crates/tililix-gtk/src/preferences.rs:1802
+msgid "Program notifications from every profile."
+msgstr ""
+
+#. Translators: [row-title] Preferences › General › Notifications. Picks where in-window notifications show. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1809
+msgid "Notification Position"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › General › Notification Position. Explains the row.
+#: crates/tililix-gtk/src/preferences.rs:1812
+msgid "Where notifications appear inside a Tililix window"
+msgstr ""
+
+#. Translators: [row-title] Preferences › General › Notifications. Picks whether notifications show in Tililix or on the desktop. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1823
+msgid "Notification Destination"
+msgstr ""
+
+#. Translators: [row-title] Preferences › General › Notifications. Picks the colour of marks and highlights. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1831
+msgid "Accent Colour"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › General › Accent Colour. A pane's context colour is the colour given to its tab.
+#: crates/tililix-gtk/src/preferences.rs:1833
+msgid ""
+"Colours notification marks, progress, selected text and buttons. A pane's "
+"context colour overrides it."
+msgstr ""
+
+#. Translators: [group-title] Preferences › General › Clipboard group. What programs may do with the clipboard. Max 40 chars.
+#: crates/tililix-gtk/src/preferences.rs:1904
+msgid "Clipboard"
+msgstr ""
+
+#. Translators: [group-description] Preferences › General › Clipboard. Keep “Neovim” and “SSH” as written: product and protocol names.
+#: crates/tililix-gtk/src/preferences.rs:1906
+msgid ""
+"Requests from programs, such as copying from Neovim over SSH. Only the pane "
+"in use can make them."
+msgstr ""
+
+#. Translators: [row-title] Preferences › General › Clipboard. Whether programs (e.g. over SSH) may set the clipboard.
+#: crates/tililix-gtk/src/preferences.rs:1913
+msgid "Programs can write to the clipboard"
+msgstr ""
+
+#. Translators: [row-title] Preferences › General › Clipboard. Whether programs may read the clipboard.
+#: crates/tililix-gtk/src/preferences.rs:1919
+msgid "Programs can read the clipboard"
+msgstr ""
+
+#. Translators: [group-title] Preferences › General › Window group. Settings of the whole window. Max 40 chars.
+#: crates/tililix-gtk/src/preferences.rs:1970
+msgid "Window"
+msgstr ""
+
+#. Translators: [row-title] Preferences › General › Window. A slider for the window background's opacity. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1976
+msgid "Background Opacity"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › General › Background Opacity. Explains the slider.
+#: crates/tililix-gtk/src/preferences.rs:1978
+msgid "How transparent the window is."
+msgstr ""
+
+#. Translators: [group-title] Preferences › General › Unfocused Panes group. Panes without the keyboard focus. Max 40 chars.
+#: crates/tililix-gtk/src/preferences.rs:2014
+msgid "Unfocused Panes"
+msgstr ""
+
+#. Translators: [group-description] Preferences › General › Unfocused Panes. Explains the group. Max 80 chars.
+#: crates/tililix-gtk/src/preferences.rs:2018
+msgid "How inactive panes appear when another pane is focused."
+msgstr ""
+
+#. Translators: [row-title] Preferences › General › Unfocused Panes. A slider that fades the text of unfocused panes. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:2026
+msgid "Text Transparency"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › General › Text Transparency. Explains the slider.
+#: crates/tililix-gtk/src/preferences.rs:2028
+msgid "How transparent text is in unfocused panes."
+msgstr ""
+
+#. Translators: [row-title] Preferences › General › Unfocused Panes. A slider that greys out unfocused panes. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:2066
+msgid "Text Desaturation"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › General › Text Desaturation. Explains the slider.
+#: crates/tililix-gtk/src/preferences.rs:2068
+msgid "How much color to remove from unfocused panes."
+msgstr ""
+
+#. Translators: [group-title] Preferences › General › Context Indicators group. Marks showing which tab colour a pane has. Max 40 chars.
+#: crates/tililix-gtk/src/preferences.rs:2108
+msgid "Context Indicators"
+msgstr ""
+
+#. Translators: [group-description] Preferences › General › Context Indicators. Explains the group. Max 80 chars.
+#: crates/tililix-gtk/src/preferences.rs:2110
+msgid "Visual cues for tab identity."
+msgstr ""
+
+#. Translators: [row-title] Preferences › General › Context Indicators. A switch for a coloured border inside panes. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:2116
+msgid "Inner Border"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › General › Inner Border. Explains the switch.
+#: crates/tililix-gtk/src/preferences.rs:2118
+msgid "Colored line around panes with a tab color."
+msgstr ""
+
+#. Translators: [group-title] Preferences › General › Pane Feedback group. Brief hints a pane shows. Max 40 chars.
+#: crates/tililix-gtk/src/preferences.rs:2153
+msgid "Pane Feedback"
+msgstr ""
+
+#. Translators: [row-title] Preferences › General › Pane Feedback. A switch for the size hint shown while resizing. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:2161
+msgid "Show Size While Resizing"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › General › Show Size While Resizing. Explains the switch.
+#: crates/tililix-gtk/src/preferences.rs:2163
+msgid ""
+"Columns and rows briefly appear in the middle of a pane when its size or "
+"zoom changes."
+msgstr ""
+
+#. Translators: [row-title] Preferences › General › Pane Feedback. A switch for the notification shown after a copy. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:2169
+msgid "Confirm Copies"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › General › Confirm Copies. Keep the same words as the “Copied to clipboard” notification, in your language's quotes.
+#: crates/tililix-gtk/src/preferences.rs:2171
+msgid "A brief “Copied to clipboard” toast names the pane that copied."
+msgstr ""
+
+#. Translators: [row-title] Preferences › General › Pane Feedback. A switch for showing a hovered link's address. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:2177
+msgid "Show Link Targets"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › General › Show Link Targets. Explains the switch.
+#: crates/tililix-gtk/src/preferences.rs:2179
+msgid "Hovering a link shows where it leads."
 msgstr ""
 
 #. Translators: [error] Preferences › Shaders › Import note. Follows “Import failed: ”. The chosen file's name is not valid text.
