@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-19 20:35+0200\n"
+"POT-Creation-Date: 2026-10-19 20:37+0200\n"
 "PO-Revision-Date: 2026-10-19 16:07+0200\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
@@ -491,7 +491,7 @@ msgstr ""
 #. Translators: [window-title] Preferences window. Title of the settings window. Max 30 chars.
 #: crates/tililix-gtk/src/preferences.rs:186
 #: crates/tililix-gtk/src/preferences.rs:229
-#: crates/tililix-gtk/src/preferences.rs:271
+#: crates/tililix-gtk/src/preferences.rs:270
 #, fuzzy
 #| msgctxt "main-menu"
 #| msgid "Preferences"
@@ -600,6 +600,150 @@ msgstr ""
 #. Translators: [row-title] Preferences › Profile › General. The profile's name. Max 30 chars.
 #: crates/tililix-gtk/src/preferences.rs:765
 msgid "Name"
+msgstr ""
+
+#. Translators: [group-title] Preferences › Profile › Appearance group. Colours and cursor of a profile. Max 40 chars.
+#: crates/tililix-gtk/src/preferences.rs:853
+msgid "Appearance"
+msgstr ""
+
+#. Translators: [row-title] Preferences › Profile › Appearance. Picks the profile's colour scheme. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:863
+msgid "Color Scheme"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › Profile › Color Scheme. Explains the row.
+#: crates/tililix-gtk/src/preferences.rs:865
+msgid "The color palette for this terminal."
+msgstr ""
+
+#. Translators: [option] Preferences › Profile › Cursor Shape. A filled box over the character. Lowercase in English like the config value; translate as a plain noun. Max 20 chars.
+#: crates/tililix-gtk/src/preferences.rs:983
+msgid "block"
+msgstr ""
+
+#. Translators: [option] Preferences › Profile › Cursor Shape. A thin vertical line before the character. Lowercase in English like the config value. Max 20 chars.
+#: crates/tililix-gtk/src/preferences.rs:985
+msgid "bar"
+msgstr ""
+
+#. Translators: [option] Preferences › Profile › Cursor Shape. A line under the character. Lowercase in English like the config value. Max 20 chars.
+#: crates/tililix-gtk/src/preferences.rs:987
+msgid "underline"
+msgstr ""
+
+#. Translators: [row-title] Preferences › Profile › Appearance. Picks how the text cursor is drawn. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:994
+msgid "Cursor Shape"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › Profile › Cursor Shape. Explains the row.
+#: crates/tililix-gtk/src/preferences.rs:996
+msgid "How the text cursor appears."
+msgstr ""
+
+#. Translators: [row-title] Preferences › Profile › Appearance. A slider for how much a tab's colour tints the pane. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1028
+msgid "Context Tint Strength"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › Profile › Context Tint Strength. Explains the slider.
+#: crates/tililix-gtk/src/preferences.rs:1030
+msgid "How strongly a tab color tints the background."
+msgstr ""
+
+#. Translators: [group-title] Preferences › Profile › Shell group. The program a profile starts and where. Max 40 chars.
+#: crates/tililix-gtk/src/preferences.rs:1063
+msgid "Shell"
+msgstr ""
+
+#. Translators: [row-title] Preferences › Profile › Shell. The command line run in new panes; empty means the login shell. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1068
+msgid "Command"
+msgstr ""
+
+#. Translators: [row-title] Preferences › Profile › Shell. The folder new panes start in. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1093
+msgid "Working Directory"
+msgstr ""
+
+#. Translators: [group-title] Preferences › Profile › Terminal group. Scrollback settings of a profile. Max 40 chars.
+#: crates/tililix-gtk/src/preferences.rs:1119
+msgctxt "preferences"
+msgid "Terminal"
+msgstr ""
+
+#. Translators: [row-title] Preferences › Profile › Terminal. Names the scrollback size field. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1133
+msgid "Scrollback Lines"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › Profile › Scrollback Lines. "0" is typed as a digit and means no limit.
+#: crates/tililix-gtk/src/preferences.rs:1136
+msgid "Lines of history kept in memory. 0 for unlimited."
+msgstr ""
+
+#. Translators: [button] Preferences › Profile editor. Copies this profile under a new name. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1181
+msgid "Clone Profile"
+msgstr ""
+
+#. Translators: [button] Preferences › Profile editor. Deletes this profile after asking. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1219
+msgid "Delete Profile"
+msgstr ""
+
+#. Translators: [tooltip] Preferences › Profile editor › Back button. Returns to the profile list. Also the accessible name. Max 40 chars.
+#: crates/tililix-gtk/src/preferences.rs:1254
+msgid "Back"
+msgstr ""
+
+#. Translators: [button] Preferences › Profile editor. Saves the edited profile. Max 20 chars.
+#: crates/tililix-gtk/src/preferences.rs:1301
+msgctxt "preferences"
+msgid "Apply"
+msgstr ""
+
+#. Translators: [group-title] Preferences › Profile › Font group. Typeface, ligatures and font features of a profile. Max 40 chars.
+#: crates/tililix-gtk/src/preferences.rs:1401
+msgctxt "preferences"
+msgid "Font"
+msgstr ""
+
+#. Translators: [row-title] Preferences › Profile › Font. Opens the list of the font's optional glyph styles. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1407
+msgid "Font Features"
+msgstr ""
+
+#. Translators: [row-title] Preferences › Profile › Font. Picks the typeface and size. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1440
+msgid "Font"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › Profile › Font row. Explains the row.
+#: crates/tililix-gtk/src/preferences.rs:1442
+msgid "Typeface and size for this profile."
+msgstr ""
+
+#. Translators: [row-title] Preferences › Profile › Font. A switch that joins character sequences into one glyph. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1475
+msgid "Ligatures"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › Profile › Ligatures. Keep "->" and "!=" as written: they are code.
+#: crates/tililix-gtk/src/preferences.rs:1478
+msgid "Join character sequences such as -> and != into one symbol."
+msgstr ""
+
+#. Translators: [group-title] Preferences › Profile › Bell group. What happens when a program rings the terminal bell. Max 40 chars.
+#: crates/tililix-gtk/src/preferences.rs:1526
+msgctxt "preferences"
+msgid "Bell"
+msgstr ""
+
+#. Translators: [row-title] Preferences › Profile › Bell. The sound the bell plays. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:1534
+msgid "Sound"
 msgstr ""
 
 #. Translators: [error] Preferences › Shaders › Import note. Follows “Import failed: ”. The chosen file's name is not valid text.

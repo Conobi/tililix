@@ -378,8 +378,8 @@ fn show_preferences_from_draft(
 
     // ── Navigation ─────────────────────────────────────────────────
     // Translators: [window-title] Preferences window. Title of the settings window. Max 30 chars.
-    let main_page =
-        adw::NavigationPage::new(&breakpoint_bin, &pgettext("preferences", "Preferences"));
+    let main_title = pgettext("preferences", "Preferences");
+    let main_page = adw::NavigationPage::new(&breakpoint_bin, &main_title);
     nav.push(&main_page);
 
     if let Some(profile_name) = navigate_to_profile {
@@ -828,7 +828,10 @@ fn build_profile_editor(
     ));
 
     // ── Appearance group ─────────────────────────────────────────────
-    let appearance_group = adw::PreferencesGroup::builder().title("Appearance").build();
+    let appearance_group = adw::PreferencesGroup::builder()
+        // Translators: [group-title] Preferences › Profile › Appearance group. Colours and cursor of a profile. Max 40 chars.
+        .title(glib::markup_escape_text(&gettext("Appearance")).as_str())
+        .build();
 
     // Color Scheme combo with palette preview in the dropdown.
     let themes = app.themes();
@@ -836,8 +839,11 @@ fn build_profile_editor(
     let labels: Vec<&str> = choices.iter().map(|(_, label)| label.as_str()).collect();
     let scheme_list = gtk4::StringList::new(&labels);
     let scheme_row = adw::ComboRow::new();
-    scheme_row.set_title("Color Scheme");
-    scheme_row.set_subtitle("The color palette for this terminal.");
+    scheme_row.set_use_markup(false);
+    // Translators: [row-title] Preferences › Profile › Appearance. Picks the profile's colour scheme. Max 30 chars.
+    scheme_row.set_title(&gettext("Color Scheme"));
+    // Translators: [row-subtitle] Preferences › Profile › Color Scheme. Explains the row.
+    scheme_row.set_subtitle(&gettext("The color palette for this terminal."));
     scheme_row.set_model(Some(&scheme_list));
     // A profile naming a theme the folder lacks resolves to tililix: show that.
     let selected = choices
@@ -874,11 +880,22 @@ fn build_profile_editor(
     appearance_group.add(&scheme_row);
 
     // Cursor Shape combo — Fix #7: add subtitle.
-    let cursor_labels = ["block", "bar", "underline"];
-    let cursor_list = gtk4::StringList::new(&cursor_labels);
+    let cursor_labels = [
+        // Translators: [option] Preferences › Profile › Cursor Shape. A filled box over the character. Lowercase in English like the config value; translate as a plain noun. Max 20 chars.
+        gettext("block"),
+        // Translators: [option] Preferences › Profile › Cursor Shape. A thin vertical line before the character. Lowercase in English like the config value. Max 20 chars.
+        gettext("bar"),
+        // Translators: [option] Preferences › Profile › Cursor Shape. A line under the character. Lowercase in English like the config value. Max 20 chars.
+        gettext("underline"),
+    ];
+    let cursor_list =
+        gtk4::StringList::new(&cursor_labels.iter().map(String::as_str).collect::<Vec<_>>());
     let cursor_row = adw::ComboRow::new();
-    cursor_row.set_title("Cursor Shape");
-    cursor_row.set_subtitle("How the text cursor appears.");
+    cursor_row.set_use_markup(false);
+    // Translators: [row-title] Preferences › Profile › Appearance. Picks how the text cursor is drawn. Max 30 chars.
+    cursor_row.set_title(&gettext("Cursor Shape"));
+    // Translators: [row-subtitle] Preferences › Profile › Cursor Shape. Explains the row.
+    cursor_row.set_subtitle(&gettext("How the text cursor appears."));
     cursor_row.set_model(Some(&cursor_list));
     let cursor_idx = match profile.cursor_style {
         tililix_core::CursorStyle::Block => 0,
@@ -909,8 +926,11 @@ fn build_profile_editor(
 
     // Context Tint Strength — Fix #7: add subtitle.
     let tint_row = adw::ActionRow::builder()
-        .title("Context Tint Strength")
-        .subtitle("How strongly a tab color tints the background.")
+        // Translators: [row-title] Preferences › Profile › Appearance. A slider for how much a tab's colour tints the pane. Max 30 chars.
+        .title(gettext("Context Tint Strength"))
+        // Translators: [row-subtitle] Preferences › Profile › Context Tint Strength. Explains the slider.
+        .subtitle(gettext("How strongly a tab color tints the background."))
+        .use_markup(false)
         .build();
     let tint_scale = gtk4::Scale::builder()
         .orientation(gtk4::Orientation::Horizontal)
@@ -940,9 +960,16 @@ fn build_profile_editor(
     prefs_page.add(&appearance_group);
 
     // ── Shell group — Fix #7: add subtitles ──────────────────────────
-    let shell_group = adw::PreferencesGroup::builder().title("Shell").build();
+    let shell_group = adw::PreferencesGroup::builder()
+        // Translators: [group-title] Preferences › Profile › Shell group. The program a profile starts and where. Max 40 chars.
+        .title(glib::markup_escape_text(&gettext("Shell")).as_str())
+        .build();
 
-    let shell_row = adw::EntryRow::builder().title("Command").build();
+    let shell_row = adw::EntryRow::builder()
+        // Translators: [row-title] Preferences › Profile › Shell. The command line run in new panes; empty means the login shell. Max 30 chars.
+        .title(gettext("Command"))
+        .use_markup(false)
+        .build();
     if !profile.shell.is_empty() {
         shell_row.set_text(&profile.shell);
     }
@@ -963,7 +990,11 @@ fn build_profile_editor(
 
     shell_group.add(&shell_row);
 
-    let cwd_row = adw::EntryRow::builder().title("Working Directory").build();
+    let cwd_row = adw::EntryRow::builder()
+        // Translators: [row-title] Preferences › Profile › Shell. The folder new panes start in. Max 30 chars.
+        .title(gettext("Working Directory"))
+        .use_markup(false)
+        .build();
     if !profile.working_directory.is_empty() {
         cwd_row.set_text(&profile.working_directory);
     }
@@ -985,7 +1016,10 @@ fn build_profile_editor(
     prefs_page.add(&shell_group);
 
     // ── Terminal group — Fix #7: add subtitle ────────────────────────
-    let terminal_group = adw::PreferencesGroup::builder().title("Terminal").build();
+    let terminal_group = adw::PreferencesGroup::builder()
+        // Translators: [group-title] Preferences › Profile › Terminal group. Scrollback settings of a profile. Max 40 chars.
+        .title(glib::markup_escape_text(&pgettext("preferences", "Terminal")).as_str())
+        .build();
 
     let scrollback_adj = gtk4::Adjustment::new(
         profile.scrollback_lines as f64,
@@ -996,8 +1030,13 @@ fn build_profile_editor(
         0.0,
     );
     let scrollback_row = adw::SpinRow::new(Some(&scrollback_adj), 1.0, 0);
-    scrollback_row.set_title("Scrollback Lines");
-    scrollback_row.set_subtitle("Lines of history kept in memory. 0 for unlimited.");
+    scrollback_row.set_use_markup(false);
+    // Translators: [row-title] Preferences › Profile › Terminal. Names the scrollback size field. Max 30 chars.
+    scrollback_row.set_title(&gettext("Scrollback Lines"));
+    scrollback_row.set_subtitle(&gettext(
+        // Translators: [row-subtitle] Preferences › Profile › Scrollback Lines. "0" is typed as a digit and means no limit.
+        "Lines of history kept in memory. 0 for unlimited.",
+    ));
     scrollback_row.set_numeric(true);
 
     {
@@ -1039,7 +1078,10 @@ fn build_profile_editor(
         .margin_top(12)
         .build();
 
-    let clone_btn = gtk4::Button::builder().label("Clone Profile").build();
+    let clone_btn = gtk4::Button::builder()
+        // Translators: [button] Preferences › Profile editor. Copies this profile under a new name. Max 30 chars.
+        .label(gettext("Clone Profile"))
+        .build();
     clone_btn.add_css_class("pill");
 
     {
@@ -1074,7 +1116,10 @@ fn build_profile_editor(
 
     actions_box.append(&clone_btn);
 
-    let delete_btn = gtk4::Button::builder().label("Delete Profile").build();
+    let delete_btn = gtk4::Button::builder()
+        // Translators: [button] Preferences › Profile editor. Deletes this profile after asking. Max 30 chars.
+        .label(gettext("Delete Profile"))
+        .build();
     delete_btn.add_css_class("pill");
     delete_btn.add_css_class("destructive-action");
     if is_default {
@@ -1107,7 +1152,10 @@ fn build_profile_editor(
     // Back asks about unapplied edits first, so the page can't pop on its
     // own (back button, Escape, swipe): ours replaces the header's.
     let back = gtk4::Button::from_icon_name("go-previous-symbolic");
-    back.set_tooltip_text(Some("Back"));
+    // Translators: [tooltip] Preferences › Profile editor › Back button. Returns to the profile list. Also the accessible name. Max 40 chars.
+    let back_label = gettext("Back");
+    back.set_tooltip_text(Some(&back_label));
+    back.update_property(&[gtk4::accessible::Property::Label(&back_label)]);
     header.pack_start(&back);
     let go_back: Rc<dyn Fn()> = {
         let app = app.clone();
@@ -1151,7 +1199,8 @@ fn build_profile_editor(
     }
 
     // Apply button on the subpage header.
-    let subpage_apply = gtk4::Button::with_label("Apply");
+    // Translators: [button] Preferences › Profile editor. Saves the edited profile. Max 20 chars.
+    let subpage_apply = gtk4::Button::with_label(&pgettext("preferences", "Apply"));
     subpage_apply.add_css_class("suggested-action");
     draft.register_apply_button(&subpage_apply);
     {
@@ -1180,6 +1229,7 @@ fn build_profile_editor(
         })),
     );
     let enter = gtk4::Shortcut::new(
+        // i18n-ignore: GTK shortcut trigger
         gtk4::ShortcutTrigger::parse_string("Return"),
         Some(gtk4::CallbackAction::new(move |_, _| {
             if apply_for_enter.is_sensitive() {
@@ -1189,6 +1239,7 @@ fn build_profile_editor(
         })),
     );
     let escape = gtk4::Shortcut::new(
+        // i18n-ignore: GTK shortcut trigger
         gtk4::ShortcutTrigger::parse_string("Escape"),
         Some(gtk4::CallbackAction::new(move |_, _| {
             go_back();
@@ -1271,11 +1322,16 @@ fn build_font_group(
     list_features: FeatureLister,
     choose_font: FontChooser,
 ) -> adw::PreferencesGroup {
-    let group = adw::PreferencesGroup::builder().title("Font").build();
+    let group = adw::PreferencesGroup::builder()
+        // Translators: [group-title] Preferences › Profile › Font group. Typeface, ligatures and font features of a profile. Max 40 chars.
+        .title(glib::markup_escape_text(&pgettext("preferences", "Font")).as_str())
+        .build();
     let edit = profile_editor(current_name, draft);
 
     let features_row = adw::ExpanderRow::builder()
-        .title("Font Features")
+        // Translators: [row-title] Preferences › Profile › Font. Opens the list of the font's optional glyph styles. Max 30 chars.
+        .title(gettext("Font Features"))
+        .use_markup(false)
         .expanded(false)
         .build();
     let refresh: Rc<dyn Fn(&str)> = {
@@ -1306,7 +1362,8 @@ fn build_font_group(
     };
 
     let font_row = adw::ActionRow::builder()
-        .title("Font")
+        // Translators: [row-title] Preferences › Profile › Font. Opens the font picker for the typeface, size and weights. Max 30 chars.
+        .title(gettext("Font"))
         .use_markup(false)
         .activatable(true)
         .build();
@@ -1400,8 +1457,12 @@ fn build_font_group(
     group.add(&size_row);
 
     let ligatures_row = adw::SwitchRow::builder()
-        .title("Ligatures")
-        .subtitle("Join character sequences such as -> and != into one symbol.")
+        // Translators: [row-title] Preferences › Profile › Font. A switch that joins character sequences into one glyph. Max 30 chars.
+        .title(gettext("Ligatures"))
+        .subtitle(gettext(
+            // Translators: [row-subtitle] Preferences › Profile › Ligatures. Keep "->" and "!=" as written: they are code.
+            "Join character sequences such as -> and != into one symbol.",
+        ))
         .use_markup(false)
         .active(profile.ligatures)
         .build();
@@ -1572,13 +1633,17 @@ fn build_bell_group(
     draft: &Rc<DraftState>,
 ) -> adw::PreferencesGroup {
     let bell = &profile.notifications.bell;
-    let group = adw::PreferencesGroup::builder().title("Bell").build();
+    let group = adw::PreferencesGroup::builder()
+        // Translators: [group-title] Preferences › Profile › Bell group. What happens when a program rings the terminal bell. Max 40 chars.
+        .title(glib::markup_escape_text(&pgettext("preferences", "Bell")).as_str())
+        .build();
     let edit = notification_editor(current_name, draft);
 
     let sound = {
         let edit = Rc::clone(&edit);
         crate::sound_picker::SoundPicker::new(
-            "Sound",
+            // Translators: [row-title] Preferences › Profile › Bell. The sound the bell plays. Max 30 chars.
+            &gettext("Sound"),
             tililix_core::notify::SoundUse::Bell,
             &bell.sound,
             &draft.themes(),
