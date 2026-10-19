@@ -326,18 +326,17 @@ def test_cli_runs_as_a_script():
     assert done.returncode == 0 and "--allow-bad-notes" in done.stdout
 
 
-def test_glossary_fills_from_references_then_backend(repo):
-    gtk = repo.root / "gtk40.po"
-    gtk.write_text('msgid ""\nmsgstr "Content-Type: text/plain; charset=UTF-8\\n"\n\n'
-                   'msgid "Tab"\nmsgstr "Onglet"\n', encoding="utf-8")
-    out = repo.locale_root / "fr" / "LC_MESSAGES"
-    out.mkdir(parents=True)
-    subprocess.run(["msgfmt", "-o", str(out / "gtk40.mo"), str(gtk)], check=True)
+def test_glossary_sends_reference_translations_to_the_backend_instead_of_copying_them(repo):
+    _install_gtk_reference(repo, {"Tab": "Onglet"})
     assert repo.run("glossary", "--lang", "fr") == 0
     import tomllib
     glossary = tomllib.loads((repo.po / "languages.toml").read_text())["lang"]["fr"]["glossary"]
-    assert glossary["pane"] == "panneau" and glossary["tab"] == "Onglet"
+    assert glossary["pane"] == "panneau" and glossary["tab"] == "« tab"
     assert glossary["colour scheme"] == "« colour scheme" and len(glossary) == 16
+    stdin = json.loads(repo.record.read_text().splitlines()[0])["stdin"]
+    request = json.loads(stdin.split("<request>\n", 1)[1].rsplit("\n</request>", 1)[0])
+    tab = next(e for e in request["entries"] if e["msgid"] == "tab")
+    assert tab["references"] == [{"domain": "gtk40", "msgid": "Tab", "msgstr": "Onglet"}]
 
 
 def test_hostile_plural_forms_override_exits_2(repo, capsys):
@@ -366,7 +365,7 @@ def test_a_hostile_import_file_exits_2(repo, raw):
 
 
 def test_glossary_with_a_missing_explicit_config_exits_2(repo):
-    _install_gtk_reference(repo, {term: f"fr {term}" for term in GLOSSARY_TERMS})  # no backend needed
+    _install_gtk_reference(repo, {term: f"fr {term}" for term in GLOSSARY_TERMS})
     assert repo.run("glossary", "--lang", "fr", config=repo.root / "absent.toml") == 2
 
 
@@ -413,9 +412,9 @@ def test_glossary_reports_each_unfilled_term_and_exits_3_when_the_backend_always
     assert repo.run("glossary", "--lang", "fr") == 3
     import tomllib
     glossary = tomllib.loads((repo.po / "languages.toml").read_text())["lang"]["fr"]["glossary"]
-    assert glossary["tab"] == "Onglet"
+    assert glossary["tab"] == ""
     lines = capsys.readouterr().err.splitlines()
-    unfilled = [t for t in GLOSSARY_TERMS if t not in ("pane", "tab")]
+    unfilled = [t for t in GLOSSARY_TERMS if t != "pane"]
     for term in unfilled:
         assert any(line.startswith(f"fr: glossary term {term!r} not filled: backend: ") for line in lines), term
     assert any("every request failed" in line for line in lines)

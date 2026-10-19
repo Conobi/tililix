@@ -33,7 +33,7 @@ from i18nlib.backends import Backend, BackendError, BackendUnavailable, Task, ma
 from i18nlib.codes import CodeError, checked_code
 from i18nlib.config import ConfigError, config_path, parse_config
 from i18nlib.export import Export, Target, batches, build_request, export, plural_forms_for
-from i18nlib.glossary import CONTEXT, GlossaryEditError, glossary_entry, insert_targets, missing_terms, pick_reference
+from i18nlib.glossary import CONTEXT, GlossaryEditError, glossary_entry, insert_targets, missing_terms
 from i18nlib.languages import GLOSSARY_TERMS, Language, Languages, LanguagesError, parse_languages
 from i18nlib.locks import file_lock, language_lock, lock_dir
 from i18nlib.merge import MergeResult, apply_translations
@@ -337,7 +337,7 @@ def translate(ctx: Context, args, langs: Languages, selected: list[Language]) ->
 
 
 def fill_glossary(ctx: Context, argv: list[str]) -> int:
-    """`translate.py glossary`: fill missing targets from references, then the backend."""
+    """`translate.py glossary`: ask the backend for missing targets, references attached as suggestions."""
     args = glossary_parser().parse_args(argv)
     config_file(ctx, args.config)
     langs = load_languages(ctx)
@@ -348,30 +348,26 @@ def fill_glossary(ctx: Context, argv: list[str]) -> int:
     if not terms:
         print(f"{lang.code}: glossary complete")
         return OK
-    refs = load_references(ctx.locale_root, lang.code, langs.reference_domains)
-    found = {t: v for t in terms if (v := pick_reference(refs, t))}
-    remaining = [t for t in terms if t not in found]
-    report = LangReport(lang.code, lang.confidence)
-    if remaining:
-        backend, _ = load_backend(ctx, args.config)
-        with language_lock(ctx.root, lang.code):
-            _, po, plural = open_catalog(ctx, lang, write=False)
-        index = ReferenceIndex(refs, remaining)
-        entries = [glossary_entry(t, index) for t in remaining]
-        job = Job(lang, Policy(lang.code, plural.nplurals, langs.do_not_translate),
-                  build_request(lang, plural, style_guide(ctx), langs.do_not_translate, []),
-                  _glossary_export(entries))
-        by_key = {e["key"]: e["msgid"] for e in entries}
+    index = ReferenceIndex(load_references(ctx.locale_root, lang.code, langs.reference_domains), terms)
+    backend, _ = load_backend(ctx, args.config)
+    with language_lock(ctx.root, lang.code):
+        _, po, plural = open_catalog(ctx, lang, write=False)
+    entries = [glossary_entry(t, index) for t in terms]
+    job = Job(lang, Policy(lang.code, plural.nplurals, langs.do_not_translate),
+              build_request(lang, plural, style_guide(ctx), langs.do_not_translate, []),
+              _glossary_export(entries))
+    by_key = {e["key"]: e["msgid"] for e in entries}
+    found: dict[str, str] = {}
 
-        def collect(accepted):
-            """Record accepted glossary targets instead of writing a po."""
-            found.update({by_key[k]: forms[0] for k, forms in accepted.items()})
-            return MergeResult(applied=list(accepted))
-        try:
-            report = run_language(job, backend, Options(), collect)
-        except BackendUnavailable as err:
-            print(f"backend unavailable: {err}", file=sys.stderr)
-            return UNAVAILABLE
+    def collect(accepted):
+        """Record accepted glossary targets instead of writing a po."""
+        found.update({by_key[k]: forms[0] for k, forms in accepted.items()})
+        return MergeResult(applied=list(accepted))
+    try:
+        report = run_language(job, backend, Options(), collect)
+    except BackendUnavailable as err:
+        print(f"backend unavailable: {err}", file=sys.stderr)
+        return UNAVAILABLE
     if found:
         with file_lock(lock_dir(ctx.root) / "languages.lock"):
             toml_path = ctx.po_dir / "languages.toml"

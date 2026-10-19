@@ -30,6 +30,23 @@ def test_good_forms_pass_with_warnings_only():
     assert errors == [] and any("glossary" in w for w in warnings)
 
 
+def test_glossary_matches_terms_and_targets_ignoring_case():
+    from rule_fixtures import Fixture, TAB
+    strict = Policy("fr", 2, ("Tililix",), (("tab", "onglet"), ("profile", "Profil")), strict_glossary=True)
+    for msgid, form in (("Tab closed", "Onglet fermé"), ("Close the tab", "Fermer l'ONGLET"),
+                        ("New profile", "Nouveau profil")):
+        assert check_forms(Fixture("ok", "fr", msgid, TAB, []).entry(), [form], strict) == ([], []), msgid
+    errors, _ = check_forms(Fixture("ok", "fr", "New Tab", TAB, []).entry(), ["Nouvelle page"], strict)
+    assert errors == ["form 0: glossary: 'tab' should be 'onglet'"]
+
+
+def test_do_not_translate_stays_case_sensitive():
+    from rule_fixtures import Fixture, TAB
+    errors, _ = check_forms(Fixture("ok", "fr", "About Tililix", TAB, []).entry(), ["À propos de tililix"],
+                            POLICIES["fr"])
+    assert any("untranslated" in e for e in errors)
+
+
 def test_single_sample_slot_may_omit_count():
     from rule_fixtures import Fixture
     entry = Fixture("ar", "fr", "{n} file", "Translators: [label] L. C. {n}: count.", [], "{n} files").entry()

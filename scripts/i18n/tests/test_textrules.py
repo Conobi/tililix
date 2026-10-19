@@ -59,6 +59,13 @@ def test_has_word_is_case_sensitive_and_whole_word():
     assert remove_words("GTK et GTKx", ["GTK"]) == "  et GTKx"
 
 
+def test_has_word_ignoring_case_casefolds_and_stays_whole_word():
+    assert has_word("Onglet fermé", "onglet", ignore_case=True)
+    assert has_word("Close the Tab", "tab", ignore_case=True)
+    assert has_word("STRASSE", "Straße", ignore_case=True)
+    assert not has_word("Onglets fermés", "onglet", ignore_case=True)
+
+
 def test_script_share():
     assert script_share("fr", "Bonjour") is None
     assert script_share("ru", "123 !") is None

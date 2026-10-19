@@ -26,6 +26,10 @@ Rules:
 - Translate every entry. Reply with one translation per entry key, nothing else.
 - Follow the style guide and the language notes. Use the formality given.
 - Prefer the established GNOME/GTK terms shown in `references` and the `glossary`.
+  Glossary targets are written as in running text; capitalise them where the string needs it.
+- Entries with msgctxt `glossary` are terms: give the form the term takes in the middle of a sentence
+  (dictionary form, the language's own capitalisation rules: lowercase common nouns in French,
+  capitalised nouns in German), not a button or menu label, even when `references` are label-cased.
 - Keep every placeholder `{name}` exactly as written; never translate, rename or add one.
   `{{` and `}}` are literal braces and must stay doubled.
 - Plural entries: give exactly `nplurals` forms, in slot order. `plural_slots` lists sample

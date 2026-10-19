@@ -112,7 +112,7 @@ def check_forms(entry: dict, forms: list[str], policy: Policy) -> tuple[list[str
             if has_word(sources, word) and not has_word(form, word):
                 err(f"form {index}: must keep {word!r} untranslated")
         for term, target in policy.glossary:
-            if target and has_word(source, term) and not has_word(form, target):
+            if target and has_word(source, term, ignore_case=True) and not has_word(form, target, ignore_case=True):
                 message = f"form {index}: glossary: {term!r} should be {target!r}"
                 (errors if policy.strict_glossary else warnings).append(message)
         if len(form) > policy.max_length_ratio * max(1, len(source)):

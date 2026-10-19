@@ -1,18 +1,19 @@
-"""Glossary filling for `translate.py glossary` (pure): reference picks, request
-entries for the backend, and a comment-preserving edit of `languages.toml`."""
+"""Glossary filling for `translate.py glossary` (pure): request entries for the
+backend, and a comment-preserving edit of `languages.toml`."""
 
 import json
 import re
 import tomllib
-from collections import Counter
 
 from .model import entry_key
 from .notes import Note
-from .references import Ref, ReferenceIndex, normalise
+from .references import ReferenceIndex
 
 CONTEXT = "glossary"
 _NOTE = Note("label", (), "Glossary",
-             "A term used throughout the Tililix interface. Give the one translation to use everywhere, in its base form.")
+             "A term used throughout the Tililix interface. Give the one translation to use everywhere, "
+             "in its dictionary form as written in the middle of a sentence, following the language's own "
+             "capitalisation rules, not as a button or menu label.")
 _BARE_KEY_RE = re.compile(r"[A-Za-z0-9_-]+")
 
 
@@ -27,31 +28,13 @@ def missing_terms(standard: tuple[str, ...], glossary: tuple[tuple[str, str], ..
     return [t for t in terms if not existing.get(t)]
 
 
-def clean_target(msgstr: str) -> str:
-    """A reference msgstr without mnemonic (`_`, CJK `(_X)`) or trailing `…`/`:`."""
-    text = re.sub(r"\(_.\)$", "", msgstr).replace("_", "")
-    return normalise_trailing(text)
-
-
-def normalise_trailing(text: str) -> str:
-    """`text` without trailing `…`, `...`, `:` or spaces."""
-    return re.sub(r"(?:…|\.\.\.|:|\s)+$", "", text).strip()
-
-
-def pick_reference(refs: list[Ref], term: str) -> str | None:
-    """The most common translation among references whose msgid is the term
-    (exact spelling preferred over a case-insensitive match)."""
-    exact = [r for r in refs if normalise_trailing(r.msgid.replace("_", "")) == term]
-    loose = [r for r in refs if normalise(r.msgid) == term.casefold()]
-    for group in (exact, loose):
-        counts = Counter(clean_target(r.msgstr) for r in group if clean_target(r.msgstr))
-        if counts:
-            return counts.most_common(1)[0][0]
-    return None
-
-
 def glossary_entry(term: str, index: ReferenceIndex | None) -> dict:
-    """A request entry asking for the translation of one glossary term."""
+    """A request entry asking for the translation of one glossary term.
+
+    Reference translations ride along as suggestions rather than being copied:
+    GTK catalogues give label-cased forms ("Onglet"), and only the model can
+    tell a French common noun to lowercase from a German noun to keep.
+    """
     return {
         "key": entry_key(CONTEXT, term, None), "msgctxt": CONTEXT, "msgid": term, "msgid_plural": None,
         "notes": [_NOTE.to_json()], "locations": [], "placeholders": [], "plural_slots": None,

@@ -109,8 +109,11 @@ def grapheme_len(text: str) -> int:
     return count
 
 
-def has_word(text: str, word: str) -> bool:
-    """Case-sensitive whole-word match with Unicode word boundaries."""
+def has_word(text: str, word: str, *, ignore_case: bool = False) -> bool:
+    """Whole-word match with Unicode word boundaries; case-sensitive unless
+    `ignore_case`, which casefolds both sides (so `ß` matches `SS`)."""
+    if ignore_case:
+        text, word = text.casefold(), word.casefold()
     return re.search(rf"(?<!\w){re.escape(word)}(?!\w)", text) is not None
 
 

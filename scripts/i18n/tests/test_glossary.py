@@ -3,9 +3,9 @@ import tomllib
 import pytest
 
 from i18nlib.glossary import (
-    GlossaryEditError, clean_target, glossary_entry, insert_targets, missing_terms, pick_reference,
+    GlossaryEditError, glossary_entry, insert_targets, missing_terms,
 )
-from i18nlib.references import Ref
+from i18nlib.references import Ref, ReferenceIndex
 from i18nlib.schema import ENTRY
 
 TOML = """\
@@ -36,17 +36,15 @@ def test_missing_terms_keeps_order_and_skips_filled():
         "tab", "window", "extra"]
 
 
-def test_pick_reference_prefers_exact_and_most_common():
-    refs = [Ref("gtk40", "Tab", "Onglet"), Ref("gtk40", "tab", "onglet"), Ref("nautilus", "tab", "onglet"),
-            Ref("gtk40", "_Window", "_Fenêtre"), Ref("x", "Paste", "Coller(_P)")]
-    assert pick_reference(refs, "tab") == "onglet"
-    assert pick_reference(refs, "window") == "Fenêtre"
-    assert pick_reference(refs, "paste") == "Coller"
-    assert pick_reference(refs, "shader") is None
+def test_glossary_entry_asks_for_the_running_text_form():
+    purpose = glossary_entry("tab", None)["notes"][0]["purpose"]
+    assert "middle of a sentence" in purpose and "not as a button or menu label" in purpose
 
 
-def test_clean_target():
-    assert clean_target("_Préférences…") == "Préférences"
+def test_glossary_entry_offers_reference_translations_as_suggestions():
+    refs = [Ref("gtk40", "Tab", "Onglet"), Ref("gtk40", "Window", "Fenêtre")]
+    entry = glossary_entry("tab", ReferenceIndex(refs, ["tab", "window"]))
+    assert entry["references"] == [{"domain": "gtk40", "msgid": "Tab", "msgstr": "Onglet"}]
 
 
 def test_glossary_entry_is_a_valid_request_entry():
