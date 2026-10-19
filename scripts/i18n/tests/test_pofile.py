@@ -56,8 +56,8 @@ def test_commit_matches_gettext_layout(po_dir):
     text = path.read_bytes()
     assert not text.startswith(b"#\n")
     merged = po_dir / "merged.po"
-    subprocess.run(["msgmerge", "--quiet", "--previous", "-o", str(merged), str(path), str(po_dir / "tililix.pot")],
-                   check=True)
+    subprocess.run(["msgmerge", "--quiet", "--previous", "--no-fuzzy-matching", "-o", str(merged), str(path),
+                    str(po_dir / "tililix.pot")], check=True)
     assert merged.read_bytes() == text
     assert not list(po_dir.glob(".fr.po.tmp.*"))
 

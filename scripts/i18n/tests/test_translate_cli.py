@@ -163,7 +163,7 @@ def test_full_run_tags_every_translation_and_keeps_gettext_layout(repo):
     assert po["translator-credits"].msgstr == "" and po["→"].msgstr == ""
     subprocess.run(["msgfmt", "-c", "-o", os.devnull, str(path)], check=True)
     merged = repo.root / "merged.po"
-    subprocess.run(["msgmerge", "--quiet", "--previous", "-o", str(merged), str(path),
+    subprocess.run(["msgmerge", "--quiet", "--previous", "--no-fuzzy-matching", "-o", str(merged), str(path),
                     str(repo.po / "tililix.pot")], check=True)
     assert merged.read_bytes() == path.read_bytes()
     report = json.loads((repo.root / "target/i18n/translate-report.json").read_text())

@@ -250,32 +250,23 @@ msgstr ""
 # tililix-mt: state=machine model=command/claude date=2026-10-19 src=f94bace7d81b1a29 note=7de6af6e2d20f786
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Opens a new tab. Max 40 chars.
 #: crates/tililix-core/src/keybinds.rs:1048
-#, fuzzy
-#| msgctxt "header-bar"
-#| msgid "New Tab"
 msgctxt "shortcut"
 msgid "New Tab"
-msgstr "Nouvel onglet"
+msgstr ""
 
 # tililix-mt: state=machine model=command/claude date=2026-10-19 src=f94bace7d81b1a29 note=7de6af6e2d20f786
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Closes the current tab and every pane in it. Max 40 chars.
 #: crates/tililix-core/src/keybinds.rs:1057
-#, fuzzy
-#| msgctxt "header-bar"
-#| msgid "New Tab"
 msgctxt "shortcut"
 msgid "Close Tab"
-msgstr "Nouvel onglet"
+msgstr ""
 
 # tililix-mt: state=machine model=command/claude date=2026-10-19 src=f94bace7d81b1a29 note=7de6af6e2d20f786
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the tab after the current one. Max 40 chars.
 #: crates/tililix-core/src/keybinds.rs:1066
-#, fuzzy
-#| msgctxt "header-bar"
-#| msgid "New Tab"
 msgctxt "shortcut"
 msgid "Next Tab"
-msgstr "Nouvel onglet"
+msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the tab before the current one. Max 40 chars.
 #: crates/tililix-core/src/keybinds.rs:1075
@@ -578,11 +569,8 @@ msgstr ""
 #. Translators: [menu-item, physical] Pane context menu. Splits the pane and puts the new one below it. Max 30 chars.
 #: crates/tililix-gtk/src/context_menu.rs:323
 #: crates/tililix-gtk/src/context_menu.rs:386
-#, fuzzy
-#| msgctxt "header-bar"
-#| msgid "Split Horizontally"
 msgid "Split Down"
-msgstr "Diviser horizontalement"
+msgstr ""
 
 #. Translators: [menu-item] Pane context menu. Submenu listing the profiles to switch this pane to. Max 30 chars.
 #: crates/tililix-gtk/src/context_menu.rs:337
@@ -594,11 +582,8 @@ msgstr ""
 #. Translators: [menu-item] Pane context menu. Closes this pane and ends its program. Max 30 chars.
 #: crates/tililix-gtk/src/context_menu.rs:345
 #: crates/tililix-gtk/src/context_menu.rs:408
-#, fuzzy
-#| msgctxt "header-bar"
-#| msgid "New Tab"
 msgid "Close Pane"
-msgstr "Nouvel onglet"
+msgstr ""
 
 #. Translators: [notification] Desktop notification › Default action. Brings the pane that notified to the front. Max 20 chars.
 #: crates/tililix-gtk/src/desktop_notify/fdo.rs:398
@@ -883,12 +868,9 @@ msgstr ""
 #: crates/tililix-gtk/src/preferences.rs:186
 #: crates/tililix-gtk/src/preferences.rs:229
 #: crates/tililix-gtk/src/preferences.rs:270
-#, fuzzy
-#| msgctxt "main-menu"
-#| msgid "Preferences"
 msgctxt "preferences"
 msgid "Preferences"
-msgstr "Préférences"
+msgstr ""
 
 #. Translators: [label] Preferences › Page switcher. The page listing the profiles. Max 20 chars.
 #: crates/tililix-gtk/src/preferences.rs:202
@@ -1412,11 +1394,8 @@ msgstr ""
 # tililix-mt: state=machine model=command/claude date=2026-10-19 src=dd91ee0497de136b note=d58726b1edd95954
 #. Translators: [group-title] Preferences › General › Window group. Settings of the whole window. Max 40 chars.
 #: crates/tililix-gtk/src/preferences.rs:1970
-#, fuzzy
-#| msgctxt "main-menu"
-#| msgid "New Window"
 msgid "Window"
-msgstr "Nouvelle fenêtre"
+msgstr ""
 
 #. Translators: [row-title] Preferences › General › Window. A slider for the window background's opacity. Max 30 chars.
 #: crates/tililix-gtk/src/preferences.rs:1976
@@ -1893,12 +1872,9 @@ msgstr ""
 # tililix-mt: state=machine model=command/claude date=2026-10-19 src=ae81405056bf6c91 note=945cd2d3931f9fcb
 #. Translators: [window-title] Keyboard Shortcuts dialog. Lists every keyboard shortcut. Max 40 chars.
 #: crates/tililix-gtk/src/shortcuts_window.rs:139
-#, fuzzy
-#| msgctxt "main-menu"
-#| msgid "Keyboard Shortcuts"
 msgctxt "shortcut"
 msgid "Keyboard Shortcuts"
-msgstr "Raccourcis clavier"
+msgstr ""
 
 #. Translators: [option] Preferences › Sound combo. Plays no sound. Max 30 chars.
 #: crates/tililix-gtk/src/sound_picker.rs:115
@@ -1962,20 +1938,14 @@ msgstr ""
 # tililix-mt: state=machine model=command/claude date=2026-10-19 src=73cd9fe820d74e4b note=089711ec9ca44199
 #. Translators: [a11y-name] Pane divider. Read by screen readers for the handle between two panes side by side. Max 30 chars.
 #: crates/tililix-gtk/src/tab.rs:1031
-#, fuzzy
-#| msgctxt "header-bar"
-#| msgid "Split Horizontally"
 msgid "Split horizontal"
-msgstr "Diviser horizontalement"
+msgstr ""
 
 # tililix-mt: state=machine model=command/claude date=2026-10-19 src=b5ffc93f528ae267 note=c16f691914bc5a76
 #. Translators: [a11y-name] Pane divider. Read by screen readers for the handle between two panes stacked top to bottom. Max 30 chars.
 #: crates/tililix-gtk/src/tab.rs:1033
-#, fuzzy
-#| msgctxt "header-bar"
-#| msgid "Split Vertically"
 msgid "Split vertical"
-msgstr "Diviser verticalement"
+msgstr ""
 
 #. Translators: [default-title] Pane header. Title of a pane whose program set none. {n}: the pane's number, e.g. `2`. Max 30 chars.
 #: crates/tililix-gtk/src/tab.rs:1638
@@ -1991,11 +1961,8 @@ msgstr ""
 # tililix-mt: state=machine model=command/claude date=2026-10-19 src=f94bace7d81b1a29 note=7de6af6e2d20f786
 #. Translators: [tooltip] Pane header › Close button. Closes this pane and ends its program. Max 20 chars.
 #: crates/tililix-gtk/src/tab.rs:1659
-#, fuzzy
-#| msgctxt "header-bar"
-#| msgid "New Tab"
 msgid "Close"
-msgstr "Nouvel onglet"
+msgstr ""
 
 #. Translators: [a11y-name] Pane header › Context badge. Read by screen readers for the coloured dot showing the pane's context colour. Max 30 chars.
 #: crates/tililix-gtk/src/tab.rs:1674

@@ -87,7 +87,12 @@ def po_files() -> list[Path]:
 
 
 def merge(po: Path, locks: ExitStack) -> None:
-    """msgmerge `po` against the pot under its language lock."""
+    """msgmerge `po` against the pot under its language lock.
+
+    Without fuzzy matching: a guess borrowed from a different string would
+    reach the translator as the previous translation and mislead it, while a
+    new or changed msgid is simply retranslated with its own notes.
+    """
     lock_dir = ROOT / "target/i18n/locks"
     lock_dir.mkdir(parents=True, exist_ok=True)
     lock = locks.enter_context(open(lock_dir / f"{po.stem}.lock", "w"))
@@ -95,7 +100,7 @@ def merge(po: Path, locks: ExitStack) -> None:
     for stale in po.parent.glob(f".{po.stem}.po.tmp.*"):
         stale.unlink()
     run([
-        "msgmerge", "--update", "--previous", "--backup=none", "--quiet",
+        "msgmerge", "--update", "--previous", "--no-fuzzy-matching", "--backup=none", "--quiet",
         str(po.relative_to(ROOT)), str(POT),
     ])
 
