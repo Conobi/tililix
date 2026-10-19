@@ -1,18 +1,333 @@
-# Languages Tililix ships, with the settings the translation pipeline reads.
-# Every po/<code>.po is shipped (a glob); this file describes how to translate.
+# The languages Tililix ships: one table per po/<code>.po. Formality follows
+# how each language's GTK 4 catalogue (gtk40) addresses the user.
+# plural_forms is set where msginit cannot supply one.
 
 [defaults]
 reference_domains = ["gtk40", "libadwaita", "vte-2.91", "nautilus", "gnome-terminal", "ptyxis"]
-max_length_ratio = 2.0          # warning threshold, msgstr chars / msgid chars
+max_length_ratio = 2.0
 do_not_translate = ["Tililix", "GTK", "OSC", "GLSL", "Pango"]
 
-[lang.fr]
-name = "French"                 # English name, for prompts and reports
-formality = "formal"            # formal | informal | impersonal | neutral
-confidence = "normal"           # normal | low (reported; low is still shipped)
-direction = "ltr"               # ltr | rtl
-notes = "Narrow no-break space before : ; ? ! and inside « »."
+[lang.ar]
+name = "Arabic"
+formality = "neutral"
+confidence = "normal"
+direction = "rtl"
+plural_forms = "nplurals=6; plural=(n==0 ? 0 : n==1 ? 1 : n==2 ? 2 : n%100>=3 && n%100<=10 ? 3 : n%100>=11 ? 4 : 5);"
+notes = "Address the user in the second person singular, as GNOME's Arabic catalogues do (أتريد استبداله؟, مجلدك). Arabic comma ، and question mark ؟. Keep placeholders, product names and key names in Latin script."
 
-[lang.fr.glossary]              # English term (lowercase) → target term
+[lang.bg]
+name = "Bulgarian"
+formality = "formal"
+confidence = "normal"
+direction = "ltr"
+notes = "Address the user with the formal вие, as gtk40 does (Искате ли да го замените?, Сигурни ли сте). Quotes „…“."
+
+[lang.ca]
+name = "Catalan"
+formality = "formal"
+confidence = "normal"
+direction = "ltr"
+notes = "Address the user with vós verb forms, as gtk40 does (Voleu reemplaçar-lo?, Obriu la vostra carpeta). Quotes «…»."
+
+[lang.cs]
+name = "Czech"
+formality = "formal"
+confidence = "normal"
+direction = "ltr"
+notes = "Formal vykání, as gtk40 does (Chcete jej nahradit?, Jste si jisti). Quotes „…“."
+
+[lang.da]
+name = "Danish"
+formality = "informal"
+confidence = "normal"
+direction = "ltr"
+notes = "Address the user as du, as gtk40 does (Vil du erstatte den?). Quotes “…”."
+
+[lang.de]
+name = "German"
+formality = "formal"
+confidence = "normal"
+direction = "ltr"
+notes = "Address the user as Sie, as gtk40 does (Möchten Sie diese ersetzen?, Ihren persönlichen Ordner). Quotes »…«. Keep button labels short; compounds are fine."
+
+[lang.el]
+name = "Greek"
+formality = "formal"
+confidence = "normal"
+direction = "ltr"
+notes = "Formal plural, as gtk40 does (Θέλετε να το αντικαταστήσετε;, Είστε βέβαιοι). The Greek question mark is ; . Quotes «…»."
+
+[lang.en_GB]
+name = "English (UK)"
+formality = "neutral"
+confidence = "normal"
+direction = "ltr"
+notes = "British spelling (colour, behaviour, centre, licence as a noun, grey); otherwise keep the source wording. Quotes “…”."
+
+[lang.eo]
+name = "Esperanto"
+formality = "neutral"
+confidence = "normal"
+direction = "ltr"
+notes = "Address the user as vi, the only form (Ĉu vi volas anstataŭigi ĝin?). Write ĉ ĝ ĥ ĵ ŝ ŭ, never the x-system."
+
+[lang.es]
+name = "Spanish"
+formality = "formal"
+confidence = "normal"
+direction = "ltr"
+notes = "Address the user as usted, as gtk40 does (¿Quiere reemplazarlo?, Abrir su carpeta personal). Opening ¿ and ¡. Quotes «…»."
+
+[lang.et]
+name = "Estonian"
+formality = "informal"
+confidence = "normal"
+direction = "ltr"
+notes = "Address the user as sina/sa, as gtk40 does (Kas sa soovid seda asendada?). Quotes „…“."
+
+[lang.eu]
+name = "Basque"
+formality = "neutral"
+confidence = "low"
+direction = "ltr"
+plural_forms = "nplurals=2; plural=(n != 1);"
+notes = "Use zu verb forms, as gtk40 does (Ordeztea nahi duzu?, Ireki zure karpeta); never hi."
+
+[lang.fi]
+name = "Finnish"
+formality = "informal"
+confidence = "normal"
+direction = "ltr"
+notes = "Address the user as sinä, usually through the verb (Haluatko korvata sen?). Quotes ”…”."
+
+[lang.fr]
+name = "French"
+formality = "formal"
+confidence = "normal"
+direction = "ltr"
+notes = "Address the user as vous, as gtk40 does (Voulez-vous le remplacer ?). Narrow no-break space before : ; ? ! and inside « »."
+
+[lang.fr.glossary]
 pane = "panneau"
 tab = "onglet"
+
+[lang.gl]
+name = "Galician"
+formality = "formal"
+confidence = "normal"
+direction = "ltr"
+plural_forms = "nplurals=2; plural=(n != 1);"
+notes = "Formal third person, as gtk40 does (Desexa substituílo?, Abrir o seu cartafol persoal). Quotes «…»."
+
+[lang.he]
+name = "Hebrew"
+formality = "neutral"
+confidence = "normal"
+direction = "rtl"
+notes = "Prefer impersonal infinitives and verbal nouns, as gtk40 does (האם להחליפו?, פתיחת התיקייה האישית); second person singular only when unavoidable (עליך לבחור). Quotes „…“."
+
+[lang.hi]
+name = "Hindi"
+formality = "formal"
+confidence = "normal"
+direction = "ltr"
+plural_forms = "nplurals=2; plural=(n != 1);"
+notes = "Address the user as आप, as gtk40 does (क्या आप इसे बदलना चाहते हैं?). End sentences with the danda ।."
+
+[lang.hr]
+name = "Croatian"
+formality = "formal"
+confidence = "normal"
+direction = "ltr"
+notes = "Formal Vi through the verb, as gtk40 does (Želite li ju zamijeniti?, Morate odabrati). Quotes „…“."
+
+[lang.hu]
+name = "Hungarian"
+formality = "formal"
+confidence = "normal"
+direction = "ltr"
+notes = "Formal Ön through third-person verbs, as gtk40 does (Le akarja cserélni?, Érvényes fájlnevet válasszon). Before a placeholder write the article as a(z) or A(z). Quotes „…”."
+
+[lang.id]
+name = "Indonesian"
+formality = "formal"
+confidence = "normal"
+direction = "ltr"
+plural_forms = "nplurals=1; plural=0;"
+notes = "Address the user as Anda, as gtk40 does (Anda yakin…?, Buka folder personal Anda)."
+
+[lang.is]
+name = "Icelandic"
+formality = "informal"
+confidence = "low"
+direction = "ltr"
+plural_forms = "nplurals=2; plural=(n%10 != 1 || n%100 == 11);"
+notes = "Address the user as þú, as gtk40 does (Viltu skipta henni út?). Quotes „…“."
+
+[lang.it]
+name = "Italian"
+formality = "impersonal"
+confidence = "normal"
+direction = "ltr"
+notes = "Impersonal, as gtk40 does: infinitives for questions and actions (Sostituirlo?, Eliminare definitivamente…?), si-constructions (Se si elimina un oggetto…), È necessario…; never tu or Lei. Quotes «…»."
+
+[lang.ja]
+name = "Japanese"
+formality = "neutral"
+confidence = "normal"
+direction = "ltr"
+notes = "Polite です/ます style, as gtk40 does (上書きしますか?, 指定してください). Mnemonics as a (_X) suffix after the label."
+
+[lang.ka]
+name = "Georgian"
+formality = "formal"
+confidence = "low"
+direction = "ltr"
+plural_forms = "nplurals=2; plural=(n != 1);"
+notes = "Formal plural თქვენ, as gtk40 does (გნებავთ…?, დარწმუნებული ხართ). Quotes „…“."
+
+[lang.ko]
+name = "Korean"
+formality = "neutral"
+confidence = "normal"
+direction = "ltr"
+notes = "Honorific polite style, as gtk40 does (바꾸시겠습니까?, 선택해야 합니다). Mnemonics as a (_X) suffix after the label."
+
+[lang.lt]
+name = "Lithuanian"
+formality = "formal"
+confidence = "normal"
+direction = "ltr"
+notes = "Formal jūs, as gtk40 does (Ar norite jį perrašyti?). Quotes „…“."
+
+[lang.mr]
+name = "Marathi"
+formality = "formal"
+confidence = "low"
+direction = "ltr"
+plural_forms = "nplurals=2; plural=(n != 1);"
+notes = "Polite तुम्ही forms, as gtk40 does (तुम्हाला…)."
+
+[lang.nb]
+name = "Norwegian Bokmål"
+formality = "informal"
+confidence = "normal"
+direction = "ltr"
+notes = "Address the user as du, as gtk40 does (Vil du erstatte den?). Quotes «…»."
+
+[lang.ne]
+name = "Nepali"
+formality = "formal"
+confidence = "low"
+direction = "ltr"
+plural_forms = "nplurals=2; plural=(n != 1);"
+notes = "Honorific तपाईँ, as gtk40 does (तपाईँ यसलाई प्रतिस्थापन गर्न चाहनुहुन्छ?). End sentences with the danda ।."
+
+[lang.nl]
+name = "Dutch"
+formality = "formal"
+confidence = "normal"
+direction = "ltr"
+notes = "Address the user as u, as gtk40 does (Wilt u het vervangen?). Quotes ‘…’."
+
+[lang.oc]
+name = "Occitan"
+formality = "formal"
+confidence = "low"
+direction = "ltr"
+plural_forms = "nplurals=2; plural=(n > 1);"
+notes = "Address the user as vos, as gtk40 does (O volètz remplaçar ?). Space before ? ! : ; and inside « »."
+
+[lang.pl]
+name = "Polish"
+formality = "impersonal"
+confidence = "normal"
+direction = "ltr"
+notes = "Impersonal, as gtk40 does: infinitives and należy/można (Zastąpić go?, Należy wybrać…); never ty or Pan/Pani. Quotes „…”."
+
+[lang.pt]
+name = "Portuguese (Portugal)"
+formality = "formal"
+confidence = "normal"
+direction = "ltr"
+notes = "European Portuguese. Formal third person, as gtk40 does (Deseja substituí-lo?, Tem a certeza); ficheiro and ecrã, never Brazilian terms. Quotes “…”."
+
+[lang.pt_BR]
+name = "Portuguese (Brazil)"
+formality = "neutral"
+confidence = "normal"
+direction = "ltr"
+notes = "Address the user as você, as gtk40 does (Você deseja substituí-lo?); arquivo and tela. Quotes “…”."
+
+[lang.ro]
+name = "Romanian"
+formality = "impersonal"
+confidence = "normal"
+direction = "ltr"
+notes = "Impersonal, as gtk40 does: passive and se-constructions (Să fie înlocuit?, Se poate tasta…, Trebuie ales…). Write ș and ț with a comma below, never a cedilla. Quotes „…”."
+
+[lang.ru]
+name = "Russian"
+formality = "impersonal"
+confidence = "normal"
+direction = "ltr"
+notes = "Impersonal, as gtk40 does: infinitives and необходимо/можно (Заменить его?, Необходимо выбрать…); lower-case вы when direct address is unavoidable (У вас нет доступа…). Quotes «…»."
+
+[lang.sr]
+name = "Serbian (Cyrillic)"
+formality = "formal"
+confidence = "normal"
+direction = "ltr"
+notes = "Cyrillic script only. Formal Ви through the verb, as gtk40 does (Да ли желите да је замените?). Quotes „…“."
+
+[lang.sv]
+name = "Swedish"
+formality = "informal"
+confidence = "normal"
+direction = "ltr"
+notes = "Address the user as du, as gtk40 does (Vill du ersätta den?). Quotes ”…”."
+
+[lang.ta]
+name = "Tamil"
+formality = "formal"
+confidence = "low"
+direction = "ltr"
+plural_forms = "nplurals=2; plural=(n != 1);"
+notes = "Polite நீங்கள் forms, as gtk40 does (உங்கள் தனிப்பட்ட கோப்புறையைத் திறக்கவும்)."
+
+[lang.tr]
+name = "Turkish"
+formality = "formal"
+confidence = "normal"
+direction = "ltr"
+notes = "Formal siz, as gtk40 does (…değiştirmek ister misiniz?, Kişisel klasörünüzü açın). A case suffix after a placeholder follows an apostrophe. Quotes “…”."
+
+[lang.uk]
+name = "Ukrainian"
+formality = "formal"
+confidence = "normal"
+direction = "ltr"
+notes = "Formal Ви or impersonal, as gtk40 does (Бажаєте…?, Ви не маєте доступу…, Замінити його?). Quotes «…»; apostrophe ʼ."
+
+[lang.vi]
+name = "Vietnamese"
+formality = "neutral"
+confidence = "normal"
+direction = "ltr"
+notes = "Address the user as bạn, as gtk40 does (Bạn có muốn thay thế nó không?)."
+
+[lang.zh_CN]
+name = "Chinese (Simplified)"
+formality = "formal"
+confidence = "normal"
+direction = "ltr"
+plural_forms = "nplurals=1; plural=0;"
+notes = "Address the user as 您, never 你, as gtk40 does (您想要替换它吗？). Full-width punctuation ，。？：；. Mnemonics as a (_X) suffix after the label."
+
+[lang.zh_TW]
+name = "Chinese (Traditional)"
+formality = "formal"
+confidence = "normal"
+direction = "ltr"
+plural_forms = "nplurals=1; plural=0;"
+notes = "Traditional characters and Taiwan terms (檔案, 資料夾). Address the user as 您, as gtk40 does (您想要取代它嗎？). Full-width punctuation; quotes 「…」. Mnemonics as a (_X) suffix after the label."
