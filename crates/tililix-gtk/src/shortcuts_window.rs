@@ -5,37 +5,38 @@ use std::collections::HashMap;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
-use tililix_core::{action_registry, ActionSection, Key};
+use tililix_core::{action_registry, ActionSection, KeyCombo};
 
 /// Builds and presents a keyboard shortcuts dialog on `parent`.
 ///
 /// An `adw::Dialog`, so it wears the parent window's scheme like every
 /// dialog of that window (see `build_window_css`). Key caps are
-/// `gtk4::ShortcutLabel`s, grouped by section (Terminal, Pane, Tab) in
-/// `display_order`; Alt+1..9 collapse into one representative row.
+/// [`Kbd`](crate::kbd::Kbd)s, the shown combo first, grouped by section
+/// (Terminal, Pane, Tab) in `display_order`; Alt+1..9 collapse into one
+/// representative row.
 pub(crate) fn show_shortcuts_dialog(parent: &impl IsA<gtk4::Widget>) {
     let registry = action_registry();
     let keybinds = crate::keybinds::keybinds();
 
-    let mut combos_by_action: HashMap<String, Vec<String>> = HashMap::new();
+    let mut combos_by_action: HashMap<String, Vec<KeyCombo>> = HashMap::new();
     for (combo, bound) in keybinds.iter() {
-        if combo.key == Key::Char('\0') {
-            continue;
-        }
-        let accel = crate::keybinds::to_gtk_accelerator(combo);
-        if accel.is_empty() {
+        if crate::keybinds::to_gtk_accelerator(combo).is_empty() {
             continue;
         }
         combos_by_action
             .entry(bound.action.clone())
             .or_default()
-            .push(accel);
+            .push(*combo);
+    }
+    for (action, combos) in &mut combos_by_action {
+        let shown = keybinds.display_combo(action);
+        combos.sort_by_key(|c| (Some(*c) != shown, c.to_config_str()));
     }
     drop(keybinds);
 
     struct Entry {
         label: &'static str,
-        accelerators: Vec<String>,
+        combos: Vec<KeyCombo>,
         display_order: u16,
     }
 
@@ -53,10 +54,10 @@ pub(crate) fn show_shortcuts_dialog(parent: &impl IsA<gtk4::Widget>) {
             let representative = (1..=9)
                 .map(|n| format!("win.switch-tab-{n}"))
                 .find_map(|a| combos_by_action.get(&a).and_then(|v| v.first().cloned()));
-            if let Some(accel) = representative {
+            if let Some(combo) = representative {
                 tab_entries.push(Entry {
                     label: "Switch to Tab 1\u{2013}9",
-                    accelerators: vec![accel],
+                    combos: vec![combo],
                     display_order: 10,
                 });
             }
@@ -64,7 +65,7 @@ pub(crate) fn show_shortcuts_dialog(parent: &impl IsA<gtk4::Widget>) {
             continue;
         }
 
-        let Some(accels) = combos_by_action.get(*action) else {
+        let Some(combos) = combos_by_action.get(*action) else {
             continue;
         };
 
@@ -75,7 +76,7 @@ pub(crate) fn show_shortcuts_dialog(parent: &impl IsA<gtk4::Widget>) {
         };
         entries.push(Entry {
             label: meta.label,
-            accelerators: accels.clone(),
+            combos: combos.clone(),
             display_order: meta.display_order,
         });
     }
@@ -96,11 +97,10 @@ pub(crate) fn show_shortcuts_dialog(parent: &impl IsA<gtk4::Widget>) {
                 .title(entry.label)
                 .activatable(false)
                 .build();
-            let suffix_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+            let suffix_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
             suffix_box.set_valign(gtk4::Align::Center);
-            for accel in &entry.accelerators {
-                let shortcut_label = gtk4::ShortcutLabel::new(accel);
-                suffix_box.append(&shortcut_label);
+            for combo in &entry.combos {
+                suffix_box.append(&crate::kbd::Kbd::new(combo));
             }
             row.add_suffix(&suffix_box);
             group.add(&row);

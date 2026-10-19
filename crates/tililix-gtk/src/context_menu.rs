@@ -12,6 +12,8 @@ use gtk4::prelude::*;
 use tililix_core::context::{toggle_context, ContextColorSpec, SchemeColorProfile, CONTEXT_SEEDS};
 use tililix_core::HexColor;
 
+use crate::menu_row::{attach_rows, menu_row};
+
 /// Tooltip and accessible name of the active custom colour's swatch.
 pub const CUSTOM_SWATCH_LABEL: &str = "Custom color";
 
@@ -261,7 +263,8 @@ pub(crate) fn attach_transient(popover: &impl IsA<gtk4::Popover>, parent: &impl 
 /// Paste, Split, Profile submenu, Close).
 ///
 /// Uses `PopoverMenu` with a `gio::Menu` model so menu items render with
-/// native GTK styling (left-aligned labels, hover highlighting, shortcuts).
+/// native GTK styling; the action items are [`MenuRow`](crate::menu_row::MenuRow)s
+/// showing their shortcut from the live keybind table, read at build time.
 /// The dot menu is embedded as a custom widget above the menu items.
 /// `profile_names` (sorted by the caller) become a radio submenu on the
 /// stateful `terminal.profile` action; an empty list omits the submenu.
@@ -281,19 +284,19 @@ pub fn build_terminal_popover(
 
     if link {
         let links = gio::Menu::new();
-        links.append(Some("Open Link"), Some("terminal.open-link"));
-        links.append(Some("Copy Link Address"), Some("terminal.copy-link"));
+        links.append_item(&menu_row("Open Link", "terminal.open-link"));
+        links.append_item(&menu_row("Copy Link Address", "terminal.copy-link"));
         menu.append_section(None, &links);
     }
 
     let clipboard = gio::Menu::new();
-    clipboard.append(Some("Copy"), Some("terminal.copy"));
-    clipboard.append(Some("Paste"), Some("terminal.paste"));
+    clipboard.append_item(&menu_row("Copy", "terminal.copy"));
+    clipboard.append_item(&menu_row("Paste", "terminal.paste"));
     menu.append_section(None, &clipboard);
 
     let splits = gio::Menu::new();
-    splits.append(Some("Split Right"), Some("pane.split-right"));
-    splits.append(Some("Split Down"), Some("pane.split-down"));
+    splits.append_item(&menu_row("Split Right", "pane.split-right"));
+    splits.append_item(&menu_row("Split Down", "pane.split-down"));
     menu.append_section(None, &splits);
 
     if !profile_names.is_empty() {
@@ -307,11 +310,12 @@ pub fn build_terminal_popover(
     }
 
     let close = gio::Menu::new();
-    close.append(Some("Close Pane"), Some("terminal.close"));
+    close.append_item(&menu_row("Close Pane", "terminal.close"));
     menu.append_section(None, &close);
 
     let popover = gtk4::PopoverMenu::from_model(Some(&menu));
     popover.set_has_arrow(false);
+    attach_rows(&popover, &menu);
     attach_transient(&popover, parent);
 
     let dot_menu = build_dot_menu(profile, active, on_change);
@@ -338,8 +342,8 @@ pub fn build_chrome_popover(
     menu.append_item(&custom_item);
 
     let splits = gio::Menu::new();
-    splits.append(Some("Split Right"), Some("pane.split-right"));
-    splits.append(Some("Split Down"), Some("pane.split-down"));
+    splits.append_item(&menu_row("Split Right", "pane.split-right"));
+    splits.append_item(&menu_row("Split Down", "pane.split-down"));
     menu.append_section(None, &splits);
 
     if !profile_names.is_empty() {
@@ -353,11 +357,12 @@ pub fn build_chrome_popover(
     }
 
     let close = gio::Menu::new();
-    close.append(Some("Close Pane"), Some("terminal.close"));
+    close.append_item(&menu_row("Close Pane", "terminal.close"));
     menu.append_section(None, &close);
 
     let popover = gtk4::PopoverMenu::from_model(Some(&menu));
     popover.set_has_arrow(false);
+    attach_rows(&popover, &menu);
     attach_transient(&popover, parent);
 
     let dot_menu = build_dot_menu(profile, active, on_change);
@@ -466,9 +471,17 @@ mod tests {
         (anchor, log)
     }
 
-    /// Collects every `GtkModelButton` in `root`'s subtree labelled `label`.
+    /// Collects every menu item in `root`'s subtree labelled `label`: our
+    /// [`MenuRow`](crate::menu_row::MenuRow)s and GTK's native model buttons
+    /// (the Profile submenu and its radios).
     fn model_buttons(root: &gtk4::Widget, label: &str, out: &mut Vec<gtk4::Widget>) {
-        if root.type_().name() == "GtkModelButton" && root.property::<String>("text") == label {
+        let item_label = match root.downcast_ref::<crate::menu_row::MenuRow>() {
+            Some(row) => Some(row.label()),
+            None => {
+                (root.type_().name() == "GtkModelButton").then(|| root.property::<String>("text"))
+            }
+        };
+        if item_label.as_deref() == Some(label) {
             out.push(root.clone());
         }
         let mut child = root.first_child();
@@ -486,6 +499,17 @@ mod tests {
         let item = &hits[0];
         assert!(item.is_sensitive(), "{label:?} must be sensitive");
         item.activate();
+    }
+
+    /// Runs the main loop for about `ms` milliseconds, so real X input sent
+    /// meanwhile arrives.
+    fn settle_for(ms: u64) {
+        let ctx = glib::MainContext::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        while std::time::Instant::now() < deadline {
+            ctx.iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
 
     /// Runs the main loop long enough for queued idles to settle.
@@ -566,6 +590,169 @@ mod tests {
             log.borrow().as_slice(),
             [("terminal.profile".to_string(), Some("Light".to_string()))]
         );
+    }
+
+    /// The single menu row labelled `label` inside `popover`.
+    fn row(popover: &gtk4::PopoverMenu, label: &str) -> crate::menu_row::MenuRow {
+        let mut hits = Vec::new();
+        model_buttons(popover.upcast_ref::<gtk4::Widget>(), label, &mut hits);
+        assert_eq!(hits.len(), 1, "one {label:?} item");
+        hits[0]
+            .clone()
+            .downcast::<crate::menu_row::MenuRow>()
+            .expect("a menu row")
+    }
+
+    /// Menu rows show the live table's shortcut: a rebind moves the keycaps,
+    /// an unbound action shows none, and a profile radio stays native.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh terminal_popover_shows_rebound_shortcuts"]
+    fn terminal_popover_shows_rebound_shortcuts() {
+        crate::test_display::init_test_display();
+        let window = gtk4::Window::new();
+        let (anchor, _log) = parent_with_actions();
+        window.set_child(Some(&anchor));
+        let overrides = [
+            ("ctrl+shift+e".to_string(), "pane.split-right".to_string()),
+            ("ctrl+shift+v".to_string(), String::new()),
+        ];
+        crate::keybinds::reload_keybinds(&overrides.into_iter().collect());
+
+        let names = vec!["Dark".to_string()];
+        let popover =
+            build_terminal_popover(&anchor, &test_profile(), no_active(), &names, false, |_| {});
+        window.present();
+        popover.popup();
+        settle();
+        let combo = |s: &str| tililix_core::KeyCombo::from_config_str(s).expect(s);
+        // The keycaps a row draws, as text ("" for the Shift icon).
+        let caps = |label: &str| -> Vec<String> {
+            let row = row(&popover, label);
+            let Some(kbd) = row
+                .child()
+                .and_then(|content| content.last_child())
+                .and_then(|w| w.downcast::<crate::kbd::Kbd>().ok())
+            else {
+                return Vec::new();
+            };
+            std::iter::successors(kbd.first_child(), |w| w.next_sibling())
+                .map(|cap| match cap.downcast::<gtk4::Label>() {
+                    Ok(label) => label.text().to_string(),
+                    Err(_) => String::new(),
+                })
+                .collect()
+        };
+        let ctrl = crate::kbd::modifier_label(tililix_core::KeyModifiers::CTRL);
+        assert!(!ctrl.is_empty() && !ctrl.contains('+'), "{ctrl:?}");
+
+        assert_eq!(
+            row(&popover, "Split Right").combo(),
+            Some(combo("ctrl+shift+e"))
+        );
+        assert_eq!(
+            caps("Split Right"),
+            [ctrl.clone(), String::new(), "E".into()]
+        );
+        assert_eq!(
+            row(&popover, "Split Down").combo(),
+            Some(combo("ctrl+alt+d"))
+        );
+        assert_eq!(caps("Copy"), [ctrl, String::new(), "C".into()]);
+        assert_eq!(row(&popover, "Paste").combo(), None, "unbound by the user");
+        assert!(caps("Paste").is_empty());
+        // The rows' only native neighbour on the menu page is the Profile
+        // submenu opener: the one item `menu_row::selection` must unselect.
+        let mut natives = Vec::new();
+        let mut stack = vec![popover.clone().upcast::<gtk4::Widget>()];
+        while let Some(widget) = stack.pop() {
+            if widget.type_().name() == "GtkModelButton" && widget.is_drawable() {
+                natives.push(widget.property::<String>("text"));
+            }
+            stack.extend(std::iter::successors(widget.first_child(), |w| {
+                w.next_sibling()
+            }));
+        }
+        assert_eq!(natives, ["Profile"]);
+        let mut radios = Vec::new();
+        model_buttons(popover.upcast_ref(), "Dark", &mut radios);
+        assert_eq!(radios.len(), 1);
+        assert_eq!(
+            radios[0].type_().name(),
+            "GtkModelButton",
+            "profile radios stay native"
+        );
+        crate::keybinds::reload_keybinds(&std::collections::HashMap::new());
+    }
+
+    /// A row whose action is disabled is insensitive, and follows the action
+    /// back when it is enabled again.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_disabled_action_leaves_its_row_insensitive"]
+    fn a_disabled_action_leaves_its_row_insensitive() {
+        crate::test_display::init_test_display();
+        let window = gtk4::Window::new();
+        let anchor = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        let group = gio::SimpleActionGroup::new();
+        for name in ["copy", "paste", "close"] {
+            group.add_action(&gio::SimpleAction::new(name, None));
+        }
+        let paste = group
+            .lookup_action("paste")
+            .and_downcast::<gio::SimpleAction>()
+            .expect("paste");
+        paste.set_enabled(false);
+        anchor.insert_action_group("terminal", Some(&group));
+        window.set_child(Some(&anchor));
+
+        let popover =
+            build_terminal_popover(&anchor, &test_profile(), no_active(), &[], false, |_| {});
+        window.present();
+        popover.popup();
+        settle();
+        assert!(row(&popover, "Copy").is_sensitive());
+        assert!(!row(&popover, "Paste").is_sensitive());
+        paste.set_enabled(true);
+        settle();
+        assert!(row(&popover, "Paste").is_sensitive());
+    }
+
+    /// Keyboard navigation reaches the rows: from Copy, Down then Return
+    /// runs Paste, the row below.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh arrow_keys_and_return_activate_a_row"]
+    fn arrow_keys_and_return_activate_a_row() {
+        use crate::test_display::{point_at, xdotool};
+        crate::test_display::init_test_display();
+        let window = gtk4::Window::new();
+        let (anchor, log) = parent_with_actions();
+        window.set_child(Some(&anchor));
+        let popover =
+            build_terminal_popover(&anchor, &test_profile(), no_active(), &[], false, |_| {});
+        window.present();
+        popover.popup();
+        settle();
+
+        // Hovering a row gives it the keyboard focus, as a model button does.
+        let copy = row(&popover, "Copy");
+        point_at(&copy);
+        settle_for(300);
+        assert!(copy.has_focus(), "hover focuses the row");
+        assert!(copy.state_flags().contains(gtk4::StateFlags::SELECTED));
+
+        xdotool(&["key", "Down"]);
+        settle_for(300);
+        let paste = row(&popover, "Paste");
+        assert!(paste.has_focus(), "Down moves to the next row");
+        assert!(paste.state_flags().contains(gtk4::StateFlags::SELECTED));
+        assert!(!copy.state_flags().contains(gtk4::StateFlags::SELECTED));
+
+        xdotool(&["key", "Return"]);
+        settle_for(300);
+        assert_eq!(
+            log.borrow().as_slice(),
+            [("terminal.paste".to_string(), None)]
+        );
+        assert!(!popover.is_visible(), "the row closes its menu");
     }
 
     /// The chrome popover (pane header, window title, tab) carries the same

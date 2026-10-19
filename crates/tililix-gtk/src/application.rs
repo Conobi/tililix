@@ -864,6 +864,7 @@ mod imp {
                 &toast_css,
                 gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
             );
+            crate::kbd::install_css(&display);
 
             // Keyboard shortcuts are handled by the keybind resolver in the
             // terminal widget's key handler (see keybinds.rs). No

@@ -2,7 +2,8 @@
 //!
 //! Bridges GTK4 key events to the platform-agnostic [`KeyCombo`] type defined
 //! in `tililix-core`, and provides a process-wide singleton [`KeybindTable`]
-//! initialised with default bindings on first access.
+//! initialised with default bindings on first access. Menus and tooltips take
+//! their shortcut hints from that table through [`display_combo`].
 
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
@@ -31,6 +32,13 @@ pub(crate) fn reload_keybinds(overrides: &std::collections::HashMap<String, Stri
         .lock()
         .expect("keybind mutex should not be poisoned");
     guard.rebuild_with_overrides(overrides);
+}
+
+/// The combo the live table shows as `action`'s shortcut hint; `None` when
+/// the action is unbound or bound only to a key GTK cannot name.
+pub(crate) fn display_combo(action: &str) -> Option<KeyCombo> {
+    let combo = keybinds().display_combo(action)?;
+    (!to_gtk_accelerator(&combo).is_empty()).then_some(combo)
 }
 
 /// Converts a GDK key event into a layout-independent [`KeyCombo`].
@@ -234,8 +242,8 @@ fn gdk_keyval_to_key(keyval: GdkKey) -> Key {
 
 /// Converts a [`KeyCombo`] to GTK accelerator format (e.g. `"<Ctrl><Shift>c"`).
 ///
-/// Used by the shortcuts window to display keybindings. Returns an empty
-/// string for the `'\0'` sentinel (unknown keys).
+/// Feeds GTK's accelerator parsing for keycaps and in-menu shortcuts.
+/// Returns an empty string for the `'\0'` sentinel (unknown keys).
 pub(crate) fn to_gtk_accelerator(combo: &KeyCombo) -> String {
     let mut result = String::new();
 

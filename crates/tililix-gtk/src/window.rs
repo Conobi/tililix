@@ -205,11 +205,9 @@ mod imp {
 
             // -- Left: split buttons --
             let split_v_btn = gtk4::Button::from_icon_name("tililix-dock-to-bottom-symbolic");
-            split_v_btn.set_tooltip_text(Some("Split Vertically"));
             split_v_btn.add_css_class("flat");
 
             let split_h_btn = gtk4::Button::from_icon_name("tililix-dock-to-left-symbolic");
-            split_h_btn.set_tooltip_text(Some("Split Horizontally"));
             split_h_btn.add_css_class("flat");
 
             let tv_weak = tab_view.downgrade();
@@ -236,7 +234,6 @@ mod imp {
 
             // "+" button first, before the split buttons.
             let plus_btn = gtk4::Button::from_icon_name("tililix-new-window-symbolic");
-            plus_btn.set_tooltip_text(Some("New Tab"));
             plus_btn.add_css_class("flat");
             plus_btn.set_action_name(Some("win.new-tab"));
 
@@ -418,28 +415,34 @@ mod imp {
 
             // -- Right: overview, menu, CSD --
             let overview_btn = gtk4::Button::from_icon_name("tililix-grid-view-symbolic");
-            overview_btn.set_tooltip_text(Some("Tab Overview"));
             overview_btn.add_css_class("flat");
             overview_btn.set_action_name(Some("win.toggle-overview"));
 
-            let menu = gio::Menu::new();
-            let section1 = gio::Menu::new();
-            section1.append(Some("New Tab"), Some("win.new-tab"));
-            section1.append(Some("New Window"), Some("app.new-window"));
-            menu.append_section(None, &section1);
-            let section2 = gio::Menu::new();
-            let prefs_item = gio::MenuItem::new(Some("Preferences"), Some("app.preferences"));
-            section2.append_item(&prefs_item);
-            section2.append(Some("Keyboard Shortcuts"), Some("app.shortcuts"));
-            section2.append(Some("About Tililix"), Some("app.about"));
-            menu.append_section(None, &section2);
-
             let menu_button = gtk4::MenuButton::new();
             menu_button.set_icon_name("tililix-more-vert-symbolic");
-            menu_button.set_menu_model(Some(&menu));
             menu_button.set_tooltip_text(Some("Main Menu"));
             menu_button.add_css_class("flat");
             *self.menu_button.borrow_mut() = Some(menu_button.clone());
+
+            // The split buttons call the tab directly: `pane.*` lives on each
+            // TabWidget, which the header is outside of. Their hints still
+            // come from the pane actions they match.
+            // The split buttons call the tab directly: `pane.*` lives on each
+            // TabWidget, which the header is outside of. Their hints still
+            // come from the pane actions they match.
+            for (button, label, action) in [
+                (&plus_btn, "New Tab", "win.new-tab"),
+                (&split_v_btn, "Split Vertically", "pane.split-down"),
+                (&split_h_btn, "Split Horizontally", "pane.split-right"),
+                (&overview_btn, "Tab Overview", "win.toggle-overview"),
+            ] {
+                crate::kbd::ShortcutTooltip::new(label, action).install(button);
+            }
+            // Built on every opening, like the right-click menus, so its
+            // shortcut hints are the table's at that moment.
+            menu_button.set_create_popup_func(|button| {
+                button.set_popover(Some(&super::main_menu()));
+            });
 
             let window_controls = gtk4::WindowControls::new(gtk4::PackType::End);
 
@@ -999,6 +1002,26 @@ glib::wrapper! {
         @extends adw::ApplicationWindow, gtk4::ApplicationWindow,
                  gtk4::Window, gtk4::Widget,
         @implements gio::ActionMap, gio::ActionGroup;
+}
+
+/// The header's main menu, with the shortcut hints of the moment. Built
+/// here rather than by the `MenuButton` from a model, so its items can be
+/// [`MenuRow`](crate::menu_row::MenuRow)s.
+fn main_menu() -> gtk4::PopoverMenu {
+    use crate::menu_row::menu_row;
+    let menu = gio::Menu::new();
+    let windows = gio::Menu::new();
+    windows.append_item(&menu_row("New Tab", "win.new-tab"));
+    windows.append_item(&menu_row("New Window", "app.new-window"));
+    menu.append_section(None, &windows);
+    let app = gio::Menu::new();
+    app.append_item(&menu_row("Preferences", "app.preferences"));
+    app.append_item(&menu_row("Keyboard Shortcuts", "app.shortcuts"));
+    app.append_item(&menu_row("About Tililix", "app.about"));
+    menu.append_section(None, &app);
+    let popover = gtk4::PopoverMenu::from_model(Some(&menu));
+    crate::menu_row::attach_rows(&popover, &menu);
+    popover
 }
 
 impl Window {
@@ -2942,6 +2965,204 @@ mod tests {
         let wid = app.workspace().borrow().windows()[0].id;
         let window = app.window_widget(wid).expect("seed window registered");
         (app, window)
+    }
+
+    /// Every header hint is read from the live table when shown: the main
+    /// menu built on opening after a reload, and the tooltips.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh keybinding_reload_refreshes_header_hints"]
+    fn keybinding_reload_refreshes_header_hints() {
+        let (app, window) = seeded_window();
+        let menu_button = window
+            .imp()
+            .menu_button
+            .borrow()
+            .clone()
+            .expect("the main menu button");
+        // Opens the main menu and returns its New Tab row's combo.
+        let new_tab_row = || {
+            menu_button.popup();
+            pump(100);
+            let popover = menu_button.popover().expect("the main menu");
+            let mut stack = vec![popover.upcast::<gtk4::Widget>()];
+            let mut found = None;
+            while let Some(widget) = stack.pop() {
+                if let Some(row) = widget.downcast_ref::<crate::menu_row::MenuRow>() {
+                    if row.label() == "New Tab" {
+                        found = Some(row.combo());
+                    }
+                }
+                stack.extend(std::iter::successors(widget.first_child(), |w| {
+                    w.next_sibling()
+                }));
+            }
+            menu_button.popdown();
+            pump(100);
+            found.expect("a New Tab row in the main menu")
+        };
+        let combo = |s: &str| tililix_core::KeyCombo::from_config_str(s).expect(s);
+        // The caps of a tooltip's content, as their labels ("" for an icon).
+        let caps = |tooltip: &crate::kbd::ShortcutTooltip| {
+            let content = tooltip.content()?;
+            let kbd = content.last_child()?.downcast::<crate::kbd::Kbd>().ok()?;
+            Some(
+                std::iter::successors(kbd.first_child(), |w| w.next_sibling())
+                    .map(|cap| cap.downcast::<gtk4::Label>().map(|l| l.text().to_string()))
+                    .map(|text| text.unwrap_or_default())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let new_tab = crate::kbd::ShortcutTooltip::new("New Tab", "win.new-tab");
+        let overview = crate::kbd::ShortcutTooltip::new("Tab Overview", "win.toggle-overview");
+        let ctrl = crate::kbd::modifier_label(tililix_core::KeyModifiers::CTRL);
+
+        assert_eq!(new_tab_row(), Some(combo("ctrl+shift+t")));
+        assert_eq!(
+            caps(&new_tab),
+            Some(vec![ctrl.clone(), String::new(), "T".into()])
+        );
+        assert_eq!(caps(&overview), Some(vec!["F12".to_string()]));
+
+        let mut config = app.config();
+        config.keybindings = [
+            ("ctrl+shift+n".to_string(), "win.new-tab".to_string()),
+            ("f12".to_string(), String::new()),
+        ]
+        .into_iter()
+        .collect();
+        app.apply_config_changes(&config, tililix_core::ConfigChange::KEYBINDINGS);
+
+        assert_eq!(new_tab_row(), Some(combo("ctrl+shift+n")));
+        assert_eq!(caps(&new_tab), Some(vec![ctrl, String::new(), "N".into()]));
+        assert!(overview.content().is_none(), "unbound: a plain tooltip");
+        crate::keybinds::reload_keybinds(&std::collections::HashMap::new());
+    }
+
+    /// In the real app, under each window's themed CSS, keycaps wear the
+    /// colour libadwaita gives accelerators: their row's foreground at the
+    /// popover's `--dim-opacity`. In every menu with keycaps, light and dark.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh keycaps_dim_like_accelerators_in_every_app_menu"]
+    fn keycaps_dim_like_accelerators_in_every_app_menu() {
+        let (app, window) = seeded_window();
+        // App-wide styling comes from `startup`, which display tests skip.
+        crate::kbd::install_css(&WidgetExt::display(&window));
+        window.set_default_size(1000, 700);
+        // A second tab, so the tab bar and its tab menu show.
+        gio::prelude::ActionGroupExt::activate_action(&window, "new-tab", None);
+        pump(400);
+        let menu_button = window
+            .imp()
+            .menu_button
+            .borrow()
+            .clone()
+            .expect("the main menu button");
+
+        // The open menu: the one visible PopoverMenu in the window.
+        let open_menu = || {
+            let mut stack = vec![window.clone().upcast::<gtk4::Widget>()];
+            while let Some(widget) = stack.pop() {
+                if let Ok(menu) = widget.clone().downcast::<gtk4::PopoverMenu>() {
+                    if menu.is_visible() {
+                        return menu;
+                    }
+                }
+                stack.extend(std::iter::successors(widget.first_child(), |w| {
+                    w.next_sibling()
+                }));
+            }
+            panic!("no open menu");
+        };
+        // The first row with keycaps, and its first text cap.
+        let row_and_cap = |menu: &gtk4::PopoverMenu| {
+            let mut stack = vec![menu.clone().upcast::<gtk4::Widget>()];
+            while let Some(widget) = stack.pop() {
+                if let Some(row) = widget.downcast_ref::<crate::menu_row::MenuRow>() {
+                    let kbd = row
+                        .child()
+                        .and_then(|content| content.last_child())
+                        .and_downcast::<crate::kbd::Kbd>();
+                    let cap = kbd.and_then(|kbd| {
+                        std::iter::successors(kbd.first_child(), |w| w.next_sibling())
+                            .find_map(|cap| cap.downcast::<gtk4::Label>().ok())
+                    });
+                    if let Some(cap) = cap {
+                        return (row.clone(), cap);
+                    }
+                }
+                stack.extend(std::iter::successors(widget.first_child(), |w| {
+                    w.next_sibling()
+                }));
+            }
+            panic!("no row with keycaps");
+        };
+
+        for scheme_name in ["solarized-light", "gruvbox-dark"] {
+            let old = app.config();
+            let mut config = old.clone();
+            let mut profile =
+                tililix_core::resolve_profile(None, &config.default_profile, &config.profiles)
+                    .0
+                    .clone();
+            profile.color_scheme = scheme_name.to_string();
+            config
+                .profiles
+                .insert(config.default_profile.clone(), profile);
+            app.set_config_for_test(config.clone());
+            app.apply_config_changes(&config, old.diff(&config));
+            window.refresh_chrome();
+            pump(300);
+            let (scheme, _) =
+                tililix_core::resolve_color_scheme(scheme_name, &config.color_schemes);
+            let dim =
+                (crate::application::scheme_ui_text(scheme).1.dim_opacity * 100.0).round() / 100.0;
+
+            let tab = window.selected_tab().expect("a tab");
+            let pane = tab.focused_pane();
+            let tab_bar = window.tab_bar().expect("the tab bar");
+            // A menu's name, and how the user opens it.
+            type Opener = (&'static str, Box<dyn Fn()>);
+            let openers: [Opener; 4] = [
+                ("terminal", {
+                    let tab = tab.clone();
+                    Box::new(move || tab.show_terminal_context_popover(pane, 10.0, 10.0))
+                }),
+                ("pane header", {
+                    let tab = tab.clone();
+                    Box::new(move || tab.show_chrome_context_popover(pane, 10.0, 10.0))
+                }),
+                ("tab", {
+                    let tab = tab.clone();
+                    Box::new(move || {
+                        let adw_tab = crate::tab_bar::find_adw_tabs(tab_bar.upcast_ref())
+                            .into_iter()
+                            .next()
+                            .expect("an AdwTab");
+                        let (anchor, x, y) = crate::tab_bar::tab_popover_anchor(&adw_tab, 8.0, 8.0);
+                        tab.show_tab_context_popover(&anchor, x, y);
+                    })
+                }),
+                ("main", {
+                    let button = menu_button.clone();
+                    Box::new(move || button.popup())
+                }),
+            ];
+            for (name, open) in openers {
+                open();
+                pump(300);
+                let menu = open_menu();
+                let (row, cap) = row_and_cap(&menu);
+                let (fg, got) = (row.color(), cap.color());
+                let expected = [fg.red(), fg.green(), fg.blue(), fg.alpha() * dim as f32];
+                let got = [got.red(), got.green(), got.blue(), got.alpha()];
+                assert!(
+                    expected.iter().zip(&got).all(|(e, g)| (e - g).abs() < 0.01),
+                    "{scheme_name}, {name} menu: keycap {got:?}, expected {expected:?}"
+                );
+                menu.popdown();
+                pump(300);
+            }
+        }
     }
 
     /// Dragging a window's only tab out is refused: the model keeps a window

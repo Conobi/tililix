@@ -159,7 +159,8 @@ pub(crate) fn xdotool(args: &[&str]) {
 
 /// Moves the pointer over `widget`'s centre. Xvfb runs no window manager:
 /// the keyboard follows the pointer (PointerRoot) and toplevels sit at the
-/// root origin.
+/// root origin. A widget in a popover is offset by the popup's position in
+/// its toplevel.
 #[cfg(test)]
 pub(crate) fn point_at(widget: &impl gtk4::prelude::IsA<gtk4::Widget>) {
     use gtk4::prelude::*;
@@ -170,8 +171,12 @@ pub(crate) fn point_at(widget: &impl gtk4::prelude::IsA<gtk4::Widget>) {
         .compute_point(&native, &centre)
         .expect("the widget is inside its window");
     let (dx, dy) = native.surface_transform();
-    let x = (f64::from(in_native.x()) + dx).round() as i32;
-    let y = (f64::from(in_native.y()) + dy).round() as i32;
+    let (px, py) = native
+        .surface()
+        .and_downcast::<gdk4::Popup>()
+        .map_or((0, 0), |popup| (popup.position_x(), popup.position_y()));
+    let x = (f64::from(in_native.x()) + dx).round() as i32 + px;
+    let y = (f64::from(in_native.y()) + dy).round() as i32 + py;
     xdotool(&["mousemove", &x.to_string(), &y.to_string()]);
 }
 

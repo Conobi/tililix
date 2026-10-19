@@ -2988,7 +2988,7 @@ impl TabWidget {
     /// pane's wrapper overlay at the given click coordinates. Focuses the
     /// pane first so GActions target the right terminal. Pane-scope
     /// context: the dots write `set_pane_context` for this pane only.
-    fn show_terminal_context_popover(
+    pub(crate) fn show_terminal_context_popover(
         &self,
         pane_id: tililix_core::PaneId,
         click_x: f64,
@@ -3194,8 +3194,9 @@ impl TabWidget {
         // menu here, right under the context dots.
         if let Some(menu) = popover.menu_model().and_downcast::<gio::Menu>() {
             let rename = gio::Menu::new();
-            rename.append(Some("Rename Tab…"), Some("tab.rename"));
+            rename.append_item(&crate::menu_row::menu_row("Rename Tab…", "tab.rename"));
             menu.insert_section(1, None, &rename);
+            crate::menu_row::attach_rows(&popover, &rename);
         }
         self.attach_action_groups(&popover);
         popover.set_halign(gtk4::Align::Start);
@@ -5219,9 +5220,16 @@ mod tests {
         None
     }
 
-    /// The single `GtkModelButton` labelled `label` in `root`'s subtree.
+    /// The first menu item labelled `label` in `root`'s subtree: a
+    /// [`MenuRow`](crate::menu_row::MenuRow) or a native `GtkModelButton`.
     fn menu_item_labelled(root: &gtk4::Widget, label: &str) -> Option<gtk4::Widget> {
-        if root.type_().name() == "GtkModelButton" && root.property::<String>("text") == label {
+        let item_label = match root.downcast_ref::<crate::menu_row::MenuRow>() {
+            Some(row) => Some(row.label()),
+            None => {
+                (root.type_().name() == "GtkModelButton").then(|| root.property::<String>("text"))
+            }
+        };
+        if item_label.as_deref() == Some(label) {
             return Some(root.clone());
         }
         let mut child = root.first_child();
@@ -6273,6 +6281,64 @@ mod tests {
             terminal.has_focus(),
             "the clicked pane's terminal has the keys"
         );
+    }
+
+    /// With the terminal menu open, the shortcut it shows runs its action
+    /// once: GTK's popover clicks the item, and the pane's key controller,
+    /// which the popover's events never reach, does not run it a second time.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh an_open_menu_runs_its_shown_shortcut_once"]
+    fn an_open_menu_runs_its_shown_shortcut_once() {
+        let (app, tid, tab) = seeded_app();
+        let panes = || {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.tab(tid).expect("seed tab").layout.pane_count()
+        };
+        let pane = tab.focused_pane();
+        tab.terminal_for(pane).expect("the terminal").grab_focus();
+        pump(100);
+
+        tab.show_terminal_context_popover(pane, 10.0, 10.0);
+        pump(300);
+        let wrapper = tab.wrapper_for(pane).expect("the pane's wrapper");
+        let popover = std::iter::successors(wrapper.first_child(), |w| w.next_sibling())
+            .find_map(|w| w.downcast::<gtk4::PopoverMenu>().ok())
+            .expect("the terminal menu");
+        assert!(popover.is_visible(), "precondition: the menu is open");
+        let split = {
+            let mut stack = vec![popover.clone().upcast::<gtk4::Widget>()];
+            let mut found = Vec::new();
+            while let Some(widget) = stack.pop() {
+                if let Some(row) = widget.downcast_ref::<crate::menu_row::MenuRow>() {
+                    if row.label() == "Split Right" {
+                        found.push(row.clone());
+                    }
+                }
+                stack.extend(std::iter::successors(widget.first_child(), |w| {
+                    w.next_sibling()
+                }));
+            }
+            assert_eq!(found.len(), 1, "one Split Right row");
+            found.remove(0)
+        };
+        assert_eq!(
+            split.combo(),
+            tililix_core::KeyCombo::from_config_str("ctrl+alt+r"),
+            "the row shows the default binding"
+        );
+
+        crate::test_display::point_at(&split);
+        pump(100);
+        xdotool(&["key", "ctrl+alt+r"]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while panes() < 2 && std::time::Instant::now() < deadline {
+            pump(10);
+        }
+        // Long enough for a second run, had one been queued.
+        pump(400);
+        assert_eq!(panes(), 2, "the shown shortcut splits exactly once");
+        assert!(!popover.is_visible(), "the item's click closes the menu");
     }
 
     /// `widget`'s centre in root coordinates: Xvfb has no window manager,
