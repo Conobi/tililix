@@ -27,6 +27,7 @@ use tililix_core::notify::{
     AttentionKind, PaneStatus, ProgressBadge, ProgressGlyph, ProgressState, TabStatus,
 };
 use tililix_core::{pane_indicators, FontZoom, PaneIndicator};
+use tililix_i18n::{gettext, gettext_f, gettext_noop};
 
 /// Header (or corner pill) class of a pane that wants attention.
 const HEADER_ATTENTION_CLASS: &str = "attention";
@@ -69,8 +70,9 @@ const BELL_SHOWN: Duration = FLASH_SPREAD
 const BELL_ITEM_CLASS: &str = "tililix-rang";
 /// The bell indicator on its way out.
 const LEAVING_CLASS: &str = "leaving";
-/// The bell indicator's tooltip and accessible label.
-const BELL_TOOLTIP: &str = "Bell";
+/// The bell indicator's tooltip and accessible label (a msgid).
+// Translators: [tooltip] Pane header › Bell icon. Shown while the pane's program rings the bell. Also the accessible name. Max 40 chars.
+const BELL_TOOLTIP: &str = gettext_noop("Bell");
 /// The size hint's pill.
 pub(crate) const SIZE_HINT_CLASS: &str = "tililix-size-hint";
 /// How long the size hint shows before fading.
@@ -89,10 +91,12 @@ const LINK_PILL_DELAY: Duration = Duration::from_millis(500);
 /// How long after the pill hides another link's pill shows at once, as
 /// GTK's tooltip browse mode does.
 const LINK_PILL_BROWSE: Duration = Duration::from_millis(500);
-/// The shader icon's tooltip and accessible label.
-const ICON_TOOLTIP: &str = "Custom shaders are running in this pane";
-/// The zoom reset button's tooltip.
-const ZOOM_RESET_TOOLTIP: &str = "Reset zoom";
+/// The shader icon's tooltip and accessible label (a msgid).
+// Translators: [tooltip] Pane header › Shader icon. Says why the pane looks different: custom shaders draw it. Also the accessible name.
+const ICON_TOOLTIP: &str = gettext_noop("Custom shaders are running in this pane");
+/// The zoom reset button's tooltip (a msgid).
+// Translators: [tooltip] Pane header › Zoom button. A click puts the pane's font size back to the default. Max 40 chars.
+const ZOOM_RESET_TOOLTIP: &str = gettext_noop("Reset zoom");
 /// The icon a pane shows while custom shaders run in it.
 const SHADER_ICON: &str = "tililix-shader-symbolic";
 /// Tab-indicator pie edge, in logical pixels: the whole tab icon box.
@@ -139,6 +143,7 @@ button.tililix-floating:hover {
 /// reach themed widgets.
 pub(crate) fn attention_css(class: &str, color: (u8, u8, u8)) -> String {
     let tint = format!(
+        // i18n-ignore: CSS
         "color-mix(in srgb, {} 24%, transparent)",
         crate::scoped_css::rgb(color)
     );
@@ -302,16 +307,18 @@ impl IndicatorItem {
             Kind::Rang => {
                 let bell = icon();
                 bell.set_icon_name(Some("tililix-bell-symbolic"));
-                bell.set_tooltip_text(Some(BELL_TOOLTIP));
-                bell.update_property(&[gtk4::accessible::Property::Label(BELL_TOOLTIP)]);
+                let bell_label = gettext(BELL_TOOLTIP);
+                bell.set_tooltip_text(Some(&bell_label));
+                bell.update_property(&[gtk4::accessible::Property::Label(&bell_label)]);
                 bell.add_css_class(BELL_ITEM_CLASS);
                 Self::Rang(bell)
             }
             Kind::Shaders => {
                 let shaders = icon();
                 shaders.set_icon_name(Some(SHADER_ICON));
-                shaders.set_tooltip_text(Some(ICON_TOOLTIP));
-                shaders.update_property(&[gtk4::accessible::Property::Label(ICON_TOOLTIP)]);
+                let shaders_label = gettext(ICON_TOOLTIP);
+                shaders.set_tooltip_text(Some(&shaders_label));
+                shaders.update_property(&[gtk4::accessible::Property::Label(&shaders_label)]);
                 Self::Shaders(shaders)
             }
             Kind::ZoomReset => {
@@ -320,7 +327,7 @@ impl IndicatorItem {
                 button.set_child(Some(&label));
                 button.add_css_class("flat");
                 button.add_css_class(ZOOM_RESET_CLASS);
-                button.set_tooltip_text(Some(ZOOM_RESET_TOOLTIP));
+                button.set_tooltip_text(Some(&gettext(ZOOM_RESET_TOOLTIP)));
                 // A click resets the zoom without moving the focus off the
                 // terminal.
                 button.set_focus_on_click(false);
@@ -366,20 +373,26 @@ impl IndicatorItem {
             }
             (Self::Attention(image), PaneIndicator::Attention(kind)) => {
                 let (icon, label) = match kind {
-                    AttentionKind::Notification => {
-                        ("tililix-notification-symbolic", "Unread notification")
-                    }
-                    AttentionKind::Bell => ("tililix-bell-symbolic", "Bell"),
+                    AttentionKind::Notification => (
+                        "tililix-notification-symbolic",
+                        // Translators: [tooltip] Pane header › Attention icon. The pane's program sent a notification not seen yet. Also the accessible name. Max 40 chars.
+                        gettext("Unread notification"),
+                    ),
+                    AttentionKind::Bell => ("tililix-bell-symbolic", gettext(BELL_TOOLTIP)),
                 };
                 image.set_icon_name(Some(icon));
-                image.set_tooltip_text(Some(label));
-                image.update_property(&[gtk4::accessible::Property::Label(label)]);
+                image.set_tooltip_text(Some(&label));
+                image.update_property(&[gtk4::accessible::Property::Label(&label)]);
             }
             (Self::Rang(_), PaneIndicator::Rang) | (Self::Shaders(_), PaneIndicator::Shaders) => {}
             (Self::ZoomReset { button, label }, PaneIndicator::ZoomReset(zoom)) => {
                 let text = zoom.label();
                 label.set_text(&text);
-                let name = format!("{ZOOM_RESET_TOOLTIP} ({text})");
+                let name = gettext_f(
+                    // Translators: [a11y-name] Pane header › Zoom button. Read by screen readers; a click resets the font zoom. {zoom}: the zoom level, e.g. `130%`.
+                    "Reset zoom ({zoom})",
+                    &[("zoom", &text)],
+                );
                 button.update_property(&[gtk4::accessible::Property::Label(&name)]);
             }
             _ => debug_assert!(false, "an indicator shown on another kind's item"),
@@ -418,22 +431,26 @@ fn show_progress(
     let label = match progress.glyph {
         ProgressGlyph::Pie(p) => {
             pie.set_paintable(Some(&pie_of(Some(p))));
-            format!("{p}%")
+            // Translators: [status] Pane header › Progress badge and zoom button. A percentage: a program's progress or the font zoom level. Use your language's percent typography (French: “40 %” with a no-break space). {percent}: a whole number, e.g. `40`.
+            gettext_f("{percent}%", &[("percent", &p)])
         }
         ProgressGlyph::Pulsing => {
             pie.set_paintable(Some(&pie_of(None)));
             pie.add_css_class(PULSING_CLASS);
-            "In progress".to_owned()
+            // Translators: [status] Pane header › Progress badge. The program is busy and reports no percentage. Max 20 chars.
+            gettext("In progress")
         }
         ProgressGlyph::Failed => {
             pie.set_icon_name(Some("tililix-progress-error-symbolic"));
             pie.add_css_class("failed");
-            "Failed".to_owned()
+            // Translators: [status] Pane header › Progress badge. The program reported that its task failed. Max 20 chars.
+            gettext("Failed")
         }
         ProgressGlyph::Paused => {
             pie.set_icon_name(Some("tililix-progress-paused-symbolic"));
             pie.add_css_class("paused");
-            "Paused".to_owned()
+            // Translators: [status] Pane header › Progress badge. The program paused its task. Max 20 chars.
+            gettext("Paused")
         }
     };
     pie.update_property(&[gtk4::accessible::Property::Label(&label)]);
@@ -1737,12 +1754,26 @@ pub(crate) fn tab_indicator(
         };
     }
     let (icon, tooltip) = match status.progress {
-        Some(ProgressState::Set(p)) => (Some(IndicatorIcon::Pie(p)), format!("{p}%")),
-        Some(ProgressState::Error(_)) => (Some(IndicatorIcon::Error), "Failed".to_owned()),
-        Some(ProgressState::Paused(_)) => (Some(IndicatorIcon::Paused), "Paused".to_owned()),
-        Some(ProgressState::Indeterminate) => {
-            (Some(IndicatorIcon::Indeterminate), "In progress".to_owned())
-        }
+        Some(ProgressState::Set(p)) => (
+            Some(IndicatorIcon::Pie(p)),
+            // Translators: [status] Pane header › Progress badge and zoom button. A percentage: a program's progress or the font zoom level. Use your language's percent typography (French: “40 %” with a no-break space). {percent}: a whole number, e.g. `40`.
+            gettext_f("{percent}%", &[("percent", &p)]),
+        ),
+        Some(ProgressState::Error(_)) => (
+            Some(IndicatorIcon::Error),
+            // Translators: [status] Tab bar › Tab indicator tooltip. The tab's program reported that its task failed. Max 20 chars.
+            gettext("Failed"),
+        ),
+        Some(ProgressState::Paused(_)) => (
+            Some(IndicatorIcon::Paused),
+            // Translators: [status] Tab bar › Tab indicator tooltip. The tab's program paused its task. Max 20 chars.
+            gettext("Paused"),
+        ),
+        Some(ProgressState::Indeterminate) => (
+            Some(IndicatorIcon::Indeterminate),
+            // Translators: [status] Tab bar › Tab indicator tooltip. The tab's program is busy and reports no percentage. Max 20 chars.
+            gettext("In progress"),
+        ),
         None | Some(ProgressState::Remove) => (None, String::new()),
     };
     TabIndicator {
@@ -1805,7 +1836,7 @@ pub(crate) fn tab_badge_css(tab_class: &str, indicator: &TabIndicator) -> String
 /// activatable.
 pub(crate) fn apply_tab_indicator(page: &adw::TabPage, indicator: &TabIndicator) {
     page.set_indicator_icon(tab_indicator_gicon(indicator).as_ref());
-    page.set_indicator_tooltip(&indicator.tooltip);
+    page.set_indicator_tooltip(glib::markup_escape_text(&indicator.tooltip).as_str());
     page.set_indicator_activatable(false);
     page.set_needs_attention(indicator.needs_attention);
 }

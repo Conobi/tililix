@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-19 20:59+0200\n"
+"POT-Creation-Date: 2026-10-19 21:03+0200\n"
 "PO-Revision-Date: 2026-10-19 16:07+0200\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
@@ -114,6 +114,8 @@ msgstr ""
 #. Translators: [status] Pane header › Progress badge and zoom button. A percentage: a program's progress or the font zoom level. Use your language's percent typography (French: “40 %” with a no-break space). {percent}: a whole number, e.g. `40`.
 #: crates/tililix-core/src/font_zoom.rs:55
 #: crates/tililix-core/src/pane_indicators.rs:57
+#: crates/tililix-gtk/src/pane_status.rs:435
+#: crates/tililix-gtk/src/pane_status.rs:1722
 #, rust-format
 msgid "{percent}%"
 msgstr ""
@@ -378,7 +380,9 @@ msgid "Window {n} · {label}"
 msgstr ""
 
 #. Translators: [tooltip] Tab bar › Tab indicator. The tab's program rang the bell. Max 40 chars.
+#. Translators: [tooltip] Pane header › Bell icon. Shown while the pane's program rings the bell. Also the accessible name. Max 40 chars.
 #: crates/tililix-core/src/notify/state.rs:133
+#: crates/tililix-gtk/src/pane_status.rs:75
 msgid "Bell"
 msgstr ""
 
@@ -391,7 +395,10 @@ msgstr[0] ""
 msgstr[1] ""
 
 #. Translators: [status] Pane header › Progress badge. The program reported that its task failed. Max 20 chars.
+#. Translators: [status] Tab bar › Tab indicator tooltip. The tab's program reported that its task failed. Max 20 chars.
 #: crates/tililix-core/src/pane_indicators.rs:64
+#: crates/tililix-gtk/src/pane_status.rs:447
+#: crates/tililix-gtk/src/pane_status.rs:1727
 msgid "Failed"
 msgstr ""
 
@@ -767,6 +774,41 @@ msgstr ""
 #. Translators: [toast] Copy notification › Title. Shown after a pane copies text; keep the same words as the “Confirm Copies” setting's description. Max 40 chars.
 #: crates/tililix-gtk/src/notifications.rs:34
 msgid "Copied to clipboard"
+msgstr ""
+
+#. Translators: [tooltip] Pane header › Shader icon. Says why the pane looks different: custom shaders draw it. Also the accessible name.
+#: crates/tililix-gtk/src/pane_status.rs:96
+msgid "Custom shaders are running in this pane"
+msgstr ""
+
+#. Translators: [tooltip] Pane header › Zoom button. A click puts the pane's font size back to the default. Max 40 chars.
+#: crates/tililix-gtk/src/pane_status.rs:99
+msgid "Reset zoom"
+msgstr ""
+
+#. Translators: [tooltip] Pane header › Attention icon. The pane's program sent a notification not seen yet. Also the accessible name. Max 40 chars.
+#: crates/tililix-gtk/src/pane_status.rs:379
+msgid "Unread notification"
+msgstr ""
+
+#. Translators: [a11y-name] Pane header › Zoom button. Read by screen readers; a click resets the font zoom. {zoom}: the zoom level, e.g. `130%`.
+#: crates/tililix-gtk/src/pane_status.rs:393
+#, rust-format
+msgid "Reset zoom ({zoom})"
+msgstr ""
+
+#. Translators: [status] Pane header › Progress badge. The program is busy and reports no percentage. Max 20 chars.
+#. Translators: [status] Tab bar › Tab indicator tooltip. The tab's program is busy and reports no percentage. Max 20 chars.
+#: crates/tililix-gtk/src/pane_status.rs:441
+#: crates/tililix-gtk/src/pane_status.rs:1737
+msgid "In progress"
+msgstr ""
+
+#. Translators: [status] Pane header › Progress badge. The program paused its task. Max 20 chars.
+#. Translators: [status] Tab bar › Tab indicator tooltip. The tab's program paused its task. Max 20 chars.
+#: crates/tililix-gtk/src/pane_status.rs:453
+#: crates/tililix-gtk/src/pane_status.rs:1732
+msgid "Paused"
 msgstr ""
 
 # tililix-mt: state=machine model=command/claude date=2026-10-19 src=e29736c59d53d50b note=bced60ec2b196ed2
