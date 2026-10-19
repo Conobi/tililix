@@ -10,6 +10,11 @@
 #   scripts/bus-test.sh <filter>   # only tests whose name contains <filter>
 set -euo pipefail
 
+# Pinned to English: the developer's locale must change neither Tililix's
+# text nor GTK's, since the tests look widgets up by their English labels.
+export LC_ALL=C.UTF-8
+unset LANGUAGE
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FILTER="${1:-bus_tests::}"
 

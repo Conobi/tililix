@@ -17,6 +17,11 @@
 #   scripts/ui-test.sh -k some_test       # any other pytest arguments
 set -euo pipefail
 
+# Pinned to English: the developer's locale must change neither Tililix's
+# text nor GTK's, since the tests look widgets up by their English labels.
+export LC_ALL=C.UTF-8
+unset LANGUAGE
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PYTEST="$ROOT/.venv/bin/pytest"
 A11Y_CONF=/usr/share/defaults/at-spi2/accessibility.conf
