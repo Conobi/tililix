@@ -34,7 +34,8 @@ def translate(request: dict, prefix: str) -> dict:
 def review(request: dict, verdict: str) -> dict:
     """A review reply giving every entry the same verdict."""
     return {"schema": "tililix-i18n-review-response/1", "language": request["language"]["code"],
-            "reviews": [{"key": e["key"], "back_translation": e["msgstr"], "verdict": verdict}
+            "reviews": [{"key": e["key"], "back_translation": e["msgstr"], "verdict": verdict,
+                         "difference": ""}
                         for e in request["entries"]]}
 
 

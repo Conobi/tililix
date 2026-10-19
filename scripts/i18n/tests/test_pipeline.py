@@ -14,14 +14,18 @@ class Stub:
     """Answers translate calls from a list of handlers (request → reply), recording requests."""
 
     def __init__(self, *handlers, verdict="same"):
-        self.handlers, self.requests, self.verdict = list(handlers), [], verdict
+        self.handlers, self.requests = list(handlers), []
+        self.verdicts = [verdict] if isinstance(verdict, str) else list(verdict)
 
     def call(self, task):
-        """Reviews answer `verdict` for every entry; translate calls pop the next handler."""
+        """Reviews answer the next verdict (the last one repeats) for every entry,
+        back-translating as "Back: <msgstr>"; translate calls pop the next handler."""
         if task.name == "review":
             self.requests.append(("review", task.payload))
+            verdict = self.verdicts.pop(0) if len(self.verdicts) > 1 else self.verdicts[0]
             return {"schema": "tililix-i18n-review-response/1", "language": "fr", "reviews": [
-                {"key": e["key"], "back_translation": e["msgstr"], "verdict": self.verdict}
+                {"key": e["key"], "back_translation": [f"Back: {m}" for m in e["msgstr"]], "verdict": verdict,
+                 "difference": "" if verdict == "same" else "names another program"}
                 for e in task.payload["entries"]]}
         self.requests.append(("translate", task.payload))
         return self.handlers.pop(0)(task.payload)
@@ -80,7 +84,8 @@ def test_failures_after_retries_are_reported_untranslated():
     def broken(request):
         raise BackendError("HTTP 503")
     report = run_language(job(A), Stub(broken, broken, broken), Options(retries=2), committer([]))
-    assert report.untranslated[A.entry()["key"]]["reasons"] == ["backend: HTTP 503"]
+    assert report.untranslated[A.entry()["key"]] == {
+        "msgid": "New Tab", "reasons": ["backend: HTTP 503"], "rejected": None, "back_translation": None}
 
 
 def test_batch_size_halves_on_retry():
@@ -94,9 +99,47 @@ def test_batch_size_halves_on_retry():
 
 def test_security_entry_rejected_by_review_stays_english():
     commits = []
-    report = run_language(job(A, S), Stub(ok(), verdict="different"), Options(), committer(commits))
+    report = run_language(job(A, S), Stub(ok(), ok(), ok(), verdict="different"), Options(), committer(commits))
     s_key = S.entry()["key"]
-    assert s_key not in commits[0] and "different" in report.untranslated[s_key]["reasons"][0]
+    assert all(s_key not in c for c in commits)
+    item = report.untranslated[s_key]
+    assert "different" in item["reasons"][0] and "names another program" in item["reasons"][0]
+    assert item["rejected"] == ["« Paste for {app}?"] and item["back_translation"] == ["Back: « Paste for {app}?"]
+
+
+def test_security_rejection_is_retried_with_the_back_translation_as_feedback():
+    commits = []
+    stub = Stub(ok(), ok(), verdict=["different", "same"])
+    report = run_language(job(S), stub, Options(retries=1), committer(commits))
+    retry = [p for name, p in stub.requests if name == "translate"][1]
+    feedback = " ".join(retry["entries"][0]["feedback"])
+    assert "names another program" in feedback and "« Paste for {app}?" in feedback
+    assert "Back: « Paste for {app}?" in feedback
+    assert report.translated == [S.entry()["key"]] and not report.untranslated
+
+
+def test_feedback_quotes_the_rejected_answer():
+    def drop_name(request):
+        reply = ok()(request)
+        reply["translations"][0]["msgstr"] = ["À propos de Tililique"]
+        return reply
+    stub = Stub(drop_name, drop_name)
+    report = run_language(job(B), stub, Options(retries=1), committer([]))
+    feedback = stub.requests[1][1]["entries"][0]["feedback"]
+    assert 'previous answer (rejected): ["À propos de Tililique"]' in feedback
+    item = report.untranslated[B.entry()["key"]]
+    assert item["rejected"] == ["À propos de Tililique"] and item["back_translation"] is None
+
+
+def test_warnings_of_a_rejected_attempt_do_not_outlive_the_accepted_one():
+    long = Fixture("long", "fr", "Paste the clipboard", "Translators: [button] Header bar. Pastes.", [])
+
+    def bad_with_warning(request):
+        return {"schema": "tililix-i18n-response/1", "language": "fr", "translations": [
+            {"key": request["entries"][0]["key"], "msgstr": ["Coller le presse-papiers avec sudo maintenant"]}]}
+    stub = Stub(bad_with_warning, ok())
+    report = run_language(job(long), stub, Options(retries=1), committer([]))
+    assert report.translated == [long.entry()["key"]] and report.warnings == {}
 
 
 def test_security_entry_accepted_when_review_agrees():

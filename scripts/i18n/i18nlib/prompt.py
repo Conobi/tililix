@@ -54,7 +54,8 @@ For each entry, translate `msgstr` back into English (one back-translation per f
 compare its meaning with `msgid`/`msgid_plural`, using the notes for context. Answer
 "same" only if a user reading the translation would understand and decide exactly as a
 user reading the English would. Answer "different" if the meaning, the risk conveyed, or
-who/what is named differs; answer "unsure" if you cannot tell.
+who/what is named differs; answer "unsure" if you cannot tell. In `difference`, say in one
+English sentence what differs (empty when the verdict is "same").
 """
 
 _FENCE_RE = re.compile(r"\s*```[A-Za-z0-9_-]*\n(.*?)\n?```\s*", re.S)

@@ -35,10 +35,12 @@ class Policy:
 
 @dataclass
 class Outcome:
-    """What one response did for each requested key."""
+    """What one response did for each requested key; `rejected` holds the reasons
+    and `rejected_forms` the answer that was turned down."""
 
     accepted: dict[str, list[str]] = field(default_factory=dict)
     rejected: dict[str, list[str]] = field(default_factory=dict)
+    rejected_forms: dict[str, list[str]] = field(default_factory=dict)
     missing: list[str] = field(default_factory=list)
     ignored: list[str] = field(default_factory=list)
     warnings: dict[str, list[str]] = field(default_factory=dict)
@@ -164,6 +166,7 @@ def validate_response(request: dict, response, policy: Policy) -> Outcome:
             outcome.warnings[key] = warnings
         if errors:
             outcome.rejected[key] = errors
+            outcome.rejected_forms[key] = forms_by_key[key]
         else:
             outcome.accepted[key] = forms_by_key[key]
     return outcome

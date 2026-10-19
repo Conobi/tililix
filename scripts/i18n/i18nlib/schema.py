@@ -227,5 +227,5 @@ REVIEW_REQUEST = Obj(
 REVIEW_RESPONSE = Obj(
     schema=Const(REVIEW_RESPONSE_ID),
     language=CODE,
-    reviews=Arr(Obj(key=KEY, back_translation=Arr(Str()), verdict=Enum(VERDICTS))),
+    reviews=Arr(Obj(key=KEY, back_translation=Arr(Str()), verdict=Enum(VERDICTS), difference=Str())),
 )

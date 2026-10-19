@@ -4,6 +4,7 @@ Effects enter only through the `backend` and `commit` arguments, so the
 retry, feedback and reporting logic is tested with in-process stubs.
 """
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -65,17 +66,43 @@ class LangReport:
             for item in self.untranslated.values())
 
 
-def review(job: Job, backend: Backend | None, request: dict, accepted: dict[str, list[str]]) -> dict[str, str]:
-    """Back-translation check of accepted `security` entries; returns rejected key → reason.
+@dataclass
+class Failure:
+    """Why an entry's last attempt failed, and the model output that was turned
+    down (`rejected`) with its security back-translation; never secrets."""
 
-    Anything short of a "same" verdict keeps the entry English.
+    reasons: list[str]
+    rejected: list[str] | None = None
+    back_translation: list[str] | None = None
+
+    def feedback(self) -> list[str]:
+        """The entry's `feedback` for the next request."""
+        quoted = [f"previous answer (rejected): {json.dumps(self.rejected, ensure_ascii=False)}"] if self.rejected else []
+        if self.back_translation is not None:
+            quoted.append(f"its back-translation: {json.dumps(self.back_translation, ensure_ascii=False)}")
+        return [*self.reasons, *quoted]
+
+    def to_json(self, msgid: str) -> dict:
+        """The report's `untranslated` item."""
+        return {"msgid": msgid, "reasons": self.reasons, "rejected": self.rejected,
+                "back_translation": self.back_translation}
+
+
+def review(job: Job, backend: Backend | None, request: dict, accepted: dict[str, list[str]]) -> dict[str, Failure]:
+    """Back-translation check of accepted `security` entries; returns the rejected ones.
+
+    Anything short of a "same" verdict keeps the entry English (and retries it).
     """
     entries = [e for e in request["entries"] if e["key"] in accepted and "security" in entry_flags(e)]
     if not entries:
         return {}
     keys = [e["key"] for e in entries]
+
+    def failed(why: str) -> dict[str, Failure]:
+        """The same failure for every reviewed key."""
+        return {k: Failure([why], accepted[k]) for k in keys}
     if backend is None:
-        return dict.fromkeys(keys, "security review needs a configured backend")
+        return failed("security review needs a configured backend")
     payload = {
         "schema": REVIEW_REQUEST_ID,
         "language": {"code": job.language.code, "name": job.language.name},
@@ -85,47 +112,64 @@ def review(job: Job, backend: Backend | None, request: dict, accepted: dict[str,
     try:
         reply = backend.call(Task("review", REVIEW_INSTRUCTIONS, payload, REVIEW_RESPONSE.json_schema()))
     except BackendError as err:
-        return dict.fromkeys(keys, f"security review failed: {err}")
+        return failed(f"security review failed: {err}")
     if REVIEW_RESPONSE.errors(reply) or reply["language"] != job.language.code:
-        return dict.fromkeys(keys, "security review reply invalid")
-    verdicts: dict[str, list[str]] = {}
+        return failed("security review reply invalid")
+    reviews: dict[str, list[dict]] = {}
     for item in reply["reviews"]:
-        verdicts.setdefault(item["key"], []).append(item["verdict"])
-    return {k: f"security review: {verdicts.get(k, ['missing'])}" for k in keys if verdicts.get(k) != ["same"]}
+        reviews.setdefault(item["key"], []).append(item)
+    rejected = {}
+    for key in keys:
+        found = reviews.get(key, [])
+        if len(found) == 1 and found[0]["verdict"] == "same":
+            continue
+        if len(found) != 1:
+            rejected[key] = Failure([f"security review: {len(found)} verdicts"], accepted[key])
+            continue
+        item = found[0]
+        why = f"security review: verdict {item['verdict']!r}: {item['difference'] or 'no explanation'}"
+        rejected[key] = Failure([why], accepted[key], item["back_translation"])
+    return rejected
 
 
 def _run_batch(job: Job, backend: Backend, request: dict, commit: Commit, report: LangReport,
-               reasons: dict[str, list[str]]) -> list[str]:
-    """Process one request; returns the keys to retry."""
+               failures: dict[str, Failure]) -> list[str]:
+    """Process one request; returns the keys to retry. Warnings are kept only
+    for the attempt that gets merged."""
     keys = [e["key"] for e in request["entries"]]
     try:
         reply = backend.call(Task("translate", TRANSLATE_INSTRUCTIONS, request, RESPONSE.json_schema()))
     except BackendError as err:
-        reasons.update(dict.fromkeys(keys, [f"{BACKEND_REASON}{err}"]))
+        failures.update({k: Failure([f"{BACKEND_REASON}{err}"]) for k in keys})
         return keys
     outcome = validate_response(request, reply, job.policy)
     if outcome.batch_error:
-        reasons.update(dict.fromkeys(keys, [outcome.batch_error]))
+        failures.update({k: Failure([outcome.batch_error]) for k in keys})
         return keys
     msgids = {e["key"]: e["msgid"] for e in request["entries"]}
     report.ignored.extend(outcome.ignored)
-    for key, messages in outcome.warnings.items():
-        report.warnings[key] = {"msgid": msgids[key], "messages": messages}
-    reasons.update(outcome.rejected)
-    reasons.update(dict.fromkeys(outcome.missing, ["missing from the response"]))
+    failures.update({k: Failure(why, outcome.rejected_forms[k]) for k, why in outcome.rejected.items()})
+    failures.update({k: Failure(["missing from the response"]) for k in outcome.missing})
     accepted = dict(outcome.accepted)
-    for key, why in review(job, backend, request, accepted).items():
+    reviewed = review(job, backend, request, accepted)
+    for key in reviewed:
         del accepted[key]
-        report.untranslated[key] = {"msgid": msgids[key], "reasons": [why]}
-    retry = [*outcome.rejected, *outcome.missing]
+    failures.update(reviewed)
+    retry = [*outcome.rejected, *outcome.missing, *reviewed]
     if accepted:
         try:
             merged = commit(accepted)
         except (ToolError, OSError) as err:
-            reasons.update(dict.fromkeys(accepted, [f"merge failed: {err}"]))
+            failures.update({k: Failure([f"merge failed: {err}"]) for k in accepted})
             return retry + list(accepted)
         report.translated.extend(merged.applied)
         report.stale.extend(merged.stale)
+        for key in merged.applied:
+            failures.pop(key, None)
+            if key in outcome.warnings:
+                report.warnings[key] = {"msgid": msgids[key], "messages": outcome.warnings[key]}
+            else:
+                report.warnings.pop(key, None)
     return retry
 
 
@@ -133,16 +177,18 @@ def run_language(job: Job, backend: Backend, options: Options, commit: Commit) -
     """Translate every exported entry, retrying failures with feedback in smaller batches."""
     report = LangReport(job.language.code, job.language.confidence, exported=len(job.export.entries))
     by_key = {e["key"]: e for e in job.export.entries}
-    reasons: dict[str, list[str]] = {}
+    failures: dict[str, Failure] = {}
     pending, size = list(job.export.entries), options.batch_size
     for _ in range(options.retries + 1):
         if not pending:
             break
         retry: list[str] = []
         for batch in batches(pending, size, options.batch_chars):
-            entries = [{**e, "feedback": reasons.get(e["key"], [])} for e in batch]
-            retry.extend(_run_batch(job, backend, {**job.base, "entries": entries}, commit, report, reasons))
+            entries = [{**e, "feedback": failures[e["key"]].feedback() if e["key"] in failures else []}
+                       for e in batch]
+            retry.extend(_run_batch(job, backend, {**job.base, "entries": entries}, commit, report, failures))
         pending, size = [by_key[k] for k in retry], max(1, size // 2)
     for entry in pending:
-        report.untranslated[entry["key"]] = {"msgid": entry["msgid"], "reasons": reasons.get(entry["key"], [])}
+        failure = failures.get(entry["key"], Failure([]))
+        report.untranslated[entry["key"]] = failure.to_json(entry["msgid"])
     return report
