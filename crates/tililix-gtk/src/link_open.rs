@@ -156,7 +156,7 @@ fn ask_local(widget: &impl IsA<gtk4::Widget>, path: std::path::PathBuf) {
             let content_type = result
                 .ok()
                 .and_then(|info| info.content_type())
-                .unwrap_or_else(|| gio::content_type_guess(Some(&path), &[]).0);
+                .unwrap_or_else(|| gio::content_type_guess(Some(&path), None).0);
             let handler = SchemeHandler::for_content_type(&content_type);
             let app = handler.as_ref().map(SchemeHandler::name);
             let uri: String = gio::File::for_path(&path).uri().into();

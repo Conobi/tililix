@@ -1687,9 +1687,18 @@ fn build_general_page(
     scale.set_value(config.appearance.background_opacity);
     strip_scroll_controller(&scale);
 
+    // Blur only acts on a translucent window, so it greys out at full opacity.
+    let blur_row = adw::SwitchRow::builder()
+        .title("Blur Background")
+        .subtitle("Blur what shows through the window, where the compositor supports it.")
+        .active(config.appearance.background_blur)
+        .sensitive(config.appearance.background_opacity < 1.0)
+        .build();
+
     {
         let app_weak = app.downgrade();
         let draft_sync = Rc::clone(draft);
+        let blur_row = blur_row.downgrade();
         scale.connect_value_changed(move |s| {
             let Some(app) = app_weak.upgrade() else {
                 return;
@@ -1698,11 +1707,28 @@ fn build_general_page(
             config.appearance.background_opacity = s.value();
             app.apply_and_persist_config(config);
             draft_sync.config.borrow_mut().appearance.background_opacity = s.value();
+            if let Some(row) = blur_row.upgrade() {
+                row.set_sensitive(s.value() < 1.0);
+            }
+        });
+    }
+    {
+        let app_weak = app.downgrade();
+        let draft_sync = Rc::clone(draft);
+        blur_row.connect_active_notify(move |row| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            let mut config = app.config();
+            config.appearance.background_blur = row.is_active();
+            app.apply_and_persist_config(config);
+            draft_sync.config.borrow_mut().appearance.background_blur = row.is_active();
         });
     }
 
     opacity_row.add_suffix(&scale);
     window_group.add(&opacity_row);
+    window_group.add(&blur_row);
     page.add(&window_group);
 
     // --- Unfocused Panes group ---
@@ -2854,9 +2880,20 @@ mod tests {
         row_titled::<adw::SwitchRow>(&page, "Inner Border").set_active(false);
         row_titled::<adw::SwitchRow>(&page, "Show Size While Resizing").set_active(false);
         row_titled::<adw::SwitchRow>(&page, "Confirm Copies").set_active(false);
+        let blur = row_titled::<adw::SwitchRow>(&page, "Blur Background");
+        assert!(blur.is_sensitive(), "the default opacity is translucent");
+        blur.set_active(false);
         let applied = app.config().appearance;
         assert!(!applied.context_border, "applied at once");
         assert!(!applied.size_hint && !applied.copy_toast, "applied at once");
+        assert!(!applied.background_blur, "applied at once");
+        let opacity: gtk4::Widget =
+            row_titled::<adw::ActionRow>(&page, "Background Opacity").upcast();
+        let scale = find_widget::<gtk4::Scale>(&opacity).expect("the opacity scale");
+        scale.set_value(1.0);
+        assert!(!blur.is_sensitive(), "blur means nothing at full opacity");
+        scale.set_value(0.8);
+        assert!(blur.is_sensitive());
 
         // The write is debounced by 500 ms.
         pump(800);
@@ -2867,6 +2904,7 @@ mod tests {
             !parsed.appearance.size_hint && !parsed.appearance.copy_toast,
             "saved: {saved}"
         );
+        assert!(!parsed.appearance.background_blur, "saved: {saved}");
         assert!(
             saved.contains("# my notes") && saved.contains("[future]"),
             "{saved}"

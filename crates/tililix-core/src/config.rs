@@ -143,6 +143,10 @@ pub struct AppearanceConfig {
     pub context_border: bool,
     /// Background opacity in `[0.0, 1.0]`.
     pub background_opacity: f64,
+    /// Ask the compositor to blur what shows through a translucent window.
+    /// Ignored at full opacity, and a no-op off Wayland or where the
+    /// compositor lacks `ext-background-effect-v1` blur.
+    pub background_blur: bool,
     /// Text transparency for unfocused panes in `[0.0, 1.0]` (0.0 = fully opaque).
     pub unfocused_text_transparency: f64,
     /// Desaturation strength for unfocused panes in `[0.0, 1.0]` (0.0 = full color).
@@ -161,6 +165,7 @@ impl Default for AppearanceConfig {
         Self {
             context_border: true,
             background_opacity: 0.92,
+            background_blur: true,
             unfocused_text_transparency: 0.2,
             unfocused_text_desaturation: 0.1,
             size_hint: true,
@@ -900,6 +905,10 @@ impl Config {
                 })
                 .unwrap_or(appearance_defaults.background_opacity);
 
+            let background_blur = appearance_section
+                .and_then(|at| extract_bool(at, "appearance", "background_blur", &mut warnings))
+                .unwrap_or(appearance_defaults.background_blur);
+
             let context_border = appearance_section
                 .and_then(|at| extract_bool(at, "appearance", "context_border", &mut warnings))
                 .unwrap_or(appearance_defaults.context_border);
@@ -965,6 +974,7 @@ impl Config {
             AppearanceConfig {
                 context_border,
                 background_opacity: bg_opacity,
+                background_blur,
                 unfocused_text_transparency,
                 unfocused_text_desaturation,
                 size_hint,
@@ -2194,6 +2204,11 @@ impl Config {
                 "context_border",
                 appearance.context_border,
                 defaults.context_border,
+            ),
+            (
+                "background_blur",
+                appearance.background_blur,
+                defaults.background_blur,
             ),
             ("size_hint", appearance.size_hint, defaults.size_hint),
             ("copy_toast", appearance.copy_toast, defaults.copy_toast),
@@ -4383,6 +4398,30 @@ unfocused_text_desaturation = -0.3
     }
 
     #[test]
+    fn background_blur_defaults_on_and_is_written_only_when_off() {
+        let (cfg, warnings) = Config::from_toml("");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(cfg.appearance.background_blur);
+        let (cfg, warnings) = Config::from_toml("[appearance]\nbackground_blur = false\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!cfg.appearance.background_blur);
+        let (cfg, warnings) = Config::from_toml("[appearance]\nbackground_blur = 1\n");
+        assert!(
+            cfg.appearance.background_blur,
+            "a bad value keeps the default"
+        );
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+
+        let mut appearance = AppearanceConfig::default();
+        let text = Config::write_appearance_to_toml("", &appearance).unwrap();
+        assert!(!text.contains("background_blur"), "{text}");
+        appearance.background_blur = false;
+        let text = Config::write_appearance_to_toml("", &appearance).unwrap();
+        assert!(text.contains("background_blur = false"), "{text}");
+        assert!(!Config::from_toml(&text).0.appearance.background_blur);
+    }
+
+    #[test]
     fn pane_feedback_switches_default_on_and_parse_independently() {
         let (cfg, warnings) = Config::from_toml("");
         assert!(warnings.is_empty(), "{warnings:?}");
@@ -4408,6 +4447,7 @@ unfocused_text_desaturation = -0.3
         let edited = AppearanceConfig {
             context_border: false,
             background_opacity: 0.73,
+            background_blur: false,
             unfocused_text_transparency: 0.35,
             unfocused_text_desaturation: 1.0,
             size_hint: false,
@@ -4583,6 +4623,7 @@ unfocused_text_desaturation = -0.3
         cfg.appearance = AppearanceConfig {
             context_border: false,
             background_opacity: 0.73,
+            background_blur: false,
             unfocused_text_transparency: 0.35,
             unfocused_text_desaturation: 1.0,
             size_hint: false,

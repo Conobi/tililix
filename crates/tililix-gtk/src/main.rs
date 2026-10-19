@@ -16,6 +16,7 @@ mod cli_client;
 mod cli_ops;
 mod cli_server;
 mod completion;
+mod compositor_blur;
 mod config_save;
 mod config_watcher;
 mod context_menu;
@@ -242,7 +243,8 @@ fn launch(mut opts: SpawnOpts, no_shaders: bool) -> ExitCode {
         // The bench runner stops an instance with SIGTERM. Quitting instead of
         // dying lets `run_with_args` return, so the log is flushed below.
         let quitting = app.clone();
-        let _sigterm = glib::unix_signal_add_local_once(libc::SIGTERM, move || quitting.quit());
+        let _sigterm =
+            glib_unix::unix_signal_add_local_once(libc::SIGTERM, move || quitting.quit());
     }
     let code = app.run_with_args(&["tililix"]);
     #[cfg(feature = "bench")]
@@ -256,7 +258,7 @@ fn exit_status(app: &application::Application, run: glib::ExitCode) -> u8 {
     if app.gl_unavailable() {
         1
     } else {
-        u8::try_from(run.value()).unwrap_or(1)
+        run.get()
     }
 }
 

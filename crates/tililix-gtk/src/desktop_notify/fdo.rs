@@ -83,7 +83,8 @@ pub(crate) struct FdoClient {
     slots: RefCell<HashMap<PaneId, Slot>>,
     issued: RefCell<HashMap<u32, Issued>>,
     sequence: Cell<u64>,
-    subscription: RefCell<Option<gio::SignalSubscriptionId>>,
+    /// Set by `bind`; unsubscribes when the client is dropped.
+    subscription: RefCell<Option<gio::SignalSubscription>>,
     /// The first refused `Notify` is logged at warn level, later ones at
     /// debug: a server that cannot start would otherwise warn on every post.
     refused: Cell<bool>,
@@ -127,16 +128,16 @@ impl FdoClient {
         }
         *self.server.borrow_mut() = Some(server.clone());
         let weak = Rc::downgrade(self);
-        *self.subscription.borrow_mut() = Some(self.connection.signal_subscribe(
+        *self.subscription.borrow_mut() = Some(self.connection.subscribe_to_signal(
             Some(&server),
             Some(IFACE),
             None,
             Some(PATH),
             None,
             gio::DBusSignalFlags::NONE,
-            move |_, _, _, _, signal, params| {
+            move |signal| {
                 if let Some(client) = weak.upgrade() {
-                    client.on_signal(signal, params);
+                    client.on_signal(signal.signal_name, signal.parameters);
                 }
             },
         ));
@@ -338,14 +339,6 @@ impl FdoClient {
             gio::Cancellable::NONE,
             done,
         );
-    }
-}
-
-impl Drop for FdoClient {
-    fn drop(&mut self) {
-        if let Some(id) = self.subscription.take() {
-            self.connection.signal_unsubscribe(id);
-        }
     }
 }
 
@@ -1143,15 +1136,15 @@ mod tests {
                 assert!(pump_until(&ctx, || !owned()), "no server runs yet");
                 let started = Rc::new(Cell::new(false));
                 let flag = Rc::clone(&started);
-                let watch = connection.signal_subscribe(
+                let watch = connection.subscribe_to_signal(
                     Some("org.freedesktop.DBus"),
                     Some("org.freedesktop.DBus"),
                     Some("NameOwnerChanged"),
                     Some("/org/freedesktop/DBus"),
                     Some(BUS_NAME),
                     gio::DBusSignalFlags::NONE,
-                    move |_, _, _, _, _, params| {
-                        let new_owner = params.get::<(String, String, String)>();
+                    move |signal| {
+                        let new_owner = signal.parameters.get::<(String, String, String)>();
                         if new_owner.is_some_and(|(_, _, new)| !new.is_empty()) {
                             flag.set(true);
                         }
@@ -1170,7 +1163,7 @@ mod tests {
                 client.withdraw_all();
                 let deadline = Instant::now() + Duration::from_millis(500);
                 pump_until(&ctx, || started.get() || Instant::now() > deadline);
-                connection.signal_unsubscribe(watch);
+                drop(watch);
                 assert!(!started.get(), "a close started the activatable server");
             })
             .expect("own the test's main context");

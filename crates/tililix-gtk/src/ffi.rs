@@ -448,7 +448,7 @@ pub(crate) fn build_gl_texture(
         return None;
     };
     let sync: *const c_void = std::ptr::with_exposed_provenance(sync);
-    let builder = gdk4::GLTextureBuilder::new()
+    let mut builder = gdk4::GLTextureBuilder::new()
         .set_context(Some(context))
         .set_id(texture.gl_name)
         .set_width(width)
@@ -456,7 +456,7 @@ pub(crate) fn build_gl_texture(
         .set_format(gdk4::MemoryFormat::R8g8b8a8Premultiplied)
         .set_sync(Some(sync));
     if mode == tililix_render::types::PresentMode::Direct {
-        builder.set_color_state(&gdk4::ColorState::srgb_linear());
+        builder = builder.set_color_state(&gdk4::ColorState::srgb_linear());
     }
     // SAFETY: `texture.gl_name` names a complete RGBA8 or SRGB8_ALPHA8 texture of
     // `size_px` (one level, no mipmaps) in `context`'s share group, holding premultiplied

@@ -1041,7 +1041,8 @@ glib::wrapper! {
     /// registry of live [`TerminalWidget`] instances. All pane lifecycle
     /// operations (split, close, navigate) go through this widget.
     pub struct TabWidget(ObjectSubclass<imp::TabWidget>)
-        @extends gtk4::Widget;
+        @extends gtk4::Widget,
+        @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget;
 }
 
 impl TabWidget {

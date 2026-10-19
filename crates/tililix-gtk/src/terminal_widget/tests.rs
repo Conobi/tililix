@@ -4388,7 +4388,7 @@ mod link_open_tests {
             )
             .ok()
             .and_then(|info| info.content_type())
-            .unwrap_or_else(|| gio::content_type_guess(Some(path), &[]).0);
+            .unwrap_or_else(|| gio::content_type_guess(Some(path), None).0);
         gio::AppInfo::default_for_type(&content_type, false).is_some()
     }
 

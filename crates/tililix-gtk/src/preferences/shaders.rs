@@ -324,7 +324,7 @@ impl ShaderLibrarySource for DiskLibrary {
         dialog.set_response_appearance("replace", adw::ResponseAppearance::Destructive);
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
-        dialog.choose(anchor, gio::Cancellable::NONE, move |response| {
+        dialog.choose(Some(anchor), gio::Cancellable::NONE, move |response| {
             done(response == "replace");
         });
     }

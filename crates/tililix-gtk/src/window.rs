@@ -129,6 +129,9 @@ mod imp {
         /// Slow ticks run, and those that fired.
         #[cfg(test)]
         pub(super) pacer_counts: Cell<(u64, u64)>,
+        /// The compositor blur behind this window, on while the appearance
+        /// settings ask for it.
+        pub(super) compositor_blur: crate::compositor_blur::WindowBlur,
     }
 
     impl Default for Window {
@@ -170,6 +173,7 @@ mod imp {
                 pacer_id: super::NEXT_PACER_ID.fetch_add(1, Ordering::Relaxed),
                 #[cfg(test)]
                 pacer_counts: Cell::new((0, 0)),
+                compositor_blur: Default::default(),
             }
         }
     }
@@ -907,6 +911,9 @@ mod imp {
             );
             *self.chrome_css.borrow_mut() = Some(chrome_css);
 
+            // `refresh_chrome` says whether blur is wanted.
+            self.compositor_blur.follow(window.upcast_ref());
+
             // --- Create the initial tab (skipped for new_empty) ---
             if !super::SKIP_INITIAL_TAB.get() {
                 window.create_tab(None);
@@ -1001,7 +1008,8 @@ glib::wrapper! {
     pub struct Window(ObjectSubclass<imp::Window>)
         @extends adw::ApplicationWindow, gtk4::ApplicationWindow,
                  gtk4::Window, gtk4::Widget,
-        @implements gio::ActionMap, gio::ActionGroup;
+        @implements gio::ActionMap, gio::ActionGroup, gtk4::Accessible, gtk4::Buildable,
+                    gtk4::ConstraintTarget, gtk4::Native, gtk4::Root, gtk4::ShortcutManager;
 }
 
 /// The header's main menu, with the shortcut hints of the moment. Built
@@ -1672,16 +1680,28 @@ impl Window {
             .and_then(|page| page.child().downcast::<crate::tab::TabWidget>().ok())
             .map(|tab| tab.window_chrome(&config))
             .unwrap_or_else(|| crate::application::WindowChrome::from_default_profile(&config));
-        self.apply_chrome(&chrome, config.appearance.background_opacity);
+        let appearance = &config.appearance;
+        self.apply_chrome(
+            &chrome,
+            appearance.background_opacity,
+            appearance.background_blur,
+        );
     }
 
     /// Loads `chrome` into this window's stylesheet, skipping the restyle
-    /// when the text is unchanged.
+    /// when the text is unchanged, and turns the compositor blur on or off
+    /// for `opacity` and `blur`.
     ///
     /// Only `refresh_chrome` should call this outside tests: anything else
     /// would paint colours that are not this window's active pane's.
-    pub(crate) fn apply_chrome(&self, chrome: &crate::application::WindowChrome, opacity: f64) {
+    pub(crate) fn apply_chrome(
+        &self,
+        chrome: &crate::application::WindowChrome,
+        opacity: f64,
+        blur: bool,
+    ) {
         let imp = self.imp();
+        imp.compositor_blur.set(self.upcast_ref(), blur, opacity);
         *imp.chrome_scheme.borrow_mut() = Some(chrome.scheme.clone());
         imp.chrome_accent.set(chrome.accent);
         let css = crate::application::build_window_css(chrome, opacity, &imp.chrome_css_class);
@@ -2697,6 +2717,7 @@ mod tests {
                 accent: None,
             },
             1.0,
+            false,
         );
         pump(300);
 
@@ -2778,6 +2799,7 @@ mod tests {
                 accent: None,
             },
             1.0,
+            false,
         );
         pump(100);
 

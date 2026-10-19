@@ -93,7 +93,7 @@ glib::wrapper! {
     /// by the VT engine and rendered from a snapshot.
     pub struct TerminalWidget(ObjectSubclass<imp::TerminalWidget>)
         @extends gtk4::Widget,
-        @implements gtk4::Accessible;
+        @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget;
 }
 
 impl TerminalWidget {

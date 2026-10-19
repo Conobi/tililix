@@ -16,17 +16,22 @@ license = "MIT"
 rust-version = "1.95.0"
 
 [workspace.dependencies]
-gtk4 = { version = "0.9", features = ["v4_14"] }
-libadwaita = { version = "0.7", features = ["v1_6"] }
-pangocairo = "0.20"
-pango = "0.20"
-cairo-rs = "0.20"
-gio = "0.20"
-glib = "0.20"
+gtk4 = { version = "0.11", features = ["v4_14"] }
+libadwaita = { version = "0.9", features = ["v1_6"] }
+pangocairo = "0.22"
+pango = "0.22"
+cairo-rs = "0.22"
+gio = "0.22"
+glib = "0.22"
 # v4_16: GLTextureBuilder::set_color_state, so direct pane frames are declared srgb-linear.
 # Runtime minimum GTK 4.16 (libadwaita 1.6 already needs 4.15.2).
-gdk4 = { version = "0.9", features = ["v4_16"] }
-gdk4-x11 = "0.9"
+gdk4 = { version = "0.11", features = ["v4_16"] }
+gdk4-x11 = "0.11"
+# Compositor blur: our own wl_subsurface on GDK's Wayland connection.
+gdk4-wayland = { version = "0.11", features = ["wayland_crate"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+rustix = { version = "1", features = ["fs"] }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -58,7 +63,7 @@ parking_lot = "0.12"
 glow = "0.18"
 # Shelf packer behind the glyph atlases.
 etagere = "0.3"
-pango-sys = "0.20"
+pango-sys = "0.22"
 libc = "0.2"
 # Test-time generation checks of the measurement scenes.
 sha2 = "0.11"

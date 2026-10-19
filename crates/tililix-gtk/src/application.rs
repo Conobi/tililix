@@ -722,6 +722,8 @@ mod imp {
                 crate::gl_context::show_unavailable(&self.obj(), &e);
                 return;
             }
+            // Blocks on two Wayland roundtrips, once, before any window.
+            crate::compositor_blur::probe(&display);
             // Before any pane exists: the boost is asynchronous and never
             // delays startup; shells forked later start at nice 0 either way.
             crate::priority::boost_main_thread(&crate::priority::Rtkit);
@@ -994,6 +996,8 @@ mod imp {
 
         fn shutdown(&self) {
             crate::notifications::shutdown(&self.obj());
+            // While the windows and GDK's Wayland connection are still alive.
+            crate::compositor_blur::shutdown();
             self.parent_shutdown();
         }
 
