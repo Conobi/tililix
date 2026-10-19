@@ -1,3 +1,28 @@
 # Error types whose text reaches a GTK widget. Each drops its #[error] attributes,
 # gains `fn message(&self, lang: Lang) -> String`, and implements Display as
 # `message(Lang::English)`. `not_in`: files where the same name is another type.
+
+[[type]]
+name = "RenameProfileError"
+path = "crates/tililix-core/src/config.rs"
+
+[[type]]
+name = "ShaderPathError"
+path = "crates/tililix-core/src/profile.rs"
+
+[[type]]
+name = "SourceError"
+path = "crates/tililix-render/src/shader/source.rs"
+
+[[type]]
+name = "LoadError"
+path = "crates/tililix-gtk/src/shader_loader.rs"
+not_in = ["crates/tililix-gtk/src/ffi.rs"]
+
+[[type]]
+name = "ImportError"
+path = "crates/tililix-gtk/src/shader_library.rs"
+
+[[type]]
+name = "FileProblem"
+path = "crates/tililix-gtk/src/event_sound/file.rs"
