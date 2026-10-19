@@ -1,5 +1,7 @@
 import subprocess
 
+import pytest
+
 from i18nlib.references import ReferenceIndex, Ref, load_references, normalise
 
 
@@ -28,3 +30,19 @@ def test_load_references_reads_installed_mo(tmp_path):
     out.mkdir(parents=True)
     subprocess.run(["msgfmt", "-o", str(out / "gtk40.mo"), str(po)], check=True)
     assert load_references(tmp_path, "fr", ["gtk40", "absent"]) == [Ref("gtk40", "_Cancel", "_Annuler")]
+
+
+@pytest.mark.parametrize("domain", ["../x", "a/b", "..", "", ".hidden"])
+def test_load_references_refuses_path_like_domains(tmp_path, domain):
+    with pytest.raises(ValueError):
+        load_references(tmp_path, "fr", [domain])
+
+
+@pytest.mark.parametrize("raw", [b"garbage!", bytes.fromhex("de120495") + b"\0" * 4 + b"\5\0\0\0" + b"\xff" * 8],
+                         ids=["bad-magic", "truncated"])
+def test_a_corrupt_mo_is_skipped_with_a_warning(tmp_path, capsys, raw):
+    out = tmp_path / "fr" / "LC_MESSAGES"
+    out.mkdir(parents=True)
+    (out / "gtk40.mo").write_bytes(raw)
+    assert load_references(tmp_path, "fr", ["gtk40"]) == []
+    assert "gtk40.mo" in capsys.readouterr().err

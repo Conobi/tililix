@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from .codes import CodeError, checked_code
+from .codes import CodeError, checked_code, checked_domain
 from .schema import FORMALITIES
 
 GLOSSARY_TERMS = (
@@ -107,8 +107,13 @@ def parse_languages(data: dict) -> Languages:
                 (term, _expect(target, str, f"{where}.glossary.{term}")) for term, target in glossary.items()
             ),
         )
+    domains = _strings(defaults.get("reference_domains", []), "defaults.reference_domains")
+    try:
+        domains = tuple(checked_domain(d) for d in domains)
+    except CodeError as err:
+        raise LanguagesError(f"defaults.reference_domains: {err}") from None
     return Languages(
-        reference_domains=_strings(defaults.get("reference_domains", []), "defaults.reference_domains"),
+        reference_domains=domains,
         do_not_translate=_strings(defaults.get("do_not_translate", []), "defaults.do_not_translate"),
         langs=langs,
     )

@@ -4,13 +4,15 @@ Matching is pure; `load_references` is the one effect (reading `.mo` files).
 """
 
 import re
+import struct
+import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
 import polib
 
-from .codes import checked_code
+from .codes import checked_code, checked_domain
 
 MAX_REFERENCES = 8
 PER_TERM = 3
@@ -63,13 +65,22 @@ class ReferenceIndex:
 
 
 def load_references(locale_root: Path, code: str, domains: Iterable[str]) -> list[Ref]:
-    """Singular, translated entries of each installed `<domain>.mo` for `code`, in domain order."""
+    """Singular, translated entries of each installed `<domain>.mo` for `code`, in domain order.
+
+    A corrupt `.mo` is skipped with a warning on stderr: references are hints,
+    not worth failing the run. Raises CodeError for a path-like code or domain.
+    """
     refs = []
     for domain in domains:
-        path = locale_root / checked_code(code) / "LC_MESSAGES" / f"{domain}.mo"
+        path = locale_root / checked_code(code) / "LC_MESSAGES" / f"{checked_domain(domain)}.mo"
         if not path.is_file():
             continue
-        for entry in polib.mofile(str(path)):
+        try:
+            entries = list(polib.mofile(str(path)))
+        except (OSError, ValueError, struct.error, IndexError) as err:
+            print(f"warning: skipping unreadable {path}: {err}", file=sys.stderr)
+            continue
+        for entry in entries:
             if entry.msgid and entry.msgstr and not entry.msgid_plural:
                 refs.append(Ref(domain, entry.msgid, entry.msgstr))
     return refs

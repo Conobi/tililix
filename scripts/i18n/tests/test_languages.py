@@ -49,6 +49,10 @@ def test_defaults_fill_optional_keys():
     ('[defaults]\nmax_length_ratio = 0', "positive"),
     ('[lang.fr]\nname="F"\nformality="formal"\nconfidence="normal"\ndirection="ltr"\nstrict_glossary=1', "bool"),
     ("extra = 1", "top-level"),
+    ('[defaults]\nreference_domains = ["../../etc/x"]', "reference domain"),
+    ('[defaults]\nreference_domains = ["gtk40/x"]', "reference domain"),
+    ('[defaults]\nreference_domains = ["gtk..40"]', "reference domain"),
+    ('[defaults]\nreference_domains = [""]', "reference domain"),
 ])
 def test_malformed_files_are_refused(text, needle):
     with pytest.raises(LanguagesError, match=needle):
